@@ -115,6 +115,8 @@ const NODE_STARTUP_OPTIONS = new Set([
   "--tsconfig",
 ]);
 const NODE_VALUE_OPTIONS = new Set([
+  "--allow-fs-read",
+  "--allow-fs-write",
   "--cpu-prof-dir",
   "--cpu-prof-interval",
   "--heap-prof-dir",

@@ -2587,6 +2587,34 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
   );
 
   it.runIf(process.platform !== "win32")(
+    "requires strict approval when a forwarded child changes directory",
+    async () => {
+      setRuntimeConfigSnapshot({ tools: { exec: { strictInlineEval: true } } });
+      approvalsStore.saveExecApprovals(policy("full", "off", "deny", {}));
+      const cwd = fixtureDir("forwarded-cwd-");
+      fs.mkdirSync(path.join(cwd, "sub"));
+      fs.symlinkSync("/bin/echo", path.join(cwd, "runner"));
+      fs.symlinkSync(process.execPath, path.join(cwd, "sub", "runner"));
+      const invoke = await runLocal({
+        cwd,
+        command: [
+          "/bin/sh",
+          "-c",
+          '"$0" "$@"',
+          "/usr/bin/env",
+          "-C",
+          "sub",
+          "./runner",
+          "-p",
+          "42",
+        ],
+      });
+      expect(invoke.runCommand).not.toHaveBeenCalled();
+      expectError(invoke.sendInvokeResult, "requires explicit approval in strictInlineEval mode");
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
     "keeps strict review when a child payload cannot be inspected",
     async () => {
       setRuntimeConfigSnapshot({ tools: { exec: { strictInlineEval: true } } });

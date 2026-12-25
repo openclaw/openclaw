@@ -1,5 +1,6 @@
 import { splitShellArgs } from "../../utils/shell-argv.js";
 import {
+  inspectEnvInvocation,
   isEnvAssignmentToken,
   parseEnvInvocationPrelude,
   resolveCarrierCommandArgv,
@@ -118,7 +119,9 @@ export function* inspectInlineEvalArgv(
   let remainingChars = MAX_COMMAND_EXPLANATION_SOURCE_CHARS;
   let remainingWords = MAX_COMMAND_EXPLANATION_NODES;
   let shellDepth = 0;
-  let positional = false;
+  let launcher: "shell" | "external" | undefined;
+  let changedCwd = false;
+  let changedPath = false;
   const uncertain = (flag: string): InterpreterInlineEvalHit => {
     const executable = words[0] ?? "";
     return {
@@ -130,12 +133,11 @@ export function* inspectInlineEvalArgv(
   };
   while (words.length > 0) {
     const token = words[0] ?? "";
-    if (
-      lookup &&
-      positional &&
-      words.length > 1 &&
-      !["exec", "command", "builtin"].includes(token)
-    ) {
+    const builtin = launcher === "shell" && ["exec", "command", "builtin"].includes(token);
+    if (lookup && launcher && !builtin && words.length > 1) {
+      if ((changedCwd && !token.startsWith("/")) || (changedPath && !token.includes("/"))) {
+        return uncertain("<command>");
+      }
       const real = yield words;
       if (!real) {
         return uncertain("<command>");
@@ -148,9 +150,19 @@ export function* inspectInlineEvalArgv(
     }
     const normalizedExecutable = normalizeExecutableToken(words[0] ?? "");
     if (!POSIX_PARSEABLE_SHELL_WRAPPERS.has(normalizedExecutable)) {
-      const wrapper = unwrapShellCarrierForInspection(words);
-      const carried =
-        wrapper.kind === "unwrapped" ? wrapper.argv : resolveCarrierCommandArgv(words);
+      let carried: string[] | null;
+      if (lookup && launcher && normalizedExecutable === "env") {
+        const { prelude, uncertainCwd } = inspectEnvInvocation(words);
+        if (!prelude) {
+          return uncertainCwd ? uncertain("<command>") : null;
+        }
+        changedCwd ||= uncertainCwd;
+        changedPath ||= prelude.uncertainPath || prelude.assignmentKeys.includes("PATH");
+        carried = prelude.splitArgv ?? words.slice(prelude.commandIndex);
+      } else {
+        const wrapper = unwrapShellCarrierForInspection(words);
+        carried = wrapper.kind === "unwrapped" ? wrapper.argv : resolveCarrierCommandArgv(words);
+      }
       if (!carried) {
         return null;
       }
@@ -159,6 +171,9 @@ export function* inspectInlineEvalArgv(
         return uncertain("<command>");
       }
       words = carried;
+      if (launcher) {
+        launcher = builtin && token !== "exec" ? "shell" : "external";
+      }
       continue;
     }
     const inline = resolvePosixInlineCommand(words);
@@ -182,6 +197,9 @@ export function* inspectInlineEvalArgv(
       }
       remainingWords -= payload.length;
       words = stripLeadingEnvAssignments(payload);
+      if (launcher) {
+        launcher = "shell";
+      }
       if (words !== payload) {
         const literal = detectInterpreterInlineEvalArgv(payload);
         if (literal) {
@@ -192,7 +210,7 @@ export function* inspectInlineEvalArgv(
       continue;
     }
     const { slots, execOptions } = carrier;
-    positional = true;
+    launcher = carrier.execTerminator ? "external" : "shell";
     if (slots.length > remainingWords) {
       return uncertain("-c");
     }

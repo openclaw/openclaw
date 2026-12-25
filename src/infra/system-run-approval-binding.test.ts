@@ -1628,6 +1628,8 @@ describe("mutable file operand binding", () => {
       for (const flags of [
         ["--stack-size=8192"],
         ["--stack_size=8192"],
+        ["--permission", "--allow-fs-read=./one.test.mjs", "--allow-fs-write", "./out"],
+        ["--permission", "--allow-fs-write=./out", "--allow-fs-read", "./other.mjs"],
         ["--trace-opt", "--trace-deopt", "--trace-file-names"],
         ["--trace_opt_verbose", "--trace-deopt-verbose"],
         ["--trace-opt", "--no-trace-opt", "--no-trace-deopt"],
@@ -1685,6 +1687,10 @@ describe("mutable file operand binding", () => {
       for (const tail of [
         [],
         ["--stack-size", "8192", "./one.test.mjs"],
+        ["--permission", "--allow-fs-read", "./one.test.mjs"],
+        ["--permission", "--allow-fs-write", "./one.test.mjs"],
+        ["--permission", "--allow-fs-read=.", "--import", "./other.mjs", "./one.test.mjs"],
+        ["--permission", "--allow-fs-unknown=.", "./one.test.mjs"],
         ["--trace-opt", "--import", "./other.mjs", "./one.test.mjs"],
         ["--prof", "--require", "./other.mjs", "./one.test.mjs"],
         ["--prof-fixture", "./one.test.mjs"],

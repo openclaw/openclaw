@@ -611,9 +611,20 @@ async function resolveSegmentAllowlistMatch(params: {
     executableResolution,
     executionResolution,
   );
-  const invocationRules = params.requireArguments
-    ? params.context.allowlist.filter((entry) => entry.argPattern?.trim())
-    : params.context.allowlist;
+  let invocationRules = params.context.allowlist;
+  if (carrier) {
+    const target = resolveShellPositionalTarget(
+      effectiveArgv,
+      resolvePosixInlineCommand(effectiveArgv),
+      carrier,
+    );
+    invocationRules =
+      target && target !== "unstable" && effectiveArgv[target.argvIndex]?.trim()
+        ? invocationRules.filter((entry) => isCwdBoundHashedArgPattern(entry.argPattern))
+        : [];
+  } else if (params.requireArguments) {
+    invocationRules = invocationRules.filter((entry) => entry.argPattern?.trim());
+  }
   let executableMatch = matchAllowlist(
     invocationRules,
     candidateResolution,
@@ -622,21 +633,6 @@ async function resolveSegmentAllowlistMatch(params: {
     params.context.cwd,
     params.context.shellGrant ? "shell" : "command",
   );
-  if (carrier && executableMatch) {
-    const target = resolveShellPositionalTarget(
-      effectiveArgv,
-      resolvePosixInlineCommand(effectiveArgv),
-      carrier,
-    );
-    if (
-      !target ||
-      target === "unstable" ||
-      !effectiveArgv[target.argvIndex]?.trim() ||
-      !isCwdBoundHashedArgPattern(executableMatch.argPattern)
-    ) {
-      executableMatch = null;
-    }
-  }
   const hasBoundArgPattern =
     typeof executableMatch?.argPattern === "string" && executableMatch.argPattern.trim().length > 0;
   const isBareWildcardMatch = executableMatch?.pattern?.trim() === "*" && !hasBoundArgPattern;

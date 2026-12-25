@@ -186,6 +186,31 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     expect(await inspect("./bash --version")).toBeNull();
   });
 
+  it("checks the launch context of each forwarded child", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    fs.mkdirSync(path.join(cwd, "sub"));
+    fs.symlinkSync("/usr/bin/env", path.join(cwd, "forward"));
+    fs.symlinkSync("/bin/echo", path.join(cwd, "runner"));
+    fs.symlinkSync(process.execPath, path.join(cwd, "sub", "runner"));
+    fs.symlinkSync(process.execPath, path.join(cwd, "command"));
+    const inspect = async (tail: string, prefix = "") => {
+      const result = await evaluate(`/bin/bash -c '${prefix}"$0" "$@"' ${tail}`, {
+        cwd,
+        env: shellEnv(cwd),
+      });
+      return detectInlineEvalInSegments(result.segments);
+    };
+    expect(await inspect("./forward -C sub ./runner -p 42")).toBeTruthy();
+    expect(await inspect("./forward -C sub /usr/bin/env ./runner -p 42")).toBeTruthy();
+    expect(await inspect("./forward PATH=sub runner -p 42")).toBeTruthy();
+    expect(await inspect("./forward command -p 42")).toMatchObject({ flag: "-p" });
+    expect(await inspect("command -p 42", "exec -- ")).toMatchObject({ flag: "-p" });
+    expect(await inspect("command -p echo blue")).toBeNull();
+    expect(await inspect("./forward COLOR=blue runner -p 42")).toBeNull();
+    expect(await inspect("./forward -C sub /bin/echo blue")).toBeNull();
+    expect(await inspect("./forward PATH=sub ./runner blue")).toBeNull();
+  });
+
   it("keeps a positional source builtin separate from a same-name program grant", async () => {
     const cwd = fs.realpathSync(makeExecApprovalsTempDir());
     const pattern = makeExecutable(cwd, "source");
@@ -223,9 +248,17 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
         pattern: fs.realpathSync("/bin/sh"),
         argPattern: buildCwdBoundHashedArgPattern(argv, cwd, process.platform),
       };
-      expect((await evaluate(command, { cwd, env, allowlist: [exact] })).allowlistSatisfied).toBe(
-        true,
+      const regex = { pattern: exact.pattern, argPattern: "^-c" };
+      for (const allowlist of [[exact], [regex, exact], [exact, regex]]) {
+        expect((await evaluate(command, { cwd, env, allowlist })).allowlistSatisfied).toBe(true);
+      }
+      expect((await evaluate(command, { cwd, env, allowlist: [regex] })).allowlistSatisfied).toBe(
+        false,
       );
+      expect(
+        (await evaluate(command + " extra", { cwd, env, allowlist: [regex, exact] }))
+          .allowlistSatisfied,
+      ).toBe(false);
     },
   );
 
