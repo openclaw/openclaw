@@ -3766,7 +3766,6 @@
 ["src/flows/doctor-health-contributions.test.ts","../commands/doctor-gateway-daemon-flow.js","b9cc3dda501c3c54660d74911f9660b4a36f234c69afdc952c851174e7bca40a",1]
 ["src/flows/doctor-health-contributions.test.ts","../commands/doctor-gateway-health.js","72af33bc599c2395d70ba6c53e6cdf5a2a259fb22baf4d3cbb633e7a36e349ac",1]
 ["src/flows/doctor-health-contributions.test.ts","../commands/doctor-heartbeat-task-migration.js","0ea3e3f32b3a8491fb23d7db65405edfdce190afa1a04ab70e50c026fcab8986",1]
-["src/flows/doctor-health-contributions.test.ts","../commands/doctor-memory-search.js","f2f30135fb2adcb6755d52358450f9443cad19569e124492399f030f73186927",1]
 ["src/flows/doctor-health-contributions.test.ts","../commands/doctor-model-catalog-credentials.js","8b1bb344e7e4f835acc48b786b366ec1303cdaef176a0729623228f627ada727",1]
 ["src/flows/doctor-health-contributions.test.ts","../commands/doctor-plugin-manifests.js","aa019fab9ec80c6e5dfa06b6bbf86551ca40e23a12c73f519bb6e983fe035e62",1]
 ["src/flows/doctor-health-contributions.test.ts","../commands/doctor-plugin-model-catalog.js","6a5392d741d3e5bb075048298e0ab9182e622eea3657425594a4d55c6ad3e59c",1]
