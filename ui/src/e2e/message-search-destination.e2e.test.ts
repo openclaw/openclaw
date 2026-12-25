@@ -96,6 +96,79 @@ async function results(page: Page, source: string) {
   return palette.getByRole("option");
 }
 suite.define(() => {
+  it.each(
+    ["sessions", "palette"].flatMap((source) =>
+      ["start", "end"].map((position) => [source, position]),
+    ),
+  )(
+    "centers and marks a search passage from %s near the %s of a long answer",
+    async (source, position) => {
+      const context = await suite.newBrowserContext({
+        viewport,
+        colorScheme: "light",
+        serviceWorkers: "block",
+      });
+      const page = await context.newPage();
+      const paragraphs = Array.from(
+        { length: 100 },
+        (_, i) =>
+          `Paragraph ${i}: The synthetic field trip planning notes continue with a detailed explanation.`,
+      ).join("\n\n");
+      const longAnswer = entry(
+        "long-answer",
+        17,
+        position === "start"
+          ? `Travel budget is the first finding.\n\n${paragraphs}`
+          : `Field trip planning.\n\n${paragraphs}\n\nTravel budget is the last finding.`,
+      );
+      await installMockGateway(page, {
+        sessionKey: key,
+        sessions: [row],
+        historyMessages: [longAnswer],
+        methodResponses: {
+          "sessions.search": { results: [hit(longAnswer)] },
+          "chat.startup": { messages: [longAnswer], sessionId, hasMore: false },
+        },
+      });
+      await page.goto(suite.server.baseUrl + "sessions");
+      const matches = await results(page, source);
+      const match = matches.filter({
+        hasText:
+          position === "start" ? "Travel budget is the first finding" : "Field trip planning",
+      });
+      await match.waitFor();
+      expect(await match.getAttribute("href")).not.toContain("travel%20budget");
+      await match.click();
+      await page.locator('[data-entry-id="long-answer"].chat-bubble--reply-target').waitFor();
+      if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+        await page.screenshot({ path: `.artifacts/search-passage-${source}-${position}.png` });
+      }
+      await expect
+        .poll(() =>
+          page.evaluate(() => {
+            const highlight = CSS.highlights.get("openclaw-chat-found");
+            const range = highlight && Array.from(highlight)[0];
+            const thread = document.querySelector(".chat-pane-cache__pane--active .chat-thread");
+            if (!(range instanceof Range) || !thread) {
+              return false;
+            }
+            const box = range.getBoundingClientRect();
+            const view = thread.getBoundingClientRect();
+            return (
+              range.toString().toLowerCase() === "travel budget" &&
+              box.top >= view.top &&
+              box.bottom <= view.bottom
+            );
+          }),
+        )
+        .toBe(true);
+      if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+        await page.screenshot({
+          path: `.artifacts/search-passage-${source}-${position}-settled.png`,
+        });
+      }
+    },
+  );
   it.each(["dashboard", "apps"])(
     "reveals a loaded reply original without leaving %s",
     async (face) => {

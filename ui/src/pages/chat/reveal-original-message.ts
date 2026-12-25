@@ -1,6 +1,7 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { t } from "../../i18n/index.ts";
 import { prepareChatMessageRender } from "../../lib/chat/message-display.ts";
+import { takeMessageSearchPassage } from "../../lib/sessions/message-search-passage.ts";
 import { scopedAgentIdForSession } from "../../lib/sessions/navigation.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { requestOlderChatHistoryPage } from "./chat-history-request.ts";
@@ -9,6 +10,7 @@ import { createSidebarFullMessageLoader } from "./chat-pane-sidebar-layout.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { buildMessageItems, persistedMessageEntryId } from "./chat-thread-items.ts";
 import { isKeyedAssistantStreamFallbackMessage } from "./chat-thread-run-identity.ts";
+import { compileTranscriptSearch } from "./chat-transcript-query.ts";
 import { getTranscriptState } from "./components/chat-thread-interactions.ts";
 
 function selectedSearchKeys(
@@ -197,8 +199,13 @@ export async function revealOriginalMessage(
       }
       return;
     }
+    const query = route && takeMessageSearchPassage(route.href);
+    const passage = query ? compileTranscriptSearch(query).highlightMatcher : undefined;
+    const targetKey = firstKey ?? (passage ? items[0]?.key : undefined);
     if (
-      !pane.transcript.revealMessage(firstKey ? { messageKey: firstKey, matchedKeys } : messageId)
+      !pane.transcript.revealMessage(
+        targetKey ? { messageKey: targetKey, matchedKeys, passage } : messageId,
+      )
     ) {
       state.lastError = t("chat.messages.originalUnavailable");
     }

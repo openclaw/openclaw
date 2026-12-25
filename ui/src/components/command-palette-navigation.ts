@@ -7,6 +7,7 @@ import {
   type RouteId,
 } from "../app-route-paths.ts";
 import { messageSearchDestination } from "../lib/sessions/message-search-destination.ts";
+import { rememberMessageSearchPassage } from "../lib/sessions/message-search-passage.ts";
 import type { CommandPaletteItem } from "./command-palette-catalog-search.ts";
 import { SESSION_ACTION_PREFIX } from "./command-palette-session-search.ts";
 import type { CommandPaletteState } from "./command-palette-state.ts";
@@ -64,6 +65,9 @@ export function selectItem(item: CommandPaletteItem, props: CommandPaletteProps)
   }
   const page = pageDestination(item, props);
   if (page) {
+    if (item.messageHit) {
+      rememberMessageSearchPassage(page.href, props.searchQuery);
+    }
     if (page.options) {
       props.onNavigate?.(page.routeId, page.options);
     } else {
