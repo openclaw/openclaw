@@ -1914,7 +1914,7 @@ describe("talk realtime gateway relay", () => {
       expect(sent).toEqual([{ result: "Checking" }, { result: last }]);
     });
 
-    it.each(["refused", "lost on reconnect"] as const)(
+    it.each(["refused", "lost on reconnect", "failed by the service"] as const)(
       "keeps an unheard reply in the final answer (%s)",
       async (mode) => {
         const fixture = await createSteered("forced");
@@ -1933,6 +1933,8 @@ describe("talk realtime gateway relay", () => {
         if (mode === "lost on reconnect") {
           fixture.loseSpeech();
           fixture.request?.onReady?.();
+        } else if (mode === "failed by the service") {
+          fixture.request?.onResponseDone?.({ status: "failed", message: "Speech failed" });
         }
         await fixture.finishSpeaking();
         expect(fixture.sendUserMessage).toHaveBeenLastCalledWith(

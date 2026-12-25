@@ -323,6 +323,9 @@ export class TalkRealtimeRelayOutputOwnership {
               }
               return;
             }
+            if (outcome.status === "failed" || outcome.status === "incomplete") {
+              this.speechLost?.();
+            }
             request.onResponseDone?.(outcome);
           },
           runAgentConsult,
