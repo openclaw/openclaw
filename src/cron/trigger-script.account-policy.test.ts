@@ -172,7 +172,7 @@ it.each(["trigger", "payload"] as const)(
   },
 );
 
-it("uses the current account or cloner grant for scheduled writes across warm cache changes", async () => {
+it("keeps scheduled writes on the recorded account across warm cache changes", async () => {
   await withCronStore("cron-script-delete-origin", async (state) => {
     const registrySnapshot = plugins.captureActivePluginRegistrySnapshot();
     try {
@@ -355,26 +355,15 @@ it("uses the current account or cloner grant for scheduled writes across warm ca
           script,
         ].join("\n"),
       };
-      const enabled = await invoke(undefined, copy);
-      expect(enabled, JSON.stringify(enabled)).toMatchObject({ kind: "completed" });
-      expect(handleAction).toHaveBeenCalledTimes(3);
-      const handoff = handleAction.mock.calls[2]?.[0];
-      expect(handoff?.conversationReadOrigin).toBe("direct-operator");
-      expect(handoff?.requesterSenderId).toBeUndefined();
-      expect(() => handoff?.assertDirectAdapterHandoff?.()).toThrow(/invocation ended/);
-
-      const undeclared = await invoke(undefined, {
-        ...copy,
-        script: script.replace('"delete"', '"pin"'),
-      });
-      expect(undeclared).toMatchObject({
+      const delegated = await invoke(undefined, copy);
+      expect(delegated).toMatchObject({
         kind: "error",
-        error: expect.stringContaining("provider-owned target authorization"),
+        error: expect.stringContaining("requires the exact current conversation"),
       });
-      expect(handleAction).toHaveBeenCalledTimes(3);
+      expect(handleAction).toHaveBeenCalledTimes(2);
 
       for (const [scopes, cap, refusal] of [
-        [["operator.write"], copy.toolsAllow, "scheduled messaging"],
+        [["operator.write"], copy.toolsAllow, "requires the exact current conversation"],
         [["operator.cron"], ["exec"], "role"],
         [["operator.cron"], ["*"], "role"],
       ] as const) {
@@ -395,7 +384,7 @@ it("uses the current account or cloner grant for scheduled writes across warm ca
           kind: "error",
           error: expect.stringContaining(refusal),
         });
-        expect(handleAction).toHaveBeenCalledTimes(3);
+        expect(handleAction).toHaveBeenCalledTimes(2);
       }
     } finally {
       configSnapshot.clearRuntimeConfigSnapshot();

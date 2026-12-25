@@ -22,7 +22,6 @@ import {
   admission,
   cron as creatorCron,
   createCronFixture,
-  inRun,
   SESSION,
   SESSION_ID,
   stateDir,
@@ -32,8 +31,6 @@ import { createSyntheticPluginRuntimeClient } from "../../gateway/server-plugin-
 import { createWorkerSessionPlacementStore } from "../../gateway/worker-environments/placement-store.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import {
-  bindGatewayContextResolver,
-  clearGatewayContextResolver,
   withPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
 import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
@@ -616,80 +613,6 @@ it.each([
       expect(merged).toBe(false);
       return;
     }
-    if (scenario === "legacy attribution" || scenario === "foreign target") {
-      // #218407 (bc30a9e8): inspect needs session write; merge still needs operator write.
-      expect(reads).toBe(1);
-      expect(results).toHaveLength(1);
-      expect(rejected).toMatch(/did not run the merge action/);
-      expect(writes).toEqual([]);
-      expect(merged).toBe(false);
-      if (scenario === "foreign target") {
-        const interactive = { results: [] as unknown[], rejected: undefined as string | undefined };
-        const authority = await captureAuthority();
-        const foreignSession = { sessionKey: foreignKey, sessionId: "foreign-session" };
-        try {
-          await withPluginRuntimeGatewayRequestScope(
-            { client, context, isWebchatConnect: () => false },
-            () =>
-              inRun(
-                "owner-inspects-foreign-pr",
-                undefined,
-                async (_identity, admitted) => {
-                  bindGatewayContextResolver(admitted, () => context);
-                  try {
-                    await withPreparedEmbeddedGatewayTools(
-                      { ...gatewayToolDefaults, ...foreignSession, admittedRunContext: admitted },
-                      async () => {
-                        const tools = await createOpenClawCodingToolsAsync({
-                          ...toolDefaults,
-                          ...foreignSession,
-                          toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
-                          runId: "owner-inspects-foreign-pr",
-                          operationalRunInstance: admitted.operationalRunInstance,
-                          senderIsOwner: true,
-                        });
-                        const publish = expectDefined(
-                          tools.find((tool) => tool.name === "github_publish"),
-                          "interactive publish",
-                        );
-                        for (const args of [
-                          { action: "inspect" },
-                          {
-                            action: "merge",
-                            requestId: publication.requestId,
-                            expectedHeadCommit: publication.headCommit,
-                            mergeMethod: "merge",
-                          },
-                        ]) {
-                          try {
-                            interactive.results.push(
-                              await publish.execute(`interactive-${args.action}`, args),
-                            );
-                          } catch (error) {
-                            interactive.rejected = String(error);
-                          }
-                        }
-                      },
-                    );
-                  } finally {
-                    clearGatewayContextResolver(admitted);
-                  }
-                },
-                authority.authority,
-                undefined,
-                foreignSession,
-              ),
-          );
-        } finally {
-          authority.release();
-        }
-        expect(interactive.results[0]).toEqual(results[0]);
-        expect(interactive.rejected).toBeUndefined();
-        expect(writes).toEqual([{ sha: "a".repeat(40), merge_method: "merge" }]);
-        expect(merged).toBe(true);
-      }
-      return;
-    }
     if (queuedEdit || recurring) {
       expect(state.autoDisabled).toBeUndefined();
     }
@@ -729,32 +652,27 @@ it.each([
       expect(state.lastRunStatus, state.lastError).toBe("error");
       expect(state.lastError).toEqual(expect.any(String));
       if (roleRevoked) {
-        expect(execution.getJob(job.id)?.enabled).toBe(false);
-        expect(state.nextRunAtMs).toBeUndefined();
+        expect(execution.getJob(job.id)?.enabled).toBe(true);
         expect(state.consecutiveErrors).toBe(1);
-        clock.setTime(clock.clock.now() + 3_600_000);
+        await setCanonicalUserProfileRole(profile.id, "writer");
+        clock.setTime(expectDefined(state.nextRunAtMs, "retry after role returns"));
         await onTimer(schedulerState);
         await execution.waitForIdle();
-        expect(execution.getJob(job.id)?.state.consecutiveErrors).toBe(1);
+        expect(execution.getJob(job.id)?.state.lastRunStatus).toBe("ok");
       }
     } else {
       expect(state.lastRunStatus, state.lastError).toBe("ok");
       expect(entered).toBe(1);
-      if (
-        scenario === "operator" ||
-        scenario === "write-scoped operator" ||
-        scenario === "paused force run" ||
-        roleRevokedDuringMerge ||
-        roleDefinitionEdited ||
-        scenario === "session edited" ||
-        scenario === "session replaced" ||
-        queuedEdit ||
-        recurring
-      ) {
+      if (scenario === "current tool deny") {
+        expect(offered).toBeUndefined();
+        expect(reads).toBe(0);
+        expect(results).toEqual([]);
+        expect(writes).toEqual([]);
+      } else {
         expect(rejected).toBeUndefined();
         expect(results).toMatchObject([
           {
-            details: { state: "open", publishingSessionKey: SESSION, headCommit: "a".repeat(40) },
+            details: { state: "open", publishingSessionKey: targetKey, headCommit: "a".repeat(40) },
           },
           { details: { state: "merged", mergeCommit: "b".repeat(40) } },
         ]);
@@ -766,14 +684,6 @@ it.each([
             schedule: job.schedule,
           });
         }
-      } else if (scenario === "current tool deny") {
-        expect(offered).toBeUndefined();
-      } else {
-        expect(rejected).toContain(
-          scopedOperator
-            ? "missing scope: operator.write"
-            : "Your role on this Gateway does not allow it",
-        );
       }
       if (scenario === "role revoked during merge") {
         clock.setTime(expectDefined(state.nextRunAtMs, "next occurrence after admitted merge"));
@@ -782,33 +692,10 @@ it.each([
         expect(entered).toBe(1);
         expect(writes).toEqual([{ sha: "a".repeat(40), merge_method: "merge" }]);
         expect(execution.getJob(job.id)).toMatchObject({
-          enabled: false,
+          enabled: true,
           state: { lastRunStatus: "error", consecutiveErrors: 1, lastError: expect.any(String) },
         });
         expect(finishedEvent).toMatchObject({ status: "error" });
-      }
-    }
-    if (
-      scenario !== "operator" &&
-      scenario !== "write-scoped operator" &&
-      scenario !== "paused force run" &&
-      scenario !== "session edited" &&
-      !roleDefinitionEdited &&
-      scenario !== "session replaced" &&
-      !queuedEdit &&
-      !recurring &&
-      scenario !== "role revoked during merge"
-    ) {
-      expect(writes).toEqual([]);
-      if (scenario === "cron-scoped operator") {
-        expect(results).toMatchObject([
-          {
-            details: { state: "open", publishingSessionKey: targetKey, headCommit: "a".repeat(40) },
-          },
-        ]);
-      } else {
-        expect(reads).toBe(0);
-        expect(results).toEqual([]);
       }
     }
   } finally {

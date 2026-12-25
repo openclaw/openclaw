@@ -614,6 +614,7 @@ export function enqueueSessionEventForHost(
       createIfMissing: options.createIfMissing,
       assertAcceptanceCurrent: assertOwnerCurrent,
       recoveringScriptWake: recovery ? true : undefined,
+      scheduledRun: options.scheduledAutomation !== undefined,
       recoveryGrant: recovery?.origin.gatewayAccessGrant,
     });
     leaseTarget = target;

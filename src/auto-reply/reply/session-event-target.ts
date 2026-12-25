@@ -497,6 +497,7 @@ export async function prepareSessionEventTargetForHost(
     createIfMissing?: true;
     assertAcceptanceCurrent?: () => void;
     recoveringScriptWake?: true;
+    scheduledRun?: boolean;
     recoveryGrant?: import("../../plugins/gateway-access-policy.types.js").GatewayAccessGrantRef;
   } = {},
 ) {
@@ -603,6 +604,9 @@ export async function prepareSessionEventTargetForHost(
         requester,
         options.recoveryGrant,
       ).catch((error: unknown) => {
+        if (options.scheduledRun && error instanceof GatewayOperatorAccessUnavailableError) {
+          throw error;
+        }
         if (options.recoveringScriptWake) {
           if (error instanceof GatewayOperatorAccessUnavailableError) {
             throw error;
