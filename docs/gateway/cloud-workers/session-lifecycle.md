@@ -116,10 +116,10 @@ Cloud-only changes are applied and local-only changes stay in place. When both s
 Run the commands from the notice in Bash or zsh (Git Bash on Windows):
 
 - `git show <ref>:<path>` inspects the cloud version. If the path does not exist, the cloud result deleted it; verify, then remove the local path manually.
-- `git checkout <ref> -- <path>` takes the cloud version. If a file or directory obstructs checkout, move or remove it and retry.
+- `git checkout <ref> -- <path>` takes the cloud version. Changes made to that file since the conflict are lost. If a file or directory obstructs checkout, move or remove it and retry.
 - If the ref itself is gone, the notice is stale. Do not change the local path.
 
-A later clean result clears the notice and retires the old ref.
+After a later message, the cloud version is kept for at least 30 more days.
 
 While a result is still reconciling, a follow-up message is queued and starts automatically; do not resend it. If reconciliation fails, the transcript and placement report the error and the queued input stays available. After a restart, recovery preserves pending results before cleaning up dead environments. Archived sessions can finish retained result recovery without becoming active again.
 
