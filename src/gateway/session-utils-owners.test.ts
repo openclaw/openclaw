@@ -360,6 +360,41 @@ it("serializes an owner-only row without participant metadata", async () => {
   expect(wire).not.toContain('"participantCount":');
 });
 
+it("names a channel creator and matches their own participant only for people who can see the chat", async () => {
+  const remote = (pluginId: string, id: string) => ({
+    identity: { type: "remote", pluginId, domain: "team", idKind: "user-id", id } as const,
+  });
+  const creator = { type: "human", source: "channel", id: "U1001", label: "Tester" } as const;
+  const sender = remote("slack", "u1001");
+  const query = queryFor("/synthetic/channel-creator", {
+    "agent:main:sender": session("sender", 2, {
+      createdActor: creator,
+      participants: [sender, remote("slack", "u1002")],
+      visibility: "draft",
+    }),
+    "agent:main:ambiguous": session("ambiguous", 1, {
+      createdActor: creator,
+      participants: [sender, remote("other-chat", "u1001")],
+      visibility: "draft",
+    }),
+  });
+
+  const result = await listSessionFixture(query);
+  expect(findRow(result, ":sender")?.createdActor).toEqual({
+    type: "human",
+    id: "U1001",
+    label: "Tester",
+    ...sender,
+  });
+  expect(findRow(result, ":ambiguous")?.createdActor).toMatchObject({
+    label: "Tester",
+    identity: { type: "legacy" },
+  });
+
+  const hidden = await listSessionFixture({ ...query, entryFilter: entryFilterFor("profile-ada") });
+  expect(JSON.stringify(hidden)).not.toContain("Tester");
+});
+
 it("deduplicates participants in order, excludes the owner, and filters sessions involving the viewer", async () => {
   const store: Record<string, SessionEntry> = {
     "agent:main:owned": ownedSession("session-owned", 3, "profile-ada", {

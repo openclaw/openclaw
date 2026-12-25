@@ -131,12 +131,7 @@ export function projectSessionRowProfiles(input: {
     key === ownerKey ? [] : [participant],
   );
   return {
-    createdActor: projectSessionActor(
-      resolveSessionCreatorActor(entry?.createdActor),
-      userProfileIdentityById,
-      cfg,
-      Boolean(sessionCreatorProfileId(entry?.createdActor)),
-    ),
+    createdActor: projectSessionCreator(entry, participants, userProfileIdentityById, cfg),
     owner,
     participants: participants.length
       ? participants.slice(0, SESSION_PARTICIPANT_LIMIT)
@@ -146,6 +141,36 @@ export function projectSessionRowProfiles(input: {
       : undefined,
     participantCount: participants.length || undefined,
     archivedBy: projectSessionActor(entry?.archivedBy, userProfileIdentityById, cfg),
+  };
+}
+
+function projectSessionCreator(
+  entry: SessionEntry | undefined,
+  participants: readonly SessionParticipant[],
+  profiles: Map<string, SessionActorProfileIdentity | undefined>,
+  cfg: OpenClawConfig,
+): SessionCreatedActor | undefined {
+  const creator = resolveSessionCreatorActor(entry?.createdActor);
+  const projected = projectSessionActor(
+    creator,
+    profiles,
+    cfg,
+    Boolean(sessionCreatorProfileId(creator)),
+  );
+  if (!projected?.id || creator?.type !== "human" || creator.source !== "channel") {
+    return projected;
+  }
+  const label = normalizeOptionalString(creator.label);
+  const creatorId = projected.id.toLowerCase();
+  const [sender, ...others] = participants.filter(
+    ({ identity }) =>
+      (identity.type === "remote" || identity.type === "observation") &&
+      identity.id.toLowerCase() === creatorId,
+  );
+  return {
+    ...projected,
+    ...(label ? { label } : {}),
+    ...(sender && others.length === 0 ? { identity: sender.identity } : {}),
   };
 }
 
