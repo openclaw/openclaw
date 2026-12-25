@@ -627,7 +627,9 @@ function ProviderListItem(props: {
   );
 }
 
-export function ProviderRow(props: ProviderRowProps & { revealOrder?: boolean }) {
+export function ProviderRow(
+  props: ProviderRowProps & { revealOrder?: boolean; manageRequest?: { id: string } },
+) {
   let summary: HTMLButtonElement | undefined;
   const card = () => props.card;
   const message = () => props.messages[`key:${card().id}`] ?? props.messages[card().id];
@@ -660,8 +662,9 @@ export function ProviderRow(props: ProviderRowProps & { revealOrder?: boolean })
     (hasProviderUsageDetails(card().usage) || (accountScoped() && card().usage?.plan))
       ? card().usage
       : undefined;
+  const managed = createMemo(() => props.manageRequest);
   const [expanded, setExpanded] = createSignal<boolean | undefined>(
-    (previous) => props.revealOrder || previous,
+    (previous) => props.revealOrder || Boolean(managed()) || previous,
   );
   const startsOpen = () =>
     keyEditorOpen(props) ||

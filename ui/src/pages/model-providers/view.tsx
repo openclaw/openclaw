@@ -177,6 +177,7 @@ function renderProviderNoticeRow(text: string, detail?: string) {
 }
 
 export function ModelProviders(props: ModelProvidersViewProps) {
+  const [manageRequest, setManageRequest] = createSignal<{ id: string }>();
   const connected = createMemo(() => {
     const ids = new Map<string, string>();
     for (const card of props.cards) {
@@ -267,6 +268,7 @@ export function ModelProviders(props: ModelProvidersViewProps) {
         onManage={(providerId) => {
           const match = connected().get(normalizeProviderId(providerId));
           if (match) {
+            setManageRequest({ id: match });
             props.onManageProvider(match);
           }
         }}
@@ -297,7 +299,7 @@ export function ModelProviders(props: ModelProvidersViewProps) {
         }
       >
         <div id={MODEL_SETTINGS_TARGET_IDS.providers}>
-          <ProviderAccess {...props} />
+          <ProviderAccess {...props} manageRequest={manageRequest()} />
         </div>
       </Show>
       {props.renderCatalog ? undefined : props.installedAgents}
@@ -344,10 +346,14 @@ export function ModelProviders(props: ModelProvidersViewProps) {
   );
 }
 
-function ProviderAccess(props: ModelProvidersViewProps) {
+function ProviderAccess(props: ModelProvidersViewProps & { manageRequest?: { id: string } }) {
   const targetId = createSettingsTargetId();
   const routeQuery = createMemo(() => props.providerQuery ?? "");
-  const [search, setSearch] = createSignal(() => routeQuery());
+  const request = createMemo(() => props.manageRequest);
+  const [search, setSearch] = createSignal(() => {
+    request();
+    return routeQuery();
+  });
   const query = () => search().trim().toLocaleLowerCase().normalize("NFC");
   const matchingCards = createMemo(() =>
     props.cards.filter((card) =>
@@ -438,6 +444,7 @@ function ProviderAccess(props: ModelProvidersViewProps) {
                   <ProviderRow
                     {...props}
                     card={card()}
+                    manageRequest={request()?.id === card().id ? request() : undefined}
                     revealOrder={targetId() === `modelProviders.profileOrder.${card().id}`}
                   />
                 )}

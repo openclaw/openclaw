@@ -134,7 +134,19 @@ it("opens Manage, not Connect, for a connected provider in the Settings catalog"
   )!;
   expect(text(manage)).toBe("Manage");
   expect(manage.getAttribute("aria-label")).toBe("Manage: OpenAI");
+  const summary = container.querySelector<HTMLButtonElement>(
+    '[data-provider-id="openai"] .provider-row__summary',
+  )!;
   manage.click();
+  flush();
+  expect(summary.getAttribute("aria-expanded")).toBe("true");
+  summary.click();
+  flush();
+  expect(summary.getAttribute("aria-expanded")).toBe("false");
+  manage.click();
+  flush();
+  expect(summary.getAttribute("aria-expanded")).toBe("true");
+  expect(onManageProvider).toHaveBeenCalledTimes(2);
   expect(onManageProvider).toHaveBeenCalledWith("openai");
   expect(onCatalogConnect).not.toHaveBeenCalled();
 });

@@ -297,7 +297,7 @@ async function measure(
       return;
     }
     const form = page.getByRole("dialog", { name: "Add provider", exact: true });
-    await form.getByRole("textbox", { name: "API key", exact: true }).waitFor();
+    await form.getByLabel("API key", { exact: true }).waitFor();
     await form.getByRole("heading", { name: "Anthropic", exact: true }).waitFor();
     click.destination = "Anthropic API key form";
     if (order !== "held-click") {
