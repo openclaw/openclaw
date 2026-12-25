@@ -13,6 +13,7 @@ import { readHotSessionTranscriptSnapshot } from "./session-cold-storage-state.j
 import { projectTranscriptPayloadNavigationSql } from "./session-model-context-projection.js";
 import { transcriptEventReadBytesSql } from "./session-transcript-read-bytes.js";
 import { transcriptEventJsonSql, transcriptEventNavigationSql } from "./transcript-payload.js";
+import { relinkSelectedTranscriptEntry } from "./transcript-tree.js";
 
 export const SESSION_MESSAGE_CUT_MAX_BYTES = 8 * 1024 * 1024;
 
@@ -99,8 +100,11 @@ export function readSessionMessageCut(
             yield event;
           } else {
             const original = read(seq);
-            yield originalSeq === undefined && isRecord(original) && isRecord(event)
-              ? { ...original, parentId: event.parentId }
+            yield originalSeq === undefined &&
+            isRecord(original) &&
+            isRecord(event) &&
+            (event.parentId === null || typeof event.parentId === "string")
+              ? relinkSelectedTranscriptEntry(original, event.parentId)
               : original;
           }
         }

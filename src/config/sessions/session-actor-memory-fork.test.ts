@@ -62,7 +62,7 @@ const transcript = [
   message("a2", "u2", 4, { role: "assistant", content: "Second answer", stopReason: "stop" }),
 ];
 
-async function fixture(entry: Partial<SessionEntry> = {}) {
+async function fixture(entry: Partial<SessionEntry> = {}, events: readonly unknown[] = transcript) {
   const owner = createMemorySessionActorOwner({ agentId: "main", path: storePath });
   owners.push(owner);
   const acquire = (sessionKey = parentKey) =>
@@ -76,7 +76,7 @@ async function fixture(entry: Partial<SessionEntry> = {}) {
       incognito: true,
       ...entry,
     },
-    transcriptEvents: transcript,
+    transcriptEvents: events,
   });
   const child = await acquire(childKey);
   const forkInput = {
@@ -275,6 +275,39 @@ describe("memory actor fork and cut", () => {
     expect(
       (await readMemory(storage(parent), "session.parentFork.source", {}))?.branchEntries,
     ).toHaveLength(4);
+  });
+
+  it.each([
+    { stored: "in order", order: [0, 1, 2] },
+    { stored: "reply before question", order: [0, 2, 1] },
+  ])("keeps side entries in a child fork when stored $stored", async ({ order }) => {
+    const side = (id: string, parentId: string, second: number, body: object) => ({
+      ...message(id, parentId, second, body),
+      appendMode: "side",
+    });
+    const rewritten = [
+      side("a1b", "u1", 5, { role: "assistant", content: "Rewritten answer", stopReason: "stop" }),
+      side("u2b", "a1b", 6, { role: "user", content: "Second question" }),
+      side("a2b", "u2b", 7, { role: "assistant", content: "Second answer", stopReason: "stop" }),
+    ];
+    const { child, forkInput } = await fixture({}, [
+      ...transcript,
+      ...order.map((index) => rewritten[index]),
+      {
+        type: "leaf",
+        id: "rewritten-leaf",
+        parentId: "a2",
+        timestamp: "2026-01-01T00:00:08.000Z",
+        targetId: "a2b",
+      },
+      message("u3", "a2b", 9, { role: "user", content: "Third question" }),
+    ]);
+
+    await commitMemory(storage(child), "session.parentFork.commit", forkInput);
+
+    expect(
+      (await readMemory(storage(child), "session.parentFork.source", {}))?.branchEntries,
+    ).toMatchObject(["u1", "a1b", "u2b", "a2b", "u3"].map((id) => ({ id })));
   });
 
   it("does not publish a child when authority refuses the source copy", async () => {

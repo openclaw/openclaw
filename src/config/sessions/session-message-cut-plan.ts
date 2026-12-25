@@ -17,6 +17,7 @@ import type {
 import { createSessionTranscriptHeader } from "./transcript-header.js";
 import {
   isSessionTranscriptLeafControl,
+  relinkSelectedTranscriptEntry,
   scanSessionTranscriptTree,
   selectSessionTranscriptTreePathNodes,
   selectSessionTranscriptTreeTipNodes,
@@ -437,13 +438,8 @@ function resolveForkPrefix(
   const prefix: TranscriptEvent[] = [];
   for (const node of activePath.slice(0, targetIndex)) {
     const entry = asRecord(node.entry);
-    // Spread (not Object.assign) so a parsed own `__proto__` key stays an inert
-    // data property instead of rebinding the copy's prototype.
-    prefix.push(
-      entry && entry.parentId !== node.parentId
-        ? { ...entry, parentId: node.parentId }
-        : node.entry,
-    );
+    // Relink by spread so the source row and its own data properties stay intact.
+    prefix.push(entry ? relinkSelectedTranscriptEntry(entry, node.parentId) : node.entry);
   }
   return {
     status: "cut",

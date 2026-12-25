@@ -14,6 +14,7 @@ import {
 import { readHotSessionTranscriptSnapshot } from "./session-cold-storage-state.js";
 import { isIndexedSessionEntry } from "./session-entry-codec.js";
 import { transcriptEventJsonSql } from "./transcript-payload.js";
+import { relinkSelectedTranscriptEntry } from "./transcript-tree.js";
 
 // Enumerable symbols survive the resolver's shallow normalization copies, but
 // never enter transcript JSON. IDs cannot carry provenance: duplicates are legal.
@@ -167,10 +168,12 @@ export function hydrateSqliteParentForkEvent(
   if (!row || !isRecord(row.event)) {
     throw new Error("Parent fork source row disappeared inside its transaction");
   }
-  const event = { ...row.event };
-  if (Object.hasOwn(planned, "parentId")) {
-    event.parentId = planned.parentId;
-  }
+  const { parentId } = planned;
+  const event = {
+    ...(parentId === null || typeof parentId === "string"
+      ? relinkSelectedTranscriptEntry(row.event, parentId)
+      : row.event),
+  };
   if (Object.hasOwn(planned, "firstKeptEntryId")) {
     event.firstKeptEntryId = planned.firstKeptEntryId;
   }
