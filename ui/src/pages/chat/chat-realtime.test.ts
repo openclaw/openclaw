@@ -15,6 +15,7 @@ import {
   stopChatRealtimeTalk,
   type ChatRealtimeState,
 } from "./chat-realtime.ts";
+import { RealtimeTalkConversation } from "./components/chat-realtime-row.ts";
 import { RealtimeTalkSelectedMicrophoneError } from "./talk/capture.ts";
 import { RealtimeTalkSession } from "./talk/session.ts";
 import { submitRealtimeTalkConsult, type RealtimeTalkCallbacks } from "./talk/shared.ts";
@@ -860,6 +861,21 @@ it("retires callback ownership before stopping a session", async () => {
     realtimeTalkStatus: "idle",
     realtimeTalkDetail: null,
   });
+});
+
+it("primes gesture audio but starts capture only once the live caption row is ready", async () => {
+  vi.spyOn(RealtimeTalkConversation, "preload").mockRejectedValueOnce(new Error("Captions failed"));
+  const starting = state.toggleRealtimeTalk();
+  expect(prepareSpy).toHaveBeenCalledOnce();
+  await starting;
+  expect(startSpy).not.toHaveBeenCalled();
+  expect(read()).toMatchObject({
+    realtimeTalkStatus: "error",
+    realtimeTalkDetail: "Captions failed",
+    realtimeTalkActive: false,
+  });
+  await state.toggleRealtimeTalk();
+  expect(startSpy).toHaveBeenCalledOnce();
 });
 
 it.each(["stop", "route", "disconnect", "superseded", "replacement"] as const)(

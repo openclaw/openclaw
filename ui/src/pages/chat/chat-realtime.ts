@@ -7,6 +7,7 @@ import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { GatewaySpeechPlayback } from "../../lib/speech-playback.ts";
+import { RealtimeTalkConversation } from "./components/chat-realtime-row.ts";
 import { adoptStartedChatRun } from "./run-lifecycle.ts";
 import { prepareTalkChimes } from "./talk/chimes-gesture.ts";
 import {
@@ -278,6 +279,8 @@ export function attachChatRealtimePageActions(
         voiceChange ? undefined : maxSpeechTextLength(),
         retryControlUiImport(() => import("./talk/chat-actions-runtime.ts")),
         closed,
+        // Resolve the live row before capture so the first words never show a loading placeholder.
+        RealtimeTalkConversation.preload(),
       ]);
       if (
         state.realtimeTalk.snapshot.realtimeTalkPlayback !== playback ||
