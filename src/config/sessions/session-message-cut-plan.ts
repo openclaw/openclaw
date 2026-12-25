@@ -52,7 +52,6 @@ export type SessionMessageCutInPlacePlan =
   | {
       status: "prepared";
       leafEvent: TranscriptEvent;
-      leafTargetId: string | null;
       result: Extract<SessionMessageCutResult, { status: "created" }>;
     };
 
@@ -263,7 +262,6 @@ export function planInPlaceSessionMessageCut(
   }
   return {
     status: "prepared",
-    leafTargetId: repointTargetId,
     leafEvent: {
       type: "leaf",
       id: reader.allocateEventId(),

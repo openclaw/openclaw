@@ -752,7 +752,9 @@ const startupEnglish = {
       addFallback: {},
     },
     toolCatalog: {},
-    skillsPanel: {},
+    skillsPanel: {
+      learnedAlwaysOn: "Learned skill — archive in Workshop to hide",
+    },
     channels: {},
     cronPanel: {},
     files: {},
