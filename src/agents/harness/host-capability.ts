@@ -635,12 +635,12 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     ...bindBoundedSeed(attempt, assertActive, withCaller, lifetime.signal, media),
     findAcpRequest: async (requestId?: string, signal?: AbortSignal) => {
       assertActive();
-      const { agentId, sessionId, sessionKey } = attempt;
+      const { agentId, sessionId } = attempt;
       if (!sessionId) {
         throw new Error("ACP request lookup requires a session");
       }
       const storePath = resolveSessionStorePathCore(config?.session?.store, { agentId });
-      const scope = { agentId, sessionId, sessionKey, storePath };
+      const scope = { agentId, sessionId, sessionKey: attempt.sessionKey, storePath };
       const match = { kind: "acp-request", requestId } as const;
       return (await findTranscriptEvent(scope, match, signal))?.event;
     },
