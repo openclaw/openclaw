@@ -191,11 +191,15 @@ export function createGatewayComputerService(options: {
       log.warn(error.message);
     }
   };
-  const checkRuntimeConsent = async (runtime: HostRuntime) => {
+  const checkRuntimeConsent = async (runtime: HostRuntime, waitForCleanup = true) => {
     try {
       await requireConsent(runtime.consentCurrent);
     } catch (error) {
-      await retireForShutdown(runtime);
+      if (waitForCleanup) {
+        await retireForShutdown(runtime);
+      } else {
+        retireInBackground(runtime);
+      }
       throw error;
     }
   };
@@ -371,7 +375,7 @@ export function createGatewayComputerService(options: {
         const runtime = probe ? await prepare() : current;
         if (runtime) {
           if (runtime.consentCurrent && runtime.computerUse) {
-            await checkRuntimeConsent(runtime);
+            await checkRuntimeConsent(runtime, probe);
           }
           assertRuntime(runtime);
           if (runtime.computerUse) {

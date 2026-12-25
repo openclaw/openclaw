@@ -1,7 +1,11 @@
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { loadPairedComputerUseAvailabilityForSurface } from "../../agents/computer-use-node-capabilities.js";
+import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
+import { createContext } from "../server-plugin-in-process-dispatch.test-support.js";
 import * as consent from "./computer-consent.js";
 import { startComputerHostProcess, type ComputerHostProcess } from "./computer-process.js";
 import { ComputerHostFinalizationError } from "./computer-protocol.js";
@@ -461,6 +465,101 @@ describe("Gateway computer service", () => {
       f.calls({ snapshot: 1 });
     }
   });
+
+  it("joins revoked active input and execution close to the same cleanup", async () => {
+    selectInteractive();
+    const read = vi.fn(async () => true);
+    using capture = vi.spyOn(consent, "captureComputerConsent").mockResolvedValue(read);
+    await f.service.status();
+    await f.invoke();
+    expect(capture).toHaveBeenCalledOnce();
+    const cleanup = f.holdCleanup();
+    read.mockResolvedValue(false);
+    const action = f.service.invoke(f.click("revoked"));
+    const observed = observeSettlement(action);
+    await vi.waitFor(() => expect(f.physicalClose).toHaveBeenCalledOnce());
+    const close = f.service.invoke(f.closeRequest());
+    await expectCleanupHeld(cleanup, close, () => {
+      expect(observed.settled).not.toHaveBeenCalled();
+      f.calls({ act: 0, close: 1 });
+    });
+    await expect(action).rejects.toThrow("confirm access");
+    f.calls({ act: 0, close: 1 });
+  });
+
+  it.each(["revoked", "unreadable", "failed close", "shutdown"])(
+    "returns passive tool availability before interactive cleanup: %s",
+    async (mode) => {
+      selectInteractive();
+      const read = vi.fn(async () => true);
+      using capture = vi.spyOn(consent, "captureComputerConsent").mockResolvedValue(read);
+      await f.service.status();
+      expect(capture).toHaveBeenCalledOnce();
+      const context = createContext();
+      context.gatewayComputerService = f.service;
+      const prepare = (modelHasVision: boolean) =>
+        withGatewayToolCallerIdentity(
+          {
+            agentId: "main",
+            sessionKey: "agent:main:discovery",
+            gatewayContextResolver: () => context,
+          },
+          () =>
+            loadPairedComputerUseAvailabilityForSurface({ computerAllowed: true, modelHasVision }),
+        );
+      expect((await prepare(true))?.prepared?.gateway?.available).toBe(true);
+      const cleanup = createDeferredCore();
+      const entered = createDeferredCore();
+      const close = vi.mocked(f.children[0]!.close).mockImplementationOnce(async () => {
+        entered.resolve();
+        await cleanup.promise;
+        if (mode === "failed close") {
+          throw new Error("fixture shutdown failed");
+        }
+      });
+      if (mode === "unreadable") {
+        read.mockRejectedValueOnce(new Error("unreadable"));
+      } else {
+        read.mockResolvedValueOnce(false);
+      }
+      expect(await prepare(false)).toBeUndefined();
+      expect(close).not.toHaveBeenCalled();
+      const discovery = prepare(true);
+      const observed = observeSettlement(discovery);
+      let joined: Promise<unknown> | undefined;
+      await whileHeld(cleanup, async () => {
+        await entered.promise;
+        await nextTurn();
+        expect(observed.settled).toHaveBeenCalledOnce();
+        expect((await discovery)?.prepared?.gateway).toMatchObject({
+          configured: true,
+          available: false,
+        });
+        await expect(f.invoke()).rejects.toThrow("COMPUTER_STALE_OBSERVATION");
+        joined = mode === "shutdown" ? f.service.close() : f.service.status();
+        const waiting = observeSettlement(joined);
+        await nextTurn();
+        expect(waiting.settled).not.toHaveBeenCalled();
+        expect(close).toHaveBeenCalledOnce();
+        f.calls({ start: 1, snapshot: 0 });
+      });
+      if (mode === "shutdown") {
+        await joined;
+        expect((await f.service.status()).available).toBe(false);
+        f.calls({ start: 1 });
+        return;
+      }
+      if (mode === "failed close") {
+        expect(await joined).toMatchObject({ available: false, error: "fixture shutdown failed" });
+        f.calls({ start: 1 });
+      }
+      expect(await (mode === "failed close" ? f.service.status() : joined)).toMatchObject({
+        available: true,
+      });
+      expect(close).toHaveBeenCalledTimes(mode === "failed close" ? 2 : 1);
+      f.calls({ start: 2 });
+    },
+  );
 
   it.each(["prepare", "status", "declared", "snapshot", "input", "replace", "close", "unreadable"])(
     "retires a revoked interactive worker without a config reload: %s",

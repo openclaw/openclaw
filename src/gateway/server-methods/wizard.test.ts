@@ -115,11 +115,12 @@ async function callWizard(
   context: WizardTestContext,
   respond = vi.fn(),
   hasCurrentClientAuthority?: () => boolean,
+  client?: ReturnType<typeof authorizationClient>,
 ) {
   await expectDefined(
     wizardHandlers[method],
     method,
-  )({ params, respond, context, hasCurrentClientAuthority } as never);
+  )({ params, respond, context, hasCurrentClientAuthority, client } as never);
   return respond;
 }
 
@@ -176,6 +177,104 @@ it.each(["wizard.next", "wizard.cancel", "wizard.status"] as const)(
 );
 
 describe("hosted wizard runtime isolation", () => {
+  it.each(["note", "select", "disconnect", "cancel"])(
+    "holds desktop setup only while the admitted prompt is live: %s",
+    async (action) => {
+      const afterDesktop = vi.fn();
+      const context = createWizardContext(async (opts, _runtime, prompter) => {
+        const { desktopPrompter } = await import("../../wizard/desktop-prompter.js");
+        const { setupGatewayDesktop } = await import("../../wizard/setup.desktop.js");
+        await setupGatewayDesktop({
+          config: {},
+          configPath: "unused",
+          prompter: desktopPrompter(prompter, opts.desktopSetupScope?.signal),
+          scope: opts.desktopSetupScope,
+        });
+        afterDesktop();
+      });
+      const connection = new AbortController();
+      const client = authorizationClient("first", ["operator.admin"], {
+        connectionSignal: connection.signal,
+      });
+      const grant = captureGatewayDeviceRevocation(
+        context,
+        { deviceId: "fixture", role: "operator" },
+        () => !connection.signal.aborted,
+        connection.signal,
+      );
+      try {
+        const start = readSuccessfulResponse(
+          await callWizard(
+            "wizard.start",
+            { mode: "local" },
+            context,
+            vi.fn(),
+            grant.isCurrent,
+            client,
+          ),
+        );
+        const session = getSession(context, start.sessionId);
+        const sessionId = start.sessionId;
+        expect(start.step?.type).toBe("note");
+        const step =
+          action === "note"
+            ? start.step
+            : (
+                await invokeWizard(
+                  "wizard.next",
+                  {
+                    sessionId,
+                    answer: { stepId: start.step?.id, value: null },
+                  },
+                  context,
+                )
+              ).step;
+        expect(step?.type).toBe(action === "note" ? "note" : "select");
+        await expect(runExclusiveSystemAgentSetupActivation(async () => {})).rejects.toThrow(
+          "already in progress",
+        );
+        if (action === "disconnect") {
+          connection.abort();
+          expectBusy(await callWizard("wizard.start", {}, context));
+          const resumed = authorizationClient("second", ["operator.admin"]);
+          const result = readSuccessfulResponse(
+            await callWizard(
+              "wizard.next",
+              {
+                sessionId,
+                answer: { stepId: step?.id, value: "skip" },
+              },
+              context,
+              vi.fn(),
+              undefined,
+              resumed,
+            ),
+          );
+          expect(result.status).toBe("done");
+          expect(afterDesktop).toHaveBeenCalledOnce();
+        } else {
+          if (action === "cancel") {
+            await invokeWizard("wizard.cancel", { sessionId }, context);
+          } else {
+            invalidateGatewayDeviceRevocation(context, "fixture", "operator");
+          }
+          await setImmediate();
+          expect(session.getStatus()).toBe(action === "cancel" ? "cancelled" : "error");
+          await expect(session.answer(step!.id, "skip")).rejects.toThrow("no pending step");
+          expect(afterDesktop).not.toHaveBeenCalled();
+        }
+        await whenAdmittedWizardSessionSettled(session);
+        await expect(runExclusiveSystemAgentSetupActivation(async () => "free")).resolves.toBe(
+          "free",
+        );
+        await startWizard(context);
+      } finally {
+        grant.release();
+        await cancelWizardSessions(context.wizardSessions);
+      }
+    },
+  );
+
   it.each(["cancel", "revoke"])("interrupts a pending desktop check on %s", async (action) => {
     const finish = createDeferred();
     const pending = createDeferred<AbortSignal>();

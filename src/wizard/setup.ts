@@ -23,6 +23,7 @@ import {
 import type { RuntimeEnv } from "../runtime.js";
 import { defaultRuntime } from "../runtime.js";
 import { resolveUserPath } from "../utils.js";
+import { desktopPrompter } from "./desktop-prompter.js";
 import { t } from "./i18n/index.js";
 import { runWizardWithPromptNavigation } from "./navigation-prompter.js";
 import type { WizardPrompter } from "./prompts.js";
@@ -760,7 +761,7 @@ async function runSetupWizardOnce(
     nextConfig = await setupGatewayDesktop({
       config: nextConfig,
       configPath: snapshot.path,
-      prompter,
+      prompter: desktopPrompter(prompter, opts.desktopSetupScope?.signal),
       agentId: onboardingTarget.agentId,
       scope: opts.desktopSetupScope,
     });
