@@ -337,10 +337,18 @@ function observePendingInputs(
   return observed;
 }
 
+function holdsQueuedInput(
+  queued: ChatPendingInputView["queuedInputs"],
+  row: ChatPendingInputsPage["items"][number],
+) {
+  return row.runId && queued.some((item) => item.id === row.id && item.runId === row.runId);
+}
+
 function settlePendingPage(
   { consumed, cancelledRows, cancelledRuns }: ObservedPendingInputs,
   pending: ChatPendingInputsPage | undefined,
   receipts: ChatInputReceipts | undefined,
+  queued?: ChatPendingInputView["queuedInputs"],
 ) {
   if (!pending || (!consumed && !cancelledRows && !cancelledRuns)) {
     return { pending, receipts };
@@ -378,6 +386,17 @@ function settlePendingPage(
       })
     : receipts;
   const removed = pending.items.length - items.length;
+  if (queued && cancelledRows) {
+    for (const row of cancelledRows.values()) {
+      if (
+        row.endCause === "revoked" &&
+        holdsQueuedInput(queued, row) &&
+        !items.some((item) => item.id === row.id)
+      ) {
+        items.push(row);
+      }
+    }
+  }
   const count = pending.queuedCount;
   return {
     pending: {
@@ -398,7 +417,12 @@ function settleSelectedCancellations(
   if (!cancelledRows && !cancelledRuns) {
     return;
   }
-  const { pending } = settlePendingPage({ cancelledRows, cancelledRuns }, view.page, undefined);
+  const { pending } = settlePendingPage(
+    { cancelledRows, cancelledRuns },
+    view.page,
+    undefined,
+    view.queuedInputs,
+  );
   if (pending && pending.items.some((item, index) => item !== view.page.items[index])) {
     view.page = pending;
   }
@@ -481,6 +505,7 @@ export async function fetchPendingInputPage(
       observed,
       result.pendingInputs,
       result.inputReceipts,
+      queuedAtRequest,
     );
     const page = reconcilePendingInputPage(state, pending, receipts);
     if (view.queuedInputs === queuedAtRequest || view.queuedInputs === observed.settledQueue) {
@@ -513,6 +538,32 @@ export async function fetchPendingInputPage(
   }
 }
 
+function settleOwnRevocations(
+  state: ChatState,
+  queued: ChatPendingInputView["queuedInputs"],
+  page: ChatPendingInputsPage,
+) {
+  const view = getChatPendingInputs(state);
+  if (!view) {
+    return;
+  }
+  const items = page.items.filter(
+    (row) =>
+      row.state === "cancelled" &&
+      row.endCause === "revoked" &&
+      !row.queued &&
+      holdsQueuedInput(queued, row) &&
+      holdsQueuedInput(view.queuedInputs, row),
+  );
+  if (items.length) {
+    mergePendingInputs(
+      state,
+      view,
+      reconcilePendingInputPage(state, { items, total: items.length }),
+    );
+  }
+}
+
 export async function restoreOwnCancelledInputs(
   state: ChatState,
   ownsRequest: () => boolean,
@@ -520,6 +571,7 @@ export async function restoreOwnCancelledInputs(
   sessionId: ChatState["currentSessionId"],
   agentId: string | undefined,
   onRestored?: () => void,
+  queued?: ChatPendingInputView["queuedInputs"],
 ): Promise<void> {
   const current = () =>
     ownsRequest() &&
@@ -539,6 +591,12 @@ export async function restoreOwnCancelledInputs(
       (sessionId && result.sessionId && result.sessionId !== sessionId) ||
       (onRestored && result.pendingInputs.items.length === 0)
     ) {
+      return;
+    }
+    if (queued) {
+      if (sessionId && sessionId === result.sessionId) {
+        settleOwnRevocations(state, queued, result.pendingInputs);
+      }
       return;
     }
     if (!sessionId && result.sessionId) {

@@ -182,16 +182,19 @@ function restoreMissingOwnInputs(
   state: ChatHistoryHost,
   ownsFailure: () => boolean,
   onRestored: () => void,
+  invited: boolean,
 ) {
   const view = getChatPendingInputs(state);
+  const queued = invited && view?.queuedInputs.length ? view.queuedInputs : undefined;
   if (
     !mayRestoreOwnCancelledInputs(state) ||
-    view?.request ||
-    view?.error ||
-    view?.before !== undefined ||
-    view?.page.total ||
-    view?.queuedCount ||
-    view?.queuedInputs.length
+    (!queued &&
+      (view?.request ||
+        view?.error ||
+        view?.before !== undefined ||
+        view?.page.total ||
+        view?.queuedCount ||
+        view?.queuedInputs.length))
   ) {
     return undefined;
   }
@@ -214,12 +217,14 @@ function restoreMissingOwnInputs(
     sameTurn() &&
     state.currentSessionId === sessionId &&
     getChatPendingInputs(state) === view &&
-    view?.revision === revision;
-  const lookup = loadOwnCancelledInputs(state, current, () => owner.restored()).finally(() => {
-    if (requests.ownInputLookup?.current === current) {
-      delete requests.ownInputLookup;
-    }
-  });
+    (queued !== undefined || view?.revision === revision);
+  const lookup = loadOwnCancelledInputs(state, current, () => owner.restored(), queued).finally(
+    () => {
+      if (requests.ownInputLookup?.current === current) {
+        delete requests.ownInputLookup;
+      }
+    },
+  );
   requests.ownInputLookup = {
     current,
     resume(isCurrent, restored) {
@@ -951,13 +956,15 @@ export async function hydrateChatHistory(
       return;
     }
     const ownsResult = () => requests.historyLoad === waiting && Boolean(ownsTurn());
+    const role = getAcceptedChatHistorySession(state)?.sharingRole;
+    const invited = role === "member" || role === "viewer";
+    const restore = (owns: () => boolean) =>
+      restoreMissingOwnInputs(state, owns, restored, invited);
     if (timedOutTurn && retainedHistory) {
       if (!ownsResult()) {
         return;
       }
-      const role = getAcceptedChatHistorySession(state)?.sharingRole;
-      const invited = role === "member" || role === "viewer";
-      const lookup = invited ? restoreMissingOwnInputs(state, ownsResult, restored) : undefined;
+      const lookup = invited ? restore(ownsResult) : undefined;
       const settledHistory = retainedHistory.then(
         async (result) => {
           if (!ownsResult() || !result.observation) {
@@ -1039,15 +1046,11 @@ export async function hydrateChatHistory(
         (error: unknown) => (isChatHistoryDenied(error) && ownsResult() ? fail(error) : undefined),
       );
       continuation = settledHistory.then(
-        () =>
-          lookup ??
-          (ownsResult() ? restoreMissingOwnInputs(state, ownsResult, restored) : undefined),
+        () => lookup ?? (ownsResult() ? restore(ownsResult) : undefined),
       );
     } else {
-      continuation = restoreMissingOwnInputs(
-        state,
+      continuation = restore(
         retainedFailure ? ownsResult : () => requests.historyLoad === waiting && ownsTarget(),
-        restored,
       );
     }
   }

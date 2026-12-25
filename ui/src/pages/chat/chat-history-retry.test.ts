@@ -2945,6 +2945,185 @@ describe("shared chat history transient recovery", () => {
   );
 
   it.each([
+    "idle",
+    "retained",
+    "retained first",
+    "viewer",
+    "no match",
+    "other cause",
+    "other run",
+    "other input",
+    "other session",
+    "no session",
+    "new queue",
+    "newer page",
+    "pending navigation",
+    "pending off page",
+    "active navigation",
+    "off page",
+    "reconnected",
+    "hidden",
+  ] as const)("settles a queued invitee input only from its own revocation (%s)", async (kind) => {
+    const { client, socket, reads, reply } = await connectHistoryClient({ holdOwn: true });
+    const own = "chat.pendingInputs.own";
+    const retained = kind.startsWith("retained");
+    const state = makeChatHost({
+      client,
+      sessionKey: "main",
+      currentSessionId: "s",
+      chatRunId: retained ? "run" : null,
+      hello: gatewayHelloForMethods(["chat.history", own], ["operator.read"]),
+    });
+    const history = () => reads().filter((frame) => frame.method === "chat.history");
+    const { first, later } = queuedPair();
+    const page = { items: [first, later], total: 22, queuedCount: 2, nextBefore: 21 };
+    const info = {
+      key: "main",
+      sessionId: "s",
+      sharingRole: kind === "viewer" ? "viewer" : "member",
+      invitedAccess: kind === "viewer" ? "read" : "send",
+    };
+    const opening = loadChatHistory(state, { deferBranches: true });
+    socket.emitMessage(
+      gatewaySuccessFrame(history()[0].id, {
+        sessionInfo: info,
+        messages: [],
+        pendingInputs: page,
+        ...(retained ? { inFlightRun: { runId: "run", startedAt: 1, events: [] } } : {}),
+      }),
+    );
+    await opening;
+    const view = getChatPendingInputs(state)!;
+    const newer = { ...later, id: "new", runId: "new" };
+    const deliverPage = async (read: Promise<void>, items: (typeof first)[]) => {
+      await vi.dynamicImportSettled();
+      const request = history().at(-1)!;
+      expect(request.params.pendingBefore).toBe(21);
+      socket.emitMessage(
+        gatewaySuccessFrame(request.id, {
+          sessionId: "s",
+          pendingInputs: { items, total: 22, queuedCount: kind === "newer page" ? 3 : 2 },
+          inputReceipts: [first, later].map(({ runId }) => ({
+            runId,
+            state: "pending",
+            queued: true,
+          })),
+        }),
+      );
+      await read;
+    };
+    if (kind === "off page") {
+      await deliverPage(loadChatPendingInputs(state, 21), []);
+    }
+    const loading = loadChatHistory(state, { deferBranches: true });
+    await vi.advanceTimersByTimeAsync(31_000);
+    const [initial, retry] = history().slice(-2);
+    expect(retry.params.inputRunIds).toEqual(["first", "later"]);
+    reply(initial.id, []);
+    let navigating = kind === "active navigation" ? loadChatPendingInputs(state, 21) : undefined;
+    await vi.advanceTimersByTimeAsync(29_000);
+    await vi.dynamicImportSettled();
+    await loading;
+    expect(getChatHistoryLoadState(state)).toMatchObject({ phase: "failed", retryable: true });
+    const requests = reads().filter((frame) => frame.method === own);
+    expect(requests).toHaveLength(1);
+    if (kind === "pending navigation" || kind === "pending off page") {
+      navigating = loadChatPendingInputs(state, 21);
+      await vi.dynamicImportSettled();
+    }
+    if (kind === "newer page") {
+      await deliverPage(loadChatPendingInputs(state, 21), [first, newer]);
+    }
+    if (kind === "new queue") {
+      applyChatPendingInputs(
+        state,
+        { ...page, items: [later, newer] },
+        {
+          queriedRunIds: [first.runId],
+          receipts: [{ runId: first.runId, state: "consumed", consumedByEventId: "saved" }],
+        },
+      );
+      expect(view.queuedInputs.map((row) => row.id)).toEqual(["later", "new"]);
+    }
+    if (kind === "hidden") {
+      retireChatHistoryRead(state, true);
+    }
+    if (kind === "reconnected") {
+      state.connectionEpoch++;
+    }
+    const deliverRetained = async () => {
+      socket.emitMessage(
+        gatewaySuccessFrame(retry.id, {
+          sessionInfo: { ...info, status: "done", lastRunId: "run" },
+          messages: [
+            {
+              role: "assistant",
+              content: "Saved",
+              stopReason: "stop",
+              __openclaw: { id: "saved", seq: 1, runId: "run" },
+            },
+          ],
+          pendingInputs: page,
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.dynamicImportSettled();
+      expect(state.chatMessages).toMatchObject([{ content: "Saved" }]);
+    };
+    if (kind === "retained first") {
+      await deliverRetained();
+    }
+    const cancelled = {
+      ...first,
+      queued: undefined,
+      state: "cancelled",
+      endCause: kind === "other cause" ? "user-stop" : "revoked",
+      id: kind === "other input" ? "different" : first.id,
+      runId: kind === "other run" ? "different" : first.runId,
+    };
+    const revoked =
+      kind === "no match" ? [] : [cancelled, { ...cancelled, id: newer.id, runId: newer.runId }];
+    socket.emitMessage(
+      gatewaySuccessFrame(requests[0].id, {
+        sessionId: kind === "no session" ? undefined : kind === "other session" ? "other" : "s",
+        pendingInputs: { items: revoked, total: revoked.length, queuedCount: 0 },
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    if (navigating) {
+      expect(view.request?.kind).toBe("navigation");
+      await deliverPage(navigating, kind === "pending off page" ? [later] : [first, later]);
+    }
+    if (kind === "retained") {
+      await deliverRetained();
+    }
+    expect(getChatPendingInputs(state)).toBe(view);
+    expect(state.currentSessionId).toBe("s");
+    expect(view.ownOnly).toBeUndefined();
+    const selected = kind === "off page" || kind === "newer page" || Boolean(navigating);
+    const matched = selected || kind === "idle" || retained || kind === "viewer";
+    expect(view.before).toBe(selected ? 21 : undefined);
+    const expected =
+      kind === "new queue" || kind === "newer page"
+        ? ["later", "new"]
+        : matched
+          ? ["later"]
+          : ["first", "later"];
+    expect(view.queuedInputs.map((row) => row.id)).toEqual(expected);
+    expect(view.queuedCount).toBe(expected.length);
+    expect(
+      view.page.items.filter((row) => row.endCause === "revoked").map((row) => row.id),
+    ).toEqual(matched ? ["first"] : []);
+    expect(view.page.total).toBe(22);
+    expect(view.queueBefore).toBe(21);
+    expect(view.page.nextBefore).toBe(selected ? undefined : 21);
+    expect(reads().filter((frame) => frame.method === own)).toHaveLength(1);
+    expect(
+      reads().some((frame) => frame.method === "chat.send" || frame.method === "chat.abort"),
+    ).toBe(false);
+  });
+
+  it.each([
     "disconnect",
     "history",
     "history without page",

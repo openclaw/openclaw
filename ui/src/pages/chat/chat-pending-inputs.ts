@@ -433,6 +433,7 @@ export async function loadOwnCancelledInputs(
   state: ChatState,
   ownsRequest = () => true,
   onRestored?: () => void,
+  queued?: ChatPendingInputView["queuedInputs"],
 ): Promise<void> {
   if (!state.client || !state.connected) {
     return;
@@ -449,6 +450,7 @@ export async function loadOwnCancelledInputs(
       currentSessionId,
       agentId,
       onRestored,
+      queued,
     );
   } catch {}
 }
