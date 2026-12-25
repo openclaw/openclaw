@@ -1,11 +1,10 @@
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
-import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
+import { useAgentDatabaseDirectories } from "../../state/openclaw-agent-db-lifecycle.test-support.js";
 import {
-  closeOpenClawAgentDatabasesForTest,
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
@@ -45,14 +44,12 @@ import {
 } from "./store-maintenance.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const DAY_MS = 24 * 60 * 60 * 1000;
 const key = (index: number) => `agent:main:cadence-${index}`;
 
-afterEach(() => {
+const tempDirs = useAgentDatabaseDirectories(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
-  closeOpenClawAgentDatabasesForTest();
 });
 
 function createStore(entryCount: number, updatedAt = Date.now()) {

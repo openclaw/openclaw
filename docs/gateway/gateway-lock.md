@@ -38,7 +38,7 @@ Under a service supervisor, a new process first checks `/healthz` on the running
 | Windows         | `AppData/Local/OpenClaw/locks/openclaw-state-owners` in your user folder |
 
 - `TMPDIR` does not change the location.
-- `OPENCLAW_ALLOW_MULTI_GATEWAY=1` allows several Gateways, but each one still needs its own `OPENCLAW_STATE_DIR`.
+- Give each [Gateway](/gateway/multiple-gateways) its own state directory, config file and port. `OPENCLAW_ALLOW_MULTI_GATEWAY` no longer has any effect.
 - Do not use symlinks for the database or lock directory inside the state directory. Cleanup refuses them. A symlink to the whole state directory is fine.
 
 <a id="recover-a-crashed-foreign-owner" />

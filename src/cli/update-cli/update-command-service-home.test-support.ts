@@ -3,6 +3,8 @@ import path from "node:path";
 import { expect, vi } from "vitest";
 import * as openClawTmp from "../../infra/tmp-openclaw-dir.js";
 import { resolveManagedUpdateLeaseDatabasePath } from "../../infra/update-managed-service-handoff-lease.js";
+import { closeOpenClawStateDatabaseByPathAsync } from "../../state/openclaw-state-db.js";
+import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { withTestDir } from "../../test-helpers/temp-dir.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 
@@ -27,7 +29,14 @@ export async function withServiceHome(run: (home: string) => Promise<void>): Pro
           OPENCLAW_SERVICE_MARKER: undefined,
           OPENCLAW_SERVICE_KIND: undefined,
         },
-        () => run(home),
+        async () => {
+          const statePath = resolveOpenClawStateSqlitePath();
+          try {
+            await run(home);
+          } finally {
+            await closeOpenClawStateDatabaseByPathAsync(statePath);
+          }
+        },
       );
     } finally {
       temporary.mockRestore();

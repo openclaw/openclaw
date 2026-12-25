@@ -138,7 +138,7 @@ export function createTelegramInboundBuffers({
     entries: readonly TelegramDebounceEntry[],
     participants: readonly TelegramSpooledReplayDeferredParticipant[],
   ): Promise<TelegramDebounceEntry[]> => {
-    const mediaRuntime = resolveMediaRuntime(
+    using mediaRuntime = resolveMediaRuntime(
       ...participants.map((participant) => participant.abortSignal),
     );
     const hydrated: TelegramDebounceEntry[] = [];

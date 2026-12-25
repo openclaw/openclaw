@@ -39,6 +39,18 @@ it.each([
     presentation: { title: selectedLoginTitle, description: selectedLoginDescription },
   },
   {
+    error: "Private device diagnostic",
+    notice:
+      "⚠️ The device runner is offline. Reconnect it, retry later, or bring the session back to this gateway.",
+    summary:
+      "⚠️ The device runner is offline. Reconnect it, retry later, or bring the session back to this gateway.",
+    presentation: {
+      title: "The device runner is offline.",
+      description: "Reconnect it, retry later, or bring the session back to this gateway.",
+      recoveries: ["retry"],
+    },
+  },
+  {
     error: selectedLoginSummary,
     summary: "Your request couldn't be completed.",
   },

@@ -165,7 +165,8 @@ export function registerCronSimpleCommands(cron: Command) {
             printCronJson(enrichCronJsonWithStatus(job));
             return;
           }
-          printCronShow(job, defaultRuntime, { deliveryPreview });
+          const schedulerDisabled = await warnIfCronSchedulerDisabled(opts);
+          printCronShow(job, defaultRuntime, { deliveryPreview, schedulerDisabled });
         } catch (err) {
           handleCronCliError(err);
         }
