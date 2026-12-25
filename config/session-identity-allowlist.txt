@@ -591,7 +591,6 @@ src/auto-reply/reply/reply-turn-admission.types.ts	1
 src/auto-reply/reply/reply-turn-rotation.ts	5
 src/auto-reply/reply/session-diff-baseline.ts	2
 src/auto-reply/reply/session-entry-persistence.ts	1
-src/auto-reply/reply/session-event-batch.ts	2
 src/auto-reply/reply/session-event-context.ts	1
 src/auto-reply/reply/session-event-handoff.ts	11
 src/auto-reply/reply/session-event-policy-inheritance.ts	2
