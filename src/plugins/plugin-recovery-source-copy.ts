@@ -33,13 +33,14 @@ export type PluginRecoveryCaptureInput = PluginRecoveryCopyInput & {
   directory?: ReturnType<typeof pluginSourceCaptureDirectory.getStore>;
 };
 
-function tryCloneFile(from: string, to: string): boolean {
+function canShareBlocks(from: string, to: string): boolean {
   try {
     fs.copyFileSync(from, to, fs.constants.COPYFILE_EXCL | fs.constants.COPYFILE_FICLONE_FORCE);
-    return true;
   } catch {
     return false;
   }
+  fs.unlinkSync(to);
+  return true;
 }
 
 function tryWriteFile(from: string, to: string, entry: fs.Stats): boolean {
@@ -73,7 +74,7 @@ export function* copyPluginRecoveryFiles(
   const { rootDir, boundaryRoot, references, namespaces } = input;
   const fileReferenceTargets = new Map<string, PluginNativeArtifactFact>();
   let copiedBytes = 0;
-  let smallFiles: "clone" | "write" | "tree" = process.platform === "linux" ? "clone" : "tree";
+  let writeSmall: boolean | undefined = process.platform === "linux" ? undefined : false;
   yield [
     boundaryRoot,
     directory,
@@ -105,14 +106,9 @@ export function* copyPluginRecoveryFiles(
               return false;
             }
           }
-          if (smallFiles !== "tree" && entry.isFile() && entry.size <= SMALL_SOURCE_COPY_BYTES) {
-            if (smallFiles === "clone" && !tryCloneFile(from, to)) {
-              smallFiles = "write";
-            }
-            if (smallFiles === "write" && !tryWriteFile(from, to, entry)) {
-              smallFiles = "tree";
-            }
-            return smallFiles === "tree";
+          if (writeSmall !== false && entry.isFile() && entry.size <= SMALL_SOURCE_COPY_BYTES) {
+            writeSmall = (writeSmall ?? !canShareBlocks(from, to)) && tryWriteFile(from, to, entry);
+            return !writeSmall;
           }
           return true;
         }
