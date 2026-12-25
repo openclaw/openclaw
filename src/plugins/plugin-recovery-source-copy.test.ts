@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import { copyPluginRecoveryFiles } from "./plugin-recovery-source-copy.js";
 import { hashPluginSourceFile, pluginSourceStatIdentity } from "./plugin-source-file.js";
 import type { PluginCapturedSourceFact } from "./plugin-source-verification.js";
@@ -33,7 +34,7 @@ it("recreates a directory link outside the plugin as a junction", () => {
   expect(fs.realpathSync(link)).toBe(fs.realpathSync(host));
 });
 
-it.each([0, 1])(
+it.runIf(process.platform === "linux").each([0, 1])(
   "copies each file with its mode when block sharing stops after %i files",
   (shared) => {
     const root = fs.realpathSync(temp.make("plugin-recovery-copy-files-"));
@@ -92,6 +93,31 @@ it.each([0, 1])(
     }
   },
 );
+
+it.each([
+  ["on macOS", "darwin", 0],
+  ["on Windows", "win32", 0],
+  ["when its group would change", "linux", 1],
+] as const)("leaves a file to the tree copy %s", (_name, platform, groupOffset) => {
+  const root = temp.make("plugin-recovery-copy-tree-");
+  const source = path.join(root, "asset.txt");
+  const target = path.join(root, "copy.txt");
+  fs.writeFileSync(source, "asset", { mode: 0o600 });
+  mockProcessPlatform(platform);
+  const step = copyPluginRecoveryFiles(
+    { rootDir: root, boundaryRoot: root, measureBytes: false },
+    path.join(root, "copy"),
+  ).next();
+  vi.spyOn(fs, "copyFileSync").mockImplementation(() => {
+    throw Object.assign(new Error("operation not supported"), { code: "ENOTSUP" });
+  });
+  const entry = fs.lstatSync(source);
+  entry.gid += groupOffset;
+  vi.spyOn(fs, "lstatSync").mockReturnValueOnce(entry);
+
+  expect(!step.done && step.value[2]?.filter?.(source, target)).toBe(true);
+  expect(fs.existsSync(target)).toBe(false);
+});
 
 it.runIf(process.platform !== "win32")(
   "admits only handoff copies whose bytes still match the recorded hash",

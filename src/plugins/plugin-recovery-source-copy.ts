@@ -33,23 +33,6 @@ export type PluginRecoveryCaptureInput = PluginRecoveryCopyInput & {
   directory?: ReturnType<typeof pluginSourceCaptureDirectory.getStore>;
 };
 
-function copySmallFile(from: string, to: string, mode: number): void {
-  const source = fs.openSync(from, "r");
-  try {
-    const target = fs.openSync(to, "wx", mode);
-    try {
-      copyFileDescriptorSync(source, target);
-      if ((fs.fstatSync(target).mode & 0o777) !== mode) {
-        fs.fchmodSync(target, mode);
-      }
-    } finally {
-      fs.closeSync(target);
-    }
-  } finally {
-    fs.closeSync(source);
-  }
-}
-
 function tryCloneFile(from: string, to: string): boolean {
   try {
     fs.copyFileSync(from, to, fs.constants.COPYFILE_EXCL | fs.constants.COPYFILE_FICLONE_FORCE);
@@ -57,6 +40,26 @@ function tryCloneFile(from: string, to: string): boolean {
   } catch {
     return false;
   }
+}
+
+function tryWriteFile(from: string, to: string, entry: fs.Stats): boolean {
+  const source = fs.openSync(from, "r");
+  try {
+    const target = fs.openSync(to, "wx", entry.mode & 0o777);
+    try {
+      const created = fs.fstatSync(target);
+      if (created.uid === entry.uid && created.gid === entry.gid && created.mode === entry.mode) {
+        copyFileDescriptorSync(source, target);
+        return true;
+      }
+    } finally {
+      fs.closeSync(target);
+    }
+  } finally {
+    fs.closeSync(source);
+  }
+  fs.unlinkSync(to);
+  return false;
 }
 
 export function* copyPluginRecoveryFiles(
@@ -70,7 +73,7 @@ export function* copyPluginRecoveryFiles(
   const { rootDir, boundaryRoot, references, namespaces } = input;
   const fileReferenceTargets = new Map<string, PluginNativeArtifactFact>();
   let copiedBytes = 0;
-  let sharesBlocks = true;
+  let smallFiles: "clone" | "write" | "tree" = process.platform === "linux" ? "clone" : "tree";
   yield [
     boundaryRoot,
     directory,
@@ -102,12 +105,14 @@ export function* copyPluginRecoveryFiles(
               return false;
             }
           }
-          if (entry.isFile() && entry.size <= SMALL_SOURCE_COPY_BYTES) {
-            sharesBlocks &&= tryCloneFile(from, to);
-            if (!sharesBlocks) {
-              copySmallFile(from, to, entry.mode & 0o777);
+          if (smallFiles !== "tree" && entry.isFile() && entry.size <= SMALL_SOURCE_COPY_BYTES) {
+            if (smallFiles === "clone" && !tryCloneFile(from, to)) {
+              smallFiles = "write";
             }
-            return false;
+            if (smallFiles === "write" && !tryWriteFile(from, to, entry)) {
+              smallFiles = "tree";
+            }
+            return smallFiles === "tree";
           }
           return true;
         }
