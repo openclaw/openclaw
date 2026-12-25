@@ -457,6 +457,7 @@ export async function runSessionsCleanup(params: {
                   params.commitGuard?.();
                 },
                 activeSessionKey: opts.activeKey,
+                captureArtifactCleanupError: "publication",
                 maintenanceOverride: {
                   ...maintenance,
                   mode,

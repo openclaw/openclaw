@@ -61,6 +61,7 @@ import {
   replaceSessionEntry,
   replaceSessionEntrySync,
 } from "./session-accessor.js";
+import * as archiveStore from "./session-accessor.sqlite-archive-store.js";
 import { appendTranscriptEventSync } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import { resolveSqliteTargetFromSessionStorePath } from "./session-sqlite-target.js";
 import type { SessionEntry } from "./types.js";
@@ -203,6 +204,34 @@ it("reports committed removals when a later maintenance batch fails", async () =
     });
     expect(result.failure?.message).toContain("64 of 65");
     expect(result.failure?.summary?.applied).toBeUndefined();
+  });
+});
+
+it("keeps confirmed removals when both maintenance and explicit archive publication fail", async () => {
+  await withOpenClawTestState({}, async (state) => {
+    const storePath = path.join(state.sessionsDir(), "sessions.json");
+    const old = Date.now() - 31 * 24 * 60 * 60_000;
+    for (const name of ["hook:stale", "discord:direct:unbound"]) {
+      const scope = sessionScope(storePath, name);
+      replaceSessionEntrySync(scope, { sessionId: name.replaceAll(":", "-"), updatedAt: old });
+    }
+    vi.spyOn(archiveStore, "publishSessionStateArchives")
+      .mockRejectedValueOnce(new Error("maintenance archive unavailable"))
+      .mockRejectedValueOnce(new Error("explicit archive unavailable"));
+    const result = await runSessionsCleanup({
+      cfg: {},
+      opts: { enforce: true, fixDmScope: true },
+      targets: [{ agentId: "main", storePath }],
+    });
+    expect(activeCount(storePath)).toBe(0);
+    expect(result.failure?.summary).toMatchObject({
+      beforeCount: 2,
+      afterCount: 0,
+      pruned: 1,
+      dmScopeRetired: 1,
+    });
+    expect(result.failure?.message).toContain("maintenance archive unavailable");
+    expect(result.failure?.message).toContain("explicit archive unavailable");
   });
 });
 

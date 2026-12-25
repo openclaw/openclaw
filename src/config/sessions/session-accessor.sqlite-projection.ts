@@ -410,7 +410,16 @@ export async function applySessionEntryLifecycleMutation(
         );
       }
     } catch (error) {
-      captureArtifactCleanupError(error);
+      if (params.captureArtifactCleanupError === "publication") {
+        maintenance.maintenanceError = maintenance.maintenanceError
+          ? new AggregateError(
+              [maintenance.maintenanceError, error],
+              "Session archive publication failed",
+            )
+          : new Error("Session archive publication failed", { cause: error });
+      } else {
+        captureArtifactCleanupError(error);
+      }
     }
     const archivedTranscripts = [...publishedRemovalTranscripts, ...maintenanceArchivedTranscripts];
     const afterCount =
