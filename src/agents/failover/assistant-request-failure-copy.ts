@@ -27,6 +27,10 @@ import {
   PROVIDER_SCHEMA_REJECTION_USER_TEXT,
   renderClassifiedAssistantRequestFailureCopy,
 } from "../../shared/provider-run-failure-presentation.js";
+import {
+  formatRunFailurePresentationText,
+  RUNNER_OFFLINE_PRESENTATION,
+} from "../../shared/run-failure-notice.js";
 import { escapeMarkdownText } from "../../shared/text/escape-markdown.js";
 import { MODEL_REQUEST_POLICY_DENIED_TEXT } from "../harness/errors.js";
 import { classifyFailoverSignalCore } from "./classify-core.js";
@@ -87,8 +91,7 @@ const RUNTIME_COORDINATION_FAILURE_CODE_COPY: Readonly<Record<string, string>> =
   codex_node_disconnected: "Codex execution node disconnected. Start a fresh attempt.",
   node_runner_update_required:
     "The device worker requires an update before it can host sessions. On the device, stop the node, run `openclaw update`, then start the node again, even if the update fails. If the update succeeds but the device is still refused, this Gateway may need a newer release than the device's update channel offers.",
-  "runner-offline":
-    "The device runner is offline. Reconnect it, retry later, or bring the session back to this gateway.",
+  "runner-offline": formatRunFailurePresentationText(RUNNER_OFFLINE_PRESENTATION),
 };
 
 export const SESSION_REPLAY_ADMISSION_CONFLICT_NOTICE = "This chat changed. Check recent messages.";
