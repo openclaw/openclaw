@@ -709,11 +709,12 @@ it.each([
       "authenticated source",
     );
     const creatorAdmission = expectDefined(
-      admission("restricted-creator", client),
+      admission("restricted-creator", client, undefined, original.authority),
       "cron admission",
     );
     expect(creatorAdmission.managementEntitlement).toBeUndefined();
     expect(creatorAdmission.callerOrigin).toEqual({ kind: "unknown" });
+    expect(creatorAdmission.personalProfileId).toBe(profile.id);
     try {
       await withPluginRuntimeGatewayRequestScope(
         { client, context: fixture.context, isWebchatConnect: () => false },
@@ -761,6 +762,7 @@ it.each([
                   (await fixture.read()).find((job) => job.name === "Converted reminder"),
                   "saved reminder",
                 );
+                expect(reminder.ownerProfileId).toBe(profile.id);
                 await tools.invoke(AUTOMATIONS_TOOL_NAME, {
                   action: "update",
                   jobId: reminder.id,

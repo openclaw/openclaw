@@ -192,36 +192,53 @@ it("rejects a minted requester token at commit after its MCP capture is deactiva
   }
 });
 
-it("persists and rebinds a finite authenticated requester cap", async () => {
-  const created = await cron.add(requesterDeclaration(), {
-    scheduledToolPolicy: requesterPolicy,
-    toolsAllowProvenance: nativeProvenance,
-    createdActor: { type: "human", source: "profile", id: "original-session-creator" },
-  });
-  const stored = (await readJob())!;
-  expect(stored.toolsAllowProvenance).toEqual(nativeProvenance);
-  expect(stored.payload.toolsAllow).toEqual(["message"]);
-  expect(stored.payload.toolsAllowIsDefault).toBeUndefined();
-  const nextRequester = { ...channelRequester, senderId: "requester-b" };
-  await cron.update(
-    created.id,
-    { name: "Updated executable instructions" },
-    {
-      toolsAllowProvenance: nativeRequester(nextRequester),
-    },
-  );
-  const rebound = (await readJob())!;
-  expect(rebound.toolsAllowProvenance).toEqual(nativeRequester(nextRequester));
-  expect(rebound.owner).toEqual(requesterOwner);
-  expectCappedPolicy(rebound);
-  expect(rebound.createdActor?.id).toBe("original-session-creator");
-  await expect(
-    cron.update(created.id, {
-      payload: { kind: "agentTurn", message: "New instructions without a native capture" },
-    }),
-  ).rejects.toThrow("original requester");
-  expect(await readJob()).toEqual(rebound);
-});
+it.each(["update", "declaration"] as const)(
+  "keeps the original channel requester of a human-owned job through %s",
+  async (mutation) => {
+    const input = requesterDeclaration();
+    const runtimeAuthority = {
+      version: 1 as const,
+      runtimeId: "fixture-runtime",
+      namespace: "fixture-calendar",
+      payload: { account: "original-account" },
+    };
+    const created = await cron.add(input, {
+      scheduledToolPolicy: requesterPolicy,
+      toolsAllowProvenance: nativeProvenance,
+      createdActor: { type: "human", source: "profile", id: "original-session-creator" },
+      captureRuntimeAuthority: () => runtimeAuthority,
+    });
+    const stored = (await readJob())!;
+    expect(stored.toolsAllowProvenance).toEqual(nativeProvenance);
+    expect(stored.payload.toolsAllow).toEqual(["message"]);
+    expect(stored.payload.toolsAllowIsDefault).toBeUndefined();
+    const save = (
+      payload: typeof input.payload,
+      toolsAllowProvenance?: CronToolsAllowProvenance,
+    ) =>
+      mutation === "update"
+        ? cron.update(created.id, { payload }, { toolsAllowProvenance })
+        : cron.add({ ...input, payload }, { toolsAllowProvenance });
+    const changed = {
+      ...input.payload,
+      kind: "agentTurn" as const,
+      message: "Updated instructions",
+    };
+    const other = nativeRequester({ senderId: "requester-b" });
+    await expect(save(changed, other)).rejects.toThrow("original requester");
+    await expect(save(input.payload, other)).rejects.toThrow("original requester");
+    await expect(save(changed)).rejects.toThrow("original requester");
+    expect(await readJob()).toEqual(stored);
+    await save(changed, nativeProvenance);
+    const saved = (await readJob())!;
+    expect(saved.toolsAllowProvenance).toEqual(nativeProvenance);
+    expect(saved.owner).toEqual(requesterOwner);
+    expectCappedPolicy(saved);
+    expect(saved.createdActor?.id).toBe("original-session-creator");
+    expect(saved.runtimeAuthority).toBeUndefined();
+    expect(saved.runtimeAuthorityRecoveryRequired).toBe(true);
+  },
+);
 
 it("keeps the recorded requester when the job is disabled and enabled again", async () => {
   const created = await cron.add(requesterDeclaration(), {

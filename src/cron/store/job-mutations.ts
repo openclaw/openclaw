@@ -56,6 +56,7 @@ import {
 } from "../service/openclaw-id-impact.js";
 import { cronUpdateRequiresStreamExecAuthority } from "../stream-exec-authority.js";
 import { decodeCronStreamOperatorSource } from "../stream-operator-source.js";
+import { resolveCronAuthenticatedChannelRequester } from "../tools-allow-provenance.js";
 import type { CronStoredJob, CronStoreFile } from "../types.js";
 import type { CronJobMutation, CronJobMutationPlan } from "./job-mutations.types.js";
 import { createCronMutationLogger } from "./runtime-mutation.worker.js";
@@ -802,16 +803,28 @@ export function planCronJobMutation(
       !previousAuthorityJob.operatorSource &&
       !nextJob.operatorSource &&
       !nextJob.ownerTransferPending &&
-      !nextJob.requiresOperatorSource &&
-      resolveScheduledRequester(nextJob).kind === "profile" &&
-      resolveCronExecutionChanges(previousAuthorityJob, nextJob, defaultAgentId).executionChanged
+      !nextJob.requiresOperatorSource
     ) {
-      throw new AutomationEditError("requester");
+      const requester = resolveScheduledRequester(nextJob);
+      if (
+        (requester.kind === "profile" &&
+          resolveCronExecutionChanges(previousAuthorityJob, nextJob, defaultAgentId)
+            .executionChanged) ||
+        (requester.kind === "channel" &&
+          requester.profileId &&
+          !isDeepStrictEqual(
+            requester.requester,
+            resolveCronAuthenticatedChannelRequester(previousAuthorityJob),
+          ))
+      ) {
+        throw new AutomationEditError("requester");
+      }
     }
     reconcileCronRuntimeRequesterAuthority({
       job: nextJob,
       previousJob,
       captured: options.captured,
+      resolveProfileId: snapshot.resolveProfileId,
     });
     if (
       nextJob.state.review?.offer &&

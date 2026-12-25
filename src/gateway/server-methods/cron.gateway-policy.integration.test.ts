@@ -1599,6 +1599,19 @@ it("accepts an ordinary first sign-in from a merged personal owner", async () =>
     );
     const current = expectDefined(profileWriter("first-owner").authenticatedUserProfile, "owner");
     const { id } = await cron.add(jobInput, { createdActor: profileActor(recorded.profileId) });
+    const runtimeAuthority = {
+      version: 1 as const,
+      runtimeId: "fixture-runtime",
+      namespace: "fixture-calendar",
+      payload: { account: "original-account" },
+    };
+    const paused = await cron.add(
+      { ...jobInput, name: "Paused calendar task" },
+      {
+        createdActor: profileActor(recorded.profileId),
+        captureRuntimeAuthority: () => runtimeAuthority,
+      },
+    );
     await mergeCanonicalUserProfiles(recorded.profileId, current.profileId);
     const { client } = await recoveryFixture(stateDir, current.profileId, {
       context,
@@ -1624,6 +1637,18 @@ it("accepts an ordinary first sign-in from a merged personal owner", async () =>
       operatorSource: { source: { snapshot: { profileId: current.profileId } } },
     });
     expect(saved.useTransferredOwnerAccount).toBeUndefined();
+    await rpc(client, { id: paused.id, patch: { enabled: true } });
+    const resumed = expectDefined(
+      (await readJobs()).jobs.find((job) => job.id === paused.id),
+      "resumed automation",
+    );
+    expect(resumed).toMatchObject({
+      enabled: true,
+      ownerProfileId: recorded.profileId,
+      operatorSource: { source: { snapshot: { profileId: current.profileId } } },
+      runtimeAuthority,
+    });
+    expect(resumed.runtimeAuthorityRecoveryRequired).toBeUndefined();
   });
 });
 

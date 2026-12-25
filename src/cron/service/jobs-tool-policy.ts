@@ -16,6 +16,7 @@ import {
 import {
   cronOperatorSnapshotMatchesOwner,
   cronOperatorSourcesHaveSameRequester,
+  cronPersonalProfileMatchesOwner,
   retainCronOperatorSource,
 } from "../operator-source-retention.js";
 import { resolveCronRunAdmissionSource } from "../run-authority.js";
@@ -746,7 +747,11 @@ export function reconcileRuntimeAuthority(params: {
   }
 }
 
-function cronRuntimeRequestersEqual(previous: CronStoredJob, next: CronStoredJob): boolean {
+function cronRuntimeRequestersEqual(
+  previous: CronStoredJob,
+  next: CronStoredJob,
+  resolveProfileId?: (profileId: string) => string | undefined,
+): boolean {
   if (
     !isDeepStrictEqual(
       resolveCronAuthenticatedChannelRequester(previous),
@@ -763,9 +768,10 @@ function cronRuntimeRequestersEqual(previous: CronStoredJob, next: CronStoredJob
   const profile = a.kind === "profile" ? a : b.kind === "profile" ? b : undefined;
   const operator = a.kind === "operator-source" ? a : b.kind === "operator-source" ? b : undefined;
   if (profile && operator) {
-    return (
-      profile.profileId !== GATEWAY_OWNER_PROFILE_ID &&
-      profile.profileId === operator.source.snapshot.profileId
+    return cronPersonalProfileMatchesOwner(
+      operator.source.snapshot.profileId,
+      profile.profileId,
+      resolveProfileId,
     );
   }
   return isDeepStrictEqual(a, b);
@@ -775,12 +781,13 @@ export function reconcileCronRuntimeRequesterAuthority(params: {
   job: CronStoredJob;
   previousJob?: CronStoredJob;
   captured: boolean;
+  resolveProfileId?: (profileId: string) => string | undefined;
 }): void {
   if (
     !params.captured &&
     params.job.runtimeAuthority &&
     params.previousJob &&
-    !cronRuntimeRequestersEqual(params.previousJob, params.job)
+    !cronRuntimeRequestersEqual(params.previousJob, params.job, params.resolveProfileId)
   ) {
     params.job.runtimeAuthorityRecoveryRequired = true;
     delete params.job.runtimeAuthority;

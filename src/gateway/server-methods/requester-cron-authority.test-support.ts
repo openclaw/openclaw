@@ -89,13 +89,19 @@ export function installRequesterCronAuthorityTestHooks(
   });
 }
 
-export function admission(runId: string, client: GatewayClient, childSessionKey?: string) {
+export function admission(
+  runId: string,
+  client: GatewayClient,
+  childSessionKey?: string,
+  operatorAuthority?: runContext.AdmittedRunOperatorAuthority,
+) {
   return cronAdmission.resolveGatewayCronCreatorAuthorityAdmission({
     runId,
     resolvedSessionKey: SESSION,
     sessionId: SESSION_ID,
     client,
-    grant: decideTurnGrant(client.connect.scopes ?? []),
+    operatorAuthority,
+    grant: operatorAuthority?.grant ?? decideTurnGrant(client.connect.scopes ?? []),
     request: { message: "Update the maintenance automation", idempotencyKey: runId },
     inputProvenance: childSessionKey
       ? {
