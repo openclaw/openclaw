@@ -130,47 +130,53 @@ export async function executePendingInputAction(
 
 type ObservedPendingInputs = {
   consumed?: Set<string>;
-  cancelled?: Map<string, ChatPendingInputsPage["items"][number]>;
+  cancelledRows?: Map<string, ChatPendingInputsPage["items"][number]>;
+  cancelledRuns?: Set<string>;
   settledQueue?: ChatPendingInputView["queuedInputs"];
 };
 
 function settlePendingPage(
-  { consumed, cancelled }: ObservedPendingInputs,
+  { consumed, cancelledRows, cancelledRuns }: ObservedPendingInputs,
   pending: ChatPendingInputsPage | undefined,
   receipts: ChatInputReceipts | undefined,
 ) {
-  if (!pending || (!consumed && !cancelled)) {
+  if (!pending || (!consumed && !cancelledRows && !cancelledRuns)) {
     return { pending, receipts };
   }
-  const stale = new Set<string>();
+  const staleRuns = new Set<string>();
+  let staleWithoutRun = 0;
   const items: ChatPendingInputsPage["items"] = [];
   for (const item of pending.items) {
-    const removed = item.state === "queued" && item.runId && consumed?.has(item.runId);
-    const match = item.state === "queued" && cancelled?.get(item.id);
-    if (item.queued && (removed || match)) {
-      stale.add(item.id);
+    const runId = item.state === "queued" && item.runId;
+    const removed = runId && consumed?.has(runId);
+    const row = item.state === "queued" && cancelledRows?.get(item.id);
+    if (!removed && !row && !(runId && cancelledRuns?.has(runId))) {
+      items.push(item);
+      continue;
+    }
+    if (item.queued) {
+      if (item.runId) {
+        staleRuns.add(item.runId);
+      } else {
+        staleWithoutRun++;
+      }
     }
     if (removed) {
       continue;
     }
-    if (!match) {
-      items.push(item);
-    } else if (match.state === "cancelled") {
-      items.push(match);
+    if (row) {
+      items.push(row);
     } else {
-      const { id, runId, acceptedAt, message } = item;
-      items.push({ id, runId, acceptedAt, message, state: "cancelled" });
+      const { id, acceptedAt, message } = item;
+      items.push({ id, runId: item.runId, acceptedAt, message, state: "cancelled" });
     }
   }
-  const byRun =
-    cancelled && new Map(Array.from(cancelled.values(), (item) => [item.runId, item.id]));
-  const confirmed = byRun
+  const confirmed = cancelledRuns
     ? receipts?.map<ChatInputReceipts[number]>((receipt) => {
-        const id = receipt.state === "pending" && receipt.queued && byRun.get(receipt.runId);
-        if (!id) {
+        if (receipt.state !== "pending" || !receipt.queued || !cancelledRuns.has(receipt.runId)) {
           return receipt;
         }
-        stale.add(id);
+        staleRuns.add(receipt.runId);
         return { runId: receipt.runId, state: "pending", cancelled: true };
       })
     : receipts;
@@ -181,7 +187,8 @@ function settlePendingPage(
       ...pending,
       items,
       total: pending.total - removed,
-      queuedCount: count === undefined ? count : Math.max(0, count - stale.size),
+      queuedCount:
+        count === undefined ? count : Math.max(0, count - staleRuns.size - staleWithoutRun),
     },
     receipts: confirmed,
   };
@@ -214,16 +221,16 @@ export async function fetchPendingInputPage(
       if (receipt.state === "consumed") {
         (observed.consumed ??= new Set()).add(receipt.runId);
       } else if (receipt.cancelled && request.kind === "navigation") {
-        const item = view.queuedInputs.find((input) => input.runId === receipt.runId);
-        if (item) {
-          (observed.cancelled ??= new Map()).set(item.id, item);
-        }
+        (observed.cancelledRuns ??= new Set()).add(receipt.runId);
       }
     }
     if (request.kind === "navigation") {
       for (const row of displayPage.items) {
         if (row.state === "cancelled") {
-          (observed.cancelled ??= new Map()).set(row.id, row);
+          (observed.cancelledRows ??= new Map()).set(row.id, row);
+          if (row.runId) {
+            (observed.cancelledRuns ??= new Set()).add(row.runId);
+          }
         }
       }
     }

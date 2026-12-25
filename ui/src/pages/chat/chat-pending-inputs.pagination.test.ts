@@ -1330,6 +1330,93 @@ describe("server-owned pending input pagination", () => {
     },
   );
 
+  it.each(["stale row and receipt", "stale receipt", "fresh"] as const)(
+    "keeps a cancelled outbox run off the queue when Earlier loads behind a live final (%s)",
+    async (destination) => {
+      vi.useFakeTimers();
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+      const retry = createDeferred<unknown>();
+      const earlier = createDeferred<unknown>();
+      const history = vi
+        .fn()
+        .mockRejectedValueOnce(
+          new GatewayProtocolRequestTimeoutError({
+            method: "chat.history",
+            timeoutMs: 30_000,
+            requestSent: true,
+          }),
+        )
+        .mockReturnValueOnce(retry.promise)
+        .mockReturnValueOnce(earlier.promise);
+      const host = makeHost(history, { chatRunId: "run" });
+      applyChatPendingInputs(host, { items: [], total: 21, queuedCount: 0, nextBefore: 21 });
+      expect(
+        admitQueuedMessageForSession(
+          host,
+          captureChatOutboxAdmission(host, sessionKey),
+          retainedSource("outbox", "first-run"),
+        ),
+      ).toBe(true);
+      const loading = loadChatHistory(host, { deferBranches: true });
+      await vi.advanceTimersByTimeAsync(60_000);
+      await loading;
+      handleChatGatewayEvent(host, {
+        sessionKey,
+        runId: "run",
+        state: "final",
+        seq: 1,
+        message: { role: "assistant", content: "Live" },
+      });
+      expect(getChatPendingInputs(host)?.queuedInputs).toEqual([]);
+      const paging = loadChatPendingInputs(host, 21);
+      await vi.dynamicImportSettled();
+      expect(history.mock.calls.map(([params]) => params)).toEqual([
+        expect.objectContaining({ limit: 80, inputRunIds: ["first-run"] }),
+        expect.objectContaining({ limit: 80, inputRunIds: ["first-run"] }),
+        expect.objectContaining({ limit: 20, pendingBefore: 21, inputRunIds: ["first-run"] }),
+      ]);
+      const receipt = { runId: "first-run", state: "pending", cancelled: true };
+      retry.resolve({
+        sessionInfo: { key: sessionKey, sessionId, lastRunId: "run", status: "done" },
+        messages: [],
+        inputReceipts: [receipt],
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(host.chatQueue).toEqual([]);
+      const first = queuedInput("first-input", 1, undefined, "first-run");
+      const cancelled = { ...first, state: "cancelled" as const, queued: undefined };
+      const later = queuedInput("later", 2);
+      const fresh = destination === "fresh";
+      const offPage = destination === "stale receipt";
+      earlier.resolve({
+        sessionId,
+        pendingInputs: {
+          items: offPage ? [later] : [fresh ? cancelled : first, later],
+          total: 22,
+          queuedCount: fresh ? 1 : 2,
+        },
+        inputReceipts: fresh ? [receipt] : [{ runId: "first-run", state: "pending", queued: true }],
+      });
+      await paging;
+      expect(await queueText(host)).toEqual(["later"]);
+      expect(getChatPendingInputs(host)?.queuedCount).toBe(1);
+      expectPage(
+        host,
+        { items: offPage ? [later] : [cancelled, later], total: 22, queuedCount: 1 },
+        21,
+      );
+      expect(readChatInputRunIds(host)).toEqual(["later"]);
+      expect(host.chatMessages.at(-1)).toMatchObject({ content: "Live" });
+      expect(host.request.mock.calls.map(([method]) => method)).toEqual([
+        "chat.history",
+        "chat.history",
+        "chat.history",
+      ]);
+    },
+  );
+
   it.each(["Latest", "direct Latest", "discovery"] as const)(
     "keeps a consumed outbox input retired during %s navigation",
     async (kind) => {
