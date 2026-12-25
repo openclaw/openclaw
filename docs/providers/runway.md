@@ -79,6 +79,9 @@ See [Runway's request schema](https://docs.dev.runwayml.com/openapi.json) and th
 [legacy Veo 3 schema](https://github.com/runwayml/sdk-python/blob/3ae44e965e8a82d5044deb89e9747b392e47bbe2/src/runwayml/types/image_to_video_create_params.py#L412-L425)
 (checked November 29, 2026).
 
+Veo videos are 720p by default. For 1080p, set `size` to `1920x1080` or
+`1080x1920` in `video_generate`.
+
 Runway [retired `gen4_aleph` and `gen3a_turbo`](https://docs.dev.runwayml.com/changelog/#gen-3-alpha-turbo-and-gen-4-aleph-sunset) on July 30, 2026. Select `runway/aleph2` for video edits or `runway/gen4.5` or `runway/gen4_turbo` for image animation. For Aleph edits, omit the aspect ratio to keep the input framing or set one of the target ratios above ([request schema](https://docs.dev.runwayml.com/openapi.json), checked November 30, 2026).
 
 ## Configuration
