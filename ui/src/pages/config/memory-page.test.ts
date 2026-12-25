@@ -141,7 +141,8 @@ it.each([
   await waitText(element, "Switch to Knowledge");
   element.querySelector<HTMLButtonElement>(".settings-row button")!.click();
   await waitText(element, reason);
-  expect(activeEngine(element)).toBe("memory-core");
+  element.routeData = memoryTabRoute("settings");
+  await waitForSolid(() => expect(activeEngine(element)).toBe("memory-core"));
   expect(request).toHaveBeenCalledOnce();
 });
 

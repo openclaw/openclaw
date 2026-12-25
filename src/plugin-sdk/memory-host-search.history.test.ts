@@ -790,7 +790,10 @@ async function historyImport(audience: Parameters<typeof childMemoryContext>[0])
     },
   };
   return {
-    ...f,
+    api,
+    service: f.service,
+    tool: f.tool,
+    services: f.services,
     complete,
     run: (client = createMemoryOperatorClient(["operator.admin"])) =>
       withMemoryOperatorRequest(
@@ -1102,7 +1105,7 @@ it("retains rendered history provenance across reopen and missing-timestamp appe
         ],
         ["System user stated: Maintenance marker.", "System user", "system"],
       ] as const;
-      expect(claims.records.map((record) => record.title).toSorted()).toEqual(
+      expect(claims.records.map((record: { title: string }) => record.title).toSorted()).toEqual(
         [
           ...expected.map(([body]) => body),
           "The ocean log stays aboard.",
@@ -1110,7 +1113,7 @@ it("retains rendered history provenance across reopen and missing-timestamp appe
         ].toSorted(),
       );
       for (const [index, [body, speaker, originClass]] of expected.entries()) {
-        const claim = claims.records.find((record) => record.title === body)!;
+        const claim = claims.records.find((record: { title: string }) => record.title === body)!;
         const detail = await f.service.record_detail(
           { id: claim.id, includeMetadata: true, includeEvidence: true },
           f.tool,

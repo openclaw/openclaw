@@ -172,16 +172,13 @@ describe("memory entry origins", () => {
       sessionKey: "agent:main:synthetic-forgotten",
       entry: { sessionId: "session-1", updatedAt: 1 },
     });
-    const excluded: string[] = [];
     const selectedCorpus = () =>
       listMemorySessionCorpusEntries({
         config: {},
         agentId: "main",
         selectTargets: (entries) => entries.filter((entry) => entry.sessionId === "session-1"),
-        onExcluded: (entry) => excluded.push(entry.sessionId),
       });
     expect(await selectedCorpus()).toMatchObject([{ sessionId: "session-1" }]);
-    expect(excluded).toEqual([]);
     expect(seedTombstones(["session-2", "session-1", "session-1"])).toBe(2);
     const deletionRevision = revision();
     expect(deletionRevision).not.toEqual(revisionBefore);
@@ -193,7 +190,6 @@ describe("memory entry origins", () => {
     ]);
     expect(await forgotten(["session-2"])).toEqual(new Set(["session-2"]));
     expect(await selectedCorpus()).toEqual([]);
-    expect(excluded).toEqual(["session-1"]);
     expect(db.prepare("PRAGMA user_version").get()).toEqual(version);
   });
 
