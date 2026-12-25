@@ -191,6 +191,11 @@ export class SessionOrganizer {
     const entry = serializeSidebarEntry({ type: "session", key });
     const wasPinned = this.deps.sidebarEntries.includes(entry);
     if (pinned === wasPinned) {
+      // Dropping the row back onto Pinned keeps the saved pin, which still outranks a group move
+      // that is already saving; record that intent even though the entries do not change.
+      if (pinned) {
+        this.deps.rememberSidebarPinIntent(key);
+      }
       return;
     }
     if (wasPinned) {
@@ -366,6 +371,12 @@ export class SessionOrganizer {
     const targetIndex = targetEntry ? next.indexOf(targetEntry) : -1;
     const offset = position === "after" ? 1 : 0;
     next.splice(targetIndex < 0 ? next.length : targetIndex + offset, 0, entry);
+    const written = parseSidebarEntry(entry);
+    // Only the personal pin a settled move would drop counts as a newer intent; a rail entry never
+    // holds it.
+    if (written?.type === "session" && !written.rail) {
+      this.deps.rememberSidebarPinIntent(written.key);
+    }
     this.deps.onUpdateSidebarEntries?.(next);
   }
 
@@ -586,7 +597,18 @@ export class SessionOrganizer {
       } else if (personalReturn || pinned) {
         this.setPersonalSessionPin(session.key, pinned);
       } else if (!session.snapshot) {
-        void this.assignSessionCategory(session, category ?? null, fromPinned);
+        // A pinned row is only rendered inside a group section while its move previews the
+        // destination, so the pin intent has to travel with that second drop too. A drop that
+        // repeats the destination already in flight writes nothing, so it must not settle the
+        // older pin either; that move keeps ownership of it.
+        const target = category ?? null;
+        const repeat =
+          this.deps.pinnedMovePreview(session) && (session.category ?? null) === target;
+        void this.assignSessionCategory(
+          session,
+          target,
+          !repeat && (fromPinned || this.isPersonalSessionPin(session.key)),
+        );
       }
     }
     this.finishSessionDrag();

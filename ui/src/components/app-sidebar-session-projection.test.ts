@@ -561,7 +561,7 @@ it("reveals late active ancestry once per navigation without changing other disc
   expect(treeProjection.children.isExpanded(unrelated.key)).toBe(false);
 });
 
-it("keeps the selected descendant's root visible beyond the first sidebar page", () => {
+it("keeps required roots and pending pin moves visible beyond the first sidebar page", () => {
   const treeProjection = new SidebarSessionProjection();
   const selected = sessionRow("selected");
   const ancestor = sessionRow("older-ancestor", {
@@ -579,4 +579,29 @@ it("keeps the selected descendant's root visible beyond the first sidebar page",
   expect(projected.sections.flatMap(({ rows }) => rows.map(({ key }) => key))).toContain(
     ancestor.key,
   );
+
+  // A pending pin move is hidden from Pinned, so the destination page must retain it even when
+  // it sorts past the page limit; otherwise the chat vanishes from both sections while saving.
+  const moved = sessionRow("agent:main:moved", { category: "Planning" });
+  const destination = Array.from({ length: 15 }, (_, index) =>
+    sessionRow(`agent:main:planning-${index}`, { category: "Planning" }),
+  );
+  const pinMoveProjection = new SidebarSessionProjection();
+  const page = (preview: boolean) =>
+    pinMoveProjection.project(
+      projectionInput([...destination, moved], {
+        knownGroups: ["Planning"],
+        pinnedKeys: new Set([moved.key]),
+        pinnedMovePreview: (row) => preview && row.key === moved.key,
+      }),
+    );
+  expect(page(false).sections.flatMap(({ rows }) => rows.map(({ key }) => key))).not.toContain(
+    moved.key,
+  );
+  expect(page(true).sections.flatMap(({ rows }) => rows.map(({ key }) => key))).toContain(
+    moved.key,
+  );
+  expect(
+    page(true).sections.flatMap(({ rows }) => rows.filter(({ key }) => key === moved.key)).length,
+  ).toBe(1);
 });

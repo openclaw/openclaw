@@ -107,6 +107,9 @@ export function createHarness(
     groupsDelete: vi.fn(async () => "completed" as const),
     publishSessionMutationError: vi.fn(),
     pruneSidebarSessionEntry: vi.fn(),
+    beginSidebarSessionUnpin: vi.fn(() => vi.fn()),
+    rememberSidebarPinIntent: vi.fn(),
+    pinnedMovePreview: vi.fn(() => false),
     replaceCurrentSession: vi.fn(),
     request,
   };
@@ -149,6 +152,9 @@ export function createHarness(
     sidebarSessionStatusFilter: () => "active",
     selectSession: mocks.selectSession,
     pruneSidebarSessionEntry: mocks.pruneSidebarSessionEntry,
+    beginSidebarSessionUnpin: mocks.beginSidebarSessionUnpin,
+    rememberSidebarPinIntent: mocks.rememberSidebarPinIntent,
+    pinnedMovePreview: mocks.pinnedMovePreview,
     replaceCurrentSession: mocks.replaceCurrentSession,
   } as unknown as SessionOrganizerDependencies;
   return {

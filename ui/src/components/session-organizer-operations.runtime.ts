@@ -451,9 +451,7 @@ export async function assignSessionCategory(
     });
     return "failed";
   }
-  const unpin = options.unpinOnMove
-    ? () => deps.pruneSidebarSessionEntry(currentSession.key)
-    : undefined;
+  const unpin = options.unpinOnMove ? deps.beginSidebarSessionUnpin(currentSession.key) : undefined;
   if ((currentSession.category ?? null) === category && !canPromoteSidebarSession(currentSession)) {
     unpin?.();
     return "completed";

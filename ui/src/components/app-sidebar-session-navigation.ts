@@ -131,6 +131,7 @@ const EMPTY_CATALOG_ROWS: ReadonlyMap<string, SidebarRecentSession> = new Map();
 export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase {
   readonly personCardTriggers = new WeakMap<HTMLElement, HTMLElement>();
   readonly presencePeople = new Map<string, HTMLElement>();
+  private readonly sidebarPinIntents = new Map<string, number>();
 
   mountedPresence() {
     return {
@@ -597,6 +598,31 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
       return;
     }
     this.onUpdateSidebarEntries?.(this.sidebarEntries.filter((entry) => entry !== serialized));
+  }
+
+  /**
+   * A saved pin is dropped when its session moves into a group. The user can pin it again in
+   * Pinned — as a new order or by dropping the row back onto Pinned — while that move is still in
+   * flight, and that newer intent must survive the older confirmation, so the prune only runs
+   * while no pin intent landed since this call.
+   */
+  beginSidebarSessionUnpin(key: string): () => void {
+    const pinsIntended = this.sidebarPinIntents.get(key) ?? 0;
+    return () => {
+      if ((this.sidebarPinIntents.get(key) ?? 0) !== pinsIntended) {
+        return;
+      }
+      this.pruneSidebarSessionEntry(key);
+    };
+  }
+
+  rememberSidebarPinIntent(key: string) {
+    this.sidebarPinIntents.set(key, (this.sidebarPinIntents.get(key) ?? 0) + 1);
+  }
+
+  /** True while the row's placement is only the preview of a move that has not answered yet. */
+  pinnedMovePreview(row: SidebarRecentSession): boolean {
+    return this.sidebarPinnedMovePreview?.(row) ?? false;
   }
 
   // Selection refreshes owner options and snooze wakeups even outside the sessions view.

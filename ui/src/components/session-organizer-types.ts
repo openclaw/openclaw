@@ -51,6 +51,9 @@ export interface SessionOrganizerDependencies {
   knownSessionCatalogIds(): string[];
   knownSectionOrder(): string[];
   pruneSidebarSessionEntry(key: string): void;
+  beginSidebarSessionUnpin(key: string): () => void;
+  rememberSidebarPinIntent(key: string): void;
+  pinnedMovePreview(row: SidebarRecentSession): boolean;
   reconciledSidebarZone(): {
     sidebarEntries: readonly string[];
     sessionRows: ReadonlyMap<string, SidebarRecentSession>;

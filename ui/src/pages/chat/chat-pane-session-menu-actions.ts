@@ -382,6 +382,13 @@ export async function runHeaderSessionMutation(
       };
     };
     const session = toActionSession(capturedRow);
+    const dropPinnedSidebarEntry = (key: string) => {
+      const entry = serializeSidebarEntry({ type: "session", key });
+      const sidebarEntries = scope.context.navigation.snapshot.sidebarEntries.filter(
+        (candidate) => candidate !== entry,
+      );
+      scope.context.navigation.update({ sidebarEntries });
+    };
     const resolveCurrentSession = (notify = false) => {
       const currentRow = scope.sessions.state.result?.sessions.find(
         (candidate) =>
@@ -412,13 +419,8 @@ export async function runHeaderSessionMutation(
             }
           },
         },
-        pruneSidebarSessionEntry: (key) => {
-          const entry = serializeSidebarEntry({ type: "session", key });
-          const sidebarEntries = scope.context.navigation.snapshot.sidebarEntries.filter(
-            (candidate) => candidate !== entry,
-          );
-          scope.context.navigation.update({ sidebarEntries });
-        },
+        pruneSidebarSessionEntry: dropPinnedSidebarEntry,
+        beginSidebarSessionUnpin: (key) => () => dropPinnedSidebarEntry(key),
         selectSession: (key) => owner.onPaneSessionChange?.(owner.paneId, key),
         sidebarSessionStatusFilter: () => "active",
         knownSessionGroups: () =>

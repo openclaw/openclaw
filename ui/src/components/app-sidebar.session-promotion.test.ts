@@ -8,17 +8,31 @@ import {
   sessionsResult,
 } from "../lib/sessions/session-capability.test-support.ts";
 import { createGatewayHarness, mountSidebar } from "../test-helpers/app-sidebar.ts";
+import { createDataTransferStub } from "../test-helpers/drag-data.ts";
 import {
   createGatewayRequestMock,
   createTestGatewayClient,
 } from "../test-helpers/gateway-client.ts";
+import { settleLitElement } from "../test-helpers/lit-settle.ts";
 import { createModalDialogTestFixture, submitInputDialog } from "../test-helpers/modal-dialog.ts";
 import { createSessionGroup, runSessionAction } from "./session-organizer-menu.runtime.ts";
 import "../test-helpers/app-sidebar-suite.ts";
 import "./app-sidebar.tsx";
 
+function drag(target: Element, type: string, transfer: ReturnType<typeof createDataTransferStub>) {
+  const event = new Event(type, { bubbles: true, cancelable: true });
+  Object.defineProperties(event, { dataTransfer: { value: transfer } });
+  target.dispatchEvent(event);
+}
+
 async function mountFamily(
-  options: { customHome?: boolean; activeParent?: boolean; beforePatch?: Promise<void> } = {},
+  options: {
+    customHome?: boolean;
+    activeParent?: boolean;
+    neighbour?: boolean;
+    research?: boolean;
+    beforePatch?: Promise<void>;
+  } = {},
 ) {
   const row = (id: string, updatedAt: number, extra: Partial<GatewaySessionRow>) => ({
     key: `agent:main:${id}`,
@@ -39,6 +53,9 @@ async function mountFamily(
       spawnedBy: "agent:main:parent",
     }),
   };
+  const neighbour = row("neighbour", 3, { label: "Pinned neighbour" });
+  const research = row("research", 4, { label: "Research row", category: "Research" });
+
   if (options.customHome) {
     family.child = row("worktree", 2, {
       createdVia: "operator",
@@ -47,21 +64,42 @@ async function mountFamily(
     });
   }
   const patches: Record<string, unknown>[] = [];
+  let patchReply: (params: Record<string, unknown>) => Promise<void> = () =>
+    options.beforePatch ?? Promise.resolve();
   const request = createGatewayRequestMock(async (method, raw) => {
     const params = isRecord(raw) ? raw : {};
     const { parent, child } = family;
     if (method === "sessions.list") {
-      return { ...sessionsResult([parent, child], child.updatedAt ?? 1), groups: ["Projects"] };
+      return {
+        ...sessionsResult(
+          [
+            parent,
+            child,
+            ...(options.neighbour ? [neighbour] : []),
+            ...(options.research ? [research] : []),
+          ],
+          child.updatedAt ?? 1,
+        ),
+        groups: ["Projects", "Research"],
+      };
     }
     if (method === "sessions.describe") {
-      return { session: params.key === parent.key ? parent : child };
+      const described =
+        [parent, neighbour, research].find((candidate) => candidate.key === params.key) ?? child;
+      return { session: described };
     }
     if (method === "sessions.groups.list" || method === "sessions.groups.put") {
-      return { groups: [{ name: "Projects", position: 0 }], sectionOrder: [] };
+      return {
+        groups: [
+          { name: "Projects", position: 0 },
+          { name: "Research", position: 1 },
+        ],
+        sectionOrder: [],
+      };
     }
     if (method === "sessions.patch") {
       patches.push(params);
-      await options.beforePatch;
+      await patchReply(params);
       family.child = {
         ...child,
         ...(typeof params.sidebarRoot === "boolean" ? { sidebarRoot: params.sidebarRoot } : {}),
@@ -78,7 +116,7 @@ async function mountFamily(
   const sessions = createTestSessionCapability(gateway.gateway);
   await sessions.refresh({ agentId: "main", force: true });
   await sessions.groupsLoad();
-  const { sidebar } = await mountSidebar(
+  const { sidebar, context } = await mountSidebar(
     gateway.gateway,
     sessions,
     "panel",
@@ -95,7 +133,17 @@ async function mountFamily(
   sidebar.activeRouteId = "chat";
   sidebar.sessionKey = sessionKey;
   await sidebar.updateComplete;
-  return { sidebar, sessions, family, patches };
+  return {
+    sidebar,
+    context,
+    sessions,
+    family,
+    neighbour,
+    patches,
+    holdPatches: (reply: (params: Record<string, unknown>) => Promise<void>) => {
+      patchReply = reply;
+    },
+  };
 }
 
 it("files a worktree linked to custom Home without promoting it", async () => {
@@ -211,16 +259,27 @@ it.each(["existing group", "new group"])(
   },
 );
 
-it("moves a demoted saved child out of Pinned without forgetting its pin", async () => {
-  const { sidebar, sessions, family } = await mountFamily();
+it("keeps a saved pin through a demotion, a refused move, and a newer pin order", async () => {
+  const { sidebar, sessions, family, neighbour, patches, holdPatches } = await mountFamily({
+    neighbour: true,
+    research: true,
+  });
   const key = family.child.key;
-  sidebar.sidebarEntries = [`session:${key}`];
+  const pin = `session:${key}`;
+  sidebar.sidebarEntries = [pin];
   const placementsAfter = async (sidebarRoot: boolean) => {
     await sessions.patch(key, { sidebarRoot });
     await sidebar.updateComplete;
-    return [...sidebar.querySelectorAll(`.sidebar-recent-session[data-session-key="${key}"]`)].map(
+    return placements();
+  };
+  const placements = () =>
+    [...sidebar.querySelectorAll(`.sidebar-recent-session[data-session-key="${key}"]`)].map(
       (row) => row.closest<HTMLElement>("[data-session-section]")?.dataset.sessionSection,
     );
+  const control = () =>
+    sidebar.querySelector<HTMLElement>(`[data-session-key="${key}"] [data-sidebar-session-menu]`);
+  sidebar.onUpdateSidebarEntries = (entries) => {
+    sidebar.sidebarEntries = entries;
   };
   expect(await placementsAfter(true)).toEqual(["pinned"]);
   expect(await placementsAfter(false)).toEqual(["ungrouped"]);
@@ -228,35 +287,210 @@ it("moves a demoted saved child out of Pinned without forgetting its pin", async
 
   // Moving the pin into a group detaches its original control before the outcome, so a refused
   // move must land focus on the remounted row rather than the document body.
-  const pending = Promise.withResolvers<void>();
-  const refused = await mountFamily({ activeParent: true, beforePatch: pending.promise });
-  const pinnedKey = refused.family.child.key;
-  refused.sidebar.sidebarEntries = [`session:${pinnedKey}`];
-  refused.sidebar.onUpdateSidebarEntries = (entries) => {
-    refused.sidebar.sidebarEntries = entries;
-  };
-  await refused.sidebar.updateComplete;
-  const control = () =>
-    refused.sidebar.querySelector<HTMLElement>(
-      `[data-session-key="${pinnedKey}"] [data-sidebar-session-menu]`,
-    );
   control()!.focus();
-  const move = runSessionAction(
-    refused.sidebar.sessionOrganizer,
-    refused.sidebar.findSidebarMenuSessionByKey(pinnedKey)!,
+  const pending = Promise.withResolvers<void>();
+  holdPatches(() => pending.promise);
+  const refusedMove = runSessionAction(
+    sidebar.sessionOrganizer,
+    sidebar.findSidebarMenuSessionByKey(key)!,
     { kind: "move-to-group", category: "Projects" },
     control(),
   );
-  await expect
-    .poll(() => refused.sidebar.querySelectorAll(`[data-session-key="${pinnedKey}"]`).length)
-    .toBe(1);
+  await expect.poll(placements).toEqual(["category:Projects"]);
+  expect(patches.at(-1)).toMatchObject({ key, category: "Projects" });
   pending.reject(
     new GatewayProtocolRequestError({
       code: "FORBIDDEN",
       message: "This session could not be moved.",
     }),
   );
-  await move.catch(() => undefined);
-  await refused.sidebar.updateComplete;
+  await refusedMove.catch(() => undefined);
+  await sidebar.updateComplete;
+  expect(placements()).toEqual(["pinned"]);
   expect(document.activeElement).toBe(control());
+
+  // A pin order written while the move is still saving replaces the one the confirmation drops:
+  // here the previewed row is dragged back onto a neighbour in Pinned.
+  const neighbourPin = `session:${neighbour.key}`;
+  sidebar.sidebarEntries = [pin, neighbourPin];
+  await sidebar.updateComplete;
+  const gate = Promise.withResolvers<void>();
+  holdPatches(() => gate.promise);
+  const previewed = () =>
+    sidebar.querySelector<HTMLElement>(
+      `[data-session-section="category:Projects"] [data-session-key="${key}"]`,
+    );
+  const confirmedMove = runSessionAction(
+    sidebar.sessionOrganizer,
+    sidebar.findSidebarMenuSessionByKey(key)!,
+    { kind: "move-to-group", category: "Projects" },
+    control(),
+  );
+  await expect.poll(previewed).not.toBeNull();
+  const transfer = createDataTransferStub();
+  drag(previewed()!, "dragstart", transfer);
+  const neighbourRow = sidebar.querySelector(
+    `[data-session-section="pinned"] [data-session-key="${neighbour.key}"]`,
+  )!;
+  drag(neighbourRow, "dragover", transfer);
+  drag(neighbourRow, "drop", transfer);
+  expect(sidebar.sidebarEntries).toEqual([neighbourPin, pin]);
+  gate.resolve();
+  await confirmedMove;
+  await sidebar.updateComplete;
+  expect(sidebar.sidebarEntries).toEqual([neighbourPin, pin]);
+  expect(placements()).toEqual(["pinned"]);
+});
+
+it("keeps the pending pin intent on a later drop onto Pinned or into another group", async () => {
+  const { sidebar, sessions, family, neighbour, patches, holdPatches } = await mountFamily({
+    neighbour: true,
+    research: true,
+  });
+  const key = family.child.key;
+  const pin = `session:${key}`;
+  const neighbourPin = `session:${neighbour.key}`;
+  const control = () =>
+    sidebar.querySelector<HTMLElement>(`[data-session-key="${key}"] [data-sidebar-session-menu]`);
+  const inSection = (section: string) =>
+    sidebar.querySelector<HTMLElement>(
+      `[data-session-section="${section}"] [data-session-key="${key}"]`,
+    );
+  const placements = () =>
+    [...sidebar.querySelectorAll(`.sidebar-recent-session[data-session-key="${key}"]`)].map(
+      (row) => row.closest<HTMLElement>("[data-session-section]")?.dataset.sessionSection,
+    );
+  const startMove = (category: string) =>
+    runSessionAction(
+      sidebar.sessionOrganizer,
+      sidebar.findSidebarMenuSessionByKey(key)!,
+      { kind: "move-to-group", category },
+      control(),
+    );
+  const dragPreviewOnto = (section: string) => {
+    const transfer = createDataTransferStub();
+    drag(inSection("category:Projects")!, "dragstart", transfer);
+    const target = sidebar.querySelector<HTMLElement>(`[data-session-section="${section}"]`)!;
+    drag(target, "dragover", transfer);
+    drag(target, "drop", transfer);
+  };
+  sidebar.onUpdateSidebarEntries = (entries) => {
+    sidebar.sidebarEntries = entries;
+  };
+  await sessions.patch(key, { sidebarRoot: true });
+  sidebar.sidebarEntries = [pin, neighbourPin];
+  await sidebar.updateComplete;
+
+  // Dropping the previewed row back onto Pinned has no target row, so the pin never moves; it must
+  // still outrank the move that is already saving.
+  const headerReply = Promise.withResolvers<void>();
+  holdPatches(() => headerReply.promise);
+  const headerMove = startMove("Projects");
+  await expect.poll(() => inSection("category:Projects")).not.toBeNull();
+  dragPreviewOnto("pinned");
+  expect(sidebar.sidebarEntries).toEqual([pin, neighbourPin]);
+  headerReply.resolve();
+  await headerMove;
+  await sidebar.updateComplete;
+  expect(sidebar.sidebarEntries).toEqual([pin, neighbourPin]);
+  expect(placements()).toEqual(["pinned"]);
+
+  // The previewed row can also be dropped into a second group before the first reply lands; the
+  // accepted destination has to win, so the older refusal must not leave the chat in Pinned.
+  await sessions.patch(key, { sidebarRoot: true });
+  await sidebar.updateComplete;
+  const firstReply = Promise.withResolvers<void>();
+  const secondReply = Promise.withResolvers<void>();
+  holdPatches((params) =>
+    params.category === "Projects" ? firstReply.promise : secondReply.promise,
+  );
+  const firstMove = startMove("Projects");
+  await expect.poll(() => inSection("category:Projects")).not.toBeNull();
+  dragPreviewOnto("category:Research");
+  firstReply.reject(
+    new GatewayProtocolRequestError({
+      code: "FORBIDDEN",
+      message: "This session could not be moved.",
+    }),
+  );
+  await firstMove.catch(() => undefined);
+  await expect.poll(() => patches.at(-1)).toMatchObject({ key, category: "Research" });
+  secondReply.resolve();
+  await expect.poll(() => sidebar.sidebarEntries).toEqual([neighbourPin]);
+  await sidebar.updateComplete;
+  expect(placements()).toEqual(["category:Research"]);
+
+  // A drop onto the destination that is already saving repeats that move instead of starting one:
+  // it writes nothing, so it must leave the saved pin to the move that owns it.
+  await sessions.patch(key, { sidebarRoot: true, category: "Research" });
+  sidebar.sidebarEntries = [pin, neighbourPin];
+  await sidebar.updateComplete;
+  const repeatReply = Promise.withResolvers<void>();
+  holdPatches(() => repeatReply.promise);
+  const repeatMove = startMove("Projects");
+  await expect.poll(() => inSection("category:Projects")).not.toBeNull();
+  dragPreviewOnto("category:Projects");
+  expect(sidebar.sidebarEntries).toEqual([pin, neighbourPin]);
+  repeatReply.reject(
+    new GatewayProtocolRequestError({
+      code: "FORBIDDEN",
+      message: "This session could not be moved.",
+    }),
+  );
+  await repeatMove.catch(() => undefined);
+  // The repeat drop is queued behind the move it repeats, so let that queue drain before judging.
+  await settleLitElement(sidebar);
+  expect(sidebar.sidebarEntries).toEqual([pin, neighbourPin]);
+  expect(placements()).toEqual(["pinned"]);
+});
+
+it("captures only settled placement while a pinned move previews its destination", async () => {
+  const { sidebar, context, sessions, family, neighbour, holdPatches } = await mountFamily({
+    customHome: true,
+    neighbour: true,
+  });
+  Object.assign(context.plugins, { registryStatus: "complete" });
+  const key = family.child.key;
+  const pin = `session:${key}`;
+  const neighbourPin = `session:${neighbour.key}`;
+  const places = () =>
+    sidebar
+      .captureSidebarSnapshot()
+      ?.sections.flatMap((section) => section.rows.map((row) => row.key)) ?? [];
+  const pinned = () => sidebar.captureSidebarSnapshot()?.pinnedSessions.map((row) => row.key) ?? [];
+
+  sidebar.onUpdateSidebarEntries = (entries) => {
+    sidebar.sidebarEntries = entries;
+  };
+  await sessions.patch(key, { sidebarRoot: true });
+  sidebar.sidebarEntries = [pin, neighbourPin];
+  await sidebar.updateComplete;
+  // With nothing in flight the same snapshot does capture, and the saved pin is the only place the
+  // chat appears: sections never repeat a personally pinned row.
+  expect(pinned()).toEqual([key, neighbour.key]);
+  expect(places()).not.toContain(key);
+
+  const reply = Promise.withResolvers<void>();
+  holdPatches(() => reply.promise);
+  const move = runSessionAction(
+    sidebar.sessionOrganizer,
+    sidebar.findSidebarMenuSessionByKey(key)!,
+    { kind: "move-to-group", category: "Projects" },
+    sidebar.querySelector<HTMLElement>(`[data-session-key="${key}"] [data-sidebar-session-menu]`),
+  );
+  await expect
+    .poll(() =>
+      sidebar.querySelector(
+        `[data-session-section="category:Projects"] [data-session-key="${key}"]`,
+      ),
+    )
+    .not.toBeNull();
+  // Saving the previewed placement would restore the chat in Planning and under Pinned at once, so
+  // the capture waits for the move to settle.
+  expect(sidebar.captureSidebarSnapshot()).toBeNull();
+  reply.resolve();
+  await move;
+  await sidebar.updateComplete;
+  expect(pinned()).toEqual([neighbour.key]);
+  expect(places()).toEqual([key]);
 });

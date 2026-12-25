@@ -681,8 +681,13 @@ export class SidebarSessionProjection {
               (!hideEmptyGroups || section.id.startsWith("catalog:")))),
       );
     const { route } = input;
+    // A pending pin move is hidden from Pinned, so its destination page must keep it even when it
+    // sorts past the page limit; otherwise the chat disappears from both sections while saving.
     const required = (row: SidebarRecentSession) =>
-      row.pinned || row.key === route.activeKey || sidebarRouteBelow(row, route);
+      row.pinned ||
+      row.key === route.activeKey ||
+      sidebarRouteBelow(row, route) ||
+      previewedPinMove(row);
     this.#stickySections = new Map();
     const soloOwnerSectionId =
       input.grouping === "person" && input.ownerFilter === "owner"

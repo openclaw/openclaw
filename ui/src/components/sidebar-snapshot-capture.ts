@@ -95,6 +95,12 @@ export function captureSidebarSnapshotModel(
   if (!windowKeys || host.sessionOrganizer.draggingSession) {
     return null;
   }
+  // A saved snapshot describes settled placement. While a pinned move still previews its
+  // destination the rows carry that optimistic category, and saving them restores the chat both in
+  // the group section and under Pinned, so the capture waits for the move to settle.
+  if (rows.some((row) => host.sidebarPinnedMovePreview?.(row))) {
+    return null;
+  }
   const bootRoster = context.sessions.captureBootRoster();
   const agents = context.agents.state.agentsList;
   if (!bootRoster || !agents) {

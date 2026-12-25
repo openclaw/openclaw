@@ -15,6 +15,7 @@ import type { SessionOrganizerDependencies } from "./session-organizer.ts";
 
 export type SessionGroupActionHost = SessionActionHost & {
   knownSessionGroups(): string[];
+  beginSidebarSessionUnpin(key: string): () => void;
 };
 
 export async function rememberSessionGroup(
