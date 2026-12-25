@@ -1,11 +1,7 @@
 import { formatCliCommand } from "../cli/command-format.js";
 import { getRuntimeConfig } from "../config/config.js";
-import {
-  resolveConfiguredAgentDatabaseTargets,
-  runSessionRegistryMaintenanceForStore,
-} from "../config/sessions.js";
+import { runSessionRegistryMaintenanceForStore } from "../config/sessions.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
-import { resolveSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target.js";
 import { resolveAllAgentSessionStoreTargetsAsync } from "../config/sessions/targets-runtime.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
@@ -14,7 +10,6 @@ import {
   readAgentDatabaseAdmissionRefusal,
   type AgentDatabaseAdmissionRefusal,
 } from "../state/agent-database-admission.js";
-import { createRetainedAgentDatabaseMatcherFromSnapshot } from "../state/agent-deletion-discovery.js";
 import { prepareAgentDatabaseDeletionSnapshotRead } from "../state/agent-deletion-journal.read.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
 import { listClosingAgentDatabaseTargets } from "../state/openclaw-agent-db-resources.js";
@@ -132,11 +127,6 @@ export async function withCronStoreInventory<T>(
       const registeredDatabases = (snapshot?.registeredAgentDatabases ?? []).filter(
         (entry) => entry.schemaVersion >= OPENCLAW_AGENT_SCHEMA_VERSION,
       );
-      const isRetained = createRetainedAgentDatabaseMatcherFromSnapshot(
-        env,
-        () => resolveConfiguredAgentDatabaseTargets(cfg, { env, registeredDatabases }),
-        snapshot,
-      );
       const deletedAgents = new Map(
         snapshot?.deletedAgents.map(({ agentId, status }) => [agentId, status]),
       );
@@ -171,48 +161,40 @@ export async function withCronStoreInventory<T>(
           });
         }
       }
-      const targets = await resolveAllAgentSessionStoreTargetsAsync(cfg, {
+      const eligibleTargets = await resolveAllAgentSessionStoreTargetsAsync(cfg, {
         env,
         registeredDatabases,
         excludeAgentIds,
         excludeDatabasePaths,
         requireComplete: params.requireComplete,
         assertCurrent,
+        maintenance: {
+          snapshot,
+          include(target, retained) {
+            const deletion = deletedAgents.get(target.agentId);
+            if (deletion || retained?.reason === "deleted") {
+              stores.push({
+                ...target,
+                skippedReason:
+                  deletion === "pending" ? "agent-deletion-pending" : "agent-deletion-complete",
+              });
+              return false;
+            }
+            if (!retained) {
+              return true;
+            }
+            const reason =
+              retained.reason === "held"
+                ? "deletion journal reconstruction"
+                : "deletion journal unavailable";
+            const warning = `Held agent ${target.agentId} database ${retained.databasePath} (${reason}); skipped session retention. Run "${formatCliCommand("openclaw doctor --fix", env)}" for explicit restoration guidance.`;
+            log.warn(warning);
+            stores.push({ ...target, skippedReason: "agent-store-held", warning });
+            return false;
+          },
+        },
       });
-      const eligibleTargets: typeof targets = [];
-      for (const target of targets) {
-        assertCurrent();
-        const deletion = deletedAgents.get(target.agentId) ?? "absent";
-        const databasePath =
-          deletion !== "absent"
-            ? target.storePath
-            : resolveSqliteTargetFromSessionStorePath(target.storePath, {
-                agentId: target.agentId,
-                env,
-                registeredDatabases,
-              }).path;
-        const retained =
-          deletion === "absent" ? isRetained(databasePath, target.agentId) : undefined;
-        if (deletion !== "absent" || typeof retained === "object") {
-          stores.push({
-            ...target,
-            skippedReason:
-              deletion === "pending" ? "agent-deletion-pending" : "agent-deletion-complete",
-          });
-          continue;
-        }
-        if (retained) {
-          const reason =
-            retained === "held"
-              ? "deletion journal reconstruction"
-              : "deletion journal unavailable";
-          const warning = `Held agent ${target.agentId} database ${databasePath} (${reason}); skipped session retention. Run "${formatCliCommand("openclaw doctor --fix", env)}" for explicit restoration guidance.`;
-          log.warn(warning);
-          stores.push({ ...target, skippedReason: "agent-store-held", warning });
-          continue;
-        }
-        eligibleTargets.push(target);
-      }
+      assertCurrent();
       const incompleteInventory =
         closing.pathOnlyPaths.size > 0 ||
         stores.some(

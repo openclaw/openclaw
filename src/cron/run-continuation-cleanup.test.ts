@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import { afterEach, expect, it, vi } from "vitest";
 import * as sessionDirs from "../agents/session-dirs.js";
 import {
@@ -38,6 +39,7 @@ import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { beginAgentDeletionJournal } from "../test-utils/agent-deletion-journal.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { removeCronRunContinuationSessionIfIdle as removeIdle } from "./run-continuation-cleanup.js";
+import { withCronStoreInventory } from "./session-registry-maintenance.js";
 
 const base = { agentId: "main", sessionKey: "agent:main:cron:queue-race" };
 const exact = { ...base, sessionKey: `${base.sessionKey}:run:run-123` };
@@ -180,6 +182,28 @@ it("settles a childless run without enumerating agent directories on the host", 
     await removeIdle(exact.sessionKey, undefined, context);
     expect(dirs).not.toHaveBeenCalled();
     expect(loadSessionEntry(exact)).toBeUndefined();
+  }));
+
+it("classifies both owners of a custom store without synchronous filesystem reads", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const store = state.statePath("custom/shared.json");
+    const cfg = { session: { store }, agents: { entries: { main: {}, research: {} } } };
+    setRuntimeConfigSnapshot(cfg, cfg);
+    for (const agentId of ["main", "research"]) {
+      await upsertSessionEntryCore(
+        { agentId, sessionKey: `agent:${agentId}:dashboard:open`, storePath: store },
+        { sessionId: agentId, updatedAt: 1 },
+      );
+    }
+    const stats = vi.spyOn(fs, "lstatSync");
+    const dirs = vi.spyOn(fs, "readdirSync");
+    const owners = await withCronStoreInventory(
+      { cfg, env: state.env, requireComplete: true },
+      async ({ eligibleTargets }) => eligibleTargets.map((t) => t.agentId).toSorted(),
+    );
+    expect(owners).toEqual(["main", "research"]);
+    expect(stats).not.toHaveBeenCalled();
+    expect(dirs).not.toHaveBeenCalled();
   }));
 
 it("cleans a childless run without host discovery while a deleted agent closes", () =>

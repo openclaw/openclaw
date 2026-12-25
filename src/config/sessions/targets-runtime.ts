@@ -1,6 +1,10 @@
+import type { AgentDatabaseDeletionSnapshot } from "../../state/agent-deletion-journal.types.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
 import type { SessionStoreRegistryRead } from "./session-sqlite-target.js";
-import { prepareSessionStoreTargetInventory } from "./session-store-target-inventory.js";
+import {
+  prepareSessionStoreTargetInventory,
+  type SessionStoreRetention,
+} from "./session-store-target-inventory.js";
 import { captureSessionStoreTargetInventory } from "./session-store-target-routing.js";
 import { prepareSessionStoreTargetInventoryRead } from "./session-store-target-runtime.js";
 import { prepareSessionStoreCandidatesInWorker } from "./session-transcript-worker-resources.js";
@@ -16,6 +20,10 @@ export async function resolveAllAgentSessionStoreTargetsAsync(
     excludeDatabasePaths?: ReadonlySet<string>;
     assertCurrent?: () => void;
     requireComplete?: boolean;
+    maintenance?: {
+      snapshot: AgentDatabaseDeletionSnapshot | undefined;
+      include: (target: SessionStoreTarget, retained?: SessionStoreRetention) => boolean;
+    };
   } = {},
 ): Promise<Readonly<SessionStoreTarget>[]> {
   const exclusions =
@@ -48,13 +56,23 @@ export async function resolveAllAgentSessionStoreTargetsAsync(
   } else {
     request = prepareSessionStoreTargetInventory(...args);
   }
+  const { maintenance } = options;
   return prepareSessionStoreTargetInventoryRead(
-    request,
+    maintenance && maintenance.snapshot?.retainedDeletions.status !== "empty"
+      ? { ...request, maintenanceSnapshot: maintenance.snapshot ?? null }
+      : request,
     undefined,
     options.registeredDatabases,
   ).withRead(
     async (inventory) =>
-      inventory.agents.flatMap(({ result }) => (result.available ? result.targets : [])),
+      inventory.agents.flatMap(({ result, retained }) => {
+        if (!result.available) {
+          return [];
+        }
+        return maintenance
+          ? result.targets.filter((target) => maintenance.include(target, retained))
+          : result.targets;
+      }),
     options.assertCurrent,
   );
 }
