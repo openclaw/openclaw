@@ -356,13 +356,13 @@ describe("MemoryIndexManager observation close lifecycle", () => {
     const note = path.join(state.workspaceDir, "memory", "note.md");
     const gateway = new AbortController();
     getMemoryManagerLifecycle().gatewaySignal = gateway.signal;
-    const writeQueued = createDeferred<void>();
+    const writeQueued = createDeferred<unknown>();
     const generation = vi.mocked(withMemoryIndexGeneration);
     const requestGeneration = generation.getMockImplementation()!;
     generation.mockImplementation((databasePath, access, run) => {
       const pending = requestGeneration(databasePath, access, run);
-      if (typeof access === "object") {
-        writeQueued.resolve();
+      if (access !== "mutation") {
+        writeQueued.resolve(access);
       }
       return pending;
     });
@@ -370,12 +370,13 @@ describe("MemoryIndexManager observation close lifecycle", () => {
     const releaseReader = await acquireMemoryIndexReadGeneration(dbPath);
     const outcome = Promise.allSettled([manager.sync({ reason: "explicit-sync", force: true })]);
     try {
-      await Promise.race([
+      const request = await Promise.race([
         writeQueued.promise,
         outcome.then(() => {
           throw new Error("Expected the rebuild to wait for the reader");
         }),
       ]);
+      expect(request).toEqual({ kind: "write", signal: expect.any(AbortSignal) });
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       const closing = manager.close();
       gateway.abort();
