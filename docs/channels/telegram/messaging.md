@@ -184,7 +184,12 @@ See [Inbound debouncing](/concepts/messages#inbound-debouncing).
 
     Use a unicode emoji. `""` disables the reaction.
 
-    `messages.ackReactionScope` decides which messages get it. There is no Telegram-only override.
+    `ackReactionScope` decides which messages get it. The first value set wins:
+
+    - `channels.telegram.accounts.<accountId>.ackReactionScope`
+    - `channels.telegram.ackReactionScope`
+    - `messages.ackReactionScope`
+    - default `group-mentions`
 
     | Value                        | Reacts on                                           |
     | ---------------------------- | --------------------------------------------------- |
