@@ -26,6 +26,7 @@ import {
 import { pluginInlineViewItems } from "../../lib/chat/plugin-inline-views.ts";
 import { extractToolCardsCached } from "../../lib/chat/tool-cards.ts";
 import { formatCompactTokenCount } from "../../lib/format.ts";
+import { isStandaloneTalkSpeech } from "./chat-assistant-reply.ts";
 import { placeAutomationCardsAtTurnEnd } from "./chat-automation-card-placement.ts";
 import { hasAutomationActivity } from "./chat-automation-projection-loader.ts";
 import { promptTokens } from "./chat-context-growth.ts";
@@ -653,8 +654,28 @@ export function buildChatItems(
   const keyedSegments = segments.filter((part) => !part.persisted && streamSegmentHasItemId(part));
   const indexedSegments = segments.filter((segment) => !streamSegmentHasItemId(segment));
   let projectionRunBounds: typeof canvasRunBounds | undefined;
-  const resolveProjectionBounds = (runId: unknown, afterUserSendId?: string) =>
-    resolveRunBounds((projectionRunBounds ??= createExecutionLookup()), runId, afterUserSendId);
+  const resolveProjectionBounds = (runId: unknown, afterUserSendId?: string) => {
+    const bounds = resolveRunBounds(
+      (projectionRunBounds ??= createExecutionLookup()),
+      runId,
+      afterUserSendId,
+    );
+    if (typeof runId !== "string" || !isTalkConsultRun(runId) || !bounds?.afterKey) {
+      return bounds;
+    }
+    // The introduction is already visible when a preamble becomes a timed
+    // segment. Its earlier timestamp must not put it above that speech.
+    const { minimum, maximum } = insertionIndexesForBounds(items, bounds);
+    let index = minimum;
+    while (index < maximum) {
+      const item = items[index]!;
+      if (item.kind !== "message" || !isStandaloneTalkSpeech(item.message)) {
+        break;
+      }
+      index++;
+    }
+    return index === minimum ? bounds : { ...bounds, afterKey: items[index - 1]!.key };
+  };
   if (
     liveCompaction &&
     !hasPersistedCompaction &&

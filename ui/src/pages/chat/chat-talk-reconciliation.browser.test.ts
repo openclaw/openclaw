@@ -1690,3 +1690,114 @@ it("lets a final Talk answer release the progress gap before the readback", () =
     viewport.remove();
   }
 });
+
+it.each([440, 1280])(
+  "keeps streamed Talk text below a spoken introduction through tool activity at %i px",
+  async (width) => {
+    await page.viewport(width, 900);
+    fixture = createComposerContainer();
+    fixture.style.cssText = "display:block;height:900px;width:100%";
+    document.body.append(fixture);
+    const runId = "talk-realtime-consult-explain";
+    const mirror = { runId, mirrorOrigin: "codex-app-server" };
+    const voice = { provenance: { kind: "realtime_voice", sourceChannel: "talk" } };
+    const intro = "Let’s focus on the intuition.";
+    const progress = "Looking up an example.";
+    const answer = "Think of a river bank.";
+    const now = Date.now();
+    const question = nativeMessage("user", "Explain?", now - 5000, { id: "voice:c:1" }, voice);
+    const saved = nativeMessage(
+      "assistant",
+      intro,
+      now - 1000,
+      { id: "voice:c:2" },
+      { ...voice, stopReason: "stop" },
+    );
+    const paneId = "talk-first-word-" + width;
+    const props = createChatProps({
+      paneId,
+      sessionKey: paneId,
+      transcript: createChatTranscript(() => paneId, { canFollowEnd: () => true }),
+      messages: [question],
+      realtimeTalkActive: true,
+      runId,
+      realtimeTalkConsultRunId: runId,
+      runActive: true,
+      streamStartedAt: now - 3000,
+      stream: null,
+      showToolCalls: true,
+      readRealtimeTalkConversation: () => [
+        {
+          id: "intro",
+          role: "assistant",
+          text: intro,
+          afterMessageId: "voice:c:1",
+          isStreaming: false,
+          transcriptId: "voice:c:2",
+        },
+      ],
+    });
+    const checkFrames = async (text: string) => {
+      renderChatPropsInto(fixture!, props);
+      for (let i = 0; i < 3; i++) {
+        await new Promise<void>((resolve) => {
+          requestAnimationFrame(() => resolve());
+        });
+        const speech = fixture!.querySelector(".chat-spoken-response")!;
+        const written = [...fixture!.querySelectorAll(".chat-text")].find(
+          (el) => el.textContent?.trim() === text,
+        )!;
+        expect(speech.textContent).toContain(intro);
+        expect(written.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+          speech.getBoundingClientRect().bottom,
+        );
+      }
+    };
+    renderChatPropsInto(fixture, props);
+    await expect
+      .poll(() => fixture!.querySelector(".chat-spoken-response")?.textContent)
+      .toContain(intro);
+    props.stream = progress;
+    await checkFrames(progress);
+    // The preamble began before the introduction finished saving.
+    props.stream = null;
+    props.streamSegments = [{ runId, itemId: "step", text: progress, ts: now - 2000 }];
+    await checkFrames(progress);
+    props.messages = [question, saved];
+    await checkFrames(progress);
+    props.streamSegments = [];
+    props.messages = [
+      question,
+      nativeMessage(
+        "assistant",
+        progress,
+        now - 2000,
+        { id: "progress", ...mirror },
+        {
+          stopReason: "stop",
+          openclawStreamFallback: { source: "segment", itemId: "step", replacementText: progress },
+        },
+      ),
+      saved,
+      toolResult("find", "exec", "example", now - 500, { __openclaw: { id: "result", ...mirror } }),
+    ];
+    props.stream = "Think of";
+    await checkFrames("Think of");
+    props.stream = answer;
+    await checkFrames(answer);
+    props.messages = [
+      ...props.messages,
+      nativeMessage(
+        "assistant",
+        answer,
+        now,
+        { id: "answer", ...mirror, runTerminal: true },
+        { stopReason: "stop" },
+      ),
+    ];
+    props.stream = null;
+    props.runActive = false;
+    props.runId = null;
+    await checkFrames(answer);
+  },
+);
