@@ -63,7 +63,8 @@ const withClawPackageLifecycleLeaseMock = vi.fn(
 const tempDirs: string[] = [];
 const capabilityConsentMode = vi.hoisted(() => ({ real: false }));
 
-afterEach(() => {
+afterEach(async () => {
+  await closeOpenClawStateDatabaseAsync();
   for (const dir of tempDirs.splice(0)) {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -1469,7 +1470,7 @@ describe("updateNpmInstalledPlugins", () => {
       nextVersion: "1.2.4",
       message:
         "demo is pinned to @acme/demo@1.2.3 (installed 1.2.3); registry latest resolves to 1.2.4. " +
-        "Pass `openclaw plugins update @acme/demo@latest` to replace this version pin.",
+        "Stop the Gateway, run `openclaw plugins update @acme/demo@latest` to replace this version pin, then start the Gateway again, even if the update fails.",
     });
   });
 
@@ -1962,7 +1963,9 @@ describe("updateNpmInstalledPlugins", () => {
       expect(message).toContain(spec);
       expect(message).toContain("2026.9.4");
       expect(message).toContain(stderr.startsWith("E404") ? "Package not found" : "ECONNREFUSED");
-      expect(message).toContain("openclaw plugins update demo");
+      expect(message).toContain(
+        "recovers: Stop the Gateway, run `openclaw plugins update demo`, then start the Gateway again",
+      );
       expect(warn).toHaveBeenCalledWith(message);
       expect(result.config).toBe(config);
       expect(result.changed).toBe(false);
@@ -2109,7 +2112,7 @@ describe("updateNpmInstalledPlugins", () => {
       targetVersion: "v1.2.3",
       status: "unchanged",
       message:
-        "demo is pinned to @acme/demo@v1.2.3 (installed 1.2.3); registry latest resolves to 1.2.4. Pass `openclaw plugins update @acme/demo@latest` to replace this version pin.",
+        "demo is pinned to @acme/demo@v1.2.3 (installed 1.2.3); registry latest resolves to 1.2.4. Stop the Gateway, run `openclaw plugins update @acme/demo@latest` to replace this version pin, then start the Gateway again, even if the update fails.",
       probe: true,
     },
   ] as const)(

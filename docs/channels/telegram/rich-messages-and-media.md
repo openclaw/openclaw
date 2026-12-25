@@ -209,7 +209,7 @@ openclaw message poll --channel telegram --target -1001234567890:topic:42 \
 
     ### Audio messages
 
-    Audio is sent as a file by default. Use `asVoice: true`, or the `[[audio_as_voice]]` tag in an agent reply, to send a voice note. Install `ffprobe` to show durations for OGG/Opus, MP3, and M4A. Inbound voice notes reach the agent as labeled transcripts, and mention detection uses the transcript.
+    Audio is sent as a file by default. Use `asVoice: true`, or the `[[audio_as_voice]]` tag in an agent reply, to send a voice note. Inbound voice notes reach the agent as labeled transcripts, and mention detection uses the transcript.
 
 ```json5
 {

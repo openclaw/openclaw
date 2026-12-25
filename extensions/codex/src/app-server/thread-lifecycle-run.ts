@@ -80,7 +80,11 @@ export async function startOrResumeThread(
     authority,
   ) => {
     const assert = authority.assertCurrent;
-    const params: CodexStartOrResumeThreadParams = { ...input, assertCurrent: assert, authority };
+    const params: CodexStartOrResumeThreadParams = {
+      ...input,
+      assertCurrent: assert,
+      authority,
+    };
     const expectedOwnership = params.params.expectedSessionRuntimeOwnership;
     let binding = assertReviewedThread(params.params.providerReviewAcknowledgment, saved);
     let selectionBinding = binding;

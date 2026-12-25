@@ -250,6 +250,47 @@ describe("running installation replacement", () => {
     expect(trial.residentReady).toHaveBeenCalledExactlyOnceWith("build-before");
   });
 
+  it("defers the first database open until legacy readiness removes the trial", async () => {
+    const { pendingReleaseTrial, assertReleaseTrialSettledForMigration } =
+      await import("../infra/update-release-trial-migration.js");
+    const state = directories.make("legacy-first-boot-");
+    vi.stubEnv("OPENCLAW_STATE_DIR", state);
+    vi.stubEnv("OPENCLAW_LAUNCHER_IPC", undefined);
+    const releases = path.join(state, "git-install", "releases");
+    await fs.mkdir(releases, { recursive: true });
+    const file = path.join(releases, ".trial");
+    await fs.writeFile(
+      file,
+      JSON.stringify({
+        target: "releases/candidate/openclaw",
+        previous: "previous",
+        version: "2026.9.4",
+        buildId: "build-before",
+        attempts: 1,
+        createdAt: 1,
+      }),
+    );
+    registerReplacement();
+    const stop = new AbortController();
+    const closing = await pendingReleaseTrial(stop.signal);
+    const opening = await pendingReleaseTrial(new AbortController().signal);
+    expect(opening).toBeDefined();
+    expect(() => assertReleaseTrialSettledForMigration(state)).toThrow(/not settled/);
+    stop.abort();
+    await expect(closing?.committed).rejects.toThrow();
+    const opened = vi.fn();
+    const read = opening?.committed.then(opened);
+    trial.ready.mockImplementationOnce(async () => {
+      expect(opened).not.toHaveBeenCalled();
+      await fs.unlink(file);
+      return async () => true;
+    });
+    await owner.announceGatewayInstallationReady(createPreparedReadinessFixture());
+    await read;
+    expect(opened).toHaveBeenCalledOnce();
+    expect(() => assertReleaseTrialSettledForMigration(state)).not.toThrow();
+  });
+
   it("keeps periodic installation observations free of synchronous filesystem calls", async () => {
     const handoff = registerReplacement();
     await writeIdentity("2026.9.4", "build-before");

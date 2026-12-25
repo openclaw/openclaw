@@ -39,17 +39,12 @@ read_when:
 </Steps>
 
 <Note>
-Auto-TTS is **off** by default. When `tts.provider` is unset,
-OpenClaw picks the first configured provider in registry auto-select order.
-The built-in `tts` agent tool is explicit-intent only: ordinary chat stays
-text unless the user asks for audio, uses `/tts`, or enables Auto-TTS/directive
-speech.
+Auto-TTS is **off** by default. Until you turn it on, replies stay text unless you ask
+for audio or use `/tts`. When `tts.provider` is unset, OpenClaw picks the first
+configured provider.
 
-Feishu and WhatsApp voice notes need `ffmpeg` on the Gateway host when the
-channel must convert the provider's audio to Ogg/Opus. Already-compatible
-audio skips this conversion. If conversion fails, Feishu sends the original
-audio as a file attachment; the WhatsApp send fails. See
-[TTS output](/tools/tts/output) for the transcoding rules.
+Feishu and WhatsApp voice notes can need `ffmpeg` on the Gateway host. See
+[TTS output](/tools/tts/output).
 </Note>
 
 ## Supported providers
@@ -89,20 +84,17 @@ Run `openclaw infer tts providers` to see providers on this host.
 
 <!-- openclaw-plugin-inventory:speech-end -->
 
-Authentication requirements vary by provider. See the linked plugin reference
-and [TTS configuration](/tools/tts/configuration) for setup.
+Setup differs by provider. See the linked plugin reference and
+[TTS configuration](/tools/tts/configuration).
 
-If multiple providers are configured, the selected one is used first and the
-others are fallback options. Auto-summary uses `summaryModel` (or
-`agents.defaults.model.primary`), so that provider must also be authenticated
-if you keep summaries enabled.
+If several providers are configured, the others are fallbacks for the selected one.
+Auto-summary uses `summaryModel` (or `agents.defaults.model.primary`), so that model's
+provider also needs working credentials.
 
 <Warning>
-The bundled **Microsoft** provider uses Microsoft Edge's online neural TTS
-service via `node-edge-tts`. It is a public web service without a published
-SLA or quota — treat it as best-effort. The legacy provider id `edge` is
-normalized to `microsoft` and `openclaw doctor --fix` rewrites persisted
-config; new configs should always use `microsoft`. Speech synthesis connects to
-`api.msedgeservices.com`, and voice discovery uses `speech.platform.bing.com`;
-deployments with an outbound hostname allowlist must permit both.
+The **Microsoft** provider uses Microsoft Edge's public online speech service via
+`node-edge-tts`. It has no published SLA or quota, so treat it as best-effort. If you
+restrict outbound hosts, allow `api.msedgeservices.com` and
+`speech.platform.bing.com`. Use the provider id `microsoft`; `openclaw doctor --fix`
+rewrites the legacy id `edge`.
 </Warning>

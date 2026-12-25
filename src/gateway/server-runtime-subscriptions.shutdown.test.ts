@@ -121,13 +121,34 @@ it("coalesces background process changes without invalidating session rows and s
     deleteSession(process.id);
     await vi.advanceTimersByTimeAsync(5_000);
     expect(params.broadcast).toHaveBeenCalledTimes(3);
+    const automationKey = "agent:main:cron:nightly";
+    params.getSessionRowProjection = () =>
+      ({ isConfirmedAbsent: ({ key }: { key: string }) => key.endsWith(":unrecorded") }) as never;
+    for (const run of ["recorded", "unrecorded"]) {
+      const command = createProcessSessionFixture({ id: run, backgrounded: true });
+      command.scopeKey = `${automationKey}:run:${run}`;
+      command.agentId = "main";
+      addSession(command);
+    }
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(
+      vi
+        .mocked(params.broadcast)
+        .mock.calls.slice(3)
+        .map((call) => call[2]?.sessionKeys),
+    ).toEqual([
+      [`${automationKey}:run:recorded`],
+      [`${automationKey}:run:recorded`, automationKey],
+      [`${automationKey}:run:unrecorded`],
+      [automationKey],
+    ]);
     const later = createProcessSessionFixture({ id: "later-build", backgrounded: true });
     later.scopeKey = process.scopeKey;
     later.agentId = "main";
     addSession(later);
     unsubs.lifecycleUnsub();
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(params.broadcast).toHaveBeenCalledTimes(3);
+    expect(params.broadcast).toHaveBeenCalledTimes(7);
   } finally {
     vi.useRealTimers();
     await unsubs.agentUnsub();

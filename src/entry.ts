@@ -3,7 +3,10 @@ import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { format } from "node:util";
 import { formatErrorStackWithMessage } from "@openclaw/normalization-core/error-coercion";
-import { watchCliRespawnParent } from "../node-runtime-recovery.mjs";
+import {
+  recoverWindowsNpmLauncherRuntime,
+  watchCliRespawnParent,
+} from "../node-runtime-recovery.mjs";
 import { forwardToReleaseLauncher } from "../release-launcher-forward.mjs";
 import { resolveCliArgvInvocation } from "./cli/argv-invocation.js";
 import { hasFlag, isRootHelpInvocation } from "./cli/argv.js";
@@ -152,6 +155,12 @@ async function runEntryMain(): Promise<void> {
     const { loadCliDotEnv } = await import("./cli/dotenv.js");
     loadCliDotEnv();
     await configureGatewayStartupTraceConsoleFormatting(gatewayEntryStartupTrace);
+  } else if (
+    process.platform === "win32" &&
+    !process.connected &&
+    (await recoverWindowsNpmLauncherRuntime(inheritedRuntimeEnv))
+  ) {
+    return;
   }
   await assertSupportedRuntime(undefined, undefined, process.argv, false, inheritedRuntimeEnv);
   const { runNodeHostLauncher } = await import(

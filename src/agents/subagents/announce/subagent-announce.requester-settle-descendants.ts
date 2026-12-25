@@ -26,7 +26,6 @@ type DescendantFacts = { unsettled: boolean; active: number; deliveryWaitUntil?:
 
 type RequesterSnapshot = {
   cfg: ReturnType<typeof getRuntimeConfigSnapshot>;
-  identity: object | undefined;
   memoryRevision: number;
   publicationRevision: number;
   runs: Map<string, SubagentRunReadRecord>;
@@ -43,9 +42,11 @@ type RequesterSnapshot = {
   >;
 };
 
-const requesterSnapshots = new WeakMap<
-  Iterable<SubagentRunRecord>,
-  Map<string, RequesterSnapshot>
+// A live requester can outlast many full registry replacements. Neither owner should
+// keep the other alive just to reuse descendant facts.
+const snapshotsByRegistry = new WeakMap<
+  object,
+  WeakMap<Iterable<SubagentRunRecord>, Map<string, RequesterSnapshot>>
 >();
 
 export function createRequesterDescendantReader(params: {
@@ -85,6 +86,13 @@ export function createRequesterDescendantReader(params: {
     const memoryRevision = subagentRuns.mutationRevision;
     const publicationRevision = getSubagentRegistryPublicationRevision();
     const requester = getSubagentRunsForRequesterSession(params.requesterSessionKey.trim());
+    let requesterSnapshots = identity && snapshotsByRegistry.get(identity);
+    if (!requesterSnapshots) {
+      requesterSnapshots = new WeakMap();
+      if (identity) {
+        snapshotsByRegistry.set(identity, requesterSnapshots);
+      }
+    }
     let snapshots = requesterSnapshots.get(requester);
     if (!snapshots) {
       snapshots = new Map();
@@ -97,10 +105,10 @@ export function createRequesterDescendantReader(params: {
     ]);
     const context = { cfg, requesterAgentId: params.requesterAgentId };
     let snapshot = snapshots.get(scope);
-    const sameSource = snapshot && snapshot.cfg === cfg && snapshot.identity === identity;
+    const sameConfig = snapshot && snapshot.cfg === cfg;
     if (
       !snapshot ||
-      !sameSource ||
+      !sameConfig ||
       snapshot.memoryRevision !== memoryRevision ||
       snapshot.publicationRevision !== publicationRevision
     ) {
@@ -118,13 +126,12 @@ export function createRequesterDescendantReader(params: {
       const previous = snapshot?.runs.values();
       if (
         !snapshot ||
-        !sameSource ||
+        !sameConfig ||
         snapshot.runs.size !== runs.size ||
         !Array.from(runs.values()).every((run) => run === previous?.next().value)
       ) {
         snapshot = {
           cfg,
-          identity,
           memoryRevision,
           publicationRevision,
           runs,
@@ -178,21 +185,14 @@ export function createRequesterDescendantReader(params: {
         ...(cfg ? { resolveRequesterAgentId: createSubagentReadRequesterResolver(cfg) } : {}),
       },
     );
-    const unsettled = index.hasDescendantRunAwaitingSettle(
+    const { unsettled, active, latestEnd } = index.readDescendantSettleFacts(
       params.requesterSessionKey,
       params.settledEntry.runId,
       params.settledBefore,
     );
-    const active = index.countActiveDescendantRuns(params.requesterSessionKey);
     const deliveryWaitUntil =
       unsettled && active === 0
-        ? index
-            .listDescendantRunsForRequester(params.requesterSessionKey)
-            .reduce(
-              (latest, run) => Math.max(latest, run.execution.endedAt ?? 0),
-              params.settledEntry.execution.endedAt ?? 0,
-            ) +
-          5 * 60_000
+        ? Math.max(latestEnd, params.settledEntry.execution.endedAt ?? 0) + 5 * 60_000
         : undefined;
     const facts = {
       unsettled,

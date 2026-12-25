@@ -69,6 +69,7 @@ type SessionActionContext = {
   updateAutocompleteProvider: () => void;
   setActivityStatus: (text: string) => void;
   invalidateRunOwnership?: () => void;
+  isLocalRunId?: (runId: string) => boolean;
   clearLocalRunIds?: () => void;
   rememberSessionKey?: (sessionKey: string) => void | Promise<void>;
   onSessionSelection?: (history?: Promise<TuiHistoryLoadResult>) => void | Promise<void>;
@@ -176,9 +177,12 @@ export function createSessionActions(context: SessionActionContext) {
     updateFooter();
   };
 
-  const refreshAgents = async (ownsRefresh: () => boolean = () => true): Promise<boolean> => {
+  const refreshAgents = async (
+    ownsRefresh: () => boolean = () => true,
+    prefetched?: Promise<TuiAgentsList>,
+  ): Promise<boolean> => {
     try {
-      const result = await client.listAgents();
+      const result = await (prefetched ?? client.listAgents());
       if (ownsRefresh()) {
         applyAgentsResult(result);
       }
@@ -260,6 +264,7 @@ export function createSessionActions(context: SessionActionContext) {
       "verboseLevel",
       "traceLevel",
       "reasoningLevel",
+      "effectiveQueueMode",
       "responseUsage",
       "effectiveResponseUsage",
       "inputTokens",
@@ -689,7 +694,12 @@ export function createSessionActions(context: SessionActionContext) {
         sessionKey: selection.sessionKey,
         ...(!parseAgentSessionKey(selection.sessionKey) ? { agentId: selection.agentId } : {}),
       };
-      const result = await sendTuiStop(client, target, params?.wholeSession, pendingRunId);
+      const turnRunId =
+        !params?.wholeSession && !opts.local && activeRunId && context.isLocalRunId?.(activeRunId)
+          ? activeRunId
+          : null;
+      const stopTarget = turnRunId ? { ...target, runId: turnRunId } : target;
+      const result = await sendTuiStop(client, stopTarget, params?.wholeSession, pendingRunId);
       const history = result.aborted
         ? undefined
         : await client.loadHistory({ ...target, limit: 1 });
@@ -720,10 +730,9 @@ export function createSessionActions(context: SessionActionContext) {
           dropPendingRun(runId);
         }
       }
-      if (pendingRunId) {
+      if (pendingRunId && (!turnRunId || turnRunId === pendingRunId || clearIdleRun)) {
         const pendingDraft = submit.getPendingSubmitDraft(state);
-        submit.clearPendingSubmit(state, pendingRunId);
-        if (pendingDraft?.runId === pendingRunId) {
+        if (submit.clearPendingSubmit(state, pendingRunId) && pendingDraft) {
           dropPendingRun(pendingRunId);
         }
       }

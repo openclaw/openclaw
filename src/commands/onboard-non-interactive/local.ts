@@ -1,5 +1,9 @@
 import path from "node:path";
-import { listAgentEntries } from "../../agents/agent-scope-config.js";
+import { listAgentEntries, resolveAgentConfig } from "../../agents/agent-scope-config.js";
+import {
+  formatNoModelConfiguredMessage,
+  resolveDefaultModelForAgent,
+} from "../../agents/model-selection.js";
 import { formatCliCommand } from "../../cli/command-format.js";
 import { formatCliJsonFailure } from "../../cli/failure-output.js";
 import { resolveGatewayPort } from "../../config/config.js";
@@ -35,7 +39,7 @@ import {
   waitForGatewayReachable,
 } from "../onboard-helpers.js";
 import { enableDefaultOnboardingInternalHooks } from "../onboard-hooks.js";
-import { rejectOnboardingOption } from "../onboard-options.js";
+import { existingRosterMessage, rejectOnboardingOption } from "../onboard-options.js";
 import type { OnboardOptions } from "../onboard-types.js";
 import { commitNonInteractiveOnboardConfig } from "./config-write.js";
 import { applyNonInteractiveGatewayConfig } from "./local/gateway-config.js";
@@ -316,7 +320,7 @@ async function resolveGatewayHealthProbeAuth(
   return probeAuth;
 }
 
-export async function runNonInteractiveLocalSetup(params: {
+export async function commitNonInteractiveLocalSetup(params: {
   opts: OnboardOptions;
   runtime: RuntimeEnv;
   baseConfig: OpenClawConfig;
@@ -339,12 +343,8 @@ export async function runNonInteractiveLocalSetup(params: {
   );
   const hasAuthoredRoster = listAgentEntries(sourceConfigBeforeMigrations).length > 0;
   if (opts.team && hasAuthoredRoster) {
-    rejectOnboardingOption(
-      opts,
-      runtime,
-      "An agent roster already exists. Use `openclaw agents team create` to add a team.",
-    );
-    return;
+    rejectOnboardingOption(opts, runtime, existingRosterMessage(opts));
+    return undefined;
   }
   const firstAgentName = opts.agentName ?? (opts.team ? "coordinator" : "main");
   const workspaceConflict = resolveOnboardingWorkspaceConflict(
@@ -397,7 +397,7 @@ export async function runNonInteractiveLocalSetup(params: {
       `Flags: ${inferredAuthChoice.matches.map((match) => match.label).join(", ")}`,
     ].join("\n");
     rejectOnboardingOption(opts, runtime, message);
-    return;
+    return undefined;
   }
   const authChoice = opts.authChoice ?? inferredAuthChoice?.choice ?? "skip";
 
@@ -408,7 +408,7 @@ export async function runNonInteractiveLocalSetup(params: {
     defaultPort: resolveGatewayPort(baseConfig),
   });
   if (!gatewayResult) {
-    return;
+    return undefined;
   }
   nextConfig = gatewayResult.nextConfig;
   if (!opts.skipSkills) {
@@ -447,7 +447,7 @@ export async function runNonInteractiveLocalSetup(params: {
       target: authTarget,
     });
     if (!nextConfigAfterAuth) {
-      return;
+      return undefined;
     }
     nextConfig = nextConfigAfterAuth;
   }
@@ -490,7 +490,13 @@ export async function runNonInteractiveLocalSetup(params: {
   const { initializeFreshDaemonRuntimePinMigration } =
     await import("../../infra/state-migrations.daemon-runtime-pins.js");
   initializeFreshDaemonRuntimePinMigration(process.env);
+  return { opts, runtime, mode, nextConfig, gatewayResult, authChoice, finalTarget };
+}
 
+export async function finishNonInteractiveLocalSetup(
+  setup: NonNullable<Awaited<ReturnType<typeof commitNonInteractiveLocalSetup>>>,
+) {
+  const { opts, runtime, mode, nextConfig, gatewayResult, authChoice, finalTarget } = setup;
   const daemonRuntimeRaw = opts.daemonRuntime ?? DEFAULT_GATEWAY_DAEMON_RUNTIME;
   let daemonInstallStatus: Parameters<
     typeof logNonInteractiveOnboardingFailure
@@ -518,7 +524,7 @@ export async function runNonInteractiveLocalSetup(params: {
         message:
           daemonInstall.skippedReason === "systemd-user-unavailable"
             ? "Gateway service install is unavailable because systemd user services are not reachable in this Linux session."
-            : "Gateway service install did not complete successfully.",
+            : (daemonInstall.message ?? "Gateway service install did not complete successfully."),
         installDaemon: true,
         daemonInstall: daemonInstallStatus,
         daemonRuntime: daemonRuntimeRaw,
@@ -528,7 +534,9 @@ export async function runNonInteractiveLocalSetup(params: {
                 "Fix: rerun without `--install-daemon` for one-shot setup, or enable a working user-systemd session and retry.",
                 "If your auth profile uses env-backed refs, keep those env vars set in the shell that runs `openclaw gateway run` or `openclaw agent --local`.",
               ]
-            : [`Run \`${formatCliCommand("openclaw gateway status --deep")}\` for more detail.`],
+            : (daemonInstall.hints ?? [
+                `Run \`${formatCliCommand("openclaw gateway status --deep")}\` for more detail.`,
+              ]),
       });
       runtime.exit(1);
       return;
@@ -590,7 +598,7 @@ export async function runNonInteractiveLocalSetup(params: {
           hints: !opts.installDaemon
             ? [
                 "Non-interactive local setup only waits for an already-running gateway unless you pass `--install-daemon` to `openclaw onboard`.",
-                `Fix: start \`${formatCliCommand("openclaw gateway run")}\`, re-run \`${formatCliCommand("openclaw onboard --install-daemon")}\`, or use \`${formatCliCommand("openclaw onboard --skip-health")}\`.`,
+                `Fix: run \`${formatCliCommand("openclaw gateway run")}\` or retry your command with \`--install-daemon\` or \`--skip-health\`. Omit \`--reset\`, \`--reset-scope\`, \`--team\`, \`--skip-daemon\`, and \`--no-install-daemon\`.`,
                 process.platform === "win32"
                   ? "Native Windows managed gateway install tries Scheduled Tasks first and falls back to a per-user Startup-folder login item when task creation is denied."
                   : undefined,
@@ -668,6 +676,15 @@ export async function runNonInteractiveLocalSetup(params: {
     const toolProfileLine = describeSetupToolProfile(nextConfig, finalTarget.agentId);
     if (toolProfileLine) {
       runtime.log(toolProfileLine);
+    }
+    const agentRuntime = resolveAgentConfig(nextConfig, finalTarget.agentId)?.runtime?.type;
+    if (
+      agentRuntime !== "acp" &&
+      !resolveDefaultModelForAgent({ cfg: nextConfig, agentId: finalTarget.agentId })
+    ) {
+      runtime.log(
+        formatNoModelConfiguredMessage(formatCliCommand("openclaw models set <provider/model>")),
+      );
     }
     runtime.log(
       `Tip: run \`${formatCliCommand("openclaw configure --section web")}\` to store your Brave API key for web_search. Docs: https://docs.openclaw.ai/tools/web`,

@@ -253,6 +253,7 @@ it.each(["systemd", "launchd"] as const)(
       env: supervisor === "systemd" ? serviceEnv : expect.objectContaining(serviceEnv),
       timeout: 1_000,
       maxBuffer: 8_192,
+      windowsHide: true,
     });
     expect(io.restart).toHaveBeenCalledExactlyOnceWith("gateway.runtime-unavailable");
     expectUnavailable();
@@ -264,12 +265,29 @@ it.each(["systemd", "launchd"] as const)(
   },
 );
 
+it("only reports when the service runtime does not answer in time", async () => {
+  io.probe.mockReturnValueOnce({
+    ...probeResult("", "", 1),
+    status: null,
+    signal: "SIGTERM",
+    error: Object.assign(new Error("timed out"), { killed: true, signal: "SIGTERM" }),
+  });
+  await recover();
+  expectReported(/service Node cannot run OpenClaw/);
+});
+
 it("stays up and reports the unusable service runtime without requesting restart", async () => {
   io.probe.mockReturnValueOnce(
     probeResult("", "error while loading shared libraries: libnode.so", 127),
   );
   await recover();
-  expectReported(/service Node cannot start/);
+  expectReported(/service Node cannot run OpenClaw/);
+});
+
+it("only reports when the service runtime is not supported", async () => {
+  io.probe.mockReturnValueOnce(probeResult("v22.24.0\n"));
+  await recover();
+  expectReported(/service Node cannot run OpenClaw/);
 });
 
 it.each([

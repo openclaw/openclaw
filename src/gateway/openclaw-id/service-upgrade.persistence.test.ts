@@ -50,6 +50,7 @@ import { readOpenClawIdTunnelPrincipal } from "./tunnel-principal.js";
 const stopTunnel = vi.fn(async () => {});
 vi.mock("./tunnel-runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./tunnel-runtime.js")>()),
+  tunnelTransportProblem: async () => undefined,
   startTunnelRuntime: async ({
     settings,
   }: Parameters<typeof import("./tunnel-runtime.js").startTunnelRuntime>[0]) => ({
@@ -65,9 +66,9 @@ afterEach(() => vi.restoreAllMocks());
 const account = { sub: "owner", exp: Date.now() / 1000 + 600, name: null, email: null };
 const config = {
   enabled: true,
-  protocol: "v2",
   loaderDomain: "claws.example.test",
   issuerUrl: "https://issuer.example.test",
+  clientId: "control-ui",
   discoveryUrl: "https://discovery.example.test",
   relayUrl: "https://relay.example.test",
 } as const;
@@ -200,7 +201,7 @@ async function start(
     .mockResolvedValue({ status: "stopped" });
   const stopJobs = vi.fn(async () => ({ stopRequested: 0 }));
   const reconcileNodes = vi.fn(async () => {});
-  const restart = (protocol: "v1" | "v2" = "v2", offline = false, enabled = () => true) => {
+  const restart = (protocol?: "v1" | "v2", offline = false, enabled = () => true) => {
     const service = createOpenClawIdService({
       getConfig: () => ({
         ...config,
@@ -522,7 +523,7 @@ it("delivers v1 approvals when a replacement disconnects during another confirma
   expect(await key).toMatchObject({ hostname: begin.hostname });
   replacement.abort();
   confirming.release();
-  expect(await confirmation).toBeNull();
+  await expect(confirmation).rejects.toMatchObject({ step: "local_commit" });
   await expectOwnerJoin(fixture);
   expect((await readStoredClaw())?.upgrade).toBeUndefined();
 });
@@ -1169,9 +1170,9 @@ for (const scenario of [
               expect(ok).toBe(true);
               return value;
             })
-          : await run(commit);
+          : await run(commit).catch((error: unknown) => error);
       if (scenario === "refused") {
-        expect(result).toBeNull();
+        expect(result).toMatchObject({ step: "discovery_confirm", httpStatus: 403 });
         expect(network).toHaveBeenCalledTimes(2);
         expect(await owner.isOwnerClient("tunnel", w1)).toBe(true);
         return;
@@ -1246,7 +1247,7 @@ for (const scenario of [
         return;
       }
       if (scenario !== "success") {
-        expect(result).toBeNull();
+        expect(result).toMatchObject({ step: "switch" });
         expect((await readStoredClaw())?.upgrade?.state).toBe(
           scenario === "retiring" ? "retiring" : "switching",
         );
@@ -1467,6 +1468,93 @@ it("offers v2 setup as soon as the last pending unlink settles without restartin
   }
 });
 
+it("names missing v2 settings instead of offering an upgrade", async ({ state: _state }) => {
+  const { owner, restart } = await start();
+  await owner.stop();
+  const service = restart(undefined, true);
+  try {
+    expect((await service.protocolStatus(true, true)).upgrade).toMatchObject({
+      state: "unavailable",
+      reason: "An admin needs to add these OpenClaw ID settings first: relay URL.",
+    });
+    expect(await service.localSetup()).toBeNull();
+  } finally {
+    await service.stop();
+  }
+});
+
+it.for([
+  {
+    discoveryUrl: "http://127.0.0.1:48662",
+    hostname: undefined,
+    reason: "Use an HTTPS Discovery address to upgrade remote access.",
+  },
+  {
+    discoveryUrl: config.discoveryUrl,
+    hostname: "studio-abcde.old.example.test",
+    reason: "doesn't match the OpenClaw ID loader domain",
+  },
+  {
+    discoveryUrl: config.discoveryUrl,
+    hostname: `studio-abcde.old.${config.loaderDomain}`,
+    reason: "doesn't match the OpenClaw ID loader domain",
+  },
+])("explains why an upgrade can't start: $reason", async (scenario, { state: _state }) => {
+  const { owner, restart } = await start(true, scenario.discoveryUrl);
+  await owner.stop();
+  const record = (await readStoredClaw())!;
+  await writeStoredClaw({ ...record, hostname: scenario.hostname ?? record.hostname });
+  const service = restart();
+  try {
+    expect((await service.protocolStatus(true, true)).upgrade).toMatchObject({
+      state: "unavailable",
+      reason: expect.stringContaining(scenario.reason),
+    });
+  } finally {
+    await service.stop();
+  }
+});
+
+it("explains leftover v1 unlink records without offering v1 or clearing them", async ({
+  state: _state,
+}) => {
+  const { owner, restart } = await start();
+  await owner.stop();
+  const previous = await linkedClaw();
+  const statement = await signStatement(
+    "ClawUnlink",
+    { claw_id: previous.clawId, binding_seq: 1 },
+    previous.device,
+  );
+  for (const leftover of [
+    {
+      pending_unlinks: [
+        { statement, hostname: previous.prep.hostname, discovery_url: config.discoveryUrl },
+      ],
+    },
+    {
+      token_bindings: [
+        { device_id: "phone", role: "operator", peer_key: previous.w1, bound_at: 1 },
+      ],
+    },
+  ]) {
+    await writeStoredClaw({ ...emptyRecord(previous.clawId), ...leftover });
+    const service = restart();
+    try {
+      expect(await service.protocolStatus(false, true)).toMatchObject({
+        protocol: { active: null, offered: "v2" },
+        setupProblem: "An earlier v1 unlink hasn't finished, so remote access can't be set up yet.",
+      });
+      const refused = { ok: false, code: "not_available" };
+      expect(await service.prepareLink("local_operator", {})).toMatchObject(refused);
+      expect(await service.commitLink("local_operator", {} as never)).toMatchObject(refused);
+      expect(await readStoredClaw()).toMatchObject(leftover);
+    } finally {
+      await service.stop();
+    }
+  }
+});
+
 it("offers first setup over a prepared v1 record without losing pending unlinks", async ({
   state: _state,
 }) => {
@@ -1526,6 +1614,82 @@ it("refuses HTTP Discovery before creating an upgrade kit or closing v1 sessions
     await owner.stop();
   }
 });
+
+it("reports an upgrade as unavailable to a read-only CLI while Discovery serves no v2 routes", async ({
+  state: _state,
+}) => {
+  const { owner, rpc } = await start();
+  try {
+    const network = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        Response.json({ error: { code: "not_found", message: "not found" } }, { status: 404 }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({ error: { code: "unauthorized", message: "x" } }, { status: 401 }),
+      );
+    const [ok, status] = await rpc({}, "openclawId.status", "reader");
+    expect(ok).toBe(true);
+    expect(status).toMatchObject({
+      upgrade: {
+        state: "unavailable",
+        reason: expect.stringMatching(/doesn't support OpenClaw ID v2/),
+      },
+    });
+    const [probe, init] = network.mock.calls[0]!;
+    expect(probe instanceof URL ? probe.href : probe).toBe(
+      `${config.discoveryUrl}/v2/account/claws`,
+    );
+    expect(new Headers(init?.headers).has("authorization")).toBe(false);
+    expect((await rpc({}, "openclawId.status", "reader"))[1].upgrade.state).toBe("available");
+  } finally {
+    await owner.stop();
+  }
+});
+
+it.for([
+  {
+    step: "account_session",
+    session: Response.json({ error: { code: "unauthorized", message: "x" } }, { status: 401 }),
+    confirm: undefined,
+    log: "account_session (HTTP 401, unauthorized)",
+    message: /didn't accept the OpenClaw ID sign-in/,
+  },
+  {
+    step: "discovery_confirm",
+    session: Response.json({ session: "session-secret", account_id: account.sub }, { status: 201 }),
+    confirm: Response.json({ error: { code: "not_found", message: "x" } }, { status: 404 }),
+    log: "discovery_confirm (HTTP 404, not_found)",
+    message: /doesn't support OpenClaw ID v2/,
+  },
+])(
+  "names the failed $step step when Discovery refuses setup",
+  async (scenario, { state: _state }) => {
+    const { owner, run, begin, rpc, log } = await start();
+    try {
+      const { commit } = await prepareSetupCommit(await run(begin), run);
+      const network = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(scenario.session);
+      if (scenario.confirm) {
+        network.mockResolvedValueOnce(scenario.confirm);
+      }
+      const [ok, , failure] = await rpc(commit);
+      expect(ok).toBe(false);
+      expect(failure).toMatchObject({
+        code: "INVALID_REQUEST",
+        message: expect.stringMatching(scenario.message),
+        details: {
+          code: "setup_refused",
+          step: scenario.step,
+          httpStatus: scenario.session.status === 201 ? 404 : 401,
+        },
+      });
+      expect(JSON.stringify(failure)).not.toMatch(/test-token|session-secret/);
+      expect(log.warn).toHaveBeenCalledWith(`openclaw-id: setup refused at ${scenario.log}`);
+    } finally {
+      await owner.stop();
+    }
+  },
+);
 
 it("omits exception text from setup diagnostics", async ({ state: _state }) => {
   const { owner, setup, rpc, log, begin } = await start();

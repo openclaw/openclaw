@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import * as stateReads from "../../../state/openclaw-state-db-readonly.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
+import { expectCollected } from "../../../test-utils/retention.js";
 import { compactSubagentRunForMemory, subagentRuns } from "../registry/subagent-registry-memory.js";
 import * as registryQueries from "../registry/subagent-registry-queries.js";
 import { persistRegistryFixture } from "../registry/subagent-registry-state.fixture.test-support.js";
@@ -89,6 +90,27 @@ it("counts resident and durable descendants without restoring settled text", asy
       );
       expect(subagentRuns.get(completed.runId)?.completion?.resultText).toBeUndefined();
       expect(values).not.toHaveBeenCalled();
+    },
+  );
+});
+
+it("releases a replaced registry while a requester stays live", async () => {
+  await withOpenClawTestState(
+    { scenario: "minimal", env: { OPENCLAW_TEST_READ_SUBAGENT_RUNS_FROM_SQLITE: "1" } },
+    async () => {
+      const { entry, read, child } = fixture();
+      persistRegistryFixture(new Map([[entry.runId, entry]]));
+      await expect(read()).resolves.toEqual({ unsettled: false, active: 0 });
+      const previous = new WeakRef(registryState.getSubagentSessionListReadSnapshotIdentity()!);
+
+      const running = child("running", {
+        execution: { status: "running", startedAt: 4 },
+        requesterSettleWake: undefined,
+      });
+      persistRegistryFixture(new Map([entry, running].map((row) => [row.runId, row])));
+
+      await expectCollected(previous);
+      await expect(read()).resolves.toEqual({ unsettled: true, active: 1 });
     },
   );
 });

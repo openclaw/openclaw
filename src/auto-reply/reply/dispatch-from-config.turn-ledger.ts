@@ -2,8 +2,14 @@ import { hasOutboundReplyContent } from "openclaw/plugin-sdk/reply-payload";
 import { raceWithTimeout } from "../../../packages/retry/src/index.js";
 import type { ReplyDeliveryState } from "../../agents/reply-completion.js";
 import type { OutboundPayloadPlan } from "../../infra/outbound/reply-payload-parts.js";
-import { isReplyPayloadTerminalContent, type ReplyPayload } from "../reply-payload.js";
+import {
+  getReplyPayloadMetadata,
+  isHostNoticePayload,
+  isReplyPayloadTerminalContent,
+  type ReplyPayload,
+} from "../reply-payload.js";
 import { runWithDispatchAbortSignal } from "./dispatch-from-config.abort.js";
+import { hasExecApprovalPayload } from "./dispatch-from-config.payloads.js";
 import {
   ReplyDispatchDeliveryError,
   resolveRoutedReplyDeliveryOutcome,
@@ -68,12 +74,15 @@ export function createReplyTurnLedger(
   let pendingDelivery = false;
   let observedPartial = false;
   let terminalDelivery: ReplyDeliveryState = "missing";
+  let queuedTerminalDeliveries = 0;
+  let finalFailed = false;
   const mayHaveDelivered = () => outcomes.has("delivered") || outcomes.has("failed-deliver");
   const recordDelivery = (
     kind: ReplyDispatchKind,
     payload: ReplyPayload,
     outcome: ReplyDispatchDeliveryOutcome,
     pending: boolean,
+    needsFailureNotice: boolean,
     partial = false,
   ) => {
     pendingDelivery ||= pending;
@@ -87,14 +96,31 @@ export function createReplyTurnLedger(
     if (kind === "tool" || (!isReplyPayloadTerminalContent(payload) && !terminalFailureNotice)) {
       return;
     }
-    if (outcome === "delivered" && !pending) {
-      terminalDelivery = "delivered";
-      options?.onTerminalDelivered?.();
-    } else if (
-      terminalDelivery !== "delivered" &&
-      (pending || outcome === "failed-deliver" || outcome === "recovery-owned")
-    ) {
-      terminalDelivery = "pending";
+    const metadata = getReplyPayloadMetadata(payload);
+    finalFailed ||=
+      needsFailureNotice &&
+      !payload.isError &&
+      !metadata?.commandReply &&
+      !hasExecApprovalPayload(payload);
+    const delivery =
+      outcome === "delivered" && !pending
+        ? "delivered"
+        : pending || outcome === "failed-deliver" || outcome === "recovery-owned"
+          ? "pending"
+          : undefined;
+    if (delivery) {
+      if (terminalDelivery !== "delivered") {
+        terminalDelivery = delivery;
+      }
+      if (
+        payload.isError !== true &&
+        (!isHostNoticePayload(payload) || metadata?.commandReply === true) &&
+        !metadata?.runFailureReply &&
+        !metadata?.terminalProviderError &&
+        delivery === "delivered"
+      ) {
+        options?.onTerminalDelivered?.();
+      }
     }
   };
   const sendOperation = (
@@ -114,11 +140,24 @@ export function createReplyTurnLedger(
       return { queued: false };
     }
     if (!capture || !capture.isTracked()) {
-      recordDelivery(kind, payload, "failed-deliver", false);
+      recordDelivery(kind, payload, "failed-deliver", false, false);
       return { queued: true };
     }
+    const terminal =
+      hasOutboundReplyContent(payload, { trimText: true }) &&
+      kind !== "tool" &&
+      (isReplyPayloadTerminalContent(payload) ||
+        (kind === "final" && payload.isError === true && payload.isStatusNotice === true));
+    queuedTerminalDeliveries += Number(terminal);
     const outcome = capture.promise.then((settled) => {
-      recordDelivery(kind, payload, settled, capture.hasPendingDelivery());
+      queuedTerminalDeliveries -= Number(terminal);
+      recordDelivery(
+        kind,
+        capture.getDeliveredPayload() ?? capture.getAttemptedPayload() ?? payload,
+        settled,
+        capture.hasPendingDelivery(),
+        capture.needsFailureNotice(),
+      );
       return settled;
     });
     return { queued: true, outcome, hasPendingDelivery: capture.hasPendingDelivery };
@@ -139,6 +178,10 @@ export function createReplyTurnLedger(
         payload,
         outcome,
         result.queueCustody === "held" || result.ambiguous === true || outcome === "recovery-owned",
+        kind === "final" &&
+          outcome === "failed-deliver" &&
+          !result.ok &&
+          (result.delivered || result.queueCustody !== "held"),
         result.delivered && !result.ambiguous && !result.ok,
       );
     },
@@ -174,8 +217,11 @@ export function createReplyTurnLedger(
     mayHaveDelivered,
     hasObservedDelivery: () => observedPartial || outcomes.has("delivered"),
     hasObservedPartialDelivery: () => observedPartial,
+    hasFailedFinal: () => finalFailed,
+    hasQueuedTerminal: () => queuedTerminalDeliveries > 0,
     canAttemptFallback: () =>
       !mayHaveDelivered() && !pendingDelivery && !outcomes.has("recovery-owned"),
-    resolveTerminalDelivery: () => terminalDelivery,
+    resolveTerminalDelivery: (): ReplyDeliveryState =>
+      terminalDelivery === "missing" && queuedTerminalDeliveries > 0 ? "pending" : terminalDelivery,
   };
 }

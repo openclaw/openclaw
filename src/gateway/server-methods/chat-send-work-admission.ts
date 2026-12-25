@@ -1,5 +1,6 @@
 import { isFutureDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { isAgentRunResetAbortReason } from "../../agents/run-termination.js";
 import { createMessageInjectionAuthority } from "../../auto-reply/reply/message-injection-authority.js";
 import { hasPendingFollowupQueueWork } from "../../auto-reply/reply/queue/state.js";
 import { retainPreparedSessionEntryPredicate } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
@@ -65,8 +66,9 @@ export function assertChatSendWorkAdmissionCurrent(params: {
   controller: AbortController;
   sourceRef: RpcSourceRef;
 }) {
+  const retained = params.retainedWork.isActive();
   if (
-    !params.retainedWork.isActive() ||
+    !retained ||
     !params.admission.isActive() ||
     params.lifecycleGeneration !== getAgentEventLifecycleGeneration() ||
     (params.controller.signal.aborted &&
@@ -75,6 +77,9 @@ export function assertChatSendWorkAdmissionCurrent(params: {
         params.sourceRef.input.custody.cancellationRetired
       ))
   ) {
+    if (retained && isAgentRunResetAbortReason(params.controller.signal.reason)) {
+      throw params.controller.signal.reason;
+    }
     throw new Error("Chat admission ended or was cancelled; submit a new turn.");
   }
 }

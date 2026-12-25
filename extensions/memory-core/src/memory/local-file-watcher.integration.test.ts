@@ -105,13 +105,21 @@ it("restores shared subscriptions after a worker crash and joins its final exit"
     expect(workers[0]!.threadId).toBeGreaterThan(0);
     for (const owner of owners) {
       const health = owner.health();
-      expect(health.length).toBeGreaterThan(0);
+      expect(health).toHaveLength(2);
       expect(
-        health.every((entry) => entry.state === "ready" && entry.mode === mode),
+        health.every(
+          (entry) =>
+            (entry.state === "ready" || entry.state === "reconciling") &&
+            entry.directories > 0 &&
+            entry.mode === mode &&
+            !entry.pollingFallback &&
+            entry.failure === undefined,
+        ),
         JSON.stringify({ health, capacityDegraded: owner.capacityDegraded }),
       ).toBe(true);
       expect(owner.capacityDegraded).toBe(false);
     }
+    expect(unavailable).not.toHaveBeenCalled();
     await fs.writeFile(note, "first");
     await waitForEdits(firstEdits);
     expect(dirty.every((callback) => callback.mock.calls.length > 0)).toBe(true);

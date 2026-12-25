@@ -55,9 +55,11 @@ export async function loadMoreSidebarSessions(
     return [...requestedSections].every((id) => {
       const limit =
         host.sessionData.visibleSessionLimits.get(sidebarSessionPagination(grouping, id).key) ?? 0;
+      const section = sections.find((candidate) => candidate.id === id);
+      const headerlessOther = id === "ungrouped" && section?.renderHeader === false;
       return (
-        host.collapsedSessionSections.has(id) ||
-        (sections.find((section) => section.id === id)?.visibleRowCount ?? 0) >= limit
+        (!headerlessOther && host.collapsedSessionSections.has(id)) ||
+        (section?.visibleRowCount ?? 0) >= limit
       );
     });
   };
@@ -211,10 +213,13 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
   });
   let previousWorker: ((key: string) => GatewaySessionRow | undefined) | undefined;
   const mainKeys = new Set<string>();
-  const pendingLineage = new Set<string>();
+  // Replaced, never mutated: the sidebar tree keys its row reuse on this set's identity.
+  let pendingLineage = new Set<string>();
   let placed = new Set<string>();
   const entry: SidebarContinuation = {
-    pendingLineage,
+    get pendingLineage() {
+      return pendingLineage;
+    },
     get scope() {
       return scope;
     },
@@ -441,7 +446,7 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
     const { isSessionHidden } = sidebarSessionFilter(inputs, query.agentId, query.archivedFilter);
     const needed = new Set<string>();
     deferred.clear();
-    pendingLineage.clear();
+    const pending = new Set<string>();
     const stillShown = new Set<string>();
     const baseRows = new Map(base.map((row) => [row.key, row]));
     for (const row of [...base, ...held]) {
@@ -472,13 +477,13 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
         const parent = known ?? workerRow(key);
         if (!parent) {
           if (parent === undefined && !shown) {
-            pendingLineage.add(row.key);
+            pending.add(row.key);
           }
           break;
         }
         current = parent;
       }
-      if (shown || (!pendingLineage.has(row.key) && !deferred.has(row.key))) {
+      if (shown || (!pending.has(row.key) && !deferred.has(row.key))) {
         stillShown.add(row.key);
       }
     }
@@ -486,6 +491,12 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
     previousWorker = (key) =>
       connection && sessions.isConnectionScopeCurrent(connection) ? baseRows.get(key) : undefined;
     placed = stillShown;
+    if (
+      pending.size !== pendingLineage.size ||
+      [...pending].some((key) => !pendingLineage.has(key))
+    ) {
+      pendingLineage = pending;
+    }
     const visible = held.filter((row) => !deferred.has(row.key) || placed.has(row.key));
     for (const [key, lookup] of workers) {
       if (!needed.has(key)) {

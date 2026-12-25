@@ -24,7 +24,7 @@ export function neutralizeMarkdownFences(value: string): string {
   return value.replaceAll("```", "`\u200b``");
 }
 
-function sanitizeContextJsonString(value: string, preserveSuffix?: string): string {
+export function sanitizeContextJsonString(value: string, preserveSuffix?: string): string {
   if (preserveSuffix && value.endsWith(preserveSuffix)) {
     const prefix = neutralizeMarkdownFences(value.slice(0, MAX_CONTEXT_JSON_STRING_CHARS + 1));
     const marker = `…[truncated]${preserveSuffix}`;

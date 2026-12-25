@@ -116,7 +116,7 @@ export async function resolveUpdatedNodeRuntime(
       ];
   const status = installCommand
     ? await installCommand(command, args, env)
-    : spawnSync(command, args, { stdio: "inherit", env }).status;
+    : spawnSync(command, args, { stdio: ["inherit", 2, 2], env }).status;
   // The POSIX installer publishes a versioned directory by repointing tools/node.
   // Re-resolve that published alias through the same trust checks before probing it.
   const installedRoot =

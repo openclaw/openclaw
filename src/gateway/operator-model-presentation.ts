@@ -367,6 +367,7 @@ export function prepareOperatorModelPolicyPresentation(params: {
 
   return {
     restrictsModels: policy !== undefined,
+    modelPolicy: policy,
     session: projectSession,
     message: projectMessage,
     deltaMessage(this: void, value: unknown): unknown {

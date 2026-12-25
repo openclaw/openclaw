@@ -267,6 +267,7 @@ export async function prepareGitHubPublicationSession(
         agentId: options.agentId,
         projection,
         assertActive: options.assertCurrent,
+        pointRead: true,
         onSelected(target) {
           retain(
             target.capturedReadSource,

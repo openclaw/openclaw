@@ -1,9 +1,13 @@
 import type { GatewayOpenClawIdConfig } from "../../config/types.gateway.js";
-import { OpenClawIdSetupError } from "./authority-result.js";
+import {
+  DISCOVERY_V2_SETUP_UNSUPPORTED,
+  DISCOVERY_V2_UNSUPPORTED,
+  OpenClawIdSetupError,
+} from "./authority-result.js";
 import type { OpenClawIdAuthority } from "./authority.js";
 import { emptyRecord, remotePaused, type StoredClaw, type UpgradeMember } from "./claw-store.js";
 import { advance } from "./client-recovery-operations.js";
-import type { ClientTrust, ResetScheduler } from "./client-trust.js";
+import { pendingInitialSetup, type ClientTrust, type ResetScheduler } from "./client-trust.js";
 import { createLiveAuthority } from "./live-authority.js";
 import { freshMemberGrant, requireRole } from "./live-membership.js";
 import { createProductionAuthority } from "./production-authority.js";
@@ -36,11 +40,28 @@ async function eligibleMembers(record: StoredClaw, owner: OpenClawIdAuthority) {
   return members.filter((row) => allowed.has(row.role));
 }
 
-function registeredOwner(record: StoredClaw | undefined) {
+export function registeredOwner(record: StoredClaw | undefined) {
   return record?.binding &&
     record.discovery.published_binding_seq === record.binding.body.binding_seq
     ? record.discovery.owner_account_id
     : null;
+}
+
+/**
+ * Whether Discovery runs without its v2 routes. Unauthenticated, the v2 account list answers 401
+ * whenever v2 is mounted and Discovery's catch-all 404 otherwise. Other failures stay undecided.
+ */
+export async function discoveryLacksV2(discoveryUrl: string) {
+  try {
+    const response = await fetch(new URL("/v2/account/claws", discoveryUrl), {
+      redirect: "error",
+      signal: AbortSignal.timeout(5_000),
+    });
+    await response.body?.cancel();
+    return response.status === 404;
+  } catch {
+    return false;
+  }
 }
 
 export async function describeProtocol(
@@ -49,20 +70,33 @@ export async function describeProtocol(
   scheduler: ResetScheduler | undefined,
   localAdmin?: OpenClawIdAuthority,
   hold?: string,
+  findProblem?: () => Promise<string | undefined>,
 ) {
   const active: "v1" | "v2" | null = record?.client_trust ? "v2" : record?.authority ? "v1" : null;
   const pending = Boolean(record?.pending_unlinks?.length);
+  const hostname =
+    record?.authority && (offered === "v2" || record.upgrade) ? record.hostname : undefined;
   const blocked = pending
     ? "Finish pending unlinks before upgrading remote access."
     : !registeredOwner(record)
       ? "Finish v1 registration with Discovery before upgrading remote access."
       : undefined;
-  const state = record?.upgrade?.state ?? (blocked ? "failed" : "available");
+  const setupPending = Boolean(pendingInitialSetup(record?.client_trust));
+  const starting =
+    setupPending || (active === null ? offered === "v2" : hostname && !blocked && !record?.upgrade);
+  const problem =
+    starting && findProblem
+      ? active === null && (pending || record?.token_bindings?.length)
+        ? "An earlier v1 unlink hasn't finished, so remote access can't be set up yet."
+        : await findProblem()
+      : undefined;
+  const state =
+    record?.upgrade?.state ?? (blocked ? "failed" : problem ? "unavailable" : "available");
   const upgrade =
-    record?.authority && record.hostname && (offered === "v2" || record.upgrade)
+    record && hostname
       ? {
           state,
-          hostname: record.hostname,
+          hostname,
           impact: await upgradeImpact(record, scheduler),
           ...(localAdmin &&
           (state === "available" || state === "preparing" || state === "confirmed")
@@ -73,6 +107,7 @@ export async function describeProtocol(
           (state === "available" || state === "switching" || state === "retiring")
             ? { reason: hold }
             : {}),
+          ...(state === "unavailable" ? { reason: problem } : {}),
           ...(state === "failed"
             ? {
                 reason:
@@ -82,7 +117,16 @@ export async function describeProtocol(
             : {}),
         }
       : null;
-  return { protocol: { active, offered }, upgrade };
+  return {
+    protocol: { active, offered },
+    upgrade,
+    ...((active === null || setupPending) && problem
+      ? {
+          setupProblem:
+            problem === DISCOVERY_V2_UNSUPPORTED ? DISCOVERY_V2_SETUP_UNSUPPORTED : problem,
+        }
+      : {}),
+  };
 }
 
 export async function stageUpgrade(params: {

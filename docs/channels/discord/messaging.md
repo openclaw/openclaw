@@ -14,18 +14,14 @@ How Discord messages are routed, formatted, threaded, and acknowledged, plus com
 
 ## Runtime model
 
-- The Gateway owns the Discord connection. Replies to Discord messages go back to Discord.
-- Bot replies and thread-bound persona replies use the same Markdown formatting, including CommonMark bold and configured table conversion.
-- Forwarded message snapshots reach the agent with their caption. Forwarded text is never treated as a typed command.
-- Guild and channel metadata reaches the model as untrusted context, not as a reply prefix. If a model copies it back, OpenClaw strips it from the reply.
-- With the default `session.dmScope=main`, direct chats share the agent main session (`agent:main:main`).
-- Guild channels use isolated session keys (`agent:<agentId>:discord:channel:<channelId>`).
+- Replies to Discord messages go back to Discord.
+- With the default `session.dmScope=main`, direct chats share the agent main session (`agent:main:main`). Each guild channel has its own session (`agent:<agentId>:discord:channel:<channelId>`).
 - Group DMs are ignored by default (`channels.discord.dm.groupEnabled=false`).
-- Native slash commands run in isolated command sessions (`agent:<agentId>:discord:slash:<userId>`) and carry `CommandTargetSessionKey` to the routed conversation session.
-- Text-only cron and heartbeat announcements to Discord send only the final answer, once. Media and component payloads can still send several messages.
-- A send that returns no Discord message ID stays unconfirmed; it is not reported as delivered and is not sent again at once. Inspect delivery warnings with `openclaw health --verbose`.
+- Forwarded messages reach the agent with their caption. Forwarded text is never treated as a typed command.
+- Text-only cron and heartbeat announcements send only the final answer, once. Media and component payloads can still send several messages.
+- A send that returns no Discord message ID is not reported as delivered. Inspect delivery warnings with `openclaw health --verbose`.
 
-Messages that arrive while an earlier message waits stay in the [reply queue](/concepts/queue). For Discord, the `collect` queue mode keeps each queued message as a separate followup turn, like `followup`.
+Messages that arrive while the agent is busy wait in the [reply queue](/concepts/queue). On Discord, `collect` mode answers each queued message separately, like `followup`.
 
 If the bot creates a thread on the message it answers, its automatic reply goes into that thread.
 
@@ -56,9 +52,9 @@ If the bot creates a thread on the message it answers, its automatic reply goes 
     | `all`           | Every outbound message replies to the inbound message.                                                            |
     | `batched`       | When several inbound messages are debounced into one turn, the first outbound message quotes the last one. Single-message turns get no quote. |
 
-    Message IDs appear in context and history so agents can target specific messages. Reply anchors must be native Discord message IDs (snowflakes); replies to other IDs post without a reply reference. Replies to bot messages, including automation alerts, keep the referenced text as untrusted context when context visibility allows it.
+    Message IDs appear in context and history so agents can target specific messages. Replies to anything other than a Discord message ID post without a reply reference.
 
-    In bound threads, native replies use the bot identity and need the bot to have send permission there. Other bound-thread messages keep the webhook persona.
+    In bound threads, native replies use the bot identity, so the bot needs send permission there.
 
   </Accordion>
 
@@ -116,9 +112,9 @@ If the bot creates a thread on the message it answers, its automatic reply goes 
     | `streaming.progress.maxLineChars`                                | `120`    | Per-line budget. Prose shortens on word boundaries; commands and paths keep useful suffixes.        |
     | `streaming.preview.commandText` / `streaming.progress.commandText` | `status` | `status` shows the tool label only; `raw` shows the command text.                                   |
 
-    An explicit non-`off` preview mode overrides inherited `agents.defaults.blockStreamingDefault: "on"`; explicit `streaming.block.enabled: true` overrides the preview. If a turn cannot use previews, inherited block delivery still applies.
+    An explicit non-`off` preview mode overrides `agents.defaults.blockStreamingDefault: "on"`; explicit `streaming.block.enabled: true` overrides the preview.
 
-    Previews are text-only. Media, error, and explicit-reply finals cancel pending preview edits and use normal delivery.
+    Previews are text-only. Media, errors, and explicit replies are sent as normal messages.
 
     Show tool rows but hide raw command text:
 
@@ -169,11 +165,9 @@ If the bot creates a thread on the message it answers, its automatic reply goes 
   </Accordion>
 
   <Accordion title="Outbound mention aliases">
-    Use `mentionAliases` so agents can mention known Discord users by handle. Keys are handles without the leading `@`; values are Discord user IDs. Unknown handles, `@everyone`, `@here`, and mentions inside URLs, email addresses, or Markdown code spans and fences stay unchanged.
+    Use `mentionAliases` so agents can mention known Discord users by handle. Keys are handles without the leading `@`; values are Discord user IDs. Unknown handles, `@everyone`, `@here`, and mentions inside URLs, email addresses, or code stay unchanged.
 
-    Ambiguous cached names and unmatched discriminator tags stay as text. Use an explicit `<@userId>` mention or a `mentionAliases` entry to pick the person.
-
-    Trailing punctuation (`.`, `,`, `!`, `?`, `:`, `;`, `)`) is kept after known mentions, including dotted handles such as `@alice.dev.`. The longest known handle wins.
+    If a name is ambiguous, it stays as text. Use an explicit `<@userId>` mention or add an alias.
 
 ```json5
 {
@@ -201,9 +195,9 @@ If the bot creates a thread on the message it answers, its automatic reply goes 
 
 <a id="components-v2-ui" />
 
-Agents send Discord components v2 containers with the message tool's `components` payload. Interaction results route back to the agent as normal inbound messages and follow `replyToMode`. OpenClaw also uses components v2 for exec approvals and cross-context markers.
+Agents send Discord components v2 containers with the message tool's `components` payload. Interactions come back to the agent as normal inbound messages and follow `replyToMode`.
 
-`components` is a Discord-specific message tool extension, available whenever Discord is configured. Use `presentation` when the same rich message must work across channels. Legacy `embeds` still work but are ignored when components v2 are present.
+Use `presentation` instead when the same rich message must work across channels. Legacy `embeds` still work but are ignored when components v2 are present.
 
 Supported blocks:
 
@@ -214,18 +208,17 @@ Supported blocks:
 
 Components are single use by default. Set `components.reusable=true` to allow buttons, selects, and forms to be used until they expire. To restrict who can click a button, set `allowedUsers` on it (Discord user IDs, tags, or `*`). Other users get an ephemeral denial.
 
-Callback buttons and selects sent through a `message` action (`presentation` with `action: { type: "callback" }` or a legacy `value`) do not expire and survive Gateway restarts. A tap reaches the agent as `callback_data: <value>` after normal sender checks. Each is single use unless the button sets `reusable: true`; a tap removes the agent's buttons and selects and keeps links and other controls. A value longer than about 90 characters does not fit Discord's 100-character component ID and uses the expiring callback registry instead.
+Callback buttons and selects sent through a `message` action (`presentation` with `action: { type: "callback" }` or a legacy `value`) do not expire and survive Gateway restarts. A tap reaches the agent as `callback_data: <value>` after normal sender checks. Each works once unless the button sets `reusable: true`. A value longer than about 90 characters expires like native components.
 
-Native `components` and form callbacks expire after 30 minutes by default. `channels.discord.agentComponents.ttlMs` sets the lifetime in milliseconds (default `1800000`, positive integer, maximum `86400000`); per account, use `channels.discord.accounts.<accountId>.agentComponents.ttlMs`. A longer TTL keeps old buttons usable for longer, so use the shortest value that fits your review workflow.
+Native `components` and form callbacks expire after 30 minutes by default. `channels.discord.agentComponents.ttlMs` sets the lifetime in milliseconds (default `1800000`, maximum `86400000`); per account, use `channels.discord.accounts.<accountId>.agentComponents.ttlMs`. Use the shortest value that fits your workflow.
 
-The `/model` and `/models` slash commands open an ephemeral model picker with provider, model, and runtime dropdowns, usable only by the invoking user. `/models add` is deprecated and returns a deprecation message. Discord select menus hold at most 25 options, so add `provider/*` entries to `agents.defaults.modelPolicy.allow` to show discovered models only for selected providers such as `openai` or `vllm`.
+The `/model` and `/models` slash commands open a private model picker with provider, model, and runtime dropdowns. Discord menus hold at most 25 options, so add `provider/*` entries to `agents.defaults.modelPolicy.allow` to show models only for selected providers such as `openai` or `vllm`.
 
 File attachments:
 
 - `file` blocks must point to an attachment reference (`attachment://<filename>`)
 - Provide the attachment with `media`/`path`/`filePath` (one file); use `media-gallery` for several files
 - Use `filename` to override the upload name so it matches the attachment reference
-- Captions keep text-block order and repeated paragraphs
 
 Modal forms:
 
@@ -300,13 +293,13 @@ Example:
     | `channels.discord.execApprovals.target`                | `dm`    | `dm`, `channel`, or `both`.                                          |
     | `agentFilter`, `sessionFilter`, `cleanupAfterResolve`  |         | Optional filters and cleanup under `execApprovals`.                  |
 
-    Native approvals need at least one resolved approver. Discord does not infer approvers from channel `allowFrom`, legacy `dm.allowFrom`, or direct-message `defaultTo`.
+    Native approvals need at least one approver. Discord does not take approvers from channel `allowFrom`, legacy `dm.allowFrom`, or `defaultTo`.
 
-    With `target: "channel"` or `"both"`, the prompt is visible in the channel, but only resolved approvers can use the buttons; others get an ephemeral denial. Prompts include the command text, so use channel delivery only in trusted channels. If the channel ID cannot be derived from the session key, OpenClaw uses DM delivery.
+    With `target: "channel"` or `"both"`, everyone in the channel sees the prompt and the command text, so use it only in trusted channels. Only approvers can use the buttons.
 
-    Owner-only group commands such as `/diagnostics` and `/export-trajectory` send approval prompts and results privately: by Discord DM when the owner has a Discord owner route, otherwise by the first available route in `commands.ownerAllowFrom`, such as Telegram.
+    Owner-only group commands such as `/diagnostics` and `/export-trajectory` send approval prompts and results privately: by Discord DM when the owner has one, otherwise by the first available route in `commands.ownerAllowFrom`, such as Telegram.
 
-    The approval buttons are the main approval path. If the native approval runtime is not active, OpenClaw keeps the `/approve <id> <decision>` prompt visible. If no target can receive the native card, OpenClaw posts a notice in the same chat with the exact `/approve` command. Approvals expire after 30 minutes by default.
+    If buttons are unavailable, use the `/approve <id> <decision>` command that OpenClaw posts. Approvals expire after 30 minutes by default.
 
     See [Exec approvals](/tools/exec-approvals).
 
@@ -332,4 +325,4 @@ openclaw message thread create --channel discord --target channel:<forumId> \
 
 Forum parents do not accept components. Send components to the thread itself (`channel:<threadId>`).
 
-When `thread-create` delivers all initial content, the result has `initialMessageDelivery` with `status: "delivered"`, the first message ID as `messageId`, and a `receipt` for every initial message. `threadSnapshot: "creation"` means the `thread` fields describe creation time; do not retry content based on `message_count` or `last_message_id`. Partial failures report accepted chunks separately. `failedChunkDelivery: "unknown"` means the failed chunk may have been delivered, so check the thread before you retry.
+`thread-create` returns `initialMessageDelivery` with `status: "delivered"`, the first message ID as `messageId`, and a `receipt` for every initial message. The `thread` fields describe creation time, so do not retry based on `message_count` or `last_message_id`. `failedChunkDelivery: "unknown"` means part of the content may have been delivered; check the thread before you retry.

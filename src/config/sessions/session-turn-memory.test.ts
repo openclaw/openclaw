@@ -4,6 +4,7 @@ import { onInternalSessionTranscriptUpdate } from "../../sessions/transcript-eve
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { publishTranscriptUpdate } from "./session-accessor.sqlite-events.js";
 import { appendExpectedSessionTranscriptTurn } from "./session-accessor.sqlite-transcript-turn.js";
+import { persistSessionTranscriptTurn } from "./session-accessor.transcript-turn.js";
 import type { SessionActorAuthority } from "./session-actor-contract.js";
 import { memorySessionActorOwners } from "./session-actor-memory-owner.js";
 import { createMemorySessionActorOwner } from "./session-actor-memory.js";
@@ -182,6 +183,39 @@ describe("memory actor transcript turn binding", () => {
     } finally {
       unsubscribe();
     }
+  });
+
+  it("never publishes a reply displaced by a later sibling in the same turn", async () => {
+    const { actor } = await fixture();
+    const persist = (options: Parameters<typeof persistSessionTranscriptTurn>[1]) =>
+      runWithSessionActorStorage(
+        { actor, authority, agentId: scope.agentId, path: scope.storePath },
+        () => persistSessionTranscriptTurn(scope, { expectedSessionId: sessionId, ...options }),
+      );
+    const reply = (eventId: string, content: string) => ({
+      eventId,
+      parentId: "diverging-root",
+      message: { role: "assistant", content, idempotencyKey: eventId },
+    });
+    await persist({
+      messages: [
+        { eventId: "diverging-root", parentId: null, message: { role: "user", content: "Root" } },
+      ],
+      updateMode: "none",
+    });
+    const updates: unknown[] = [];
+    const unsubscribe = onInternalSessionTranscriptUpdate((update) => updates.push(update));
+    try {
+      const result = await persist({
+        messages: [reply("diverging-abandoned", "Abandoned"), reply("diverging-active", "Active")],
+        updateMode: "inline",
+      });
+      expect(result.messages.filter((message) => message.appended)).toHaveLength(2);
+    } finally {
+      unsubscribe();
+    }
+    expect(updates).toHaveLength(1);
+    expect(updates[0]).not.toHaveProperty("message");
   });
 
   it("preserves both simultaneous transcript appends", async () => {

@@ -165,7 +165,7 @@ export type MaintenanceContext = Omit<CheckpointContext, "binary"> & {
 
 export class CrabboxCheckpointDeletePendingError extends Error {}
 
-function checkpointDeletionInProgress(
+function isRetryableCheckpointDeletion(
   result: SpawnResult,
   checkpointId: string | undefined,
 ): boolean {
@@ -176,19 +176,32 @@ function checkpointDeletionInProgress(
     result.killed ||
     result.signal !== null ||
     result.outputLimitExceeded ||
+    result.outputErrorStream ||
+    result.stdoutTruncatedBytes ||
     result.stderrTruncatedBytes ||
     result.stdout.trim()
   ) {
     return false;
   }
-  const prefix = `coordinator DELETE /v1/checkpoints/${checkpointId}: http 409: `;
   const diagnostic = result.stderr.trim();
-  if (!diagnostic.startsWith(prefix)) {
+  const path = `/v1/checkpoints/${checkpointId}`;
+  const pending = `coordinator DELETE ${path}: http 409: `;
+  const prefix = [
+    pending,
+    `coordinator GET ${path}: http 503: `,
+    `coordinator DELETE ${path}: http 503: `,
+  ].find((candidate) => diagnostic.startsWith(candidate));
+  if (!prefix) {
     return false;
   }
   try {
     const response: unknown = JSON.parse(diagnostic.slice(prefix.length));
-    return isRecord(response) && response.error === "checkpoint_delete_in_progress";
+    return (
+      isRecord(response) &&
+      (prefix === pending
+        ? response.error === "checkpoint_delete_in_progress"
+        : response.error === "coordinator_overloaded" && response.retryable === true)
+    );
   } catch {
     return false;
   }
@@ -221,7 +234,7 @@ export async function checkpointCommand(
   }
   if (
     action === "delete" &&
-    (result.termination === "timeout" || checkpointDeletionInProgress(result, args[2]))
+    (result.termination === "timeout" || isRetryableCheckpointDeletion(result, args[2]))
   ) {
     throw new CrabboxCheckpointDeletePendingError(
       crabboxCommandError(commandAction, result).message,

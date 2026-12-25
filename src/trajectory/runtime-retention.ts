@@ -95,7 +95,8 @@ export function scheduleSqliteTrajectoryRuntimeRetention(params: {
   if (!scanDue && !(policy.trajectoryArchiveGuard && now >= (state.archiveRetryAt ?? Infinity))) {
     return undefined;
   }
-  const retry = state.retryAt !== undefined;
+  // New acknowledgements free more runs, so that sweep may retry again.
+  const retry = state.retryAt !== undefined && !acknowledgementPending;
   state.archiveRetryAt = policy.trajectoryArchiveGuard ? now + CONFLICT_RETRY_MS : undefined;
   if (scanDue) {
     state.sweptAt = now;
@@ -196,12 +197,19 @@ export function scheduleSqliteTrajectoryRuntimeRetention(params: {
       headroom = policy.trajectoryArchiveGuard ? result.headroom : undefined;
       if (scanDue) {
         state.sweptAcknowledgedThrough = result.status.acknowledgedThrough;
-        state.retryAt = result.refresh && !retry ? Date.now() + CONFLICT_RETRY_MS : undefined;
+        // An archive export acknowledges for up to an hour; space its sweeps out.
+        const acknowledgedDuringSweep =
+          policy.trajectoryArchiveGuard &&
+          (state.archiveAcknowledgedThrough ?? 0) > result.status.acknowledgedThrough;
+        state.retryAt =
+          acknowledgedDuringSweep || (result.refresh && !retry)
+            ? Date.now() + CONFLICT_RETRY_MS
+            : undefined;
       }
       if (!result.status.more) {
         state.archiveRetryAt = undefined;
       }
-      outcome = !scanDue ? "backfill only" : result.refresh ? "snapshot changed" : "complete";
+      outcome = !scanDue ? "backfill only" : result.refresh ? "more to remove" : "complete";
     } catch (error) {
       outcome = controller.signal.aborted ? "revoked" : `deferred: ${String(error)}`;
     } finally {

@@ -21,7 +21,7 @@ function hotState(lastSeq: number): SessionActorHotState {
     hasBoard: false,
     participants: [],
     members: [],
-    pendingInputs: [],
+    hasUnconsumedInputs: false,
     completionKeys: [],
     transcript: {
       watermark: { generation: "generation", maxSeq: lastSeq },
@@ -283,3 +283,43 @@ it.each(["none", "fits", "crowds"] as const)(
     expect(snapshot.truncated).toBe(true);
   },
 );
+
+it.each([
+  {
+    cut: "nothing",
+    limits: { maxBytes: 4096, maxEvents: 5 },
+    complete: true,
+  },
+  {
+    cut: "events",
+    limits: { maxBytes: 4096, maxEvents: 4 },
+    complete: undefined,
+  },
+  {
+    cut: "bytes",
+    limits: { maxBytes: 350, maxEvents: 5 },
+    complete: undefined,
+  },
+])("counts only skipped prompt entries as intentional when the limits cut $cut", (test) => {
+  const prompt = (id: string, parentId: string) => ({
+    type: "custom",
+    customType: "openclaw.system-prompt",
+    id,
+    parentId,
+    timestamp,
+    data: { restart: false, prefix: "prompt text" },
+  });
+  const events = [
+    message("first", null),
+    message("second", "first"),
+    prompt("prompt-1", "second"),
+    message("third", "prompt-1"),
+    prompt("prompt-2", "third"),
+  ].map((event, rawSeq) => ({ rawSeq, event, serializedBytes: 100 }));
+  const { snapshot } = readSessionActorBoundedHistory({ hot: hotState(4), events }, test.limits);
+  expect(snapshot.completeActivePath).toBe(test.complete);
+  expect(snapshot.truncated).toBe(!test.complete);
+  // Navigation only: this snapshot is cloned out of memory storage, so a payload would be copied on every read.
+  const navigation = { ...prompt("prompt-1", "second"), data: { restart: false } };
+  expect(snapshot.skippedPromptCheckpoints).toEqual([{ rawSeq: 2, event: navigation }]);
+});

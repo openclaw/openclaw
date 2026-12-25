@@ -221,6 +221,7 @@ export function createUiBrowserVitestConfig(
       createRedactingReporterPlugin(),
     ],
     optimizeDeps: {
+      exclude: ["@modelcontextprotocol/client"],
       include: [
         "@codemirror/commands",
         "@codemirror/language",

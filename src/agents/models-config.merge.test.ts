@@ -105,6 +105,25 @@ describe("models-config merge", () => {
     expect(added.thinkingLevelMap).toEqual(authored);
   });
 
+  it("scopes unlisted audio to the serving URL while retaining unrelated facts", () => {
+    const rows = merge.mergeProviderModels(
+      provider({
+        models: [
+          model({ id: "voice", input: ["text", "image", "audio"] }),
+          model({
+            id: "denied",
+            inference: { chat: true, audioInput: false, chatEvidence: "unlikely" },
+          }),
+          model({ id: "owned", baseUrl: configUrl, input: ["text", "audio"] }),
+        ],
+      }),
+      provider({ baseUrl: agentUrl, models: [] }),
+    ).models;
+    expect(rows[0]?.input).toEqual(["text", "image"]);
+    expect(rows[2]?.input).toEqual(["text", "audio"]);
+    expect(rows[1]?.inference).toEqual({ chat: true, chatEvidence: "unlikely" });
+  });
+
   it("keeps catalog facts across regions in one declared endpoint class", async () => {
     const { createPluginMetadataSnapshotFixture } =
       await import("../plugins/plugin-metadata.test-support.js");
@@ -136,6 +155,22 @@ describe("models-config merge", () => {
               owners,
             }).fixture?.models[0],
           ).toMatchObject(facts);
+          const moved = merge.mergeProviderModels(
+            provider({
+              models: [
+                model({
+                  ...facts,
+                  input: ["text", "image", "audio"],
+                  inference: { chat: true, audioInput: false },
+                }),
+              ],
+            }),
+            regional,
+            { providerId: "fixture", owners },
+          ).models[0];
+          expect(moved?.inference?.audioInput).toBeUndefined();
+          expect(moved?.input).not.toContain("audio");
+          expect(moved).toMatchObject(facts);
           const saved = merge.mergeWithExistingProviderSecrets({
             declarations: { fixture: provider({ models }) },
             nextProviders: { fixture: catalog },
@@ -468,5 +503,93 @@ describe("models-config merge", () => {
   ])("uses current credentials for %s", (_name, oldKey, nextKey, oldUrl) => {
     const merged = mergeCustom({ apiKey: nextKey }, { apiKey: oldKey, baseUrl: oldUrl });
     expect(merged).toMatchObject({ apiKey: nextKey, baseUrl: oldUrl || configUrl });
+  });
+
+  it("clears inherited audio grants and denials when restoring a different saved baseUrl while preserving model-owned URLs and declared destination input", () => {
+    const merged = merge.mergeWithExistingProviderSecrets({
+      declarations: {
+        chutes: provider({
+          baseUrl: agentUrl,
+          models: [model({ id: "declared-audio", input: ["text", "audio"] })],
+        }),
+      },
+      nextProviders: {
+        chutes: provider({
+          baseUrl: configUrl,
+          models: [
+            model({ id: "inherited-audio", input: ["text", "image", "audio"] }),
+            model({
+              id: "inherited-denied",
+              input: ["text", "image"],
+              inference: { chat: true, audioInput: false },
+            }),
+            model({
+              id: "declared-audio",
+              input: ["text"],
+              inference: { chat: true, audioInput: false },
+            }),
+            model({
+              id: "own-url-audio",
+              baseUrl: "https://dedicated.example/v1",
+              input: ["text", "audio"],
+              inference: { chat: true, audioInput: false },
+            }),
+          ],
+        }),
+      },
+      existingProviders: {
+        chutes: provider({ baseUrl: agentUrl, apiKey: "AGENT_KEY" }),
+      },
+      secretRefManagedProviders: new Set(),
+    });
+    const byId = new Map(merged.chutes?.models.map((entry) => [entry.id, entry]));
+    expect(merged.chutes?.baseUrl).toBe(agentUrl);
+    expect(byId.get("inherited-audio")?.input).toEqual(["text", "image"]);
+    expect(byId.get("inherited-denied")?.inference?.audioInput).toBeUndefined();
+    expect(byId.get("declared-audio")?.input).toEqual(["text", "audio"]);
+    expect(byId.get("declared-audio")?.inference?.audioInput).toBeUndefined();
+    expect(byId.get("own-url-audio")?.baseUrl).toBe("https://dedicated.example/v1");
+    expect(byId.get("own-url-audio")?.input).toEqual(["text", "audio"]);
+    expect(byId.get("own-url-audio")?.inference).toEqual({ chat: true, audioInput: false });
+  });
+
+  it("keeps inherited audio on the physical endpoint that advertised it when per-model baseUrl overrides it", async () => {
+    const { applyModelDefaults } = await import("../config/defaults.js");
+    const materialized = applyModelDefaults({
+      models: {
+        providers: {
+          custom: {
+            api: "openai-completions",
+            baseUrl: "https://a.example/v1",
+            models: [
+              { id: "local-voice", name: "Override Endpoint", baseUrl: "https://b.example/v1" },
+              { id: "same-endpoint", name: "Same Endpoint" },
+              {
+                id: "declared-dest",
+                name: "Declared Destination",
+                baseUrl: "https://b.example/v1",
+                input: ["text", "image", "audio"],
+              },
+            ],
+          },
+        },
+      },
+    } as unknown as import("../config/types.openclaw.js").OpenClawConfig);
+    const merged = merge.mergeProviderModels(
+      provider({
+        api: "openai-completions",
+        baseUrl: "https://a.example/v1",
+        models: [
+          model({ id: "local-voice", input: ["text", "audio"] }),
+          model({ id: "same-endpoint", input: ["text", "audio"] }),
+          model({ id: "declared-dest", input: ["text"] }),
+        ],
+      }),
+      materialized.models!.providers!.custom!,
+    );
+    const byId = new Map(merged.models.map((entry) => [entry.id, entry]));
+    expect(byId.get("local-voice")?.input).toEqual(["text"]);
+    expect(byId.get("same-endpoint")?.input).toEqual(["text", "audio"]);
+    expect(byId.get("declared-dest")?.input).toEqual(["text", "image", "audio"]);
   });
 });

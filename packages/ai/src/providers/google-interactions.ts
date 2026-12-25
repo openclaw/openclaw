@@ -345,9 +345,10 @@ export const streamGoogleInteractions: StreamFunction<
         throw new Error(`No API key for provider: ${model.provider}`);
       }
       const providerInput = options?.[PROVIDER_MODEL_INPUT] ?? model.input;
-      const providerContext = providerInput.includes("video")
-        ? await resolveProviderContext(context, options)
-        : context;
+      const providerContext =
+        providerInput.includes("video") || providerInput.includes("audio")
+          ? await resolveProviderContext(context, options)
+          : context;
       const videoSlots: GoogleVideoSlots = new Map();
       let body = buildGoogleInteractionsParams(model, providerContext, options, videoSlots);
       const finalJson = prepareFinalModelRequestJson(options);

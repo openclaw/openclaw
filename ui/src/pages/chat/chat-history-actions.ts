@@ -1,5 +1,6 @@
 import { estimateBase64DecodedBytes, isValidBase64 } from "@openclaw/media-core/base64";
 import {
+  isNativeAudioMime,
   MAX_AUDIO_BYTES,
   MAX_DOCUMENT_BYTES,
   MAX_VIDEO_BYTES,
@@ -140,12 +141,19 @@ export function restoreChatEditorDraft(
   releaseChatAttachmentPayloads(current);
   const attachments: ChatAttachment[] = [];
   let incomplete = result.editorAttachmentsIncomplete;
-  for (const { type, mimeType, data, fileName } of result.editorAttachments ?? []) {
+  for (const {
+    type,
+    mimeType,
+    data,
+    fileName,
+    origin,
+    recordingRevision,
+  } of result.editorAttachments ?? []) {
     const kind = mediaKindFromMime(mimeType);
-    const recording = restoreRecordingIntent(type, mimeType);
+    const recording = restoreRecordingIntent(type, mimeType, recordingRevision);
     const limit = recording.recordedAudio
       ? MAX_AUDIO_BYTES
-      : kind === "document"
+      : kind === "document" || (origin && isNativeAudioMime(mimeType))
         ? MAX_DOCUMENT_BYTES
         : kind === "video"
           ? MAX_VIDEO_BYTES
@@ -162,6 +170,7 @@ export function restoreChatEditorDraft(
       id: generateAttachmentId(),
       mimeType,
       ...recording,
+      ...(origin ? { origin } : {}),
       ...(fileName ? { fileName } : {}),
       dataUrl: `data:${mimeType};base64,${data}`,
     });
@@ -170,6 +179,7 @@ export function restoreChatEditorDraft(
 }
 
 function beginChatBranchChange(state: ChatState, isCurrent: () => boolean) {
+  state.chatInputRecall?.pending?.controller.abort();
   const changes = (chatHistoryRequests(state).branchChanges ??= new Set());
   const ready = Promise.withResolvers<boolean>();
   const change = { isCurrent, ready: ready.promise };
@@ -227,6 +237,7 @@ export async function rewindChatHistory(
         .map((entry) => entry.message);
       clearRetainedReconnectReply(state);
       resetChatHistoryProjection(state, agentParams.agentId, retainedHistory);
+      state.chatRunError = null;
       const history = loadChatHistory(state);
       finishChange(history);
       await Promise.all([history, refreshChatBranches(state)]);
@@ -289,6 +300,7 @@ export async function switchChatHistoryBranch(
     }
     clearRetainedReconnectReply(state);
     resetChatHistoryProjection(state, agentParams.agentId);
+    state.chatRunError = null;
     const history = loadChatHistory(state);
     finishChange(history);
     await Promise.all([history, refreshChatBranches(state)]);

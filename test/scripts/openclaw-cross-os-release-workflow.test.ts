@@ -35,6 +35,7 @@ type WorkflowStep = {
 };
 
 type WorkflowJob = {
+  env?: Record<string, string>;
   "timeout-minutes"?: number | string;
   "continue-on-error"?: boolean | string;
   if?: string;
@@ -395,7 +396,21 @@ describe("cross-OS release checks workflow", () => {
 
   it("executes the release harness directly with Node without installed packages", () => {
     const fixture = tempDirs.make("cross-os-no-packages-");
-    for (const source of ["package.json", "scripts", "packages/normalization-core"]) {
+    const checkout = step(consumer, "Checkout workflow repo").with;
+    const paths = (workflowRef: string) =>
+      runInNewContext(String(checkout?.["sparse-checkout"]).replace(/^\$\{\{|\}\}$/gu, ""), {
+        github: { sha: "current" },
+        needs: { prepare: { outputs: { workflow_ref: workflowRef } } },
+        env: consumer.env,
+      });
+    expect(paths("historical")).toBe("");
+    const sources = [
+      "scripts",
+      "packages/normalization-core",
+      ".github/actions/setup-pnpm-store-cache",
+    ];
+    expect(paths("current")).toBe(sources.join("\n"));
+    for (const source of ["package.json", ...sources]) {
       const target = join(fixture, source);
       mkdirSync(dirname(target), { recursive: true });
       cpSync(source, target, { recursive: true });

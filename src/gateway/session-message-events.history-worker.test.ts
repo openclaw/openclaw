@@ -55,7 +55,7 @@ test("invalidates selected-session history when a transcript publication rejects
   expect(history.payload?.messages).toMatchObject([message]);
 });
 
-test.for(["by-id", "count"] as const)(
+test.for(["anchor", "by-id", "count"] as const)(
   "delivers selected-session %s updates after worker overload",
   async (read, { signal }) => {
     const { storePath } = await createSessionStoreDir();
@@ -82,6 +82,33 @@ test.for(["by-id", "count"] as const)(
     expect(subscribeRes).toMatchObject({ ok: true, payload: { key: target.sessionKey } });
     const waitForEvent = (event: string) =>
       waitForSessionEvent(ws, event, { sessionKey: target.sessionKey }, signal);
+    const committed = persisted.messages[0]!;
+    if (read === "anchor") {
+      using historyRead = vi.spyOn(historyWorker, "readSessionHistoryPageInWorker");
+      const nextMessage = waitForEvent("session.message");
+      emitSessionTranscriptUpdate({
+        target,
+        message: committed.message,
+        messageId: committed.messageId,
+        anchor: committed.anchor,
+      });
+      const messageEvent = await nextMessage;
+      expect(historyRead).not.toHaveBeenCalled();
+      expect(messageEvent.payload).toMatchObject({
+        sessionKey: target.sessionKey,
+        messageId: "msg-selected",
+        messageSeq: 1,
+        message: {
+          ...transcriptMessage,
+          __openclaw: {
+            id: "msg-selected",
+            seq: 1,
+            transcriptPosition: { source: expect.any(String), rawSeq: expect.any(Number) },
+          },
+        },
+      });
+      return;
+    }
     const update = {
       target,
       message: {
