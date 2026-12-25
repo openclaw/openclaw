@@ -4,6 +4,7 @@ import {
   ACPX_STALE_HANDLE,
   AcpRuntimeError,
   formatAcpErrorChain,
+  getAcpRuntimeCoordinationDetailCode,
   isAcpRuntimeCoordinationError,
   isAcpRuntimeError,
   toAcpRuntimeError,
@@ -113,6 +114,8 @@ describe("ACP runtime errors", () => {
     });
     const wrapped = toAcpRuntimeError({ error: foreign, ...fallback });
     expect(wrapped.detailCode).toBe(AcpRuntimeError.toolOwnershipChanged);
+    expect(getAcpRuntimeCoordinationDetailCode(foreign)).toBe(AcpRuntimeError.toolOwnershipChanged);
+    expect(getAcpRuntimeCoordinationDetailCode(wrapped)).toBe(AcpRuntimeError.toolOwnershipChanged);
     expect(isAcpRuntimeCoordinationError(foreign)).toBe(true);
     expect(isAcpRuntimeCoordinationError(wrapped)).toBe(true);
 
@@ -123,13 +126,14 @@ describe("ACP runtime errors", () => {
       AcpRuntimeError.generationSuperseded,
       AcpRuntimeError.processLeaseConflict,
     ]) {
-      expect(
-        isAcpRuntimeCoordinationError(
-          new AcpRuntimeError("ACP_TURN_FAILED", "local fence", { detailCode }),
-        ),
-      ).toBe(true);
+      const error = new AcpRuntimeError("ACP_TURN_FAILED", "local fence", { detailCode });
+      expect(getAcpRuntimeCoordinationDetailCode(error)).toBe(detailCode);
+      expect(isAcpRuntimeCoordinationError(error)).toBe(true);
     }
 
+    expect(
+      getAcpRuntimeCoordinationDetailCode(new AcpRuntimeError("ACP_TURN_FAILED", "upstream 503")),
+    ).toBeUndefined();
     expect(
       isAcpRuntimeCoordinationError(new AcpRuntimeError("ACP_TURN_FAILED", "upstream 503")),
     ).toBe(false);

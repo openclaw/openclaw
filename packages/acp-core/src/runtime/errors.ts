@@ -85,12 +85,18 @@ export function isAcpRuntimeError(value: unknown): value is AcpRuntimeError {
   return value instanceof AcpRuntimeError || getForeignAcpRuntimeError(value) !== null;
 }
 
-export function isAcpRuntimeCoordinationError(value: unknown): boolean {
-  return (
-    isAcpRuntimeError(value) &&
-    typeof value.detailCode === "string" &&
+export function getAcpRuntimeCoordinationDetailCode(value: unknown): string | undefined {
+  if (!isAcpRuntimeError(value)) {
+    return undefined;
+  }
+  return typeof value.detailCode === "string" &&
     ACPX_LOCAL_COORDINATION_DETAIL_CODES.has(value.detailCode)
-  );
+    ? value.detailCode
+    : undefined;
+}
+
+export function isAcpRuntimeCoordinationError(value: unknown): boolean {
+  return getAcpRuntimeCoordinationDetailCode(value) !== undefined;
 }
 
 export function toAcpRuntimeError(params: {

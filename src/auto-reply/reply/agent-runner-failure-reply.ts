@@ -17,6 +17,7 @@ import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/
 import {
   describeFailoverError,
   FailoverError,
+  findAcpRuntimeCoordinationDetailCode,
   findCliTerminalStopError,
   findCliTimeoutError,
   isFailoverError,
@@ -364,9 +365,10 @@ export function buildExternalRunFailureReply(
   if (failoverCodeCopy) {
     return { text: failoverCodeCopy, isGenericRunnerFailure: false };
   }
+  const runtimeCoordinationCode = findAcpRuntimeCoordinationDetailCode(error) ?? failoverFacts.code;
   const runtimeCoordinationFailure =
-    failoverFacts.code && isNonProviderRuntimeCoordinationError(error)
-      ? renderRuntimeCoordinationFailureCopy(failoverFacts.code)
+    runtimeCoordinationCode && isNonProviderRuntimeCoordinationError(error)
+      ? renderRuntimeCoordinationFailureCopy(runtimeCoordinationCode)
       : undefined;
   if (runtimeCoordinationFailure) {
     return { text: runtimeCoordinationFailure, isGenericRunnerFailure: false };
