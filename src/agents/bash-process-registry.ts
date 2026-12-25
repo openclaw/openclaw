@@ -106,7 +106,7 @@ export interface ProcessSession {
   resumesYieldedRun?: boolean;
   yieldWaiterRunId?: string;
   yieldWakeListeners?: Set<(adopted: boolean) => void>;
-  yieldedSourceReply?: YieldedSourceReply;
+  yieldedSourceReplies?: Set<YieldedSourceReply>;
   runWaitsForExit?: true;
   notifyOnExit?: boolean;
   notifyOnExitEmptySuccess?: boolean;
@@ -385,9 +385,7 @@ export function waitForExecYieldWake(
       listeners.delete(settled);
     }
     for (const session of waiting) {
-      if (session.yieldedSourceReply === sourceReply) {
-        delete session.yieldedSourceReply;
-      }
+      session.yieldedSourceReplies?.delete(sourceReply!);
     }
     wake.resolve(adopted);
   };
@@ -401,12 +399,9 @@ export function waitForExecYieldWake(
     const listeners = (session.yieldWakeListeners ??= new Set());
     listeners.add(settled);
     listenerSets.push(listeners);
-    const earlier = session.yieldedSourceReply;
-    if (sourceReply && earlier && earlier !== sourceReply) {
-      sourceReply.joined.push(earlier.deliver);
-      earlier.deliver.onYielded?.(runId);
+    if (sourceReply) {
+      (session.yieldedSourceReplies ??= new Set()).add(sourceReply);
     }
-    session.yieldedSourceReply = sourceReply ?? earlier;
   }
   return wake.promise;
 }

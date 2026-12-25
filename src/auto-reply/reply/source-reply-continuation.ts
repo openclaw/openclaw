@@ -110,13 +110,9 @@ export function prepareSourceReplyContinuation(
           : selectSourceDeliverablePayloads(batch.payloads, followupRun.run);
         await source.deliver({ ...batch, payloads });
       }
-      for (const joined of reply.joined) {
-        await joined(batch);
-      }
     };
     const reply: YieldedSourceReply = {
       finals: [],
-      joined: [],
       deliver: Object.assign(deliver, {
         ownsCompletion: source.deliver.ownsCompletion,
         onYielded: () => {

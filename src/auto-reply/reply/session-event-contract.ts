@@ -77,7 +77,6 @@ export type SessionEventOutcome = {
 export type YieldedSourceReply = {
   deliver: QueuedFollowupReplyDelivery;
   finals: ReplyPayload[];
-  joined: QueuedFollowupReplyDelivery[];
 };
 export type SessionEventReceipt = {
   id: string;
@@ -141,7 +140,7 @@ export type SessionEventOptions = {
   internalPluginId?: string;
   sourceRunId?: string;
   execResultStored?: boolean;
-  readYieldedSourceReply?: () => YieldedSourceReply | undefined;
+  readYieldedSourceReplies?: () => ReadonlySet<YieldedSourceReply>;
   completedToolCall?: InputProvenance["completedToolCall"];
   mcpTask?: true;
   handoffLane?: ReplyRunLane;

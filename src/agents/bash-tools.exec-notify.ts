@@ -2,6 +2,7 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type {
   SessionEventOutcome,
   SessionEventTarget,
+  YieldedSourceReply,
 } from "../auto-reply/reply/session-event-contract.js";
 import {
   captureSessionEventTargetForHost as captureSessionEventTarget,
@@ -588,6 +589,7 @@ async function notifyOnExit(
           }
           const { operatorSource: savedSource } = session;
           const context = savedSource && resolveGatewayContext();
+          const sourceReplies = new Set<YieldedSourceReply>();
           const wake: OwedWake = {
             owed,
             sessionId: target.sessionId,
@@ -600,7 +602,10 @@ async function notifyOnExit(
               : async () => ({ target }),
             options: {
               ...eventOptions,
-              readYieldedSourceReply: () => session.yieldedSourceReply,
+              readYieldedSourceReplies: () => {
+                session.yieldedSourceReplies?.forEach((reply) => sourceReplies.add(reply));
+                return sourceReplies;
+              },
             },
           };
           const release = readSessionEventTargetOperatorAuthority(target)?.retain?.();

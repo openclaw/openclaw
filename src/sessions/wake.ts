@@ -368,8 +368,8 @@ function sharesTurn(first: Waiting, next: Waiting): boolean {
   const owners = new Set(readExecRequestOwners(first.options ?? {}));
   const nextOwners = new Set(readExecRequestOwners(next.options ?? {}));
   return (
-    !first.options?.readYieldedSourceReply?.() &&
-    !next.options?.readYieldedSourceReply?.() &&
+    !first.options?.readYieldedSourceReplies?.().size &&
+    !next.options?.readYieldedSourceReplies?.().size &&
     turnKey(first) === turnKey(next) &&
     owners.size === nextOwners.size &&
     [...nextOwners].every((owner) => owners.has(owner))
