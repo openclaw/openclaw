@@ -254,6 +254,29 @@ export async function runGatewayUpdateCheck(
   );
 }
 
+function formatRegistryFailureForLog(failure: string): string {
+  if (/^(?:selector_[a-z_]+|exact_package_mismatch|unsupported_git_channel)$/u.test(failure)) {
+    return failure;
+  }
+  if (/^HTTP \d{3}$/u.test(failure) || failure === "TypeError: fetch failed") {
+    return failure;
+  }
+  const code =
+    /(?:^|\n)npm view failed:\s*([A-Z][A-Z0-9_]+)(?:\n|$)/u.exec(failure)?.[1] ??
+    /\bnpm (?:ERR!|error) code ([A-Z][A-Z0-9_]+)\b/u.exec(failure)?.[1];
+  const status = /\b(401|403|404|5\d\d)\b/u.exec(failure)?.[1];
+  if (code === "E401" || code === "E403" || status === "401" || status === "403") {
+    return `registry rejected the request (${code ?? `HTTP ${status}`})`;
+  }
+  if (code === "E404" || code === "ETARGET" || status === "404") {
+    return `package metadata not found (${code ?? `HTTP ${status}`})`;
+  }
+  if (code) {
+    return `registry lookup failed (${code})`;
+  }
+  return status ? `registry unavailable (HTTP ${status})` : "registry lookup failed";
+}
+
 async function runGatewayUpdateCheckOwned(
   params: Parameters<typeof runGatewayUpdateCheck>[0] & { signal: AbortSignal },
   lifecycle: UpdateCheckLifecycle,
@@ -635,7 +658,9 @@ async function runGatewayUpdateCheckOwned(
       ? await resolveNpmChannelTag({
           channel,
           signal: params.signal,
-          runCommand: createNpmMetadataCommandRunner(),
+          ...(channel === "extended-stable"
+            ? {}
+            : { runCommand: createNpmMetadataCommandRunner() }),
         })
       : {
           tag: "latest",
@@ -651,7 +676,9 @@ async function runGatewayUpdateCheckOwned(
   const registryFailure =
     resolved.error ?? (resolved.reason === "selector_missing" ? undefined : resolved.reason);
   if (registryFailure) {
-    throw new Error(`npm ${resolved.tag} update check failed: ${registryFailure}`);
+    throw new Error(
+      `npm ${resolved.tag} update check failed: ${formatRegistryFailureForLog(registryFailure)}`,
+    );
   }
   const tag = resolved.tag;
   if (!resolved.version) {

@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import { asNullableRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeNullableString as toOptionalTrimmedString } from "@openclaw/normalization-core/string-coerce";
@@ -59,6 +60,20 @@ export type NpmMetadataCommandRunner = (
   code: number | null;
 }>;
 
+function resolveDirectNpmCommand(node: string, npmCommand: string): string[] | undefined {
+  if (process.platform !== "win32") {
+    return undefined;
+  }
+  const cli =
+    path.basename(npmCommand).toLowerCase() === "npm-cli.js" && fs.existsSync(npmCommand)
+      ? npmCommand
+      : [
+          path.join(path.dirname(npmCommand), "node_modules", "npm", "bin", "npm-cli.js"),
+          path.join(path.dirname(node), "node_modules", "npm", "bin", "npm-cli.js"),
+        ].find((candidate) => fs.existsSync(candidate));
+  return cli ? [node, cli] : undefined;
+}
+
 export function createNpmMetadataCommandRunner(
   params: { npm?: NodeNpm; node?: string; env?: NodeJS.ProcessEnv } = {},
 ): NpmMetadataCommandRunner | undefined {
@@ -66,7 +81,7 @@ export function createNpmMetadataCommandRunner(
   const baseEnv = withNodeRuntimePath(params.env ?? process.env, params.npm?.node ?? node);
   let command: string[];
   if (params.npm) {
-    command = [params.npm.command];
+    command = resolveDirectNpmCommand(params.npm.node, params.npm.command) ?? [params.npm.command];
   } else if (process.versions.bun) {
     command = resolveNpmCommand([]);
   } else {
@@ -74,7 +89,7 @@ export function createNpmMetadataCommandRunner(
     if (!resolved) {
       return undefined;
     }
-    command = [resolved];
+    command = resolveDirectNpmCommand(node, resolved) ?? [resolved];
   }
   return (argv, options) =>
     runCommandWithTimeout([...command, ...argv.slice(1)], { ...options, baseEnv });

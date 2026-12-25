@@ -227,13 +227,29 @@ describe("scheduled update discovery and application", () => {
     expect(failureLog?.[1]).toMatchObject({ channel: "dev", forced: false, tag: "dev" });
   });
   it.each([
-    ["stable", { error: "HTTP 503" }],
-    ["beta", { error: "TypeError: fetch failed" }],
-    ["extended-stable", { reason: "selector_query_failed" }],
-    ["extended-stable", { reason: "exact_package_mismatch" }],
+    ["stable", { error: "HTTP 503" }, "HTTP 503"],
+    ["beta", { error: "TypeError: fetch failed" }, "TypeError: fetch failed"],
+    ["extended-stable", { reason: "selector_query_failed" }, "selector_query_failed"],
+    ["extended-stable", { reason: "exact_package_mismatch" }, "exact_package_mismatch"],
+    [
+      "stable",
+      {
+        error:
+          "npm view failed: E403\n403 Forbidden - GET https://mirror.example/tenant/openclaw - denied",
+      },
+      "registry rejected the request (E403)",
+    ],
+    [
+      "beta",
+      {
+        error:
+          "npm view failed: EAI_AGAIN\nqueryA ETIMEDOUT https://registry.private.example/openclaw",
+      },
+      "registry lookup failed (EAI_AGAIN)",
+    ],
   ] as const)(
     "logs %s registry failure without recording a completed check: %j",
-    async (channel, failure) => {
+    async (channel, failure, loggedReason) => {
       const tag = channel === "stable" ? "latest" : channel;
       config = { update: { channel, auto: { enabled: true } } };
       vi.mocked(checkUpdateStatus).mockResolvedValue({
@@ -253,10 +269,9 @@ describe("scheduled update discovery and application", () => {
         .mockResolvedValue({ tag, version: "2027.2.0" });
       check.start();
       await clock.advanceBy(0);
-      const reason = "error" in failure ? failure.error : failure.reason;
       expect(info).toHaveBeenCalledExactlyOnceWith(
         "update check failed; retrying at the next scheduled check",
-        { error: `Error: npm ${tag} update check failed: ${reason}` },
+        { error: `Error: npm ${tag} update check failed: ${loggedReason}` },
       );
       expect(await machineState.readConfigMachineStateAsync("update.checkState")).toEqual(prior);
       expect(getUpdateAvailable()?.latestVersion).toBe("2027.1.0");

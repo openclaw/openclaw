@@ -444,6 +444,75 @@ it("uses the npm executable beside Node when PATH omits its directory", async ()
   });
 });
 
+it.skipIf(process.platform !== "win32")(
+  "launches npm through the selected Node when the install path has a shell metacharacter",
+  async () => {
+    await withTestDir({ prefix: "openclaw-update-check-npm-ampersand-" }, async (root) => {
+      const nodeDir = path.join(root, "R&D", "nodejs");
+      const node = path.join(nodeDir, "node.exe");
+      const npmCmd = path.join(nodeDir, "npm.cmd");
+      const cli = path.join(nodeDir, "node_modules", "npm", "bin", "npm-cli.js");
+      await fs.mkdir(path.dirname(cli), { recursive: true });
+      await fs.writeFile(node, "");
+      await fs.writeFile(npmCmd, "");
+      await fs.writeFile(cli, "");
+      const calls: string[][] = [];
+      vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (argv) => {
+        calls.push(argv);
+        return { stdout: JSON.stringify({ version: "2026.12.21" }), stderr: "", code: 0 } as never;
+      });
+
+      const env = { PATH: path.join(root, "empty"), PATHEXT: ".CMD" };
+      const runner = createNpmMetadataCommandRunner({ node, env });
+      const selectedRunner = createNpmMetadataCommandRunner({
+        npm: { command: npmCmd, node },
+        env,
+      });
+      assert(runner);
+      assert(selectedRunner);
+      await runner(["npm", "view", "openclaw@latest"], { timeoutMs: 1000 });
+      await selectedRunner(["npm", "view", "openclaw@latest"], { timeoutMs: 1000 });
+
+      expect(calls.map((argv) => argv.slice(0, 2))).toEqual([
+        [node, cli],
+        [node, cli],
+      ]);
+      expect(calls[0]?.slice(2)).toEqual(["view", "openclaw@latest"]);
+    });
+  },
+);
+
+it("checks extended-stable through its public selector when bundled npm is unavailable", async () => {
+  mockHttp.intercept({
+    url: registryUrl("extended-stable"),
+    reply: { json: { version: "2026.12.20" } },
+  });
+  mockHttp.intercept({
+    url: registryUrl("2026.12.20"),
+    reply: { json: packageMetadata("2026.12.20") },
+  });
+  const npmCommand = await import("./npm-command.js");
+  vi.spyOn(npmCommand, "resolveNpmCommand").mockImplementation(() => {
+    throw new Error("Bundled npm CLI is missing");
+  });
+  const bun = Object.getOwnPropertyDescriptor(process.versions, "bun");
+  Object.defineProperty(process.versions, "bun", { value: "1.0.0", configurable: true });
+  try {
+    await expect(
+      registryStatus({ resolveRegistryChannel: () => "extended-stable" }),
+    ).resolves.toMatchObject({
+      registry: { latestVersion: "2026.12.20", tag: "extended-stable" },
+    });
+    expect(npmCommand.resolveNpmCommand).not.toHaveBeenCalled();
+  } finally {
+    if (bun) {
+      Object.defineProperty(process.versions, "bun", bun);
+    } else {
+      Reflect.deleteProperty(process.versions, "bun");
+    }
+  }
+});
+
 it("does not query the exact package after cancellation during selector lookup", async () => {
   const controller = new AbortController();
   const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {

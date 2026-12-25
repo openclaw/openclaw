@@ -635,11 +635,15 @@ export async function checkUpdateStatus(params: {
     channel: UpdateChannel | undefined,
     useNpmTransport: boolean,
   ): Promise<RegistryStatus> => {
+    const targetChannel = channel ?? "stable";
     const result = await resolveNpmChannelTag({
-      channel: channel ?? "stable",
+      channel: targetChannel,
       timeoutMs,
       signal: params.signal,
-      runCommand: useNpmTransport ? createNpmMetadataCommandRunner() : undefined,
+      runCommand:
+        useNpmTransport && targetChannel !== "extended-stable"
+          ? createNpmMetadataCommandRunner()
+          : undefined,
     });
     return {
       latestVersion: result.version,
