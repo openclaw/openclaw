@@ -210,34 +210,50 @@ describe("dispatchReplyFromConfig", () => {
     expect(replyResolver.mock.calls[0]?.[3]).toBeUndefined();
   });
 
-  it("skips the reply when its run is aborted while the fallback registry loads", async () => {
-    const dispatcher = createDispatcher();
-    const replyResolver = vi.fn(async () => ({ text: "hi" }) satisfies ReplyPayload);
-    const abort = new AbortController();
-    const preparedRuntime = await import("../../agents/prepared-model-runtime.js");
-    const preparedLookup = vi
-      .spyOn(preparedRuntime, "loadPublishedGatewayReplyDispatchRuntime")
-      .mockResolvedValue(undefined);
-    runtimePluginMocks.loadAgentRuntimePluginRegistryHandle.mockImplementationOnce(async () => {
-      abort.abort();
-      return runtimePluginMocks.pluginRegistry;
-    });
-    try {
-      const result = await dispatchTestReply(
-        buildTestCtx({ SessionKey: "agent:main:main" }),
-        emptyConfig,
-        dispatcher,
-        replyResolver,
-        { abortSignal: abort.signal },
-      );
-      expect(result.queuedFinal).toBe(false);
-    } finally {
-      preparedLookup.mockRestore();
-    }
-    expect(abort.signal.aborted).toBe(true);
-    expect(replyResolver).not.toHaveBeenCalled();
-    expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
-  });
+  it.each([
+    { abort: "cancel", load: "resolves" },
+    { abort: "cancel", load: "rejects" },
+    { abort: "restart", load: "resolves" },
+    { abort: "restart", load: "rejects" },
+  ] as const)(
+    "honors a $abort abort when the fallback registry load $load",
+    async ({ abort: kind, load }) => {
+      const dispatcher = createDispatcher();
+      const replyResolver = vi.fn(async () => ({ text: "hi" }) satisfies ReplyPayload);
+      const abort = new AbortController();
+      const reason = kind === "restart" ? createAgentRunRestartAbortError() : undefined;
+      const preparedRuntime = await import("../../agents/prepared-model-runtime.js");
+      const preparedLookup = vi
+        .spyOn(preparedRuntime, "loadPublishedGatewayReplyDispatchRuntime")
+        .mockResolvedValue(undefined);
+      runtimePluginMocks.loadAgentRuntimePluginRegistryHandle.mockImplementationOnce(async () => {
+        abort.abort(reason);
+        if (load === "rejects") {
+          throw new Error("Channel runtime owner changed during prepared registry admission");
+        }
+        return runtimePluginMocks.pluginRegistry;
+      });
+      try {
+        const dispatch = dispatchTestReply(
+          buildTestCtx({ SessionKey: "agent:main:main" }),
+          emptyConfig,
+          dispatcher,
+          replyResolver,
+          { abortSignal: abort.signal },
+        );
+        if (reason) {
+          await expect(dispatch).rejects.toBe(reason);
+        } else {
+          expect((await dispatch).queuedFinal).toBe(false);
+        }
+      } finally {
+        preparedLookup.mockRestore();
+      }
+      expect(abort.signal.aborted).toBe(true);
+      expect(replyResolver).not.toHaveBeenCalled();
+      expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
+    },
+  );
 
   it("returns session metadata changes marked during reply resolution", async () => {
     const sessionKey = "agent:main:main";

@@ -528,21 +528,32 @@ export async function gatherDispatchRequest(
       ) ?? "off",
   });
   onDispose?.(verboseProgress.release);
-  const pluginRegistry =
-    preparedReplyDispatchRuntime?.inboundPluginRegistry ??
-    (await traceReplyPhase("reply.load_runtime_plugin_registry_handle", async () => {
-      const { loadAgentRuntimePluginRegistryHandleAsync } = await traceReplyPhase(
-        "reply.load_runtime_plugins",
-        loadRuntimePlugins,
+  let pluginRegistry = preparedReplyDispatchRuntime?.inboundPluginRegistry;
+  if (!pluginRegistry) {
+    try {
+      pluginRegistry = await traceReplyPhase(
+        "reply.load_runtime_plugin_registry_handle",
+        async () => {
+          const { loadAgentRuntimePluginRegistryHandleAsync } = await traceReplyPhase(
+            "reply.load_runtime_plugins",
+            loadRuntimePlugins,
+          );
+          return loadAgentRuntimePluginRegistryHandleAsync({
+            config: cfg,
+            workspaceDir,
+            allowGatewaySubagentBinding: true,
+          });
+        },
       );
-      return loadAgentRuntimePluginRegistryHandleAsync({
-        config: cfg,
-        workspaceDir,
-        allowGatewaySubagentBinding: true,
-      });
-    }));
-  if (params.replyOptions?.abortSignal?.aborted) {
-    return finishReplyOperationAborted();
+    } catch (error) {
+      if (params.replyOptions?.abortSignal?.aborted) {
+        return finishReplyOperationAborted();
+      }
+      throw error;
+    }
+    if (params.replyOptions?.abortSignal?.aborted) {
+      return finishReplyOperationAborted();
+    }
   }
   const hookRunner = getGlobalHookRunner();
   const timestamp =
