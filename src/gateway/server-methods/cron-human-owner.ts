@@ -52,6 +52,7 @@ import {
   prepareProjectedSessionSharing,
   prepareSessionSharingProfiles,
 } from "../session-sharing-read.js";
+import { resolveSessionStoreIdentity } from "../session-store-key.js";
 import { isDirectGatewayUserClient } from "./cron-creator-authority-admission.js";
 import type { GatewayClient, GatewayRequestHandlerOptions } from "./types.js";
 
@@ -205,12 +206,31 @@ export async function prepareCronAccountViewer(
     if (!target) {
       return undefined;
     }
-    return {
+    const next = {
       ...job,
       ...("agentId" in target ? { agentId: normalizeOptionalAgentId(target.agentId) } : {}),
       ...("sessionKey" in target ? { sessionKey: normalizeOptionalString(target.sessionKey) } : {}),
       ...(target.sessionTarget ? { sessionTarget: target.sessionTarget } : {}),
     };
+    try {
+      if (next.sessionTarget !== "main") {
+        for (const sessionKey of [
+          next.sessionKey,
+          resolveCronSessionTargetSessionKey(next.sessionTarget),
+        ]) {
+          if (sessionKey) {
+            resolveSessionStoreIdentity({
+              cfg: options.context.getRuntimeConfig(),
+              sessionKey,
+              agentId: next.agentId,
+            });
+          }
+        }
+      }
+      return next;
+    } catch {
+      return undefined;
+    }
   };
   const currentSource = (job: CronStoredJob) => {
     try {
@@ -640,14 +660,21 @@ export async function assertHumanCronTargetAccess(
         profiles,
         isMember: (_target, id) => current.membership.has(id),
       });
-      const error = authorizePreparedSessionMutation(
-        { cfg, client, agentId: targetAgent, sessionKey: key },
-        current,
-        {
-          policy: projected.policy,
-          aliases: profiles.readCurrent().profile?.aliases ?? new Set(),
-        },
-      );
+      const error =
+        (!current.target &&
+          facts.storageTarget.agentId !== agentId &&
+          authorizeGatewaySessionCreation(
+            { cfg, client, agentId: facts.storageTarget.agentId },
+            { policy: projected.policy },
+          )) ||
+        authorizePreparedSessionMutation(
+          { cfg, client, agentId: targetAgent, sessionKey: key },
+          current,
+          {
+            policy: projected.policy,
+            aliases: profiles.readCurrent().profile?.aliases ?? new Set(),
+          },
+        );
       if (error) {
         throw new TypeError(error.message);
       }

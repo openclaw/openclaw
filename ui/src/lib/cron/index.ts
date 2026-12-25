@@ -414,6 +414,7 @@ export async function addCronJob(
       : editingJob?.trigger
         ? null
         : undefined;
+    const target = cronFormTarget(form, editingJob);
     const hostCommand = editingJob && !canExecuteCronJob(null, editingJob);
     const name = form.name.trim() || undefined;
     const controls = {
@@ -433,7 +434,7 @@ export async function addCronJob(
     };
     const job: Record<string, unknown> = {
       ...controls,
-      ...cronFormTarget(form, editingJob),
+      ...target,
       ...(editingJob && form.enabled && !hostCommand ? { enabled: true } : {}),
       ...(state.cronCloningJob?.payload.kind === "script" ? { activationPending: true } : {}),
       ...(form.scheduleKind === "at" || form.scheduleKind === "on-exit"
@@ -511,7 +512,7 @@ export async function addCronJob(
         return;
       }
       if (state.cronForm === form && state.cronEditingJob === editingJob) {
-        resetCronFormToDefaults(state, agentId);
+        resetCronFormToDefaults(state, target.agentId ?? null);
         state.cronCreateOpen = false;
       }
       const savedJob = "job" in response ? response.job : response;

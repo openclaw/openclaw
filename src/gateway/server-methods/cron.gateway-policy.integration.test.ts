@@ -2196,6 +2196,15 @@ it("requires target access to offer account recovery and paused execution author
       { ...jobInput, name: "Retargeted account recovery" },
       ownedBy(profileId, source),
     );
+    const bound = await cron.add(
+      {
+        ...jobInput,
+        name: "Recovery with a missing bound conversation",
+        agentId: "other",
+        owner: { agentId: "main", sessionKey: "agent:main:private", accountId: "default" },
+      },
+      ownedBy(profileId, { ...source, agentId: "other" }),
+    );
     const pending = await cron.add(
       { ...jobInput, name: "Pending target access" },
       ownedBy("gateway-owner", source),
@@ -2237,6 +2246,18 @@ it("requires target access to offer account recovery and paused execution author
     };
     context.getRuntimeConfig = () => restricted;
     setRuntimeConfigSnapshot(restricted);
+    await expect(
+      rpc(client, {
+        id: bound.id,
+        expectedConfigRevision: resolveCronJobConfigRevision(bound),
+        executionAccount: "self",
+        patch: {},
+      }),
+    ).rejects.toThrow("Your role on this Gateway does not include this agent.");
+    await expect(rpc(client, { id: bound.id }, "cron.get")).resolves.toMatchObject({
+      id: bound.id,
+      canUseOwnAccount: false,
+    });
     await expect(
       rpc(client, {
         id: own.id,
@@ -2286,6 +2307,13 @@ it("requires target access to offer account recovery and paused execution author
     });
     context.getRuntimeConfig = () => cfg;
     setRuntimeConfigSnapshot(cfg);
+    await expect(
+      rpc(
+        client,
+        { id: own.id, accountTarget: { agentId: "other", sessionKey: "agent:main:private" } },
+        "cron.get",
+      ),
+    ).resolves.toMatchObject({ id: own.id, canUseOwnAccount: false });
     await expectEligibility(true);
   });
 });
