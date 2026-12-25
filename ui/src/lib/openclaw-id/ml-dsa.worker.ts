@@ -1,4 +1,3 @@
-import wasmUrl from "../../../../packages/openclaw-id-protocol/libcrux/ml-dsa-87.wasm?url";
 import {
   loadLibcruxMlDsa87,
   softwareRecoveryMlDsa87,
@@ -9,6 +8,10 @@ import type { MlDsaReply, MlDsaRequest } from "./owner-kit-provider.ts";
 
 type Signer = Awaited<ReturnType<RecoveryMlDsa87Provider["derive"]>>;
 
+const wasmUrl = new URL(
+  "../../../../packages/openclaw-id-protocol/libcrux/ml-dsa-87.wasm",
+  import.meta.url,
+);
 const signers = new Map<number, Signer>();
 const post = (reply: MlDsaReply) => globalThis.postMessage(reply, { transfer: [] });
 
