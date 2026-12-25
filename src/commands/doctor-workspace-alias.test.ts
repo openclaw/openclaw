@@ -9,7 +9,13 @@ import {
   readWorkspaceStateSnapshot,
   replaceWorkspaceAttestation,
 } from "../agents/workspace-state-store.js";
+import * as commands from "../cli/command-format.js";
+import { loadCliDotEnv } from "../cli/dotenv.js";
 import { applyCliProfileEnv } from "../cli/profile.js";
+import { applyConfigEnvVars } from "../config/config-env-vars.js";
+import { resolveConfigEnvVars } from "../config/env-substitution.js";
+import { readConfigSnapshotBeforeEngineSelection } from "../config/io.factory.js";
+import { resolveConfigPathCandidate, resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import * as snapshots from "../infra/sqlite-snapshot-source.js";
 import { withArtifactPreservingStateReads } from "../state/openclaw-state-db-readonly.js";
@@ -93,48 +99,169 @@ async function repointAlias(params: { seedAttestedFile?: boolean; name?: string 
   return { alias, original, replacement };
 }
 
-it.each([
-  { cli: "openclaw" },
-  { cli: "openclaw --profile work", profile: "work", state: "~/.openclaw-work/" },
-  { cli: "openclaw --profile work", profile: "work", symlink: "home" as const },
-  { cli: "openclaw --profile default", profile: "work", override: "default" },
-  { cli: "openclaw --profile dev", override: "dev" },
-  { cli: "openclaw --container demo", container: "demo" },
-  { profile: "dev" },
-  { profile: "work", state: "~/custom-state" },
-  { profile: "work", symlink: "config" as const },
-])("repair hint for %o", async ({ cli, profile, container, override, state, symlink }) => {
-  const env: NodeJS.ProcessEnv = { OPENCLAW_PROFILE: profile };
-  if (override) {
-    applyCliProfileEnv({ profile: override, env });
-  }
-  let [stateDir, configPath]: (string | undefined)[] = [state];
-  if (symlink === "home") {
-    const realHome = testState!.path("real-home");
-    fs.mkdirSync((stateDir = path.join(realHome, `.openclaw-${profile}`)), { recursive: true });
-    link(realHome, testState!.path("home-link"));
-    vi.stubEnv("OPENCLAW_HOME", testState!.path("home-link"));
-  } else if (symlink === "config") {
-    configPath = await testState!.writeText("config-dir/work.json", "{}\n");
-    const profileConfig = path.join(testState!.home, `.openclaw-${profile}`, "openclaw.json");
-    fs.mkdirSync(path.dirname(profileConfig), { recursive: true });
-    (process.platform === "win32" ? fs.copyFileSync : fs.symlinkSync)(configPath, profileConfig);
-  }
-  vi.stubEnv("OPENCLAW_PROFILE", env.OPENCLAW_PROFILE);
-  vi.stubEnv("OPENCLAW_GATEWAY_PORT", env.OPENCLAW_GATEWAY_PORT);
+function selectProfile(profile?: string, port?: string, container?: string) {
+  vi.stubEnv("OPENCLAW_PROFILE", profile);
+  vi.stubEnv("OPENCLAW_HOME", undefined);
+  vi.stubEnv("OPENCLAW_STATE_DIR", undefined);
+  vi.stubEnv("OPENCLAW_CONFIG_PATH", undefined);
+  vi.stubEnv("OPENCLAW_GATEWAY_PORT", port);
   vi.stubEnv("OPENCLAW_CONTAINER_HINT", container);
-  vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
-  vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
+  vi.stubEnv("OPENCLAW_CLI_CONTAINER_BYPASS", container ? "1" : undefined);
+  vi.spyOn(process, "cwd").mockReturnValue(testState!.root);
+}
+
+async function expectRepairHint(cli?: string, config: OpenClawConfig = {}) {
   const note = vi.spyOn(notes, "note").mockImplementation(() => {});
-  const cfg = buildAliasCfg((await repointAlias()).alias);
+  const cfg = { ...config, ...buildAliasCfg((await repointAlias()).alias) };
   const hint = (await collectRepointedWorkspaceAliasFindings(cfg))[0]!.fixHint;
   const expected = cli
     ? `\`${cli} doctor --fix\` and confirm the move, or use \`${cli} doctor --fix --force\``
-    : "same selection and environment";
+    : "rerun with the same selection and environment using `doctor --fix` and confirm the move, or use `doctor --fix --force`";
   expect(hint).toContain(expected);
-  expect(hint.includes("--profile")).toBe(Boolean(cli?.includes("--profile")));
   await expect(runWorkspaceRepair(cfg, buildPrompter())).rejects.toThrow(hint);
   expect(note).toHaveBeenCalledWith(expect.stringContaining(hint), "Workspace");
+}
+
+it.each([
+  { cli: "openclaw" },
+  { cli: "openclaw --profile default", profile: "work", explicit: "default" },
+  { cli: "openclaw --profile dev", explicit: "dev", dotenv: "OPENCLAW_GATEWAY_PORT=19442" },
+  { cli: "openclaw --profile dev", explicit: "dev", port: "19442" },
+  { cli: "openclaw --container demo", container: "demo" },
+  { dotenv: "OPENCLAW_CONTAINER_HINT=demo\nOPENCLAW_CLI_CONTAINER_BYPASS=1" },
+  { dotenv: "OPENCLAW_CONTAINER_HINT=demo" },
+  { config: { env: { OPENCLAW_CONTAINER_HINT: "demo" } } },
+  { profile: "work", dotenv: "OPENCLAW_STATE_DIR=~/custom-state" },
+  { profile: "work", dotenv: "OPENCLAW_HOME=~/other" },
+  {
+    profile: "work",
+    dotenv:
+      "OPENCLAW_STATE_DIR=~/.openclaw-work\nOPENCLAW_CONFIG_PATH=~/.openclaw-work/openclaw.json",
+  },
+  { profile: "dev", dotenv: "OPENCLAW_GATEWAY_PORT=19442" },
+  { explicit: "dev", port: "19442", dotenv: "OPENCLAW_GATEWAY_PORT=19442" },
+  { profile: "dev", config: { gateway: { port: 19442 } } },
+  { profile: "dev", config: { env: { vars: { OPENCLAW_GATEWAY_PORT: "19442" } } } },
+])(
+  "repair hint for %o",
+  async ({ cli, profile, explicit, port, container, dotenv, config = {} }) => {
+    selectProfile(profile, port, container);
+    if (explicit) {
+      applyCliProfileEnv({ profile: explicit });
+    }
+    if (dotenv) {
+      fs.mkdirSync(resolveStateDir(), { recursive: true });
+      fs.writeFileSync(path.join(resolveStateDir(), ".env"), dotenv);
+      loadCliDotEnv();
+    }
+    applyConfigEnvVars(config);
+    await expectRepairHint(cli, config);
+  },
+);
+
+it("keeps the inherited profile when bootstrap config changes home", async () => {
+  selectProfile("work");
+  applyConfigEnvVars({ env: { vars: { OPENCLAW_HOME: testState!.path("other") } } });
+  await expectRepairHint();
+});
+
+it.each(["work", "default", "include"])(
+  "keeps selectors redirected by the %s bootstrap config",
+  async (origin) => {
+    selectProfile(origin === "default" ? undefined : "work");
+    const home = testState!.path("other");
+    const state = path.join(home, ".openclaw-work");
+    const vars = {
+      ...(origin === "default" ? { OPENCLAW_PROFILE: "work" } : {}),
+      OPENCLAW_HOME: home,
+      OPENCLAW_STATE_DIR: state,
+      OPENCLAW_CONFIG_PATH: path.join(state, "openclaw.json"),
+    };
+    const bootstrap = path.relative(testState!.stateDir, resolveConfigPathCandidate());
+    if (origin === "include") {
+      await testState!.writeJson(path.join(path.dirname(bootstrap), "env.json"), { vars });
+    }
+    await testState!.writeJson(bootstrap, {
+      env: origin === "include" ? { $include: "env.json" } : { vars },
+    });
+    await testState!.writeJson(
+      path.relative(testState!.stateDir, vars.OPENCLAW_CONFIG_PATH),
+      buildAliasCfg(testState!.path("workspace-link")),
+    );
+    const snapshot = await readConfigSnapshotBeforeEngineSelection(process.env, {
+      isolateEnv: false,
+    });
+    expect(snapshot.path).toBe(vars.OPENCLAW_CONFIG_PATH);
+    expect(snapshot.config.env).toBeUndefined();
+    await expectRepairHint(undefined, snapshot.config);
+  },
+);
+
+it.each(["dotenv", "config"])(
+  "keeps local container markers when %s redirects state",
+  async (source) => {
+    selectProfile();
+    const state = testState!.path("local");
+    const vars = {
+      OPENCLAW_CONTAINER_HINT: "demo",
+      OPENCLAW_CLI_CONTAINER_BYPASS: "1",
+      OPENCLAW_STATE_DIR: state,
+    };
+    if (source === "dotenv") {
+      await testState!.writeText(
+        ".env",
+        Object.entries(vars)
+          .map(([key, value]) => key + "='" + value + "'")
+          .join("\n"),
+      );
+      loadCliDotEnv();
+    } else {
+      await testState!.writeConfig({ env: { vars } });
+      await readConfigSnapshotBeforeEngineSelection(process.env, { isolateEnv: false });
+    }
+    expect(resolveStateDir()).toBe(state);
+    await expectRepairHint();
+  },
+);
+
+it("preserves the workspace fallback when the shell only supplies a profile", async () => {
+  selectProfile("work");
+  const template = path.join("${OPENCLAW_STATE_DIR:-" + testState!.root + "}", "workspace-link");
+  expect(resolveConfigEnvVars(template)).toBe(testState!.path("workspace-link"));
+  await expectRepairHint();
+  applyCliProfileEnv({ profile: "work" });
+  expect(resolveConfigEnvVars(template)).toBe(path.join(resolveStateDir(), "workspace-link"));
+});
+
+it("preserves an explicitly selected profile through a symlinked home", async () => {
+  selectProfile();
+  link(testState!.home, testState!.path("home-link"));
+  vi.stubEnv("OPENCLAW_HOME", testState!.path("home-link"));
+  applyCliProfileEnv({ profile: "work" });
+  await expectRepairHint("openclaw --profile work");
+});
+
+it.each([false, true])("keeps the include base for reverse link %s", async (reverse) => {
+  selectProfile("work");
+  const standard = resolveStateDir();
+  const other = testState!.statePath("work");
+  const target = reverse ? standard : other;
+  fs.mkdirSync(target, { recursive: true });
+  link(target, reverse ? other : standard);
+  vi.stubEnv("OPENCLAW_STATE_DIR", reverse ? other : standard);
+  const config = path.join(target, "openclaw.json");
+  fs.writeFileSync(path.join(target, ".env"), `OPENCLAW_CONFIG_PATH='${config}'`);
+  loadCliDotEnv();
+  expect(resolveConfigPathCandidate()).toBe(config);
+  expect(path.dirname(resolveStateDir())).not.toBe(path.dirname(target));
+  await expectRepairHint();
+});
+
+it("keeps findings available when recovery command formatting fails", async () => {
+  vi.spyOn(commands, "formatRecoveryCommand").mockImplementation(() => {
+    throw new Error("unavailable selection");
+  });
+  await expectRepairHint();
 });
 
 it.each(["configuration", "target"])("rechecks %s after confirmation", async (change) => {
