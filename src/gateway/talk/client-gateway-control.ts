@@ -55,6 +55,7 @@ export function createTalkClientGatewayControlOwner(
   let ready = false;
   let retainedExactSpeechTexts: string[] = [];
   const delegationDeliveries = new Map<string, { runId: string; messageId: string }>();
+  let pendingReadback: ReturnType<GatewayControlOwner["getDelegationConsultDelivery"]>;
   let closeProvider: (() => Promise<void>) | undefined;
   let closing: Promise<void> | undefined;
   const lifetime = new AbortController();
@@ -373,6 +374,9 @@ export function createTalkClientGatewayControlOwner(
       return;
     }
     if (final ? !text.trim() : !text) {
+      if (final) {
+        pendingReadback = undefined;
+      }
       return;
     }
     if (!signal.aborted) {
@@ -394,12 +398,17 @@ export function createTalkClientGatewayControlOwner(
     if (!final || !acceptingProviderTranscripts) {
       return;
     }
+    // The sideband flushes pre-delivery speech before publishing the binding.
+    // A user final interrupts it. Provider close can still drain the last reply.
+    const consultDelivery = role === "assistant" ? pendingReadback : undefined;
+    pendingReadback = undefined;
     transcriptSequence += 1;
     const entryId = `${entryPrefix}-${transcriptSequence}`;
     void appendTranscript({
       entryId,
       role,
       text,
+      ...(consultDelivery ? { consultDelivery } : {}),
     }).then(undefined, (error: unknown) => {
       transcriptReadiness.fail(error);
       warn(`talk Gateway control transcript failed: ${formatError(error)}`);
@@ -451,6 +460,7 @@ export function createTalkClientGatewayControlOwner(
       // WebRTC can finish the readback before this event reaches the browser.
       // Resolve the provider item here so the browser need not supply answer IDs.
       const result = { runId: delivery.runId, messageId: delivery.messageId };
+      pendingReadback = result;
       delegationDeliveries.set(delivery.delegationItemId, result);
       pruneMapToMaxSize(delegationDeliveries, MAX_DELEGATION_DELIVERIES);
       harness.emit({

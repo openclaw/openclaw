@@ -52,7 +52,7 @@ import {
   type TalkClientRunAuthority,
 } from "../client-run-authority.js";
 import { resolveTalkAgentConsultAuthority } from "../client-tool-authority.js";
-import { appendTalkClientTranscript } from "../client-transcript.js";
+import { appendTalkClientTranscript, findTalkConsultReply } from "../client-transcript.js";
 import { talkRequestError } from "../request-error.js";
 import {
   assertTalkClientSessionEntryDeadline,
@@ -372,7 +372,7 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
         runAgentConsult: consultRunner.runOwnedArgs,
         getToolAuthorityOverlay: (source) =>
           consultRunner.getToolAuthorityOverlay(undefined, source),
-        appendTranscript: ({ entryId, role, text }) =>
+        appendTranscript: ({ entryId, role, text, consultDelivery }) =>
           closingFailure
             ? Promise.reject(toErrorObject(closingFailure.error, "Voice session close failed"))
             : withVoiceWriter((writer) =>
@@ -386,6 +386,9 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
                     role,
                     text,
                     providerOwned: controlSource === "delegation",
+                    ...(consultDelivery
+                      ? { consultDelivery, findConsultReply: findTalkConsultReply }
+                      : {}),
                     config: runtimeConfig,
                   },
                   context,

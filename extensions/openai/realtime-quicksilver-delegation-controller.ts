@@ -581,6 +581,11 @@ export class OpenAIQuicksilverDelegationController {
       if (this.lastVoiceRequest?.id === delegationId) {
         this.lastVoiceRequest.answer = { text, binding };
       }
+      if (this.options.onDelegationConsultDelivery && isOpenAIGptLiveApiModel(this.options.model)) {
+        // Public events carry deltas only. Finalize earlier speech separately
+        // from the readback, without consuming the next consult's context.
+        this.transcript.beginPublicReadback({ onTranscript: this.options.onTranscript });
+      }
       this.options.onDelegationConsultDelivery?.({ delegationItemId: delegationId, ...binding });
     }
   }
@@ -615,6 +620,9 @@ export class OpenAIQuicksilverDelegationController {
     delegationId?: string,
     socket = this.options.getSocket(),
   ): boolean {
+    if (channel === "speakable") {
+      this.transcript.endPublicReadback({ onTranscript: this.options.onTranscript });
+    }
     for (const chunk of chunkOpenAIQuicksilverAppendText(text)) {
       if (
         this.stopped ||

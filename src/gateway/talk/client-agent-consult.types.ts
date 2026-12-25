@@ -95,6 +95,7 @@ export type TalkClientGatewayControlOptions = {
     entryId: string;
     role: "user" | "assistant";
     text: string;
+    consultDelivery?: Pick<TalkDelegationConsultDelivery, "runId" | "messageId">;
   }) => Promise<unknown>;
   flushTranscript: () => Promise<void>;
   closeLogicalSession: () => Promise<void>;

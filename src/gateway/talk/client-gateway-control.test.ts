@@ -100,6 +100,37 @@ describe("Talk client Gateway control owner", () => {
     );
   });
 
+  it("binds only the next sideband readback, including a final delivered during close", async () => {
+    const { owner, appendTranscript } = createControlFixture({
+      voiceSessionId: "voice-sideband",
+      controlSource: "delegation",
+      connId: "conn-browser",
+    });
+    const transcript = owner.control.onTranscript!;
+    await activate(owner, async () => {
+      transcript("assistant", "It's sunny.", true);
+    });
+    const binding = { runId: "run-1", messageId: "answer-1" };
+    owner.publishDelegationConsultDelivery({ ...binding, delegationItemId: "interrupted" });
+    transcript("user", "Wait.", true);
+    transcript("assistant", "Okay.", true);
+    owner.publishDelegationConsultDelivery({ ...binding, delegationItemId: "silent" });
+    transcript("assistant", "", true);
+    transcript("assistant", "Please repeat.", true);
+    owner.publishDelegationConsultDelivery({ ...binding, delegationItemId: "weather" });
+    transcript("assistant", "It's ", false);
+    transcript("assistant", "sunny.", false);
+    await owner.close();
+    expect(
+      appendTranscript.mock.calls.map(([{ text, consultDelivery }]) => [text, consultDelivery]),
+    ).toEqual([
+      ["Wait.", undefined],
+      ["Okay.", undefined],
+      ["Please repeat.", undefined],
+      ["It's sunny.", binding],
+    ]);
+  });
+
   it.each(["failed", "incomplete"] as const)(
     "keeps Gateway-controlled browser Talk reusable after a %s response",
     async (status) => {

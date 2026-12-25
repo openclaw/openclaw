@@ -19,6 +19,7 @@ export class OpenAIQuicksilverTranscript {
   private partialRole: "user" | "assistant" | undefined;
   private publication: RealtimeVoiceAgentConsultTranscriptEntry[] = [];
   private publicationBytes = 0;
+  private publicReadback = false;
 
   append(event: TranscriptEvent): void {
     const last = this.entries.at(-1);
@@ -43,7 +44,10 @@ export class OpenAIQuicksilverTranscript {
         return;
       }
       const bytes = Buffer.byteLength(text, "utf8");
-      if (this.publicationBytes + bytes > OPENAI_QUICKSILVER_CONTEXT_MAX_UTF8_BYTES) {
+      if (
+        (this.publicReadback && event.role === "user") ||
+        this.publicationBytes + bytes > OPENAI_QUICKSILVER_CONTEXT_MAX_UTF8_BYTES
+      ) {
         this.publish(this.consumePublication(), target);
         if (!target.canAppend()) {
           return;
@@ -100,10 +104,27 @@ export class OpenAIQuicksilverTranscript {
     return snapshot;
   }
 
+  beginPublicReadback(target: PublicationTarget): void {
+    this.publish(this.consumePublication(), target);
+    this.publicReadback = true;
+  }
+
+  endPublicReadback(target: PublicationTarget): void {
+    if (this.publicReadback) {
+      this.publish(this.consumePublication(), target);
+    }
+  }
+
   private consumePublication(): RealtimeVoiceAgentConsultTranscriptEntry[] {
     const publication = this.publication;
+    // An unanswered readback still needs a final boundary. The Gateway
+    // consumes it without writing a blank message or binding the next prompt.
+    if (this.publicReadback && !publication.length) {
+      publication.push({ role: "assistant", text: "" });
+    }
     this.publication = [];
     this.publicationBytes = 0;
+    this.publicReadback = false;
     return publication;
   }
 

@@ -46,6 +46,7 @@ import {
   projectChatPositions,
   type ChatPositionIndex,
 } from "./chat-position-projection.ts";
+import { resolveTalkRowAnchor } from "./chat-realtime-controls.ts";
 import type { LoadedReplySource } from "./chat-reply-preview.ts";
 import type { ChatThreadProps } from "./chat-thread-interactions.ts";
 import type { TranscriptRow } from "./chat-transcript-layout.ts";
@@ -220,9 +221,22 @@ export function projectTranscriptChain(
     ),
     options,
   );
+  let breaks = options.breakAfterMessageIds;
+  const messages = options.messages;
+  if (breaks?.length && messages) {
+    const events = new Set<string>();
+    for (const item of frames) {
+      if ((item.kind === "notice" || item.kind === "divider") && item.systemEvent && item.entryId) {
+        events.add(item.entryId);
+      }
+    }
+    if (events.size > 1) {
+      breaks = breaks.map((id) => resolveTalkRowAnchor(messages, id, events) ?? id);
+    }
+  }
   const collapsedItems = options.searchActive
     ? frames
-    : coalesceSystemEvents(coalesceInterSessionUpdates(frames), options.breakAfterMessageIds);
+    : coalesceSystemEvents(coalesceInterSessionUpdates(frames), breaks);
   const continuations = new Map<string, StreamGroupPart[]>();
   let fallback: TranscriptChain["fallback"];
   let recordedBackups: Set<string> | undefined;

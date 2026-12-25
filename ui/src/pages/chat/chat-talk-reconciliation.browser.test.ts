@@ -1070,6 +1070,10 @@ it.each([
   },
   { kind: "repeated", history: [{ ...modelFallback, __openclaw: { id: "first" } }, modelFallback] },
   { kind: "next-event", history: [modelFallback] },
+  {
+    kind: "repeated-next",
+    history: [{ ...modelFallback, __openclaw: { id: "first" } }, modelFallback],
+  },
   { kind: "fallback", history: [modelFallback] },
   {
     kind: "grouped",
@@ -1145,7 +1149,7 @@ it.each([
       operation.kind === "late" ? ["Boundary", "News?", "News summary."] : ["Boundary"];
     renderChatPropsInto(fixture, props);
     await expect.poll(order).toEqual([...initial, "Which story?"]);
-    const nextEvent = operation.kind === "next-event";
+    const nextEvent = operation.kind === "next-event" || operation.kind === "repeated-next";
     const later = nextEvent
       ? {
           ...modelFallback,

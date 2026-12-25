@@ -52,7 +52,7 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
   private readonly delegationDeliveries = new Map<string, DelegationDelivery>();
   private stopDelegationEvents?: () => void;
   private pendingDelegationDeliveryId?: string;
-  private assistantTurn?: { id: string | undefined; delegationId?: string };
+  private assistantTurn?: { id: string | undefined; delegationId?: string; prefix?: string };
   private readonly responseOutcomes = new RealtimeTalkResponseOutcomeOwner(
     MAX_COMPLETED_TOOL_CALL_IDS,
   );
@@ -359,6 +359,18 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
           this.observeAssistantTurn(event.turn.id);
         } else if (event.turn?.role === "user") {
           this.discardPendingDelegationDelivery();
+          const active = this.assistantTurn;
+          if (active?.delegationId && !active.id) {
+            // No turn ID remains to distinguish later speech after a barge-in.
+            this.setDelegationDelivery(active.delegationId, null);
+            this.assistantTurn = undefined;
+            this.ctx.callbacks.onTranscript?.({
+              role: "assistant",
+              text: "",
+              final: true,
+              textMode: "snapshot",
+            });
+          }
         }
         return;
       case "turn.done": {
@@ -366,10 +378,20 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
         if (role === "user" || role === "assistant") {
           const turnId =
             event.turn?.id ?? (role === "assistant" ? this.assistantTurn?.id : undefined);
-          if (role === "assistant" && this.assistantTurn?.id && turnId !== this.assistantTurn.id) {
+          const active = role === "assistant" ? this.assistantTurn : undefined;
+          const text = event.turn?.transcript;
+          // Without turn.created the final can supply an ID, but a conflicting
+          // snapshot cannot claim the delegation already speaking on this call.
+          const unrelated = active?.id
+            ? turnId !== active.id
+            : active?.prefix &&
+              turnId &&
+              typeof text === "string" &&
+              text.trim() &&
+              !text.trimStart().startsWith(active.prefix.trimEnd());
+          if (unrelated) {
             // A late final belongs to its own history entry. It must not end
             // the current readback or switch the call back to listening.
-            const text = event.turn?.transcript;
             if (typeof text === "string" && text.trim()) {
               this.ctx.callbacks.onTranscript?.({
                 role,
@@ -380,7 +402,7 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
             }
             return;
           }
-          this.emitTranscript(role, event.turn?.transcript, true, turnId, "snapshot");
+          this.emitTranscript(role, text, true, turnId, "snapshot");
           if (this.closed) {
             return;
           }
@@ -533,6 +555,10 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
     if (role === "assistant") {
       if (textMode) {
         this.observeAssistantTurn(final ? itemId : undefined);
+        const active = this.assistantTurn;
+        if (!final && active?.delegationId && !active.id) {
+          active.prefix = ((active.prefix ?? "") + text).trimStart().slice(0, 256);
+        }
       }
       const delegationId =
         !final || itemId === this.assistantTurn?.id ? this.assistantTurn?.delegationId : undefined;
