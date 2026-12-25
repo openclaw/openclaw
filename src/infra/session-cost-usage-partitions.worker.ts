@@ -4,6 +4,7 @@ import type { ExpressionBuilder } from "kysely";
 import { sql } from "kysely";
 import { parseSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
 import { bindSessionUsageSourceFacts } from "../config/sessions/session-accessor.sqlite-session-row.js";
+import { normalizeAgentId } from "../routing/session-key.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
 import {
   ensureSessionUsageTables,
@@ -1076,6 +1077,104 @@ export function deleteSessionUsageSourcesInDatabase(
     executeSqliteQuerySync(
       db,
       kysely.deleteFrom("session_usage_sources").where("rollup_key", "in", batch),
+    );
+  }
+}
+
+type MovedUsageSourcesClaim = {
+  agentId: string;
+  databasePath: string;
+  otherStorePaths: readonly string[];
+};
+
+export function readMovedSessionUsageSourcesInDatabase(
+  db: EngineConnection,
+  { agentId, databasePath, otherStorePaths }: MovedUsageSourcesClaim,
+) {
+  if (
+    isPostgresSqlConnection(db) ||
+    !hasSessionUsageTables(db) ||
+    !tableHasColumn(db, "session_usage_sources", "family_key")
+  ) {
+    return [];
+  }
+  const prefix = `sqlite:${normalizeAgentId(agentId)}:`;
+  const suffix = `:${databasePath}`;
+  const kysely = getNodeSqliteKysely<UsageTablesDatabase & Pick<DB, "session_windows">>(db);
+  return executeSqliteQuerySync(
+    db,
+    kysely
+      .selectFrom("session_usage_sources as s")
+      .select([
+        "s.source_id",
+        "s.rollup_key",
+        "s.session_id",
+        "s.applied_seq",
+        "s.checkpoint_generation",
+        "s.rollup_updated_at",
+      ])
+      .where("s.rollup_key", ">=", prefix)
+      .where("s.rollup_key", "<", `${prefix.slice(0, -1)};`)
+      .where(
+        (eb) =>
+          eb.fn<string>("substr", [
+            "s.rollup_key",
+            eb.neg(eb.fn<number>("length", [eb.val(suffix)])),
+          ]),
+        "!=",
+        suffix,
+      )
+      .where("s.session_id", "is not", null)
+      .where((eb) =>
+        eb.or([
+          eb("s.family_key", "is not", null),
+          eb.exists(
+            eb
+              .selectFrom("session_windows as w")
+              .select("w.session_id")
+              .whereRef("w.session_id", "=", "s.session_id"),
+          ),
+        ]),
+      ),
+  ).rows.flatMap((row) => {
+    const storePath = parseSqliteSessionFileMarker(row.rollup_key)?.storePath;
+    return storePath === undefined || otherStorePaths.includes(storePath)
+      ? []
+      : [{ ...row, currentKey: `${prefix}${row.session_id}${suffix}` }];
+  });
+}
+
+export function claimMovedSessionUsageSourcesInDatabase(
+  db: EngineConnection,
+  claim: MovedUsageSourcesClaim,
+): void {
+  const kysely = getNodeSqliteKysely<UsageTablesDatabase>(db);
+  for (const moved of readMovedSessionUsageSourcesInDatabase(db, claim)) {
+    const current = executeSqliteQuerySync(
+      db,
+      kysely
+        .selectFrom("session_usage_sources")
+        .select(["applied_seq", "checkpoint_generation", "rollup_updated_at"])
+        .where("rollup_key", "=", moved.currentKey),
+    ).rows[0];
+    const keepCurrent =
+      current &&
+      (current.checkpoint_generation === moved.checkpoint_generation
+        ? (current.applied_seq ?? -1) >= (moved.applied_seq ?? -1)
+        : current.rollup_updated_at >= moved.rollup_updated_at);
+    if (keepCurrent) {
+      deleteSessionUsageSourcesInDatabase(db, [moved.rollup_key]);
+      continue;
+    }
+    if (current) {
+      deleteSessionUsageSourcesInDatabase(db, [moved.currentKey]);
+    }
+    executeSqliteQuerySync(
+      db,
+      kysely
+        .updateTable("session_usage_sources")
+        .set({ rollup_key: moved.currentKey })
+        .where("source_id", "=", moved.source_id),
     );
   }
 }

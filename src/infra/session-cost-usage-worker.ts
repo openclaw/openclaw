@@ -354,8 +354,12 @@ export async function executeUsageCostWorker(
       }),
     );
   const isCacheStore = (marker: SqliteSessionFileMarker) => {
-    const database = target(marker.agentId, marker.storePath);
-    return database.path === cacheDatabase.path && database.agentId === cacheDatabase.agentId;
+    const database = input.stores.find(
+      (entry) => entry.agentId === marker.agentId && entry.storePath === marker.storePath,
+    )?.database;
+    return (
+      database && database.path === cacheDatabase.path && database.agentId === cacheDatabase.agentId
+    );
   };
   if (operation.kind === "latency") {
     return readCacheOrEmpty(
