@@ -12,6 +12,7 @@ import {
   type ProviderOperationTimeoutMs,
 } from "../media-understanding/shared.js";
 import type { GeneratedVideoAsset } from "../video-generation/types.js";
+import { canShareVideoUrl } from "./video-url.js";
 
 type GeneratedVideoResponseHandle = {
   response: Response;
@@ -56,7 +57,7 @@ export async function readGeneratedVideoAsset(
       : await readResponseWithLimit(response, maxBytes, readOptions);
     return { buffer, ...asset };
   } catch (error) {
-    if (exceededMaxBytes && params.overflowUrl) {
+    if (exceededMaxBytes && params.overflowUrl && canShareVideoUrl(params.overflowUrl)) {
       return { url: params.overflowUrl, ...asset };
     }
     throw error;
@@ -78,6 +79,7 @@ export async function downloadGeneratedVideoAsset(params: {
   metadata?: Record<string, unknown>;
   dispatcherPolicy?: PinnedDispatcherPolicy;
   fetchResponse?: GeneratedVideoResponseFactory;
+  overflowUrl?: string;
 }): Promise<GeneratedVideoAsset> {
   const deadline = createProviderOperationDeadline({
     timeoutMs: params.timeoutMs,
@@ -102,6 +104,7 @@ export async function downloadGeneratedVideoAsset(params: {
       label: params.label,
       maxBytes: params.maxBytes,
       index: params.index,
+      overflowUrl: params.fetchResponse ? params.overflowUrl : params.url,
       validateBinaryResponse: params.validateBinaryResponse,
       readOptions: {
         chunkTimeoutMs: params.chunkTimeoutMs,

@@ -92,6 +92,18 @@ function mockGateway() {
 
 describe("conversation tools", () => {
   afterEach(() => vi.restoreAllMocks());
+  it("advertises the default and effective conversation limit", async () => {
+    const callGateway = mockGateway();
+    const tool = conversationTool("list", operatorOptions);
+    await tool.execute("default", {});
+    await tool.execute("maximum", { limit: 101 });
+    expect(callGateway.mock.calls.map(([call]) => call.params)).toMatchObject([
+      { limit: 50 },
+      { limit: 100 },
+    ]);
+    expect(tool.description).toContain("limit defaults to 50 and caps at 100");
+  });
+
   it("lists opaque external addresses independently from sessions", async () => {
     const callGateway = mockGateway();
     const result = await execute("list", {

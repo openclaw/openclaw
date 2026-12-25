@@ -11,6 +11,7 @@ import {
   type StandaloneHostBrowserOptions,
 } from "./mcp-app-standalone.browser.test-support.js";
 import { appCatalog } from "./server-methods/mcp-app.test-support.js";
+import * as resourcePolicy from "./session-resource-tool-policy.js";
 import { makeMockHttpResponse } from "./test-http-response.js";
 
 const mocks = vi.hoisted(() => ({
@@ -19,7 +20,6 @@ const mocks = vi.hoisted(() => ({
   peekSessionMcpRuntime: vi.fn(),
   loadSessionMcpConfig: vi.fn(),
   getSessionRowProjection: vi.fn(),
-  resolveSessionResourceToolPolicy: vi.fn(),
   requestMcpAppToolApproval: vi.fn(),
 }));
 
@@ -30,10 +30,6 @@ vi.mock("../agents/agent-bundle-mcp-runtime-config.js", async (importOriginal) =
 vi.mock("./session-row-projection-access.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./session-row-projection-access.js")>()),
   getSessionRowProjection: mocks.getSessionRowProjection,
-}));
-vi.mock("./session-resource-tool-policy.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./session-resource-tool-policy.js")>()),
-  resolveSessionResourceToolPolicy: mocks.resolveSessionResourceToolPolicy,
 }));
 vi.mock("./mcp-app-tool-approval.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./mcp-app-tool-approval.js")>()),
@@ -207,6 +203,10 @@ export function resetStandaloneMcpAppTestState() {
   nowMs += 15 * 60_000;
   vi.spyOn(Date, "now").mockReturnValue(nowMs);
   vi.clearAllMocks();
+  vi.spyOn(resourcePolicy, "resolveSessionResourceToolPolicy").mockReturnValue({
+    sandboxRequired: false,
+    sandboxed: false,
+  });
   mocks.completeRetirement.mockResolvedValue(undefined);
   Object.assign(view, viewDefaults(), { readOnly: undefined });
   mocks.peekSessionMcpRuntime.mockReturnValue(runtime);

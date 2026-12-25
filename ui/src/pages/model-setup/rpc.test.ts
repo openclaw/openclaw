@@ -1,10 +1,11 @@
 /* @vitest-environment jsdom */
 import { createRoot } from "solid-js";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { HealthRespondingWebSocket, wsInstances } from "../../api/gateway-socket.test-support.ts";
 import { GatewayBrowserClient } from "../../api/gateway.ts";
 import * as deviceIdentity from "../../lib/nodes/index.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { createModelSetupDetectRequest, createModelSetupVerifyRequest } from "./rpc.ts";
 
@@ -23,11 +24,7 @@ beforeEach(() => {
   vi.spyOn(deviceIdentity, "signDevicePayload").mockResolvedValue("test-signature");
 });
 
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+useMockCleanup({ realTimers: true, unstubGlobals: true });
 
 it.each([
   { outcome: "reply", modelTarget: "utility" },

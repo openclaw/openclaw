@@ -403,7 +403,8 @@ export function SidebarPanel(props: SidebarPanelProps) {
                       !props.content.src &&
                       !props.content.resolveSource &&
                       (props.content.download ||
-                        !selectAssetPreview(props.content, "file-download")))) &&
+                        (props.content.attachmentKind !== "audio" &&
+                          !selectAssetPreview(props.content, "file-download"))))) &&
                   props.content.file
                     ? props.content.file
                     : undefined

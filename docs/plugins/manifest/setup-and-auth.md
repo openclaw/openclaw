@@ -8,7 +8,7 @@ title: "Manifest setup and auth fields"
 sidebarTitle: "Setup and auth fields"
 ---
 
-Manifest fields that setup, onboarding, and config UI surfaces read before plugin runtime loads. Part of the [Plugin manifest](/plugins/manifest) reference; the [top-level field reference](/plugins/manifest#top-level-field-reference) lists every field.
+Manifest fields for setup, onboarding, and config forms. Part of the [Plugin manifest](/plugins/manifest) reference; the [top-level field reference](/plugins/manifest#top-level-field-reference) lists every field.
 
 ## Native conversation discovery
 
@@ -18,13 +18,13 @@ Plugins that expose conversations created outside OpenClaw declare `setup.native
 - New declarations are off until the user opts in. Default `enabled` to `false` in your schema too; a schema default does not count as consent.
 - Declare only commands that expose the native catalog, not separately authorized execution. Disabling discovery must not stop turns in a conversation that is already bound.
 - Onboarding offers an unchecked enablement choice when all declared catalogs are off. Explicit values are always kept.
-- `legacyDefaultEnabled: true` is host-generated and preserves the implicit-on Claude/Codex behavior for existing configurations. Third-party manifests cannot use it.
+- Third-party manifests cannot use `legacyDefaultEnabled`.
 
-After changing these declarations in the OpenClaw repository, run `pnpm native-catalogs:gen`, then `pnpm native-catalogs:check` (part of `pnpm check`).
+After changing these declarations in the OpenClaw repository, run `pnpm native-catalogs:gen`.
 
 ## providerAuthChoices reference
 
-Each `providerAuthChoices` entry describes one onboarding or auth choice that OpenClaw can read before provider runtime loads. Setup resolves the entry's `provider` and `method` in your plugin; runtime wizard metadata does not need to repeat `choiceId`. Explicit `provider-plugin:<provider>:<method>` choices keep their encoded target.
+Each `providerAuthChoices` entry describes one onboarding or auth choice. Setup resolves the entry's `provider` and `method` in your plugin; runtime wizard metadata does not need to repeat `choiceId`.
 
 | Field                                | Type                                                                  | What it means                                                                                                                               |
 | ------------------------------------ | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -66,15 +66,15 @@ With `appGuidedDiscovery`, the auth method must expose:
 | `appGuidedSetup.prepare`            | Rechecks the selected model and returns a config proposal.                                                       |
 | `appGuidedSetup.detectAvailability` | Optional and read-only. Marks the choice as detected when the local service is reachable but no model qualifies. |
 
-OpenClaw saves any returned credential, runs one confirmation turn without tools, and activates the proposal only if it succeeds. After a failure the credential is kept for retry.
+OpenClaw saves any returned credential and runs one confirmation turn without tools. It activates the proposal only if that turn succeeds. After a failure the credential is kept for retry.
 
-A `detected-only` choice stays out of every picker and install row until a check succeeds; `detect` and `detectAvailability` must both apply the provider's real model eligibility rules. Users can still select it explicitly with the CLI. If all of a provider's setup methods require detection, its configured models are not offered until discovery confirms them, but the configuration is kept.
+A `detected-only` choice stays out of every picker until a check succeeds; `detect` and `detectAvailability` must both apply the provider's real model eligibility rules. Users can still select it explicitly with the CLI. If all of a provider's setup methods are `detected-only`, its configured models are not offered until a check succeeds.
 
 ### Utility model choices
 
-`modelTarget: "utility"` writes the per-agent or default `utilityModel` without replacing a working primary. Omit it for the primary role. If no primary is configured, the system setup assistant can use an explicit utility model; automatic utility defaults never bootstrap setup.
+`modelTarget: "utility"` writes the per-agent or default `utilityModel` without replacing a working primary. Omit it for the primary role.
 
-Clients must send `modelTarget: "utility"` when activating such a choice, or the request is rejected. In detection results, `configuredModel` and `setupComplete` describe only the primary. `utilityModel` is separate, and `setupModel` appears only when the utility model is the setup fallback.
+Clients must send `modelTarget: "utility"` when activating such a choice, or the request is rejected. In detection results, `configuredModel` and `setupComplete` describe only the primary; `utilityModel` is separate. `setupModel` appears only when setup uses the utility model because no primary is configured.
 
 ### Login choices
 
@@ -227,4 +227,4 @@ Use top-level `providerUsageAuthEnvVars` for a billing or organization credentia
 
 Channel config sections inherit `help` for shared fields (`enabled`, `allowFrom`, `dmPolicy`, `groupPolicy`, `streaming`, and similar) at the channel root and under `accounts.<id>`. Declare your own `help` when the shared wording is wrong. Provider-specific keys such as credentials, hosts, and webhooks need their own hints.
 
-When several plugins declare the same channel, the selected plugin owns its schema and hints. A field that any discovered owner marks `sensitive: true` or `tags: ["url-secret"]` stays redacted, so credentials remain protected after switching plugins.
+When several plugins declare the same channel, the selected plugin owns its schema and hints. A field that any of them marks `sensitive: true` or `tags: ["url-secret"]` stays redacted.

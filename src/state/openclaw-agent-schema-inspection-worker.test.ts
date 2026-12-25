@@ -5,7 +5,11 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, expect, it, vi } from "vitest";
-import { createDeferred, withTestTimeout } from "../../test/helpers/promise.js";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  withinTest,
+} from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as hostMemory from "../infra/host-memory.js";
 import * as sqlite from "../infra/node-sqlite.js";
@@ -43,9 +47,9 @@ function observeChild() {
   return { child, closed };
 }
 
-it.each([false, true])(
+it.for([false, true])(
   "settles snapshot cancellation before starting a reader (before identity lookup: %s)",
-  async (beforeLookup) => {
+  async (beforeLookup, { signal }) => {
     const pathname = createSource("CREATE TABLE probe(value TEXT); PRAGMA user_version = 1;");
     const identity = await sqliteIdentity.readDatabasePathIdentity(pathname);
     const pendingIdentity = createDeferred<typeof identity>();
@@ -68,12 +72,13 @@ it.each([false, true])(
     );
     try {
       if (!beforeLookup) {
-        await withTestTimeout(started.promise, 5_000, "identity lookup did not start");
+        await withinTest(
+          awaitGateBeforeSettlement(started.promise, inspection, "identity lookup did not start"),
+          signal,
+        );
         controller.abort(failure);
       }
-      await expect(
-        withTestTimeout(inspection, 1_000, "identity lookup delayed cancellation"),
-      ).rejects.toBe(failure);
+      await expect(withinTest(inspection, signal)).rejects.toBe(failure);
       expect(lookup).toHaveBeenCalledTimes(beforeLookup ? 0 : 1);
       expect(vi.mocked(spawn).mock.results).toHaveLength(readers);
     } finally {
@@ -84,7 +89,9 @@ it.each([false, true])(
   },
 );
 
-it("bounds pooled snapshot admission while preserving a caller-owned deadline", async () => {
+it("bounds pooled snapshot admission while preserving a caller-owned deadline", async ({
+  signal,
+}) => {
   const pathname = createSource("CREATE TABLE probe(value TEXT); PRAGMA user_version = 1;");
   const input = {
     pathname,
@@ -134,7 +141,14 @@ it("bounds pooled snapshot admission while preserving a caller-owned deadline", 
   let ownDeadline: ReturnType<typeof inspectStateSchemaSnapshot> | undefined;
   let callerDeadline: ReturnType<typeof inspectStateSchemaSnapshot> | undefined;
   try {
-    await withTestTimeout(admitted.promise, 30_000, "snapshot readers did not fill the pool");
+    await withinTest(
+      awaitGateBeforeSettlement(
+        admitted.promise,
+        Promise.race(occupied),
+        "snapshot reader settled before the pool filled",
+      ),
+      signal,
+    );
     using budget = vi
       .spyOn(sqliteInspection, "readSqliteInspectionBudget")
       .mockReturnValue({ timeoutMs: 50, size: "fixture" });
@@ -152,9 +166,9 @@ it("bounds pooled snapshot admission while preserving a caller-owned deadline", 
         callerSettled = true;
       },
     );
-    await expect(
-      withTestTimeout(ownDeadline, 5_000, "snapshot admission exceeded its deadline"),
-    ).rejects.toThrow("SQLite schema inspection timed out after 0.05 seconds");
+    await expect(withinTest(ownDeadline, signal)).rejects.toThrow(
+      "SQLite schema inspection timed out after 0.05 seconds",
+    );
     expect(callerSettled).toBe(false);
     expect(budget).toHaveBeenCalledTimes(1);
     caller.abort(new Error("caller inspection deadline"));

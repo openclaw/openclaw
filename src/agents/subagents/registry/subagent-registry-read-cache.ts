@@ -26,9 +26,8 @@ import {
   retainOpenClawStateWorkerErrorPayload,
 } from "../../../state/openclaw-state-worker-error.js";
 import {
-  freezeSubagentRunReadRecord,
   getSubagentSessionReadLookup,
-  immutableSubagentRun,
+  prepareSubagentRunReadRecord,
   restoreSubagentRunPayload,
 } from "./subagent-registry-memory.js";
 import type { SubagentRunReadRecord } from "./subagent-registry-read.types.js";
@@ -65,6 +64,7 @@ type SubagentRunsCacheState<T extends SubagentRunReadRecord> = (
 
 export type SubagentRunsCache<T extends SubagentRunReadRecord> = {
   state: SubagentRunsCacheState<T>;
+  indexed?: true;
   copy: (entry: SubagentRunRecord) => T | undefined;
   project: (entry: SubagentRunRecord) => T;
 };
@@ -189,6 +189,7 @@ export function rememberSubagentRunsSnapshot<T extends SubagentRunReadRecord>(
     }
     cache.state = {
       snapshot: replacement,
+      lookup: cache.indexed ? new SubagentSessionReadLookup(replacement) : undefined,
       ...owner,
     };
     return;
@@ -306,7 +307,7 @@ export async function readCompactSubagentRuns(context: OpenClawStateWorkerContex
       cause: hydrateOpenClawStateWorkerError(failure, { includeOrdinary: true }),
     });
   }
-  reply.runs.forEach(freezeSubagentRunReadRecord);
+  reply.runs.forEach(prepareSubagentRunReadRecord);
   return reply.runs;
 }
 
@@ -328,9 +329,6 @@ export async function readFullSubagentRuns(
   }
   if (!reply.ok || reply.type !== "subagents.runs" || reply.projection === "maintenance") {
     throw new Error("Unexpected subagent registry read result");
-  }
-  for (const entry of reply.runs.values()) {
-    immutableSubagentRun(entry);
   }
   return reply.runs;
 }
@@ -363,8 +361,10 @@ export async function prepareSubagentRunsCache<T extends SubagentRunReadRecord>(
       promise: Promise.resolve().then(async () => {
         const runs = await load(context);
         if (!cache.state.snapshot) {
+          const snapshot = applySubagentRunChanges(runs, cache.state.changes);
           cache.state = {
-            snapshot: applySubagentRunChanges(runs, cache.state.changes),
+            snapshot,
+            lookup: cache.indexed ? new SubagentSessionReadLookup(snapshot) : undefined,
             admission: context.admission,
             sourceIdentity,
           };

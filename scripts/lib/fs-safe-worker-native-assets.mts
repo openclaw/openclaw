@@ -10,7 +10,7 @@ export type WorkerNativeAsset = { fileName: string; source: Buffer; sha256: stri
 const registryUrl = "https://registry.npmjs.org/";
 const assetsByIdentity = new Map<string, Promise<WorkerNativeAsset[]>>();
 const nativeLoad =
-  "const loaded = runNativeInitialization(() => require(nativePackageForTarget(target)));";
+  "const loaded = runNativeInitialization(() => getModuleRequire()(nativePackageForTarget(target)));";
 
 async function resolveWorkerNativePins(rootDir: string, manifestPath: string, optional = false) {
   const lockPath = path.join(rootDir, "pnpm-lock.yaml");
@@ -231,7 +231,7 @@ ${code.replace(
   if (workerNativeHash("sha256").update(workerNativeBytes(location)).digest("hex") !== asset.sha256) {
     throw new Error("Worker fs-safe native asset integrity mismatch");
   }
-  return require(workerNativePath(location));
+  return getModuleRequire()(workerNativePath(location));
 });`,
 )}`;
 }

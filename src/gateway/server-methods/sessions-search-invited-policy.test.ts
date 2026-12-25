@@ -11,6 +11,7 @@ import * as transcriptSearch from "../../config/sessions/session-transcript-sear
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { gatewayWithRole } from "../operator-role.test-support.js";
 import {
   disposeSessionReadContexts,
   identifiedClient,
@@ -30,14 +31,11 @@ it.each(["cap downgrade", "draft transition"] as const)(
       const member = ensureProfileForEmail("legacy-search-member@example.test");
       const config = (others: "invited" | "none"): OpenClawConfig => ({
         agents: { entries: { main: {} } },
-        gateway: {
-          roles: {
-            default: "reader",
-            definitions: {
-              reader: { sessions: { others }, agents: "*", scopes: ["operator.read"] },
-            },
-          },
-        },
+        gateway: gatewayWithRole("reader", {
+          sessions: { others },
+          agents: "*",
+          scopes: ["operator.read"],
+        }),
       });
       let cfg = config("invited");
       setRuntimeConfigSnapshot(cfg);

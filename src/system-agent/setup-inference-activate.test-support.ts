@@ -344,8 +344,8 @@ export async function fixture(
       },
       () => realResolveAuth(input),
     );
-  const readProfile = () =>
-    Object.entries(loadAuthProfileStoreWithoutExternalProfiles(agentDir).profiles).find(
+  const readProfile = (dir = agentDir) =>
+    Object.entries(loadAuthProfileStoreWithoutExternalProfiles(dir).profiles).find(
       ([, value]) =>
         (options.subscription &&
           value.type === "oauth" &&
@@ -356,7 +356,7 @@ export async function fixture(
             : value.key === credential.key)),
     );
   const reply = async (params: RunParams) => {
-    const stored = readProfile();
+    const stored = readProfile(params.agentDir);
     if (!stored) {
       throw new Error("The credential was not saved before the provider turn");
     }

@@ -29,8 +29,7 @@ export class LruCache<T> {
     if (!this.#entries.has(cacheKey)) {
       return false;
     }
-    // SAFETY: has() proved the key exists; undefined remains a valid cached T.
-    this.#bytes -= this.#sizeOf?.(this.#entries.get(cacheKey) as T) ?? 0;
+    this.#bytes -= this.#sizeOf?.(this.#getExisting(cacheKey)) ?? 0;
     return this.#entries.delete(cacheKey);
   }
 
@@ -50,8 +49,7 @@ export class LruCache<T> {
     if (!this.#entries.has(cacheKey)) {
       return undefined;
     }
-    // SAFETY: has() proved the key exists; undefined remains a valid cached T.
-    const cached = this.#entries.get(cacheKey) as T;
+    const cached = this.#getExisting(cacheKey);
     this.#entries.delete(cacheKey);
     this.#entries.set(cacheKey, cached);
     return cached;
@@ -69,11 +67,16 @@ export class LruCache<T> {
       return false;
     }
     // Background refreshes change the retained charge without making an entry recently used.
-    const previous = this.#entries.get(cacheKey) as T;
+    const previous = this.#getExisting(cacheKey);
     this.#bytes += (this.#sizeOf?.(value) ?? 0) - (this.#sizeOf?.(previous) ?? 0);
     this.#entries.set(cacheKey, value);
     this.#prune();
     return true;
+  }
+
+  #getExisting(cacheKey: string): T {
+    // SAFETY: has() proved the key exists; undefined remains a valid cached T.
+    return this.#entries.get(cacheKey) as T;
   }
 
   #prune(): void {

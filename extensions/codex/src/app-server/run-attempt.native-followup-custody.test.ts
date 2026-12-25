@@ -296,15 +296,28 @@ it.each([
     }
     const nestedYield = scenario === "nested-yield";
     if (nestedYield) {
-      await parentItem(
-        {
-          type: "custom_tool_call",
-          name: "exec",
-          call_id: "yield-cell",
-          input: 'text(await tools.sessions_yield({message: "Waiting for children"}))',
-        },
-        "rawResponseItem/completed",
-      );
+      const raw = (item: JsonObject) => parentItem(item, "rawResponseItem/completed");
+      const output = "Script running with cell ID 7\nWall time 1.0 seconds\nOutput:\n";
+      await raw({
+        type: "custom_tool_call",
+        name: "exec",
+        call_id: "older-cell",
+        input: "await work()",
+      });
+      await raw({ type: "custom_tool_call_output", call_id: "older-cell", output });
+      await raw({
+        type: "function_call",
+        name: "wait",
+        call_id: "wait-older",
+        arguments: JSON.stringify({ cell_id: "7" }),
+      });
+      await raw({ type: "function_call_output", call_id: "wait-older", output });
+      await raw({
+        type: "custom_tool_call",
+        name: "exec",
+        call_id: "yield-cell",
+        input: 'text(await tools.sessions_yield({message: "Waiting for children"}))',
+      });
       await harness.notify({
         method: "rawResponse/completed",
         params: { threadId: "thread-1", turnId: "turn-1", responseId: "yield-response" },
@@ -343,9 +356,16 @@ it.each([
       const receipts = (await readTranscriptMessagesByIdentity(params)).filter(
         (message) =>
           message.role === "toolResult" &&
-          (message.toolCallId === yieldId || message.toolCallId === "yield-cell"),
+          typeof message.toolCallId === "string" &&
+          ["older-cell", "wait-older", yieldId, "yield-cell"].includes(message.toolCallId),
       );
       expect(receipts).toEqual([
+        ...["older-cell", "wait-older"].map((toolCallId) =>
+          expect.objectContaining({
+            toolCallId,
+            content: [expect.objectContaining({ text: expect.stringContaining("Script running") })],
+          }),
+        ),
         expect.objectContaining({ toolCallId: yieldId, isError: false }),
         expect.objectContaining({
           toolCallId: "yield-cell",

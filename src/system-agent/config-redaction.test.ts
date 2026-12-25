@@ -1586,6 +1586,7 @@ describe("redactSystemAgentConfig", () => {
           channelConfigs: {
             proofchat: {
               ...(id === "plus" ? { preferOver: ["core"] } : {}),
+              label: id,
               schema: {
                 type: "object",
                 properties: { core: { type: "string" }, plus: { type: "string" } },
@@ -1608,11 +1609,20 @@ describe("redactSystemAgentConfig", () => {
         () => {
           const configs =
             first === "plus" ? ([preferred, fallback] as const) : ([fallback, preferred] as const);
-          for (const config of [...configs, configs[0]]) {
+          const schemas = new Map<string, ReturnType<typeof resolveSystemAgentConfigSchema>>();
+          for (const source of [...configs, ...configs]) {
+            const config = structuredClone(source);
             setRuntimeConfigSnapshot(config, config);
             expect(redactSystemAgentConfigImpl(config, { config })).toMatchObject({
               channels: { proofchat: { plus: "<redacted>", core: "<redacted>" } },
             });
+            const selected = source === preferred ? "plus" : "core";
+            const schema = resolveSystemAgentConfigSchema();
+            expect(schema.uiHints["channels.proofchat"]?.label).toBe(selected);
+            if (schemas.has(selected)) {
+              expect(schema === schemas.get(selected)).toBe(true);
+            }
+            schemas.set(selected, schema);
             for (const owner of ["core", "plus"]) {
               expect(
                 isSystemAgentSensitiveConfigValueImpl(`channels.proofchat.${owner}`, "synthetic"),

@@ -1,10 +1,12 @@
 import { expectDefined } from "@openclaw/normalization-core";
+import { WorkerTaskError } from "@openclaw/worker-runtime";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { SessionGitHubStatusResult } from "../../../packages/gateway-protocol/src/schema/session-github-publication.js";
 import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/promise.js";
 import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { clearGitHubCredentialVerificationCache } from "../../agents/github-oauth-client.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
+import { SessionSharingAuthorityUnknownError } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import * as stateWriter from "../../state/openclaw-state-worker-owner.js";
 import type { UserGitHubConnection } from "../../state/user-github-connections.js";
@@ -14,6 +16,9 @@ import { restoreTimersMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { requestCurrentGitHubOAuthRefresh } from "../github-oauth-lifecycle.js";
 import { personalGitHubStatusAsync as personalGitHubStatus } from "../github-personal-status.js";
 import * as publicationAvailability from "../github-publication-availability.js";
+import { SessionMutationFactsUnavailableError } from "../session-sharing-preparation.js";
+import * as sessionSharingRead from "../session-sharing-target-read.js";
+import { SessionStoreUnavailableError } from "../session-utils-store-error.js";
 import * as publicationRead from "./github-personal-authorization.js";
 import {
   expectFailure,
@@ -96,6 +101,60 @@ function githubConnection(
 }
 const withPersonalReadFixture = (run: Parameters<typeof withReadFixture>[0]) =>
   withReadFixture(run, { personal: true });
+
+it.each([
+  {
+    name: "worker overload",
+    error: new WorkerTaskError("worker task capacity reached", "overloaded"),
+    expected: { message: "The Gateway is busy; retry shortly", retryable: true },
+  },
+  {
+    name: "a worker timeout",
+    error: new WorkerTaskError("worker task timed out", "timeout"),
+    expected: { retryable: true },
+  },
+  {
+    name: "unready session facts",
+    error: new SessionMutationFactsUnavailableError(),
+    expected: { message: expect.stringContaining("retry after"), retryable: true },
+  },
+  {
+    name: "locked session storage",
+    error: Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY" }),
+    expected: { retryable: true },
+  },
+  {
+    name: "a busy session store during discovery",
+    error: new SessionStoreUnavailableError("main", "read-failed", {
+      name: "SqliteError",
+      message: "database is locked",
+      code: "SQLITE_BUSY",
+    }),
+    expected: { message: expect.stringContaining("SQLITE_BUSY"), retryable: true },
+  },
+  {
+    name: "an uncertain session write",
+    error: new SessionMutationFactsUnavailableError({
+      cause: new SessionSharingAuthorityUnknownError(),
+    }),
+    expected: { message: expect.stringContaining("restart the Gateway"), retryable: false },
+  },
+])("reports $name as unavailable and answers the next read", async ({ error, expected }) => {
+  await withReadFixture(
+    async (fixture) => {
+      const sharing = vi
+        .spyOn(sessionSharingRead, "prepareSessionSharingRead")
+        .mockRejectedValue(error);
+      for (const read of [fixture.options, fixture.status]) {
+        expectFailure(await read(), { code: "UNAVAILABLE", ...expected });
+      }
+      expect(sharing).toHaveBeenCalledTimes(2);
+      sharing.mockRestore();
+      expect(await fixture.options()).toHaveBeenCalledExactlyOnceWith(true, expect.any(Object));
+    },
+    { personal: true, scopes: ["operator.read"], others: "invited" },
+  );
+});
 
 it("reads cold personal options while writer dispatch is unavailable", async () => {
   await withPersonalReadFixture(async (fixture) => {
@@ -419,6 +478,7 @@ it.each([
                 : null,
               refreshState: hasGitHubConnection ? "available" : "not_applicable",
               pending: null,
+              allowConversationalPublishing: false,
             },
             pendingPersonal,
           });

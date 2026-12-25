@@ -93,6 +93,7 @@ import { buildSourceConversationContexts } from "./groups.js";
 import {
   buildInboundMetaSystemPrompt,
   buildInboundUserContext,
+  refreshQueuedThreadStarter,
   resolveInboundUserContextPromptJoiner,
 } from "./inbound-meta.js";
 import { prepareReplyConversation } from "./prompt-session-context.js";
@@ -1339,6 +1340,17 @@ describe("runPreparedReply media-only handling", () => {
       expect(authorizationKey).toContain("continue");
       expect(authorizationKey).not.toContain("unseen reply");
       expect(authorizationKey).not.toContain("prior reply");
+      if (reduced) {
+        const context = expectDefined(followupRun.currentInboundContext, "thread history");
+        await refreshQueuedThreadStarter(
+          context,
+          { body: reduced, history: true, read: async () => ({ body: "edited reply" }) },
+          new AbortController().signal,
+        );
+        const note = "[Thread history - for context]\nedited reply";
+        expect(context.text).toContain(note);
+        expect(context.fragments).toContainEqual({ kind: "conversation-data", text: note });
+      }
     },
   );
 
@@ -1986,6 +1998,28 @@ describe("runPreparedReply media-only handling", () => {
     expect(call?.followupRun.currentInboundContext?.text).toContain("quoted status body");
   });
 
+  it("persists the external reply label separately from the inbound text and transport target", async () => {
+    const externalReply = { channelLabel: "Nextcloud", messageId: "41" };
+    await runPrepared({
+      ...turn("My reply", {
+        ...createProviderSurface("nextcloud-talk"),
+        OriginatingChannel: "nextcloud-talk",
+        MessageSid: "42",
+        ChatType: "group",
+        ExternalReply: externalReply,
+      }),
+    });
+    const { userTurnTranscriptRecorder } = requireRunReplyAgentCall(-1).followupRun;
+    const message = userTurnTranscriptRecorder?.message;
+    expect(message).toMatchObject({
+      role: "user",
+      content: "My reply",
+      __openclaw: { externalReply, transport: { channel: "nextcloud-talk", messageId: "42" } },
+    });
+    expect(message).not.toHaveProperty("__openclaw.replyToId");
+    expect(message).not.toHaveProperty("__openclaw.transport.replyToId");
+  });
+
   it("runs room events as contextual events instead of direct user prompts", async () => {
     mockInboundUserContext(
       [
@@ -2154,6 +2188,34 @@ describe("runPreparedReply media-only handling", () => {
       "visible_reply_contract: message_tool_only",
     );
   });
+
+  it.each([
+    ["report", "result-required"],
+    ["unrelated", "optional"],
+  ] as const)(
+    "restores the reply expectation for recovered command %s",
+    async (execSourceRunId, expected) => {
+      await runPrepared({
+        isNewSession: false,
+        sessionEntry: {
+          sessionId: "report-session",
+          updatedAt: 1,
+          lastRunId: "report",
+          status: "failed",
+          suppressErrorNotice: true,
+        },
+        opts: {
+          internalEventExecution: { execSourceRunId, onStarted: vi.fn(), onTerminal: vi.fn() },
+        },
+        ...turn("The report was interrupted.", {
+          ...createProviderSurface("webchat"),
+          InternalTurnSource: "event",
+          InputProvenance: { kind: "internal_system", sourceTool: "exec", runId: execSourceRunId },
+        }),
+      });
+      expect(requireRunReplyAgentCall(-1).followupRun.run.terminalReplyExpectation).toBe(expected);
+    },
+  );
 
   it.each(["background-task", "exec-event"])(
     "keeps event metadata private and preserves %s provenance",

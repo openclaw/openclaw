@@ -1276,6 +1276,10 @@ describe("runAcpHarnessAttempt agent_end dispatch", () => {
       expect(event).toMatchObject({ runId: "run-1", success: true });
       expect(event.error).toBeUndefined();
       expect(event.messages).toEqual(snapshotMessages);
+      expect(sessionMock.openModelContext.mock.lastCall?.[1]).toMatchObject({
+        through: expect.anything(),
+        forkRead: "history",
+      });
       expect(typeof event.durationMs).toBe("number");
       expect(ctx).toMatchObject({
         agentId: "agent-1",
@@ -2603,7 +2607,10 @@ describe("runAcpHarnessAttempt contained turns", () => {
     );
     assert.ok(result.terminal.kind === "failed");
     expect(result.terminal.error).toMatchObject({
-      userMessage: expect.stringContaining('stayed in permission mode "auto"'),
+      message: expect.stringContaining('stayed in permission mode "auto"'),
+      desktopMessage: expect.stringContaining('stayed in permission mode "auto"'),
+      userMessage:
+        "Google Antigravity could not start for this conversation. Please ask the operator to check the Gateway setup.",
     });
     expect(streamMock.consume).not.toHaveBeenCalled();
   });

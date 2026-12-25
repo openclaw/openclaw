@@ -363,13 +363,12 @@ it.each([
   },
 );
 
-it("does not offer notes when node approval must finish outside the initiating turn", async () => {
+it("reports a denied node command to the agent when Discord voice cannot ask inline", async () => {
   const followup = mockFollowup("deny", { "node.invoke": nodeFixture().handle });
   const tool = approvalTool({ host: "node", ...externalRoute("discord-voice") });
   const result = await tool.execute("node-voice", { command: "ls" });
   expect(result.details.status).toBe("approval-unavailable");
-  expect(gatewayParams(requestApproval)[0]).not.toHaveProperty("acceptsNote");
-  await followup;
+  expect((await followup).message).toContain("Exec denied");
 });
 
 it("keeps ask=always prompts for gateway runs with durable trust", async () => {

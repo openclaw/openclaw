@@ -208,22 +208,19 @@ Anyone with a media URL can open it for 10 minutes. Configure reverse-proxy and 
 
 ### Delivery status
 
-OpenClaw records each outbound message's Twilio status, and updates it from delivery callbacks when `publicWebhookUrl` is valid. Contradictory final states show as `conflicted`. Records hold message SIDs, status, errors, and timestamps, not message bodies or phone numbers. They are kept for up to 30 days or 5,000 messages.
+OpenClaw records each outbound message's Twilio status, and updates it from delivery callbacks when `publicWebhookUrl` is valid. Records hold no message bodies or phone numbers and are kept for up to 30 days or 5,000 messages.
 
 ## Verify Setup
 
-1. Confirm the Gateway log shows the SMS webhook route.
-2. Check the Twilio webhook URL and method, recent inbound errors, and the latest outbound delivery state:
+1. Check the Twilio webhook URL and method, recent inbound errors, and the latest outbound delivery state:
 
 ```bash
 openclaw channels capabilities --channel sms
 openclaw channels status --channel sms --probe --json
 ```
 
-3. Text the Twilio number and approve the pairing code.
-4. Text again and confirm the agent replies.
-
-For outbound-only testing, use `openclaw message send`.
+2. Text the Twilio number and approve the pairing code.
+3. Text again and confirm the agent replies.
 
 ### End-to-end test from macOS iMessage/SMS
 

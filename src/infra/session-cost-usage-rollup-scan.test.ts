@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
+import { calculateUsageCost } from "@openclaw/llm-core";
 import { expect, it } from "vitest";
+import { mergeModelCost } from "../config/model-cost.js";
 import { scanMemoryUsageCostRollup } from "./session-cost-usage-rollup-scan.js";
 
 const message = (input: number, fields: Record<string, unknown>) => ({
@@ -13,7 +15,11 @@ const message = (input: number, fields: Record<string, unknown>) => ({
   },
 });
 
-const scan = (json: string[]) =>
+const scan = (
+  json: string[],
+  resolveCosts: Parameters<typeof scanMemoryUsageCostRollup>[0]["resolveCosts"] = async (pairs) =>
+    pairs.map(() => undefined),
+) =>
   scanMemoryUsageCostRollup({
     file: {
       kind: "sqlite",
@@ -27,7 +33,7 @@ const scan = (json: string[]) =>
     },
     events: json.map((eventJson, index) => ({ seq: index + 1, eventJson })),
     pricingFingerprint: "fixture",
-    resolveCosts: async (pairs) => pairs.map(() => undefined),
+    resolveCosts,
   });
 
 it("accounts for every linked turn while refreshing memory usage", async () => {
@@ -49,6 +55,85 @@ it("accounts for every linked turn while refreshing memory usage", async () => {
     totalCost: count,
   });
   expect(bucket.tools).toEqual([{ name: "read", count }]);
+});
+
+it("keeps tokens for missing cache-write rates, explicit zeros and mixed pricing coverage", async () => {
+  const usd = {
+    input: 0.8,
+    output: 3.1,
+    cacheRead: 0.05,
+    cacheWrite: 0,
+    unpriced: ["cacheWrite" as const],
+  };
+  const zero = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+  const knownZero = mergeModelCost(usd, zero)!;
+  expect(knownZero).toEqual(zero);
+  const tokens = { input: 1_000_000, output: 100_000, cacheRead: 100_000, cacheWrite: 0 };
+  const writes = { ...tokens, cacheWrite: 500 };
+  const charged = calculateUsageCost(tokens, usd);
+  expect(charged.total).toBeCloseTo(1.115);
+  expect(calculateUsageCost({ input: 1_000_000 }, usd)).toEqual({
+    input: 0.8,
+    output: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+    total: 0.8,
+  });
+  // A request below the first tier still uses that tier's rates, never the base rates.
+  const tier = { input: 1, output: 2, cacheRead: 3, cacheWrite: 4, range: [2_000_000] as [number] };
+  // SAFETY: config accepts tiers without base rates; the cost type requires both.
+  const tierOnly = { tieredPricing: [tier] } as Parameters<typeof mergeModelCost>[1];
+  const tiered = calculateUsageCost(writes, mergeModelCost(usd, tierOnly)!);
+  expect(tiered.total).toBeCloseTo(1.502, 6);
+  expect(tiered.status).toBeUndefined();
+  const missing = calculateUsageCost(writes, usd);
+  expect(missing.status).toBe("partial");
+  expect(missing.total).toBeCloseTo(charged.total);
+  const writeOnly = { input: 0, output: 0, cacheRead: 0, cacheWrite: 500 };
+  const writeOnlyCost = calculateUsageCost(writeOnly, usd);
+  expect(writeOnlyCost).toMatchObject({ total: 0, status: "unavailable" });
+  const publishedZeroWrite = { ...usd, unpriced: undefined };
+  expect(calculateUsageCost(writes, publishedZeroWrite).total).toBeCloseTo(charged.total);
+  const explicit = calculateUsageCost(writes, knownZero);
+  expect(explicit.total).toBe(0);
+  expect(explicit.status).toBeUndefined();
+  const outside = calculateUsageCost(tokens, {
+    ...zero,
+    unpriced: ["input", "output", "cacheRead", "cacheWrite"],
+  });
+  const rows = [
+    { usage: tokens, cost: charged },
+    { usage: writes, cost: missing },
+    { usage: writeOnly, cost: writeOnlyCost },
+    { usage: tokens, cost: outside },
+    { usage: writes, cost: { ...explicit, totalOrigin: "provider-billed" } },
+  ];
+  const result = await scan(
+    rows.map(({ usage, cost }) =>
+      JSON.stringify({
+        type: "message",
+        timestamp: "2026-10-18T12:00:00.000Z",
+        message: {
+          role: "assistant",
+          provider: "minimax",
+          model: "MiniMax-M4",
+          usage: { ...usage, cost },
+        },
+      }),
+    ),
+    // An ID-only global price must not retroactively price an unknown write or foreign route.
+    async (pairs) => pairs.map(() => ({ ...zero, input: 99 })),
+  );
+  const totals = Object.values(result.rollup.buckets)[0]!.totals;
+  expect(totals).toMatchObject({
+    totalTokens: 4_801_500,
+    cacheWrite: 1_500,
+    missingCostEntries: 3,
+    missingCostByModel: { "minimax/MiniMax-M4": 2, "minimax/unknown": 1 },
+  });
+  // The mixed call contributes both its known subtotal and a missing-price entry.
+  expect(totals.totalCost).toBeCloseTo(2 * charged.total);
+  expect(totals.inputCost).toBeCloseTo(2 * charged.input);
 });
 
 it("preserves rewind, side append and parentless navigation with canonical byte anchors", async () => {

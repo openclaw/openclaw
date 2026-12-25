@@ -161,7 +161,31 @@ describe("direct provider context handoff", () => {
       }
       expect(JSON.stringify(resolved)).not.toContain(stateDir);
       expect(JSON.stringify(context)).toBe(originalJson);
+      expect(providerOptions?.[PROVIDER_CONTEXT_HANDOFF]?.hasAudio?.()).toBe(false);
       await expect(providerOptions?.[PROVIDER_CONTEXT_HANDOFF]?.()).resolves.toBe(resolved);
+      expect(materialize).toHaveBeenCalledTimes(1);
+      const history = {
+        role: "user" as const,
+        timestamp: 1,
+        content: "",
+        __openclaw: {
+          media: [{ nativeAudio: true, contentType: "audio/wav", path: "/workspace/old.wav" }],
+        },
+      };
+      const followUp = { role: "user" as const, content: "next", timestamp: 2 };
+      const probe = wrapStreamFnWithMessageTransform(
+        (_model, _context, options: ProviderStreamOptions | undefined) => {
+          expect(options?.[PROVIDER_CONTEXT_HANDOFF]?.hasAudio?.()).toBe(true);
+          return createAssistantMessageEventStream();
+        },
+        (messages) => messages,
+        materialize,
+      );
+      void probe(model, { messages: [history, followUp] }, {});
+      attachRuntimePromptMediaFacts(followUp, [
+        { nativeAudio: true, contentType: "audio/wav", path: "/workspace/current.wav" },
+      ]);
+      void probe(model, { messages: [followUp] }, {});
       expect(materialize).toHaveBeenCalledTimes(1);
     } finally {
       env.restore();
@@ -236,6 +260,14 @@ describe("direct provider context handoff", () => {
         context: { messages: [first] },
       }),
     ).rejects.toThrow(/Record audio/);
+    const upload = { ...first, __openclaw: { media: [{ ...media[0], audioUpload: true }] } };
+    await expect(
+      materializeProviderContext({
+        ...settings,
+        supportsNativeAudio: true,
+        context: { messages: [upload] },
+      }),
+    ).rejects.toThrow(/attach the original audio file again/i);
   });
 
   it.each([false, true])(

@@ -55,6 +55,50 @@ async function expectMobileFit(page: Page, alert: Locator) {
 }
 
 suite.define(() => {
+  it("explains a lost Persistent response chain and offers continuation", async () => {
+    const runId = "interrupted-tool-turn";
+    const receipt = projectChatDisplayMessage({
+      role: "custom",
+      customType: "run-failed-before-reply",
+      content: "Your request couldn't be completed.",
+      display: true,
+      details: { runId, cause: { provider: "openai", code: "persistent_chain_lost" } },
+      __openclaw: { id: "failure", seq: 2, runId },
+      timestamp: 2,
+    });
+    assert(receipt);
+    await suite.withPage(diagnosticContext, async ({ page }) => {
+      const gateway = await installMockGateway(page, {
+        sessionKey,
+        sessions: [{ key: sessionKey, status: "failed", lastRunId: runId }],
+        historyMessages: [
+          {
+            role: "user",
+            content: "Publish the reviewed changes and verify the result.",
+            timestamp: 1,
+            __openclaw: { id: "input", seq: 1, runId },
+          },
+          receipt,
+        ],
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+      const notice = page.locator(".chat-run-failure");
+      const retry = notice.getByRole("button", { name: "Try again", exact: true });
+      await retry.waitFor();
+      expect(await notice.textContent()).toContain("Persistent lost the response chain");
+      expect(await notice.textContent()).toContain("completed actions");
+      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+      await retry.click();
+      const send = await gateway.waitForRequest("chat.send");
+      expect(send.params).toMatchObject({
+        idempotencyKey: "retry:" + runId,
+        message:
+          "Continue from where you stopped. Check which actions already completed before retrying anything.",
+      });
+      expect(await gateway.getRequests("chat.send")).toHaveLength(1);
+    });
+  });
+
   it.each([true, false])(
     "offers card navigation only with Models read access: %s",
     async (canRead) => {
@@ -201,11 +245,10 @@ suite.define(() => {
         state: "error",
         errorMessage: diagnostic,
       });
-      const notice = page.locator(".chat-error--reply");
+      const notice = page.locator(".chat-run-failure-row");
       await notice.getByText(diagnostic, { exact: true }).waitFor();
       expect(await notice.getByRole("button", { name: "Refresh", exact: true }).count()).toBe(0);
-      await notice.getByRole("button", { name: "Dismiss error" }).click();
-      await notice.waitFor({ state: "hidden" });
+      expect(await notice.getByRole("button", { name: "Dismiss error" }).count()).toBe(0);
       expect(await gateway.getRequests("chat.send")).toHaveLength(1);
     });
   });
@@ -235,10 +278,11 @@ suite.define(() => {
           providerErrorMessagePreview: '{"access_token":"synthetic-oauth-response"}',
         },
       });
-      const notice = page.locator(".chat-error--reply");
-      const detail = notice.locator(".app-toast__message");
+      const notice = page.locator(".chat-run-failure-row");
+      const title = notice.getByText(message, { exact: true });
+      const detail = notice.locator(".chat-run-failure__details");
       await detail.waitFor();
-      expect(await detail.textContent()).toBe(diagnostic);
+      expect([await title.textContent(), await detail.textContent()].join("\n\n")).toBe(diagnostic);
       expect(await notice.textContent()).not.toContain("synthetic-oauth-response");
       expect(
         await notice.locator("details, [aria-expanded], .lazy-view-error__detail").count(),
@@ -246,7 +290,7 @@ suite.define(() => {
       await notice.getByRole("button", { name: "Open Models", exact: true }).waitFor();
       expect(await notice.getByRole("button", { name: "Refresh", exact: true }).count()).toBe(0);
       await expectMobileFit(page, notice);
-      expect(await detail.textContent()).toBe(diagnostic);
+      expect([await title.textContent(), await detail.textContent()].join("\n\n")).toBe(diagnostic);
     });
   });
 
@@ -481,9 +525,11 @@ suite.define(() => {
         state: "error",
         errorMessage,
       });
-      const alert = page.locator(".chat-error");
-      await alert.waitFor();
-      expect(await alert.locator(".app-toast__message").textContent()).toBe(safeError);
+      const alert = page.locator(".chat-run-failure-row");
+      const title = alert.getByText(recovery, { exact: true });
+      const detail = alert.locator(".chat-run-failure__details");
+      await detail.waitFor();
+      expect(`${await title.textContent()}\n\n${await detail.textContent()}`).toBe(safeError);
       expect(
         await alert.locator("details, [aria-expanded], .lazy-view-error__detail").count(),
       ).toBe(0);

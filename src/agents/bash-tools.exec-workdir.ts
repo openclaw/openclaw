@@ -4,6 +4,7 @@ import {
   normalizeOptionalString,
   readNonBlankString,
 } from "@openclaw/normalization-core/string-coerce";
+import { hasErrnoCode } from "../infra/errno.js";
 import type { ExecHost } from "../infra/exec-approvals.js";
 import { realpathForExec } from "../infra/exec-command-resolution.js";
 import { safeStat } from "../infra/path-existence.js";
@@ -344,7 +345,15 @@ export async function resolveExecWorkdir(params: {
 }): Promise<ExecWorkdirResolution> {
   const confined = async (workdir: string) => {
     if (params.participationRoot) {
-      const root = await fs.realpath(params.participationRoot);
+      const root = await fs.realpath(params.participationRoot).catch((error: unknown) => {
+        if (!hasErrnoCode(error, "ENOENT")) {
+          throw error;
+        }
+        throw new Error(
+          `exec participation root "${params.participationRoot}" no longer exists: command was not executed. Restore that folder, or start a session in an existing one.`,
+          { cause: error },
+        );
+      });
       const actual = await fs.realpath(workdir);
       if (!isPathInside(root, actual)) {
         throw new Error(

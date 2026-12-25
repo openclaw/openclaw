@@ -208,9 +208,10 @@ suite.define(() => {
         sessionKey: "main",
         state: "error",
       });
-      const notice = page.locator(".chat-error--reply");
-      await polledText(notice.locator(".app-toast__message")).toBe(
-        `${message}\n\nProvider: openai\nHTTP status: 401\nReason: refresh_token_reused\nType: invalid_request_error`,
+      const notice = page.locator(".chat-run-failure-row");
+      await polledVisible(notice.getByText(message, { exact: true })).toBe(true);
+      await polledText(notice.locator(".chat-run-failure__details")).toBe(
+        "Provider: openai\nHTTP status: 401\nReason: refresh_token_reused\nType: invalid_request_error",
       );
       const openModels = notice.getByRole("button", { name: "Open Models", exact: true });
       await polledVisible(openModels).toBe(true);

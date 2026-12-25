@@ -1399,6 +1399,23 @@ describe("session accessor seam", () => {
         target: { ...target, storePath },
       })),
     );
+    expect(
+      internalUpdates
+        .filter((update) => update.message !== undefined)
+        .map(({ anchor, messageId, messageSeq }) => [
+          anchor?.entryId,
+          anchor?.displaySeq,
+          messageSeq,
+          messageId,
+        ]),
+    ).toEqual(
+      result.messages.map((message, index) => [
+        message.messageId,
+        index + 2,
+        index + 2,
+        message.messageId,
+      ]),
+    );
   });
 
   it("invalidates a legacy multi-message turn when active cursors cannot be proven", async () => {

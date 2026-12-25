@@ -28,6 +28,14 @@ const store = vi.hoisted(() => ({
 }));
 vi.mock("../server-methods/personal-profile-authorization.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../server-methods/personal-profile-authorization.js")>()),
+  currentPersonalProfileClient: (opts: {
+    client: { connect: { scopes: string[] }; roleLowered?: boolean };
+  }) => {
+    if (opts.client.roleLowered) {
+      throw new Error("Personal profile requires current operator.admin permission.");
+    }
+    return opts.client;
+  },
   preparePersonalProfileAction: vi.fn(
     async (
       opts: {
@@ -188,6 +196,8 @@ const service = {
   ownerDeviceCount: vi.fn(async () => 1),
   status: vi.fn(() => ({ state: "on" })),
   unavailableV2Status: async () => undefined,
+  protocolStatus: async () => ({ protocol: { active: "v1", offered: "v1" }, upgrade: null }),
+  pendingSetup: () => null,
 };
 const logGateway = { info: vi.fn(), warn: vi.fn() };
 
@@ -464,6 +474,7 @@ describe("Turn on remote access over a personal sign-in", () => {
   it("reports who may turn on remote access, and the publication to a personal admin", async () => {
     expectRpcSuccess(await call("openclawId.status", admin(), {}), {
       remoteAccessSetup: "personal_admin",
+      pendingSetup: null,
       publication: { state: "failed", code: "needs_link_code" },
     });
     const graham = await call("openclawId.status", member(), {});

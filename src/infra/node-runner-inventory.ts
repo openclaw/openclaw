@@ -168,7 +168,7 @@ export function formatNodeRunnerInventoryIssue(
 ): string {
   return issue.code === "worker-host-unavailable"
     ? `device worker node ${nodeId} cannot host sessions: ${issue.message}`
-    : `device worker node ${nodeId} requires an update before it can host sessions; run ${issue.updateCommand}, then reconnect it (for a headless node, run ${issue.headlessReconnectCommand})`;
+    : `device worker node ${nodeId} requires an update before it can host sessions; stop the node, run ${issue.updateCommand}, then start the node again. If the update succeeds but the device is still refused, this Gateway may need a newer release than the device's update channel offers`;
 }
 
 export function createNodeRunnerInventoryIssueError(

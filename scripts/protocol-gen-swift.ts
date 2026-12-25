@@ -844,6 +844,17 @@ export function generateSwiftProtocol(): string {
     registerNamedSchema(name, schema, objectAliases.get(schema) ?? name);
   }
   schemaNameByObject.set(CronDeclarativeAddResultSchema.properties.job, "CronJob");
+  const presence = ProtocolSchemas.PresenceEntry.properties;
+  for (const field of [
+    presence.ts,
+    presence.onlineSince,
+    presence.lastActivityAt,
+    presence.connectionLastActivityAt,
+    ProtocolSchemas.Snapshot.properties.uptimeMs,
+    ProtocolSchemas.AgentSummary.properties.createdAt,
+  ]) {
+    schemaNameByObject.set(field, "Int64");
+  }
 
   const parts: string[] = [];
   parts.push(header);

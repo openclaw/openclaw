@@ -51,7 +51,12 @@ import { createProcessSessionFixture } from "../../bash-process-registry.test-he
 import { isSubagentRegistryWriteCommand } from "../../subagent-test-fixtures.test-helpers.js";
 import { mutateRequesterCompletionBatch } from "../completion/subagent-completion-admission.store.js";
 import { resolveSubagentSessionAttachmentRootDir } from "../subagent-attachment-paths.js";
-import { bindImmutableSubagentRun, subagentRuns } from "./subagent-registry-memory.js";
+import {
+  bindImmutableSubagentRun,
+  getSubagentChildSessionCandidates,
+  getSubagentRunsForRequesterSession,
+  subagentRuns,
+} from "./subagent-registry-memory.js";
 import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
 import {
   getSubagentRegistryPublicationRevision,
@@ -113,20 +118,18 @@ function interceptChunks(
     );
 }
 
-it("streams bounded restore batches in one read and retains one snapshot", async () => {
-  const entries = [3, 1, 2].map((createdAt, index) =>
-    entry(`paged-${index}`, {
-      createdAt,
-      task: "synthetic retained task ".repeat(24_000),
-    }),
-  );
-  seed(...entries);
+it("restores shuffled durable rows in canonical order across bounded snapshot batches", async () => {
+  const last = entry("paged-0", { createdAt: 3, task: "synthetic retained task ".repeat(24_000) });
+  const first = entry("paged-1", { createdAt: 2, task: last.task });
+  const second = entry("paged-2", { createdAt: 2, task: last.task });
+  seed(second, last, first);
+  const expected = [first, second, last].map((row) => stored(row.runId));
   const payloadBytes: number[] = [];
   const observe = interceptChunks((value, forward) => {
     payloadBytes.push(Buffer.byteLength(JSON.stringify(value)));
     forward();
     if (payloadBytes.length === 1) {
-      seed({ ...entries[2]!, model: "foreign metadata" }, entry("added-after-snapshot"));
+      seed({ ...second, model: "foreign metadata" }, entry("added-after-snapshot"));
     }
   });
   try {
@@ -134,9 +137,13 @@ it("streams bounded restore batches in one read and retains one snapshot", async
     expect(observe).toHaveBeenCalledOnce();
     expect(payloadBytes.length).toBeGreaterThan(1);
     expect(Math.max(...payloadBytes)).toBeLessThanOrEqual(1024 * 1024);
-    expect([...subagentRuns.keys()]).toEqual(["paged-1", "paged-2", "paged-0"]);
-    expect(subagentRuns.get("paged-2")).toMatchObject({ task: entries[2]!.task });
-    expect(subagentRuns.get("paged-2")?.model).toBeUndefined();
+    expect([...subagentRuns.values()]).toEqual(expected);
+    expect([...getSubagentRunsForRequesterSession(first.requesterSessionKey)]).toEqual(expected);
+    for (const row of [first, second, last]) {
+      expect(getSubagentChildSessionCandidates(row.childSessionKey)).toEqual([
+        subagentRuns.get(row.runId),
+      ]);
+    }
   } finally {
     observe.mockRestore();
   }

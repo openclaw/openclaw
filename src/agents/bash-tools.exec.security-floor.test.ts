@@ -184,6 +184,21 @@ it.each([false, true])("honors ask overrides only for trusted callers (%s)", asy
   }
 });
 
+it.skipIf(process.platform === "win32").each([
+  ["sh -c 'ls'", "failed", "ask-fallback-deny: execution-plan-miss"],
+  ["echo '<<x'", "completed", "<<x"],
+])("applies off/deny without prompting for %s", async (command, status, output) => {
+  saveExecApprovals({
+    version: 1,
+    defaults: { security: "allowlist", ask: "off", askFallback: "deny" },
+    agents: { main: { allowlist: [{ pattern: "ls" }, { pattern: "echo" }] } },
+  });
+  const calls = mockApprovalGateway("deny");
+  const result = await run({ host: "gateway", security: "allowlist", ask: "off" }, command);
+  expectOutput(result, output, { status });
+  expect(calls).toEqual([]);
+});
+
 it("ignores model-supplied full security when configured security is deny", async () => {
   await expect(
     run({ security: "deny", ask: "off" }, "echo hello", { security: "full", ask: "off" }),

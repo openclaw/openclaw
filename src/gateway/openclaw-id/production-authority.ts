@@ -1,10 +1,11 @@
 import { isDeepStrictEqual } from "node:util";
 import type { IrohEndpointKey } from "../../../packages/openclaw-id-protocol/src/index.js";
 import type { GatewayOpenClawIdConfig } from "../../config/types.gateway.js";
+import { OpenClawIdStartError } from "./authority-result.js";
 import { createCeremonyRelay } from "./ceremony-relay.js";
 import type { createLiveAuthority, LiveAuthorityInputs } from "./live-authority.js";
 import type { OwnerAttention } from "./owner-attention.js";
-import { createProductionSetup } from "./production-setup.js";
+import { createProductionSetup, type UpgradeSetup } from "./production-setup.js";
 import { createLeaseTransport, createRegistrationLease } from "./registration-lease.js";
 import {
   ed25519PublicKeyHex,
@@ -12,6 +13,8 @@ import {
   loadOrCreateEndpointKey,
 } from "./tunnel-child/keyfile.js";
 import { tunnelKeyPath } from "./tunnel-runtime.js";
+
+export const upgradedStateDir = (stateDir: string) => `${stateDir}/openclaw-id/v2`;
 
 type Live = Awaited<ReturnType<typeof createLiveAuthority>>;
 
@@ -21,7 +24,7 @@ async function endpointKey(stateDir: string, bound?: IrohEndpointKey): Promise<I
     ? await loadBoundKey(file, bound.slice("iroh:".length))
     : await loadOrCreateEndpointKey(file);
   if ("refused" in result) {
-    throw new Error(`OpenClaw ID v2 endpoint key refused: ${result.refused}`);
+    throw new OpenClawIdStartError(`OpenClaw ID v2 endpoint key refused: ${result.refused}`);
   }
   try {
     return `iroh:${ed25519PublicKeyHex(result.key)}`;
@@ -33,7 +36,9 @@ async function endpointKey(stateDir: string, bound?: IrohEndpointKey): Promise<I
 export function createProductionAuthority(
   config: GatewayOpenClawIdConfig | undefined,
   stateDir: string,
+  lifetime: AbortSignal,
   onAttention?: (item: OwnerAttention, isCurrent: () => boolean) => void | Promise<boolean>,
+  upgrade?: UpgradeSetup,
 ) {
   if (
     !config?.discoveryUrl ||
@@ -49,7 +54,7 @@ export function createProductionAuthority(
   let serverKey: IrohEndpointKey | null = null;
   let lease: ReturnType<typeof createRegistrationLease> | undefined;
   const current = () => owner?.authority.current()?.client_trust;
-  const setup = createProductionSetup(audience, loaderDomain, () => owner);
+  const setup = createProductionSetup(audience, loaderDomain, () => owner, lifetime, upgrade);
   const request: typeof fetch = (url, init) =>
     fetch(url, {
       ...init,
@@ -105,6 +110,7 @@ export function createProductionAuthority(
 
   const inputs: LiveAuthorityInputs = {
     ...setup.inputs,
+    stagingUpgrade: Boolean(upgrade),
     serverKey: () => serverKey,
     ceremony: {
       audience,
@@ -157,13 +163,23 @@ export function createProductionAuthority(
     async start(live: Live) {
       const trust = live.authority.current()?.client_trust;
       if (trust && !trust.publicBinding?.hostname.endsWith(`.${loaderDomain}`)) {
-        throw new Error("OpenClaw ID binding does not match the configured loader domain");
+        throw new OpenClawIdStartError(
+          "OpenClaw ID binding does not match the configured loader domain",
+        );
       }
       const bound =
         trust?.delivery?.accepted?.serverKey ?? trust?.delivery?.pending?.target.serverKey;
-      serverKey = await endpointKey(stateDir, bound);
+      serverKey = await endpointKey(
+        upgrade || live.authority.current()?.upgradedEndpoint
+          ? upgradedStateDir(stateDir)
+          : stateDir,
+        bound,
+      );
+      lifetime.throwIfAborted();
       owner = live;
-      lease?.start();
+      if (!upgrade) {
+        lease?.start();
+      }
     },
   };
 }
