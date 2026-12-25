@@ -562,6 +562,14 @@ suite.define(() => {
       const gateway = await installTalkGateway(page, relaySession("stop-talk-guard"), {
         inFlightRun: { runId: "active-run", text: "Working on it." },
         sessionInfo: { activeRunIds: ["active-run"], hasActiveRun: true, key: "agent:main:main" },
+        sessions: [
+          {
+            key: "agent:main:main",
+            hasActiveRun: true,
+            activeRunIds: ["active-run"],
+            status: "running",
+          },
+        ],
       });
       await installTalkBrowserFixtures(page);
       await openTalk(page);

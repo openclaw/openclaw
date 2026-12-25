@@ -12,8 +12,8 @@ import {
   KEYBOARD_SHORTCUT_COMBOS,
 } from "../../../lib/keyboard-shortcut-contract.ts";
 import { projectApplicationConfig } from "../../../lib/reactive/application.ts";
-import { createTimeout } from "../../../lib/reactive/timers.ts";
 import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
+import { createTimeout } from "../../../lib/reactive/timers.ts";
 import type { ComposerDictationOwner } from "../composer-dictation.ts";
 import type { MicrophonePickerProps } from "../composer-microphone-picker.ts";
 import type { ChatAttachmentControlsProps } from "./chat-attachment-controls.types.ts";
@@ -29,11 +29,6 @@ const MicrophoneMenu = lazy(() => import("./chat-composer-microphone-menu.tsx"),
 });
 
 const MICROPHONE_HOVER_DELAY_MS = 250;
-// Idle Talk takes Stop's place in the primary slot once cancellation
-// settles. Keep Talk unavailable until this long after a pointer Stop
-// click so the second click of a double-click cannot start a voice
-// conversation (#232370); the window covers the settle time plus a
-// brief guard after Talk appears.
 const STOP_TO_TALK_GUARD_MS = 1_800;
 const microphoneHoverStyle = {
   "--chat-microphone-reveal-delay": `${MICROPHONE_HOVER_DELAY_MS}ms`,
@@ -408,13 +403,9 @@ export function renderChatPrimaryActionsSolid(
     !props.preparingAttachments &&
     !props.draft &&
     !props.hasAttachments;
-  // Stop-to-Talk handoff guard: a pointer click on Stop disables the
-  // idle Talk button that inherits its slot for a brief window. Typing
-  // a follow-up is unaffected because Send replaces Talk then.
   const [talkGuardUntil, setTalkGuardUntil] = createSignal(0);
   const talkGuardExpiry = createTimeout(() => setTalkGuardUntil(0), STOP_TO_TALK_GUARD_MS);
   const armStopToTalkGuard = (event: MouseEvent) => {
-    // Keyboard activation (detail 0) has no pointer handoff to guard.
     if (event.detail === 0) {
       return;
     }
