@@ -18,4 +18,12 @@ class SessionsScreenSearchTest {
     assertEquals(SessionEmptyMode.SearchNoMatches, sessionEmptyMode("zzproof", loading = false))
     assertEquals(SessionEmptyMode.Unavailable, sessionEmptyMode("zzproof", loading = false, unavailable = true))
   }
+
+  @Test
+  fun truncatedWindowNeverClaimsToBeEmpty() {
+    assertEquals(SessionEmptyMode.Incomplete, sessionEmptyMode("", loading = false, incomplete = true))
+    assertEquals(SessionEmptyMode.Incomplete, sessionEmptyMode("zzproof", loading = false, incomplete = true))
+    assertEquals(SessionEmptyMode.Loading, sessionEmptyMode("", loading = true, incomplete = true))
+    assertEquals(SessionEmptyMode.Unavailable, sessionEmptyMode("", loading = false, unavailable = true, incomplete = true))
+  }
 }

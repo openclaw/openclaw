@@ -180,6 +180,62 @@ class ChatControllerSessionSearchTest {
     }
 
   @Test
+  fun fetchSessionPageFollowsTheServerOffsetWithoutTouchingTheActiveRoster() =
+    runTest {
+      val gateway = ScriptedGateway(json)
+      gateway.respond("sessions.list") { params ->
+        val row = """{"key":"agent:main:old","archived":true}"""
+        when (paramField(params, "offset")) {
+          null -> """{"sessions":[$row],"totalCount":9,"hasMore":true,"nextOffset":5}"""
+          "5" -> """{"sessions":[$row],"totalCount":7}"""
+          "6" -> """{"sessions":[$row],"totalCount":7}"""
+          "7" -> """{"sessions":[$row],"hasMore":true,"nextOffset":7}"""
+          else -> """{"sessions":[],"hasMore":true,"nextOffset":20}"""
+        }
+      }
+      val controller = newController(gateway)
+      val activeRows = controller.sessions.value
+
+      suspend fun page(
+        offset: Int?,
+        limit: Int = SESSION_LIST_FETCH_LIMIT,
+      ) = requireNotNull(controller.fetchSessionPage(search = " trip ", archived = true, limit = limit, offset = offset))
+
+      val first = page(offset = null)
+      assertEquals(listOf("main"), first.entries.map { it.ownerAgentId })
+      assertEquals(5 to true, first.nextOffset to first.isTruncated)
+      // Without explicit metadata the total and the requested offset decide.
+      assertEquals(6 to true, page(offset = 5).let { it.nextOffset to it.isTruncated })
+      assertEquals(null to false, page(offset = 6, limit = 400).let { it.nextOffset to it.isTruncated })
+      // A cursor that cannot advance leaves the window incomplete instead of looping.
+      assertEquals(null to true, page(offset = 7).let { it.nextOffset to it.isTruncated })
+      assertEquals(null to true, page(offset = 8).let { it.nextOffset to it.isTruncated })
+
+      val calls = gateway.calls.filter { it.method == "sessions.list" }.map { it.paramsJson }
+      assertEquals(listOf(null, "5", "6", "7", "8"), calls.map { paramField(it, "offset") })
+      assertEquals(listOf("200", "200", "400", "200", "200"), calls.map { paramField(it, "limit") })
+      assertTrue(calls.all { paramField(it, "search") == "trip" && paramField(it, "archived") == "true" && paramField(it, "agentId") == "main" })
+      assertEquals(activeRows, controller.sessions.value)
+    }
+
+  @Test
+  fun failedContinuationNeverFallsBackToCachedRows() =
+    runTest {
+      val gateway = ScriptedGateway(json)
+      gateway.respond("sessions.list") { params ->
+        if (paramField(params, "offset") != null) error("offline")
+        sessionsListJson(sessionRowJson(key = "agent:main:topic-a", updatedAt = 1))
+      }
+      val controller = newController(gateway)
+      controller.refreshSessions()
+      advanceUntilIdle()
+
+      assertNull(controller.fetchSessionPage(search = null, archived = true, offset = 200))
+      assertNull(controller.fetchSessionPage(search = null, archived = false, offset = 200))
+      assertEquals(listOf("agent:main:topic-a"), controller.sessions.value.map { it.key })
+    }
+
+  @Test
   fun sessionNavigationUsesGatewayProvenanceWithoutChangingPins() =
     runTest {
       val gateway = ScriptedGateway(json)
@@ -441,7 +497,7 @@ class ChatControllerSessionSearchTest {
             currentDefaultAgentId = { defaultAgentId },
             currentGatewayCatalogRevision = { operatorEpoch },
           )
-        val pending = async { controller.fetchSessionList(search = "trip", archived = true) }
+        val pending = async { controller.fetchSessionPage(search = "trip", archived = true, offset = 200) }
         runCurrent()
         assertEquals(1, gateway.callCount("sessions.list"))
         when (change) {

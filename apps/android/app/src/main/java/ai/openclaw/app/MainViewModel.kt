@@ -23,6 +23,7 @@ import ai.openclaw.app.chat.GatewayDefaultAgentOwner
 import ai.openclaw.app.chat.MessageSpeechState
 import ai.openclaw.app.chat.SelectedTalkTarget
 import ai.openclaw.app.chat.SessionBranch
+import ai.openclaw.app.chat.SessionBrowserPage
 import ai.openclaw.app.chat.SessionDiffSnapshot
 import ai.openclaw.app.chat.SessionGroupCatalogSnapshot
 import ai.openclaw.app.chat.SessionWakeDeadline
@@ -2059,10 +2060,12 @@ class MainViewModel internal constructor(
 
   fun selectChatAgent(agentId: String): Unit = ensureRuntime().selectChatAgent(agentId)
 
-  suspend fun fetchChatSessionList(
+  internal suspend fun fetchChatSessionPage(
     search: String?,
     archived: Boolean,
-  ): List<ChatSessionEntry>? = ensureRuntime().chat.fetchSessionList(search = search, archived = archived)
+    limit: Int,
+    offset: Int?,
+  ): SessionBrowserPage? = ensureRuntime().chat.fetchSessionPage(search = search, archived = archived, limit = limit, offset = offset)
 
   fun abortChat(): Unit = ensureRuntime().chat.abort()
 

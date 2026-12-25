@@ -2442,7 +2442,14 @@ class ChatController internal constructor(
   suspend fun fetchSessionList(
     search: String?,
     archived: Boolean,
-  ): List<ChatSessionEntry>? {
+  ): List<ChatSessionEntry>? = fetchSessionPage(search = search, archived = archived)?.entries
+
+  internal suspend fun fetchSessionPage(
+    search: String?,
+    archived: Boolean,
+    limit: Int = SESSION_LIST_FETCH_LIMIT,
+    offset: Int? = null,
+  ): SessionBrowserPage? {
     val query = search?.trim()?.takeIf { it.isNotEmpty() }
     val requestCacheScope = currentCacheScope()
     val requesterConnection = currentGatewayCatalogRevision()
@@ -2450,12 +2457,11 @@ class ChatController internal constructor(
     val requestTracksDefaultAgent = activeSessionTracksDefaultAgent(requestSessionKey)
     val requestDefaultAgentRevision = currentDefaultAgentRevision()
 
-    fun cachedMatches(): List<ChatSessionEntry>? =
-      when {
-        archived -> null
-        query == null -> sessions.value
-        else -> filterSessionEntries(sessions.value, query)
-      }
+    fun cachedMatches(): SessionBrowserPage? {
+      if (archived || offset != null) return null
+      val matches = if (query == null) sessions.value else filterSessionEntries(sessions.value, query)
+      return SessionBrowserPage(matches, nextOffset = null, isTruncated = false)
+    }
 
     val ownerAgentId = resolveAgentIdForSessionKey(requestSessionKey) ?: return cachedMatches()
 
@@ -2465,20 +2471,22 @@ class ChatController internal constructor(
         currentGatewayCatalogRevision() == requesterConnection && currentAgentId == ownerAgentId &&
         (!requestTracksDefaultAgent || currentDefaultAgentRevision() == requestDefaultAgentRevision)
     }
-    val entries =
+    val page =
       runCatchingCancellable {
-        val params = sessionListParams(ownerAgentId, SESSION_LIST_FETCH_LIMIT, archived, query)
-        val sessions = parseSessions(requestGatewayBound(requestCacheScope?.gatewayId, "sessions.list", params.toString())).sessions
-        sessions.map { session ->
-          session.copy(ownerAgentId = ownerAgentId)
-        }
+        val params = sessionListParams(ownerAgentId, limit, archived, query, offset = offset)
+        val parsed = parseSessions(requestGatewayBound(requestCacheScope?.gatewayId, "sessions.list", params.toString()), offset ?: 0)
+        SessionBrowserPage(
+          entries = parsed.sessions.map { session -> session.copy(ownerAgentId = ownerAgentId) },
+          nextOffset = parsed.nextOffset,
+          isTruncated = parsed.isTruncated,
+        )
       }.getOrElse { cachedMatches() }
     return synchronized(gatewayScopeApplyLock) {
-      if (entries == null || !requestOwnerIsCurrent()) {
+      if (page == null || !requestOwnerIsCurrent()) {
         null
       } else {
         val binding = requestCacheScope?.let { desiredMainSessions[it.gatewayId] }
-        projectLocalSessionTitles(entries, binding)
+        page.copy(entries = projectLocalSessionTitles(page.entries, binding))
       }
     }
   }

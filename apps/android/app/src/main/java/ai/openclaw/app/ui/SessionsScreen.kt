@@ -4,14 +4,18 @@ import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.PersonalSessionPinAccess
 import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.chat.ChatSessionPatch
+import ai.openclaw.app.chat.SESSION_LIST_FETCH_LIMIT
+import ai.openclaw.app.chat.SessionBrowserPage
 import ai.openclaw.app.chat.SessionSnooze
 import ai.openclaw.app.chat.isSessionRunActive
+import ai.openclaw.app.chat.mergeSessionRosterPages
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawEmptyState
 import ai.openclaw.app.ui.design.ClawLoadingState
 import ai.openclaw.app.ui.design.ClawPlainIconButton
 import ai.openclaw.app.ui.design.ClawPrimaryButton
 import ai.openclaw.app.ui.design.ClawScaffold
+import ai.openclaw.app.ui.design.ClawSecondaryButton
 import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.design.sessionColor
 import ai.openclaw.app.ui.design.sessionColorNames
@@ -68,6 +72,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -94,11 +99,13 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
+import java.util.concurrent.atomic.AtomicLong
 
 @Composable
 internal fun SessionsScreen(
@@ -144,6 +151,13 @@ internal fun SessionsScreen(
       sessions = sessions,
       query = searchText,
       archived = filter == SessionFilter.Archived,
+    )
+  val emptyMode =
+    sessionEmptyMode(
+      query = searchState.query,
+      loading = searchState.loading,
+      unavailable = searchState.unavailable,
+      incomplete = searchState.continuation?.partial == true,
     )
   val pinAccess by viewModel.personalSessionPinAccess.collectAsState()
   val personalPins = pinAccess != PersonalSessionPinAccess.Unsupported
@@ -349,15 +363,20 @@ internal fun SessionsScreen(
 
       item {
         Text(text = layoutDescription, style = ClawTheme.type.caption, color = ClawTheme.colors.textSubtle)
+        if (searchState.continuation?.partial == true) {
+          Text(text = nativeString("Sorting loaded threads only"), style = ClawTheme.type.caption, color = ClawTheme.colors.textSubtle)
+        }
       }
 
-      if (visibleSessions.isEmpty()) {
+      if (visibleSessions.isEmpty() && emptyMode != SessionEmptyMode.Incomplete) {
         item {
           Box(
             modifier = Modifier.fillParentMaxHeight(0.56f).fillMaxWidth(),
             contentAlignment = Alignment.Center,
           ) {
-            when (sessionEmptyMode(searchState.query, searchState.loading, searchState.unavailable)) {
+            when (emptyMode) {
+              SessionEmptyMode.Incomplete -> {}
+
               SessionEmptyMode.Loading -> {
                 ClawLoadingState(title = nativeString("Loading threads…"))
               }
@@ -393,7 +412,7 @@ internal fun SessionsScreen(
             }
           }
         }
-      } else {
+      } else if (visibleSessions.isNotEmpty()) {
         sections.forEachIndexed { index, section ->
           section.title?.let { title ->
             item(key = "section:$index:$title") {
@@ -442,6 +461,10 @@ internal fun SessionsScreen(
             )
           }
         }
+      }
+
+      searchState.continuation?.let { continuation ->
+        item(key = "session-continuation") { SessionContinuationFooter(continuation) }
       }
     }
   }
@@ -1069,12 +1092,59 @@ internal enum class SessionFilter {
   Automations,
 }
 
+@Composable
+private fun SessionContinuationFooter(continuation: SessionBrowserContinuation) {
+  Column(
+    modifier = Modifier.fillMaxWidth(),
+    horizontalAlignment = Alignment.CenterHorizontally,
+    verticalArrangement = Arrangement.spacedBy(ClawTheme.spacing.xxs),
+  ) {
+    val error =
+      when (continuation.status) {
+        SessionContinuationStatus.Ready, SessionContinuationStatus.Loading -> null
+        SessionContinuationStatus.LoadFailed -> nativeString("Could not load more sessions. Try again.")
+        SessionContinuationStatus.RefreshFailed -> nativeString("Check the Gateway connection and try again.")
+      }
+    error?.let { Text(text = it, style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted) }
+    ClawSecondaryButton(
+      text =
+        when (continuation.status) {
+          SessionContinuationStatus.Ready -> nativeString("Load more sessions")
+          SessionContinuationStatus.Loading -> nativeString("Loading")
+          SessionContinuationStatus.LoadFailed, SessionContinuationStatus.RefreshFailed -> nativeString("Retry")
+        },
+      onClick = continuation.onLoad,
+      enabled = continuation.status != SessionContinuationStatus.Loading,
+    )
+  }
+}
+
+internal enum class SessionContinuationStatus {
+  Ready,
+  Loading,
+  LoadFailed,
+  RefreshFailed,
+}
+
+internal data class SessionBrowserContinuation(
+  val status: SessionContinuationStatus,
+  val partial: Boolean,
+  val onLoad: () -> Unit,
+)
+
+private data class SessionBrowserRequest(
+  val id: Long,
+  val offset: Int?,
+  val userStarted: Boolean,
+)
+
 internal data class SessionBrowserSearchState(
   val query: String,
   val entries: List<ChatSessionEntry>,
   val loading: Boolean,
   /** No Gateway read has succeeded for this query, so an empty list is not an answer. */
   val unavailable: Boolean = false,
+  val continuation: SessionBrowserContinuation? = null,
 )
 
 @Composable
@@ -1094,17 +1164,69 @@ internal fun rememberSessionBrowserSearchState(
   // Each authenticated operator hello has its own epoch, even at the same Gateway URL.
   val requesterConnection by viewModel.gatewayCatalogRevision.collectAsState()
   return key(gatewayId, requesterConnection, ownerAgentId ?: defaultAgentId, connected, normalizedQuery, archived) {
-    var searchResults by remember { mutableStateOf<List<ChatSessionEntry>?>(null) }
-    var searchLoading by remember(revision) { mutableStateOf(true) }
-    LaunchedEffect(revision) {
+    var accepted by remember { mutableStateOf<SessionBrowserPage?>(null) }
+    var loadedLimit by remember { mutableIntStateOf(SESSION_LIST_FETCH_LIMIT) }
+    val nextRequestId = remember { AtomicLong() }
+    var activeRequestId by remember { mutableLongStateOf(0L) }
+    var request by
+      remember(revision) {
+        mutableStateOf(SessionBrowserRequest(nextRequestId.incrementAndGet(), offset = null, userStarted = false))
+      }
+    var loading by remember(revision) { mutableStateOf(true) }
+    var failed by remember(revision) { mutableStateOf(false) }
+
+    fun load(offset: Int?) {
+      if (loading) return
+      loading = true
+      failed = false
+      request = SessionBrowserRequest(nextRequestId.incrementAndGet(), offset, userStarted = true)
+    }
+    LaunchedEffect(request.id) {
+      val requestId = request.id
+      val offset = request.offset
+      activeRequestId = requestId
+      val limit = if (offset == null) loadedLimit else SESSION_LIST_FETCH_LIMIT
       try {
-        if (normalizedQuery.isNotEmpty() && searchResults == null) delay(250)
-        viewModel.fetchChatSessionList(search = normalizedQuery, archived = archived)?.let { searchResults = it }
+        if (normalizedQuery.isNotEmpty() && accepted == null) delay(250)
+        val page = viewModel.fetchChatSessionPage(search = normalizedQuery, archived = archived, limit = limit, offset = offset)
+        if (!isActive || activeRequestId != requestId) return@LaunchedEffect
+        if (page == null) {
+          failed = true
+        } else if (offset == null && page.isTruncated && page.nextOffset == null && accepted != null) {
+          // Keep previously accepted threads on screen when a refresh returns an incomplete, unusable page.
+          failed = true
+        } else {
+          accepted =
+            if (offset == null) {
+              page
+            } else {
+              page.copy(entries = mergeSessionRosterPages(accepted?.entries.orEmpty(), page.entries, navigationOnlyKey = null))
+            }
+          loadedLimit = maxOf(loadedLimit, (offset ?: 0) + limit)
+        }
       } finally {
-        searchLoading = false
+        if (isActive && activeRequestId == requestId) loading = false
       }
     }
-    SessionBrowserSearchState(normalizedQuery, searchResults.orEmpty(), searchLoading, unavailable = !searchLoading && searchResults == null)
+
+    val window = accepted
+    val continuation =
+      if (archived && window != null && (window.isTruncated || failed || (loading && request.userStarted))) {
+        SessionBrowserContinuation(
+          status =
+            when {
+              loading -> SessionContinuationStatus.Loading
+              failed && request.offset == null -> SessionContinuationStatus.RefreshFailed
+              failed || window.nextOffset == null -> SessionContinuationStatus.LoadFailed
+              else -> SessionContinuationStatus.Ready
+            },
+          partial = window.isTruncated,
+          onLoad = { load(if (failed) request.offset else window.nextOffset) },
+        )
+      } else {
+        null
+      }
+    SessionBrowserSearchState(normalizedQuery, window?.entries.orEmpty(), loading, unavailable = !loading && window == null, continuation)
   }
 }
 
@@ -1576,6 +1698,7 @@ internal enum class SessionEmptyMode {
   Loading,
   SearchLoading,
   Unavailable,
+  Incomplete,
   SearchNoMatches,
 }
 
@@ -1583,10 +1706,12 @@ internal fun sessionEmptyMode(
   query: String,
   loading: Boolean,
   unavailable: Boolean = false,
+  incomplete: Boolean = false,
 ): SessionEmptyMode =
   when {
     loading -> if (query.isBlank()) SessionEmptyMode.Loading else SessionEmptyMode.SearchLoading
     unavailable -> SessionEmptyMode.Unavailable
+    incomplete -> SessionEmptyMode.Incomplete
     query.isBlank() -> SessionEmptyMode.Filter
     else -> SessionEmptyMode.SearchNoMatches
   }
