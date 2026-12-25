@@ -809,7 +809,7 @@ it.each([
   "='...'",
   "=sk-...",
   "=sk-\u2026",
-  '="your-sample-key"',
+  '=" your-sample-key "',
   "=YOUR_KEY",
   '="example-sample-key-not-real"',
   '="synthetic',

@@ -343,17 +343,13 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
         respond(false, undefined, scope.error);
         return;
       }
-      const { saveModelProviderApiKey } = await import("../../commands/models/auth-api-key.js");
+      const { IncompleteApiKeyError, saveModelProviderApiKey } =
+        await import("../../commands/models/auth-api-key.js");
       const requestedProfileId =
         typeof params.profileId === "string" && params.profileId.trim()
           ? params.profileId.trim()
           : undefined;
-      const {
-        profileId,
-        warning: configWarning,
-        billingRouteWarnings,
-        modelAccess,
-      } = await saveModelProviderApiKey({
+      const saved = await saveModelProviderApiKey({
         config,
         provider,
         apiKey: params.apiKey,
@@ -361,7 +357,18 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
         agentId: scope.agentId,
         agentDir: scope.agentDir,
         assertCurrent,
+      }).catch((error: unknown) => {
+        if (!(error instanceof IncompleteApiKeyError)) {
+          throw error;
+        }
+        respondError(respond, ErrorCodes.INVALID_REQUEST, error.message, {
+          details: { mutationAccepted: false },
+        });
       });
+      if (!saved) {
+        return;
+      }
+      const { profileId, warning: configWarning, billingRouteWarnings, modelAccess } = saved;
       if (modelAccess) {
         log.info(modelAccess);
       }

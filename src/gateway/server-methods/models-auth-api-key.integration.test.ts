@@ -63,6 +63,12 @@ it("models.authSetApiKey validates the old wire request, saves the key, and allo
       ]) {
         await expect(client.request("models.authSetApiKey", invalid)).rejects.toThrow();
       }
+      await expect(
+        client.request("models.authSetApiKey", { ...request, apiKey: "export FIXTURE_API_KEY=" }),
+      ).rejects.toMatchObject({
+        message: expect.stringContaining("Paste only the key"),
+        details: { mutationAccepted: false },
+      });
       expect(persisted()).toEqual({
         [saved.profileId]: expect.objectContaining({ key: request.apiKey }),
       });

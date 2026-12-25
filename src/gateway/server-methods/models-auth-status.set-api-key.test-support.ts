@@ -67,6 +67,19 @@ export function registerModelAuthSetApiKeyTests({
     expectSuccess(opts, { provider: "plan", profileId: "plan:manual", billingRouteWarnings });
   });
 
+  it("models.authSetApiKey does not say that a failed save changed nothing", async () => {
+    mocks.getRuntimeConfig.mockReturnValue({ agents: { entries: { main: {} } } });
+    mocks.listAgentIds.mockReturnValue(["main"]);
+    mocks.saveModelProviderApiKey.mockRejectedValueOnce(new Error("saved but not applied"));
+    const opts = createOptions({ provider: "sample", apiKey: "test-key" });
+    await setApiKeyHandler(opts);
+    const error = {
+      code: "UNAVAILABLE",
+      message: expect.stringContaining("saved but not applied"),
+    };
+    expect(firstRespondCall(opts)).toEqual([false, undefined, error]);
+  });
+
   it("models.authSetApiKey finishes an admitted save after the requester loses authority", async () => {
     mocks.getRuntimeConfig.mockReturnValue({ agents: { entries: { main: {} } } });
     mocks.listAgentIds.mockReturnValue(["main"]);

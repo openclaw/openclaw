@@ -10,7 +10,7 @@ import { normalizeSecretInput } from "../../utils/normalize-secret-input.js";
 const MODELS_AUTH_STDIN_MAX_BYTES = 1024 * 1024;
 const EXPORT_LINE =
   /^[^!-~\u00a1-\u00ff]*export\s+[A-Za-z_]\w*\s*=(?:(?:"([^"\\$`]*)"|'([^']*)'|([^\s;&|<>()"'`\\$]*))(?:[\s;&|]|$))?/;
-const KEY_PLACEHOLDER = /[<>\u2026]|\.\.\.|^(?:your|example)[-_]/i;
+const KEY_PLACEHOLDER = /[<>]|\.\.\.|^(?:your|example)[-_]/i;
 
 export async function readPipedStdin(
   stream: AsyncIterable<unknown> = process.stdin,
@@ -27,8 +27,8 @@ export function normalizePastedApiKey(pasted: string): string | undefined {
   if (!exported) {
     return normalizeSecretInput(pasted);
   }
-  const value = exported.slice(1).find(Boolean);
-  return value && !KEY_PLACEHOLDER.test(value) ? normalizeSecretInput(value) : undefined;
+  const key = normalizeSecretInput(exported.slice(1).find(Boolean)?.replace("\u2026", "..."));
+  return key && !KEY_PLACEHOLDER.test(key) ? key : undefined;
 }
 
 export function resolveManualTokenExpiryMs(expiresIn: string | undefined): number | undefined {

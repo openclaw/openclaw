@@ -44,6 +44,8 @@ import {
 import { allowProviderModelsInConfig } from "./auth-model-policy.js";
 import { loadValidConfigSnapshotOrThrow, updateConfig } from "./shared.js";
 
+export class IncompleteApiKeyError extends Error {}
+
 export async function saveModelProviderApiKey(params: {
   config?: OpenClawConfig;
   provider: string;
@@ -61,7 +63,9 @@ export async function saveModelProviderApiKey(params: {
   const provider = normalizeManualAuthProvider(params.provider);
   const key = normalizePastedApiKey(params.apiKey);
   if (key === undefined) {
-    throw new Error("This export line has no complete API key. Paste only the key.");
+    throw new IncompleteApiKeyError(
+      "This export line has no complete API key. Paste only the key.",
+    );
   }
   registerSecretValueForRedaction(key);
   const validationError = !key
