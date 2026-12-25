@@ -63,7 +63,11 @@ import { DEFAULT_CONTEXT_TOKENS } from "openclaw/plugin-sdk/provider-model-metad
 import { isSilentReplyText, SILENT_REPLY_TOKEN } from "openclaw/plugin-sdk/reply-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/retry-runtime";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
-import { appendSessionTranscriptMessageByIdentityStrict } from "openclaw/plugin-sdk/session-transcript-runtime";
+import {
+  appendSessionTranscriptMessageByIdentityStrict,
+  appendSessionTranscriptMessagesByIdentity,
+  publishSessionTranscriptUpdateByIdentity,
+} from "openclaw/plugin-sdk/session-transcript-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf8Prefix, truncateUtf8Suffix } from "openclaw/plugin-sdk/text-utility-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
@@ -483,6 +487,11 @@ function buildReplayMessages(
 ) {
   const candidates = entries.slice(previousIndex + 1);
   const replay = candidates.filter((entry) => !received.has(entry.id) && entry.id !== currentId);
+  for (const [index, entry] of replay.entries()) {
+    if (entry.parentId && received.has(entry.parentId)) {
+      replay[index] = { ...entry, parentId: replay[index - 1]?.id ?? null };
+    }
+  }
   const first = replay[0];
   const boundary = replay.findLast(
     (entry) => entry.type === "compaction" || entry.type === "reset",
@@ -1716,30 +1725,46 @@ export async function runAcpHarnessAttempt(params: {
     });
     const binding = createNativeSessionBindingScope(input.hostCapabilities.assertActive);
     const attribution = { api: input.model.api, provider: input.provider, modelId: input.modelId };
-    const saved = new Set<string>();
-    type ProgressMessage = AgentMessage & { excludeFromContext?: boolean };
-    const saveOnce = async (message: ProgressMessage, key: string, tool = false) => {
-      if (!saved.has(key)) {
-        await append(message, key, tool ? "tool" : "assistant");
-        saved.add(key);
-      }
-    };
+    const savedTools = new Set<string>();
+    const savedText = new Map<string, string>();
     const saveProgress = async (rows: typeof progress, final = false) => {
       for (const row of rows) {
         try {
           if (typeof row === "string") {
-            for (const entry of toolCalls.transcript(attribution, requestId, row)) {
-              await saveOnce(entry.message, entry.idempotencyKey, true);
+            if (savedTools.has(row)) {
+              continue;
             }
-          } else {
-            const { id } = row;
+            const pair = toolCalls.transcript(attribution, requestId, row);
+            if (final || !pair.length) {
+              for (const entry of pair) {
+                await append(entry.message, entry.idempotencyKey, "tool");
+              }
+              continue;
+            }
+            const group = pair.map(({ message, idempotencyKey }) => ({
+              message: { ...message, idempotencyKey, __openclaw: { runId: input.runId } },
+              idempotencyLookup: "scan" as const,
+            }));
+            const batch = { ...transcript, config: input.config, messages: group };
+            binding.assertCurrent();
+            const written = await appendSessionTranscriptMessagesByIdentity(batch);
+            if (written.length !== group.length) {
+              throw new Error("ACP tool transcript was not committed");
+            }
+            savedTools.add(row);
+            await publishSessionTranscriptUpdateByIdentity(transcript).catch(() =>
+              log.warn("Could not announce ACP tool progress", { runId: input.runId }),
+            );
+          } else if (savedText.get(row.id) !== row.text) {
+            const id = savedText.has(row.id) ? commentaryId() : row.id;
             const textSignature = JSON.stringify({ v: 1, id, phase: "commentary" });
             const message = createAgentHarnessAssistantMessage(attribution, row.text, {
               aborted: false,
               timestamp: row.timestamp,
               content: [{ type: "text", text: row.text, textSignature }],
             });
-            await saveOnce({ ...message, excludeFromContext: true }, id);
+            await append({ ...message, excludeFromContext: true }, id, "assistant");
+            savedText.set(row.id, row.text);
             if (!final) {
               await handoff(id, row.text);
             }

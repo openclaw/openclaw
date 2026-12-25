@@ -63,6 +63,8 @@ vi.mock("openclaw/plugin-sdk/agent-sessions", async (importOriginal) => {
 
 const transcriptMock = vi.hoisted(() => ({
   appendStrict: vi.fn(),
+  appendBatch: vi.fn(),
+  publish: vi.fn(),
 }));
 vi.mock("openclaw/plugin-sdk/session-transcript-runtime", async (importOriginal) => {
   const actual =
@@ -70,6 +72,8 @@ vi.mock("openclaw/plugin-sdk/session-transcript-runtime", async (importOriginal)
   return {
     ...actual,
     appendSessionTranscriptMessageByIdentityStrict: transcriptMock.appendStrict,
+    appendSessionTranscriptMessagesByIdentity: transcriptMock.appendBatch,
+    publishSessionTranscriptUpdateByIdentity: transcriptMock.publish,
   };
 });
 
@@ -1632,6 +1636,12 @@ describe("runAcpHarnessAttempt assistant segments", () => {
     ["failed twice", [prior, tool, "S", answer], ["S", ...pair, "Answer"]],
     ["silent end", ["S", prior, tool, chunk("NO_REPLY")], ["S", ...pair, "First"]],
     [
+      "continued text",
+      [prefix, tool, "S", suffix, { ...tool, toolCallId: "second" }, chunk("Done", "end")],
+      ["An", ...pair, "S", "Answer", "toolCall", "second", "Done"],
+    ],
+    ["result failure", [tool, "S", answer], ["S", ...pair, "Answer"]],
+    [
       "tool inside a message",
       [prefix, start, chunk("sw", "last"), "S", chunk("er", "last"), tool],
       ["S", ...pair, "Answer"],
@@ -1646,8 +1656,29 @@ describe("runAcpHarnessAttempt assistant segments", () => {
     const handoffs: string[] = [];
     const signatures: string[] = [];
     let failures = name === "retry" ? 1 : name === "failed twice" ? 2 : 0;
+    let failResult = name === "result failure";
+    const checkResult = (role: string) => {
+      if (failResult && role === "toolResult") {
+        failResult = false;
+        throw new Error("result append failed");
+      }
+    };
+    transcriptMock.publish.mockReset().mockResolvedValue(undefined);
+    if (name === "continued text") {
+      transcriptMock.publish.mockRejectedValueOnce(new Error("notice failed"));
+    }
+    transcriptMock.appendBatch.mockReset().mockImplementation(async ({ messages }) => {
+      const committed: string[] = [];
+      for (const { message } of messages) {
+        checkResult(message.role);
+        committed.push(message.toolCallId ?? message.content[0].type);
+      }
+      rows.push(...committed);
+      return committed.map((messageId) => ({ appended: true, messageId }));
+    });
     transcriptMock.appendStrict.mockImplementation(async ({ message, preparation }) => {
       preparation.source();
+      checkResult(message.role);
       const block = message.content[0];
       if (block?.text === "First" && failures > 0) {
         failures--;
@@ -1749,6 +1780,7 @@ describe("runAcpHarnessAttempt assistant segments", () => {
     expect(result.terminal.kind).toBe(stop.signal.aborted ? "aborted" : "ok");
     expect(rows).toEqual(expected);
     expect(failures).toBe(0);
+    expect(failResult).toBe(false);
     expect(result.assistantTexts).toEqual([
       name === "Stop" ? "An" : stop.signal.aborted ? "First" : expected.at(-1),
     ]);
@@ -1757,8 +1789,20 @@ describe("runAcpHarnessAttempt assistant segments", () => {
       expect(result.assistantTranscriptIdempotencyKey).toMatch(/:acp:assistant$/u);
     }
     const superseded = result.assistantTexts[0] !== "First";
-    for (const key of signatures) {
-      expect(handoffs.filter((id) => id === key)).toHaveLength(superseded ? 1 : 0);
+    if (name === "continued text") {
+      expect(new Set(signatures).size).toBe(2);
+      expect(handoffs).toEqual([signatures[0]]);
+      expect(transcriptMock.appendBatch.mock.calls[0]?.[0].messages).toMatchObject([
+        { message: { role: "assistant", __openclaw: { runId: "run-1" } } },
+        { message: { role: "toolResult", __openclaw: { runId: "run-1" } } },
+      ]);
+      expect(transcriptMock.publish).toHaveBeenCalledTimes(1);
+    } else if (name === "result failure") {
+      expect(transcriptMock.publish).not.toHaveBeenCalled();
+    } else {
+      for (const key of signatures) {
+        expect(handoffs.filter((id) => id === key)).toHaveLength(superseded ? 1 : 0);
+      }
     }
     if (name === "late confirmation") {
       const [progress, call] = transcriptMock.appendStrict.mock.calls;
@@ -4175,12 +4219,19 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
     assert(typeof text === "string", "The prompt must reach the ACP boundary");
     return text;
   };
-  it.each([false, true])(
-    "does not replay ACP progress tools before an interrupted answer (delivered message: %s)",
-    async (delivered) => {
+  it.each(["progress", "delivered", "follow-up first"])(
+    "does not replay ACP progress tools before an interrupted answer (%s)",
+    async (order) => {
       const key = "synced-user:acp:prev:acp:tool:read-1";
+      const steer = {
+        role: "user",
+        content: "STEERED",
+        __openclaw: { steerTargetRunId: "run-1" },
+        timestamp: order === "follow-up first" ? 0 : 3,
+      };
       const runtime = missed([
-        ...(delivered
+        ...(order === "follow-up first" ? [steer] : []),
+        ...(order === "delivered"
           ? [
               {
                 role: "assistant",
@@ -4208,12 +4259,7 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
           content: [{ type: "text", text: "PRIOR_RESULT" }],
           timestamp: 2,
         },
-        {
-          role: "user",
-          content: "STEERED",
-          __openclaw: { steerTargetRunId: "run-1" },
-          timestamp: 3,
-        },
+        ...(order === "follow-up first" ? [] : [steer]),
         {
           role: "assistant",
           content: [{ type: "text", text: "INTERRUPTED" }],
@@ -4224,6 +4270,8 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
       ]);
       await runAttempt(makeInput(), runtime);
       expect(sent()).toContain("STEERED");
+      expect(sent()).toContain("INTERRUPTED");
+      expect(sent()).not.toContain("[Assistant tool calls]");
       expect(sent()).not.toContain("PRIOR_RESULT");
     },
   );
