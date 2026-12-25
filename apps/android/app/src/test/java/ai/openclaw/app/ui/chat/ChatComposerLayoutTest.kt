@@ -6059,7 +6059,7 @@ class ChatComposerLayoutTest {
         val authorization = requireNotNull(model.chatComposerState.beginMediaAcquisition(owner))
         model.importChatComposerAttachments(owner, authorization, model.mainSessionKey.value, expectedCount = 1) {
           entered.complete(Unit)
-          release.await()
+          release.await().single()
         }
       }
       composeRule.waitUntil { entered.isCompleted }

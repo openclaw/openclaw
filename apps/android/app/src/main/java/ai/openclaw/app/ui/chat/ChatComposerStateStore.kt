@@ -7,9 +7,15 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.UUID
 
-internal enum class ChatComposerAttachmentNotice {
-  Attachment,
-  Image,
+internal sealed interface ChatComposerAttachmentNotice {
+  data object Attachment : ChatComposerAttachmentNotice
+
+  data object Image : ChatComposerAttachmentNotice
+
+  data class TooLarge(
+    val fileName: String,
+    val limitBytes: Long,
+  ) : ChatComposerAttachmentNotice
 }
 
 internal enum class ChatComposerSendStartResult {
@@ -267,13 +273,14 @@ internal class ChatComposerStateStore(
     importId: Long,
     candidates: List<PendingAttachment>,
     failedCount: Int,
+    tooLarge: ChatComposerAttachmentNotice.TooLarge? = null,
   ) {
     synchronized(lock) {
       attachmentStore.completeImport(importId, candidates)?.let { (owner, omitted) ->
         recordAttachmentOmissionLocked(
           owner,
           omitted + failedCount.coerceAtLeast(0),
-          ChatComposerAttachmentNotice.Attachment,
+          tooLarge ?: ChatComposerAttachmentNotice.Attachment,
         )
       }
     }
@@ -286,7 +293,8 @@ internal class ChatComposerStateStore(
   fun reportAttachmentOmission(
     owner: ChatComposerOwner,
     omitted: Int,
-  ) = synchronized(lock) { recordAttachmentOmissionLocked(owner, omitted, ChatComposerAttachmentNotice.Attachment) }
+    tooLarge: ChatComposerAttachmentNotice.TooLarge? = null,
+  ) = synchronized(lock) { recordAttachmentOmissionLocked(owner, omitted, tooLarge ?: ChatComposerAttachmentNotice.Attachment) }
 
   /** Migrates every state surface and returns aliases owned by external queues. */
   fun resolveAliases(
@@ -318,19 +326,15 @@ internal class ChatComposerStateStore(
       }
 
       val currentNotices = attachmentNoticesState.value
-      val sourceNotices = sources.mapNotNull(currentNotices::get)
+      val notices = listOfNotNull(currentNotices[to]) + sources.mapNotNull(currentNotices::get)
       var nextNotices = currentNotices - sources
       val nextNotice =
-        when {
-          attachmentMigration.omittedCount > 0 ||
-            currentNotices[to] == ChatComposerAttachmentNotice.Attachment ||
-            ChatComposerAttachmentNotice.Attachment in sourceNotices -> ChatComposerAttachmentNotice.Attachment
-
-          currentNotices[to] == ChatComposerAttachmentNotice.Image ||
-            ChatComposerAttachmentNotice.Image in sourceNotices -> ChatComposerAttachmentNotice.Image
-
-          else -> null
-        }
+        notices.firstOrNull { it is ChatComposerAttachmentNotice.TooLarge }
+          ?: when {
+            attachmentMigration.omittedCount > 0 || ChatComposerAttachmentNotice.Attachment in notices -> ChatComposerAttachmentNotice.Attachment
+            ChatComposerAttachmentNotice.Image in notices -> ChatComposerAttachmentNotice.Image
+            else -> null
+          }
       if (nextNotice != null) nextNotices += (to to nextNotice)
       attachmentNoticesState.value = nextNotices
       sources
@@ -406,7 +410,7 @@ internal class ChatComposerStateStore(
   ) {
     if (omitted <= 0) return
     val current = attachmentNoticesState.value[owner]
-    val resolved = if (current == ChatComposerAttachmentNotice.Attachment) current else notice
+    val resolved = if (current != null && notice == ChatComposerAttachmentNotice.Image) current else notice
     attachmentNoticesState.value = attachmentNoticesState.value + (owner to resolved)
   }
 

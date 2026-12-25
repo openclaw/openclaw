@@ -395,6 +395,7 @@ internal data class StagedChatShare(
   val text: String?,
   val attachments: List<PendingAttachment>,
   val failedAttachmentCount: Int,
+  val tooLarge: ChatComposerAttachmentNotice.TooLarge?,
   val droppedAttachmentCount: Int,
 )
 
@@ -490,6 +491,7 @@ internal suspend fun stageChatShareDraft(
 ): StagedChatShare {
   val attachments = mutableListOf<PendingAttachment>()
   var failedAttachmentCount = 0
+  var tooLarge: ChatComposerAttachmentNotice.TooLarge? = null
   var droppedAttachmentCount = draft.droppedAttachmentCount
   for (sharedAttachment in draft.attachments) {
     try {
@@ -500,6 +502,9 @@ internal suspend fun stageChatShareDraft(
     } catch (error: CancellationException) {
       // Screen disposal must leave the queue head unacknowledged for the next ChatScreen.
       throw error
+    } catch (error: ChatAttachmentTooLargeException) {
+      if (tooLarge == null) tooLarge = error.notice
+      failedAttachmentCount += 1
     } catch (_: Exception) {
       failedAttachmentCount += 1
     }
@@ -508,6 +513,7 @@ internal suspend fun stageChatShareDraft(
     text = draft.text,
     attachments = attachments,
     failedAttachmentCount = failedAttachmentCount,
+    tooLarge = tooLarge,
     droppedAttachmentCount = droppedAttachmentCount,
   )
 }

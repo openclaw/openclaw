@@ -828,6 +828,7 @@
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatScreen.kt","kind":"ui-call","surface":"android","id":"native.android.8a529033bd464945","source":"Xhigh"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatScreen.kt","kind":"ui-call","surface":"android","id":"native.android.f3486faa8e0fcae0","source":"You"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatScreen.kt","kind":"ui-call","surface":"android","id":"native.android.798c76988a356984","source":"You don’t have permission to turn on Full access."},
+    {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatScreen.kt","kind":"ui-call","surface":"android","id":"native.android.7936ce7de05a916a","source":"“$fileName” exceeds the $limit MiB limit. Choose a smaller file."},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatScreen.kt","kind":"ui-call","surface":"android","id":"native.android.c9559fb984324832","source":"−${diff.removed}"},
     {"path":"apps/macos/Sources/OpenClaw/PairingApprovalPanelView.swift","kind":"conditional-branch","surface":"apple","id":"native.apple.594bbffc3f9194fb","source":"Approve Device"},
     {"path":"apps/macos/Sources/OpenClaw/PairingApprovalPanelView.swift","kind":"conditional-branch","surface":"apple","id":"native.apple.d8dd149f78ed5e6b","source":"Approve Node"},

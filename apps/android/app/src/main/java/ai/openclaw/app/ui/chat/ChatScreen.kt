@@ -270,6 +270,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.text.NumberFormat
 import java.time.Instant
 import java.util.Locale
 import kotlin.math.abs
@@ -835,16 +836,8 @@ internal fun ChatScreen(
       mediaAuthorizationId = lease.authorizationId,
       mainSessionKey = currentPickerMainSessionKey,
       expectedCount = uris.size,
-    ) {
-      uris.take(CHAT_COMPOSER_MAX_ATTACHMENTS).mapNotNull { uri ->
-        try {
-          loadPickedMediaOrDocumentAttachment(resolver, uri)
-        } catch (err: CancellationException) {
-          throw err
-        } catch (_: Exception) {
-          null
-        }
-      }
+    ) { index ->
+      loadPickedMediaOrDocumentAttachment(resolver, uris[index])
     }
   }
   val pickImages =
@@ -891,7 +884,11 @@ internal fun ChatScreen(
   }
 
   val shareImportNotice =
-    when (attachmentNotices[composerOwner]) {
+    when (val notice = attachmentNotices[composerOwner]) {
+      is ChatComposerAttachmentNotice.TooLarge -> {
+        notice.text()
+      }
+
       ChatComposerAttachmentNotice.Attachment -> {
         NativeText.Resource(source = "Could not stage an attachment for sending.", formatArgs = emptyList())
       }
@@ -973,6 +970,7 @@ internal fun ChatScreen(
       composerState.reportAttachmentOmission(
         ownerSnapshot,
         staged.failedAttachmentCount + staged.droppedAttachmentCount + admissionOmissions,
+        staged.tooLarge,
       )
       viewModel.acknowledgeChatShareDraft(share.id, ownerSnapshot)
     }
@@ -1644,6 +1642,11 @@ private fun rememberChatPicker(
       viewModel.isCurrentChatComposerOwner(expected) && targetAllowed(expected)
     }
   }
+}
+
+internal fun ChatComposerAttachmentNotice.TooLarge.text(): NativeText {
+  val limit = NumberFormat.getNumberInstance().apply { maximumFractionDigits = 1 }.format(limitBytes / (1024.0 * 1024.0))
+  return nativeText("“\$fileName” exceeds the \$limit MiB limit. Choose a smaller file.", fileName, limit)
 }
 
 internal fun canStartNewChat(

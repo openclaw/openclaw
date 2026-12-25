@@ -1,9 +1,13 @@
 package ai.openclaw.app.ui.chat
 
+import ai.openclaw.app.ChatShareDraft
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.NodeApp
 import ai.openclaw.app.SecurePrefs
+import ai.openclaw.app.SharedAttachment
+import ai.openclaw.app.SharedAttachmentKind
 import ai.openclaw.app.chat.ChatComposerOwner
+import ai.openclaw.app.i18n.resolveNativeText
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.Context
@@ -71,7 +75,8 @@ class ChatAttachmentImportTest {
         assertTrue(expected.digest().contentEquals(digest))
         println("attachment-import " + fixture.name + " accepted bytes=" + bytes.size + " sha256=" + digest.joinToString("") { "%02x".format(it) })
       } else {
-        assertEquals("attachment too large", result.exceptionOrNull()?.message)
+        val rejection = result.exceptionOrNull() as ChatAttachmentTooLargeException
+        assertEquals(8L * 1024 * 1024, rejection.notice.limitBytes)
       }
       val rejectedFromMetadata = fixture.queryFailure == null && fixture.declaredSize != null && fixture.declaredSize > limit
       assertEquals(if (rejectedFromMetadata) 0L else minOf(fixture.actualSize, limit + 8192), stream.bytesRead)
@@ -95,7 +100,7 @@ class ChatAttachmentImportTest {
   }
 
   @Test
-  fun oversizedPickerDocumentFinishesImportWithOmissionNotice() =
+  fun oversizedPickerDocumentKeepsDraftAndReportsSizeLimit() =
     runBlocking {
       val app = RuntimeEnvironment.getApplication() as NodeApp
       val prefs = SecurePrefs(app, securePrefsOverride = app.getSharedPreferences("attachment-import-test", Context.MODE_PRIVATE))
@@ -103,26 +108,60 @@ class ChatAttachmentImportTest {
       val models = ViewModelStore().apply { put("attachment-import", model) }
       val owner = ChatComposerOwner("gateway-a", "main", "main")
       val document = registerDocument(ReadCase("omitted", 144L * 1024 * 1024, 144L * 1024 * 1024))
+      val valid = registerDocument(ReadCase("valid", 1, 1))
+      val picked = listOf(document, valid)
       try {
         model.chatComposerState.textDrafts[owner] = "Keep this draft"
+        val existing = PendingAttachment(id = "kept", fileName = "kept.pdf", mimeType = "application/pdf", base64 = "AQ==")
+        model.chatComposerState.addAttachments(owner, listOf(existing))
         val authorization = requireNotNull(model.chatComposerState.beginMediaAcquisition(owner))
         requireNotNull(
-          model.importChatComposerAttachments(owner, authorization, "main", 1) {
-            listOf(loadPickedMediaOrDocumentAttachment(app.contentResolver, document.uri))
+          model.importChatComposerAttachments(owner, authorization, "main", picked.size) { index ->
+            loadPickedMediaOrDocumentAttachment(app.contentResolver, picked[index].uri)
           },
         ).join()
 
         assertEquals(0L, document.stream.bytesRead)
         assertFalse(model.chatComposerState.hasPendingImport(owner))
-        assertTrue(
-          model.chatComposerState.attachments.value[owner]
-            .isNullOrEmpty(),
-        )
-        assertEquals(ChatComposerAttachmentNotice.Attachment, model.chatComposerState.attachmentNotices.value[owner])
+        val attached = requireNotNull(model.chatComposerState.attachments.value[owner])
+        assertEquals(2, attached.size)
+        assertEquals(existing, attached.first())
+        assertEquals("AA==", attached.last().base64)
         assertEquals("Keep this draft", model.chatComposerState.textDrafts[owner])
+        val notice = requireNotNull(model.chatComposerState.attachmentNotices.value[owner])
+        assertEquals(
+          "“document.pdf” exceeds the 8 MiB limit. Choose a smaller file.",
+          (notice as ChatComposerAttachmentNotice.TooLarge).text().resolveNativeText(),
+        )
       } finally {
         models.clear()
       }
+    }
+
+  @Test
+  fun oversizedSharedDocumentDoesNotDropValidFilesOnEitherSide() =
+    runBlocking {
+      val resolver = RuntimeEnvironment.getApplication().contentResolver
+      val first = registerDocument(ReadCase("first", 1, 1))
+      val large = registerDocument(ReadCase("large", 144L * 1024 * 1024, null))
+      val last = registerDocument(ReadCase("last", 2, 2))
+      val draft =
+        ChatShareDraft(
+          id = 1,
+          text = "caption",
+          attachments = listOf(first, large, last).map { SharedAttachment(it.uri, SharedAttachmentKind.Document, "application/pdf") },
+          droppedAttachmentCount = 0,
+        )
+
+      val staged = stageChatShareDraft(draft) { loadSharedAttachment(resolver, it) }
+
+      assertEquals("caption", staged.text)
+      assertEquals(listOf("AA==", "AAE="), staged.attachments.map { it.base64 })
+      assertEquals(1, staged.failedAttachmentCount)
+      assertEquals(0, staged.droppedAttachmentCount)
+      assertEquals(ChatComposerAttachmentNotice.TooLarge("document.pdf", 8L * 1024 * 1024), staged.tooLarge)
+      assertTrue(large.stream.bytesRead <= 8L * 1024 * 1024 + DEFAULT_BUFFER_SIZE)
+      assertTrue(large.stream.closed)
     }
 
   private fun registerDocument(fixture: ReadCase): DocumentInput {

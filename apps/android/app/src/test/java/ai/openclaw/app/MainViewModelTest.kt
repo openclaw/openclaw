@@ -384,7 +384,7 @@ class MainViewModelTest {
       )
       viewModel.importChatComposerAttachments(owner, authorizationId, mainSessionKey = "main", expectedCount = 1) {
         imageLoaderCalled = true
-        listOf(PendingAttachment("late-image", "late.jpg", "image/jpeg", "YQ=="))
+        PendingAttachment("late-image", "late.jpg", "image/jpeg", "YQ==")
       }
       assertFalse(imageLoaderCalled)
       assertNull(viewModel.chatComposerState.attachments.value[owner])

@@ -107,11 +107,21 @@ private fun loadVideoThumbnailBase64(
     }
   }.getOrNull()
 
+internal class ChatAttachmentTooLargeException(
+  val notice: ChatComposerAttachmentNotice.TooLarge,
+) : IllegalStateException("attachment too large")
+
 private fun readBoundedAttachmentBytes(
   resolver: ContentResolver,
   uri: Uri,
   maxBytes: Long,
 ): ByteArray {
+  fun checkSize(size: Long) {
+    if (size > maxBytes) {
+      val name = sharedAttachmentFileName(resolver, uri)
+      throw ChatAttachmentTooLargeException(ChatComposerAttachmentNotice.TooLarge(name, maxBytes))
+    }
+  }
   val declaredSize =
     runCatchingCancellable {
       resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
@@ -119,7 +129,7 @@ private fun readBoundedAttachmentBytes(
         if (index >= 0 && cursor.moveToFirst() && !cursor.isNull(index)) cursor.getLong(index) else null
       }
     }.getOrNull()
-  if (declaredSize != null && declaredSize > maxBytes) throw IllegalStateException("attachment too large")
+  declaredSize?.let(::checkSize)
   val output = ByteArrayOutputStream()
   resolver.openInputStream(uri).use { input ->
     requireNotNull(input) { "attachment unavailable" }
@@ -129,7 +139,7 @@ private fun readBoundedAttachmentBytes(
       val count = input.read(buffer)
       if (count < 0) break
       total += count
-      if (total > maxBytes) throw IllegalStateException("attachment too large")
+      checkSize(total)
       output.write(buffer, 0, count)
     }
   }
