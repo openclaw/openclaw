@@ -496,6 +496,13 @@ describe("runNodeDaemonInstall", () => {
       stops: true,
       keep: `reinstall the node with OPENCLAW_HOME=${quoteCliArg(path.resolve("b"))} set`,
     },
+    {
+      name: "stops when the service has a state directory and the shell a home",
+      service: { OPENCLAW_STATE_DIR: "a/.openclaw" },
+      shell: { OPENCLAW_HOME: "b" },
+      stops: true,
+      keep: `OPENCLAW_STATE_DIR=${quoteCliArg(path.resolve("a", ".openclaw"))} set and OPENCLAW_HOME unset`,
+    },
     { name: "accepts the default home written out", shell: { OPENCLAW_HOME: "a" }, stops: false },
     {
       name: "accepts another home with the same state directory",
