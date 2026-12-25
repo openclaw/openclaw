@@ -3321,7 +3321,7 @@ describe("talk realtime gateway relay", () => {
     expect(sendUserMessage).toHaveBeenCalledTimes(1);
     if (action === "a refusal") {
       captured.request?.onEvent?.({ direction: "client", type: "response.create" });
-      captured.request?.onResponseDone?.({ status: "failed" });
+      captured.request?.onResponseDone?.({ status: "failed", message: "refused" });
     } else {
       providerEvent(captured.request, "response.created", { responseId: "speech-1" });
       const stopped = action === "Stop" ? fixture.cancel("user") : undefined;
