@@ -84,11 +84,11 @@ List and revoke the grants that let automations run a command without asking:
 
 ```bash
 openclaw approvals grants list
-openclaw approvals grants list --json
+openclaw approvals grants list --limit 500 --json
 openclaw approvals grants revoke <grant-id>
 ```
 
-The list shows the automation, the exact command, the use count, and the expiry. After you revoke a grant, the next run asks again. Editing or deleting the automation also cancels its grants. See [Standing grants for automations](/tools/exec-approvals#standing-grants-for-automations).
+The list shows the 200 newest grants; use `--limit` (1-500) to see more. Older grants can still be active even if they aren't listed. Each row shows the automation, a command preview, the use count, and the expiry. The preview is capped at 512 UTF-16 code units, even with `--json`, so if two commands start alike, check the grant ID before revoking. After you revoke a grant, the next run asks again. Editing or deleting the automation also cancels its grants. See [Standing grants for automations](/tools/exec-approvals#standing-grants-for-automations).
 
 ## Replace approvals from a file
 
