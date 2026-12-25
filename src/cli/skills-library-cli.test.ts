@@ -390,6 +390,16 @@ describe("skills library CLI", () => {
       "--revision must not be blank",
     ],
     ["read --revision", ["read", skillId, "--revision", ""], "--revision must not be blank"],
+    [
+      "import --version local",
+      ["import", directory, "--slug", "checklist", "--version", ""],
+      "--version must not be blank",
+    ],
+    [
+      "import --version clawhub",
+      ["import", "owner/calendar", "--slug", "checklist", "--clawhub", "--version", "   "],
+      "--version must not be blank",
+    ],
   ])(
     "rejects an explicitly blank %s instead of dropping it to the omitted default",
     async (_label, args, message) => {
