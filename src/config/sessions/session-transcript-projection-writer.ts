@@ -73,14 +73,12 @@ type ProjectionRows = Parameters<
   typeof appendPreparedSessionTranscriptProjectionChunkInTransaction
 >[1];
 const SCAN_FINDINGS_PER_WRITE = 128;
-const FOREGROUND_SCAN_READS = 4;
 
 /** Reads ahead of the writer's cursor so an idle traversal does not hold up session writes. */
 function createTranscriptIndexScanner(
   options: ReconcileDatabaseOptions,
   assertCurrent: () => void,
-  signal: AbortSignal | undefined,
-  maxReads = Infinity,
+  signal: AbortSignal,
 ) {
   let scan: TranscriptIndexScan | undefined;
   let busyTraversal: number | undefined;
@@ -92,13 +90,10 @@ function createTranscriptIndexScanner(
       return undefined;
     }
     const current = scan;
-    for (
-      let read = 0;
+    while (
       busyTraversal !== current.from.completedTraversals &&
-      read < maxReads &&
       !current.end &&
-      current.sessionIds.length < SCAN_FINDINGS_PER_WRITE;
-      read++
+      current.sessionIds.length < SCAN_FINDINGS_PER_WRITE
     ) {
       let page: TranscriptIndexScanPage;
       try {
@@ -345,26 +340,16 @@ export async function readSessionTranscriptIndexStatus(
         },
       );
     }
-    let traversal: TranscriptIndexProgress["traversal"];
-    const assertScanCurrent = () => {
-      assertCurrent?.();
-      execution!.assertCurrent();
-    };
-    const scanAhead = createTranscriptIndexScanner(
-      options,
-      assertScanCurrent,
-      signal,
-      FOREGROUND_SCAN_READS,
-    );
     const status: TranscriptProjectionPublicationOperations["preflight"]["output"] = client
       ? await drainTranscriptIndexStatus(async () => {
-          const scan = await scanAhead(traversal);
           const receipt = await client!.executeExisting(
-            { type: "preflight", input: { scan } },
-            assertScanCurrent,
+            { type: "preflight", input: undefined },
+            () => {
+              assertCurrent?.();
+              execution!.assertCurrent();
+            },
             { signal },
           );
-          traversal = receipt?.value.traversal;
           return receipt?.value ?? { hasPending: false, hasMore: false, traversalComplete: true };
         })
       : await runProjectionWrite(

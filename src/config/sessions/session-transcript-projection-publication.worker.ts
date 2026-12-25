@@ -66,7 +66,7 @@ type ProjectionStatus = ReturnType<typeof maintainSessionTranscriptIndexStatus>;
 
 export type TranscriptProjectionPublicationOperations = TranscriptProjectionRebuildOperations & {
   preflight: {
-    input: TranscriptIndexScanRequest | undefined;
+    input: undefined;
     output: TranscriptIndexProgress & { hasPending: boolean };
   };
   listPendingSessions: {
@@ -120,7 +120,7 @@ export function bindSqliteWorkerBackend(_input: undefined, context: SqliteWorker
               return maintainSessionTranscriptIndexStatus(
                 db,
                 command.type === "preflight",
-                command.type === "listPendingSessions" ? command.input : undefined,
+                command.input,
                 command.input?.scan,
               );
             },
