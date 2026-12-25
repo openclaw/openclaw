@@ -19,9 +19,32 @@ export type RealtimeTalkConversationState = {
   assistantEntryId: string | null;
 };
 
-export function createRealtimeTalkConversationState(): RealtimeTalkConversationState {
+// End Talk clears the visible entries while finalized writes drain. Scope
+// only their IDs to that empty snapshot so a reset or new call drops them.
+const endedPlacements = new WeakMap<
+  readonly RealtimeTalkConversationEntry[],
+  ReadonlyMap<string, string | null>
+>();
+
+export function endedTalkPlacements(entries: readonly RealtimeTalkConversationEntry[]) {
+  return endedPlacements.get(entries);
+}
+
+export function createRealtimeTalkConversationState(
+  ended?: readonly RealtimeTalkConversationEntry[],
+): RealtimeTalkConversationState {
+  const entries: RealtimeTalkConversationEntry[] = [];
+  if (ended?.length) {
+    const positions = new Map<string, string | null>();
+    for (const entry of ended) {
+      if (!entry.isStreaming && entry.transcriptId && entry.afterMessageId !== undefined) {
+        positions.set(entry.transcriptId, entry.afterMessageId);
+      }
+    }
+    endedPlacements.set(entries, positions);
+  }
   return {
-    entries: [],
+    entries,
     nextEntryId: 1,
     userEntryId: null,
     userEntryAwaitingFinalStartedAtMs: null,

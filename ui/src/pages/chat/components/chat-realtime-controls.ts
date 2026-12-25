@@ -5,6 +5,7 @@ import type { ChatAvatarProps } from "../chat-avatar-view.tsx";
 import { resolveTalkRowAnchor, savedMessageAnchors } from "../chat-talk-anchors.ts";
 import { displayChatHistory } from "../chat-thread-facts.ts";
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
+import { endedTalkPlacements } from "../talk/conversation-state.ts";
 import type { ChatThreadProps, ChatThreadState } from "./chat-thread-interactions.ts";
 import type { TranscriptRow } from "./chat-transcript-layout.ts";
 import { createTranscriptMemo, transcriptArraysEqual } from "./chat-transcript-memo.ts";
@@ -60,16 +61,21 @@ export function placeTalkCaptions(
   state: ChatThreadState,
 ) {
   const { messages } = props;
-  // Keep placements only while the saved row or the live caption is present.
-  if (state.talkCaptionAnchors?.size) {
+  const captions = props.readRealtimeTalkConversation?.() ?? [];
+  const ended = endedTalkPlacements(captions);
+  if (state.talkCaptionAnchors?.size || ended) {
     const saved = savedMessageAnchors(messages);
-    for (const id of state.talkCaptionAnchors.keys()) {
+    for (const id of state.talkCaptionAnchors?.keys() ?? []) {
       if (!saved.has(id)) {
-        state.talkCaptionAnchors.delete(id);
+        state.talkCaptionAnchors?.delete(id);
+      }
+    }
+    for (const [id, anchor] of ended ?? []) {
+      if (saved.has(id)) {
+        (state.talkCaptionAnchors ??= new Map()).set(id, anchor);
       }
     }
   }
-  const captions = props.readRealtimeTalkConversation?.() ?? [];
   for (const entry of captions) {
     if (entry.transcriptId && entry.afterMessageId !== undefined) {
       (state.talkCaptionAnchors ??= new Map()).set(entry.transcriptId, entry.afterMessageId);

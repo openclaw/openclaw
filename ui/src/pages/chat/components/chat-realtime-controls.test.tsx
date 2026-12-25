@@ -1,7 +1,10 @@
 /* @vitest-environment jsdom */
 import { expect, it } from "vitest";
 import { mountSolid } from "../../../test-helpers/solid-render.tsx";
-import type { RealtimeTalkConversationEntry } from "../talk/conversation-state.ts";
+import {
+  createRealtimeTalkConversationState,
+  type RealtimeTalkConversationEntry,
+} from "../talk/conversation-state.ts";
 import { placeTalkCaptions } from "./chat-realtime-controls.ts";
 import { RealtimeTalkConversation } from "./chat-realtime-controls.tsx";
 import { getTranscriptState } from "./chat-thread-interactions.ts";
@@ -66,9 +69,8 @@ it("trims caption text like the saved message it becomes", () => {
   );
 });
 
-it("retires caption anchors once both the live turn and its saved row leave the pane", () => {
-  const state = getTranscriptState("retire-old-captions");
-  const messages = [{ role: "user", __openclaw: { id: "voice:q:1" }, content: "Old question." }];
+it.each(["saved", "reset"])("retires finalized End Talk placements after %s", (outcome) => {
+  const state = getTranscriptState("retire-old-captions-" + outcome);
   const caption = {
     id: "one",
     role: "user" as const,
@@ -77,10 +79,23 @@ it("retires caption anchors once both the live turn and its saved row leave the 
     afterMessageId: null,
     transcriptId: "voice:q:1",
   };
-  placeTalkCaptions({ messages, readRealtimeTalkConversation: () => [caption] }, state);
-  placeTalkCaptions({ messages }, state);
-  expect(state.talkCaptionAnchors?.has("voice:q:1")).toBe(true);
-  placeTalkCaptions({ messages: [] }, state);
+  const live = [caption, { ...caption, id: "two", isStreaming: true, transcriptId: "voice:q:2" }];
+  placeTalkCaptions({ messages: [], readRealtimeTalkConversation: () => live }, state);
+  const ended = createRealtimeTalkConversationState(live);
+  const readRealtimeTalkConversation = () => ended.entries;
+  placeTalkCaptions({ messages: [], readRealtimeTalkConversation }, state);
+  const messages = live.map(({ transcriptId, text }) => ({
+    role: "user",
+    __openclaw: { id: transcriptId },
+    content: text,
+  }));
+  const read =
+    outcome === "saved"
+      ? readRealtimeTalkConversation
+      : () => createRealtimeTalkConversationState().entries;
+  placeTalkCaptions({ messages, readRealtimeTalkConversation: read }, state);
+  expect([...state.talkCaptionAnchors!.keys()]).toEqual(outcome === "saved" ? ["voice:q:1"] : []);
+  placeTalkCaptions({ messages: [], readRealtimeTalkConversation: read }, state);
   expect(state.talkCaptionAnchors?.size).toBe(0);
 });
 
