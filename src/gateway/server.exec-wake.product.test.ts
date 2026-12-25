@@ -33,6 +33,23 @@ vi.mock("../auto-reply/reply/session-event-target.js", async (load) => {
   };
 });
 
+/** Runs after a reset stopped the chat's work and before it saves the new conversation. */
+const beforeResetSaved = vi.hoisted(() => ({
+  run: undefined as (() => Promise<void>) | undefined,
+}));
+vi.mock("../plugins/host-hook-cleanup.js", async (load) => {
+  const actual = await load<typeof import("../plugins/host-hook-cleanup.js")>();
+  return {
+    ...actual,
+    runPluginHostCleanup: async (...args: Parameters<typeof actual.runPluginHostCleanup>) => {
+      const hook = beforeResetSaved.run;
+      beforeResetSaved.run = undefined;
+      await hook?.();
+      return actual.runPluginHostCleanup(...args);
+    },
+  };
+});
+
 /** A real Gateway, real background commands and a provider that can be failed or held. */
 async function withBackgroundCommands(
   name: string,
@@ -46,6 +63,8 @@ async function withBackgroundCommands(
     /** How often each result appears in one model request. */
     seen: (body: string | undefined) => number[];
     ask: (message: string) => Promise<string>;
+    /** Sends a message and returns once the held model has received it. */
+    keepBusy: (message: string) => Promise<void>;
     stop: () => Promise<unknown>;
     restart: () => Promise<void>;
     waiting: () => Promise<number>;
@@ -161,6 +180,18 @@ async function withBackgroundCommands(
           wakes: () => requests.filter((body) => seen(body).some((count) => count > 0)),
           seen,
           ask,
+          keepBusy: async (message) => {
+            reply = "hold";
+            await fixture.client.request("chat.send", {
+              sessionKey,
+              message,
+              idempotencyKey: randomUUID(),
+            });
+            await vi.waitFor(
+              () => expect(requests.some((body) => body.includes(message))).toBe(true),
+              { timeout: 60_000 },
+            );
+          },
           stop: () => fixture.client.request("chat.abort", { sessionKey }),
           restart: () => fixture.restart(),
           results,
@@ -203,6 +234,7 @@ async function withBackgroundCommands(
       },
       () => {
         beforeTurnStart.run = undefined;
+        beforeResetSaved.run = undefined;
         blockTurns(false);
         commands.forEach((command) => writeFileSync(release(command), ""));
         return fixture.close();
@@ -342,5 +374,53 @@ it.skipIf(process.platform === "win32")(
       await lift();
       await eventually(() => expect(chat.wakes()).toHaveLength(1), 40_000);
       expect(chat.seen(await chat.ask("Did the command finish?"))).toEqual([1]);
+    }),
+);
+
+it.skipIf(process.platform === "win32").each([
+  { name: "right away", settleMs: 0 },
+  { name: "after the waiting turn has ended", settleMs: 3_000 },
+])(
+  "keeps a result when the reset of a busy chat is refused $name",
+  { timeout: 300_000 },
+  ({ settleMs }) =>
+    withBackgroundCommands(`exec-wake-refused-${settleMs}`, 1, async (chat) => {
+      await chat.keepBusy("Think about this.");
+      chat.finish(1);
+      await eventually(async () => expect(await chat.waiting()).toBe(1), 20_000);
+      await quiet(3_000);
+      beforeResetSaved.run = async () => {
+        await quiet(settleMs);
+        throw new Error("the reset was refused");
+      };
+      await expect(chat.startOver()).rejects.toThrow();
+      chat.provider("answer");
+      await eventually(() => expect(chat.wakes()).toHaveLength(1));
+      expect(chat.seen(await chat.ask("Did the command finish?"))).toEqual([1]);
+      await quiet(3_000);
+      expect(chat.wakes().every((body) => chat.seen(body)[0] === 1)).toBe(true);
+      expect(await chat.waiting()).toBe(0);
+    }),
+);
+
+it.skipIf(process.platform === "win32").each([
+  { name: "before the waiting turn has ended", settleMs: 0 },
+  { name: "after the waiting turn has ended", settleMs: 3_000 },
+])(
+  "closes a result with the reset of a busy chat that is saved $name",
+  { timeout: 300_000 },
+  ({ settleMs }) =>
+    withBackgroundCommands(`exec-wake-busy-reset-${settleMs}`, 1, async (chat) => {
+      await chat.keepBusy("Think about this.");
+      chat.finish(1);
+      await eventually(async () => expect(await chat.waiting()).toBe(1), 20_000);
+      await quiet(3_000);
+      beforeResetSaved.run = () => quiet(settleMs);
+      await chat.startOver();
+      chat.provider("answer");
+      expect(await chat.results()).toEqual([{ state: "cancelled", endCause: "reset" }]);
+      expect(chat.seen(await chat.ask("Something new."))).toEqual([0]);
+      await quiet(3_000);
+      expect(chat.wakes()).toEqual([]);
     }),
 );
