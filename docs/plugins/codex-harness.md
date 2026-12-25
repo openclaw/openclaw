@@ -126,8 +126,8 @@ For recordings on a shared Codex server, use a ChatGPT profile whose user and wo
 
 | What happened                                                                                          | What to do                                                                                                                                                                                                         |
 | ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Codex no longer has a chat's thread                                                                    | The chat continues in a new thread with its saved history. In a long chat, the new thread may start with only part of it. A supervised chat, or any other resume error, keeps the thread and stops the message.    |
-| A chat's thread is archived                                                                            | The thread stays archived and the chat shows its ID. [Restore it](#restore-an-archived-thread), then resend your message.                                                                                          |
+| Codex can't find the thread of a chat with saved history                                               | It continues in a new thread with that history, or part of it if long. Supervised chats and other resume errors keep the thread and stop the message. In a `/codex bind` conversation, rebind and resend.          |
+| A chat's thread is archived                                                                            | The message stops and the thread stays archived. The chat shows its ID; a supervised chat may show another error. [Restore it](#restore-an-archived-thread), then resend.                                          |
 | A config change is rejected because work still uses the thread                                         | OpenClaw doesn't switch models. Running turns are retried for a limited time. Background commands left by a finished turn block it, sometimes after a few seconds' wait. Wait or send `/stop`, then resend.        |
 | A provider-review acknowledgment is refused                                                            | It must continue the reviewed thread. Restore the original tools and config and retry from the original conversation. If the chat no longer points at that thread, reset it or start a new one.                    |
 | A managed turn exceeds the 32 MiB request limit                                                        | Your next message starts a new native thread with limited history. The failed turn is not replayed. Make a single oversized message or attachment smaller. Native-owned and supervised sessions keep their thread. |
@@ -139,13 +139,13 @@ See [Codex thread bindings and supervision](/plugins/codex-harness/threads) and 
 
 ### Restore an archived thread
 
-Use the thread ID from the chat and the Codex home that chat uses:
+Use the thread ID and the Codex home that chat uses:
 
 ```bash
 CODEX_HOME="/path/to/selected-native-home" codex unarchive <thread-id>
 ```
 
-To find that folder, see [Inspect Codex threads locally](/plugins/codex-harness/commands#inspect-codex-threads-locally). A supervised chat uses your own Codex home.
+To find both, see [Inspect Codex threads locally](/plugins/codex-harness/commands#inspect-codex-threads-locally). A supervised chat uses your own Codex home.
 
 ### Diagnostics
 
