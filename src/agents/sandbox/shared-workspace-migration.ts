@@ -41,6 +41,7 @@ import {
   captureSharedWorkspaceDockerTarget,
   createSharedWorkspaceProbeSignal,
   captureSharedWorkspaceEngineStore,
+  selectSharedWorkspaceDockerEngine,
   validateSharedWorkspaceEngineTarget,
 } from "./shared-workspace-engine.js";
 import { inspectSharedWorkspaceContainerLayouts } from "./shared-workspace-inspection.js";
@@ -90,6 +91,11 @@ export function createSharedWorkspaceMigrationInventory() {
   const retainedRoots = new Set<string>();
   const engineProbes = new Map<string, Promise<string | undefined>>();
   const currentTargets = new Map<string, Promise<SandboxContainerEngineTarget>>();
+  let dockerEngine: ReturnType<typeof selectSharedWorkspaceDockerEngine> | undefined;
+  const currentDockerEngine = (signal?: AbortSignal) => {
+    dockerEngine ??= selectSharedWorkspaceDockerEngine(signal);
+    return racePromiseWithAbortSignal(dockerEngine, signal);
+  };
   const probeKey = (engine: SandboxContainerEngine, target: SandboxContainerEngineTarget) =>
     JSON.stringify([engineKey(engine), target]);
   const sourceNamespaces = new Map<string, Promise<readonly InspectedSandboxMount[] | undefined>>();
@@ -106,16 +112,16 @@ export function createSharedWorkspaceMigrationInventory() {
     retainRoot,
     isRetired: (engine: SandboxContainerEngine, id: string) =>
       retired.has(JSON.stringify([engineKey(engine), id])),
+    currentDockerEngine,
     currentTarget(backend: "docker" | "podman", signal?: AbortSignal) {
       let pending = currentTargets.get(backend);
       if (!pending) {
         pending =
           backend === "docker"
-            ? captureSharedWorkspaceDockerTarget(signal).then((target) => {
-                engineProbes.set(
-                  probeKey(bindSharedWorkspaceDockerTarget(target), target),
-                  Promise.resolve(undefined),
-                );
+            ? captureSharedWorkspaceDockerTarget(signal, dockerEngine).then((target) => {
+                const engine = bindSharedWorkspaceDockerTarget(target);
+                dockerEngine ??= Promise.resolve(engine);
+                engineProbes.set(probeKey(engine, target), Promise.resolve(undefined));
                 return target;
               })
             : resolvePodmanSandboxRuntimeInfo().then((info) => info.target);
@@ -273,6 +279,22 @@ export async function assertLegacySharedWorkspaceRetired(
   const recordedMigrations = new Map<SharedWorkspaceRuntime, SharedWorkspaceMigration>();
   const currentTarget = (backend: "docker" | "podman") =>
     inventory.currentTarget(backend, params.signal);
+  if (
+    !selectedRuntime &&
+    pending.length === 0 &&
+    retained.length === 0 &&
+    registered.every(({ entry }) => entry.workspaceLayoutVersion === 1) &&
+    (params.cfg.backend === "docker" || params.cfg.backend === "podman")
+  ) {
+    const engine =
+      params.cfg.backend === "docker"
+        ? await inventory.currentDockerEngine(params.signal)
+        : bindPodmanSandboxEngine(await currentTarget("podman"));
+    if ((await inventory.list(engine, probeSignal())).every(({ cutover }) => cutover)) {
+      params.assertCurrent();
+      return undefined;
+    }
+  }
   const overlaps = async (
     left: string,
     right: string,
@@ -460,16 +482,7 @@ export async function assertLegacySharedWorkspaceRetired(
     const key = backend === "docker" ? target.key : engineKey(engine);
     let selected = engines.get(key);
     if (!selected) {
-      const canSkipPodmanStore =
-        backend === "podman" &&
-        configured &&
-        pending.length === 0 &&
-        retained.length === 0 &&
-        registered.every(({ entry }) => entry.workspaceLayoutVersion === 1) &&
-        (await inventory.list(engine, probeSignal())).every(({ cutover }) => cutover);
-      const store = canSkipPodmanStore
-        ? undefined
-        : await inventory.engineStore(engine, target, params.signal);
+      const store = await inventory.engineStore(engine, target, params.signal);
       selected = { engine, target, store, configured, owners: new Map() };
       engines.set(key, selected);
     } else if (JSON.stringify(selected.target) !== JSON.stringify(target)) {
