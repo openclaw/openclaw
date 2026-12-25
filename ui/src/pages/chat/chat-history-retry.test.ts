@@ -1836,6 +1836,8 @@ describe("shared chat history transient recovery", () => {
     "missing run",
     "paged",
     "cursor replacement",
+    "paged cursor replacement",
+    "paged cursor omission",
     "omitted",
     "paged omission",
     "unsettled",
@@ -1862,7 +1864,8 @@ describe("shared chat history transient recovery", () => {
     const weekend = [prompt("Saturday", 3), answer("weekend-answer", 4, "8:15", "weekend")];
     state.chatMessages = [...prefix, friday];
     state.chatRunId = "travel-update";
-    const cursor = kind === "cursor replacement";
+    const pagedCursor = kind === "paged cursor replacement" || kind === "paged cursor omission";
+    const cursor = kind === "cursor replacement" || pagedCursor;
     if (cursor) {
       setChatHistoryCursor(state, "old");
     }
@@ -1899,16 +1902,16 @@ describe("shared chat history transient recovery", () => {
     const target = history().at(-1)!;
     expect(target.params).toMatchObject({ limit: 80 });
     expect(target.params).not.toHaveProperty("cursor");
-    const paged = kind === "paged" || kind === "ordinary partial" || kind === "paged omission";
+    const pagedOmission = kind === "paged omission" || kind === "paged cursor omission";
+    const paged = pagedCursor || kind === "paged" || kind === "ordinary partial" || pagedOmission;
     const omitted = kind === "omitted";
-    const messages =
-      kind === "paged omission"
-        ? [friday]
-        : paged
-          ? weekend
-          : omitted
-            ? [...prefix, friday]
-            : [...prefix, ...weekend];
+    const messages = pagedOmission
+      ? [friday]
+      : paged
+        ? weekend
+        : omitted
+          ? [...prefix, friday]
+          : [...prefix, ...weekend];
     socket.emitMessage(
       gatewaySuccessFrame(target.id, {
         sessionInfo: {
@@ -1919,10 +1922,14 @@ describe("shared chat history transient recovery", () => {
           ...(kind === "missing run" ? {} : { lastRunId: omitted ? "pier-run" : "weekend" }),
         },
         messages,
-        windowReset: !cursor && kind !== "ordinary partial",
+        ...(!cursor && kind !== "ordinary partial" ? { windowReset: true } : {}),
         deltaCursor: "updated",
         ...(paged
-          ? { hasMore: true, totalMessages: 4, nextOffset: 2, olderCursor: "older" }
+          ? {
+              hasMore: true,
+              olderCursor: "older",
+              ...(pagedCursor ? {} : { totalMessages: 4, nextOffset: 2 }),
+            }
           : { completeSnapshot: true, hasMore: false }),
       }),
     );
@@ -1932,6 +1939,7 @@ describe("shared chat history transient recovery", () => {
     const ignored = [
       "unsettled",
       "paged omission",
+      "paged cursor omission",
       "ordinary partial",
       "other session",
       "other active run",
@@ -1942,8 +1950,13 @@ describe("shared chat history transient recovery", () => {
       expect(getChatHistoryLoadState(state).phase).toBe("failed");
       expect(state.chatRunId).toBe("travel-update");
     }
-    expect(state.chatHistoryCursor?.cursor).toBe(ignored ? undefined : "updated");
-    if (kind === "paged") {
+    expect(state.chatHistoryCursor?.cursor).toBe(
+      ignored ? (cursor ? "old" : undefined) : "updated",
+    );
+    if (pagedCursor) {
+      expect(getChatHistoryLoadState(state).phase).toBe(ignored ? "failed" : "committed");
+    }
+    if (kind === "paged" || kind === "paged cursor replacement") {
       expect(state.chatHistoryPagination).toMatchObject({ hasMore: true, olderCursor: "older" });
     }
     expect(history()).toHaveLength(1 + Number(cursor) + Number(!immediate));
@@ -2123,6 +2136,7 @@ describe("shared chat history transient recovery", () => {
     ["before", "rewound", "committed"],
     ["before", "rewound without metadata", "committed"],
     ["before", "earlier turn", "committed"],
+    ["before", "unchanged earlier turn", "committed"],
     ["before", "omitted reply", "committed"],
     ["before", "other session", "idle"],
     ["before", "changed leaf", "idle"],
@@ -2141,10 +2155,21 @@ describe("shared chat history transient recovery", () => {
       content,
       __openclaw: { id: "prior", seq: 1 },
     });
+    const unchanged = kind === "unchanged earlier turn";
+    const earlierTurn = kind === "earlier turn" || unchanged;
+    const rewound = kind === "rewound" || kind === "rewound without metadata" || earlierTurn;
+    const saved = {
+      role: "assistant",
+      content: "Saved",
+      stopReason: "stop",
+      __openclaw: { id: "saved", seq: 2, runId: rewound ? "other" : "run" },
+    };
     state.chatMessages = [earlier("Old")];
-    if (kind === "earlier turn") {
+    if (earlierTurn) {
       state.chatMessages.push(
-        { role: "assistant", content: "Prior", __openclaw: { id: "old-answer", seq: 2 } },
+        unchanged
+          ? saved
+          : { role: "assistant", content: "Prior", __openclaw: { id: "old-answer", seq: 2 } },
         { role: "user", content: "Later", __openclaw: { id: "later", seq: 3 } },
       );
     }
@@ -2167,16 +2192,9 @@ describe("shared chat history transient recovery", () => {
       state.chatDisplayedLeafEntryId = "other";
     }
     expect(state.chatMessages).toContainEqual(expect.objectContaining({ content: "Old" }));
-    const rewound =
-      kind === "rewound" || kind === "rewound without metadata" || kind === "earlier turn";
     const omitted = kind === "omitted reply";
     const changedRun = rewound || omitted || kind === "other run" || kind === "partial other run";
-    const saved = {
-      role: "assistant",
-      content: "Saved",
-      stopReason: "stop",
-      __openclaw: { id: "saved", seq: 2, runId: rewound ? "other" : "run" },
-    };
+    const question = earlier(unchanged ? "Old" : "Edited");
     socket.emitMessage(
       gatewaySuccessFrame(retry.id, {
         sessionInfo: {
@@ -2187,7 +2205,7 @@ describe("shared chat history transient recovery", () => {
             ? {}
             : { lastRunId: changedRun ? "other" : "run" }),
         },
-        messages: omitted ? [earlier("Edited")] : [earlier("Edited"), saved],
+        messages: omitted ? [question] : [question, saved],
         windowReset: kind !== "ordinary",
         deltaCursor: "replacement",
         ...(kind === "paged" || kind === "partial other run"
@@ -2199,7 +2217,7 @@ describe("shared chat history transient recovery", () => {
     await vi.dynamicImportSettled();
     const reset = phase === "committed";
     expect(state.chatMessages).toEqual([
-      expect.objectContaining({ content: reset ? "Edited" : "Old" }),
+      expect.objectContaining({ content: reset && !unchanged ? "Edited" : "Old" }),
       expect.objectContaining({ content: reset && !omitted ? "Saved" : "Live" }),
     ]);
     expect(state.chatHistoryCursor?.cursor).toBe(reset ? "replacement" : undefined);

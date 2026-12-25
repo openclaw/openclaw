@@ -147,7 +147,7 @@ function acceptsHistoryReplacement(
     !info?.hasActiveRun &&
     !info?.activeRunIds?.length &&
     (!info || !isSessionRunStateActive(info)) &&
-    (complete || (page.windowReset && replacesPersistedReply(page.messages, live))) &&
+    (complete || replacesPersistedReply(page.messages, live)) &&
     ((complete && settledAtDeadline) ||
       !info?.lastRunId ||
       info.lastRunId === runId ||
@@ -704,13 +704,11 @@ export async function hydrateChatHistory(
     state.chatSubmissions?.observeInitialSession(sessionKey, client, nextSessionId);
     const visible = held?.visibility() ?? isVisibleChatHistoryMessage;
     const displayed =
-      turn && resetBoundary && (res.windowReset || !nextPagination.hasMore)
-        ? completedReply(previousMessages, turn.runId)
-        : undefined;
+      turn && resetBoundary ? completedReply(previousMessages, turn.runId) : undefined;
     const adoptsFinal =
       turn &&
       displayed &&
-      ((res.windowReset && hasCompletedReply(messages, turn.runId)) ||
+      (hasCompletedReply(messages, turn.runId) ||
         replacesPersistedReply(visibleMessages, displayed) ||
         (held?.replacesPrompt() && completedReply(visibleMessages)));
     const historyProjection = reduceChatSessionProjection(

@@ -105,10 +105,7 @@ export function prepareHeldHistory(
   return {
     tail,
     replacesPrompt: () =>
-      beforeReset &&
-      res.windowReset &&
-      !nextPagination.hasMore &&
-      replacesHeldPrompt(beforeReset, visibleMessages),
+      beforeReset && !nextPagination.hasMore && replacesHeldPrompt(beforeReset, visibleMessages),
     visibility: () =>
       beforeReset && heldSession && (res.windowReset || !nextPagination.hasMore)
         ? resetHistoryVisibility(state, beforeReset, res, tail?.messages ?? visibleMessages)
@@ -126,11 +123,12 @@ function replacesHeldPrompt(
   if (!next?.id || next.isImported || next.sequence === null) {
     return false;
   }
-  const held = before.entries.findLast(
-    ({ identity }) => identity?.role === "user" && identity.sequence === next.sequence,
-  );
-  if (!held?.identity?.id || held.identity.isImported) {
+  const held = before.entries.findLast(({ identity }) => identity?.role === "user");
+  if (!held?.identity?.id || held.identity.isImported || held.identity.sequence === null) {
     return false;
+  }
+  if (held.identity.sequence !== next.sequence) {
+    return held.identity.sequence > next.sequence;
   }
   if (held.identity.id !== next.id) {
     return true;
