@@ -1,4 +1,5 @@
 import { lazy, Show, type Component } from "solid-js";
+import { readToolApprovalReviews } from "../../../lib/chat/tool-approval-reviews.ts";
 import { isRoutineWidgetReceipt } from "../../../lib/chat/tool-cards.ts";
 import { parseYouTubeVideoUrl } from "../../../lib/chat/youtube-video.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
@@ -51,9 +52,11 @@ export function ChatToolCard(props: ToolCardProps) {
 const ApprovalReviews = lazy(loadToolCards, { export: "ToolApprovalReviews" });
 export function ToolApprovalReviews(props: Parameters<typeof ApprovalReviews>[0]) {
   return (
-    <ChatLazyBoundary>
-      <ApprovalReviews {...props} />
-    </ChatLazyBoundary>
+    <Show when={readToolApprovalReviews(props.card.details).length > 0}>
+      <ChatLazyBoundary>
+        <ApprovalReviews {...props} />
+      </ChatLazyBoundary>
+    </Show>
   );
 }
 
