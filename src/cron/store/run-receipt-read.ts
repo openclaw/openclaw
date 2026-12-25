@@ -7,6 +7,7 @@ import {
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import { readAgentDeletionJournalInDatabase } from "../../state/agent-deletion-journal.js";
+import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
 import type { DB as OpenClawStateDatabase } from "../../state/openclaw-state-db.generated.js";
 import { hasCanonicalCronDeliveryMode } from "./delivery-codec.js";
 import { loadedCronStoreFromRows, loadCronRows } from "./row-codec.js";
@@ -17,6 +18,7 @@ import type {
   CronRunReceiptHandle,
   CronRunReceiptRecoveryCandidate,
   CronRunReceiptStatus,
+  CronRunWindow,
 } from "./run-receipt.types.js";
 
 export type CronRunReceiptDatabase = Pick<OpenClawStateDatabase, "cron_run_receipts">;
@@ -133,4 +135,28 @@ export function readActiveCronRunReceiptsInDatabase(
   return rows
     .filter((row) => selected.has(row.job_id))
     .map((row) => receiptHandle(receiptFromRow(row)));
+}
+
+export function readCronRunWindowsInDatabase(
+  database: EngineConnection,
+  jobIds: readonly string[],
+): CronRunWindow[] {
+  if (jobIds.length === 0 || !tableExists(database, "cron_run_receipts")) {
+    return [];
+  }
+  const selected = new Set(jobIds);
+  return executeSqliteQuerySync(
+    database,
+    getNodeSqliteKysely<CronRunReceiptDatabase>(database)
+      .selectFrom("cron_run_receipts")
+      .select(["job_id", "agent_id", "started_at_ms", "finished_at_ms"])
+      .where("job_id", "in", sqliteStringSet(jobIds)),
+  )
+    .rows.filter((row) => selected.has(row.job_id))
+    .map((row) => ({
+      jobId: row.job_id,
+      agentId: row.agent_id,
+      startedAtMs: row.started_at_ms,
+      finishedAtMs: row.finished_at_ms,
+    }));
 }

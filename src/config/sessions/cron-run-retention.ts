@@ -16,6 +16,14 @@ export function retainedCronRunBaseKey(
     : undefined;
 }
 
+/** The cron job id in the key, when the key names that session's own run. */
+export function cronRunJobId(sessionKey: string, sessionId: string): string | undefined {
+  const { baseSessionKey, runId } = parseCronRunScopeSuffix(sessionKey);
+  return baseSessionKey && runId === sessionId
+    ? baseSessionKey.slice(baseSessionKey.lastIndexOf(":") + 1)
+    : undefined;
+}
+
 /** True when the retained base session still holds the run's exact session. */
 export function holdsRetainedCronRun(
   entry: { sessionId?: string } | undefined,
