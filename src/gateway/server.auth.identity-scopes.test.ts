@@ -1137,6 +1137,22 @@ test("keeps a personal sign-in when the same browser signs in with the shared to
     (await restore()).release();
     expect(await revokeDeviceToken({ deviceId, role: "operator" })).toMatchObject({ ok: true });
     await expect(restore()).rejects.toThrow("The sign-in it was started with is no longer valid");
+
+    const paired = expectDefined(await getPairedDevice(deviceId), "revoked browser");
+    const pending = await requestDevicePairing({
+      deviceId,
+      publicKey: paired.publicKey,
+      role: "operator",
+      scopes: UPGRADE_SCOPES,
+      clientId: CONTROL_UI_CLIENT.id,
+      clientMode: CONTROL_UI_CLIENT.mode,
+    });
+    const approved = await approveDevicePairing(pending.request.requestId, {
+      callerScopes: ["operator.admin"],
+    });
+    expect(approved?.status).toBe("approved");
+    expect((await getPairedDevice(deviceId))?.tokens?.operator?.revokedAtMs).toBeUndefined();
+    await expect(restore()).rejects.toThrow("The sign-in it was started with is no longer valid");
   });
 });
 

@@ -1,4 +1,3 @@
-import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { gatewayOperatorAccessError } from "../../../../packages/gateway-protocol/src/connect-error-details.js";
 import { ErrorCodes } from "../../../../packages/gateway-protocol/src/index.js";
@@ -7,6 +6,7 @@ import { getRuntimeConfig } from "../../../config/io.js";
 import {
   listApprovedPairedDeviceRoles,
   resolveAuthenticatedDeviceTokenIdentity,
+  resolveBrowserApprovalKey,
 } from "../../../infra/device-pairing-identity.js";
 import { loadPairedDevicePairingStoreRecordReadOnly } from "../../../infra/device-pairing-store-readonly.js";
 import { isOperatorAuthorityUnavailable } from "../../../infra/operator-authority-error.js";
@@ -157,7 +157,7 @@ export async function prepareGatewayConnectOperatorDeviceSource(
           paired.publicKey === devicePublicKey &&
           listApprovedPairedDeviceRoles(paired).includes("operator") &&
           !paired.tokens?.operator?.revokedAtMs
-        ? Object.freeze({ deviceId: paired.deviceId, key: sha256Hex(paired.publicKey) })
+        ? Object.freeze({ deviceId: paired.deviceId, key: resolveBrowserApprovalKey(paired) })
         : null;
   if ((token || usesAuthenticatedToken || state.keepsPersonalDeviceToken) && !identity) {
     context.markHandshakeFailure("operator-pairing-generation-changed");
