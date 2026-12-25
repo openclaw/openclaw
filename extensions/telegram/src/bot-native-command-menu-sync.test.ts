@@ -166,11 +166,12 @@ describe("bot-native-command-menu sync lifecycle", () => {
     await sync(COMMANDS);
     expect(setMyCommands).toHaveBeenCalledTimes(2);
     expect(localizedClears()).toEqual(["fr", "fr", "fr"]);
-    expect(ledgerRows.get(botId)).toEqual({ version: 1, languageCodes: ["fr"] });
+    expect(ledgerRows.has(botId)).toBe(true);
 
     await sync(COMMANDS);
     expect(setMyCommands).toHaveBeenCalledTimes(4);
     expect(localizedClears()).toHaveLength(6);
+    expect(ledgerRows.has(botId)).toBe(false);
 
     await sync(COMMANDS);
     expect(setMyCommands).toHaveBeenCalledTimes(4);

@@ -1187,7 +1187,12 @@ describe("createTelegramBot", () => {
       })),
     );
 
-    await callbackHandler(makeCallbackContext("cbq-skills-2", "skills_page_2:main"));
+    await callbackHandler(
+      makeCallbackContext("cbq-skills-2", "skills_page_2:main", {
+        chat: { id: 1234, type: "private" },
+        message_id: 21,
+      }),
+    );
 
     expect(editMessageTextSpy).toHaveBeenCalledWith(
       expect.anything(),
