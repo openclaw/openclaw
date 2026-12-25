@@ -3,12 +3,14 @@ import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, test, vi } from "vitest";
+import type { WebSocket } from "ws";
 import type { HelloOk } from "../../packages/gateway-protocol/src/schema/frames.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { getRuntimeConfig } from "../config/config.js";
 import type { GatewayAuthConfig } from "../config/types.gateway.js";
 import { resolveScheduledRequester } from "../cron/execution-context.js";
 import { loadCronJobsStore, resolveCronJobsStorePathAsync } from "../cron/store.js";
+import { listDevicePairing } from "../infra/device-pairing.js";
 import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../utils/message-channel.js";
 import { gitHubPublicApi } from "./github-public-api.js";
 import { admitScheduledRequesterGrant } from "./operator-admission.js";
@@ -147,6 +149,35 @@ function stubGitHub() {
   });
 }
 
+async function saveAutomation(ws: WebSocket): Promise<string> {
+  const added = await rpcReq<{ id: string }>(ws, "cron.add", {
+    name: "Garden check",
+    schedule: { kind: "every", everyMs: 3_600_000 },
+    sessionTarget: "isolated",
+    wakeMode: "now",
+    payload: { kind: "agentTurn", message: "Check the garden." },
+    delivery: { mode: "none" },
+  });
+  expect(added, JSON.stringify(added.error)).toMatchObject({ ok: true });
+  expect(added.payload).not.toHaveProperty("scopeLimit");
+  return expectDefined(added.payload, "automation").id;
+}
+
+async function admitSaved(id: string) {
+  const { jobs } = await loadCronJobsStore(await resolveCronJobsStorePathAsync());
+  const requester = resolveScheduledRequester(
+    expectDefined(
+      jobs.find((job) => job.id === id),
+      "saved automation",
+    ),
+  );
+  if (requester.kind !== "profile") {
+    throw new Error(`unexpected requester ${requester.kind}`);
+  }
+  const admitted = await admitScheduledRequesterGrant(getRuntimeConfig(), "main", requester);
+  return admitted?.grant.owner;
+}
+
 test.each(SIGN_INS)("runs an automation saved through $name", async (signIn) => {
   const user = signIn.user ?? "person@example.test";
   const identityScopes = signIn.entry ?? OTHERS_ENTRY;
@@ -219,27 +250,43 @@ test.each(SIGN_INS)("runs an automation saved through $name", async (signIn) => 
     });
     expect(connected.ok, JSON.stringify(connected.error)).toBe(true);
     expect((connected.payload as HelloOk).auth?.scopes).toContain("operator.admin");
-    const added = await rpcReq<{ id: string }>(ws, "cron.add", {
-      name: "Garden check",
-      schedule: { kind: "every", everyMs: 3_600_000 },
-      sessionTarget: "isolated",
-      wakeMode: "now",
-      payload: { kind: "agentTurn", message: "Check the garden." },
-      delivery: { mode: "none" },
-    });
-    expect(added, JSON.stringify(added.error)).toMatchObject({ ok: true });
+    const id = await saveAutomation(ws);
     ws.close();
-    const { jobs } = await loadCronJobsStore(await resolveCronJobsStorePathAsync());
-    const requester = resolveScheduledRequester(
-      expectDefined(
-        jobs.find((job) => job.id === added.payload?.id),
-        "saved automation",
-      ),
-    );
-    if (requester.kind !== "profile") {
-      throw new Error(`unexpected requester ${requester.kind}`);
-    }
-    const admitted = await admitScheduledRequesterGrant(getRuntimeConfig(), "main", requester);
-    expect(admitted?.grant.owner).toBe(true);
+    expect(await admitSaved(id)).toBe(true);
+  });
+});
+
+test("keeps admin automations when the same person also has a limited device", async () => {
+  const user = "person@example.test";
+  await configureBrowserAuth(browserProxyAuth());
+  const deviceIdentityPath = (label: string) =>
+    path.join(tempDirs.make("scheduled-device-"), label, "client", "credentials.sqlite");
+  const { origin: _origin, ...proxyHeaders } = TRUSTED_BROWSER_HEADERS as Record<string, string>;
+  const headers = { ...proxyHeaders, "x-forwarded-user": user };
+  await withGatewayServer(async ({ port }) => {
+    const phone = await openWs(port, { ...headers, origin: BROWSER_ORIGIN });
+    const limited = await connectReq(phone, {
+      skipDefaultAuth: true,
+      client: CONTROL_UI_CLIENT,
+      browserOrigin: BROWSER_ORIGIN,
+      scopes: READ,
+      prePairDevice: true,
+      deviceIdentityPath: deviceIdentityPath("phone"),
+    });
+    expect((limited.payload as HelloOk).auth?.scopes).toEqual(READ);
+    const laptop = await openWs(port, headers);
+    const admin = await connectReq(laptop, {
+      skipDefaultAuth: true,
+      client: CLI_CLIENT,
+      scopes: ADMIN,
+      prePairDevice: true,
+      deviceIdentityPath: deviceIdentityPath("laptop"),
+    });
+    expect((admin.payload as HelloOk).auth?.scopes).toEqual(ADMIN);
+    expect(await admitSaved(await saveAutomation(laptop))).toBe(true);
+    const { paired } = await listDevicePairing();
+    expect(
+      paired.flatMap(({ tokens }) => tokens?.operator?.person?.deviceScopes ?? []),
+    ).toEqual(READ);
   });
 });

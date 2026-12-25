@@ -52,6 +52,7 @@ import { resolveUserChannelAuthorizationPolicy } from "../state/user-channel-ide
 import {
   listCanonicalUserChannelIdentities,
   prepareUserChannelIdentityAuthority,
+  listCanonicalLoginIdentities,
 } from "../state/user-channel-identity-operations.js";
 import { UserProfileMutationUnsettledError } from "../state/user-profile-events.js";
 import { profileCatalogPath } from "../state/user-profile-identity.read.js";
@@ -74,7 +75,6 @@ import { resolveGatewayAuthForConfig } from "./auth-resolve.js";
 import { gatewayPersonPrincipalAuthError, type ResolvedGatewayAuth } from "./auth.js";
 import {
   prepareChannelOperatorAuthority,
-  resolveLoginOperatorScopes,
 } from "./channel-operator-authority.js";
 import type { CronAuthenticatedChannelRequester } from "./cron-creator-authority-grant.types.js";
 import {
@@ -980,16 +980,20 @@ function limitScheduledRequester(
 }
 
 async function readScopesWithoutRole(config: OpenClawConfig, profile: UserProfileAccessFacts) {
-  const { profileId, emails, githubLogin, openclawIdAccountIds } = profile;
+  const { profileId, openclawIdAccountIds } = profile;
+  const identityScopes = config.gateway?.auth?.identityScopes;
   const ownerAccount = resolveOpenClawIdOwnerAccount();
   if (
-    !config.gateway?.auth?.identityScopes ||
+    !identityScopes ||
     profileId === GATEWAY_OWNER_PROFILE_ID ||
     (ownerAccount && openclawIdAccountIds?.includes(ownerAccount))
   ) {
     return ["operator.admin"];
   }
-  const logins = githubLogin ? [...emails, `${githubLogin.toLowerCase()}@github`] : emails;
+  const logins = new Set(await listCanonicalLoginIdentities(profileId));
+  const granted = Object.entries(identityScopes).flatMap(([login, scopes]) =>
+    logins.has(login.toLowerCase()) ? scopes : [],
+  );
   const { paired } = await listDevicePairingStoreRecordsReadOnly(undefined, true);
   const approved = paired.flatMap(({ tokens }) => {
     const token = tokens?.operator;
@@ -997,7 +1001,7 @@ async function readScopesWithoutRole(config: OpenClawConfig, profile: UserProfil
       ? token.person.deviceScopes
       : [];
   });
-  const scopes = [...new Set([...resolveLoginOperatorScopes(config, logins), ...approved])];
+  const scopes = [...new Set([...granted, ...approved])];
   if (!scopes.length) {
     throw new OperatorRefusalError("requester-access-ended");
   }

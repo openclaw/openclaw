@@ -139,7 +139,7 @@ function resolveChannelOperatorIdentityFacts(
   };
 }
 
-export function resolveLoginOperatorScopes(cfg: OpenClawConfig, logins: readonly string[]) {
+function resolveLoginOperatorScopes(cfg: OpenClawConfig, logins: readonly string[]) {
   const configured = cfg.gateway?.auth?.identityScopes;
   return [...new Set(logins.flatMap((login) => resolveIdentityOperatorScopes(login, configured)))];
 }
