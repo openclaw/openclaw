@@ -173,6 +173,7 @@ export function createModelSetup(
       }
       state.detectionRequest = null;
       if ("error" in outcome) {
+        needsDiscovery = Boolean(props.inlineCatalog);
         if (state.pageState.phase !== "ready") {
           firstRun.setReadyConnection(null);
           state.pageState = { phase: "detect-error" };
@@ -306,11 +307,14 @@ export function createModelSetup(
       connection.agentId &&
       isGatewayMethodAdvertised(connection, "openclaw.setup.options")
     ) {
-      await context.runtimeConfig.ensureLoaded().catch(() => undefined);
+      const loaded = await context.runtimeConfig.ensureLoaded().then(
+        () => !context.runtimeConfig.state.configReadFailed,
+        () => false,
+      );
       if (disposed || observedConnection !== connection || state.detectionRequest) {
         return null;
       }
-      const config = currentSavedConfig(context.runtimeConfig.state);
+      const config = loaded ? currentSavedConfig(context.runtimeConfig.state) : null;
       if (
         !props.discoveryOpen &&
         (!config || resolveAgentModelPrimary(config, connection.agentId))
