@@ -4,11 +4,11 @@ import { createDeferredCore } from "../shared/deferred.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { disposeSessionReadContexts } from "./server-methods/sessions-read-cache.test-support.js";
+import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
 import {
   loadGatewayWorkerEnvironmentStartupState,
   type GatewayWorkerEnvironmentStartupState,
 } from "./server-worker-environment-startup.js";
-import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
 import { loadSessionEntryAsync } from "./session-entry-load.test-support.js";
 import { sharingPolicyClient } from "./session-sharing.test-utils.js";
 import { embeddedRunMock, writeSessionStore } from "./test-helpers.js";

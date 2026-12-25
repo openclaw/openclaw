@@ -163,7 +163,9 @@ it.each(["reconcile", "cancel", "resume"] as const)(
             {
               display: true,
               content: expect.stringContaining(
-                stage === "resume" ? expected.message : `in ${placement.remoteWorkspaceDir} `,
+                stage === "resume"
+                  ? expected.message
+                  : `Folder on the device: ${placement.remoteWorkspaceDir}`,
               ),
               details: { error: expect.stringContaining(expected.message) },
             },

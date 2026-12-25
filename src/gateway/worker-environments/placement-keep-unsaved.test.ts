@@ -85,6 +85,7 @@ async function pairedDevice(
     support.createProvider({
       id: "device",
       supportedExecutionModes: ["worker-turn", "remote-exec"],
+      inspect: async () => ({ status: "active", sharedHost: true }),
     }),
     {
       logger: { warn },
