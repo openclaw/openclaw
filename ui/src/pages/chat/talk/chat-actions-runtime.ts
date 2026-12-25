@@ -297,9 +297,7 @@ export async function startChatRealtimeSession(
   }
   const pendingCall = Symbol("Talk caption owner");
   let autoEnableCameraAttempted = false;
-  let completedConversation:
-    | typeof state.realtimeTalk.snapshot.realtimeTalkConversationState
-    | undefined;
+  let completedConversation: symbol | undefined;
   const forCurrentSession =
     <Args extends unknown[]>(callback: (...args: Args) => void) =>
     (...args: Args) => {
@@ -328,7 +326,7 @@ export async function startChatRealtimeSession(
             status === "error" &&
             detail &&
             completedConversation &&
-            snapshot.realtimeTalkConversationState === completedConversation &&
+            snapshot.realtimeTalkConversationState.identity === completedConversation &&
             !snapshot.realtimeTalkSession &&
             state.client === client &&
             state.sessionKey === sessionKey &&
@@ -511,7 +509,8 @@ export async function startChatRealtimeSession(
             state.realtimeTalk.snapshot.realtimeTalkSession === session
           ) {
             stopRealtimeTalk(state, { preserveConversation: true });
-            completedConversation = state.realtimeTalk.snapshot.realtimeTalkConversationState;
+            completedConversation =
+              state.realtimeTalk.snapshot.realtimeTalkConversationState.identity;
             state.realtimeTalk.update({ realtimeTalkDetail: t("chat.voice.remoteEnded") });
           }
         }
@@ -540,7 +539,7 @@ export async function startChatRealtimeSession(
       throw error;
     }
     const detail = formatUiError(error);
-    stopRealtimeTalk(state);
+    stopRealtimeTalk(state, { preservePlacements: true });
     state.realtimeTalk.update({
       realtimeTalkStatus: "error",
       realtimeTalkDetail: detail,

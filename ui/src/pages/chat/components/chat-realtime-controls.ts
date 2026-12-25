@@ -28,12 +28,14 @@ const orderedTalkHistory = createTranscriptMemo<{
 }>();
 
 // Keep a caption ahead of later messages and notices, including when its
-// saved copy arrives after them. Stop at a different voice turn or a gap.
+// saved copy arrives after them. Only pass voice rows known to be later.
 function savedCaptionPosition(
   result: readonly unknown[],
   from: number,
   anchor: string | null,
   anchors: ReadonlyMap<string, string | null>,
+  positions: ReadonlyMap<string, number>,
+  id: string,
 ) {
   let to = from;
   while (to > 0) {
@@ -42,7 +44,13 @@ function savedCaptionPosition(
     if (previous && (previous === anchor || anchors.get(previous) === anchor)) {
       return to;
     }
-    if (previous && (previous.startsWith("voice:") || anchors.has(previous))) {
+    // A second call can finish saving while the first call is draining.
+    const position = previous ? positions.get(previous) : undefined;
+    if (position !== undefined && position > positions.get(id)!) {
+      to--;
+      continue;
+    }
+    if (previous && (previous.startsWith("voice:") || position !== undefined)) {
       return from;
     }
     if (isTalkConsultRun(transcriptRunId(row))) {
@@ -135,6 +143,12 @@ export function placeTalkCaptions(
   const { messages } = props;
   const captions = props.readRealtimeTalkConversation?.() ?? [];
   const ended = endedTalkPlacements(captions, props.sessionKey);
+  // Refresh insertion order from the call owner, independent of write order.
+  const remember = (id: string, after: string | null) => {
+    const anchors = (state.talkCaptionAnchors ??= new Map());
+    anchors.delete(id);
+    anchors.set(id, after);
+  };
   if (state.talkCaptionAnchors?.size || ended) {
     const saved = savedMessageAnchors(messages);
     for (const id of state.talkCaptionAnchors?.keys() ?? []) {
@@ -144,18 +158,14 @@ export function placeTalkCaptions(
     }
     for (const { transcriptId, afterMessageId } of ended ?? []) {
       if (transcriptId && saved.has(transcriptId)) {
-        (state.talkCaptionAnchors ??= new Map()).set(transcriptId, afterMessageId);
+        remember(transcriptId, afterMessageId);
       }
     }
   }
   const turns = captions.length ? resolveTalkTurns(captions, messages).turns : [];
   for (const { entry } of turns) {
     if (entry.transcriptId && !entry.findConsultReply && entry.afterMessageId !== undefined) {
-      // IDs can arrive after first paint, even in reverse. Keep the map in
-      // caption order so saved siblings inherit their visible positions.
-      const visible = (state.talkCaptionAnchors ??= new Map());
-      visible.delete(entry.transcriptId);
-      visible.set(entry.transcriptId, entry.afterMessageId);
+      remember(entry.transcriptId, entry.afterMessageId);
     }
   }
   const savedAnchors = state.talkCaptionAnchors;
@@ -193,7 +203,7 @@ export function placeTalkCaptions(
       if (anchor === undefined) {
         continue;
       }
-      let to = savedCaptionPosition(result, from, anchor, anchors);
+      let to = savedCaptionPosition(result, from, anchor, anchors, positions, id);
       // Never cross a different anchor, a divider or a written reply.
       while (to > 0) {
         const sibling = persistedMessageEntryId(result[to - 1]);

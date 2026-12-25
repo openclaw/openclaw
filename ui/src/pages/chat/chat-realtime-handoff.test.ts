@@ -350,6 +350,53 @@ describe("browser voice handoff history", () => {
     },
   );
 
+  it.each(["same", "navigation", "reset", "replacement", "replacement ended"] as const)(
+    "reports a shutdown failure after a late Duplex correction only for the stopped call (%s)",
+    async (owner) => {
+      transports.drainsOnStop = true;
+      const call = await f.start();
+      const { callbacks } = expectDefined(transports.contexts[0], "Duplex transport");
+      const item = { itemId: "u", role: "user", textMode: "snapshot" } as const;
+      callbacks.onTranscriptItem?.({ type: "created", ...item, previousItemId: null });
+      callbacks.onTranscript?.({ ...item, text: "Which", final: false });
+      const stopped = createDeferred();
+      transports.stop.mockImplementationOnce(() => stopped.promise);
+      await f.state.toggleRealtimeTalk();
+      callbacks.onTranscript?.({ ...item, text: "Which story?", final: true });
+      if (owner === "navigation") {
+        f.state.sessionKey = "other";
+      } else if (owner === "reset") {
+        f.state.resetRealtimeTalkConversation();
+      } else if (owner !== "same") {
+        await f.start();
+        if (owner === "replacement ended") {
+          await f.state.toggleRealtimeTalk();
+        }
+      }
+      const detail = "Gemini Live Duplex could not confirm shutdown";
+      const before = f.current();
+      stopped.reject(new Error(detail));
+      f.transcript.resolve();
+      f.close.resolve();
+      f.calls.delete(call);
+      await expect(call.stop()).rejects.toThrow(detail);
+      expect(f.request).toHaveBeenCalledWith(
+        "talk.client.transcript",
+        expect.objectContaining({ text: "Which story?" }),
+        expect.anything(),
+      );
+      if (owner === "same") {
+        expect(f.current()).toMatchObject({
+          realtimeTalkStatus: "error",
+          realtimeTalkDetail: detail,
+          realtimeTalkActive: false,
+        });
+      } else {
+        expect(f.current()).toBe(before);
+      }
+    },
+  );
+
   it("ignores late Duplex speech when another retained call reuses the item ID", async () => {
     transports.drainsOnStop = true;
     const item = { itemId: "u", role: "user", textMode: "snapshot" } as const;

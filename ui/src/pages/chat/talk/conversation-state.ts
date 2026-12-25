@@ -18,6 +18,8 @@ export type RealtimeTalkConversationEntry = {
 };
 
 export type RealtimeTalkConversationState = {
+  // Late corrections replace entries but do not transfer ownership of close errors.
+  readonly identity: symbol;
   entries: RealtimeTalkConversationEntry[];
   nextEntryId: number;
   userEntryId: string | null;
@@ -94,6 +96,7 @@ export function createRealtimeTalkConversationState(
     }
   }
   return {
+    identity: Symbol("Talk"),
     entries,
     nextEntryId: 1,
     userEntryId: null,
