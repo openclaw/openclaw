@@ -291,7 +291,7 @@ export async function runCronSessionTurn(
                       });
                 const agentId =
                   sessionKey === "global"
-                    ? resolveSessionStoreAgentId(params.cfg, sessionKey)
+                    ? resolveSessionStoreAgentId(params.cfg, sessionKey, job.owner?.agentId)
                     : (parseAgentSessionKey(sessionKey)?.agentId ?? params.agentId);
                 const owner = await readSessionEntryInWorker({
                   agentId,
