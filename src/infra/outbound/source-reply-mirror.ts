@@ -97,9 +97,12 @@ export function resolveCurrentThreadId(
   { toolContext }: Pick<SourceReplyTranscriptMirrorParams, "toolContext">,
   sentThreadId: unknown,
 ): string | undefined {
-  const { currentThreadTs, replyToMode, sameChannelThreadRequired } = toolContext ?? {};
+  const { currentThreadTs, hasRepliedRef, replyToMode, sameChannelThreadRequired } =
+    toolContext ?? {};
   const currentThreadId = normalizeOptionalString(currentThreadTs);
-  const unthreaded = sameChannelThreadRequired === false && replyToMode === "off";
+  const unthreaded =
+    sameChannelThreadRequired === false &&
+    (replyToMode === "off" || (replyToMode === "first" && hasRepliedRef?.value === true));
   return unthreaded && sentThreadId !== currentThreadId ? undefined : currentThreadId;
 }
 
