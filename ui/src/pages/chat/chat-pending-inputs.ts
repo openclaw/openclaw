@@ -58,20 +58,6 @@ export function reconcileQueuedInputs(
   queriedRunIds: readonly string[] = [],
   merge = false,
 ): ChatPendingInputView["queuedInputs"] {
-  const recovering = getChatPendingInputs(state)?.ownCancellationRuns;
-  if (recovering && receipts) {
-    for (const receipt of receipts) {
-      if (receipt.state === "consumed") {
-        recovering.delete(receipt.runId);
-      } else if (
-        receipt.cancelled &&
-        (merge || queriedRunIds.includes(receipt.runId)) &&
-        queued.some((input) => input.runId === receipt.runId)
-      ) {
-        recovering.add(receipt.runId);
-      }
-    }
-  }
   if (!merge && page.queuedCount === 0) {
     return [];
   }
@@ -188,12 +174,23 @@ export function reconcilePendingInputPage(
   state: ChatState,
   page: ChatPendingInputsPage | undefined,
   receipts?: ChatInputReceipts,
+  queriedRunIds?: readonly string[],
 ): ChatPendingInputsPage {
   const { page: displayPage, acceptedRunIds } = reconcileChatInputCustody(state, page, receipts);
   const stopped = new Set<string>();
+  const view = receipts?.length ? getChatPendingInputs(state) : undefined;
   for (const receipt of receipts ?? []) {
     if (receipt.state === "pending" && receipt.cancelled) {
       stopped.add(receipt.runId);
+      if (
+        view?.ownCancellationRuns &&
+        (!queriedRunIds || queriedRunIds.includes(receipt.runId)) &&
+        view.queuedInputs.some((input) => input.runId === receipt.runId)
+      ) {
+        view.ownCancellationRuns.add(receipt.runId);
+      }
+    } else if (receipt.state === "consumed") {
+      view?.ownCancellationRuns?.delete(receipt.runId);
     }
   }
   for (const input of displayPage.items) {
@@ -275,7 +272,7 @@ export function applyChatPendingInputs(
   } = {},
 ): void {
   const { receipts } = options;
-  const displayPage = reconcilePendingInputPage(state, page, receipts);
+  const displayPage = reconcilePendingInputPage(state, page, receipts, options.queriedRunIds ?? []);
   let view = getChatPendingInputs(state);
   if (view?.ownOnly) {
     view.ownOnly = undefined;

@@ -485,9 +485,6 @@ export async function fetchPendingInputPage(
       const confirmed = confirmedInputReceipts(result.inputReceipts, inputRunIds);
       observePendingInputs({ receipts: confirmed }, observed);
       if (observed.consumed) {
-        for (const runId of observed.consumed) {
-          view.ownCancellationRuns?.delete(runId);
-        }
         recovered = recovered?.filter((item) => !item.runId || !observed.consumed?.has(item.runId));
       }
       if (!result.pendingInputs) {
@@ -509,7 +506,10 @@ export async function fetchPendingInputPage(
       result.pendingInputs,
       result.inputReceipts,
     );
-    const page = keepRevokedInputs(reconcilePendingInputPage(state, pending, receipts), recovered);
+    const page = keepRevokedInputs(
+      reconcilePendingInputPage(state, pending, receipts, inputRunIds),
+      recovered,
+    );
     if (view.queuedInputs === queuedAtRequest || view.queuedInputs === observed.settledQueue) {
       view.queuedInputs = reconcileQueuedInputs(
         state,

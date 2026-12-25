@@ -2964,6 +2964,8 @@ describe("shared chat history transient recovery", () => {
     "receipt consumed",
     "omitted page",
     "omitted first",
+    "manual receipt before own",
+    "manual receipt after own",
     "refresh before own",
     "refresh after own",
     "page consumed before own",
@@ -2985,7 +2987,8 @@ describe("shared chat history transient recovery", () => {
     });
     const history = () => reads().filter((frame) => frame.method === "chat.history");
     const { first, later } = queuedPair();
-    const refresh = kind.startsWith("refresh ");
+    const manualReceipt = kind.startsWith("manual receipt ");
+    const refresh = manualReceipt || kind.startsWith("refresh ");
     const consumedPage = kind.startsWith("page consumed ");
     const stopped = {
       ...later,
@@ -3068,7 +3071,25 @@ describe("shared chat history transient recovery", () => {
       navigating = loadChatPendingInputs(state, 21);
       await vi.dynamicImportSettled();
     }
-    if (refresh || consumedPage) {
+    if (manualReceipt) {
+      const manual = loadChatHistory(state, { deferBranches: true });
+      const retryRequest = history().at(-1)!;
+      expect(retryRequest.params.inputRunIds).toEqual([first.runId, later.runId]);
+      socket.emitMessage(
+        gatewaySuccessFrame(retryRequest.id, {
+          sessionInfo: info,
+          messages: [],
+          inputReceipts: [
+            { runId: first.runId, state: "pending", cancelled: true },
+            { runId: later.runId, state: "pending", queued: true },
+          ],
+        }),
+      );
+      await manual;
+      await vi.dynamicImportSettled();
+      expect(view.request?.kind).toBe("refresh");
+      expect(view.queuedInputs.map((row) => row.id)).toEqual(["later"]);
+    } else if (refresh || consumedPage) {
       navigating = refresh
         ? requestPendingInputPage(state, undefined, "refresh")
         : loadChatPendingInputs(state, 21);
@@ -3091,6 +3112,16 @@ describe("shared chat history transient recovery", () => {
         await deliverPage(navigating, [later]);
         navigating = undefined;
       }
+    }
+    const finishRefresh = async () => {
+      const current = history().at(-1)!;
+      expect(current.params.limit).toBe(20);
+      socket.emitMessage(gatewaySuccessFrame(current.id, { sessionId: "s" }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(view.request).toBeUndefined();
+    };
+    if (kind === "manual receipt before own") {
+      await finishRefresh();
     }
     if (kind === "newer page") {
       await deliverPage(loadChatPendingInputs(state, 21), [first, newer]);
@@ -3175,6 +3206,10 @@ describe("shared chat history transient recovery", () => {
       }),
     );
     await vi.advanceTimersByTimeAsync(0);
+    if (kind === "manual receipt after own") {
+      expect(view.page.items.find((row) => row.id === first.id)?.endCause).toBe("revoked");
+      await finishRefresh();
+    }
     if (navigating) {
       expect(view.request?.kind).toBe(refresh ? "refresh" : "navigation");
       expect(view.page.items.find((row) => row.id === first.id)?.endCause).toBe("revoked");
