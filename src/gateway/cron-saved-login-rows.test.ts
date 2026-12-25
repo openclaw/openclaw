@@ -1,5 +1,10 @@
 import path from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import {
+  bindCronManagementGrant,
+  runWithCronCreatorAuthorityCapability,
+} from "../agents/cron-creator-authority-context.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getActiveCronJobCount } from "../cron/active-jobs.js";
 import { CronService } from "../cron/service.js";
 import type { CronJobCreate, CronStoredJob } from "../cron/types.js";
@@ -7,8 +12,15 @@ import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { ensureCanonicalUserProfileForEmail } from "../state/user-profile-writes.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import {
+  createCronCreatorAuthorityRunScope,
+  revokeCronCreatorAuthorityRunScope,
+} from "./cron-creator-authority-grant.js";
 import { admitCronHostRun } from "./cron-owner-admission.js";
+import { cronHandlers } from "./server-methods/cron.js";
+import { createCronCallerClient } from "./server-methods/cron.validation.test-support.js";
 import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
+import { gatewayProfile } from "./server/client-fixtures.test-support.js";
 
 const silent = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
 const hourly = { kind: "every", everyMs: 3_600_000 } as const;
@@ -39,6 +51,38 @@ function readRow(id: string): Record<string, unknown> {
   return JSON.parse(row.job_json);
 }
 
+function createHarness(stateDir: string, config: OpenClawConfig = {}) {
+  const context = createContext([], () => config);
+  const runs: Array<{ owner: boolean | undefined; scopes: readonly string[] | undefined }> = [];
+  const record = async (job: CronStoredJob) => {
+    const admitted = await admitCronHostRun({ job, context });
+    runs.push({ owner: admitted?.grant.owner, scopes: admitted?.scopes });
+    return { status: "ok" as const };
+  };
+  const start = () => {
+    const cron = new CronService({
+      storePath: path.join(stateDir, "cron", "jobs.json"),
+      scheduler: createTestGatewayScheduler(),
+      cronEnabled: false,
+      cronConfig: { triggers: { enabled: true } },
+      defaultAgentId: "main",
+      log: silent,
+      enqueueSystemEvent: () => {},
+      evaluateCronTrigger: async ({ job }) => {
+        await record(job);
+        return { kind: "evaluated", fire: true };
+      },
+      runIsolatedAgentJob: ({ job }) => record(job),
+      runSessionEvent: ({ job }) => record(job),
+      runCommandJob: ({ job }) => record(job),
+      runScriptJob: ({ job }) => record(job),
+    });
+    context.cron = cron;
+    return cron;
+  };
+  return { context, runs, start };
+}
+
 it.each(
   Object.keys(kinds).flatMap((kind) => [
     { kind, scopes: ["operator.write"], owner: false },
@@ -49,34 +93,7 @@ it.each(
     { scenario: "minimal", prepareProfileCatalog: true },
     async ({ stateDir }) => {
       const { id: profileId } = await ensureCanonicalUserProfileForEmail("person@example.test");
-      const context = createContext([], () => ({}));
-      const runs: Array<{ owner: boolean | undefined; scopes: readonly string[] | undefined }> = [];
-      const record = async (job: CronStoredJob) => {
-        const admitted = await admitCronHostRun({ job, context });
-        runs.push({ owner: admitted?.grant.owner, scopes: admitted?.scopes });
-        return { status: "ok" as const };
-      };
-      const start = () => {
-        const cron = new CronService({
-          storePath: path.join(stateDir, "cron", "jobs.json"),
-          scheduler: createTestGatewayScheduler(),
-          cronEnabled: false,
-          cronConfig: { triggers: { enabled: true } },
-          defaultAgentId: "main",
-          log: silent,
-          enqueueSystemEvent: () => {},
-          evaluateCronTrigger: async ({ job }) => {
-            await record(job);
-            return { kind: "evaluated", fire: true };
-          },
-          runIsolatedAgentJob: ({ job }) => record(job),
-          runSessionEvent: ({ job }) => record(job),
-          runCommandJob: ({ job }) => record(job),
-          runScriptJob: ({ job }) => record(job),
-        });
-        context.cron = cron;
-        return cron;
-      };
+      const { context, runs, start } = createHarness(stateDir);
 
       const before = start();
       const { id } = await before.add({
@@ -133,3 +150,163 @@ it.each(
     },
   );
 });
+
+const operatorSource = {
+  source: {
+    version: 1,
+    kind: "gateway",
+    agentId: "main",
+    sourceRunId: "old",
+    snapshot: {
+      scopes: ["operator.admin"],
+      localOperator: true,
+      sourceIngress: "internal",
+      deviceId: "removed-device",
+    },
+  },
+  executionRevision: "old",
+};
+const chat = "agent:main:telegram:direct:100";
+const accountPolicy = {
+  version: 1,
+  mode: "account",
+  ownerSessionKey: chat,
+  ownerAccountId: "default",
+};
+const unknownOrigin = {
+  version: 1,
+  source: "final-executable-surface",
+  callerOrigin: { kind: "unknown" },
+};
+
+it.each([
+  { policy: "account", scheduledToolPolicy: accountPolicy, toolsAllowProvenance: unknownOrigin },
+  {
+    policy: "trusted",
+    scheduledToolPolicy: { version: 1, mode: "trusted" },
+    toolsAllowProvenance: unknownOrigin,
+  },
+  { policy: "missing", toolsAllowProvenance: unknownOrigin },
+  { policy: "account without provenance", scheduledToolPolicy: accountPolicy },
+])(
+  "keeps a local operator's old agent job working across a Telegram owner's edit: $policy policy",
+  async ({ policy: _policy, ...tools }) => {
+    await withOpenClawTestState(
+      { scenario: "minimal", prepareProfileCatalog: true },
+      async ({ stateDir }) => {
+        const { id: profileId } = await ensureCanonicalUserProfileForEmail("local@example.test");
+        const { id: telegramProfileId } =
+          await ensureCanonicalUserProfileForEmail("telegram@example.test");
+        const config: OpenClawConfig = { commands: { ownerAllowFrom: ["telegram:100"] } };
+        const { context, runs, start } = createHarness(stateDir, config);
+        const restart = async (previous: CronService) => {
+          previous.stop();
+          await previous.waitForIdle();
+          return start();
+        };
+        const before = start();
+        const { id } = await before.add({
+          name: "Report",
+          enabled: true,
+          schedule: hourly,
+          sessionTarget: "isolated",
+          wakeMode: "next-heartbeat",
+          owner: { agentId: "main", sessionKey: chat, accountId: "default" },
+          payload: { ...turn, toolsAllow: ["read", "exec"] },
+        });
+        before.stop();
+        await before.waitForIdle();
+        const {
+          ownerProfileId: _owner,
+          createdActor: _actor,
+          scheduledToolPolicy: _policyRow,
+          toolsAllowProvenance: _provenance,
+          ...row
+        } = readRow(id);
+        const { source } = operatorSource;
+        openOpenClawStateDatabase()
+          .db.prepare("UPDATE cron_jobs SET job_json = ? WHERE job_id = ?")
+          .run(
+            JSON.stringify({
+              ...row,
+              ...tools,
+              operatorSource: {
+                ...operatorSource,
+                source: { ...source, snapshot: { ...source.snapshot, profileId } },
+              },
+            }),
+            id,
+          );
+        const runOnce = async (cron: CronService) => {
+          await cron.run(id, "force");
+          const job = cron.getJob(id) as CronStoredJob;
+          expect(job).toMatchObject({
+            enabled: true,
+            ownerProfileId: profileId,
+            state: { lastRunStatus: "ok" },
+          });
+          expect(job.scopeLimit).toBeUndefined();
+          expect(runs.splice(0)).toEqual([{ owner: true, scopes: ["operator.admin"] }]);
+          const { payload, scheduledToolPolicy, toolsAllowProvenance } = job;
+          return { payload, scheduledToolPolicy, toolsAllowProvenance };
+        };
+
+        let cron = start();
+        try {
+          expect(await runOnce(cron)).toEqual({
+            payload: row.payload,
+            scheduledToolPolicy: tools.scheduledToolPolicy,
+            toolsAllowProvenance: tools.toolsAllowProvenance,
+          });
+
+          const client = createCronCallerClient("main", "default", chat);
+          client.authenticatedUserProfile = gatewayProfile(telegramProfileId);
+          const identity = client.internal!.agentRuntimeIdentity!;
+          identity.turnSourceChannel = "telegram";
+          context.validateAgentRuntimeApprovalAuthority = () => true;
+          const scope = createCronCreatorAuthorityRunScope(
+            identity.operationalRunInstance.runId,
+            { kind: "external", channel: "telegram" },
+            { source: "channel-owner" },
+          );
+          const respond = vi.fn();
+          try {
+            await runWithCronCreatorAuthorityCapability(scope, async () => {
+              identity.cronManagementGrant = bindCronManagementGrant(scope.runId)!.mint(
+                "cron.update",
+              );
+              const params = {
+                id,
+                patch: { payload: { kind: "agentTurn", message: "Write a shorter report" } },
+              };
+              await cronHandlers["cron.update"]!({
+                req: { type: "req", id: "edit", method: "cron.update", params },
+                params,
+                respond,
+                context,
+                client,
+                isWebchatConnect: () => false,
+              });
+            });
+          } finally {
+            revokeCronCreatorAuthorityRunScope(scope);
+          }
+          expect(respond.mock.calls[0]?.[2]).toBeUndefined();
+          expect(respond.mock.calls[0]?.[0]).toBe(true);
+
+          const edited = await runOnce(cron);
+          expect(edited.payload).toMatchObject({
+            message: "Write a shorter report",
+            toolsAllow: ["read", "exec"],
+          });
+          cron = await restart(cron);
+          expect(await runOnce(cron)).toEqual(edited);
+        } finally {
+          cron.stop();
+          await cron.waitForIdle();
+        }
+        expect(JSON.stringify(readRow(id))).not.toMatch(/operatorSource|removed-device/u);
+      },
+    );
+  },
+);
