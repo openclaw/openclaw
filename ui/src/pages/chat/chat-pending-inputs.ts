@@ -347,6 +347,7 @@ export async function requestPendingInputPage(
     connectionEpoch: state.connectionEpoch,
   };
   view.request = request;
+  view.revision = ++pendingInputRevision;
   view.error = undefined;
   if (kind === "navigation") {
     chatRunPresentation(state).publish();

@@ -37,6 +37,7 @@ import {
   loadChatPendingInputs,
   loadOwnCancelledInputs,
 } from "./chat-pending-inputs.ts";
+import { steerQueuedChatMessage } from "./chat-send-actions.ts";
 import { getChatSessionProjection, publishChatSessionProjection } from "./history-merge.ts";
 import { applySessionMessagePayload } from "./session-message-apply.ts";
 import {
@@ -2510,6 +2511,121 @@ describe("shared chat history transient recovery", () => {
     }
   });
 
+  async function sharedHistoryPanes() {
+    const { client, socket, reads, reply } = await connectHistoryClient();
+    const options = { client, sessionKey: "main", currentSessionId: "s", chatRunId: "run" };
+    const a = makeChatHost(options);
+    const b = makeChatHost({ ...options, sessions: a.sessions, chatMessagesBySession: new Map() });
+    const history = () => reads().filter((frame) => frame.method === "chat.history");
+    const saved = {
+      sessionInfo: { key: "main", sessionId: "s", status: "done", lastRunId: "run" },
+      messages: [
+        {
+          role: "assistant",
+          content: "Finished",
+          stopReason: "stop",
+          __openclaw: { id: "saved", seq: 1, runId: "run" },
+        },
+      ],
+      deltaCursor: "next",
+      stateRevision: { pendingInputs: "old" },
+    };
+    return { a, b, socket, reads, reply, history, saved };
+  }
+
+  it.each([
+    ["timely", "queued", "success"],
+    ["late", "omitted", "success"],
+    ["late", "consumed", "success"],
+    ["late", "cancelled", "success"],
+    ["timely", "cancelled", "failure"],
+    ["late", "omitted", "failure"],
+  ] as const)(
+    "keeps the Latest refresh started by Steer before joining Retry (%s, %s, %s)",
+    async (delivery, receipt, outcome) => {
+      const { a, b, socket, reads, reply, history, saved } = await sharedHistoryPanes();
+      const { first, later } = queuedPair();
+      const original = { items: [first, later], total: 2, queuedCount: 2 };
+      for (const pane of [a, b]) {
+        applyChatPendingInputs(pane, original);
+      }
+      const initial = loadChatHistory(a, { deferBranches: true });
+      await vi.advanceTimersByTimeAsync(30_750);
+      const [firstRead, retry] = history();
+      reply(firstRead.id, []);
+      const steering = steerQueuedChatMessage(b, "pending-input:later");
+      const steer = reads().at(-1)!;
+      expect(steer).toMatchObject({ method: "chat.steerNow", params: { runId: "later" } });
+      socket.emitMessage(gatewaySuccessFrame(steer.id, { status: "interrupted", tools: [] }));
+      await vi.dynamicImportSettled();
+      const refresh = history().at(-1)!;
+      expect(refresh.params).toMatchObject({ limit: 20, inputRunIds: ["first", "later"] });
+      expect(refresh.params.pendingBefore).toBeUndefined();
+      const joined = loadChatHistory(b, { deferBranches: true });
+      if (delivery === "late") {
+        await vi.advanceTimersByTimeAsync(29_250);
+        await Promise.all([initial, joined]);
+        expect(getChatHistoryLoadState(b).phase).toBe("failed");
+      }
+      const pending = (runId: string) => ({ runId, state: "pending", queued: true });
+      const receipts = {
+        queued: [pending("first")],
+        omitted: [],
+        cancelled: [{ runId: "first", state: "pending", cancelled: true }],
+        consumed: [{ runId: "first", state: "consumed", consumedByEventId: "saved" }],
+      };
+      socket.emitMessage(
+        gatewaySuccessFrame(retry.id, {
+          ...saved,
+          pendingInputs:
+            receipt === "queued" ? original : { items: [later], total: 1, queuedCount: 1 },
+          inputReceipts: [pending("later"), ...receipts[receipt]],
+        }),
+      );
+      await Promise.all([initial, joined]);
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.dynamicImportSettled();
+      for (const pane of [a, b]) {
+        expect(pane.chatMessages).toMatchObject([{ content: "Finished" }]);
+        expect(getChatHistoryLoadState(pane).phase).toBe("committed");
+      }
+      const view = getChatPendingInputs(b)!;
+      const held = view.queuedInputs.map((item) => item.runId);
+      const failed = outcome === "failure";
+      socket.emitMessage(
+        failed
+          ? {
+              type: "res",
+              id: refresh.id,
+              ok: false,
+              error: { code: "INVALID_REQUEST", message: "Refresh failed" },
+            }
+          : gatewaySuccessFrame(refresh.id, {
+              sessionId: "s",
+              pendingInputs: { items: [first], total: 1, queuedCount: 1 },
+              inputReceipts: [pending("first")],
+            }),
+      );
+      await steering;
+      const settled = receipt === "consumed" || receipt === "cancelled";
+      expect(view.error).toBe(failed ? "Refresh failed" : undefined);
+      expect(view.queuedInputs.map((item) => item.runId)).toEqual(
+        failed ? held : settled ? [] : ["first"],
+      );
+      expect(held).toEqual(settled ? ["later"] : ["first", "later"]);
+      expect(view.before).toBeUndefined();
+      if (failed) {
+        expect(view.page.items.map((item) => item.state)).toEqual([
+          receipt === "cancelled" ? "cancelled" : "queued",
+          "queued",
+        ]);
+      }
+      expect(readChatHistoryState(b, "next")?.stateRevision.pendingInputs).toBeUndefined();
+      expect(history()).toHaveLength(3);
+      expect(reads().some(({ method }) => method === "chat.send")).toBe(false);
+    },
+  );
+
   it.each([
     [100, "timely", "none"],
     [30_750, "timely", "none"],
@@ -2520,14 +2636,7 @@ describe("shared chat history transient recovery", () => {
   ] as const)(
     "keeps a cancellation confirmed on Latest before joining shared history (%i ms, %s, %s)",
     async (joinAt, delivery, receipt) => {
-      const { client, socket, reads, reply } = await connectHistoryClient();
-      const options = { client, sessionKey: "main", currentSessionId: "s", chatRunId: "run" };
-      const a = makeChatHost(options);
-      const b = makeChatHost({
-        ...options,
-        sessions: a.sessions,
-        chatMessagesBySession: new Map(),
-      });
+      const { a, b, socket, reads, reply, history, saved } = await sharedHistoryPanes();
       const { first, later } = queuedPair();
       const queued = receipt === "none" ? [] : [later];
       const latest = {
@@ -2545,7 +2654,6 @@ describe("shared chat history transient recovery", () => {
           queuedCount: queued.length,
         });
       }
-      const history = () => reads().filter((frame) => frame.method === "chat.history");
       if (receipt === "omitted") {
         applyChatPendingInputs(a, { items: [], total: 0, queuedCount: 0 });
         a.chatQueue = [
@@ -2586,15 +2694,7 @@ describe("shared chat history transient recovery", () => {
       const stale = receipt === "queued" ? [first, later] : [first];
       socket.emitMessage(
         gatewaySuccessFrame(shared.at(-1)!.id, {
-          sessionInfo: { key: "main", sessionId: "s", status: "done", lastRunId: "run" },
-          messages: [
-            {
-              role: "assistant",
-              content: "Finished",
-              stopReason: "stop",
-              __openclaw: { id: "saved", seq: 1, runId: "run" },
-            },
-          ],
+          ...saved,
           pendingInputs: { items: stale, total: stale.length, queuedCount: stale.length },
           inputReceipts:
             receipt === "none"
@@ -2606,8 +2706,6 @@ describe("shared chat history transient recovery", () => {
                       ? { runId: "later", state: "consumed", consumedByEventId: "saved" }
                       : { runId: "later", state: "pending", queued: true },
                   ],
-          deltaCursor: "next",
-          stateRevision: { pendingInputs: "old" },
         }),
       );
       await Promise.all([initial, joined]);
@@ -2646,29 +2744,11 @@ describe("shared chat history transient recovery", () => {
     async (joinAt, receipt, selection, delivery) => {
       const navigate = selection !== "unchanged";
       const waitAdmission = selection === "admission";
-      const { client, socket, reads, reply } = await connectHistoryClient();
-      const a = makeChatHost({
-        client,
-        connected: true,
-        sessionKey: "main",
-        currentSessionId: "s",
-        chatRunId: "run",
-        chatMessagesBySession: new Map(),
-      });
-      const b = makeChatHost({
-        client,
-        connected: true,
-        sessionKey: "main",
-        currentSessionId: "s",
-        chatRunId: "run",
-        chatMessagesBySession: new Map(),
-      });
-      b.sessions = a.sessions;
+      const { a, b, socket, reads, reply, history, saved } = await sharedHistoryPanes();
       const { first, later } = queuedPair();
       for (const host of [a, b]) {
         applyChatPendingInputs(host, { items: [first], total: 1, queuedCount: 1 });
       }
-      const history = () => reads().filter((frame) => frame.method === "chat.history");
       const firstLoad = loadChatHistory(a, { deferBranches: true });
       await vi.advanceTimersByTimeAsync(joinAt);
       if (joinAt > 30_000) {
@@ -2713,15 +2793,7 @@ describe("shared chat history transient recovery", () => {
       }
       socket.emitMessage(
         gatewaySuccessFrame(shared.at(-1)!.id, {
-          sessionInfo: { key: "main", sessionId: "s", status: "done", lastRunId: "run" },
-          messages: [
-            {
-              role: "assistant",
-              content: "Finished",
-              stopReason: "stop",
-              __openclaw: { id: "saved", seq: 1, runId: "run" },
-            },
-          ],
+          ...saved,
           pendingInputs:
             receipt === "addition"
               ? { items: [{ ...first, id: "stale", runId: "stale" }], total: 3, queuedCount: 3 }
@@ -2730,8 +2802,6 @@ describe("shared chat history transient recovery", () => {
             receipt === "consumed"
               ? [{ runId: "first", state: "consumed", consumedByEventId: "saved" }]
               : [],
-          deltaCursor: "next",
-          stateRevision: { pendingInputs: "old" },
         }),
       );
       await Promise.all([firstLoad, secondLoad]);
