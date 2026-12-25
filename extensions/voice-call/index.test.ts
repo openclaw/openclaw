@@ -410,7 +410,7 @@ it.each([{ action: "initiate_call", message: "Hello" }, { message: "Hello" }])(
     });
     const args = {
       ...params,
-      to: "+15550001234",
+      to: "explicit-recipient",
       requesterSessionKey: "agent:spoofed:requester",
       sessionKey: "agent:support:main",
     };
@@ -419,7 +419,7 @@ it.each([{ action: "initiate_call", message: "Hello" }, { message: "Hello" }])(
     await tool.execute("id", args);
 
     expect(runtimeStub.manager["initiateCall"]).toHaveBeenCalledWith(
-      "+15550001234",
+      "explicit-recipient",
       undefined,
       expect.objectContaining({
         agentId: "support",
@@ -568,6 +568,7 @@ it.each([
     "unknown action with legacy call opt-in",
     { action: "hangup", mode: "call", to: "+15550001234" },
   ],
+  ["mistyped status with a recipient", { mode: "stats", sid: "call-1", to: "explicit-recipient" }],
   ["unsupported mode without a recipient", { mode: "conversation" }],
   ["whitespace recipient without a mode", { to: "   " }],
 ])("rejects %s without placing a call", async (_name, params) => {
@@ -575,6 +576,17 @@ it.each([
   const result = await tool.execute("id", { ...params, message: "Hello" });
   expect(result.details.error).toContain("action");
   expect(result.details.error).not.toContain("+15550001234");
+  expect(runtimeStub.manager["initiateCall"]).not.toHaveBeenCalled();
+});
+
+it.each([
+  [{ mode: "call", to: " " }, "to must be a non-empty string"],
+  [{ action: "initiate_call", to: null }, "to must be a non-empty string"],
+  [{ action: "initiate_call", mode: "status" }, "mode must be notify or conversation"],
+])("does not use the configured number for invalid call options %j", async (params, error) => {
+  const tool = await activeTool();
+  const result = await tool.execute("id", { ...params, message: "Hello" });
+  expect(result.details.error).toBe(error);
   expect(runtimeStub.manager["initiateCall"]).not.toHaveBeenCalled();
 });
 

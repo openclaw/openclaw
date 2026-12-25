@@ -146,6 +146,58 @@ it.each(["list", "get", "runs"])(
   },
 );
 
+it("passes a top-level action to union tools without overwriting a nested action", async () => {
+  await withToolsInvokeTestState({ label: "tool-actions" }, async () => {
+    const status = Type.Object({ action: Type.String() });
+    const legacy = Type.Object({ to: Type.String() });
+    const union = Type.Union([status, legacy]);
+    const invoke = async (
+      parameters: FixtureTool["parameters"],
+      args: Record<string, string>,
+      expected: Record<string, string>,
+    ) => {
+      runtime.createTools.mockResolvedValueOnce([
+        {
+          name: "plugin_doctor",
+          parameters,
+          execute: async (_id, params) => ({ content: [], details: params }),
+        },
+      ]);
+      const response = await postToolsInvoke({ name: "plugin_doctor", action: "status", args });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({
+        ok: true,
+        result: { content: [], details: expected },
+      });
+      expect(runtime.beforeHook).toHaveBeenLastCalledWith(
+        expect.objectContaining({ params: expected }),
+      );
+    };
+    const target = { to: "explicit-recipient" };
+    await invoke(union, target, { ...target, action: "status" });
+    await invoke(union, { action: "inspect" }, { action: "inspect" });
+    await invoke(status, {}, { action: "status" });
+    await invoke(legacy, target, target);
+  });
+});
+
+it.each([" ", 42])("rejects an invalid top-level action %j before execution", async (action) => {
+  await withToolsInvokeTestState({ label: "invalid-tool-action" }, async () => {
+    runtime.createTools.mockResolvedValueOnce([
+      {
+        name: "plugin_doctor",
+        parameters: Type.Object({ action: Type.String() }),
+        execute: runtime.execute,
+      },
+    ]);
+    const response = await postToolsInvoke({ name: "plugin_doctor", action });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: { type: "invalid_request" } });
+    expect(runtime.beforeHook).not.toHaveBeenCalled();
+    expect(runtime.execute).not.toHaveBeenCalled();
+  });
+});
+
 it.each(["HTTP", "WebSocket"] as const)(
   "reports a gated tool as blocked before hooks over %s",
   async (transport) => {
