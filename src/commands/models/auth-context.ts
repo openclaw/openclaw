@@ -7,7 +7,12 @@ import { normalizePluginsConfig } from "../../plugins/config-state.js";
 import { loadManifestMetadataSnapshot } from "../../plugins/manifest-contract-eligibility.js";
 import { resolveManifestOwnerBasePolicyBlock } from "../../plugins/manifest-owner-policy.js";
 import { normalizePluginPolicyId } from "../../plugins/plugin-policy-id.js";
+import { resolveManifestDeclaredProviderAuthChoices } from "../../plugins/provider-auth-choices.js";
 import { resolveProviderMatch } from "../../plugins/provider-auth-choice-helpers.js";
+import {
+  isProviderCliLoginChoiceStartable,
+  matchesProviderLoginMethod,
+} from "../../plugins/provider-login-options.js";
 import { resolvePluginProvidersCore } from "../../plugins/providers.runtime.js";
 import {
   resolvePluginSetupProviderCore,
@@ -113,13 +118,11 @@ export async function resolveModelsAuthContext(params?: {
   };
 }
 
-// uses the full manifest snapshot (not allowlist-filtered) to tell an installed-but-excluded
-// provider from a missing one; only not-in-allowlist is diagnosed so other policy blocks keep
-// the caller's generic message. Diagnostic only: any lookup failure falls back to that message.
 export function resolveAllowlistBlockedProviderHint(params: {
   provider: string;
   config: OpenClawConfig;
   workspaceDir: string;
+  method?: string;
 }): string | undefined {
   try {
     const normalized = normalizeProviderId(params.provider);
@@ -144,12 +147,33 @@ export function resolveAllowlistBlockedProviderHint(params: {
     if (blockedOwners.length === 0) {
       return undefined;
     }
-    const entries = blockedOwners
+    const policyIds = blockedOwners
       .map((id) => normalizePluginPolicyId(id))
       .filter(Boolean)
-      .toSorted((a, b) => a.localeCompare(b))
-      .map((id) => `"${id}"`)
-      .join(", ");
+      .toSorted((a, b) => a.localeCompare(b));
+    if (policyIds.length === 0) {
+      return undefined;
+    }
+    const allowedWithOwners = [...new Set([...normalizedConfig.allow, ...policyIds])];
+    const method = params.method?.trim().toLowerCase();
+    const startable = resolveManifestDeclaredProviderAuthChoices({
+      config: {
+        ...params.config,
+        plugins: { ...params.config.plugins, allow: allowedWithOwners },
+      },
+      workspaceDir: params.workspaceDir,
+      includeUntrustedWorkspacePlugins: false,
+      includeWorkspacePlugins: false,
+    }).some(
+      (choice) =>
+        normalizeProviderId(choice.providerId) === normalized &&
+        isProviderCliLoginChoiceStartable(choice) &&
+        (!method || matchesProviderLoginMethod(choice, method)),
+    );
+    if (!startable) {
+      return undefined;
+    }
+    const entries = policyIds.map((id) => `"${id}"`).join(", ");
     return `Provider "${params.provider}" is installed but blocked by \`plugins.allow\`. Add ${entries} to \`plugins.allow\` to enable sign-in.`;
   } catch {
     return undefined;

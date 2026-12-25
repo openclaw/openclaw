@@ -66,6 +66,7 @@ export async function readGatewayLoginParams(
           provider,
           config: snapshot.runtimeConfig,
           workspaceDir: "",
+          method,
         })
       : undefined;
     throw new Error(

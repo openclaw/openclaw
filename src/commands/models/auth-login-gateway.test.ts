@@ -131,6 +131,7 @@ it("names the allowlist blocker when gateway preflight finds no declared choice"
     provider: "github-copilot",
     config: expect.any(Object),
     workspaceDir: "",
+    method: "device",
   });
 });
 

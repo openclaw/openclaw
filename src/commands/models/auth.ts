@@ -644,6 +644,7 @@ async function runModelsAuthLoginFlow(
           provider: requestedProviderId,
           config: context.config,
           workspaceDir: context.workspaceDir,
+          method: opts.method,
         })
       : undefined;
     throw new Error(

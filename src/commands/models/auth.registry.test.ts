@@ -91,7 +91,15 @@ it("names the allowlist blocker instead of saying no provider plugins are instal
   fs.mkdirSync(pluginDir);
   writeFixtureJsonSync(path.join(pluginDir, "openclaw.plugin.json"), {
     id: "allowlist-fixture",
-    providers: ["fixture-provider"],
+    providers: ["fixture-provider", "credential-only-provider"],
+    providerAuthChoices: [
+      {
+        provider: "fixture-provider",
+        method: "synthetic",
+        choiceId: "fixture-provider-synthetic",
+        appGuidedAuth: "oauth",
+      },
+    ],
     configSchema: { type: "object" },
   });
   fs.writeFileSync(
@@ -132,4 +140,20 @@ it("names the allowlist blocker instead of saying no provider plugins are instal
       prompter: createWizardPrompter({}),
     }),
   ).rejects.toThrow(/installed but blocked by `plugins\.allow`.*"allowlist-fixture"/);
+
+  await expect(
+    runModelsAuthLoginFlowCore({
+      provider: "credential-only-provider",
+      agent: "main",
+      config: {
+        agents: { entries: { main: { workspace: root } } },
+        plugins: {
+          allow: ["some-other-plugin"],
+          load: { paths: [pluginDir] },
+        },
+      },
+      runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() },
+      prompter: createWizardPrompter({}),
+    }),
+  ).rejects.not.toThrow(/installed but blocked by `plugins\.allow`/);
 });
