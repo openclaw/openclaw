@@ -1,12 +1,14 @@
+import { hasMutableModelPayloadHook } from "@openclaw/ai/internal/model-request-body";
 import { isToolChoiceCacheNeutral, resolveCompactionThreshold } from "@openclaw/ai/internal/shared";
 import { resolveCompletionTokenReservation } from "@openclaw/ai/transports";
 import { hasRuntimeContextMarker, type Context, type Model } from "@openclaw/llm-core";
-import { estimateStringTokenPressure } from "@openclaw/normalization-core/cjk-chars";
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
 import { captureSessionModelContextView } from "../../../config/sessions/session-model-context-view.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../../config/sessions/transcript-write-context-store.js";
 import type { ContextEngine } from "../../../context-engine/types.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
+import { getGlobalHookRunner } from "../../../plugins/hook-runner-global.js";
+import type { ProviderPlugin } from "../../../plugins/provider-plugin.types.js";
 import { CONTEXT_OVERFLOW_ERROR_MESSAGE } from "../../../shared/assistant-error-format.js";
 import {
   deferBoundaryMaintenanceOnce,
@@ -30,8 +32,17 @@ import {
   agentSessionRecoverPreparedCompaction,
 } from "../../sessions/agent-session-types.js";
 import type { AgentSession } from "../../sessions/agent-session.js";
-import { SAFETY_MARGIN } from "../../sessions/context-token-pressure.js";
-import type { FixedRequestTokenPressure } from "../../sessions/context-token-pressure.js";
+import type { CompactionTransportBudget } from "../../sessions/compaction/preparation.types.js";
+import {
+  readCompactionOutputLimit,
+  requiredReplyTokens,
+} from "../../sessions/compaction/request-budget.js";
+import {
+  SAFETY_MARGIN,
+  createFreshLlmBoundaryTokenEstimator,
+  estimateVariableRequestTokens,
+  type FixedRequestTokenPressure,
+} from "../../sessions/context-token-pressure.js";
 import {
   sessionManagerReadTranscriptBranch,
   sessionManagerReadTranscriptEntry,
@@ -47,8 +58,10 @@ import {
   estimateToolSchemaTokenPressure,
   resolveProjectedRequestPressure,
   shouldPreemptivelyCompactBeforePrompt,
+  type LlmBoundaryTokenPressure,
 } from "./preemptive-compaction.js";
 import { RequestBoundaryCompactedSignal } from "./request-boundary-signal.js";
+import { resolveEmbeddedSessionContextLimits } from "./session-context-limits.js";
 
 export function createEngineRequestedCompactionBoundary(params: {
   session: AgentSession;
@@ -65,6 +78,7 @@ export function createEngineRequestedCompactionBoundary(params: {
     _options?: unknown,
     requestAnchor?: MeasuredRequestContext,
     fixedTokenPressure?: FixedRequestTokenPressure,
+    projectedPressure?: LlmBoundaryTokenPressure,
   ): Promise<void> => {
     if (
       params.compactionRequested() &&
@@ -77,12 +91,14 @@ export function createEngineRequestedCompactionBoundary(params: {
       params.onRequested();
       throw new RequestBoundaryCompactedSignal();
     }
-    const { estimatedPromptTokens } = estimateProjectedRequestTokenPressure({
-      context,
-      model,
-      previousRequest: requestAnchor,
-      fixedTokenPressure,
-    });
+    const { estimatedPromptTokens } =
+      projectedPressure ??
+      estimateProjectedRequestTokenPressure({
+        context,
+        model,
+        previousRequest: requestAnchor,
+        fixedTokenPressure,
+      });
     const window = model.contextWindow ?? params.contextTokenBudget;
     if (estimatedPromptTokens > window) {
       throw new Error(
@@ -103,6 +119,7 @@ export function createRequestBoundaryCompaction(params: {
     onRequested: () => void;
   };
   maxOutputTokens?: number;
+  resolveOutputTokens?: ProviderPlugin["resolveRequestOutputTokens"];
   runId?: string;
   isToolBoundarySafe?: () => boolean;
   /**
@@ -136,6 +153,7 @@ export function createRequestBoundaryCompaction(params: {
   options: Parameters<StreamFn>[2],
   requestAnchor?: MeasuredRequestContext,
   fixedTokenPressure?: FixedRequestTokenPressure,
+  projectedPressure?: LlmBoundaryTokenPressure,
   assembledView?: ReturnType<typeof captureSessionModelContextView>,
 ) => Promise<void> {
   let failed = false;
@@ -149,15 +167,27 @@ export function createRequestBoundaryCompaction(params: {
     options,
     requestAnchor,
     fixedTokenPressure,
+    projectedPressure,
     assembledView,
   ) => {
     if (engineBoundary && params.engineRequest?.owner.info.ownsCompaction) {
-      return engineBoundary(streamFn, model, context, options, requestAnchor, fixedTokenPressure);
+      return engineBoundary(
+        streamFn,
+        model,
+        context,
+        options,
+        requestAnchor,
+        fixedTokenPressure,
+        projectedPressure,
+      );
     }
     if (params.session.isCompacting) {
       return undefined;
     }
     const requestOptions = { ...options, authProfileId: params.authProfileId };
+    const historyGuard = params.session.sessionManager.getHistoryGuardPressure(
+      resolveEmbeddedSessionContextLimits({ contextTokenBudget: params.contextTokenBudget }),
+    );
     const assertActive = () => {
       requestOptions.signal?.throwIfAborted();
       params.assertActive();
@@ -173,6 +203,7 @@ export function createRequestBoundaryCompaction(params: {
       ...budget,
       context,
       previousRequest: requestAnchor,
+      projectedPressure,
     });
     const priceTextReplay =
       !requestAnchor &&
@@ -257,8 +288,9 @@ export function createRequestBoundaryCompaction(params: {
     };
     const compact = async (
       summary: WarmCheckpointSummary | undefined,
-      idle?: PromptCacheIdleCompaction,
+      source: { precomputed?: PromptCacheIdleCompaction; transport?: CompactionTransportBudget },
     ): Promise<Error | undefined> => {
+      const idle = source.precomputed;
       let compactionError: Error | undefined;
       if (params.hookContext) {
         const { runCompactionHooks } = await import("../compaction-hooks.js");
@@ -277,10 +309,20 @@ export function createRequestBoundaryCompaction(params: {
       const compacted = await params.session[agentSessionRunWarmCompaction](summary, {
         timeoutMs: params.timeoutMs,
         hooksHandled: Boolean(params.hookContext),
+        ...(historyGuard.shouldCompact && !idle
+          ? {
+              reason: "history_guard" as const,
+              historyGuardLimits: params.session.sessionManager.getHistoryGuardLimits(
+                resolveEmbeddedSessionContextLimits({
+                  contextTokenBudget: params.contextTokenBudget,
+                }),
+              ),
+            }
+          : {}),
         onError: (error) => {
           compactionError = error instanceof Error ? error : new Error(formatErrorMessage(error));
         },
-        ...(idle ? { precomputed: idle } : {}),
+        ...source,
       });
       assertActive();
       if (!compacted) {
@@ -365,10 +407,11 @@ export function createRequestBoundaryCompaction(params: {
       }
       const otherModel = model.provider !== idle.route.provider || model.id !== idle.route.model;
       const disabled = isIdleSummaryDisabled(params.postCompaction?.config);
+      // The summary is plain text: any auth profile on the same model can apply it.
       const ineligible =
         otherModel ||
-        params.authProfileId !== idle.route.authProfileId ||
         disabled ||
+        historyGuard.shouldCompact ||
         params.isToolBoundarySafe?.() !== true;
       if (!ineligible && Date.now() > idle.expiresAt && !idle.applicationAttempted) {
         await readSourceAndCheckRequest();
@@ -385,18 +428,69 @@ export function createRequestBoundaryCompaction(params: {
         assertActive();
         if (!readable) {
           discard();
-          log.debug(
-            `Discarded the idle summary for ${sessionKey}: ${stale ? "the history or route changed" : "the cache is still warm"}`,
-          );
+          const reason = historyGuard.shouldCompact
+            ? "history guard requires compaction"
+            : stale
+              ? "the history or route changed"
+              : "the cache is still warm";
+          log.debug(`Discarded the idle summary for ${sessionKey}: ${reason}`);
         }
       } else if (promptCacheKeepWarmState.held.get(idleKey, manager.getSessionTarget()) === idle) {
         idle.applicationAttempted = true;
-        await compact(undefined, idle);
+        await compact(undefined, { precomputed: idle });
         await reconcile();
       }
     }
-    if (conservativeInputTokens < softTriggerTokens) {
+    const limit = await params.resolveOutputTokens?.(model, {
+      maxTokens: options?.maxTokens ?? params.maxOutputTokens,
+      reasoning: options?.reasoning,
+      thinkingBudgets: options?.thinkingBudgets,
+      hasTools: Boolean(context.tools?.length),
+      responseFormat: options?.responseFormat,
+    });
+    assertActive();
+    const transport = readCompactionOutputLimit(limit);
+    const {
+      contextWindow,
+      replyTokens: transportOutputTokens,
+      omitsResponseFormat,
+      additionalInputTokens,
+    } = transport;
+    const window = Math.min(
+      model.contextWindow ?? params.contextTokenBudget,
+      contextWindow ?? Number.POSITIVE_INFINITY,
+    );
+    // Provider usage covers the fixed input, including hosted tools. Only an
+    // estimate from local messages still needs their declaration added here.
+    const unmeasuredInput =
+      outgoing.pressureSource === "provider_context_usage" ? 0 : additionalInputTokens;
+    const promptTokens = outgoing.estimatedPromptTokens + unmeasuredInput;
+    const overWindow = promptTokens > window;
+    if (!historyGuard.shouldCompact && !overWindow && conservativeInputTokens < softTriggerTokens) {
       return undefined;
+    }
+    const afterToolResult =
+      context.messages.findLast((message) => !hasRuntimeContextMarker(message))?.role ===
+      "toolResult";
+    // A hook can replace the cap before transmission. Do not reject a possible
+    // retry or assume a proxy will clamp the resulting, unverified request.
+    const summaryOutputMutable = getGlobalHookRunner()?.hasHooks("before_model_request");
+    const mutable = hasMutableModelPayloadHook(options?.onPayload) || summaryOutputMutable;
+    if (
+      !historyGuard.shouldCompact &&
+      !afterToolResult &&
+      !requestAnchor &&
+      transportOutputTokens !== undefined &&
+      (!options?.responseFormat || omitsResponseFormat) &&
+      !mutable &&
+      createFreshLlmBoundaryTokenEstimator({ ...context, fixedTokenPressure })({
+        messages: [],
+        prompt: "",
+      }) >= softTriggerTokens
+    ) {
+      if (promptTokens + transportOutputTokens <= Math.min(contextTokens, window)) {
+        return undefined;
+      }
     }
     const maxOutputTokens = resolveCompletionTokenReservation(
       model,
@@ -406,23 +500,31 @@ export function createRequestBoundaryCompaction(params: {
       options?.reasoning,
     );
     if (
+      !historyGuard.shouldCompact &&
       !failed &&
-      context.messages.findLast((message) => !hasRuntimeContextMarker(message))?.role ===
-        "toolResult" &&
+      !overWindow &&
+      afterToolResult &&
       params.session.agent.state.pendingToolCalls.size === 0 &&
       params.isToolBoundarySafe?.() === true &&
       maxOutputTokens > 0 &&
-      conservativeInputTokens + maxOutputTokens <= contextTokens &&
+      conservativeInputTokens + unmeasuredInput + maxOutputTokens <=
+        Math.min(contextTokens, window) &&
       deferBoundaryMaintenanceOnce(params.runId)
     ) {
       return undefined;
     }
-    const overWindow =
-      outgoing.estimatedPromptTokens > (model.contextWindow ?? params.contextTokenBudget);
     if (params.session.agent.state.pendingToolCalls.size > 0) {
       return undefined;
     }
     const continueWithoutCompaction = (compactionError?: Error) => {
+      if (historyGuard.shouldCompact) {
+        throw (
+          compactionError ??
+          new Error(
+            "History maintenance could not summarize the conversation before its history limit. Saved history has not been deleted; retry to continue.",
+          )
+        );
+      }
       if (overWindow) {
         if (compactionError !== undefined) {
           throw compactionError;
@@ -451,15 +553,26 @@ export function createRequestBoundaryCompaction(params: {
     const summaryOptions = isToolChoiceCacheNeutral(model.api)
       ? { ...requestOptions, toolChoice: "none" as const }
       : requestOptions;
+    const summaryOutputTokens = mutable
+      ? maxOutputTokens
+      : transport.outputClamp
+        ? (requiredReplyTokens(window, transport) ?? maxOutputTokens)
+        : Math.max(maxOutputTokens, transportOutputTokens ?? 0);
     const compactionError = await compact(
-      overWindow || params.projectedHistory
+      historyGuard.shouldCompact || overWindow || params.projectedHistory
         ? undefined
         : async (instructions, signal, onProgress) => {
+            const instruction = {
+              role: "user",
+              content: [{ type: "text", text: instructions }],
+              timestamp: Date.now(),
+              cacheCheckpoint: false,
+            } satisfies Context["messages"][number];
             if (
-              outgoing.estimatedPromptTokens +
-                Math.ceil(estimateStringTokenPressure(instructions) * SAFETY_MARGIN) +
-                maxOutputTokens >
-              (model.contextWindow ?? params.contextTokenBudget)
+              promptTokens +
+                estimateVariableRequestTokens([instruction], "") +
+                summaryOutputTokens >
+              window
             ) {
               throw new Error("the request, instruction and output exceed the context window");
             }
@@ -468,15 +581,7 @@ export function createRequestBoundaryCompaction(params: {
                 model,
                 {
                   ...context,
-                  messages: [
-                    ...context.messages,
-                    {
-                      role: "user",
-                      content: [{ type: "text", text: instructions }],
-                      timestamp: Date.now(),
-                      cacheCheckpoint: false,
-                    },
-                  ],
+                  messages: [...context.messages, instruction],
                 },
                 {
                   ...summaryOptions,
@@ -492,9 +597,28 @@ export function createRequestBoundaryCompaction(params: {
             recordSessionModelUsage(params.session.sessionManager, response.usage);
             return response;
           },
+      {
+        transport:
+          contextWindow === undefined &&
+          transportOutputTokens === undefined &&
+          !additionalInputTokens
+            ? undefined
+            : {
+                contextWindow: window,
+                replyTokens: mutable ? undefined : transportOutputTokens,
+                outputClamp: transport.outputClamp,
+                additionalInputTokens,
+                summaryOutputMutable,
+                resolveOutputTokens: params.resolveOutputTokens,
+              },
+      },
     );
     failed = true;
-    log.warn("Request-boundary compaction committed nothing; continuing without it");
+    log.warn(
+      historyGuard.shouldCompact
+        ? "Request-boundary compaction committed nothing; stopping before the history limit"
+        : "Request-boundary compaction committed nothing; continuing without it",
+    );
     return continueWithoutCompaction(compactionError);
   };
 }

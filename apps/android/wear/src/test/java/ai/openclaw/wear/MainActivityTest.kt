@@ -1,9 +1,12 @@
 package ai.openclaw.wear
 
 import ai.openclaw.wear.shared.WearProxyCapability
+import ai.openclaw.wear.shared.WearRealtimeTalkCodec
 import ai.openclaw.wear.shared.WearRealtimeTalkEntry
 import ai.openclaw.wear.shared.WearRealtimeTalkRole
 import ai.openclaw.wear.shared.WearRealtimeTalkSnapshot
+import ai.openclaw.wear.shared.WearRealtimeTalkStatus
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
@@ -56,6 +59,63 @@ class MainActivityTest {
         newTurnId,
       ),
     )
+  }
+
+  @Test
+  fun locallyClosedPartialTextDoesNotStartThinking() {
+    val streaming = realtimeSnapshot(entryStreaming = true)
+    val completed = realtimeSnapshot(entryStreaming = false)
+    for (status in listOf(WearRealtimeTalkStatus.LISTENING, WearRealtimeTalkStatus.SPEAKING)) {
+      val closed =
+        completed.copy(
+          realtimeTalk =
+            completed.realtimeTalk.copy(
+              listening = status == WearRealtimeTalkStatus.LISTENING,
+              speaking = status == WearRealtimeTalkStatus.SPEAKING,
+              status = status,
+              conversation = streaming.realtimeTalk.conversation.map { it.copy(streaming = false) },
+            ),
+        )
+      assertNull(nextRealtimeThinkingTurnId(streaming, closed, currentTurnId = null))
+      assertEquals("prior", nextRealtimeThinkingTurnId(streaming, closed, currentTurnId = "prior"))
+    }
+    val spokenFinal =
+      completed.copy(
+        realtimeTalk = completed.realtimeTalk.copy(speaking = true, status = WearRealtimeTalkStatus.SPEAKING),
+      )
+    assertEquals("user-1", nextRealtimeThinkingTurnId(streaming, spokenFinal, currentTurnId = null))
+  }
+
+  @Test
+  fun skippedDraftUpdatesDoNotTurnAnInterruptionIntoAQuestion() {
+    val partial = realtimeSnapshot(entryStreaming = true)
+    val unseen = partial.copy(realtimeTalk = partial.realtimeTalk.copy(conversation = emptyList()))
+    val draft =
+      partial.realtimeTalk.conversation
+        .single()
+        .copy(text = "Hello again", textRevision = 2)
+    val interrupted = partial.realtimeTalk.copy(conversation = listOf(draft.copy(streaming = false)))
+    val closed = partial.copy(realtimeTalk = WearRealtimeTalkCodec.decode(WearRealtimeTalkCodec.encode(interrupted)))
+    val completed = realtimeSnapshot(entryStreaming = false)
+    for (previous in listOf(partial, unseen)) {
+      assertNull(nextRealtimeThinkingTurnId(previous, closed, currentTurnId = null))
+      assertEquals("user-1", nextRealtimeThinkingTurnId(previous, completed, currentTurnId = null))
+    }
+  }
+
+  @Test
+  fun olderPhoneFramesStillDistinguishDraftsFromFinalQuestions() {
+    val active = realtimeSnapshot(entryStreaming = true)
+    val empty = active.copy(realtimeTalk = active.realtimeTalk.copy(conversation = emptyList()))
+
+    fun fromPhone(streaming: Boolean): WearConversationSnapshot {
+      val frame = """{"active":true,"conversation":[{"id":"q","role":"USER","text":"Hello","streaming":$streaming}]}"""
+      return active.copy(realtimeTalk = WearRealtimeTalkCodec.decode(Json.parseToJsonElement(frame)))
+    }
+
+    val draft = fromPhone(true)
+    assertNull(nextRealtimeThinkingTurnId(empty, draft, currentTurnId = null))
+    assertEquals("q", nextRealtimeThinkingTurnId(draft, fromPhone(false), currentTurnId = null))
   }
 
   @Test
@@ -475,6 +535,7 @@ class MainActivityTest {
                 role = WearRealtimeTalkRole.USER,
                 text = "Hello",
                 streaming = entryStreaming,
+                textRevision = if (entryStreaming) 1 else 2,
               ),
             ),
         ),

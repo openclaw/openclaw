@@ -744,6 +744,51 @@ describe("runCliAgent spawn path", () => {
     }
   });
 
+  it("emits current query usage on a process error after an interim result", async () => {
+    const runId = "run-claude-partial-error";
+    const diagnostics = captureModelCallDiagnostics(runId);
+    const frames = [
+      {
+        type: "result",
+        result: "accepted",
+        openclaw_interim_result: true,
+        usage: { input_tokens: 10, output_tokens: 2 },
+      },
+      {
+        type: "assistant",
+        message: {
+          id: "later",
+          role: "assistant",
+          model: "claude",
+          stop_reason: "end_turn",
+          content: [],
+          usage: { input_tokens: 8, output_tokens: 1 },
+        },
+      },
+    ];
+    supervisorSpawnMock.mockImplementationOnce(async (args) => {
+      args.onStdout?.(frames.map((frame) => JSON.stringify(frame)).join("\n") + "\n");
+      return {
+        ...createManagedRun(createSuccessfulProcessExit()),
+        wait: async () => {
+          throw new Error("fixture process failure");
+        },
+      };
+    });
+    try {
+      await expect(executePreparedCliRun(buildPreparedCliRunContext({ runId }))).rejects.toThrow(
+        "fixture process failure",
+      );
+      await waitForDiagnosticEventsDrained();
+      expectModelCallTypes(diagnostics, ["model.call.started", "model.call.error"]);
+      expect(diagnostics.events[1]?.event).toMatchObject({
+        usage: { input: 18, output: 3, total: 21, usageReport: { state: "unavailable" } },
+      });
+    } finally {
+      diagnostics.stop();
+    }
+  });
+
   it("emits one Claude model-call error for parse failure", async () => {
     const runId = "run-claude-model-call-parse-error";
     mockSuccessfulCliRun(`${JSON.stringify({ type: "system", subtype: "unexpected" })}\n`);
@@ -1044,54 +1089,6 @@ describe("runCliAgent spawn path", () => {
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
-  });
-
-  it.for([
-    {
-      name: "injects skill env overrides into CLI child env and restores host env",
-      compact: false,
-      expectedChildKey: "skill-secret",
-    },
-    {
-      name: "does not inject skill env overrides into control operations",
-      compact: true,
-      expectedChildKey: undefined,
-    },
-  ])("$name", async ({ compact, expectedChildKey }, { onTestFinished }) => {
-    vi.stubEnv("CLI_SKILL_API_KEY", undefined);
-    onTestFinished(() => void vi.unstubAllEnvs());
-    supervisorSpawnMock.mockImplementationOnce(async (...args: unknown[]) => {
-      const input = (args[0] ?? {}) as { env?: Record<string, string> };
-      expect(input.env?.CLI_SKILL_API_KEY).toBe(expectedChildKey);
-      return createManagedRun({
-        ...createSuccessfulProcessExit(),
-        stdout: CLAUDE_OK_JSONL,
-      });
-    });
-
-    const context = buildPreparedCliRunContext({
-      config: {
-        skills: {
-          entries: {
-            envskill: { apiKey: "skill-secret" }, // pragma: allowlist secret
-          },
-        },
-      },
-      skillsSnapshot: {
-        prompt: "",
-        skills: [{ name: "envskill", primaryEnv: "CLI_SKILL_API_KEY" }],
-      },
-    });
-    if (compact) {
-      context.params.controlOperation = "compact";
-      context.backendResolved.manualCompaction = {
-        input: "arg",
-        buildPrompt: () => "/compact",
-        validateOutput: () => ({ ok: true }),
-      };
-    }
-    await executePreparedCliRun(context);
-    expect(process.env.CLI_SKILL_API_KEY).toBeUndefined();
   });
 
   it.for(["compact", "ordinary", "revoked"] as const)(

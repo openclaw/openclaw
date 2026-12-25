@@ -1,3 +1,4 @@
+import { holdUserInterruption } from "../../packages/agent-core/src/tool-interruption.js";
 import { resolveExecCommandHighlighting } from "../config/exec-command-highlighting.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ExecMode } from "../infra/exec-approvals-core.js";
@@ -15,7 +16,7 @@ import { bindAgentToolAvailability } from "./agent-tool-availability.js";
 import { describeExecTool } from "./bash-tools.descriptions.js";
 import { shellExecRepeatIdentity } from "./bash-tools.exec-repeat.js";
 import { canInterruptExec } from "./bash-tools.exec-target.js";
-import type { ExecToolDefaults } from "./bash-tools.exec-types.js";
+import type { RunnerExecToolDefaults } from "./bash-tools.exec-types.js";
 import {
   createExecCompletionSchema,
   createExecSchema,
@@ -38,7 +39,7 @@ type LazyExecToolPresentation = Partial<
 >;
 
 export function createLazyExecTool(
-  defaults?: ExecToolDefaults,
+  defaults?: RunnerExecToolDefaults,
   presentation?: LazyExecToolPresentation,
 ): AnyAgentTool {
   const installationTarget = getInstallationTarget();
@@ -95,13 +96,20 @@ export function createLazyExecTool(
         (await loadTool()).prepareBeforeToolCallParams?.(...args) ?? args[0],
       finalizeBeforeToolCallParams: (params, preparedParams) =>
         loadedTool?.finalizeBeforeToolCallParams?.(params, preparedParams) ?? params,
-      execute: async (toolCallId, params, signal, onUpdate) =>
-        (await loadTool()).execute(
-          toolCallId,
-          params as Parameters<LoadedExecTool["execute"]>[1],
-          signal,
-          onUpdate,
-        ),
+      execute: async (toolCallId, params, signal, onUpdate) => {
+        const releaseUserInterruption = holdUserInterruption();
+        try {
+          const tool = await loadTool();
+          return tool.execute(
+            toolCallId,
+            params as Parameters<LoadedExecTool["execute"]>[1],
+            signal,
+            onUpdate,
+          );
+        } finally {
+          releaseUserInterruption();
+        }
+      },
     } as AnyAgentTool,
     {
       prepareBeforeNormalization: true,

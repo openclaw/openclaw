@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/helpers/promise.js";
 import { publishSystemEventStoreResolver } from "../../../infra/system-event-ownership.js";
+import type { SessionControllerInput } from "../../../sessions/session-controller.contracts.js";
+import { retireSessionControllerInput } from "../../../sessions/session-controller.mailbox-source.js";
 import { settleRequesterTurnAfterSessionSpawns } from "../registry/subagent-registry-requester-yield.js";
 import {
   createRequesterInitialTransferFixture,
@@ -366,4 +368,72 @@ it("keeps source admission current when an admitted settle continuation replaces
   expect(allowedAfterAdoption).toBe(true);
   expect(allowedAfterSupersedingPause).toBe(false);
   expect(woken).toBe(true);
+});
+
+it("releases requester currentness guards immediately on already-adopted retries and unadopted queued exits", async () => {
+  let activeRetained = 0;
+  vi.mocked(deliveryRuntime.captureRequesterSessionEntryCurrent).mockImplementation(async () => {
+    activeRetained++;
+    let released = false;
+    return {
+      readCurrent: () => ({ sessionId: "sess-main" }),
+      release() {
+        if (!released) {
+          released = true;
+          activeRetained--;
+        }
+      },
+    };
+  });
+
+  const child = makeSettledChild({
+    delivery: { status: "pending" },
+    completion: { required: true, resultText: "queued child result" },
+  });
+  registryRuntimeMock.listSubagentRunsForRequester.mockReturnValue([child]);
+
+  let adoptedInput: SessionControllerInput | undefined;
+  deliverSpy.mockImplementationOnce(async (params) => {
+    const input = params.controllerInput as SessionControllerInput | undefined;
+    if (input) {
+      input.custody.rpcAdopted = true;
+      adoptedInput = input;
+    }
+    return { delivered: false, path: "queued", reason: "requester_turn_pending" };
+  });
+
+  let unadoptedInput: SessionControllerInput | undefined;
+  try {
+    expect(await maybeWakeRequesterAfterAllChildrenSettled(wakeParams())).toBe(false);
+    const retainedAfterInitial = activeRetained;
+    expect(retainedAfterInitial).toBeGreaterThan(0);
+
+    for (let i = 0; i < 3; i++) {
+      expect(await maybeWakeRequesterAfterAllChildrenSettled(wakeParams())).toBe(false);
+    }
+    expect(activeRetained).toBe(retainedAfterInitial);
+    expect(deliverSpy).toHaveBeenCalledOnce();
+
+    expect(adoptedInput).toBeDefined();
+    retireSessionControllerInput(adoptedInput!);
+    await Promise.resolve();
+    expect(activeRetained).toBe(0);
+
+    deliverSpy.mockImplementationOnce(async (params) => {
+      unadoptedInput = params.controllerInput as SessionControllerInput | undefined;
+      return { delivered: false, path: "queued", reason: "requester_turn_pending" };
+    });
+    expect(await maybeWakeRequesterAfterAllChildrenSettled(wakeParams())).toBe(false);
+    expect(deliverSpy).toHaveBeenCalledTimes(2);
+    expect(unadoptedInput).toBeDefined();
+    expect(unadoptedInput?.custody.rpcAdopted).toBeFalsy();
+    expect(activeRetained).toBe(0);
+  } finally {
+    if (adoptedInput) {
+      retireSessionControllerInput(adoptedInput);
+    }
+    if (unadoptedInput) {
+      retireSessionControllerInput(unadoptedInput);
+    }
+  }
 });

@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { accessSync, constants } from "node:fs";
 import { isSupported as isSystemdSupported } from "@openclaw/proc-safe/systemd";
 import { resolveOpenClawCliInvocation } from "../../cli-invocation.mjs";
 import { scheduleDetachedLaunchdRestartHandoff } from "../daemon/launchd-restart-handoff.js";
@@ -127,7 +128,9 @@ export function registerGatewayRuntimeRecovery(params: {
       : true;
   const previousShutdown =
     params.ownsProcessLifecycle && decision.mode === "supervised"
-      ? Promise.resolve().then(() => readGatewayLastShutdownAsync())
+      ? Promise.resolve().then(() =>
+          readGatewayLastShutdownAsync(undefined, { plannedRestartOnly: true }),
+        )
       : Promise.resolve(undefined);
   const history = previousShutdown.then(
     (shutdown) => ({ shutdown }),
@@ -316,13 +319,18 @@ export function respawnGatewayProcessForUpdate(
   try {
     const env = opts.env ? { ...process.env, ...opts.env } : process.env;
     const [entryArg, ...entryArgs] = process.argv.slice(1);
-    const invocation = resolveOpenClawCliInvocation({
-      entryPath: entryArg ? rewritePnpmVersionedOpenClawEntryPath(entryArg) : undefined,
-      args: entryArgs,
-    });
+    const entryPath = entryArg ? rewritePnpmVersionedOpenClawEntryPath(entryArg) : undefined;
+    const invocation = resolveOpenClawCliInvocation({ entryPath, args: entryArgs });
     assertGatewayRespawnOutsideMaintenance(env);
     if (decision.mode === "supervised" && decision.supervisor === "launcher") {
       return { mode: "supervised", exitCode: 0 };
+    }
+    if (process.platform !== "win32" && process.execve) {
+      accessSync(invocation.command, constants.X_OK);
+      if (entryPath) {
+        accessSync(entryPath, constants.R_OK);
+      }
+      process.execve(invocation.command, [invocation.command, ...invocation.args], env);
     }
     const child = spawn(invocation.command, invocation.args, {
       env,

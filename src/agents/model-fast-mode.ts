@@ -1,16 +1,22 @@
 import { supportsNativeOpenAIResponsesEndpoint } from "@openclaw/ai/internal/openai-responses-payload-policy";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { Model } from "../llm/types.js";
 import type { ProviderFastModePolicyContext } from "../plugin-sdk/provider-model-types.js";
 import { getPluginMetadataSnapshotCache, withPluginCache } from "../plugins/plugin-cache.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { resolveProviderPolicySurface } from "../plugins/provider-public-artifacts.js";
 import { matchesProviderPluginRef } from "../plugins/provider-registry-shared.js";
 import type { PluginRegistry } from "../plugins/registry.js";
+import type { UltrafastFallback } from "../shared/fast-mode.js";
 import type { ModelAuthAvailabilityEvaluation } from "./model-auth-availability.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import { resolveModelExtraParamSources } from "./model-extra-params.js";
-import { resolveProviderFastModeRequestCapabilities } from "./provider-attribution.js";
+import {
+  resolveProviderFastModeRequestCapabilities,
+  resolveProviderRequestCapabilities,
+} from "./provider-attribution.js";
+import { getModelProviderRequestRouteFacts } from "./provider-request-config.js";
 
 export function createModelSpeedPolicyResolver(params: {
   cfg: OpenClawConfig;
@@ -142,4 +148,62 @@ export function createModelSpeedPolicyResolver(params: {
     prepared.set(entry, variants);
     return policy;
   };
+}
+
+export function buildModelSpeedPolicyContext(params: {
+  provider: string;
+  model: Model;
+  runtimeId: string;
+  params: Record<string, unknown>;
+}): ProviderFastModePolicyContext {
+  const { provider, model } = params;
+  return {
+    provider,
+    modelId: model.id,
+    api: model.api,
+    baseUrl: model.baseUrl,
+    runtimeId: params.runtimeId,
+    params: params.params,
+    requestCapabilities:
+      getModelProviderRequestRouteFacts(model)?.capabilities ??
+      resolveProviderRequestCapabilities({
+        provider,
+        modelId: model.id,
+        api: model.api,
+        baseUrl: model.baseUrl,
+      }),
+  };
+}
+
+export function resolveUltrafastFallback(params: {
+  config?: OpenClawConfig;
+  model: Model;
+  runtimeId: string;
+  params: Record<string, unknown>;
+  authMode?: string;
+}): UltrafastFallback | undefined {
+  const { model } = params;
+  if ((params.params.serviceTier ?? params.params.service_tier) !== undefined) {
+    return undefined;
+  }
+  const policy = resolveProviderPolicySurface(model.provider, { config: params.config });
+  if (!policy?.resolveServiceTiers) {
+    return undefined;
+  }
+  const context: ProviderFastModePolicyContext = {
+    ...buildModelSpeedPolicyContext({ ...params, provider: model.provider }),
+    authMode: params.authMode,
+    modelParams: model.params,
+    supportedServiceTiers:
+      model.compat && "supportedServiceTiers" in model.compat
+        ? model.compat.supportedServiceTiers
+        : undefined,
+  };
+  const tiers = policy.resolveServiceTiers(context);
+  if (!tiers || tiers.includes("ultrafast")) {
+    return undefined;
+  }
+  return tiers.includes("priority") && policy.resolveFastModeSupport?.(context) !== false
+    ? "fast"
+    : "standard";
 }

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import { createOpenClawCodingToolsInternalAsync } from "../../agents/agent-tools.async.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
+import { createOpenClawOnlyToolConstructionPlan } from "../../agents/test-helpers/tool-construction-plan.js";
 import { AUTOMATIONS_TOOL_NAME } from "../../agents/tools/automations-tool-name.js";
 import {
   createAdmittedGatewayToolCallerIdentity,
@@ -35,6 +36,7 @@ import {
   bindGatewayContextResolver,
   withPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
+import { toolGrantNames } from "../../shared/tool-grant.js";
 import {
   linkUserChannelIdentity,
   unlinkUserChannelIdentity,
@@ -322,18 +324,12 @@ async function observeRun(
       operationalRunInstance: admitted.operationalRunInstance,
       workspaceDir: params.workspaceDir,
       cwd: params.cwd,
-      runtimeToolAllowlist: params.toolsAllow,
+      runtimeToolAllowlist: toolGrantNames(params.toolsAllow),
       scheduledToolPolicy: params.scheduledToolPolicy,
       trigger: params.trigger,
       jobId: params.jobId,
       senderIsOwner: params.senderIsOwner,
-      toolConstructionPlan: {
-        includeBaseCodingTools: false,
-        includeShellTools: false,
-        includeChannelTools: false,
-        includeOpenClawTools: true,
-        includePluginTools: false,
-      },
+      toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
     });
     const call = async (name: string, args: Record<string, unknown>) => {
       const tool = expectDefined(
@@ -486,7 +482,7 @@ const UNCAPPED_ROW = {
   "run client": expect.stringContaining('"actor":"system","profile":null,"runAuthority":false'),
 };
 const OWNER_REMOVED =
-  "I did not run this automation. The automation's human owner no longer exists. Ask an administrator to select a new owner on the Automations page before running it again.";
+  "OpenClaw did not run this automation. The automation's human owner no longer exists. Ask an administrator to select a new owner on the Automations page before running it again.";
 const admissionFailure = (cause: string) => `Error: ${cause}`;
 
 it.each(["main", "isolated"] as const)(
@@ -502,6 +498,7 @@ it.each(["main", "isolated"] as const)(
 it.each([
   { name: "configured owner", creator: "owner", roles: true },
   { name: "admin profile", creator: "admin", roles: true },
+  { name: "member without named roles", creator: "member", roles: false },
   { name: "no creator identity", creator: "none", roles: true },
   { name: "channel requester refused by admission", creator: "channel", roles: true },
 ] as const)("a $name job keeps its uncapped system calls", async ({ creator, roles }) => {
@@ -510,19 +507,6 @@ it.each([
   expect(row).toMatchObject({ status: "ok", enabled: true });
   expect(row.observed).toMatchObject(UNCAPPED_ROW);
 });
-
-it.each(["main", "isolated"] as const)(
-  "preserves a source-less member's %s job for authenticated reauthorization",
-  async (target) => {
-    const row = await (await prepareJob(target, "member", false))();
-    console.log(`ROLE_CEILING_ROW source-less ${target} ${JSON.stringify(row)}`);
-    expect(row).toMatchObject({ status: "error", enabled: true, observed: undefined });
-    const refusal =
-      "I did not run this automation. The automation’s original Gateway access wasn’t saved, so it can’t be checked. Open it on the Automations page and enable it again while signed in.";
-    expect(row.lastError).toBe(target === "main" ? admissionFailure(refusal) : refusal);
-    expect(row.history).toContain(refusal);
-  },
-);
 
 it("a legacy channel creator's job runs with the access that sender gets now", async () => {
   const run = await prepareJob("isolated", "channel", true, undefined, { sandbox: "required" });
@@ -571,11 +555,11 @@ it("a removed creator's occurrence keeps the preflight refusal and the job stays
 it.each([
   [
     "other-agent",
-    'I did not start a session for agent "main". Your role on this Gateway does not include this agent. Choose an allowed agent, or ask a Gateway admin to add it to your role.',
+    'OpenClaw did not start a session for agent "main". Your role on this Gateway does not include this agent. Choose an allowed agent, or ask a Gateway admin to add it to your role.',
   ],
   [
     "no-scopes",
-    "I did not start this request. Your role on this Gateway does not allow it. Ask a Gateway admin to do it, or to add the permission to your role.",
+    "OpenClaw did not start this request. Your role on this Gateway does not allow it. Ask a Gateway admin to do it, or to add the permission to your role.",
   ],
 ])("a creator changed to the %s role is refused at the next occurrence", async (role, cause) => {
   const run = await prepareJob("main", "member");
@@ -657,13 +641,7 @@ it("a member's interactive turn cannot read another person's session", async () 
               operationalRunInstance: run.operationalRunInstance,
               workspaceDir: stateDir,
               senderIsOwner: false,
-              toolConstructionPlan: {
-                includeBaseCodingTools: false,
-                includeShellTools: false,
-                includeChannelTools: false,
-                includeOpenClawTools: true,
-                includePluginTools: false,
-              },
+              toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
             });
             const invoke = async (name: string, args: Record<string, unknown>) => {
               const tool = expectDefined(

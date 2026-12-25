@@ -25,15 +25,6 @@ type StandaloneFileScope = {
   rootPath: string;
   rootRealPath?: string;
 } & ({ filePath: string; absolutePath?: string } | { absolutePath: string; filePath?: string });
-type StandaloneOperationArtifact = {
-  rootDir: string;
-  hasSource(source: string): boolean;
-  resolve(source: string, rejectHardlinks?: boolean): string;
-  prepareModule(filename: string): string[];
-  linkHost(hostRoot: string): void;
-  dispose(): void;
-  disposeAsync(): Promise<void>;
-};
 type StandaloneNativeRequire = {
   (parent: string, specifier: string): unknown;
   resolve(parent: string, ...args: Parameters<NodeJS.RequireResolve>): string;
@@ -75,11 +66,6 @@ declare global {
   var __openclawStandaloneDoctorHash: (filename: string) => string | undefined;
 
   var __openclawStandaloneLoadPluginModule: (target: string) => { moduleExport: unknown } | undefined;
-  var __openclawStandaloneCaptureOperationArtifact: (
-    capture: (rootDir: string, selected?: string | readonly string[]) => StandaloneOperationArtifact,
-    rootDir: string,
-    selected?: string | readonly string[],
-  ) => StandaloneOperationArtifact;
 }
 `;
 }

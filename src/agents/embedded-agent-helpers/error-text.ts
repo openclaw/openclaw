@@ -18,6 +18,7 @@ import {
   CONTEXT_OVERFLOW_ERROR_MESSAGE,
   extractErrorHttpStatus,
   extractLeadingHttpStatus,
+  formatGatewayCredentialError,
   formatProviderRefusalText,
   formatRawAssistantErrorForUi,
   formatRoleOrderingError,
@@ -26,10 +27,11 @@ import {
   isKnownTransportErrorCode,
   parseApiErrorInfo,
 } from "../../shared/assistant-error-format.js";
-import bundledProviderNames from "../../shared/provider-names.generated.js";
+import { refusedProviderRoutePresentation } from "../../shared/provider-run-failure-presentation.js";
+import { formatRunFailurePresentationText } from "../../shared/run-failure-notice.js";
 import {
   PROVIDER_SCHEMA_REJECTION_USER_TEXT,
-  classifySpecificProviderAccessFailure,
+  appendProviderErrorDetail,
   renderAssistantFormatFailureCopy,
   renderAssistantRequestFailureCopy,
   renderFormatErrorCopy,
@@ -47,6 +49,7 @@ import {
 } from "../failover/classify.js";
 import { isReasoningConstraintErrorMessage } from "../failover/context-overflow-tables.js";
 import { resolveExecutionApprovalFailureMessage } from "../failover/message-patterns.js";
+import { classifySpecificProviderAccessFailure } from "../failover/provider-access-failure.js";
 import type { PreparedProviderFailoverOwner } from "../failover/provider-patterns.js";
 import { TEMPORARY_AUTHORIZATION_COPY } from "../failover/temporary-authorization-copy.js";
 import {
@@ -74,7 +77,7 @@ const TOOL_REPEAT_LIMIT_FALLBACK =
 const sandboxToolPolicyAuditMessages = new WeakSet<AssistantHistoryMessage>();
 export const GENERIC_ASSISTANT_ERROR_TEXT = "LLM request failed.";
 export const SYNTHESIZED_TIMEOUT_ERROR_TEXT = "LLM request timed out.";
-const MODEL_NOT_FOUND_USER_TEXT =
+export const MODEL_NOT_FOUND_USER_TEXT =
   "This model was not found. Choose another model in the OpenClaw app.";
 const RUNTIME_FAILURE_COPY: Partial<
   Record<ReturnType<typeof classifyProviderRuntimeFailureKind>, string>
@@ -279,7 +282,7 @@ export function formatAssistantErrorText(
   }
 
   if (isGenericProviderInternalError(raw)) {
-    return formatRawAssistantErrorForUi(raw);
+    return formatRawAssistantErrorForUi(raw, msg.errorCode, msg.errorBody);
   }
 
   const transportCopy = formatTransportErrorCopy(
@@ -290,7 +293,7 @@ export function formatAssistantErrorText(
   }
 
   if (isProviderCompletedErrorFinishReasonMessage(raw)) {
-    return formatRawAssistantErrorForUi(raw);
+    return formatRawAssistantErrorForUi(raw, msg.errorCode, msg.errorBody);
   }
 
   if (isTimeoutErrorMessage(raw) && !(facts?.status !== undefined && facts.status >= 500)) {
@@ -308,7 +311,7 @@ export function formatAssistantErrorText(
   }
 
   if (isRawApiErrorPayload(raw) || isLikelyHttpErrorText(raw)) {
-    return formatRawAssistantErrorForUi(raw);
+    return formatRawAssistantErrorForUi(raw, msg.errorCode, msg.errorBody);
   }
 
   if (isStreamingJsonParseError(raw)) {
@@ -369,6 +372,12 @@ export function formatUserFacingAssistantError(
           : TOOL_REPEAT_LIMIT_FALLBACK,
     };
   }
+  // A structured refusal owns its public copy. Classifying or appending the provider's
+  // explanation can turn a terminal refusal into a misleading retry or capacity error.
+  const refusal = formatProviderRefusalText(msg);
+  if (refusal) {
+    return { text: refusal };
+  }
   const facts = classifyAssistantErrorFacts(msg, opts);
   const modelLoadCopy = renderModelLoadFailureCopy(
     msg,
@@ -382,16 +391,23 @@ export function formatUserFacingAssistantError(
   if (approvalMessage) {
     return { text: `⚠️ ${approvalMessage}` };
   }
-  const names: Readonly<Record<string, string>> = bundledProviderNames;
-  if (
-    !facts.storageFailure &&
-    isRefusedProviderRoute(facts.reason, facts.signal) &&
-    Object.hasOwn(names, msg.provider)
-  ) {
-    return { text: `${names[msg.provider]} isn’t responding. Check that it’s running.` };
+  if (!facts.storageFailure && isRefusedProviderRoute(facts.reason, facts.signal)) {
+    const refused = refusedProviderRoutePresentation(msg.provider);
+    if (refused) {
+      return { text: formatRunFailurePresentationText(refused) };
+    }
   }
   if (!facts.storageFailure && rawError === MODEL_REQUEST_POLICY_DENIED_TEXT) {
     return { text: MODEL_REQUEST_POLICY_DENIED_TEXT };
+  }
+  const credentialCopy = formatGatewayCredentialError(
+    rawError,
+    msg.errorCode,
+    facts.status,
+    msg.errorBody,
+  );
+  if (!facts.storageFailure && credentialCopy) {
+    return { text: credentialCopy };
   }
   const owner = opts?.providerOwner;
   if (
@@ -427,9 +443,13 @@ export function formatUserFacingAssistantError(
         ? PROVIDER_SCHEMA_REJECTION_USER_TEXT
         : undefined
       : friendlyError);
-  const text = safeFriendlyError
+  const copy = safeFriendlyError
     ? safeFriendlyError.trim()
     : (renderAssistantRequestFailureCopy(facts) ?? GENERIC_ASSISTANT_ERROR_TEXT);
+  const text =
+    facts.storageFailure || (safeFriendlyError && !facts.reason)
+      ? copy
+      : appendProviderErrorDetail(copy, rawError, facts.reason, facts.code);
   return {
     text: msg.rejectedEarlierItem
       ? `${text}\n\nThe provider rejected an earlier message in this conversation, so every new message fails the same way. Use /reset to start fresh.`

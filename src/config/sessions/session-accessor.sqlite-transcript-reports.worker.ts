@@ -122,7 +122,12 @@ export function bindSqliteWorkerBackend(
               return ok("cold");
             }
             prepared = {
-              facts: prepareTranscriptReportSelection(database, resolved, command.input),
+              facts: prepareTranscriptReportSelection(
+                database,
+                resolved,
+                command.input,
+                version.generation,
+              ),
               version,
             };
             return ok(prepared.facts);

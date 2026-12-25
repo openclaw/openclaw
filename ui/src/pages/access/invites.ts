@@ -11,12 +11,39 @@ import {
   type MemberRole,
   type PublicKeyText,
 } from "../../../../packages/openclaw-id-protocol/src/index.ts";
+import { changeMembership, type Membership } from "../../lib/openclaw-id/membership.ts";
 import { signAsOwner, signMembershipChange } from "./owner-signing.ts";
 import type { Invite, Link, RemovalSummary } from "./types.ts";
 
 type Request = <T = unknown>(method: string, params?: Record<string, unknown>) => Promise<T>;
 
-export type CreatedInvite = { email: string; url: string; expiresAt: number; profileId?: string };
+export type CreatedInvite = {
+  inviteId: string;
+  email: string;
+  url: string;
+  expiresAt: number;
+  profileId?: string;
+};
+
+export async function createMembershipInvite(
+  request: Request,
+  inventory: Membership,
+  email: string,
+  role: MemberRole,
+  confirmedAdmin: boolean,
+  profile?: { profileId: string } | { placeholder: true },
+): Promise<CreatedInvite> {
+  requireDefinedRole({ linked: true, roles: inventory.roles }, role, confirmedAdmin);
+  const expiresAtMs = Date.now() + PENDING_REDEMPTION_TTL_SECONDS * 1000;
+  const result = await changeMembership(request, inventory, {
+    action: "inviteMember",
+    audience: { kind: "email", value: email },
+    role,
+    expiresAtMs,
+    ...profile,
+  });
+  return { ...result, email, expiresAt: expiresAtMs / 1000 };
+}
 
 export async function createInvite(
   request: Request,
@@ -50,6 +77,7 @@ export async function createInvite(
   // SAFETY: the Gateway reports rootPub as a formatted ed25519 key; fingerprint rejects anything else.
   const rootFp = await fingerprint(link.rootPub as PublicKeyText);
   return {
+    inviteId: invite_id,
     email,
     url: buildInviteLink(link.hostname ?? "", { invite_id, secret, root_fp: rootFp }),
     expiresAt: now + PENDING_REDEMPTION_TTL_SECONDS,

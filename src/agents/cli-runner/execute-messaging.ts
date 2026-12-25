@@ -1,9 +1,11 @@
 import type { McpLoopbackToolCallStart } from "../../gateway/mcp-http.loopback-runtime.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { shouldUseInternalSourceReplySink } from "../../infra/outbound/internal-source-reply.js";
+import { copySentMediaDigests, sentMediaDigestsKey } from "../../media/sent-media-digests.js";
 import {
   currentMessagingToolText,
   getProgressPost,
+  isProgressSend,
   projectMessagingToolText,
 } from "../embedded-agent-helpers/messaging-dedupe.js";
 import { readDeliveredMessageText } from "../embedded-agent-message-delivery.js";
@@ -60,8 +62,10 @@ export function recordCliMessagingTarget(
       send.threadImplicit,
       send.threadSuppressed,
       getProgressPost(send)?.messageIds,
+      isProgressSend(send),
       currentMessagingToolText(send),
       send.mediaUrls,
+      [...(copySentMediaDigests(send)[sentMediaDigestsKey] ?? [])],
     ]),
   );
   if (targets.has(key)) {

@@ -12,7 +12,7 @@ import {
 import { captureRuntimeConfigAsyncReader } from "../config/config.js";
 import { resolveGatewayPort } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { normalizeAgentIdStrict } from "../routing/session-key.js";
+import { normalizeAgentIdSelectorStrict } from "../routing/session-key.js";
 import { canFallbackToImplicitLocalGateway } from "./gateway-rpc.js";
 
 const GATEWAY_SKILLS_STATUS_TIMEOUT_MS = 1_500;
@@ -52,7 +52,7 @@ export function normalizeExplicitAgentId(agentId?: string): string | undefined {
   if (!normalizedAgentId) {
     return undefined;
   }
-  const canonical = normalizeAgentIdStrict(normalizedAgentId);
+  const canonical = normalizeAgentIdSelectorStrict(normalizedAgentId);
   return canonical.ok ? canonical.value : normalizedAgentId;
 }
 
@@ -96,7 +96,7 @@ export async function routeSkillsCliRequest<T>(params: {
     if (params.agentId === undefined) {
       return request();
     }
-    const explicit = normalizeAgentIdStrict(params.agentId);
+    const explicit = normalizeAgentIdSelectorStrict(params.agentId);
     if (!explicit.ok) {
       throw new Error(params.agentId.trim() ? "Invalid --agent id" : "--agent must not be blank");
     }

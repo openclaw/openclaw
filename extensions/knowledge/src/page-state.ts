@@ -3,6 +3,7 @@ import type { FeatureOutput } from "openclaw/plugin-sdk/feature-contract";
 import type { FullOutputContract } from "./contract.js";
 import { t } from "./i18n/index.js";
 import type { loadVocabulary } from "./inspection-client.js";
+import type { History } from "./page-dom.js";
 import { locationKey, type KnowledgeLocation } from "./page-location.js";
 
 type StoresSnapshot = FeatureOutput<FullOutputContract, "stores_snapshot">;
@@ -25,6 +26,7 @@ export type PageState = {
   stoppingImports: Set<string>;
   query: string;
   kind: KnowledgeLocation["kind"];
+  kindExplicit: boolean;
   type: string;
   offset: number;
   browseBack: number[];
@@ -53,9 +55,12 @@ export type PageState = {
   displayScreen: string;
   mountedScreen: string;
   connectionPages: number;
+  version: History["entries"][number] | undefined;
+  writesEnabled: boolean;
   timer: ReturnType<typeof setTimeout> | undefined;
   suggestGeneration: number;
   vocabulary: Awaited<ReturnType<typeof loadVocabulary>> | undefined;
+  recordCount: number;
   scribesCountAgent: string;
   retainedViews: Map<string, Node[]>;
   refreshing: boolean;
@@ -84,6 +89,7 @@ export function createPageState(
     stoppingImports: new Set(),
     query: location.query,
     kind: location.kind,
+    kindExplicit: location.kindExplicit,
     type: location.type,
     offset: location.offset,
     browseBack: location.back,
@@ -112,15 +118,29 @@ export function createPageState(
     displayScreen: "",
     mountedScreen: "",
     connectionPages: 1,
+    version: undefined,
+    writesEnabled: false,
     timer: undefined,
     suggestGeneration: 0,
     vocabulary: undefined,
+    recordCount: 0,
     scribesCountAgent: "",
     retainedViews: new Map(),
     refreshing: false,
     refreshAgain: false,
     pendingReplaceLocation: true,
   };
+}
+
+export function usesDefaultBrowseKind(s: PageState) {
+  return !(
+    s.kindExplicit ||
+    s.type ||
+    s.browseQuery ||
+    s.originFilter ||
+    s.includeHistory ||
+    s.offset
+  );
 }
 
 export function loadingLabel(s: PageState) {

@@ -8,12 +8,25 @@ import { resolveGatewayTaskScriptPath } from "../daemon/paths.js";
 import type { GatewayService, GatewayServiceInstallArgs } from "../daemon/service-types.js";
 import type { PackageUpdateTransaction } from "../infra/package-update-swap-contract.js";
 import { resolveNpmGlobalPrefixLayoutFromPrefix } from "../infra/update-npm-prefix.js";
+import { distroboxTestEnv, setHostUserRuntime } from "../test-utils/container-host-fs.js";
+import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import { buildGatewayInstallPlan } from "./daemon-install-helpers.js";
 import { prepareGatewayServiceInstall } from "./gateway-service-setup.js";
 
 const mocks = vi.hoisted(() => ({
   resolvePreferredBunPath: vi.fn(),
   runGlobalPackageUpdateSteps: vi.fn(),
+}));
+
+vi.mock("node:fs", async (importOriginal) =>
+  (await import("../test-utils/container-host-fs.js")).withHostUserRuntime(
+    await importOriginal<typeof import("node:fs")>(),
+  ),
+);
+vi.mock("../daemon/systemd-user-transport.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../daemon/systemd-user-transport.js")>()),
+  resolveSystemdUserTransport: (await import("../test-utils/container-host-fs.js"))
+    .selectTestTransport,
 }));
 
 // mock-isolation: npm staging is the package updater's own contract and must not run here.
@@ -159,7 +172,14 @@ describe("Gateway service planned from a disposable npx CLI", () => {
       }),
       isLoaded: vi.fn(async () => failure !== "not-loaded"),
     }) as unknown as GatewayService;
-  const prepare = (gateway: GatewayService, runtime: "node" | "bun" = "node") =>
+  const prepare = (
+    gateway: GatewayService,
+    runtime: "node" | "bun" = "node",
+    options: {
+      env?: Record<string, string>;
+      existingCommand?: Parameters<typeof prepareGatewayServiceInstall>[0]["existingCommand"];
+    } = {},
+  ) =>
     prepareGatewayServiceInstall({
       service: gateway,
       selection: {
@@ -168,13 +188,50 @@ describe("Gateway service planned from a disposable npx CLI", () => {
         runtimePath: undefined,
         pinnedRuntimePath: undefined,
         runtimePinUpdate: { expected: { revision: "empty", stored: false }, pin: undefined },
-        env: { ...env(), OPENCLAW_WRAPPER: undefined },
+        env: { ...env(options.env), OPENCLAW_WRAPPER: undefined },
       },
-      existingCommand: null,
+      existingCommand: options.existingCommand ?? null,
       config: {},
       port: 3000,
       warn: vi.fn(),
     });
+
+  describe("inside a distrobox container", () => {
+    let platform: ReturnType<typeof mockProcessPlatform>;
+    beforeEach(() => {
+      platform = mockProcessPlatform("linux");
+      setHostUserRuntime("shared");
+    });
+    afterEach(() => {
+      platform.mockRestore();
+      setHostUserRuntime("absent");
+    });
+
+    it("refuses a new service through install, before staging the copy or calling the service", async () => {
+      const gateway = service();
+      const installation = await prepare(gateway, "node", { env: distroboxTestEnv });
+
+      await expect(installation.install()).rejects.toThrow(
+        'Gateway install blocked: OpenClaw is running inside the distrobox container "dev-box"',
+      );
+      expect(events).toEqual([]);
+      expect(gateway.install).not.toHaveBeenCalled();
+    });
+
+    it("reinstalls a service that already exists", async () => {
+      const gateway = service();
+      const installation = await prepare(gateway, "node", {
+        env: distroboxTestEnv,
+        existingCommand: {
+          programArguments: ["/opt/node/bin/node", "/old/openclaw.mjs", "gateway"],
+        },
+      });
+
+      await installation.install();
+
+      expect(gateway.install).toHaveBeenCalledOnce();
+    });
+  });
 
   it("selects the runtime before staging a replacement for the copy a service runs", async () => {
     olderCopy();

@@ -1,15 +1,11 @@
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { QuestionWaitAnswerResult } from "../../../packages/gateway-protocol/src/index.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-  withTestTimeout,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest, withTestTimeout } from "../../../test/helpers/promise.js";
 import {
   claimEmbeddedPendingUserInputAnswer,
   steerActiveSessionWithOptionalDeliveryWait,
 } from "../../agents/embedded-agent-runner/run/attempt-queue-message.js";
+import { createTestCheckpoint, waitForGate } from "../../agents/entered-gate.test-support.js";
 import { expectPendingQuestionAnswerClaimable } from "../../agents/harness/gateway-question-claim.test-support.js";
 import {
   QuestionAnswerUnconfirmedError,
@@ -41,6 +37,7 @@ import {
 } from "./reply-operation-run-state.js";
 import { withQuestionCreator } from "./reply-run-question.test-support.js";
 import { createQueueTestRun } from "./reply-tool-authority.test-support.js";
+import { shouldWaitForAutomation } from "./steering-delivery-preparation.js";
 
 const text = "candidate committed answer";
 type QueueOptions = Parameters<typeof steerActiveSessionWithOptionalDeliveryWait>[2];
@@ -63,9 +60,26 @@ function startSteer(
 }
 
 describe("question response custody through reply adoption", () => {
-  it("leaves unmatched hidden-run input in visible FIFO followups", async ({ signal }) => {
-    const key = "agent:main:hidden-followup";
-    const first = createQueueTestRun({ prompt: "first input", messageId: "hidden-first" });
+  it("lets an announcing job answer a channel while keeping web chat separate", () => {
+    const runId = "announcing-channel";
+    registerAgentRunContext(runId, {
+      cronRunsByJobId: new Map([["job", { nextCheckEnabled: false }]]),
+    });
+    try {
+      expect(shouldWaitForAutomation(runId, "telegram")).toBe(false);
+      expect(shouldWaitForAutomation(runId, "webchat")).toBe(true);
+    } finally {
+      clearAgentRunContext(runId);
+    }
+  });
+  const owners = ["hidden", "silent", "checking", "no_change"];
+  it.for(owners)("queues behind %s runs", async (mode, { signal }) => {
+    const key = `agent:main:${mode}-followup`;
+    const first = createQueueTestRun({
+      prompt: "first input",
+      messageId: `${mode}-first`,
+      originatingChannel: mode === "checking" || mode === "no_change" ? "webchat" : "telegram",
+    });
     const firstEntered = createDeferred();
     const secondEntered = createDeferred();
     const releaseFirst = createDeferred();
@@ -89,16 +103,44 @@ describe("question response custody through reply adoption", () => {
               assertCurrent,
             }),
         });
-        registerAgentRunContext("accepted-backing-work", {
-          isControlUiVisible: false,
-          projectSessionMessages: false,
-        });
+        registerAgentRunContext(
+          "accepted-backing-work",
+          mode === "silent"
+            ? { sessionEventDelivery: false }
+            : mode === "hidden"
+              ? { isControlUiVisible: false, projectSessionMessages: false }
+              : {
+                  cronRunsByJobId: new Map([
+                    [
+                      "job",
+                      {
+                        nextCheckEnabled: false,
+                        ...(mode === "no_change"
+                          ? { result: { outcome: "no_change" as const } }
+                          : {}),
+                      },
+                    ],
+                  ]),
+                },
+        );
         for (const run of [
           first,
-          { ...first, prompt: "second input", messageId: "hidden-second" },
+          { ...first, prompt: "second input", messageId: `${mode}-second` },
         ]) {
           const state: ReplyOperationRunState = {};
-          await startSteer(key, run, operation, followup, state);
+          const adoption = startSteer(key, run, operation, followup, state);
+          if (mode === "checking" && run !== first) {
+            const input = run.controllerInput;
+            if (!input) {
+              throw new Error("Missing parked control input");
+            }
+            input.steer = {
+              timing: "after-tool",
+              requestedAtSequence: input.sequence,
+              retry: async () => undefined,
+            };
+          }
+          await adoption;
           expect(state.admission).toEqual({
             status: "accepted",
             mode: "followup",
@@ -129,7 +171,7 @@ describe("question response custody through reply adoption", () => {
     const key = "agent:main:waiting-steer-abort";
     const first = createQueueTestRun({ prompt: "first input", messageId: "first-input" });
     await withQuestionCreator(key, first, async (operation, fingerprint) => {
-      const backendEntered = createDeferred();
+      const backendEntered = createTestCheckpoint();
       const firstOutcome = createDeferred();
       const firstAdopted = vi.fn(async () => {});
       const firstAbandoned = vi.fn();
@@ -163,11 +205,7 @@ describe("question response custody through reply adoption", () => {
       const firstSteer = startSteer(key, first, operation, followup);
       let waitingSteer: ReturnType<typeof startSteer> | undefined;
       try {
-        await awaitGateBeforeSettlement(
-          backendEntered.promise,
-          firstSteer,
-          "first steer did not reach backend injection",
-        );
+        await backendEntered.waitBefore(firstSteer, "first steer did not reach backend injection");
         waitingSteer = startSteer(key, second, operation, followup);
         await secondDeferred.promise;
         source.abort(new Error("cancel source waiting for predecessor acceptance"));
@@ -203,7 +241,7 @@ describe("question response custody through reply adoption", () => {
       const run = createQueueTestRun({ prompt: text, messageId: `accepted-${confirmation}` });
       await withQuestionCreator(key, run, async (operation, fingerprint) => {
         const source = new AbortController();
-        const accepted = createDeferred();
+        const accepted = createTestCheckpoint();
         const delivery = createDeferred<void | ReplyBackendQueueMessageResult>();
         const adopted = vi.fn(async () => {});
         const abandoned = vi.fn();
@@ -242,11 +280,7 @@ describe("question response custody through reply adoption", () => {
             false,
           );
         try {
-          await awaitGateBeforeSettlement(
-            accepted.promise,
-            adoption,
-            "steering finished before backend acceptance",
-          );
+          await accepted.waitBefore(adoption, "steering finished before backend acceptance");
           if (confirmation !== "backend-error") {
             source.abort(new Error("source released while accepted input awaits confirmation"));
           }
@@ -323,7 +357,7 @@ describe("question response custody through reply adoption", () => {
       const followup = vi.fn(async (_run: FollowupRun) => {});
       onTestFinished(() => void clearSessionQueues([key], "reset"));
       const wait = (gate: PromiseLike<unknown>, work: PromiseLike<unknown>, message: string) =>
-        withinTest(awaitGateBeforeSettlement(gate, work, message), signal);
+        waitForGate(gate, work, message, signal);
       await withQuestionCreator(key, first, async (operation, fingerprint) => {
         const second: FollowupRun = { ...first, prompt: "second", messageId: "second" };
         const accepted = createDeferred();

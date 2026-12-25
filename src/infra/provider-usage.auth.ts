@@ -11,10 +11,18 @@ import {
   resolveAuthProfileOrder,
   type AuthProfileStore,
 } from "../agents/auth-profiles.js";
-import { isStoredCredentialCompatibleWithAuthProvider } from "../agents/auth-profiles/order.js";
+import {
+  isStoredCredentialCompatibleWithAuthProvider,
+  resolveAuthProfileEligibility,
+} from "../agents/auth-profiles/order.js";
+import {
+  readAuthProfileUsageStats,
+  resolveProfileUnusableUntil,
+} from "../agents/auth-profiles/usage-state.js";
 import { collectConfiguredAgentHarnessRuntimes } from "../agents/harness-runtimes.js";
 import { resolveEnvApiKey } from "../agents/model-auth-env.js";
 import { isNonSecretApiKeyMarker } from "../agents/model-auth-markers.js";
+import { resolveProviderEntryApiKeyProfileReference } from "../agents/model-auth-provider-config.js";
 import { resolveUsableCustomProviderApiKey } from "../agents/model-auth.js";
 import { normalizeProviderId } from "../agents/model-selection.js";
 import { getRuntimeConfig, type OpenClawConfig } from "../config/config.js";
@@ -71,34 +79,6 @@ async function resolveUsageAuthStore(state: UsageAuthState): Promise<AuthStore> 
   return state.store;
 }
 
-function resolveProviderApiKeyFromConfig(params: {
-  state: UsageAuthState;
-  providerIds: string[];
-  envDirect?: Array<string | undefined>;
-}): string | undefined {
-  params.state.signal?.throwIfAborted();
-  const envDirect = params.envDirect?.map(normalizeSecretInput).find(Boolean);
-  if (envDirect) {
-    return envDirect;
-  }
-
-  for (const providerId of params.providerIds) {
-    const envKey = resolveEnvApiKey(providerId, params.state.env)?.apiKey;
-    if (envKey) {
-      return envKey;
-    }
-    const key = resolveUsableCustomProviderApiKey({
-      cfg: params.state.cfg,
-      provider: providerId,
-      env: params.state.env,
-    })?.apiKey;
-    if (key) {
-      return key;
-    }
-  }
-  return undefined;
-}
-
 type ProviderApiKeyCandidatesParams = {
   state: UsageAuthState;
   providerIds: string[];
@@ -121,20 +101,68 @@ function resolveUsageProfileIds(
     : [];
 }
 
-function prepareProviderApiKeyCandidates(params: ProviderApiKeyCandidatesParams) {
-  const configKey = resolveProviderApiKeyFromConfig(params);
-  const candidates = configKey ? [configKey] : [];
-  if (!params.state.allowAuthProfileStore) {
-    return { candidates };
+type UsageKeyCandidate = string | { profileId: string; store: AuthStore };
+
+function prepareProviderApiKeyCandidates(
+  params: ProviderApiKeyCandidatesParams,
+): UsageKeyCandidate[] {
+  const { cfg, env, signal, allowAuthProfileStore } = params.state;
+  signal?.throwIfAborted();
+  const store = allowAuthProfileStore ? params.state.store : undefined;
+  const selected = new Set<string>();
+  const rotation: string[] = [];
+  let directIndex: number | undefined;
+  let direct = params.envDirect?.map(normalizeSecretInput).find(Boolean);
+  for (const providerId of params.providerIds) {
+    direct ??= resolveEnvApiKey(providerId, env)?.apiKey;
+    const reference =
+      store && resolveProviderEntryApiKeyProfileReference({ cfg, provider: providerId, store });
+    if (reference?.kind !== "profile" && reference?.kind !== "profile-incompatible") {
+      direct ??= resolveUsableCustomProviderApiKey({ cfg, provider: providerId, env })?.apiKey;
+    }
+    // Preserve provider order between explicit choices. Ordinary rotation
+    // only starts once every selected account has been considered.
+    if (direct) {
+      directIndex ??= selected.size;
+    }
+    if (!store) {
+      if (direct) {
+        break;
+      }
+      continue;
+    }
+
+    const provider = normalizeProviderId(providerId);
+    let order = resolveUsageProfileIds(params.state, store, provider);
+    // Usage endpoints still require provider ownership when inference URLs match.
+    if (
+      reference?.kind === "profile" &&
+      (!params.state.requiredAuthProfileId ||
+        params.state.requiredAuthProfileId === reference.profileId) &&
+      resolveAuthProfileEligibility({ cfg, provider, store, profileId: reference.profileId })
+        .eligible
+    ) {
+      const { profileId } = reference;
+      const unavailableUntil = (id: string) =>
+        resolveProfileUnusableUntil(readAuthProfileUsageStats(store, id) ?? {}) ?? 0;
+      const until = unavailableUntil(profileId);
+      if (until > Date.now()) {
+        // Keep cooling accounts in recovery order within their own provider.
+        const index = order.findIndex((id) => unavailableUntil(id) >= until);
+        order = order.toSpliced(index < 0 ? order.length : index, 0, profileId);
+      } else {
+        selected.add(profileId);
+      }
+    }
+    rotation.push(...order);
   }
-  const store = params.state.store;
-  if (!store) {
-    return { candidates };
+  const candidates: UsageKeyCandidate[] = store
+    ? dedupeProfileIds([...selected, ...rotation]).map((profileId) => ({ profileId, store }))
+    : [];
+  if (direct) {
+    candidates.splice(directIndex ?? 0, 0, direct);
   }
-  const profileIds = normalizeProviderIds(params.providerIds).flatMap((provider) =>
-    resolveUsageProfileIds(params.state, store, provider),
-  );
-  return { candidates, store, profileIds };
+  return candidates;
 }
 
 function resolveLegacyProviderApiKeyCandidatesFromConfigAndStore(
@@ -150,14 +178,17 @@ function resolveLegacyProviderApiKeyCandidatesFromConfigAndStore(
       allowKeychainPrompt: false,
     });
   }
-  const { candidates, store, profileIds } = prepareProviderApiKeyCandidates(params);
-  if (!store) {
-    return candidates;
-  }
-  const credentials = profileIds
-    .map((id) => store.profiles[id])
-    .filter((profile) => profile?.type === "api_key" || profile?.type === "token");
-  for (const credential of credentials) {
+  const candidates: string[] = [];
+  for (const candidate of prepareProviderApiKeyCandidates(params)) {
+    if (typeof candidate === "string") {
+      candidates.push(candidate);
+      continue;
+    }
+    const { store, profileId } = candidate;
+    const credential = store.profiles[profileId];
+    if (!credential || (credential.type !== "api_key" && credential.type !== "token")) {
+      continue;
+    }
     const value = normalizeSecretInput(
       credential.type === "api_key" ? credential.key : credential.token,
     );
@@ -174,11 +205,13 @@ async function resolveProviderApiKeyCandidatesFromConfigAndStore(
   if (params.state.allowAuthProfileStore) {
     await resolveUsageAuthStore(params.state);
   }
-  const { candidates, store, profileIds } = prepareProviderApiKeyCandidates(params);
-  if (!store) {
-    return candidates;
-  }
-  for (const profileId of dedupeProfileIds(profileIds)) {
+  const candidates: string[] = [];
+  for (const candidate of prepareProviderApiKeyCandidates(params)) {
+    if (typeof candidate === "string") {
+      candidates.push(candidate);
+      continue;
+    }
+    const { store, profileId } = candidate;
     const credential = store.profiles[profileId];
     if (!credential || (credential.type !== "api_key" && credential.type !== "token")) {
       continue;
@@ -190,6 +223,7 @@ async function resolveProviderApiKeyCandidatesFromConfigAndStore(
         store,
         profileId,
         agentDir: params.state.agentDir,
+        ...(params.state.signal ? { signal: params.state.signal } : {}),
       });
       params.state.signal?.throwIfAborted();
     } catch {
@@ -371,12 +405,11 @@ export async function resolveProviderAuths(params: {
         }
       } catch {}
       const credentialProviderIds = [...providerIds];
-      let hasDirectCredentialSource = Boolean(
-        resolveProviderApiKeyFromConfig({
+      let hasDirectCredentialSource =
+        prepareProviderApiKeyCandidates({
           state: directCredentialState,
           providerIds: credentialProviderIds,
-        }),
-      );
+        }).length > 0;
       if (!hasDirectCredentialSource) {
         const candidates = resolveProviderAuthEnvVarCandidatesCore({
           config: directCredentialState.cfg,

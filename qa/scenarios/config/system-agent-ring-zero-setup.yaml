@@ -23,7 +23,7 @@ scenario:
   docsRefs:
     - docs/cli/setup.md
     - docs/channels/discord.md
-    - docs/help/testing.md
+    - contributing/help/testing.md
   codeRefs:
     - scripts/e2e/system-agent-first-run-docker.sh
     - scripts/e2e/system-agent-first-run-spec.json

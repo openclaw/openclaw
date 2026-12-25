@@ -852,6 +852,18 @@ extension OpenClawChatViewModel {
         }
     }
 
+    /// A finished `/btw` question never reaches history, so its result is the only proof of delivery.
+    func confirmOutboxSideQuestion(runID: String) {
+        guard let outbox else { return }
+        Task { [weak self] in
+            guard let command = await outbox.loadCommands().first(where: { $0.id == runID }) else { return }
+            let result = await outbox.confirmCommand(id: runID, attemptVersion: command.attemptVersion)
+            if result == .updated || result == .confirmed {
+                self?.clearOutboxState(forCommandID: runID)
+            }
+        }
+    }
+
     private func persistCanonicalOutboxEvidence(
         _ message: OpenClawChatMessage,
         for command: OpenClawChatOutboxCommand) async
@@ -1041,21 +1053,22 @@ extension OpenClawChatViewModel {
         // Health is intentionally established before sessions.list. Replays
         // need the current connection's model/runtime metadata first.
         guard self.hasCurrentSessionMetadata else { return }
-        guard self.outboxFlushTask == nil else {
+        guard self.outboxDeliveryTask == nil else {
             // Coalesce triggers that land mid-pass (tap-to-retry, enqueue
             // race) so their commands are not stranded until the next
             // health transition.
             self.isOutboxFlushRequestedWhileActive = true
             return
         }
-        self.outboxFlushTask = Task { [weak self] in
-            await self?.performOutboxFlush()
+        self.outboxDeliveryTask = Task { [weak self] in
             guard let self else { return }
-            self.outboxFlushTask = nil
+            await self.performOutboxFlush()
+            self.outboxDeliveryTask = nil
             if self.isOutboxFlushRequestedWhileActive {
                 self.isOutboxFlushRequestedWhileActive = false
                 self.flushOutboxIfNeeded()
             }
+            await self.outboxConfirmationTask?.value
         }
     }
 
@@ -1193,7 +1206,26 @@ extension OpenClawChatViewModel {
                 break flushLoop
             }
         }
-        await self.refreshHistoriesAfterOutboxFlush(targets: confirmationTargets, routeLease: routeLease)
+        self.scheduleOutboxConfirmation(targets: confirmationTargets, routeLease: routeLease)
+    }
+
+    private func scheduleOutboxConfirmation(
+        targets: [OutboxDeliveryTarget: Set<String>],
+        routeLease: OpenClawChatTransportRouteLease)
+    {
+        guard !targets.isEmpty else { return }
+        self.pendingOutboxConfirmation = (targets, routeLease)
+        guard self.outboxConfirmationTask == nil else { return }
+        self.outboxConfirmationTask = Task { [weak self] in
+            guard let self else { return }
+            defer { self.outboxConfirmationTask = nil }
+            while let confirmation = self.pendingOutboxConfirmation {
+                self.pendingOutboxConfirmation = nil
+                await self.refreshHistoriesAfterOutboxFlush(
+                    targets: confirmation.targets,
+                    routeLease: confirmation.routeLease)
+            }
+        }
     }
 
     private func deliverOutboxCommand(

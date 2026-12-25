@@ -1,4 +1,5 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { isControlUiClient } from "../../../packages/gateway-protocol/src/client-info.js";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
@@ -22,7 +23,10 @@ import { resolveQueueSettings } from "../../auto-reply/reply/queue/settings-runt
 import type { InternalFollowupRun } from "../../auto-reply/reply/queue/types.js";
 import type { ReplyOperationRunState } from "../../auto-reply/reply/reply-operation-run-state.js";
 import { resolveInboundReplyToolAuthorityOverlay } from "../../auto-reply/reply/reply-tool-authority.js";
-import { prepareSteeringDelivery } from "../../auto-reply/reply/steering-delivery-preparation.js";
+import {
+  prepareSteeringDelivery,
+  shouldWaitForAutomation,
+} from "../../auto-reply/reply/steering-delivery-preparation.js";
 import type { RuntimeMsgContext } from "../../auto-reply/templating.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import { updateSessionEntry } from "../../config/sessions/session-accessor.js";
@@ -57,6 +61,7 @@ import {
 import { recordAcceptedSessionParticipantInput } from "../../sessions/session-participant-input-recording.js";
 import type { UserTurnTranscriptPersistResult } from "../../sessions/user-turn-transcript.types.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
+import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel-constants.js";
 import { captureAgentJobSession, setGatewayDedupeEntry } from "../agent-turn/agent-job.js";
 import type { ChatImageContent } from "../chat-attachments.js";
 import { broadcastChatError, broadcastChatFinal } from "./chat-broadcast.js";
@@ -95,11 +100,12 @@ export async function prepareChatSendSteerDocumentContext(input: {
 
 export function createChatSendMessageInjectionStarter(params: {
   target: ReplyMessageInjectionTarget | undefined;
+  finishDecision?: () => void;
   sourceRef: RpcSourceRef;
   abortSignal: AbortSignal;
   request: Pick<
     NormalizedChatSendRequest,
-    "p" | "rawMessage" | "supportsTaskSuggestions" | "activeSteer"
+    "p" | "rawMessage" | "supportsTaskSuggestions" | "activeSteer" | "clientInfo"
   >;
   session: Pick<
     PreparedChatSendSession,
@@ -127,13 +133,40 @@ export function createChatSendMessageInjectionStarter(params: {
     : "chat steering rejected; falling back to follow-up dispatch";
   const { agentId, cfg, entry, sessionKey, storePath, clientRunId } = params.session;
   const { ctx, isInternalTextSlashCommandTurn, replyOptionImages, replyOptionMedia } = params.turn;
-  params.sourceRef.input.steer = {
+  const input = params.sourceRef.input;
+  const chatInput =
+    isControlUiClient(params.request.clientInfo) &&
+    !activeSteer &&
+    !isInternalTextSlashCommandTurn &&
+    (!ctx.InputProvenance || ctx.InputProvenance.kind === "external_user");
+  const inputChannel = ctx.OriginatingChannel ?? ctx.Provider ?? INTERNAL_MESSAGE_CHANNEL;
+  const waitsForAutomation = (target: ReplyMessageInjectionTarget | undefined) =>
+    !activeSteer &&
+    shouldWaitForAutomation(target?.runId, inputChannel, input.mailbox.owner.active);
+  input.steer = {
+    timing: chatInput ? "after-tool" : undefined,
+    waitsForAutomation: () => waitsForAutomation(undefined),
+    requestedAtSequence:
+      chatInput &&
+      input.policy.mode === "steer" &&
+      p.queueMode === "steer" &&
+      !(inputChannel === INTERNAL_MESSAGE_CHANNEL && input.scheduledAtAdmission) &&
+      !waitsForAutomation(params.target)
+        ? input.sequence
+        : undefined,
     retry: async (target, assertCurrent) => {
       const followup = params.sourceRef.input.source;
       return followup ? start(assertCurrent, target, followup) : undefined;
     },
   };
-  return start;
+  const { finishDecision } = params;
+  return finishDecision
+    ? () => {
+        const starting = start();
+        void starting.then((attempt) => attempt?.acceptance).then(finishDecision, finishDecision);
+        return starting;
+      }
+    : start;
 
   function start(
     assertRetryCurrent: () => void,
@@ -149,6 +182,10 @@ export function createChatSendMessageInjectionStarter(params: {
     target = params.target,
     followup?: InternalFollowupRun,
   ): ReturnType<NonNullable<SessionControllerInput["steer"]>["retry"]> {
+    const waitForAutomation = waitsForAutomation(target);
+    if (waitForAutomation && input.steer) {
+      input.steer.requestedAtSequence = undefined;
+    }
     const rejected = (reason: NonNullable<SessionControllerInput["steerOutcome"]>["reason"]) =>
       followup ? { status: "rejected" as const, reason } : undefined;
     const assertCurrent = () => {
@@ -309,6 +346,8 @@ export function createChatSendMessageInjectionStarter(params: {
         phase?.mark("detail.run_admission.steer_attachments");
         const { stageReplyMedia } = await import("../../auto-reply/reply/stage-reply-media.js");
         await stageReplyMedia({
+          run: params,
+          sourceInput: params.sourceRef.input,
           ctx,
           sessionCtx: ctx,
           cfg,
@@ -375,7 +414,9 @@ export function createChatSendMessageInjectionStarter(params: {
           ),
           inboundAudio: hasInboundAudio(ctx),
           steeringMode: "all",
+          steeringTiming: input.steer?.timing,
           isInboundUserMessage: true,
+          waitForAutomation,
           ...(ctx.ApprovalReviewerDeviceId
             ? { inputRequesterDeviceId: ctx.ApprovalReviewerDeviceId }
             : {}),

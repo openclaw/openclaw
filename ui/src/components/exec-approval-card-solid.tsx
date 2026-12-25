@@ -7,6 +7,7 @@ import {
   approvalReviewPath,
   compactApprovalCommand,
   formatApprovalDecisionShortcut,
+  grantsForSession,
   summarizeApprovalScopeLabel,
 } from "../app/approval-presentation.ts";
 import {
@@ -36,6 +37,7 @@ import {
   MobileExecApprovalBody,
   renderPluginBody,
 } from "./exec-approval-content.tsx";
+import { PluginApprovalArguments } from "./plugin-approval-arguments.tsx";
 import { inboxDecisionLabel, inboxDecisionOrder } from "./sidebar-approval-decisions.ts";
 import { sidebarAttentionFocusRef } from "./sidebar-attention-focus.ts";
 import { Icon } from "./solid/icon.tsx";
@@ -83,7 +85,7 @@ export type ExecApprovalCardProps = {
   onDecisionReady?: (decide: ExecApprovalCardProps["onDecision"], deciding: () => boolean) => void;
 };
 
-export type SidebarApprovalRowProps = {
+type SidebarApprovalRowProps = {
   approval: ExecApprovalRequest;
   busy: boolean;
   connected: boolean;
@@ -132,6 +134,9 @@ function approvalDecisionLabel(decision: ExecApprovalDecision, approval: ExecApp
     }
   }
   const scope = approval.request.scope;
+  if (decision === "allow-always" && grantsForSession(scope)) {
+    return t("execApproval.allowForSession");
+  }
   if (
     decision === "allow-always" &&
     approval.kind === "exec" &&
@@ -256,6 +261,7 @@ export function SidebarApprovalRow(props: SidebarApprovalRowProps) {
           </Show>
           <ApprovalTurnLabel actor={approval().request.turnActor} sidebar />
           <Show when={approval().kind === "plugin"}>
+            <PluginApprovalArguments approval={approval()} />
             <a href={approvalReviewPath(approval(), application?.basePath)}>
               {t("execApproval.details")}
             </a>
@@ -344,6 +350,7 @@ function ExecApprovalCardContent(
   const mobile = createMemo(
     () => props.presentation === "mobile" && props.variant === "inline" && active().kind === "exec",
   );
+  const busy = () => props.deciding() || props.busy;
   const decisions = createMemo(() => {
     const eligible = resolveApprovalDecisions(active());
     const order =
@@ -398,6 +405,7 @@ function ExecApprovalCardContent(
     props.variant === "modal" && (active().kind !== "exec" || props.onDecisionReady !== undefined);
   const sourceSession = () => props.variant === "inline" && active().sourceSessionKey;
   const reviewTitleId = createUniqueId();
+  const pendingQueue = createMemo(() => props.renderPendingQueue);
   const content = () => (
     <>
       <div class="exec-approval-header">
@@ -572,7 +580,7 @@ function ExecApprovalCardContent(
           {props.error}
         </div>
       ) : undefined}
-      {active().kind !== "exec" ? props.renderPendingQueue?.(agentLabel) : undefined}
+      {active().kind !== "exec" ? pendingQueue()?.(agentLabel) : undefined}
     </>
   );
   const actions = () => (
@@ -598,7 +606,7 @@ function ExecApprovalCardContent(
                 type="button"
                 aria-label={label()}
                 aria-busy={pending() ? "true" : undefined}
-                disabled={!props.connected || props.deciding() || props.busy || !canGrant()}
+                disabled={!props.connected || busy() || !canGrant()}
                 title={
                   shortcuts() && props.connected && canGrant()
                     ? `${label()} (${formatApprovalDecisionShortcut(decision)})`
@@ -623,11 +631,9 @@ function ExecApprovalCardContent(
             <a
               class="btn primary"
               href={approvalReviewPath(active(), application?.basePath)}
-              aria-disabled={
-                !props.connected || props.deciding() || props.busy ? "true" : undefined
-              }
+              aria-disabled={!props.connected || busy() ? "true" : undefined}
               onClick={(event) => {
-                if (!props.connected || props.deciding() || props.busy) {
+                if (!props.connected || busy()) {
                   event.preventDefault();
                 }
               }}
@@ -704,7 +710,7 @@ function ExecApprovalCardContent(
             {footer()}
           </Show>
         </div>
-        {props.renderPendingQueue?.(agentLabel)}
+        {pendingQueue()?.(agentLabel)}
       </Show>
     </div>
   );

@@ -22,9 +22,13 @@ const ProgressCardToolSchema = Type.Object(
   { additionalProperties: false },
 );
 
+const INVISIBLE_PROGRESS_CARD_NOTE =
+  "Progress cards are not visible in this chat surface; send a visible reply if the user needs an update.";
+
 type ProgressCardToolOptions = {
   agentSessionKey?: string;
   agentId?: string;
+  visibleInChat?: boolean;
   onPlanSaved?: (unfinished: boolean) => void;
 };
 
@@ -34,7 +38,7 @@ export function createProgressCardTool(options: ProgressCardToolOptions = {}): A
     label: "Progress Card",
     description: [
       "Replace this session's durable progress card. Create one for substantial work with at least two real sequential steps.",
-      "Keep all remaining actionable steps in `plan` on each update, with at most one `in_progress`. Use `markdown` for the latest result, blocker, or next step.",
+      "Keep all remaining actionable steps in `plan` on each update, and mark every step that is running now as `in_progress`. Use `markdown` for the latest result, blocker, or next step.",
       'Lead with a bar only for observed completed and total counts. Prefer work units over plan phases. Label the outcome, e.g. `<progress aria-label="PRs reviewed · 12/30" value="12" max="30"></progress>`. Use short status if counts are unknown. Other HTML is stripped. Link known URLs.',
       "Keep working through verification. If a pause or blocker stops all work, omit `plan` and record the unfinished work, blocker, owner, and resume condition in Markdown.",
       "Update on meaningful changes. Clear with both fields empty. Limits are 8 KB of Markdown and 50 steps.",
@@ -69,15 +73,19 @@ export function createProgressCardTool(options: ProgressCardToolOptions = {}): A
       const total = result.card?.steps?.length ?? 0;
       recordProgressCardWrite(result.card !== null);
       options.onPlanSaved?.(completed < total);
+      const visibleInChat = options.visibleInChat !== false;
       const payload = {
         revision: result.card?.revision ?? null,
         steps: total > 0 ? { completed, total } : null,
+        ...(result.card && !visibleInChat ? { visibleInChat: false as const } : {}),
       };
       if (result.card && !total) {
         return textResult(
           JSON.stringify({
             ...payload,
-            next: "No checklist saved. If authorized steps can still advance, include them in plan with the status and continue. Leave paused or blocked work in markdown only.",
+            next: `${
+              !visibleInChat ? `${INVISIBLE_PROGRESS_CARD_NOTE} ` : ""
+            }No checklist saved. If authorized steps can still advance, include them in plan with the status and continue. Leave paused or blocked work in markdown only.`,
           }),
           payload,
         );
@@ -90,7 +98,9 @@ export function createProgressCardTool(options: ProgressCardToolOptions = {}): A
             type: "text",
             text: !result.card
               ? "Progress card cleared"
-              : `Progress card updated (rev ${result.card.revision}, ${completed}/${total} done)`,
+              : !visibleInChat
+                ? `Progress card saved internally (rev ${result.card.revision}, ${completed}/${total} done). ${INVISIBLE_PROGRESS_CARD_NOTE}`
+                : `Progress card updated (rev ${result.card.revision}, ${completed}/${total} done)`,
           },
           ...json.content,
         ],

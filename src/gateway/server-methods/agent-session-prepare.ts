@@ -6,6 +6,7 @@ import {
   resolveSessionResetType,
 } from "../../config/sessions.js";
 import { resolveMaintenanceConfigFromInput } from "../../config/sessions/store-maintenance.js";
+import { formatSessionWorkStartChange } from "../../config/sessions/work-start-error.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { CRON_RUN_ENDED_ERROR, isEndedCronRun } from "../../infra/agent-run-registry.automation.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
@@ -109,7 +110,9 @@ async function prepareAdmittedAgentSession(
     respondError(
       params.respond,
       ErrorCodes.INVALID_REQUEST,
-      `Session "${canonicalKey}" ${entry ? "changed" : "was deleted"} while starting work. Retry.`,
+      entry
+        ? formatSessionWorkStartChange(canonicalKey, "session replaced")
+        : `Session "${canonicalKey}" was deleted while starting work. Retry.`,
     );
     return undefined;
   }

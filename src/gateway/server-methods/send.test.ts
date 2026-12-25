@@ -33,6 +33,7 @@ import {
 import { captureEnv, setTestEnvValue } from "../../test-utils/env.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { bindInProcessSessionDeliveryGeneration } from "../in-process-session-delivery.js";
+import { gatewayWithRole } from "../operator-role.test-support.js";
 import { DEDUPE_MAX, DEDUPE_TTL_MS } from "../server-constants.js";
 import { startGatewayMaintenanceTimers } from "../server-maintenance.js";
 import { gatewayProfile } from "../server/client-fixtures.test-support.js";
@@ -595,6 +596,7 @@ describe("gateway send conversation ownership", () => {
     );
     expect(firstRespondCall(respond)[2]).toMatchObject({
       code: ErrorCodes.UNAVAILABLE,
+      message: "connect ECONNREFUSED",
       details: { code: GatewayErrorDetailCodes.OUTBOUND_DELIVERY_QUEUED },
     });
     expect(firstRespondCall(respond)[2]?.retryable).toBeUndefined();
@@ -738,6 +740,18 @@ describe("gateway send conversation ownership", () => {
     }
   });
 
+  it("rejects a disabled channel before resolving a default send target", async () => {
+    const context = makeContext(() => ({ channels: { slack: { enabled: false } } }));
+    const { respond } = await runSend({}, null, context);
+    expect(firstRespondCall(respond)[2]).toMatchObject({
+      code: ErrorCodes.INVALID_REQUEST,
+      message:
+        "Channel slack is disabled. Choose an enabled channel or ask the operator to enable this one.",
+    });
+    expect(mocks.resolveOutboundTarget).not.toHaveBeenCalled();
+    expect(mocks.deliverOutboundPayloads).not.toHaveBeenCalled();
+  });
+
   it("includes optional poll delivery identifiers in the gateway payload", async () => {
     const result = {
       messageId: "poll-rich",
@@ -794,19 +808,12 @@ describe("gateway send conversation ownership", () => {
       const profile = ensureProfileForEmail("required-outbound@example.test");
       using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
       const cfg = {
-        gateway: {
-          roles: {
-            default: "guest",
-            definitions: {
-              guest: {
-                sessions: { others: "view" as const },
-                agents: "*" as const,
-                scopes: ["operator.write"],
-                sandbox: "required" as const,
-              },
-            },
-          },
-        },
+        gateway: gatewayWithRole("guest", {
+          sessions: { others: "view" as const },
+          agents: "*" as const,
+          scopes: ["operator.write"],
+          sandbox: "required" as const,
+        }),
       } satisfies OpenClawConfig;
       setRuntimeConfigSnapshot(cfg);
       const context = makeContext(() => cfg);

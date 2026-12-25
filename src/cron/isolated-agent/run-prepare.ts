@@ -157,6 +157,7 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
     agentSessionKey,
     sourceSessionKey,
     permissionSourceSessionKey,
+    depthSourceSessionKey,
   } = resolveCronRunSessionKeys({
     job: input.job,
     sessionKey: input.sessionKey,
@@ -199,15 +200,23 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
     let operatorAuthority = await admitOperator();
     const now = Date.now();
     const usesExactRunSession = usesDetachedRunSession || baseSessionKey.startsWith("cron:");
+    const retry = input.job.state?.restartRetryConsumed;
     const cronSession: MutableCronSession = await prepareCronSession({
       cfg: runtimeCfg,
       sessionKey: agentSessionKey,
       sourceSessionKey,
       permissionSourceSessionKey,
+      depthSourceSessionKey,
       skillLibrarySelections: input.job.skillLibrarySelections,
       agentId,
       nowMs: now,
       forceNew: usesDetachedRunSession,
+      resumeSessionId:
+        usesDetachedRunSession && input.trigger === "cron" && !input.manualRun
+          ? (input.job.state?.restartResume?.sessionId ??
+            (retry !== true ? retry?.sessionId : undefined))
+          : undefined,
+      requireResume: input.job.state?.restartResume !== undefined,
       exactRunSession: usesExactRunSession,
       hookExternalContentSource,
     });
@@ -232,7 +241,7 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
     const runSessionId = cronSession.sessionEntry.sessionId;
     const currentRunSessionId = () => cronSession.sessionEntry.sessionId ?? runSessionId;
     const runSessionKey = usesExactRunSession
-      ? `${agentSessionKey}:run:${runSessionId}`
+      ? (cronSession.resumeKey ?? `${agentSessionKey}:run:${runSessionId}`)
       : agentSessionKey;
     const sessionPreparationEffect = await beginCronPreparationEffect({
       agentId,
@@ -345,11 +354,13 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
         input,
         agentCfg,
         sessionKey: agentSessionKey,
+        runSessionKey,
         cronSession,
         defaultWorkspaceDir: modelOwner.workspaceDir,
         sessionPreparationEffect,
         isFastTestEnv: params.isFastTestEnv,
         childParent: input.occurrence.childParent,
+        admitRequester: () => input.occurrence.admitRequester({ agentId, operatorAuthority }),
       });
       workspaceLease = selectedWorkspace.lease;
       const workspaceDir = selectedWorkspace.workspaceDir;
@@ -436,11 +447,19 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
 
         const explicitTimeoutSeconds =
           input.job.payload.kind === "agentTurn" ? input.job.payload.timeoutSeconds : undefined;
-        const timeoutMs = resolveAgentTimeoutMs({
+        const remainingTimeoutMs = input.job.state?.restartResume?.remainingTimeoutMs;
+        const configuredTimeoutMs = resolveAgentTimeoutMs({
           cfg: cfgWithAgentDefaults,
           overrideSeconds: explicitTimeoutSeconds,
         });
-        const runTimeoutOverrideMs = resolveCronRunTimeoutOverrideMs(explicitTimeoutSeconds);
+        const timeoutMs =
+          remainingTimeoutMs === undefined
+            ? configuredTimeoutMs
+            : Math.min(configuredTimeoutMs, remainingTimeoutMs);
+        const runTimeoutOverrideMs =
+          remainingTimeoutMs === undefined
+            ? resolveCronRunTimeoutOverrideMs(explicitTimeoutSeconds)
+            : timeoutMs;
         const agentPayload =
           input.job.payload.kind === "agentTurn"
             ? { ...input.job.payload, toolsAllow: resolveCronRunToolsAllow(input.job) }
@@ -468,6 +487,8 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
             provider,
             model,
             modelApi,
+            modelSupportsTools:
+              catalogModel?.compat?.supportsTools ?? configuredModel?.compat?.supportsTools,
             modelBaseUrl:
               catalogModel?.baseUrl ?? configuredModel?.baseUrl ?? configuredProvider?.baseUrl,
             modelParams: catalogModel?.params ?? configuredModel?.params,
@@ -670,6 +691,7 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
             cwd: selectedWorkspace.cwd,
             workspaceLease,
             commandBody,
+            workspaceNotice: selectedWorkspace.notice,
             inputProvenance:
               agentPayload && !isExternalHook
                 ? ({

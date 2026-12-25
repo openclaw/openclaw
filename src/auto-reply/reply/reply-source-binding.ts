@@ -9,13 +9,19 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import {
   bindSessionControllerSource,
+  releaseSessionControllerSourceTurn,
   reserveSessionControllerSource,
   retargetSessionControllerSource,
   retireSessionControllerInput,
   type SessionControllerInput,
 } from "../../sessions/session-controller.mailbox.js";
+import { isPersonInput } from "../../sessions/session-participant-input.js";
 import { waitForAgentInputAdmission } from "../../state/agent-database-preparation-context.js";
-import { resolveCommandBody, resolveCommandTurnTargetSessionKey } from "../command-turn-context.js";
+import {
+  isExplicitFollowupCommandTurn,
+  resolveCommandBody,
+  resolveCommandTurnTargetSessionKey,
+} from "../command-turn-context.js";
 import { resolveDetectedCommandTurnContext } from "../command-turn-detection.js";
 import {
   isActiveRunSafeCommandTurn,
@@ -36,7 +42,11 @@ import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import { resolveQueueSettingsCore } from "./queue/settings.js";
 import type { FollowupRun } from "./queue/types.js";
 import { extractInlineSimpleCommand, stripInlineStatus } from "./reply-inline.js";
-import { replySource, type ReplySourceBinding } from "./reply-source-binding.types.js";
+import {
+  readReplyInputLane,
+  replySource,
+  type ReplySourceBinding,
+} from "./reply-source-binding.types.js";
 import { readChannelSourceTurnId } from "./source-turn-id.js";
 
 const sourcePreparationRetry = Symbol("openclaw.replySourcePreparationRetry");
@@ -81,6 +91,14 @@ export function readReplySourceInput(
   const lifecycle: (TurnAdoptionLifecycle & ReplySourceBinding) | undefined =
     carrier.turnAdoptionLifecycle;
   return direct[replySource] ?? lifecycle?.[replySource];
+}
+
+export function releaseReplyInputLane(options: InternalGetReplyOptions | undefined): void {
+  const input = readReplySourceInput(options);
+  if (input) {
+    releaseSessionControllerSourceTurn(input);
+  }
+  readReplyInputLane(options?.turnAdoptionLifecycle)?.release();
 }
 
 export async function prepareReplySourceInput(
@@ -128,8 +146,11 @@ export async function prepareReplySourceInput(
       ? "serialized"
       : false;
   };
+  // /followup asks to run after the work already queued, so it keeps its place.
+  const fromPerson = isPersonInput(ctx) && !isExplicitFollowupCommandTurn(ctx);
   if (existing) {
     existing.resolvingControl ??= classifyControl();
+    existing.fromPerson ??= fromPerson;
     const signal = existing.claim?.operation?.abortSignal ?? existing.abortSignal;
     prepared.abortSignal =
       prepared.abortSignal && prepared.abortSignal !== signal
@@ -195,10 +216,12 @@ export async function prepareReplySourceInput(
       signal,
       authority: options?.operatorAuthority,
       initiatingPersonalOperator: options?.operatorAuthority,
+      ...(options?.senderPermissionMode ? { permissionCeiling: options.senderPermissionMode } : {}),
     },
   });
   prepared.abortSignal = input.abortSignal;
   input.resolvingControl = resolvingControl;
+  input.fromPerson = fromPerson;
   return { options: bindReplySourceInput(prepared, input), input, created: true };
 }
 

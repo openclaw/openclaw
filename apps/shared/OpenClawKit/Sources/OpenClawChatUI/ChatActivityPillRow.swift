@@ -1,12 +1,14 @@
-#if os(iOS)
 import SwiftUI
+#if os(iOS)
 import UIKit
+#endif
 
 /// Each activity pill opens its own sheet.
 enum ChatActivitySheet: Identifiable, Hashable {
     case goal
     case progress
     case subagents
+    case swarm(String)
     case pullRequest(String, showsList: Bool = false)
     case suggestion(String)
 
@@ -15,23 +17,43 @@ enum ChatActivitySheet: Identifiable, Hashable {
     }
 }
 
+#if os(iOS)
 /// The row of activity pills directly above the phone composer (ui/src/pages/chat/components/chat-activity-pills.tsx).
 /// It exists only while there is activity; it never wraps, and scrolls sideways when the pills outgrow it.
-struct ChatActivityPillRow: View {
+struct ChatActivityPillRow<ProgressMenu: View>: View {
+    let viewModel: OpenClawChatViewModel
+    @Binding var failedGoal: ChatGoalPillTarget?
     let pills: [ChatActivityPill]
+    let status: OpenClawChatStatus?
     let sheetIsOpen: Bool
     let pullRequests: [ChatActivityPullRequest]
     let visibilityScope: String
+    let progressMenu: () -> ProgressMenu
     @Environment(\.openURL) private var openURL
     let onOpen: (ChatActivityPill.Kind) -> Void
     @Environment(\.openClawChatComposerPanels) private var panels
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.openClawChatColumn) private var column
+    @State private var position = ScrollPosition()
     @State private var fadesLeading = false
     @State private var fadesTrailing = false
 
     var body: some View {
+        let animation: Animation? = self.reduceMotion ? nil : .smooth(duration: 0.2)
+        let hasNeighbors = !self.pills.isEmpty || self.status != nil
+        let replyWidth = max(0, self.column.columnWidth - (hasNeighbors ? ChatActivityPillMetrics.fade : 0))
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: ChatActivityPillMetrics.spacing) {
+                if let target = self.viewModel.replyTarget {
+                    ChatReplyPill(target: target, onCancel: self.viewModel.clearReplyTarget)
+                        .frame(maxWidth: replyWidth)
+                        .transition(.move(edge: .leading).combined(with: .opacity))
+                }
+                if let status = self.status {
+                    ChatStatusStripFace(status: status)
+                        .frame(maxWidth: self.column.columnWidth)
+                        .transition(.opacity)
+                }
                 ForEach(self.pills) { pill in
                     if pill.isPassive {
                         ChatActivityPillNotice(pill: pill).transition(.opacity)
@@ -60,11 +82,25 @@ struct ChatActivityPillRow: View {
                             }
                             .menuOrder(.fixed)
                             .tint(.primary)
+                        } else if pill.kind == .progress {
+                            button.contextMenu(menuItems: self.progressMenu)
+                                .menuOrder(.fixed)
+                                .tint(.primary)
+                        } else if pill.kind == .goal, let target = ChatGoalPillTarget(self.viewModel) {
+                            button.modifier(ChatGoalPillMenu(
+                                viewModel: self.viewModel, target: target, failedGoal: self.$failedGoal))
+                                .id(target)
                         } else { button }
                     }
                 }
             }
-            .animation(self.reduceMotion ? nil : .smooth(duration: 0.2), value: self.pills)
+            .animation(animation, value: self.status?.id)
+            .animation(animation, value: self.pills)
+            .animation(animation, value: self.viewModel.replyTarget?.selectionID)
+        }
+        .scrollPosition(self.$position)
+        .onChange(of: self.viewModel.replyTarget?.selectionID) { _, selection in
+            if selection != nil { self.position.scrollTo(edge: .leading) }
         }
         .scrollClipDisabled(false)
         .onScrollGeometryChange(for: [Bool].self) { geometry in
@@ -151,6 +187,7 @@ private struct ChatActivityPillButton: View {
     static func identifier(_ kind: ChatActivityPill.Kind) -> String {
         switch kind {
         case .subagents: "chat-activity-pill-subagents"
+        case let .swarm(id): "chat-activity-pill-swarm-\(id)"
         case .goal: "chat-activity-pill-goal"
         case .progress: "chat-activity-pill-progress"
         case let .pullRequest(id): "chat-activity-pill-pr-\(id)"
@@ -164,6 +201,11 @@ private struct ChatActivityPillButton: View {
             ChatSubagentAvatarStack(keys: self.pill.avatarKeys, canWave: self.canWave)
         } else if let person = self.pill.person {
             ChatActivityPillPersonMark(person: person)
+        } else if case .swarm = self.pill.kind {
+            ChatSubagentBotGlyph()
+                .stroke(.secondary, style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+                .frame(width: 18, height: 18)
+                .accessibilityHidden(true)
         } else if let symbol = self.pill.symbol {
             ChatActivityCutoutGlyph(badge: self.pill.badge) { self.glyph(symbol) }
                 .accessibilityHidden(true)

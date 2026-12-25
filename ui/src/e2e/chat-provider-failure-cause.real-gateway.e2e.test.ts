@@ -104,6 +104,7 @@ const suite = createControlUiE2eSuite({
             "failure-variants/*",
             "route-fixture/*",
             "rate-limit-reset/*",
+            "rate-limit-unknown/*",
           ],
         },
       },
@@ -118,6 +119,7 @@ const suite = createControlUiE2eSuite({
             "rtx-pro-workstation": { ...provider, name: "Workstation" },
             "route-fixture": provider,
             "rate-limit-reset": provider,
+            "rate-limit-unknown": provider,
           },
         },
       },
@@ -180,13 +182,15 @@ suite.define(() => {
           await page.getByRole("button", { name: "Send message", exact: true }).click();
           await expect.poll(() => failures.count(), { timeout: 60_000 }).toBe(priorFailures + 1);
           const failure = failures.last();
+          await expect
+            .poll(() => terminalCodes, { timeout: 60_000 })
+            .toContain("degenerate_output");
           await openPrivateChatDocument(page, entryUrl);
           await failure.waitFor();
           const shot = process.env.OPENCLAW_E2E_SHOT;
           if (shot) {
             await page.screenshot({ path: `${shot}-collapsed.png`, animations: "disabled" });
           }
-          expect(terminalCodes).toContain("degenerate_output");
           await expect.poll(() => failure.textContent()).toContain("returned only blank output");
           expect(await failure.textContent()).not.toContain("Tool-call argument stream exceeded");
         },
@@ -252,7 +256,7 @@ suite.define(() => {
           0,
         );
         expect(await page.locator("[data-run-failure]").count()).toBe(1);
-        expect(await page.locator(".chat-error--reply").count()).toBe(0);
+        expect(await page.locator(".agent-chat__composer-notices .chat-error").count()).toBe(0);
         await openPrivateChatDocument(page, entryUrl);
         const stored = page.locator("[data-run-failure] .chat-run-failure").first();
         await stored.waitFor({ timeout: 30_000 });
@@ -343,9 +347,9 @@ suite.define(() => {
         expect(await notice.locator(".chat-run-failure__description").textContent()).toBe(
           "The model provider cannot serve the selected model right now.",
         );
-        expect(await notice.locator(".chat-run-failure__action").allTextContents()).toEqual([
-          "Choose another model",
-        ]);
+        await expect
+          .poll(() => notice.locator(".chat-run-failure__action").allTextContents())
+          .toEqual(["Choose another model"]);
         await choose.click();
         await revealChatModelOption(page, "route-fixture/alternate");
         expect(sends).toBe(1);
@@ -394,6 +398,7 @@ suite.define(() => {
       status: 418,
       code: "418",
       expected: "Couldn’t finish this reply",
+      details: null,
     },
     {
       name: "model unavailable",
@@ -401,14 +406,17 @@ suite.define(() => {
       code: "model_not_found",
       reason: "model_not_found",
       expected: "This model was not found.",
+      details: null,
     },
     {
       name: "billing without an error code",
       status: 402,
       reason: "billing",
       expected: "Billing problem",
+      details: "Private provider diagnostic fixture-marker [path]",
     },
-  ])("keeps safe details after reload: $name", async ({ name, status, code, reason, expected }) => {
+  ])("keeps safe details after reload: $name", async (testCase) => {
+    const { name, status, code, reason, expected, details } = testCase;
     providerFailure = { status, code, message: opaqueDiagnostic };
     try {
       await suite.withPage(
@@ -456,7 +464,14 @@ suite.define(() => {
           expect(observations[0]).toHaveProperty("providerRuntimeFailureKind");
           expect((observations[0] as { failoverReason?: string }).failoverReason).toBe(reason);
           await expect.poll(() => failure.textContent(), { message: name }).toContain(expected);
-          expect(await failure.textContent()).not.toContain("fixture-marker");
+          if (details === null) {
+            expect(await failure.textContent()).not.toContain("fixture-marker");
+          } else {
+            await expect
+              .poll(() => failure.locator(".chat-run-failure__details").textContent())
+              .toBe(details);
+          }
+          expect(await failure.textContent()).not.toContain("/fixture/internal");
         },
       );
     } finally {
@@ -464,7 +479,7 @@ suite.define(() => {
     }
   });
 
-  it("restores a known rate limit with an explicit scheduled retry, not an armed timer", async () => {
+  it("automatically waits for a live rate limit but never schedules from restored history", async () => {
     providerFailure = { status: 429, message: "Rate limit exceeded", retryAfter: "3600" };
     try {
       await suite.withPage(
@@ -483,16 +498,18 @@ suite.define(() => {
           const title = row.locator(".chat-run-failure__title");
           const description = row.locator(".chat-run-failure__description");
           const originalDescription = await description.textContent();
-          expect(await title.textContent()).toBe("Rate limit reached");
+          await row.getByText(/^Trying again at /).waitFor();
           expect(await description.isVisible()).toBe(true);
           expect(originalDescription).toMatch(descriptionPattern);
           expect(await row.getByRole("button", { name: "Continue", exact: true }).count()).toBe(0);
-          const offer = row.getByRole("button", { name: /^Try at / });
-          await offer.waitFor();
+          const offer = row.getByRole("button", { name: /^Try again at / });
+          await row.getByRole("button", { name: "Cancel", exact: true }).waitFor();
+          const shot = process.env.OPENCLAW_E2E_SHOT;
+          if (shot) {
+            await page.screenshot({ path: `${shot}-rate-limit.png`, animations: "disabled" });
+          }
+          expect(await offer.count()).toBe(0);
           expect(await row.getByRole("button", { name: "Try again", exact: true }).count()).toBe(0);
-          expect(await offer.evaluate((button) => button.classList.contains("primary"))).toBe(true);
-          await offer.click();
-          await row.getByText(/^Trying again at /).waitFor();
           await openPrivateChatDocument(page, entryUrl);
           await row.waitFor({ timeout: 30_000 });
           expect(await title.textContent()).toBe("Rate limit reached");
@@ -509,7 +526,7 @@ suite.define(() => {
     }
   });
 
-  it("offers only another model and never resends after a rate limit with no reset", async () => {
+  it("offers only model selection without resending after a rate limit with no reset", async () => {
     providerFailure = { status: 429, message: "Daily request limit reached" };
     try {
       await suite.withPage(
@@ -527,7 +544,11 @@ suite.define(() => {
               }
             });
           });
-          const entryUrl = await openSession(page, "unknown-rate-limit");
+          const entryUrl = await openSession(
+            page,
+            "unknown-rate-limit",
+            "rate-limit-unknown/current",
+          );
           const requestsBeforeSend = upstreamRequests;
           await page.getByRole("textbox", { name: "Chat composer", exact: true }).fill("Hello");
           await page.getByRole("button", { name: "Send message", exact: true }).click();
@@ -544,7 +565,7 @@ suite.define(() => {
           await expect
             .poll(() => description.textContent())
             .toMatch(/is limiting requests to Fixture model\.$/u);
-          expect(await actions.allTextContents()).toEqual(["Choose another model"]);
+          await expect.poll(() => actions.allTextContents()).toEqual(["Choose another model"]);
           expect(upstreamRequests).toBeGreaterThan(requestsBeforeSend);
           const requestsAfterFailure = upstreamRequests;
           expect(sends).toHaveLength(1);
@@ -556,7 +577,7 @@ suite.define(() => {
           await expect
             .poll(() => description.textContent())
             .toMatch(/is limiting requests to Fixture model\.$/u);
-          expect(await actions.allTextContents()).toEqual(["Choose another model"]);
+          await expect.poll(() => actions.allTextContents()).toEqual(["Choose another model"]);
           const { messages } = JSON.parse(
             await callGateway(instance, "chat.history", { sessionKey }),
           ) as {
@@ -566,7 +587,7 @@ suite.define(() => {
           };
           const failures = messages.flatMap((message) => message.openclawRunError ?? []);
           expect(failures.map((failure) => failure.cause)).toEqual([
-            { provider: "fixture", model: "current", failoverReason: "rate_limit" },
+            { provider: "rate-limit-unknown", model: "current", failoverReason: "rate_limit" },
           ]);
           expect(failures[0]?.presentation?.description).toMatch(
             /is limiting requests to Fixture model\.$/u,

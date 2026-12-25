@@ -169,6 +169,23 @@ export async function executeWorkspaceManifestComputation(
           action.kind === "archive")
       ) {
         preparedLocalManifest = { owner, records };
+        if (
+          command.input.pairProbes &&
+          action.kind === "probe" &&
+          action.target === "canonical" &&
+          result.kind === "scan" &&
+          result.previousRoot === result.resultingRoot &&
+          !result.observation
+        ) {
+          const projection = await executeWorkspaceManifestComputation({
+            type: "workspace.manifest.local",
+            input: { owner },
+          });
+          if (projection.kind === "scan") {
+            projection.oversizedFiles = result.oversizedFiles;
+          }
+          return projection;
+        }
       }
       return result;
     }
@@ -282,13 +299,10 @@ export async function executeWorkspaceManifestComputation(
     case "workspace.manifest.reference": {
       const { readActualWorkspaceManifestImpl } = await import("./workspace-actual-manifest.js");
       const input = decodeManifestValue(command);
-      const empty =
+      const fingerprints =
         command.type === "workspace.manifest.initial"
-          ? createLocalWorkspaceManifestTree([])
+          ? prepareLocalWorkspaceFingerprints(new Map<string, never>(), "", null, Date.now())
           : undefined;
-      const fingerprints = empty
-        ? prepareLocalWorkspaceFingerprints(empty, empty.get("")!.treeRef, null, Date.now())
-        : undefined;
       const result = await withHashes(input.hashes, () =>
         readActualWorkspaceManifestImpl(
           {
@@ -302,7 +316,7 @@ export async function executeWorkspaceManifestComputation(
             preserveDirectories: input.preserveDirectories && new Set(input.preserveDirectories),
           },
           undefined,
-          fingerprints?.observe,
+          fingerprints && ((relative, identity) => fingerprints.observe(relative, identity)),
         ),
       );
       if (fingerprints) {
@@ -316,7 +330,12 @@ export async function executeWorkspaceManifestComputation(
           value: {
             rawManifest,
             manifestRef,
-            projectionFingerprints: fingerprints.encode(records, records.get("")!.treeRef),
+            projectionFingerprints: fingerprints.encode(
+              records,
+              records.get("")!.treeRef,
+              undefined,
+              Date.now(),
+            ),
           },
         };
       }
@@ -385,14 +404,6 @@ export async function executeWorkspaceManifestComputation(
         ...command.input,
         assertCurrent: assertBeforeMutation,
       });
-    }
-    case "workspace.reconcile.diff": {
-      const { readWorkspacePatch } = await import("./workspace-reconcile-recovery.js");
-      return await readWorkspacePatch(
-        command.input.root,
-        command.input.baseTree,
-        command.input.currentTree,
-      );
     }
     case "workspace.reconcile.patch": {
       const { createWorkspacePatch } = await import("./workspace-reconcile-recovery.js");

@@ -1,6 +1,7 @@
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
+import { resolveClaudeOpusSonnet56ModelIdentity } from "openclaw/plugin-sdk/claude-model-runtime";
 import type {
-  CliBackendExecuteContext,
+  CliBackendExecuteContextV2,
   CliBackendPlugin,
   CliBackendPreparedExecution,
 } from "openclaw/plugin-sdk/cli-backend";
@@ -277,7 +278,7 @@ export function buildAnthropicCliBackend(
         const cliExecution =
           !isolatedCompletion && context.executionMode === "agent"
             ? {
-                async *execute(executionContext: CliBackendExecuteContext) {
+                async *executeV2(executionContext: CliBackendExecuteContextV2) {
                   const { executeClaudeCli } = await import("./cli.runtime.js");
                   executionContext.assertCurrent?.();
                   yield* executeClaudeCli(executionContext, authInput?.secretInput);
@@ -298,7 +299,9 @@ export function buildAnthropicCliBackend(
             : {}),
           ...resolveClaudeCliAutoCompactEnv(context.contextTokenBudget),
           ...(context.contextWindow === "200k" ? { CLAUDE_CODE_DISABLE_1M_CONTEXT: "1" } : {}),
-          ...resolveClaudeCliThinkingEnv(context.thinkingLevel),
+          ...(resolveClaudeOpusSonnet56ModelIdentity({ id: context.modelId })
+            ? undefined
+            : resolveClaudeCliThinkingEnv(context.thinkingLevel)),
           ...authInput?.env,
         };
         return {

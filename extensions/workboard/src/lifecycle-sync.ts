@@ -139,7 +139,16 @@ async function syncWorkboardLifecycleEvent(params: {
   if (params.isCurrent?.() === false) {
     return { cards: [], count: 0 };
   }
-  const cards = (await params.store.list()).filter(
+  const cards = (
+    await params.store.list(
+      params.source.sessionKey || params.source.runId
+        ? {
+            ...(params.source.sessionKey ? { sessionKey: params.source.sessionKey } : {}),
+            ...(params.source.runId ? { runId: params.source.runId } : {}),
+          }
+        : {},
+    )
+  ).filter(
     (card) => !card.metadata?.archivedAt && workboardCardMatchesLifecycleLink(card, params.source),
   );
   if (params.isCurrent?.() === false) {
@@ -513,7 +522,7 @@ export function createWorkboardLifecycleService(params: {
             if (!isCurrent()) {
               return;
             }
-            let cards = await params.store.list();
+            const cards = await params.store.list({ lifecycle: true });
             if (!isCurrent()) {
               return;
             }
@@ -610,11 +619,19 @@ export function createWorkboardLifecycleService(params: {
                 }
               }
             }
-            if (cardsByKey.size > 0 && isCurrent()) {
-              cards = await params.store.list();
+            if (!isCurrent()) {
+              return;
             }
+            // Reconciliation can move a running worktree card to a terminal status;
+            // re-read only the bounded candidate set before cleanup.
+            const cleanupCards =
+              cardsByKey.size > 0 ? await params.store.list({ lifecycle: true }) : cards;
             if (isCurrent()) {
-              await cleanupWorktrees(cards, (message) => ctx.logger.warn(message), isCurrent);
+              await cleanupWorktrees(
+                cleanupCards,
+                (message) => ctx.logger.warn(message),
+                isCurrent,
+              );
             }
           });
         } catch (error) {

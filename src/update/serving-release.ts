@@ -1,7 +1,12 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { hasErrnoCode } from "../infra/errno.js";
+import { assertManagedGatewayArtifactPublication } from "../cli/update-cli/update-command-service-revalidation.js";
+import {
+  findPinnedGatewayReleaseEntry,
+  gatewayServiceCommandOverlapsPhysicalInstallation,
+} from "../daemon/service-layout.js";
+import { ignoreMissingPath } from "../infra/errno.js";
 import { resolveLoadedCommitHash } from "../infra/git-commit.js";
 import { readPackageReleaseSlotSync } from "../infra/package-release-slot-path.js";
 import {
@@ -9,6 +14,7 @@ import {
   type PackageReleaseSlotCapture,
 } from "../infra/package-release-slot.js";
 import { readBuiltRuntimeCommit } from "../infra/update-git-runtime.js";
+import { UpdatePreMutationError } from "../infra/update-pre-mutation-error.js";
 import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
   OPENCLAW_STATE_SCHEMA_VERSION,
@@ -20,15 +26,6 @@ import {
   updateInstallationMismatch,
 } from "./installation-identity.js";
 import type { Trial } from "./store.js";
-
-export class ServingReleaseError extends Error {
-  constructor(
-    readonly reason: "installation-mismatch" | "release-selection-mismatch",
-    message: string,
-  ) {
-    super(message);
-  }
-}
 
 export type ServingRelease = {
   root: string;
@@ -58,23 +55,13 @@ export async function captureServingRelease(params: {
   env: NodeJS.ProcessEnv;
 }): Promise<ServingRelease> {
   const trial = params.trial;
-  const selectsPrevious = trial?.phase === "pending" || trial?.phase === "rolled-back";
-  const selectedTarget = selectsPrevious
-    ? trial.previous
-    : trial?.phase === "committed"
-      ? trial.target
-      : undefined;
-  const trialRoot = selectedTarget
-    ? await fs.realpath(path.resolve(params.prefix, selectedTarget)).catch((error: unknown) => {
-        if (!hasErrnoCode(error, "ENOENT")) {
-          throw error;
-        }
-        return undefined;
-      })
-    : undefined;
-  const rollbackRoot = selectsPrevious ? trialRoot : undefined;
   const slot = path.join(params.prefix, "openclaw");
   const selected = readPackageReleaseSlotSync(slot);
+  const finished = trial?.phase === "committed" || trial?.phase === "rolled-back";
+  const rollbackRoot =
+    trial?.phase === "pending" || (trial?.phase === "rolled-back" && !selected)
+      ? await fs.realpath(path.resolve(params.prefix, trial.previous)).catch(ignoreMissingPath)
+      : undefined;
   if (!selected && !rollbackRoot) {
     if (trial !== null) {
       throw new Error(
@@ -104,10 +91,10 @@ export async function captureServingRelease(params: {
     params.env,
   );
   if (mismatch) {
-    throw new ServingReleaseError("installation-mismatch", mismatch);
+    throw new UpdatePreMutationError("installation-mismatch", mismatch);
   }
-  if (trial && trialRoot !== capture.release.path) {
-    throw new ServingReleaseError(
+  if (trial && !finished && rollbackRoot !== capture.release.path) {
+    throw new UpdatePreMutationError(
       "release-selection-mismatch",
       "The selected release disagrees with the trial. Repair the release selection before updating.",
     );
@@ -121,9 +108,28 @@ export async function captureServingRelease(params: {
   };
 }
 
-export async function verifyServingRelease(release: ServingRelease): Promise<void> {
+export async function assertNoLiveSlotSibling(slot: string, env: NodeJS.ProcessEnv) {
+  await assertManagedGatewayArtifactPublication({
+    roots: [slot],
+    env,
+    timeoutMs: 10_000,
+    assertCurrent: () => {},
+    updateInstallKind: "unknown",
+    shouldRestart: false,
+    inspectOverlap: async (root, command) =>
+      Boolean(
+        command &&
+        (await findPinnedGatewayReleaseEntry(command, path.join(root, "..", "releases"))),
+      ) && (await gatewayServiceCommandOverlapsPhysicalInstallation(root, command)),
+  });
+}
+
+export async function verifyServingRelease(release: ServingRelease, env?: NodeJS.ProcessEnv) {
   if (!release.selection) {
     return;
+  }
+  if (env) {
+    await assertNoLiveSlotSibling(release.selection.slot, env);
   }
   const actual = await capturePackageReleaseSlot(release.selection.slot);
   if (

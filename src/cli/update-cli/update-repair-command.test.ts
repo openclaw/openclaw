@@ -280,21 +280,23 @@ describe("update repair ledger recovery", () => {
       if ("runStatusError" in runStatus) {
         throw new Error(runStatus.runStatusError);
       }
-      const lastRun = runStatus.lastRun!;
-      expect(lastRun).toMatchObject({
+      // The acknowledged refusal never started an update, so it is not the last result.
+      expect(runStatus.lastRun).toBeUndefined();
+      const refusal = getUpdateRun(run.runId)!;
+      expect(refusal).toMatchObject({
         runId: run.runId,
         status: "skipped",
         reason: "unmanaged-package-install",
       });
-      expect(lastRun.steps).toContainEqual(
+      expect(refusal.steps).toContainEqual(
         expect.objectContaining({ step: "reconcile:acknowledged", status: "completed" }),
       );
       if (legacy) {
-        expect(lastRun.steps).toContainEqual(
+        expect(refusal.steps).toContainEqual(
           expect.objectContaining({ step: "requested", detail }),
         );
       } else {
-        expect(lastRun.steps).toEqual(
+        expect(refusal.steps).toEqual(
           expect.arrayContaining(captureSteps.map((step) => expect.objectContaining(step))),
         );
       }
@@ -383,7 +385,7 @@ describe("update repair ledger recovery", () => {
           origin: { driver: { ...driver, pid: process.ppid, startIdentity: String(start) } },
         });
       }
-      vi.stubEnv("OPENCLAW_UPDATE_RUN_ID", run.runId);
+      vi.stubEnv("OPENCLAW_UPDATE_RUN_ID", owner === "self" ? ` ${run.runId} ` : run.runId);
 
       await updateRepairCommand({});
 
@@ -589,6 +591,127 @@ describe("update repair ledger recovery", () => {
       },
     });
     expect(handoff.rows()).toEqual(family);
+  });
+
+  it.each([1, 3])(
+    "acknowledges a recently abandoned update after %s dry runs without maintenance",
+    async (previews) => {
+      const run = seedRun({ phase: "staging" });
+      vi.mocked(Date.now).mockReturnValue(now - 60_000);
+      finishUpdateRun(run.runId, { status: "failed", reason: "abandoned" });
+      vi.mocked(Date.now).mockReturnValue(now);
+      const recordPreviews = Array.from({ length: previews }, () => {
+        const preview = createUpdateRun({ trigger: "cli" });
+        recordUpdateRunPhase(preview.runId, "staging");
+        finishUpdateRun(preview.runId, { status: "skipped", reason: "dry-run" });
+        return preview.runId;
+      });
+      const recorded = recordPreviews.map((runId) => getUpdateRun(runId));
+
+      await updateRepairCommand({});
+
+      expect(mocks.finalize).not.toHaveBeenCalled();
+      expect(getUpdateRun(run.runId)?.steps).toContainEqual(
+        expect.objectContaining({ step: "reconcile:acknowledged", status: "completed" }),
+      );
+      expect(recordPreviews.map((runId) => getUpdateRun(runId))).toEqual(recorded);
+    },
+  );
+
+  it("leaves an abandoned update behind 100 previews outside repair", async () => {
+    const run = seedRun({ phase: "staging" });
+    vi.mocked(Date.now).mockReturnValue(now - 60_000);
+    finishUpdateRun(run.runId, { status: "failed", reason: "abandoned" });
+    vi.mocked(Date.now).mockReturnValue(now);
+    for (let i = 0; i < 100; i += 1) {
+      const preview = createUpdateRun({ trigger: "cli" });
+      finishUpdateRun(preview.runId, { status: "skipped", reason: "dry-run" });
+    }
+    const recorded = getUpdateRun(run.runId);
+
+    await updateRepairCommand({});
+
+    expect(mocks.finalize).toHaveBeenCalledExactlyOnceWith({}, [], undefined, undefined);
+    expect(getUpdateRun(run.runId)).toEqual(recorded);
+  });
+
+  it.each([
+    ["skipped", "already-current"],
+    ["failed", "build-failed"],
+  ] as const)("does not look past a %s/%s run preceding a preview", async (status, reason) => {
+    const run = seedRun({ phase: "staging", ageMs: 90_000 });
+    vi.mocked(Date.now).mockReturnValue(now - 60_000);
+    finishUpdateRun(run.runId, { status: "failed", reason: "abandoned" });
+    vi.mocked(Date.now).mockReturnValue(now - 30_000);
+    const intervening = createUpdateRun({ trigger: "cli" });
+    recordUpdateRunPhase(intervening.runId, "staging");
+    finishUpdateRun(intervening.runId, { status, reason });
+    vi.mocked(Date.now).mockReturnValue(now);
+    const preview = createUpdateRun({ trigger: "cli" });
+    recordUpdateRunPhase(preview.runId, "staging");
+    finishUpdateRun(preview.runId, { status: "skipped", reason: "dry-run" });
+    const readRuns = () => [run, intervening, preview].map((item) => getUpdateRun(item.runId));
+    const recorded = readRuns();
+
+    await updateRepairCommand({});
+
+    expect(mocks.finalize).toHaveBeenCalledOnce();
+    expect(readRuns()).toEqual(recorded);
+  });
+
+  it.each(["matching", "other", "padded"] as const)(
+    "checks the %s trial ID before repairing a stale --no-restart activation",
+    async (trialOwner) => {
+      const run = seedRun({ phase: "activating", ageMs: ABANDONED_UPDATE_RUN_MS * 2 });
+      const releases = path.join(process.env.OPENCLAW_STATE_DIR!, "git-install", "releases");
+      fs.mkdirSync(releases, { recursive: true });
+      writeFixtureJsonSync(path.join(releases, ".trial"), {
+        v: 2,
+        runId: { matching: run.runId, other: "other-run", padded: ` ${run.runId} ` }[trialOwner],
+        phase: "pending",
+        attempts: 0,
+      });
+
+      if (trialOwner === "matching") {
+        await expect(updateRepairCommand({})).rejects.toThrow(
+          `Update ${run.runId}: prepared and waiting for the next Gateway start`,
+        );
+        expect(mocks.finalize).not.toHaveBeenCalled();
+        expect(getUpdateRun(run.runId)).toEqual(run);
+      } else {
+        await updateRepairCommand({});
+        expect(mocks.finalize).toHaveBeenCalledWith({}, [run.runId], undefined, undefined);
+      }
+    },
+  );
+
+  it("keeps a pending activation while exclusive repair retires a sibling from a renamed host", async () => {
+    const sibling = seedRun({ phase: "validating", driver: "live" });
+    recordUpdateRunPhase(sibling.runId, "validating", {
+      origin: { driver: { ...sibling.origin.driver!, host: "other-host.invalid" } },
+    });
+    vi.mocked(Date.now).mockReturnValue(now - ABANDONED_UPDATE_RUN_MS * 2);
+    recordUpdateRunPhase(sibling.runId, "validating");
+    vi.mocked(Date.now).mockReturnValue(now);
+    const run = seedRun({ phase: "activating", ageMs: ABANDONED_UPDATE_RUN_MS * 2 });
+    const releases = path.join(process.env.OPENCLAW_STATE_DIR!, "git-install", "releases");
+    fs.mkdirSync(releases, { recursive: true });
+    writeFixtureJsonSync(path.join(releases, ".trial"), {
+      v: 2,
+      runId: run.runId,
+      phase: "pending",
+      attempts: 0,
+    });
+
+    await withCliProcessScope(async () => {
+      await expect(updateRepairCommand({})).rejects.toThrow(
+        `Update ${run.runId}: prepared and waiting for the next Gateway start`,
+      );
+    });
+
+    expect(getUpdateRun(sibling.runId)).toMatchObject({ status: "failed", reason: "abandoned" });
+    expect(getUpdateRun(run.runId)).toEqual(run);
+    expect(mocks.finalize).not.toHaveBeenCalled();
   });
 
   it.each([0, 1])(

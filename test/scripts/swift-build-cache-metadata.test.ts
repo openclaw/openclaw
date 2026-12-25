@@ -86,20 +86,22 @@ describe.skipIf(process.platform === "win32")("Swift build-cache input metadata"
 
   it("restores original nanoseconds only for byte-identical current inputs", () => {
     const { at, input, source, run } = fixture();
-    const sharedFixture =
-      "apps/shared/OpenClawKit/Tests/OpenClawKitTests/GatewayTLSStoreFixture.swift";
+    const sharedFixtures = [
+      "apps/shared/OpenClawKit/Tests/OpenClawKitTests/GatewayTLSStoreFixture.swift",
+      "apps/shared/OpenClawKit/Tests/OpenClawKitTests/NativeGatewayWebSocketFixture.swift",
+    ];
     const unchanged = [
       sourcePath,
-      sharedFixture,
+      ...sharedFixtures,
       "apps/macos/.build/checkouts/dependency/Sources/Library.swift",
     ];
     setTime(originalTime, ...unchanged.slice(1).map((relative) => input(relative)));
-    const sharedFixtureLink = at("apps/macos/Tests/OpenClawIPCTests/GatewayTLSStoreFixture.swift");
-    fs.mkdirSync(path.dirname(sharedFixtureLink), { recursive: true });
-    fs.symlinkSync(
-      path.relative(path.dirname(sharedFixtureLink), at(sharedFixture)),
-      sharedFixtureLink,
-    );
+    const sharedFixtureLinks = sharedFixtures.map((sharedFixture) => {
+      const link = at(`apps/macos/Tests/OpenClawIPCTests/${path.basename(sharedFixture)}`);
+      fs.mkdirSync(path.dirname(link), { recursive: true });
+      fs.symlinkSync(path.relative(path.dirname(link), at(sharedFixture)), link);
+      return link;
+    });
     const changed = input("apps/macos/Sources/Changed.swift", "before\n");
     const modeChanged = input("apps/macos/Sources/ModeChanged.swift");
     fs.chmodSync(modeChanged, 0o644);
@@ -120,10 +122,12 @@ describe.skipIf(process.platform === "win32")("Swift build-cache input metadata"
     const added = input("apps/macos/Sources/Added.swift");
     setTime(checkoutTime, ...unchanged.map(at), changed, modeChanged, added);
 
-    expect(run("restore")).toContain("3 verified input timestamps");
+    expect(run("restore")).toContain("4 verified input timestamps");
     expectTimes(originalTime, ...unchanged.map(at));
-    expect(fs.lstatSync(sharedFixtureLink).isSymbolicLink()).toBe(true);
-    expectTimes(originalTime, sharedFixtureLink);
+    for (const link of sharedFixtureLinks) {
+      expect(fs.lstatSync(link).isSymbolicLink()).toBe(true);
+      expectTimes(originalTime, link);
+    }
     expectTimes(checkoutTime, changed, modeChanged, added);
     expect(fs.readFileSync(changed, "utf8")).toBe("after!\n");
     expect(() => fs.statSync(removed)).toThrow();

@@ -300,23 +300,6 @@ export function resolveRetryConfig(
   };
 }
 
-type JitterMode = "symmetric" | "positive";
-
-function applyJitter(
-  delayMs: number,
-  jitter: number,
-  mode: JitterMode,
-  random: () => number,
-): number {
-  if (jitter <= 0) {
-    return mode === "positive" ? Math.ceil(delayMs) : delayMs;
-  }
-  const fraction = random();
-  const offset = mode === "positive" ? fraction * jitter : (fraction * 2 - 1) * jitter;
-  const jitteredMs = delayMs * (1 + offset);
-  return Math.max(0, mode === "positive" ? Math.ceil(jitteredMs) : Math.round(jitteredMs));
-}
-
 export function toRetryError(value: unknown, fallbackMessage = "Non-Error thrown"): Error {
   if (value instanceof Error) {
     return value;
@@ -410,14 +393,14 @@ export function createRetryRunner(runtime: RetryRuntime = {}) {
             delay =
               minDelayMs === 0 ? 0 : Math.round(minDelayMs + (cappedBase - minDelayMs) * fraction);
           }
+        } else if (resolved.jitter === 0) {
+          delay = Math.ceil(cappedBase);
         } else {
-          const jittered = applyJitter(
-            cappedBase,
-            resolved.jitter,
-            hasRetryAfter ? "positive" : "symmetric",
-            random,
-          );
-          delay = Math.min(Math.max(jittered, minDelayMs), delayCap);
+          const spread = cappedBase * resolved.jitter;
+          const lower = hasRetryAfter ? cappedBase : Math.max(minDelayMs, cappedBase - spread);
+          const upper = Math.min(delayCap, cappedBase + spread, Number.MAX_VALUE);
+          const sampled = lower + (upper - lower) * clampNumber(random(), 0, 0, 1);
+          delay = hasRetryAfter ? Math.ceil(sampled) : Math.round(sampled);
         }
 
         await options.onRetry?.({ ...context, delayMs: delay });

@@ -1,6 +1,7 @@
 import { listen } from "../../../lib/reactive/listener.ts";
 import { assistantGroupCanOwnActiveRunStatus } from "../chat-assistant-reply.ts";
 import type { buildCachedChatItems } from "../chat-thread.ts";
+import { steerTargetRunId } from "../stream-causal-boundary.ts";
 
 export class ChatMessageEntryAnimations {
   private input: ReturnType<typeof buildCachedChatItems> | null = null;
@@ -27,7 +28,10 @@ export class ChatMessageEntryAnimations {
         (item.role === "user" || assistantGroupCanOwnActiveRunStatus(item))
       ) {
         for (const source of item.messages) {
-          entries.set(source.key, item.role === "user" ? source.key : null);
+          entries.set(
+            source.key,
+            item.role === "user" && !steerTargetRunId(source.message) ? source.key : null,
+          );
         }
       } else if (item.kind === "stream") {
         entries.set(item.key, null);

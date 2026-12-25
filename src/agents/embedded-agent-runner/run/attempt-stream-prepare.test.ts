@@ -11,9 +11,18 @@ import {
   prepareAgentRunAdmission,
   createOperationalRunInstanceRef,
 } from "../../admitted-run-context.js";
+import {
+  addSession,
+  appendOutput,
+  hasDeliveredExit,
+  markExited,
+} from "../../bash-process-registry.js";
+import { createProcessSessionFixture } from "../../bash-process-registry.test-helpers.js";
+import { resetProcessRegistryForTests } from "../../bash-process-registry.test-support.js";
 import type { SubscribeEmbeddedAgentSessionParams } from "../../embedded-agent-subscribe.types.js";
 import { registerPendingAgentQuestion } from "../../harness/gateway-question.js";
 import { withPreparedEmbeddedRunToolAuthority } from "../../harness/tool-authority.runtime.js";
+import { recordingDestinationRevision } from "../../model-input.js";
 import { isAgentRunRestartAbortReason } from "../../run-termination.js";
 import {
   createAssistant,
@@ -21,6 +30,7 @@ import {
   createTestSession,
   registerAgentSessionLoopTestLifecycle,
   streamMocks,
+  testModel,
 } from "../../sessions/agent-session-loop-correctness.test-support.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
 import { getActiveNativeAttempt, getEmbeddedRunAttachment } from "../run-state.js";
@@ -180,6 +190,53 @@ describe("prepareEmbeddedAttemptStream", () => {
   });
 
   registerPreparationSteeringTests();
+
+  it("checks an incoming recording against the serving endpoint before steering", async () => {
+    const { session } = await createTestSession();
+    const { provider, id: modelId, api, baseUrl } = testModel;
+    const prepared = prepareCatalogExecutor({
+      activeSession: session,
+      attempt: { provider, modelId, model: testModel },
+    });
+    const steer = (url: string) => {
+      const media = [
+        { url: "media://inbound/clip.wav", contentType: "audio/wav", nativeAudio: true as const },
+      ];
+      const recordingRevision = recordingDestinationRevision({
+        agentId: "main",
+        provider,
+        model: modelId,
+        runtime: "openclaw",
+        api,
+        baseUrl: url,
+      });
+      return prepared.queueHandle.queueMessage("listen", {
+        media,
+        steeringMode: "all",
+        userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
+          target: createTestUserTurnTranscriptTarget(),
+          message: {
+            role: "user",
+            content: "listen",
+            timestamp: 1,
+            __openclaw: { media, chatSendRuntime: { recordingRevision } },
+          },
+        }),
+      });
+    };
+    try {
+      session.agent.steeringMode = "one-at-a-time";
+      await expect(steer("https://other.example.test")).rejects.toMatchObject({
+        reason: "execution-settings-changed",
+      });
+      expect(session.agent.steeringMode).toBe("one-at-a-time");
+      expect(session.getSteeringMessages()).toEqual([]);
+      await steer(baseUrl);
+      expect(session.getSteeringMessages()).toEqual(["listen"]);
+    } finally {
+      prepared.subscription.unsubscribe();
+    }
+  });
 
   it("projects only subscriber facts while preserving real stream reads and effects", async () => {
     const { session, listeners } = await trackPreparedStreamSubscriptions((subscribe) => {
@@ -649,6 +706,100 @@ describe("prepareEmbeddedAttemptStream", () => {
     },
   );
 
+  it.each(["finalize", "continue"] as const)(
+    "delivers a finished one-shot job only when the finalize hook does not force finalization (%s)",
+    async (action) => {
+      mocks.runBeforeFinalizeHook.mockResolvedValue({ action });
+      const job = createProcessSessionFixture({ id: "build-job", backgrounded: true });
+      Object.assign(job, { scopeKey: "agent:main:main", runWaitsForExit: true });
+      addSession(job);
+      appendOutput(job, "stdout", "BUILD_JOB_DONE");
+      markExited(job, 0, null, "completed");
+      const sendCustomMessage = vi.fn(async () => {});
+      const prepared = prepareCatalogExecutor({
+        attempt: { oneShotCliRun: true, contextTokenBudget: 128_000 },
+        activeSession: {
+          agent: new Agent({ streamFn: streamMocks.streamSimple }),
+          isStreaming: false,
+          messages: [],
+          pendingMessageCount: 0,
+          subscribe: () => () => {},
+          sendCustomMessage,
+        } as never,
+        hookRunner: { hasHooks: (name: string) => name === "before_agent_finalize" } as never,
+      });
+      const subscription = mocks.subscribe.mock.calls.at(-1)?.[0] as {
+        onBeforeTerminalDelivery: (event: unknown) => Promise<unknown>;
+      };
+      try {
+        const decision = await subscription.onBeforeTerminalDelivery(createBeforeFinalizeEvent());
+        if (action === "finalize") {
+          expect(decision).toBeUndefined();
+          expect(sendCustomMessage).not.toHaveBeenCalled();
+        } else {
+          expect(decision).toEqual({ continueCurrentTurn: true });
+          expect(JSON.stringify(sendCustomMessage.mock.calls)).toContain("BUILD_JOB_DONE");
+        }
+      } finally {
+        prepared.subscription.unsubscribe();
+        resetProcessRegistryForTests();
+      }
+    },
+  );
+
+  it("keeps a sent job pending until its follow-up is committed and redelivers it after a failed append", async () => {
+    const job = createProcessSessionFixture({ id: "build-job", backgrounded: true });
+    Object.assign(job, {
+      scopeKey: "agent:main:main",
+      agentId: "main",
+      sessionKey: "agent:main:main",
+      runWaitsForExit: true,
+    });
+    addSession(job);
+    appendOutput(job, "stdout", "BUILD_JOB_DONE");
+    markExited(job, 0, null, "completed");
+    const attempt = () => {
+      const sendCustomMessage = vi.fn(async () => {});
+      const prepared = prepareCatalogExecutor({
+        attempt: { oneShotCliRun: true, contextTokenBudget: 128_000 },
+        activeSession: {
+          agent: new Agent({ streamFn: streamMocks.streamSimple }),
+          isStreaming: false,
+          messages: [],
+          pendingMessageCount: 0,
+          subscribe: () => () => {},
+          sendCustomMessage,
+        } as never,
+      });
+      const subscription = mocks.subscribe.mock.calls.at(-1)?.[0] as {
+        onBeforeTerminalDelivery: (event: unknown) => Promise<unknown>;
+      };
+      return { prepared, sendCustomMessage, terminal: subscription.onBeforeTerminalDelivery };
+    };
+    const first = attempt();
+    const retry = attempt();
+    try {
+      await expect(first.terminal(createBeforeFinalizeEvent())).resolves.toEqual({
+        continueCurrentTurn: true,
+      });
+      expect(JSON.stringify(first.sendCustomMessage.mock.calls)).toContain("BUILD_JOB_DONE");
+      await first.terminal({ ...createBeforeFinalizeEvent(), isError: true });
+      expect(hasDeliveredExit(job)).toBe(false);
+
+      await expect(retry.terminal(createBeforeFinalizeEvent())).resolves.toEqual({
+        continueCurrentTurn: true,
+      });
+      expect(JSON.stringify(retry.sendCustomMessage.mock.calls)).toContain("BUILD_JOB_DONE");
+      await expect(retry.terminal(createBeforeFinalizeEvent())).resolves.toBeUndefined();
+      expect(hasDeliveredExit(job)).toBe(true);
+      expect(retry.sendCustomMessage).toHaveBeenCalledOnce();
+    } finally {
+      first.prepared.subscription.unsubscribe();
+      retry.prepared.subscription.unsubscribe();
+      resetProcessRegistryForTests();
+    }
+  });
+
   it("keeps already-started steering authoritative over finalization", async () => {
     let resolveSteer: (() => void) | undefined;
     const activeSession = {
@@ -828,33 +979,30 @@ describe("prepareEmbeddedAttemptStream", () => {
     },
   );
 
-  it.each(["deferred lifecycle adoption"] as const)(
-    "releases acquired stream subscriptions when %s fails",
-    async (stage) => {
-      const { session, listeners, releases } = await trackPreparedStreamSubscriptions((subscribe) =>
-        mocks.subscribe.mockImplementation(subscribe),
-      );
-      const failure = new Error(`${stage} failed`);
-      const fail = () => {
-        throw failure;
-      };
-      expect(() =>
-        prepareCatalogExecutor({
-          activeSession: session,
-          attempt: {
-            deferTerminalLifecycle: true,
-            onDeferredLifecycleOwner: fail,
-          },
-        }),
-      ).toThrow(failure);
-      expect(releases).toHaveLength(2);
-      expect(listeners.size).toBe(0);
-      for (const release of releases) {
-        expect(release).toHaveBeenCalledOnce();
-      }
-      expect(Boolean(getActiveNativeAttempt("session-output-schema"))).toBe(false);
-    },
-  );
+  it("releases acquired stream subscriptions when deferred lifecycle adoption fails", async () => {
+    const { session, listeners, releases } = await trackPreparedStreamSubscriptions((subscribe) =>
+      mocks.subscribe.mockImplementation(subscribe),
+    );
+    const failure = new Error("deferred lifecycle adoption failed");
+    const fail = () => {
+      throw failure;
+    };
+    expect(() =>
+      prepareCatalogExecutor({
+        activeSession: session,
+        attempt: {
+          deferTerminalLifecycle: true,
+          onDeferredLifecycleOwner: fail,
+        },
+      }),
+    ).toThrow(failure);
+    expect(releases).toHaveLength(2);
+    expect(listeners.size).toBe(0);
+    for (const release of releases) {
+      expect(release).toHaveBeenCalledOnce();
+    }
+    expect(Boolean(getActiveNativeAttempt("session-output-schema"))).toBe(false);
+  });
 
   it("releases each stream subscription once through complete cleanup", async () => {
     const { session, listeners, releases } = await trackPreparedStreamSubscriptions((subscribe) =>

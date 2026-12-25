@@ -77,6 +77,7 @@ is_transient_gh_api_get_error() {
     "$error_text" =~ [Nn]o[[:space:]]+such[[:space:]]+host ||
     "$error_text" =~ [Tt]emporary[[:space:]]+failure ||
     "$error_text" =~ TLS[[:space:]]+handshake[[:space:]]+timeout ||
+    "$error_text" == "unexpected end of JSON input" ||
     "$error_text" =~ [Uu]nexpected[[:space:]]+EOF ||
     "$error_text" =~ (^|[^0-9])429([^0-9]|$) ||
     "$error_text" =~ [Rr]ate[[:space:]-]*limit ||

@@ -6,6 +6,7 @@ import type { GatewayProbeResult } from "../gateway/probe.js";
 import type { GatewayBonjourBeacon } from "../infra/bonjour-discovery.js";
 import type { SshResolvedConfig } from "../infra/ssh-config.js";
 import type { inspectGatewayTlsCertificate as InspectGatewayTlsCertificate } from "../infra/tls/gateway.js";
+import { redactSensitiveText } from "../logging/redact.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { gatewayStatusCommand } from "./gateway-status.js";
@@ -374,6 +375,14 @@ describe("gateway-status command", () => {
     },
   );
 
+  it("preserves the explicit URL credential hint through redaction", async () => {
+    const error = await run({ url: "wss://example.test:18789" }).catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(Error);
+    expect(redactSensitiveText(String(error), { mode: "tools" })).toContain(
+      "Fix: with --url, also pass --token or --password.",
+    );
+  });
+
   it("keeps status output working when tailnet discovery throws", async () => {
     pickPrimaryTailnetIPv4.mockImplementationOnce(() => {
       throw new Error("uv_interface_addresses failed");
@@ -387,9 +396,41 @@ describe("gateway-status command", () => {
     });
   });
 
+  it.each([
+    [
+      "openclaw --profile rescue gateway status --deep --require-rpc --port 18997",
+      "rescue",
+      undefined,
+      "18997",
+    ],
+    ["openclaw --profile dev gateway status --deep --require-rpc", "dev", undefined, undefined],
+    ["openclaw --container demo gateway status --deep --require-rpc", undefined, "demo", undefined],
+  ])("suggests `%s` when no gateway answers", async (command, profile, container, port) => {
+    await withEnvAsync(
+      { OPENCLAW_PROFILE: profile, OPENCLAW_CONTAINER_HINT: container },
+      async () => {
+        readBestEffortConfig.mockResolvedValueOnce(localGatewayConfig());
+        probeGateway.mockImplementation(async ({ url }) =>
+          createUnreachableGatewayProbe(url, "connection refused"),
+        );
+        await expect(run({ port })).rejects.toThrow("__exit__:1");
+      },
+    );
+    expect(output()).toMatchObject({
+      warnings: [
+        { code: "no_gateway_reachable", message: expect.stringContaining(`Run \`${command}\``) },
+      ],
+    });
+  });
+
   it("reports unreachable gateways and unresolved SecretRef diagnostics when probing fails", async () => {
     await withEnvAsync(
-      { MISSING_GATEWAY_TOKEN: undefined, OPENCLAW_GATEWAY_TOKEN: undefined },
+      {
+        MISSING_GATEWAY_TOKEN: undefined,
+        OPENCLAW_GATEWAY_TOKEN: undefined,
+        OPENCLAW_PROFILE: undefined,
+        OPENCLAW_CONTAINER_HINT: undefined,
+      },
       async () => {
         mockLocalTokenEnvRefConfig();
         probeGateway.mockImplementation(async (opts: { url: string }) => {

@@ -287,8 +287,13 @@ function noteDeprecatedConfiguredModels(
   const warnings: string[] = [];
   for (const row of rows) {
     const paths = pathsByRef.get(`${row.provider}/${row.id}`);
-    if (paths && row.status === "deprecated" && row.statusReason) {
-      warnings.push(`- ${row.provider}/${row.id} (${paths.join(", ")}): ${row.statusReason}`);
+    if (paths && row.status === "deprecated") {
+      const reason =
+        row.statusReason ??
+        (row.replacedBy
+          ? `This model is deprecated. Consider ${row.provider}/${row.replacedBy}.`
+          : "This model is deprecated. Choose a replacement model.");
+      warnings.push(`- ${row.provider}/${row.id} (${paths.join(", ")}): ${reason}`);
     }
   }
   if (warnings.length > 0) {

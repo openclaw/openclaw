@@ -48,16 +48,12 @@ export function visitJavaScriptStatements(source, options, visit) {
     sourceType: options.sourceType,
     body: [],
   };
-  const visitCompletedStatements = () => {
-    if (program.body.length > 0) {
-      visit(program.body.splice(0));
-    }
+  // Acorn appends each completed top-level statement here. Deliver the fresh
+  // batch without retaining its AST or requesting per-token callbacks.
+  // Visitors can run before a later parse error; failed scans must be discarded.
+  program.body.push = (...statements) => {
+    visit(statements);
+    return 0;
   };
-  ArtifactParser.parse(source, {
-    ecmaVersion: "latest",
-    ...options,
-    program,
-    onToken: visitCompletedStatements,
-  });
-  visitCompletedStatements();
+  ArtifactParser.parse(source, { ecmaVersion: "latest", ...options, program });
 }

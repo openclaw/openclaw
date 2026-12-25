@@ -152,11 +152,7 @@ struct ChatCompletedWorkTests {
     @Test func `stopped reply still closes its turn and failed output after an answer stays put`() {
         let user = Self.message("user", "Check the layout", at: 1000)
         let tool = Self.toolCall(at: 2000)
-        let stopped = OpenClawChatMessage(
-            role: "assistant",
-            content: [.init(type: "text", text: "Partial answer")],
-            timestamp: 3000,
-            stopReason: "aborted")
+        let stopped = testChatText(role: "assistant", text: "Partial answer", at: 3000, stopReason: "aborted")
         let rows = Self.collapse([user, tool, stopped])
         #expect(Self.work(in: rows).map { $0.messages.map(\.id) } == [[tool.id]])
         #expect(Self.visibleIDs(rows) == [user.id, stopped.id])
@@ -452,6 +448,9 @@ struct ChatCompletedWorkTests {
             case let .completedWork(work): work.messages.flatMap {
                     ChatToolActivity.items(message: $0).map(\.id)
                 }.joined(separator: ",")
+            #if os(iOS)
+            case .pluginViews: nil
+            #endif
             case .systemNotice, .historyDivider, .delegatedActivity: nil
             }
         }

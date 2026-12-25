@@ -42,6 +42,7 @@ import {
   prepareExecApprovalParticipation,
 } from "../exec-approval-participation.js";
 import { createExpectedProfileBinding } from "../expected-profile.js";
+import { gatewayWithRole } from "../operator-role.test-support.js";
 import { captureQueuedOperatorRecoverySource } from "../operator-run-recovery-source.js";
 import { createChatRunState } from "../server-chat-state.js";
 import { createRequestGatewayMethodRegistry } from "../server-methods.js";
@@ -294,18 +295,11 @@ it.for(["direct", "child"] as const)(
         };
         const cfg = {
           agents: { entries: { main: {} } },
-          gateway: {
-            roles: {
-              default: "invited",
-              definitions: {
-                invited: {
-                  agents: "*" as const,
-                  scopes: ["operator.read" as const, "operator.write" as const],
-                  sessions: { others: "invited" as const },
-                },
-              },
-            },
-          },
+          gateway: gatewayWithRole("invited", {
+            agents: "*" as const,
+            scopes: ["operator.read" as const, "operator.write" as const],
+            sessions: { others: "invited" as const },
+          }),
         };
         setRuntimeConfigSnapshot(cfg);
         await upsertSessionEntryCore(
@@ -448,13 +442,10 @@ it.for(["direct", "child"] as const)(
                   expect(
                     authorize("exec.approval.waitDecision", record.id.slice(0, 8)),
                   ).toBeUndefined();
-                  for (const method of [
-                    "exec.approval.get",
-                    "exec.approval.list",
-                    "plugin.approval.request",
-                  ]) {
+                  for (const method of ["exec.approval.get", "exec.approval.list"]) {
                     expect(authorize(method, record.id)).toBeUndefined();
                   }
+                  expect(authorize("plugin.approval.request", record.id)).toBe(true);
                   if (runtime) {
                     expect(authorize("exec.approval.resolve", record.id)).toBe(false);
                     expect(authorize("approval.resolve", record.id)).toBe(false);

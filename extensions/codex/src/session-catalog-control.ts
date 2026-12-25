@@ -292,6 +292,11 @@ export function createCodexSessionCatalogControl(params: {
     observeHomes(params.getRuntimeConfig(), agentId, homes);
     return homes;
   };
+  const homeForNode = async (agentId?: string) => {
+    const source = await homeResolver.forNode(agentId);
+    observeHomes(params.getRuntimeConfig(), source.agentId, [source]);
+    return source;
+  };
   const resolveResident = async (
     agentId: string | undefined,
     source?: CodexCatalogControlSource,
@@ -383,6 +388,20 @@ export function createCodexSessionCatalogControl(params: {
           }
         },
         readNative: async (query, remainingRows, foreground) => {
+          if (
+            !foreground &&
+            binding.source &&
+            binding.options.config !== params.getRuntimeConfig()
+          ) {
+            if (binding.agentId === undefined || "codexHome" in binding.source) {
+              await homeForNode(binding.agentId);
+            } else {
+              await homesForAgent(binding.agentId);
+            }
+            if (indexes.get(homeId)?.binding !== binding) {
+              throw new Error("Codex resident catalog is closed");
+            }
+          }
           const currentSource = binding.source;
           currentSource?.assertCurrent();
           const requests = createRequestSnapshot(
@@ -551,6 +570,7 @@ export function createCodexSessionCatalogControl(params: {
   ): CodexSessionCatalogControl => {
     const withPinnedConnection: CodexSessionCatalogControl["withPinnedConnection"] = async (
       run,
+      options,
     ) => {
       const pluginConfig = readCodexPluginConfig(params.getPluginConfig());
       const runtime = source?.appServer ?? resolveRuntimeOptions({ pluginConfig });
@@ -576,18 +596,30 @@ export function createCodexSessionCatalogControl(params: {
           runtime.requestTimeoutMs,
       });
       try {
+        const deadline = options?.shareRequestTimeout
+          ? performance.now() + runtime.requestTimeoutMs
+          : undefined;
         const requests = createCodexCatalogRequestSnapshot(
           runtime.requestTimeoutMs,
-          async (method, requestParams, timeoutMs, assertCurrent, observation) =>
-            await requestCodexAppServerClientJson<CodexAppServerRequestResult<typeof method>>({
+          async (method, requestParams, timeoutMs, assertCurrent, observation) => {
+            const response = await requestCodexAppServerClientJson<
+              CodexAppServerRequestResult<typeof method>
+            >({
               client,
               method,
               requestParams,
               config: runtimeConfig,
-              timeoutMs: timeoutMs ?? runtime.requestTimeoutMs,
+              timeoutMs: Math.min(
+                timeoutMs ?? runtime.requestTimeoutMs,
+                remainingCodexRequestTime(method, undefined, deadline) ?? runtime.requestTimeoutMs,
+              ),
               assertCurrent,
               ...(observation ? { controlObservation: observation } : {}),
-            }),
+            });
+            // A decoded response can beat the timer after Continue's deadline has passed.
+            remainingCodexRequestTime(method, undefined, deadline);
+            return response;
+          },
           () => (catalogIndex ??= residentFor(agentId, source)),
           (request) =>
             sourceBackoff.begin(runtimeConfig ?? noConfig, agentId, source?.sourceHomeId, request),
@@ -670,8 +702,7 @@ export function createCodexSessionCatalogControl(params: {
     forUpstream,
     homesForAgent,
     async forNode(agentId) {
-      const source = await homeResolver.forNode(agentId);
-      observeHomes(params.getRuntimeConfig(), source.agentId, [source]);
+      const source = await homeForNode(agentId);
       return {
         assertCurrent: () => source.assertCurrent(),
         control: forRequest(source.agentId, source),

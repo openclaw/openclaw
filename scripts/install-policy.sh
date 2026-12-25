@@ -75,11 +75,16 @@ warn_node_security_patch() {
     [[ "${NODE_SECURITY_WARNING_PRINTED:-0}" != 1 ]] || return 0
     [[ "$version" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+) ]] || return 0
     major="${BASH_REMATCH[1]}" minor="${BASH_REMATCH[2]}" patch="${BASH_REMATCH[3]}"
-    if { ((major == 24)) && { ((minor < 22)) || ((minor == 22 && patch < 1)); }; } ||
-        { ((major == 26)) && { ((minor < 12)) || ((minor == 12 && patch < 1)); }; }; then
-        printf '%s\n' "SECURITY WARNING: Node.js ${version} may trust TLS certificates signed with keys compromised in the October 2026 eMudhra incident. Upgrade to Node 24.22.1+ on the 24.x line or Node 26.12.1+. Continuing with this compatible runtime." >&2
-        NODE_SECURITY_WARNING_PRINTED=1
+    local risk="is affected by critical JSON.parse memory corruption (CVE-2026-143945)" upgrade="Node 24.24.0+ on the 24.x line or Node 26.15.1+"
+    if ((major == 24 && minor < 24)); then
+        risk="misses the December 9, 2026 Node.js security fixes"
+    elif [[ "$version" =~ ^27\.0\.0-alpha\.0\.[0-3]\.[0-9]+(\+|$) ]]; then
+        upgrade="Node 27.0.0-alpha.0.4.0+ or Node 26.15.1+"
+    elif ((major != 26 || minor > 15 || (minor == 15 && patch >= 1))); then
+        return 0
     fi
+    printf '%s\n' "SECURITY WARNING: Node.js ${version} is below the recommended security patch level and $risk. Upgrade to $upgrade. Restart all affected Node.js processes after upgrading. Continuing with this compatible runtime." >&2
+    NODE_SECURITY_WARNING_PRINTED=1
     return 0
 }
 
@@ -340,6 +345,9 @@ resolve_git_openclaw_ref() {
             resolved_version="$(installer_npm_view "openclaw" "dist-tags.${requested:-latest}" 2>/dev/null || true)"
             if is_published_npm_version "$resolved_version"; then
                 echo "v${resolved_version}"
+            elif [[ -n "${1:-}" ]]; then
+                installer_error "Could not find the requested OpenClaw release. Check your connection or specify a Git commit with --version." >&2
+                return 1
             elif [[ -z "$requested" || "$requested" == "latest" ]]; then
                 echo "main"
             else
@@ -401,6 +409,17 @@ probe_git_remote_ref() {
     done
 }
 
+select_git_install_revision() {
+    local repo_dir="$1" ref="$2" revision="$3"
+    if [[ -n "${4:-}" ]]; then
+        revision="$(git -C "$repo_dir" rev-parse --verify "${revision}^{commit}")" || return 1
+        update_running_git_gateway "$4" "$5" "$revision" || return 1
+    fi
+    if [[ "$ref" != main ]]; then
+        installer_step "Checking out ${ref}" git -C "$repo_dir" checkout --detach "$revision"
+    fi
+}
+
 checkout_git_openclaw_ref() {
     local repo_dir="$1" ref="$2"
     local original_head="" original_status="" branch_worktree=""
@@ -423,7 +442,7 @@ checkout_git_openclaw_ref() {
             installer_error "Requested git version is not a commit: ${ref}"
             return 1
         fi
-        installer_step "Checking out ${ref}" git -C "$repo_dir" checkout --detach "$ref"
+        select_git_install_revision "$repo_dir" "$ref" "$ref" "${3:-}" "${4:-}" || return 1
         GIT_REF_KIND="immutable"
         return 0
     fi
@@ -434,10 +453,25 @@ checkout_git_openclaw_ref() {
         fi
         installer_step "Fetching requested version" git -C "$repo_dir" fetch --no-tags origin "refs/heads/main:refs/remotes/origin/main"
         local checkout_args=(main)
+        local main_ref=refs/heads/main
         if [[ -n "$branch_worktree" ]]; then
             checkout_args=(--detach refs/heads/main)
         elif ! git -C "$repo_dir" show-ref --verify --quiet refs/heads/main; then
+            if [[ "$(git -C "$repo_dir" config --get-all remote.origin.fetch)" =~ ^[+]refs/tags/[^[:space:]]+$ ]]; then
+                git -C "$repo_dir" remote set-branches --add origin main || return 1
+            fi
             checkout_args=(-b main refs/remotes/origin/main)
+            main_ref=refs/remotes/origin/main
+        fi
+        if [[ "${gateway_before_install:-}" == verify-release ]]; then
+            if [[ "$GIT_UPDATE" == 1 ]] && ! git -C "$repo_dir" merge-base --is-ancestor origin/main "$main_ref"; then
+                if ! git -C "$repo_dir" merge-base --is-ancestor "$main_ref" origin/main; then
+                    installer_error "Local main has diverged. Retry with --version and the Git commit already running."
+                    return 1
+                fi
+                main_ref=refs/remotes/origin/main
+            fi
+            select_git_install_revision "$repo_dir" "$ref" "$main_ref" "${3:-}" "${4:-}" || return 1
         fi
         installer_step "Checking out main" git -C "$repo_dir" checkout "${checkout_args[@]}"
         if [[ "$GIT_UPDATE" == "1" ]]; then
@@ -455,6 +489,9 @@ checkout_git_openclaw_ref() {
                 return 1
             fi
         fi
+        if [[ "${gateway_before_install:-}" != verify-release ]]; then
+            select_git_install_revision "$repo_dir" "$ref" HEAD "${3:-}" "${4:-}" || return 1
+        fi
         GIT_REF_KIND="moving"
         return 0
     fi
@@ -471,7 +508,7 @@ checkout_git_openclaw_ref() {
         if remote_refs="$(probe_git_remote_ref "$repo_dir" "refs/${namespace}/${ref}")"; then
             if [[ "$namespace" == "heads" ]]; then
                 installer_step "Fetching requested version" git -C "$repo_dir" fetch --no-tags origin "refs/heads/${ref}:refs/remotes/origin/${ref}"
-                installer_step "Checking out ${ref}" git -C "$repo_dir" checkout --detach "refs/remotes/origin/$ref"
+                select_git_install_revision "$repo_dir" "$ref" "refs/remotes/origin/$ref" "${3:-}" "${4:-}" || return 1
                 GIT_REF_KIND="moving"
             else
                 local tag_depth="" tag_commit=""
@@ -487,7 +524,7 @@ checkout_git_openclaw_ref() {
                     installer_error "Requested git version is not a commit: ${ref}"
                     return 1
                 fi
-                installer_step "Checking out ${ref}" git -C "$repo_dir" checkout --detach "refs/tags/${ref}"
+                select_git_install_revision "$repo_dir" "$ref" "refs/tags/${ref}" "${3:-}" "${4:-}" || return 1
                 GIT_REF_KIND="immutable"
             fi
             return 0
@@ -532,12 +569,18 @@ classify_git_install_checkout() {
 }
 
 activate_git_checkout_cli() {
-    local node_bin="$1" repo_dir="$2" before_activation="${3:-}"
+    local node_bin="$1" repo_dir="$2" before_activation="${3:-}" wrapper="${4:-}"
+    if [[ -d "$wrapper" ]]; then
+        installer_error "Cannot install the OpenClaw command at $wrapper because it is a directory."
+        return 1
+    fi
     if ! OPENCLAW_RELEASE_LAUNCHER_FORWARDED=1 "$node_bin" "$repo_dir/dist/entry.js" --version >/dev/null 2>&1; then
         installer_error "Git replacement failed CLI verification"
         return 1
     fi
     if [[ -n "$before_activation" ]]; then "$before_activation" "$node_bin" "$repo_dir" || return $?; fi
+    if [[ -n "$wrapper" ]]; then publish_executable_wrapper "$wrapper" "$node_bin" "$repo_dir/dist/entry.js" || return 1; fi
+    [[ "${5:-}" != forwarding ]] || return 0
     rm -f "$repo_dir/.openclaw-launcher" || return $?
     if [[ -d "$repo_dir/.git" ]]; then
         rm -f "$repo_dir/.git/openclaw-launcher" || return $?

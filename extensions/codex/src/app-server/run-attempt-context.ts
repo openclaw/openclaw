@@ -180,6 +180,11 @@ export async function prepareCodexAttemptContext(
     sessionKey: contextSessionKey,
     sessionAgentId,
     tools: toolBridge.availableSpecs,
+    nativeFileTools: runtime.nativeToolSurfaceEnabled
+      ? hookContext.readOnly
+        ? ["read"]
+        : ["read", "apply_patch"]
+      : [],
     ringZeroActive:
       isHostScopedAgentToolActive("openclaw") &&
       isSystemAgentOnlyCodexDynamicToolAllowlist(runtimeParams.toolsAllow),
@@ -195,6 +200,7 @@ export async function prepareCodexAttemptContext(
   const refreshableInstructions =
     joinPresentSections(
       skillsInstructions,
+      workspaceBootstrapContext.sharedAgentsInstructions,
       workspaceBootstrapContext.sharedPersonaInstructions,
       workspaceBootstrapContext.memoryInstructions,
       workspaceBootstrapContext.sessionProjectGuidance,

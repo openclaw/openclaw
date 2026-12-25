@@ -361,6 +361,8 @@ it.each(["chip", "roster"] as const)(
       );
       expectIndicator(original[0]!, false, "running");
     }
+    const rowSelector = ".session-row-host";
+    const originalRows = original.map((element) => element.closest<HTMLElement>(rowSelector)!);
     const keys = original.map((element) =>
       mode === "chip"
         ? element.closest<HTMLElement>("[data-session-key]")!.dataset.sessionKey
@@ -401,7 +403,18 @@ it.each(["chip", "roster"] as const)(
       );
       expect(current).toHaveLength(mode === "chip" ? 4 : 1);
       current.forEach((element, index) => {
-        expect(element).toBe(original[index]);
+        const failureContext =
+          element === original[index]
+            ? undefined
+            : JSON.stringify({
+                mode,
+                update,
+                key: keys[index],
+                originalConnected: original[index]?.isConnected,
+                rowConnected: originalRows[index]?.isConnected,
+                rowRetained: element?.closest(rowSelector) === originalRows[index],
+              });
+        expect(element, failureContext).toBe(original[index]);
         expect(element.getAnimations()[0]).toBe(animations[index]);
         expect(animations[index]!.currentTime).toBe(500);
       });

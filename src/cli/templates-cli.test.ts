@@ -1,8 +1,8 @@
 import { existsSync } from "node:fs";
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Command } from "commander";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import * as cliTestHelpers from "./templates-cli.test-helpers.js";
@@ -109,7 +109,7 @@ async function runCli(args: string[]) {
   }
 }
 
-async function add(args: string[] = [], source?: string) {
+async function add(args: string[], source?: string) {
   await runCli(["templates", "add", source ?? (await writeManifest()), ...args]);
   return args.includes("--json") ? output() : undefined;
 }
@@ -155,6 +155,47 @@ describe("templates cli", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it("does not announce an added agent when the workspace appears after planning", async () => {
+    const workspace = join(tempDirs.make("openclaw-template-add-"), "workspace");
+    const { applyTemplateAddPlanStateless } = await vi.importActual<
+      typeof import("../templates/add-stateless.js")
+    >("../templates/add-stateless.js");
+    mocks.applyTemplateAddPlanStateless.mockImplementationOnce(async (plan, options) => {
+      await mkdir(workspace);
+      return applyTemplateAddPlanStateless(plan, options);
+    });
+
+    await add(["--workspace", workspace]);
+
+    expect(mocks.runtime.exit).toHaveBeenCalledWith(1);
+    expect(mocks.runtime.error).toHaveBeenCalledWith(
+      expect.stringContaining("created after planning"),
+    );
+    expect(logLines()).not.toContainEqual(expect.stringMatching(/^(Added agent|Workspace):/));
+  });
+
+  it.for([
+    { configCommitted: true, hint: "Check agent demo-agent" },
+    { configCommitted: false, hint: "Check workspace" },
+  ])("reports incomplete rollback: $hint", async ({ configCommitted, hint }) => {
+    const workspace = join(tempDirs.make("openclaw-template-add-"), "workspace");
+    const expectedPath = await cliTestHelpers.canonicalFuturePath(workspace);
+    mocks.applyTemplateAddPlanStateless.mockImplementationOnce(async (plan) => ({
+      status: "partial",
+      agent: plan.agent,
+      workspaceCreated: true,
+      configCommitted,
+      error: { code: "add_rollback_incomplete", message: "Cleanup failed" },
+    }));
+
+    await add(["--workspace", workspace]);
+
+    expect(mocks.runtime.exit).toHaveBeenCalledWith(1);
+    expect(mocks.runtime.error).toHaveBeenCalledWith("Cleanup failed");
+    expect(mocks.runtime.error).toHaveBeenCalledWith(`${hint}: ${expectedPath}`);
+    expect(logLines()).not.toContainEqual(expect.stringMatching(/^(Added agent|Workspace):/));
   });
 
   it("blocks local Add while Templates is off", async () => {
@@ -216,7 +257,12 @@ describe("templates cli", () => {
       status: "complete",
     });
     mocks.applyTemplateAddPlanStateless.mockClear();
-    await registryFixture("dependency");
+    const stateDir = tempDirs.make("blocked-template-");
+    vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    const blocked = await registryFixture("dependency");
     expect(await add(["--acknowledge-clawhub-risk", "--json"], registry.name)).toMatchObject({
       summary: { blockedActions: 1 },
       blockers: expect.arrayContaining([
@@ -224,6 +270,9 @@ describe("templates cli", () => {
       ]),
     });
     expect(mocks.applyTemplateAddPlanStateless).not.toHaveBeenCalled();
+    expect(
+      existsSync(join(stateDir, "templates", "sources", blocked.integrity.slice(7) + ".tgz")),
+    ).toBe(false);
   });
 
   it.for(["family", "name", "digest", "version", "trust"] as const)(
@@ -399,7 +448,6 @@ describe("templates cli", () => {
     await add(["--acknowledge-clawhub-risk", "--json"], root);
     expect(mocks.applyTemplateAddPlanStateless).toHaveBeenCalledOnce();
     const consent = mocks.applyTemplateAddPlanStateless.mock.calls[0]?.[1]?.skillConsent;
-    expect(consent).toBeDefined();
     const reviewed = { ref: "@acme/demo-skill", version: "1.0.0", integrity, riskWarning: warning };
     expect(() => consent.assertApproved(reviewed)).not.toThrow();
     expect(() => consent.assertApproved({ ...reviewed, riskWarning: "changed" })).toThrow(
@@ -477,7 +525,10 @@ async function registryFixture(
   const { root } = await cliTestHelpers.writePackageFixture(tempDirs);
   const manifestPath = join(root, "CLAW.md");
   const manifest = JSON.parse((await readFile(manifestPath, "utf8")).split("---")[1]!);
-  if (failure !== "dependency") {
+  if (failure === "dependency") {
+    await mkdir(join(root, "template-scripts"));
+    await writeFile(join(root, "template-scripts", "brief.py"), "print('brief')");
+  } else {
     manifest.skills = [];
     manifest.plugins = [];
   }
