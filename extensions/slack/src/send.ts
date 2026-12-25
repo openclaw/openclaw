@@ -810,15 +810,6 @@ export async function sendMessageSlack(
           acceptedText,
         );
         deliveredResults.push(deliveryResult);
-        if (result.threadTs) {
-          noteSlackDraftOwnMessage({
-            accountId: account.accountId,
-            teamId: delivery.teamId,
-            channelId: result.channelId,
-            threadTs: result.threadTs,
-            messageTs: result.messageId,
-          });
-        }
         await opts.onDeliveryResult?.(deliveryResult);
         return deliveryResult;
       };
@@ -885,12 +876,22 @@ export async function sendMessageSlack(
         deliveredChannelId = confirmedChannelId ?? deliveredChannelId;
         const responseThreadTs = resolvePostedMessageThreadTs(response);
         canonicalDeliveredThreadTs ??= responseThreadTs;
+        const threadTs = responseThreadTs ?? normalizeSlackThreadTsCandidate(opts.threadTs);
+        if (threadTs) {
+          noteSlackDraftOwnMessage({
+            accountId: account.accountId,
+            teamId: delivery.teamId,
+            channelId: deliveredChannelId,
+            threadTs,
+            messageTs: response.ts,
+          });
+        }
         return await reportDelivery(
           createSlackSendResult(
             response.ts,
             deliveredChannelId,
             part.blocks ? "card" : "text",
-            responseThreadTs ?? normalizeSlackThreadTsCandidate(opts.threadTs),
+            threadTs,
           ),
           part.blocks,
           confirmedChannelId ? (blocks || opts.mediaUrl ? "" : posted.comparisonText) : undefined,

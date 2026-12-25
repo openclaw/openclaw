@@ -117,7 +117,7 @@ export function noteSlackDraftOwnMessage(
       }
       continue;
     }
-    if (!isLaterSlackMessage(draft.messageTs, conversation.messageTs)) {
+    if (isLaterSlackMessage(conversation.messageTs, draft.messageTs)) {
       draft.onOwnMessage?.();
     }
   }
