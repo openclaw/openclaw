@@ -90,6 +90,10 @@ type RejectedCursor = {
 };
 const rejectedCursors = new WeakMap<NonNullable<ChatState["chatHistoryCursor"]>, RejectedCursor>();
 
+function loadHeldHistoryGap() {
+  return import("./chat-history-held-gap.ts");
+}
+
 function hasCompletedReply(messages: unknown[] | undefined, runId: string, delta = false): boolean {
   const unwrap = (entry: unknown) => (delta ? asOptionalRecord(entry)?.message : entry);
   const message = unwrap(messages?.findLast((entry) => !isContextCompactionMessage(unwrap(entry))));
@@ -412,7 +416,7 @@ export async function hydrateChatHistory(
       state.chatMessages.length &&
       !isHistoryCursor(response)
     ) {
-      const { compactOpeningOverlapsSavedHistory } = await import("./chat-history-held-gap.ts");
+      const { compactOpeningOverlapsSavedHistory } = await loadHeldHistoryGap();
       if (!isCurrent()) {
         return undefined;
       }
@@ -477,7 +481,7 @@ export async function hydrateChatHistory(
         state.chatStream ||
         state.chatStreamSegments.length ||
         state.toolStreamOrder.length)
-        ? await import("./chat-history-held-gap.ts")
+        ? await loadHeldHistoryGap()
         : {};
     if (!isCurrent()) {
       return undefined;
