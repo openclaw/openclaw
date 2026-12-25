@@ -162,14 +162,30 @@ class ChatHistoryReaderLayoutTest {
       reader.listState.layoutInfo.visibleItemsInfo
         .first { (it.key as? String)?.startsWith("message:") == true }
         .key
-    val anchor = composeRule.onNodeWithText(requireNotNull(messages.first { "message:${it.id}" == anchorKey }.content.single().text))
+    val anchor =
+      composeRule.onNodeWithText(
+        requireNotNull(
+          messages
+            .first { "message:${it.id}" == anchorKey }
+            .content
+            .single()
+            .text,
+        ),
+      )
     val before = anchor.assertIsDisplayed().getUnclippedBoundsInRoot()
     composeRule.runOnIdle {
       messages = (-9..0).map { row(it) } + messages
       paging = ChatHistoryPaging(hasOlder = true, loading = false)
     }
     composeRule.waitForIdle()
-    assertEquals(before.top.value, anchor.assertIsDisplayed().getUnclippedBoundsInRoot().top.value, 1f)
+    assertEquals(
+      before.top.value,
+      anchor
+        .assertIsDisplayed()
+        .getUnclippedBoundsInRoot()
+        .top.value,
+      1f,
+    )
 
     composeRule.runOnIdle {
       paging = ChatHistoryPaging(hasOlder = true, failed = true)

@@ -347,7 +347,10 @@ internal fun rememberChatReaderScrollController(
         navigation.anchors.clearReading()
         isUserScrolling = true
         readerState = readerState.copy(followTarget = null)
-        val oldestVisible = viewport.layout.visibleItemsInfo.lastOrNull()?.index ?: return@collect
+        val oldestVisible =
+          viewport.layout.visibleItemsInfo
+            .lastOrNull()
+            ?.index ?: return@collect
         if (listState.lastScrolledForward && viewport.layout.totalItemsCount - 1 - oldestVisible <= ChatHistoryPrefetchThresholdItems) {
           currentOnLoadOlderHistory?.invoke()
         }
