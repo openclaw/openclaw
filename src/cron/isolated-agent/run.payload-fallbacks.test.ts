@@ -1,8 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
-import { addSession, deleteSession } from "../../agents/bash-process-registry.js";
+import {
+  addSession,
+  deleteSession,
+  getFinishedSession,
+} from "../../agents/bash-process-registry.js";
 import { createProcessSessionFixture } from "../../agents/bash-process-registry.test-helpers.js";
 import { awaitExecsForYield, maybeNotifyOnExit } from "../../agents/bash-tools.exec-notify.js";
 import { settleExecProcessExit } from "../../agents/bash-tools.exec-settlement.js";
+import { createProcessTool } from "../../agents/bash-tools.process.js";
 import type { RunModelWorkState } from "../../agents/embedded-agent-runner/run/retry-budget.js";
 import { FailoverError } from "../../agents/failover-error.js";
 import {
@@ -138,13 +143,15 @@ describe("runCronIsolatedAgentTurn — payload.fallbacks", () => {
   );
 
   it.each([
-    { exitCode: 0, yielded: true },
-    { exitCode: 1, yielded: true },
-    { exitCode: 0, yielded: false },
-    { exitCode: 1, yielded: false },
+    { exitCode: 0, yielded: true, clear: false },
+    { exitCode: 1, yielded: true, clear: false },
+    { exitCode: 0, yielded: false, clear: false },
+    { exitCode: 1, yielded: false, clear: false },
+    { exitCode: 0, yielded: false, clear: true },
+    { exitCode: 1, yielded: false, clear: true },
   ])(
-    "settles a background replacement before cron completes (exit $exitCode, yielded=$yielded)",
-    async ({ exitCode, yielded }) => {
+    "settles a background replacement before cron completes (exit $exitCode, yielded=$yielded, clear=$clear)",
+    async ({ exitCode, yielded, clear }) => {
       harness.mockRunCronFallbackPassthrough();
       const session = createProcessSessionFixture({
         id: `cron-recovery-${exitCode}`,
@@ -154,6 +161,8 @@ describe("runCronIsolatedAgentTurn — payload.fallbacks", () => {
         async ({ agentId, sessionKey, modelWorkState }) => {
           session.agentId = agentId;
           session.sessionKey = sessionKey;
+          session.scopeKey = sessionKey;
+          session.finalizing = true;
           addSession(session);
           const observe = createToolTerminalObserver("cron-yield", modelWorkState);
           observe({
@@ -187,6 +196,11 @@ describe("runCronIsolatedAgentTurn — payload.fallbacks", () => {
             },
           });
           expect(session.sessionKey).toBeUndefined();
+          if (clear) {
+            const tool = createProcessTool({ agentId, sessionKey, scopeKey: sessionKey });
+            await tool.execute("clear-replacement", { action: "clear", sessionId: session.id });
+            expect(getFinishedSession(session.id)).toBeUndefined();
+          }
           return { payloads: yielded ? [] : [{ text: "done" }], meta: { yielded, agentMeta: {} } };
         },
       );

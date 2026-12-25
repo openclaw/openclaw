@@ -34,6 +34,7 @@ import type { ExecOutputTrimPlan } from "./bash-tools.exec-output-trim.js";
 import { hasExitWake } from "./bash-tools.exec-output.js";
 import { clampWithDefault, readEnvInt } from "./bash-tools.shared.js";
 import type { PrivateTempFileStream } from "./sessions/tools/private-temp-file.js";
+import { isSuccessfulExecExit } from "./tool-error-summary.js";
 
 export { tail } from "./bash-process-output.js";
 
@@ -494,6 +495,24 @@ export function getSession(id: string) {
   return runningSessions.get(id);
 }
 
+// An interested caller may outlive process clear or output eviction. Do not retain the session.
+const exitReceipts = new WeakMap<ProcessSession, { succeeded: boolean }>();
+
+export function trackProcessExit(
+  id: string,
+  owner: ExecChat,
+): Readonly<{ succeeded: boolean }> | undefined {
+  const session = runningSessions.get(id) ?? finishedSessions.get(id);
+  if (!session || !matchesProcessOwner(session, owner)) {
+    return undefined;
+  }
+  const receipt = exitReceipts.get(session) ?? {
+    succeeded: !session.finalizing && isSuccessfulExecExit(session.terminalStatus, session),
+  };
+  exitReceipts.set(session, receipt);
+  return receipt;
+}
+
 export function getFinishedSession(id: string) {
   return finishedSessions.get(id);
 }
@@ -717,6 +736,10 @@ export function markExited(
 
 export function settleExecSessionFinalization(session: ProcessSession): void {
   session.finalizing = false;
+  const receipt = exitReceipts.get(session);
+  if (receipt) {
+    receipt.succeeded = isSuccessfulExecExit(session.terminalStatus, session);
+  }
   if (!pendingYieldWakes.has(session)) {
     releaseYieldWaiter(session);
   }
@@ -776,7 +799,7 @@ export function settleNotifyOnExit(session: ProcessSession) {
   delete session.notifyOnExitRemoval;
 }
 
-export function matchesProcessOwner(
+function matchesProcessOwner(
   session: ProcessSession,
   reader: Pick<ProcessSession, "agentId" | "sessionKey"> | undefined,
 ): boolean {

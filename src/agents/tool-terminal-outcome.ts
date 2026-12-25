@@ -22,7 +22,7 @@ import {
   readToolEffectReceipt,
 } from "./tool-effect-receipt.js";
 import {
-  isSuccessfulCronExecExit,
+  isSuccessfulExecExit,
   resolveCronExecDenial,
   type ToolErrorSummary,
 } from "./tool-error-summary.js";
@@ -127,14 +127,17 @@ export function createToolTerminalObserver(
           name === normalizeLowercaseStringOrEmpty(cronWork.pendingCronExecDenial.toolName);
         const sessionId = typeof details?.sessionId === "string" ? details.sessionId : undefined;
         if (sameTool && details?.status === "running" && sessionId) {
-          (cronWork.cronExecRecoverySessions ??= new Set()).add(sessionId);
+          const exitReceipt = cronWork.trackCronExecExit?.(sessionId);
+          if (exitReceipt || !cronWork.trackCronExecExit) {
+            (cronWork.cronExecRecoverySessions ??= new Map()).set(sessionId, exitReceipt);
+          }
         }
         const matchingProcess =
           name === "process" && sessionId && cronWork.cronExecRecoverySessions?.has(sessionId);
         if (
           (sameTool || matchingProcess) &&
           details &&
-          isSuccessfulCronExecExit(details.status, details)
+          isSuccessfulExecExit(details.status, details)
         ) {
           cronWork.pendingCronExecDenial = undefined;
           cronWork.cronExecRecoverySessions = undefined;
