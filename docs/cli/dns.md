@@ -44,7 +44,7 @@ Without `--apply`, the command only prints:
 - Resolved discovery domain and zone file path
 - Current tailnet IPs
 - Recommended `openclaw.json` discovery config
-- Tailscale Split DNS nameserver/domain values to set in the Tailscale admin console
+- Tailscale Split DNS nameserver and domain. The nameserver uses the tailnet IPv4 address when available, otherwise IPv6.
 
 With `--apply` (macOS only, requires Homebrew CoreDNS):
 

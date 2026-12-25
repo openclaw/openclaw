@@ -33,6 +33,7 @@ class CodexAttemptState {
   abortCleanup = Promise.resolve();
   nativeCancellationConfirmed = false;
   pluginRuntimeRefreshStop?: Promise<void>;
+  pluginRefreshAtCompletion?: boolean;
   localCompletionRequested = false;
   terminalTurnNotificationQueued = false;
   sawCodexInterruptMarker = false;

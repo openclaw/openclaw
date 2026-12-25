@@ -682,6 +682,12 @@ export const createExtensionTestShards = () => [{
       (row: { task: string }) => row.task === "extensions-batch",
     );
     expect(mixedBatches.length).toBeGreaterThan(0);
+    const batchWorkers = (extensionId: string) =>
+      mixedBatches.find((row: { extensions_csv: string }) =>
+        row.extensions_csv.split(",").includes(extensionId),
+      )?.vitest_max_workers;
+    expect(batchWorkers("memory-core")).toBe(4);
+    expect(batchWorkers("memory-lancedb")).toBe(1);
     expect(
       mixedBatches.every((row: { runner_label: string }) => row.runner_label === "ubuntu-24.04"),
     ).toBe(true);

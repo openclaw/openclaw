@@ -56,6 +56,7 @@ const VERTEX_ADC_TEST_API_KEY = Symbol.for("openclaw.google.vertexAdcTestApi");
 let cachedGoogleVertexAuthorizedUserToken: GoogleVertexAuthorizedUserToken | undefined;
 type GoogleAuthClient = Promise<{ getAccessToken: () => Promise<string | null | undefined> }>;
 let cachedGoogleAuthClient: { identity: string; promise: GoogleAuthClient } | undefined;
+let googleAuthClientFailed = false;
 const authorizedUserTasks = new Map<string, Promise<string>>();
 
 function isGoogleVertexTokenFresh(expiresAtMsRaw: number): boolean {
@@ -329,16 +330,20 @@ async function requestGoogleAuthAccessToken(
   if (cachedGoogleAuthClient?.identity !== identity) {
     cachedGoogleAuthClient = {
       identity,
-      promise: import("google-auth-library").then(
-        ({ GoogleAuth }) =>
-          new GoogleAuth({
-            scopes: [GOOGLE_VERTEX_OAUTH_SCOPE],
-            ...(adcConfig ? { credentials: adcConfig } : {}),
-            clientOptions: {
-              transporterOptions: { timeout: GOOGLE_VERTEX_ADC_TOKEN_REFRESH_TIMEOUT_MS },
-            },
-          }),
-      ),
+      promise: import("google-auth-library").then(({ GoogleAuth, gcpMetadata }) => {
+        if (googleAuthClientFailed) {
+          // The library remembers one missed metadata lookup for the life of the process.
+          gcpMetadata.resetIsAvailableCache();
+          googleAuthClientFailed = false;
+        }
+        return new GoogleAuth({
+          scopes: [GOOGLE_VERTEX_OAUTH_SCOPE],
+          ...(adcConfig ? { credentials: adcConfig } : {}),
+          clientOptions: {
+            transporterOptions: { timeout: GOOGLE_VERTEX_ADC_TOKEN_REFRESH_TIMEOUT_MS },
+          },
+        });
+      }),
     };
   }
   const authClient = cachedGoogleAuthClient;
@@ -350,6 +355,7 @@ async function requestGoogleAuthAccessToken(
   } catch (error) {
     if (cachedGoogleAuthClient === authClient) {
       cachedGoogleAuthClient = undefined;
+      googleAuthClientFailed = true;
     }
     throw error;
   }

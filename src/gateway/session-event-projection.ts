@@ -414,8 +414,9 @@ export function prepareSessionEventProjection(
       if (!audience.ancestors) {
         references.clearAncestors(audience.ancestorInvalidations);
       }
-      const omitMessage = event === "session.message" && prepared?.omitMessage?.(client);
-      const roster = rowDeltas && omitMessage && audience.ancestors?.length;
+      const rosterOnly = prepared?.omitMessage?.(client);
+      const omitMessage = event === "session.message" && rosterOnly;
+      const roster = rowDeltas && rosterOnly && audience.ancestors?.length;
       const deliveries = (audience.deliveries[roster ? 2 : rowDeltas ? 1 : 0] ??= new WeakMap<
         object,
         PublicationDelivery

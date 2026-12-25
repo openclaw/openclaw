@@ -15,20 +15,21 @@ import {
   WILDCARD_RECURSIVE,
   WILDCARD_SINGLE,
   evaluatePredicate,
+  formatOcPath,
   isOrdinalSeg,
   isPositionalSeg,
   isPredicateSeg,
   isUnionSeg,
   parseArrayIndexSegment,
-  parseOrdinalSeg,
   parsePredicateSeg,
   parseUnionSeg,
   quoteSeg,
-  resolvePositionalSeg,
   splitOcPathSlots,
   splitRespectingBrackets,
   unquoteSeg,
 } from "./oc-path.js";
+import { mdItemIndex } from "./resolve.js";
+import { addressOf, asciiSlug, findBySlug } from "./slug.js";
 import type { OcAst, OcMatch } from "./universal.js";
 import { resolveOcPath } from "./universal.js";
 import { derefYamlNode, resolveYamlPositionalSegment } from "./yaml/resolve.js";
@@ -53,21 +54,36 @@ export function findOcPaths(ast: OcAst, pattern: OcPath): readonly OcPathMatch[]
     return m === null ? [] : [{ path: pattern, match: m }];
   }
 
-  const concretePaths: OcPath[] = [];
+  const out: OcPathMatch[] = [];
   const seen = new Set<string>();
   const flatPaths = ast.kind === "jsonc" || ast.kind === "yaml";
   const onMatch: OnMatch = (slotSubs) => {
     const path = repackSlotSubs(pattern, slotSubs, ast.kind);
+    const block =
+      ast.kind === "md" && path.section !== undefined && path.section !== "[frontmatter]"
+        ? findBySlug(ast.blocks, unquoteSeg(path.section))
+        : undefined;
+    const index =
+      block && path.item !== undefined ? mdItemIndex(block.items, path.item) : undefined;
     const key = JSON.stringify(
       flatPaths
         ? slotSubs.map(({ value }) => unquoteSeg(value))
         : ast.kind === "jsonl"
           ? [path.section, splitOcPathSlots(path.item, path.field).map(unquoteSeg)]
-          : [path.section, path.item, path.field],
+          : [path.section, index ?? path.item, path.field],
     );
-    if (!seen.has(key)) {
+    if (seen.has(key)) {
+      return;
+    }
+    const match = resolveOcPath(ast, path);
+    if (!match) {
       seen.add(key);
-      concretePaths.push(path);
+      return;
+    }
+    const address = ast.kind === "md" ? reusableMdPath(ast, block, path, index) : path;
+    if (address) {
+      seen.add(key);
+      out.push({ path: address, match });
     }
   };
   const context: WalkContext = { onMatch, visited: new WeakMap(), kind: ast.kind };
@@ -95,13 +111,6 @@ export function findOcPaths(ast: OcAst, pattern: OcPath): readonly OcPathMatch[]
       break;
   }
 
-  const out: OcPathMatch[] = [];
-  for (const concrete of concretePaths) {
-    const m = resolveOcPath(ast, concrete);
-    if (m !== null) {
-      out.push({ path: concrete, match: m });
-    }
-  }
   return out;
 }
 
@@ -575,6 +584,72 @@ function walkMdItemField(
   }
 }
 
+function fitsPath(path: OcPath): boolean {
+  try {
+    formatOcPath(path);
+    return true;
+  } catch (error) {
+    if (error instanceof OcPathError && error.code === "OC_PATH_TOO_LONG") {
+      return false;
+    }
+    throw error;
+  }
+}
+
+function shorterMdSegment<T extends AstBlock | AstItem>(
+  nodes: readonly T[],
+  node: T,
+  original: string,
+): string | undefined {
+  let shortest = original;
+  for (const slug of [asciiSlug(node.slug), node.slug, node.slug.normalize("NFC")]) {
+    const segment = quoteSeg(slug);
+    if (
+      Buffer.byteLength(segment) < Buffer.byteLength(shortest) &&
+      findBySlug(nodes, slug) === node
+    ) {
+      shortest = segment;
+    }
+  }
+  return shortest === original ? undefined : shortest;
+}
+
+function reusableMdPath(
+  ast: MdAst,
+  block: AstBlock | undefined,
+  path: OcPath,
+  index: number | undefined,
+): OcPath | undefined {
+  if (fitsPath(path)) {
+    return path;
+  }
+  if (!block) {
+    return undefined;
+  }
+  const shorter = shorterMdSegment(ast.blocks, block, path.section ?? "");
+  const compact = shorter === undefined ? path : { ...path, section: shorter };
+  if (compact !== path && fitsPath(compact)) {
+    return compact;
+  }
+  if (index !== undefined) {
+    const ordinal = { ...compact, item: `#${index}` };
+    if (fitsPath(ordinal)) {
+      return ordinal;
+    }
+    const item = block.items[index];
+    if (item) {
+      const segment = shorterMdSegment(block.items, item, ordinal.item);
+      if (segment !== undefined) {
+        const fallback = { ...compact, item: segment };
+        if (fitsPath(fallback)) {
+          return fallback;
+        }
+      }
+    }
+  }
+  return undefined;
+}
+
 function blockSlugCounts(items: readonly AstItem[]): Map<string, number> {
   const counts = new Map<string, number>();
   for (const item of items) {
@@ -586,20 +661,27 @@ function blockSlugCounts(items: readonly AstItem[]): Map<string, number> {
 const mdOps: WalkOps<MdLevel> = {
   *enumerate(level, matches) {
     if (level.kind === "root") {
-      for (const block of level.ast.blocks) {
+      const blocks = level.ast.blocks;
+      for (const block of blocks) {
         const child = { kind: "block" as const, block };
+        const address = addressOf(blocks, block);
+        if (address === undefined) {
+          continue;
+        }
         if (!matches || matches(child)) {
-          yield { keySub: quoteSeg(block.slug), child };
+          yield { keySub: quoteSeg(address), child };
         }
       }
       return;
     }
     if (level.kind === "block") {
-      const counts = blockSlugCounts(level.block.items);
-      for (const [idx, item] of level.block.items.entries()) {
+      const items = level.block.items;
+      const counts = blockSlugCounts(items);
+      for (const [idx, item] of items.entries()) {
         const child = { kind: "item" as const, item };
         if (!matches || matches(child)) {
-          const seg = (counts.get(item.slug) ?? 0) > 1 ? `#${idx}` : quoteSeg(item.slug);
+          const address = (counts.get(item.slug) ?? 0) > 1 ? undefined : addressOf(items, item);
+          const seg = address === undefined ? `#${idx}` : quoteSeg(address);
           yield { keySub: seg, child };
         }
       }
@@ -608,49 +690,30 @@ const mdOps: WalkOps<MdLevel> = {
   lookup(level, key) {
     if (level.kind === "root") {
       const target = unquoteSeg(key).toLowerCase();
-      const block = level.ast.blocks.find((b) => b.slug === target);
+      const block = findBySlug(level.ast.blocks, target);
       return block === undefined
         ? null
-        : { keySub: quoteSeg(block.slug), child: { kind: "block", block } };
+        : {
+            keySub: quoteSeg(addressOf(level.ast.blocks, block) ?? target),
+            child: { kind: "block", block },
+          };
     }
     if (level.kind === "block") {
-      if (isOrdinalSeg(key)) {
-        const n = parseOrdinalSeg(key);
-        if (n === null || n < 0 || n >= level.block.items.length) {
-          return null;
-        }
-        return {
-          keySub: key,
-          child: {
-            kind: "item",
-            item: expectDefined(level.block.items[n], "validated Markdown ordinal is in bounds"),
-          },
-        };
+      const items = level.block.items;
+      const index = mdItemIndex(items, key);
+      const item = index === undefined ? undefined : items[index];
+      if (item) {
+        const keySub =
+          isOrdinalSeg(key) || isPositionalSeg(key)
+            ? key
+            : quoteSeg(addressOf(items, item) ?? unquoteSeg(key));
+        return { keySub, child: { kind: "item", item } };
       }
-      const target = unquoteSeg(key).toLowerCase();
-      const item = level.block.items.find((it) => it.slug === target);
-      return item === undefined
-        ? null
-        : { keySub: quoteSeg(item.slug), child: { kind: "item", item } };
     }
     return null;
   },
   positional(level, seg) {
-    if (level.kind !== "block") {
-      return null;
-    }
-    const concrete = resolvePositionalSeg(seg, {
-      indexable: true,
-      size: level.block.items.length,
-    });
-    if (concrete === null) {
-      return null;
-    }
-    const item = expectDefined(
-      level.block.items[Number(concrete)],
-      "resolved Markdown position is in bounds",
-    );
-    return { keySub: seg, child: { kind: "item", item } };
+    return level.kind === "block" ? mdOps.lookup(level, seg) : null;
   },
   *predicate(level, pred) {
     yield* mdOps.enumerate(level, (child) =>
@@ -688,7 +751,12 @@ function jsoncChildFieldText(
   if (v.kind === "string") {
     return v.value;
   }
-  if (v.kind === "number" || v.kind === "boolean") {
+  if (v.kind === "number") {
+    // Unsafe plain integers keep their source text; everything else compares by
+    // its normalized String(value) reading, so `1e3` still matches `[id=1000]`.
+    return v.raw ?? String(v.value);
+  }
+  if (v.kind === "boolean") {
     return String(v.value);
   }
   return v.kind === "null" ? nullText : null;

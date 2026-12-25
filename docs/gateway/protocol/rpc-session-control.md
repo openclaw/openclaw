@@ -92,9 +92,11 @@ before pagination, within the sessions the caller may see.
 The `owners` facet ignores `creatorId` and `ownerId`, so clients can show the full
 owner picker.
 
-In `ownerSessionCounts`, `open` counts sessions that are not archived. `running` counts sessions
-that are working or waiting for a command or subagent; queued work does not count. A profile that
-is not in the array has zero. If the whole array is missing, the counts are unknown. For sidebar
+In `ownerSessionCounts`, `open` counts unarchived conversations, including interactive child
+sessions (`dashboard:`). Subagents (`subagent:`) do not count toward either total. `running`
+counts each open conversation once if it is working or waiting for a background command or
+one or more subagents. Queued work does not count. A profile missing from the array has zero
+counts. If the whole array is missing, the counts are unknown. For sidebar
 totals, set `excludeCron`, `excludeSystem`, and `excludeDock`, send no other filters, and leave
 out the global and unknown entries.
 
@@ -177,7 +179,7 @@ If the call returns `UNAVAILABLE`, you are not subscribed; retry.
 | `execNode`                                 | Node host for session exec (`operator.admin`).                                                                                                                                                            |
 | `deviceFolder`                             | See [Existing folders on paired devices](#existing-folders-on-paired-devices).                                                                                                                            |
 | `fork: true` with `parentSessionKey`       | Copies the selected history into an independent child.                                                                                                                                                    |
-| `surface`                                  | `"side-chat"` for a fork used as background history, or `"plugin-dock"` for a plugin dock. Saved as `createdSurface`; grants no access.                                                                   |
+| `surface`                                  | `"side-chat"` for a fork that normally copies only the current model context, or `"plugin-dock"` for a plugin dock. Saved as `createdSurface`; grants no access.                                          |
 | `emitCommandHooks: true`, `succeedsParent` | With `parentSessionKey`: `succeedsParent: true` ends the parent with `session_end`; `false` keeps it and emits only `session_start`. Omitted keeps the legacy rollover. A fork cannot succeed its parent. |
 | `idempotencyKey`                           | Replays the same creation for five minutes. See below.                                                                                                                                                    |
 
@@ -394,7 +396,7 @@ answers that are only `NO_REPLY` are removed. User text is never hidden.
 `chat.inject` (`operator.admin`) adds a message to the transcript. `chat.startup` opens a conversation. If
 it has no model details, load `models.list` separately.
 
-Pages hold up to 512 KiB of messages; `maxBytes` can lower that. Send one of these as
+Pages hold up to 512 KiB of messages by default. `maxBytes` can lower that or raise it to 6 MiB. Send one of these as
 `cursor`, instead of `offset` or `messageId`:
 
 | Cursor                       | Use                                                                                                                                                                                                                                                          |

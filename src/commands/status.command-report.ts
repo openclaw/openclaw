@@ -222,7 +222,9 @@ export async function buildStatusCommandReportLines(
     );
   }
   if (mismatches.length > 3) {
-    modelSelectionLines.push(theme.muted(`  … +${mismatches.length - 3} more pinned session(s)`));
+    modelSelectionLines.push(
+      theme.muted(`  … +${mismatches.length - 3} more session(s) using a different model`),
+    );
   }
   const channelsColumns = statusChannelsTableColumns;
   const channelsRows = buildStatusChannelsTableRows({

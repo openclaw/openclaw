@@ -143,11 +143,8 @@ internal class WearProxyController(
         ?: if ("language" in params) throw WearProxyInvalidRequest("Invalid language") else null
     val attemptScopedAudio = params.optionalBooleanParam("attemptScopedAudio") ?: false
     val snapshot = startRealtimeTalk(sourceNodeId, sessionKey, attemptId, language, attemptScopedAudio)
-    if (snapshot == null) {
-      throw WearProxyGatewayException("rejected", "Real-Time Talk is unavailable")
-    }
-    if (snapshot.status == WearRealtimeTalkStatus.ERROR) {
-      val recovery = snapshot.statusText.takeIf(String::isNotBlank)
+    if (snapshot == null || snapshot.status == WearRealtimeTalkStatus.ERROR) {
+      val recovery = snapshot?.statusText?.takeIf(String::isNotBlank)
       throw WearProxyGatewayException(
         if (recovery == null) "rejected" else "action_rejected",
         recovery ?: "Real-Time Talk is unavailable",

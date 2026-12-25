@@ -2340,13 +2340,14 @@ class NodeRuntime internal constructor(
     language: String?,
     attemptScopedAudio: Boolean,
   ): WearRealtimeTalkSnapshot? {
-    fun requirePhoneTalkIdle() {
-      if (talkModeEnabled.value || micEnabled.value || micCooldown.value) {
+    fun phoneAvailable(): Boolean {
+      if (talkModeEnabled.value) {
         throw WearProxyGatewayException("action_rejected", nativeString("Stop Talk on your phone."))
       }
+      return !micEnabled.value && !micCooldown.value
     }
 
-    requirePhoneTalkIdle()
+    if (!phoneAvailable()) return null
     val app = appContext as? NodeApp ?: return null
     val claim =
       app.wearRealtimeChannels.claim(
@@ -2359,7 +2360,7 @@ class NodeRuntime internal constructor(
     var started = false
     return try {
       wearRealtimeLifecycleMutex.withLock {
-        requirePhoneTalkIdle()
+        if (!phoneAvailable()) return@withLock null
         started =
           startWearRealtimeTalkWhileCurrent(
             owner = owner,
@@ -2377,7 +2378,7 @@ class NodeRuntime internal constructor(
             },
           )
         wearRealtimeTalkSnapshot.value.takeIf { snapshot ->
-          started || (snapshot.attemptId == attemptId && snapshot.status == WearRealtimeTalkStatus.ERROR)
+          snapshot.attemptId == attemptId && (if (started) snapshot.active else snapshot.status == WearRealtimeTalkStatus.ERROR)
         }
       }
     } finally {

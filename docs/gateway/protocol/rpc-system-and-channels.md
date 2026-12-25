@@ -99,7 +99,7 @@ Methods that read require `operator.read`. Methods that change plugins require
 
 | Method                   | Parameters                                                                                   | Use                                                                                                                                                                                                          |
 | ------------------------ | -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `plugins.list`           | `projection?`                                                                                | Installed plugins and official picks, with state, `catalogId`, `generation`, and whether changes are allowed.                                                                                                |
+| `plugins.list`           | `projection?`, `runtimeVersion?`                                                             | Installed plugins and official picks, with state, `catalogId`, `generation`, and whether changes are allowed.                                                                                                |
 | `plugins.recipes`        | `{ kind }`                                                                                   | [Recipes](/plugins/manifest#recipes) of one kind. Check the version and `spec` before you use one.                                                                                                           |
 | `plugins.inspect`        | `{ pluginId }`, `{ source: "clawhub", packageName, version? }`, or `{ catalogId, version? }` | Capabilities of a plugin. Only installed and staged plugins return a `reviewToken`. If `declaredSurfaceStatus` is `partial` or `unavailable`, an empty group does not mean the plugin lacks that capability. |
 | `plugins.search`         | `query`, `limit?` (1–100)                                                                    | Search installable ClawHub plugins.                                                                                                                                                                          |
@@ -113,6 +113,10 @@ Methods that read require `operator.read`. Methods that change plugins require
 
 With the `skill-plugin-catalog-names` capability, `plugins.list` and `skills.status` accept
 `projection: "names"` and return only names.
+
+With `plugin-runtime-version`, send `runtimeVersion: true` to `plugins.list` for each loaded
+plugin's `runtime.version`. It can differ from the installed version after a failed reload.
+Omit `runtimeVersion` on older Gateways.
 
 When the Control UI searches the catalog, ClawHub records the search text and result counts,
 without identities. Set `CLAWHUB_DISABLE_TELEMETRY` on the Gateway to turn this and install

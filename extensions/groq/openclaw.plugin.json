@@ -1,6 +1,8 @@
 {
   "id": "groq",
   "categories": ["models"],
+  "homepage": "https://console.groq.com/home",
+  "termsOfServiceUrl": "https://console.groq.com/docs/legal/services-agreement",
   "activation": {
     "onStartup": false
   },

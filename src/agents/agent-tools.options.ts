@@ -119,6 +119,7 @@ export type InternalCodingToolsOptions = OpenClawCodingToolsOptions & {
   sessionEventSteerEligible?: true | (() => boolean);
   sessionEventSteerNarrowed?: () => boolean;
   runWaitsForJobs?: true;
+  skillEnv?: import("../skills/runtime/env-overrides.js").SkillEnv;
 };
 
 export type PluginCodingToolsOptions = Omit<

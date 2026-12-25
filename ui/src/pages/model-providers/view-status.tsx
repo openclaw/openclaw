@@ -22,6 +22,9 @@ export function needsOAuthSignIn(profile: ModelAuthStatusProfile): boolean {
 }
 
 function profileAuthProblem(profile: ModelAuthStatusProfile): string | undefined {
+  if (profile.type === "api_key" && profile.reconnectRequired) {
+    return "modelProviders.probe.status.auth";
+  }
   if (!needsOAuthSignIn(profile) || profile.status === "expiring") {
     return undefined;
   }
@@ -129,6 +132,18 @@ export function isProviderUsable(card: ModelProviderCard): boolean {
   );
 }
 
+export function providerSignInRejected(card: ModelProviderCard): boolean {
+  return (
+    card.auth?.kind === "missing" &&
+    card.profiles.some(
+      (profile) =>
+        profile.type === "api_key" &&
+        profile.status === "missing" &&
+        profile.reasonCode !== "setup_inactive",
+    )
+  );
+}
+
 export function needsAuthAttention(card: ModelProviderCard): boolean {
   if (card.auth?.kind === "missing") {
     return true;
@@ -174,6 +189,9 @@ export function probeStatus(result: ModelsProbeResult) {
 }
 
 export function renderProviderStatus(card: ModelProviderCard, result?: ModelsProbeResult) {
+  if (providerSignInRejected(card)) {
+    return <SettingsStatus kind="danger" label={t("modelProviders.probe.status.auth")} />;
+  }
   if (card.catalogStatus === "auth-rejected") {
     return <SettingsStatus kind="danger" label={t("modelProviders.status.denied")} />;
   }

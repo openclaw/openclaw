@@ -188,13 +188,11 @@ internal class WearRealtimeTalkController(
         } catch (err: Throwable) {
           synchronized(lifecycleStateLock) {
             if (!startIsStale()) {
-              val reason = (err as? GatewayRequestRejected)?.gatewayError?.message.orEmpty()
+              val rejection = (err as? GatewayRequestRejected)?.gatewayError
+              val reason = rejection?.message?.removePrefix("Error: ").orEmpty()
               val requiresProvider =
-                reason == "No realtime voice provider registered" ||
-                  (
-                    reason.startsWith("Realtime voice provider \"") &&
-                      (reason.endsWith(" is not configured") || reason.endsWith(" is not registered"))
-                  )
+                rejection?.code == "UNAVAILABLE" &&
+                  (reason == "No realtime voice provider registered" || MISSING_PROVIDER.matches(reason))
               fail(
                 err.message ?: "Unable to start Real-Time Talk",
                 expectedOwner = owner,
@@ -940,10 +938,12 @@ internal class WearRealtimeTalkController(
   private fun setSnapshot(snapshot: WearRealtimeTalkSnapshot) {
     if (_snapshot.value == snapshot) return
     _snapshot.value = snapshot
-    onSnapshot(snapshot)
+    val relayError = snapshot.status == WearRealtimeTalkStatus.ERROR && sessionId != null
+    onSnapshot(if (relayError) snapshot.copy(statusText = "") else snapshot)
   }
 
   private companion object {
+    val MISSING_PROVIDER = Regex("""Realtime voice provider "[^"]+" is not (configured|registered)""")
     const val TAG = "WearRealtimeTalk"
     const val MAX_CONVERSATION_ENTRIES = 20
     const val MAX_CANCELED_ATTEMPTS = 32

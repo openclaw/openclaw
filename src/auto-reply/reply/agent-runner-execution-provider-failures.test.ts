@@ -3,6 +3,7 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createSelectedAuthProfileUnavailableError } from "../../agents/auth-profiles/selection-error.js";
 import { createCliTimeoutError } from "../../agents/cli-runner/no-output-timeout-policy.js";
 import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
+import { prepareAttempt } from "../../agents/embedded-agent-runner/run/terminal-preparation.test-support.js";
 import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { FailoverError } from "../../agents/failover-error.js";
 import { AgentHarnessPreflightError } from "../../agents/harness/errors.js";
@@ -12,6 +13,7 @@ import { MODEL_FALLBACK_SKIPPED_CODE } from "../../agents/model-fallback.types.j
 import * as profileSelection from "../../agents/model-profile-selection.js";
 import { prepareThinkingProfileFixture } from "../../agents/model-profile-thinking.test-support.js";
 import { resolveThinkingDefault } from "../../agents/model-thinking-default.js";
+import { makeEmbeddedRunnerAttempt } from "../../agents/test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { projectChatDisplayMessages } from "../../gateway/chat-display-projection.core.js";
 import { createAgentEventTestHarness } from "../../gateway/server-chat.agent-events.test-harness.js";
@@ -413,6 +415,8 @@ describe("executeAgentTurn: provider failures", () => {
 
   it.each([
     { source: "admission", explicit: undefined, expected: ["medium", "medium"] },
+    { source: "admission", explicit: "high", expected: ["medium", "high"] },
+    { source: "session", explicit: "high", expected: ["medium", "high"] },
     { source: "queue-reset", explicit: undefined, expected: ["medium", "medium"] },
     { source: "queue-reset", explicit: "low", expected: ["low", "low"] },
     { source: "live-switch", explicit: undefined, expected: ["high", "medium"] },
@@ -465,9 +469,13 @@ describe("executeAgentTurn: provider failures", () => {
         provider,
         model: primary,
         thinkingCatalog,
-        thinkLevel: requestedThinkLevel,
-        thinkingExplicit: explicit !== undefined,
-        thinkLevelOverride: explicit ?? (source === "queue-reset" ? "default" : undefined),
+        ...(source === "session"
+          ? {}
+          : {
+              thinkLevel: requestedThinkLevel,
+              thinkingExplicit: explicit !== undefined,
+              thinkLevelOverride: explicit ?? (source === "queue-reset" ? "default" : undefined),
+            }),
       });
       followupRun.run.preparedModelProfile = initial;
       const seen: RunEmbeddedAgentInternalParams[] = [];
@@ -494,14 +502,19 @@ describe("executeAgentTurn: provider failures", () => {
           attempts: [],
         };
       });
-      await executeTestTurn({ followupRun });
+      const session =
+        source === "session"
+          ? { sessionId: "session", updatedAt: 1, thinkingLevel: explicit }
+          : undefined;
+      await executeTestTurn({ followupRun }, { getActiveSessionEntry: () => session });
       expect(seen.map(({ thinkLevel }) => thinkLevel)).toEqual(expected);
-      if (source === "live-switch") {
-        expect(seen.map(({ thinkingExplicit }) => thinkingExplicit)).toEqual([
-          explicit !== undefined,
-          explicit !== undefined,
-        ]);
+      if (explicit !== undefined) {
+        expect(seen.map((attempt) => attempt.requestedThinkLevel)).toEqual([explicit, explicit]);
       }
+      expect(seen.map(({ thinkingExplicit }) => thinkingExplicit)).toEqual([
+        explicit !== undefined,
+        explicit !== undefined,
+      ]);
       expect(seen.map(({ model }) => model)).toEqual([primary, fallback]);
       expect(seen.map(({ preparedModelProfile }) => preparedModelProfile)).toEqual([
         initial,
@@ -1573,6 +1586,47 @@ describe("executeAgentTurn: provider failures", () => {
       }
     }
   });
+
+  it.each([
+    { audience: "direct", shared: false, showDetail: true },
+    { audience: "direct with details off", shared: false, showDetail: false },
+    { audience: "group", shared: true, showDetail: false },
+  ])(
+    "shows an unclassified terminal error before the tool warning ($audience)",
+    async ({ shared, showDetail }) => {
+      const rawError =
+        "We couldn't read the audio input. Please remove or replace the affected audio attachment and try again.";
+      const { payloads } = await prepareAttempt({
+        attempt: makeEmbeddedRunnerAttempt({
+          terminal: { kind: "failed", source: "prompt", error: rawError },
+          lastToolError: { toolName: "remote_exec", error: "exit code 1" },
+        }),
+        terminalState: {
+          outcome: { reason: "failed", status: "error", error: rawError },
+          signalOwnedInterruption: false,
+        },
+      });
+      state.runEmbeddedAgentMock.mockResolvedValueOnce({
+        payloads,
+        meta: { durationMs: 1, error: { kind: "incomplete_turn", message: rawError } },
+      });
+      const result = await executeTestTurn({
+        followupRun: createFollowupRun({
+          config: shared ? {} : { messages: { providerErrorDetails: { direct: showDetail } } },
+        }),
+        sessionCtx: shared
+          ? createNonDirectFailureSessionCtx(NON_DIRECT_FAILURE_SURFACE_CASES[0])
+          : createDirectFailureSessionCtx("telegram"),
+      });
+      if (result.kind !== "success") {
+        throw new Error("Expected the returned terminal error to settle");
+      }
+      expect(result.runResult.payloads?.map(({ text }) => text)).toEqual([
+        `⚠️ OpenClaw couldn’t finish this reply.${showDetail ? `\n\nError details: ${rawError}` : ""}`,
+        "⚠️ Remote Exec failed",
+      ]);
+    },
+  );
 
   it("strips personal details from the opted-in group reason", async () => {
     const error = () =>

@@ -58,6 +58,10 @@ openclaw-assistant-panel-content {
   .custodian__option-card {
     margin-right: 0;
     margin-left: 42px;
+
+    .option-card__choices {
+      grid-template-columns: 1fr;
+    }
   }
 }
 

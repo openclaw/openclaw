@@ -734,21 +734,22 @@ internal class WearViewModel(
           if (err is CancellationException) throw err
           if (talkAttemptId != attemptId) return@launch
           talkAttemptId = null
-          val refusal = (err as? WearProxyException)?.takeIf { it.code == "action_rejected" || it.code == "rejected" }
+          val recovery =
+            (err as? WearProxyException)
+              ?.takeIf { it.code == "action_rejected" && it.message != "Real-Time Talk is unavailable" }
+              ?.message
           mutableState.update {
             it.copy(
               talkBusy = false,
               talkStopping = false,
               failure = err.toWearConversationFailure(),
               realtimeTalk =
-                refusal?.let { error ->
-                  WearRealtimeTalkSnapshot(
-                    attemptId = attemptId,
-                    status = WearRealtimeTalkStatus.ERROR,
-                    statusText = if (error.code == "action_rejected") error.message else "",
-                    conversation = it.realtimeTalk.conversation,
-                  )
-                } ?: it.realtimeTalk,
+                WearRealtimeTalkSnapshot(
+                  attemptId = attemptId,
+                  status = WearRealtimeTalkStatus.ERROR,
+                  statusText = recovery.orEmpty(),
+                  conversation = it.realtimeTalk.conversation,
+                ),
             )
           }
         } finally {
@@ -1759,8 +1760,6 @@ internal class WearViewModel(
           ?.let { snapshot ->
             if (!shouldAcceptWearTalkSnapshot(snapshot, talkAttemptId)) return@let
             if (mutableState.value.talkStopping && snapshot.active) return@let
-            // Only startup errors carry recovery text for the Voice page. A
-            // running relay can report provider diagnostics in its status text.
             val showStatusText = snapshot.status != WearRealtimeTalkStatus.ERROR || talkStartJob?.isActive == true
             if (!snapshot.active) {
               disconnectRealtimeTalk()

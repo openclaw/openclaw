@@ -82,6 +82,7 @@ export class GatewayRpcDiagnostics {
   private deliveryFailureRecorded = false;
   private dispatchFinished = false;
   private responseState: Extract<RpcEvent, { phase: "dispatch" }>["response"] = "none";
+  private handlerReply: Extract<RpcEvent, { phase: "handler" }>["reply"];
 
   constructor(
     private readonly method: string,
@@ -175,6 +176,10 @@ export class GatewayRpcDiagnostics {
         ...(result.kind === "reset" ? { resetReason: getChatHistoryResetReason(result) } : {}),
       };
     }
+    const replyType = outcome === "error" ? "error" : chatHistory?.outcome;
+    if (this.chatHistoryClient && replyType) {
+      this.handlerReply = { type: replyType, bytes: responseBytes };
+    }
     const rowsOutcome =
       this.sessionsList?.rowMode !== "sidebar" && params?.ifRowsRevision === undefined
         ? "not-sidebar"
@@ -241,6 +246,7 @@ export class GatewayRpcDiagnostics {
         durationMs: performance.now() - startedAt,
         admissionMs: startedAt - diagnostics.startedAt,
         heapDeltaBytes,
+        ...(diagnostics.handlerReply ? { reply: diagnostics.handlerReply } : {}),
       });
     }
   }

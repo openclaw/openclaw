@@ -357,7 +357,7 @@ export async function preflightOpenClawDatabaseSchemas(
           !assertStateSource &&
           !inspectSource &&
           !liveState;
-        await using reader =
+        const reader =
           !assertStateSource &&
           !pooledSnapshot &&
           (purpose === "runtime" || inspectSource) &&
@@ -365,6 +365,10 @@ export async function preflightOpenClawDatabaseSchemas(
           !options.openStateSchemaReadAdmission
             ? (options.takeStateSchemaReader?.() ?? createAgentSchemaInspectionWorker())
             : undefined;
+        if (liveState && options.requireStartupMigrationReadiness && !prestartedReader) {
+          prestartedReader = reader;
+        }
+        await using _ = reader === prestartedReader ? undefined : reader;
         let inspection =
           reader && (inspectSource || liveState)
             ? await reader.inspectState(input, options.signal)

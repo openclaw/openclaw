@@ -423,7 +423,9 @@ describe("tui-event-handlers: handleAgentEvent", () => {
   ])(
     "isolates case-distinct $provider session events across every TUI event surface",
     ({ selectedSessionKey, otherSessionKey }) => {
+      const pauseMessageQueue = vi.fn();
       const h = createHarness({
+        pauseMessageQueue,
         activeChatRunId: null,
         currentSessionKey: selectedSessionKey,
         currentSessionId: "selected-session",
@@ -446,6 +448,10 @@ describe("tui-event-handlers: handleAgentEvent", () => {
         reason: "reset",
         sessionId: "other-session",
         updatedAt: 200,
+      });
+      expect(pauseMessageQueue).toHaveBeenCalledExactlyOnceWith({
+        agentId: "main",
+        sessionKey: otherSessionKey,
       });
       h.handleSessionMessageEvent({
         sessionKey: otherSessionKey,
@@ -618,6 +624,17 @@ describe("tui-event-handlers: handleAgentEvent", () => {
       expect(h.log.addSystem).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    ["reset", 1],
+    ["new", 1],
+    ["send", 0],
+  ])("pauses queued input when another client causes %j", (reason, pauses) => {
+    const pauseMessageQueue = vi.fn();
+    const h = createHarness({ currentSessionId: "before", pauseMessageQueue });
+    h.handleSessionsChangedEvent({ reason, sessionId: "after" });
+    expect(pauseMessageQueue).toHaveBeenCalledTimes(pauses);
+  });
 
   it("reports an observed reset even when its history reload fails", async () => {
     const h = createHarness({ activeChatRunId: null });

@@ -1,4 +1,6 @@
+import { isDeepStrictEqual } from "node:util";
 import type { Part } from "@google/genai";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { isImageWithMediaPayload } from "../media-payload.js";
 import { AUDIO_OMISSION, invalidAudioReason } from "../provider-transcript-transform.js";
 import {
@@ -20,6 +22,10 @@ import { describeToolResultMediaPlaceholder, extractToolResultText } from "./too
 type GoogleContentPart = Part & Record<string, unknown>;
 type GoogleContent = { role: string; parts: GoogleContentPart[] };
 const GEMINI_THOUGHT_SIGNATURE_VALIDATOR_SKIP = "skip_thought_signature_validator";
+const GOOGLE_GENERATE_CONTENT_AUDIO_APIS: ReadonlySet<string> = new Set([
+  "google-generative-ai",
+  "google-vertex",
+]);
 
 function resolveThoughtSignature(value: string | undefined): string | undefined {
   return value && value.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(value)
@@ -106,7 +112,7 @@ export function projectGoogleMessages(params: {
         }
         if (item.type === "audio") {
           const reason =
-            model.api === "google-generative-ai" && model.input.includes("audio")
+            GOOGLE_GENERATE_CONTENT_AUDIO_APIS.has(model.api) && model.input.includes("audio")
               ? invalidAudioReason(item)
               : AUDIO_OMISSION;
           if (reason) {
@@ -278,6 +284,74 @@ export function projectGoogleMessages(params: {
     contents.push({ role: "user", parts: [{ text: " " }] });
   }
   return contents;
+}
+
+export const GOOGLE_REQUEST_BYTES_EXCLUSIVE = 20_000_000;
+
+export function assertGoogleRequestSize(bytes: number): void {
+  if (bytes >= GOOGLE_REQUEST_BYTES_EXCLUSIVE) {
+    throw new Error(
+      `Google request body must be smaller than ${GOOGLE_REQUEST_BYTES_EXCLUSIVE} bytes`,
+    );
+  }
+}
+
+export function replaceGooglePartWithText(part: Record<string, unknown>, text: string): void {
+  Object.keys(part).forEach((key) => Reflect.deleteProperty(part, key));
+  part.text = text;
+}
+
+export function fitGoogleAudioHistory(
+  request: { contents?: unknown },
+  initialBytes: number,
+  historicalAudio?: WeakSet<object>,
+  originalContents?: unknown,
+): string {
+  let bytes = initialBytes;
+  const turns = Array.isArray(request.contents) ? request.contents : [];
+  const originalTurns =
+    originalContents !== turns &&
+    Array.isArray(originalContents) &&
+    isDeepStrictEqual(originalContents, turns)
+      ? originalContents
+      : turns;
+  const omission = "(audio omitted: recording history limit reached)";
+  const replacementBytes = Buffer.byteLength(JSON.stringify({ text: omission }));
+  for (const [turnIndex, turn] of turns.entries()) {
+    if (!isRecord(turn) || turn.role !== "user" || !Array.isArray(turn.parts)) {
+      continue;
+    }
+    const originalTurn = originalTurns[turnIndex];
+    const originalParts =
+      isRecord(originalTurn) && Array.isArray(originalTurn.parts) ? originalTurn.parts : [];
+    for (const [partIndex, part] of turn.parts.entries()) {
+      if (
+        !isRecord(part) ||
+        !isRecord(part.inlineData) ||
+        typeof part.inlineData.mimeType !== "string" ||
+        !part.inlineData.mimeType.startsWith("audio/")
+      ) {
+        continue;
+      }
+      if (!historicalAudio?.has(originalParts[partIndex])) {
+        throw new Error(
+          "Google's request size limit includes encoded audio and chat history. Send fewer or shorter recordings, or start a new chat.",
+        );
+      }
+      bytes -= Buffer.byteLength(JSON.stringify(part)) - replacementBytes;
+      replaceGooglePartWithText(part, omission);
+      if (bytes < GOOGLE_REQUEST_BYTES_EXCLUSIVE) {
+        break;
+      }
+    }
+    if (bytes < GOOGLE_REQUEST_BYTES_EXCLUSIVE) {
+      break;
+    }
+  }
+  assertGoogleRequestSize(bytes);
+  const body = JSON.stringify(request);
+  assertGoogleRequestSize(Buffer.byteLength(body));
+  return body;
 }
 
 /**

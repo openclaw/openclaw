@@ -28,6 +28,7 @@ import {
 } from "../../modes/interactive/theme/theme.js";
 import { loadTuiRuntime } from "../../modes/interactive/tui-runtime.js";
 import { getReadmePath } from "../../package-metadata.js";
+import { retryMissingFileAfterEarlierCalls } from "../../retry-missing-file.js";
 import type { AgentTool } from "../../runtime/index.js";
 import { sanitizeBinaryOutput } from "../../shell-utils.js";
 import { bindAgentToolReplaySafety } from "../../tool-replay-safety.js";
@@ -485,65 +486,70 @@ function createReadToolDefinitionInternal(
             let version: string | undefined;
             let sha256: string | undefined;
             try {
-              const inputPathResolution = resolveReadToolInputPath(ops, path, cwd);
-              const queueKeysResolution = inputPathResolution.then(
-                async (absoluteInputPath) =>
-                  await Promise.all(
-                    getReadQueuePaths(absoluteInputPath).map(
-                      async (candidate) =>
-                        await resolveFileMutationQueueKey(candidate, ops.resolveQueueKey, signal),
+              const takeSnapshot = async () => {
+                const inputPathResolution = resolveReadToolInputPath(ops, path, cwd);
+                const queueKeysResolution = inputPathResolution.then(
+                  async (absoluteInputPath) =>
+                    await Promise.all(
+                      getReadQueuePaths(absoluteInputPath).map(
+                        async (candidate) =>
+                          await resolveFileMutationQueueKey(candidate, ops.resolveQueueKey, signal),
+                      ),
                     ),
-                  ),
-              );
-              const snapshot = await withFileMutationQueueKeysResolution(
-                queueKeysResolution,
-                async () => {
-                  const absoluteInputPath = await inputPathResolution;
-                  const skillRoot = resolveSkillRoot?.(absoluteInputPath);
-                  const selectedPath = (candidate: string) => {
-                    const selected = resolveSkillRoot?.(candidate);
-                    if (!selected) {
-                      throw new Error(SKILL_READ_CHANGED_MESSAGE);
-                    }
-                    return selected;
-                  };
-                  const resolved = await resolveReadToolPathFromAbsolute(
-                    ops,
-                    absoluteInputPath,
-                    signal,
-                    skillRoot
-                      ? async (candidate) => assertSkillReadableFile(selectedPath(candidate))
-                      : ops.access,
-                    !skillRoot && ops === defaultReadOperations,
-                  );
-                  assertFileToolNotAborted(signal);
-                  capture = sourceCapture?.forPath(resolved.absolutePath);
-                  return {
-                    ...resolved,
-                    ...(ops === defaultReadOperations
-                      ? await captureLocalReadFile(
-                          resolved.absolutePath,
-                          {
-                            skillRoot: skillRoot ? selectedPath(resolved.absolutePath) : undefined,
-                            offset: offset ?? 1,
-                            cursor,
-                            limit:
-                              limit === undefined
-                                ? undefined
-                                : normalizePositiveLimit(limit, DEFAULT_MAX_LINES),
-                            maxChars: Math.min(DEFAULT_MAX_BYTES, maxBytes) + 2,
-                            verifySource: capture !== undefined,
-                          },
-                          signal,
-                        )
-                      : {
-                          buffer: await ops.readFile(resolved.absolutePath, signal),
-                          text: undefined,
-                        }),
-                  };
-                },
-                signal,
-              );
+                );
+                return await withFileMutationQueueKeysResolution(
+                  queueKeysResolution,
+                  async () => {
+                    const absoluteInputPath = await inputPathResolution;
+                    const skillRoot = resolveSkillRoot?.(absoluteInputPath);
+                    const selectedPath = (candidate: string) => {
+                      const selected = resolveSkillRoot?.(candidate);
+                      if (!selected) {
+                        throw new Error(SKILL_READ_CHANGED_MESSAGE);
+                      }
+                      return selected;
+                    };
+                    const resolved = await resolveReadToolPathFromAbsolute(
+                      ops,
+                      absoluteInputPath,
+                      signal,
+                      skillRoot
+                        ? async (candidate) => assertSkillReadableFile(selectedPath(candidate))
+                        : ops.access,
+                      !skillRoot && ops === defaultReadOperations,
+                    );
+                    assertFileToolNotAborted(signal);
+                    capture = sourceCapture?.forPath(resolved.absolutePath);
+                    return {
+                      ...resolved,
+                      ...(ops === defaultReadOperations
+                        ? await captureLocalReadFile(
+                            resolved.absolutePath,
+                            {
+                              skillRoot: skillRoot
+                                ? selectedPath(resolved.absolutePath)
+                                : undefined,
+                              offset: offset ?? 1,
+                              cursor,
+                              limit:
+                                limit === undefined
+                                  ? undefined
+                                  : normalizePositiveLimit(limit, DEFAULT_MAX_LINES),
+                              maxChars: Math.min(DEFAULT_MAX_BYTES, maxBytes) + 2,
+                              verifySource: capture !== undefined,
+                            },
+                            signal,
+                          )
+                        : {
+                            buffer: await ops.readFile(resolved.absolutePath, signal),
+                            text: undefined,
+                          }),
+                    };
+                  },
+                  signal,
+                );
+              };
+              const snapshot = await retryMissingFileAfterEarlierCalls(takeSnapshot, signal);
               ({ absolutePath, note, buffer, text: capturedText, version, sha256 } = snapshot);
             } catch (error) {
               if (
