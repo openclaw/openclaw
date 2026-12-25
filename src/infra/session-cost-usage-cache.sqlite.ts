@@ -29,6 +29,7 @@ import {
 import { createSqliteWorkerOperationAdmission } from "./sqlite-worker-operation-admission.js";
 
 const activeRefreshes = new Map<string, Deferred>();
+const claimedDatabases = new Set<string>();
 
 function captureCacheDatabaseOptions(inputOptions: OpenClawAgentDatabaseOptions) {
   const options = {
@@ -205,6 +206,7 @@ export async function prepareSessionCostUsageRefreshLock(
   databasePath?: string,
   owner?: {
     env?: NodeJS.ProcessEnv;
+    storePaths?: readonly string[];
     assertCurrent?: CacheWriteAuthority;
   },
 ) {
@@ -278,6 +280,20 @@ export async function prepareSessionCostUsageRefreshLock(
         await racePromiseWithAbortSignal(current.promise, signal, (aborted) => aborted.reason);
       }
       await assertCurrent().prepareExisting(assertCurrent, signal);
+      const claimKey = JSON.stringify([options.path, observed.key]);
+      if (observed.key.startsWith("file:") && !claimedDatabases.has(claimKey)) {
+        await assertCurrent().write(
+          "usageCache.claimMoved",
+          {
+            agentId: options.agentId,
+            databasePath: options.path,
+            otherStorePaths: owner?.storePaths?.filter((entry) => entry !== options.path) ?? [],
+          },
+          assertCurrent,
+          signal,
+        );
+        claimedDatabases.add(claimKey);
+      }
       assertCurrent();
       return true;
     },

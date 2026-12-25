@@ -319,6 +319,7 @@ const coreCommands = new Set([
   "trajectory.archive.ack",
   "transcript.commit",
   "transcript.prepare",
+  "usageCache.claimMoved",
   "usageCache.prune",
   "usageCache.writeQuarters",
   "usageCache.writeRollup",

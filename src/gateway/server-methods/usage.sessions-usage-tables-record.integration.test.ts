@@ -148,6 +148,69 @@ function snapshotSource(db: Scenario["db"], sourceId: number) {
         WHERE source_id = ${sourceId};`);
 }
 
+function copySource(
+  db: Scenario["db"],
+  sourceId: number,
+  copy: { key: string; sessionId: string; familyKey: string | null },
+) {
+  const copyId = numberOf(
+    db
+      .prepare(
+        `INSERT INTO session_usage_sources (rollup_key, session_id, family_key,
+           pricing_fingerprint, rollup_updated_at, checkpoint_generation, applied_seq)
+         SELECT ?, ?, ?, pricing_fingerprint, rollup_updated_at, checkpoint_generation, applied_seq
+         FROM session_usage_sources WHERE source_id = ? RETURNING source_id`,
+      )
+      .get(copy.key, copy.sessionId, copy.familyKey, sourceId),
+    "source_id",
+  );
+  db.exec(`CREATE TEMP TABLE copied AS SELECT * FROM session_usage_quarters WHERE source_id = ${sourceId};
+    UPDATE temp.copied SET source_id = ${copyId};
+    INSERT INTO session_usage_quarters SELECT * FROM temp.copied;
+    DROP TABLE temp.copied;`);
+}
+
+it("keeps usage for live and deleted chats after the state folder moves", async () => {
+  await withScenario("tables-moved", async ({ db, turn, sourceId, quiesce }) => {
+    await turn(100);
+    const source = sourceId();
+    const custom = "sqlite:main:custom-chat:/custom/store.sqlite";
+    copySource(db, source, {
+      key: "sqlite:main:deleted-chat:/old/openclaw-agent.sqlite",
+      sessionId: "deleted-chat",
+      familyKey: "agent:main:deleted-chat",
+    });
+    copySource(db, source, { key: custom, sessionId: "custom-chat", familyKey: null });
+    db.prepare("UPDATE session_usage_sources SET rollup_key = ? WHERE source_id = ?").run(
+      "sqlite:main:tables-moved-session:/old/openclaw-agent.sqlite",
+      source,
+    );
+    expect((await overviewTotals()).totalTokens).toBe(200);
+    await quiesce();
+    await turn(50);
+    expect((await overviewTotals()).totalTokens).toBe(250);
+    expect(
+      db
+        .prepare("SELECT rollup_key FROM session_usage_sources WHERE session_id = 'custom-chat'")
+        .get(),
+    ).toEqual({ rollup_key: custom });
+  });
+});
+
+it("stops counting a chat twice when an earlier refresh stored it under both folders", async () => {
+  await withScenario("tables-doubled", async ({ db, turn, sourceId, quiesce }) => {
+    await turn(100);
+    copySource(db, sourceId(), {
+      key: "sqlite:main:tables-doubled-session:/old/openclaw-agent.sqlite",
+      sessionId: "tables-doubled-session",
+      familyKey: "agent:main:dashboard:tables-doubled-session",
+    });
+    expect((await overviewTotals()).totalTokens).toBe(200);
+    await quiesce();
+    expect((await overviewTotals()).totalTokens).toBe(100);
+  });
+});
+
 it("counts a new session from its first event, before any refresh", async () => {
   await withScenario("tables-new", async ({ turn, expected, quiesce }) => {
     await turn(100);
