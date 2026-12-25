@@ -181,7 +181,7 @@ function replacesPersistedReply(messages: unknown[], live: unknown) {
 function restoreMissingOwnInputs(
   state: ChatHistoryHost,
   ownsFailure: () => boolean,
-  afterHistory?: Promise<void>,
+  onRestored?: (revision: number) => void,
 ) {
   const view = getChatPendingInputs(state);
   if (
@@ -199,11 +199,11 @@ function restoreMissingOwnInputs(
   return loadOwnCancelledInputs(
     state,
     () => ownsFailure() && getChatPendingInputs(state) === view && view?.revision === revision,
-    afterHistory,
+    onRestored,
   );
 }
 
-function captureInputs(state: ChatHistoryHost) {
+function captureInputs(state: ChatHistoryHost, fallbackRevision?: number) {
   const view = getChatPendingInputs(state);
   const request = view?.request;
   const snapshot = (partial = false) => {
@@ -227,6 +227,7 @@ function captureInputs(state: ChatHistoryHost) {
   return {
     view,
     request,
+    fallbackRevision,
     current: snapshot(),
     issue: () => {
       issued = snapshot(true);
@@ -579,6 +580,7 @@ export async function hydrateChatHistory(
       dispatchedAt !== undefined &&
       inputSnapshot.view &&
       inputSnapshot.view.revision > dispatchedAt &&
+      inputSnapshot.view.revision !== inputSnapshot.fallbackRevision &&
       !inputSnapshot.issued();
     if (previousSessionId === nextSessionId && (!inputSnapshot.current() || newerInputs)) {
       const { preparePartialInputs } =
@@ -834,7 +836,7 @@ export async function hydrateChatHistory(
   }
 
   async function fail(err: unknown): Promise<void> {
-    if (!isCurrent()) {
+    if (!isCurrent() || (retainedHistory && isChatHistoryDenied(err) && !ownsTurn())) {
       return;
     }
     const missingReadScope = isMissingOperatorReadScopeError(err);
@@ -845,14 +847,6 @@ export async function hydrateChatHistory(
     const timedOut =
       !startup && err instanceof GatewayProtocolRequestTimeoutError && err.method === method;
     const retainedFailure = retainedHistory !== undefined && !missingReadScope;
-    if (!timedOut && !retainedFailure && mayRestoreOwnCancelledInputs(state)) {
-      const failed = { ...ownership, version: requests.historyVersion };
-      const ownsFailure = () => acceptsHistoryResult(state, failed);
-      await loadOwnCancelledInputs(state, ownsFailure);
-      if (!ownsFailure()) {
-        return;
-      }
-    }
     const outcome = classifyControlUiErrorOutcome(err);
     if (outcome) {
       switchTiming?.finish(outcome);
@@ -887,6 +881,16 @@ export async function hydrateChatHistory(
       rejection.failure = failure;
     }
     setChatHistoryLoad(state, waiting);
+    if (!timedOut && !retainedFailure) {
+      if (mayRestoreOwnCancelledInputs(state)) {
+        const failed = { ...ownership, version: requests.historyVersion };
+        await loadOwnCancelledInputs(
+          state,
+          () => requests.historyLoad === waiting && acceptsHistoryResult(state, failed),
+        );
+      }
+      return;
+    }
     if (continuation) {
       return;
     }
@@ -970,14 +974,16 @@ export async function hydrateChatHistory(
       const role = getAcceptedChatHistorySession(state)?.sharingRole;
       const invited = role === "member" || role === "viewer";
       const lookup = invited
-        ? restoreMissingOwnInputs(state, ownsResult, settledHistory)
+        ? restoreMissingOwnInputs(state, ownsResult, (revision) => {
+            inputSnapshot = captureInputs(state, revision);
+          })
         : undefined;
       continuation = settledHistory
         .then(
           () => lookup ?? (ownsResult() ? restoreMissingOwnInputs(state, ownsResult) : undefined),
         )
         .finally(release);
-    } else if (timedOut || retainedFailure) {
+    } else {
       continuation = restoreMissingOwnInputs(
         state,
         retainedFailure ? ownsResult : () => requests.historyLoad === waiting && ownsTarget(),

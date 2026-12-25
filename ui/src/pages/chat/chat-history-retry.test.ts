@@ -2828,6 +2828,91 @@ describe("shared chat history transient recovery", () => {
     },
   );
 
+  it.each(["current", "new turn", "newer terminal", "scope loss"] as const)(
+    "owns a retained denial before publishing it (%s)",
+    async (kind) => {
+      const { client, socket, reads, reply } = await connectHistoryClient({ holdOwn: true });
+      const own = "chat.pendingInputs.own";
+      const state = makeChatHost({
+        client,
+        sessionKey: "main",
+        currentSessionId: "s",
+        chatRunId: "run",
+        hello: gatewayHelloForMethods(["chat.history", own], ["operator.read"]),
+        chatMessages: [{ role: "user", content: "Question" }],
+      });
+      const pending = loadChatHistory(state, { deferBranches: true });
+      await vi.advanceTimersByTimeAsync(31_000);
+      const [initial, retry] = reads().filter((frame) => frame.method === "chat.history");
+      reply(initial.id, []);
+      const changed = kind === "new turn" || kind === "newer terminal";
+      if (changed) {
+        handleChatGatewayEvent(state, {
+          sessionKey: "main",
+          runId: "run",
+          seq: 1,
+          state: "aborted",
+        });
+        handleChatGatewayEvent(state, {
+          sessionKey: "main",
+          runId: "next",
+          seq: 1,
+          state: "delta",
+          deltaText: "New answer",
+        });
+        expect(state.chatRunId).toBe("next");
+        if (kind === "newer terminal") {
+          handleChatGatewayEvent(state, {
+            sessionKey: "main",
+            runId: "next",
+            seq: 2,
+            state: "aborted",
+          });
+        }
+      }
+      const lost = kind === "scope loss";
+      socket.emitMessage({
+        type: "res",
+        id: retry.id,
+        ok: false,
+        error: lost
+          ? missingScopeErrorShape({
+              missingScope: "operator.read",
+              requiredScopes: ["operator.read"],
+            })
+          : { code: "FORBIDDEN", message: "History denied" },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.dynamicImportSettled();
+      const lookup = reads().filter((frame) => frame.method === own);
+      if (changed) {
+        expect(getChatHistoryLoadState(state).phase).toBe("idle");
+        expect(lookup).toHaveLength(0);
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(getChatHistoryLoadState(state).phase).toBe("idle");
+      } else {
+        expect(getChatHistoryLoadState(state)).toMatchObject({
+          phase: "failed",
+          retryable: false,
+          message: lost
+            ? formatMissingOperatorReadScopeMessage("session history")
+            : "History denied",
+        });
+        expect(lookup).toHaveLength(1);
+        socket.emitMessage(
+          gatewaySuccessFrame(lookup[0].id, {
+            sessionId: "s",
+            pendingInputs: { items: [], total: 0 },
+          }),
+        );
+      }
+      await pending;
+      expect(state.chatMessages).toEqual(
+        lost ? [] : [expect.objectContaining({ content: "Question" })],
+      );
+    },
+  );
+
   it.each(["disconnect", "history", "denial", "new queue"] as const)(
     "reads an invited member's missing inputs before the retained socket closes (%s)",
     async (kind) => {
@@ -2874,6 +2959,10 @@ describe("shared chat history transient recovery", () => {
         }),
       );
       await vi.advanceTimersByTimeAsync(0);
+      expect(client.connected).toBe(true);
+      expect(getChatPendingInputs(state)?.page.items).toMatchObject([
+        { id: "first", state: "cancelled", endCause: "revoked" },
+      ]);
       if (kind === "new queue") {
         applyChatPendingInputs(state, page);
       }
