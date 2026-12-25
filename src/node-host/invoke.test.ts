@@ -19,7 +19,7 @@ import { flushLogger, resetLogger, setLoggerOverride } from "../logging/logger.j
 import { createPluginRecord } from "../plugins/loader-records.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
-import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
+import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { withMockedWindowsPlatform } from "../test-utils/vitest-spies.js";
@@ -793,7 +793,7 @@ describe("node host invoke", () => {
         }
       });
     } finally {
-      closeOpenClawStateDatabaseForTest();
+      await closeStateDatabaseForTest();
     }
   });
 

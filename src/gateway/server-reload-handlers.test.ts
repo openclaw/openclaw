@@ -91,6 +91,7 @@ import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
+import { cleanupSessionStateForTest } from "../test-utils/session-state-cleanup.js";
 import { isRecord } from "../utils.js";
 import { diffConfigPaths, diffGatewayReloadPaths } from "./config-diff.js";
 import {
@@ -1624,7 +1625,7 @@ describe("gateway hot reload model state", () => {
 
   it("keeps a supervised on-exit child alive exactly once across lazy cron reload", ({ signal }) =>
     fixtureLifetime.run(async () => {
-      const fixtureDir = autoCleanupTempDirs.make("openclaw-cron-exit-reload-");
+      const fixtureDir = fixtureLifetime.createTempDir("openclaw-cron-exit-reload-");
       const { markerPath, releasePath, command, childStarted, spawning, spawn } =
         await createSupervisedExitWatcherFixture(fixtureDir);
       const config = {
@@ -1724,10 +1725,14 @@ describe("gateway hot reload model state", () => {
         await fixtureLifetime.verifyCleanup(async () => {
           hoisted.buildGatewayCronService.mockImplementation(previousCronFactory);
           await writeFile(releasePath, "release").catch(() => {});
-          await state?.cronState.cron.stopAndDrain?.();
-          await scheduler.stop();
-          spawn.mockRestore();
-          vi.unstubAllEnvs();
+          try {
+            await state?.cronState.cron.stopAndDrain?.();
+            await scheduler.stop();
+            await cleanupSessionStateForTest({ stateDir: fixtureDir });
+          } finally {
+            spawn.mockRestore();
+            vi.unstubAllEnvs();
+          }
         });
       }
     }));
