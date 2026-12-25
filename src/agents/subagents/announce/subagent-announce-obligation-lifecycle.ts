@@ -27,7 +27,6 @@ type DetachedCompletionLifecycle<Completion> = {
     outcome: "consumed" | "undelivered" | "unavailable",
     assertCurrent: () => void,
   ): Promise<void>;
-  /** Releases in-memory custody after the bounded retirement write budget is exhausted. */
   retireExhausted?(assertCurrent: () => void): void | Promise<void>;
   settleExecution(): void;
   onError(error: unknown): void;
