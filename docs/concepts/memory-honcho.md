@@ -41,8 +41,10 @@ Install the plugin and run setup:
 ```bash
 openclaw plugins install @honcho-ai/openclaw-honcho
 openclaw honcho setup
-openclaw gateway --force
+openclaw gateway restart
 ```
+
+If no Gateway is running and you have no background service, run `openclaw gateway` instead of the last command.
 
 Setup prompts for your API credentials, writes the config, and offers to migrate existing workspace memory files.
 

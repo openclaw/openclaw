@@ -31,9 +31,11 @@ Start, check, and manage the Gateway service.
 openclaw gateway --port 18789
 # print debug output
 openclaw gateway --port 18789 --verbose
-# stop whatever uses the port, then start
+# stop another program that uses the port, then start
 openclaw gateway --force
 ```
+
+To replace a Gateway that is already running with the same profile, use `openclaw gateway restart` with that profile. `--force` does not do that, but in an interactive terminal it does stop another profile's Gateway on the same port.
 
   </Step>
 
