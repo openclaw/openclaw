@@ -72,36 +72,88 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+async function withDeferredAgents(
+  agentIds: string[],
+  signal: AbortSignal,
+  run: (deferred: {
+    env: NodeJS.ProcessEnv;
+    config: () => OpenClawConfig;
+    prepared: Promise<void>[];
+    stop: () => Promise<void>;
+  }) => Promise<void>,
+) {
+  fixture.mocks.configuredAgentIds = agentIds;
+  const env = fixture.state.env;
+  let cfg: OpenClawConfig = {
+    agents: {
+      entries: Object.fromEntries(agentIds.map((agentId) => [agentId, {}])),
+      defaults: { systemAgent: { agentId: agentIds[0]! } },
+    },
+  };
+  const databasePaths = await Promise.all(
+    agentIds.map((agentId) =>
+      fixture.state.writeAuthProfiles({ version: 1, profiles: {} }, agentId),
+    ),
+  );
+  let revision = 0;
+  external.revision.mockImplementation(() => revision);
+  external.snapshot.mockImplementation(() => ({
+    sourceConfig: cfg,
+    authStores: databasePaths.map((databasePath) => ({ databasePath })),
+  }));
+  external.refresh.mockImplementation(async ({ assertCurrent }: { assertCurrent: () => void }) => {
+    assertCurrent();
+    cfg = structuredClone(cfg);
+    revision++;
+    return true;
+  });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+  await withAgentDatabaseStartupAdmission(async (admission) => {
+    recordAgentDatabaseAdmissions(
+      admission.defer({
+        env,
+        reason: "synthetic foreground inspection budget expired",
+        inspections: agentIds.map((agentId, index) => ({
+          target: { agentId, path: databasePaths[index]! },
+          result: Promise.resolve({ incompatible: [], indeterminate: [] }),
+        })),
+      }),
+      { env, source: "startup" },
+    );
+    const owner = admission.adopt();
+    const context = createContext([], () => cfg);
+    context.agentDatabaseStartup = admission.observation;
+    activateGatewayAgentDatabaseStartup({
+      admission,
+      context,
+      defaultWorkspaceDir: path.join(env.OPENCLAW_STATE_DIR!, "workspace"),
+      preparationReady: Promise.resolve(),
+      waitForPostReadyWork: async () => {},
+      getConfig: () => cfg,
+      getPluginRegistry: () => createEmptyPluginRegistry(),
+      getPluginMetadataSnapshot: () => undefined,
+      isCurrent: () => !admission.isStopped,
+      log: { info: vi.fn(), warn: vi.fn() },
+    });
+    const prepared = agentIds.map((agentId) =>
+      admission.waitForAgentPreparation(agentId, { env })!,
+    );
+    for (const preparation of prepared) {
+      void preparation.catch(() => {});
+    }
+    try {
+      await run({ env, config: () => cfg, prepared, stop: () => withinTest(owner.stop(), signal) });
+    } finally {
+      await owner.stop();
+      vi.useRealTimers();
+    }
+  });
+}
+
 it.for(["complete", "shutdown"] as const)(
   "keeps deferred admission pending beyond the ordinary model deadline until %s",
   async (outcome, { signal }) => {
     const agentId = "worker";
-    fixture.mocks.configuredAgentIds = [agentId];
-    const env = fixture.state.env;
-    let cfg: OpenClawConfig = {
-      agents: {
-        entries: { worker: {} },
-        defaults: { systemAgent: { agentId } },
-      },
-    };
-    const databasePath = await fixture.state.writeAuthProfiles(
-      { version: 1, profiles: {} },
-      agentId,
-    );
-    let revision = 0;
-    external.revision.mockImplementation(() => revision);
-    external.snapshot.mockImplementation(() => ({
-      sourceConfig: cfg,
-      authStores: [{ databasePath }],
-    }));
-    external.refresh.mockImplementation(
-      async ({ assertCurrent }: { assertCurrent: () => void }) => {
-        assertCurrent();
-        cfg = structuredClone(cfg);
-        revision++;
-        return true;
-      },
-    );
     const acquiring = createDeferredCore();
     const acquired = createDeferredCore();
     const aborted = createDeferredCore();
@@ -118,43 +170,12 @@ it.for(["complete", "shutdown"] as const)(
         options.signal.removeEventListener("abort", onAbort);
       }
     });
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
-    await withAgentDatabaseStartupAdmission(async (admission) => {
-      recordAgentDatabaseAdmissions(
-        admission.defer({
-          env,
-          reason: "synthetic foreground inspection budget expired",
-          inspections: [
-            {
-              target: { agentId, path: databasePath },
-              result: Promise.resolve({ incompatible: [], indeterminate: [] }),
-            },
-          ],
-        }),
-        { env, source: "startup" },
-      );
-      const owner = admission.adopt();
-      const context = createContext([], () => cfg);
-      context.agentDatabaseStartup = admission.observation;
-      activateGatewayAgentDatabaseStartup({
-        admission,
-        context,
-        defaultWorkspaceDir: path.join(env.OPENCLAW_STATE_DIR!, "workspace"),
-        preparationReady: Promise.resolve(),
-        waitForPostReadyWork: async () => {},
-        getConfig: () => cfg,
-        getPluginRegistry: () => createEmptyPluginRegistry(),
-        getPluginMetadataSnapshot: () => undefined,
-        isCurrent: () => !admission.isStopped,
-        log: { info: vi.fn(), warn: vi.fn() },
-      });
-      const prepared = admission.waitForAgentPreparation(agentId, { env })!;
-      void prepared.catch(() => {});
+    await withDeferredAgents([agentId], signal, async ({ env, config, prepared, stop }) => {
       try {
         await withinTest(
           Promise.race([
             acquiring.promise,
-            prepared.then(() => {
+            prepared[0]!.then(() => {
               throw new Error("Agent preparation settled before model acquisition");
             }),
           ]),
@@ -164,29 +185,67 @@ it.for(["complete", "shutdown"] as const)(
         expect(readAgentDatabaseAdmissionRefusal(agentId, { env })?.code).toBe(
           "agent-database-inspection-pending",
         );
-        expect(getPreparedModelRuntimeSnapshot(fixture.agentInput(agentId, cfg))).toBeUndefined();
+        expect(
+          getPreparedModelRuntimeSnapshot(fixture.agentInput(agentId, config())),
+        ).toBeUndefined();
         if (outcome === "complete") {
           acquired.resolve();
-          await withinTest(prepared, signal);
+          await withinTest(prepared[0]!, signal);
           expect(readAgentDatabaseAdmissionRefusal(agentId, { env })).toBeUndefined();
-          expect(getPreparedModelRuntimeSnapshot(fixture.agentInput(agentId, cfg))).toBeDefined();
+          expect(
+            getPreparedModelRuntimeSnapshot(fixture.agentInput(agentId, config())),
+          ).toBeDefined();
         } else {
           cancelPreparedModelRuntimeRefresh();
-          await withinTest(owner.stop(), signal);
+          await stop();
           await withinTest(aborted.promise, signal);
           expect(readAgentDatabaseAdmissionRefusal(agentId, { env })?.code).toBe(
             "agent-database-inspection-pending",
           );
-          expect(getPreparedModelRuntimeSnapshot(fixture.agentInput(agentId, cfg))).toBeUndefined();
+          expect(
+            getPreparedModelRuntimeSnapshot(fixture.agentInput(agentId, config())),
+          ).toBeUndefined();
         }
       } finally {
         acquired.resolve();
-        await owner.stop();
-        vi.useRealTimers();
       }
     });
   },
 );
+
+it("admits the next deferred agent after a stalled catalog reaches its deadline", async ({
+  signal,
+}) => {
+  const agentIds = ["first", "second"];
+  const catalog = fixture.mocks.prepareStaticCatalog;
+  const stalled = createDeferredCore();
+  catalog.mockImplementation(async (input) => {
+    const options = input as { signal: AbortSignal };
+    if (catalog.mock.calls.length > 1) {
+      return { entries: [] };
+    }
+    const aborted = createDeferredCore();
+    options.signal.addEventListener("abort", () => aborted.resolve(), { once: true });
+    stalled.resolve();
+    await aborted.promise;
+    throw options.signal.reason;
+  });
+  await withDeferredAgents(agentIds, signal, async ({ env, prepared }) => {
+    const refusals = () =>
+      agentIds.map((agentId) => readAgentDatabaseAdmissionRefusal(agentId, { env })?.code);
+    await withinTest(stalled.promise, signal);
+    await vi.advanceTimersByTimeAsync(120_001);
+    expect(catalog).toHaveBeenCalledOnce();
+    expect(refusals()).toEqual([
+      "agent-database-inspection-pending",
+      "agent-database-inspection-pending",
+    ]);
+    await vi.advanceTimersByTimeAsync(480_000);
+    await withinTest(Promise.allSettled(prepared), signal);
+    expect(refusals().filter((code) => code === undefined)).toHaveLength(1);
+    expect(refusals()).not.toContain("agent-database-inspection-pending");
+  });
+});
 
 it("releases the background publication queue after startup grace without publishing retired work", async ({
   signal,

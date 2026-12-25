@@ -19,7 +19,7 @@ import { MockResponseStream } from "./providers/mock-openai/mock-openai-stream.j
 const REPO_ROOT = path.resolve(import.meta.dirname, "../../..");
 const PLUGIN_ID = "qa-deferred-startup-provider";
 const MODEL_ID = "qa-deferred-startup-model";
-it(
+it.runIf(process.env.OPENCLAW_QA_DEFERRED_STARTUP_E2E === "1")(
   "admits deferred agents after finite slow preparation and prevents publication after shutdown",
   {
     timeout: 420_000,

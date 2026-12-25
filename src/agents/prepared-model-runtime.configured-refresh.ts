@@ -212,7 +212,7 @@ export async function refreshPreparedModelRuntimeSnapshotsNow(
   context: {
     owners: Map<string, PreparedModelRuntimeOwner>;
     agentBuildCompletions: Map<string, Promise<void>>;
-    buildTimeoutMs: number;
+    buildTimeoutMs: number | undefined;
     gatewayLifecycleActive: boolean;
     isPublicationCurrent: () => boolean;
     acquisitionSignal: AbortSignal;
@@ -302,7 +302,7 @@ export async function refreshPreparedModelRuntimeSnapshotsNow(
     ownersToPublish: candidates,
     owners,
     agentBuildCompletions,
-    buildTimeoutMs: progress ? undefined : context.buildTimeoutMs,
+    buildTimeoutMs: context.buildTimeoutMs,
     isPublicationCurrent,
     isBuildCurrent: isPublicationCurrent,
     onBuildStats: options.onBuildStats,
