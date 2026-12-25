@@ -1,5 +1,6 @@
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { sanitizeForLog } from "../../../../packages/terminal-core/src/ansi.js";
+import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
 import { sleepWithAbort } from "../../../infra/backoff.js";
 import { emitDiagnosticsTimelineEvent } from "../../../infra/diagnostics-timeline.js";
 import { isNetworkOffline } from "../../../infra/net/network-offline.js";
@@ -294,7 +295,11 @@ export function createEmbeddedRunFailoverRetryController(input: {
     const baseUrl = waitableProviderUrl();
     return (
       baseUrl !== undefined &&
-      (await isNetworkOffline(baseUrl, params.abortSignal, modelWorkState.triedProviders))
+      (await racePromiseWithAbortSignal(
+        isNetworkOffline(baseUrl, params.abortSignal, modelWorkState.triedProviders),
+        params.abortSignal,
+        (stopped) => stopped.reason,
+      ))
     );
   };
 

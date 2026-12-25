@@ -781,6 +781,19 @@ it("stops waiting for the network when the run is stopped", async () => {
   expect(mocks.isNetworkOffline).toHaveBeenCalledOnce();
 });
 
+it("does not wait for a running network check when the run is stopped", async () => {
+  const stop = new AbortController();
+  mocks.isNetworkOffline.mockResolvedValueOnce(true).mockImplementationOnce(() => {
+    stop.abort(new Error("stopped"));
+    return new Promise(() => {});
+  });
+  controller = createRetryController({
+    runtime: remoteRuntime,
+    runParams: { abortSignal: stop.signal },
+  });
+  await expect(controller.maybeRetryTransient({ reason: "timeout" })).rejects.toThrow("stopped");
+});
+
 it("tries the fallback before waiting, and waits once the fallback has failed", async () => {
   const check = Promise.withResolvers<boolean>();
   mocks.isNetworkOffline.mockReturnValue(check.promise);
