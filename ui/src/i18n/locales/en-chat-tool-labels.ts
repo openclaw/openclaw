@@ -116,7 +116,6 @@ const enChatToolLabels = {
       signIn: "Sign in",
       signInTo: "Sign in to {server}",
       fileChanges: "File changes",
-      attemptedChanges: "Attempted changes",
       failed: "failed",
       skipped: "Skipped",
       running: "Running",

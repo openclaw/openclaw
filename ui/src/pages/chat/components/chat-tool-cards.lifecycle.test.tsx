@@ -50,7 +50,7 @@ it("unwraps provider output in the compact trail without reformatting captured J
   );
 });
 
-it("names the timed-out review and its reviewer in tool details", () => {
+it("names the timed-out review and its reviewer in tool details", async () => {
   const view = mountSolid(() => (
     <ChatToolCard
       card={{
@@ -71,7 +71,9 @@ it("names the timed-out review and its reviewer in tool details", () => {
       options={{ messageKey: "recorded-review", expanded: true, onToggleExpanded: vi.fn() }}
     />
   ));
-  expect(view.getByText("Review by Guardian timed out", { exact: true })).toBeTruthy();
+  await waitForSolid(() =>
+    expect(view.getByText("Review by Guardian timed out", { exact: true })).toBeTruthy(),
+  );
   expect(
     view.getByText("The automatic review did not finish before its deadline.", { exact: true }),
   ).toBeTruthy();

@@ -12,6 +12,7 @@ const enChatToolContent = {
       openFile: "Open file",
       openSubagent: "Open subagent session",
       noResult: "No result available.",
+      attemptedChanges: "Attempted changes",
       previewMore: "Expand for more output",
       previewCaptured: "View captured beginning",
       previewTruncated: "Captured output is truncated",
