@@ -1143,6 +1143,80 @@ describe("plugin-owned CLI execution host boundary", () => {
     },
   );
 
+  it("does not spend the reserved Gateway fallback time on a second CLI wait", async () => {
+    vi.useFakeTimers();
+    const { context: owner } = await createExecution();
+    const [first] = await fillLiveSessions(owner);
+    assert(first);
+    const { context } = await createExecution({ timeoutMs: 30_000 });
+    context.params.trigger = "user";
+    const deadline = performance.now() + 30_000;
+    context.params.getFallbackQueueDeadlineAtMs = () => deadline;
+    const started = vi.fn();
+    const refused = vi.fn();
+    const run = () => runTurn(context, started, { liveSession: true }).catch(refused);
+    const primary = run();
+    await vi.advanceTimersByTimeAsync(15_000);
+    await primary;
+    expect(refused).toHaveBeenCalledOnce();
+    const next = run();
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(refused).toHaveBeenCalledTimes(2);
+      expect(started).not.toHaveBeenCalled();
+    } finally {
+      first.handle.close("idle");
+      await vi.advanceTimersByTimeAsync(0);
+      await next;
+    }
+    await run();
+    expect(started).toHaveBeenCalledOnce();
+  });
+
+  it("reserves Gateway fallback time after required replacement cleanup", async () => {
+    vi.useFakeTimers();
+    const { context: owner } = await createExecution({ timeoutMs: 30_000 });
+    const handles = await fillLiveSessions(owner);
+    const last = handles.at(-1);
+    assert(last);
+    const exit = createDeferred();
+    vi.spyOn(last.handle, "waitForExit").mockReturnValue(exit.promise);
+    owner.params.trigger = "user";
+    const deadline = performance.now() + 30_000;
+    owner.params.getFallbackQueueDeadlineAtMs = () => deadline;
+    const { context: other } = await createExecution({ timeoutMs: 30_000 });
+    other.params.trigger = "user";
+    const hold = createDeferred();
+    const competing = runTurn(other, () => hold.promise, {
+      liveSession: true,
+      noOutputTimeoutMs: 30_000,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    const started = vi.fn();
+    const refused = vi.fn();
+    const replacement = runTurn(owner, started, { liveSession: true, forceNewSession: true }).catch(
+      refused,
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(last.close).toHaveBeenCalledWith("restart");
+      exit.resolve();
+      await vi.advanceTimersByTimeAsync(12_999);
+      expect(refused).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(refused).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ code: CLI_LIVE_SESSION_LIMIT_ERROR_CODE }),
+      );
+      expect(hasModelFallbackStop(refused.mock.calls[0]?.[0])).toBe(false);
+    } finally {
+      exit.resolve();
+      hold.resolve();
+      await vi.advanceTimersByTimeAsync(1);
+      await Promise.all([competing, replacement]);
+    }
+    expect(started).not.toHaveBeenCalled();
+  });
+
   it("shares an expired foreground wait across CLI candidates but not across turns", async () => {
     vi.useFakeTimers();
     const { context: owner } = await createExecution();

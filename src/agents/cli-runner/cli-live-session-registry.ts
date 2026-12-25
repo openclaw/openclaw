@@ -283,13 +283,11 @@ function admitWaitingStarts(): void {
 }
 
 async function waitForAdmission(
-  context: PreparedCliRunContext,
-  signal: AbortSignal,
-  wait: () => Promise<unknown>,
-  queueDeadline: number | undefined,
+  entry: (typeof waiters)[number],
+  replace: boolean,
   onWait?: (waiting: boolean) => void,
 ): Promise<void> {
-  const foreground = isForegroundStart(context);
+  const { context, signal, foreground } = entry;
   const instance = context.params.admittedRunContext.operationalRunInstance;
   const now = performance.now();
   const deadline = slotDeadlines.get(instance);
@@ -300,31 +298,37 @@ async function waitForAdmission(
   if (internalDeadline !== undefined) {
     slotDeadlines.set(instance, internalDeadline);
   }
-  const waitUntil =
-    queueDeadline === undefined
-      ? internalDeadline
-      : Math.min(internalDeadline ?? Infinity, now + (queueDeadline - now) / 2);
-  if (waitUntil !== undefined && waitUntil <= now) {
-    throw createSessionLimitError(context, signal);
-  }
+  const wait = async (operation: () => Promise<void>, queueDeadline?: number) => {
+    signal.throwIfAborted();
+    const start = performance.now();
+    const remaining = Math.min(
+      internalDeadline === undefined ? Infinity : internalDeadline - start,
+      queueDeadline === undefined ? Infinity : (queueDeadline - start) / 2,
+    );
+    if (remaining === Infinity) {
+      return racePromiseWithAbortSignal(operation, signal);
+    }
+    const expire = () => {
+      slotDeadlines.set(instance, 0);
+      throw createSessionLimitError(context, signal);
+    };
+    if (remaining <= 0) {
+      return expire();
+    }
+    await raceWithTimeout(operation(), Math.ceil(remaining), expire, { signal });
+  };
   onWait?.(true);
   try {
-    if (waitUntil === undefined) {
-      await racePromiseWithAbortSignal(wait, signal);
-    } else {
-      signal.throwIfAborted();
-      await raceWithTimeout(
-        wait(),
-        Math.ceil(waitUntil - now),
-        () => {
-          if (waitUntil === internalDeadline) {
-            slotDeadlines.set(instance, 0);
-          }
-          throw createSessionLimitError(context, signal);
-        },
-        { signal },
-      );
+    waiters.push(entry);
+    if (replace) {
+      requiredCleanupWaits.set(signal, captureAgentCleanupScope());
+      await wait(() => restartCliLiveSession(context, signal));
+      requiredCleanupWaits.delete(signal);
     }
+    await wait(() => {
+      admitWaitingStarts();
+      return entry.ready.promise;
+    }, context.params.getFallbackQueueDeadlineAtMs?.());
   } finally {
     if (signal.aborted) {
       slotDeadlines.set(instance, 0);
@@ -374,26 +378,7 @@ export async function prepareCliLiveSessionStart(
     requiredCleanupWaits.set(signal, captureAgentCleanupScope());
   }
   try {
-    await waitForAdmission(
-      context,
-      signal,
-      () => {
-        if (live) {
-          requiredCleanupWaits.set(signal, captureAgentCleanupScope());
-        }
-        waiters.push(entry);
-        if (live || retiring) {
-          void restartCliLiveSession(context, signal).then(() => {
-            requiredCleanupWaits.delete(signal);
-            admitWaitingStarts();
-          }, entry.ready.reject);
-        }
-        admitWaitingStarts();
-        return entry.ready.promise;
-      },
-      live || retiring ? undefined : context.params.getFallbackQueueDeadlineAtMs?.(),
-      onWait,
-    );
+    await waitForAdmission(entry, live || Boolean(retiring), onWait);
   } catch (error) {
     starting.delete(signal);
     launching.delete(signal);
