@@ -263,6 +263,187 @@ describe("collectDevicePairingHealthFindings", () => {
     });
   });
 
+  it("advises rotating with full scopes when the cached token is narrower than the gateway record", async () => {
+    await withApprovedOperatorPairing(async ({ identity }) => {
+      callGatewayMock.mockResolvedValue({
+        pending: [],
+        paired: [
+          pairedDevice({
+            deviceId: identity.deviceId,
+            roles: ["operator"],
+            scopes: ["operator.read", "operator.write", "operator.admin"],
+            tokens: [
+              {
+                role: "operator",
+                scopes: ["operator.read", "operator.write", "operator.admin"],
+                createdAtMs: 1,
+              },
+            ],
+          }),
+        ],
+      });
+      const stored = await seedDeviceAuthToken({
+        deviceId: identity.deviceId,
+        role: "operator",
+        token: "synthetic-narrow-token",
+        scopes: ["operator.read"],
+      });
+      expect(stored).not.toBeNull();
+
+      const findings = await collect("local", true);
+
+      expect(findings).toHaveLength(1);
+      expect(findings[0]?.requirement).toBe("local-scopes-mismatch");
+      expectText(findings[0]?.message ?? "", [
+        "Cached scopes [operator.read], gateway scopes [operator.admin, operator.read, operator.write]",
+        "Reconnecting alone keeps the cached scopes while the token is unchanged",
+        "Rotate the token with openclaw devices rotate --device " +
+          identity.deviceId +
+          " --role operator",
+        "Then, before running any other command on this device, reconnect with shared gateway auth from a client that requests all of its gateway scopes [operator.admin, operator.read, operator.write], such as openclaw tui",
+        "A command that connects first would cache only the scopes it requests",
+      ]);
+      expect(findings[0]?.message).not.toContain(
+        "Reconnect with shared gateway auth to refresh it",
+      );
+    });
+  });
+
+  it("treats cached operator scopes as equivalent when operator.admin covers them", async () => {
+    await withApprovedOperatorPairing(async ({ identity }) => {
+      callGatewayMock.mockResolvedValue({
+        pending: [],
+        paired: [
+          pairedDevice({
+            deviceId: identity.deviceId,
+            roles: ["operator"],
+            scopes: ["operator.read", "operator.write", "operator.admin"],
+            tokens: [
+              {
+                role: "operator",
+                scopes: ["operator.read", "operator.write", "operator.admin"],
+                createdAtMs: 1,
+              },
+            ],
+          }),
+        ],
+      });
+      const stored = await seedDeviceAuthToken({
+        deviceId: identity.deviceId,
+        role: "operator",
+        token: "synthetic-tui-token",
+        scopes: ["operator.admin", "operator.read", "operator.write", "operator.approvals"],
+      });
+      expect(stored).not.toBeNull();
+
+      const findings = await collect("local", true);
+
+      expect(findings).toEqual([]);
+    });
+  });
+
+  it.each([
+    { name: "current empty-scope cache", stale: false, requirement: "local-scopes-mismatch" },
+    { name: "stale empty-scope cache", stale: true, requirement: "local-token-stale" },
+  ])("reuses the legacy node --no-scopes repair for a $name", async ({ stale, requirement }) => {
+    await withApprovedOperatorPairing(async ({ identity }) => {
+      callGatewayMock.mockResolvedValue({
+        pending: [],
+        paired: [
+          pairedDevice({
+            deviceId: identity.deviceId,
+            roles: ["operator", "node"],
+            scopes: ["operator.read"],
+            tokens: [
+              {
+                role: "operator",
+                scopes: ["operator.read"],
+                createdAtMs: 1,
+              },
+              {
+                role: "node",
+                scopes: ["operator.read"],
+                createdAtMs: 1,
+              },
+            ],
+          }),
+        ],
+      });
+      const stored = await seedDeviceAuthToken({
+        deviceId: identity.deviceId,
+        role: "node",
+        token: "synthetic-empty-node-token",
+        scopes: [],
+      });
+      expect(stored).not.toBeNull();
+      if (stale) {
+        const { resolveStateDir } = await import("../config/paths.js");
+        const dbPath = path.join(resolveStateDir(), "client", "credentials.sqlite");
+        const { DatabaseSync } = await import("node:sqlite");
+        const db = new DatabaseSync(dbPath);
+        try {
+          const result = db
+            .prepare("UPDATE device_auth_tokens SET updated_at_ms = ? WHERE role = ?")
+            .run(0, "node");
+          expect(result.changes).toBe(1);
+          const updated = db
+            .prepare("SELECT updated_at_ms FROM device_auth_tokens WHERE role = ?")
+            .get("node") as { updated_at_ms: number };
+          expect(updated.updated_at_ms).toBe(0);
+        } finally {
+          db.close();
+        }
+      }
+
+      const findings = await collect("local", true);
+
+      const localFindings = findings.filter((finding) => finding.path === "identity.device-auth");
+      expect(localFindings).toHaveLength(1);
+      expect(localFindings[0]?.requirement).toBe(requirement);
+      expect(localFindings[0]?.fixHint).toContain("--no-scopes");
+      expect(localFindings[0]?.fixHint).not.toContain("Or rotate again with");
+      expect(findings).toContainEqual(
+        expect.objectContaining({
+          requirement: "token-outside-approved-scope",
+          target: identity.deviceId + ":node",
+          fixHint: expect.stringContaining("--no-scopes"),
+        }),
+      );
+    });
+  });
+
+  it.each([
+    { cached: ["operator.read"], gateway: ["operator.admin"], findings: ["local-scopes-mismatch"] },
+    { cached: ["operator.admin"], gateway: ["operator.read"], findings: ["local-scopes-mismatch"] },
+    {
+      cached: ["operator.admin"],
+      gateway: ["operator.admin", "operator.approvals"],
+      findings: [],
+    },
+  ])("compares cached scopes $cached with $gateway by access", async (testCase) => {
+    await withApprovedOperatorPairing(async ({ identity: { deviceId } }) => {
+      await seedDeviceAuthToken({
+        deviceId,
+        role: "operator",
+        token: "synthetic-token",
+        scopes: testCase.cached,
+      });
+      callGatewayMock.mockResolvedValue({
+        pending: [],
+        paired: [
+          pairedDevice({
+            deviceId,
+            scopes: testCase.gateway,
+            tokens: [{ role: "operator", scopes: testCase.gateway, createdAtMs: 1 }],
+          }),
+        ],
+      });
+
+      const findings = await collect("remote", true);
+      expect(findings.map(({ requirement }) => requirement)).toEqual(testCase.findings);
+    });
+  });
+
   it.each([
     {
       name: "device identity",
@@ -353,38 +534,6 @@ describe("collectDevicePairingHealthFindings", () => {
       expect(message).toContain("role is no longer approved");
       expect(message).toContain("remove the stale cached node auth entry");
       expect(message).not.toContain("--role node");
-    });
-  });
-
-  it.each([
-    { cached: ["operator.read"], gateway: ["operator.admin"], findings: ["local-scopes-mismatch"] },
-    { cached: ["operator.admin"], gateway: ["operator.read"], findings: ["local-scopes-mismatch"] },
-    {
-      cached: ["operator.admin"],
-      gateway: ["operator.admin", "operator.approvals"],
-      findings: [],
-    },
-  ])("compares cached scopes $cached with $gateway by access", async (testCase) => {
-    await withApprovedOperatorPairing(async ({ identity: { deviceId } }) => {
-      await seedDeviceAuthToken({
-        deviceId,
-        role: "operator",
-        token: "synthetic-token",
-        scopes: testCase.cached,
-      });
-      callGatewayMock.mockResolvedValue({
-        pending: [],
-        paired: [
-          pairedDevice({
-            deviceId,
-            scopes: testCase.gateway,
-            tokens: [{ role: "operator", scopes: testCase.gateway, createdAtMs: 1 }],
-          }),
-        ],
-      });
-
-      const findings = await collect("remote", true);
-      expect(findings.map(({ requirement }) => requirement)).toEqual(testCase.findings);
     });
   });
 

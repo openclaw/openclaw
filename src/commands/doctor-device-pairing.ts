@@ -109,6 +109,24 @@ function formatRotateCommand(deviceId: string, role: string): string {
   return formatCliArgs(["openclaw", "devices", "rotate", "--device", deviceId, "--role", role]);
 }
 
+function scopesGrantSameAccess(role: string, left: string[], right: string[]): boolean {
+  return (
+    left.join("\n") === right.join("\n") ||
+    (roleScopesAllow({ role, requestedScopes: left, allowedScopes: right }) &&
+      roleScopesAllow({ role, requestedScopes: right, allowedScopes: left }))
+  );
+}
+
+function formatReconnectHint(role: string, gatewayScopes: string[]): string {
+  if (role !== "operator") {
+    return "reconnect this device with shared gateway auth to refresh it";
+  }
+  const example = gatewayScopes.includes("operator.admin")
+    ? `, such as ${formatCliArgs(["openclaw", "tui"])}`
+    : "";
+  return `reconnect with shared gateway auth from a client that requests all of its gateway scopes [${formatValues(gatewayScopes)}]${example}`;
+}
+
 function describeDevice(params: {
   deviceId: string;
   displayName?: string;
@@ -330,28 +348,42 @@ async function collectLocalDeviceAuthFindings(
       continue;
     }
     const rotateCommand = formatRotateCommand(paired.deviceId, role);
+    const pairedScopes = normalizeDeviceAuthScopes(pairedToken.scopes);
+    const tokenOutsideApprovedBaseline =
+      pairedScopes.length > 0 &&
+      !roleScopesAllow({
+        role,
+        requestedScopes: pairedScopes,
+        allowedScopes: resolveApprovedScopes(paired),
+      });
+    const recoveryCommand =
+      tokenOutsideApprovedBaseline && role === "node"
+        ? `${rotateCommand} --no-scopes`
+        : rotateCommand;
+    const reconnectHint = formatReconnectHint(role, pairedScopes);
     const gatewayIssuedAtMs = pairedToken.rotatedAtMs ?? pairedToken.createdAtMs;
     if (entry.updatedAtMs < gatewayIssuedAtMs) {
+      const fixHint = tokenOutsideApprovedBaseline
+        ? `To refresh it, rotate it with ${recoveryCommand}.`
+        : `To refresh it, ${reconnectHint}.`;
       findings.push({
         ...finding,
         requirement: "local-token-stale",
-        message: `Local cached ${role} device token for ${deviceLabel} predates the gateway rotation. This is a stale device-token pattern and can fail with device token mismatch. Reconnect with shared gateway auth to refresh it, or rotate again with ${rotateCommand}.`,
-        fixHint: `Reconnect with shared gateway auth to refresh it, or rotate again with ${rotateCommand}.`,
+        message: `Local cached ${role} device token for ${deviceLabel} predates the gateway rotation. This is a stale device-token pattern and can fail with device token mismatch. ${fixHint}${tokenOutsideApprovedBaseline ? "" : ` Or rotate again with ${rotateCommand}.`}`,
+        fixHint,
       });
       continue;
     }
     const cachedScopes = normalizeDeviceAuthScopes(entry.scopes);
-    const pairedScopes = normalizeDeviceAuthScopes(pairedToken.scopes);
-    const scopesGrantSameAccess =
-      cachedScopes.join("\n") === pairedScopes.join("\n") ||
-      (roleScopesAllow({ role, requestedScopes: cachedScopes, allowedScopes: pairedScopes }) &&
-        roleScopesAllow({ role, requestedScopes: pairedScopes, allowedScopes: cachedScopes }));
-    if (!scopesGrantSameAccess) {
+    if (!scopesGrantSameAccess(role, cachedScopes, pairedScopes)) {
+      const fixHint = tokenOutsideApprovedBaseline
+        ? `Rotate the token with ${recoveryCommand}.`
+        : `Rotate the token with ${rotateCommand}. Then, before running any other command on this device, ${reconnectHint}. A command that connects first would cache only the scopes it requests.`;
       findings.push({
         ...finding,
         requirement: "local-scopes-mismatch",
-        message: `Local cached ${role} device scopes for ${deviceLabel} differ from the gateway record. Cached scopes [${formatValues(cachedScopes)}], gateway scopes [${formatValues(pairedScopes)}]. Reconnect with shared gateway auth to refresh it, or rotate with ${rotateCommand}.`,
-        fixHint: `Reconnect with shared gateway auth to refresh it, or rotate with ${rotateCommand}.`,
+        message: `Local cached ${role} device scopes for ${deviceLabel} differ from the gateway record. Cached scopes [${formatValues(cachedScopes)}], gateway scopes [${formatValues(pairedScopes)}]. Reconnecting alone keeps the cached scopes while the token is unchanged. ${fixHint}`,
+        fixHint,
       });
     }
   }
