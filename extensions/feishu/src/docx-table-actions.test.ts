@@ -136,12 +136,10 @@ describe("registered feishu_doc table patches", () => {
           },
         });
       }
-      const create = vi
-        .spyOn(client.docx.documentBlockChildren, "create")
-        .mockResolvedValue({
-          code: 0,
-          data: { children: [block], client_token: "table-client-token" },
-        });
+      const create = vi.spyOn(client.docx.documentBlockChildren, "create").mockResolvedValue({
+        code: 0,
+        data: { children: [block], client_token: "table-client-token" },
+      });
       const convert = vi
         .spyOn(client.docx.document, "convert")
         .mockResolvedValue({ code: 999, msg: "unexpected conversion" });
@@ -164,12 +162,10 @@ describe("registered feishu_doc table patches", () => {
 
   it("identifies a created table with an unavailable second cell so it can be inspected", async () => {
     const client = createTableCellClient();
-    const create = vi
-      .spyOn(client.docx.documentBlockChildren, "create")
-      .mockResolvedValue({
-        code: 0,
-        data: { children: [block], client_token: "table-client-token" },
-      });
+    const create = vi.spyOn(client.docx.documentBlockChildren, "create").mockResolvedValue({
+      code: 0,
+      data: { children: [block], client_token: "table-client-token" },
+    });
     vi.mocked(client.docx.documentBlock.get).mockResolvedValue({
       code: 0,
       data: {
