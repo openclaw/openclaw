@@ -52,6 +52,7 @@ export function prefetchHistoryRequest() {
 
 export async function advanceSessionPrefetch(milliseconds = 300) {
   await vi.advanceTimersByTimeAsync(milliseconds);
+  await vi.dynamicImportSettled();
   await settleSessionPrefetch();
 }
 
@@ -135,7 +136,7 @@ export function createSessionPrefetchFixture() {
   let unmountPrefetch: () => void;
   function mountPrefetch(): void {
     unmountPrefetch = createRoot((dispose) => {
-      syncPrefetch = createSessionPrefetch(host, cache, store, () => context);
+      syncPrefetch = createSessionPrefetch(host, cache, store, () => context).sync;
       return dispose;
     });
   }

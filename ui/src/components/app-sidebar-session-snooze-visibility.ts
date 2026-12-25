@@ -1,6 +1,6 @@
 import type { SessionsListResult } from "../api/types.ts";
 import type { ApplicationContext } from "../app/context.ts";
-import { projectSidebarArchiveVisibility } from "./app-sidebar-session-archive-visibility.ts";
+import { sidebarSessionFilter } from "./app-sidebar-session-archive-visibility.ts";
 import { excludeSessionCatalogRows } from "./app-sidebar-session-catalog-state.ts";
 import { projectSidebarSessionCatalogs } from "./app-sidebar-session-catalogs.ts";
 import type { SidebarSessionNavigationState } from "./app-sidebar-session-navigation-logic.ts";
@@ -20,7 +20,6 @@ type SidebarSnoozeVisibilityHost = {
   expandedAgentId(): string;
 };
 
-// Shares root and adopted-catalog snooze visibility and deadline inputs with their existing owners.
 export function visibleSidebarSessionCatalogs(host: SidebarSnoozeVisibilityHost) {
   return host.sessionsStatusFilter === "archived" || host.sessionsStatusFilter === "snoozed"
     ? []
@@ -41,20 +40,13 @@ export function projectSidebarSnoozeCatalogs(
   host: SidebarSnoozeVisibilityHost & { readonly sessionInvolvingMeFilterActive: boolean },
   ownerId: string | null,
 ) {
-  const selectedAgentId = host.expandedAgentId();
-  const visibility = projectSidebarArchiveVisibility({
-    sessionData: host.sessionData,
-    sourceRows: host.sessionData.resultForAgent(selectedAgentId)?.sessions ?? [],
-    selectedAgentId,
-    statusFilter: host.sessionsStatusFilter,
-    showSystem: host.sessionsShowSystem,
-    now: Date.now(),
-    gatewayTimeForSavedPin: host.gatewayTimeForSavedPin,
-    deletionState: (key, agentId) => host.sessionDataContext?.sessions.deletionState(key, agentId),
-    archiveVisibility: (key) => host.sessionDataContext?.sessions.archiveVisibility(key),
-  });
+  const catalogs = visibleSidebarSessionCatalogs(host);
+  if (catalogs.length === 0) {
+    return [];
+  }
+  const visibility = sidebarSessionFilter(host, host.expandedAgentId(), host.sessionsStatusFilter);
   return projectSidebarSessionCatalogs(
-    visibleSidebarSessionCatalogs(host),
+    catalogs,
     ownerId,
     sidebarCatalogLiveRows(host.sessionData),
     visibility.isSessionHidden,

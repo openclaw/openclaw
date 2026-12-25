@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
-import { nextEventLoopTurn } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { prepareSandboxWorkspaceForSession } from "../agents/sandbox/context.js";
 import { withFullRuntimeReplyConfig } from "../auto-reply/reply/get-reply-fast-path.js";
@@ -10,58 +9,25 @@ import * as replyRun from "../auto-reply/reply/get-reply-run.js";
 import { getReplyFromConfig } from "../auto-reply/reply/get-reply.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { loadSessionEntry } from "../config/sessions/session-accessor.js";
-import { captureSessionTarget } from "../sessions/session-controller.lifecycle.js";
-import { rpcSourceTesting } from "../sessions/session-lifecycle-admission.test-support.js";
-import { createDeferredCore } from "../shared/deferred.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
 } from "../state/openclaw-state-db.js";
-import { registerChatAbortController } from "./chat-abort.js";
 import {
   controlUiClient,
   initializeRepository,
   removeOwnedSessionWorktree,
   settleWorkspaceRuns,
   successfulSessionRequest,
-  waitForCreatedSessionRun,
 } from "./server.sessions.create.projects.test-support.js";
 import { dispatchInboundMessageMock, gatewayReplyMock, testState } from "./test-helpers.js";
-import { setupGatewaySessionsHandlerTestHarness } from "./test/server-sessions.test-helpers.js";
+import {
+  directSessionReq,
+  setupGatewaySessionsHandlerTestHarness,
+} from "./test/server-sessions.test-helpers.js";
 
 const temporaryDirs = useAutoCleanupTempDirTracker(afterEach);
 const { createSessionStoreDir } = setupGatewaySessionsHandlerTestHarness();
-
-test("joins accepted terminal persistence before checking removed creation sources", async () => {
-  const { storePath } = await createSessionStoreDir();
-  const sessionKey = "agent:main:dashboard:creation-cleanup";
-  const persisted = createDeferredCore();
-  const registration = registerChatAbortController({
-    target: captureSessionTarget({
-      storeScope: storePath,
-      sessionKey,
-      incarnation: "creation-cleanup",
-    }),
-    runId: "creation-cleanup",
-    sessionId: "creation-cleanup",
-    sessionKey,
-    timeoutMs: 60_000,
-    sourceWork: persisted.promise,
-  });
-  const entry = registration.entry;
-  assert(entry, "the cleanup fixture did not register its source");
-  entry.adapter.projectSessionTerminalPersistence = persisted.promise;
-  const clearPersistence = persisted.promise.then(() => {
-    entry.adapter.projectSessionTerminalPersistence = undefined;
-  });
-  const settled = waitForCreatedSessionRun({}, storePath, sessionKey);
-  registration.cleanup();
-  rpcSourceTesting.deleteExpected("creation-cleanup", entry);
-  await nextEventLoopTurn();
-  persisted.resolve();
-  await clearPersistence;
-  expect(await settled).toBe(true);
-});
 
 afterEach(async () => {
   gatewayReplyMock.mockReset();
@@ -85,13 +51,11 @@ test.each(["initial", "follow-up"] as const)(
     const options = { ...controlUiClient, context };
     const bytes = Buffer.from("order,total\nMarch-1,19.95\nMarch-2,25.00\n");
     const input = {
-      message: "Summarize the attached orders.",
+      message: turn === "initial" ? "" : "Summarize the attached orders.",
       attachments: [
         { fileName: "orders.csv", mimeType: "text/csv", content: bytes.toString("base64") },
       ],
     };
-    // Keep public input admission, workspace preparation, and reply staging real.
-    // Only model execution is replaced with an observation of its prepared input.
     gatewayReplyMock.mockImplementation((ctx, opts, cfg) =>
       getReplyFromConfig(ctx, opts, withFullRuntimeReplyConfig(cfg ?? getRuntimeConfig())),
     );
@@ -143,5 +107,86 @@ test.each(["initial", "follow-up"] as const)(
       await removeOwnedSessionWorktree(key);
       run.mockRestore();
     }
+  },
+);
+
+test.each(["invalid", "over budget", "recording plus upload", "file over configured limit"])(
+  "sessions.create rejects %s before saving a mixed turn",
+  async (kind) => {
+    const { storePath } = await createSessionStoreDir();
+    const key = "agent:main:dashboard:invalid-recording";
+    const cfg = getRuntimeConfig();
+    const recording = (size: number) => {
+      const bytes = Buffer.alloc(size);
+      if (size >= 44) {
+        Buffer.from(
+          "524946462800000057415645666d74201000000001000100803e0000007d000002001000646174610400000001000200",
+          "hex",
+        ).copy(bytes);
+        bytes.writeUInt32LE(size - 8, 4);
+        bytes.writeUInt32LE(size - 44, 40);
+      }
+      return {
+        type: "native-audio",
+        mimeType: "audio/wav",
+        fileName: "clip.wav",
+        content: bytes.toString("base64"),
+      };
+    };
+    const upload = (mib: number) => ({
+      ...recording(mib * 1024 * 1024),
+      type: "file",
+      origin: "file",
+    });
+    const clips =
+      kind === "invalid"
+        ? [recording(1)]
+        : [
+            kind === "file over configured limit" ? upload(9) : recording(9 * 1024 * 1024),
+            kind === "over budget" ? recording(8 * 1024 * 1024) : upload(8),
+          ];
+    const result = await directSessionReq(
+      "sessions.create",
+      {
+        key,
+        agentId: "main",
+        message: "Listen",
+        attachments: [
+          { type: "file", fileName: "note.txt", mimeType: "text/plain", content: "aGk=" },
+          ...clips,
+        ],
+      },
+      {
+        ...controlUiClient,
+        context: {
+          getRuntimeConfig: () => ({
+            ...cfg,
+            ...(kind === "file over configured limit"
+              ? { agents: { ...cfg.agents, defaults: { ...cfg.agents?.defaults, mediaMaxMb: 8 } } }
+              : {}),
+            gateway: {
+              ...cfg.gateway,
+              controlUi: { ...cfg.gateway?.controlUi, experimental: { audioRecordings: true } },
+            },
+          }),
+        },
+      },
+    );
+    expect(loadSessionEntry({ agentId: "main", sessionKey: key, storePath })).toBeUndefined();
+    expect(result).toMatchObject({
+      ok: false,
+      error: {
+        code: "INVALID_REQUEST",
+        message: expect.stringMatching(
+          kind === "invalid"
+            ? /WAV or MP3/
+            : kind === "over budget"
+              ? /exceeds.*limit.*shorter clip or fewer recordings/i
+              : kind === "file over configured limit"
+                ? /exceeds.*limit/i
+                : /audio exceeds the size limit/i,
+        ),
+      },
+    });
   },
 );

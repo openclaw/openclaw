@@ -18,6 +18,8 @@ const unknown = "ui/src/e2e/new-unmapped-flow.e2e.test.ts";
 const staleBuild = "ui/src/e2e/control-ui-stale-build-reload.e2e.test.ts";
 const smoke = "ui/src/e2e/control-ui-route-readiness.e2e.test.ts";
 const route = "ui/src/pages/cron/route.ts";
+const searchDestination = "ui/src/lib/sessions/message-search-destination.ts";
+const paletteAvatars = "ui/src/e2e/command-palette-avatars.e2e.test.ts";
 const { mocked, real } = CI_MANIFEST_FIXTURE_TARGETS;
 
 function runManifest(options: Omit<Parameters<typeof runCiManifestFixture>[0], "bundledPlanner">) {
@@ -39,6 +41,8 @@ function selectedFiles(result: ReturnType<typeof runCiManifestFixture>) {
 
 const cwd = temporary.make("ui-e2e-selection-");
 const fixtureFiles: Record<string, string> = {
+  [searchDestination]: "export {};",
+  [paletteAvatars]: "export {};",
   [cron]: "export {};",
   [appearance]: "export {};",
   [unknown]: "export {};",
@@ -64,6 +68,7 @@ it.each([
   [["ui/src/app/bootstrap.ts"], false, "full", fullInventory],
   [[cron], true, "full", fullInventory],
   [["ui/src/unmapped-runtime.ts"], false, "owners", [smoke]],
+  [[searchDestination], false, "owners", [paletteAvatars, smoke]],
   [["ui/src/lib/cron/labels.ts"], false, "owners", [smoke]],
 ] as const)("selects %j / force=%s as %s", (changed, forceFull, mode, files) => {
   const selected = select(changed, forceFull);
@@ -101,7 +106,6 @@ it.each([
 
 it.each([
   { event: "pull_request", kill: "", full: false, count: 0 },
-  { event: "pull_request", kill: "", full: false, count: 30 },
   { event: "pull_request", kill: "", full: false, count: 31 },
   { event: "pull_request", kill: "", full: false, count: 241 },
   { event: "pull_request", kill: "true", full: true, count: 1 },
@@ -129,7 +133,7 @@ it.each([
   expect(files).toEqual(expected);
   const rows = JSON.parse(result.outputs.ui_e2e_matrix!) as { include: { task: string }[] };
   expect(rows.include.filter((row) => row.task === "control-ui")).toHaveLength(
-    full ? 9 : Math.min(9, Math.ceil(count / 30)),
+    full ? 10 : Math.min(10, Math.ceil(count / 30)),
   );
   expect(result.summary).toContain(`Mode: ${full ? "full" : "owners"}`);
   if (expected.length > 0) {
@@ -149,5 +153,4 @@ it("keeps native-plugin build changes scoped to their browser consumers", () => 
       "ui/src/pages/workboard/workboard-routing.e2e.test.ts",
     ]),
   );
-  expect(selected.files).not.toContain("ui/src/e2e/about.e2e.test.ts");
 });

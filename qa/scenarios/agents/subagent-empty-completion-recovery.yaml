@@ -28,8 +28,8 @@ scenario:
     - The parent's history holds exactly one hidden, model-visible status entry for the failed child, which the parent's completion turn consumes exactly once; no failure row, displayed child-result dump, fabricated success or replay after Gateway restart.
   docsRefs:
     - docs/tools/subagents.md
-    - docs/help/testing.md
-    - docs/channels/qa-channel.md
+    - contributing/help/testing.md
+    - contributing/channels/qa-channel.md
   codeRefs:
     - extensions/qa-lab/src/execution-identity-storage-inspection.ts
     - src/agents/embedded-agent-runner/run/settled-turn-finalization.ts
@@ -166,9 +166,9 @@ flow:
             message:
               expr: "`child did not record exactly one successful write with the expected file bytes: transcript=${JSON.stringify(childTranscript)} file=${JSON.stringify(sideEffectContents)}`"
         - assert:
-            expr: "finalizationRequests.length === 2 && finalizationRequests.every((request) => !Array.isArray(request.body?.tools) || request.body.tools.length === 0)"
+            expr: "finalizationRequests.length === 2 && finalizationRequests.every((request) => request.body?.tool_choice === 'none' || !Array.isArray(request.body?.tools) || request.body.tools.length === 0)"
             message:
-              expr: "`expected two exhausted tool-free finalizations: ${JSON.stringify(finalizationRequests)}`"
+              expr: "`expected two exhausted finalizations with tool calls disabled: ${JSON.stringify(finalizationRequests)}`"
         - assert:
             expr: "childTranscript.finalText === ''"
             message:

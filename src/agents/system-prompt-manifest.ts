@@ -1,26 +1,14 @@
-/**
- * The system prompt's section manifest. `buildAgentSystemPrompt` renders exactly these
- * sections, in this order; nothing else contributes core prompt text.
- *
- * - `region`: `stable` sections form the cached prefix shared across sessions (above
- *   `SYSTEM_PROMPT_CACHE_BOUNDARY`); `dynamic` sections are session facts below it, frozen
- *   per prompt series by the session prompt owner; `runtime` closes the prompt and may be
- *   relocated behind tools by providers.
- * - `includedWhen`: the capability or session fact that admits the section. Never a
- *   provider or model name.
- * - `budgetBytes`: the most UTF-8 bytes the section may render for the measured install shapes
- *   (system-prompt.inventory-snapshot.test.ts); content-bound sections carry their own caps.
- */
 export type SystemPromptSectionRegion = "stable" | "dynamic" | "runtime";
 
 export type SystemPromptSectionSpec = {
   readonly id: string;
-  /** File that owns the section text. */
   readonly owner: string;
   readonly region: SystemPromptSectionRegion;
   readonly includedWhen: string;
   readonly budgetBytes: number;
 };
+
+export const PROVIDER_DYNAMIC_SUFFIX_BUDGET_BYTES = 8_192;
 
 export const SYSTEM_PROMPT_SECTIONS = [
   {
@@ -29,6 +17,13 @@ export const SYSTEM_PROMPT_SECTIONS = [
     region: "stable",
     includedWhen: "always",
     budgetBytes: 64,
+  },
+  {
+    id: "communication_guidance",
+    owner: "system-prompt-policy-sections.ts",
+    region: "stable",
+    includedWhen: "full prompt",
+    budgetBytes: 160,
   },
   {
     id: "interaction_style",
@@ -42,14 +37,14 @@ export const SYSTEM_PROMPT_SECTIONS = [
     owner: "system-prompt-policy-sections.ts",
     region: "stable",
     includedWhen: "full prompt, or a provider override",
-    budgetBytes: 650,
+    budgetBytes: 704,
   },
   {
     id: "promised_work",
     owner: "promised-work-prompt.ts",
     region: "stable",
     includedWhen: "always",
-    budgetBytes: 620,
+    budgetBytes: 224,
   },
   {
     id: "provider_stable_prefix",
@@ -78,13 +73,6 @@ export const SYSTEM_PROMPT_SECTIONS = [
     region: "stable",
     includedWhen: "bootstrap pending or truncated bootstrap files",
     budgetBytes: 2_048,
-  },
-  {
-    id: "workspace_files",
-    owner: "system-prompt.ts",
-    region: "stable",
-    includedWhen: "always",
-    budgetBytes: 128,
   },
   {
     id: "reasoning_format",
@@ -120,28 +108,28 @@ export const SYSTEM_PROMPT_SECTIONS = [
     region: "dynamic",
     includedWhen:
       "exec/process, sessions, automations, screen, media tools; plugin command guidance",
-    budgetBytes: 2_048,
+    budgetBytes: 1_536,
   },
   {
     id: "tool_call_style",
     owner: "system-prompt-policy-sections.ts",
     region: "dynamic",
     includedWhen: "tool guidance, or a provider override",
-    budgetBytes: 480,
+    budgetBytes: 352,
   },
   {
     id: "care",
     owner: "system-prompt-policy-sections.ts",
     region: "dynamic",
     includedWhen: "always",
-    budgetBytes: 1_000,
+    budgetBytes: 928,
   },
   {
     id: "openclaw_control",
     owner: "system-prompt-control.ts",
     region: "dynamic",
-    includedWhen: "openclaw, gateway, or exec tool",
-    budgetBytes: 2_000,
+    includedWhen: "openclaw or gateway tool, a setup issue, or an interactive channel",
+    budgetBytes: 1_408,
   },
   {
     id: "skills",
@@ -168,8 +156,8 @@ export const SYSTEM_PROMPT_SECTIONS = [
     id: "memory",
     owner: "memory plugin prompt (plugins/memory-state.ts)",
     region: "dynamic",
-    includedWhen: "full prompt with memory tools",
-    budgetBytes: 2_048,
+    includedWhen: "selected plugin workspace guidance and full recall when enabled",
+    budgetBytes: 256,
   },
   {
     id: "model_aliases",
@@ -214,6 +202,34 @@ export const SYSTEM_PROMPT_SECTIONS = [
     budgetBytes: 160,
   },
   {
+    id: "exec_approval",
+    owner: "system-prompt-control.ts",
+    region: "dynamic",
+    includedWhen: "exec tool without a provider tool_call_style override",
+    budgetBytes: 320,
+  },
+  {
+    id: "authorized_senders",
+    owner: "system-prompt.ts",
+    region: "dynamic",
+    includedWhen: "full prompt with owner numbers",
+    budgetBytes: 1_100,
+  },
+  {
+    id: "ui_presentation",
+    owner: "ui-presentation-prompt.ts",
+    region: "dynamic",
+    includedWhen: "full prompt with UI tools",
+    budgetBytes: 600,
+  },
+  {
+    id: "messaging",
+    owner: "system-prompt-messaging.ts",
+    region: "dynamic",
+    includedWhen: "full prompt; message tool details when listed",
+    budgetBytes: 1_600,
+  },
+  {
     id: "output_directives",
     owner: "system-prompt-messaging.ts",
     region: "dynamic",
@@ -228,25 +244,11 @@ export const SYSTEM_PROMPT_SECTIONS = [
     budgetBytes: 420,
   },
   {
-    id: "exec_approval",
-    owner: "system-prompt-control.ts",
-    region: "dynamic",
-    includedWhen: "exec tool without a provider tool_call_style override",
-    budgetBytes: 400,
-  },
-  {
-    id: "authorized_senders",
+    id: "collapsible_details",
     owner: "system-prompt.ts",
     region: "dynamic",
-    includedWhen: "full prompt with owner numbers",
-    budgetBytes: 1_100,
-  },
-  {
-    id: "ui_presentation",
-    owner: "ui-presentation-prompt.ts",
-    region: "dynamic",
-    includedWhen: "full prompt with UI tools",
-    budgetBytes: 1_450,
+    includedWhen: "full prompt on a channel with markdownDetails",
+    budgetBytes: 240,
   },
   {
     id: "control_ui",
@@ -256,17 +258,10 @@ export const SYSTEM_PROMPT_SECTIONS = [
     budgetBytes: 1_536,
   },
   {
-    id: "messaging",
-    owner: "system-prompt-messaging.ts",
-    region: "dynamic",
-    includedWhen: "full prompt; message tool details when listed",
-    budgetBytes: 1_600,
-  },
-  {
-    id: "collapsible_details",
+    id: "reactions",
     owner: "system-prompt.ts",
     region: "dynamic",
-    includedWhen: "full prompt on a channel with markdownDetails",
+    includedWhen: "channel reaction guidance",
     budgetBytes: 240,
   },
   {
@@ -284,18 +279,11 @@ export const SYSTEM_PROMPT_SECTIONS = [
     budgetBytes: 65_536,
   },
   {
-    id: "reactions",
-    owner: "system-prompt.ts",
-    region: "dynamic",
-    includedWhen: "channel reaction guidance",
-    budgetBytes: 240,
-  },
-  {
     id: "provider_dynamic_suffix",
     owner: "provider contribution (dynamicSuffix)",
     region: "dynamic",
     includedWhen: "the provider contributes it",
-    budgetBytes: 8_192,
+    budgetBytes: PROVIDER_DYNAMIC_SUFFIX_BUDGET_BYTES,
   },
   {
     id: "watched_sessions",
@@ -315,5 +303,17 @@ export const SYSTEM_PROMPT_SECTIONS = [
 
 export type SystemPromptSectionId = (typeof SYSTEM_PROMPT_SECTIONS)[number]["id"];
 
-/** @internal Budget gate for the fresh-install fixture (12,864 B after the shave; ~5% headroom). */
-export const FRESH_INSTALL_SYSTEM_PROMPT_BUDGET_BYTES = 13_500;
+/**
+ * @internal Byte ceilings for what the embedded runtime sends on each measured route. Tests fail
+ * when a surface exceeds its ceiling. Route ceilings are the bytes measured on main when set, plus
+ * 5%, rounded up to 256 B; growth within that margin passes. Lower a ceiling when a change shrinks
+ * its surface. Tool bytes are compact JSON of the compacted tool set's
+ * `{ name, description, parameters }`; deferred tools reach the model by name only.
+ */
+export const PROMPT_BUDGET_BYTES = {
+  freshInstallSystemPrompt: 10_496,
+  gatewayWebChatSystemPrompt: 13_056,
+  gatewayWebChatTools: 18_944,
+  configuredAgentSystemPrompt: 13_056,
+  configuredAgentTools: 22_272,
+} as const;

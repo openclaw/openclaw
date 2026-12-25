@@ -131,22 +131,21 @@ final class VoiceNoteRecorderTests: XCTestCase {
     }
 
     @MainActor
-    func testDurationCapAutoFinishes() async throws {
+    func testRecordingContinuesPastAnHourUntilExplicitFinish() async {
         let capture = FakeVoiceNoteAudioCapture()
-        capture.duration = 0.25
-        let recorder = OpenClawVoiceNoteRecorder(
-            capture: capture,
-            durationLimit: 0,
-            timerIntervalNanoseconds: 1_000_000)
-
+        capture.duration = 3661.5
+        let start = Date()
+        var now = start
+        let recorder = OpenClawVoiceNoteRecorder(capture: capture, timerIntervalNanoseconds: 1_000_000, now: { now })
         let started = await recorder.start()
         XCTAssertTrue(started)
-        await waitForObservedState { !recorder.isRecording }
-
-        let result = try XCTUnwrap(recorder.completedRecording)
-        XCTAssertEqual(result.durationSeconds, 0.25)
-        XCTAssertEqual(recorder.state, .finished(recording: result))
-        try FileManager.default.removeItem(at: result.fileURL)
+        defer { recorder.cancel() }
+        now = start.addingTimeInterval(3661.5)
+        await waitForObservedState { recorder.elapsedSeconds >= 3661 }
+        XCTAssertTrue(recorder.isRecording)
+        XCTAssertNil(recorder.completedRecording)
+        XCTAssertEqual(openClawVoiceNoteDurationLabel(recorder.elapsedSeconds), "1:01:01")
+        XCTAssertEqual(recorder.finish()?.durationSeconds, 3661.5)
     }
 
     @MainActor
@@ -227,7 +226,7 @@ final class VoiceNoteRecorderTests: XCTestCase {
     }
 
     @MainActor
-    func testCaptureInterruptionFailsAndDeletesTemporaryFile() async throws {
+    func testCaptureInterruptionKeepsRecordingUntilDiscard() async throws {
         let capture = FakeVoiceNoteAudioCapture()
         let recorder = OpenClawVoiceNoteRecorder(capture: capture)
         var activeChanges: [Bool] = []
@@ -240,12 +239,13 @@ final class VoiceNoteRecorderTests: XCTestCase {
         capture.failCapture()
 
         XCTAssertEqual(activeChanges, [true, false])
-        XCTAssertEqual(capture.cancelCount, 1)
+        XCTAssertFalse(recorder.isRecording)
+        XCTAssertTrue(recorder.ownsPendingChatAttachment)
+        XCTAssertEqual(recorder.completedRecording?.durationSeconds, capture.duration)
+        XCTAssertEqual(recorder.completedRecording?.fileURL, fileURL)
+        XCTAssertEqual(try Data(contentsOf: fileURL), Data("voice-note".utf8))
+        recorder.cancel()
         XCTAssertFalse(FileManager.default.fileExists(atPath: fileURL.path))
-        guard case let .failed(message) = recorder.state else {
-            return XCTFail("Expected failure state")
-        }
-        XCTAssertTrue(message.contains("interrupted"))
     }
 
     @MainActor
@@ -264,7 +264,9 @@ final class VoiceNoteRecorderTests: XCTestCase {
     func testDurationLabelBoundsMalformedHistoryValues() {
         XCTAssertEqual(openClawVoiceNoteDurationLabel(.infinity), "0:00")
         XCTAssertEqual(openClawVoiceNoteDurationLabel(.nan), "0:00")
-        XCTAssertEqual(openClawVoiceNoteDurationLabel(1e100), "3:00")
+        XCTAssertEqual(openClawVoiceNoteDurationLabel(1e100), "0:00")
+        XCTAssertEqual(openClawVoiceNoteDurationLabel(3599.9), "59:59")
+        XCTAssertEqual(openClawVoiceNoteDurationLabel(3600), "1:00:00")
         XCTAssertEqual(openClawVoiceNoteDurationLabel(-1), "0:00")
     }
 
@@ -384,6 +386,39 @@ final class VoiceNoteRecorderTests: XCTestCase {
         XCTAssertFalse(OpenClawChatComposer.showsCompactTalkControl(
             hasDraftToSend: false,
             hasBlockingRunActivity: true,
+            isLocalVoiceCaptureActive: false))
+
+        // A run that continues after End Talk leaves Talk startable again beside Stop.
+        XCTAssertTrue(OpenClawChatComposer.showsSeparateActiveTalkControl(
+            isTalkEnabled: false,
+            hasDraftToSend: false,
+            hasBlockingRunActivity: true,
+            isLocalVoiceCaptureActive: false))
+        // Local capture owns the microphone, and a draft keeps Send as the only neighbour.
+        XCTAssertFalse(OpenClawChatComposer.showsSeparateActiveTalkControl(
+            isTalkEnabled: false,
+            hasDraftToSend: false,
+            hasBlockingRunActivity: true,
+            isLocalVoiceCaptureActive: true))
+        XCTAssertFalse(OpenClawChatComposer.showsSeparateActiveTalkControl(
+            isTalkEnabled: false,
+            hasDraftToSend: true,
+            hasBlockingRunActivity: true,
+            isLocalVoiceCaptureActive: false))
+        XCTAssertFalse(OpenClawChatComposer.showsSeparateActiveTalkControl(
+            isTalkEnabled: true,
+            hasDraftToSend: false,
+            hasBlockingRunActivity: false,
+            isLocalVoiceCaptureActive: false))
+        XCTAssertTrue(OpenClawChatComposer.showsSeparateActiveTalkControl(
+            isTalkEnabled: true,
+            hasDraftToSend: false,
+            hasBlockingRunActivity: true,
+            isLocalVoiceCaptureActive: false))
+        XCTAssertTrue(OpenClawChatComposer.showsSeparateActiveTalkControl(
+            isTalkEnabled: true,
+            hasDraftToSend: true,
+            hasBlockingRunActivity: false,
             isLocalVoiceCaptureActive: false))
     }
 

@@ -27,15 +27,12 @@ export function resolveTelegramAutoSelectFamilyDecision(params?: {
   if (typeof params?.network?.autoSelectFamily === "boolean") {
     return params.network.autoSelectFamily;
   }
-  // WSL2 has unstable IPv6 connectivity; disable autoSelectFamily to use IPv4 directly
   if ((wsl2SyncCache ??= isWSL2Sync())) {
     return false;
   }
-  // DNS ordering alone does not stop Node from racing the other address family.
   return resolveTelegramDnsResultOrderDecision(params).value !== "ipv4first";
 }
 
-// Default to IPv4 first to work around networks with broken IPv6 connectivity.
 export function resolveTelegramDnsResultOrderDecision(params?: {
   network?: TelegramNetworkConfig;
 }): TelegramDnsResultOrderDecision {

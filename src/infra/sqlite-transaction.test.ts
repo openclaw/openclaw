@@ -101,7 +101,6 @@ it.each([String.raw`C:\OpenClaw\agent.sqlite`, String.raw`\\Server\Share\agent.s
     const writer = openDatabase(filename);
     reader.exec("CREATE TABLE proof(value TEXT); PRAGMA busy_timeout=100");
     writer.exec("BEGIN IMMEDIATE");
-    // Native SQLite locking stays real; supply the two measured Windows filename spellings.
     vi.spyOn(reader, "location").mockReturnValue(plain);
     vi.spyOn(writer, "location").mockReturnValue(path.win32.toNamespacedPath(plain));
     mockProcessPlatform("win32");
@@ -118,7 +117,6 @@ it.each([String.raw`C:\OpenClaw\agent.sqlite`, String.raw`\\Server\Share\agent.s
     );
     expect(release).toHaveBeenCalledOnce();
     expect(reader.prepare("SELECT value FROM proof").all()).toEqual([{ value: "committed" }]);
-    // Removing the last service must remove it for both spellings.
     writer.exec("BEGIN IMMEDIATE");
     reader.exec("PRAGMA busy_timeout=20");
     const started = Date.now();
@@ -222,8 +220,6 @@ describe("runSqliteImmediateTransactionSync", () => {
             throw primaryError;
           }),
         );
-        // Even a caller that catches the failure cannot publish or autocommit
-        // a continuation after SQLite has aborted the enclosing transaction.
         expect(stagedValue).toBe("before");
         expect(() =>
           db.prepare("INSERT INTO entries VALUES ('continuation', 'must not persist')").run(),
@@ -465,7 +461,6 @@ describe("runSqliteImmediateTransaction", () => {
               } catch (error) {
                 primaryError = error;
               } finally {
-                // Keep the admission timer from resuming until its real deadline expires.
                 if (expireDeadline) {
                   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, busyTimeoutMs + 20);
                 }

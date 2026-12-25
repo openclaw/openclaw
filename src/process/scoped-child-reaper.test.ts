@@ -12,7 +12,6 @@ const proc = vi.hoisted(() => ({
   wait: vi.fn<(pid: number) => ChildExit | null>(),
 }));
 
-// Count synchronous filesystem work too, so restoring the old scan cannot evade the budget.
 vi.mock("node:fs", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:fs")>()),
   readdirSync: proc.entries,
@@ -133,7 +132,6 @@ afterEach(async () => {
 });
 
 it("bounds discovery for 50 retained groups and coalesces exit notifications", async () => {
-  // An earlier file's reaper can finish after the next module generation starts.
   const onExit = () => {};
   process.on("SIGCHLD", onExit);
   initialSigchldListeners = process.listeners("SIGCHLD");
@@ -245,7 +243,6 @@ it("retains cleanup until a live intermediate releases its zombie", async () => 
   process.emit("SIGCHLD");
   await vi.advanceTimersByTimeAsync(25);
   expect(proc.wait.mock.calls).toEqual([[401], [402]]);
-  setProcesses([]);
   await vi.advanceTimersByTimeAsync(1_050);
   expect(vi.getTimerCount()).toBe(0);
 });

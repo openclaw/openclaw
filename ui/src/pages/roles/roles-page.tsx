@@ -19,7 +19,6 @@ import "../../styles/roles.css";
 
 registerEnglishCatalog(registerRolesEnglish);
 
-/** Settings → Team → Roles: administrators manage gateway.roles and who has each role. */
 export function RolesPage() {
   const context = useApplication();
   const roles = useRoles();
@@ -42,10 +41,7 @@ export function RolesPage() {
   return (
     <SettingsPage>
       <Show when={!selected()}>
-        <SettingsPageHeader
-          title={t("rolesPage.title")}
-          subtitle={t("rolesPage.configPath", { path: "gateway.roles" })}
-        />
+        <SettingsPageHeader title={t("rolesPage.title")} subtitle={t("rolesPage.editHint")} />
       </Show>
       <SettingsWorkspace>
         <Switch>
@@ -67,7 +63,6 @@ export function RolesPage() {
           </Match>
           <Match when={selected() ? definition() : undefined}>
             {(current) => (
-              // One editor per role: a draft never follows navigation to another role.
               <For each={[selected()]}>
                 {(name) => (
                   <RoleEditor

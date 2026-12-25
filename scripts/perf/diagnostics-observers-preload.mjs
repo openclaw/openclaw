@@ -1,6 +1,3 @@
-// Isolated Team-shaped Gateway attribution; pass with team-shape-stress.ts --gateway-preload.
-// Counts and a native 1 ms CPU profile cover only the harness's measured IPC window.
-// Instrumented counts are diagnostic, not an untraced performance comparison.
 import { writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import path from "node:path";

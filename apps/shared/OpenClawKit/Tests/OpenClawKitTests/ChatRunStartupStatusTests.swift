@@ -52,34 +52,10 @@ struct ChatRunStartupTests {
     }
 }
 
-private struct StartupStatusTransport: OpenClawChatTransport {
-    func requestHistory(sessionKey: String) async throws -> OpenClawChatHistoryPayload {
-        .init(sessionKey: sessionKey, sessionId: nil, messages: [], thinkingLevel: nil)
-    }
-
-    func sendMessage(
-        sessionKey _: String,
-        message _: String,
-        thinking _: String,
-        idempotencyKey: String,
-        attachments _: [OpenClawChatAttachmentPayload]) async throws -> OpenClawChatSendResponse
-    {
-        .init(runId: idempotencyKey, status: "started")
-    }
-
-    func requestHealth(timeoutMs _: Int) async throws -> Bool {
-        true
-    }
-
-    func events() -> AsyncStream<OpenClawChatTransportEvent> {
-        AsyncStream { $0.finish() }
-    }
-}
-
 @MainActor
 struct ChatRunStartupTransportTests {
     private func model() -> OpenClawChatViewModel {
-        let model = OpenClawChatViewModel(sessionKey: "main", transport: StartupStatusTransport())
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: ToolResultIngestionTransport())
         model.pendingRuns.insert("r")
         return model
     }
@@ -236,6 +212,62 @@ struct ChatRunStartupTransportTests {
         #expect(model.runStartupStatus == nil)
     }
 
+    #if os(iOS)
+    @Test func `live reasoning clears a reported startup phase`() throws {
+        let model = self.model()
+        defer { model.clearPendingRuns() }
+        try self.agent(
+            #"{"runId":"r","seq":1,"stream":"run_status","data":{"phase":"starting_model"}}"#, model: model)
+        try self.agent(#"{"runId":"other","seq":2,"stream":"thinking","data":{"delta":"Checking"}}"#, model: model)
+        try self.agent(#"{"runId":"r","seq":3,"stream":"thinking","data":{"phase":"persisted"}}"#, model: model)
+        #expect(model.runStartupStatus == "Waiting for a response…")
+        try self.agent(#"{"runId":"r","seq":4,"stream":"thinking","data":{"progressTokens":10}}"#, model: model)
+        #expect(model.runStartupStatus == nil)
+    }
+    #endif
+
+    #if os(iOS)
+    @Test func `a plain turn shows its phases, then Thinking for reasoning, then nothing under the answer`() throws {
+        let model = self.model()
+        defer { model.clearPendingRuns() }
+        // Before the Gateway reports anything, the claw shows alone: no “Thinking” ahead of the phases.
+        #expect(model.runWorkingLabel == nil)
+        var labels: [String?] = []
+        for phase in ["preparing_workspace", "preparing_context", "starting_model"] {
+            try self.agent(
+                #"{"runId":"r","seq":\#(labels.count + 1),"stream":"run_status","data":{"phase":"\#(phase)"}}"#,
+                model: model)
+            labels.append(model.runWorkingLabel)
+        }
+        #expect(labels == ["Preparing workspace…", "Preparing this turn…", "Waiting for a response…"])
+        try self.agent(#"{"runId":"r","seq":4,"stream":"thinking","data":{"delta":"Checking"}}"#, model: model)
+        #expect(model.runWorkingLabel == "Thinking")
+        try self.agent(#"{"runId":"r","seq":5,"stream":"assistant","data":{"text":"Oi"}}"#, model: model)
+        #expect(model.runWorkingLabel == nil)
+        // A chat delta has no agent sequence and keeps the answer state.
+        let delta = #"{"role":"assistant","content":[{"type":"text","text":"Oi, Victor."}]}"#
+        try self.chat(#"{"runId":"r","sessionKey":"main","state":"delta","message":\#(delta)}"#, model: model)
+        #expect(model.runWorkingLabel == nil)
+        #expect(model.runStartup?.seq == 5)
+    }
+
+    @Test func `between tool calls the line says Thinking until answer text arrives`() throws {
+        let model = self.model()
+        defer { model.clearPendingRuns() }
+        try self.agent(#"{"runId":"r","seq":1,"stream":"assistant","data":{"text":"Let me look."}}"#, model: model)
+        #expect(model.runWorkingLabel == nil)
+        try self.agent(
+            #"{"runId":"r","seq":2,"stream":"tool","data":{"phase":"start","name":"read","toolCallId":"t"}}"#,
+            model: model)
+        try self.agent(
+            #"{"runId":"r","seq":3,"stream":"tool","data":{"phase":"result","name":"read","toolCallId":"t"}}"#,
+            model: model)
+        #expect(model.runWorkingLabel == "Thinking")
+        try self.agent(#"{"runId":"r","seq":4,"stream":"assistant","data":{"text":"Found it."}}"#, model: model)
+        #expect(model.runWorkingLabel == nil)
+    }
+    #endif
+
     private func agent(_ json: String, model: OpenClawChatViewModel) throws {
         try model.handleTransportEvent(.agent(JSONDecoder().decode(
             OpenClawAgentEventPayload.self, from: Data(json.utf8))))
@@ -250,7 +282,9 @@ struct ChatRunStartupTransportTests {
             thinkingLevel: nil,
             inFlightRun: .init(runId: "r", text: text, events: events))
         #expect(model.applyHistoryPayload(
-            payload, for: model.beginHistoryRequest(), preservingOptimisticLocalMessages: true,
+            payload,
+            for: model.beginHistoryRequest(),
+            preservingOptimisticLocalMessages: true,
             decodedMessages: []))
     }
 
@@ -405,7 +439,7 @@ struct ChatRunStartupTransportTests {
     }
 
     @Test func `a run another client started is taken up at its first status`() throws {
-        let model = OpenClawChatViewModel(sessionKey: "main", transport: StartupStatusTransport())
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: ToolResultIngestionTransport())
         defer { model.clearPendingRuns() }
         model.activeSessionRunIDs = ["r"]
         try self.chat(
@@ -423,7 +457,7 @@ struct ChatRunStartupTransportTests {
     }
 
     @Test func `a status for another session takes up nothing`() throws {
-        let model = OpenClawChatViewModel(sessionKey: "main", transport: StartupStatusTransport())
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: ToolResultIngestionTransport())
         defer { model.clearPendingRuns() }
         try self.chat(
             #"{"runId":"r","sessionKey":"elsewhere","state":"status","phase":"starting_model","seq":3}"#,

@@ -36,8 +36,7 @@ function reject<T extends RunResult>(result: T) {
   return result;
 }
 
-function expectCapturedWrite(probe: ReturnType<typeof createCapturedHashProbe>, size: number) {
-  expect(readFileSync(probe.calls, "utf8").trim().split("\n")).toContain(String(size));
+function expectNoSnapshotScratch(probe: ReturnType<typeof createCapturedHashProbe>) {
   expect(readdirSync(probe.scratch).filter((name) => name.startsWith("openclaw-pr-hash-"))).toEqual(
     [],
   );
@@ -254,7 +253,6 @@ describePosix("native correction baseline refresh", () => {
       "topic/PREP_BASELINE_REFRESH_OID",
       "fix: preserve the complete correction\n\nCo-authored-by: Prose only <prose@example.invalid>\nThis paragraph is not a trailer block.\n\nCo-authored-by: Ada Example <ada@example.invalid>\nco-authored-by: Renée Example\n <renee@example.invalid>\nReviewed-by: Reviewer <reviewer@example.invalid>\nBaseline-Refresh: 1111111111111111111111111111111111111111",
     );
-    // Parsing must not execute configured trailer commands or inherit separators.
     f.git("config", "trailer.separators", "%");
     f.git("config", "trailer.co-authored-by.command", "touch .local/trailer-command-called");
     pass(f.refresh());
@@ -295,7 +293,7 @@ describePosix("native correction baseline refresh", () => {
       const probe = createCapturedHashProbe(f.root, true);
       pass(f.refresh(manifest.args, "", probe.env));
       const bytes = Buffer.from(content);
-      expectCapturedWrite(probe, bytes.length);
+      expectNoSnapshotScratch(probe);
       const oid = expectStoredBlob(f, bytes);
       const binding = f.json(".local/prepare-baseline.json");
       expect(binding.resolutions[0].resolved.oid).toBe(oid);
@@ -310,12 +308,12 @@ describePosix("native correction baseline refresh", () => {
     const bytes = Buffer.from("source café\r\n2\r\n3\r\n4\r\n5\r\nbaseline 修正\r\n");
     pass(f.refresh("", "", probe.env));
     expectStoredBlob(f, bytes);
-    expectCapturedWrite(probe, bytes.length);
+    expectNoSnapshotScratch(probe);
     expect(f.git("ls-tree", "HEAD", "--", "docs/fix.md")).toMatch(/^100755 blob /u);
     pass(f.run("prepare_correction_review_init 42", "", probe.env));
     f.approve();
     pass(f.run("require_prepared_review 42", "", probe.env));
-    expectCapturedWrite(probe, bytes.length);
+    expectNoSnapshotScratch(probe);
   });
 
   it("cleans a failed write hash without changing correction authority", () => {
@@ -323,10 +321,7 @@ describePosix("native correction baseline refresh", () => {
     const probe = createCapturedHashProbe(f.root, true);
     const result = reject(f.refresh("", "", { ...probe.env, FAIL_HASH: "1" }));
     expect(result.stderr).toContain("fixture Git hash failure");
-    expectCapturedWrite(
-      probe,
-      Buffer.byteLength("source café\r\n2\r\n3\r\n4\r\n5\r\nbaseline 修正\r\n"),
-    );
+    expectNoSnapshotScratch(probe);
     expect(f.git("rev-parse", "HEAD")).toBe(f.source);
     expect(f.read(".local/correction-review.json")).toEqual(f.review);
     expect(existsSync(join(f.root, ".local/prepare-baseline.json"))).toBe(false);
@@ -574,26 +569,27 @@ syncBuiltinESMExports();
     expect(existsSync(join(f.root, ".local/review-transition.json"))).toBe(false);
   });
 
-  it.each([".LOCAL/foreign", "fixup.txt/nested"])(
-    "refuses unsafe baseline entry %s before transition",
-    (path) => {
-      const f = fixture();
-      const blob = f.git("rev-parse", `${f.baseline}:upstream.txt`);
-      f.git("read-tree", f.baseline);
-      f.git("update-index", "--add", "--cacheinfo", `100644,${blob},${path}`);
-      const tree = f.git("write-tree");
-      f.git("read-tree", "HEAD");
-      const baseline = f.commitTree(tree, [f.baseline], "unsafe fixture baseline", false);
-      const result = reject(
-        f.run(
-          `PR_MAIN_SHA=${baseline}; prepare_baseline_refresh 42 --expected-head ${f.source} --baseline ${baseline}`,
-        ),
-      );
-      expect(result.stderr).toMatch(/Unsupported product path|Directory\/file overlap/u);
-      expect(f.git("rev-parse", "HEAD")).toBe(f.source);
-      expect(existsSync(join(f.root, ".local/review-transition.json"))).toBe(false);
-    },
-  );
+  it.each([
+    [".LOCAL/foreign", "Unsupported product path"],
+    ["fixup.txt/sub/file", "Directory/file overlap requires a separate source repair: fixup.txt."],
+    ["docs", "Directory/file overlap requires a separate source repair: docs/fix.md."],
+  ])("refuses unsafe baseline entry %s before transition", (path, reason) => {
+    const f = fixture();
+    const blob = f.git("rev-parse", `${f.baseline}:upstream.txt`);
+    f.git("read-tree", f.baseline);
+    f.git("update-index", "--add", "--replace", "--cacheinfo", `100644,${blob},${path}`);
+    const tree = f.git("write-tree");
+    f.git("read-tree", "HEAD");
+    const baseline = f.commitTree(tree, [f.baseline], "unsafe fixture baseline", false);
+    const result = reject(
+      f.run(
+        `PR_MAIN_SHA=${baseline}; prepare_baseline_refresh 42 --expected-head ${f.source} --baseline ${baseline}`,
+      ),
+    );
+    expect(result.stderr).toContain(reason);
+    expect(f.git("rev-parse", "HEAD")).toBe(f.source);
+    expect(existsSync(join(f.root, ".local/review-transition.json"))).toBe(false);
+  });
   it("rejects mismatched successor review and selected main without changing authority", () => {
     const f = createBaselineFixture(cases.make("openclaw-pr-successor-authority-"), 1);
     f.pass("prepare-baseline-refresh", f.manifest(f.advanceMain("initial upstream")));

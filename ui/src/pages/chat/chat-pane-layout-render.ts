@@ -1,6 +1,5 @@
 import { buildControlUiFocusPath } from "@openclaw/session-url-contract";
 import { merge } from "solid-js";
-import type { SessionObserverDigest } from "../../../../packages/gateway-protocol/src/index.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { availableLinkReaders } from "../../app/link-reader-routing.ts";
 import "./components/chat-details.tsx";
@@ -10,22 +9,26 @@ import { latestBrowserTabCards } from "../../lib/chat/browser-tab-preview.ts";
 import { storedChatOutboxScopeKey } from "../../lib/chat/outbox-store.ts";
 import { focusComposerInput } from "../../lib/composer-input.ts";
 import { scopedAgentParamsForSession } from "../../lib/sessions/navigation.ts";
-import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
+import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { resolveSessionWorkspace } from "../../lib/sessions/workspace.ts";
 import { PaneOutboxRecovery } from "./chat-outbox-recovery.tsx";
-import { filesJump, PaneAttachmentCatalog } from "./chat-pane-attachment-catalog.ts";
 import { sidebarPanelDefinitions } from "./chat-pane-embedded-panels.ts";
 import { ChatPaneHeaderLayout, type PaneDetailsActions } from "./chat-pane-header-layout.ts";
 import type { PaneLayoutData } from "./chat-pane-layout-view.tsx";
-import type { createChatPaneRails } from "./chat-pane-rails.ts";
+import { filesJump, type createChatPaneRails } from "./chat-pane-rails.ts";
 import type { ResolvedBoardView } from "./chat-pane-shared.ts";
 import { renderSidebarRegion } from "./chat-pane-sidebar-layout.ts";
+import { workspaceLinkPresentation } from "./chat-pane-workspace-links.ts";
 import { hasTerminalRunStatus } from "./chat-run-working.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { createChatToolIcons, type PluginToolIcons } from "./chat-tool-icon-controller.ts";
 import type { ChatProps } from "./chat-view.tsx";
 import { publishChatWorkContext } from "./chat-work-context.ts";
 import { getChatComposerState } from "./components/chat-composer-state.ts";
+import {
+  registerChatDetailsElement,
+  type ChatDetailsElements,
+} from "./components/chat-details-geometry.ts";
 import type { SidebarRegionCallbacks } from "./components/chat-sidebar-region-types.ts";
 import { resolveAssistantDisplayAvatar } from "./components/chat-welcome.ts";
 import { resolveChatLinkFaviconFetcher } from "./link-favicon-loader.ts";
@@ -40,6 +43,7 @@ import {
   activatePanel,
   sidebarActivePanel,
   sidebarMainPanel,
+  sidebarSidePanels,
   setSidebarExpanded,
   isSidebarSlotVisible,
   reorderPanel,
@@ -58,7 +62,6 @@ type ChatPaneLayoutRenderParams = {
     Pick<ChatProps, "onScrollPortRef">;
   chatProps: ChatProps;
   detailsActions: PaneDetailsActions;
-  observerDigest: SessionObserverDigest | null;
   observerRunId: string | null;
   catalog: boolean;
   agentWorkspace: string | undefined;
@@ -68,26 +71,9 @@ type ChatPaneLayoutRenderParams = {
 };
 
 export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
-  private readonly detailsElements: import("./components/chat-details.tsx").ChatDetailsElements = {
+  private readonly detailsElements: ChatDetailsElements = {
     getComposerInput: () => getChatComposerState(this.presentationId).composerInput,
-  };
-
-  private registerDetailsElement(
-    name: "pane" | "header" | "frame" | "footer",
-    element: HTMLElement,
-  ) {
-    this.detailsElements[name] = element;
-    return () => {
-      if (this.detailsElements[name] === element) {
-        delete this.detailsElements[name];
-      }
-    };
-  }
-
-  protected readonly onSidebarPanelOpened = (slot: SidebarSlotId) => {
-    const destination = this.mobilePresentation.destination;
-    const backTo = destination.area === "details" ? destination : undefined;
-    this.navigateMobileHost({ area: "panels", slot, backTo });
+    focusComposer: () => this.focusComposerInput(),
   };
 
   get composerReady(): boolean {
@@ -104,12 +90,6 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
   }
 
   private toolIcons?: PluginToolIcons;
-  private readonly attachmentCatalog = new PaneAttachmentCatalog();
-
-  override dispose(): void {
-    this.attachmentCatalog.dispose();
-    super.dispose();
-  }
 
   mountToolIcons(readGateway: () => unknown): void {
     this.toolIcons = createChatToolIcons(() => {
@@ -136,7 +116,6 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
       sessionWorkspace,
       chatProps,
       detailsActions,
-      observerDigest,
       observerRunId,
       catalog,
       agentWorkspace,
@@ -146,7 +125,6 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
     } = params;
     const mobileHost = this.mobileHost(savedLayout);
 
-    // What the pane shows. Its controls keep working on the layout as it is saved.
     const sidebarLayout = this.presentSidebarLayout(savedLayout);
     const conversationVisible = isSidebarSlotVisible(sidebarLayout, "conversation");
     const workspace = resolveSessionWorkspace({
@@ -178,7 +156,6 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
           : undefined,
       );
     }
-    // Recovery mutates the composer, so do not mount it in a view-only conversation.
     const recovery =
       chatProps.disabledBanner?.kind === "composer-replacement"
         ? null
@@ -190,7 +167,9 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
               state.connected && state.client?.recoveryScopeReady
                 ? state.client.recoveryScope
                 : null,
-              storedChatOutboxScopeKey(resolveUiConversationIdentity(state, state.sessionKey)),
+              storedChatOutboxScopeKey(
+                resolveStoredUiConversationIdentity(state, state.sessionKey),
+              ),
               state.currentSessionId,
             ]),
             onRestored: () => {
@@ -214,8 +193,6 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
         (slot === "conversation" || !mobileHost?.destination.page) &&
         isSidebarSlotVisible(sidebarLayout, slot),
     });
-    // Only a full pane has a Subagents panel of its own. Elsewhere a subagent's
-    // name still opens its session and their count stays text.
     const ownsSubagentsPanel = !catalog && !this.compact;
     const subagentStop =
       chatProps.disabledBanner?.presentation &&
@@ -235,25 +212,30 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
         : undefined;
     const subagentStopInNotice =
       this.sessionPresentation === "desktop" &&
-      !this.onBackToSubagents &&
+      !this.subagentReader &&
       chatProps.disabledBanner?.presentation === "compact";
     const canShowNewMessages = this.sessionPresentation !== "desktop" || conversationVisible;
     const paneChatProps: ChatProps = merge(chatProps, {
-      onConversationFrameRef: (element) => this.registerDetailsElement("frame", element),
-      onFooterElementRef: (element) => this.registerDetailsElement("footer", element),
+      onConversationFrameRef: (element) =>
+        registerChatDetailsElement(this.detailsElements, "frame", element),
+      onFooterElementRef: (element) =>
+        registerChatDetailsElement(this.detailsElements, "footer", element),
       disabledBanner:
         subagentStopInNotice && chatProps.disabledBanner
           ? { ...chatProps.disabledBanner, stop: subagentStop }
           : chatProps.disabledBanner,
       mobileComposer: Boolean(mobileHost),
-      // Composer extensions build session authority from the row; they mount once it exists.
       sessionAdmitted: Boolean(selectedSession),
       get showNewMessages() {
         return canShowNewMessages && chatProps.showNewMessages;
       },
-      mobileActivities: mobileHost
-        ? this.mobileChatActivities(state, selectedSession, chatProps)
-        : undefined,
+      mobileActivities:
+        mobileHost ||
+        (this.inputRegion === "dock" &&
+          !this.subagentReader &&
+          this.context.assistantDock?.homeOpen)
+          ? this.mobileChatActivities(chatProps)
+          : undefined,
       mobileKeyboardVisible: mobileHost?.keyboardVisible,
       onComposerEditingChange: mobileHost?.onComposerEditingChange,
       error: conversationVisible ? chatProps.error : null,
@@ -273,16 +255,7 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
             }
           }
         : undefined,
-      onOpenWorkspaceFile: chatProps.onOpenWorkspaceFile
-        ? (target) => {
-            const result = chatProps.onOpenWorkspaceFile?.(target);
-            // The native file owner admits the preview synchronously before its async read.
-            if (state.connected && state.client) {
-              this.onSidebarPanelOpened("workspace");
-            }
-            return result;
-          }
-        : undefined,
+      ...workspaceLinkPresentation(state, () => this.onSidebarPanelOpened("workspace"), chatProps),
       onOpenWorkspace: () => openPanelSlot("workspace"),
       onOpenSessionDiff: chatProps.onOpenSessionDiff
         ? () => {
@@ -299,24 +272,11 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
       pluginToolIcons: this.toolIcons,
       presented: {
         owner: this.element,
-        isPresented: () => (this.active || Boolean(this.onBackToSubagents)) && this.presented,
+        isPresented: () => (this.active || Boolean(this.subagentReader)) && this.presented,
       },
       progressCardVisibility: panePresentation,
       transcriptVisible: slotPresentation("conversation"),
-      historyState: catalog ? undefined : state,
     } satisfies Partial<ChatProps>);
-    sessionWorkspace.transcriptAttachments = this.attachmentCatalog.read({
-      state,
-      selectedSession,
-      currentAgentId,
-      chatProps,
-      paneChatProps,
-      gateway: this.context.gateway,
-      presentation: this.sessionPresentation,
-      workspacePresented: slotPresentation("workspace").isPresented(),
-      showMessage: filesJump(chatProps, mobileHost, conversationVisible, openPanelSlot),
-      sessionWorkspace,
-    });
     const { headerDetails, subagentHeader } = this.renderHeaderDetails({
       elements: this.detailsElements,
       state,
@@ -335,21 +295,12 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
     const discussion = this.sessionDiscussionSource(state, state.sessionKey.trim());
     const discussionState = this.sessionDiscussion.snapshot.states.get(state.sessionKey.trim());
     const desktopAvailable = isDesktopPanelAvailable(this.context.gateway.snapshot);
-    const companionSessionKey = state.sessionKey;
-    // Publish the mutable owner's current fields across the reactive property boundary.
-    const companionThread = {
-      ...this.sessionCompanionThreads.view(companionSessionKey, currentAgentId),
-    };
-    const companionPresented = slotPresentation("companion");
-    // Capture the opening before the lazy rail can yield to newer input intent. A sheet
-    // sliding out only keeps painting its content, so reopening it is a new opening.
-    this.syncSessionCompanionPresentation(companionPresented.isPresented() && !mobileHost?.exiting);
-    // Another pane can own keyboard focus while this desktop remains visible.
     const desktopPresented = slotPresentation("desktop");
+    const desktopAgentId = scopedAgentParamsForSession(state, state.sessionKey).agentId;
     const discoveredDesktopSource = this.activeSessionResources.desktopSource(
       state.client,
       state.sessionKey,
-      scopedAgentParamsForSession(state, state.sessionKey).agentId,
+      desktopAgentId,
       state.connectionEpoch,
       this.resourceSessionObservation()?.row ?? undefined,
     );
@@ -359,7 +310,7 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
         .find((panel) => panel.slot === "desktop")?.environmentId ??
       (discoveredDesktopSource !== undefined
         ? discoveredDesktopSource
-        : resolveChatPaneDesktopTarget(selectedSession));
+        : resolveChatPaneDesktopTarget(selectedSession, desktopAgentId));
     const desktopFocusKey = JSON.stringify([
       state.sessionKey,
       this.connectionGeneration,
@@ -465,7 +416,6 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
       portalPresented: slotPresentation("portal"),
       desktopFocusHref: desktopFocus.href,
       onDesktopFocusTargetChange: (target) => {
-        // A retained callback cannot publish a previous presentation's source or control state.
         const href = buildControlUiFocusPath(target, state.basePath);
         if (
           this.desktopFocus?.key === desktopFocus.key &&
@@ -477,6 +427,18 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
       },
       dashboard: !this.compact ? this.boardPanelSource(board, sidebarLayout) : null,
       workspace: headerWorkspace,
+      workspaceAttachmentSource: () => ({
+        state,
+        selectedSession,
+        currentAgentId,
+        chatProps,
+        paneChatProps,
+        gateway: this.context.gateway,
+        presentation: this.sessionPresentation,
+        workspacePresented: slotPresentation("workspace").isPresented(),
+        showMessage: filesJump(chatProps, mobileHost, conversationVisible, openPanelSlot),
+        sessionWorkspace,
+      }),
       workspacePresented: slotPresentation("workspace"),
       detail: {
         chat: paneChatProps,
@@ -498,25 +460,6 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
           ? () => this.navigateMobileHost({ area: "panels", slot: "workspace" })
           : undefined,
       },
-      digest: observerDigest,
-      activeRunId: observerRunId,
-      pullRequests: this.sessionPullRequests,
-      companion: companionThread,
-      onCompanionModelSelect: (patch) =>
-        this.sessionCompanionThreads.setModelSelection(currentAgentId, patch),
-      companionFocusRequest: this.companionIntents.focusRequest,
-      companionPresented,
-      onCompanionSubmit: (question) => void this.submitSessionCompanionQuestion(question),
-      onCompanionDraftChange: (draft) =>
-        this.sessionCompanionThreads.setDraft(state.sessionKey, draft, currentAgentId),
-      onCompanionAttachmentsChange: (attachments) =>
-        this.sessionCompanionThreads.setAttachments(
-          companionSessionKey,
-          attachments,
-          currentAgentId,
-        ),
-      connected: state.connected,
-      onClearCompanion: this.clearSessionCompanion,
       discussion,
       discussionAvailable: discussionState === "available" || discussionState === "open",
       discussionOpenUrl: discussion?.openUrl ?? null,
@@ -530,7 +473,11 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
         close: () => state.updateSidebarLayout(closeSidebarNewTab(state.sidebarLayout)),
         openPanel: (slot) => {
           openPanelSlot(slot);
-          state.updateSidebarLayout(replaceSidebarNewTab(savedLayout, state.sidebarLayout, slot));
+          state.updateSidebarLayout(
+            slot === "companion"
+              ? closeSidebarNewTab(state.sidebarLayout)
+              : replaceSidebarNewTab(savedLayout, state.sidebarLayout, slot),
+          );
         },
         finishCloseAll: () => {
           const next = finishSidebarCloseAll(state.sidebarLayout);
@@ -569,16 +516,22 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
         if (slot === "discussion") {
           this.sessionDiscussion.forgetOpenUrl(state.sessionKey.trim());
         }
+        const reviewSource = slot === "detail" ? this.takeReviewReturn(state) : undefined;
         closePanelSlot(slot);
+        if (!mobileHost && sidebarSidePanels(state.sidebarLayout).length === 0) {
+          this.restoreReviewReturn(state, reviewSource, () =>
+            this.headerDetailsRef.value?.focusTrigger(),
+          );
+        }
       },
       openSlot: openPanelSlot,
       reorderPanel: (panelId, targetPanelId, placement) =>
         state.updateSidebarLayout(reorderPanel(savedLayout, panelId, targetPanelId, placement)),
-      resizePanel: (columnId, size) => this.commitSidebarPanelResize(savedLayout, columnId, size),
+      resizePanel: (columnId, size, options) =>
+        this.commitSidebarPanelResize(savedLayout, columnId, size, options),
       setOpen: (open) => this.setChatSidePanelOpen(open, savedLayout),
     };
     const updateMobileCatalogLayout = (next: SidebarLayout) => {
-      // Catalog navigation changes selection, not the retained desktop expansion.
       const { expanded, expandedSide } = state.sidebarLayout;
       state.updateSidebarLayout({ ...next, expanded, expandedSide });
     };
@@ -620,8 +573,6 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
           },
         }
       : nativeCallbacks;
-    // Main panel actions share the task toolbar. Content roots stay in the
-    // sidebar region so changing their presentation never reconnects them.
     const paneHeader =
       subagentHeader || this.compact
         ? null
@@ -658,21 +609,20 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
         nativeHeader: header.header.header,
         headerDetails,
         state,
-        currentAgentId,
         sidebarLayout,
         panelDefinitions,
         catalog,
         externalPanelsToggle,
       });
     }
-    const avatar = resolveAssistantDisplayAvatar(chatProps);
+    const paneWidth = () => this.paneWidth;
     const region = renderSidebarRegion({
       onPanelReady: () => this.flushPendingPanelToggles(),
       mobileScrollFades: this.mobileScrollFades,
       visualPresentation: headerPresentation,
       onRegionElementRef: (element) => {
         this.sidebarRegionElement = element;
-        const release = this.registerDetailsElement("pane", element);
+        const release = registerChatDetailsElement(this.detailsElements, "pane", element);
         return () => {
           release();
           if (this.sidebarRegionElement === element) {
@@ -680,7 +630,8 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
           }
         };
       },
-      onHeaderElementRef: (element) => this.registerDetailsElement("header", element),
+      onHeaderElementRef: (element) =>
+        registerChatDetailsElement(this.detailsElements, "header", element),
       onRegionViewRef: (element) => {
         this.sidebarRegionView = element;
         return () => {
@@ -690,20 +641,25 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
         };
       },
       presentationId: this.presentationId,
-      presentation: this.compact || this.onBackToSubagents ? undefined : this.sessionPresentation,
+      presentation: this.compact || this.subagentReader ? undefined : this.sessionPresentation,
       mobileHost,
       externalPanelsToggle,
-      conversationTab: { label: chatProps.assistantName, avatar },
-      availableWidth: this.paneWidth,
+      conversationTab: {
+        label: chatProps.assistantName,
+        avatar: resolveAssistantDisplayAvatar(chatProps),
+      },
+      get availableWidth() {
+        return paneWidth();
+      },
       fetchFavicon: resolveChatLinkFaviconFetcher(state),
       callbacks,
       layout: sidebarLayout,
       sideFocusLocked: !mobileHost && sidebarLayout !== savedLayout,
-      sideFocusManaged:
-        companionPresented.isPresented() && Boolean(this.companionIntents.focusRequest),
       sideFocusOrigin: this.companionIntents.sideFocusOrigin,
       panelDefinitions,
-      narrow: this.paneWidth < SIDEBAR_NARROW_BREAKPOINT_PX,
+      get narrow() {
+        return this.availableWidth < SIDEBAR_NARROW_BREAKPOINT_PX;
+      },
     });
     return {
       region,

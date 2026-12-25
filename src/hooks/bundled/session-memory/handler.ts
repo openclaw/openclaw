@@ -9,23 +9,18 @@ import {
   readNonBlankString,
 } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { prepareSystemAgentRunAdmission } from "../../../agents/admitted-run-context.js";
 import {
   resolveAgentIdByWorkspacePath,
   resolveAgentDir,
   resolveAgentWorkspaceDir,
 } from "../../../agents/agent-scope.js";
 import { resolveUserTimezone } from "../../../agents/date-time.js";
-import { runEmbeddedAgent } from "../../../agents/embedded-agent.js";
-import { createMemoryWriteProvenanceObserver } from "../../../agents/memory-write-provenance.js";
-import { SessionManager } from "../../../agents/sessions/index.js";
 import { resolveAgentTimeoutMs } from "../../../agents/timeout.js";
 import { resolveStateDir } from "../../../config/paths.js";
 import { resolveSessionStorePathCore } from "../../../config/sessions/paths.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { isVitestRuntimeEnv } from "../../../infra/env.js";
-import { withFileLock } from "../../../infra/file-lock.js";
-import { root } from "../../../infra/fs-safe.js";
+import { publishSessionMemoryNote } from "../../../infra/fs-safe-filesystem-worker.js";
 import { createSubsystemLogger } from "../../../logging/subsystem.js";
 import { runWithGatewayIndependentRootWorkContinuation } from "../../../process/gateway-work-admission.js";
 import {
@@ -114,28 +109,6 @@ function formatLocalSessionTimestamp(
   };
 }
 
-async function resolveAvailableMemoryFilename(params: {
-  memoryDir: string;
-  dateStr: string;
-  slug: string;
-}): Promise<string> {
-  const basename = `${params.dateStr}-${params.slug}`;
-  let suffix = 1;
-
-  while (true) {
-    const filename = suffix === 1 ? `${basename}.md` : `${basename}-${suffix}.md`;
-    try {
-      await fs.access(path.join(params.memoryDir, filename));
-      suffix += 1;
-    } catch (err) {
-      if ((err as { code?: string }).code === "ENOENT") {
-        return filename;
-      }
-      throw err;
-    }
-  }
-}
-
 function resolveDisplaySessionKey(params: {
   cfg?: OpenClawConfig;
   workspaceDir?: string;
@@ -191,14 +164,11 @@ async function saveSessionMemoryNow(
     const memoryDir = path.join(workspaceDir, "memory");
     await fs.mkdir(memoryDir, { recursive: true });
 
-    // Session-memory artifacts share the same configured user-day boundary as daily memory files.
     const now = new Date(event.timestamp);
     const userTimezone = resolveUserTimezone(cfg?.agents?.defaults?.userTimezone ?? process.env.TZ);
     const localTimestamp = formatLocalSessionTimestamp(now, userTimezone);
     const dateStr = localTimestamp.date;
 
-    // Manual commands carry the prior entry separately; automatic rollover
-    // events already identify the ended session as sessionEntry.
     const sessionEntry = (
       event.type === "command"
         ? context.previousSessionEntry || context.sessionEntry || {}
@@ -215,7 +185,6 @@ async function saveSessionMemoryNow(
       });
     }
     if (currentSessionId) {
-      // Avoid calling the model provider in unit tests; keep hooks fast and deterministic.
       const isTestEnv = isVitestRuntimeEnv();
       const allowLlmSlug = !isTestEnv && hookConfig?.llmSlug === true;
 
@@ -236,6 +205,22 @@ Reply with ONLY the slug, nothing else. Examples: "vendor-pitch", "api-design", 
               ? 15_000
               : resolveAgentTimeoutMs({ cfg });
           const runId = `slug-gen-${Date.now()}`;
+          const [
+            { prepareSystemAgentRunAdmission },
+            { runEmbeddedAgent },
+            { SessionManager },
+            { createScheduledGatewayRunner },
+            { getPluginRuntimeGatewayRequestScope },
+          ] = await Promise.all([
+            import("../../../agents/admitted-run-context.js"),
+            import("../../../agents/embedded-agent.js"),
+            import("../../../agents/sessions/session-manager.js"),
+            import("../../../gateway/scheduled-run-gateway-context.js"),
+            import("../../../plugins/runtime/gateway-request-scope.js"),
+          ]);
+          const runScheduled = createScheduledGatewayRunner(
+            getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext,
+          );
           const preparedRunAdmission = prepareSystemAgentRunAdmission(
             cfg,
             runId,
@@ -243,28 +228,27 @@ Reply with ONLY the slug, nothing else. Examples: "vendor-pitch", "api-design", 
             "hooks.slug-generator",
           );
           try {
-            const result = await runEmbeddedAgent({
-              preparedRunAdmission,
-              sessionId,
-              sessionKey,
-              sessionManager: SessionManager.inMemory(helperWorkspaceDir),
-              agentId,
-              workspaceDir: helperWorkspaceDir,
-              agentDir,
-              config: cfg,
-              prompt,
-              model: typeof hookConfig?.model === "string" ? hookConfig.model : undefined,
-              timeoutMs,
-              runId,
-              // Conversation-derived utility input must never regain caller-denied capabilities.
-              disableTools: true,
-              toolsAllow: [],
-              disableTrajectory: true,
-              cleanupBundleMcpOnRunEnd: true,
-              // Internal helper run: route failures lane-local so an upstream 400/billing
-              // here cannot poison the shared profile (#71709).
-              authProfileFailurePolicy: "local",
-            });
+            const result = await runScheduled(() =>
+              runEmbeddedAgent({
+                preparedRunAdmission,
+                sessionId,
+                sessionKey,
+                sessionManager: SessionManager.inMemory(helperWorkspaceDir),
+                agentId,
+                workspaceDir: helperWorkspaceDir,
+                agentDir,
+                config: cfg,
+                prompt,
+                model: typeof hookConfig?.model === "string" ? hookConfig.model : undefined,
+                timeoutMs,
+                runId,
+                disableTools: true,
+                toolsAllow: [],
+                disableTrajectory: true,
+                cleanupBundleMcpOnRunEnd: true,
+                authProfileFailurePolicy: "local",
+              }),
+            );
             const payload = result.payloads?.[0];
             const text = payload?.text;
             if (text && !isErrorSlugPayload(payload)) {
@@ -318,42 +302,11 @@ Reply with ONLY the slug, nothing else. Examples: "vendor-pitch", "api-design", 
       );
     }
 
-    const entry = entryParts.join("\n");
-
-    // Reserve provenance before exposing the file. A restricted projection
-    // must never fall back to an untracked artifact that later reads as trusted.
-    const memoryRoot = await root(memoryDir);
-    const provenanceObserver = createMemoryWriteProvenanceObserver({
-      mutationRoot: workspaceDir,
-      workspaceDir,
-      resolveOriginClass: () =>
-        transcript.status === "available" ? transcript.originClass : "agent",
-      sessionId: currentSessionId,
-      sessionKey: event.sessionKey,
-      now: () => now.getTime(),
+    const memoryFilePath = await publishSessionMemoryNote({
+      memoryDir,
+      basename: `${dateStr}-${slug}`,
+      content: entryParts.join("\n"),
     });
-    // Allocation and provenance publication share one workspace lock: different
-    // slugs can also collide with another capture's numeric suffix. The existing
-    // lock owner recovers dead writers without making provenance rows reserve names.
-    const memoryFilePath = await withFileLock(
-      path.join(memoryDir, ".session-memory"),
-      {
-        retries: { retries: 1_200, factor: 1, minTimeout: 25, maxTimeout: 25 },
-        stale: 30_000,
-        staleRecovery: "remove-if-definitely-stale",
-      },
-      async () => {
-        const filename = await resolveAvailableMemoryFilename({ memoryDir, dateStr, slug });
-        const allocatedPath = path.join(memoryDir, filename);
-        await provenanceObserver.write({
-          absolutePath: allocatedPath,
-          contentBefore: "",
-          contentAfter: entry,
-          commit: () => memoryRoot.create(filename, entry, { encoding: "utf-8", atomic: true }),
-        });
-        return allocatedPath;
-      },
-    );
 
     const relPath = shortenHomePath(memoryFilePath);
     log.info(`Session context saved to ${relPath}`);
@@ -371,9 +324,6 @@ Reply with ONLY the slug, nothing else. Examples: "vendor-pitch", "api-design", 
 }
 
 const saveSessionToMemory: HookHandler = async (event) => {
-  // Manual commands retain their shipped hook contract, including /reset soft.
-  // Automatic rollover uses a distinct lifecycle event so command hooks do not
-  // receive synthetic commands and manual reset cannot double-write memory.
   const isResetCommand = event.action === "new" || event.action === "reset";
   const isAutoReset =
     event.type === "session" &&
@@ -388,8 +338,6 @@ const saveSessionToMemory: HookHandler = async (event) => {
       ? (context.previousSessionEntry ?? context.sessionEntry)
       : context.sessionEntry
   ) as { sessionId?: string; incognito?: boolean } | undefined;
-  // Reset hooks run before the process-local session is retired. Never turn its
-  // live transcript or a previously captured excerpt into durable workspace memory.
   if (isIncognitoSessionKey(event.sessionKey) || sessionEntry?.incognito === true) {
     return undefined;
   }
@@ -397,7 +345,6 @@ const saveSessionToMemory: HookHandler = async (event) => {
   const cfg = context.cfg as OpenClawConfig | undefined;
   const captureComplete = createDeferredCore();
   const captureAndSave = async () => {
-    // Chat resets carry their pre-mutation excerpt; other hooks capture before returning.
     const transcript =
       (context.previousSessionMemory as SessionMemoryTranscript | undefined) ??
       (sessionEntry?.sessionId
@@ -416,7 +363,6 @@ const saveSessionToMemory: HookHandler = async (event) => {
     captureComplete.resolve();
     await saveSessionMemoryNow(event, agentId, transcript);
   };
-  // Reserve follow-up admission and register its settlement before capture can yield.
   const writePromise = isAutoReset
     ? captureAndSave()
     : runWithGatewayIndependentRootWorkContinuation(captureAndSave, "hooks:session-memory");
@@ -428,7 +374,6 @@ const saveSessionToMemory: HookHandler = async (event) => {
       captureComplete.reject(error);
     },
   );
-  // Manual reset waits for its excerpt but retains detached filename generation and writing.
   await captureComplete.promise;
   if (isAutoReset) {
     return writePromise;

@@ -1,8 +1,9 @@
 import path from "node:path";
 import { StatementSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { observeSqliteReadSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import * as sessionEntryReads from "../config/sessions/session-entry-read-runtime.js";
@@ -19,6 +20,7 @@ import {
   dismissMentionInbox,
   withMentionInbox,
 } from "./mention-inbox.test-support.js";
+import { expectRpcSuccess } from "./rpc-frame.test-support.js";
 import {
   emitSessionsChanged,
   emitSessionTitleChanged,
@@ -36,7 +38,7 @@ afterEach(() => vi.restoreAllMocks());
 
 type Fixture = Parameters<Parameters<typeof withMentionInbox>[0]>[0];
 
-function sessionContext(f: Fixture, cfg: OpenClawConfig = {}) {
+function sessionContext(f: Fixture, cfg: OpenClawConfig) {
   return {
     mentionInbox: f.inbox,
     getRuntimeConfig: () => cfg,
@@ -45,7 +47,7 @@ function sessionContext(f: Fixture, cfg: OpenClawConfig = {}) {
   };
 }
 
-function emitSettlement(f: Fixture, cfg: OpenClawConfig = {}) {
+function emitSettlement(f: Fixture, cfg: OpenClawConfig) {
   emitSessionsChanged(
     sessionContext(f, cfg),
     { sessionKey: SESSION_KEY, agentId: "main", reason: "agent.input.settled" },
@@ -84,7 +86,6 @@ it("shares maintenance across a reconnect wave without overtaking a queued dismi
     for (const result of await second) {
       expect(result).toMatchObject({ ok: true, payload: { items: [] } });
     }
-    // One synchronization per wave, plus dismissal maintenance and mutation synchronization.
     expect(snapshot).toHaveBeenCalledTimes(4);
   }));
 
@@ -125,14 +126,10 @@ it("reads unchanged inboxes without preparing another recipient's unavailable ta
         f.call("mentions.list", {}, client),
       ),
     );
-    expect(carol).toMatchObject({
-      ok: true,
-      payload: { items: [{ sessionKey: carolSessionKey, messageId: "message-carol-source" }] },
+    expectRpcSuccess(carol, {
+      items: [{ sessionKey: carolSessionKey, messageId: "message-carol-source" }],
     });
-    expect(alice).toMatchObject({
-      ok: true,
-      payload: { items: [] },
-    });
+    expectRpcSuccess(alice, { items: [] });
     expectMentionError(bob, "UNAVAILABLE");
     expect(resolve).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ sessionKey: SESSION_KEY }),
@@ -167,7 +164,7 @@ it.each(["activity summary", "runtime settlement", "automation", "sharing revoca
         registerSessionAutomationSource({ getJobs: () => jobs, getDefaultAgentId: () => "main" });
         expect(sessionHasAutomation(SESSION_KEY, cfg, "main")).toBe(false);
       }
-      const prepared = createDeferred();
+      const prepared = createTestCheckpoint();
       const release = createDeferred();
       const commit = mentionWorker.commitMentionChanges;
       const guard = vi.fn<() => void>();
@@ -183,11 +180,7 @@ it.each(["activity summary", "runtime settlement", "automation", "sharing revoca
       const owner = Symbol("mention-presentation");
       const target = { key: SESSION_KEY, agentId: "main" };
       try {
-        await awaitGateBeforeSettlement(
-          prepared.promise,
-          dismissal,
-          "Dismissal did not prepare its commit authority",
-        );
+        await prepared.waitBefore(dismissal, "Dismissal did not prepare its commit authority");
         if (publication === "activity summary") {
           setSessionActivitySummaryState(target, owner, {
             sessionId: SESSION_ID,
@@ -246,7 +239,6 @@ it("refreshes 50 mention views without repeated warm preparation after viewer an
       const countCheckpoints = async (client: GatewayClient = f.bobClient) => {
         let checkpoints = 0;
         let active = true;
-        // Bun has no promise init hooks; a bounded pump lets unexpected I/O settle.
         const tick = () => {
           if (active && checkpoints < 256) {
             checkpoints++;

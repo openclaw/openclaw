@@ -1,4 +1,3 @@
-/** Compare real Usage model filters from the repository root; see scripts/README.md. */
 import assert from "node:assert/strict";
 import { execFileSync, type ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -243,7 +242,6 @@ const errorText = (error: unknown) =>
     (message, token) => message.replaceAll(token, "[fixture token]"),
     String(error),
   );
-// Freeze both complete runtime outputs before any source seeding or Gateway starts.
 const buildRoots = new Map<string, Awaited<ReturnType<typeof inspectBuild>>>();
 for (const root of new Set([base, head])) {
   buildRoots.set(root, await inspectBuild(root));
@@ -374,7 +372,6 @@ async function prepareFixture(
         throw error;
       }
     } finally {
-      // Cancellation can reject after a successful join; only uncertain trees retain ownership.
       if (joined) {
         try {
           closeLog();
@@ -395,7 +392,6 @@ async function prepareFixture(
   try {
     let seedMs = 0;
     if (retained) {
-      // This root is only the owned synthetic fixture. Absolute config paths stay unchanged.
       await rm(retained.fixture.root, { recursive: true, force: true });
       await cp(retained.pristine, retained.fixture.root, {
         recursive: true,
@@ -429,7 +425,6 @@ async function prepareFixture(
           setup,
         ],
         env: {
-          // The artifact volume need not be a secure temp root. Preserve the system TMPDIR.
           ...createGatewayBenchEnv(directory, "", { startupTrace: false }),
           NODE_DISABLE_COMPILE_CACHE: "1",
           OPENCLAW_USAGE_BENCH_TOKEN: token,
@@ -466,7 +461,6 @@ async function prepareFixture(
         const pristine = path.join(out, `${role}-pristine`);
         const identity = await hashInstall(fixture.root);
         coldFixtures.set(role, { fixture, token, claim, pristine, identity, available: false });
-        // Seed writers have joined; no compiled Gateway has opened these files yet.
         await cp(fixture.root, pristine, {
           recursive: true,
           preserveTimestamps: true,
@@ -649,7 +643,6 @@ function expectedRange(fixture: Ready, startDate: string, endDate: string) {
     }
     tokens += (100 + index) * (index % 16 === 0 ? 2 : 1);
   }
-  // Fresh transcript mtimes retain the whole roster; date bounds limit usage totals.
   return { sessions: fixture.sessions, tokens };
 }
 
@@ -728,7 +721,6 @@ function observeUsage(page: Page) {
   return { responses, pending, errors };
 }
 
-/** Protocol metadata only: never retain frame bodies, labels, or user content. */
 function observeWire(page: Page) {
   const frames: Array<{
     socket: number;
@@ -766,7 +758,6 @@ function observeWire(page: Page) {
   return frames;
 }
 
-/** Counts mutation records and node identity; it does not copy DOM content. */
 async function startUsageStructure(entry: PageEntry) {
   const handle = await entry.page.evaluateHandle(() => {
     const root = document.querySelector("openclaw-usage-page");
@@ -859,7 +850,6 @@ async function metrics(cdp: CDPSession | undefined) {
   return readControlUiPerformanceMetrics(cdp);
 }
 
-/** Attribution-only retained counters; forced GC never belongs to a timed action. */
 async function browserRetention(cdp: CDPSession | undefined) {
   assert(cdp, "Forced-GC attribution requires Chromium CDP");
   await cdp.send("HeapProfiler.collectGarbage");
@@ -903,7 +893,6 @@ async function waitForResponse(
   }
   throw new Error(`No actual Usage response for ${query}`);
 }
-/** The compared baseline may still expose the query directly in its toolbar. */
 async function applyUsageQuery(page: Page, query: string) {
   const trigger = page.locator(".usage-filter-menu__trigger");
   const hasMenu = await trigger.isVisible();
@@ -925,8 +914,6 @@ async function settled(page: Page, count: number, diagnostic = false) {
     );
     const summary =
       document.querySelector(".sessions-card-header .sessions-card-count")?.textContent ?? "";
-    // The header shows the full matching total after the bounded-page count.
-    // It omits "total" only when every matching session is already in that page.
     const match =
       summary.match(/(?:^|·)\s*([\d,.\s]+)\s+total\b/) ??
       summary.match(/^\s*([\d,.\s]+)\s+shown\b/);
@@ -1015,7 +1002,6 @@ function measureBrowserCpu(
   );
 }
 
-/** Attribution only: keep raw events and the wider process-probe interval. */
 async function startUsageDiagnostic(entry: PageEntry, prefix: string) {
   const { cdp, page } = entry;
   if (engine === "webkit") {
@@ -1059,7 +1045,6 @@ async function startUsageDiagnostic(entry: PageEntry, prefix: string) {
   await cdp.send("Profiler.setSamplingInterval", { interval: 1000 });
   await cdp.send("Profiler.start");
   entry.finishDiagnostic = async () => {
-    // Retire before awaits: cleanup must not stop this same capture twice.
     entry.finishDiagnostic = undefined;
     let profile: Awaited<ReturnType<typeof cdp.send<"Profiler.stop">>>["profile"];
     try {
@@ -1170,7 +1155,6 @@ async function prepareUsageBackend(owner: Owner, mode: "cold" | "warm", coldPair
     clientName: "openclaw-control-ui",
     mode: "webchat",
     platform: "MacIntel",
-    // Match Control UI scopes; the ephemeral device never uses saved credentials.
     scopes: [
       "operator.admin",
       "operator.read",
@@ -1206,7 +1190,6 @@ async function prepareUsageBackend(owner: Owner, mode: "cold" | "warm", coldPair
         usageUpdatedAt: latestPublication,
         usageRefreshFailed: failed,
       });
-      // Match gateway-store: failed receipts never advance the last successful commit.
       if (!failed) {
         committedAt = latestPublication;
         wakePublication?.();
@@ -1253,8 +1236,6 @@ async function prepareUsageBackend(owner: Owner, mode: "cold" | "warm", coldPair
     sample.query = query;
     const before = await readGatewayCpuUsage(owner.child, { includeWorkers: true });
     const started = performance.now();
-    // Cold proof keeps its original budget. Warm preparation ends within the
-    // compiled Gateway's existing managed lifetime, outside measured actions.
     const signal = AbortSignal.timeout(
       mode === "cold" ? 60_000 : Math.max(0, Math.floor(owner.deadlineAtMs - performance.now())),
     );
@@ -1300,7 +1281,6 @@ async function prepareUsageBackend(owner: Owner, mode: "cold" | "warm", coldPair
         gatewayCpuSnapshots: { before: requestBefore, after },
         dispatches: dispatches.slice(dispatchStart),
       });
-      // Preserve partial payloads and measurements before any correctness assertion.
       await writeFile(
         path.join(out, responseFile),
         JSON.stringify({ requests, responses, publications }, null, 2),
@@ -1332,8 +1312,6 @@ async function prepareUsageBackend(owner: Owner, mode: "cold" | "warm", coldPair
         );
         if (mode === "cold") {
           if (values["cold-backend-utc-switch"]) {
-            // A complete response can race a startup usage publication and leave a
-            // stale snapshot. Prove reuse of Local before timing the first UTC request.
             let warmDispatches = dispatches.length;
             let warm = response;
             let warmHits = false;
@@ -1387,7 +1365,6 @@ async function prepareUsageBackend(owner: Owner, mode: "cold" | "warm", coldPair
         }
         return;
       }
-      // A successful publication during the read stays pending; no timed session polling.
       if (committedAt <= usedCommit) {
         const published = Promise.withResolvers<void>();
         const abort = () => published.reject(signal.reason);
@@ -1409,7 +1386,6 @@ async function prepareUsageBackend(owner: Owner, mode: "cold" | "warm", coldPair
     const message = errorText(error);
     sample.error = message;
     if (coldDeadline?.aborted && (isAbortError(error) || error === coldDeadline.reason)) {
-      // Keep the failed observation; the caller drains this Gateway before continuing.
       sample.censored = { reason: "deadline", budgetMs: 60_000 };
       failures.push(`${owner.role} cold pair ${coldPair ?? 1}: ${message}`);
       return;
@@ -1449,13 +1425,11 @@ try {
     ["base-b", base],
   ] as const;
   if (warmSetup) {
-    // Durable fixture writes must not consume an earlier Gateway's managed lifetime.
     for (const [role, root] of roleRoots) {
       activeStep = { role, phase: "seed" };
       pendingFixtures.add(await prepareFixture(root, role));
     }
     for (const fixture of pendingFixtures) {
-      // start takes cleanup ownership even if launch or readiness fails.
       pendingFixtures.delete(fixture);
       const owner = await fixture.start();
       owners.push(owner);
@@ -1480,7 +1454,6 @@ try {
               coldPairs === undefined ? undefined : coldPair + 1,
             );
           } finally {
-            // Startup backfill must not overlap the next role's cold observation.
             await owner.close();
             owners.pop();
           }
@@ -1511,7 +1484,6 @@ try {
       try {
         for (const owner of owners) {
           activeStep = { role: owner.role, phase: "browser-setup", cpu, rtt };
-          // Process metrics include every renderer in this browser, so each role owns one.
           const browser =
             engine === "webkit"
               ? await webkit.launch({ headless: true })
@@ -1551,7 +1523,7 @@ try {
           }
           await page.addInitScript(() =>
             localStorage.setItem(
-              "openclaw:control-ui:community-invite:v2",
+              "openclaw:control-ui:community-invite:v3",
               JSON.stringify({ dismissedAtMs: 1770000000000 }),
             ),
           );
@@ -1590,7 +1562,6 @@ try {
                               return;
                             }
                             if (requests.get(this)?.delete(response?.id)) {
-                              // Observed in the page's message task, after earlier app listeners.
                               performance.mark("usage:response-observed");
                             }
                           });
@@ -1662,7 +1633,6 @@ try {
               defaultBrowserAfter,
             ),
             gatewayCpu: measureGatewayCpuUsage(defaultCpuBefore, defaultCpuAfter),
-            // Document counters reset across goto; whole-renderer CPU keeps the cold interval.
             browserCpuMs: null,
             browserCpuUnavailableReason:
               engine === "webkit"
@@ -1721,7 +1691,6 @@ try {
             load: os.loadavg(),
           });
           if (values.structure) {
-            // Served-build proof only; no requests or observers enter warm timing runs.
             const build = roleUiBuilds[owner.role];
             const observed = await page.evaluate(() => ({
               buildScript: document.getElementById("openclaw-control-ui-build-info")?.textContent,
@@ -1768,8 +1737,6 @@ try {
             );
           }
         }
-        // Keep background GC between repeated filters inside the sequence interval.
-        // Single-action samples stay unchanged; this does not force GC or wait for it.
         const sequenceBefore = new Map<
           PageEntry,
           {
@@ -1954,13 +1921,10 @@ try {
           }
         }
         if (values.screenshots && rtt === 0) {
-          // Internal app scrolling hides lower panels from a full-page screenshot.
-          // Capture them only after the complete timed sequence, before disposal.
           for (const { owner, page } of pages) {
             const prefix = `${owner.role}-${engine}-${cpu}x`;
             for (const [name, selector] of [
               ["overview", ".usage-overview-card"],
-              ["cost-windows", ".usage-summary-strip--windows"],
               ["sessions", ".sessions-card"],
             ] as const) {
               await page

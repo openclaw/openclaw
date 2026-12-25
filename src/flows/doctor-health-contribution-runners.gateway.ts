@@ -6,7 +6,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { NON_DEFAULT_INSTALL_SERVICE_SKIP_REASON } from "../infra/gateway-supervision.js";
 import { runWriteConfigHealth } from "./doctor-health-contribution-runners.config.js";
 import type { DoctorHealthFlowContext } from "./doctor-health-contribution-types.js";
-import { resolveDoctorMode } from "./doctor-health-contribution-utils.js";
+import { isUpdateDoctorRun, resolveDoctorMode } from "./doctor-health-contribution-utils.js";
 import {
   renderStructuredHealthFindings,
   recordDoctorHealthWarnings,
@@ -31,8 +31,6 @@ export async function writeDoctorGatewayConfig(
   const previous = ctx.cfg;
   ctx.cfg = nextConfig;
   try {
-    // Service installation needs the token persisted and Doctor's saved baseline
-    // advanced. A normal-return refusal must not authorize the service change.
     if (!(await runWriteConfigHealth(ctx, { runPostWriteRepairs: false }))) {
       throw new Error("Doctor did not persist the gateway token; service repair was skipped.");
     }
@@ -43,10 +41,6 @@ export async function writeDoctorGatewayConfig(
   }
 }
 
-/**
- * Read-only. Under Gateway maintenance only the stray launchd job removal runs here; the
- * managed service is repaired when Doctor restores it.
- */
 export async function checkGatewayServicesRepairPending(
   ctx: DoctorHealthFlowContext,
 ): Promise<DoctorMaintenancePending> {
@@ -55,26 +49,44 @@ export async function checkGatewayServicesRepairPending(
   }
   const { checkMacForeignLaunchdJobRepairPending } =
     await import("../commands/doctor-foreign-launchd-jobs.js");
-  return checkMacForeignLaunchdJobRepairPending(ctx.options, ctx.env ?? process.env);
+  const env = ctx.env ?? process.env;
+  const strayJobs = await checkMacForeignLaunchdJobRepairPending(ctx.options, env);
+  if (strayJobs !== "none" || !(ctx.prompter.shouldRepair || ctx.prompter.repairMode.canPrompt)) {
+    return strayJobs;
+  }
+  const { checkNodeServiceRepairPending } = await import("../commands/doctor-node-services.js");
+  const { pending, warning } = await checkNodeServiceRepairPending(env);
+  if (warning) {
+    recordDoctorHealthWarnings(ctx, [], [warning]);
+  }
+  return pending;
 }
 
 export async function runGatewayServicesHealth(ctx: DoctorHealthFlowContext): Promise<void> {
-  // Stray jobs can disrupt admitted maintenance; managed-service repair stays below the fence.
-  const { noteMacForeignLaunchdJobs } = await import("../commands/doctor-foreign-launchd-jobs.js");
-  await noteMacForeignLaunchdJobs(ctx.options, ctx.runtime, ctx.env ?? process.env);
+  const updateDoctorRun = isUpdateDoctorRun(ctx.env ?? process.env);
+  if (!updateDoctorRun) {
+    const { noteMacForeignLaunchdJobs } =
+      await import("../commands/doctor-foreign-launchd-jobs.js");
+    await noteMacForeignLaunchdJobs(ctx.options, ctx.runtime, ctx.env ?? process.env);
+  }
   if (!isDefaultInstallIdentity(ctx.env ?? process.env)) {
     note(NON_DEFAULT_INSTALL_SERVICE_SKIP_REASON, "Gateway");
     return;
   }
-  const { noteMacGatewayPlatformWarnings } = await import("../commands/doctor-platform-notes.js");
-  // Maintenance pins the launcher fingerprint; inspection here must remain read-only.
-  await noteMacGatewayPlatformWarnings(ctx.cfg, undefined, ctx.env ?? process.env);
-  if (ctx.gatewayMaintenanceActive) {
-    return;
+  if (!updateDoctorRun) {
+    const { noteMacGatewayPlatformWarnings } = await import("../commands/doctor-platform-notes.js");
+    await noteMacGatewayPlatformWarnings(ctx.cfg, undefined, ctx.env ?? process.env);
   }
   const { maybeRepairNodeServiceConfig } = await import("../commands/doctor-node-services.js");
-  await maybeRepairNodeServiceConfig(ctx.runtime, ctx.prompter, ctx.env ?? process.env);
-  if (!(await shouldManageGatewayService(ctx.env ?? process.env))) {
+  const nodeWarning = await maybeRepairNodeServiceConfig(
+    ctx.runtime,
+    ctx.prompter,
+    ctx.env ?? process.env,
+  );
+  if (nodeWarning) {
+    recordDoctorHealthWarnings(ctx, [], [nodeWarning]);
+  }
+  if (ctx.gatewayMaintenanceActive || !(await shouldManageGatewayService(ctx.env ?? process.env))) {
     return;
   }
   const {
@@ -162,7 +174,6 @@ export async function runGitHubProjectHealth(ctx: DoctorHealthFlowContext): Prom
 export async function runBrowserHealth(ctx: DoctorHealthFlowContext): Promise<void> {
   const { collectBrowserReadinessFindings } = await import("../commands/doctor-browser.js");
   const findings = await collectBrowserReadinessFindings(ctx.cfg);
-  // General Doctor stays problem-focused; lint still exposes informational browser guidance.
   renderStructuredHealthFindings(
     ctx,
     findings.filter((finding) => finding.severity !== "info"),
@@ -200,7 +211,6 @@ export async function runDevicePairingHealth(ctx: DoctorHealthFlowContext): Prom
   );
 }
 
-/** Under Gateway maintenance the daemon is repaired when Doctor restores the service. */
 export function repairsGatewayDaemon(ctx: DoctorHealthFlowContext): boolean {
   return isDefaultInstallIdentity(ctx.env ?? process.env) && ctx.gatewayMaintenanceActive !== true;
 }
@@ -224,8 +234,6 @@ export async function runGatewayDaemonHealth(ctx: DoctorHealthFlowContext): Prom
     prompter: ctx.prompter,
     options: ctx.options,
     gatewayDetailsMessage: ctx.gatewayDetails?.message ?? "",
-    // A skipped exec-backed token probe is unknown, not unhealthy. Do not let
-    // doctor --fix restart services only because probing would require exec.
     healthOk: ctx.healthOk ?? false,
     healthSkipped: ctx.gatewayHealthSkipped === true,
   });

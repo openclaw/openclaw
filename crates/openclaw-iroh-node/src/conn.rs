@@ -60,6 +60,18 @@ impl Connection {
         self.0.remote_id().to_string()
     }
 
+    #[napi]
+    pub fn tls_exporter_binding(&self) -> Result<Buffer> {
+        if self.0.alpn() != b"openclaw/tunnel/2" {
+            return Err(js_err("TLS channel binding requires openclaw/tunnel/2"));
+        }
+        let mut binding = vec![0; 32];
+        self.0
+            .export_keying_material(&mut binding, b"EXPORTER-Channel-Binding", b"")
+            .map_err(|_| js_err("TLS channel binding unavailable"))?;
+        Ok(binding.into())
+    }
+
     /// Opens a bidirectional stream.
     #[napi(ts_return_type = "Promise<{ send: SendStream, recv: RecvStream }>")]
     pub async fn open_bi(&self) -> Result<RawBi> {
@@ -105,6 +117,12 @@ impl Connection {
             Some(p) if p.is_relay() => "relay".into(),
             _ => "none".into(),
         }
+    }
+
+    /// UDP datagrams received on this connection, including keep-alive acknowledgements.
+    #[napi]
+    pub fn received_datagrams(&self) -> f64 {
+        self.0.stats().udp_rx.datagrams as f64
     }
 
     /// Round-trip time of the selected path in milliseconds, if known.

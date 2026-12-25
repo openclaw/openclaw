@@ -5,17 +5,22 @@ import {
   CODE_MODE_STORE_CUSTOM_TYPE,
   collectCodeModeStoreWrites,
 } from "../../agents/code-mode-session-store-replay.js";
+import { projectChatWorkContextForDisplay } from "../../chat/work-context.js";
 import {
   buildSessionPreviewItems,
   projectSessionDisplayMessage,
 } from "../../gateway/session-display-projection.js";
 import {
+  SessionTranscriptSourceMessageTooLargeError,
   SOURCE_PAGE_MAX_BYTES,
   SOURCE_PAGE_MAX_MESSAGES,
 } from "../../gateway/session-transcript-source-pages.js";
 import { hasInterSessionUserProvenance } from "../../sessions/input-provenance.js";
 import { NESTED_TOOL_ACTIVITY_CUSTOM_TYPE } from "../../sessions/nested-tool-activity.js";
-import { resolveSessionTitleSource } from "../../sessions/session-title-source.js";
+import {
+  resolveSessionTitleSource,
+  SESSION_TITLE_OPENING_MAX_CHARS,
+} from "../../sessions/session-title-source.js";
 import { readSessionTranscriptRunId } from "../../sessions/transcript-events.js";
 import {
   createVisibleAssistantResultEventMatcher,
@@ -36,6 +41,8 @@ import type {
 } from "./session-actor-memory-history-facts-contract.js";
 import {
   createSessionActorMemoryHistoryNavigation,
+  memoryHistoryDisplayEvent,
+  memoryHistoryDisplayRowBytes,
   type SessionActorMemoryHistoryRow,
 } from "./session-actor-memory-history-navigation.js";
 import type { SessionActorMemoryWindow } from "./session-actor-memory-state.js";
@@ -229,6 +236,7 @@ function maintenance(
           yield { seq: row.rawSeq, facts };
         }
       })(),
+      "custom-branch",
     );
     if (window.events.length > 0) {
       assertCurrentSessionTranscriptHeader(header);
@@ -356,7 +364,6 @@ function branches(navigation: Navigation): SessionBranchSummary[] {
     });
 }
 
-/** Reads run synchronously in the owner's queue; its facade detaches only the selected result. */
 export function readSessionActorMemoryHistoryFacts(
   window: SessionActorMemoryWindow,
   query: SessionActorMemoryHistoryFactsQuery,
@@ -431,7 +438,12 @@ export function readSessionActorMemoryHistoryFacts(
       let firstUserMessage: string | null = null;
       for (const { event } of navigation.visibleMessages.slice(0, 100)) {
         const message = asOptionalRecord(asOptionalRecord(event)?.message);
-        const projected = projectSessionDisplayMessage(message);
+        if (message?.excludeFromContext === true) {
+          continue;
+        }
+        const projected = projectSessionDisplayMessage(projectChatWorkContextForDisplay(message), {
+          maxChars: SESSION_TITLE_OPENING_MAX_CHARS,
+        });
         if (
           projected?.role === "user" &&
           (query.input.includeInterSession === true || !hasInterSessionUserProvenance(message))
@@ -577,22 +589,24 @@ export function readSessionActorMemoryHistoryFacts(
       return readSessionActorMemoryBoundedTail(window, navigation, query.input.options);
     case "session.history.visitor-source": {
       const rows = navigation.visibleMessages;
+      const standInAboveBytes =
+        query.input.purpose === "artifacts" ? SOURCE_PAGE_MAX_BYTES : Number.POSITIVE_INFINITY;
       const start = resolveIntegerOption(query.input.offset, 0, { min: 0, max: rows.length });
       const messages: Array<{ message: unknown; seq: number }> = [];
       let end = start;
       let bytes = 0;
       for (const row of rows.slice(start, start + SOURCE_PAGE_MAX_MESSAGES)) {
-        if (row.serializedBytes > SOURCE_PAGE_MAX_BYTES) {
-          throw new Error(
-            `Chat history message exceeds the ${SOURCE_PAGE_MAX_BYTES}-byte page limit`,
-          );
+        const rowBytes = memoryHistoryDisplayRowBytes(row, standInAboveBytes);
+        if (rowBytes > SOURCE_PAGE_MAX_BYTES) {
+          throw new SessionTranscriptSourceMessageTooLargeError();
         }
-        if (bytes + row.serializedBytes > SOURCE_PAGE_MAX_BYTES) {
+        if (bytes + rowBytes > SOURCE_PAGE_MAX_BYTES) {
           break;
         }
-        bytes += row.serializedBytes;
+        bytes += rowBytes;
         end++;
-        const message = asOptionalRecord(row.event)?.message;
+        const event = memoryHistoryDisplayEvent(row, standInAboveBytes);
+        const message = asOptionalRecord(event)?.message;
         if (message !== undefined) {
           messages.push({ message, seq: row.messagePosition! + 1 });
         }

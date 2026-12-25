@@ -11,6 +11,7 @@ on:
         options:
           - "79f5aeb133830a1db60b55cff3cf7a617086aa07"
           - "ba284782cf1705d7e5f1f085b9cdefbb55932af6"
+          - "1b3297c99cd5eb1710aa00fcf0bf9641c5997068"
       case:
         description: Planner case to measure
         type: choice
@@ -31,6 +32,9 @@ on:
       - "test/scripts/ci-planner-benchmark.test.ts"
       - "config/knip.config.ts"
       - "scripts/bench-ci-planner.md"
+      - "scripts/lib/typecheck-inert.mts"
+      - "scripts/lib/native-typescript.mts"
+      - "scripts/lib/ts-guard-utils.mts"
 
 permissions:
   contents: read
@@ -55,6 +59,18 @@ jobs:
         shell: bash
         working-directory: harness
     steps:
+      - name: Resolve exact PR comparison base
+        id: comparison
+        working-directory: ${{ runner.temp }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if sha="$(gh api "repos/$GITHUB_REPOSITORY/compare/$BASE_SHA...$HEAD_SHA?per_page=1" --jq .merge_base_commit.sha)" && [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Checkout exact PR head
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -95,7 +111,27 @@ jobs:
           pnpm install --frozen-lockfile
           git diff --exit-code
 
+      - name: Check whether benchmark inputs changed
+        id: scope
+        continue-on-error: true # An unavailable classifier must retain validation.
+        env:
+          COMPARISON_SHA: ${{ steps.comparison.outputs.sha }}
+        run: |
+          if [[ -n "$COMPARISON_SHA" ]] && { git cat-file -e "$COMPARISON_SHA^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 --filter=blob:none origin "$COMPARISON_SHA"; }; then
+            node --input-type=module <<'NODE'
+          import { readFileSync, appendFileSync } from 'node:fs';
+          import { parse } from 'yaml';
+          import { classifyValidationPaths } from './scripts/lib/typecheck-inert.mts';
+          const paths = parse(readFileSync('.github/workflows/ci-planner-benchmark.yml', 'utf8')).on.pull_request.paths;
+          const { comments, remaining } = classifyValidationPaths(process.env.COMPARISON_SHA, paths, 'config/knip.config.ts');
+          if (comments.length && !remaining.length) {
+            appendFileSync(process.env.GITHUB_OUTPUT, 'skip=true\n');
+          }
+          NODE
+          fi
+
       - name: Validate the measurement tool
+        if: steps.scope.outcome != 'success' || steps.scope.outputs.skip != 'true'
         timeout-minutes: 20
         env:
           OPENCLAW_VITEST_RUNTIME: node
@@ -137,6 +173,10 @@ jobs:
               WORKLOAD_SHA=ba284782cf1705d7e5f1f085b9cdefbb55932af6
               WORKLOAD=reviewed
               ;;
+            1b3297c99cd5eb1710aa00fcf0bf9641c5997068)
+              WORKLOAD_SHA=1b3297c99cd5eb1710aa00fcf0bf9641c5997068
+              WORKLOAD=december-reviewed
+              ;;
             *) echo 'Unreviewed workload SHA' >&2; exit 1 ;;
           esac
           case "$BENCHMARK_CASE" in
@@ -172,6 +212,17 @@ jobs:
         with:
           repository: openclaw/openclaw
           ref: ba284782cf1705d7e5f1f085b9cdefbb55932af6
+          path: workload
+          fetch-depth: 1
+          persist-credentials: false
+          submodules: false
+
+      - name: Checkout December planner workload
+        if: ${{ steps.selection.outputs.workload == 'december-reviewed' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: openclaw/openclaw
+          ref: 1b3297c99cd5eb1710aa00fcf0bf9641c5997068
           path: workload
           fetch-depth: 1
           persist-credentials: false
@@ -238,6 +289,7 @@ jobs:
           pnpm deadcode:unused-files
 
       - name: Measure selected serial planner flows
+        id: measurement
         timeout-minutes: 22
         env:
           WORKLOAD_SHA: ${{ steps.selection.outputs.workload_sha }}
@@ -250,7 +302,7 @@ jobs:
 
       - name: Check report size and completeness
         id: report
-        if: always()
+        if: always() && steps.measurement.outcome != 'skipped'
         env:
           REPORT: ${{ runner.temp }}/ci-planner-benchmark.json
         run: |

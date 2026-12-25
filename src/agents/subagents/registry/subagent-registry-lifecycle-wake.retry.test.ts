@@ -6,7 +6,10 @@ import {
   upsertSessionEntryCore,
 } from "../../../config/sessions/session-accessor.js";
 import { composePreparedOnlySessionSource } from "../../../config/sessions/session-source-authority.js";
-import type { SqliteWorkerCommand } from "../../../infra/sqlite-worker-contract.js";
+import {
+  type SqliteWorkerCommand,
+  SqliteWorkerError,
+} from "../../../infra/sqlite-worker-contract.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../../infra/sqlite-worker-owner-probe.test-support.js";
 import { resetGatewayWorkAdmission } from "../../../process/gateway-work-admission.js";
 import { withSessionControllerOwner } from "../../../sessions/session-controller.context.js";
@@ -156,7 +159,6 @@ describe("requester settle retry lifetime", () => {
           "sessions.json",
         ),
       };
-      // A compaction successor replaced the transcript that admitted the yield.
       await upsertSessionEntryCore(requester, {
         sessionId: "successor",
         lifecycleRevision: "rev-2",
@@ -342,6 +344,66 @@ describe("requester settle retry lifetime", () => {
     },
   );
 
+  it.each([
+    {
+      name: "a committed owed result",
+      status: "pending",
+      expects: true,
+      consumed: true,
+      expected: "delivered",
+    },
+    {
+      name: "an uncommitted owed result",
+      status: "pending",
+      expects: true,
+      consumed: false,
+      expected: "pending",
+    },
+    {
+      name: "a committed result with no owed flag",
+      status: "pending",
+      expects: undefined,
+      consumed: true,
+      expected: "delivered",
+    },
+    {
+      name: "a committed result that was never owed",
+      status: "not_required",
+      expects: false,
+      consumed: true,
+      expected: "not_required",
+    },
+  ] as const)(
+    "settles $name as $expected when a Stop retires its wake",
+    async ({ status, expects, consumed, expected }) => {
+      await withSubagentCompletionWorkerState(async (database) => {
+        const input = armRequesterWake(records());
+        input.subagent.expectsCompletionMessage = expects;
+        input.subagent.delivery = {
+          status,
+          ...(consumed
+            ? { requesterDelivery: { state: "consumed" as const, runId: "settle-run", at: 5_000 } }
+            : {}),
+        };
+        const driver = seedDriver(database, input);
+        try {
+          await driver.controller.retireSubagentObligations(currentCompletionRun(input), () => {}, {
+            requesterNotified: true,
+          });
+          const stored = storedRun(input);
+          expect(stored?.requesterSettleWake).toBeUndefined();
+          expect(stored?.delivery?.status).toBe(expected);
+          const delivered = expected === "delivered";
+          expect(stored?.delivery?.disposition).toBe(delivered ? "delivered" : undefined);
+          expect(typeof stored?.delivery?.deliveredAt).toBe(delivered ? "number" : "undefined");
+          expect(stored?.suppressCompletionDelivery).toBe(true);
+        } finally {
+          driver.controller.clearRuntimeState();
+        }
+      });
+    },
+  );
+
   it("retains a descendant event arriving before an in-flight read records its wait", async () => {
     await withSubagentCompletionWorkerState(async (database) => {
       const input = armRequesterWake(records());
@@ -467,6 +529,76 @@ describe("requester settle retry lifetime", () => {
     },
   );
 
+  it.each(["pending", "dispatching"] as const)(
+    "keeps a reply pending when SQLite refuses the dispatch write before commit (%s)",
+    async (status) => {
+      await withSubagentCompletionWorkerState(async (database) => {
+        const input = armRequesterWake(records());
+        input.subagent.requesterSettleWake = {
+          ...input.subagent.requesterSettleWake!,
+          status,
+          attemptCount: status === "pending" ? 0 : 1,
+        };
+        const driver = seedDriver(database, input);
+        const transport = vi.fn();
+        const before = storedRun(input);
+        let attempts = 0;
+        const worker = probe.command(stateWorker, (command, options, scope) => {
+          if (
+            isSubagentCompletionMutation(command) &&
+            command.input.mutation.kind === "requesterWake" &&
+            command.input.mutation.operation.kind === "transition"
+          ) {
+            attempts += 1;
+            if (attempts === 1) {
+              throw new SqliteWorkerError("SQLite worker queue capacity reached", "overloaded");
+            }
+          }
+          return scope.execute(command, options);
+        });
+        driver.wake.mockImplementation(async (params) => {
+          const batch = () => [currentCompletionRun(input)];
+          await params.transitionBatch(
+            batch(),
+            {
+              status: "dispatching",
+              attemptCount: 1,
+              rearmGeneration: 1,
+              batchRunIds: [input.subagent.runId],
+            },
+            () => {},
+          );
+          transport();
+          await params.completeBatch(batch(), 1, {
+            delivered: true,
+            path: "direct",
+            deliveredAt: 5_000,
+          });
+          return true;
+        });
+        try {
+          expect(before?.requesterSettleWake?.status).toBe(status);
+          await driver.sweep();
+          expect(attempts).toBe(1);
+          expect(transport).not.toHaveBeenCalled();
+          expect(storedWake(input)).toEqual(before?.requesterSettleWake);
+          expect(storedRun(input)?.delivery).toEqual(before?.delivery);
+          expect(currentCompletionRun(input).requesterSettleWake).toEqual(
+            before?.requesterSettleWake,
+          );
+          await driver.sweep();
+          expect(attempts).toBe(2);
+          expect(transport).toHaveBeenCalledOnce();
+          expect(storedRun(input)?.delivery?.status).toBe("delivered");
+          expect(storedWake(input)).toBeUndefined();
+        } finally {
+          driver.controller.clearRuntimeState();
+          worker.mockRestore();
+        }
+      });
+    },
+  );
+
   it("retains a delivered batch through repeated persistence failures without redelivery", async () => {
     const failures = 4;
     await withSubagentCompletionWorkerState(async (database) => {
@@ -531,7 +663,6 @@ describe("requester settle retry lifetime", () => {
               batchRunIds,
             });
           }
-          // No child changes again; the existing sweep must adopt the retained receipt.
           await driver.sweep();
         }
         expect(settlementWrites).toBe(failures + 1);

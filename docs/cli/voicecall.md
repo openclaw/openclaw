@@ -2,41 +2,26 @@
 summary: "CLI reference for `openclaw voicecall` (voice-call plugin command surface)"
 read_when:
   - You use the voice-call plugin and want every CLI entry point
-  - You need flag tables and defaults for setup, smoke, call, continue, speak, dtmf, end, status, tail, latency, expose, and start
+  - You need flags and defaults for a voicecall subcommand
 title: "Voicecall"
 ---
 
 # `openclaw voicecall`
 
-`voicecall` is a plugin-provided command. It only appears when the voice-call
-plugin is installed and enabled. If `openclaw voicecall` is not recognized,
-install and enable the plugin on the Gateway host:
+Place and control phone calls. This command comes from the voice-call plugin.
+Install and enable it on the Gateway host first:
 
 ```bash
 openclaw plugins install @openclaw/voice-call
 openclaw plugins enable voice-call
 ```
 
-The commands apply to a running Gateway automatically; start it if it is offline.
-See [Voice call plugin](/plugins/voice-call) for provider credentials and
-webhook configuration, and [Apply changes and inspect](/plugins/manage-plugins#apply-changes-and-inspect)
-for runtime verification.
+See [Voice call plugin](/plugins/voice-call) for provider credentials and webhook
+configuration.
 
-When the Gateway is running, operational commands (`call`, `start`,
-`continue`, `speak`, `dtmf`, `end`, `status`) route to that Gateway's
-voice-call runtime. If no Gateway is reachable, they fall back to a standalone
-CLI runtime. `status` uses the persisted call store instead of starting that
-runtime.
-
-Fallback is limited to transport-level absence. If the Gateway responds with a
-request or authentication error, or does not answer before the timeout, the
-command exits nonzero and points to `openclaw gateway status`; it does not start
-a second webhook server. If standalone fallback cannot bind the configured
-`serve.port`, the error identifies the likely running Gateway instead of
-printing a raw `EADDRINUSE` failure.
-
-Twilio refusals include the carrier's numeric error code and HTTPS documentation
-link when supplied, so otherwise identical refusal messages can be distinguished.
+Call commands use the running Gateway. If no Gateway is reachable, all except
+`steer` run standalone. If the Gateway rejects the request or does not answer in
+time, the command fails; check `openclaw gateway status`.
 
 ## Subcommands
 
@@ -64,6 +49,7 @@ openclaw voicecall expose   [--mode <m>] [--path <p>] [--port <port>] [--serve-p
 | `start`    | Alias for `call` with `--to` required and `--message` optional. |
 | `continue` | Speak a message and wait for the next response.                 |
 | `speak`    | Speak a message without waiting for a response.                 |
+| `steer`    | Give the agent on an active realtime call a new instruction.    |
 | `dtmf`     | Send DTMF digits to an active call.                             |
 | `end`      | Hang up an active call.                                         |
 | `status`   | Inspect active calls (or one by `--call-id`).                   |
@@ -75,7 +61,7 @@ openclaw voicecall expose   [--mode <m>] [--path <p>] [--port <port>] [--serve-p
 
 ### `setup`
 
-Prints human-readable readiness checks by default. Pass `--json` for scripts.
+Show readiness checks.
 
 ```bash
 openclaw voicecall setup
@@ -111,29 +97,28 @@ For external providers (`plivo`, `telnyx`, `twilio`), `setup` and `smoke` requir
 
 Initiate an outbound voice call.
 
-| Flag                   | Required | Default           | Description                                                                |
-| ---------------------- | -------- | ----------------- | -------------------------------------------------------------------------- |
-| `-m, --message <text>` | yes      | (none)            | Message to speak when the call connects.                                   |
-| `-t, --to <phone>`     | no       | config `toNumber` | E.164 phone number to call.                                                |
-| `--mode <mode>`        | no       | `conversation`    | Call mode: `notify` (hang up after message) or `conversation` (stay open). |
+| Flag                     | Required | Default           | Description                                                                |
+| ------------------------ | -------- | ----------------- | -------------------------------------------------------------------------- |
+| `-m, --message <text>`   | yes      | (none)            | Message to speak when the call connects.                                   |
+| `-t, --to <phone>`       | no       | config `toNumber` | E.164 phone number to call.                                                |
+| `--mode <mode>`          | no       | `conversation`    | Call mode: `notify` (hang up after message) or `conversation` (stay open). |
+| `--brief <text-or-json>` | no       | (none)            | Task for the agent, as text or a JSON object.                              |
+| `--brief-file <path>`    | no       | (none)            | Task from a UTF-8 JSON file. Not with `--brief`.                           |
 
 ```bash
 openclaw voicecall call --to "+15555550123" --message "Hello"
 openclaw voicecall call -m "Heads up" --mode notify
 ```
 
-Use `--brief` for a task in plain text or a JSON object. `--brief-file` reads a
-JSON object from a regular file or a symlink to one; the flags are mutually exclusive.
-Special files such as FIFOs are rejected before starting a call. File contents
-must be valid UTF-8; re-save a file named in an encoding error as
-UTF-8 before retrying. Rejected files do not start a call. The existing
-16,000-character input limit also applies to file briefs. The opening message
-is still spoken verbatim first. See [Per-call briefs](/plugins/voice-call/realtime-and-streaming#per-call-briefs-and-errands)
-for the schema, permissions, and duration cap.
+A brief can have up to 16,000 characters. The opening message is still spoken
+word for word first. See
+[Per-call briefs](/plugins/voice-call/realtime-and-streaming#per-call-briefs-and-errands)
+for the schema.
 
 ### `start`
 
-Alias for `call` with a different default flag shape.
+Same as `call`, but `--to` is required and `--message` is optional. It also accepts
+`--brief` and `--brief-file`.
 
 | Flag               | Required | Default        | Description                              |
 | ------------------ | -------- | -------------- | ---------------------------------------- |
@@ -145,9 +130,7 @@ Alias for `call` with a different default flag shape.
 
 Speak a message and wait for a response.
 
-When waiting for a Gateway response, Ctrl-C or SIGTERM stops local polling and
-exits with status 130 or 143. It does not end the call or cancel the Gateway's
-speech operation. A request already starting that operation settles before exit.
+Ctrl-C stops waiting. It does not end the call.
 
 | Flag               | Required | Description       |
 | ------------------ | -------- | ----------------- |
@@ -172,10 +155,8 @@ openclaw voicecall steer --call-id "<call-id>" --message "Ask for Tuesday mornin
 openclaw voicecall steer --call-id "<call-id>" --mode say --message "Tuesday morning works for us."
 ```
 
-`guidance` is the default. `say` requests the exact words now. The instruction is
-also included in later agent consults. Messages are limited to 500 characters.
-The CLI uses the running Gateway's operator authorization; an unavailable
-Gateway is an error because a standalone process cannot steer its live bridge.
+`guidance` is the default mode. `say` speaks the exact words now. Messages are
+limited to 500 characters. A running Gateway is required.
 
 ### `dtmf`
 
@@ -213,50 +194,31 @@ openclaw voicecall status --call-id <id>
 
 ### `tail`
 
-Tail persisted voice-call records from SQLite: print the last `--since` records
-initially, then only new snapshots (`--since 0` starts with new snapshots only).
-With an existing custom `--file`
-whose basename is not `calls.jsonl`, prints the last `--since` nonempty complete
-lines on start, then streams new complete lines. Partial lines wait for a newline;
-file replacement or observed truncation starts a fresh stream. Slow output pipes
-pause reading instead of accumulating the rest of the log in memory.
-SIGINT or SIGTERM stops either tail source, settles any active history read,
-and exits with status 130 or 143 without printing later records.
-When the output pipe closes (for example `| head -n 1`), tail stops the same
-way and exits with status 0.
+Print the latest call records, then new ones as they arrive. Stop with Ctrl-C.
 
-| Flag            | Default                    | Description                    |
-| --------------- | -------------------------- | ------------------------------ |
-| `--file <path>` | resolved from plugin store | Path to `calls.jsonl`.         |
-| `--since <n>`   | `25`                       | Lines to print before tailing. |
-| `--poll <ms>`   | `250` (minimum 50)         | Poll interval in milliseconds. |
+| Flag            | Default             | Description                                      |
+| --------------- | ------------------- | ------------------------------------------------ |
+| `--file <path>` | stored call history | Read a custom JSONL log instead.                 |
+| `--since <n>`   | `25`                | Records to print first. `0` shows only new ones. |
+| `--poll <ms>`   | `250` (minimum 50)  | Poll interval in milliseconds.                   |
 
 ### `latency`
 
-Summarize turn-latency and listen-wait metrics from SQLite or an existing custom
-log selected with `--file`. Output is JSON with `recordsScanned`, `turnLatency`,
-and `listenWait` summaries.
+Print turn latency and listen wait as JSON: `recordsScanned`, `turnLatency`, and
+`listenWait`.
 
-Custom logs are scanned incrementally without a byte cap on requested history.
-`latency` selects the last N nonempty records, skips malformed JSON, and accepts
-a final JSON record without a newline. It parses one selected record at a time;
-memory still scales with the largest selected JSON record and the requested
-number of metric samples.
-
-| Flag            | Default                    | Description                          |
-| --------------- | -------------------------- | ------------------------------------ |
-| `--file <path>` | resolved from plugin store | Path to `calls.jsonl`.               |
-| `--last <n>`    | `200` (minimum 1)          | Number of recent records to analyze. |
+| Flag            | Default             | Description                                |
+| --------------- | ------------------- | ------------------------------------------ |
+| `--file <path>` | stored call history | Read an existing custom JSONL log instead. |
+| `--last <n>`    | `200` (minimum 1)   | Number of recent records to analyze.       |
 
 ## Exposing webhooks
 
 ### `expose`
 
-Enable, disable, or change the Tailscale serve/funnel configuration for the
-voice webhook. When realtime or streaming audio is enabled, the command also
-exposes or clears that mode's WebSocket stream path. The external HTTPS port
-comes from `tailscale.port` (default `443`); Funnel supports `443`, `8443`, or
-`10000`.
+Turn Tailscale exposure of the voice webhook on or off, including the audio stream
+path when streaming is enabled. The public HTTPS port comes from `tailscale.port`
+(default `443`). Funnel supports `443`, `8443`, or `10000`.
 
 | Flag                  | Default                                   | Description                                     |
 | --------------------- | ----------------------------------------- | ----------------------------------------------- |

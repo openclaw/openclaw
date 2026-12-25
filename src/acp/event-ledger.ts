@@ -4,7 +4,7 @@ import { runOpenClawStateWorkerOperation } from "../state/openclaw-state-worker-
 import { createAcpPromptUpdates, type AcpEventLedger } from "./event-ledger.types.js";
 import type { AcpReplayWorkerOperations } from "./event-ledger.worker-contract.js";
 
-export type { AcpEventLedger, AcpEventLedgerReplay } from "./event-ledger.types.js";
+export type { AcpEventLedger } from "./event-ledger.types.js";
 
 export function createSqliteAcpEventLedger(
   params: OpenClawStateDatabaseOptions = {},
@@ -33,7 +33,7 @@ export function createSqliteAcpEventLedger(
         events: [{ update: structuredClone(update), createdAt: Date.now(), at: Date.now() }],
       }),
     markIncomplete: (session) => execute("acpReplay.incomplete", { ...session, now: Date.now() }),
-    readSessionKey: (session) => execute("acpReplay.sessionKey", session),
+    readSessionBinding: (lookup) => execute("acpReplay.binding", lookup),
     readReplay: ({ sessionId, sessionKey }) =>
       execute("acpReplay.read", { kind: "bound", sessionId, sessionKey }),
     readReplayBySessionId: ({ sessionId }) => execute("acpReplay.read", { kind: "id", sessionId }),

@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { stableStringify } from "@openclaw/normalization-core";
 import { asOptionalRecord, omitUndefinedFields } from "@openclaw/normalization-core/record-coerce";
 import { getRuntimeConfig } from "../config/io.runtime.js";
@@ -13,6 +14,7 @@ import type {
 import type { PluginCommandScheduledTurns } from "../plugins/runtime/types-scheduled-turns.js";
 import { normalizeAcceptedSessionSpawnResult } from "./accepted-session-spawn.js";
 import type { AdmittedRunContext } from "./admitted-run-context.js";
+import { isAgentToolExecutionAvailable } from "./agent-tool-availability.js";
 import { runWithToolExecutionValidation } from "./agent-tools.execution-validation.js";
 import type { AnyAgentTool } from "./agent-tools.types.js";
 import type { NativeSubagentRequestSource } from "./plugin-native-subagent.types.js";
@@ -43,7 +45,6 @@ import {
   withGatewayToolCallerIdentity,
 } from "./tools/gateway-caller-context.js";
 
-/** Resolve only in the admitted request's registry; no global or cross-plugin fallback. */
 function captureNativeSubagentProfile(pluginId: string, id: string) {
   const registry = getPluginRuntimeGatewayRequestScope()?.pluginRegistry;
   const record = registry?.plugins.find((entry) => entry.id === pluginId);
@@ -63,7 +64,6 @@ function captureNativeSubagentProfile(pluginId: string, id: string) {
   return { profile, assertCurrent };
 }
 
-/** Adapt the existing authorized native tool surface; do not create a second spawn owner. */
 export function createRequestNativeSubagentRuntime(
   source: NativeSubagentRequestSource,
   guard: { pluginId: string; assertCurrent: () => void },
@@ -85,6 +85,21 @@ export function createRequestNativeSubagentRuntime(
       throw new Error("Native subagent Gateway binding is no longer active.");
     }
   };
+  const readSelectionRecords = async (runIds: string[]) => {
+    try {
+      for (;;) {
+        const prepared = await prepareSubagentRunsByRunIds(runIds);
+        assertCurrent();
+        const read = prepared.consume((runs) => runs);
+        if (read.ready) {
+          return read.value;
+        }
+        await yieldToEventLoop();
+      }
+    } catch {
+      return new Map<string, SubagentRunRecord>();
+    }
+  };
   const readSelection = async (
     runId: string,
     childSessionKey: string,
@@ -93,13 +108,7 @@ export function createRequestNativeSubagentRuntime(
   ): Promise<NativeSubagentSelection> => {
     try {
       assertCurrent();
-      let record = records?.get(runId);
-      if (!records) {
-        const prepared = await prepareSubagentRunsByRunIds([runId]);
-        assertCurrent();
-        const read = prepared.consume((runs) => runs.get(runId));
-        record = read.ready ? read.value : undefined;
-      }
+      const record = (records ?? (await readSelectionRecords([runId]))).get(runId);
       if (
         !record?.collect ||
         record.childSessionKey !== childSessionKey ||
@@ -107,8 +116,6 @@ export function createRequestNativeSubagentRuntime(
       ) {
         return { requested };
       }
-      // Optional descriptive reads cannot undo a native acceptance or completion.
-      // In particular, neither tool-result hooks nor request echoes establish resolution.
       const child = await loadSubagentSessionEntry({
         childSessionKey,
         childAgentId: record.childAgentId,
@@ -132,16 +139,13 @@ export function createRequestNativeSubagentRuntime(
         cyberAccessProgram: child.cyberAccessProgram,
         fastMode: child.fastMode,
       });
-      // Session controls are not provider telemetry: do not infer observed facts.
       return { requested, ...(Object.keys(resolved).length > 0 ? { resolved } : {}) };
     } catch {
-      // Descriptive metadata cannot revoke IDs already transferred to native custody.
       return { requested };
     }
   };
   let admitted: AdmittedRunContext | undefined;
   let preparedAdmission: Promise<AdmittedRunContext> | undefined;
-  // Request/plugin-local joins leave durable replay and accepted children with the native owner.
   const inFlightSpawns = new Map<
     string,
     {
@@ -188,7 +192,7 @@ export function createRequestNativeSubagentRuntime(
             ? await source.prepareCurrentCapabilityProfile(currentConfig)
             : undefined;
         assertCurrent();
-        return createOpenClawCodingToolsInternalAsync(
+        const surface = await createOpenClawCodingToolsInternalAsync(
           {
             ...source.options,
             ...(currentConfig
@@ -202,6 +206,7 @@ export function createRequestNativeSubagentRuntime(
           undefined,
           { assertCurrent },
         );
+        return surface.filter(isAgentToolExecutionAvailable);
       });
     const result = await (currentConfig ? prepare() : (preparedTools ??= prepare()));
     assertCurrent();
@@ -257,13 +262,11 @@ export function createRequestNativeSubagentRuntime(
       if (!spawn) {
         throw new Error("sessions_spawn is not available to the current requester.");
       }
-      // The provenance join must not grant collector access absent from the native surface.
       if (!isCallableCollectorReader(surface.find((tool) => tool.name === "agents_wait"))) {
         throw new Error("agents_wait is not available to the current requester.");
       }
       admitted = await (preparedAdmission ??= source.prepareSpawn(assertSpawnCurrent));
       assertSpawnCurrent();
-      // Explicit projection prevents undeclared JavaScript fields from supplying parent/authority.
       const args = {
         task: params.task,
         taskName: params.taskName,
@@ -275,7 +278,6 @@ export function createRequestNativeSubagentRuntime(
           : {}),
         fastMode: params.fastMode,
         context: params.context,
-        // Present only when requested, so existing replay fingerprints stay unchanged.
         ...(params.blind === true ? { blind: true } : {}),
         runTimeoutSeconds: params.runTimeoutSeconds,
         outputSchema: profile?.outputSchema ?? params.outputSchema,
@@ -307,8 +309,6 @@ export function createRequestNativeSubagentRuntime(
         throw new Error("Native subagent replay does not match the admitted request.");
       }
       if (inFlight) {
-        // The shared result still checks authority before acceptance. Once accepted,
-        // descriptive-read cancellation cannot hide native IDs from joining callers.
         return await inFlight.result;
       }
       const result = (async (): Promise<NativeSubagentAccepted> => {
@@ -345,7 +345,6 @@ export function createRequestNativeSubagentRuntime(
                 (finalParams) => {
                   assertSpawnCurrent();
                   const final = asOptionalRecord(finalParams);
-                  // Hooks may rewrite the task, but not the native collector's completion contract.
                   if (
                     !final ||
                     final.runtime !== "subagent" ||
@@ -392,7 +391,6 @@ export function createRequestNativeSubagentRuntime(
             typeof error === "string" ? error : "Native subagent spawn was not accepted.",
           );
         }
-        // Acceptance has transferred execution to the native collector; do not revoke it at hook exit.
         return {
           runId: accepted.runId,
           childSessionKey: accepted.childSessionKey,
@@ -408,8 +406,6 @@ export function createRequestNativeSubagentRuntime(
       }
     },
     async list(params) {
-      // Listing does not execute agents_wait, so prepare the current native policy
-      // rather than trusting the invocation's cached tool surface.
       assertCurrent();
       if (
         params?.status !== undefined &&
@@ -504,21 +500,10 @@ export function createRequestNativeSubagentRuntime(
       );
       assertCurrent();
       const collection = readNativeSubagentCollection(result.details);
-      let records: ReadonlyMap<string, SubagentRunRecord> = new Map();
-      if (collection.completed.length > 0) {
-        try {
-          const prepared = await prepareSubagentRunsByRunIds(
-            collection.completed.map((item) => item.runId),
-          );
-          assertCurrent();
-          const read = prepared.consume((runs) => new Map(runs));
-          if (read.ready) {
-            records = read.value;
-          }
-        } catch {
-          // Completion is authoritative even when optional metadata is unavailable.
-        }
+      if (!collection.completed.length) {
+        return collection;
       }
+      const records = await readSelectionRecords(collection.completed.map((item) => item.runId));
       const completed = await Promise.all(
         collection.completed.map(async (completion) => ({
           ...completion,

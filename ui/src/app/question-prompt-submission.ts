@@ -1,4 +1,3 @@
-// Submission payloads are needed only after an explicit answer or skip.
 import { isRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
 import type {
   Question,
@@ -6,6 +5,12 @@ import type {
   QuestionResolveParams,
   QuestionResolveResult,
 } from "../../../packages/gateway-protocol/src/index.js";
+import {
+  publishQuestionClientResolution,
+  requestQuestionGateway,
+  type QuestionClient,
+} from "./question-prompt-client.ts";
+import type { QuestionPrompt, QuestionPromptState } from "./question-prompt.ts";
 
 function parseQuestionAnswers(value: unknown): QuestionAnswers | null {
   if (!isRecord(value) || !isRecord(value.answers)) {
@@ -21,7 +26,7 @@ function parseQuestionAnswers(value: unknown): QuestionAnswers | null {
   return { answers };
 }
 
-export function parseQuestionSubmissionResult(value: unknown): QuestionResolveResult | null {
+function parseQuestionSubmissionResult(value: unknown): QuestionResolveResult | null {
   if (!isRecord(value)) {
     return null;
   }
@@ -32,7 +37,7 @@ export function parseQuestionSubmissionResult(value: unknown): QuestionResolveRe
   return value.status === "answered" && answers ? { status: "answered", answers } : null;
 }
 
-export function prepareQuestionSecretStoreSubmission(
+function prepareQuestionSecretStoreSubmission(
   id: string,
   questions: readonly Question[],
   resolution: { answers: QuestionAnswers["answers"] } | { cancel: true },
@@ -59,10 +64,45 @@ export function prepareQuestionSecretStoreSubmission(
       answers: requestAnswers,
       ...(allowedHosts !== undefined ? { secretStoreAllowedHosts: allowedHosts } : {}),
     },
-    // The Gateway owns redaction: retained prompt state receives its synthetic
-    // marker while plaintext remains only in the outbound request payload.
     submittedAnswers: secretQuestion
       ? { answers: { [secretQuestion.questionId]: ["stored"] } }
       : requestAnswers,
   };
+}
+
+export async function sendQuestionResolution(
+  state: QuestionPromptState,
+  client: QuestionClient,
+  clientGeneration: number,
+  id: string,
+  prompt: QuestionPrompt,
+  resolution: { answers: QuestionAnswers["answers"] } | { cancel: true },
+): Promise<void> {
+  if (state.client !== client || state.clientGeneration !== clientGeneration) {
+    return;
+  }
+  const submission = prepareQuestionSecretStoreSubmission(
+    id,
+    prompt.questions,
+    resolution,
+    prompt.secretStoreAllowedHostsDraft,
+  );
+  prompt.submittedAnswers = submission.submittedAnswers;
+  const result = await requestQuestionGateway(
+    client,
+    "question.resolve",
+    submission.requestParams,
+    prompt.expiresAtMs,
+  );
+  const resolved = parseQuestionSubmissionResult(result);
+  if (!resolved || resolved.status !== (submission.submittedAnswers ? "answered" : "cancelled")) {
+    throw new Error("invalid question.resolve response");
+  }
+  if (state.client === client && state.clientGeneration === clientGeneration) {
+    const current = state.prompts.get(id);
+    if (current) {
+      current.localResolutionConfirmed = true;
+    }
+  }
+  publishQuestionClientResolution(client, { ...resolved, id });
 }

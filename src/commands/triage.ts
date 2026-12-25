@@ -23,7 +23,6 @@ import {
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { createProcessSignalBridge } from "../infra/process-signal-bridge.js";
 import { acceptTriageContinuation } from "../infra/triage-continuation.js";
-import { writeTriageUpdateFailure } from "../infra/update-failure-report-artifact.js";
 import type { UpdateRepairValidation } from "../infra/update-repair-protocol.js";
 import {
   redactSupportString,
@@ -38,9 +37,10 @@ import {
   type TriageFailureContext,
 } from "./triage-prompt.js";
 import {
-  readTriageUpdateFailure,
+  readTriageUpdateArtifact,
   readPendingTriageUpdateFailure,
   sanitizeTriageUpdateFailure,
+  writeTriageUpdateFailure,
   type TriageUpdateFailure,
 } from "./triage-update.js";
 
@@ -86,7 +86,6 @@ async function confirmAutomaticUpdateTriage(
   } finally {
     clearTimeout(timer);
   }
-  // Abort settles Clack and restores stdin, but never grants consent to run an agent.
   if (timeout.signal.aborted && !signal?.aborted) {
     runtime.log("No answer; skipping automatic repair.");
   }
@@ -107,7 +106,6 @@ async function collectTriageBundle(
       import("../cli/daemon-cli/status.gather.js"),
     ]);
     const result = await writeDiagnosticSupportExport({
-      // The exporter records failed snapshots while preserving local diagnostics.
       readHealthSnapshot: async () =>
         await callGatewayFromCliWithTransport("health", rpc, undefined, {
           defaultTimeoutMs: 3000,
@@ -118,7 +116,6 @@ async function collectTriageBundle(
           defaultTimeoutMs: 3000,
           sharedStateMode: "read-only",
         }),
-      // Custom state/config selectors do not select the account's native service.
       readStatusSnapshot: isDefaultInstallIdentity(redaction.env)
         ? async () => await gatherDaemonStatus({ rpc, probe: true, requireRpc: false, deep: false })
         : undefined,
@@ -142,8 +139,6 @@ export async function triageCommand(
   if (automatic) {
     return runTriage(runtime, options, automatic);
   }
-  // An accepted SIGINT, SIGTERM or hangup stops standalone triage at its next step,
-  // before it can start a repair agent; the signal drain waits for this unwind.
   const stopped = new AbortController();
   const finished = Promise.withResolvers<void>();
   const releaseGate = registerSignalExitGate(finished.promise, () => stopped.abort());
@@ -210,8 +205,6 @@ async function runTriage(
     return;
   }
   const interactive = process.stdin.isTTY && process.stdout.isTTY;
-  // Older managed helpers can retain an admitted IPC handoff across an upgrade.
-  // Drain it with diagnostics and native cleanup, never a new repair agent.
   const allowAgent =
     !automatic && options.json !== true && options.nonInteractive !== true && interactive;
   const deferDiagnostics =
@@ -234,7 +227,6 @@ async function runTriage(
       ];
     }
   }
-  // Standalone Doctor loads dotenv; recovery carries selectors captured before mutation.
   const target = options.recovery?.target ?? resolveInstallationTarget();
   const targetEnv = { ...process.env, ...installationTargetEnv(target) };
   const agentCwd = automatic?.failure.installationRoot ?? options.recovery?.cwd;
@@ -244,25 +236,24 @@ async function runTriage(
     !options.recovery && !options.updateResult
       ? await readPendingTriageUpdateFailure(targetEnv, redaction)
       : undefined;
+  const artifact =
+    !options.recovery && options.updateResult
+      ? await readTriageUpdateArtifact(options.updateResult, redaction)
+      : undefined;
   const updateFailure = options.recovery
     ? sanitizeTriageUpdateFailure(options.recovery.updateFailure, redaction)
-    : options.updateResult
-      ? await readTriageUpdateFailure(options.updateResult, redaction)
-      : (pendingUpdate ??
-        (automatic
-          ? sanitizeTriageUpdateFailure(
-              { error: `${automatic.failure.phase}: ${automatic.failure.error}` },
-              redaction,
-            )
-          : undefined));
-  // Captured interactive recovery must reach the repair agent before fresh checks
-  // or exports can block on the broken installation. Unattended runs still collect.
+    : (artifact?.failure ??
+      pendingUpdate ??
+      (automatic
+        ? sanitizeTriageUpdateFailure(
+            { error: `${automatic.failure.phase}: ${automatic.failure.error}` },
+            redaction,
+          )
+        : undefined));
   const bundle: TriageBundle = deferDiagnostics
     ? { kind: "deferred" }
     : await collectTriageBundle(options.noExport === true, redaction);
 
-  // Packaged OpenClaw/Bun hosts cannot interpret npm shim entrypoints. Reuse the
-  // active Node runtime or require an installed node.exe before choosing a shim.
   const nodeExecutable = isNodeRuntime(process.execPath)
     ? process.execPath
     : process.platform === "win32"
@@ -302,11 +293,11 @@ async function runTriage(
   let updateResultPath: string | undefined;
   let promptArtifact: Result<string, string>;
   try {
-    // Private handoff inputs can be deleted by their caller. Saved commands use a
-    // sanitized support export that remains readable after the updater completes.
-    updateResultPath = updateFailure
-      ? await writeTriageUpdateFailure(updateFailure, { env: targetEnv })
-      : undefined;
+    updateResultPath = artifact
+      ? await artifact.save()
+      : updateFailure
+        ? await writeTriageUpdateFailure(updateFailure, { env: targetEnv })
+        : undefined;
     if (!isCurrent()) {
       return;
     }
@@ -315,8 +306,6 @@ async function runTriage(
     await fs.writeFile(file, prompt, { encoding: "utf8", mode: 0o600 });
     promptArtifact = { ok: true, value: file };
   } catch (error) {
-    // Both agent routes consume the in-memory prompt. Support artifact failures
-    // must not block an interactive repair of the installation's storage access.
     if (!canStartAgent) {
       throw error;
     }
@@ -327,14 +316,12 @@ async function runTriage(
   }
   const promptPath = promptArtifact.ok ? promptArtifact.value : null;
   const handoffAgent = options.agent;
-  // Keep executable manual commands and the complete JSON handoff pinned to the same target.
   const format = (argv: string[], stdinPath?: string | null) =>
     formatInstallationTargetCommand(argv, target, {
       env: targetEnv,
       ...(stdinPath ? { stdinPath } : {}),
     });
   const external = {
-    // agy takes its initial prompt in argv, not plain-text stdin. Keep native approvals.
     agy: format([
       "agy",
       "--prompt-interactive",
@@ -518,8 +505,6 @@ async function runTriage(
           : handoff.agent === "opencode" || handoff.agent === "kimi"
             ? ["--prompt", prompt]
             : [prompt];
-    // Artifact I/O can outlive the admitted update attempt. Recheck its exact
-    // owner immediately before handing control to a local coding agent.
     if (!isCurrent()) {
       return;
     }
@@ -620,7 +605,6 @@ async function runTriage(
         const summary = `${updateFailure ? "Update resolution checks" : "Doctor checks"} unavailable: ${triageCollectionError(error, redaction)}${updateFailure ? " Next step: run `openclaw update status --json`, then `openclaw update repair`." : ""}`;
         return {
           ok: false,
-          // An unavailable oracle must never appear better than known Doctor errors.
           score: Number.MIN_SAFE_INTEGER,
           summary,
           ...(updateFailure ? { stopReason: summary } : {}),

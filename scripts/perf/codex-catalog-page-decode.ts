@@ -1,15 +1,3 @@
-/**
- * Synthetic 16-row native page with 64 KiB previews (~1 MiB wire JSON/page).
- * Run on each revision, alternating base/candidate; fixtures and warmup are excluded.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/codex-catalog-page-decode.ts
- * --sample measures allocations separately from untraced CPU; --projection excludes JSON decode.
- * Defaults to 2,000 pages (32,000 previews) per sample. Outputs one JSON record.
- * Compare resultSha256 across revisions to verify byte-identical projected results.
- * --owner /path/to/client-catalog-response.ts selects a preserved owner revision.
- * --native-owner selects a preserved session-catalog-native-projection.ts revision.
- * Acceptance: identical output hashes, no page-array copies, lower projection allocation;
- * full-frame CPU/allocation are reported separately because JSON decoding dominates them.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { Session } from "node:inspector/promises";

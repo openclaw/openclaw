@@ -240,6 +240,16 @@ describe("extractMessagingToolSendResult thread evidence", () => {
     ).toBe(true);
   });
 
+  it.each([true, false])("keeps partial delivery %s on the sent target", (partialDelivery) => {
+    const confirmed = extractMessagingToolSendResult(
+      { tool: "message", provider: "slack", to: "channel:C1" },
+      {
+        details: { messageDelivery: { status: "settled", partialDelivery, createdThreadIds: [] } },
+      },
+    );
+    expect(confirmed.partialDelivery).toBe(partialDelivery || undefined);
+  });
+
   it("provider suppression replaces pending implicit evidence", () => {
     const confirmed = extractMessagingToolSendResult(
       {

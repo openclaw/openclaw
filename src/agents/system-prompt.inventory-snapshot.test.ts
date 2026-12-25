@@ -1,9 +1,5 @@
-// Byte snapshots and budgets of the whole system prompt for the two measured install shapes.
 import { describe, expect, it } from "vitest";
-import {
-  FRESH_INSTALL_SYSTEM_PROMPT_BUDGET_BYTES,
-  SYSTEM_PROMPT_SECTIONS,
-} from "./system-prompt-manifest.js";
+import { PROMPT_BUDGET_BYTES, SYSTEM_PROMPT_SECTIONS } from "./system-prompt-manifest.js";
 import {
   buildAgentSystemPrompt,
   measureAgentSystemPromptSections,
@@ -58,7 +54,7 @@ const deferredTools = [
 ];
 const directory = [
   `Deferred tools: ${deferredTools.join(", ")}`,
-  "Names are not directly callable: call dispatch_action with the name in id and all parameters in args, even when other guidance names the tool directly. tool_search gives input signatures and finds MCP/client tools; tool_describe gives full schemas.",
+  "Call dispatch_action with the name in id and all parameters in args. tool_search gives input signatures and finds MCP/client tools; tool_describe gives full schemas.",
 ].join("\n");
 const skillsPrompt = [
   "<available_skills>",
@@ -137,6 +133,22 @@ const configuredParams: AgentSystemPromptParams = {
 };
 
 describe("system prompt inventory snapshots", () => {
+  it.each([
+    { toolNames: ["web_fetch"], capabilityToolNames: [], shown: true },
+    { toolNames: ["exec"], capabilityToolNames: ["web_fetch"], shown: true },
+    { toolNames: ["exec"], capabilityToolNames: [], shown: false },
+  ])(
+    "only recommends internal fetch when available (%j)",
+    ({ toolNames, capabilityToolNames, shown }) => {
+      const prompt = buildAgentSystemPrompt({
+        workspaceDir: "/workspace",
+        toolNames,
+        capabilityToolNames,
+      });
+      expect(prompt.includes("Use OpenClaw's `web_fetch` for localhost")).toBe(shown);
+    },
+  );
+
   it("renders the fresh-install prompt", async () => {
     await expect(buildAgentSystemPrompt(freshParams)).toMatchFileSnapshot(
       `${SNAPSHOT_DIR}/fresh.txt`,
@@ -149,9 +161,18 @@ describe("system prompt inventory snapshots", () => {
     );
   });
 
+  it("preserves the full provider interaction-style byte budget", () => {
+    const providerStyle = "x".repeat(4_096);
+    const bytes = measureAgentSystemPromptSections({
+      workspaceDir: "/workspace",
+      promptContribution: { sectionOverrides: { interaction_style: providerStyle } },
+    });
+    expect(bytes.get("interaction_style")).toBe(4_096);
+  });
+
   it("keeps the fresh-install prompt and every section within budget", () => {
     expect(Buffer.byteLength(buildAgentSystemPrompt(freshParams), "utf8")).toBeLessThanOrEqual(
-      FRESH_INSTALL_SYSTEM_PROMPT_BUDGET_BYTES,
+      PROMPT_BUDGET_BYTES.freshInstallSystemPrompt,
     );
     for (const params of [freshParams, configuredParams]) {
       const bytes = measureAgentSystemPromptSections(params);

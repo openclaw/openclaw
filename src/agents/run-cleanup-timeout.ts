@@ -1,7 +1,3 @@
-/**
- *
- * Bounds cleanup without certifying automatic ownership after timeout or failure.
- */
 import { AsyncLocalStorage } from "node:async_hooks";
 import {
   parseStrictPositiveInteger,
@@ -9,11 +5,11 @@ import {
 } from "@openclaw/normalization-core/number-coercion";
 import { truncateWithMarker } from "@openclaw/normalization-core/utf16-slice";
 import { raceWithTimeout } from "@openclaw/retry";
+import { beginCleanupStep, finishCleanupStep } from "../infra/agent-cleanup-metrics.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { trackAsyncWork } from "../shared/async-work-scope.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 
-// Cleanup failures follow the originating run across nested async cleanup.
 const oneShotCleanup = resolveGlobalSingleton(
   Symbol.for("openclaw.oneShotCleanupOutcome"),
   () => new AsyncLocalStorage<{ uncertain: boolean }>(),
@@ -24,6 +20,11 @@ export function recordAgentCleanupFailure(): void {
   if (receipt) {
     receipt.uncertain = true;
   }
+}
+
+export function captureAgentCleanupScope(): <T>(operation: () => T) => T {
+  const receipt = oneShotCleanup.getStore();
+  return (operation) => (receipt ? oneShotCleanup.run(receipt, operation) : operation());
 }
 
 export function createAgentCleanupScope() {
@@ -37,7 +38,6 @@ export function createAgentCleanupScope() {
       try {
         return await oneShotCleanup.run(receipt, operation);
       } finally {
-        // Nested executors cannot certify an outer owner after child cleanup failed.
         if (receipt.uncertain && parent) {
           parent.uncertain = true;
         }
@@ -46,7 +46,6 @@ export function createAgentCleanupScope() {
   };
 }
 
-// The budget bounds reporting, not resource closure; automatic timeout stays uncertain.
 const AGENT_CLEANUP_STEP_TIMEOUT_MS = 10_000;
 const AGENT_CLEANUP_STEP_TIMEOUT_ENV = "OPENCLAW_AGENT_CLEANUP_TIMEOUT_MS";
 const TRAJECTORY_FLUSH_TIMEOUT_ENV = "OPENCLAW_TRAJECTORY_FLUSH_TIMEOUT_MS";
@@ -66,7 +65,6 @@ function truncateCleanupTimeoutDetails(value: string): string {
   });
 }
 
-/** Preserve the owner's errors while bounding automatic one-shot resource settlement. */
 export async function runOwnedAgentCleanup(params: {
   runId: string;
   sessionId: string;
@@ -113,12 +111,15 @@ type AgentCleanupStepParams = {
   timeoutMs?: number;
 };
 
-/** Run one cleanup step with timeout logging and late-rejection handling. */
 export async function runAgentCleanupStep(params: AgentCleanupStepParams): Promise<void> {
   await settleAgentCleanupStep(params);
 }
 
 type AgentCleanupStepOutcome = "done" | "timeout" | { error: unknown };
+
+function trackCleanupPromise(promise: Promise<AgentCleanupStepOutcome>): void {
+  void trackAsyncWork(() => promise).catch(() => {});
+}
 
 async function settleAgentCleanupStep(
   params: AgentCleanupStepParams,
@@ -133,24 +134,32 @@ async function settleAgentCleanupStep(
       parseStrictPositiveInteger(env[AGENT_CLEANUP_STEP_TIMEOUT_ENV]) ??
       AGENT_CLEANUP_STEP_TIMEOUT_MS;
   }
+  const ticket = beginCleanupStep(params.step);
   let timedOut = false;
   const cleanupPromise = Promise.resolve().then(params.cleanup);
   const observedCleanupPromise = cleanupPromise
-    .then(() => "done" as const)
+    .then(() => {
+      finishCleanupStep(ticket, timedOut ? "success" : undefined);
+      return "done" as const;
+    })
     .catch((error: unknown) => {
       recordAgentCleanupFailure();
+      finishCleanupStep(ticket, timedOut ? "rejection" : undefined);
       const phase = timedOut ? "rejected after timeout" : "failed";
       params.log.warn(
         `agent cleanup ${phase}: runId=${params.runId} sessionId=${params.sessionId} step=${params.step} error=${formatErrorMessage(error)}`,
       );
       return { error };
     });
-  void trackAsyncWork(() => observedCleanupPromise).catch(() => {});
+  trackCleanupPromise(observedCleanupPromise);
   const result = await raceWithTimeout(
     observedCleanupPromise,
     timeoutMs,
     () => {
       timedOut = true;
+      if (ticket) {
+        ticket.counts.timeouts++;
+      }
       return "timeout" as const;
     },
     { ref: false },

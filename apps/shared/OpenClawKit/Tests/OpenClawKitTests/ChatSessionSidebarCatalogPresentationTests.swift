@@ -4,7 +4,7 @@ import OpenClawProtocol
 import Testing
 @testable import OpenClawChatUI
 
-private struct CatalogPresentationTransport: OpenClawChatSidebarTransport {
+private struct CatalogPresentationTransport: OpenClawChatSidebarTransport, CancellingChatTransportStub {
     func loadSidebarAgentAvatar(_: String) async -> Data? {
         nil
     }
@@ -13,26 +13,8 @@ private struct CatalogPresentationTransport: OpenClawChatSidebarTransport {
         throw CancellationError()
     }
 
-    func requestHistory(sessionKey _: String) async throws -> OpenClawChatHistoryPayload {
-        throw CancellationError()
-    }
-
     func requestHealth(timeoutMs _: Int) async throws -> Bool {
         false
-    }
-
-    func events() -> AsyncStream<OpenClawChatTransportEvent> {
-        AsyncStream { $0.finish() }
-    }
-
-    func sendMessage(
-        sessionKey _: String,
-        message _: String,
-        thinking _: String,
-        idempotencyKey _: String,
-        attachments _: [OpenClawChatAttachmentPayload]) async throws -> OpenClawChatSendResponse
-    {
-        throw CancellationError()
     }
 }
 

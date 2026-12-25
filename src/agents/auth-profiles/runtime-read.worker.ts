@@ -6,6 +6,7 @@ import type {
   PreparedAuthProfileStoreReads,
 } from "./runtime-read.types.js";
 import type { getWorkerAuthProfileWrites } from "./runtime-scope.js";
+import { resolveAuthProfileDatabasePath } from "./sqlite.js";
 import type { AuthProfileStore } from "./types.js";
 
 type NativeReadHost = {
@@ -25,7 +26,6 @@ type NativeReadHost = {
   loadRuntimeAuthProfileStore: NativeReadHost["loadAuthProfileStoreForAgent"];
 };
 
-/** Catalog requests already own native reads and writes; only the host opens broker actors. */
 export function readAuthProfileStoreInWorker<T>(
   host: NativeReadHost,
   consume?: (reads: PreparedAuthProfileStoreReads) => Promise<T>,
@@ -47,6 +47,10 @@ export function readAuthProfileStoreInWorker<T>(
       options,
       runInCapturedScope,
       sharedPath: async () => runInCapturedScope(() => resolveSharedAuthStorePath(env)),
+      inheritedPath: async () =>
+        options.inheritedAuthDir
+          ? resolveAuthProfileDatabasePath(options.inheritedAuthDir)
+          : runInCapturedScope(() => resolveSharedAuthStorePath(env)),
       readStore: async (agentDir, readOptions) =>
         runInCapturedScope(() => host.loadAuthProfileStoreForAgent(agentDir, readOptions, env)),
       assertCurrent: () => worker.assertOwner(env),

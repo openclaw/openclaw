@@ -1,9 +1,22 @@
 import { describe, expect, it } from "vitest";
 import {
   createToolValidationErrorSummary,
+  isExecLikeToolName,
   readToolValidationErrorSummary,
   summarizeToolValidationError,
 } from "./tool-error-summary.js";
+
+describe("isExecLikeToolName", () => {
+  it.each(["exec", "bash", "node_exec", "gateway_exec", "sandbox_exec", " NODE_EXEC "])(
+    "recognizes the built-in shell tool %s",
+    (toolName) => expect(isExecLikeToolName(toolName)).toBe(true),
+  );
+
+  it.each(["process", "gateway_process", "sandbox_process", "custom_exec", "nodes"])(
+    "does not classify %s as a shell execution tool",
+    (toolName) => expect(isExecLikeToolName(toolName)).toBe(false),
+  );
+});
 
 describe("createToolValidationErrorSummary", () => {
   it("builds a static summary without validator details", () => {

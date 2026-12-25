@@ -42,7 +42,6 @@ export async function recordWorkshopChange(change: WorkshopChange): Promise<void
       input: change,
     });
   } finally {
-    // A lost acknowledgement may still follow a commit. Reload on the next read.
     store.agents.delete(change.agentId);
   }
 }

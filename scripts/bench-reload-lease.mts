@@ -1,4 +1,3 @@
-/** Synthetic config.set reloads and plugin activation over an isolated Gateway WebSocket. */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -62,7 +61,6 @@ function readLeaseSettlement(phases: Set<string>) {
     const data = readFileSync(path.join(output, file), "utf8");
     const sites = new Map<number, "acquire" | "release">();
     let pending = false;
-    // The observer may still be appending its last record.
     for (const line of data.slice(0, data.lastIndexOf("\n") + 1).split("\n")) {
       if (!line) {
         continue;
@@ -223,7 +221,6 @@ try {
     const writtenHash = (written.payload as { hash: string }).hash;
     assert.equal(typeof writtenHash, "string", "Config write omitted its revision");
     result.writes++;
-    // config.set acknowledges persistence; the applied revision proves the reload completed.
     const deadline = Date.now() + 120_000;
     for (;;) {
       const current: GatewayResponse = await client.request("config.get", {}, 120_000);
@@ -248,8 +245,6 @@ try {
     const settlePhase = `reload-settle-${sample}`;
     setPhase(settlePhase);
     const phases = new Set([actionPhase, settlePhase]);
-    // Applied config precedes cleanup. Cold startup can contribute an extra release;
-    // it must not hide a later acquisition for the write reload or accepted-runtime echo.
     for (;;) {
       assert.ok(Date.now() < deadline, "Reload scopes did not release their leases");
       const settlement = readLeaseSettlement(phases);

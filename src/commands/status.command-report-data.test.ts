@@ -89,6 +89,66 @@ it("shows skipped audit text when fast status omits the security audit", async (
   );
 });
 
+it("shows the audit suppression marker among important findings", async () => {
+  const output = await report({
+    securityAudit: {
+      ts: Date.now(),
+      summary: { critical: 0, warn: 0, info: 2 },
+      findings: [
+        { checkId: "other-info", severity: "info", title: "Other info", detail: "info detail" },
+        {
+          checkId: "security.audit.suppressions.active",
+          severity: "info",
+          title: "Security audit suppressions configured",
+          detail: "1 configured suppression(s)",
+        },
+      ],
+    },
+  });
+  expect(output).toContain("INFO Security audit suppressions configured");
+  expect(output).not.toContain("Other info");
+  expect(output).not.toContain("No critical or warn findings detected.");
+});
+
+it("shows the audit suppression notice after truncating warnings", async () => {
+  const output = await report({
+    opts: { deep: true },
+    securityAudit: {
+      ts: Date.now(),
+      summary: { critical: 1, warn: 6, info: 2 },
+      findings: [
+        ...Array.from({ length: 6 }, (_, index) => ({
+          checkId: `audit-warning-${index + 1}`,
+          severity: "warn" as const,
+          title: `Audit warning ${index + 1}`,
+          detail: "warning detail",
+        })),
+        {
+          checkId: "audit-critical",
+          severity: "critical",
+          title: "Critical audit finding",
+          detail: "critical detail",
+        },
+        {
+          checkId: "security.audit.suppressions.active",
+          severity: "info",
+          title: "Security audit suppressions configured",
+          detail: "1 configured suppression(s)",
+        },
+        { checkId: "other-info", severity: "info", title: "Other info", detail: "info detail" },
+      ],
+    },
+  });
+
+  expect(output).toContain("CRITICAL Critical audit finding");
+  for (let warning = 1; warning <= 5; warning++) {
+    expect(output).toContain(`WARN Audit warning ${warning}`);
+  }
+  expect(output).not.toContain("Audit warning 6");
+  expect(output).toContain("… +1 more\n  INFO Security audit suppressions configured");
+  expect(output).not.toContain("Other info");
+});
+
 it.each([false, true])(
   "reports auxiliary health warnings only when degraded=%s",
   async (degraded) => {
@@ -119,7 +179,8 @@ it.each([false, true])(
   },
 );
 
-it("renders the recorded SQLite checkpoint warning in deep status", async () => {
+it("keeps the selected profile in deep status checkpoint guidance", async () => {
+  vi.stubEnv("OPENCLAW_PROFILE", "work");
   const params = createStatusCommandReportDataParams();
   const sqliteWal = createSqliteWalHealth({
     observedAtMs: Date.parse("2026-09-13T12:00:00.000Z"),
@@ -137,5 +198,6 @@ it("renders the recorded SQLite checkpoint warning in deep status", async () => 
   expect(output).toContain("frames 100/4000 checkpointed");
   expect(output).toContain("last complete 2026-09-13T11:00:00.000Z");
   expect(output).toContain("observed 2026-09-13T12:00:00.000Z");
-  expect(output).toContain("openclaw gateway restart");
+  expect(output).toContain("openclaw --profile work gateway restart");
+  expect(output).toContain("openclaw --profile work status --deep");
 });

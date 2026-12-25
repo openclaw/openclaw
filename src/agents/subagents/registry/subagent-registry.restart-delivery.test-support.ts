@@ -1,23 +1,35 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { WorkerTaskError } from "@openclaw/worker-runtime";
 import { expect, it, onTestFinished, vi, type Mock } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import * as sessionEvents from "../../../auto-reply/reply/session-event-handoff.js";
+import { getRuntimeConfig, type OpenClawConfig } from "../../../config/config.js";
+import { setRuntimeConfigSnapshot } from "../../../config/io.js";
 import {
   appendSessionTranscriptReport,
   loadExactSessionEntryReadOnly,
   loadTranscriptEvents,
+  replaceSessionEntry,
 } from "../../../config/sessions/session-accessor.js";
+import { decideChannelOwnerPrincipal } from "../../../gateway/operator-admission.js";
+import { captureChannelOperatorRunAuthority } from "../../../gateway/operator-run-authority.js";
+import { captureQueuedOperatorRecoverySource } from "../../../gateway/operator-run-recovery-source.js";
+import { withOperatorToolGatewayAuthority } from "../../../gateway/server-plugin-in-process-dispatch.js";
 import { persistGatewaySessionLifecycleEvent } from "../../../gateway/session-lifecycle-state.js";
 import { resumeMarkedSessions } from "../../../gateway/session-restart-resume.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "../../../infra/agent-run-registry.js";
-import { bindGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
+import {
+  bindGatewayContextResolver,
+  withPluginRuntimeGatewayContextResolver,
+} from "../../../plugins/runtime/gateway-request-scope.js";
 import {
   markGatewayRestartDraining,
   resetGatewayWorkAdmission,
 } from "../../../process/gateway-work-admission.js";
 import { sessionControllerMailboxes } from "../../../sessions/session-controller.mailbox.js";
 import { createSubagentRunParams } from "../../subagent-test-fixtures.test-helpers.js";
+import { maybeWakeRequesterAfterAllChildrenSettled } from "../announce/subagent-announce.requester-settle-wake.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { loadSubagentRegistryFromSqlite } from "./subagent-registry-state.fixture.test-support.js";
 import type { GatewayRequest } from "./subagent-registry.lifecycle-fixture.test-support.js";
@@ -53,6 +65,82 @@ export function registerRequesterRestartDeliveryTests<Response>({
   | "createGatewayContext"
   | "getLifecycleHandler"
 > & { callGatewayMock: Mock<(request: GatewayRequest) => Promise<Response>> }): void {
+  it.each([
+    { reason: "stopped", deferred: false },
+    { reason: "restart-interrupted", deferred: false },
+    { reason: "stopped", deferred: true },
+    { reason: "restart-interrupted", deferred: true },
+  ])(
+    "recovers a saved child wake once only for a resumable parent ($reason, deferred=$deferred)",
+    async ({ reason, deferred }) => {
+      const { sessionStore, sessionStorePath } = getFixture();
+      const requesterRunId = "parent-before-restart";
+      const child = visibleChild("saved-wake");
+      const childSessionIdentity = await prepareChildSession(child.childSessionKey, "sess-child");
+      const parent = {
+        ...sessionStore[requesterSessionKey]!,
+        status: "killed" as const,
+        abortedLastRun: true,
+        lastRunId: requesterRunId,
+        resumeAfterRestart:
+          reason === "restart-interrupted" ? { sourceRunId: requesterRunId } : undefined,
+      };
+      sessionStore[requesterSessionKey] = parent;
+      await replaceSessionEntry(
+        { storePath: sessionStorePath, sessionKey: requesterSessionKey },
+        parent,
+      );
+      await registry.addSubagentRunForTests({
+        ...child,
+        childAgentId: "main",
+        childSessionIdentity,
+        requesterSessionKey,
+        requesterAgentId: "main",
+        completionRequesterSessionId: parent.sessionId,
+        endedAt: Date.now(),
+        outcome: { status: "ok" },
+        completion: { required: true, resultText: "Saved child result" },
+        delivery: { status: "delivered" },
+        cleanupCompletedAt: Date.now(),
+        requesterSettleWake: {
+          status: "pending",
+          attemptCount: 0,
+          requesterYieldBatch: true,
+          requesterRunId,
+          batchRunIds: [child.runId],
+          rearmGeneration: 1,
+        },
+      });
+      const context = createGatewayContext();
+      bindGatewayContextResolver(subagentRuns.get(child.runId)!, context.resolveGatewayContext);
+      await registry.initSubagentRegistry();
+      expect(loadSubagentRegistryFromSqlite().get(child.runId)?.requesterSettleWake).toBeDefined();
+      const capacity = deferred ? createDeferred() : undefined;
+      if (capacity) {
+        vi.mocked(maybeWakeRequesterAfterAllChildrenSettled).mockRejectedValueOnce(
+          new WorkerTaskError("worker busy", "overloaded", { capacityAvailable: capacity.promise }),
+        );
+      }
+      await registry.activateSubagentRegistry(() => context);
+      await vi.advanceTimersByTimeAsync(0);
+      await flushOwnedWork();
+      if (capacity) {
+        expect(getRequesterWakeCalls()).toHaveLength(0);
+        expect(
+          loadSubagentRegistryFromSqlite().get(child.runId)?.requesterSettleWake,
+        ).toBeDefined();
+        capacity.resolve();
+        await flushOwnedWork();
+      }
+      expect(
+        loadSubagentRegistryFromSqlite().get(child.runId)?.requesterSettleWake,
+      ).toBeUndefined();
+      await registry.testing.sweepOnceForTests();
+      await flushOwnedWork();
+      expect(getRequesterWakeCalls()).toHaveLength(reason === "stopped" ? 0 : 1);
+    },
+  );
+
   it.each([false, true])(
     "settles an ended child's restart-aborted delivery without replay (consumed=%s)",
     async (consumed) => {
@@ -236,25 +324,104 @@ export function registerRequesterRestartDeliveryTests<Response>({
     expect(reports).toEqual([]);
   });
 
+  it.each([false, true])(
+    "settles a live child at shutdown (pending Stop=%s)",
+    async (pendingStop) => {
+      const context = createGatewayContext();
+      const resolver = expectDefined(context.resolveGatewayContext, "draining Gateway context");
+      await registry.initSubagentRegistry();
+      await registry.activateSubagentRegistry(resolver);
+      const child = visibleChild("shutdown-stop");
+      const sessionEntry = await prepareChildSession(child.childSessionKey, "sess-shutdown-stop");
+      await registry.addSubagentRunForTests({
+        ...child,
+        childSessionIdentity: sessionEntry,
+        requesterSessionKey,
+        killIntent: pendingStop
+          ? { requestedAt: Date.now(), reason: "operator requested Stop" }
+          : undefined,
+      });
+      bindGatewayContextResolver(subagentRuns.get(child.runId)!, resolver);
+      const claim = claimAgentRunContext(
+        child.runId,
+        { sessionKey: child.childSessionKey, sessionId: sessionEntry.sessionId },
+        { trackOwner: true },
+      );
+      onTestFinished(() => releaseAgentRunContext(child.runId, claim));
+
+      await registry.terminateLiveSubagentsForShutdown(resolver);
+
+      const settled = loadSubagentRegistryFromSqlite().get(child.runId);
+      expect(settled).toMatchObject({
+        endedReason: pendingStop ? "subagent-killed" : "subagent-error",
+        execution: {
+          status: "terminal",
+          outcome: {
+            status: "error",
+            error: pendingStop ? "operator requested Stop" : "Gateway stopped",
+          },
+        },
+      });
+      expect(settled?.killIntent).toBeUndefined();
+    },
+  );
+
   it.each(["yielded settle", "aborted announce", "aborted consumed announce"] as const)(
     "preserves a child outcome in model-visible history through spawn, drain, restart and %s",
     async (shape) => {
       const child = visibleChild(`drain-${shape.replaceAll(" ", "-")}`);
       const yielded = !shape.startsWith("aborted");
+      const previousConfig = getRuntimeConfig();
+      const cfg: OpenClawConfig = {
+        ...previousConfig,
+        commands: { ...previousConfig.commands, ownerAllowFrom: ["discord:111"] },
+      };
+      setRuntimeConfigSnapshot(cfg);
+      vi.mocked(getRuntimeConfig).mockReturnValue(cfg);
       const context = createGatewayContext();
+      const principal = expectDefined(
+        decideChannelOwnerPrincipal(cfg, {
+          channelId: "discord",
+          accountId: "default",
+          senderId: "111",
+        }),
+        "configured restart requester",
+      );
+      const operatorAuthority = captureChannelOperatorRunAuthority({
+        ...principal,
+        getRuntimeConfig: () => cfg,
+      });
+      const requesterOperatorSource = expectDefined(
+        captureQueuedOperatorRecoverySource(operatorAuthority),
+        "saved spawning requester",
+      );
+      expect(requesterOperatorSource.kind).toBe("channel-owner");
       await registry.initSubagentRegistry();
       await registry.activateSubagentRegistry(() => context);
       const sessionEntry = await prepareChildSession(child.childSessionKey, `sess-${child.runId}`);
-      await registry.registerSubagentRun(
-        createSubagentRunParams({
-          ...child,
-          sessionEntry,
-          requesterSessionKey,
-          requesterAgentId: "main",
-          requesterTurnRunId: yielded ? "before-drain" : undefined,
-          cleanup: "delete",
-          gatewayContextResolver: context.resolveGatewayContext,
-        }),
+      await withPluginRuntimeGatewayContextResolver(context.resolveGatewayContext, () =>
+        withOperatorToolGatewayAuthority(
+          {
+            operatorRunAuthority: operatorAuthority,
+            operatorRoleActor: { kind: "system" },
+            scopes: operatorAuthority.scopes,
+          },
+          () =>
+            registry.registerSubagentRun(
+              createSubagentRunParams({
+                ...child,
+                sessionEntry,
+                requesterSessionKey,
+                requesterAgentId: "main",
+                requesterTurnRunId: yielded ? "before-drain" : undefined,
+                cleanup: "delete",
+                gatewayContextResolver: context.resolveGatewayContext,
+              }),
+            ),
+        ),
+      );
+      expect(loadSubagentRegistryFromSqlite().get(child.runId)?.requesterOperatorSource).toEqual(
+        requesterOperatorSource,
       );
       const claim = claimAgentRunContext(
         child.runId,
@@ -368,7 +535,6 @@ export function registerRequesterRestartDeliveryTests<Response>({
     await createRequesterYieldTool(requesterSessionKey, parentRunId).execute("yield", {});
     await settleTurn(parentRunId, [child]);
     const entry = getFixture().sessionStore[child.childSessionKey]!;
-    // The child's own awaited completion disappeared with the previous Gateway.
     getLifecycleHandler()!({
       stream: "lifecycle",
       runId: child.runId,

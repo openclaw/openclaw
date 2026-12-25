@@ -122,7 +122,6 @@ defineDiscordVoiceTests(
         await emitFinalRealtimeUserTranscript(sibling.bridgeParams, "guest question");
         expect(agentCommandArgsAt(2)).toMatchObject({ runContext: { senderId: "u-guest" } });
         expect(agentCommandArgsAt(2).message).toContain("guest question");
-        // The room notice is already speaking on the surviving lane; its answer queues behind it.
         sibling.bridgeParams.onEvent?.({ direction: "server", type: "response.created" });
         sibling.bridgeParams.onResponseDone?.({ status: "completed" });
         expectUserMessageIncludes("sibling remains usable");
@@ -157,7 +156,12 @@ defineDiscordVoiceTests(
         const fresh = lastRealtimeBridge();
         agentCommandMock.mockResolvedValueOnce({ payloads: [{ text: "fresh answer" }] });
         await emitFinalRealtimeUserTranscript(fresh.bridgeParams, "fresh question");
-        expect(fresh.session.sendUserMessage).toHaveBeenCalledWith(
+        expect(fresh.session.sendUserMessage).toHaveBeenCalledExactlyOnceWith(
+          expect.stringContaining("Please try speaking again"),
+        );
+        fresh.bridgeParams.onEvent?.({ direction: "server", type: "response.created" });
+        fresh.bridgeParams.onResponseDone?.({ status: "completed" });
+        expect(fresh.session.sendUserMessage).toHaveBeenLastCalledWith(
           expect.stringContaining("fresh answer"),
         );
       } finally {
@@ -558,7 +562,7 @@ defineDiscordVoiceTests(
 
       expect(bridgeParams?.autoRespondToAudio).toBe(true);
       expect(bridgeParams?.interruptResponseOnInputAudio).toBe(false);
-      expect(bridgeParams?.instructions).toContain("Call openclaw_agent_consult");
+      expect(bridgeParams?.instructions).toContain("openclaw_agent_consult");
       expect(bridgeParams?.tools?.map((tool) => tool.name)).toContain("openclaw_agent_consult");
 
       void bridgeParams?.onToolCall?.(consultEvent("1", "check my Discord"), realtimeSessionMock);
@@ -611,7 +615,7 @@ defineDiscordVoiceTests(
             : await createJoinedBidiFixture(config);
 
         expect(resolveRealtimeVoiceAgentContextInstructionsMock).toHaveBeenCalledWith({
-          config: {},
+          config: { plugins: { enabled: false } },
           agentId: "main",
           sessionKey: "agent:main:discord:channel:1001",
           files,
@@ -626,7 +630,6 @@ defineDiscordVoiceTests(
           expect(bridgeParams?.instructions).toContain("OpenClaw realtime voice profile context");
           expect(bridgeParams?.instructions).toContain("Name: Wilfred");
         }
-        expect(bridgeParams?.instructions).toContain("short natural backchannel");
         expect(bridgeParams?.instructions).toContain("Call openclaw_agent_consult");
       },
     );

@@ -12,6 +12,10 @@ import {
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
+import {
+  buildStatusMessageParts,
+  statusModelRefs,
+} from "../../status/status-message.test-support.js";
 import { deliveryContextFromSession } from "../../utils/delivery-context.read.js";
 import {
   appendTranscriptEvent as appendEvent,
@@ -28,6 +32,7 @@ import {
   updateSessionEntry as updateEntry,
   upsertSessionEntryCore as upsertEntry,
 } from "./session-accessor.js";
+import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
 import {
   agentId,
   sessionKey,
@@ -38,6 +43,7 @@ import { recordSessionParticipant } from "./session-accessor.sqlite-participants
 import { resolveSqliteScope, toDatabaseOptions } from "./session-accessor.sqlite-scope.js";
 import { readTranscriptGenerationInTransaction } from "./session-accessor.sqlite-transcript-state.js";
 import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
+import { refuseInPlaceSessionMessageCutInDatabase } from "./session-message-cut-in-place.kernel.js";
 import { SESSION_MESSAGE_CUT_MAX_BYTES } from "./session-message-cut-read.js";
 import { waitForSessionTranscriptIndexReconcilesInStateDir } from "./session-transcript-reconcile.js";
 import type { InternalSessionEntry } from "./types.js";
@@ -63,10 +69,126 @@ const activeMessageIds = (scope: Parameters<typeof readMessages>[0]) =>
     event && typeof event === "object" && "id" in event ? [event.id] : [],
   );
 
-/**
- * Install one stored shape whose canonical navigation is not its raw chain, through
- * the append owner: no async writer produces these shapes today.
- */
+async function seedDegradedCompaction(scope: Parameters<typeof appendEvent>[0], stateDir: string) {
+  const at = (second: number) =>
+    new Date(Date.parse("2026-07-18T00:00:00Z") + second).toISOString();
+  await appendEvent(scope, {
+    type: "compaction",
+    id: "degraded-compaction",
+    parentId: "assistant-2",
+    timestamp: at(7),
+    details: { readFiles: [], modifiedFiles: [], qualityDegraded: true },
+  });
+  await appendMessage(scope, {
+    eventId: "user-3",
+    parentId: "degraded-compaction",
+    message: { role: "user", content: "third prompt" },
+    now: Date.parse("2026-07-18T00:00:00Z") + 8_000,
+  });
+  await appendMessage(scope, {
+    eventId: "assistant-3",
+    parentId: "user-3",
+    message: { role: "assistant", content: "third answer" },
+    now: Date.parse("2026-07-18T00:00:00Z") + 9_000,
+  });
+  await appendEvent(scope, {
+    type: "leaf",
+    id: "active-leaf-degraded",
+    parentId: "assistant-3",
+    timestamp: at(10),
+    targetId: "assistant-3",
+  });
+  await waitForSessionTranscriptIndexReconcilesInStateDir(stateDir);
+}
+
+async function seedLargeLaterCompactions(
+  scope: Parameters<typeof appendEvent>[0],
+  stateDir: string,
+) {
+  const at = (second: number) =>
+    new Date(Date.parse("2026-07-18T00:00:00Z") + second).toISOString();
+  let parentId = "assistant-2";
+  for (let index = 1; index <= 9; index++) {
+    const compactionId = `large-compaction-${index}`;
+    await appendEvent(scope, {
+      type: "compaction",
+      id: compactionId,
+      parentId,
+      timestamp: at(20 + index * 3),
+      details: { readFiles: [], modifiedFiles: [], summary: "x".repeat(1024 * 1024) },
+    });
+    await appendMessage(scope, {
+      eventId: `large-user-${index}`,
+      parentId: compactionId,
+      message: { role: "user", content: `after compaction ${index}` },
+      now: Date.parse("2026-07-18T00:00:00Z") + (20 + index * 3 + 1) * 1_000,
+    });
+    await appendMessage(scope, {
+      eventId: `large-assistant-${index}`,
+      parentId: `large-user-${index}`,
+      message: { role: "assistant", content: `answer ${index}` },
+      now: Date.parse("2026-07-18T00:00:00Z") + (20 + index * 3 + 2) * 1_000,
+    });
+    parentId = `large-assistant-${index}`;
+  }
+  await appendEvent(scope, {
+    type: "leaf",
+    id: "active-leaf-large",
+    parentId,
+    timestamp: at(20 + 9 * 3 + 3),
+    targetId: parentId,
+  });
+  await waitForSessionTranscriptIndexReconcilesInStateDir(stateDir);
+}
+
+async function seedLongOffPathBranch(
+  scope: Awaited<ReturnType<typeof createSession>>["scope"],
+  stateDir: string,
+) {
+  const at = (second: number) =>
+    new Date(Date.parse("2026-07-18T00:00:00Z") + second).toISOString();
+  const resolved = resolveSqliteScope(scope);
+  const events: TranscriptEvent[] = [];
+  let parentId: string | null = "assistant-2";
+  for (let index = 0; index < 240; index++) {
+    const id = `filler-${index}`;
+    events.push({
+      type: "message",
+      id,
+      parentId,
+      timestamp: at(100 + index),
+      message: {
+        role: index % 2 === 0 ? "user" : "assistant",
+        content: `filler ${index}`,
+      },
+    });
+    parentId = id;
+  }
+  runOpenClawAgentWriteTransaction(
+    (database) =>
+      appendTranscriptEventsInTransaction(
+        database,
+        { ...resolved, sessionId: scope.sessionId },
+        events,
+      ),
+    toDatabaseOptions(resolved),
+  );
+  await waitForSessionTranscriptIndexReconcilesInStateDir(stateDir);
+}
+
+function statusCompactionLine(entry: InternalSessionEntry | undefined): string | null {
+  const parts = buildStatusMessageParts({
+    sessionEntry: entry,
+    modelRefs: statusModelRefs({ provider: "openai", model: "proof-model" }),
+    agent: { model: "openai/proof-model" },
+    config: { agents: { defaults: { userTimezone: "UTC" } } },
+    sessionKey,
+    sessionScope: "per-sender",
+    queue: { mode: "steer", depth: 0 },
+    modelAuth: "api-key",
+  });
+  return parts.text.match(/🧹 Compactions: (.+)/)?.[1] ?? null;
+}
 async function seedLegacyNavigation(kind: "parentless" | "side-cursor" | "reset-boundary") {
   const stateDir = tempDirs.make(`openclaw-message-cut-${kind}-`);
   const env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
@@ -85,9 +207,7 @@ async function seedLegacyNavigation(kind: "parentless" | "side-cursor" | "reset-
     message: { role: id.startsWith("u") ? "user" : "assistant", content: id },
   });
   const shapes = {
-    // u2 has no `parentId` key, so the scanner continues it from the leaf a1.
     parentless: [message("u2", undefined, 3)],
-    // A side append moves the cursor, not the leaf: u2 re-parents onto a1.
     "side-cursor": [
       {
         type: "custom",
@@ -101,7 +221,6 @@ async function seedLegacyNavigation(kind: "parentless" | "side-cursor" | "reset-
       message("u2", "s", 3),
       message("a2", "u2", 4),
     ],
-    // A reset taken while b1 was active re-roots navigation: a1 predates it.
     "reset-boundary": [
       message("b1", "u1", 2),
       { type: "reset", id: "r1", parentId: "b1", firstKeptEntryId: "b1", timestamp: at(3) },
@@ -135,7 +254,10 @@ function expectEditorResult(result: unknown, key: string) {
     key,
     editorText: "second prompt",
     editorAttachments: [{ mimeType: "image/png", data: "aW1hZ2U=" }],
-    editorMediaRefs: [{ path: "/state/media/inbound/stored-image.png", contentType: "image/png" }],
+    editorMediaRefs: [
+      { path: "/state/media/inbound/stored-image.png", contentType: "image/png" },
+      { path: "/state/media/inbound/notes.txt", contentType: "text/plain" },
+    ],
   });
 }
 
@@ -164,8 +286,6 @@ it("returns missing-session for history navigation in an absent store", async ()
   ).rejects.toBe(denied);
 });
 
-// Rewind keeps its transcript identity, so the fence retiring pre-rewind readers
-// and writers is the rotated transcript generation, not a new session id.
 it("rewinds in place and voids the pre-rewind transcript generation", async () => {
   const { env, scope, params } = await createSession();
   const readGeneration = () =>
@@ -242,7 +362,6 @@ it("refuses a valid physical store replacement before rewind preparation resumes
     (error: unknown) => ({ error }),
   );
   try {
-    // No yield: replace the captured physical file before preparation can continue.
     fs.renameSync(database.path, originalPath);
     originalMoved = true;
     fs.renameSync(replacementPath, database.path);
@@ -293,7 +412,6 @@ it("drains fixture resources before retiring native handles and removing the roo
     },
   });
 
-  // Inspect real fixture teardown after both consumer and helper afterEach hooks run.
   onTestFinished(() => {
     expect(closingSnapshots).toEqual([[true, true, true]]);
     expect(snapshot()).toEqual([false, false, false]);
@@ -363,7 +481,7 @@ it("rewinds by repointing the active leaf and returns the editor text", async ()
     claudeCliSessionId: undefined,
     cliSessionBindings: undefined,
     cliSessionIds: undefined,
-    compactionCount: undefined,
+    compactionCount: 0,
     transcriptByteCompactionLatch: undefined,
     contextTokens: undefined,
     contextTokensSource: undefined,
@@ -371,7 +489,6 @@ it("rewinds by repointing the active leaf and returns the editor text", async ()
     createdActor: { type: "human", source: "profile", id: "profile-1" },
     createdAt: 1_000,
     forkSource: { sessionKey: "agent:main:root", sessionId: "root-session" },
-    // The rewound session keeps its transcript, so no generation is retired.
     sessionId: "message-cut-source",
   });
   expect(result.entry.previousSessionId).toBeUndefined();
@@ -382,11 +499,131 @@ it("rewinds by repointing the active leaf and returns the editor text", async ()
   });
 });
 
-// Canonical navigation is neither the raw parent chain nor raw child links, and a
-// control resolves in file order: a side cursor re-parents u2 onto a1 ([u1,a1,u2,a2],
-// not [u1,s,u2,a2]); a parentless u2 continues a1, so a1 is not a tip; after a reset
-// a1 predates the boundary, so a control targeting it is rewritten onto the current
-// leaf. Selecting a1 refuses, and the projection keeps agreeing with a full rebuild.
+it("counts only the selected branch after its last reset", async () => {
+  const { scope, params } = await createSession();
+  const compact = (id: string, parentId: string) =>
+    appendEvent(scope, {
+      type: "compaction",
+      id,
+      parentId,
+      firstKeptEntryId: parentId,
+      summary: id,
+      tokensBefore: 100,
+    });
+  await compact("before-reset", "assistant-2");
+  await appendEvent(scope, { type: "reset", id: "reset", parentId: "before-reset" });
+  await compact("retained", "reset");
+  await appendMessage(scope, {
+    eventId: "edit",
+    parentId: "retained",
+    message: { role: "user", content: "Edit me" },
+  });
+  await compact("original-tip", "edit");
+
+  const cut = await rewind({ ...params, entryId: "edit" });
+  const restored = await switchBranch({ ...params, leafEntryId: "original-tip" });
+  expect([cut, restored]).toMatchObject([
+    { status: "created", entry: { compactionCount: 1 } },
+    { status: "created", entry: { compactionCount: 2 } },
+  ]);
+});
+
+it("clears the degraded flag when switching to a clean branch", async () => {
+  const { env, scope } = await createSession();
+  await seedDegradedCompaction(scope, env.OPENCLAW_STATE_DIR as string);
+  expect(readEntry(scope)?.compactionQualityDegraded).toBe(true);
+
+  const away = await switchBranch({
+    agentId,
+    env,
+    sessionKey,
+    leafEntryId: "off-path-user",
+  });
+  assert(away.status === "created", `switch away refused: ${away.status}`);
+  expect(away.entry.compactionQualityDegraded).toBeUndefined();
+  expect(readEntry(scope)?.compactionQualityDegraded).toBeUndefined();
+});
+
+it("forks before many large later compactions without charging them to the read budget", async () => {
+  const { env, scope, params } = await createSession();
+  await seedLargeLaterCompactions(scope, env.OPENCLAW_STATE_DIR as string);
+
+  const result = await fork({
+    ...params,
+    sessionKey: "agent:main:canonical-message-cut",
+    sessionStoreKey: sessionKey,
+    targetKey: "agent:main:dashboard:message-cut-large-later-fork",
+    entryId: "user-2",
+  });
+  assert(result.status === "created", `fork refused: ${result.status}`);
+  expect(result.entry.compactionQualityDegraded).toBeUndefined();
+});
+
+it("rewinds a long transcript without scanning its navigation", async () => {
+  const { env, scope, params } = await createSession();
+  await seedDegradedCompaction(scope, env.OPENCLAW_STATE_DIR as string);
+  await seedLongOffPathBranch(scope, env.OPENCLAW_STATE_DIR as string);
+  const database = openOpenClawAgentDatabase({ agentId, env });
+  const entry = readEntry(scope);
+  assert(entry);
+
+  const sql = observeHostDataSql();
+  try {
+    const precheck = refuseInPlaceSessionMessageCutInDatabase(database, scope.sessionId, entry, {
+      canonicalSourceKey: sessionKey,
+      sourceKey: sessionKey,
+      targetKey: sessionKey,
+      entryId: "user-2",
+      mode: "rewind",
+      expectedState: sourceExpectedState,
+    });
+    expect(precheck).toBeUndefined();
+    expect(sql.queries.filter((query) => query.includes("identity_count"))).toEqual([]);
+  } finally {
+    sql.restore();
+  }
+
+  const result = await rewind(params);
+  assert(result.status === "created", `rewind refused: ${result.status}`);
+  expect(result.entry.compactionQualityDegraded).toBeUndefined();
+});
+
+it("renders compaction status for the selected history after rewind, switch and fork", async () => {
+  const { env, scope, params } = await createSession();
+  await seedDegradedCompaction(scope, env.OPENCLAW_STATE_DIR as string);
+  expect(statusCompactionLine(readEntry(scope))).toBe("2 · degraded history (details may be lost)");
+
+  const rewound = await rewind(params);
+  assert(rewound.status === "created", `rewind refused: ${rewound.status}`);
+  expect(statusCompactionLine(readEntry(scope))).toBeNull();
+
+  const back = await switchBranch({ agentId, env, sessionKey, leafEntryId: "assistant-3" });
+  assert(back.status === "created", `switch back refused: ${back.status}`);
+  expect(statusCompactionLine(readEntry(scope))).toBe("1 · degraded history (details may be lost)");
+
+  const cleanFork = await fork({
+    ...params,
+    sessionKey: "agent:main:canonical-message-cut",
+    sessionStoreKey: sessionKey,
+    targetKey: "agent:main:dashboard:message-cut-proof-clean-fork",
+    entryId: "user-2",
+  });
+  assert(cleanFork.status === "created", `clean fork refused: ${cleanFork.status}`);
+  expect(statusCompactionLine(readEntry({ ...params, sessionKey: cleanFork.key }))).toBeNull();
+
+  const degradedFork = await fork({
+    ...params,
+    sessionKey: "agent:main:canonical-message-cut",
+    sessionStoreKey: sessionKey,
+    targetKey: "agent:main:dashboard:message-cut-proof-degraded-fork",
+    entryId: "user-3",
+  });
+  assert(degradedFork.status === "created", `degraded fork refused: ${degradedFork.status}`);
+  expect(statusCompactionLine(readEntry({ ...params, sessionKey: degradedFork.key }))).toBe(
+    "0 · degraded history (details may be lost)",
+  );
+});
+
 it.each(["parentless", "side-cursor", "reset-boundary"] as const)(
   "keeps canonical navigation for a %s history",
   async (kind) => {
@@ -404,7 +641,6 @@ it.each(["parentless", "side-cursor", "reset-boundary"] as const)(
     assert(rewound.status === "created", `rewind refused: ${rewound.status}`);
     expect(activeMessageIds(scope)).toEqual(kind === "reset-boundary" ? ["b1"] : ["u1", "a1"]);
     if (kind === "side-cursor") {
-      // Switching back must publish what a full canonical rebuild publishes.
       const switched = await switchBranch({ agentId, env, sessionKey: key, leafEntryId: "a2" });
       assert(switched.status === "created", `switch refused: ${switched.status}`);
       await waitForSessionTranscriptIndexReconcilesInStateDir(stateDir);
@@ -413,13 +649,8 @@ it.each(["parentless", "side-cursor", "reset-boundary"] as const)(
   },
 );
 
-// A rewind repoints incrementally, so oversized history must not send readers
-// through a full rebuild (which failed reads with "rebuilding"); the repoint also
-// refuses by retained bytes, so a large branch never materializes in the worker.
 it("repoints oversized history without hydrating it in one transaction", async () => {
   const { env, scope, params } = await createSession();
-  // An oversized stored user turn: navigation never decodes it; the editor read
-  // refuses it by budget.
   await appendMessage(scope, {
     eventId: "oversized-branch-tip",
     parentId: "off-path-user",
@@ -427,8 +658,6 @@ it("repoints oversized history without hydrating it in one transaction", async (
     now: Date.parse("2026-07-18T02:00:00.000Z"),
   });
 
-  // The append made the oversized row the active leaf; leave it, then select it so
-  // the repoint must plan that branch back onto the active path.
   const select = (leafEntryId: string) => switchBranch({ agentId, env, sessionKey, leafEntryId });
   const stateDir = env.OPENCLAW_STATE_DIR as string;
   expect(await select("assistant-2")).toMatchObject({ status: "created" });
@@ -438,8 +667,6 @@ it("repoints oversized history without hydrating it in one transaction", async (
   expect(readPage(target, { maxMessages: 0, offset: 0 }).totalMessages).toBe(2);
   expect(await select("assistant-2")).toMatchObject({ status: "created" });
   await waitForSessionTranscriptIndexReconcilesInStateDir(stateDir);
-  // A switch needs navigation facts only, so it succeeds over the oversized row,
-  // and only a rewind reads that payload, after validating the selection.
   expect(await select("oversized-branch-tip")).toMatchObject({ status: "created" });
   await waitForSessionTranscriptIndexReconcilesInStateDir(stateDir);
   expect(activeMessageIds(scope)).toEqual(["user-1", "off-path-user", "oversized-branch-tip"]);
@@ -448,13 +675,44 @@ it("repoints oversized history without hydrating it in one transaction", async (
   );
 });
 
-// The lifecycle revision is the fence that retires a live writer holding pre-rewind
-// state: without it an owner-fenced append resurrects the branch the cut left.
+it("switches to history with an oversized compaction whose stored byte count is missing", async () => {
+  const { env, scope } = await createSession();
+  const now = Date.parse("2026-07-18T02:00:00.000Z");
+  await appendEvent(scope, {
+    type: "compaction",
+    id: "oversized-compaction",
+    parentId: "off-path-user",
+    timestamp: new Date(now).toISOString(),
+    summary: "x".repeat(SESSION_MESSAGE_CUT_MAX_BYTES),
+    details: { readFiles: [], modifiedFiles: [], qualityDegraded: true },
+  });
+  await appendMessage(scope, {
+    eventId: "after-oversized-compaction",
+    parentId: "oversized-compaction",
+    message: { role: "assistant", content: "retained answer" },
+    now: now + 1_000,
+  });
+  runOpenClawAgentWriteTransaction(
+    ({ db }) =>
+      db
+        .prepare(
+          "UPDATE transcript_events SET event_utf8_bytes = NULL WHERE session_id = ? AND json_extract(event_json, '$.id') = ?",
+        )
+        .run(scope.sessionId, "oversized-compaction"),
+    toDatabaseOptions(resolveSqliteScope(scope)),
+  );
+  const select = (leafEntryId: string) => switchBranch({ agentId, env, sessionKey, leafEntryId });
+  expect(await select("assistant-2")).toMatchObject({ status: "created" });
+  expect(await select("after-oversized-compaction")).toMatchObject({
+    status: "created",
+    entry: { compactionQualityDegraded: undefined },
+  });
+});
+
 it("fences a live writer that holds the pre-rewind incarnation", async () => {
   const { scope, params } = await createSession();
   const before = readEntry(scope);
   assert(before);
-  // Captured by a live SessionManager before the cut.
   const staleOwner = { lifecycleRevision: before.lifecycleRevision };
   const result = await rewind(params);
   assert(result.status === "created");
@@ -472,7 +730,6 @@ it("fences a live writer that holds the pre-rewind incarnation", async () => {
     ),
   ).rejects.toThrow("session writer claim changed before transcript persistence");
 
-  // The repoint survives and the stale event never reached the transcript.
   expect(activeMessageIds(scope)).toEqual(["user-1", "assistant-1"]);
 });
 
@@ -538,7 +795,6 @@ it("forks an exact active-path prefix without changing the source", async () => 
   expect((result.entry as InternalSessionEntry).lastRunId).toBeUndefined();
   expect(result.entry.cliSessionBindings).toBeUndefined();
   expect(result.entry.previousSessionId).toBeUndefined();
-  // The copied prefix keeps the parent's CLI account record under the child's id.
   expect(readEntry({ ...params, sessionKey: targetKey })?.cliHistoryBoundary).toEqual({
     version: 1,
     sessionId: result.entry.sessionId,
@@ -568,14 +824,12 @@ it("refuses an oversized history row without changing the session or losing the 
     data: "x".repeat(8 * 1024 * 1024),
   });
   const before = readEntry(scope);
-  // Fork is the only cut that still copies history, so the read budget guards it.
   await expect(
     fork({ ...params, targetKey: "agent:main:dashboard:message-cut-oversized" }),
   ).rejects.toBeInstanceOf(SqliteJsonlReadBudgetExceededError);
   expect(readEntry(scope)).toEqual(before);
   await updateEntry(scope, (entry) => ({ ...entry, label: "still writable" }));
   expect(readEntry(scope)?.label).toBe("still writable");
-  // An in-place rewind never reads the oversized row, so no budget applies.
   const rewound = await rewind(params);
   expect(rewound.status).toBe("created");
 });

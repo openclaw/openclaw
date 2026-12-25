@@ -4,9 +4,36 @@ import { asNullableRecord as asRecord } from "@openclaw/normalization-core/recor
 import { collectBaseArrayPaths } from "../../../../src/config/patch-replace-paths.js";
 import { t } from "../../i18n/index.ts";
 import { registerMcpEnglish } from "../../i18n/locales/en-mcp.ts";
+import { configSettingId, isConfigSettingWithin } from "../config-setting-id.ts";
 import type { RuntimeConfigCapability } from "./runtime-config-capability.ts";
 
 registerMcpEnglish();
+
+export function linkedMcpServerName(
+  setting: string | null | undefined,
+  servers: readonly McpServerSummary[] | null,
+): string | undefined {
+  if (
+    !setting ||
+    !servers ||
+    servers.some(({ name }) => setting === `mcp.servers.${name}.enabled`)
+  ) {
+    return undefined;
+  }
+  const current = servers.find(({ name }) =>
+    isConfigSettingWithin(setting, configSettingId(["mcp", "servers", name])),
+  );
+  if (current) {
+    return setting === configSettingId(["mcp", "servers", current.name, "enabled"])
+      ? undefined
+      : current.name;
+  }
+  const former = servers.filter(({ name }) => {
+    const prefix = `mcp.servers.${name}`;
+    return name.includes(".") && (setting === prefix || setting.startsWith(`${prefix}.`));
+  });
+  return former.length === 1 ? former[0]?.name : undefined;
+}
 
 export const MCP_SERVER_NAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
 
@@ -24,7 +51,7 @@ export type McpServerSummary = {
   tls: "verify-off" | "mtls" | null;
 };
 
-export type McpServersPatchBuildResult =
+type McpServersPatchBuildResult =
   | { patch: Record<string, unknown>; replacePaths?: string[] }
   | { error: string };
 
@@ -127,8 +154,6 @@ export function summarizeMcpServers(
     .map<McpServerSummary>(([name, value]) => {
       const server = asRecord(value) ?? {};
       const url = typeof server.url === "string" ? server.url : "";
-      // Command only: stdio args routinely carry tokens, and this projection
-      // is visible to read-only operators.
       const command = typeof server.command === "string" ? server.command : "";
       const oauth = asRecord(server.oauth);
       const transport: McpServerSummary["transport"] = command
@@ -187,7 +212,6 @@ export function buildToggleMcpServerPatch(
   if (!Object.hasOwn(servers, name)) {
     return { error: t("mcpServers.missing", { name }) };
   }
-  // Enabling deletes the key so the config keeps its enabled-by-default shape.
   return { patch: { [name]: { enabled: enabled ? null : false } } };
 }
 
@@ -203,12 +227,6 @@ export function buildRemoveMcpServerPatch(
     : { error: t("mcpServers.missing", { name }) };
 }
 
-/**
- * Apply one mutation to config.mcp.servers through the shared config seam.
- * The builder runs after pending editor writes settle so duplicate/existence
- * decisions use the same snapshot as the patch base hash. config.patch uses
- * RFC 7396 semantics, so return a minimal fragment with explicit deletion nulls.
- */
 export async function patchMcpServers(
   runtimeConfig: RuntimeConfigCapability,
   options: {

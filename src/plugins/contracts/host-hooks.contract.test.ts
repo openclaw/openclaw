@@ -202,7 +202,6 @@ async function seedSession(storePath: string, fields: Partial<SessionEntry> = {}
 }
 
 type HostHookStateFixture = {
-  stateDir: string;
   storePath: string;
   tempConfig: { session: { store: string } } & Record<string, unknown>;
 };
@@ -222,7 +221,7 @@ async function withHostHookState(
   await withEnvAsync({ OPENCLAW_STATE_DIR: stateDir }, async () => {
     await withTempConfig({
       cfg: tempConfig,
-      run: async () => await run({ stateDir, storePath, tempConfig }),
+      run: async () => await run({ storePath, tempConfig }),
     });
   });
 }
@@ -949,6 +948,10 @@ describe("host-hook fixture plugin contract", () => {
         id: "bad-cleanup",
         cleanup: "not-a-function" as never,
       });
+      api.registerRuntimeLifecycle({
+        id: "bad-retirement",
+        retireBuild: "not-a-function" as never,
+      });
       for (const subscription of [
         { id: "events", streams: ["tool"] },
         { id: "events", streams: ["error"] },
@@ -972,6 +975,7 @@ describe("host-hook fixture plugin contract", () => {
       "duplicate-host-hook-fixture",
       "runtime lifecycle already registered: cleanup",
       "runtime lifecycle cleanup must be a function: bad-cleanup",
+      "runtime lifecycle retireBuild must be a function: bad-retirement",
       "agent event subscription already registered: events",
       "agent event subscription registration requires id and handle",
       "agent event subscription streams must be an array of strings: bad-streams",
@@ -1132,25 +1136,25 @@ describe("host-hook fixture plugin contract", () => {
     );
   });
 
-  it("rejects malformed next-turn injection input before persisting records", async () => {
-    for (const invalid of [
-      { placement: "middle_context" as never },
-      { ttlMs: Infinity },
-      { ttlMs: -1 },
-    ]) {
-      await expect(
-        enqueuePluginNextTurnInjection({
-          cfg: {},
-          pluginId: "approval-fixture",
-          injection: { sessionKey: "agent:main:main", text: "invalid", ...invalid },
-        }),
-      ).resolves.toEqual({ enqueued: false, id: "", sessionKey: "agent:main:main" });
-    }
-  });
-
-  it("reports duplicate next-turn injections as not newly enqueued", async () => {
+  it("rejects malformed next-turn injections and deduplicates valid ones", async () => {
     await withHostHookState(async ({ storePath, tempConfig }) => {
       await seedSession(storePath);
+      const before = loadSession(storePath);
+      for (const invalid of [
+        { placement: "middle_context" as never },
+        { ttlMs: Infinity },
+        { ttlMs: -1 },
+      ]) {
+        await expect(
+          enqueuePluginNextTurnInjection({
+            cfg: tempConfig,
+            pluginId: "approval-fixture",
+            injection: { sessionKey: "agent:main:main", text: "invalid", ...invalid },
+          }),
+        ).resolves.toEqual({ enqueued: false, id: "", sessionKey: "agent:main:main" });
+      }
+      expect(loadSession(storePath)).toEqual(before);
+
       const now = Date.now();
 
       const enqueue = (text: string, timestamp: number) =>
@@ -1742,4 +1746,3 @@ describe("host-hook fixture plugin contract", () => {
     expect(listPluginSessionSchedulerJobs("snapshot-fixture")).toStrictEqual([]);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -1,5 +1,3 @@
-// Barnacle owns deterministic GitHub triage and auto-response behavior.
-
 import { createHash } from "node:crypto";
 import { escapeRegExp } from "../lib/regexp.mjs";
 import {
@@ -11,6 +9,7 @@ import {
   ownershipProtection,
   reader,
   securityProtection,
+  snapshotAfterComment,
   snapshotOf,
   trustedBarnacle,
   verifiedComment,
@@ -27,7 +26,7 @@ const activePrLimit = 20;
 const skillCloseLabel = "r: skill";
 
 const thirdPartyExtensionMessage =
-  "Please publish this as a third-party plugin on [ClawHub](https://clawhub.ai) instead of adding it to the core repo. Docs: https://docs.openclaw.ai/plugin and https://docs.openclaw.ai/clawhub";
+  "Please publish this as a third-party plugin on [ClawHub](https://clawhub.ai) instead of adding it to the core repo. Docs: https://docs.openclaw.ai/tools/plugin and https://docs.openclaw.ai/clawhub";
 
 const rules = [
   {
@@ -82,7 +81,6 @@ const rules = [
       "OpenClaw is not affiliated with Moltbook, and issues related to Moltbook should not be submitted here.",
   },
 ];
-// Authentication-only history: never publish this pre-attribution support receipt again.
 const legacySupportRule = {
   label: "r: support",
   message:
@@ -91,8 +89,6 @@ const legacySupportRule = {
 const issueInvalidRule = { stateReason: "not_planned" };
 const issueSpamRule = { stateReason: "not_planned", lock: true, lockReason: "spam" };
 
-// A receipt from a previous close cannot authorize a later reopen episode.
-// Immutable event IDs distinguish transitions even within the same second.
 function responseEpisode(snapshot) {
   const reopens = snapshot.timeline.filter((event) => event.event === "reopened");
   if (
@@ -126,7 +122,6 @@ function verifiedResponseReceipt(snapshot, commentId, body, appId, existing = fa
   );
 }
 
-/** Only the response owner can authenticate its deterministic closure rules. */
 export function hasVerifiedResponseClosure(snapshot, event) {
   const { pr, comments } = snapshot;
   if (
@@ -479,8 +474,6 @@ function isInfraLikeFile(filename) {
 }
 
 function isStandaloneSkillSubmission(files) {
-  // Auto-close only whole submissions; rename sources stop core files from
-  // acquiring the destructive skill label by moving under a new skill root.
   const addedSkillRoots = files
     .filter(
       (file) => file.status === "added" && /^skills\/(?:[^/]+\/)+SKILL\.md$/i.test(file.filename),
@@ -921,7 +914,8 @@ async function applyResponseRule(github, context, issueNumber, rule) {
   const io = reader(github, github, context, 4500);
   const live = await freshTarget(github, context, issueNumber);
   const kind = live.head ? "pull-request" : "issue";
-  const observe = () => snapshotOf(github, github, io, issueNumber, kind, false);
+  const observation = [github, github, io, issueNumber, kind, false];
+  const observe = () => snapshotOf(...observation);
   const before = await observe();
   const protection = (snapshot) =>
     cheapProtection(snapshot.pr) ||
@@ -947,7 +941,7 @@ async function applyResponseRule(github, context, issueNumber, rule) {
   if (!verifiedComment(stored, body, context.barnacleAppId, Boolean(existing))) {
     throw new Error("Barnacle response readback mismatch; closure withheld");
   }
-  const final = await observe();
+  const final = await snapshotAfterComment(stored, ...observation);
   if (
     protection(final) ||
     responseEpisode(final) !== responseEpisode(before) ||
@@ -1097,8 +1091,6 @@ export async function runBarnacleAutoResponse({ github, context, core = console,
             comment.body === body &&
             comment.created_at === comment.updated_at,
         );
-        // Pagination may outlive a new hold or changed target. Re-admit at
-        // publication, including receipt reuse, before this wrapper returns.
         await admit();
         const response = previous
           ? { data: previous }
@@ -1116,8 +1108,6 @@ export async function runBarnacleAutoResponse({ github, context, core = console,
       ...context.payload,
       [context.payload.issue ? "issue" : "pull_request"]: live,
     };
-    // Label-trigger admission uses the live label set. Replayed/removed labels
-    // cannot turn an old event into a new product decision.
     if (
       payload.action === "labeled" &&
       !live.labels.some((label) => (label.name ?? label) === payload.label?.name)

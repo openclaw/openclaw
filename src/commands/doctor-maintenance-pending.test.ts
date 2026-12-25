@@ -48,10 +48,10 @@ function capturePendingTrace() {
     lines.push(String(chunk));
     return true;
   });
-  return () => lines.filter((line) => line.includes("doctor.pending."));
+  return () =>
+    lines.filter((line) => line.includes("doctor.pending.") && line.includes("pending="));
 }
 
-/** Every entry under root with its bytes and modification time. */
 function snapshotTree(root: string): Array<[string, string, bigint]> {
   const entries: Array<[string, string, bigint]> = [];
   const visit = (pathname: string) => {
@@ -165,7 +165,6 @@ describe("state schema check", () => {
   });
 });
 
-/** Bytes, mtime and inode of each SQLite file; the -shm index changes on every read, so only its inode. */
 function snapshotStores(paths: readonly string[]) {
   return paths.flatMap((pathname) =>
     ["", "-wal", "-shm"].map((suffix) => {
@@ -181,7 +180,6 @@ function snapshotStores(paths: readonly string[]) {
   );
 }
 
-/** An idle connection, as the serving Gateway holds, keeps the WAL sidecars in place. */
 function holdOpen(pathname: string) {
   const database = new DatabaseSync(pathname);
   database.prepare("SELECT count(*) FROM sqlite_schema").get();
@@ -196,7 +194,6 @@ describe("database migrations check", () => {
     const agentPath = path.join(env.OPENCLAW_STATE_DIR, "agents/main/agent/openclaw-agent.sqlite");
     fs.mkdirSync(path.dirname(agentPath), { recursive: true });
     {
-      // A store written by a release at agent schema v26.
       using legacy = new DatabaseSync(agentPath);
       legacy.exec(OPENCLAW_AGENT_SCHEMA_V26_SQL);
       legacy.exec("PRAGMA user_version = 26");
@@ -217,7 +214,6 @@ describe("database migrations check", () => {
     const pendingBefore = snapshotStores([statePath, agentPath]);
     await expect(check(preflight)).resolves.toBe("work");
     expect(snapshotStores([statePath, agentPath])).toEqual(pendingBefore);
-    // The step needs the store to itself, as it has once Doctor stops the Gateway.
     gateway.close();
     await withMaintenance(() =>
       prepareDoctorMigrationBackups({
@@ -257,7 +253,6 @@ describe("agent deletion journal check", () => {
       env,
       eventsBySession: {},
     });
-    // A reserved system agent id can never hold deletion authority, so the row is unusable.
     beginAgentDeletionJournal(
       {
         agentId: "openclaw",

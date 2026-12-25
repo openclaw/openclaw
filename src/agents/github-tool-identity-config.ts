@@ -34,7 +34,6 @@ export function resolveGitHubToolIdentity(
   );
 }
 
-/** Secret-free selection inputs for the prompt owner's existing tool-policy epoch. */
 export function readGitHubPublicationToolSelection(config: OpenClawConfig) {
   const role = (identity: GitHubToolIdentityConfig | undefined) =>
     !identity ? "native" : identity.kind === "app-installation" ? "reader" : "writer";
@@ -50,14 +49,12 @@ export function readGitHubPublicationToolSelection(config: OpenClawConfig) {
   };
 }
 
-/** Declaration eligibility, not credential health, caller authority, or repository access. */
 export function readGitHubPublicationConfiguration(
   params: Pick<GitHubIdentityPreparation, "config" | "agentId">,
 ): "configured" | "unconfigured" | "unknown" {
   const selected = resolveGitHubToolIdentity(params);
   const selection = readGitHubPublicationToolSelection(params.config);
   const native = readNativeGitHubConfiguration(selection.host);
-  // App installations support foreground reads, never publication.
   const own =
     selected.source === "system-detected"
       ? native
@@ -68,8 +65,6 @@ export function readGitHubPublicationConfiguration(
     return own;
   }
   const agentRoles = Object.values(selection.agents);
-  // A selected publishing child can use another agent's identity. Configuration alone
-  // cannot rule out that route; preserve its surface without scanning session children.
   if (
     selection.system === "writer" ||
     agentRoles.includes("writer") ||

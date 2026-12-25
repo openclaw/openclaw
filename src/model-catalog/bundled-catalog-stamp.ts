@@ -7,7 +7,6 @@ const BUILD_INFO_CANDIDATES = [
 ] as const;
 const buildStamps = new Map<string, number | undefined>();
 
-/** Keep build metadata tied to the loaded code, including source checkouts without a stamp. */
 export function bundledCatalogGeneratedAt(moduleUrl = import.meta.url): number | undefined {
   if (buildStamps.has(moduleUrl)) {
     return buildStamps.get(moduleUrl);
@@ -15,19 +14,17 @@ export function bundledCatalogGeneratedAt(moduleUrl = import.meta.url): number |
   for (const candidate of BUILD_INFO_CANDIDATES) {
     try {
       const info = JSON.parse(readFileSync(new URL(candidate, moduleUrl), "utf8")) as {
-        builtAt?: unknown;
+        modelCatalogUpdatedAt?: unknown;
       };
-      if (typeof info.builtAt !== "string") {
+      if (typeof info.modelCatalogUpdatedAt !== "string") {
         continue;
       }
-      const generatedAt = Date.parse(info.builtAt);
+      const generatedAt = Date.parse(info.modelCatalogUpdatedAt);
       if (Number.isFinite(generatedAt) && generatedAt > 0) {
         buildStamps.set(moduleUrl, generatedAt);
         return generatedAt;
       }
-    } catch {
-      // Source/dev checkouts intentionally fail closed when no packaged stamp exists.
-    }
+    } catch {}
   }
   buildStamps.set(moduleUrl, undefined);
   return undefined;

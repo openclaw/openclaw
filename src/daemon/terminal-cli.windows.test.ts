@@ -62,8 +62,6 @@ it.skipIf(process.platform !== "win32").each([
     vi.mocked(execFileSync).mockImplementation((file, args, options) => {
       const argv = Array.from(args ?? []);
       const script = argv.at(-1);
-      // Substitute only the registry/message OS boundary. Never touch the real user PATH
-      // or broadcast a fixture environment; execute the production read/merge/write logic.
       if (typeof script !== "string" || !script.includes("CreateSubKey('Environment')")) {
         throw new Error("Unknown registry adapter; refusing non-fixture writes");
       }

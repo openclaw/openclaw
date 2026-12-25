@@ -52,8 +52,6 @@ export async function readCodexAppRuntimeTools(params: {
           const resource =
             typeof hosted?.resource_uri === "string" ? hosted.resource_uri.split("/") : [];
           tools.set(toolName, {
-            // The hosted service binds the action to /<connector>/<link or store>/<action>.
-            // Display names and tool titles are not stable action identifiers.
             actionName:
               resource.length === 4 &&
               resource[0] === "" &&

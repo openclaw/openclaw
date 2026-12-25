@@ -24,7 +24,6 @@ const replacedFiles = new Set([
   "src/skills/loading/plugin-skills.ts",
 ]);
 
-// Keep resolution at the candidate URL: only these source bytes differ between sides.
 export function installBaselineHook(directory, files = replacedFiles) {
   const root = fileURLToPath(new URL("../../", import.meta.url));
   registerHooks({

@@ -116,8 +116,6 @@ async function withHeldCreator(
         if (!url) {
           throw new Error("The creator runtime request was not observed");
         }
-        // Wait for the real module and its admission microtasks before testing
-        // absence of writes; a zero count while loading would prove nothing.
         await page.evaluate(
           `import(${JSON.stringify(url)}).then(() => new Promise(resolve => window.setTimeout(resolve, 0)))`,
         );
@@ -145,8 +143,6 @@ it.skipIf(!chromiumAvailable)(
       expect(imports).toHaveLength(1);
       const card = page.getByRole("region", { name: "Publish Template" });
       expect(await card.count()).toBe(0);
-      // Duplicate admission must also stay closed after create has completed
-      // while the original chat write is still awaiting its acknowledgement.
       await openAction();
       expect(await gateway.getRequests("templates.drafts.create")).toHaveLength(1);
       expect(await gateway.getRequests("chat.send")).toHaveLength(1);
@@ -306,8 +302,6 @@ it.skipIf(!chromiumAvailable).each([
             modelProvider: "demo",
           },
         ],
-        // Synthetic persisted tool result: this exercises the real browser
-        // review owner, not model execution or real registry publication.
         historyMessages: [
           {
             role: "user",
@@ -383,7 +377,6 @@ it.skipIf(!chromiumAvailable).each([
         return { width: rect.width, left: rect.left, right: rect.right };
       });
       if (width === 1440) {
-        // A short description must not shrink the inline host to its content width.
         expect(initialRect.width).toBeCloseTo(600, 0);
       }
       expect(initialRect.left).toBeGreaterThanOrEqual(0);
@@ -488,8 +481,6 @@ it.skipIf(!chromiumAvailable).each([
   },
 );
 
-// Task-only final-effect proof. Ordinary UI CI keeps its focused mock-socket
-// cases; this opt-in owns two real Gateway processes and local inference.
 it.skipIf(!process.env.OPENCLAW_TEMPLATE_CREATOR_AUTHORITY_PROOF)(
   "dispatches an allowed creator once and rejects replaced or revoked authority through real Gateways",
   async () => {
@@ -531,8 +522,6 @@ it.skipIf(!process.env.OPENCLAW_TEMPLATE_CREATOR_AUTHORITY_PROOF)(
           },
         });
         instances.push(instance);
-        // These processes exercise private draft creation, never a real registry
-        // identity. The generic fixture inherits environment keys beyond HOME.
         for (const key of [
           "CLAWHUB_TOKEN",
           "CLAWHUB_AUTH_TOKEN",
@@ -567,8 +556,6 @@ it.skipIf(!process.env.OPENCLAW_TEMPLATE_CREATOR_AUTHORITY_PROOF)(
         const release = Promise.withResolvers<void>();
         const writes: { id: string; method: string }[] = [];
         const replies = new Map<string, { ok: boolean; draftId?: string; status?: string }>();
-        // Read actual native browser frames. Retain no connect/auth frames,
-        // request contents, credentials, device IDs or non-public endpoints.
         page.on("websocket", (socket) => {
           socket.on("framesent", ({ payload }) => {
             const frame = asOptionalRecord(JSON.parse(String(payload)));

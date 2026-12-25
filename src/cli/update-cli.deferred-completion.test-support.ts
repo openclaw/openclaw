@@ -57,7 +57,6 @@ vi.mock("../runtime.js", async (importOriginal) => ({
 vi.mock("../infra/update-runner-git-release.js", () => ({
   updateGitRelease: vi.fn(),
 }));
-// Runtime publication has its own fixture; this suite owns deferred completion and config writes.
 vi.mock("./update-cli/update-command-runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./update-cli/update-command-runtime.js")>()),
   completeSourceUpdateRuntime: sourceRuntimeCompletion,
@@ -162,7 +161,7 @@ export const { resolveGatewayInstallEntrypoint } = await import("../daemon/gatew
 export const { updateFinalizeCommand } = await import("./update-cli/update-command-finalize.js");
 const { updateCommand } = await import("./update-cli/update-command.js");
 const { closeOpenClawStateDatabaseForTest } = await import("../state/openclaw-state-db.js");
-const shared = await import("./update-cli/shared.js");
+const packageJson = await import("../infra/package-json.js");
 const postCorePluginConvergence =
   await import("../commands/doctor/shared/post-core-plugin-convergence.js");
 export const runPostCorePluginConvergenceSpy = vi.spyOn(
@@ -236,11 +235,10 @@ export function installDeferredCompletionFixture() {
     ]) {
       vi.stubEnv(key, undefined);
     }
-    vi.spyOn(shared, "readPackageVersion").mockImplementation(readPackageVersion);
+    vi.spyOn(packageJson, "readPackageVersion").mockImplementation(readPackageVersion);
     readPackageVersion.mockResolvedValue("1.0.0");
     vi.mocked(defaultRuntime.exit).mockImplementation(() => {});
     vi.mocked(readConfigFileSnapshot).mockResolvedValue(baseSnapshot);
-    // Finalization failure observes the fixture's absent Gateway without contacting the host.
     observeUpdateGatewayReadiness.mockImplementation(async ({ gatewayPort, assertCurrent }) => {
       assertCurrent?.();
       return {
@@ -261,7 +259,6 @@ export function installDeferredCompletionFixture() {
     mockNoopPostUpdatePluginConvergence();
     const entrypoint = path.join(process.cwd(), "dist", "index.js");
     pathExists.mockImplementation(async (candidate: string) => candidate === entrypoint);
-    // Child completion may invoke only Doctor and config validation.
     vi.mocked(runExec).mockImplementation(async (file, args) => {
       if (file === process.execPath && (args[1] === "doctor" || args[1] === "config")) {
         return { stdout: "", stderr: "" };

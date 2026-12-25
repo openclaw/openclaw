@@ -1,5 +1,5 @@
-// Respawns the gateway process when no supervisor handles restart.
 import { spawn, type ChildProcess } from "node:child_process";
+import { accessSync, constants } from "node:fs";
 import { isSupported as isSystemdSupported } from "@openclaw/proc-safe/systemd";
 import { resolveOpenClawCliInvocation } from "../../cli-invocation.mjs";
 import { scheduleDetachedLaunchdRestartHandoff } from "../daemon/launchd-restart-handoff.js";
@@ -28,6 +28,10 @@ import {
 } from "./gateway-native-worker-recovery.js";
 import { resolveStateOwnerIdentity } from "./gateway-state-owner-directory.js";
 import { assertPersistedStateDatabaseAccessAllowed } from "./gateway-state-owner-record.js";
+import {
+  EXTERNAL_SUPERVISOR_UPDATE_REQUIRED_REASON,
+  isGatewayExternallySupervised,
+} from "./gateway-supervision.js";
 import { rewritePnpmVersionedOpenClawEntryPath } from "./openclaw-root.js";
 import type { GatewayRestartIntent } from "./restart-lifecycle.types.js";
 import { requestGatewayRestartWithSignalAdmission, triggerOpenClawRestart } from "./restart.js";
@@ -51,8 +55,6 @@ type GatewayRespawnOptions = {
 
 function assertGatewayRespawnOutsideMaintenance(env: NodeJS.ProcessEnv): void {
   const databasePath = resolveOpenClawStateSqlitePath(env);
-  // Reuse Doctor's live state ownership rather than a second maintenance marker.
-  // Even same-process maintenance cannot lend custody to a replacement Gateway.
   assertPersistedStateDatabaseAccessAllowed({
     databasePath,
     ownerPath: resolveStateOwnerIdentity(databasePath).ownerPath,
@@ -71,11 +73,11 @@ export type GatewayRestartDecision =
     };
 
 export function resolveGatewayRestartDecision(): GatewayRestartDecision {
-  if (isTruthyEnvValue(process.env.OPENCLAW_NO_RESPAWN)) {
-    return { mode: "disabled", reason: "no-respawn" };
-  }
   if (process.env.OPENCLAW_LAUNCHER_IPC === "1") {
     return { mode: "supervised", supervisor: "launcher" };
+  }
+  if (isTruthyEnvValue(process.env.OPENCLAW_NO_RESPAWN)) {
+    return { mode: "disabled", reason: "no-respawn" };
   }
   const supervisor = detectGatewayRespawnSupervisor(process.env);
   if (supervisor) {
@@ -90,30 +92,46 @@ export function resolveGatewayRestartDecision(): GatewayRestartDecision {
   return { mode: "disabled", reason: "unmanaged", detail };
 }
 
+export function resolveGatewayUpdateRefusal(): { reason: string; message: string } | undefined {
+  if (isGatewayExternallySupervised()) {
+    return {
+      reason: EXTERNAL_SUPERVISOR_UPDATE_REQUIRED_REASON,
+      message:
+        "Use the external supervisor's update workflow to stop, update, and restart the Gateway.",
+    };
+  }
+  const decision = resolveGatewayRestartDecision();
+  if (decision.mode === "disabled" && decision.reason === "no-respawn") {
+    return {
+      reason: "restart-unavailable",
+      message:
+        "This Gateway cannot restart because OPENCLAW_NO_RESPAWN is enabled. Stop the Gateway, run openclaw update, then start it again. To allow updates from the Gateway, relaunch it without OPENCLAW_NO_RESPAWN.",
+    };
+  }
+  return undefined;
+}
+
 const CHILD_RUNTIME_RESTART_REASON = "gateway.runtime-unavailable";
 const NATIVE_WORKER_RESTART_REASON = "gateway.native-worker-unsettled";
 
-/** Bind automatic recovery to the existing process lifecycle, never a worker pool. */
 export function registerGatewayRuntimeRecovery(params: {
   decision: GatewayRestartDecision;
   ownsProcessLifecycle: boolean;
   isCurrent: () => boolean;
 }): () => void {
   const { decision } = params;
-  // Native target detection can request a Node report, which waits for every worker.
-  // Prepare the service capability before server workers can become stuck in native I/O.
   const serviceCapabilityReady =
     params.ownsProcessLifecycle &&
     decision.mode === "supervised" &&
     decision.supervisor === "systemd"
       ? isSystemdSupported()
       : true;
-  // Read while the original executable still works. Once it fails, only resident facts are usable.
   const previousShutdown =
     params.ownsProcessLifecycle && decision.mode === "supervised"
-      ? Promise.resolve().then(() => readGatewayLastShutdownAsync())
+      ? Promise.resolve().then(() =>
+          readGatewayLastShutdownAsync(undefined, { plannedRestartOnly: true }),
+        )
       : Promise.resolve(undefined);
-  // Retain failure as a refusal, without an unhandled rejection before the first diagnosis.
   const history = previousShutdown.then(
     (shutdown) => ({ shutdown }),
     (error: unknown) => ({ error }),
@@ -153,7 +171,6 @@ export function registerGatewayRuntimeRecovery(params: {
       const { readLoadedLaunchAgentState, readCorrespondingLaunchAgentCommand } =
         await import("../daemon/launchd-runtime.js");
       const loaded = await readLoadedLaunchAgentState(process.env, { timeoutMs: 5_000 });
-      // kickstart reuses the loaded job; a rewritten plist alone cannot prove its successor.
       const command = loaded.launchAgent
         ? await readCorrespondingLaunchAgentCommand(process.env, loaded.launchAgent, 5_000)
         : null;
@@ -181,7 +198,6 @@ export function registerGatewayRuntimeRecovery(params: {
         "the service Node cannot start. Repair the service runtime, then restart the Gateway.",
       );
     }
-    // Do not wait for new admission after another lifecycle request has closed it.
     if (!active || !params.isCurrent()) {
       return reportGatewayRuntimeRecoveryOnly("the Gateway lifecycle is already stopping.");
     }
@@ -241,13 +257,6 @@ export function registerGatewayRuntimeRecovery(params: {
   };
 }
 
-/**
- * Attempt to restart this process with a fresh PID.
- * - supervised environments (launchd/systemd/schtasks): caller should exit and let supervisor restart
- * - OPENCLAW_NO_RESPAWN=1: caller should keep in-process restart behavior (tests/dev)
- * - unmanaged environments: caller should keep in-process restart behavior so
- *   custom supervisors keep tracking the same gateway PID
- */
 export function restartGatewayProcessWithFreshPid(
   opts: GatewayRespawnOptions = {},
 ): GatewayRespawnResult {
@@ -300,13 +309,6 @@ export function restartGatewayProcessWithFreshPid(
   return { mode: "supervised" };
 }
 
-/**
- * Update restarts must replace the OS process so the new code runs from a
- * fresh module graph after package files have changed on disk.
- *
- * The caller resolves supervisor ownership first; this path is only for an
- * unmanaged process whose installed package contents have been replaced.
- */
 export function respawnGatewayProcessForUpdate(
   opts: GatewayRespawnOptions = {},
 ): GatewayUpdateRespawnResult {
@@ -317,21 +319,24 @@ export function respawnGatewayProcessForUpdate(
   try {
     const env = opts.env ? { ...process.env, ...opts.env } : process.env;
     const [entryArg, ...entryArgs] = process.argv.slice(1);
-    const invocation = resolveOpenClawCliInvocation({
-      entryPath: entryArg ? rewritePnpmVersionedOpenClawEntryPath(entryArg) : undefined,
-      args: entryArgs,
-    });
+    const entryPath = entryArg ? rewritePnpmVersionedOpenClawEntryPath(entryArg) : undefined;
+    const invocation = resolveOpenClawCliInvocation({ entryPath, args: entryArgs });
     assertGatewayRespawnOutsideMaintenance(env);
-    // A launcher child has no service marker; its launcher starts the successor after this exit.
     if (decision.mode === "supervised" && decision.supervisor === "launcher") {
       return { mode: "supervised", exitCode: 0 };
+    }
+    if (process.platform !== "win32" && process.execve) {
+      accessSync(invocation.command, constants.X_OK);
+      if (entryPath) {
+        accessSync(entryPath, constants.R_OK);
+      }
+      process.execve(invocation.command, [invocation.command, ...invocation.args], env);
     }
     const child = spawn(invocation.command, invocation.args, {
       env,
       detached: true,
       stdio: "inherit",
     });
-    // Register before unref: late detached-spawn failures must not crash the parent.
     child.on("error", () => {});
     child.unref();
     return { mode: "spawned", pid: child.pid ?? undefined, child };

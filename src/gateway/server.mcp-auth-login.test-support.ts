@@ -7,6 +7,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, beforeAll, beforeEach, expect, vi } from "vitest";
 import type { WebSocket } from "ws";
 import type {
+  HelloOk,
   WizardNextResult,
   WizardStartResult,
 } from "../../packages/gateway-protocol/src/index.js";
@@ -36,7 +37,35 @@ import {
   rpcReq,
 } from "./test-helpers.server.js";
 
-export function installMcpAuthLoginSuite() {
+export const fixtureClientMetadataUrl = "https://clients.example/oauth/clients/openclaw.json";
+
+type OAuthClientFixture = {
+  mode: "dcr" | "cimd" | "both";
+  redirectUris: string[];
+  documentError?: "unavailable" | "malformed";
+  existingRegistration?: string[];
+  registrationId?: string;
+  authorizedRedirect?: string;
+  tokenRedirect?: string | null;
+};
+
+function acceptsClientRedirect(registered: string[], redirect: string): boolean {
+  if (registered.includes(redirect)) {
+    return true;
+  }
+  const url = URL.parse(redirect);
+  if (url?.protocol !== "http:" || !["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)) {
+    return false;
+  }
+  url.port = "";
+  return registered.includes(url.href);
+}
+
+export function installMcpAuthLoginSuite(options?: {
+  token: string;
+  browserOrigin?: string;
+  clientMetadataUrl?: string;
+}) {
   installGatewayTestHooks({ scope: "suite" });
   let gateway: Awaited<ReturnType<typeof createGatewaySuiteHarness>>;
   let gatewayPort: number;
@@ -46,7 +75,8 @@ export function installMcpAuthLoginSuite() {
   let resourceUrl: string;
   let config: McpServerConfig;
   let expectedChallenge: string;
-  let registeredRedirect: string;
+  let registeredRedirects: string[] = [];
+  let clientFixture: OAuthClientFixture | undefined;
   let tokenError: "invalid_client" | false = false;
   let issuerRequired = false;
   const effects: McpAuthEffectEndpoint = { tokenLifetimeSeconds: 3600 };
@@ -86,14 +116,52 @@ export function installMcpAuthLoginSuite() {
       } else if (url.pathname === "/.well-known/oauth-authorization-server") {
         json({
           ...mcpOAuthMetadata(resourceUrl),
+          ...(clientFixture?.mode === "cimd" ? { registration_endpoint: undefined } : {}),
+          ...(clientFixture && clientFixture.mode !== "dcr"
+            ? { client_id_metadata_document_supported: true }
+            : {}),
           authorization_response_iss_parameter_supported: issuerRequired,
         });
-      } else if (url.pathname === "/register") {
+      } else if (clientFixture && url.pathname === new URL(fixtureClientMetadataUrl).pathname) {
+        if (clientFixture.documentError === "unavailable") {
+          response.writeHead(503).end();
+        } else if (clientFixture.documentError === "malformed") {
+          response.end("{invalid");
+        } else {
+          json({ client_id: fixtureClientMetadataUrl, redirect_uris: clientFixture.redirectUris });
+        }
+      } else if (clientFixture && url.pathname === "/authorize") {
+        const clientId = url.searchParams.get("client_id");
+        const redirectUri = url.searchParams.get("redirect_uri");
+        const state = url.searchParams.get("state");
+        const challenge = url.searchParams.get("code_challenge");
+        const isDocumentClient =
+          clientId === fixtureClientMetadataUrl && clientFixture.mode !== "dcr";
+        const registered = isDocumentClient
+          ? redirectUri !== null && acceptsClientRedirect(clientFixture.redirectUris, redirectUri)
+          : clientFixture.mode !== "cimd" &&
+            clientId === (clientFixture.registrationId ?? "fixture-client") &&
+            redirectUri !== null &&
+            registeredRedirects.includes(redirectUri);
+        if (!registered || !redirectUri || !state || !challenge) {
+          json({ error: "invalid_request" }, 400);
+          return;
+        }
+        clientFixture.authorizedRedirect = redirectUri;
+        expectedChallenge = challenge;
+        const location = new URL(redirectUri);
+        location.searchParams.set("state", state);
+        location.searchParams.set("code", "fixture-code");
+        response.writeHead(302, { Location: location.href }).end();
+      } else if (url.pathname === "/register" && clientFixture?.mode !== "cimd") {
         const metadata = JSON.parse(await text(request));
-        registeredRedirect = metadata.redirect_uris[0];
-        json({ ...metadata, client_id: "fixture-client" });
+        registeredRedirects = metadata.redirect_uris;
+        json({ ...metadata, client_id: clientFixture?.registrationId ?? "fixture-client" });
       } else if (url.pathname === "/token") {
         const params = new URLSearchParams(await text(request));
+        if (clientFixture) {
+          clientFixture.tokenRedirect = params.get("redirect_uri");
+        }
         tokenEntered.resolve();
         if (releaseToken) {
           await releaseToken.promise;
@@ -102,7 +170,8 @@ export function installMcpAuthLoginSuite() {
           json({ error: tokenError, error_description: "private exchange detail" }, 400);
         } else if (
           params.get("code") !== "fixture-code" ||
-          params.get("redirect_uri") !== registeredRedirect ||
+          params.get("redirect_uri") !==
+            (clientFixture ? clientFixture.authorizedRedirect : registeredRedirects[0]) ||
           createHash("sha256")
             .update(params.get("code_verifier") ?? "")
             .digest("base64url") !== expectedChallenge
@@ -177,7 +246,6 @@ export function installMcpAuthLoginSuite() {
     );
     vi.spyOn(mcpAuthLogoutHandlers, "mcp.authLogout").mockImplementation(async (request) => {
       logoutRequest = request;
-      // The handler has passed its synchronous checks before the test observes entry.
       const running = logout(request);
       logoutEntered?.resolve();
       await running;
@@ -189,12 +257,22 @@ export function installMcpAuthLoginSuite() {
       throw new Error("Fixture listener unavailable");
     }
     resourceUrl = `http://127.0.0.1:${address.port}/mcp`;
-    config = { url: resourceUrl, transport: "streamable-http", auth: "oauth" };
+    config = {
+      url: resourceUrl,
+      transport: "streamable-http",
+      auth: "oauth",
+      ...(options?.clientMetadataUrl
+        ? { oauth: { clientMetadataUrl: options.clientMetadataUrl } }
+        : {}),
+    };
     gatewayPort = await getFreePort();
-    await configure();
+    await configure(config, options?.browserOrigin);
     gateway = await createGatewaySuiteHarness({
       port: gatewayPort,
-      serverOptions: { bind: "loopback", auth: { mode: "none" } },
+      serverOptions: {
+        bind: "loopback",
+        auth: options ? { mode: "token", token: options.token } : { mode: "none" },
+      },
     });
     await gateway.server.startupSettled;
     owner = await connect(["operator.admin"]);
@@ -262,16 +340,20 @@ export function installMcpAuthLoginSuite() {
     }
     return resolved;
   }
-  async function connect(scopes: string[], origin = `http://127.0.0.1:${gateway.port}`) {
+  async function connect(
+    scopes: string[],
+    origin = `http://127.0.0.1:${gateway.port}`,
+    browser?: { identityPath: string; deviceToken?: string },
+  ) {
     const client = await gateway.openWs({ origin });
-    await connectOk(client, {
+    const hello = (await connectOk(client, {
       scopes,
-      deviceIdentityPath: path.join(
-        resolveStateDir(),
-        `connector-${randomUUID()}`,
-        "client",
-        "credentials.sqlite",
-      ),
+      ...(browser?.deviceToken
+        ? { skipDefaultAuth: true, deviceToken: browser.deviceToken }
+        : options),
+      deviceIdentityPath:
+        browser?.identityPath ??
+        path.join(resolveStateDir(), `connector-${randomUUID()}`, "client", "credentials.sqlite"),
       browserOrigin: origin,
       client: {
         id: GATEWAY_CLIENT_NAMES.CONTROL_UI,
@@ -279,20 +361,23 @@ export function installMcpAuthLoginSuite() {
         platform: "test",
         mode: GATEWAY_CLIENT_MODES.WEBCHAT,
       },
-    });
+    })) as HelloOk;
+    if (browser && !browser.deviceToken) {
+      browser.deviceToken = expectDefined(hello.auth?.deviceToken, "fixture device token");
+    }
     return client;
   }
-  async function startLogin(client = owner) {
+  async function startLogin(client = owner, origin?: { sessionKey: string; agentId: string }) {
     const sessionId = randomUUID();
-    const started = await login(client, sessionId);
+    const started = await login(client, sessionId, origin);
     expect(started, JSON.stringify(started.error)).toMatchObject({
       ok: true,
       payload: { sessionId, done: false, status: "running" },
     });
     return sessionId;
   }
-  async function begin(client = owner) {
-    const sessionId = await startLogin(client);
+  async function openLogin(client = owner, origin?: { sessionKey: string; agentId: string }) {
+    const sessionId = await startLogin(client, origin);
     while (true) {
       const next = await rpcReq<WizardNextResult>(client, "wizard.next", { sessionId });
       expect(next.ok, JSON.stringify(next.error)).toBe(true);
@@ -300,16 +385,21 @@ export function installMcpAuthLoginSuite() {
       expect(result.done, result.error).toBe(false);
       if (result.step?.externalUrl) {
         const authorization = new URL(result.step.externalUrl);
-        expectedChallenge = expectDefined(
-          authorization.searchParams.get("code_challenge"),
-          "PKCE challenge",
-        );
         return {
           sessionId,
+          opened: authorization,
           state: expectDefined(authorization.searchParams.get("state"), "OAuth state"),
         };
       }
     }
+  }
+  async function begin(client = owner, origin?: { sessionKey: string; agentId: string }) {
+    const started = await openLogin(client, origin);
+    expectedChallenge = expectDefined(
+      started.opened.searchParams.get("code_challenge"),
+      "PKCE challenge",
+    );
+    return started;
   }
   const callback = (state: string, query = "code=fixture-code") =>
     fetch(
@@ -348,17 +438,14 @@ export function installMcpAuthLoginSuite() {
     get config() {
       return config;
     },
-    get expectedChallenge() {
-      return expectedChallenge;
-    },
     set expectedChallenge(value: typeof expectedChallenge) {
       expectedChallenge = value;
     },
     get registeredRedirect() {
-      return registeredRedirect;
+      return registeredRedirects[0];
     },
-    set registeredRedirect(value: typeof registeredRedirect) {
-      registeredRedirect = value;
+    get registeredRedirects() {
+      return registeredRedirects;
     },
     get tokenError() {
       return tokenError;
@@ -404,9 +491,6 @@ export function installMcpAuthLoginSuite() {
     },
     get admitted() {
       return admitted;
-    },
-    set admitted(value: typeof admitted) {
-      admitted = value;
     },
     get beforeLogin() {
       return beforeLogin;
@@ -457,6 +541,11 @@ export function installMcpAuthLoginSuite() {
     resolvedTransport,
     connect,
     startLogin,
+    openLogin,
+    useOAuthClient(fixture: OAuthClientFixture) {
+      clientFixture = fixture;
+      registeredRedirects = fixture.existingRegistration ?? [];
+    },
     begin,
     callback,
     terminal,

@@ -16,9 +16,6 @@ function resultRows(payload: unknown, count: number): Record<string, unknown>[] 
 const wrapped = (text: string) => (text ? wrapWebContent(text, "web_search") : "");
 const string = (value: unknown) => (typeof value === "string" ? value : "");
 
-/** Wire codecs shared by native search plugins and credential-scoped routers.
- * Authentication, admission, fetch policy, limits and caching belong to the caller.
- */
 export const nativeWebSearchCodecs = {
   "perplexity.search": {
     method: "POST",
@@ -27,7 +24,6 @@ export const nativeWebSearchCodecs = {
     },
     results(payload: unknown, count: number) {
       const rows = asOptionalObjectRecord(payload)?.results;
-      // Rejected rows consume their original slot; never refill from beyond the cap.
       return (Array.isArray(rows) ? rows.slice(0, count) : []).flatMap((value: unknown) => {
         const entry = asOptionalObjectRecord(value);
         if (typeof entry?.url !== "string") {
@@ -153,6 +149,7 @@ export const nativeWebSearchCodecs = {
           title: wrapWebContent(entry.title, "web_search"),
           url: entry.url,
           snippet: wrapped(string(entry.content)),
+          published: string(entry.publishedDate) || undefined,
           siteName: resolveSiteName(entry.url) || undefined,
           img_src: string(entry.img_src) || undefined,
         }));

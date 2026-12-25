@@ -105,7 +105,9 @@ function stopRelay(params: Parameters<typeof stopRelayRaw>[0]): ReturnType<typeo
 
 async function createRelay(
   params: Omit<RelaySessionParams, "sessionTarget" | "controlSource" | RelayFixtureDefaults> &
-    Partial<Pick<RelaySessionParams, RelayFixtureDefaults>> & { sessionKey?: string },
+    Partial<Pick<RelaySessionParams, RelayFixtureDefaults | "controlSource">> & {
+      sessionKey?: string;
+    },
 ): Promise<ReturnType<typeof createRelayRaw>> {
   const {
     sessionKey,
@@ -129,7 +131,9 @@ async function createRelay(
     providerConfig,
     instructions,
     tools,
-    controlSource: capabilities?.handlesAgentConsult === true ? "delegation" : "transcript",
+    controlSource:
+      params.controlSource ??
+      (capabilities?.handlesAgentConsult === true ? "delegation" : "transcript"),
     capabilities,
     context: request.context,
     cfg,
@@ -181,7 +185,6 @@ async function claimRelayRunForTest(
       }
       await claim.settlement.promise;
     }));
-  // The fixture is the producer: cancellation requests end its work on the next microtask.
   const onAbort = () => {
     void finish();
   };
@@ -413,7 +416,33 @@ describe("talk realtime gateway relay", () => {
     },
   );
 
-  // Regression for #139278: forced consults must not disable interruption.
+  it("keeps transcripts as speech and refuses agent operations for a direct relay", async () => {
+    const captured = captureControlProvider(false, false);
+    const session = await createRelay({
+      context: createRelayContext(),
+      provider: captured.provider,
+      controlSource: "none",
+    });
+    const request = expectDefined(captured.request, "provider request");
+    expect(request.runAgentConsult).toBeUndefined();
+    expect(request.handleDelegationInput).toBeUndefined();
+    request.onTranscript?.("user", "cancel", true);
+    consultCall(request, "unexpected", "unexpected", "Check status");
+    expect(
+      relaySessions.get(session.relaySessionId)?.harness.talk.recentEvents.at(-1),
+    ).toMatchObject({ type: "transcript.done", payload: { text: "cancel" }, brain: "none" });
+    await expect(
+      ensureTalkRealtimeRelayVoiceSession({
+        ...relayTarget(session),
+        sessionKey: "agent:main:main",
+      }),
+    ).rejects.toThrow("agent-backed Talk session");
+    await expect(steerCancel(session)).rejects.toThrow("agent-backed Talk session");
+    expect(() => submitResult(session, "unexpected", {})).toThrow("agent-backed Talk session");
+    expect(captured.bridge.submitToolResult).not.toHaveBeenCalled();
+    expect(captured.bridge.sendUserMessage).not.toHaveBeenCalled();
+  });
+
   it.each([
     { forced: true, interrupt: undefined, expectedInterrupt: true },
     { forced: false, interrupt: undefined, expectedInterrupt: true },
@@ -727,7 +756,6 @@ describe("talk realtime gateway relay", () => {
         envSnapshot.restore();
         await fs.rm(tempDir, { recursive: true, force: true });
       }
-      // Nested relay storage cannot revoke the beforeEach fixture or its worker leases.
       expect(() => outerStateAdmission.assertCurrent()).not.toThrow();
     },
   );
@@ -1009,7 +1037,7 @@ describe("talk realtime gateway relay", () => {
   }
 
   async function createRunRelay(
-    overrides: Partial<RealtimeVoiceBridge> = {},
+    overrides: Partial<RealtimeVoiceBridge>,
     options: Parameters<typeof createAbortableRelayRunFixture>[1] = {},
   ) {
     const bridge = makeRelayTransport(overrides);
@@ -1302,7 +1330,9 @@ describe("talk realtime gateway relay", () => {
     resetContinuity(request);
     resetContinuity(request);
 
-    expect(fixture.abortController.signal.aborted).toBe(true);
+    expect(fixture.abortController.signal.aborted).toBe(false);
+    expect(relay.activeAgentRuns.size).toBe(0);
+    expect(relay.activeAgentToolCalls.size).toBe(0);
     expect(handleBargeIn).not.toHaveBeenCalled();
     expect(bridge.close).not.toHaveBeenCalled();
     expect(submitToolResult).toHaveBeenCalledTimes(1);
@@ -1840,7 +1870,9 @@ describe("talk realtime gateway relay", () => {
   });
 
   it("splits large provider audio into ordered 20 ms relay frames", async () => {
-    const { session, captured, events } = await createEventRelay();
+    const { session, captured, events } = await createEventRelay(
+      makeRelayTransport({ outputAudioTargetMs: 250 }),
+    );
     void transmitAudio(session, Buffer.from("audio").toString("base64"));
     const audio = Buffer.from(Array.from({ length: 960 * 33 + 137 }, (_, i) => i % 251));
     providerEvent(captured.request, "response.created", { responseId: "response-1" });
@@ -1857,6 +1889,7 @@ describe("talk realtime gateway relay", () => {
     expect(Buffer.concat(frames)).toEqual(audio);
     for (const [i, payload] of payloads.entries()) {
       expect(payload).toMatchObject({
+        outputAudioTargetMs: 250,
         itemId: "item-1",
         responseId: "response-1",
         talkEvent: {
@@ -1896,7 +1929,6 @@ describe("talk realtime gateway relay", () => {
       captured.request.onResponseDone?.({ status: "completed", responseId: "response-a" });
       providerEvent(captured.request, "response.done", { responseId: "response-a" });
       expect(relay.harness.talk.activeTurnId).toBeUndefined();
-      // The client still owns buffered audio, regardless of provider completion.
       expect(bridge.acknowledgeMark).not.toHaveBeenCalled();
     }
     if (phase.startsWith("replacement")) {
@@ -1916,6 +1948,11 @@ describe("talk realtime gateway relay", () => {
       resetContinuity(captured.request);
     } else {
       captured.request.onClearAudio("barge-in");
+    }
+    if (resetting && !activeTurnId) {
+      expect(mockEventPayloads(broadcastToConnIds, "clear").at(-1)).toMatchObject({
+        reason: "session.continuity.reset",
+      });
     }
     const expectedClears: Array<{ turnId?: string; type: string; reason: string }> = [];
     if (!resetting || !activeTurnId || (playbackTurnId && playbackTurnId !== activeTurnId)) {
@@ -1972,10 +2009,10 @@ describe("talk realtime gateway relay", () => {
 
   it.each([
     { source: "turn", reason: "barge-in" },
-    { source: "session", reason: "relay-closed" },
+    { source: "session", reason: undefined },
     { source: "abort", reason: "relay-closed" },
     { source: "detach", reason: undefined },
-    { source: "provider", reason: "relay-error" },
+    { source: "provider", reason: undefined },
     { source: "disconnect", reason: undefined },
   ] as const)("settles linked agent runs on $source termination", async ({ source, reason }) => {
     const close = vi.fn();
@@ -2617,18 +2654,12 @@ describe("talk realtime gateway relay", () => {
         ok: true,
         mode: "cancel",
         suppress: expectedSuppress,
-        providerResult: {
-          status: "cancelled",
-          message: "Cancelled the active OpenClaw run.",
-        },
+        providerResult: { status: "cancelled", message: "Cancelled the active OpenClaw run." },
       });
       expect(abortEmbeddedRun).toHaveBeenCalledTimes(1);
       expect(bridge.submitToolResult).toHaveBeenCalledWith(
         "call-1",
-        {
-          status: "cancelled",
-          message: "Cancelled the active OpenClaw run.",
-        },
+        { status: "cancelled", message: "Cancelled the active OpenClaw run." },
         expectedOptions,
       );
       expect(abortController.signal.aborted).toBe(true);
@@ -2872,11 +2903,9 @@ describe("talk realtime gateway relay", () => {
           captured.request?.onClose?.(ending === "provider-error" ? "error" : "completed");
         }
         expect(close).toHaveBeenCalledExactlyOnceWith({
-          disposition: ending === "explicit-abort" || ending === "client-stop" ? "abort" : "detach",
+          disposition: ending === "explicit-abort" ? "abort" : "detach",
         });
-        expect(abortController.signal.aborted).toBe(
-          ending === "explicit-abort" || ending === "client-stop",
-        );
+        expect(abortController.signal.aborted).toBe(ending === "explicit-abort");
         expect(relaySessions.has(session.relaySessionId)).toBe(false);
         expect(() =>
           resolveTalkVoiceSession({
@@ -2899,7 +2928,8 @@ describe("talk realtime gateway relay", () => {
   it.each([
     {
       name: "expires",
-      aborts: true,
+      aborts: false,
+      removes: true,
       close: (session: { relaySessionId: string }) => {
         const relay = relaySessions.get(session.relaySessionId);
         if (!relay) {
@@ -2912,6 +2942,7 @@ describe("talk realtime gateway relay", () => {
     {
       name: "fails connection ownership",
       aborts: false,
+      removes: false,
       close: (session: { relaySessionId: string }) => {
         void sendRelayAudio({
           ...relayTarget(session, "conn-other"),
@@ -2921,19 +2952,16 @@ describe("talk realtime gateway relay", () => {
     },
   ])(
     "settles relay control without crossing ownership when the relay $name",
-    async ({ close, aborts }) => {
+    async ({ close, aborts, removes }) => {
       const fixture = await createAbortableRelayRunFixture();
 
       expect(() => close(fixture.session)).toThrow("Unknown realtime relay session");
 
       expect(fixture.abortController.signal.aborted).toBe(aborts);
-      if (aborts) {
-        expectChatAbortPayload(fixture.broadcast, "relay-closed");
-        expectNodeAbortPayload(fixture.nodeSendToSession);
-      } else {
-        expect(fixture.broadcast).not.toHaveBeenCalled();
-        expect(fixture.nodeSendToSession).not.toHaveBeenCalled();
-        expect(relaySessions.has(fixture.session.relaySessionId)).toBe(true);
+      expect(fixture.broadcast).not.toHaveBeenCalled();
+      expect(fixture.nodeSendToSession).not.toHaveBeenCalled();
+      expect(relaySessions.has(fixture.session.relaySessionId)).toBe(!removes);
+      if (!removes) {
         expect(() => transmitAudio(fixture.session, "AQI=")).not.toThrow();
         expect(fixture.abortController.signal.aborted).toBe(false);
       }
@@ -3007,4 +3035,3 @@ describe("talk realtime gateway relay", () => {
     expect(terminalTypes).toEqual(["error", "close"]);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

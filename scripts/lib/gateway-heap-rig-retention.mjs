@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 
-/** Private IPC to the synthetic Gateway; never attaches to an operator process. */
 export async function captureHeapRigRetention(child, action, mode, snapshotPath) {
   const id = randomUUID();
   const reply = Promise.withResolvers();

@@ -184,7 +184,6 @@ describe.each([false, true])("durable Discord transport webhook=%s", (webhook) =
       const content = chunk.split("\n").slice(1, -1).join("\n");
       expect(body.slice(offset, offset + content.length)).toBe(content);
       offset += content.length;
-      // A character boundary can split inside a source line; only consume an original newline.
       if (body[offset] === "\n") {
         offset += 1;
       }

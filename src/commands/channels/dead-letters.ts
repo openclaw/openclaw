@@ -19,7 +19,6 @@ function resolveScope(options: ChannelsDeadLettersOptions) {
   if (!channelId) {
     throwExpectedCliError("--channel is required.");
   }
-  // Only omission selects the default queue; an explicit blank selector must not change scope.
   const accountId = options.account?.trim() ?? "default";
   if (!accountId) {
     throwExpectedCliError("--account must not be blank");
@@ -58,7 +57,6 @@ export async function channelsDeadLettersListCommand(
   }
 }
 
-/** Atomically return one retained ingress failure to its channel/account queue. */
 export async function channelsDeadLettersResubmitCommand(
   eventId: string,
   options: ChannelsDeadLettersOptions,

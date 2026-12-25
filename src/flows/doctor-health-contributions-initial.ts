@@ -2,6 +2,7 @@ import { note } from "../../packages/terminal-core/src/note.js";
 import { noteBackupDoctorHint } from "../commands/backup-health.js";
 import { resolveUpdateRehearsalRoot } from "../infra/update-rehearsal-paths.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
+import { agentConfiguredPathsCheck } from "./doctor-agent-configured-paths-check.js";
 import {
   checkGatewayAuthRepairPending,
   runGatewayAuthHealth,
@@ -48,9 +49,7 @@ import {
 } from "./doctor-health-contribution.js";
 import { memberRolesCheck, runMemberRolesHealth } from "./doctor-member-roles.js";
 import { appContainerSpawnCheck, nativeStatusCheck } from "./doctor-native-status-check.js";
-import { openClawIdAccessCheck, runOpenClawIdAccessHealth } from "./doctor-openclaw-id-access.js";
 
-/** Under Gateway maintenance, Doctor removes abandoned runtimes before it stops the Gateway. */
 function retainedUpdateRuntimesCleanedBeforeStop(ctx: DoctorHealthFlowContext): boolean {
   return ctx.gatewayMaintenanceActive === true && ctx.prompter.shouldRepair;
 }
@@ -93,6 +92,7 @@ export function resolveInitialDoctorHealthContributions(params: {
     }),
     createDoctorHealthContribution("doctor:node-runtime", "Node runtime", {
       pending: "diagnostic-only",
+      placement: "after-restart",
       healthCheckIds: ["core/doctor/node-runtime"],
       async run(ctx) {
         const { runCoreHealthFindingNote } = await import("./doctor-health-contribution-core.js");
@@ -101,6 +101,7 @@ export function resolveInitialDoctorHealthContributions(params: {
     }),
     createDoctorHealthContribution("doctor:runtime-capabilities", "Runtime capabilities", {
       pending: "diagnostic-only",
+      placement: "after-restart",
       healthCheckIds: ["core/doctor/runtime-capabilities"],
       async run() {
         const { collectRuntimeCapabilities, formatRuntimeCapabilities } =
@@ -113,11 +114,13 @@ export function resolveInitialDoctorHealthContributions(params: {
     }),
     createDoctorHealthContribution("doctor:gateway-config", "Gateway config", {
       pending: "diagnostic-only",
+      placement: "after-restart",
       healthCheckIds: ["core/doctor/gateway-config"],
       run: params.runGatewayConfigHealth,
     }),
     createDoctorHealthContribution("doctor:database-engine", "Database engines", {
       pending: "diagnostic-only",
+      placement: "after-restart",
       updateWork: { kind: "inspection", scope: "agent" },
       healthChecks: {
         description: "Selected database engines, physical store health, and recovery guidance.",
@@ -158,6 +161,7 @@ export function resolveInitialDoctorHealthContributions(params: {
     }),
     createDoctorHealthContribution("doctor:claude-cli", "Claude CLI", {
       pending: "diagnostic-only",
+      placement: "after-restart",
       updateWork: { kind: "inspection", scope: "agent" },
       healthCheckIds: ["core/doctor/claude-cli"],
       run: runClaudeCliHealth,
@@ -181,7 +185,6 @@ export function resolveInitialDoctorHealthContributions(params: {
             const { collectNodeHostingPreconditionFindings } =
               await import("../commands/doctor-node-hosting-preconditions.js");
             const findings = await collectNodeHostingPreconditionFindings(ctx.cfg);
-            // The rehearsal's loopback listener does not describe the serving Gateway's ingress.
             return resolveUpdateRehearsalRoot(ctx.env ?? process.env)
               ? findings.filter((finding) => finding.requirement !== "node-onboarding-url")
               : findings;
@@ -191,6 +194,7 @@ export function resolveInitialDoctorHealthContributions(params: {
     ),
     createDoctorHealthContribution("doctor:command-owner", "Command owner", {
       pending: "diagnostic-only",
+      placement: "after-restart",
       updateWork: { kind: "inspection", scope: "run" },
       healthCheckIds: ["core/doctor/command-owner"],
       run: runCommandOwnerHealth,
@@ -265,8 +269,7 @@ export function resolveInitialDoctorHealthContributions(params: {
       "Legacy plugin dependencies",
       {
         pending: "diagnostic-only",
-        // Stable v2026.8.1 exposed this --only selector. Retain its public identity,
-        // not the unsupported shared-root scan or its destructive repair advice.
+        placement: "after-restart",
 
         healthChecks: {
           description: "Deprecated shared plugin dependency cleanup check.",
@@ -290,6 +293,7 @@ export function resolveInitialDoctorHealthContributions(params: {
       "Stale plugin runtime symlinks",
       {
         pending: "diagnostic-only",
+        placement: "after-restart",
         healthChecks: {
           description: "Stale plugin-runtime symlinks are represented as findings.",
           defaultEnabled: false,
@@ -390,7 +394,6 @@ export function resolveInitialDoctorHealthContributions(params: {
     ),
     createDoctorHealthContribution("doctor:retained-update-runtimes", "Updater runtimes", {
       updateWork: { kind: "startup" },
-      // Without repair the pass only reports.
       pending: (ctx) =>
         retainedUpdateRuntimesCleanedBeforeStop(ctx) || !ctx.prompter.shouldRepair
           ? "none"
@@ -424,17 +427,22 @@ export function resolveInitialDoctorHealthContributions(params: {
     ),
     createDoctorHealthContribution("doctor:ui-protocol-freshness", "UI protocol freshness", {
       pending: "diagnostic-only",
+      placement: "after-restart",
       healthCheckIds: ["core/doctor/ui-protocol-freshness"],
       run: async () => {},
     }),
     createDoctorHealthContribution("doctor:stale-runtime-build", "Stale runtime build", {
       healthCheckIds: ["core/doctor/stale-runtime-build"],
-      // healthCheckIds only claims the check for structured selection, which runs
-      // under --lint/--fix; a plain `openclaw doctor` needs this runner to report.
       ...coreHealthContribution("core/doctor/stale-runtime-build"),
+    }),
+    createDoctorHealthContribution("doctor:agent-configured-paths", "Agent configured paths", {
+      pending: "diagnostic-only",
+      placement: "after-restart",
+      healthChecks: agentConfiguredPathsCheck,
     }),
     createDoctorHealthContribution("doctor:disk-space", "Disk space", {
       pending: "diagnostic-only",
+      placement: "after-restart",
       healthChecks: {
         description: "Low disk space around the OpenClaw state directory is a finding.",
         defaultEnabled: false,
@@ -470,8 +478,32 @@ export function resolveInitialDoctorHealthContributions(params: {
         await noteProjectCloneShape(ctx.cfg, { repair: ctx.options.repair, env: ctx.env });
       },
     }),
+    createDoctorHealthContribution(
+      "doctor:session-maintenance-limits",
+      "Session maintenance limits",
+      {
+        pending: "diagnostic-only",
+        placement: "after-restart",
+        updateWork: { kind: "standalone" },
+        healthChecks: {
+          description: "Report warn-mode SQLite session stores above their configured limits.",
+          async detect(ctx) {
+            const { readSessionMaintenanceWarnings } =
+              await import("../config/sessions/session-maintenance-warnings.js");
+            const warnings = await readSessionMaintenanceWarnings(ctx.cfg);
+            return (warnings ?? []).map((message) => ({
+              checkId: "core/doctor/session-maintenance-limits",
+              severity: "warning" as const,
+              message,
+              path: "session.maintenance",
+            }));
+          },
+        },
+      },
+    ),
     createDoctorHealthContribution("doctor:db-bloat", "SQLite database size", {
       pending: "diagnostic-only",
+      placement: "after-restart",
       updateWork: { kind: "standalone" },
       async run() {
         const { noteSqliteDatabaseBloat } = await import("../commands/doctor-db-bloat.js");
@@ -483,6 +515,7 @@ export function resolveInitialDoctorHealthContributions(params: {
       "Channel ingress dead letters",
       {
         pending: "diagnostic-only",
+        placement: "after-restart",
         updateWork: { kind: "inspection", scope: "run" },
         async run() {
           const { noteChannelIngressDeadLetters } =
@@ -555,6 +588,7 @@ export function resolveInitialDoctorHealthContributions(params: {
     }),
     createDoctorHealthContribution("doctor:session-snapshots", "Session snapshots", {
       pending: "diagnostic-only",
+      placement: "after-restart",
       updateWork: { kind: "inspection", scope: "agent" },
       healthChecks: {
         description:
@@ -604,11 +638,7 @@ export function resolveInitialDoctorHealthContributions(params: {
       },
     }),
     createDoctorHealthContribution("doctor:legacy-cron", "Legacy cron", {
-      healthCheckIds: [
-        "core/doctor/legacy-whatsapp-crontab",
-        "core/doctor/legacy-cron-store",
-        "core/doctor/cron-inference-accounts",
-      ],
+      healthCheckIds: ["core/doctor/legacy-whatsapp-crontab", "core/doctor/legacy-cron-store"],
       run: runLegacyCronHealth,
     }),
     createDoctorHealthContribution("doctor:sandbox", "Sandbox", {
@@ -636,11 +666,9 @@ export function resolveInitialDoctorHealthContributions(params: {
           }, "legacy doctor sandbox contribution owns registry migration"),
         },
         memberRolesCheck,
-        openClawIdAccessCheck,
       ],
       pending: checkSandboxContributionPending,
       async run(ctx) {
-        await runOpenClawIdAccessHealth(ctx);
         await runMemberRolesHealth(ctx);
         const {
           maybeRepairSandboxImages,
@@ -663,13 +691,15 @@ export function resolveInitialDoctorHealthContributions(params: {
     }),
     createDoctorHealthContribution("doctor:codex-bwrap", "Codex bwrap sandbox", {
       pending: "diagnostic-only",
+      placement: "after-restart",
       updateWork: { kind: "standalone" },
       async run(ctx) {
         const { noteCodexBwrapNamespaceWarnings } = await import("../commands/doctor-sandbox.js");
-        await noteCodexBwrapNamespaceWarnings(ctx.cfg, {
-          env: ctx.env,
-          cwd: resolveDoctorWorkspaceDir(ctx.cfg, ctx.env),
-        });
+        await noteCodexBwrapNamespaceWarnings(
+          ctx.cfg,
+          { env: ctx.env, cwd: resolveDoctorWorkspaceDir(ctx.cfg, ctx.env) },
+          ctx.prompter,
+        );
       },
     }),
   ];

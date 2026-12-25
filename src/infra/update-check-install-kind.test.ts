@@ -5,6 +5,7 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as processExec from "../process/exec.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { restoreMocksAndTimers } from "../test-utils/mock-cleanup.js";
 import {
   checkUpdateStatus as checkStatus,
   resolveUpdateInstallIdentity as resolveIdentity,
@@ -22,10 +23,7 @@ async function git(...args: string[]) {
   return result;
 }
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.useRealTimers();
-});
+afterEach(restoreMocksAndTimers);
 
 it.each([
   { scope: "kind", timeoutMs: undefined, discoveryMs: 5_000 },

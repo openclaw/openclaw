@@ -96,8 +96,6 @@ async function leaveMeetingInPage(params: {
   };
 }
 
-// Leaving acts on the persisted tab identity. Reused tabs remain user-owned;
-// plugin-opened tabs close only after the adapter's page-level leave attempt.
 export async function leaveMeetingWithBrowser<
   Session,
   Mode extends string,
@@ -183,8 +181,6 @@ export async function leaveMeetingWithBrowser<
         note: `${params.adapter.browserLabel} tab moved away from this session; left its current page untouched.`,
       };
     }
-    // A verified Leave click happened under this target lock. A later document
-    // can lose its page marker without transferring ownership.
     if (leaveResult.sessionMatched === false && leaveResult.ownershipRetained !== true) {
       if (leaveResult.sessionConflict !== true) {
         return {
