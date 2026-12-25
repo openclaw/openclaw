@@ -10,6 +10,7 @@ import {
   buildForkedChildTranscriptEvents,
   estimateParentForkPromptTokens,
   planParentForkDecision,
+  readForkContextEvents,
   resolveParentForkSourceTranscript,
   resolveParentForkLimitDecision,
   type ParentForkSourceTranscript,
@@ -38,7 +39,10 @@ import { normalizeStoreSessionKey } from "./store-entry.js";
 import type { SessionEntry } from "./types.js";
 
 export async function prepareSessionForkTranscript(
-  input: ForkSessionFromParentTranscriptParams & { sessionActor?: SessionActorStorageBinding },
+  input: ForkSessionFromParentTranscriptParams & {
+    sessionActor?: SessionActorStorageBinding;
+    contextOnly?: boolean;
+  },
 ): Promise<
   | { status: "missing-parent" }
   | { status: "failed" }
@@ -99,17 +103,22 @@ export async function prepareSessionForkTranscript(
       });
     }
     const hydration = withSessionTranscriptHydrationCaller("parent-fork", () =>
-      prepareSessionTranscriptHydration(sourceScope),
+      prepareSessionTranscriptHydration(
+        sourceScope,
+        params.contextOnly
+          ? { compaction: true, forkFrom: params.forkFrom ?? "current" }
+          : undefined,
+      ),
     );
     const { readRestoredSessionTranscript } = await import("./session-cold-storage-read.js");
     const snapshot = await readRestoredSessionTranscript(sourceScope, hydration.read, {
       assertCurrent: params.commitGuard,
     });
     hydration.assertCurrent();
-    if (snapshot.kind !== "full") {
-      throw new Error("Parent fork requires its complete transcript snapshot");
-    }
-    source = resolveParentForkSourceTranscript(snapshot.snapshot.events, params.forkFrom);
+    source =
+      snapshot.kind === "bounded"
+        ? resolveParentForkSourceTranscript(readForkContextEvents(snapshot.snapshot))
+        : resolveParentForkSourceTranscript(snapshot.snapshot.events, params.forkFrom);
   }
   params.commitGuard?.();
   if (!source) {

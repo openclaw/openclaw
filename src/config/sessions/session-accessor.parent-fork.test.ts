@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { AssistantMessage } from "openclaw/plugin-sdk/llm";
 import { afterAll, afterEach, assert, expect, it, vi } from "vitest";
+import { buildSessionContext } from "../../../packages/agent-core/src/harness/session/session.js";
 import { testing as cliBackendsTesting } from "../../agents/cli-backends.test-support.js";
 import { sanitizeToolUseResultPairingForModel } from "../../agents/session-transcript-repair.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
@@ -18,10 +19,14 @@ import {
   replaceSessionEntrySync,
 } from "./session-accessor.js";
 import { withoutHostSql } from "./session-accessor.observation.test-support.js";
-import { forkSessionEntryFromParentTargetWithPatch as forkWithPatch } from "./session-accessor.sqlite-parent-session.js";
+import {
+  forkSessionEntryFromParentTargetWithPatch as forkWithPatch,
+  prepareSessionForkTranscript,
+} from "./session-accessor.sqlite-parent-session.js";
 import { resolveSqliteStoreScope, toDatabaseOptions } from "./session-accessor.sqlite-scope.js";
 import { withTranscriptWriteSequence } from "./session-accessor.sqlite-transcript-write.js";
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
+import { isIndexedSessionEntry } from "./session-entry-codec.js";
 import * as storeTargetRuntime from "./session-store-target-runtime.js";
 import { messageEvent as createMessageEvent } from "./transcript-message.test-support.js";
 import { SESSION_TOTAL_TOKENS_VERSION } from "./types.js";
@@ -593,3 +598,124 @@ it.each(["linear", "side", "root"] as const)(
     expect(await loadTranscriptEvents(parentTarget)).toEqual(before);
   },
 );
+
+const turn = (id: string, stopReason: "stop" | "toolUse" = "stop") => [
+  messageEvent(`${id}-user`, undefined, "user", `${id} question`),
+  event("message", `${id}-reply`, {
+    message: {
+      role: "assistant",
+      provider: "openai",
+      model: "gpt-test",
+      stopReason,
+      content:
+        stopReason === "stop"
+          ? [{ type: "text", text: `${id} answer` }]
+          : [{ type: "toolCall", id: `${id}-call`, name: "read", arguments: {} }],
+    },
+  }),
+];
+const compaction = (id: string, firstKeptEntryId: string) =>
+  event("compaction", id, { summary: `${id} summary`, firstKeptEntryId, tokensBefore: 100 });
+const custom = (id: string, customType: string, data: Record<string, unknown>) =>
+  event("custom", id, { customType, data });
+const frozen = { prunedToolResults: [{ key: "result", mode: "soft" }] };
+const beforeWindow = [
+  event("model_change", "model", { provider: "openai", modelId: "gpt-test" }),
+  event("thinking_level_change", "thinking", { thinkingLevel: "high" }),
+  custom("saved", "openclaw.code-mode-store", { set: {}, delete: [], networkContent: {} }),
+  custom("pruned", "openclaw.cache-ttl", frozen),
+  ...turn("retired"),
+];
+const carried = ["model", "thinking", "saved"];
+
+it.each<{
+  name: string;
+  forkFrom?: "last-completed";
+  unindexed?: boolean;
+  events: Record<string, unknown>[];
+  copied: string[];
+}>([
+  {
+    name: "the latest compaction",
+    events: [...turn("kept"), compaction("cut", "kept-user"), ...turn("later")],
+    copied: ["pruned", "kept-user", "kept-reply", "cut", "later-user", "later-reply"],
+  },
+  {
+    name: "the latest compaction of an upgraded chat with unindexed rows",
+    unindexed: true,
+    events: [...turn("kept"), compaction("cut", "kept-user"), ...turn("later")],
+    copied: ["pruned", "kept-user", "kept-reply", "cut", "later-user", "later-reply"],
+  },
+  {
+    name: "a reset that keeps recent messages",
+    events: [
+      custom("unselected", "example.note", {}),
+      ...turn("kept"),
+      event("reset", "cut", { reason: "reset", firstKeptEntryId: "unselected" }),
+      ...turn("later"),
+    ],
+    copied: ["pruned", "kept-user", "kept-reply", "cut", "later-user", "later-reply"],
+  },
+  {
+    name: "the last completed reply when the active turn has compacted",
+    forkFrom: "last-completed",
+    events: [
+      ...turn("kept"),
+      compaction("cut", "kept-user"),
+      ...turn("later"),
+      ...turn("active", "toolUse"),
+      compaction("busy-cut", "active-user"),
+      messageEvent("active-tail", undefined, "user", "steer"),
+    ],
+    copied: ["pruned", "kept-user", "kept-reply", "cut", "later-user", "later-reply"],
+  },
+  {
+    name: "a reset with nothing after it",
+    events: [event("reset", "cut", { reason: "reset" })],
+    copied: ["cut"],
+  },
+  {
+    name: "a compaction that keeps no messages",
+    forkFrom: "last-completed",
+    events: [compaction("cut", "cut"), ...turn("active", "toolUse")],
+    copied: ["pruned", "cut"],
+  },
+])("copies only the model context for $name", async ({ forkFrom, unindexed, events, copied }) => {
+  const { root, storePath } = await createStore();
+  const sessionId = "parent-context";
+  const parent: Record<string, unknown>[] = [header(sessionId, root)];
+  let parentId: unknown = null;
+  for (const entry of [...beforeWindow, ...events]) {
+    parent.push({ timestamp: "2026-06-15T00:00:01.000Z", ...entry, parentId });
+    parentId = entry.id;
+  }
+  await seedParentTranscript(storePath, sessionId, parent);
+  if (unindexed) {
+    openOpenClawAgentDatabase(toDatabaseOptions(resolveSqliteStoreScope(storePath)))
+      .db.prepare("DELETE FROM transcript_event_identities WHERE session_id = ? AND seq <= ?")
+      .run(sessionId, beforeWindow.length);
+  }
+  const prepare = async (contextOnly: boolean) => {
+    const fork = await prepareSessionForkTranscript({
+      agentId: "main",
+      parentEntry: { sessionId, updatedAt: 1 },
+      parentSessionKey: "agent:main:main",
+      sessionKey: "agent:main:child",
+      storePath,
+      contextOnly,
+      ...(forkFrom ? { forkFrom } : {}),
+    });
+    assert(fork.status === "prepared");
+    return {
+      header: fork.events[0],
+      ids: fork.events.slice(1).map((entry) => (entry as { id: string }).id),
+      context: buildSessionContext(fork.events.filter(isIndexedSessionEntry)),
+    };
+  };
+  const side = await prepare(true);
+  const full = await prepare(false);
+  expect(side.ids).toEqual([...carried, ...copied]);
+  expect(side.header).toMatchObject({ inheritedThrough: [copied.at(-1)] });
+  expect(full.ids).toEqual(expect.arrayContaining(["retired-user", "retired-reply"]));
+  expect(side.context).toEqual(full.context);
+});

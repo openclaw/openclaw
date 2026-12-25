@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
-  isPendingBackgroundResultMessage,
   projectPlacedBackgroundResultMessage,
   readBackgroundResultPlacement,
 } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
@@ -12,15 +11,16 @@ import {
 } from "../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import { derivePromptTokens, normalizeUsage } from "../../agents/usage.js";
 import { projectModelContextMessages } from "../../shared/model-context-message.js";
-import { OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER } from "../../shared/transcript-only-openclaw-assistant.js";
 import type {
   SessionParentForkDecision,
   ForkSessionFromParentTranscriptParams,
+  SessionTranscriptBoundedActiveContext,
   TranscriptEvent,
 } from "./session-accessor.sqlite-contract.js";
 import { findSessionTranscriptHeader, isIndexedSessionEntry } from "./session-entry-codec.js";
 import { normalizeSessionContextEntryBoundaries } from "./session-entry-navigation.js";
 import { isRetiredCompactionReplay } from "./session-model-context-entry.js";
+import { findLastCompletedForkIndex } from "./session-parent-fork-completion.js";
 import { createSessionTranscriptHeader } from "./transcript-header.js";
 import {
   isSessionTranscriptLeafControl,
@@ -328,47 +328,58 @@ export function resolveParentForkSourceTranscript(
   };
 }
 
-function findLastCompletedForkIndex(entries: readonly TranscriptEvent[]): number {
-  let index = entries.findLastIndex((entry) => {
-    if (!isRecord(entry)) {
-      return false;
+export function readForkContextEvents(
+  snapshot: SessionTranscriptBoundedActiveContext,
+): TranscriptEvent[] {
+  const prefixes = new Map(
+    snapshot.cacheTtlProjectionPrefixes?.flatMap(({ anchorIds, entries }) =>
+      anchorIds.map((id) => [id, entries.filter((entry) => entry.type !== "reset")] as const),
+    ),
+  );
+  const ids = new Set(
+    snapshot.events.flatMap((event) =>
+      isRecord(event) && typeof event.id === "string" ? [event.id] : [],
+    ),
+  );
+  const linked: TranscriptEvent[] = [];
+  let parentId: string | null = null;
+  for (const event of snapshot.events) {
+    if (!isRecord(event) || event.type === "session" || typeof event.id !== "string") {
+      linked.push(event);
+      continue;
     }
-    if (entry.type === "reset" || readBackgroundResultPlacement(entry)) {
-      return true;
+    for (const entry of prefixes.get(event.id) ?? []) {
+      linked.push({ ...entry, parentId });
+      parentId = typeof entry.id === "string" ? entry.id : parentId;
     }
-    const message = isRecord(entry.message) ? entry.message : undefined;
-    return (
-      message?.role === "assistant" &&
-      message.provider !== OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER &&
-      !isPendingBackgroundResultMessage(message) &&
-      message.stopReason !== "toolUse"
-    );
-  });
-  for (let i = index + 1; index >= 0 && i < entries.length; i++) {
-    const entry = entries[i];
-    if (!isIndexedSessionEntry(entry)) {
-      break;
-    }
-    if (entry.type === "compaction") {
-      index = i;
-    } else if (
-      entry.type !== "thinking_level_change" &&
-      entry.type !== "model_change" &&
-      !(entry.type === "custom" && entry.customType === "model-snapshot")
+    const child: Record<string, unknown> = { ...event, parentId };
+    parentId = event.id;
+    if (
+      (event.type === "compaction" || event.type === "reset") &&
+      typeof event.firstKeptEntryId === "string" &&
+      !ids.has(event.firstKeptEntryId)
     ) {
-      break;
+      const range = snapshot.firstKeptRanges.get(event.id);
+      const firstKept =
+        range &&
+        snapshot.events.slice(range.startIndex, range.endIndex).find(isIndexedSessionEntry);
+      child.firstKeptEntryId = firstKept?.id ?? event.id;
     }
+    linked.push(child);
   }
-  return index;
+  return linked;
 }
 
 function hasForkHistory(entries: readonly TranscriptEvent[], mode: "current" | "last-completed") {
   return entries.some(
     (entry) =>
       isRecord(entry) &&
-      entry.type === "message" &&
-      isRecord(entry.message) &&
-      (entry.message.role === "assistant" || (mode === "current" && entry.message.role === "user")),
+      (entry.type === "compaction" ||
+        (mode === "current" && entry.type === "reset") ||
+        (entry.type === "message" &&
+          isRecord(entry.message) &&
+          (entry.message.role === "assistant" ||
+            (mode === "current" && entry.message.role === "user")))),
   );
 }
 

@@ -96,10 +96,11 @@ export type SessionForkAdmission =
   | { enforceTokenLimit: true; maxTokens?: number };
 
 export async function prepareSessionForkFromParent(
-  params: ForkSessionFromParentParams & SessionForkAdmission,
+  params: ForkSessionFromParentParams & SessionForkAdmission & { contextOnly?: boolean },
 ) {
   return await prepareSessionForkTranscript({
     ...resolveParentForkParams(params),
+    contextOnly: params.contextOnly,
     enforceTokenLimit: params.enforceTokenLimit,
     ...(params.enforceTokenLimit ? { maxTokens: params.maxTokens } : {}),
   });

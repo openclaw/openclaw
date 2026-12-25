@@ -21,6 +21,11 @@ import type {
   TranscriptEvent,
 } from "./session-accessor.sqlite-contract.js";
 import {
+  iterateUnindexedForkRows,
+  readForkCodeModeStoreRows,
+  readLastCompletedForkCut,
+} from "./session-accessor.sqlite-parent-fork-read.js";
+import {
   getActiveTranscriptKysely,
   withBorrowedProjectionSnapshot,
   selectActiveTranscriptIdentityRows,
@@ -183,13 +188,22 @@ export function createSessionTranscriptActiveContextReader(
   materializeEvents: boolean,
 ): (projection: CurrentTranscriptProjection) => SessionTranscriptBoundedActiveContext {
   const limits = normalizeBoundedContextLimits(options);
+  const forkFrom = "compaction" in options ? options.forkFrom : undefined;
   return (projection: CurrentTranscriptProjection): SessionTranscriptBoundedActiveContext => {
-    const fence = options.ignoreReadFence
+    const readFence = options.ignoreReadFence
       ? undefined
       : resolveSqliteSessionTranscriptReadFence({
           database: projection.database,
           ...projection.resolved,
         });
+    const fence =
+      (forkFrom === "last-completed"
+        ? readLastCompletedForkCut(projection, readFence?.beforeRawSeq)
+        : undefined) ??
+      (readFence && {
+        beforeRawSeq: readFence.beforeRawSeq,
+        leafId: readFence.admission.effectiveParentId,
+      });
     const consume = (
       rows: Array<{ rawSeq: number; serializedBytes: number }>,
       messagePresence?: true,
@@ -201,9 +215,7 @@ export function createSessionTranscriptActiveContextReader(
       }
     };
     if (projection.version.rawSeq === null) {
-      const activeLeafEntryId = fence
-        ? fence.admission.effectiveParentId
-        : projection.state.leafEventId;
+      const activeLeafEntryId = fence ? fence.leafId : projection.state.leafEventId;
       consume([]);
       return {
         version: projection.version,
@@ -342,7 +354,7 @@ export function createSessionTranscriptActiveContextReader(
         )
         .where((eb) => {
           const eligible = eb.and([
-            eb("active.context_eligible", "=", 1),
+            ...(forkFrom ? [] : [eb("active.context_eligible", "=", 1)]),
             ...(!limits && startPosition !== undefined
               ? [eb("active.active_position", ">=", startPosition)]
               : []),
@@ -486,30 +498,33 @@ export function createSessionTranscriptActiveContextReader(
       timing.hydrationDependencyRows = dependencyCandidates.length;
     }
     const settings: Array<{ seq: number; serialized_bytes: number }> = [];
-    if (limits) {
+    if (limits || forkFrom) {
       for (const type of ["model_change", "thinking_level_change"]) {
-        const rows = iterateSqliteQuerySync(
-          projection.database.db,
-          selectActiveTranscriptIdentityRows(projection.database)
-            .innerJoin("transcript_events as event", (join) =>
-              join
-                .onRef("event.session_id", "=", "identity.session_id")
-                .onRef("event.seq", "=", "identity.seq"),
-            )
-            .select([
-              "identity.seq",
-              transcriptEventHeaderReadBytesSql("event").as("serialized_bytes"),
-              transcriptEventModelNavigationSql(projection.database.db, "event").as(
-                "navigation_json",
-              ),
-            ])
-            .where("identity.session_id", "=", projection.resolved.sessionId)
-            .where("identity.event_type", "=", type)
-            .$if(fence !== undefined, (query) =>
-              query.where("identity.seq", "<", fence!.beforeRawSeq),
-            )
-            .orderBy("active.active_position", "desc"),
-        );
+        const rows =
+          forkFrom && projection.hasUnindexedPrefix
+            ? iterateUnindexedForkRows(projection, type, fence?.beforeRawSeq)
+            : iterateSqliteQuerySync(
+                projection.database.db,
+                selectActiveTranscriptIdentityRows(projection.database)
+                  .innerJoin("transcript_events as event", (join) =>
+                    join
+                      .onRef("event.session_id", "=", "identity.session_id")
+                      .onRef("event.seq", "=", "identity.seq"),
+                  )
+                  .select([
+                    "identity.seq",
+                    transcriptEventHeaderReadBytesSql("event").as("serialized_bytes"),
+                    transcriptEventModelNavigationSql(projection.database.db, "event").as(
+                      "navigation_json",
+                    ),
+                  ])
+                  .where("identity.session_id", "=", projection.resolved.sessionId)
+                  .where("identity.event_type", "=", type)
+                  .$if(fence !== undefined, (query) =>
+                    query.where("identity.seq", "<", fence!.beforeRawSeq),
+                  )
+                  .orderBy("active.active_position", "desc"),
+              );
         for (const row of rows) {
           const entry = asOptionalRecord(JSON.parse(row.navigation_json));
           if (type === "model_change" && isTranscriptArtifactProvider(entry?.provider)) {
@@ -519,6 +534,9 @@ export function createSessionTranscriptActiveContextReader(
           break;
         }
       }
+    }
+    if (forkFrom) {
+      settings.push(...readForkCodeModeStoreRows(projection, fence?.beforeRawSeq));
     }
     const fitted = fitBackgroundResultDependencies(
       candidateSequences.map((seq) => ({
@@ -657,9 +675,7 @@ export function createSessionTranscriptActiveContextReader(
       });
       return prefix ? [prefix] : [];
     });
-    const activeLeafEntryId = fence
-      ? fence.admission.effectiveParentId
-      : projection.state.leafEventId;
+    const activeLeafEntryId = fence ? fence.leafId : projection.state.leafEventId;
     if (activeLeafEntryId && previousId !== activeLeafEntryId) {
       opaqueParents.set(activeLeafEntryId, typeof previousId === "string" ? previousId : null);
     }
