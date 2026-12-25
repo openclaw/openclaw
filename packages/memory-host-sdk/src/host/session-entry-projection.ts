@@ -130,6 +130,7 @@ export function projectSessionEntryRecord(
   const message = record.type === "message" ? asOptionalRecord(record.message) : undefined;
   const metadata = asOptionalRecord(message?.["__openclaw"]);
   const provenance = asOptionalRecord(message?.provenance);
+  const automation = asOptionalRecord(message?.openclawAutomation);
   const data = asOptionalRecord(record.data);
   const timestamp = (candidate: unknown) =>
     typeof candidate === "string" || typeof candidate === "number" ? candidate : undefined;
@@ -171,6 +172,8 @@ export function projectSessionEntryRecord(
             senderIsOwner: metadata?.senderIsOwner === true,
             turnTainted: metadata?.turnTainted === true,
           },
+          // Ingestion skips automation result mirrors; keep only the marker the renderer checks.
+          ...(automation ? { openclawAutomation: { kind: readStringValue(automation.kind) } } : {}),
         }
       : undefined,
   };
