@@ -154,7 +154,11 @@ export abstract class MemorySearchRetrieval extends MemoryProviderLifecycle {
         });
         return [];
       }
-      const inScope = createMemoryScopeMatcher(this.workspaceDir, this.settings);
+      const inScope = await createMemoryScopeMatcher({
+        workspaceDir: this.workspaceDir,
+        settings: this.settings,
+        files: this.memoryFiles,
+      });
       const rows = result.rows.filter((row) => inScope(row.path));
       return rows.map((row): MemorySearchResult => {
         const candidate: MemorySearchResult = {
