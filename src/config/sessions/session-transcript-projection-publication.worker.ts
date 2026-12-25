@@ -23,6 +23,7 @@ import {
 import type { SessionTranscriptAuthorityReceipt } from "./session-transcript-authority.types.js";
 import type {
   TranscriptIndexBacklogRequest,
+  TranscriptIndexScanRequest,
   TranscriptIndexProgress,
 } from "./session-transcript-index-maintenance.js";
 import {
@@ -65,11 +66,11 @@ type ProjectionStatus = ReturnType<typeof maintainSessionTranscriptIndexStatus>;
 
 export type TranscriptProjectionPublicationOperations = TranscriptProjectionRebuildOperations & {
   preflight: {
-    input: undefined;
+    input: TranscriptIndexScanRequest | undefined;
     output: TranscriptIndexProgress & { hasPending: boolean };
   };
   listPendingSessions: {
-    input: TranscriptIndexBacklogRequest | undefined;
+    input: (TranscriptIndexBacklogRequest & TranscriptIndexScanRequest) | undefined;
     output: ProjectionStatus;
   };
   sweep: { input: undefined; output: ProjectionStatus };
@@ -119,7 +120,8 @@ export function bindSqliteWorkerBackend(_input: undefined, context: SqliteWorker
               return maintainSessionTranscriptIndexStatus(
                 db,
                 command.type === "preflight",
-                command.input,
+                command.type === "listPendingSessions" ? command.input : undefined,
+                command.input?.scan,
               );
             },
             {

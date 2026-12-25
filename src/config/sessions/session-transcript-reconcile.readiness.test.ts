@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import * as timers from "node:timers/promises";
 import { expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { WorkerTaskError } from "../../infra/worker-task-pool.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   openOpenClawAgentDatabase,
@@ -37,6 +38,39 @@ vi.mock("node:timers/promises", async (importOriginal) => ({
 }));
 
 const { observer, tempDirs } = fixtures.useReconcileTestRuntime();
+
+it("repairs a late session while every session reader is busy", async () => {
+  const stateDir = tempDirs.make("openclaw-projection-busy-readers-");
+  const { options, scope } = fixtures.reconcileScope(stateDir, "zz-late");
+  setRuntimeConfigSnapshot({});
+  try {
+    await fixtures.seedTranscript(scope, "late", "Late projection", null);
+    await waitForSessionTranscriptIndexReconcile(options);
+    const { db } = openOpenClawAgentDatabase(options);
+    fixtures.seedScanBacklog(db, scope.sessionKey);
+    db.exec(`INSERT INTO session_windows (session_id, session_key, created_at, updated_at)
+      SELECT 'b' || session_id, session_key, 1, 1 FROM session_windows WHERE session_id LIKE 'a-%'
+      UNION ALL
+      SELECT 'c' || session_id, session_key, 1, 1 FROM session_windows WHERE session_id LIKE 'a-%'`);
+    fixtures.markRebuild(db);
+    const { sessionStoreLane } = await import("./session-transcript-worker-resources.js");
+    using read = vi.spyOn(sessionStoreLane.pool, "runDatabaseRead").mockRejectedValue(
+      new WorkerTaskError("worker task capacity reached", "overloaded", {
+        capacityAvailable: createDeferred().promise,
+      }),
+    );
+    await fixtures.expectReconciled(reconcileSessionTranscriptIndexes(options));
+    // Later pages must not repeat the reader capacity wait.
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(fixtures.rows(db, "SELECT needs_rebuild FROM session_transcript_index_state")).toEqual([
+      { needs_rebuild: 0 },
+    ]);
+  } finally {
+    await waitForSessionTranscriptIndexReconcile(options);
+    await fixtures.closeReconcileDatabases();
+    clearRuntimeConfigSnapshot();
+  }
+});
 
 it("observes foreground traversal completion while foreign writes continue", async () => {
   const stateDir = tempDirs.make("openclaw-projection-backlog-admission-");
