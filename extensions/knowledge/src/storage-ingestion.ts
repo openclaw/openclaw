@@ -25,7 +25,6 @@ import {
   missingClaimFields,
   RelationshipInput,
   type Receipt,
-  type WithdrawInput,
   type WriteInput,
   type WriteKind,
 } from "./mutation-contract.js";
@@ -631,7 +630,7 @@ export class StorageIngestion extends StorageLifecycle {
         ? mergeRedirects(data.records)
         : new Map<string, string>();
       const changes = corrections.flatMap(({ target: reference, quote, by, byHash }) => {
-        let target: WithdrawInput;
+        let target: ReturnType<typeof correctionTarget>;
         try {
           target = correctionTarget(reference.correctionRef, reference.requestId, reference.reason);
         } catch (error) {
@@ -707,10 +706,17 @@ export class StorageIngestion extends StorageLifecycle {
         records: changes.length ? [...records, ...changes.map((c) => c.after)] : records,
         artifacts,
       });
+      const active = activeIds(preview);
+      if (corrections.some(({ by }) => !active.has(by))) {
+        problems.push("A correction must leave its replacement current.");
+      }
       const invalid = new Map<string, string>();
       for (const [i, record] of records.entries()) {
         if (!record.valid) {
           invalid.set(record.path, drafts[i]!.key);
+        } else if (referenceIds(record.metadata).some((id) => !active.has(id))) {
+          invalid.set(record.path, drafts[i]!.key);
+          problems.push("Batch reference unavailable or inactive in this scope.");
         }
       }
       if (invalid.size || problems.length) {
@@ -720,15 +726,6 @@ export class StorageIngestion extends StorageLifecycle {
           }
         }
         throw new InvalidBatchRecords([...invalid.values()], problems);
-      }
-      const active = activeIds(preview);
-      if (corrections.some(({ by }) => !active.has(by))) {
-        throw new Error("A correction must leave its replacement current.");
-      }
-      for (const record of records) {
-        if (referenceIds(record.metadata).some((id) => !active.has(id))) {
-          throw new Error("Batch reference unavailable or inactive in this scope.");
-        }
       }
       return {
         ...parts[0]!,

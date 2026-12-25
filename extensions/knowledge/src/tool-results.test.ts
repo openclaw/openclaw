@@ -6,6 +6,7 @@ import path from "node:path";
 import { Check } from "typebox/value";
 import { expect, it } from "vitest";
 import { HASH_PREFIX_CHARS, hashMatches } from "./hash-fence.js";
+import type { FinishConversationInput } from "./remember-contract.js";
 import { KnowledgeStorage } from "./storage.js";
 import { accessFor, toolContext } from "./test-support.js";
 import {
@@ -900,6 +901,60 @@ it.each(["decision", "event"] as const)(
         }
       }
     }
+  },
+);
+
+it.each(["self-successor", "inactive-reference"] as const)(
+  "saves independent lessons when %s rejects a correction",
+  async (mode) => {
+    const s = await seeded({}, false);
+    const before = await s.detail(s.claim.id);
+    const hit = (await s.tool("knowledge_grep", { query: "option B", kind: "claim" })).hits.find(
+      (row: { id: string }) => row.id === s.claim.id,
+    );
+    const text = mode === "self-successor" ? before.body : "Alex chose option C.";
+    const preference = "Use clear labels.";
+    const lessons: FinishConversationInput["lessons"] = [
+      {
+        kind: "decision",
+        text,
+        excerpt: text,
+        subject: "Garden Pilot",
+        replaces: [{ correctionRef: hit.correctionRef, quote: before.body }],
+      },
+    ];
+    if (mode === "inactive-reference") {
+      const dependent = await s.page("Decision follow-up", "note", { dependencies: [s.claim.id] });
+      lessons.push({
+        kind: "preference",
+        text: "Use numbered captions.",
+        excerpt: "Use numbered captions.",
+        subject: dependent.id,
+      });
+    }
+    lessons.push({ kind: "preference", text: preference, excerpt: preference });
+    s.context.toolBindings = {
+      knowledge_scribe: "conversations",
+      knowledge_finish_conversation: () => 2000,
+    };
+    const sessionKey = "agent:main:" + mode;
+    await expect(
+      s.tool("knowledge_finish_conversation", { sessionKey, through: 2000, lessons }),
+    ).rejects.toThrow(
+      mode === "self-successor"
+        ? "A correction must leave its replacement current."
+        : "Batch reference unavailable or inactive in this scope.",
+    );
+    expect(await s.detail(s.claim.id)).toMatchObject({ lifecycle: "active", hash: before.hash });
+    const learned = (await s.tool("knowledge_grep", { query: "clear labels", kind: "claim" })).hits;
+    expect(learned).toHaveLength(1);
+    expect((await s.detail(learned[0].id)).body).toBe(preference);
+    expect(
+      (await s.tool("knowledge_grep", { query: "captions", kind: "claim" })).hits,
+    ).toHaveLength(0);
+    expect(
+      await s.tool("knowledge_plan_conversations", { sources: [{ sessionKey, updatedAt: 2000 }] }),
+    ).toMatchObject({ pending: [sessionKey], covered: [] });
   },
 );
 
