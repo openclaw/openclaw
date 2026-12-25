@@ -431,7 +431,13 @@ struct ChatMarkdownRenderer: View {
             headingLevel: headingLevel)
         if let reveal = self.reveal, reveal.blockIndex == index {
             // Restyled once per update, outside the animation clock.
-            let prose = prose.restyledForReveal(inlineFonts)
+            let prose = prose.restyledForReveal(inlineFonts) { link in
+                #if os(iOS)
+                fileLabels != nil && self.environment.openClawChatSessionLinkAvailable?(link) == false
+                #else
+                false
+                #endif
+            }
             #if os(iOS)
             if #available(iOS 18.0, *), prose.supportsDrawnReveal {
                 // The attributed text changes with a displayed append, not with the animation clock.
@@ -472,11 +478,12 @@ struct ChatMarkdownRenderer: View {
     }
 
     private func attributedReveal(_ prose: ChatMarkdownProse, state: ChatStreamingRevealState) -> some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { timeline in
+        let linkColor = self.revealLinkColor
+        return TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { timeline in
             prose.revealedText(
                 frame: revealedOpacities(state: state, now: timeline.date.timeIntervalSinceReferenceDate),
                 textColor: self.textColor,
-                linkColor: self.revealLinkColor)
+                linkColor: linkColor)
         }
     }
 
@@ -1058,11 +1065,16 @@ struct ChatMarkdownProse {
 
     /// The streaming tail in the same inline faces as the finished text, so nothing changes face when
     /// the reply completes.
-    func restyledForReveal(_ fonts: ChatMarkdownInlineFonts?) -> Self {
+    func restyledForReveal(_ fonts: ChatMarkdownInlineFonts?, isUnavailable: (URL) -> Bool) -> Self {
         guard fonts != nil, !self.tail.isEmpty || !self.prefix.characters.isEmpty else { return self }
         var fonts = fonts
         // Restyled whole, then cut again: inline code pads the character before it, which can sit in another piece.
-        let restyled = ChatMarkdownInlineChips.restyled(self.attributed, fonts: &fonts)
+        var restyled = ChatMarkdownInlineChips.restyled(self.attributed, fonts: &fonts)
+        for (link, range) in restyled.runs[\.link] {
+            guard let link, isUnavailable(link) else { continue }
+            restyled[range].underlineStyle = nil
+            restyled[range].foregroundColor = OpenClawChatTheme.muted
+        }
         let textLength = self.revealInput.text.count
         let tailStart = self.revealInput.trailingWordRanges.first?.lowerBound ?? textLength
         return Self(
@@ -1117,8 +1129,8 @@ struct ChatMarkdownProse {
                let fading = frame.fading.first(where: { $0.characterRange == wordRange })
             {
                 for run in piece.attributed.runs {
-                    attributed[run.range].foregroundColor =
-                        (run.link == nil ? textColor : linkColor).opacity(fading.opacity)
+                    let ink = run.link == nil ? textColor : run.foregroundColor ?? linkColor
+                    attributed[run.range].foregroundColor = ink.opacity(fading.opacity)
                 }
             }
             return text + SwiftUI.Text(attributed)

@@ -123,8 +123,6 @@ struct ChatTranscriptTypographyTests {
     }
 
     @Test func `everything tappable in a message shares one link color`() throws {
-        let context = CIContext()
-        let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
         let blue = Color(.sRGB, red: 91 / 255, green: 156 / 255, blue: 246 / 255)
         let pills = [
             "[Review](/chat?session=agent%3Amain%3Amain)",
@@ -152,7 +150,7 @@ struct ChatTranscriptTypographyTests {
                     variant: .standard,
                     typography: .response,
                     textColor: OpenClawChatTheme.assistantText)
-                let renderer = ImageRenderer(content: view
+                let pixels = try self.pixels(view
                     .frame(width: 320)
                     .chatMarkdownFileLinks()
                     .environment(\.openClawChatSessionLinkAvailable) { url in
@@ -160,25 +158,56 @@ struct ChatTranscriptTypographyTests {
                     }
                     .environment(\.openClawChatUserAccent, accent)
                     .environment(\.colorScheme, scheme))
-                renderer.scale = 3
-                let image = try #require(renderer.cgImage)
-                let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
-                var pixels = [UInt8](repeating: 0, count: image.width * image.height * 4)
-                context.render(
-                    CIImage(cgImage: image),
-                    toBitmap: &pixels,
-                    rowBytes: image.width * 4,
-                    bounds: bounds,
-                    format: .RGBA8,
-                    colorSpace: space)
-                func count(_ color: [Int]) -> Int {
-                    stride(from: 0, to: pixels.count, by: 4).count { offset in
-                        (0..<3).allSatisfy { abs(Int(pixels[offset + $0]) - color[$0]) <= 3 }
-                    }
-                }
-                #expect(count(link) > 60, "\(sample) for \(role) in \(scheme)")
-                #expect((count(surface) > 1000) == pills.contains(sample), "\(sample) for \(role) in \(scheme)")
+                #expect(self.count(link, in: pixels) > 60, "\(sample) for \(role) in \(scheme)")
+                #expect(
+                    (self.count(surface, in: pixels) > 1000) == pills.contains(sample),
+                    "\(sample) for \(role) in \(scheme)")
             }
+        }
+    }
+
+    @Test func `a missing chat stays neutral while a reply arrives`() throws {
+        let typography = ChatMarkdownRenderer.Typography.response
+        let linkColor = OpenClawChatTheme.messageLink(in: .light, accent: nil)
+        let ink = try #require(self.rgb(linkColor))
+        for ending in ["", " " + String(repeating: "more ", count: 40) + "end"] {
+            let prose = ChatMarkdownProse(
+                markdown: "Open the [old chat](/chat?session=agent%3Amain%3Aretired)" + ending,
+                isComplete: false,
+                preparesReveal: true)
+            #expect(prose.prefix.runs.contains { $0.link != nil } == !ending.isEmpty)
+            for isMissing in [false, true] {
+                let restyled = prose.restyledForReveal(
+                    typography.inlineFonts(base: typography.proseFont, ink: .primary)) { _ in isMissing }
+                let words = prose.revealInput.trailingWordRanges
+                let text = restyled.revealedText(
+                    frame: ChatStreamingRevealFrame(fading: words.map { .init(characterRange: $0, opacity: 1) }),
+                    textColor: OpenClawChatTheme.assistantText,
+                    linkColor: linkColor)
+                let pixels = try self.pixels(text.tint(linkColor).frame(width: 320))
+                #expect((self.count(ink, in: pixels) > 60) == !isMissing)
+            }
+        }
+    }
+
+    private func pixels(_ content: some View) throws -> [UInt8] {
+        let renderer = ImageRenderer(content: content)
+        renderer.scale = 3
+        let image = try #require(renderer.cgImage)
+        var pixels = [UInt8](repeating: 0, count: image.width * image.height * 4)
+        try CIContext().render(
+            CIImage(cgImage: image),
+            toBitmap: &pixels,
+            rowBytes: image.width * 4,
+            bounds: CGRect(x: 0, y: 0, width: image.width, height: image.height),
+            format: .RGBA8,
+            colorSpace: #require(CGColorSpace(name: CGColorSpace.sRGB)))
+        return pixels
+    }
+
+    private func count(_ color: [Int], in pixels: [UInt8]) -> Int {
+        stride(from: 0, to: pixels.count, by: 4).count { offset in
+            (0..<3).allSatisfy { abs(Int(pixels[offset + $0]) - color[$0]) <= 3 }
         }
     }
 
