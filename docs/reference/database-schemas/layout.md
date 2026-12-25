@@ -29,12 +29,14 @@ If status reports `migrationPending`, run `openclaw doctor`. If the old and new 
 
 `control/services.sqlite` holds the runtime choices for Gateway and node services. On macOS it also records that you turned a Gateway off with `gateway stop --disable`. Without that record, Doctor can start the Gateway again.
 
-If OpenClaw reports that this file is damaged, follow these steps. Use the same `--profile` or `--container` option in every command. Without it, a command changes the default profile instead. If the Gateway is the main process of its container, follow [Gateway in its own container](#gateway-in-its-own-container) instead of these steps.
+If OpenClaw reports that this file is damaged, follow these steps. Use the same `--profile`, `--dev`, or `--container` option in every command. Without it, a command changes the default profile instead. If the Gateway is the main process of its container, follow [Gateway in its own container](#gateway-in-its-own-container) instead of these steps.
+
+Before you change anything, find a [verified backup](/cli/backup#restore-a-full-archive) that contains this file. You can continue without one only if this profile has no Gateway or node service installed. Otherwise, stop here and leave the damaged file in place: without the file, Doctor creates a new database that does not know that you turned the Gateway off.
 
 1. Stop the Gateway.
 2. Move `services.sqlite` and any `services.sqlite-wal`, `-shm`, or `-journal` files together to another folder. Do this before you restore a backup, and keep them until the repair is done.
-3. Put a [verified backup](/cli/backup#restore-a-full-archive) of the file in the same place. On macOS and Linux, the account that runs the Gateway must own the file, with mode `0600`. If you have no backup, continue without the file only if this profile has no Gateway or node service installed. Doctor then creates a new database.
-4. On macOS, if you had turned this Gateway off, turn it off again, because the backup can be older than that choice. For a named profile, run `openclaw --profile <name> gateway stop --disable`. For the default profile, leave out `--profile <name>`. Continue only after the command succeeds.
+3. Put the backup of the file in the same place. On macOS and Linux, the account that runs the Gateway must own the file, with mode `0600`. If you continue without a backup, skip this step. Doctor then creates a new database.
+4. On macOS, if you had turned this Gateway off, turn it off again, because the backup can be older than that choice. For a named profile, run `openclaw --profile <name> gateway stop --disable`. For the dev profile, use `--dev` instead of `--profile <name>`. For the default profile, leave both out. Continue only after the command succeeds.
 5. Run `openclaw doctor --fix` for the same profile or container.
 6. Check that the Gateway is running. If Doctor says it was explicitly disabled but you want it to run, the backup restored an old choice. Run the `gateway start` command that Doctor prints.
 
@@ -44,14 +46,15 @@ Here, stopping the Gateway also stops its container, and `--container` works onl
 
 Use the settings of the existing Gateway container, which `docker inspect` shows: image ID, mounts, environment, user, and network. Your Compose file or image tag may have changed since that container was created. Do not remove or recreate the Gateway container until the repair is done.
 
-1. Before you stop the Gateway, use a one-off container to run `node dist/index.js --version` and to list the folder that Doctor named. Continue only if both work and you see the damaged `services.sqlite`.
-2. Stop the Gateway container.
-3. In a one-off container, move `services.sqlite` and any `services.sqlite-wal`, `-shm`, or `-journal` files together to a new folder. Keep them until the repair is done.
-4. Put a [verified backup](/cli/backup#restore-a-full-archive) of the file in the same place. The user that runs the Gateway must own it, with mode `0600`. Skip this step only if you have no backup and no Gateway or node service is installed with this state directory.
-5. In a one-off container, run `node dist/index.js doctor --fix`. If the Gateway's own command has a `--profile` option, add it: `node dist/index.js --profile <name> doctor --fix`.
-6. Start the same Gateway container again with `docker start`, but only after Doctor succeeds.
+1. Check that you have a backup or can continue without one, as described above.
+2. Before you stop the Gateway, use a one-off container to run `node dist/index.js --version` and to list the folder that Doctor named. Continue only if both work and you see the damaged `services.sqlite`.
+3. Stop the Gateway container.
+4. In a one-off container, move `services.sqlite` and any `services.sqlite-wal`, `-shm`, or `-journal` files together to a new folder. Keep them until the repair is done.
+5. Put the backup of the file in the same place. The user that runs the Gateway must own it, with mode `0600`. If you continue without a backup, skip this step.
+6. In a one-off container, run `node dist/index.js doctor --fix`. If the Gateway's own command has `--profile <name>` or `--dev` before `gateway`, put the same option before `doctor`, for example `node dist/index.js --dev doctor --fix`.
+7. Start the same Gateway container again with `docker start`, but only after Doctor succeeds.
 
-If Doctor says that the restored file is damaged too, repeat steps 3 to 5 with another backup.
+If Doctor says that the restored file is damaged too, repeat steps 4 to 6 with another backup.
 
 ### Retired Tasks and TaskFlow rows
 
