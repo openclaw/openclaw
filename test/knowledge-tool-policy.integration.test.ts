@@ -102,8 +102,17 @@ vi.mock("../src/agents/participation-access-request.js", async (importOriginal) 
   };
 });
 
-const register = createToolResultsFixture();
+const createRegisteredFixture = createToolResultsFixture();
 const progress = "knowledge_memory_import_progress";
+
+async function register() {
+  const createdFixture = await createRegisteredFixture();
+  const databasePath = resolveDatabasePath({
+    env: { ...process.env, OPENCLAW_STATE_DIR: createdFixture.f.stateDir },
+  });
+  afterTest(() => closeOpenClawStateDatabaseByPathAsync(databasePath));
+  return createdFixture;
+}
 
 it("prioritizes correction alongside new saves and their supporting reads", async () => {
   const { f } = await register();
@@ -138,8 +147,6 @@ async function openImport(text: string) {
   const f = await register();
   const workspace = f.f.root;
   vi.stubEnv("OPENCLAW_STATE_DIR", f.f.stateDir);
-  const databasePath = resolveDatabasePath();
-  afterTest(() => closeOpenClawStateDatabaseByPathAsync(databasePath));
   onTestFinished(() => {
     vi.unstubAllEnvs();
   });
