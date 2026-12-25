@@ -57,6 +57,7 @@ export async function updateSessionStoreAfterAgentRun(params: {
   compactionAccounting?: Extract<CompactionAccountingFact, { kind: "durable" }>;
   touchInteraction?: boolean;
   preserveRuntimeModel?: boolean;
+  recordFallbackRuntime?: boolean;
   preserveUserFacingSessionModelState?: boolean;
 }) {
   const {
@@ -143,6 +144,8 @@ export async function updateSessionStoreAfterAgentRun(params: {
   if (!preserveUserFacingRunState) {
     if (!preserveRuntimeModel) {
       next.agentHarnessId = agentHarnessId;
+    } else if (params.recordFallbackRuntime) {
+      next.agentHarnessId ??= agentHarnessId;
     }
     next.abortedLastRun = result.meta.aborted ?? false;
     if (result.meta.systemPromptReport) {

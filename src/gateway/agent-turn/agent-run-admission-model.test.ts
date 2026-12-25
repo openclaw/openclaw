@@ -4,6 +4,8 @@ import {
   registerAcpRuntimeBackend,
   unregisterAcpRuntimeBackend,
 } from "../../acp/runtime/registry.js";
+import { buildAcpDatabaseSessionKey } from "../../acp/runtime/session-meta-keys.js";
+import { writeAcpSessionMetaForMigration } from "../../acp/runtime/session-meta.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { AGENT_LANE_SUBAGENT } from "../../agents/lanes.js";
 import { createSubagentRunRecord } from "../../agents/subagent-test-fixtures.test-helpers.js";
@@ -166,6 +168,77 @@ it("admits a runnable configured ACP agent without a native model; others still 
     }
   } finally {
     unregisterAcpRuntimeBackend("acp-admission-test");
+  }
+});
+
+it("admits a stored ACP session without a native model after its configured backend goes away", async () => {
+  state = await createOpenClawTestState({ label: "agent-admission-stored-acp" });
+  const cfg: OpenClawConfig = {
+    agents: {
+      ownership: "explicit",
+      defaults: { workspace: state.workspaceDir },
+      entries: {
+        coder: { runtime: { type: "acp", acp: { agent: "codex", backend: "not-loaded" } } },
+      },
+    },
+    plugins: { enabled: false },
+  };
+  await state.writeConfig(cfg);
+  setRuntimeConfigSnapshot(cfg);
+  const admitSession = async (
+    name: string,
+    { placed, modelRun }: { placed: boolean; modelRun?: boolean },
+  ) => {
+    const sessionKey = `agent:coder:dashboard:${name}`;
+    const sessionEntry: SessionEntry = { sessionId: name, updatedAt: 1 };
+    await replaceSessionEntry({ agentId: "coder", sessionKey, env: state!.env }, sessionEntry);
+    if (placed) {
+      writeAcpSessionMetaForMigration({
+        sessionKey: buildAcpDatabaseSessionKey(sessionKey, "coder"),
+        sessionId: name,
+        env: state!.env,
+        meta: {
+          backend: "acpx",
+          agent: "codex",
+          runtimeSessionName: name,
+          mode: "persistent",
+          state: "idle",
+          lastActivityAt: 1,
+        },
+      });
+    }
+    const emitAcceptance = vi.fn();
+    const admission = await resolveAgentRunAdmissionModel({
+      cfg,
+      request: { modelRun },
+      sessionEntry,
+      resolvedSessionKey: sessionKey,
+      activeSessionAgentId: "coder",
+      allowModelOverride: false,
+      lifecycleStorePath: "",
+      io: { emitAcceptance },
+    });
+    return { admission, emitAcceptance };
+  };
+
+  const stored = await admitSession("stored", { placed: true });
+  expect(stored.emitAcceptance).not.toHaveBeenCalled();
+  expect(stored.admission).toMatchObject({
+    resolvedRuntime: undefined,
+    providerFacts: {},
+    modelSelection: { configuredAcpTarget: undefined },
+  });
+
+  for (const refused of [
+    await admitSession("unplaced", { placed: false }),
+    await admitSession("raw-model-run", { placed: true, modelRun: true }),
+  ]) {
+    expect(refused.admission).toBeUndefined();
+    expect(refused.emitAcceptance).toHaveBeenCalledWith([
+      false,
+      undefined,
+      expect.objectContaining({ message: expect.stringContaining("No model is configured") }),
+    ]);
   }
 });
 

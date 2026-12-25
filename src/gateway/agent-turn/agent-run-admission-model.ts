@@ -17,6 +17,24 @@ import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import { resolveGatewaySessionTurnModelRef } from "../session-utils-store-lineage.js";
 import type { PrepareAgentRunDispatchParams } from "./agent-run-admission-types.js";
 
+async function hasStoredAcpPlacement(
+  params: Pick<
+    PrepareAgentRunDispatchParams,
+    "cfg" | "cfgForAgent" | "resolvedSessionKey" | "activeSessionAgentId"
+  >,
+): Promise<boolean> {
+  if (!params.resolvedSessionKey) {
+    return false;
+  }
+  const { readAcpSessionMetaAsync } = await import("../../acp/runtime/session-meta-read.js");
+  const meta = await readAcpSessionMetaAsync({
+    cfg: params.cfgForAgent ?? params.cfg,
+    sessionKey: params.resolvedSessionKey,
+    agentId: params.activeSessionAgentId,
+  });
+  return meta !== undefined;
+}
+
 export async function resolveAgentRunAdmissionModel(
   params: Pick<
     PrepareAgentRunDispatchParams,
@@ -70,9 +88,9 @@ export async function resolveAgentRunAdmissionModel(
     runtimeConfig,
     params.activeSessionAgentId,
   );
+  const isRawModelRun = params.request.modelRun === true || params.request.promptMode === "none";
   const runnableAcpTarget =
-    params.request.modelRun !== true &&
-    params.request.promptMode !== "none" &&
+    !isRawModelRun &&
     !effectiveModelOverride &&
     !effectiveProviderOverride &&
     !resolvePersistedSessionRuntimeId(params.sessionEntry) &&
@@ -111,7 +129,7 @@ export async function resolveAgentRunAdmissionModel(
     configuredAcpTarget,
   };
   if (!activeModel) {
-    if (configuredAcpTarget) {
+    if (configuredAcpTarget || (!isRawModelRun && (await hasStoredAcpPlacement(params)))) {
       const providerFacts: { providerId?: string; authProviderId?: string } = {};
       return { resolvedRuntime: undefined, providerFacts, modelSelection };
     }
