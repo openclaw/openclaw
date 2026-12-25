@@ -37,7 +37,7 @@ const CODE_SPAN_OR_RUN = new RegExp(INLINE_CODE.source + "|`+", "y");
 
 type TableRow = { raw: string[]; cells: string[] };
 
-function splitTableRow(line: string): TableRow | undefined {
+function splitTableRow(line: string, recoverDetached = false): TableRow | undefined {
   if (
     !line.includes("|") ||
     /^(?: {4}| {0,3}\t)/.test(line) ||
@@ -46,7 +46,7 @@ function splitTableRow(line: string): TableRow | undefined {
     return undefined;
   }
   const pipes: number[] = [];
-  scanInline(line, { pipes });
+  scanInline(line, { pipes, recoverDetached });
   const raw: string[] = [];
   let start = 0;
   for (const index of pipes) {
@@ -66,22 +66,29 @@ function splitTableRow(line: string): TableRow | undefined {
 
 function collectTableRows(lines: string[]): Map<number, TableRow> {
   const result = new Map<number, TableRow>();
-  const rows = lines.map(splitTableRow);
+  const rows = lines.map((line) => splitTableRow(line));
+  const rowAt = (index: number, columns: number) => {
+    const row = rows[index];
+    const line = lines[index];
+    if (!row || row.cells.length >= columns || !line?.includes("`")) {
+      return row;
+    }
+    const recovered = splitTableRow(line, true);
+    return recovered && recovered.cells.length <= columns ? recovered : row;
+  };
   for (let index = 0; index < lines.length - 1; index += 1) {
-    const header = rows[index];
     const delimiter = rows[index + 1];
-    if (
-      !header ||
-      header.raw.length === 1 ||
-      !delimiter ||
-      header.cells.length !== delimiter.cells.length ||
-      !delimiter.cells.every((cell) => /^:?-+:?$/.test(cell))
-    ) {
+    if (!delimiter || !delimiter.cells.every((cell) => /^:?-+:?$/.test(cell))) {
+      continue;
+    }
+    const columns = delimiter.cells.length;
+    const header = rowAt(index, columns);
+    if (!header || header.raw.length === 1 || header.cells.length !== columns) {
       continue;
     }
     result.set(index, header);
     result.set(++index, { raw: delimiter.raw, cells: [] });
-    for (let row = rows[index + 1]; row; row = rows[index + 1]) {
+    for (let row = rowAt(index + 1, columns); row; row = rowAt(index + 1, columns)) {
       result.set(++index, row);
     }
   }
@@ -289,7 +296,7 @@ function readBlockLine(line: string, parents: Container[] | undefined) {
     }
     const [, indent = "", quote, ordinal] = marker;
     if (quote) {
-      if (parent !== "quote" && indent.length >= 4) {
+      if (indent.length >= 4) {
         break;
       }
       startsBlock ||= parent !== "quote";
@@ -410,7 +417,7 @@ function crossesTableCells(text: string, span: RegExpExecArray): boolean {
 
 function scanInline(
   text: string,
-  options: LinkOptions & { pipes?: number[] },
+  options: LinkOptions & { pipes?: number[]; recoverDetached?: boolean },
 ): Map<number, number> {
   const { pipes } = options;
   const skips = new Map<number, number>();
@@ -425,7 +432,9 @@ function scanInline(
       const span = CODE_SPAN_OR_RUN.exec(text);
       if (span) {
         const [match, run] = span;
-        index += (pipes && run && crossesTableCells(text, span) ? run : match).length - 1;
+        index +=
+          (options.recoverDetached && run && crossesTableCells(text, span) ? run : match).length -
+          1;
       }
     } else if (char === "|") {
       pipes?.push(index);

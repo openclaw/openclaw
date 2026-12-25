@@ -88,6 +88,16 @@ describe("flattenMarkdownToPlainText", () => {
     ],
     ["a lazy quote continuation", "> Use `one\n[docs](guide.md)`.", "Use one [docs](guide.md)."],
     [
+      "quote markers at three columns and literal greater-than signs at four",
+      "> Use `one\n   > [docs](u)`.\n\n> Use `one\n    > [docs](u)`.",
+      "Use one [docs](u). Use one > [docs](u).",
+    ],
+    [
+      "indentation relative to a list item or outer quote",
+      "- > Use `one\n      > [docs](u)`.\n\n> > Use `one\n>     > [docs](u)`.",
+      "Use one > [docs](u). Use one > [docs](u).",
+    ],
+    [
       "a quoted soft break inside a list item",
       "- > Use `one\n  > [docs](u)`. See [more](v).",
       "Use one [docs](u). See more.",
@@ -123,9 +133,15 @@ describe("flattenMarkdownToPlainText", () => {
       "First `` docs Last `` a b c",
     ],
     [
-      "short and long table rows with unmatched backticks",
-      "| A | B | C |\n|---|---|---|\n| Start `` | [docs](guide.md) `` |\n| Next `` | [page](p) `` | D | E |",
-      "A B C Start `` docs `` Next `` page `` D E",
+      "detached markers in a short row, a complete span in a full row and unmatched runs in a long row",
+      [
+        "| A | B | C |",
+        "|---|---|---|",
+        "| Start `` | [docs](guide.md) `` |",
+        "| Next `` | [page](p) `` | D | E |",
+        "| End `` | [real](r) ` | F | G |",
+      ].join("\n"),
+      "A B C Start `` docs `` Next | [page](p) D E End `` real ` F G",
     ],
     [
       "a soft break inside the same list item",
@@ -231,6 +247,17 @@ describe("flattenMarkdownToPlainText", () => {
       "literal links in code surrounded by table cell prose",
       "Command | Meaning\n--- | ---\n| Use `a | [x](u)` | Example |\n| Try ``a `b` | ![x](u)`` here | [help](v) |\n| Also `| [x](u)` | `[y](v) |` here |",
       "Command Meaning Use a | [x](u) Example Try a `b` | ![x](u) here help Also | [x](u) [y](v) | here",
+    ],
+    [
+      "full rows containing literal link and image examples between pipes",
+      [
+        "Command | Meaning",
+        "--- | ---",
+        "| Show ` | [docs](u) | literally ` | OK |",
+        "| [help](v) | Show `` | ![pic](p) | [docs](u) `` |",
+        "| Show ` | [docs](u) ` | OK |",
+      ].join("\n"),
+      "Command Meaning Show | [docs](u) | literally OK help Show | ![pic](p) | [docs](u) Show | [docs](u) OK",
     ],
     [
       "short rows with complete code and following table cells",
