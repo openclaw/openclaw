@@ -301,7 +301,7 @@ export const environmentsSessionHandlers: GatewayRequestHandlers = {
         ) {
           try {
             const {
-              SandboxBrowserOutdatedError,
+              SandboxBrowserLookupError,
               resolveSandboxDesktopTarget,
               sandboxDesktopEnvironment,
             } = await import("../desktop/sandbox-source.js");
@@ -313,8 +313,11 @@ export const environmentsSessionHandlers: GatewayRequestHandlers = {
               placementService: context.workerSessionPlacementService,
               assertCurrent: caller.assertCurrent,
             }).catch((error: unknown) => {
-              // It runs, so it stays on offer; opening it gives the operator the reason.
-              if (error instanceof SandboxBrowserOutdatedError) {
+              // It stays on offer, because opening it gives the operator the reason.
+              if (error instanceof SandboxBrowserLookupError) {
+                if (error.cause) {
+                  warnSandboxBrowserLookupFailed(context, error);
+                }
                 return true;
               }
               throw error;

@@ -306,11 +306,13 @@ it("discovers and observes an existing sandbox browser through the session opera
       expect(refused.message).toContain(reason);
       expect(refused.message).not.toContain("example");
     };
-    const expectOutdated = async () => {
+    const expectOffered = async () =>
       expect(await status()).toMatchObject([
         true,
         { sandboxBrowser: { environment: { id: `sandbox:${identity.sessionKey}` } } },
       ]);
+    const expectOutdated = async () => {
+      await expectOffered();
       expect(context.logGateway.warn).not.toHaveBeenCalled();
       await expectObserveRefused(
         `\`openclaw sandbox recreate --browser --session ${layout.scopeKey}\``,
@@ -350,33 +352,34 @@ it("discovers and observes an existing sandbox browser through the session opera
       ["authorization denied by plugin example-policy", "The cause is in the Gateway log"],
     ] as const) {
       dockerFailure = failure;
-      await expectWorkerStatusWithoutSandbox();
+      await expectOffered();
+      expect(context.logGateway.warn).toHaveBeenLastCalledWith(expect.stringContaining(failure));
       await expectObserveRefused(reason);
       expect(context.logGateway.warn).toHaveBeenLastCalledWith(expect.stringContaining(failure));
     }
     execute.mockRejectedValueOnce(Object.assign(new Error("docker not found"), { code: "ENOENT" }));
     await expectWorkerStatusWithoutSandbox();
     execute.mockRejectedValueOnce(new Error("docker inspect timed out"));
-    await expectWorkerStatusWithoutSandbox();
+    await expectOffered();
     expect(context.logGateway.warn).toHaveBeenCalledWith(
       expect.stringContaining("docker inspect timed out"),
     );
     attached = false;
     execute.mockRejectedValueOnce(new Error("docker inspect timed out"));
-    expect(await status()).toEqual([true, { attachment: null }]);
+    await expectOffered();
     attached = true;
     execute.mockImplementation(inspectDocker);
     await withEnvAsync(
       { DOCKER_CONTEXT: undefined, DOCKER_HOST: "ssh://docker.example.test" },
       async () => {
         execute.mockClear();
-        await expectWorkerStatusWithoutSandbox();
+        await expectOffered();
         await expectObserveRefused("local Unix socket");
         expect(execute).not.toHaveBeenCalled();
       },
     );
     inspect.State.Paused = true;
-    await expectWorkerStatusWithoutSandbox();
+    await expectOffered();
     await expectObserveRefused("is paused");
     inspect.State.Paused = false;
     let current = true;

@@ -36,9 +36,6 @@ function describeDockerFailure(causes: unknown[]): string | undefined {
     : undefined;
 }
 
-/** A browser runs, but the browser tool made it for settings that differ from the current ones. */
-export class SandboxBrowserOutdatedError extends SandboxBrowserLookupError {}
-
 function outdatedBrowserError(scopeKey: string) {
   // The registry keeps each browser under its scope key, so this selects only this browser.
   const recreate = formatSandboxRecreateHint({
@@ -46,7 +43,7 @@ function outdatedBrowserError(scopeKey: string) {
     scope: "session",
     sessionKey: scopeKey,
   });
-  return new SandboxBrowserOutdatedError(
+  return new SandboxBrowserLookupError(
     `The running sandbox browser does not match the current sandbox settings, so Desktop cannot show it. To replace it, stop the Gateway, run \`${recreate}\`, and start the Gateway again. Then let the agent open a page and reopen Desktop.`,
   );
 }

@@ -174,8 +174,8 @@ The browser opens view-only. Choose **Take control** to use the keyboard and poi
   command from that message, which replaces only this browser. Otherwise the browser is replaced at
   the next agent turn that follows more than five minutes without one.
 - Desktop reaches the browser only when the Gateway uses Docker through a local Unix socket. With a
-  remote `DOCKER_HOST` or Docker context, Desktop does not offer the browser, and opening it directly
-  shows the reason.
+  remote `DOCKER_HOST` or Docker context, or when Docker does not answer, Desktop shows the reason
+  instead of the browser.
 - A Gateway in a bridge-networked container cannot reach the browser's viewer, so Desktop shows an
   error instead of the browser. Run the Gateway on the Docker host, or give its container host
   networking.
