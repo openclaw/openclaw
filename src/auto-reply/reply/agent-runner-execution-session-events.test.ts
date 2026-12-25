@@ -612,6 +612,36 @@ describe("ordinary session event execution", () => {
     },
   );
 
+  it.each([
+    { name: "job without its own list", scheduled: true, toolsAllow: ["*"], restricted: undefined },
+    { name: "job with its own list", scheduled: true, toolsAllow: ["read"], restricted: true },
+    { name: "job without tools", scheduled: true, toolsAllow: [], restricted: true },
+    { name: "ordinary turn", scheduled: false, toolsAllow: ["read"], restricted: undefined },
+  ])("records whether a scheduled run is limited to its own tools: $name", async (c) => {
+    const registry = await import("../../infra/agent-run-registry.js");
+    const registration = vi.mocked(registry.registerAgentRunContext);
+    state.runEmbeddedAgentMock.mockResolvedValueOnce({ payloads: [{ text: "ok" }], meta: {} });
+    const followupRun = createFollowupRun({
+      sessionKey: "agent:main:main",
+      messageProvider: "telegram",
+      ...(c.scheduled
+        ? {
+            inputProvenance: { kind: "internal_system", sourceTool: "cron" },
+            scheduledAutomation: createScheduledAutomation(),
+          }
+        : {}),
+    });
+    followupRun.toolsAllow = c.toolsAllow;
+    const result = await executeAgentTurn({
+      ...createMinimalRunAgentTurnParams({ followupRun }),
+      sessionKey: "agent:main:main",
+      commandBody: "Check the build",
+    });
+    const context = registration.mock.calls.find(([runId]) => runId === result.runId)?.[1];
+    expect(context).toBeDefined();
+    expect(context?.scheduledToolsRestricted).toBe(c.restricted);
+  });
+
   it("propagates progressCardVisibleInChat=false for Telegram streaming.mode off, external exec wakes, and CLI WhatsApp turns", async () => {
     const seenVisibility: Array<boolean | undefined> = [];
     const inspect = async (params: RunEmbeddedAgentInternalParams | RunCliAgentParams) => {
