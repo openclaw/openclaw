@@ -33,7 +33,10 @@ it("only suggests memory setup for existing workspaces", async () => {
 
     const suggestions = async (workspace: string) => {
       const notes: string[] = [];
-      for await (const suggestion of collectWorkspaceSuggestionNotes(workspace)) {
+      for await (const suggestion of collectWorkspaceSuggestionNotes(workspace, {
+        cfg: {},
+        agentId: "main",
+      })) {
         if (suggestion.includes("Memory system not found in workspace.")) {
           notes.push(suggestion);
         }
