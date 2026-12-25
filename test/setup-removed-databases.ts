@@ -14,9 +14,17 @@ type StateLifecycle = Pick<StateDatabaseLifecycle, "asyncResources"> & {
 
 const failedPaths = new Set<string>();
 
+function isMissing(pathname: string): boolean {
+  try {
+    return fs.statSync(pathname, { throwIfNoEntry: false }) === undefined;
+  } catch {
+    return false;
+  }
+}
+
 function removedPaths(paths: Iterable<string>): string[] {
   return [...new Set(paths)].filter(
-    (pathname) => !failedPaths.has(pathname) && !fs.existsSync(pathname),
+    (pathname) => !failedPaths.has(pathname) && isMissing(pathname),
   );
 }
 
