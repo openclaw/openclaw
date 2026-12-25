@@ -400,7 +400,9 @@ function renderCheckpointSummary(params: {
   const recentQuoteLines = (message: CheckpointMessage) => (text: string) =>
     `[m:${message.ref} ${message.origin}] ${text.replaceAll("\n", `\n${CONTINUATION}`)}`;
   const opening = params.index.find((message) => message.origin === "User");
-  const openingCited = opening && params.checkpoint.includes(`[m:${opening.ref}]`);
+  const openingCited =
+    opening !== undefined &&
+    [...params.checkpoint.matchAll(REF_PATTERN)].some((match) => Number(match[1]) === opening.ref);
   const openingQuote =
     opening &&
     renderQuote(
@@ -432,9 +434,13 @@ function renderCheckpointSummary(params: {
     }
   }
   const rendered = new Set([...quoted].map((ref) => params.messages.get(ref)!.text));
+  const recentOpening = openingCited ? undefined : openingQuote;
+  if (opening && recentOpening !== undefined) {
+    rendered.add(opening.text);
+  }
   const recent: string[] = [];
   for (const message of params.index.toReversed()) {
-    if (message !== opening && message.origin === "User" && !rendered.has(message.text)) {
+    if (message.origin === "User" && !rendered.has(message.text)) {
       rendered.add(message.text);
       const quote = renderQuote(message, historyTools, allowance, recentQuoteLines(message));
       if (quote === undefined) {
@@ -444,12 +450,8 @@ function renderCheckpointSummary(params: {
       }
     }
   }
-  if (opening && !openingCited) {
-    if (openingQuote === undefined) {
-      omitted += 1;
-    } else {
-      recent.push(openingQuote);
-    }
+  if (recentOpening !== undefined) {
+    recent.push(recentOpening);
   }
   if (omitted > 0) {
     recent.push(omittedQuotesLine(omitted));

@@ -368,27 +368,31 @@ describe("checkpoint compaction", () => {
       }));
     const tools = ["sessions_search", "sessions_history"];
     const opening = { ref: 1, origin: "User", text, entryId: "e1" };
-    const resent = { ...opening, ref: 7, entryId: "e7" };
+    const resent = { ...opening, ref: 42, entryId: "e42" };
     const first = await run({
       warm: async () => reply(checkpointText()),
-      messages: [opening, ...requests(2).with(5, resent)],
+      messages: [opening, ...requests(2), resent],
       tools,
     });
     expect(first.summary).toContain(`\n[m:1 User] ${quote}\n`);
+    expect(first.summary.match(/User\] Never touch prod\./g)).toHaveLength(1);
 
     const later = requests(50);
     const second = await run({
       warm: async () =>
         reply(
           checkpointText({
-            Constraints: [...later, opening].map(({ ref }) => `- rule [m:${ref}]`).join("\n"),
+            Constraints: [...later.map(({ ref }) => `- rule [m:${ref}]`), "- rule [m:01]"].join(
+              "\n",
+            ),
           }),
         ),
       previousSummary: first.summary,
       messages: later,
       tools,
     });
-    expect(second.summary).toContain(`- rule [m:1]\n  > [m:1 User] ${quote}\n`);
+    expect(second.summary).toContain(`- rule [m:01]\n  > [m:1 User] ${quote}\n`);
+    expect(second.summary.match(/\[m:1 User\]/g)).toHaveLength(1);
   });
 
   it("quotes only what the compacted request has room for", async () => {
