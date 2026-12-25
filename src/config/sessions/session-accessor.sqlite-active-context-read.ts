@@ -25,7 +25,7 @@ import type {
 } from "./session-accessor.sqlite-contract.js";
 import {
   hasForkRowsStoredBeforeParents,
-  iterateForkReplayStateRows,
+  iterateForkCodeModeStoreRows,
   iterateUnindexedForkRows,
   readLastCompletedForkCut,
 } from "./session-accessor.sqlite-parent-fork-read.js";
@@ -555,7 +555,7 @@ export function createSessionTranscriptActiveContextReader(
       }
     }
     if (forkFrom) {
-      for (const row of iterateForkReplayStateRows(projection, fence?.beforeRawSeq)) {
+      for (const row of iterateForkCodeModeStoreRows(projection, fence?.beforeRawSeq)) {
         settings.push(row);
       }
     }

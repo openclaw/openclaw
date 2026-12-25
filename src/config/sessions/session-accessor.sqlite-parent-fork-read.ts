@@ -1,6 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { CODE_MODE_STORE_CUSTOM_TYPE } from "../../agents/code-mode-session-store-replay.js";
-import { MODEL_SNAPSHOT_CUSTOM_TYPE } from "../../agents/embedded-agent-runner/replay-model-snapshot.js";
 import {
   executeSqliteQueryTakeFirstSync,
   iterateSqliteQuerySync,
@@ -120,7 +119,7 @@ export function* iterateUnindexedForkRows(
   }
 }
 
-export function* iterateForkReplayStateRows(
+export function* iterateForkCodeModeStoreRows(
   projection: CurrentTranscriptProjection,
   beforeRawSeq?: number,
 ): Generator<{ seq: number; serialized_bytes: number }> {
@@ -147,8 +146,9 @@ export function* iterateForkReplayStateRows(
           ),
       );
   for (const row of rows) {
-    const customType = asOptionalRecord(JSON.parse(row.navigation_json))?.customType;
-    if (customType === CODE_MODE_STORE_CUSTOM_TYPE || customType === MODEL_SNAPSHOT_CUSTOM_TYPE) {
+    if (
+      asOptionalRecord(JSON.parse(row.navigation_json))?.customType === CODE_MODE_STORE_CUSTOM_TYPE
+    ) {
       yield { seq: row.seq, serialized_bytes: row.serialized_bytes + 1 };
     }
   }

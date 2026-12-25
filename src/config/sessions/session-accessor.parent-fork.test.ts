@@ -707,11 +707,10 @@ const beforeWindow = [
   event("model_change", "model", { provider: "openai", modelId: "gpt-test" }),
   event("thinking_level_change", "thinking", { thinkingLevel: "high" }),
   custom("saved", "openclaw.code-mode-store", { set: {}, delete: [], networkContent: {} }),
-  custom("switched", "model-snapshot", { timestamp: 1, provider: "openai", modelId: "gpt-test" }),
   custom("pruned", "openclaw.cache-ttl", frozen),
   ...turn("retired"),
 ];
-const carried = ["model", "thinking", "saved", "switched"];
+const carried = ["model", "thinking", "saved"];
 
 async function prepareContext(
   storePath: string,
