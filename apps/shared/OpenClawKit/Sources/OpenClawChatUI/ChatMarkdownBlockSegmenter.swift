@@ -1041,12 +1041,14 @@ enum ChatMarkdownBlockSegmenter {
     {
         guard let range = code.range, range.upperBound.line == source.lines.count,
               range.upperBound.line > range.lowerBound.line,
-              let content = item.children.first(where: { _ in true })?.range?.lowerBound.column,
+              let content = item.children.first(where: { _ in true })?.range?.lowerBound,
+              source.lines.indices.contains(content.line - 1),
+              let marker = source.utf8Slice(source.lines[content.line - 1], from: 0, to: content.column - 1),
               let first = source.dedentedText(in: range)?.split(separator: "\n", maxSplits: 1).first,
               let opener = FenceOpener.parse(String(first)),
               let last = source.lines.last
         else { return false }
-        return opener.isPartialClose(source.droppingIndent(columns: content - 1, from: last))
+        return opener.isPartialClose(source.droppingIndent(columns: source.visualWidth(of: marker), from: last))
     }
 
     fileprivate struct SourceBuffer {
@@ -1135,7 +1137,7 @@ enum ChatMarkdownBlockSegmenter {
             }).joined(separator: "\n")
         }
 
-        private func visualWidth(of indentation: String) -> Int {
+        func visualWidth(of indentation: String) -> Int {
             indentation.reduce(into: 0) { column, character in
                 if character == "\t" {
                     column += 4 - (column % 4)
@@ -1168,7 +1170,7 @@ enum ChatMarkdownBlockSegmenter {
             return String(line[index...])
         }
 
-        private func utf8Slice(_ line: String, from start: Int, to end: Int) -> String? {
+        func utf8Slice(_ line: String, from start: Int, to end: Int) -> String? {
             let bytes = line.utf8
             guard start >= 0, start <= end, end <= bytes.count else { return nil }
             let lower = bytes.index(bytes.startIndex, offsetBy: start)

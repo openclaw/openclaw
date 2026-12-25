@@ -135,6 +135,7 @@ struct ChatBlockReaderTests {
         "1. run\n\n   ```sh\n   ls\n   `",
         "- run\n\n  ```sh\n  ls\n  ``",
         "1. a\n   - b\n\n     ```sh\n     ls\n     `",
+        "1.\trun\n\n    ```sh\n    ls\n       `",
     ])
     func `a half-streamed closing fence in a list is left out`(markdown: String) {
         #expect(Self.listCode(markdown) == "ls")
@@ -162,6 +163,15 @@ struct ChatBlockReaderTests {
                 find(list)
             } else { nil }
         }.first
+    }
+
+    @Test(arguments: ["{\n}\n`", "{\n}\n  ``", "{\n}\n   ", "{\n}"])
+    func `whatever the last streamed line held, the finished block completes the sheet`(streamed: String) {
+        let reader = ChatBlockReader()
+        let source = ChatBlockReader.Source(reply: .init(row: .live, isLatest: true), path: [1])
+        reader.open(self.block(streamed, isComplete: false), from: source, isShort: false)
+        reader.follow(self.block("{\n}", isComplete: true), from: source)
+        #expect(reader.item?.block == self.block("{\n}", isComplete: true))
     }
 
     @Test func `an indented closing fence still completes the open sheet`() {
