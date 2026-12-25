@@ -64,7 +64,7 @@ export const DatabaseConfigSchema = z
           .optional()
           .register(configUiMetadata, {
             label: "PostgreSQL Recovery Capture Retention",
-            help: "Limits for Doctor's server recovery captures (default: keep all). After verifying a new capture, Doctor removes older verified captures beyond maxEntries (2 or more, counting protected copies) or maxAgeDays and drops their restore_ schemas. The first verified copy of each store in the current Doctor run and its newest copy are protected from both limits. Unverifiable captures are preserved and excluded from counting. Cleanup failures warn and retry at the next capture; loss of maintenance ownership or a changed anchor stops cleanup. Live schemas, update captures and portable copies are not affected.",
+            help: "Limits for Doctor's server recovery captures (default: keep all). After verifying a new capture, Doctor removes older verified captures beyond maxEntries (2 or more, counting protected copies) or maxAgeDays and drops their restore_ schemas. The first verified copy of each store in the current Doctor run and its newest copy are protected from both limits. Unverifiable captures are preserved and excluded from counting. Run standalone openclaw doctor --fix to finish staged or marked retirements, even without a migration. Copies not yet staged are reconsidered at the next standalone Doctor capture of that store. Loss of maintenance ownership or a changed anchor stops cleanup. Live schemas, update captures and portable copies are not affected.",
           }),
         ownership: z
           .enum(["state-directory", "installation"])

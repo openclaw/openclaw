@@ -1065,6 +1065,11 @@ it
         ]);
       }
       expect(saved.cleanupWarnings).toEqual([expect.stringContaining(dependent)]);
+      expect(saved.cleanupWarnings[0]).toContain(
+        phase === "published" || phase === "quoted names"
+          ? "next Doctor capture"
+          : "openclaw doctor --fix",
+      );
       expect(saved.changes).toEqual([
         expect.stringContaining("Saved pre-migration PostgreSQL backup"),
       ]);
@@ -1535,6 +1540,9 @@ it
           );
           expect(saved.cleanupWarnings[0]).toContain("next Doctor capture");
         }
+        if (staged) {
+          expect(saved.cleanupWarnings[0]).toContain("openclaw doctor --fix");
+        }
         expect(saved.changes).toEqual([
           expect.stringContaining("Saved pre-migration PostgreSQL backup"),
         ]);
@@ -1691,6 +1699,8 @@ it.skipIf(!connection).each(["supervised", "environment", "startup"])(
         expect(saved.cleanupWarnings[0]).not.toContain(unrelated);
         expect(saved.cleanupWarnings[0]).toContain("update");
         expect(saved.cleanupWarnings[0]).toContain("standalone Doctor");
+        expect(saved.cleanupWarnings[0]).toContain("openclaw doctor --fix");
+        expect(saved.cleanupWarnings[0]).not.toContain("next standalone Doctor capture");
       }
       expect(saved.changes).toEqual([
         expect.stringContaining(manual.schema),
@@ -1814,6 +1824,8 @@ it.skipIf(!connection)("requires sync on retry even after removing the staged di
     try {
       const saved = await withDoctorRetention({ maxAgeDays: 1 }, () => captureDoctorServer(seeded));
       expect(saved.cleanupWarnings).toEqual([expect.stringContaining("ENOTSUP")]);
+      expect(saved.cleanupWarnings[0]).toContain("openclaw doctor --fix");
+      expect(saved.cleanupWarnings[0]).not.toContain("next Doctor capture");
       expect(saved.changes).not.toContainEqual(expect.stringContaining("Removed pre-migration"));
       expect(
         (
@@ -2304,6 +2316,7 @@ it.skipIf(!connection)(
       expect(warn).toHaveBeenCalledWith(
         expect.stringContaining(staged),
         expect.objectContaining({ message: expect.stringContaining("second connection") }),
+        "retirement",
       );
       warn.mockClear();
       await expect(reclaim()).resolves.toEqual([]);

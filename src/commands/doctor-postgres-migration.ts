@@ -11,6 +11,7 @@ import {
   updateDoctorMigrationContext,
 } from "../infra/update-doctor-migration-context.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
+import type { PostgresCleanupRetry } from "../snapshot/database-backup-core.worker.js";
 import {
   capturePostgresBackup,
   fingerprintPostgresBackup,
@@ -193,7 +194,11 @@ export async function backupDoctorPostgresMigration(
   const pruned: string[] = [];
   let deferred = false;
   const retired: string[] = [];
-  const warn = (target: string, error: unknown) => {
+  const warn = (
+    target: string,
+    error: unknown,
+    retry: PostgresCleanupRetry = mode === "resume" ? "retirement" : "capture",
+  ) => {
     signal?.throwIfAborted();
     if (error instanceof CaptureCustodyError) {
       throw error;
@@ -209,12 +214,19 @@ export async function backupDoctorPostgresMigration(
       reported.add(anchor.storeId);
       reportedUpdateDeferrals.set(run, reported);
     }
-    const retry =
-      mode === "resume"
-        ? "Run openclaw doctor --fix again to retry."
-        : `The next ${update ? "standalone Doctor" : "Doctor"} capture of this store retries it.`;
+    const advice = [];
+    if (retry !== "capture") {
+      advice.push("Run standalone Doctor (openclaw doctor --fix) to finish interrupted cleanup.");
+    }
+    if (retry !== "retirement") {
+      advice.push(
+        retry === "both"
+          ? "Published copies are reconsidered at the next Doctor capture of this store."
+          : `The next ${update ? "standalone Doctor" : "Doctor"} capture of this store retries it.`,
+      );
+    }
     cleanupWarnings.push(
-      `PostgreSQL recovery cleanup pending for ${target}: ${deferral ?? formatErrorMessage(error)}. ${retry}`,
+      `PostgreSQL recovery cleanup pending for ${target}: ${deferral ?? formatErrorMessage(error)}. ${advice.join(" ")}`,
     );
   };
   const retained =

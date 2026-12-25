@@ -318,6 +318,8 @@ export async function syncPostgresCaptureParent(parent: string) {
   }
 }
 
+export type PostgresCleanupRetry = "capture" | "retirement" | "both";
+
 type RetirementDeferral = "capacity" | "update";
 
 export class PostgresRetirementDeferredError extends Error {
@@ -533,7 +535,7 @@ export async function pruneOrphanedPostgresCaptures(
     retired?: string[];
     retained?: Map<string, { schema: string; excluded: boolean }>;
     protectedSchemas?: readonly string[];
-    warn?: (directory: string, error: unknown) => void;
+    warn?: (directory: string, error: unknown, retry: PostgresCleanupRetry) => void;
   },
   { singleConnection, config }: { singleConnection?: boolean; config?: OpenClawConfig } = {},
 ) {
@@ -565,7 +567,7 @@ export async function pruneOrphanedPostgresCaptures(
     "SELECT nspname AS schema, obj_description(oid, 'pg_namespace') AS note FROM pg_namespace WHERE nspname ~ '^restore_[a-f0-9]{32}$' AND pg_has_role(nspowner, 'USAGE') AND obj_description(oid, 'pg_namespace') IS NOT NULL",
   );
   const dropped = params.dropped ?? [];
-  const deferred = new Set<string>();
+  const deferred = new Map<string, "capture" | "retirement">();
   const prefixHash = createHash("sha256").update(params.directoryPrefix).digest("hex");
   for (const { schema, note } of marked.rows) {
     params.signal?.throwIfAborted();
@@ -630,10 +632,14 @@ export async function pruneOrphanedPostgresCaptures(
           (existing ?? pending)?.isDirectory() ? cleanupTarget : undefined,
           directory,
         );
+        const retry = pending || capture.retiring === true ? "retirement" : "capture";
         if (matches) {
-          deferred.add(existing && params.retained ? path.dirname(directory) : cleanupTarget);
+          deferred.set(
+            existing && params.retained ? path.dirname(directory) : cleanupTarget,
+            retry,
+          );
         } else if (matches === undefined && manualOnly === "update" && !singleConnection) {
-          deferred.add(`${cleanupTarget} (store identity unavailable)`);
+          deferred.set(`${cleanupTarget} (store identity unavailable)`, retry);
         }
         continue;
       }
@@ -756,7 +762,11 @@ export async function pruneOrphanedPostgresCaptures(
       if (!params.warn) {
         throw error;
       }
-      params.warn(cleanupTarget, error);
+      params.warn(
+        cleanupTarget,
+        error,
+        cleanupTarget !== directory || capture.retiring === true ? "retirement" : "capture",
+      );
     }
   }
   if (deferred.size > 0 && manualOnly !== "startup") {
@@ -764,7 +774,12 @@ export async function pruneOrphanedPostgresCaptures(
     if (!params.warn) {
       throw error;
     }
-    params.warn([...deferred].join(", "), error);
+    const retries = new Set(deferred.values());
+    params.warn(
+      [...deferred.keys()].join(", "),
+      error,
+      retries.size > 1 ? "both" : retries.has("retirement") ? "retirement" : "capture",
+    );
   }
   return dropped;
 }
