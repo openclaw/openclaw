@@ -357,6 +357,7 @@ it.each([320, 390, 1280])("keeps a spoken response stable at %i px", async (widt
   await expect.poll(() => fixture!.querySelectorAll(".chat-text a").length).toBe(2);
   expect(speech()).toHaveLength(0);
   const announcement = fixture.querySelector(".chat-spoken-announcement");
+  expect(fixture.querySelectorAll('[role="log"]')).toHaveLength(1);
   expect(announcement?.getAttribute("aria-live")).toBe("polite");
   expect(announcement?.textContent).toBe("");
   const delivery = {

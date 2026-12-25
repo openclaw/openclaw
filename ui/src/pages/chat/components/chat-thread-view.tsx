@@ -671,7 +671,7 @@ function ChatThreadContent(
         </div>
         <span
           class="chat-spoken-announcement sr-only"
-          role="log"
+          role="status"
           aria-label={t("chat.messages.spokenResponse")}
           aria-live={input.props.announceTranscript !== false ? "polite" : "off"}
           aria-atomic="false"
