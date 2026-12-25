@@ -274,6 +274,8 @@ export async function runCronSessionTurn(
       abortSignal: params.abortSignal,
       scheduledAutomation: {
         job,
+        // Inherited routes stay unpinned so outbound picks the channel's configured default.
+        deliveryAccountId: delivery && route ? (route.accountId ?? DEFAULT_ACCOUNT_ID) : undefined,
         occurrence: params.occurrence,
         ...admission,
         readmitOperator: admission ? restoreOperator : undefined,

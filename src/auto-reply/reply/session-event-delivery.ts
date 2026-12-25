@@ -1,5 +1,4 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { DEFAULT_ACCOUNT_ID } from "../../routing/account-id.js";
 import type { ReplyPayload } from "../../shared/reply-payload.types.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
@@ -96,7 +95,7 @@ export function createSessionEventReplyDelivery(params: {
     },
     async deliver(payload, kind) {
       await params.prepareCurrent();
-      if (kind === "final" && payload.text) {
+      if (kind === "final" && payload.text && (!payload.isStatusNotice || payload.isError)) {
         state.summary ??= truncateUtf16Safe(payload.text, 2000);
       }
       const route = state.channelRoute;
@@ -129,9 +128,10 @@ export function createSessionEventReplyDelivery(params: {
         return;
       }
       const deliverReply = await prepareSessionEventDelivery(
-        params.options.scheduledAutomation
-          ? { ...route, accountId: route.accountId ?? DEFAULT_ACCOUNT_ID }
-          : route,
+        {
+          ...route,
+          accountId: route.accountId ?? params.options.scheduledAutomation?.deliveryAccountId,
+        },
         params.assertCurrent,
       );
       state.deliveryAttempted = true;

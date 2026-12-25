@@ -135,6 +135,7 @@ export type SessionEventOptions = {
   sourceRunId?: string;
   execResultStored?: boolean;
   completedToolCall?: InputProvenance["completedToolCall"];
+  mcpTask?: true;
   handoffLane?: ReplyRunLane;
   deliveryContext?: DeliveryContext;
   /** Conversation scope the producer verified, read by channel group tool policy. */
@@ -176,6 +177,8 @@ export type SessionEventSourcePolicy = Readonly<
 
 export type ScheduledSessionAutomation = {
   job: CronStoredJob;
+  /** Send-only account for a route Cron resolved; the shared route also feeds model context. */
+  deliveryAccountId?: string;
   occurrence: import("../../cron/scheduled-occurrence.js").ScheduledOccurrence;
   modelFallbackPolicy?: {
     useSubagentFallbacks: boolean;

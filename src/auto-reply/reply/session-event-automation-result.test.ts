@@ -119,6 +119,7 @@ function runScheduledEvent(
   job: CronStoredJob,
   text: string,
   occurrence = TEST_SCHEDULED_TURN.occurrence,
+  deliveryContext?: Parameters<typeof runGatewayCronSessionEvent>[0]["deliveryContext"],
 ) {
   return runGatewayCronSessionEvent(
     {
@@ -126,6 +127,7 @@ function runScheduledEvent(
       occurrence,
       job,
       text,
+      deliveryContext,
       deliveryAttemptFence: { beforeAttempt: async () => {}, assertCurrent() {} },
       abortSignal: signal,
     },
@@ -1073,6 +1075,135 @@ it("keeps an accountless group route in scheduled context and sends through defa
     },
   );
 });
+
+it("sends an inherited main-session route through the configured default account", async ({
+  signal,
+}) => {
+  await withOpenClawTestState(
+    { label: "automation-inherited-route", env: { OPENCLAW_TEST_FAST: "0" } },
+    async (state) => {
+      await configureEventState(state, completionConfig(state.workspaceDir));
+      const registry = captureActivePluginRegistrySnapshot();
+      const current = expectDefined(registry.activeRegistry, "active plugin registry");
+      const sendText = vi
+        .fn<NonNullable<ChannelOutboundAdapter["sendText"]>>()
+        .mockResolvedValue({ channel: "telegram", messageId: "automation-inherited-message" });
+      const channels = createTestRegistry([
+        {
+          pluginId: "telegram",
+          source: "test",
+          plugin: {
+            ...createChannelTestPluginBase({
+              id: "telegram",
+              config: { listAccountIds: () => ["work"], resolveAccount: () => ({}) },
+            }),
+            messaging: {
+              normalizeTarget: (raw) => raw,
+              targetResolver: { looksLikeId: (raw) => raw === "-100001" },
+            },
+            outbound: { deliveryMode: "direct", sendText },
+          } satisfies ChannelPlugin,
+        },
+      ]);
+      setActivePluginRegistry({
+        ...current,
+        channels: [
+          ...current.channels.filter((entry) => entry.plugin.id !== "telegram"),
+          ...channels.channels,
+        ],
+        channelSetups: [
+          ...current.channelSetups.filter((entry) => entry.plugin.id !== "telegram"),
+          ...channels.channelSetups,
+        ],
+      });
+      const scope = { agentId: "main", sessionKey: "agent:main:main" };
+      const sessionId = "automation-inherited-session";
+      const route = { channel: "telegram", to: "-100001" };
+      await replaceSessionEntry(scope, {
+        sessionId,
+        lifecycleRevision: "original",
+        permissionMode: "full",
+        chatType: "group",
+        delivery: normalizeSessionDeliveryState({ context: route }),
+        updatedAt: Date.now(),
+      });
+      const job = makeCronJob({
+        id: "inherited-route-job",
+        agentId: scope.agentId,
+        sessionTarget: "main",
+        payload: { kind: "systemEvent", text: request },
+      });
+      using deliverySpy = vi.spyOn(replyRouting, "routePreparedReply");
+      model.mockReset().mockImplementation(async (params) => {
+        await admitModelTurn(params);
+        return { payloads: [{ text: summary }], meta: { durationMs: 1 } };
+      });
+      try {
+        await runScheduledEvent(state, signal, job, request, undefined, route);
+        expect(deliverySpy.mock.calls.map(([sent]) => sent.accountId)).toEqual([undefined]);
+        expect(sendText.mock.calls.map(([sent]) => [sent.accountId, sent.text])).toEqual([
+          ["work", summary],
+        ]);
+      } finally {
+        await drainGlobalSingletonLifecycleState("restart");
+        resetSystemEventsForTest();
+        restoreActivePluginRegistrySnapshot(registry);
+      }
+    },
+  );
+});
+
+it.for([
+  { label: "announces", meta: { durationMs: 1 }, sent: ["Workspace conflict"] },
+  {
+    label: "keeps deliberate silence over",
+    meta: { durationMs: 1, terminalReply: { disposition: "silent" as const } },
+    sent: [],
+  },
+])("$label a conflict notice when a session job has no reply", ({ meta, sent }, { signal }) =>
+  withOpenClawTestState(
+    { label: "automation-notice-only", env: { OPENCLAW_TEST_FAST: "0" } },
+    async (state) => {
+      const { scope } = await prepareAutomationSession(state, "notice-only");
+      const registry = captureActivePluginRegistrySnapshot();
+      const current = expectDefined(registry.activeRegistry, "active plugin registry");
+      const sendText = vi
+        .fn<NonNullable<ChannelOutboundAdapter["sendText"]>>()
+        .mockResolvedValue({ channel: "telegram", messageId: "notice" });
+      const plugin: ChannelPlugin = {
+        ...createChannelTestPluginBase({ id: "telegram" }),
+        messaging: {
+          normalizeTarget: (raw) => raw,
+          targetResolver: { looksLikeId: (raw) => raw === "-100001" },
+        },
+        outbound: { deliveryMode: "direct", sendText },
+      };
+      const channels = createTestRegistry([{ pluginId: "telegram", source: "test", plugin }]);
+      setActivePluginRegistry({
+        ...current,
+        channels: channels.channels,
+        channelSetups: channels.channelSetups,
+      });
+      model.mockReset().mockImplementation(async (params) => {
+        await admitModelTurn(params);
+        return { payloads: [{ text: "Workspace conflict" }], meta };
+      });
+      const job = {
+        ...silentJob("notice-only-job", scope.sessionKey, request),
+        delivery: { mode: "announce" as const, channel: "telegram", to: "-100001" },
+      };
+      try {
+        const outcome = await runScheduledEvent(state, signal, job, request);
+        expect(outcome, outcome.error).toMatchObject({ status: "ok" });
+        expect(sendText.mock.calls.map(([call]) => call.text)).toEqual(sent);
+      } finally {
+        await drainGlobalSingletonLifecycleState("restart");
+        resetSystemEventsForTest();
+        restoreActivePluginRegistrySnapshot(registry);
+      }
+    },
+  ),
+);
 
 async function prepareAutomationSession(
   state: OpenClawTestState,
