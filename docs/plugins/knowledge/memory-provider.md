@@ -74,12 +74,14 @@ vault holds. No setting controls it.
   saved pages, and up to 12 recent claims. Bodies, evidence, and `source` and
   `artifact` pages are never listed.
 - It is at most 4,000 characters.
-- Knowledge builds this list from records it has already checked, without reading
-  the whole vault. When it cannot be sure that the list is current, it reads the
-  whole vault instead. This happens before the first Knowledge search, with
-  `writesEnabled: false`, while an interrupted edit waits, and after files were
-  added, removed, or changed outside Knowledge. The index then also shows the most
-  connected pages, totals, and unlisted pages by type.
+- It lists what Knowledge last confirmed as valid. Every listed record is checked
+  against its own file and evidence, but the rest of the vault is not read. A
+  change made outside Knowledge, such as a copied file or an edited ontology, shows
+  up after the next Knowledge search, lookup, or save. Search and lookup always
+  check the whole vault.
+- Before the first Knowledge search, with `writesEnabled: false`, and while an
+  interrupted edit waits, Knowledge reads the whole vault instead. The index then
+  also shows the most connected pages, totals, and unlisted pages by type.
 - A title that reads like an instruction or contains markup is shown as its
   record ID.
 - It refreshes after a new session or compaction. Records saved during a session

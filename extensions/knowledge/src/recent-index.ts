@@ -4,6 +4,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { tableExists } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { annotationEvidence } from "./annotations.js";
 import { EvidenceInspector } from "./evidence-files.js";
+import type { GitBatch } from "./git-history.js";
 import { EXCLUDED_PAGE_TYPES, renderRecentIndex } from "./memory-index.js";
 import { MAX_MERGE_HOPS, referenceIds } from "./merge.js";
 import type { LoadedRecord, Scope } from "./model.js";
@@ -22,125 +23,14 @@ const MAX_CLAIMS = 12;
 const MAX_CHECKED_RECORDS = 160;
 const MAX_LOADED_RECORDS = 400;
 const MAX_EVIDENCE_BYTES = 16 * 1024 * 1024;
-const OUTSIDE_ACTOR = "external observation";
-const MAX_JOB_BYTES = 4 * 1024 * 1024;
-const MAX_UNSEARCHED_JOBS = 200;
+const MAX_JOB_BYTES = 1024 * 1024;
+const MAX_JOBS = 200;
+const ONTOLOGY_FILE = /^private\/(?:ontology\.yaml$|ontologies\/)/;
 
 class ScanRequired extends Error {}
 
-type HistoryRow = { sequence: number; id: string; at: string };
+type HistoryRow = { sequence: number; id: string; at: string; path: string };
 type Entry = { record: LoadedRecord; label: LoadedRecord };
-
-function sequenceAt(db: DatabaseSync, at: string): number {
-  const nearest = db.prepare(
-    "SELECT sequence,at FROM history WHERE sequence<=? ORDER BY sequence DESC LIMIT 1",
-  );
-  let low = 0,
-    high = Number.MAX_SAFE_INTEGER,
-    probe = high;
-  while (low < high) {
-    const row = nearest.get(probe);
-    if (!row || String(row.at) <= at) {
-      low = probe;
-    } else {
-      high = Number(row.sequence) - 1;
-    }
-    probe = Math.ceil((low + high) / 2);
-  }
-  return low;
-}
-
-function rowsBeforeCutoff(db: DatabaseSync, scope: string, at: string): HistoryRow[] {
-  // SAFETY: the history columns are declared NOT NULL with these types.
-  const rows = db
-    .prepare(
-      "SELECT sequence,id,at FROM history WHERE scope=? AND sequence<=? ORDER BY sequence DESC LIMIT ?",
-    )
-    .all(scope, sequenceAt(db, at), HISTORY_ROWS) as HistoryRow[];
-  return rows.slice(rows.findLastIndex((row) => row.at > at) + 1);
-}
-
-function lastCheckedAt(db: DatabaseSync, scope: string, indexedAt: string): string {
-  const jobs = db
-    .prepare(
-      `SELECT CASE WHEN octet_length(batch)<=? THEN json_extract(batch,'$.at','$.actor') END AS origin
-       FROM git_jobs WHERE scope=? ORDER BY sequence DESC LIMIT ?`,
-    )
-    .iterate(MAX_JOB_BYTES, scope, MAX_UNSEARCHED_JOBS);
-  let latest = indexedAt,
-    checked = 0;
-  for (const { origin } of jobs) {
-    // SAFETY: json_extract with two paths returns a JSON array of the batch's two string fields.
-    const job = origin === null ? undefined : (JSON.parse(String(origin)) as [string, string]);
-    const at = job?.[0] ?? lastOutsideChange(db, scope);
-    if (at < indexedAt) {
-      break;
-    }
-    if (job && job[1] !== OUTSIDE_ACTOR && ++checked < MAX_UNSEARCHED_JOBS) {
-      latest = at > latest ? at : latest;
-      continue;
-    }
-    throw new ScanRequired();
-  }
-  return latest;
-}
-
-function lastOutsideChange(db: DatabaseSync, scope: string): string {
-  const row = db
-    .prepare(
-      `SELECT at FROM history WHERE scope=? AND provenance IN ('observed','external-edit','external-unavailable')
-       ORDER BY sequence DESC LIMIT 1`,
-    )
-    .get(scope);
-  if (!row) {
-    throw new ScanRequired();
-  }
-  return String(row.at);
-}
-
-function recordDirectories(db: DatabaseSync, scope: string): Set<string> {
-  const nested = db.prepare(
-    `SELECT path FROM git_files WHERE scope=? AND path>=? AND path<?
-     AND instr(substr(path,?),'/')>0 ORDER BY path LIMIT 1`,
-  );
-  const directories = new Set([scope]);
-  for (const directory of directories) {
-    const prefix = `${directory}/`;
-    for (let from = prefix; ;) {
-      const row = nested.get(scope, from, `${directory}0`, prefix.length + 1);
-      if (!row) {
-        break;
-      }
-      const child = String(row.path).slice(0, String(row.path).indexOf("/", prefix.length));
-      if (child !== `${scope}/artifacts` && child !== `${scope}/.knowledge-history`) {
-        directories.add(child);
-      }
-      from = `${child}0`;
-    }
-  }
-  return directories;
-}
-
-function assertNoUnseenFiles(
-  db: DatabaseSync,
-  files: PublicationFiles,
-  scope: string,
-  checkedAt: string,
-) {
-  const limit = Date.parse(checkedAt);
-  const changed = (file: string) =>
-    Math.floor(lstatSync(files.guard(file), { throwIfNoEntry: false })?.ctimeMs ?? 0) > limit;
-  const top = readdirSync(files.guard(scope), { withFileTypes: true })
-    .filter(
-      (entry) =>
-        entry.name === "ontology.yaml" ||
-        (entry.isDirectory() && entry.name !== "artifacts" && entry.name !== ".knowledge-history"),
-    )
-    .map(({ name }) => `${scope}/${name}`);
-  if ([...recordDirectories(db, scope), ...top].some(changed)) {
-    throw new ScanRequired();
-  }
-}
 
 function loadOntology(files: PublicationFiles, scope: string) {
   const name = "knowledge-default.yaml";
@@ -171,7 +61,7 @@ function loadOntology(files: PublicationFiles, scope: string) {
 
 class RecentRecords {
   private readonly loaded = new Map<string, LoadedRecord | undefined>();
-  private readonly unproven = new Set<LoadedRecord>();
+  private readonly rejected = new Set<string>();
   private readonly sizes = new Map<string, number>();
   private readonly evidence: EvidenceInspector;
   private readonly scopedRoot: string;
@@ -201,6 +91,41 @@ class RecentRecords {
     this.published = db.prepare(
       "SELECT path,raw FROM history WHERE scope=? AND id=? AND sequence<=? AND at<=? ORDER BY sequence DESC LIMIT 1",
     );
+  }
+  rejectUnrecorded(db: DatabaseSync, newest: readonly HistoryRow[]) {
+    const scope = scopeKey(this.scope);
+    const seen = new Set(
+      newest.filter((row) => row.at >= this.indexedAt).map((row) => `${scope}/${row.path}`),
+    );
+    const jobs = db
+      .prepare(
+        `SELECT CASE WHEN octet_length(batch)<=? THEN batch END AS batch
+         FROM git_jobs WHERE scope=? ORDER BY sequence DESC LIMIT ?`,
+      )
+      .iterate(MAX_JOB_BYTES, scope, MAX_JOBS);
+    let checked = 0;
+    for (const { batch } of jobs) {
+      const job: GitBatch | null = JSON.parse(String(batch));
+      if ((job?.at ?? newest[0]!.at) < this.indexedAt) {
+        return;
+      }
+      if (
+        !job ||
+        ++checked === MAX_JOBS ||
+        job.changes.some((change) => ONTOLOGY_FILE.test(change.path))
+      ) {
+        throw new ScanRequired();
+      }
+      for (const change of job.changes) {
+        if (!seen.has(change.path) && change.path.endsWith(".md") && change.raw) {
+          const record = this.parse(change.path.slice(scope.length + 1), change.raw);
+          if (record) {
+            this.rejected.add(record.id);
+          }
+        }
+        seen.add(change.path);
+      }
+    }
   }
   get full() {
     return this.loaded.size >= MAX_CHECKED_RECORDS;
@@ -242,6 +167,13 @@ class RecentRecords {
     }
     return true;
   }
+  private isUnchanged(file: string, raw: string): boolean {
+    try {
+      return this.files.read(file) === raw;
+    } catch {
+      return false;
+    }
+  }
   private load(id: string): LoadedRecord | undefined {
     if (this.loaded.has(id)) {
       return this.loaded.get(id);
@@ -252,20 +184,17 @@ class RecentRecords {
     this.loaded.set(id, undefined);
     const scope = scopeKey(this.scope);
     const row = this.current.get(this.indexedAt, scope, id, this.binding, this.binding);
-    if (!row) {
+    if (!row || this.rejected.has(id)) {
       return undefined;
     }
     const file = String(row.path),
       raw = String(row.raw);
-    if (this.files.read(`${scope}/${file}`) !== raw) {
-      throw new ScanRequired();
-    }
     const record = this.parse(file, raw);
-    if (!record || !this.hasEvidence(record)) {
+    if (!record || !this.isUnchanged(`${scope}/${file}`, raw) || !this.hasEvidence(record)) {
       return undefined;
     }
-    if (!row.proven) {
-      this.unproven.add(record);
+    if (!row.proven && record.lifecycle !== "merged") {
+      return undefined;
     }
     this.loaded.set(id, record);
     return record;
@@ -287,9 +216,6 @@ class RecentRecords {
         }
         reachable.add(target);
       }
-    }
-    if ([...reachable].some((target) => this.unproven.has(target))) {
-      throw new ScanRequired();
     }
     return true;
   }
@@ -339,14 +265,18 @@ export function readRecentIndex(
     throw new ScanRequired();
   }
   const indexedAt = String(state.indexed_at);
-  assertNoUnseenFiles(db, files, key, lastCheckedAt(db, key, indexedAt));
-  const rows = rowsBeforeCutoff(db, key, at);
+  // SAFETY: the history columns are declared NOT NULL with these types.
+  const newest = db
+    .prepare("SELECT sequence,id,at,path FROM history WHERE scope=? ORDER BY sequence DESC LIMIT ?")
+    .all(key, HISTORY_ROWS) as HistoryRow[];
+  const rows = newest.slice(newest.findLastIndex((row) => row.at > at) + 1);
   if (!rows.length) {
     throw new ScanRequired();
   }
   const pages = new Map<string, LoadedRecord>(),
     claims = new Map<string, LoadedRecord>();
   const records = new RecentRecords(db, files, scope, binding, indexedAt, rows[0]!.sequence, at);
+  records.rejectUnrecorded(db, newest);
   const add = (id: string) => {
     const found = pages.has(id) || claims.has(id) ? undefined : records.entry(id);
     const [list, max] = found?.record.kind === "claim" ? [claims, MAX_CLAIMS] : [pages, MAX_PAGES];
@@ -372,5 +302,5 @@ export function readRecentIndex(
   if (!pages.size && !claims.size) {
     throw new ScanRequired();
   }
-  return renderRecentIndex([...pages.values()], [...claims.values()], at);
+  return renderRecentIndex([...pages.values()], [...claims.values()], asOf);
 }

@@ -4,6 +4,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout } from "node:timers/promises";
 import { expect, it } from "vitest";
+import { renderRecentIndex } from "./memory-index.js";
 import { memoryFixture } from "./memory-provider.test-support.js";
 import { KnowledgeStorage } from "./storage.js";
 import { parsePolicy } from "./stores-config.js";
@@ -105,7 +106,7 @@ it("scans a store that was saved to but never searched, also after a restart", a
   expect(text).toContain("- note: Harbour plan");
 });
 
-it("leaves out withdrawn, superseded and evidence-less records and rereads edited files", async () => {
+it("leaves out withdrawn, superseded, evidence-less and edited records at once", async () => {
   const f = await memoryFixture(tempDirs);
   const page = await f.save("Harbour plan");
   const edited = await f.save("Edited outside Knowledge");
@@ -149,65 +150,123 @@ it("leaves out withdrawn, superseded and evidence-less records and rereads edite
     path.join(f.root, "private", outside.path),
     outside.raw!.replace("Edited outside Knowledge", "New outside title"),
   );
-  const reread = await newChat(f);
-  expect(reread).toContain(FULL);
-  expect(reread).toContain("New outside title");
+  const edits = await newChat(f);
+  expect(edits).toContain(RECENT);
+  expect(edits).not.toContain("outside title");
+  expect(edits).not.toContain("Edited outside Knowledge");
+  await f.current(replacement.id);
+  expect(await newChat(f)).toContain("New outside title");
 });
 
-it("leaves out a page copied outside Knowledge, with its claims, whoever reads first", async () => {
+it("lists a page copied outside Knowledge only until the next scan, while lookup rejects it", async () => {
   const f = await memoryFixture(tempDirs);
   const saved = await f.service.save_page(
     { requestId: randomUUID(), type: "project", title: "Harbour plan", body: "Opening work" },
     f.tool,
   );
-  const healthy = await f.save("Healthy page");
+  await f.save("Healthy page");
   await claim(f, "The harbour opens in May.", "Harbour plan");
   await search(f);
-  expect(await newChat(f)).toContain("project: Harbour plan");
   const page = await f.current(saved.id, { view: "raw" });
   const copy = path.join(f.root, "private", "notes", "copied-page.md");
-  await setTimeout(20);
   await writeFile(copy, page.raw!);
-  for (const readFirst of [async () => {}, () => f.current(healthy.id), () => search(f)]) {
-    await readFirst();
+  const before = await newChat(f);
+  expect(before).toContain(RECENT);
+  expect(before).toContain("project: Harbour plan");
+  expect((await f.service.lookup({ query: "Harbour plan" }, f.tool)).outcome).toBe("missing");
+  for (const refresh of [async () => {}, () => search(f)]) {
+    await refresh();
     const index = await newChat(f);
+    expect(index).toContain(RECENT);
     expect(index).toContain("Healthy page");
     expect(index).not.toContain("project: Harbour plan");
     expect(index).not.toContain("The harbour opens in May.");
   }
   await rm(copy);
+  expect((await f.service.lookup({ query: "Harbour plan" }, f.tool)).outcome).toBe("found");
   await search(f);
   const recovered = await newChat(f);
-  expect(recovered).toContain(RECENT);
   expect(recovered).toContain("project: Harbour plan");
   expect(recovered).toContain("The harbour opens in May.");
 });
 
-it("sees files added to a nested or empty folder and an edited ontology", async () => {
+it("lists a page whose type an outside ontology edit removed only until the next scan, while lookup rejects it", async () => {
   const f = await memoryFixture(tempDirs);
   await f.save("Healthy page");
-  const notes = path.join(f.root, "private", "notes");
-  await mkdir(path.join(notes, "nested"), { recursive: true });
-  await mkdir(path.join(f.root, "private", "empty"));
-  await writeFile(
-    path.join(notes, "nested", "first.md"),
-    record({ id: randomUUID(), title: "First nested page", type: "note" }),
+  const scope = path.join(f.root, "private");
+  await mkdir(path.join(scope, "ontologies"));
+  const ontology = (name: string, parent: string, definitions: object[]) =>
+    JSON.stringify({
+      format: "knowledge-ontology-v1",
+      name,
+      version: "1.0.0",
+      description: "Synthetic ontology",
+      extends: parent,
+      definitions,
+    });
+  const researcher = {
+    name: "researcher",
+    label: "Researcher",
+    description: "Synthetic type",
+    kind: "page",
+    primitive: "entity",
+    directory: "researchers/",
+    fields: [],
+  };
+  const parent = path.join(scope, "ontologies", "research.yaml");
+  await writeFile(path.join(scope, "ontology.yaml"), ontology("active", "research", []));
+  await writeFile(parent, ontology("research", "knowledge-default", [researcher]));
+  await f.service.save_page(
+    { requestId: randomUUID(), type: "researcher", title: "Alex Rivera", body: "Synthetic" },
+    f.tool,
   );
-  for (const added of ["notes/nested/second.md", "empty/third.md"]) {
-    await search(f);
-    expect(await newChat(f)).toContain(RECENT);
-    await setTimeout(20);
-    await writeFile(
-      path.join(f.root, "private", added),
-      record({ id: randomUUID(), title: `Page in ${added}`, type: "note" }),
-    );
-    const index = await newChat(f);
-    expect(index).toContain(FULL);
-    expect(index).toContain(`Page in ${added}`);
-  }
   await search(f);
-  await writeFile(path.join(f.root, "private", "ontology.yaml"), "not an ontology");
-  expect(await newChat(f)).toBe("");
+  await writeFile(parent, ontology("research", "knowledge-default", []));
+  const before = await newChat(f);
+  expect(before).toContain(RECENT);
+  expect(before).toContain("researcher: Alex Rivera");
+  expect((await f.service.lookup({ query: "Alex Rivera" }, f.tool)).outcome).toBe("missing");
+  for (const refresh of [async () => {}, () => search(f)]) {
+    await refresh();
+    const index = await newChat(f);
+    expect(index).toContain("Healthy page");
+    expect(index).not.toContain("Alex Rivera");
+  }
+});
+
+it("lists a page added outside Knowledge after the next scan, without scanning again", async () => {
+  const f = await memoryFixture(tempDirs);
+  const healthy = await f.save("Healthy page");
+  await search(f);
+  await writeFile(
+    path.join(f.root, "private", "notes", "outside.md"),
+    record({ id: randomUUID(), title: "Outside page", type: "note" }),
+  );
+  await f.current(healthy.id);
+  const index = await newChat(f);
+  expect(index).toContain(RECENT);
+  expect(index).toContain("Outside page");
+});
+
+it("keeps every claim and speaker before it finishes long titles", () => {
+  const entry = (kind: "page" | "claim", n: number) => ({
+    id: `${kind}-${n}`,
+    kind,
+    type: kind === "page" ? "note" : "fact",
+    title: `${kind} ${n} `.padEnd(kind === "page" ? 60 : 200, "x"),
+    metadata: { claim_kind: kind === "claim" ? "fact" : undefined, attribution: "Owner" },
+  });
+  const numbers = Array.from({ length: 12 }, (_, n) => n);
+  const index = renderRecentIndex(
+    numbers.map((n) => entry("page", n)) as never,
+    numbers.map((n) => entry("claim", n)) as never,
+    Date.now(),
+  );
+  expect(index.length).toBeLessThanOrEqual(4_000);
+  for (const n of numbers) {
+    expect(index).toContain(`- note: page ${n} `);
+    expect(index).toContain(`- fact: claim ${n} `);
+  }
 });
 
 it("omits a waiting edit's store once anything else changed, as ordinary reads do", async () => {
