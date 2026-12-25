@@ -116,7 +116,11 @@ function broadcastChatPayload(
 
 type ChatTerminal =
   | { state: "final"; message?: Record<string, unknown>; stopReason?: string }
-  | ({ state: "aborted"; stopReason?: string } & QueuedChatStopPresentation)
+  | ({
+      state: "aborted";
+      stopReason?: string;
+      message?: Record<string, unknown>;
+    } & QueuedChatStopPresentation)
   | {
       state: "error";
       errorMessage?: string;
@@ -166,7 +170,8 @@ function broadcastChatFrame(
       : params.state !== "error"
         ? {
             state: params.state,
-            message: projectTerminalMessage(params.state, params.message),
+            message:
+              stopped?.displayMessage ?? projectTerminalMessage(params.state, params.message),
             ...(stopped?.localModelMayStillBeFinishing
               ? { localModelMayStillBeFinishing: true }
               : {}),

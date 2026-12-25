@@ -63,6 +63,7 @@ import {
   isSessionControllerInputWaitingForLocalModel,
   stopSession,
 } from "../sessions/session-controller.stop.js";
+import { ASSISTANT_DISPLAY_CONTENT_FIELD } from "../shared/assistant-display-content.js";
 import { resolveChatAbortDiagnosticReason } from "./chat-abort-diagnostics.js";
 import {
   markChatAbortTerminalOutcome,
@@ -531,8 +532,11 @@ export function abortChatRunById(
     ops.onRunAborted?.(runId);
   } catch {}
   if (queuedOwner) {
+    // The stream owner has already selected the public tail. The direct Stop message
+    // can also contain saved transcript text; do not put that prefix back on the queue wire.
+    const display = message?.[ASSISTANT_DISPLAY_CONTENT_FIELD];
     queuedOwner.commitStop({
-      message,
+      displayMessage: message && display !== undefined ? { ...message, content: display } : message,
       errorMessage: queuedErrorMessage,
       localModelMayStillBeFinishing: localModelMayStillBeFinishing || undefined,
     });

@@ -1,5 +1,9 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, expect, it, vi } from "vitest";
+import {
+  INTERNAL_RUNTIME_CONTEXT_BEGIN,
+  INTERNAL_RUNTIME_CONTEXT_END,
+} from "../../agents/internal-runtime-context.js";
 import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
 import { createQueueTestRun } from "../../auto-reply/reply/queue.test-helpers.js";
 import { enqueueFollowupRun } from "../../auto-reply/reply/queue/enqueue.js";
@@ -349,6 +353,47 @@ it.each(["text", "tool media", "late provider completion"])(
     }
   },
 );
+
+it("publishes the full unsaved display and canvas, not saved or private text", async () => {
+  const { context, enqueue, execution, terminals } = fixture();
+  const runId = "queued-stop-display";
+  const source = enqueue(runId);
+  await execution([source]);
+  await admitFollowupRunLifecycle(source.run);
+  const tail = "visible-".repeat(1125);
+  const canvas = {
+    type: "canvas",
+    preview: { kind: "canvas", surface: "assistant_message", render: "url", viewId: "preview" },
+    rawText: null,
+  } as const;
+  const state = context.chatRunState;
+  state.updateBuffer(runId, { itemId: "saved", text: "Already in the transcript." });
+  state.retireBuffer(runId, ["saved"]);
+  state.updateBuffer(runId, {
+    itemId: "live",
+    text: [
+      INTERNAL_RUNTIME_CONTEXT_BEGIN,
+      "Private runtime context.",
+      INTERNAL_RUNTIME_CONTEXT_END,
+      tail,
+    ].join("\n"),
+  });
+  state.getOrCreate(runId).canvasBlocks = [canvas];
+  expect(
+    abortChatRunById(createChatAbortOps(context), {
+      runId,
+      stopReason: "rpc",
+      diagnosticReason: "user-stop",
+    }),
+  ).toEqual({ aborted: true });
+  const display = [{ type: "text", text: tail }, canvas];
+  expect(terminals()).toMatchObject([
+    { runId, state: "aborted", message: { content: display, openclawDisplayContent: display } },
+  ]);
+  expect(JSON.stringify(terminals())).not.toMatch(
+    /Already in the transcript|Private runtime context|truncated/,
+  );
+});
 
 it("keeps external-channel streaming separate from the input terminal", async () => {
   const { context, enqueue, terminals } = fixture("discord");
