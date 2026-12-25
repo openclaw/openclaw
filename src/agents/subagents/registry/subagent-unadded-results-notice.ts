@@ -18,7 +18,6 @@ import { resolveOpenClawAgentSqlitePath } from "../../../state/openclaw-agent-db
 import { subagentRegistryLog } from "./subagent-registry-lifecycle-log.js";
 
 const UNADDED_RESULTS_CUSTOM_TYPE = "subagent-results-not-added";
-const IDLE_TIMEOUT_MS = 60_000;
 
 const pendingNotices = createKeyedPendingPromiseTracker<void>();
 
@@ -73,16 +72,12 @@ async function appendUnaddedResultsNotice(params: {
     }
     const writer = await acquireTranscriptLease(chatRef(scope), transcript);
     lease = writer;
-    const deadline = Date.now() + IDLE_TIMEOUT_MS;
-    for (;;) {
+    await writer.prepareRead();
+    while (isSessionRunActive(sessionId)) {
+      await waitForReplyRunEndBySessionId(sessionId, null);
       await writer.prepareRead();
-      writer.assertCurrent();
-      const remainingMs = deadline - Date.now();
-      if (!isSessionRunActive(sessionId) || remainingMs <= 0) {
-        break;
-      }
-      await waitForReplyRunEndBySessionId(sessionId, remainingMs);
     }
+    writer.assertCurrent();
     const target = { ...scope, sessionId };
     const appended = await runWithoutOwnedSessionTranscriptWrites(() =>
       withSessionTranscriptWriteAssertion(target, writer.assertCurrent, () =>

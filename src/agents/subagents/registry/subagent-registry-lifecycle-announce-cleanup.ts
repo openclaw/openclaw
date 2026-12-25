@@ -15,7 +15,10 @@ import {
   resolveRecordedRequester,
   resolveSubagentChildAuthority,
 } from "./subagent-child-owner-match.js";
-import { settleRetiredSubagentControllerInput } from "./subagent-controller-inputs.js";
+import {
+  settleRetiredSubagentControllerInput,
+  subagentResultHolds,
+} from "./subagent-controller-inputs.js";
 import {
   ensureDeliveryState,
   isSubagentDeliveryClosed,
@@ -494,6 +497,7 @@ export const startSubagentAnnounceCleanupFlow = (
       if (entry.expectsCompletionMessage === true && !requesterOwnsCompletion()) {
         controllerInput = await reserveSubagentCompletionControllerSource(entry, undefined, {
           signal: deadline.signal,
+          pendingHolds: () => subagentResultHolds.pending(entry.runId),
           isOwed: () =>
             getCurrentSubagentRunOwner(params.runs, entry)?.suppressCompletionDelivery !== true,
         });

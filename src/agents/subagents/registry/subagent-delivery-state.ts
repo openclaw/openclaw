@@ -442,7 +442,11 @@ export const clearSubagentPendingDelivery = (entry: SubagentRunRecord) => {
   delivery.lastError = undefined;
   delivery.suspendedAt = undefined;
   delivery.suspendedReason = undefined;
-  if (delivery.status !== "delivered" && delivery.status !== "failed") {
+  if (
+    delivery.status !== "delivered" &&
+    delivery.status !== "failed" &&
+    !keepsUndeliveredSubagentResult(entry)
+  ) {
     clearDeliveryState(entry);
   }
 };

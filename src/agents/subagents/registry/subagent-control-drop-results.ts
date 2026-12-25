@@ -1,6 +1,7 @@
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
 import { isDashboardSessionKey } from "../../../sessions/session-key-utils.js";
+import { createDeferredCore } from "../../../shared/deferred.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import { waitForSubagentHistorySaves } from "../completion/subagent-completion-admission.store.js";
 import {
@@ -11,6 +12,8 @@ import { canTraverseToChildRun, type KillSelection } from "./subagent-control-ki
 import {
   captureSubagentControllerInputWithdrawal,
   cancelClaimedSubagentControllerInputs,
+  hasSubagentControllerInput,
+  subagentResultHolds,
 } from "./subagent-controller-inputs.js";
 import { hasPendingRequesterDelivery, pendingLateExecRunId } from "./subagent-delivery-state.js";
 import { getCurrentSubagentRunOwner, subagentRuns } from "./subagent-registry-memory.js";
@@ -72,13 +75,16 @@ function selectResults(kind: "waiting" | "waking", selection: ResultSelection) {
 export function holdWaitingSubagentResults(params: ResultSelection) {
   const select = (kind: "waiting" | "waking") => selectResults(kind, params);
   const withdrawals = new Map<string, NonNullable<Withdrawal>>();
+  const decided = createDeferredCore();
   for (const [runId, { entry }] of select("waiting")) {
+    void subagentResultHolds.track(runId, decided.promise);
     const withdrawal = captureSubagentControllerInputWithdrawal(entry);
     if (withdrawal) {
       withdrawals.set(runId, withdrawal);
     }
   }
   const release = () => {
+    decided.resolve();
     for (const withdrawal of withdrawals.values()) {
       withdrawal.release();
     }
@@ -104,10 +110,13 @@ export function holdWaitingSubagentResults(params: ResultSelection) {
         }
       }),
     );
-    const failures = results.filter((result) => result.status === "rejected");
-    const unknown = failures.find(({ reason }) => hasSqliteWorkerOutcomeUnknown(reason));
+    decided.resolve();
+    const failures = results.flatMap((result) =>
+      result.status === "rejected" ? [result.reason] : [],
+    );
+    const unknown = failures.find(hasSqliteWorkerOutcomeUnknown);
     if (unknown) {
-      throw unknown.reason;
+      throw unknown;
     }
     return { waiting, failures };
   };
@@ -117,16 +126,24 @@ export function holdWaitingSubagentResults(params: ResultSelection) {
       const first = await dropWaiting();
       let failures = first.failures;
       await waitForSubagentHistorySaves([...first.waiting.keys(), ...select("waking").keys()]);
-      const claimed = [...select("waiting").values()];
-      if (claimed.length > 0) {
-        await cancelClaimedSubagentControllerInputs(claimed.map(({ entry }) => entry));
+      const claimed = select("waiting");
+      if (claimed.size > 0) {
+        await cancelClaimedSubagentControllerInputs(
+          [...claimed.values()].map(({ entry }) => entry),
+        );
         failures = (await dropWaiting()).failures;
+        const stuck = [...select("waiting")].filter(
+          ([runId, { entry }]) => claimed.has(runId) && hasSubagentControllerInput(entry),
+        );
+        if (failures.length === 0) {
+          failures = stuck.map(() => new Error("it is still being added to the chat"));
+        }
       }
       const waking = new Set(
         [...select("waking")].flatMap(([runId, { root }]) => (root ? [runId] : [])),
       );
       const errors = failures.map(
-        ({ reason }) => `Subagent result could not be dropped: ${formatErrorMessage(reason)}`,
+        (reason) => `Subagent result could not be dropped: ${formatErrorMessage(reason)}`,
       );
       return { dropped: dropped.size, waking, errors };
     },

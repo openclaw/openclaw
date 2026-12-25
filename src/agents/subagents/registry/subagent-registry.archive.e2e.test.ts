@@ -394,11 +394,12 @@ describe("subagent registry archive behavior", () => {
     await addExpiredRun({
       delivery: { status: "not_required", discardedAt: Date.now() },
       suppressCompletionDelivery: true,
-      cleanupCompletedAt: Date.now(),
+      cleanupCompletedAt: Date.now() - 10 * 60_000,
       archiveAtMs: undefined,
     });
     await sweepAndSettleCleanup();
     expect(deleteSession).not.toHaveBeenCalled();
+    expect(mod.listSubagentRunsForRequester("agent:main:main")).toHaveLength(1);
 
     await releaseKeptSubagentResults("agent:main:main", "main");
     await restoreSubagentRunMetadata(subagentRuns, captureOpenClawStateWorkerContext(), noop);

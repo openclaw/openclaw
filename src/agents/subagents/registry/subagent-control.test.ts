@@ -104,6 +104,7 @@ import * as registryPersistence from "./subagent-registry-persistence.js";
 import { subscribeSubagentRunChanges } from "./subagent-registry-publication.js";
 import { readFullSubagentRuns } from "./subagent-registry-read-cache.js";
 import * as registryReadCache from "./subagent-registry-read-cache.js";
+import { restoreSubagentRunMetadata } from "./subagent-registry-restore-metadata.js";
 import { listUnsettledRequesterChildren, startQueuedSubagentRun } from "./subagent-registry.js";
 import * as subagentRegistry from "./subagent-registry.js";
 import { rowToSubagentRunRecord } from "./subagent-registry.store.codec.js";
@@ -1895,7 +1896,17 @@ describe("killSubagentRunAdmin", () => {
       expect(loadSessionEntry({ sessionKey: childSessionKey, storePath })).toBeDefined();
       expect(hasSubagentControllerInput(current!)).toBe(!accepted);
       if (accepted && cleanup === "delete") {
-        expect(current?.archiveAtMs).toBeGreaterThanOrEqual(stoppedAt + 60 * 60_000);
+        await vi.waitFor(() =>
+          expect(subagentRuns.get(run.runId)?.cleanupCompletedAt).toBeDefined(),
+        );
+        await restoreSubagentRunMetadata(
+          subagentRuns,
+          captureOpenClawStateWorkerContext(),
+          () => {},
+        );
+        const kept = subagentRuns.get(run.runId);
+        expect(kept?.delivery?.discardedAt).toBeGreaterThanOrEqual(stoppedAt);
+        expect(kept?.archiveAtMs).toBeGreaterThanOrEqual(stoppedAt + 60 * 60_000);
       }
       if (!accepted) {
         const claim = tryClaimSessionControllerTask(input);
@@ -1905,6 +1916,98 @@ describe("killSubagentRunAdmin", () => {
       }
     },
   );
+
+  it.each(["accepts", "declines"] as const)(
+    "holds a result that starts to queue while the parent %s Stop",
+    async (stop) => {
+      const requester = { sessionId: "requester-session", updatedAt: Date.now() };
+      const run = await addRun(
+        runFixture(`late-queue-${stop}`, {
+          ...adminOwner,
+          ...pendingCompletion(Date.now() - 1_000, "retained result"),
+        }),
+      );
+      const storePath = await writeSessionStoreFixture(`late-queue-${stop}`, {
+        [run.requesterSessionKey]: requester,
+        [run.childSessionKey]: { ...run.childSessionIdentity, updatedAt: Date.now() },
+      });
+      const lookupEntered = createDeferred();
+      const releaseLookup = createDeferred();
+      const lookedUp = createDeferred();
+      const lookup = announceDelivery.loadRequesterSessionEntry;
+      const reserve = announceSources.reserveSubagentCompletionControllerSource;
+      const inputs: Awaited<ReturnType<typeof reserve>>[] = [];
+      using observers = new DisposableStack();
+      observers.use(
+        vi
+          .spyOn(announceDelivery, "loadRequesterSessionEntry")
+          .mockImplementationOnce(async (...args) => {
+            const found = await lookup(...args);
+            lookupEntered.resolve();
+            await releaseLookup.promise;
+            lookedUp.resolve();
+            return found;
+          }),
+      );
+      observers.use(
+        vi
+          .spyOn(announceSources, "reserveSubagentCompletionControllerSource")
+          .mockImplementation(async (...args) => {
+            const input = await reserve(...args);
+            inputs.push(input);
+            void input?.settlement.promise.catch(() => {});
+            return input;
+          }),
+      );
+      fixture.announce.mockResolvedValue("delivered");
+      subagentRegistry.resumeSubagentRun(run.runId);
+      await lookupEntered.promise;
+      const result = await killSessionSubagentRuns({
+        cfg: cfgWithSessionStore(storePath),
+        sessionKey: run.requesterSessionKey,
+        agentId: "main",
+        beforeKill: async () => {
+          releaseLookup.resolve();
+          await lookedUp.promise;
+          await new Promise<void>((resolve) => {
+            setTimeout(resolve, 50);
+          });
+          expect(inputs).toEqual([]);
+          expect(hasSubagentControllerInput(run)).toBe(false);
+          return stop === "accepts";
+        },
+      });
+      await vi.waitFor(() => expect(inputs).toHaveLength(1));
+      expect(inputs[0] === undefined).toBe(stop === "accepts");
+      expect(result.unaddedResults).toBe(stop === "accepts" ? 1 : undefined);
+      await vi.waitFor(() => expect(subagentRuns.get(run.runId)?.cleanupCompletedAt).toBeDefined());
+    },
+  );
+
+  it("reports a result that is still being added after the time limit", async () => {
+    const { run, storePath } = await storedRun("stuck-claim", {
+      ...adminOwner,
+      ...pendingCompletion(Date.now() - 1_000, "retained result"),
+    });
+    const input = reserveCompletionNotice(run, storePath, "requester-session");
+    const claim = tryClaimSessionControllerTask(input);
+    expect(claim).toBeDefined();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const stopping = killSessionSubagentRuns({
+        cfg: cfgWithSessionStore(storePath),
+        sessionKey: run.requesterSessionKey,
+        agentId: "main",
+      });
+      await vi.waitFor(() => expect(input.abortSignal.aborted).toBe(true));
+      await vi.advanceTimersByTimeAsync(20_000);
+      await expect(stopping).resolves.toMatchObject({ status: "error", undroppedResults: 1 });
+    } finally {
+      vi.useRealTimers();
+      releaseSessionControllerClaim(claim!);
+      retireSessionControllerInput(input);
+    }
+  });
 
   it("reports a waiting result it could not drop", async () => {
     const { run, storePath } = await storedRun("drop-rejected", {
