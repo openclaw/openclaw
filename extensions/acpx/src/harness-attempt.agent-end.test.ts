@@ -3209,8 +3209,8 @@ describe("runAcpHarnessAttempt host liveness and continuations", () => {
   );
 
   it("does not hydrate a foreign inbound ID without an agent ID", async () => {
-    const { detectAndLoadAgentHarnessPromptImages } =
-      await import("openclaw/plugin-sdk/agent-harness-runtime");
+    const { loadAgentHarnessSteerImages } =
+      await import("openclaw/plugin-sdk/agent-harness-attempt-runtime");
     const foreign = await saveMediaBuffer(
       createSolidPngBuffer(2, 2, { r: 1, g: 3, b: 5 }),
       "image/png",
@@ -3230,7 +3230,7 @@ describe("runAcpHarnessAttempt host liveness and continuations", () => {
       userTurnTranscriptRecorder,
       media: [{ url: `media://inbound/${foreign.id}`, contentType: "image/png" }],
     };
-    const loaded = await detectAndLoadAgentHarnessPromptImages({
+    const loaded = await loadAgentHarnessSteerImages({
       ...options,
       model: { input: ["image"] },
       prompt: "",
@@ -3238,9 +3238,7 @@ describe("runAcpHarnessAttempt host liveness and continuations", () => {
     });
     expect(loaded.images).toEqual([]);
     expect(loaded.detectedRefs).toEqual([]);
-    expect(
-      await detectAndLoadAgentHarnessPromptImages({ delivery: "steer-files", options }),
-    ).toEqual([]);
+    expect(await loadAgentHarnessSteerImages({ delivery: "steer-files", options })).toEqual([]);
   });
 
   it.each([
@@ -3272,13 +3270,13 @@ describe("runAcpHarnessAttempt host liveness and continuations", () => {
       if (stalled === "recorder") {
         Object.assign(recorder, { resolveMessage: hold });
       } else {
-        const sdk = await import("openclaw/plugin-sdk/agent-harness-runtime");
+        const sdk = await import("openclaw/plugin-sdk/agent-harness-attempt-runtime");
         const block = async () => {
           await recorder.resolveMessage();
           await hold();
           throw new Error("late image preparation failure");
         };
-        vi.spyOn(sdk, "detectAndLoadAgentHarnessPromptImages").mockImplementationOnce(block);
+        vi.spyOn(sdk, "loadAgentHarnessSteerImages").mockImplementationOnce(block);
       }
       const sent = send("inspect", {
         deliveryTimeoutMs: abort ? undefined : 300,
@@ -3328,8 +3326,8 @@ describe("runAcpHarnessAttempt host liveness and continuations", () => {
     );
     const reference = `media://inbound/${upload.id}`;
     const prepare = vi.spyOn(
-      await import("openclaw/plugin-sdk/agent-harness-runtime"),
-      "detectAndLoadAgentHarnessPromptImages",
+      await import("openclaw/plugin-sdk/agent-harness-attempt-runtime"),
+      "loadAgentHarnessSteerImages",
     );
     const { runtime, capabilities, result, send } = await startSteeringDuringStartup();
     const message = { role: "user", content: "inspect", timestamp: 1 };

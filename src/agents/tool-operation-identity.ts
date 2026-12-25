@@ -56,16 +56,22 @@ export function readToolOperationResolver(tool: Named): ToolOperationResolver | 
   return tool[operationResolver];
 }
 
-export function hasToolActionSelector(schema: unknown): boolean {
+export function hasToolActionSelector(
+  schema: unknown,
+  options?: { requiredInBranch: boolean },
+): boolean {
   if (!isRecord(schema)) {
     return false;
   }
   return (
-    Boolean(isRecord(schema.properties) && schema.properties.action) ||
+    (isRecord(schema.properties) &&
+      Boolean(schema.properties.action) &&
+      (!options?.requiredInBranch ||
+        (Array.isArray(schema.required) && schema.required.includes("action")))) ||
     [schema.anyOf, schema.oneOf, schema.allOf].some(
       (variants) =>
         Array.isArray(variants) &&
-        variants.some((variant) => isRecord(variant) && hasToolActionSelector(variant)),
+        variants.some((variant) => hasToolActionSelector(variant, options)),
     )
   );
 }

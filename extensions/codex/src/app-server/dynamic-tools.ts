@@ -118,6 +118,7 @@ type CodexToolResultHookContext = Pick<
 >;
 
 export type CodexDynamicToolBridge = {
+  readAudio?: import("./read-audio.js").ReadAudioStore;
   availableTools: AnyAgentTool[];
   callableTools: AnyAgentTool[];
   availableSpecs: CodexDynamicToolSpec[];
@@ -148,6 +149,7 @@ export type CodexDynamicToolBridge = {
 };
 
 export function createCodexDynamicToolBridge(params: {
+  readAudio?: import("./read-audio.js").ReadAudioStore;
   tools: AnyAgentTool[];
   registeredTools?: readonly CodexToolDescriptor[];
   registeredSpecs?: readonly CodexDynamicToolSpec[];
@@ -271,6 +273,7 @@ export function createCodexDynamicToolBridge(params: {
   const resolveAutomationsToolsAllow = createCodexAutomationsToolsAllowResolver(specs);
   let readRemoteWorkspaceFile: RemoteWorkspaceFileReader | undefined;
   return {
+    readAudio: params.readAudio,
     availableTools: availableTools.map((entry) => entry.tool),
     callableTools: availableTools
       .map((entry) => entry.tool)
@@ -350,6 +353,7 @@ export function createCodexDynamicToolBridge(params: {
         confirmedMessagingTarget: MessagingToolSend | undefined;
         deliveredSourceReply: boolean;
       };
+      let recordingMarker: object | undefined;
       let rawIsErrorForPresentation = false;
       let finalSourceReplyDelivered = false;
       let telemetryRawResultForPresentation: unknown;
@@ -413,6 +417,9 @@ export function createCodexDynamicToolBridge(params: {
           });
         },
         beforeSnapshotResult: ({ rawResult, rawIsError, executedArguments: executedArgs }) => {
+          if (toolName === "read" && params.readAudio) {
+            recordingMarker = rawResult.content.at(-1);
+          }
           rawIsErrorForPresentation = rawIsError;
           const messageDelivery = readEmbeddedMessageDeliveryFact(
             asOptionalRecord(asOptionalRecord(rawResult)?.details)?.messageDelivery,
@@ -622,6 +629,18 @@ export function createCodexDynamicToolBridge(params: {
           response.executionStarted = executionBoundary.executionStarted;
           response.replaySafe = replaySafe;
           response.sideEffectEvidence = !replaySafe || undefined;
+          if (
+            toolName === "read" &&
+            terminalType === "completed" &&
+            !asyncStarted &&
+            !signal.aborted &&
+            result === rawResult &&
+            result.content.at(-1) === recordingMarker
+          ) {
+            params.readAudio?.accept(recordingMarker, response);
+          } else if (recordingMarker) {
+            params.readAudio?.discard(recordingMarker);
+          }
           return response;
         },
         onError: ({
@@ -636,6 +655,9 @@ export function createCodexDynamicToolBridge(params: {
             params.computerContextEpoch?.frameToolCallId === call.callId
           ) {
             invalidateCodexComputerFrame(params.computerContextEpoch);
+          }
+          if (recordingMarker) {
+            params.readAudio?.discard(recordingMarker);
           }
           const beforeToolCallDisposition = getBeforeToolCallFailureDisposition(error);
           const executionDisposition =

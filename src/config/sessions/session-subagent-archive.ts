@@ -2,7 +2,7 @@ import { listChatRunningSessions } from "../../agents/bash-process-registry.js";
 import { isSubagentSessionKey, parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import { isSubagentSessionRow } from "../../shared/session-list-visibility.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
-import { patchSessionEntryCore } from "./session-accessor.sqlite-entry.js";
+import { settleSessionEntryExactReplacements } from "./session-accessor.sqlite-replacement-projection.js";
 import type { SessionEntrySummary } from "./session-accessor.types.js";
 import { listSessionChildEntriesReadOnly } from "./session-entry-children-read.js";
 import {
@@ -10,6 +10,7 @@ import {
   readSessionEntrySummariesInWorker,
   withSessionStoreReaderInWorker,
 } from "./session-entry-read-runtime.js";
+import { SqliteSessionMutationConflictError } from "./session-mutation-conflict-error.js";
 import { resolveSessionMaintenancePreserveKeys } from "./store-maintenance-preserve-snapshot.js";
 import { prepareSessionMaintenancePreservation } from "./store-maintenance-preserve.js";
 import { shouldPreserveMaintenanceEntry } from "./store-maintenance.js";
@@ -18,7 +19,7 @@ import {
   resolveExistingAgentSessionStoreTargetsAsync,
 } from "./targets-runtime.js";
 import type { SessionStoreTarget } from "./targets.js";
-import type { SessionEntry } from "./types.js";
+import { mergeSessionEntryPreserveActivity, type SessionEntry } from "./types.js";
 
 const ARCHIVE_PAGE_SIZE = 32;
 
@@ -46,72 +47,81 @@ async function archiveSubagentEntries(scope: ArchiveScope, children: readonly Ar
   const preservation = await prepareSessionMaintenancePreservation(scope.storePath, {
     env: scope.env,
   });
-  let archived = 0;
-  const becameBusy = new Error("Subagent archive deferred");
+  const observed = new Map(children.map((child) => [child.sessionKey, child]));
+  const unprotected = (entries: SessionEntrySummary[]) => {
+    const snapshot = preservation.refreshCandidates(entries.map(({ sessionKey }) => sessionKey));
+    if (snapshot.archivingDeferred) {
+      return [];
+    }
+    const preserveKeys = resolveSessionMaintenancePreserveKeys({
+      snapshot,
+      store: Object.fromEntries(entries.map(({ sessionKey, entry }) => [sessionKey, entry])),
+    });
+    return entries.filter(
+      ({ sessionKey, entry }) =>
+        entry.pinnedAt === undefined &&
+        entry.pluginOwnerId === undefined &&
+        entry.delivery?.kind !== "external" &&
+        listChatRunningSessions({ ...scope, sessionKey }).length === 0 &&
+        !shouldPreserveMaintenanceEntry({ key: sessionKey, entry, preserveKeys }),
+    );
+  };
   try {
-    for (const { sessionKey, entry, parentKey } of children) {
+    let sessionKeys = [...observed.keys()];
+    while (sessionKeys.length > 0) {
       scope.signal?.throwIfAborted();
-      const target = { ...scope, sessionKey };
-      const isProtected = (current: SessionEntry) => {
-        const snapshot = preservation.refreshCandidates([sessionKey]);
-        return (
-          current.pinnedAt !== undefined ||
-          current.pluginOwnerId !== undefined ||
-          current.delivery?.kind === "external" ||
-          snapshot.archivingDeferred === true ||
-          listChatRunningSessions(target).length > 0 ||
-          shouldPreserveMaintenanceEntry({
-            key: sessionKey,
-            entry: current,
-            preserveKeys: resolveSessionMaintenancePreserveKeys({
-              snapshot,
-              store: { [sessionKey]: current },
-            }),
-          })
-        );
-      };
-      let candidate: SessionEntry | undefined;
-      const archivedAt = Date.now();
+      const becameBusy = new Error("Subagent archive deferred");
+      let selected: SessionEntrySummary[] = [];
       try {
-        const updated = await patchSessionEntryCore(
-          target,
-          (current) => {
-            if (
-              current.sessionId !== entry.sessionId ||
-              current.lifecycleRevision !== entry.lifecycleRevision ||
-              archiveParentKey(sessionKey, current) !== parentKey ||
-              isProtected(current)
-            ) {
-              return null;
+        const committed = await settleSessionEntryExactReplacements({
+          ...scope,
+          sessionKeys,
+          update(entries) {
+            const archivedAt = Date.now();
+            selected = unprotected(
+              entries.filter(({ sessionKey, entry }) => {
+                const child = observed.get(sessionKey);
+                return (
+                  child &&
+                  entry.sessionId === child.entry.sessionId &&
+                  entry.lifecycleRevision === child.entry.lifecycleRevision &&
+                  archiveParentKey(sessionKey, entry) === child.parentKey
+                );
+              }),
+            );
+            return selected.map(({ sessionKey, entry }) => ({
+              sessionKey,
+              entry: mergeSessionEntryPreserveActivity(entry, { archivedAt }),
+            }));
+          },
+          assertCommitAllowed() {
+            scope.signal?.throwIfAborted();
+            const remaining = unprotected(selected);
+            if (remaining.length !== selected.length) {
+              sessionKeys = remaining.map(({ sessionKey }) => sessionKey);
+              throw becameBusy;
             }
-            candidate = current;
-            return { archivedAt };
           },
-          {
-            signal: scope.signal,
-            preserveActivity: true,
-            skipMaintenance: true,
-            requireWriteSuccess: true,
-            assertCommitAllowed() {
-              if (candidate && isProtected(candidate)) {
-                throw becameBusy;
-              }
-            },
-          },
-        );
-        if (candidate && updated?.archivedAt === archivedAt) {
-          archived += 1;
-        }
+        });
+        return committed.size;
       } catch (error) {
         if (error !== becameBusy) {
           throw error;
         }
       }
     }
+    return 0;
   } finally {
     preservation.dispose();
   }
-  return archived;
+}
+
+export function isSubagentArchiveProtectionConflict(error: unknown): boolean {
+  return (
+    error instanceof SqliteSessionMutationConflictError &&
+    (error.operationLabel === "personal session pins changed" ||
+      error.operationLabel === "unfinished GitHub publications changed")
+  );
 }
 
 export async function archiveSubagentDescendants(params: {
@@ -149,7 +159,15 @@ export async function archiveSubagentDescendants(params: {
         }
       }
       for (let start = 0; start < active.length; start += ARCHIVE_PAGE_SIZE) {
-        await archiveSubagentEntries(store, active.slice(start, start + ARCHIVE_PAGE_SIZE));
+        const page = active.slice(start, start + ARCHIVE_PAGE_SIZE);
+        try {
+          await archiveSubagentEntries(store, page);
+        } catch (error) {
+          if (!isSubagentArchiveProtectionConflict(error)) {
+            throw error;
+          }
+          await archiveSubagentEntries(store, page);
+        }
       }
     }
   }

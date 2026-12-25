@@ -19,6 +19,7 @@ import {
 import {
   buildCurrentInboundPrompt,
   createAgentHarnessAttemptLifecycle,
+  loadAgentHarnessSteerImages,
 } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import {
   AgentHarnessPreflightError,
@@ -27,7 +28,6 @@ import {
   buildEmbeddedForegroundPromptContext,
   buildHarnessVisibleReplyGuidance,
   clearActiveEmbeddedRun,
-  detectAndLoadAgentHarnessPromptImages,
   emitAgentEvent,
   emitAgentEventWithAssistantSourceIfCurrent,
   formatErrorMessage,
@@ -749,7 +749,7 @@ export async function runAcpHarnessAttempt(params: {
           ...(deadline ? [deadline] : []),
         ]);
         if (promptImages) {
-          const loading = detectAndLoadAgentHarnessPromptImages({
+          const loading = loadAgentHarnessSteerImages({
             prompt: "",
             delivery: "steer",
             session: transcript,
@@ -775,7 +775,7 @@ export async function runAcpHarnessAttempt(params: {
           images = loaded?.images;
         } else {
           const files = await racePromiseWithAbortSignal(
-            detectAndLoadAgentHarnessPromptImages({
+            loadAgentHarnessSteerImages({
               delivery: "steer-files",
               session: transcript,
               options,

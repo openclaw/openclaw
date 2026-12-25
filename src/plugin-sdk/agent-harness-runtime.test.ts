@@ -43,6 +43,7 @@ import {
   compactCatalogForSkillRead,
   deliverAgentHarnessUserInputPrompt as deliverPrompt,
   detectAndLoadAgentHarnessPromptImages,
+  emitAgentEventWithAssistantSourceIfCurrent,
   formatAgentHarnessUserInputPrompt as formatPrompt,
   queueAgentHarnessMessage as queue,
   setActiveEmbeddedRun as register,
@@ -236,17 +237,31 @@ describe("agent harness runtime SDK facade", () => {
       const reference = `media://inbound/${upload.id}`;
       const media = [{ kind: "image" as const, url: reference }];
       using hydrate = vi.spyOn(webMedia, "loadWebMediaRaw");
-      const files = await detectAndLoadAgentHarnessPromptImages({
+      const files = await attemptRuntime.loadAgentHarnessSteerImages({
         delivery: "steer-files",
         options: { media },
       });
       expect(files).toEqual([{ reference, physicalPath: upload.path }]);
       expect(hydrate).not.toHaveBeenCalled();
-      const native = await detectAndLoadAgentHarnessPromptImages({
+      const prompt = { prompt: "", workspaceDir: state.workspaceDir, model: { input: ["image"] } };
+      const original = await detectAndLoadAgentHarnessPromptImages(prompt);
+      const bound = await attemptRuntime.loadAgentHarnessSteerImages({
+        ...prompt,
         delivery: "steer",
-        prompt: "",
-        workspaceDir: state.workspaceDir,
-        model: { input: ["image"] },
+        session: { agentId: "main", sessionKey: "agent:main:test", sessionId: "test" },
+      });
+      type Loader = typeof detectAndLoadAgentHarnessPromptImages;
+      const stub: Loader = async () => original;
+      const mock = vi.fn<Loader>(async () => original);
+      expectTypeOf(mock).toExtend<typeof stub>();
+      type Result = Awaited<ReturnType<Loader>>;
+      expectTypeOf<Result["images"]>().toEqualTypeOf<typeof original.images>();
+      expectTypeOf(original).toEqualTypeOf<Result>();
+      expectTypeOf(bound).toEqualTypeOf<Result | null>();
+      expectTypeOf<Parameters<Loader>[0]>().not.toHaveProperty("session");
+      const native = await attemptRuntime.loadAgentHarnessSteerImages({
+        ...prompt,
+        delivery: "steer",
         media,
       });
       expect(native.images).toHaveLength(1);
@@ -273,6 +288,12 @@ describe("agent harness runtime SDK facade", () => {
   it("keeps the published attempt runtime update error identical to the host error", () => {
     const error = new attemptRuntime.AgentHarnessRuntimeUpdateRequiredError("Update required");
     expect(error.constructor).toBe(AgentHarnessRuntimeUpdateRequiredError);
+  });
+
+  it("keeps the published attempt runtime source-aware emitter identical to the host emitter", () => {
+    expect(attemptRuntime.emitAgentEventWithAssistantSourceIfCurrent).toBe(
+      emitAgentEventWithAssistantSourceIfCurrent,
+    );
   });
 
   it("preserves the published failure-retention opt-in on attempt operations", () => {

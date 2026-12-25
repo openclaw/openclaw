@@ -2,6 +2,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { jsonExtractText } from "../../infra/database-engine/json-values.js";
 import {
   createSqliteQueryCache,
+  executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
   iterateSqliteQuerySync,
   prepareSqliteQueryIterator,
@@ -23,6 +24,7 @@ import { iterateTranscriptPayloadRows } from "./session-transcript-read-bytes.js
 import {
   decodeSessionTranscriptReportFacts,
   projectSessionTranscriptReportFacts,
+  type SessionTranscriptReportFacts,
 } from "./session-transcript-report-facts.js";
 import {
   findLatestCustomReport,
@@ -69,6 +71,15 @@ function readIndexedTranscriptHeader(
   }
   assertCurrentSessionTranscriptHeader(header);
   return { db, leafEventId: index.leaf_event_id };
+}
+
+function isPlainRewind(facts: SessionTranscriptReportFacts, targetId: string | null) {
+  return (
+    facts.kind === "leaf" &&
+    facts.entry.targetId === targetId &&
+    facts.entry.appendParentId === undefined &&
+    facts.entry.appendMode === undefined
+  );
 }
 
 export function readIndexedCustomBranchSequences(
@@ -217,7 +228,7 @@ export function readIndexedCustomBranchSequences(
             .onRef("previous.session_id", "=", "event.session_id")
             .onRef("previous.event_seq", "=", "event.seq"),
         )
-        .select(["event.seq", "event.event_json", "identity.parent_id"])
+        .select(["event.seq", "event.event_json", "identity.parent_id", "identity.event_id"])
         .select((eb) =>
           jsonExtractText(database.db, eb.ref("event.navigation_json"), "report").as("report_json"),
         )
@@ -228,11 +239,38 @@ export function readIndexedCustomBranchSequences(
     );
     for (const row of returns) {
       const { facts } = readPayloadFacts(row);
+      if (isPlainRewind(facts, row.parent_id)) {
+        continue;
+      }
       if (
-        facts.kind !== "leaf" ||
-        facts.entry.targetId !== row.parent_id ||
-        facts.entry.appendParentId !== undefined ||
-        facts.entry.appendMode !== undefined
+        facts.kind !== "canonical" ||
+        facts.entry.type !== "message" ||
+        facts.entry.parentId !== row.parent_id ||
+        row.seq + 2 >= leaf.seq
+      ) {
+        return undefined;
+      }
+      const [side, marker] = executeSqliteQuerySync(
+        database.db,
+        db
+          .selectFrom("transcript_events")
+          .select(["seq", "event_json"])
+          .select((eb) =>
+            jsonExtractText(database.db, eb.ref("navigation_json"), "report").as("report_json"),
+          )
+          .where("session_id", "=", sessionId)
+          .where("seq", "in", [row.seq + 1, row.seq + 2])
+          .orderBy("seq"),
+      ).rows;
+      const selected = side && readPayloadFacts(side).facts;
+      if (
+        selected?.kind !== "canonical" ||
+        selected.entry.type !== "message" ||
+        selected.entry.appendMode !== "side" ||
+        selected.entry.id !== row.event_id ||
+        selected.entry.parentId !== row.parent_id ||
+        !marker ||
+        !isPlainRewind(readPayloadFacts(marker).facts, row.event_id)
       ) {
         return undefined;
       }
