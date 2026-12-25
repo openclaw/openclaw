@@ -851,6 +851,12 @@ Other: reply with your own answer.`,
       ["Packing"],
     ],
     [
+      "a form also accepts other values",
+      { presentation: "form" as const },
+      "Packing,upload:map",
+      ["Packing", "upload:map"],
+    ],
+    [
       "each line is its own value",
       { answerFormat: "lines" as const },
       "Packing\nmaps, tickets",

@@ -309,11 +309,16 @@ function normalizeAgentHarnessUserInputAnswers(
   if (declaredAnswer) {
     return [declaredAnswer];
   }
-  if (question.isOther && question.answerFormat !== "lines" && question.options?.length) {
+  if (
+    question.isOther &&
+    question.presentation !== "form" &&
+    question.answerFormat !== "lines" &&
+    question.options?.length
+  ) {
     const everyPartIsOption = answer
       .split(/[,;\n]/u)
-      .map((part) => (question.presentation === "form" ? part : part.trim()))
-      .filter((part) => part.trim())
+      .map((part) => part.trim())
+      .filter(Boolean)
       .every(
         (part) =>
           normalizeAgentHarnessUserInputOption(part, question) ||
