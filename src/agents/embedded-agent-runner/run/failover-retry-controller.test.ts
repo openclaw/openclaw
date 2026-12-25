@@ -5,6 +5,12 @@ import { classifyFailoverSignalCore } from "../../failover/classify-core.js";
 const mocks = vi.hoisted(() => ({
   sleepWithAbort: vi.fn(async (_ms: number, _abortSignal?: AbortSignal): Promise<void> => {}),
   isNetworkOffline: vi.fn(async (): Promise<boolean> => false),
+  markAuthProfileFailure: vi.fn(async (): Promise<void> => {}),
+}));
+
+vi.mock("../../auth-profiles.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../auth-profiles.js")>()),
+  markAuthProfileFailure: mocks.markAuthProfileFailure,
 }));
 
 // mock-isolation: the machine running the tests cannot be taken offline.
@@ -24,6 +30,7 @@ vi.mock("../../../infra/backoff.js", async () => {
   return { ...actual, sleepWithAbort: mocks.sleepWithAbort };
 });
 
+import type { Model } from "../../../llm/types.js";
 import type { CommandQueueEnqueueFn } from "../../../process/command-queue.types.js";
 import { attachModelProviderRequestTransport } from "../../provider-request-config.js";
 import { log } from "../logger.js";
@@ -79,6 +86,7 @@ let controller: Controller;
 const onRetry = vi.fn<NonNullable<RetryInput["onRetry"]>>();
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   vi.useRealTimers();
 });
 
@@ -87,6 +95,7 @@ beforeEach(() => {
   onRetry.mockReset();
   sleep.mockReset().mockResolvedValue(undefined);
   mocks.isNetworkOffline.mockReset().mockResolvedValue(false);
+  mocks.markAuthProfileFailure.mockClear();
 });
 
 it.each([
@@ -720,11 +729,16 @@ it("does not let retryAfterMs=0 bypass an elapsed outage window even with maxRet
   expect(sleep).toHaveBeenCalledTimes(6);
 });
 
+const effectiveModel = {
+  provider: "demo",
+  api: "openai-completions",
+  baseUrl: "https://models.example.test/v1",
+} as Model;
 const remoteRuntime = {
   snapshot: () => ({
     pluginHarnessOwnsTransport: false,
     agentHarness: { id: "embedded" },
-    effectiveModel: { baseUrl: "https://models.example.test/v1" },
+    effectiveModel,
   }),
 };
 
@@ -768,17 +782,19 @@ it("stops waiting for the network when the run is stopped", async () => {
 });
 
 it("tries the fallback before waiting, and waits once the fallback has failed", async () => {
-  mocks.isNetworkOffline.mockResolvedValue(true);
+  const check = Promise.withResolvers<boolean>();
+  mocks.isNetworkOffline.mockReturnValue(check.promise);
   const modelWorkState: RunModelWorkState = { hasModelWork: false };
   const run = { runtime: remoteRuntime, fallbackConfigured: true, runParams: { modelWorkState } };
   const failure = { reason: "timeout", code: "ENOTFOUND", failoverEligible: true } as const;
   controller = createRetryController(run);
   while (await controller.maybeRetryTransient({ ...failure, onRetry })) {
-    expect(modelWorkState.network).toBeUndefined();
+    expect(modelWorkState.offline).toBeUndefined();
   }
-  expect(modelWorkState.network).toBe("offline");
+  check.resolve(true);
+  await expect(modelWorkState.offline).resolves.toBe(true);
 
-  modelWorkState.network = "wait";
+  modelWorkState.waitsForNetwork = true;
   mocks.isNetworkOffline.mockReset().mockResolvedValueOnce(true).mockResolvedValue(false);
   controller = createRetryController(run);
   const onNetworkWait = vi.fn();
@@ -789,14 +805,42 @@ it("tries the fallback before waiting, and waits once the fallback has failed", 
   await checkRetry({ reason: "overloaded", failoverEligible: true }, false);
 });
 
-it("leaves a provider with its own proxy on the usual retries", async () => {
-  const effectiveModel = attachModelProviderRequestTransport(
-    { baseUrl: "https://models.example.test/v1" },
-    { proxy: { mode: "explicit-proxy", url: "http://proxy.example.test:3128" } },
-  );
-  const snapshot = () => ({ ...remoteRuntime.snapshot(), effectiveModel });
-  controller = createRetryController({ runtime: { snapshot } });
-  await checkRetry({ reason: "timeout", onRetry });
-  expect(onRetry).toHaveBeenCalledOnce();
-  expect(mocks.isNetworkOffline).not.toHaveBeenCalled();
-});
+it.each([true, false])(
+  "puts the account on cooldown only once the network is known to work: offline %s",
+  async (offline) => {
+    const check = Promise.withResolvers<boolean>();
+    mocks.isNetworkOffline.mockReturnValue(check.promise);
+    controller = createRetryController({
+      runtime: remoteRuntime,
+      fallbackConfigured: true,
+      runParams: { timeoutMs: 2 },
+    });
+    await checkRetry({ reason: "timeout", failoverEligible: true }, false);
+    await controller.maybeMarkAuthProfileFailure({ profileId: "demo:p1", reason: "timeout" });
+    expect(mocks.markAuthProfileFailure).not.toHaveBeenCalled();
+    check.resolve(offline);
+    await vi.waitFor(() =>
+      expect(mocks.markAuthProfileFailure).toHaveBeenCalledTimes(offline ? 0 : 1),
+    );
+  },
+);
+
+it.each(["its own", "a diagnostic"])(
+  "leaves a provider behind %s proxy on the usual retries",
+  async (proxy) => {
+    const url = "http://proxy.example.test:3128";
+    vi.stubEnv("OPENCLAW_DEBUG_PROXY_ENABLED", proxy === "a diagnostic" ? "1" : "");
+    vi.stubEnv("OPENCLAW_DEBUG_PROXY_URL", url);
+    const model =
+      proxy === "its own"
+        ? attachModelProviderRequestTransport(effectiveModel, {
+            proxy: { mode: "explicit-proxy", url },
+          })
+        : effectiveModel;
+    const snapshot = () => ({ ...remoteRuntime.snapshot(), effectiveModel: model });
+    controller = createRetryController({ runtime: { snapshot } });
+    await checkRetry({ reason: "timeout", onRetry });
+    expect(onRetry).toHaveBeenCalledOnce();
+    expect(mocks.isNetworkOffline).not.toHaveBeenCalled();
+  },
+);

@@ -761,7 +761,7 @@ describe("runWithModelFallback", () => {
     async (reason) => {
       using suspend = vi.spyOn(sessionSuspension, "suspendSession").mockResolvedValue(undefined);
       let online = false;
-      const startsOver = vi.fn(() => (online = true));
+      const startsOver = vi.fn(async () => (online = true));
       const result = await runWithModelFallback({
         ...configuredFallback("openai/gpt-5.4", ["openai/gpt-5.4-mini"]),
         sessionId: "offline-session",

@@ -46,7 +46,11 @@ async function lookupModelHost(host: string): Promise<LookupAddress[]> {
 const hasPrivateAddress = (addresses: LookupAddress[]) =>
   addresses.some(({ address }) => isPrivateIpAddress(address, VPN_ADDRESSES));
 
-async function answers(url: string, signal: AbortSignal): Promise<void> {
+async function answers(
+  url: string,
+  lookupFn: typeof lookupModelHost,
+  signal: AbortSignal,
+): Promise<void> {
   let answered = false;
   const request = {
     url,
@@ -55,7 +59,7 @@ async function answers(url: string, signal: AbortSignal): Promise<void> {
     timeoutMs: ANSWER_TIMEOUT_MS,
     maxRedirects: 0,
     policy: VPN_ADDRESSES,
-    lookupFn: lookupWithoutWorkerThread,
+    lookupFn,
     onResponse: () => {
       answered = true;
     },
@@ -94,9 +98,11 @@ export async function isNetworkOffline(baseUrl: string, signal?: AbortSignal): P
   signal?.throwIfAborted();
   const settled = new AbortController();
   const attempt = signal ? AbortSignal.any([signal, settled.signal]) : settled.signal;
-  const offline = await Promise.any(
-    [url.origin, ...INDEPENDENT_SITES].map((site) => answers(site, attempt)),
-  ).then(
+  const checks = INDEPENDENT_SITES.map((site) => answers(site, lookupWithoutWorkerThread, attempt));
+  if (url.protocol === "https:") {
+    checks.push(answers(url.origin, lookupModelHost, attempt));
+  }
+  const offline = await Promise.any(checks).then(
     () => false,
     () => true,
   );

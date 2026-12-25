@@ -67,7 +67,11 @@ it.each([
     true,
   ],
   ["only the provider is down", { answering: ["github.com"] }, false],
-  ["only the provider can be reached", { answering: [MODEL] }, false],
+  [
+    "only the provider can be reached, by a name only this computer knows",
+    { dns: {}, hostsFile: { [MODEL]: "44.0.0.10" }, answering: [MODEL] },
+    false,
+  ],
   [
     "a VPN gives every name an address of its own",
     { dns: { "*": "198.18.0.5" }, answering: ["github.com"] },
@@ -88,11 +92,16 @@ it.each([
   await expect(isNetworkOffline(`https://${MODEL}/v1`)).resolves.toBe(offline);
 });
 
+it("does not take a sign-in page's answer for an unencrypted provider's", async () => {
+  network.answering = [MODEL];
+  await expect(isNetworkOffline(`http://${MODEL}/v1`)).resolves.toBe(true);
+});
+
 it("asks only for headers and sends nothing about the model request", async () => {
   await isNetworkOffline(`https://${MODEL}/v1?key=secret`);
   for (const [url, init] of request.mock.calls) {
     expect(init).toMatchObject({ method: "HEAD" });
-    expect(String(url)).not.toMatch(/v1|secret/);
+    expect(new Request(url).url).not.toMatch(/v1|secret/);
   }
 });
 

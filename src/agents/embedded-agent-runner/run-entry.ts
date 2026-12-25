@@ -439,11 +439,12 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
           }
         },
         prepareAgentHarnessRuntime: prepareHarnessRuntime,
-        startsOver: () => {
-          if (modelWorkState.network !== "offline" || params.abortSignal?.aborted) {
+        startsOver: async () => {
+          if (!(await modelWorkState.offline) || params.abortSignal?.aborted) {
             return false;
           }
-          modelWorkState.network = "wait";
+          modelWorkState.offline = undefined;
+          modelWorkState.waitsForNetwork = true;
           return true;
         },
         onFallbackStep: params.onFallbackStep,
@@ -502,7 +503,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
             ? { provider, modelId: model, fallbacksOverride: [] }
             : hookOwnsFallbacks
               ? { provider, modelId: model, fallbacksOverride: selection.fallbacksOverride }
-              : (candidateIndex === 0 || modelWorkState.network === "wait") &&
+              : (candidateIndex === 0 || modelWorkState.waitsForNetwork) &&
                   options.modelRoutingProvenance.stage === "initial"
                 ? hookSelection
                 : undefined;
@@ -627,7 +628,8 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
                 observeMeteredPhase: (phase) => {
                   if (phase === "assistant_output_started" || phase === "tool_execution_started") {
                     modelWorkState.hasModelWork = true;
-                    modelWorkState.network = undefined;
+                    modelWorkState.offline = undefined;
+                    modelWorkState.waitsForNetwork = undefined;
                   }
                   if (
                     phase === "model_call_started" ||

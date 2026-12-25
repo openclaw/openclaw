@@ -503,12 +503,15 @@ describe("runEmbeddedAgentEntry", () => {
     "starts over once when the network was gone, unless a fallback did work: %s",
     async (fallbackWorked) => {
       const answers: (boolean | undefined)[] = [];
-      usePrimaryFallback((params) => {
-        answers.push(params.startsOver?.(), params.startsOver?.());
+      usePrimaryFallback(async (params) => {
+        answers.push(await params.startsOver?.(), await params.startsOver?.());
       });
       await runEntry({
         runCandidate: async (provider, model, { modelWorkState, observeMeteredPhase }) => {
-          Object.assign(modelWorkState ?? {}, { network: "offline", hasModelWork: true });
+          Object.assign(modelWorkState ?? {}, {
+            offline: Promise.resolve(true),
+            hasModelWork: true,
+          });
           if (fallbackWorked) {
             observeMeteredPhase?.("tool_execution_started");
           }

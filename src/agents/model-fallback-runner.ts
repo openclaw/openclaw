@@ -211,7 +211,7 @@ async function runWithModelFallbackInternal<T>(
     fallbackConfigured: hasFallbackCandidates,
   };
 
-  for (let i = 0; i < candidates.length || params.startsOver?.(); i += 1) {
+  for (let i = 0; i < candidates.length || (await params.startsOver?.()); i += 1) {
     if (i >= candidates.length) {
       i = 0;
       attempts.length = 0;
