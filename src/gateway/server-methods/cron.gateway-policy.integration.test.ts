@@ -2160,6 +2160,165 @@ it("offers account recovery only when the current sign-in can authorize future r
   });
 });
 
+it("requires target access to offer account recovery and paused execution authorization", async () => {
+  await withSharedOwner(async ({ cron, rpc, source, context, stateDir }) => {
+    const cfg = rolePolicyConfig();
+    const email = "target-access-owner@example.test";
+    const scopes: GatewayOperatorRoleDefinition["scopes"] = ["operator.read", "operator.write"];
+    expectDefined(cfg.gateway, "Gateway config").auth = {
+      mode: "trusted-proxy",
+      identityScopes: { [email]: scopes },
+      trustedProxy: { userHeader: "x-fixture-user", allowUsers: [email] },
+    };
+    setRuntimeConfigSnapshot(cfg);
+    const profileId = expectDefined(
+      roleClient("write", "target-access-owner").authenticatedUserProfile,
+      "owner",
+    ).profileId;
+    const { client } = await recoveryFixture(stateDir, profileId, {
+      context,
+      config: cfg,
+      tokenlessDevice: true,
+      trustedProxyUser: email,
+      scopes,
+    });
+    client.internal = {
+      ...client.internal,
+      authenticatedControlUi: true,
+      operatorAccessAuthority: null,
+    };
+    client.connect = { ...client.connect, caps: [GATEWAY_CLIENT_CAPS.CRON_ACCOUNT_ELIGIBILITY] };
+    const own = await cron.add(jobInput, ownedBy(profileId, source));
+    const pending = await cron.add(
+      { ...jobInput, name: "Pending target access" },
+      ownedBy("gateway-owner", source),
+    );
+    await cron.update(pending.id, { ownerProfileId: profileId });
+    const expectEligibility = async (allowed: boolean) => {
+      const recovery = { id: own.id, canManage: true, canUseOwnAccount: allowed };
+      const authorization = {
+        id: pending.id,
+        canManage: true,
+        pendingOwnerAuthorization: { canAuthorize: allowed },
+      };
+      await expect(rpc(client, { id: own.id }, "cron.get")).resolves.toMatchObject(recovery);
+      await expect(rpc(client, { id: pending.id }, "cron.get")).resolves.toMatchObject(
+        authorization,
+      );
+      const page = await sharedCronList(context, client, false, () => true);
+      expect(page).toMatchObject({
+        jobs: expect.arrayContaining([
+          expect.objectContaining(recovery),
+          expect.objectContaining(authorization),
+        ]),
+      });
+    };
+    await expectEligibility(true);
+    const restricted = {
+      ...cfg,
+      gateway: { ...cfg.gateway, roles: rolePolicyConfig(["other"]).gateway?.roles },
+    };
+    context.getRuntimeConfig = () => restricted;
+    setRuntimeConfigSnapshot(restricted);
+    await expect(
+      rpc(client, {
+        id: own.id,
+        expectedConfigRevision: resolveCronJobConfigRevision(own),
+        executionAccount: "self",
+        patch: {},
+      }),
+    ).rejects.toThrow(/agent|role/i);
+    await expectEligibility(false);
+    context.getRuntimeConfig = () => cfg;
+    setRuntimeConfigSnapshot(cfg);
+    await expectEligibility(true);
+  });
+});
+
+it("checks saved sign-ins only for returned rows on cold and shared cron pages", async () => {
+  await withSharedOwner(async ({ cron, source, context, stateDir }) => {
+    const profileId = expectDefined(
+      profileWriter("paged-account-owner").authenticatedUserProfile,
+      "owner",
+    ).profileId;
+    const signIn = {
+      context,
+      config: context.getRuntimeConfig(),
+      scopes: ["operator.read", "operator.write"],
+    };
+    const { snapshot } = await recoveryFixture(stateDir, profileId, {
+      ...signIn,
+      device: pairedOperator(),
+    });
+    const { client } = await recoveryFixture(stateDir, profileId, signIn);
+    client.internal = {
+      ...client.internal,
+      authenticatedControlUi: true,
+      operatorAccessAuthority: null,
+    };
+    client.connect = { ...client.connect, caps: [GATEWAY_CLIENT_CAPS.CRON_ACCOUNT_ELIGIBILITY] };
+    const ids = [];
+    for (let index = 0; index < 5; index++) {
+      const device = expectDefined(snapshot.device, "paired device");
+      const job = await cron.add(
+        { ...jobInput, name: "Paged account " + index },
+        ownedBy(profileId, {
+          ...source,
+          snapshot: { ...snapshot, device: { ...device, deviceId: "ended-" + index } },
+        }),
+      );
+      ids.push(job.id);
+    }
+    const checks = vi.spyOn(await import("../cron-operator-source.js"), "readCronSourceRefusal");
+    const list = vi.spyOn(cron, "listPage");
+    const read = async (query: string, offset = 0) => {
+      checks.mockClear();
+      const respond = vi.fn<RespondFn>();
+      await dispatchSharedRead(
+        expectDefined(cronHandlers["cron.list"], "list"),
+        {
+          req: { type: "req", method: "cron.list", id: "paged-read" },
+          params: {
+            includeDisabled: true,
+            includeDeliveryPreviews: false,
+            limit: 1,
+            sortBy: "name",
+            sortDir: "asc",
+            query,
+            offset,
+          },
+          client,
+          context,
+          hasCurrentClientAuthority: () => true,
+          respond,
+          isWebchatConnect: () => false,
+        },
+        { shareKey: cronListShareKey, shareMaxAgeMs: 5000, shareInvalidationEvents: ["cron"] },
+        () => {},
+      );
+      return { page: respond.mock.calls[0]?.[1], checks: checks.mock.calls.length };
+    };
+    const work = [];
+    for (let sample = 0; sample < 5; sample++) {
+      const empty = await read("no rows " + sample);
+      const repeatedEmpty = await read("no rows " + sample);
+      const one = await read("paged account", sample);
+      const repeatedOne = await read("paged account", sample);
+      for (const result of [empty, repeatedEmpty]) {
+        expect(result.page).toMatchObject({ jobs: [] });
+      }
+      for (const result of [one, repeatedOne]) {
+        expect(result.page).toMatchObject({
+          jobs: [{ id: ids[sample], canUseOwnAccount: true }],
+        });
+      }
+      work.push([empty.checks, repeatedEmpty.checks, one.checks, repeatedOne.checks]);
+    }
+    expect(work).toEqual(Array.from({ length: 5 }, () => [0, 0, 1, 1]));
+    expect(list).toHaveBeenCalledTimes(10);
+  });
+});
+
 it("offers account recovery only after a member’s saved device sign-in ends", async () => {
   await withSharedOwner(async ({ cron, rpc, source, context, stateDir, readJobs }) => {
     const profileId = expectDefined(

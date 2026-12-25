@@ -410,6 +410,56 @@ describe("shared read response dispatch", () => {
     expect(delivered.mock.calls.map(([id]) => id).toSorted()).toEqual(["allowed", "producer"]);
   });
 
+  it("prepares each reader’s returned rows independently and rechecks access before sending", async () => {
+    const waiting = createTestCheckpoint();
+    const release = createDeferredCore();
+    let revoked = false;
+    const produce = vi.fn((respond: RespondFn) => respond(true, { models: ["allowed"] }));
+    const prepared = vi.fn();
+    const harness = createReadHarness(
+      createPreparedReadHandler(({ req }) => ({
+        run: produce,
+        async prepareResponse(payload) {
+          prepared(req.id, JSON.parse(JSON.stringify(payload)));
+          if (req.id === "slow") {
+            waiting.resolve();
+            await release.promise;
+          }
+        },
+        assertCurrent() {
+          if (req.id === "slow" && revoked) {
+            throw new SessionMutationAuthorizationChangedError({
+              code: "FORBIDDEN",
+              message: "Selected account access revoked",
+            });
+          }
+        },
+      })),
+    );
+    const slow = harness.request("slow");
+    try {
+      await waiting.waitBefore(slow.done, "reader did not start its response preparation");
+      const current = harness.request("current");
+      await current.done;
+      expectPayload(current, { models: ["allowed"] });
+      expect(slow.frames).toHaveLength(0);
+      revoked = true;
+    } finally {
+      release.resolve();
+      await slow.done;
+    }
+    expect(produce).toHaveBeenCalledOnce();
+    expect(prepared.mock.calls).toEqual([
+      ["slow", { models: ["allowed"] }],
+      ["current", { models: ["allowed"] }],
+    ]);
+    expect(slow.respond).toHaveBeenCalledWith(
+      false,
+      undefined,
+      expect.objectContaining({ code: "FORBIDDEN" }),
+    );
+  });
+
   it("does not let a pre-invalidation completion replace the new shared result", async () => {
     const entered = createTestCheckpoint();
     const releaseOld = createDeferredCore();

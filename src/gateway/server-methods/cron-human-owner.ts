@@ -201,6 +201,10 @@ export async function prepareCronAccountViewer(options: GatewayRequestHandlerOpt
     }
   };
   const checked = new Map<string, boolean>();
+  const allowedTargets = new Map<string, string>();
+  const needsRecovery = (job: CronStoredJob) =>
+    job.operatorSource !== undefined &&
+    checked.get(JSON.stringify(job.operatorSource.source.snapshot)) === true;
   const assertCurrent = () => {
     prepared.authority.signal?.throwIfAborted();
     options.signal?.throwIfAborted();
@@ -214,36 +218,68 @@ export async function prepareCronAccountViewer(options: GatewayRequestHandlerOpt
       ? undefined
       : async (jobs: readonly CronStoredJob[]) => {
           for (const job of jobs) {
-            const snapshot = job.operatorSource?.source.snapshot;
-            if (!snapshot || human.canUseOwnAccount(job) || !human.canUseOwnAccount(job, true)) {
+            const canRecover = human.canUseOwnAccount(job, true);
+            const canAuthorize = human.canAuthorizeOwnerExecution(job);
+            if (!canRecover && !canAuthorize) {
               continue;
             }
             const fresh = currentSource(job);
-            if (!fresh || isDeepStrictEqual(snapshot, fresh.snapshot)) {
+            if (!isCronReceivingOwnerSource(fresh, human.profileId, job)) {
               continue;
             }
-            const key = JSON.stringify(snapshot);
-            if (!checked.has(key)) {
-              try {
-                const refusal = await readCronSourceRefusal({
-                  snapshot,
-                  context: options.context,
-                  assertCurrent,
-                });
-                checked.set(
-                  key,
-                  refusal !== undefined && refusal.refusal !== "access-check-unavailable",
-                );
-              } catch {
-                assertCurrent();
-                checked.set(key, false);
+            const snapshot = job.operatorSource?.source.snapshot;
+            if (
+              snapshot &&
+              canRecover &&
+              !human.canUseOwnAccount(job) &&
+              !isDeepStrictEqual(snapshot, fresh?.snapshot)
+            ) {
+              const key = JSON.stringify(snapshot);
+              if (!checked.has(key)) {
+                try {
+                  const refusal = await readCronSourceRefusal({
+                    snapshot,
+                    context: options.context,
+                    assertCurrent,
+                  });
+                  checked.set(
+                    key,
+                    refusal !== undefined && refusal.refusal !== "access-check-unavailable",
+                  );
+                } catch {
+                  assertCurrent();
+                  checked.set(key, false);
+                }
               }
+            }
+            if (
+              !canAuthorize &&
+              (!human.canUseOwnAccount(job, needsRecovery(job)) ||
+                cronJobUsesCurrentOwnerAccount(job, fresh))
+            ) {
+              continue;
+            }
+            const revision = resolveCronJobConfigRevision(job);
+            try {
+              await assertHumanCronTargetAccess(
+                options.client,
+                human,
+                options.context.getRuntimeConfig(),
+                job,
+                job,
+                options.context.cron.getDefaultAgentId(),
+                true,
+              );
+              assertCurrent();
+              allowedTargets.set(job.id, revision);
+            } catch {
+              assertCurrent();
             }
           }
         },
-    needsRecovery: (job: CronStoredJob) =>
-      job.operatorSource !== undefined &&
-      checked.get(JSON.stringify(job.operatorSource.source.snapshot)) === true,
+    canAccessTarget: (job: CronStoredJob) =>
+      human.admin || allowedTargets.get(job.id) === resolveCronJobConfigRevision(job),
+    needsRecovery,
     currentSource,
   };
 }
@@ -272,7 +308,9 @@ export function cronViewerAccess(
     resolveCronJobConfigRevision(current) === view.configRevision;
   const source = current && currentRevision ? accountViewer?.currentSource(current) : undefined;
   const canAuthorize = Boolean(
-    current && isCronReceivingOwnerSource(source, human.profileId, current),
+    current &&
+    isCronReceivingOwnerSource(source, human.profileId, current) &&
+    accountViewer?.canAccessTarget(current),
   );
   const ownAccount = human.supportsOwnAccount
     ? {

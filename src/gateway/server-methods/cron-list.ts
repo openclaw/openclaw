@@ -26,6 +26,26 @@ import { createCronSessionVisibility, cronJobIsVisible } from "./cron-visibility
 import { createPreparedReadHandler } from "./prepared-read.js";
 import { assertValidParams } from "./validation.js";
 
+function prepareCronViewerPage(payload: unknown) {
+  const page = asOptionalRecord(
+    payload instanceof SerializedJsonPayload ? payload.toJSON() : payload,
+  );
+  if (!Array.isArray(page?.jobs)) {
+    return undefined;
+  }
+  const visible = new Map<string, Record<string, unknown>>();
+  const jobs = page.jobs.map((row: unknown) => {
+    const view = asOptionalRecord(row);
+    if (typeof view?.id !== "string") {
+      return row;
+    }
+    const result = { ...view };
+    visible.set(view.id, result);
+    return result;
+  });
+  return { page, jobs, visible };
+}
+
 export const cronListHandler = createPreparedReadHandler(async (options) => {
   const { params, respond: originalRespond, context, client } = options;
   const diagnostics = startCronListDiagnostics(context.logGateway, originalRespond);
@@ -72,12 +92,20 @@ export const cronListHandler = createPreparedReadHandler(async (options) => {
       diagnostics?.finish(outcome);
     };
     accountViewer = p.compact ? undefined : await prepareCronAccountViewer(options);
-    const loaded = accountViewer?.prepare ? context.cron.getLoadedJobs() : undefined;
-    if (loaded) {
-      await accountViewer?.prepare?.(loaded);
-    }
-    const scopeApplied = Boolean(callerScope || visibilityRead.resolve());
-    const shareable = !scopeApplied && (!accountViewer?.prepare || Boolean(loaded));
+    const visibilityApplied = Boolean(visibilityRead.resolve());
+    const scopeApplied = Boolean(callerScope) || visibilityApplied;
+    const assertScopeCurrent = () => {
+      assertCronReadCurrent(options);
+      const currentScope = readCronCallerScope(client);
+      if (
+        Boolean(currentScope && !currentScope.manageAll) !== Boolean(callerScope) ||
+        Boolean(visibilityRead.resolve()) !== visibilityApplied
+      ) {
+        throw new Error("Cron list visibility changed; refresh the page");
+      }
+    };
+    let assertCurrent = assertScopeCurrent;
+    let viewerPage: ReturnType<typeof prepareCronViewerPage>;
     diagnostics?.setRequestMode({
       compact: p.compact === true,
       previewsRequested: p.compact !== true && p.includeDeliveryPreviews !== false,
@@ -85,28 +113,35 @@ export const cronListHandler = createPreparedReadHandler(async (options) => {
     });
     prepared = true;
     return {
-      shareable,
+      shareable: !scopeApplied,
+      prepareResponse: accountViewer?.prepare
+        ? async (payload) => {
+            viewerPage = prepareCronViewerPage(payload);
+            if (!viewerPage?.visible.size) {
+              return;
+            }
+            const jobs = [];
+            for (const job of context.cron.getLoadedJobs() ?? []) {
+              if (viewerPage.visible.has(job.id)) {
+                jobs.push(job);
+              }
+              if (jobs.length === viewerPage.visible.size) {
+                break;
+              }
+            }
+            await accountViewer?.prepare?.(jobs);
+          }
+        : undefined,
       respond(...response) {
         const [ok, payload] = response;
         if (!ok || p.compact || !isDirectGatewayUserClient(client)) {
           return respondToCaller(...response);
         }
-        const page = asOptionalRecord(
-          payload instanceof SerializedJsonPayload ? payload.toJSON() : payload,
-        );
-        if (!Array.isArray(page?.jobs)) {
+        const projected = viewerPage ?? prepareCronViewerPage(payload);
+        if (!projected) {
           return respondToCaller(...response);
         }
-        const visible = new Map<string, Record<string, unknown>>();
-        const jobs = page.jobs.map((row: unknown) => {
-          const view = asOptionalRecord(row);
-          if (typeof view?.id !== "string") {
-            return row;
-          }
-          const result = { ...view };
-          visible.set(view.id, result);
-          return result;
-        });
+        const { page, jobs, visible } = projected;
         const human = captureHumanCronAccess(client);
         for (const job of context.cron.getLoadedJobs() ?? []) {
           const view = visible.get(job.id);
@@ -124,7 +159,7 @@ export const cronListHandler = createPreparedReadHandler(async (options) => {
         response[1] = { ...page, jobs };
         respondToCaller(...response);
       },
-      assertCurrent: () => assertCronReadCurrent(options),
+      assertCurrent: () => assertCurrent(),
       release,
       run: async (respond) => {
         const listOptions = {
@@ -182,15 +217,8 @@ export const cronListHandler = createPreparedReadHandler(async (options) => {
         const cronVisibility = visibilityRead.resolve();
         diagnostics?.mark("listing");
         const selectedJobIds = new Set<string>();
-        const assertPageCurrent = () => {
-          assertCronReadCurrent(options);
-          const currentScope = readCronCallerScope(client);
-          if (
-            Boolean(currentScope && !currentScope.manageAll) !== Boolean(callerScope) ||
-            Boolean(visibilityRead.resolve()) !== Boolean(cronVisibility)
-          ) {
-            throw new Error("Cron list visibility changed; refresh the page");
-          }
+        assertCurrent = () => {
+          assertScopeCurrent();
           if (selectedJobIds.size <= 1) {
             for (const id of selectedJobIds) {
               const current = context.cron.getJob(id);
@@ -200,14 +228,15 @@ export const cronListHandler = createPreparedReadHandler(async (options) => {
             }
             return;
           }
+          let found = 0;
           for (const current of context.cron.getLoadedJobs() ?? []) {
-            if (!selectedJobIds.delete(current.id)) {
+            if (!selectedJobIds.has(current.id)) {
               continue;
             }
             if (!matchesCurrentJob(current)) {
               throw new Error("Cron list visibility changed; refresh the page");
             }
-            if (selectedJobIds.size === 0) {
+            if (++found === selectedJobIds.size) {
               return;
             }
           }
@@ -231,14 +260,10 @@ export const cronListHandler = createPreparedReadHandler(async (options) => {
         } finally {
           finishPage?.();
         }
-        if (!loaded && accountViewer?.prepare) {
-          await accountViewer.prepare(context.cron.getLoadedJobs() ?? []);
-        }
         diagnostics?.setReturnedCount(page.jobs.length);
         diagnostics?.mark("projection");
         const jobs = projectCronListJobs(context.cron, page, p.compact === true);
         if (p.compact === true || p.includeDeliveryPreviews === false) {
-          assertPageCurrent();
           respond(true, { ...page, jobs }, undefined);
           return;
         }
@@ -248,7 +273,6 @@ export const cronListHandler = createPreparedReadHandler(async (options) => {
           defaultAgentId: context.cron.getDefaultAgentId(),
           jobs: page.jobs,
         });
-        assertPageCurrent();
         respond(true, { ...page, jobs, deliveryPreviews }, undefined);
       },
     };

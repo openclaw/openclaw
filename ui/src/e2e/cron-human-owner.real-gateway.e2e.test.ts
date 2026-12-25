@@ -73,6 +73,8 @@ let legacyWitness = "";
 const legacyModels: unknown[] = [];
 const chatEditJobId = "legacy-chat-edit";
 const memberRecoveryJobId = "member-account-recovery";
+const restrictedRecoveryJobId = "restricted-account-recovery";
+const restrictedPendingJobId = "restricted-owner-authorization";
 const endedMemberSignInJobId = "ended-member-sign-in";
 const mergedOwnerJobId = "merged-owner-first-sign-in";
 const mergedRecipientJobId = "merged-recipient-pending-host";
@@ -280,7 +282,7 @@ const suite = createControlUiE2eSuite({
               definitions: {
                 member: {
                   scopes: ["operator.read", "operator.write"],
-                  agents: "*",
+                  agents: ["main"],
                   sessions: { others: "view", maxInvitedAccess: "send" },
                 },
                 administrator: {
@@ -306,7 +308,10 @@ const suite = createControlUiE2eSuite({
               skipBootstrap: true,
               skills: [],
             },
-            entries: { main: { identity: { name: "Automation Test" } } },
+            entries: {
+              main: { identity: { name: "Automation Test" } },
+              restricted: { identity: { name: "Restricted account target" } },
+            },
           },
           models: {
             providers: {
@@ -464,6 +469,23 @@ const suite = createControlUiE2eSuite({
             executionRevision: resolveCronOperatorExecutionRevision(memberRecovery),
           };
           jobs.push(memberRecovery);
+          const restrictedRecovery: CronStoredJob = {
+            ...memberRecovery,
+            id: restrictedRecoveryJobId,
+            name: "Restricted account recovery",
+            agentId: "restricted",
+          };
+          restrictedRecovery.operatorSource = {
+            source: { ...memberRecovery.operatorSource.source, agentId: "restricted" },
+            executionRevision: resolveCronOperatorExecutionRevision(restrictedRecovery),
+          };
+          jobs.push(restrictedRecovery, {
+            ...restrictedRecovery,
+            id: restrictedPendingJobId,
+            name: "Restricted paused authorization",
+            operatorSource: undefined,
+            ownerTransferPending: true,
+          });
           const endedMemberSignIn: CronStoredJob = {
             ...memberRecovery,
             id: endedMemberSignInJobId,
@@ -1083,6 +1105,46 @@ suite.define(() => {
       payload: before.payload,
     });
     expect(handoffRequests).toHaveLength(requestsBefore);
+  });
+
+  it("withholds account actions when a member cannot access the automation’s agent", async () => {
+    const context = await suite.newBrowserContext(createControlUiE2eContextOptions());
+    const member = await context.newPage();
+    await member.goto(
+      new URL("automations?job=" + restrictedRecoveryJobId + "&tab=settings", urls[1]).toString(),
+    );
+    await waitForControlUiGatewayReady(member);
+    await member.locator("#cron-payload-text").waitFor();
+    const recovery = await rpc<CronJob>(member, "cron.get", { id: restrictedRecoveryJobId });
+    expect(recovery).toMatchObject({ canManage: true, canUseOwnAccount: false });
+    expect(await member.locator('[data-test-id="cron-save-own-account"]').count()).toBe(0);
+    await expect(
+      rpc(member, "cron.update", {
+        id: restrictedRecoveryJobId,
+        expectedConfigRevision: recovery.configRevision,
+        executionAccount: "self",
+        patch: {},
+      }),
+    ).rejects.toThrow(/agent|role/i);
+    const page = await rpc<{ jobs: CronJob[] }>(member, "cron.list", {
+      includeDisabled: true,
+      includeDeliveryPreviews: false,
+      query: "Restricted",
+      limit: 1,
+      sortBy: "name",
+      sortDir: "asc",
+    });
+    expect(page.jobs).toMatchObject([{ id: restrictedRecoveryJobId, canUseOwnAccount: false }]);
+    await member.goto(
+      new URL("automations?job=" + restrictedPendingJobId + "&tab=settings", urls[1]).toString(),
+    );
+    await waitForControlUiGatewayReady(member);
+    await member.locator("#cron-payload-text").waitFor();
+    expect(await rpc<CronJob>(member, "cron.get", { id: restrictedPendingJobId })).toMatchObject({
+      canManage: true,
+      pendingOwnerAuthorization: { canAuthorize: false },
+    });
+    expect(await member.locator('[data-test-id="cron-authorize-owner-execution"]').count()).toBe(0);
   });
 
   it("saves a merged owner’s first sign-in through ordinary Save changes", async () => {

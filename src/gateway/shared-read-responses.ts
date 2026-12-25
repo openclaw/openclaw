@@ -7,7 +7,11 @@ import { readGatewayAccessRevision } from "./gateway-access-revision.js";
 import type { GatewayReadSharing } from "./methods/descriptor.js";
 import { SerializedJsonPayload } from "./serialized-json.js";
 import type { GatewayBroadcastFn } from "./server-broadcast-types.js";
-import { withPreparedGatewayRead } from "./server-methods/prepared-read.js";
+import {
+  deliverPreparedRead,
+  runPreparedRead,
+  withPreparedGatewayRead,
+} from "./server-methods/prepared-read.js";
 import type {
   GatewayRequestHandler,
   GatewayRequestHandlerOptions,
@@ -102,14 +106,8 @@ export async function dispatchSharedRead(
 ): Promise<void> {
   const owner = options.context.broadcast;
   await withPreparedGatewayRead(handler, options, async (read) => {
-    const deliver: RespondFn = (...response) => {
-      assertCurrent();
-      if (response[0]) {
-        read.assertCurrent?.();
-        read.beforeRespond?.();
-      }
-      (read.respond ?? options.respond)(...response);
-    };
+    const deliver = (...response: Response) =>
+      deliverPreparedRead(read, options, response, assertCurrent);
     const caller = {
       client: options.client,
       read: { shareable: read.shareable },
@@ -117,7 +115,7 @@ export async function dispatchSharedRead(
     const shareKey = sharing.shareKey(caller, options.params);
     assertCurrent();
     if (shareKey === null) {
-      await read.run(deliver);
+      await runPreparedRead(read, deliver);
       return;
     }
     read.assertCurrent?.();
@@ -137,11 +135,11 @@ export async function dispatchSharedRead(
         valid(existing) &&
         sharing.shareKey(caller, options.params) === shareKey
       ) {
-        deliver(...existing.result);
+        await deliver(...existing.result);
       } else {
         assertCurrent();
         read.assertCurrent?.();
-        await read.run(deliver);
+        await runPreparedRead(read, deliver);
       }
       return;
     }
@@ -157,7 +155,7 @@ export async function dispatchSharedRead(
       ...captureRevision(options.context),
     });
     try {
-      await read.run((...response) => {
+      await runPreparedRead(read, (...response) => {
         assertCurrent();
         if (response[0]) {
           read.assertCurrent?.();
@@ -174,9 +172,12 @@ export async function dispatchSharedRead(
           response[1] = payload;
           if (valid(entry) && payload.bytes.byteLength <= MAX_PAYLOAD_BYTES) {
             entry.result = response;
+            if (read.prepareResponse) {
+              entry.settle();
+            }
           }
         }
-        deliver(...response);
+        return deliver(...response);
       });
     } finally {
       if (!entry.result) {
