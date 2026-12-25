@@ -858,7 +858,8 @@ describe("recoverEmbeddedRunAttempt", () => {
 
     it("leaves an offline turn to the first model when the fallback's window is too small", async () => {
       const run = {
-        errorMessage: "Request too large on tokens per minute (TPM): Limit 8000, Requested 8098",
+        errorMessage:
+          "413 Request too large on tokens per minute (TPM): Limit 8000, Requested 8098",
         diagnostics: [],
         compactionEnabled: true,
         assertRecoveryActive: () => {},

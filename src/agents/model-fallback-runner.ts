@@ -215,7 +215,6 @@ async function runWithModelFallbackInternal<T>(
     if (i >= candidates.length) {
       i = 0;
       attempts.length = 0;
-      cooldownProbeUsedProviders.clear();
       tlsFailedProviders.clear();
       deferredSuspension.pending = undefined;
       lastError = undefined;
