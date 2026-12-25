@@ -1054,67 +1054,6 @@ test.each(["session.history.read", "state.read"])(
   },
 );
 
-test("counts PostgreSQL overflow on the RPC without exporting history or broker requests early", async () => {
-  const { rpc, worker, traceparent, emitHostPostgres } = await startPostgresRpc();
-  const statement = {
-    operation: "SELECT",
-    store: "agent",
-    outcome: "ok",
-    startedAt: Date.now(),
-    durationMs: 0.2,
-  } as const;
-  const statements = Array.from({ length: 1024 }, () => statement);
-  let held = 0;
-  const retainPostgres = () => {
-    held++;
-    return () => {
-      held--;
-    };
-  };
-  emitHostPostgres(worker, {
-    postgres: { traceparent, statements: [], dropped: 1027, omitted: true, failed: true },
-  });
-  for (let i = 0; i < 8; i++) {
-    emitHostPostgres(worker, {
-      postgres: { traceparent, statements, dropped: 0 },
-      retainPostgres,
-    });
-  }
-  await waitForDiagnosticEventsDrained();
-  emitHostPostgres(worker, {
-    postgres: { traceparent, statements: [], dropped: 0, failed: true },
-  });
-  const postgres = { traceparent, statements: [statement], dropped: 2 };
-  emitHostPostgres(worker, { postgres });
-  emitHostPostgres(
-    {
-      type: "diagnostic.phase.completed",
-      name: "session.history.read",
-      trace: rpc.trace,
-      startedAt: statement.startedAt,
-      durationMs: 1,
-      details: { interval: true, read: "rpc" },
-    },
-    { postgres },
-  );
-  await waitForDiagnosticEventsDrained();
-  expect(held).toBe(8);
-  expect(spanNamed(sdk.exporter.getFinishedSpans(), "openclaw.postgresql.request")).toBeUndefined();
-  emit({ ...rpc, ...dispatched(5) });
-  await waitForDiagnosticEventsDrained();
-  const spans = sdk.exporter.getFinishedSpans();
-  const dispatch = spanNamed(spans, "openclaw.gateway.rpc.dispatch")!;
-  expect(held).toBe(0);
-  expect(dispatch.attributes["openclaw.postgresql.statements_dropped"]).toBe(1027 + 6);
-  expect(dispatch.attributes["openclaw.postgresql.requests_dropped"]).toBe(4);
-  expect(dispatch.attributes["openclaw.postgresql.failed_requests_dropped"]).toBe(2);
-  expect(spans.filter((span) => span.name === "openclaw.postgresql.request")).toHaveLength(8);
-  expect(spans.indexOf(dispatch)).toBeLessThan(
-    spans.indexOf(spanNamed(spans, "openclaw.postgresql.request")!),
-  );
-  expect(spans.filter((span) => span.name === "SELECT agent")).toHaveLength(8192);
-});
-
 test.each(["session.history.read", "state.read"])(
   "marks failed PostgreSQL %s requests even when no statement was submitted",
   async (name) => {

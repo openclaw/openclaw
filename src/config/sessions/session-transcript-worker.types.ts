@@ -402,8 +402,8 @@ export type SessionHistoryWorkerInput =
   | SessionReactionsWorkerInput
   | SessionMembershipFactsWorkerInput
   | SessionProgressCardWorkerInput
-  | ((PendingInputHistoryWorkerInput | SessionPendingInputReceiptsWorkerInput) &
-      Pick<SessionTranscriptHistoryWorkerInput, "timed" | "postgresTrace">)
+  | PendingInputHistoryWorkerInput
+  | SessionPendingInputReceiptsWorkerInput
   | PendingInputOrphansWorkerInput
   | PendingInputSourceWorker.Input
   | ConversationRowsWorkerInput
@@ -433,12 +433,13 @@ export type SessionTranscriptWorkerInput =
   | SessionEntriesWorkerInput
   | SessionResetRecallWorkerInput;
 
-export type SessionTranscriptWorkerRequest = SessionTranscriptWorkerInput & {
-  creationClaim?: AgentCreationClaimWitness;
-  validation?: OpenClawAgentDatabaseReadValidation;
-  readCustody?: readonly SessionStoreReadCustody[];
-  projectionReceipt?: SessionTranscriptProjectionReceipt;
-};
+export type SessionTranscriptWorkerRequest = SessionTranscriptWorkerInput &
+  Pick<SessionTranscriptHistoryWorkerInput, "timed" | "postgresTrace"> & {
+    creationClaim?: AgentCreationClaimWitness;
+    validation?: OpenClawAgentDatabaseReadValidation;
+    readCustody?: readonly SessionStoreReadCustody[];
+    projectionReceipt?: SessionTranscriptProjectionReceipt;
+  };
 
 type SessionHistoryDatabaseWorkerInput = Extract<SessionHistoryWorkerInput, { database: unknown }>;
 
@@ -446,7 +447,7 @@ type PreparedHistoryInput<Input> = Input extends unknown ? Omit<Input, "database
 export type SessionHistoryWorkerRequestOptions = {
   timeoutMs?: number;
   pointRead?: true;
-  diagnosticOperation?: string;
+  diagnosticOperation?: SessionHistoryWorkerPreparedInput["kind"] | "restart-recovery";
   onReadTiming?: (timing: SessionHistoryReadTiming) => void;
 };
 

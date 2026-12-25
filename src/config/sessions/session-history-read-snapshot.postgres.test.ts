@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
 import path from "node:path";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { progressCardStore } from "../../gateway/progress-card-store.js";
 import {
   readChatHistoryPage,
   readChatHistoryMessageById,
@@ -304,7 +305,7 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL chat.history page reads", () 
     }
   });
 
-  it("traces saved and pending chat.history reads and both chat.message.get paths", async () => {
+  it("traces saved and pending history, message lookups and persisted progress cards", async () => {
     const database = openOpenClawAgentDatabase({ agentId: "main" });
     const sessionId = randomUUID();
     const scope = {
@@ -391,6 +392,11 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL chat.history page reads", () 
         await lookup();
       }
       await read();
+      await progressCardStore.put(scope.sessionKey, { markdown: "private card" }, scope.agentId);
+      const readCard = () => progressCardStore.get(scope.sessionKey, scope.agentId);
+      const card = await runWithDiagnosticTraceContext(trace, readCard);
+      expect(card?.markdown).toBe("private card");
+      expect(card).toEqual(await readCard());
       await waitForDiagnosticEventsDrained();
       expect(reads).toEqual([
         "rpc",
@@ -398,6 +404,7 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL chat.history page reads", () 
         "pending-input-receipts",
         "message-by-id",
         "rpc-message",
+        "session-progress-card",
       ]);
       for (const batch of batches) {
         expect(batch.traceparent).toBe(formatDiagnosticTraceparent(exported));
@@ -405,7 +412,9 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL chat.history page reads", () 
           expect.objectContaining({ operation: "SELECT", store: "agent", outcome: "ok" }),
         );
       }
-      expect(JSON.stringify(batches)).not.toMatch(/private saved page|private pending message/);
+      expect(JSON.stringify(batches)).not.toMatch(
+        /private saved page|private pending message|private card/,
+      );
       expect(JSON.stringify(page)).not.toContain(exported.traceId);
     } finally {
       clearRuntimeConfigSnapshot();

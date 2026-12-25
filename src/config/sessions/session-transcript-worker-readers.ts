@@ -7,7 +7,6 @@ import type { WorkerTaskResponse } from "../../infra/worker-task-pool.types.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
 import type { CombinedSessionStoreTopologyRequest } from "./combined-store.types.js";
 import type { SessionEntrySummary } from "./session-accessor.types.js";
-import { observeSessionHistoryRead } from "./session-history-read-spans.js";
 import { decodeSessionTranscriptWorkerReadError } from "./session-history-worker-errors.js";
 import type { SessionStoreReadCandidate } from "./session-store-read-candidates.js";
 import type {
@@ -22,7 +21,6 @@ import type { SessionTranscriptHydrationChunk } from "./session-transcript-hydra
 import { SESSION_SEARCH_COLD_FILTER_BATCH_SIZE } from "./session-transcript-search-policy.js";
 import {
   MAX_SESSION_ROW_FACTS_KEYS,
-  type SessionHistoryReadTiming,
   type SessionHistoryWorkerInput,
   type SessionHistoryWorkerDatabase,
   type SessionHistoryWorkerPreparedInput,
@@ -122,47 +120,6 @@ function reader<Input extends object, Request extends SessionHistoryWorkerPrepar
       { diagnosticOperation: kind },
     );
   };
-}
-
-async function readPendingInput<
-  Request extends Extract<
-    SessionHistoryWorkerPreparedInput,
-    { kind: "session-pending-input-history" | "session-pending-input-receipts" }
-  >,
-  T,
->(
-  context: ReaderContext,
-  request: Request,
-  project: (value: SessionTranscriptWorkerValues[Request["kind"]]) => T,
-): Promise<T> {
-  const observation = observeSessionHistoryRead(
-    request.kind === "session-pending-input-history" ? "pending-input" : "pending-input-receipts",
-  );
-  let timing: SessionHistoryReadTiming | undefined;
-  let outcome: "ok" | "error" = "error";
-  try {
-    const result = await context.runRequest<Request, T>(
-      () => ({
-        ...request,
-        env: { ...request.env },
-        ...(observation && { timed: true as const, postgresTrace: observation.postgresTrace }),
-      }),
-      JSON.stringify(request).length * 2,
-      project,
-      undefined,
-      undefined,
-      {
-        diagnosticOperation: request.kind,
-        onReadTiming: (value) => {
-          timing = value;
-        },
-      },
-    );
-    outcome = "ok";
-    return result;
-  } finally {
-    observation?.finish(outcome, timing, true);
-  }
 }
 
 const readers: Readers & ThisType<ReaderContext> = {
@@ -588,25 +545,21 @@ const readers: Readers & ThisType<ReaderContext> = {
     (input) => ({ kind: "session-progress-card", ...input }),
     (value) => value.card,
   ),
-  readPendingInputHistory(input) {
-    return readPendingInput(
-      this,
-      { ...input, kind: "session-pending-input-history" },
-      (value) => value.snapshot,
-    );
-  },
+  readPendingInputHistory: reader(
+    "session-pending-input-history",
+    (input) => ({ ...input, kind: "session-pending-input-history" }),
+    (value) => value.snapshot,
+  ),
   readPendingInputOrphans: reader(
     "session-pending-input-orphans",
     (input) => ({ kind: "session-pending-input-orphans", ...input }),
     (value) => value.targets,
   ),
-  readPendingInputReceipts(input) {
-    return readPendingInput(
-      this,
-      { ...input, kind: "session-pending-input-receipts" },
-      (value) => value.receipts,
-    );
-  },
+  readPendingInputReceipts: reader(
+    "session-pending-input-receipts",
+    (input) => ({ ...input, kind: "session-pending-input-receipts" }),
+    (value) => value.receipts,
+  ),
   readPendingInputSource: reader(
     "session-pending-input-source",
     (input) => ({ kind: "session-pending-input-source", ...input }),

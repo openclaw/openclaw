@@ -11,14 +11,12 @@ import type { OtelDiagnosticEventPrivateData } from "./service-events.js";
 
 const MAX_LIVE_RPC_DISPATCH_SPANS = 4096;
 const MAX_RETAINED_RPC_DISPATCH_CONTEXTS = 1024;
-const MAX_PENDING_POSTGRES_STATEMENTS = 8192;
 
 type PostgresBatch = NonNullable<OtelDiagnosticEventPrivateData["postgres"]>;
 type LiveDispatch = {
   span: Span;
   startedAt: number;
   postgres?: Array<{ record: () => void; release?: () => void }>;
-  pending?: number;
   dropped?: number;
   droppedRequests?: number;
   droppedFailures?: number;
@@ -28,9 +26,7 @@ export type RpcDispatchSpans = ReturnType<typeof createRpcDispatchSpans>;
 
 export function createRpcDispatchSpans() {
   const live = new Map<string, LiveDispatch>();
-  let pendingStatements = 0;
   const end = (entry: LiveDispatch, ts: number) => {
-    pendingStatements -= entry.pending ?? 0;
     if (entry.dropped) {
       entry.span.setAttribute("openclaw.postgresql.statements_dropped", entry.dropped);
     }
@@ -64,17 +60,14 @@ export function createRpcDispatchSpans() {
         record(batch);
         return;
       }
-      const slots = Math.max(1, batch.statements.length);
-      if (batch.omitted || pendingStatements + slots > MAX_PENDING_POSTGRES_STATEMENTS) {
-        entry.dropped = (entry.dropped ?? 0) + batch.dropped + batch.statements.length;
+      if (batch.omitted) {
+        entry.dropped = (entry.dropped ?? 0) + batch.dropped;
         entry.droppedRequests = (entry.droppedRequests ?? 0) + 1;
         if (batch.failed) {
           entry.droppedFailures = (entry.droppedFailures ?? 0) + 1;
         }
         return;
       }
-      pendingStatements += slots;
-      entry.pending = (entry.pending ?? 0) + slots;
       (entry.postgres ??= []).push({ record: () => record(batch), release: retain?.() });
     },
     has(traceContext: DiagnosticTraceContext | undefined): boolean {

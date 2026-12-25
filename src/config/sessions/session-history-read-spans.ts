@@ -7,7 +7,10 @@ import { getActiveDiagnosticTraceContext } from "../../infra/diagnostic-trace-co
 import { capturePostgresTrace } from "../../infra/diagnostic-trace-propagation.js";
 import { readProcessClockNs } from "../../infra/process-clock.js";
 import type { SessionHistoryWorkerRequest } from "./session-history-types.js";
-import type { SessionHistoryReadTiming } from "./session-transcript-worker.types.js";
+import type {
+  SessionHistoryReadTiming,
+  SessionHistoryWorkerRequestOptions,
+} from "./session-transcript-worker.types.js";
 
 /** Milliseconds on the process clock. performance.now() starts at a different zero in each thread. */
 export function readSharedClockMs(): number {
@@ -16,7 +19,9 @@ export function readSharedClockMs(): number {
 
 /** Observes one history read for the active request trace; undefined when nothing traces it. */
 export function observeSessionHistoryRead(
-  read: SessionHistoryWorkerRequest["kind"] | "pending-input" | "pending-input-receipts",
+  read:
+    | SessionHistoryWorkerRequest["kind"]
+    | NonNullable<SessionHistoryWorkerRequestOptions["diagnosticOperation"]>,
 ) {
   const trace = getActiveDiagnosticTraceContext();
   if (!trace) {
@@ -35,6 +40,12 @@ export function observeSessionHistoryRead(
   ) {
     return undefined;
   }
+  const label =
+    read === "session-pending-input-history"
+      ? "pending-input"
+      : read === "session-pending-input-receipts"
+        ? "pending-input-receipts"
+        : read;
   const queuedAt = readSharedClockMs();
   let epochOffset = 0;
   const emit = (
@@ -50,7 +61,7 @@ export function observeSessionHistoryRead(
         startedAt: epochOffset + startedAt,
         endedAt: epochOffset + endedAt,
         durationMs: endedAt - startedAt,
-        details: { read, outcome, interval: true },
+        details: { read: label, outcome, interval: true },
       },
       postgres,
     );
