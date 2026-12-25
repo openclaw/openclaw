@@ -319,9 +319,12 @@ export function resolveParentForkSourceTranscript(
   };
 }
 
-export function readForkContextEvents(
+function readForkContextEvents(
   snapshot: SessionTranscriptBoundedActiveContext,
-): TranscriptEvent[] {
+): TranscriptEvent[] | null {
+  const lastBoundary = snapshot.events.findLast(
+    (event) => isRecord(event) && (event.type === "compaction" || event.type === "reset"),
+  );
   const prefixes = new Map(
     snapshot.cacheTtlProjectionPrefixes?.flatMap(({ anchorIds, entries }) =>
       anchorIds.map((id) => [id, entries.filter((entry) => entry.type !== "reset")] as const),
@@ -359,10 +362,21 @@ export function readForkContextEvents(
       const firstKept =
         range &&
         snapshot.events.slice(range.startIndex, range.endIndex).find(isIndexedSessionEntry);
+      if (!firstKept && event === lastBoundary) {
+        return null;
+      }
       child.firstKeptEntryId = firstKept?.id ?? event.id;
     }
   }
   return linked;
+}
+
+export function resolveParentForkContextSource(
+  snapshot: SessionTranscriptBoundedActiveContext,
+): ParentForkSourceTranscript | null {
+  const events = snapshot.requiresFullFork ? null : readForkContextEvents(snapshot);
+  const source = events && resolveParentForkSourceTranscript(events);
+  return source && { ...source, contextOnly: true };
 }
 
 function hasForkHistory(entries: readonly TranscriptEvent[], mode: "current" | "last-completed") {

@@ -10,7 +10,7 @@ import {
   buildForkedChildTranscriptEvents,
   estimateParentForkPromptTokens,
   planParentForkDecision,
-  readForkContextEvents,
+  resolveParentForkContextSource,
   resolveParentForkSourceTranscript,
   resolveParentForkLimitDecision,
   type ParentForkSourceTranscript,
@@ -93,7 +93,7 @@ export async function prepareSessionForkTranscript(
     sessionId: params.parentEntry.sessionId,
     storePath: resolved.path ?? params.storePath,
   };
-  let source: ParentForkSourceTranscript | null;
+  let source: ParentForkSourceTranscript | null = null;
   if (memorySource) {
     source = memorySource.source;
   } else {
@@ -117,13 +117,13 @@ export async function prepareSessionForkTranscript(
     let snapshot = await read(
       params.contextOnly ? { compaction: true, forkFrom: params.forkFrom ?? "current" } : undefined,
     );
-    if (snapshot.kind === "bounded" && snapshot.snapshot.requiresFullFork) {
-      snapshot = await read();
-    }
     if (snapshot.kind === "bounded") {
-      const context = resolveParentForkSourceTranscript(readForkContextEvents(snapshot.snapshot));
-      source = context && { ...context, contextOnly: true };
-    } else {
+      source = resolveParentForkContextSource(snapshot.snapshot);
+      if (!source) {
+        snapshot = await read();
+      }
+    }
+    if (snapshot.kind !== "bounded") {
       source = resolveParentForkSourceTranscript(snapshot.snapshot.events, params.forkFrom);
     }
   }

@@ -928,6 +928,32 @@ it.each([undefined, "last-completed"] as const)(
   },
 );
 
+it("copies the whole chat when a compaction keeps messages from an entry of an unknown type", async () => {
+  const { root, storePath } = await createStore();
+  const sessionId = "parent-unknown-entry";
+  const [question, answer] = turn("kept");
+  const parent: Record<string, unknown>[] = [header(sessionId, root)];
+  let parentId: unknown = null;
+  for (const entry of [
+    ...beforeWindow,
+    question,
+    event("opaque-synthetic", "opaque", {}),
+    answer,
+    compaction("cut", "opaque"),
+    ...turn("later"),
+  ]) {
+    assert(entry);
+    parent.push({ timestamp: "2026-06-15T00:00:01.000Z", ...entry, parentId });
+    parentId = entry.id;
+  }
+  await seedParentTranscript(storePath, sessionId, parent);
+  const side = await prepareContext(storePath, sessionId, true);
+  const full = await prepareContext(storePath, sessionId, false);
+  expect(full.ids).toEqual(expect.arrayContaining(["retired-user", "retired-reply", "kept-reply"]));
+  expect(side.context).toEqual(full.context);
+  expect(side.ids).toEqual(full.ids);
+});
+
 it("keeps the append position when a side chat's parent has no compaction or reset", async () => {
   const { root, storePath } = await createStore();
   const sessionId = "parent-side-root-append";
