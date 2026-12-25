@@ -76,7 +76,7 @@ function readTargetState(entry: Record<string, unknown>): DeliveryTargetState {
   if (entry.ok !== true) {
     return "failed";
   }
-  const evidence = readMessageDeliveryEvidence(receipt, "message");
+  const evidence = readMessageDeliveryEvidence(entry, "message");
   return evidence === "sent" || evidence === "identified" ? "sent" : "unknown";
 }
 

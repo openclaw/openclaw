@@ -213,9 +213,12 @@ it("keeps an explicit channel failure apart from an unconfirmed send", () => {
   );
 });
 
-it("counts a recipient the channel suppressed as not sent", () => {
+it("reads a recipient's outcome from the payload as well as the send result", () => {
   const call = broadcast("sent");
-  const results = [targets.sent, { ok: true, payload: { status: "suppressed" } }];
+  const results = [
+    { ok: true, result: { channel: "chat" }, payload: { messageId: "message-1" } },
+    { ok: true, payload: { status: "suppressed" } },
+  ];
   expectSummary([{ ...call, details: { ...call.details, results } }], "1 sent · 1 not sent");
 });
 
