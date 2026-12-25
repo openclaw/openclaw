@@ -20,6 +20,7 @@ import { routeCodexAppServerElicitationRequest } from "./elicitation-bridge.js";
 import { shouldEmitTranscriptToolProgress } from "./event-projector-tool-progress.js";
 import { readCodexDynamicToolCallParams } from "./protocol-validators.js";
 import type { JsonValue } from "./protocol.js";
+import { readAudioReply } from "./read-audio.js";
 import type { CodexAttemptLifecycleController } from "./run-attempt-lifecycle-controller.js";
 import { emitCodexAppServerEvent } from "./run-attempt-lifecycle.js";
 import type { CodexAttemptNotificationController } from "./run-attempt-notification-controller.js";
@@ -377,7 +378,12 @@ export function createCodexAttemptServerRequestController(
         } else {
           recordDynamicToolResult({ call, response, durationMs: toolDurationMs });
         }
-        return protocolResponse as JsonValue;
+        const audio = await toolBridge.readAudio?.consume(response, {
+          signal,
+          id: request.id,
+          maxFrameBytes: resourceState.client.maxFrameBytes,
+        });
+        return audio ? readAudioReply(response, audio) : (protocolResponse as JsonValue);
       } catch (error) {
         pendingOpenClawDynamicToolCompletionIds.delete(call.callId);
         recordDynamicToolResult({
