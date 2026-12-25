@@ -31,6 +31,7 @@ import {
 import { resolveCronRunSessionKeys } from "../../cron/isolated-agent/session-key.js";
 import { cronJobReadView } from "../../cron/job-read-view.js";
 import {
+  cronOperatorCallerMatchesJobConversation,
   cronOperatorSnapshotCanSupplyFirstSignIn,
   cronOperatorSnapshotMatchesOwner,
   cronPersonalProfileMatchesOwner,
@@ -809,9 +810,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         ? !callerScope.personalEditsOnly &&
           sealed &&
           inheritedSignIn?.profileId === sealed.source.snapshot.profileId &&
-          (sealed.source.kind === "gateway" ||
-            (sealed.source.agentId === callerScope.agentId &&
-              sealed.source.sessionKey === callerScope.sessionKey))
+          cronOperatorCallerMatchesJobConversation(currentJob, callerScope, sealed.source.agentId)
           ? inheritedSignIn.sharedGeneration
           : undefined
         : isDirectGatewayUserClient(client) &&

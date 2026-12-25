@@ -4966,7 +4966,7 @@ it("renews a chat-made automation turned on directly by the same person after th
       type SignIn = Awaited<ReturnType<typeof signIn>>;
       try {
         const sessionKey = "agent:main:recovery-authority";
-        const createInChat = (original: SignIn) =>
+        const createInChat = (original: SignIn, gatewaySource = false) =>
           cron.add(
             {
               ...jobInput,
@@ -4987,7 +4987,7 @@ it("renews a chat-made automation turned on directly by the same person after th
               operatorSource: {
                 version: 1,
                 agentId: "main",
-                sessionKey,
+                ...(gatewaySource ? { kind: "gateway" as const } : { sessionKey }),
                 sourceRunId: "creation",
                 snapshot: original.snapshot,
               },
@@ -5006,6 +5006,7 @@ it("renews a chat-made automation turned on directly by the same person after th
         });
         const saved = await createInChat(original);
         const agentSaved = await createInChat(original);
+        const gatewayLinked = await createInChat(original, true);
         const createDirect = () =>
           cron.add(
             { ...jobInput, enabled: true },
@@ -5055,6 +5056,7 @@ it("renews a chat-made automation turned on directly by the same person after th
         delete config.gateway!.roles;
         await cron.update(saved.id, { enabled: false });
         await cron.update(agentSaved.id, { enabled: false });
+        await cron.update(gatewayLinked.id, { enabled: false });
 
         const update = async (
           profileId: string,
@@ -5151,7 +5153,7 @@ it("renews a chat-made automation turned on directly by the same person after th
         });
         const toolClient = createSyntheticPluginRuntimeClient({ scopes: ["operator.admin"] });
         toolClient.internal = { ...toolClient.internal, operatorRunAuthority: sourceAuthority };
-        const enableFrom = async (id: string, callerSessionKey: string) => {
+        const enableFrom = async (id: string, callerSessionKey: string, accountId?: string) => {
           const { operationalRunInstance } = createTestAdmittedRunContext(
             `renew-${id}-${callerSessionKey}`,
           );
@@ -5167,6 +5169,7 @@ it("renews a chat-made automation turned on directly by the same person after th
                 kind: "agentRuntime",
                 agentId: "main",
                 sessionKey: callerSessionKey,
+                turnSourceAccountId: accountId,
                 operationalRunInstance,
                 delegatedAuthority: { kind: "local", ...authority },
                 cronCreatorAuthorityGrant: mintCronCreatorAuthorityGrant(
@@ -5204,6 +5207,29 @@ it("renews a chat-made automation turned on directly by the same person after th
         await expect(admit(agentSaved.id)).rejects.toThrow(
           "OpenClaw's sign-in token or password changed",
         );
+        for (const [session, account] of [
+          [otherSession, "default"],
+          [sessionKey, "work"],
+        ] as const) {
+          const unrelatedGateway = await enableFrom(gatewayLinked.id, session, account);
+          expect(unrelatedGateway[0], unrelatedGateway[2]?.message).toBe(true);
+          await expect(admit(gatewayLinked.id)).rejects.toThrow(
+            "OpenClaw's sign-in token or password changed",
+          );
+        }
+        const fromParent = await enableFrom(gatewayLinked.id, sessionKey);
+        expect(fromParent[0], fromParent[2]?.message).toBe(true);
+        const renewedLinked = expectDefined(
+          await admit(gatewayLinked.id),
+          "linked Gateway renewal",
+        );
+        expect(renewedLinked.authority.scopes).toEqual(["operator.write"]);
+        renewedLinked.release();
+        expect(stored(gatewayLinked.id).operatorSource?.source).toMatchObject({
+          kind: "gateway",
+          sourceRunId: "creation",
+          snapshot: { profileId: ownerId, sharedGeneration: "new-generation" },
+        });
         const independent = await enableFrom(agentDirect.id, otherSession);
         expect(independent[0], independent[2]?.message).toBe(true);
         const renewedIndependent = expectDefined(

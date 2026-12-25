@@ -97,6 +97,34 @@ export function cronOperatorSnapshotCanSupplyFirstSignIn(
   );
 }
 
+export function cronOperatorCallerMatchesJobConversation(
+  job: CronStoredJob,
+  caller: CronStoredJob["owner"],
+  agentId: string,
+): boolean {
+  if (!caller) {
+    return true;
+  }
+  const principal = resolveScheduledPrincipal(job, { trigger: "cron", agentId });
+  if (!("parent" in principal)) {
+    return !("error" in principal);
+  }
+  const parent = principal.parent;
+  const policy = job.scheduledToolPolicy;
+  const recordedAccount =
+    (job.owner?.sessionKey === parent.sessionKey ? job.owner.accountId : undefined) ??
+    (policy?.mode === "account" && policy.ownerSessionKey === parent.sessionKey
+      ? policy.ownerAccountId
+      : undefined) ??
+    parseSessionDeliveryRoute(parent.sessionKey)?.accountId;
+  return (
+    caller.agentId === parent.agentId &&
+    caller.sessionKey === parent.sessionKey &&
+    (recordedAccount === undefined ||
+      normalizeAccountId(caller.accountId) === normalizeAccountId(recordedAccount))
+  );
+}
+
 function controlSourceGrant(snapshot: OperatorRunRecoverySnapshot) {
   if (snapshot.sourceIngress === "principal") {
     return {
@@ -140,33 +168,14 @@ export function retainCronOperatorSource(params: {
     !params.job.requiresOperatorSource &&
     !params.executionChanged;
   if (!previous) {
-    const caller = params.operatorSourceCaller;
-    const principal =
-      fresh && caller && params.job.ownerProfileId
-        ? resolveScheduledPrincipal(params.job, { trigger: "cron", agentId: fresh.agentId })
-        : undefined;
-    const parent = principal && "parent" in principal ? principal.parent : undefined;
-    const policy = params.job.scheduledToolPolicy;
-    const recordedAccount = parent
-      ? ((params.job.owner?.sessionKey === parent.sessionKey
-          ? params.job.owner.accountId
-          : undefined) ??
-        (policy?.mode === "account" && policy.ownerSessionKey === parent.sessionKey
-          ? policy.ownerAccountId
-          : undefined) ??
-        parseSessionDeliveryRoute(parent.sessionKey)?.accountId)
-      : undefined;
-    const differentConversation =
-      caller &&
-      parent &&
-      (caller.agentId !== parent.agentId ||
-        caller.sessionKey !== parent.sessionKey ||
-        (recordedAccount !== undefined &&
-          normalizeAccountId(caller.accountId) !== normalizeAccountId(recordedAccount)));
     if (
       fresh &&
       params.job.ownerProfileId &&
-      (differentConversation ||
+      (!cronOperatorCallerMatchesJobConversation(
+        params.job,
+        params.operatorSourceCaller,
+        fresh.agentId,
+      ) ||
         !cronOperatorSnapshotCanSupplyFirstSignIn(
           fresh.snapshot,
           params.job.ownerProfileId,
@@ -231,6 +240,11 @@ export function retainCronOperatorSource(params: {
     params.renewSignIn &&
     controlOnly &&
     fresh &&
+    cronOperatorCallerMatchesJobConversation(
+      params.job,
+      params.operatorSourceCaller,
+      fresh.agentId,
+    ) &&
     !previous.source.snapshot.openclawIdPrincipal &&
     !fresh.snapshot.openclawIdPrincipal &&
     !fresh.snapshot.participationCeiling &&
