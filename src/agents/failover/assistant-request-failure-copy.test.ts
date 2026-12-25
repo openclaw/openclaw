@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { appendAudienceFailureDetail } from "../../auto-reply/reply/agent-runner-failure-audience.js";
 import { decodePostgresError } from "../../infra/postgres-sync/protocol.js";
+import { HISTORY_SUMMARY_FAILED_MESSAGE } from "../../shared/run-failure-notice.js";
 import { formatUserFacingAssistantErrorText } from "../embedded-agent-helpers/error-text.js";
 import { FailoverError, isNonProviderRuntimeCoordinationError } from "../failover-error.js";
 import {
@@ -30,6 +31,13 @@ describe("renderAssistantRequestFailureCopy", () => {
     formatUserFacingAssistantErrorText(assistant),
     renderRecordedAssistantFailureCopy(assistant),
   ];
+  it("explains a missing history summary in the live and reopened chat", () => {
+    const text = `⚠️ ${HISTORY_SUMMARY_FAILED_MESSAGE}`;
+    expect(copies(makeAssistant({ errorMessage: HISTORY_SUMMARY_FAILED_MESSAGE }))).toEqual([
+      text,
+      text,
+    ]);
+  });
   it("preserves safe expired-key recovery in terminal output and history", () => {
     const raw = "401 PRIVATE_PROVIDER_DETAIL Authorization: Bearer synthetic-secret-canary";
     const expiredKeyCopy =

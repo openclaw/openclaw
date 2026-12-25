@@ -27,7 +27,10 @@ import {
   parseApiErrorInfo,
 } from "../../shared/assistant-error-format.js";
 import { refusedProviderRoutePresentation } from "../../shared/provider-run-failure-presentation.js";
-import { formatRunFailurePresentationText } from "../../shared/run-failure-notice.js";
+import {
+  formatRunFailurePresentationText,
+  HISTORY_SUMMARY_FAILED_MESSAGE,
+} from "../../shared/run-failure-notice.js";
 import {
   PROVIDER_SCHEMA_REJECTION_USER_TEXT,
   appendProviderErrorDetail,
@@ -398,6 +401,9 @@ export function formatUserFacingAssistantError(
   }
   if (!facts.storageFailure && rawError === MODEL_REQUEST_POLICY_DENIED_TEXT) {
     return { text: MODEL_REQUEST_POLICY_DENIED_TEXT };
+  }
+  if (!facts.storageFailure && rawError === HISTORY_SUMMARY_FAILED_MESSAGE) {
+    return { text: `⚠️ ${HISTORY_SUMMARY_FAILED_MESSAGE}` };
   }
   const owner = opts?.providerOwner;
   if (
