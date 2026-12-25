@@ -98,6 +98,97 @@ async function fixture() {
   };
 }
 
+it("keeps confirmed pre-cursor gaps incomplete without blocking independent windows", async () => {
+  const f = await fixture();
+  const updatedAt = 1_800_000_000_000;
+  const through = updatedAt - 1;
+  const source = (suffix: string) => ({ sessionKey: "agent:main:" + suffix, updatedAt });
+  const fresh = source("fresh");
+  const reset = { ...source("reset"), reason: "reset" as const };
+  const clipped = { ...source("clipped"), reason: "clipped" as const };
+  const malformed = source("malformed");
+  const conflicting = source("conflicting");
+  const unverified = source("unverified");
+  const foreign = { sessionKey: "agent:other:foreign", updatedAt };
+  const stamp = new Date(updatedAt).toISOString();
+  const body = [
+    reset.sessionKey + "\theld\treset",
+    "through: " + stamp,
+    clipped.sessionKey + "\theld\tclipped",
+    malformed.sessionKey + "\t2027-99-15T08:00:00Z",
+    conflicting.sessionKey + "\theld\tclipped",
+    "- " + unverified.sessionKey + " | HOLD reset: prior coverage unknown",
+    foreign.sessionKey + "\theld\treset",
+  ].join("\n");
+  const root = await f.service.save_page(
+    {
+      requestId: randomUUID(),
+      type: "note",
+      title: "Knowledge scribe checkpoint · Learn from conversations",
+      body,
+    },
+    f.owner,
+  );
+  await f.service.save_page(
+    {
+      requestId: randomUUID(),
+      type: "note",
+      title: "Knowledge scribe checkpoint · Learn from conversations · Part 2",
+      body: conflicting.sessionKey + "\t" + stamp,
+    },
+    f.owner,
+  );
+  const held = [reset, clipped];
+  const keys = held.map(({ sessionKey }) => ({ sessionKey, updatedAt }));
+  for (const sources of [
+    [fresh, ...keys],
+    [...keys, fresh],
+  ]) {
+    expect(await f.service.plan_conversations({ sources }, f.owner)).toEqual({
+      pending: [fresh.sessionKey],
+      covered: [],
+      held,
+    });
+  }
+  for (const bad of [malformed, conflicting, unverified]) {
+    await expect(f.service.plan_conversations({ sources: [bad] }, f.owner)).rejects.toThrow(
+      "ambiguous",
+    );
+  }
+  await expect(f.service.plan_conversations({ sources: [foreign] }, f.owner)).rejects.toThrow(
+    "belongs to another agent",
+  );
+  const inventory = [keys[0]!, fresh, keys[1]!];
+  f.owner.tool.toolBindings = {
+    knowledge_conversation_inventory: () => ({ sources: inventory, batchLimit: 1 }),
+    knowledge_finish_conversation: () => updatedAt,
+  };
+  expect(await f.service.plan_conversations({ sources: [] }, f.owner)).toMatchObject({
+    pending: [fresh.sessionKey],
+    held,
+    coveredCount: 0,
+    remaining: 0,
+  });
+  await expect(
+    f.service.finish_conversation({ sessionKey: reset.sessionKey, through, lessons: [] }, f.owner),
+  ).rejects.toThrow("held history gap");
+  expect(
+    (
+      await f.service.finish_conversation(
+        {
+          sessionKey: fresh.sessionKey,
+          through,
+          lessons: [],
+        },
+        f.owner,
+      )
+    ).state,
+  ).toBe("published");
+  expect((await f.record(root.items![0]!.id)).record!.body).toMatch(
+    body + "\n" + fresh.sessionKey + "\t",
+  );
+});
+
 it("publishes a readable conversation's lessons and checkpoint together, including on replay", async () => {
   const f = await fixture();
   const first = "We chose glass because it is legible underwater.";

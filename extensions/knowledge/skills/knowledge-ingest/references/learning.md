@@ -49,7 +49,11 @@ owner's time zone).
    time of the last learned message. New rows also carry the observed list
    activity and publication request ID. Existing Markdown entries keep their
    progress. If an entry is ambiguous, verify its original time and normalize
-   only that entry before continuing.
+   only that entry before continuing. If there is no previous cursor and the owner
+   independently verifies a reset or clipped history for that exact source, the
+   owner can normalize the entry to one tab-separated row: session key, literal
+   `held`, and `reset` or `clipped`. The row has no timestamp. Do not infer a hold
+   from malformed data or write or remove a hold during a Scribe run.
 2. **List.** `sessions_list` with `agentId` from Runtime, `archived: false` for
    active only or `"all"` to include archived, and `excludeSubagents: true`.
    Omit `activeOnly`: it filters for runs in progress, not unarchived chats.
@@ -76,6 +80,9 @@ owner's time zone).
    (`sessionKey`, `updatedAt`). An empty inventory is an empty plan. Only keys
    it returns as `pending` need work. A `covered` entry is already learned;
    count zero new writes for it and continue. A later plan cannot cancel earlier work.
+   A `held` entry is incomplete, not pending or covered. Continue with the other
+   sources. Do not read, publish, advance the checkpoint, or clean up that source
+   until continuity is verified. Report `Scribe status: needs attention`.
 3. **Learn.** Use `sessions_history` only for pending keys from this run's
    in-scope list. Learn only from messages newer than the corresponding checkpoint.
    A checkpoint is a cursor, not a source list: ignore old entries that do not

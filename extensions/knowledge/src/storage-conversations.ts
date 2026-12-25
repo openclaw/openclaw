@@ -73,7 +73,7 @@ function checkpointParts(data: Parameters<typeof exactLookup>[0], withdrawn: Set
   return {
     last: pages[0],
     locate(key: string) {
-      let match: { page: (typeof pages)[number]; cursor: ConversationCursor } | undefined;
+      let match: { page: (typeof pages)[number]; entry: CheckpointEntry } | undefined;
       for (const page of pages) {
         const positions = page.byKey.get(key) ?? [];
         const colon = page.byKey.get(key + ":");
@@ -81,7 +81,7 @@ function checkpointParts(data: Parameters<typeof exactLookup>[0], withdrawn: Set
         if (!positions.length && !colon && !period) {
           continue;
         }
-        const cursor = checkpointCursor(
+        const entry = checkpointEntry(
           page.lines,
           key,
           colon || period
@@ -90,8 +90,17 @@ function checkpointParts(data: Parameters<typeof exactLookup>[0], withdrawn: Set
               )
             : positions,
         );
-        if (cursor && (!match || cursor.through > match.cursor.through)) {
-          match = { page, cursor };
+        if (!entry) {
+          continue;
+        }
+        if (match && (entry.held || match.entry.held)) {
+          throw ambiguousCheckpoint(key);
+        }
+        if (
+          !match ||
+          (entry.cursor && match.entry.cursor && entry.cursor.through > match.entry.cursor.through)
+        ) {
+          match = { page, entry };
         }
       }
       return match;
@@ -108,19 +117,37 @@ type ConversationCursor = {
 const checkpointStamp =
   /\b(?:\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2}| UTC)|\d{13})\b/giu;
 
-function checkpointCursor(
+type HeldReason = NonNullable<ConversationPlan["held"]>[number]["reason"];
+type CheckpointEntry =
+  | { cursor: ConversationCursor; held?: never }
+  | { held: HeldReason; cursor?: never };
+
+function ambiguousCheckpoint(key: string) {
+  return new Error(
+    "The saved checkpoint for " +
+      key +
+      " is ambiguous. Verify the original entry before continuing; do not infer progress.",
+  );
+}
+
+function checkpointEntry(
   lines: string[],
   key: string,
   positions: number[],
-): ConversationCursor | undefined {
+): CheckpointEntry | undefined {
+  // A held marker is an explicit owner-verified state, not prose or an inferred date.
+  for (const index of positions) {
+    const [column, state, reason, ...extra] = lines[index]!.split("\t");
+    if (column !== key || state !== "held") {
+      continue;
+    }
+    if (positions.length !== 1 || extra.length || (reason !== "reset" && reason !== "clipped")) {
+      throw ambiguousCheckpoint(key);
+    }
+    return { held: reason };
+  }
   let cursor: ConversationCursor | undefined;
   let mentioned = false;
-  const ambiguous = () =>
-    new Error(
-      "The saved checkpoint for " +
-        key +
-        " is ambiguous. Preserve its last learned time and put that key and its ISO timestamp on one row before continuing.",
-    );
   for (const index of positions) {
     const line = lines[index]!;
     if (!line.includes(key)) {
@@ -177,12 +204,12 @@ function checkpointCursor(
       );
       const [through] = stamps;
       if (stamps.size !== 1 || through === undefined || !Number.isFinite(through)) {
-        throw ambiguous();
+        throw ambiguousCheckpoint(key);
       }
       entry = { through, rows };
     }
     if (cursor && cursor.through !== entry.through) {
-      throw ambiguous();
+      throw ambiguousCheckpoint(key);
     }
     if (cursor) {
       const rows = [...cursor.rows, ...entry.rows];
@@ -192,9 +219,9 @@ function checkpointCursor(
     }
   }
   if (!cursor && mentioned) {
-    throw ambiguous();
+    throw ambiguousCheckpoint(key);
   }
-  return cursor;
+  return cursor ? { cursor } : undefined;
 }
 
 function publishedWindow(
@@ -236,6 +263,7 @@ export class StorageConversations extends StorageIngestion {
       const previousCursors: NonNullable<ConversationPlan["previousCursors"]> = [];
       const pending: string[] = [],
         covered: ConversationPlan["covered"] = [];
+      const held: NonNullable<ConversationPlan["held"]> = [];
       const priority = new Map<string, number>();
       for (const source of input.sources) {
         const { sessionKey, updatedAt } = source;
@@ -245,7 +273,12 @@ export class StorageConversations extends StorageIngestion {
         ) {
           throw new Error("A selected source belongs to another agent.");
         }
-        const cursor = parts.locate(sessionKey)?.cursor;
+        const entry = parts.locate(sessionKey)?.entry;
+        if (entry?.held) {
+          held.push({ sessionKey, updatedAt, reason: entry.held });
+          continue;
+        }
+        const cursor = entry?.cursor;
         if (
           cursor &&
           (cursor.listedAt === undefined
@@ -290,7 +323,12 @@ export class StorageConversations extends StorageIngestion {
       const ordered = scheduled
         ? pending.toSorted((a, b) => priority.get(a)! - priority.get(b)! || a.localeCompare(b))
         : pending;
-      return { pending: ordered, covered, ...(previousCursors.length ? { previousCursors } : {}) };
+      return {
+        pending: ordered,
+        covered,
+        ...(held.length ? { held } : {}),
+        ...(previousCursors.length ? { previousCursors } : {}),
+      };
     });
   }
   async finishConversation(
@@ -341,31 +379,30 @@ export class StorageConversations extends StorageIngestion {
         published = { ...original, alreadyPublished: true };
       }
     }
-    if (published && (recoverOnly || listedAt === undefined)) {
-      return published;
-    }
-    if (recoverOnly) {
-      throw new Error("No published receipt is available for this covered window.");
-    }
-    if (prior && !published) {
-      this.checkReplay(prior, intent);
-      return this.resume(access, requestId);
-    }
+    const replayOnly = recoverOnly || (published ? listedAt === undefined : prior !== undefined);
     const when = new Date(input.through).toISOString();
     const attribution = input.sessionKey + " through " + when;
     this.assertReadable();
-    const { parts, excerpts, fingerprint } = await this.run(access, async (vault) => {
+    const { parts, match, excerpts, fingerprint } = await this.run(access, async (vault) => {
       const data = await vault.scan();
       return this.store.withDatabase((db) => {
         const withdrawn = withdrawnIds(db, this.retrievalBinding(access));
-        const plan = published
-          ? []
-          : planRemember(
-              data,
-              eligible(data, withdrawn, false),
-              { items: input.lessons, attribution },
-              withdrawn,
-            );
+        const parts = checkpointParts(data, withdrawn);
+        const match = parts.locate(input.sessionKey);
+        if (match?.entry.held) {
+          throw new Error(
+            "This conversation has a held history gap. Its checkpoint was not changed.",
+          );
+        }
+        const plan =
+          published || replayOnly
+            ? []
+            : planRemember(
+                data,
+                eligible(data, withdrawn, false),
+                { items: input.lessons, attribution },
+                withdrawn,
+              );
         const pendingExcerpts = plan.flatMap((item, n) => {
           const { id, pending } = resolveExcerptUpload(
             db,
@@ -382,17 +419,27 @@ export class StorageConversations extends StorageIngestion {
           ];
         });
         return {
-          parts: checkpointParts(data, withdrawn),
+          parts,
+          match,
           excerpts: pendingExcerpts,
           fingerprint: data.ontology?.fingerprint,
         };
       });
     });
+    if (published && (recoverOnly || listedAt === undefined)) {
+      return published;
+    }
+    if (recoverOnly) {
+      throw new Error("No published receipt is available for this covered window.");
+    }
+    if (prior && !published) {
+      this.checkReplay(prior, intent);
+      return this.resume(access, requestId);
+    }
     if (!fingerprint) {
       throw new Error("The ontology is unavailable; nothing was learned.");
     }
-    const match = parts.locate(input.sessionKey);
-    const cursor = match?.cursor;
+    const cursor = match?.entry.cursor;
     let checkpoint = (match?.page ?? parts.last)?.note;
     const previous = checkpoint?.body ?? "";
     const lines = previous.split("\n");

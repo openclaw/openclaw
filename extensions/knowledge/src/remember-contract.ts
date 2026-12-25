@@ -154,6 +154,15 @@ export const ConversationPlan = Type.Object(
     unavailable: Type.Optional(Type.Integer({ minimum: 0 })),
     coveredCount: Type.Optional(Type.Integer({ minimum: 0 })),
     pending: Type.Array(Type.String()),
+    held: Type.Optional(
+      Type.Array(
+        Type.Object({
+          sessionKey: Type.String(),
+          updatedAt: Type.Integer(),
+          reason: Type.Union([Type.Literal("reset"), Type.Literal("clipped")]),
+        }),
+      ),
+    ),
     previousCursors: PreviousCursors,
     covered: Type.Array(
       Type.Object({
@@ -201,7 +210,7 @@ const refreshInstruction =
 export const conversationTools = {
   plan_conversations: {
     kind: "query",
-    description: `Plan this Scribe's in-scope page with each selected source's exact sessionKey and updatedAt. Read pending sources and learn only from newer messages. ${refreshInstruction} Covered windows need no work; requestId identifies the original receipt. Planning grants no history access and advances no checkpoint.`,
+    description: `Plan this Scribe's in-scope page with each selected source's exact sessionKey and updatedAt. Read pending sources and learn only from newer messages. ${refreshInstruction} Covered windows need no work; requestId identifies the original receipt. Held sources have a verified history gap: count them as incomplete and do not read or finish them. Planning grants no history access and advances no checkpoint.`,
     input: ConversationPlanInput,
     output: ConversationPlan,
     tool: { name: "knowledge_plan_conversations", label: "Plan conversation learning" },

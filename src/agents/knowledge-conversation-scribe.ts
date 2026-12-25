@@ -6,7 +6,7 @@ import { conversationReadActivity, scribeStatusLine } from "./knowledge-scribe-s
 type ConversationWindow = {
   updatedAt: number | undefined;
   visits: number;
-  state: "pending" | "covered" | "published" | "empty" | "missing" | "incomplete";
+  state: "pending" | "covered" | "published" | "empty" | "missing" | "incomplete" | "held";
   cursor?: { through: number; recoverBoundary?: true };
   through?: number;
   nextOffset?: number;
@@ -205,11 +205,35 @@ export class ConversationScribeWork {
         const current = this.windows.get(key);
         return !current || (!outstanding(current) && current.updatedAt !== this.listed.get(key));
       });
+      const held = new Set<string>();
+      if (data.held !== undefined && !Array.isArray(data.held)) {
+        return;
+      }
+      for (const value of data.held ?? []) {
+        const row = asOptionalRecord(value);
+        const key = row?.sessionKey;
+        if (
+          typeof key !== "string" ||
+          !validActivity(this.listed.get(key)) ||
+          this.listed.get(key) !== row?.updatedAt ||
+          (row?.reason !== "reset" && row?.reason !== "clipped") ||
+          data.pending.includes(key) ||
+          data.covered.some((value: unknown) => asOptionalRecord(value)?.sessionKey === key) ||
+          held.has(key)
+        ) {
+          return;
+        }
+        held.add(key);
+      }
       if (this.batch && this.snapshot && !this.more) {
         if (
           typeof data.remaining !== "number" ||
           typeof data.coveredCount !== "number" ||
-          selected.length + data.remaining + data.coveredCount + this.snapshot.offset !==
+          selected.length +
+            data.remaining +
+            data.coveredCount +
+            held.size +
+            this.snapshot.offset !==
             this.snapshot.sources.length
         ) {
           return;
@@ -221,6 +245,11 @@ export class ConversationScribeWork {
       for (const key of selected) {
         const visits = (this.windows.get(key)?.visits ?? 0) + 1;
         this.windows.set(key, { updatedAt: this.listed.get(key), visits, state: "pending" });
+      }
+      for (const key of held) {
+        const visits = this.windows.get(key)?.visits ?? 0;
+        this.windows.set(key, { updatedAt: this.listed.get(key), visits, state: "held" });
+        this.deferred.delete(key);
       }
       for (const value of Array.isArray(data.previousCursors) ? data.previousCursors : []) {
         const cursor = asOptionalRecord(value);
@@ -549,7 +578,7 @@ export class ConversationScribeWork {
       }
       if (window.state === "empty" || window.state === "missing") {
         skipped++;
-      } else if (window.state === "incomplete") {
+      } else if (window.state === "incomplete" || window.state === "held") {
         incomplete++;
       } else if (window.state === "pending") {
         unfinished++;
@@ -588,7 +617,10 @@ export class ConversationScribeWork {
     const incomplete = [...this.windows].filter(
       ([key, window]) => this.listed.has(key) && !window.released && window.state === "incomplete",
     );
-    if (!this.batch && allowIncomplete && !incomplete.length) {
+    const held = [...this.windows].some(
+      ([key, window]) => this.listed.has(key) && window.state === "held",
+    );
+    if (!this.batch && allowIncomplete && !incomplete.length && !held) {
       return undefined;
     }
     let hint: string | undefined;
@@ -643,6 +675,10 @@ export class ConversationScribeWork {
     if (!hint && incomplete.length && !allowIncomplete) {
       hint =
         "Some planned histories are incomplete. Retry each affected offset once with conversationOnly: true, limit: 1, maxChars: 64000 if not already tried. Keep unresolved checkpoints unchanged and end with Scribe status: needs attention and counts of learned, skipped and incomplete conversations. Do not report incomplete sources as learned.";
+    }
+    if (!hint && held && !allowIncomplete) {
+      hint =
+        "Count held history gaps as incomplete. Leave their checkpoints unchanged and end with Scribe status: needs attention.";
     }
     if (!hint && missingReport) {
       hint = `Report this completed batch with Scribe status: ${allowIncomplete ? "needs attention" : "on"} and counts of conversations learned, skipped, incomplete and ${this.remaining ?? 0} remaining. Do not repeat writes.`;
