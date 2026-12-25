@@ -23,7 +23,9 @@ export type Owed = {
   originFacts?: OwedOriginFacts;
 };
 
-async function openOwed(item: Owed) {
+type OwedTarget = Pick<Owed, "id" | "to">;
+
+async function openOwed(item: OwedTarget) {
   const entry = await readSessionEntryReadOnlyInWorker({ ...item.to });
   if (!entry) {
     return undefined;
@@ -139,7 +141,7 @@ export async function retireOwedOutput(
 }
 
 export async function withhold(
-  item: Owed,
+  item: OwedTarget,
   cause: SessionPendingInputEndCause,
   disposition: "cancelled" | "interrupted" = "cancelled",
 ): Promise<void> {

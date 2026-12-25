@@ -13,6 +13,7 @@ import {
   deliveryContextKey,
   type DeliveryContext,
 } from "../../../utils/delivery-context.shared.js";
+import { hasSubagentControllerInput } from "../registry/subagent-controller-inputs.js";
 import {
   hasConsumedRequesterInput,
   isSubagentDeliveryClosed,
@@ -66,80 +67,118 @@ function isDeliveredAfter(entry: SubagentRunRecord, other: SubagentRunRecord): b
   return difference > 0 || (difference === 0 && entry.runId > other.runId);
 }
 
-export async function resolveDeliveredYieldWake(params: {
-  batch: readonly SubagentRunRecord[];
-  batchRunIds: readonly string[];
-  requester: Awaited<ReturnType<typeof loadRequesterSessionEntry>>;
-  readRequesterRuns: () => readonly SubagentRunRecord[];
-  hasSettledDescendants: (
-    entry: SubagentRunRecord,
-    batch: readonly SubagentRunRecord[],
-  ) => Promise<boolean>;
-  state: RequesterSettleWakeState;
-  wakeRunIds: readonly (string | undefined)[];
-}): Promise<"wake" | "wait" | "covered"> {
-  const { batch, state } = params;
-  const isDelivered = ({ delivery }: SubagentRunRecord) =>
-    delivery?.status === "delivered" && delivery.deliveredAt !== undefined;
-  if (batch.length === 0 || !batch.every(isDelivered)) {
-    return "wake";
-  }
-  const { agentId, canonicalKey, entry: requesterEntry, storePath } = params.requester;
-  if (!requesterEntry || !storePath) {
-    return "wake";
-  }
-  const { lastRunId, lifecycleRunId, sessionId } = requesterEntry;
-  const isRequestedBy = (runId: string) =>
-    batch.some((entry) => hasRequesterWakeForRun(entry, runId));
-  const newest = batch.reduce((last, entry) => (isDeliveredAfter(entry, last) ? entry : last));
-  const replyRoute = deliveryContextKey(newest.requesterOrigin);
-  const requesterRuns = params.readRequesterRuns();
-  const unsettledRunIds = new Set(
-    requesterRuns.flatMap((entry) =>
-      entry.requesterSettleWake && !isRequesterSettleMemberReady(entry) ? [entry.runId] : [],
-    ),
-  );
-  const isLaterWake = (entry: SubagentRunRecord) => {
+function isDelivered({ delivery }: SubagentRunRecord): boolean {
+  return delivery?.status === "delivered" && delivery.deliveredAt !== undefined;
+}
+
+type DeliveredYieldWake = { entries: SubagentRunRecord[]; newest: SubagentRunRecord };
+
+function readDeliveredYieldWakes(rows: readonly SubagentRunRecord[]): DeliveredYieldWake[] {
+  const batches = new Map<string, SubagentRunRecord[]>();
+  for (const entry of rows) {
     const wake = entry.requesterSettleWake;
-    return (
-      wake?.requesterYieldBatch === true &&
-      wake.rearmGeneration !== undefined &&
-      Boolean(wake.batchRunIds?.length) &&
-      !wake.batchRunIds?.some((runId) => unsettledRunIds.has(runId)) &&
-      wake.yieldedFinalDeliverable === state.yieldedFinalDeliverable &&
-      entry.completionTarget === newest.completionTarget &&
-      deliveryContextKey(entry.requesterOrigin) === replyRoute &&
-      isDeepStrictEqual(entry.requesterOperatorSource, newest.requesterOperatorSource) &&
-      entry.expectsCompletionMessage === true &&
-      !entry.killIntent &&
-      !params.batchRunIds.includes(entry.runId) &&
-      isDelivered(entry) &&
-      isDeliveredAfter(entry, newest) &&
-      isRequesterSettleMemberReady(entry) &&
-      !hasConsumedRequesterInput(entry) &&
-      !subagentRuns.isCompletionAuthorityRetired(entry)
-    );
-  };
-  if (!lifecycleRunId || !isRequestedBy(lifecycleRunId)) {
-    for (const entry of requesterRuns.filter(isLaterWake)) {
-      const laterRunIds = entry.requesterSettleWake?.batchRunIds;
-      const laterBatch = requesterRuns.filter(({ runId }) => laterRunIds?.includes(runId));
-      if (await params.hasSettledDescendants(entry, laterBatch)) {
-        return "covered";
+    if (!wake?.requesterYieldBatch || wake.rearmGeneration === undefined) {
+      continue;
+    }
+    if (wake.batchRunIds?.length) {
+      const key = JSON.stringify([wake.rearmGeneration, wake.batchRunIds.toSorted()]);
+      const batch = batches.get(key);
+      if (batch) {
+        batch.push(entry);
+      } else {
+        batches.set(key, [entry]);
       }
     }
   }
-  const turnRunId = lifecycleRunId ?? lastRunId;
-  if (!turnRunId || params.wakeRunIds.includes(turnRunId)) {
-    return "wake";
+  return [...batches.values()].flatMap((entries) => {
+    const required = entries.filter((entry) => entry.expectsCompletionMessage === true);
+    return required.length > 0 &&
+      required.every(isDelivered) &&
+      !entries.every(hasConsumedRequesterInput) &&
+      entries.every(
+        (entry) =>
+          isRequesterSettleMemberReady(entry) &&
+          !entry.killIntent &&
+          !subagentRuns.isCompletionAuthorityRetired(entry),
+      )
+      ? [
+          {
+            entries,
+            newest: required.reduce((last, entry) =>
+              isDeliveredAfter(entry, last) ? entry : last,
+            ),
+          },
+        ]
+      : [];
+  });
+}
+
+function canShareWake(
+  { newest: older }: DeliveredYieldWake,
+  { newest: later }: DeliveredYieldWake,
+): boolean {
+  return (
+    isDeliveredAfter(later, older) &&
+    later.requesterSettleWake?.yieldedFinalDeliverable ===
+      older.requesterSettleWake?.yieldedFinalDeliverable &&
+    later.completionTarget === older.completionTarget &&
+    deliveryContextKey(later.requesterOrigin) === deliveryContextKey(older.requesterOrigin) &&
+    isDeepStrictEqual(later.requesterOperatorSource, older.requesterOperatorSource)
+  );
+}
+
+export async function resolveSharedYieldWakes(params: {
+  batch: readonly SubagentRunRecord[];
+  requester: Awaited<ReturnType<typeof loadRequesterSessionEntry>>;
+  readRequesterRuns: () => readonly SubagentRunRecord[];
+  hasSettledDescendants: (batch: DeliveredYieldWake) => Promise<boolean>;
+  wakeRunIds: readonly (string | undefined)[];
+}): Promise<SubagentRunRecord[][] | undefined> {
+  const required = params.batch.filter((entry) => entry.expectsCompletionMessage === true);
+  const { agentId, canonicalKey, entry: requesterEntry, storePath } = params.requester;
+  if (required.length === 0 || !required.every(isDelivered) || !requesterEntry || !storePath) {
+    return [];
   }
-  const identities = [canonicalKey, sessionId];
-  return isRestartResumePending(requesterEntry) ||
-    hasSessionControllerRestartTurn(storePath, identities, agentId) ||
-    (!isRequestedBy(turnRunId) &&
-      isCompetingSessionControllerWorkActive(storePath, identities, agentId))
-    ? "wait"
-    : "wake";
+  const { lastRunId, lifecycleRunId, sessionId } = requesterEntry;
+  const turnRunId = lifecycleRunId ?? lastRunId;
+  const isRequestedBy = (entries: readonly SubagentRunRecord[], runId: string | undefined) =>
+    runId !== undefined && entries.some((entry) => hasRequesterWakeForRun(entry, runId));
+  const wakes = readDeliveredYieldWakes(params.readRequesterRuns());
+  const own = wakes.find(({ entries }) => entries.includes(required[0]!));
+  if (!turnRunId || !params.wakeRunIds.includes(turnRunId)) {
+    if (own && !isRequestedBy(own.entries, lifecycleRunId)) {
+      for (const later of wakes) {
+        if (canShareWake(own, later) && (await params.hasSettledDescendants(later))) {
+          return undefined;
+        }
+      }
+    }
+    const identities = [canonicalKey, sessionId];
+    if (
+      turnRunId &&
+      (isRestartResumePending(requesterEntry) ||
+        hasSessionControllerRestartTurn(storePath, identities, agentId) ||
+        (!isRequestedBy(required, turnRunId) &&
+          isCompetingSessionControllerWorkActive(storePath, identities, agentId)))
+    ) {
+      return undefined;
+    }
+  }
+  const covered: SubagentRunRecord[][] = [];
+  if (!own) {
+    return covered;
+  }
+  for (const older of wakes) {
+    if (
+      canShareWake(older, own) &&
+      !isRequestedBy(older.entries, lifecycleRunId) &&
+      !older.entries.some(hasSubagentControllerInput) &&
+      (await params.hasSettledDescendants(older))
+    ) {
+      covered.push(older.entries);
+    }
+  }
+  return covered;
 }
 
 type RequesterSettleWakeBatchCallbacks = {

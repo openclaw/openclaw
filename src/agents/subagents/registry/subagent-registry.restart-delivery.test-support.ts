@@ -29,6 +29,8 @@ import {
   markGatewayRestartDraining,
   resetGatewayWorkAdmission,
 } from "../../../process/gateway-work-admission.js";
+import { chatRef } from "../../../sessions/chat-ref.js";
+import { owe, readPendingOwed, type Owed } from "../../../sessions/owed.js";
 import { releaseSessionControllerClaim } from "../../../sessions/session-controller.mailbox-claim.js";
 import {
   abortSessionControllerInput,
@@ -197,6 +199,7 @@ export function registerRequesterRestartDeliveryTests<Response>({
   it.each([
     { name: "a later turn answered something else", turn: "later", status: "done", wakes: 1 },
     { name: "a later turn is still running", turn: "later", busy: true, wakes: 1 },
+    { name: "the newer turn is stopped", turn: "later", busy: true, stopped: true, wakes: 1 },
     { name: "an interrupted turn will resume", turn: "later", resuming: true, wakes: 1 },
     { name: "the answers go to different places", turn: "later", routes: true, wakes: 2 },
     { name: "the chat is still paused", turn: "yielded", wakes: 1 },
@@ -214,8 +217,10 @@ export function registerRequesterRestartDeliveryTests<Response>({
       routes?: boolean;
       sibling?: boolean;
       nested?: boolean;
+      stopped?: boolean;
     } = scenario;
     const hasRunningChild = facts.sibling || facts.nested;
+    const olderStarts = hasRunningChild || facts.stopped;
     const at = (second: number) => Date.now() - 60_000 + second * 1_000;
     const wake = { status: "dispatching" as const, attemptCount: 1, rearmGeneration: 1 };
     const children = ["first", "second"].map((name) => visibleChild(`saved-${name}`));
@@ -236,6 +241,17 @@ export function registerRequesterRestartDeliveryTests<Response>({
         : { lifecycleRunId: turnRunId, endedAt: facts.busy ? undefined : at(10) }),
       ...(facts.resuming ? { resumeAfterRestart: { sourceRunId: turnRunId } } : {}),
     });
+    const queued: Owed = {
+      id: "saved-wake:user",
+      to: chatRef({
+        agentId: "main",
+        storePath: sessionStorePath,
+        sessionKey: requesterSessionKey,
+      }),
+      kind: "exec",
+      text: "Saved wake",
+    };
+    await owe(queued);
     for (const [index, child] of children.entries()) {
       await registry.addSubagentRunForTests({
         ...child,
@@ -260,6 +276,9 @@ export function registerRequesterRestartDeliveryTests<Response>({
           batchRunIds: facts.sibling && index === 1 ? [child.runId, sibling.runId] : [child.runId],
           requesterYieldBatch: true,
           requesterRunId: `yielded-turn-${index}`,
+          ...(index === 0
+            ? { privateInput: { runId: "saved-wake", message: "Saved", privateOnly: false } }
+            : {}),
         },
       });
     }
@@ -315,6 +334,13 @@ export function registerRequesterRestartDeliveryTests<Response>({
       await registry.testing.sweepOnceForTests();
       await flushOwnedWork();
       expect(getRequesterWakeCalls()).toHaveLength(0);
+      const waiting = loadSubagentRegistryFromSqlite();
+      expect(children.every((child) => waiting.get(child.runId)?.requesterSettleWake)).toBe(true);
+      if (facts.stopped) {
+        await registry.retireSubagentObligations(subagentRuns.get(children[1]!.runId)!, () => {}, {
+          requesterNotified: true,
+        });
+      }
       endTurn();
       await saveParent({ ...parent, lastRunId: turnRunId, status: "done", endedAt: at(10) });
     }
@@ -324,8 +350,11 @@ export function registerRequesterRestartDeliveryTests<Response>({
     expect(getRequesterWakeCalls()).toHaveLength(scenario.wakes);
     if (scenario.wakes === 1) {
       expect(getRequesterWakeCalls()[0]?.params?.idempotencyKey).toContain(
-        children[hasRunningChild ? 0 : 1]!.runId,
+        children[olderStarts ? 0 : 1]!.runId,
       );
+    }
+    if (scenario.wakes === 1 && !olderStarts) {
+      expect(await readPendingOwed(queued)).toBeUndefined();
     }
     const saved = loadSubagentRegistryFromSqlite();
     for (const [index, child] of children.entries()) {

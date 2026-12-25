@@ -5,6 +5,8 @@ import { runWithMainThreadTaskStep } from "../../../infra/main-thread-stall.js";
 import { isOperatorAuthorityUnavailable } from "../../../infra/operator-authority-error.js";
 import { getSharedGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
 import { isGatewayRestartDraining } from "../../../process/gateway-work-admission.js";
+import { chatRef } from "../../../sessions/chat-ref.js";
+import { withhold } from "../../../sessions/owed.js";
 import { markNetworkChildResult } from "../../../sessions/session-controller.child-result.js";
 import {
   retireSessionControllerInput,
@@ -71,7 +73,7 @@ import {
   captureRequesterRunOwner,
   isRequesterSettleDeliveryClosed,
   isRequesterStopped,
-  resolveDeliveredYieldWake,
+  resolveSharedYieldWakes,
   resolveRequesterSettlePolicy,
   waitForRequesterDescendants,
   type RequesterSettleWakeParams,
@@ -135,6 +137,23 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
     requesterSessionKey,
     pause,
   });
+  const settleCoveredBatch = async (
+    batch: readonly SubagentRunRecord[],
+    { agentId, canonicalKey, storePath }: Awaited<ReturnType<typeof loadRequesterSessionEntry>>,
+  ) => {
+    const inputRunIds = new Set(
+      batch.flatMap((entry) => entry.requesterSettleWake?.privateInput?.runId ?? []),
+    );
+    await completeBatch(batch, readSharedBatchState(batch), { delivered: true, path: "direct" });
+    const current = readRequesterRuns(batch.map((entry) => entry.runId));
+    if (!agentId || !storePath || current.some((entry) => entry.requesterSettleWake)) {
+      return;
+    }
+    const to = chatRef({ agentId, storePath, sessionKey: canonicalKey });
+    for (const runId of inputRunIds) {
+      await withhold({ id: `${runId}:user`, to }, "restart-unrecoverable");
+    }
+  };
   if (isCronSessionKey(requesterSessionKey)) {
     await completeBatch([params.settledEntry], initialState);
     return false;
@@ -400,29 +419,23 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
     });
     const { batchKey } = identity;
     const directIdempotencyKey = identity.runId;
+    let coveredBatches: SubagentRunRecord[][] = [];
     if (!pauseNotice && !followup && requesterRun?.pauseReason !== "sessions_yield") {
-      const need = await resolveDeliveredYieldWake({
-        batch: settledBatch.filter((entry) => entry.expectsCompletionMessage === true),
-        batchRunIds,
+      const covered = await resolveSharedYieldWakes({
+        batch: settledBatch,
         requester,
         readRequesterRuns: () => currentCompletionRows(readRequesterRuns()),
-        hasSettledDescendants: async (entry, batch) => {
-          const roots = new Set(batch.map(({ runId }) => runId));
-          const facts = await createDescendantReader(entry, batch, roots)();
+        hasSettledDescendants: async ({ entries, newest }) => {
+          const roots = new Set(entries.map((entry) => entry.runId));
+          const facts = await createDescendantReader(newest, entries, roots)();
           return facts !== undefined && !waitForRequesterDescendants(facts, true);
         },
-        state,
         wakeRunIds: [identity.runId, identity.retainedRunId],
       });
-      if (!params.isSourceCurrent() || !refreshBatch()) {
+      if (!covered || !params.isSourceCurrent() || !refreshBatch()) {
         return false;
       }
-      if (need === "covered") {
-        await completeBatch(settledBatch, state, { delivered: true, path: "direct" });
-      }
-      if (need !== "wake") {
-        return false;
-      }
+      coveredBatches = covered;
     }
     activeContinuationRunId = directIdempotencyKey;
     const sourceReceiptAdmission = createRequesterSettleReceiptAdmission({
@@ -707,6 +720,11 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
       requesterEntry.sessionId,
       directIdempotencyKey,
     );
+    if (settledDelivery.delivered) {
+      for (const batch of coveredBatches) {
+        await settleCoveredBatch(batch, requester);
+      }
+    }
     return settledDelivery.delivered;
   } finally {
     if (controllerInput) {
