@@ -56,7 +56,9 @@ final class ChatBlockReader {
     {
         guard let item, source.matches(item.source), item.block.language == block.language else { return }
         if item.block != block {
-            guard !item.block.isComplete, block.code.hasPrefix(item.block.code) else { return }
+            let code = item.block.code
+            let shown = code.lastIndex { !$0.isWhitespace }.map { code[...$0] } ?? ""
+            guard !item.block.isComplete, block.code.hasPrefix(shown) else { return }
             self.item?.block = block
         }
         if source.reply.row != item.source.reply.row { self.item?.source = source }

@@ -84,6 +84,14 @@ struct ChatBlockReaderTests {
         #expect(reader.item?.failure == "Check its syntax.")
     }
 
+    @Test func `an indented closing fence still completes the open sheet`() {
+        let reader = ChatBlockReader()
+        let source = ChatBlockReader.Source(reply: .init(row: .live, isLatest: true), path: [1])
+        reader.open(self.block("{}\n  ", isComplete: false), from: source, isShort: false)
+        reader.follow(self.block("{}", isComplete: true), from: source)
+        #expect(reader.item?.block == self.block("{}", isComplete: true))
+    }
+
     @Test func `blocks in reasoning and in the answer have different paths`() {
         let answer = AssistantTextSegment.Kind.response
         #expect(answer.blockPath(at: 1, in: [.thinking, .response]) == answer.blockPath(at: 0, in: [.response]))
