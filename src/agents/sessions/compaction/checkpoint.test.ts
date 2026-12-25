@@ -350,6 +350,47 @@ describe("checkpoint compaction", () => {
     expect(summary.length).toBeLessThan(80_000);
   });
 
+  const longOpening = `Never touch prod. ${"Background detail. ".repeat(2_000)}`;
+  it.each([
+    ["normal", "Never touch prod. ".repeat(60).trim(), "Never touch prod. ".repeat(60).trim()],
+    [
+      "very long",
+      longOpening,
+      `${longOpening.slice(0, 300)}… (full text: sessions_history around message e1)`,
+    ],
+  ])("keeps a %s first message when later ones fill two summaries", async (_, text, quote) => {
+    const requests = (from: number) =>
+      Array.from({ length: 40 }, (_unused, index) => ({
+        ref: from + index,
+        origin: "User",
+        text: `Request ${from + index}: `.padEnd(4_000, "x"),
+        entryId: `e${from + index}`,
+      }));
+    const tools = ["sessions_search", "sessions_history"];
+    const opening = { ref: 1, origin: "User", text, entryId: "e1" };
+    const resent = { ...opening, ref: 7, entryId: "e7" };
+    const first = await run({
+      warm: async () => reply(checkpointText()),
+      messages: [opening, ...requests(2).with(5, resent)],
+      tools,
+    });
+    expect(first.summary).toContain(`\n[m:1 User] ${quote}\n`);
+
+    const later = requests(50);
+    const second = await run({
+      warm: async () =>
+        reply(
+          checkpointText({
+            Constraints: [...later, opening].map(({ ref }) => `- rule [m:${ref}]`).join("\n"),
+          }),
+        ),
+      previousSummary: first.summary,
+      messages: later,
+      tools,
+    });
+    expect(second.summary).toContain(`- rule [m:1]\n  > [m:1 User] ${quote}\n`);
+  });
+
   it("quotes only what the compacted request has room for", async () => {
     const asks = [1, 2, 3].map((ref) => `Ask ${ref}: `.padEnd(4_000, "y"));
     const { summary } = await run({
