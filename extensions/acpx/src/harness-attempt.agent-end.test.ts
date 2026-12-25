@@ -1620,6 +1620,7 @@ describe("runAcpHarnessAttempt assistant segments", () => {
     ["identified", [prefix, "S", suffix], ["S", "Answer"]],
     ["anonymous", [chunk("An"), "S", chunk("swer")], ["S", "Answer"]],
     ["late confirmation", [prior, start, "late"], ["First", "S", ...pair, "Answer"]],
+    ["Stop after late confirmation", [prefix, tool, "continue", "stop"], ["An", ...pair, "S"]],
     ["after prompt", [prior, tool, "pending", answer], ["First", ...pair, "Answer"]],
     ["delivery deadline", [prior, tool, "deadline", answer], ["First", ...pair, "Answer"]],
     ["last answer", [answer, "S"], ["S", "Answer"]],
@@ -1721,6 +1722,7 @@ describe("runAcpHarnessAttempt assistant segments", () => {
           if (typeof event !== "string") {
             await onOutputEvent?.(event);
           } else if (event === "stop") {
+            liveAtStop = live;
             stop.abort();
           } else {
             const text = event === "S2" ? "S2" : "S";
@@ -1735,6 +1737,12 @@ describe("runAcpHarnessAttempt assistant segments", () => {
             };
             if (event === "reject") {
               runtime.steerTurn.mockRejectedValueOnce(new Error("declined"));
+            }
+            if (event === "continue") {
+              runtime.steerTurn.mockImplementationOnce(async (request) => {
+                request.assertActive?.();
+                await onOutputEvent(suffix);
+              });
             }
             if (event === "late") {
               runtime.steerTurn.mockImplementationOnce(async (request) => {
@@ -1791,11 +1799,24 @@ describe("runAcpHarnessAttempt assistant segments", () => {
         return { sawOutput: true, terminalStatus: "completed" };
       },
     );
+    let live: string | undefined;
+    let liveAtStop: string | undefined;
+    const unsubscribe = subscribeAgentEvent((event) => {
+      const projection = "assistantProjection" in event && event.assistantProjection;
+      const text =
+        projection && typeof projection === "object" && "text" in projection
+          ? projection.text
+          : event.stream === "assistant" && event.data.text;
+      if (event.runId === "run-1" && typeof text === "string") {
+        live = text;
+      }
+    });
     let ended = false;
     const attempt = runAttempt(
       makeInput({ abortSignal: stop.signal, onAgentEvent }),
       runtime,
     ).finally(() => {
+      unsubscribe();
       ended = true;
     });
     if (events.some((event) => event === "saving")) {
@@ -1809,6 +1830,9 @@ describe("runAcpHarnessAttempt assistant segments", () => {
     const result = await attempt;
     expect(result.terminal.kind).toBe(stop.signal.aborted ? "aborted" : "ok");
     expect(rows).toEqual(expected);
+    if (name === "Stop after late confirmation") {
+      expect(liveAtStop).toBe("Answer");
+    }
     if (pending) {
       resume.resolve();
       await pending;
@@ -1816,9 +1840,9 @@ describe("runAcpHarnessAttempt assistant segments", () => {
     }
     expect(failures).toBe(0);
     expect(failResult).toBe(false);
-    expect(result.assistantTexts).toEqual([
-      name === "Stop" ? "An" : stop.signal.aborted ? "First" : expected.at(-1),
-    ]);
+    const stoppedText =
+      name === "Stop after late confirmation" ? "Answer" : name === "Stop" ? "An" : "First";
+    expect(result.assistantTexts).toEqual([stop.signal.aborted ? stoppedText : expected.at(-1)]);
     expect(result).not.toHaveProperty("answerSegments");
     if (!stop.signal.aborted) {
       expect(result.assistantTranscriptIdempotencyKey).toMatch(/:acp:assistant$/u);
@@ -1832,6 +1856,8 @@ describe("runAcpHarnessAttempt assistant segments", () => {
         { message: { role: "toolResult", __openclaw: { runId: "run-1" } } },
       ]);
       expect(transcriptMock.publish).toHaveBeenCalledTimes(1);
+    } else if (name === "Stop after late confirmation") {
+      expect(handoffs).toEqual([]);
     } else if (name === "result failure") {
       expect(transcriptMock.publish).not.toHaveBeenCalled();
     } else {

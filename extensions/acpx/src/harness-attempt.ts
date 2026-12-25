@@ -592,6 +592,7 @@ export async function runAcpHarnessAttempt(params: {
   let text = "";
   let preToolFallbackText = "";
   let publishedLength = 0;
+  let publishedText = "";
   let segmentText = "";
   let segmentMessageId: string | undefined;
   let segmentMayBeSilent = true;
@@ -1681,6 +1682,7 @@ export async function runAcpHarnessAttempt(params: {
       }
       const delta = replace ? "" : next.slice(publishedLength);
       publishedLength = next.length;
+      publishedText = next;
       hasPublishedAssistantText = true;
       textBeforeTool ||= Boolean((replace ? next : delta).trim());
       if (next.trim()) {
@@ -1767,7 +1769,7 @@ export async function runAcpHarnessAttempt(params: {
             });
             await append({ ...message, excludeFromContext: true }, id, "assistant");
             savedText.set(row.id, row.text);
-            if (!final) {
+            if (!final && publishedText.trim() === row.text) {
               await handoff(id, row.text);
             }
           }
