@@ -576,6 +576,13 @@ export const iconData = {
     ["circle", { cx: "15", cy: "12", r: "1.1", fill: "currentColor", stroke: "none" }],
     ["circle", { cx: "15", cy: "18", r: "1.1", fill: "currentColor", stroke: "none" }],
   ]),
+  keyboard: strokeIconData([
+    ["rect", { width: "20", height: "14", x: "2", y: "5", rx: "2" }],
+    [
+      "path",
+      { d: "M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 13h.01M10 13h.01M14 13h.01M18 13h.01M8 17h8" },
+    ],
+  ]),
   arrowDown: strokeIconData(keyboardIconData["↓"]),
   arrowUp: strokeIconData(keyboardIconData["↑"]),
   audioLines: strokePathData("M2 10v3", "M6 6v11", "M10 3v18", "M14 8v7", "M18 5v13", "M22 10v3"),
