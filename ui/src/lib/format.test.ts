@@ -225,6 +225,23 @@ describe("formatCompactTokenCount", () => {
 });
 
 describe("formatContextTokenCapacity", () => {
+  it.each([
+    [32_768, "32k"],
+    [128_000, "128k"],
+    [131_072, "128k"],
+    [196_608, "192k"],
+    [200_000, "200k"],
+    [256_000, "256k"],
+    [262_144, "256k"],
+  ])("formats a %i-token model window as %s", (tokens, label) => {
+    expect(formatContextTokenCapacity(tokens)).toBe(label);
+  });
+
+  it("keeps active budgets and usage counts in decimal units", () => {
+    expect(formatContextTokenCapacity(262_144, "active")).toBe("262k");
+    expect(formatCompactTokenCount(262_144, { thousandsPrecision: 0 })).toBe("262k");
+  });
+
   it("truncates million-scale capacity to at most one decimal", () => {
     expect(formatContextTokenCapacity(1_000_000)).toBe("1M");
     expect(formatContextTokenCapacity(1_050_000)).toBe("1M");
