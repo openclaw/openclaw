@@ -55,7 +55,8 @@ export function assertClientRecoveryRequest(request: ClientRecoveryRequest) {
       (value) => binary(value),
     ) ||
     !binary(keys.mlDsa87, 2592) ||
-    !binary(recoveryKey, 2592) ||
+    (!binary(recoveryKey, 2592) &&
+      !(request.role === "member" && request.method === "approval" && recoveryKey === "")) ||
     keys.mlDsa87 === recoveryKey ||
     [grantId, operationId].some((id) => typeof id !== "string" || !id.trim() || id.length > 256) ||
     !Number.isSafeInteger(predecessorRevision) ||

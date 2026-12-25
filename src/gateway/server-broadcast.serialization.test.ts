@@ -19,6 +19,7 @@ import type { SystemPresence } from "../infra/system-presence.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { gatewayWithRole } from "./operator-role.test-support.js";
 import { createPresenceRecipientProjection } from "./presence-projection.js";
 import { createGatewayBroadcaster } from "./server-broadcast.js";
 import { makeClient as makePresenceClient } from "./server-broadcast.test-helpers.js";
@@ -698,14 +699,11 @@ describe("presence recipient projection", () => {
 
       cfg = {
         ...cfg,
-        gateway: {
-          roles: {
-            default: "restricted",
-            definitions: {
-              restricted: { sessions: { others: "none" }, agents: "*", scopes: ["operator.read"] },
-            },
-          },
-        },
+        gateway: gatewayWithRole("restricted", {
+          sessions: { others: "none" },
+          agents: "*",
+          scopes: ["operator.read"],
+        }),
       };
       connection.broadcastToConnIds("presence", payload, new Set([reader.client.connId]), {
         stateVersion,
@@ -770,12 +768,11 @@ describe("presence recipient projection", () => {
       pending.connect.scopes = ["operator.admin"];
       expect(project(pending)).toEqual(presence);
       const cfg: OpenClawConfig = {
-        gateway: {
-          roles: {
-            default: "denied",
-            definitions: { denied: { agents: [], scopes: [], sessions: { others: "none" } } },
-          },
-        },
+        gateway: gatewayWithRole("denied", {
+          agents: [],
+          scopes: [],
+          sessions: { others: "none" },
+        }),
       };
       policy = cfg;
       const restrictedProject = createPresenceRecipientProjection({ cfg, presence, projection });

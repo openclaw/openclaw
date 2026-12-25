@@ -18,6 +18,8 @@ type TestDraftStream = {
   currentMessageSnapshot: ReturnType<typeof vi.fn<() => TelegramDraftMessageSnapshot | undefined>>;
   clear: ReturnType<typeof vi.fn<() => Promise<void>>>;
   stop: ReturnType<typeof vi.fn<() => Promise<void>>>;
+  removeStopButton: ReturnType<typeof vi.fn<() => Promise<void>>>;
+  markButtonsReplaced: ReturnType<typeof vi.fn<() => void>>;
   discard: ReturnType<typeof vi.fn<() => Promise<void>>>;
   forceNewMessage: ReturnType<typeof vi.fn<() => void>>;
   rotateToNewMessageDeferringDelete: ReturnType<typeof vi.fn<() => void>>;
@@ -58,6 +60,8 @@ export function createTestDraftStream(params?: { messageId?: number }): TestDraf
       ),
     clear: vi.fn().mockResolvedValue(undefined),
     stop: vi.fn().mockResolvedValue(undefined),
+    removeStopButton: vi.fn().mockResolvedValue(undefined),
+    markButtonsReplaced: vi.fn(),
     discard: vi.fn().mockResolvedValue(undefined),
     forceNewMessage: vi.fn(),
     rotateToNewMessageDeferringDelete: vi.fn(),

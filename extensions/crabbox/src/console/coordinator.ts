@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { parse as parseYaml } from "yaml";
 import { normalizeCoordinatorUrl, validateCoordinatorToken } from "./coordinator-auth.js";
 import type { Plan } from "./plan.js";
@@ -72,7 +73,7 @@ function nonEmptyYamlString(value: unknown): string | undefined {
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
-export function parseCrabboxYamlBroker(content: string): {
+function parseCrabboxYamlBroker(content: string): {
   url?: string;
   token?: string;
   mode?: string;
@@ -91,10 +92,10 @@ export function parseCrabboxYamlBroker(content: string): {
   if (doc === null || doc === undefined) {
     return {};
   }
-  if (typeof doc !== "object" || Array.isArray(doc)) {
+  if (!isRecord(doc)) {
     return { unreadable: true };
   }
-  const root = doc as Record<string, unknown>;
+  const root = doc;
   const out: {
     url?: string;
     token?: string;
@@ -113,10 +114,10 @@ export function parseCrabboxYamlBroker(content: string): {
   let brokerUrl: string | undefined;
   let brokerToken: string | undefined;
   if (root.broker !== undefined && root.broker !== null) {
-    if (typeof root.broker !== "object" || Array.isArray(root.broker)) {
+    if (!isRecord(root.broker)) {
       return { unreadable: true };
     }
-    const broker = root.broker as Record<string, unknown>;
+    const broker = root.broker;
     brokerUrl = nonEmptyYamlString(broker.url);
     brokerToken = nonEmptyYamlString(broker.token);
     const mode = nonEmptyYamlString(broker.mode);
@@ -184,7 +185,7 @@ function cliConfigCandidates(
   return [...new Set(candidates)];
 }
 
-export function resolveCoordinatorAuth(
+function resolveCoordinatorAuth(
   config: ConsoleSettings,
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
@@ -391,7 +392,7 @@ function withQuery(basePath: string, params: Record<string, string | undefined>)
   return encoded ? `${basePath}?${encoded}` : basePath;
 }
 
-export function planCoordinatorRequest(
+function planCoordinatorRequest(
   spec: Plan,
   auth: CoordinatorAuth,
   options: { allowHealthDoctor?: boolean; allowDirectRelease?: boolean } = {},
@@ -599,10 +600,10 @@ function redactLeaseCredentials(
   if (Array.isArray(value)) {
     return value.map((item) => redactLeaseCredentials(item, token, inheritedProvider));
   }
-  if (!value || typeof value !== "object") {
+  if (!isRecord(value)) {
     return value;
   }
-  const source = value as Record<string, unknown>;
+  const source = value;
   const provider =
     typeof source.provider === "string" ? source.provider.trim().toLowerCase() : inheritedProvider;
   const secretBacked =
@@ -690,7 +691,7 @@ async function readBoundedBody(
   return { text, droppedBytes };
 }
 
-export async function runCoordinator(
+async function runCoordinator(
   config: ConsoleSettings,
   spec: Plan,
   auth: CoordinatorAuth,
@@ -791,7 +792,7 @@ export async function runCoordinator(
   }
 }
 
-export function resolveCoordinatorPlan(
+function resolveCoordinatorPlan(
   config: ConsoleSettings,
   spec: Plan,
   resolveAuth: (cfg: ConsoleSettings) => CoordinatorAuth | undefined = resolveCoordinatorAuth,

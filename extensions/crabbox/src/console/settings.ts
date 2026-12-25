@@ -7,7 +7,7 @@ import { normalizeCoordinatorUrl, validateCoordinatorToken } from "./coordinator
 import { record } from "./lease.js";
 import { identifier, unsafeText } from "./plan.js";
 
-export type ConsoleCoordinatorSettings = {
+type ConsoleCoordinatorSettings = {
   url: string;
   token: string;
   mode: "managed" | "registered";

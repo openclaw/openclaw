@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { GatewayPendingRequests } from "../../../../packages/gateway-client/src/pending-request.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayBrowserClient, GatewayRequestError } from "../../api/gateway.ts";
+import { gatewaySuccessFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import {
   composerFixture,
   mention,
@@ -199,12 +200,7 @@ describe("mention query cache", () => {
     view.key("Escape");
     await view.search("Again @Al");
     expect(sent).toHaveLength(2);
-    protocol.handleResponse({
-      type: "res",
-      id: sent[0]!.id,
-      ok: true,
-      payload: { users: [], truncated: false },
-    });
+    protocol.handleResponse(gatewaySuccessFrame(sent[0]!.id, { users: [], truncated: false }));
     protocol.handleResponse({ type: "res", id: sent[1]!.id, ok: true, payload: people });
     await vi.advanceTimersByTimeAsync(0);
     expect(view.options()).toHaveLength(2);

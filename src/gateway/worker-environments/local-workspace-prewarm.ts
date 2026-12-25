@@ -57,7 +57,10 @@ export async function prewarmLocalWorkspaceTemplates(params: {
     await import("../../agents/worktrees/run-end-lifecycle.js");
   const { prewarmRecentManagedTemplates } =
     await import("../../agents/worktrees/template-prewarm.js");
-  const managedBases = await prewarmRecentManagedTemplates(params);
+  const managedBases = await prewarmRecentManagedTemplates({
+    ...params,
+    restoreRecentSources: true,
+  });
   const recipes = [...recentWorktreeTemplates(env).values()].filter(
     (recipe) => recipe.request.sourceOnly,
   );

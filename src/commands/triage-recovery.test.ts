@@ -11,6 +11,7 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
+import { expectText } from "../test-utils/text-assertions.js";
 import type { TriageUpdateFailure } from "./triage-update.js";
 import { triageCommand } from "./triage.js";
 import { createTriageRuntime, withTriageTerminal } from "./triage.test-support.js";
@@ -347,9 +348,7 @@ it("launches recovery from the captured target without fresh Doctor or export en
     spawnOptions(state.workspaceDir, target),
   );
   const prompt = String(mocks.spawn.mock.calls[0]?.[1]?.[0]);
-  expect(prompt).toContain("injected-doctor-failure");
-  expect(prompt).toContain("2026.8.25");
-  expect(prompt).toContain("2026.8.26");
+  expectText(prompt, ["injected-doctor-failure", "2026.8.25", "2026.8.26"]);
   expect(mocks.collectDoctorFindings).not.toHaveBeenCalled();
   expect(mocks.writeDiagnosticSupportExport).not.toHaveBeenCalled();
   expect(prompt).toMatch(/Doctor checks deferred/iu);
@@ -448,8 +447,7 @@ it("reads a failed skipped sentinel without consuming it or exposing routing ins
     },
   });
   const prompt = await reportedPrompt();
-  expect(prompt).toContain("dirty");
-  expect(prompt).toContain("2026.8.26");
+  expectText(prompt, ["dirty", "2026.8.26"]);
   const evidence = JSON.parse(/```json\n([\s\S]+?)\n```/u.exec(prompt)?.[1] ?? "");
   expect(evidence.result.recovery).toBeUndefined();
   expect(prompt).toContain("EACCES: cannot open $OPENCLAW_STATE_DIR/install/runtime-entry.js");

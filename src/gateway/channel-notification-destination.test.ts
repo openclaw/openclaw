@@ -190,7 +190,7 @@ async function deliver(
             : undefined,
       }) as never,
   });
-  destination.deliver(intent);
+  void destination.deliver(intent);
   for (let turn = 0; turn < 20; turn += 1) {
     await new Promise<void>((resolve) => {
       setTimeout(resolve, 0);

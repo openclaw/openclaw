@@ -443,18 +443,41 @@ async function compileAndRunSwiftProtocolModels(params: {
   );
   await fs.writeFile(anyCodablePath, anyCodableSource, "utf8");
   await fs.writeFile(harnessPath, buildSwiftProtocolCompatibilityHarness(), "utf8");
-  await runCommand({
-    args: [
-      anyCodablePath,
-      path.join(swiftArtifactDir, "GatewayModels.swift"),
-      harnessPath,
-      "-o",
-      executablePath,
-    ],
-    appendLog: params.appendLog,
-    command: "swiftc",
-    cwd: params.repoRoot,
-  });
+  const sources = [anyCodablePath, path.join(swiftArtifactDir, "GatewayModels.swift"), harnessPath];
+  const command = { appendLog: params.appendLog, cwd: params.repoRoot };
+  try {
+    await runCommand({ ...command, command: "swiftc", args: [...sources, "-o", executablePath] });
+  } catch (error) {
+    // Linux Actions runners can lack the Swift toolchain. Never retry a compiler rejection.
+    if (
+      process.platform !== "linux" ||
+      process.env.GITHUB_ACTIONS !== "true" ||
+      (error as NodeJS.ErrnoException).code !== "ENOENT"
+    ) {
+      throw error;
+    }
+    return await runCommand({
+      ...command,
+      command: "docker",
+      args: [
+        "run",
+        "--rm",
+        "--network=none",
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges",
+        "--volume",
+        `${swiftArtifactDir}:/src:ro`,
+        "--workdir",
+        "/src",
+        "docker.io/library/swift:6.2.3-noble@sha256:6dd90eb2359663a2cde8f03e9951f488b23134b3b8fce20e9dcb6cada75dd803",
+        "sh",
+        "-ec",
+        'swiftc "$@" -o /tmp/check && /tmp/check',
+        "swift-check",
+        ...sources.map((file) => path.basename(file)),
+      ],
+    });
+  }
   await runCommand({
     args: [],
     appendLog: params.appendLog,

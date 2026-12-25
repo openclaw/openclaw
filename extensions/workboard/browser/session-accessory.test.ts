@@ -73,7 +73,7 @@ it("refreshes only the visible session and ignores stale lookups after navigatio
   const initialListeners = new Set(workboardTestHost().listeners);
   const sessionKey = "agent:main:workboard-card";
   const card = createWorkboardCard({ status: "review", sessionKey });
-  const revision = { epoch: "test", revision: 1 };
+  const revision = { epoch: "test", revision: 1, references: "visible-sessions" };
   const fixture = mountAccessory(sessionKey, { cards: [card], revision });
   const { container, context, mounted, dispose, request, listeners } = fixture;
   await vi.advanceTimersByTimeAsync(0);

@@ -17,6 +17,11 @@ import {
   clearAgentRunContext,
   getAgentRunLifecycleGeneration,
 } from "../../infra/agent-run-registry.js";
+import {
+  createMainThreadStallMonitor,
+  getMainThreadTaskName,
+  runWithMainThreadTask,
+} from "../../infra/main-thread-stall.js";
 import { PluginRuntimeCloseCompletedError } from "../../plugins/runtime-close-error.js";
 import {
   getCurrentSessionControllerOwner,
@@ -104,6 +109,22 @@ describe("startAgentRunExecution Gateway ownership", () => {
         },
       });
     });
+  });
+
+  it("names the run's main-thread work instead of inheriting the label of its starter", async () => {
+    const monitor = createMainThreadStallMonitor();
+    const execution = createExecution();
+    let label: string | undefined;
+    dispatchAgentRunFromGateway.mockImplementationOnce(async (dispatch) => {
+      label = getMainThreadTaskName();
+      await dispatch.cleanupAbortController();
+    });
+    try {
+      await runWithMainThreadTask("starter", () => startAgentRunExecution(execution.params));
+      expect(label).toBe("agent.run");
+    } finally {
+      monitor.stop();
+    }
   });
 
   beforeEach(() => {

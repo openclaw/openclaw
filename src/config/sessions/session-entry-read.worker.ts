@@ -63,6 +63,7 @@ import type {
   SessionExactEntriesWorkerInput,
   SessionExactEntriesWorkerResult,
 } from "./session-entry-read.types.js";
+import { projectSessionRowEntry } from "./session-entry-snapshot-values.js";
 import { sessionMemberSharingFacts } from "./session-member-access-facts.js";
 import type { SessionRowDatabaseFacts } from "./session-row-facts.types.js";
 import { listSessionMembersInDatabase } from "./session-sharing-store.kernel.js";
@@ -648,7 +649,7 @@ export function readSessionRowDatabaseFacts(
                     }) ?? storedTranscript);
               const facts: SessionRowDatabaseFacts = {
                 sessionKey,
-                entry,
+                entry: projectSessionRowEntry(entry),
                 hasBoard:
                   selected.row.session_key === sessionKey && selected.row.board_present === 1,
                 transcriptPreview: transcript

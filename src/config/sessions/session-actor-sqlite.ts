@@ -122,6 +122,7 @@ export function createSqliteSessionActorExecutor(
     ) => void,
     beforeFinalGrant?: (conversationPublication: unknown) => void,
     entryReference?: () => SessionActorEntryReference | undefined,
+    admitted?: (native: NativeAdmission) => void,
   ) => {
     let actorAdmissionSeen = false;
     return (
@@ -129,6 +130,7 @@ export function createSqliteSessionActorExecutor(
       native: NativeAdmission,
       grant: () => boolean,
     ) => {
+      admitted?.(native);
       params.assertAccepted();
       authority.assertCurrent();
       const facts =
@@ -138,30 +140,42 @@ export function createSqliteSessionActorExecutor(
           ? request.facts.publication
           : request.facts;
       if (isRecord(facts) && facts.kind === "session-actor-admission") {
-        const projected = facts.snapshot;
-        if (
-          (request.stage !== "transaction" && request.stage !== "commit") ||
-          (projected !== true &&
-            (!isRecord(projected) || !isDeepStrictEqual(projected.target, target)))
-        ) {
+        const stage = request.stage;
+        if (stage !== "transaction" && stage !== "commit") {
           throw new Error("Session actor admission belongs to another target");
         }
-        let snapshot;
-        if (projected === true) {
-          const preimage = entryReference?.();
-          if (!preimage || (!actorAdmissionSeen && request.stage === "commit")) {
-            throw new Error("Session actor admission entry reference is unavailable");
+        const resolveSnapshot = (projected: unknown, referenceAllowed: boolean) => {
+          if (
+            projected !== true &&
+            (!isRecord(projected) || !isDeepStrictEqual(projected.target, target))
+          ) {
+            throw new Error("Session actor admission belongs to another target");
           }
-          snapshot = { target: preimage.target, entry: preimage.entry };
-        } else {
+          if (projected === true) {
+            const preimage = entryReference?.();
+            if (!preimage || !referenceAllowed) {
+              throw new Error("Session actor admission entry reference is unavailable");
+            }
+            return { target: preimage.target, entry: preimage.entry };
+          }
           // SAFETY: The paired worker constructs the snapshot for the checked target.
-          snapshot = projected as SessionActorAuthorityFacts & { writeToken?: string };
+          return projected as SessionActorAuthorityFacts & { writeToken?: string };
+        };
+        if (facts.preimage !== undefined) {
+          if (actorAdmissionSeen) {
+            throw new Error("Session actor repeated its admission preimage");
+          }
+          const preimage = resolveSnapshot(facts.preimage, true);
+          actorAdmissionSeen = true;
+          observe?.(native, undefined, "transaction", preimage);
+          authority.authorize("transaction", preimage, undefined);
         }
+        const snapshot = resolveSnapshot(facts.snapshot, actorAdmissionSeen || stage !== "commit");
         actorAdmissionSeen = true;
         const publication = facts.publication;
-        observe?.(native, publication, request.stage, snapshot);
+        observe?.(native, publication, stage, snapshot);
         authority.authorize(
-          request.stage,
+          stage,
           snapshot,
           isRecord(publication) && publication.kind === "session-actor-outcome"
             ? publication.publication
@@ -304,6 +318,8 @@ export function createSqliteSessionActorExecutor(
               ...captured,
               target,
               entryReference: entryReference?.writeToken,
+              hotStateReference:
+                entryReference && "transcript" in entryReference ? (true as const) : undefined,
               reusePreparedAppendMessage: observer?.preparedAppendMessage
                 ? (true as const)
                 : undefined,
@@ -519,6 +535,9 @@ export function createSqliteSessionActorExecutor(
             conversation?.begin(receipts);
           },
           () => entryReference,
+          (admission) => {
+            native = admission;
+          },
         ),
         (name === "appendTranscriptEvent" || name === "appendToolResult") &&
           "append" in captured &&

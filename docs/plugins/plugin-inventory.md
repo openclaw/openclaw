@@ -216,7 +216,7 @@ Each entry lists the package, distribution route, and description.
 
 ## Official external packages
 
-104 plugins
+105 plugins
 
 - **[abliteration](/plugins/reference/abliteration)** (`@openclaw/abliteration-provider`) - npm or ClawHub: `@openclaw/abliteration-provider`. OpenClaw Abliteration provider plugin.
 
@@ -377,6 +377,8 @@ Each entry lists the package, distribution route, and description.
 - **[slack-huddles](/plugins/slack-huddles)** (`@openclaw/slack-huddles`) - npm or ClawHub: `@openclaw/slack-huddles`. Join Slack huddles through a dedicated Slack user in Chrome.
 
 - **[sms](/plugins/reference/sms)** (`@openclaw/sms`) - npm or ClawHub: `@openclaw/sms`. Twilio SMS/MMS channel plugin for OpenClaw messages.
+
+- **[stencil](/plugins/reference/stencil)** (`@openclaw/stencil-provider`) - npm or ClawHub: `@openclaw/stencil-provider`. omp pass models through Stencil Cloud.
 
 - **[stepfun](/plugins/reference/stepfun)** (`@openclaw/stepfun-provider`) - npm or ClawHub: `@openclaw/stepfun-provider`. Adds StepFun, StepFun Plan model provider support to OpenClaw.
 

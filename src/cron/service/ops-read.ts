@@ -1,6 +1,7 @@
 import { performance } from "node:perf_hooks";
 import { isMainThread, threadId } from "node:worker_threads";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { foldSearchCase } from "../../shared/search-case.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
@@ -187,7 +188,7 @@ export async function listPage(
       enteredAt = performance.now();
       try {
         const read = await readSnapshot(state);
-        const query = normalizeLowercaseStringOrEmpty(opts?.query).normalize("NFC");
+        const query = foldSearchCase(normalizeLowercaseStringOrEmpty(opts?.query)).normalize("NFC");
         const enabledFilter = opts?.enabled ?? (opts?.includeDisabled ? "all" : "enabled");
         const scheduleKindFilter = opts?.scheduleKind ?? "all";
         const lastRunStatusFilter = opts?.lastRunStatus ?? "all";
@@ -229,7 +230,7 @@ export async function listPage(
           if (query) {
             let haystack = read.searchText.get(job);
             if (haystack === undefined) {
-              haystack = normalizeLowercaseStringOrEmpty(
+              const text = normalizeLowercaseStringOrEmpty(
                 [
                   job.id,
                   job.name,
@@ -237,7 +238,8 @@ export async function listPage(
                   job.agentId ?? "",
                   ...(job.displayName ? [job.displayName] : []),
                 ].join(" "),
-              ).normalize("NFC");
+              );
+              haystack = foldSearchCase(text).normalize("NFC");
               read.searchText.set(job, haystack);
             }
             if (!haystack.includes(query)) {

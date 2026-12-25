@@ -92,11 +92,22 @@ it("keeps menu controls with their agent as the roster changes", () => {
   flush();
   const menu = view.getByRole("menu", { hidden: true });
   expect(menu.querySelector('[data-value^="agent:"]')).toBeNull();
+  const scoutId = vi.fn(() => "scout");
   setAgents([
     { id: "main", name: "Main" },
-    { id: "scout", name: "Scout" },
+    {
+      get id() {
+        return scoutId();
+      },
+      name: "Scout",
+    },
   ]);
   flush();
+  scoutId.mockClear();
+  setAgents((current) => [...current]);
+  flush();
+  expect(scoutId).not.toHaveBeenCalled();
+
   const scout = view.getByRole("menuitem", { name: "Scout", hidden: true });
   const settings = view.getByRole("button", { name: "Scout settings", hidden: true });
   settings.focus();
@@ -439,7 +450,6 @@ describe("sidebar rail pin menu", () => {
       const { menus, disposeMenus } = createRoot((disposeRoot) => ({
         menus: createSidebarMenus({
           host,
-          element: pins,
           commit: () => Promise.resolve(true),
         }),
         disposeMenus: disposeRoot,

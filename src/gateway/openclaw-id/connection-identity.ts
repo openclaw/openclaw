@@ -50,6 +50,10 @@ export function createOpenClawIdConnectionAccess(params: {
       const owner = await params.getAuthority();
       const { isOwnerDeviceActive } =
         await import("../../../packages/openclaw-id-protocol/src/index.js");
+      const trust = owner.current()?.client_trust;
+      if (trust) {
+        return trust.subjects.find((s) => s.registration.role === "owner")?.devices.length ?? 0;
+      }
       const state = owner.current()?.authority;
       return state
         ? Object.values(state.owner_devices).filter((device) =>
@@ -74,7 +78,9 @@ export function createOpenClawIdConnectionAccess(params: {
           : { kind: "none" };
       }
       const store = await params.getAuthority();
-      const peer = channel === "tunnel" && peerKey ? await store.resolvePeer(peerKey) : undefined;
+      const lookup = (key: string) =>
+        store.current()?.client_trust ? store.currentV2Peer(key) : store.resolvePeer(key);
+      const peer = channel === "tunnel" && peerKey ? await lookup(peerKey) : undefined;
       const record = store.current();
       const profile =
         record?.owner_profile?.sub === record?.discovery.owner_account_id ||
@@ -93,13 +99,16 @@ export function createOpenClawIdConnectionAccess(params: {
         return {
           kind: "owner",
           deviceLabel: device?.cert.body.label ?? null,
-          ownerAccountId: record?.discovery.owner_account_id ?? null,
+          ownerAccountId:
+            record?.client_trust?.publicBinding?.accountId ??
+            record?.discovery.owner_account_id ??
+            null,
           ...account,
         };
       }
       if (peer?.kind === "member") {
         const member = (await store.memberProfiles([peer.accountId]))[peer.accountId];
-        const current = peerKey ? await store.resolvePeer(peerKey) : undefined;
+        const current = peerKey ? await lookup(peerKey) : undefined;
         if (
           !params.enabled() ||
           current?.kind !== "member" ||

@@ -5,6 +5,7 @@ import type {
   McpAppExtensionTarget,
 } from "../../../src/shared/mcp-app-extensions.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
+import { pendingReconnectReply } from "../app/connection-bootstrap.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { gatewayPresentationScope } from "../app/gateway-presentation-scope.ts";
 import { t } from "../i18n/index.ts";
@@ -21,6 +22,7 @@ export function createMcpAppCatalog(
   context: ApplicationContext,
   readTarget: () => McpAppExtensionTarget,
   prepareSession: () => boolean = () => false,
+  background?: () => boolean,
 ) {
   const gateway = projectGateway(context.gateway);
   const selection = projectAgentSelection(context.agentSelection);
@@ -34,6 +36,7 @@ export function createMcpAppCatalog(
   }>({ servers: [], onboarding: [] }, { shallow: true });
   const [request, setRequest] = createSignal<{ promise: Promise<void> }>();
   let generation = 0;
+  let deferred = false;
   let identity = "";
   let identityClient: GatewayBrowserClient | null = null;
   let preparedSessionIdentity = "";
@@ -77,11 +80,11 @@ export function createMcpAppCatalog(
         draft.onboarding = [];
       });
     }
-    void refresh();
+    refreshAutomatically();
   });
   const unsubscribe = context.gateway.subscribeEvents((event) => {
     if (event.event === "config.changed") {
-      void refresh();
+      refreshAutomatically();
     }
   });
   onCleanup(() => {
@@ -89,7 +92,30 @@ export function createMcpAppCatalog(
     unsubscribe();
   });
 
+  function refreshAutomatically() {
+    const client = context.gateway.snapshot.client;
+    const reply = client && background?.() && pendingReconnectReply(client);
+    if (!reply) {
+      void refresh();
+      return;
+    }
+    deferred = true;
+    const { signal } = targetRequest;
+    void reply.then((resume) => {
+      if (resume && !signal.aborted) {
+        refreshDeferred();
+      }
+    });
+  }
+
+  function refreshDeferred() {
+    if (deferred) {
+      void refresh();
+    }
+  }
+
   function refresh() {
+    deferred = false;
     const promise = discover();
     setRequest({ promise });
     return promise.catch(() => undefined);
@@ -194,5 +220,6 @@ export function createMcpAppCatalog(
       (gateway.read().snapshot.phase !== "connected" &&
         (state.servers.length > 0 || state.onboarding.length > 0)),
     refresh,
+    refreshDeferred,
   };
 }

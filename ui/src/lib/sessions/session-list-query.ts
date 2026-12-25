@@ -113,6 +113,7 @@ export function canApplySessionListSnapshot(
       configuredAgentsOnly: options.configuredAgentsOnly,
       activeMinutes: options.activeMinutes,
       group: options.group,
+      environmentId: options.environmentId,
       search: options.search,
       excludeDock: options.excludeDock,
       excludeCron: countsOnly ? false : options.excludeCron,
@@ -376,6 +377,7 @@ export function canApplySessionListSnapshot(
           ))) ||
       (countsOnly &&
         (existing.hasActiveRun !== next.hasActiveRun ||
+          existing.waitingForBackgroundProcess !== next.waitingForBackgroundProcess ||
           existing.hasActiveSubagentRun !== next.hasActiveSubagentRun ||
           existing.status !== next.status ||
           existing.subagentRunState !== next.subagentRunState ||
@@ -771,6 +773,7 @@ export function isPrimarySessionListQuery(options: SessionListScope): boolean {
     !query.search &&
     !query.ownerId &&
     query.group === undefined &&
+    !query.environmentId &&
     query.involvingMe !== true &&
     query.includeOwnerSessionCounts !== true &&
     query.excludeSubagents !== true &&

@@ -32,9 +32,11 @@ import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { isConstrainedCiCheckHost, isExclusiveCiTestConfig } from "./lib/local-check-runtime.mts";
 import { signalExitCode } from "./lib/managed-child-process.mts";
 import { parsePositiveInt, readPositiveEnvInt } from "./lib/numeric-options.mjs";
+import { resolveTestProjectsCliBoundary } from "./lib/vitest-cli-mode.mts";
 import { isCiLikeEnv, shouldContinueVitestFailures } from "./lib/vitest-local-scheduling.mts";
 import {
   VITEST_INFRASTRUCTURE_EXIT_CODE,
+  VitestUsageError,
   mergeVitestExitCodes,
   vitestInfrastructureExitCode,
 } from "./lib/vitest-outcome.mts";
@@ -608,6 +610,20 @@ export async function runShardPlans(plans: ShardPlan[], options: RunShardOptions
       return isStringArray(value) ? value : [];
     });
   const runtimePolicy = baseEnv.OPENCLAW_CI_TEST_RUNTIME_POLICY?.trim() || "node";
+  if (
+    plans.some((entry) => {
+      const forwarded = extraArgs(entry);
+      const { args, commandIndex } = resolveTestProjectsCliBoundary([
+        ...(entry.kind === "target" ? [entry.target] : entry.plan.configs),
+        ...(forwarded.length > 0 ? ["--", ...forwarded] : []),
+      ]);
+      return args[commandIndex] === "list";
+    })
+  ) {
+    throw new VitestUsageError(
+      "The CI shard executor runs tests. Use pnpm test <config> -- list for a native test inventory.",
+    );
+  }
   const runtimeOwner =
     runtimePolicy === "node" && !baseEnv.OPENCLAW_CI_TEST_RUNTIME
       ? undefined

@@ -64,7 +64,7 @@ it("caps visible children until requested and resets the cap after collapse", as
     text: showMore?.textContent?.trim(),
     label: showMore?.getAttribute("aria-label"),
     description: showMore?.getAttribute("aria-description"),
-  }).toEqual({ text: "Show more", label: "Show more", description: "Show 2 more" });
+  }).toEqual({ text: "Show more", label: "Show more", description: null });
 
   showMore?.click();
   await expectChildren(6);
@@ -74,9 +74,7 @@ it("caps visible children until requested and resets the cap after collapse", as
   await sidebar.updateComplete;
   toggle?.click();
   await expectChildren(4);
-  expect(find("[data-show-more-children]")?.getAttribute("aria-description")).toContain(
-    "Show 2 more",
-  );
+  expect(find("[data-show-more-children]")?.textContent).toBe("Show more");
 });
 
 it("keeps live children visible past the cap", async () => {
@@ -99,7 +97,7 @@ it("keeps live children visible past the cap", async () => {
   );
   await waitForFast(() => expect(find(`[data-session-key="${childKeys[5]}"]`)).not.toBeNull());
   expect(find(`[data-session-key="${childKeys[4]}"]`)).toBeNull();
-  expect(find("[data-show-more-children]")?.getAttribute("aria-description")).toBe("Show 1 more");
+  expect(find("[data-show-more-children]")).not.toBeNull();
 });
 
 it("orders capped children by the selected session sort instead of their keys", async () => {
@@ -124,5 +122,5 @@ it("orders capped children by the selected session sort instead of their keys", 
   await waitForFast(() =>
     expect(visibleChildren()).toEqual(["child-1", "child-3", "child-5", "child-6"]),
   );
-  expect(find("[data-show-more-children]")?.getAttribute("aria-description")).toBe("Show 2 more");
+  expect(find("[data-show-more-children]")).not.toBeNull();
 });

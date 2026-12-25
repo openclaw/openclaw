@@ -39,19 +39,24 @@ export function ActiveDictationStatus(props: {
         <div
           class="agent-chat__dictation-status"
           data-transcribing={current === "thinking" ? "" : undefined}
-          role={current === "listening" ? undefined : "status"}
-          aria-live={current === "listening" ? undefined : "polite"}
-          aria-atomic={current === "listening" ? undefined : "true"}
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
         >
           <span
             class={[
               "agent-chat__dictation-phase",
               { "agent-chat__dictation-phase--listening text-shimmer": current === "listening" },
             ]}
-            style={{ "--text-shimmer-duration": "4s" }}
           >
             {current === "connecting" ? (
               <DictationStartingLabel />
+            ) : props.readDictation()?.recordingAudio ? (
+              t(
+                current === "thinking"
+                  ? "chat.composer.preparingAttachments"
+                  : "chat.composer.recordingAudio",
+              )
             ) : current === "thinking" ? (
               t("chat.composer.dictationFinalizing")
             ) : (

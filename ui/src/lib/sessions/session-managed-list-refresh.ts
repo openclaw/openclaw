@@ -2,6 +2,7 @@ import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import { createDeferredCore } from "../../../../src/shared/deferred.js";
 import { monotonicNow } from "../../../../src/shared/monotonic-time.ts";
 import type { SessionsListResult } from "../../api/types.ts";
+import { pendingReconnectReply } from "../../app/connection-bootstrap.ts";
 import { formatUiError } from "../format-error.ts";
 import {
   isAgentDatabaseInspectionPendingError,
@@ -10,6 +11,7 @@ import {
 } from "../gateway-availability.ts";
 import { isRetryableGatewayReadError } from "../gateway-errors.ts";
 import { createSessionEventRefreshCoordinator } from "./event-refresh-coordinator.ts";
+import { deliverToSessionListener } from "./listener-delivery.ts";
 import { appendSessionResults } from "./reconcile.ts";
 import {
   coalesceSessionRefresh,
@@ -92,7 +94,7 @@ export function publishManagedList(
     if (!isCurrent() || entry.snapshot !== snapshot) {
       return;
     }
-    listener(snapshot);
+    deliverToSessionListener(() => listener(snapshot));
   }
 }
 
@@ -135,6 +137,7 @@ export function createSessionManagedListRefresh(
 ) {
   let primaryRead: PrimarySessionListRead | null = null;
   let queuedPrimary: QueuedSessionRefresh | null = null;
+  let requestedRoster = false;
   let primaryRetryAttempt = 0;
   const readIsCurrent = (read: SessionListRead) =>
     managedLists.get(read.entry.key) === read.entry && host.connection.isCurrent(read.scope);
@@ -479,6 +482,7 @@ export function createSessionManagedListRefresh(
     if (queued) {
       queuedPrimary = null;
     }
+    requestedRoster = false;
     if (!options.append) {
       primary.absorb();
     }
@@ -508,7 +512,14 @@ export function createSessionManagedListRefresh(
     if (!next || primaryRead) {
       return;
     }
-    if (next.intent !== "explicit" && !next.foreground) {
+    const client = host.snapshot().client;
+    // Sends wait for a settings change to reconcile, so it cannot wait for the pane to be ready.
+    const foreground =
+      next.completions.some((waiter) => waiter.reconcile) ||
+      (next.bootstrap && client && pendingReconnectReply(client)
+        ? requestedRoster
+        : next.foreground);
+    if (next.intent !== "explicit" && !foreground) {
       void host.background(next, () => admitPrimary());
     } else {
       void admitPrimary();
@@ -659,7 +670,12 @@ export function createSessionManagedListRefresh(
       });
     },
     refreshPrimary,
-    resumePrimary,
+    primaryDemandChanged() {
+      requestedRoster =
+        primary.demanded() &&
+        (queuedPrimary?.requiresRoster === true || !host.connection.capture());
+      resumePrimary();
+    },
     get primaryPending() {
       return primaryRead?.completion.promise ?? null;
     },

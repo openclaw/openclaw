@@ -35,7 +35,7 @@ import { rpcReq } from "./test-helpers.js";
 
 const dispatch = vi.hoisted(() => ({ start: vi.fn<(params: StartChatDispatchParams) => void>() }));
 const turnBoundary = vi.hoisted(() => ({
-  committing: false,
+  beforeTransaction: undefined as (() => void) | undefined,
   afterPrepare: undefined as (() => void | Promise<void>) | undefined,
   afterCommit: undefined as (() => void) | undefined,
 }));
@@ -52,9 +52,23 @@ vi.mock("../state/openclaw-agent-execution.js", async (importOriginal) => {
         get fileIdentity() {
           return owner.fileIdentity;
         },
-        runExisting: (source, operation, options) =>
-          owner.runExisting(
-            source,
+        runExisting: (source, operation, options) => {
+          // Other workers may write while the turn is pending; refuse only this source.
+          let committingTurn = false;
+          return owner.runExisting(
+            {
+              ...source,
+              createAdmission: (binding) =>
+                source.createAdmission({
+                  ...binding,
+                  authorize(request) {
+                    binding.authorize(request);
+                    if (committingTurn && request.stage === "transaction") {
+                      turnBoundary.beforeTransaction?.();
+                    }
+                  },
+                }),
+            },
             (worker) =>
               operation({
                 execute: async (command, commandOptions) => {
@@ -68,19 +82,20 @@ vi.mock("../state/openclaw-agent-execution.js", async (importOriginal) => {
                   if (!committing) {
                     return worker.execute(command, commandOptions);
                   }
-                  turnBoundary.committing = true;
+                  committingTurn = true;
                   try {
                     await turnBoundary.afterPrepare?.();
                     const result = await worker.execute(command, commandOptions);
                     turnBoundary.afterCommit?.();
                     return result;
                   } finally {
-                    turnBoundary.committing = false;
+                    committingTurn = false;
                   }
                 },
               }),
             options,
-          ),
+          );
+        },
       };
     },
   };
@@ -96,7 +111,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  turnBoundary.committing = false;
+  turnBoundary.beforeTransaction = undefined;
   turnBoundary.afterPrepare = undefined;
   turnBoundary.afterCommit = undefined;
   vi.restoreAllMocks();
@@ -201,24 +216,37 @@ async function expectUncommittedInput(
   return scope;
 }
 
-test("queues a create message on an active key without replacing its writer", async () => {
-  const fixture = await inputFixture("agent:main:dashboard:active-create");
-  const runId = "original-writer";
-  try {
-    const { sessionId } = await fixture.create();
-    await accepted(fixture.send("First message", runId), { status: "started" });
-    expect(fixture.read().activeWriterRunId).toBe(runId);
-    registerAgentRunContext(runId, { ...fixture.target, sessionId, projectSessionActive: true });
-    await fixture.create({ message: "Follow up" }, true);
-    expect(fixture.read().activeWriterRunId).toBe(runId);
-    expect(await listSessionPendingInputs({ ...fixture.target, sessionId })).toMatchObject({
-      items: [{ state: "queued", message: { content: "Follow up" } }],
-    });
-  } finally {
-    await fixture.drain();
-    fixture.ws.close();
-  }
-});
+test.for(["running", "preparing"] as const)(
+  "queues a later message while the first is %s",
+  async (state) => {
+    const fixture = await inputFixture(`agent:main:dashboard:active-create-${state}`);
+    const runId = `original-writer-${state}`;
+    try {
+      const { sessionId } = await fixture.create();
+      await accepted(fixture.send("First message", runId), { status: "started" });
+      expect(fixture.read().activeWriterRunId).toBe(runId);
+      if (state === "running") {
+        registerAgentRunContext(runId, {
+          ...fixture.target,
+          sessionId,
+          projectSessionActive: true,
+        });
+        await fixture.create({ message: "Follow up" }, true);
+      } else {
+        await accepted(fixture.send("Follow up", "follow-up"), { status: "started" });
+      }
+      expect(fixture.read().activeWriterRunId).toBe(runId);
+      const scope = { ...fixture.target, sessionId };
+      expect(await listSessionPendingInputs(scope)).toMatchObject({
+        items: [{ state: "queued", message: { content: "Follow up" } }],
+      });
+      expect(await matchingTranscript(scope, "Follow up")).toEqual([]);
+    } finally {
+      await fixture.drain();
+      fixture.ws.close();
+    }
+  },
+);
 
 test("persists and dispatches concurrent Gateway inputs while participant writes queue", async () => {
   dashboardTitleScheduleMocks.schedule.mockImplementation(() => {});
@@ -317,7 +345,7 @@ test.for([
       },
     }),
   };
-  if (fault === "idle-commit-refused") {
+  if (fault === "idle-commit-refused" || fault === "transaction-refused") {
     await replacePersistedPluginModelCatalogs({
       agentDir: catalogAgentDir,
       pluginCatalogWrites: {
@@ -337,7 +365,6 @@ test.for([
   const refuse = probe.admission(workerAdmission, (request, grant, callback) => {
     const facts = isRecord(request.facts) ? request.facts.publication : undefined;
     const committingInput =
-      turnBoundary.committing &&
       isRecord(facts) &&
       facts.kind === "session-actor-admission" &&
       isRecord(facts.snapshot) &&
@@ -345,15 +372,20 @@ test.for([
       facts.snapshot.target.sessionKey === key;
     if (
       committingInput &&
-      ((fault === "transaction-refused" && request.stage === "transaction") ||
-        ((fault === "commit-refused" || fault === "idle-commit-refused") &&
-          request.stage === "commit"))
+      (fault === "commit-refused" || fault === "idle-commit-refused") &&
+      request.stage === "commit"
     ) {
       hit();
       throw failure;
     }
     callback(request, grant);
   });
+  if (fault === "transaction-refused") {
+    turnBoundary.beforeTransaction = () => {
+      hit();
+      throw failure;
+    };
+  }
   if (fault === "revoked-after-preparation") {
     turnBoundary.afterPrepare = () => {
       turnBoundary.afterPrepare = undefined;
@@ -373,7 +405,7 @@ test.for([
       created = await fixture.create({ message }, false);
     }
     expect(hit).toHaveBeenCalledOnce();
-    if (fault === "idle-commit-refused") {
+    if (fault === "idle-commit-refused" || fault === "transaction-refused") {
       const catalogs = await loadPersistedPluginModelCatalogs(catalogAgentDir);
       expect(catalogs).toEqual([catalog]);
     }
@@ -389,6 +421,7 @@ test.for([
     });
     expect(described.ok, JSON.stringify(described)).toBe(true);
 
+    turnBoundary.beforeTransaction = undefined;
     refuse.mockRestore();
     initial.restore();
     const runId = fault === "idle-commit-refused" ? fault : initial.runId;
@@ -403,6 +436,7 @@ test.for([
     }
     expect(dispatch.start).toHaveBeenCalledOnce();
   } finally {
+    turnBoundary.beforeTransaction = undefined;
     turnBoundary.afterPrepare = undefined;
     refuse.mockRestore();
     initial.restore();

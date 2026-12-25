@@ -252,7 +252,10 @@ export type WorkerPlacementDispatchRequest = WorkerSessionPlacementDispatchIdent
 };
 
 export type WorkerPlacementDispatchAdmission = <T>(
-  request: Pick<WorkerPlacementDispatchRequest, "sessionId" | "sessionKey" | "agentId">,
+  request: Pick<WorkerPlacementDispatchRequest, "sessionId" | "sessionKey" | "agentId"> &
+    Partial<Pick<WorkerPlacementDispatchRequest, "profileId" | "deviceId" | "inheritedProfile">> & {
+      target?: WorkerPlacementMoveTarget;
+    },
   run: (signal?: AbortSignal, assertSessionCurrent?: () => void) => Promise<T>,
   authorize?: SessionSourceAssertion,
   signal?: AbortSignal,
@@ -294,8 +297,11 @@ export type WorkerPlacementMoveRequest = WorkerSessionPlacementIdentity & {
 
 export type { WorkerPlacementAuthorization } from "./placement-authorization.js";
 
+export type WorkerPlacementReclaimSource = WorkerPlacementCancellationTarget &
+  Pick<WorkerSessionPlacementRecord, "executionMode">;
+
 export type WorkerPlacementReclaimSourceCheck = ((
-  predecessor?: WorkerPlacementCancellationTarget,
+  predecessor?: WorkerPlacementReclaimSource,
 ) => void) & {
   assertCurrent?: WorkerPlacementAuthorization;
 };

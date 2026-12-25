@@ -4,6 +4,10 @@ import { en } from "./en.ts";
 const enChatGoals = {
   chat: {
     goals: {
+      continuing: "Continuing",
+      waiting: "Waiting",
+      idle: "Paused until next reply",
+      active: "Goal active",
       composerMode: "Goal",
       sessionChanged: "Session changed. Cancel and select Goal again.",
       start: "Start goal",

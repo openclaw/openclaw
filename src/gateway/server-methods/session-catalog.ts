@@ -39,7 +39,10 @@ import {
 } from "./session-catalog-provider-access.js";
 import { readAuthorizedSessionCatalog } from "./session-catalog-read.js";
 import { catalogError, respondMissingSessionCatalog } from "./session-catalog-result.js";
-import { resolveSessionCatalogRoute } from "./session-catalog-route.js";
+import {
+  isSessionCatalogShareRoutePublished,
+  resolveSessionCatalogRoute,
+} from "./session-catalog-route.js";
 import { resolveSessionCatalogThreadVisibility } from "./session-catalog-visibility.js";
 import type {
   GatewayRequestContext,
@@ -148,10 +151,26 @@ export const sessionCatalogHandlers: GatewayRequestHandlers = {
     "sessions.catalog.route",
     validateSessionsCatalogRouteParams,
     ({ params, context, client, respond }) => {
-      respond(
-        true,
-        resolveSessionCatalogRoute(params, client, context.getGatewayMethodRegistry?.()),
+      const route = resolveSessionCatalogRoute(
+        params,
+        client,
+        context.getGatewayMethodRegistry?.(),
       );
+      if (
+        route === null &&
+        "routeSegment" in params &&
+        context.unavailableGatewayMethods?.size &&
+        !isSessionCatalogShareRoutePublished(params.routeSegment)
+      ) {
+        respondMissingSessionCatalog({
+          method: "sessions.catalog.route",
+          catalogId: params.routeSegment,
+          respond,
+          context,
+        });
+        return;
+      }
+      respond(true, route);
     },
   ),
 

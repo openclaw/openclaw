@@ -43,8 +43,7 @@ self.addEventListener("message", (event) => {
   ) {
     if (event.data.active === true) {
       foregroundClients.add(event.source.id);
-      offlineController?.abort();
-      deferredController?.abort();
+      pauseBackgroundDownloads();
     } else if (foregroundClients.delete(event.source.id)) {
       foregroundSettledAt = Date.now();
     }
@@ -98,6 +97,9 @@ function prepareOfflineShell() {
   }
   if (!offlinePreparation) {
     offlinePreparation = (async () => {
+      if (await caches.match(OFFLINE_SHELL_URL, { cacheName: CACHE_NAME })) {
+        return;
+      }
       const deadline = Date.now() + 60_000;
       while (await waitForForeground(deadline)) {
         const controller = new AbortController();
@@ -297,10 +299,14 @@ function prepareDeferredAssets() {
   return deferredPreparation;
 }
 
-function respondToControlUiRequest(event, respond) {
-  foregroundRequests++;
+function pauseBackgroundDownloads() {
   offlineController?.abort();
   deferredController?.abort();
+}
+
+function respondToControlUiRequest(event, respond) {
+  foregroundRequests++;
+  pauseBackgroundDownloads();
   event.respondWith(
     respond().finally(() => {
       foregroundRequests--;
@@ -548,6 +554,21 @@ self.addEventListener("fetch", (event) => {
     ) {
       respondToControlUiRequest(event, () => fetchNavigation(event.request, url, sessionEntry));
     }
+    return;
+  }
+
+  if (
+    url.pathname === "/healthz" &&
+    !url.search &&
+    event.request.destination === "" &&
+    event.request.cache === "no-store" &&
+    event.request.credentials === "same-origin" &&
+    event.request.redirect === "error" &&
+    event.request.headers.get("X-OpenClaw-Reachability-Probe") === "1" &&
+    event.request.headers.get("X-OpenClaw-Reachability-Probe-Page") === "1"
+  ) {
+    pauseBackgroundDownloads();
+    foregroundSettledAt = Date.now();
     return;
   }
 

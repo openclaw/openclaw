@@ -5,6 +5,10 @@ import {
   resolveSqliteTranscriptScope,
   toDatabaseOptions,
 } from "../../config/sessions/session-accessor.sqlite-scope.js";
+import {
+  readActiveTranscriptEntryAnchorInTransaction,
+  stampCommittedTranscriptEntryAnchor,
+} from "../../config/sessions/session-accessor.sqlite-transcript-anchor.js";
 import { readTranscriptContextVersionInTransaction } from "../../config/sessions/session-accessor.sqlite-transcript-state.js";
 import { appendTranscriptMessageSnapshotSync } from "../../config/sessions/session-accessor.sqlite-transcript-write.kernel.js";
 import type { InternalSessionEntry as SessionEntry } from "../../config/sessions/types.js";
@@ -22,9 +26,34 @@ import type {
 } from "./transcript-commit.types.js";
 
 export function prepareTranscriptCommit(input: TranscriptCommitInput): PreparedTranscriptCommit {
-  return prepareTranscriptCommitFromSnapshot(input, loadSessionEntry(input.scope), () =>
+  const plan = prepareTranscriptCommitFromSnapshot(input, loadSessionEntry(input.scope), () =>
     loadTranscriptReadSnapshotSync(input.scope),
   );
+  if (!plan.result.ok || plan.result.messages.length === 0) {
+    return plan;
+  }
+  const database = openOpenClawAgentDatabase(
+    toDatabaseOptions(resolveSqliteTranscriptScope(input.scope)),
+  );
+  const resolved = resolveSqliteTranscriptScope(input.scope);
+  const messages = plan.result.messages.map(({ recordTimestamp, ...message }) => {
+    const anchor =
+      recordTimestamp === undefined
+        ? undefined
+        : stampCommittedTranscriptEntryAnchor(
+            database,
+            resolved,
+            readActiveTranscriptEntryAnchorInTransaction({
+              database,
+              resolved,
+              entryId: message.messageId,
+              message: message.message,
+            }),
+            { timestamp: recordTimestamp, message: message.message },
+          );
+    return anchor ? { ...message, anchor } : message;
+  });
+  return { ...plan, result: { ...plan.result, messages } };
 }
 
 export function applyPreparedTranscriptCommit(
@@ -59,10 +88,11 @@ export function applyPreparedTranscriptCommit(
   ) {
     return { ok: false, reason: "stale-base-leaf" };
   }
-  if (plan.result.messages.length === input.messages.length) {
-    return plan.result;
+  const recovered = plan.result.messages;
+  if (recovered.length === input.messages.length) {
+    return { ...plan.result, messages: recovered };
   }
-  const recoveredCount = plan.result.messages.length;
+  const recoveredCount = recovered.length;
   if (
     freshMessages.length !== input.messages.length - recoveredCount ||
     !freshMessages.every(
@@ -74,7 +104,7 @@ export function applyPreparedTranscriptCommit(
   ) {
     return { ok: false, reason: "invalid-batch" };
   }
-  const messages = [...plan.result.messages];
+  const messages = [...recovered];
   let parentId = plan.parentId;
   let nextMessageSeq = plan.nextMessageSeq;
   for (const message of freshMessages) {
@@ -108,6 +138,7 @@ export function applyPreparedTranscriptCommit(
       message: result.message,
       messageId: result.messageId,
       messageSeq: nextMessageSeq,
+      ...(result.anchor ? { anchor: result.anchor } : {}),
     });
   }
   const entry = loadSessionEntry(input.scope);

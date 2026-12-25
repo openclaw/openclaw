@@ -13,6 +13,10 @@ import { withGatewayWorkerSessionAdmission } from "./server-worker-placement-dis
 import { ensureSessionWorkspaceForPlacement } from "./session-lifecycle-preparation.js";
 import { workerInferenceProfileError } from "./worker-environments/inference-placement.js";
 import { resolveWorkerPlacementCapabilities } from "./worker-environments/placement-capabilities.js";
+import {
+  isPairedDeviceDestination,
+  requiredSandboxDevicePlacementError,
+} from "./worker-environments/placement-destination.js";
 import type { coordinateWorkerPlacementDispatch } from "./worker-environments/placement-dispatch-coordinator.js";
 
 export function createRequiredWorkerSessionPreparation(options: {
@@ -76,6 +80,14 @@ export function createRequiredWorkerSessionPreparation(options: {
         retainEntryFields: ["agentRuntimeOverride", "execNode"],
       },
       async (source) => {
+        const sandboxError = requiredSandboxDevicePlacementError(
+          source.entry.sandbox,
+          isPairedDeviceDestination(options.getConfig(), { profileId: required }),
+          required,
+        );
+        if (sandboxError) {
+          throw new RequiredWorkerProfileError(sandboxError);
+        }
         let placementReady = false;
         const assertCurrent = composeSessionSourceAssertion(
           [source.assertCurrent],
@@ -102,6 +114,8 @@ export function createRequiredWorkerSessionPreparation(options: {
             assertPolicyCurrent,
           );
         const placement = await options.dispatch.ensurePlacement({
+          configuredProfile: snapshot,
+          sandbox: source.entry.sandbox,
           request: {
             sessionId: identity.sessionId,
             sessionKey: identity.sessionKey!,

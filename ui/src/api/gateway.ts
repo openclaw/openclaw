@@ -19,7 +19,10 @@ import {
   FIRST_REPLY_TIMEOUT_MS,
   isLongOperationRequest,
 } from "../../../packages/gateway-protocol/src/long-operation-receipts.ts";
-import { CONTROL_UI_OPERATOR_SCOPES } from "../../../src/gateway/control-ui-bootstrap-contract.js";
+import {
+  CONTROL_UI_OPERATOR_SCOPES,
+  CONTROL_UI_ROLE_REFRESH_CAP,
+} from "../../../src/gateway/control-ui-bootstrap-contract.js";
 import { reportBrowserAccessDenied } from "../app/browser-http.ts";
 import { trackForegroundActivity } from "../app/foreground-activity.ts";
 import { NativeGatewayAuthUnavailableError } from "../app/native-gateway-auth-contract.ts";
@@ -28,7 +31,7 @@ import { formatConnectionErrorSummary } from "../lib/connection-error.ts";
 import { clearDeviceAuthToken, storeDeviceAuthToken } from "../lib/nodes/index.ts";
 import { listSessionPlacementRecoveryStorageKeys } from "../lib/sessions/session-placement-recovery-storage-scope.ts";
 import { generateUUID } from "../lib/uuid.ts";
-import { createBrowserGatewaySocket, probeGatewayReachability } from "./gateway-browser-socket.ts";
+import { createBrowserGatewaySocket, startGatewayProbe } from "./gateway-browser-socket.ts";
 import { GatewayChatEvents } from "./gateway-chat-events.ts";
 import {
   GatewayRequestError,
@@ -69,10 +72,21 @@ const UNANSWERED_REQUEST_SILENCE_MS = 5_000;
 const INBOUND_SILENCE_PROBE_TIMEOUT_MS = 10_000;
 const STALE_OPENING_MS = 8_000;
 
+function watchTime() {
+  return { wall: Date.now(), monotonic: Math.floor(performance.now()) };
+}
+
+type WatchTime = ReturnType<typeof watchTime>;
+
+function elapsedMs(start: WatchTime, now = watchTime()) {
+  return Math.max(now.wall - start.wall, now.monotonic - start.monotonic);
+}
+
 type SilenceProbe = {
-  confirmAtMs: number | null;
-  deadlineMs: number;
-  sent: Map<string, number>;
+  started: WatchTime;
+  confirmAfterMs: number | null;
+  expiresAfterMs: number;
+  sent: Map<string, WatchTime>;
   abort: AbortController;
 };
 
@@ -86,25 +100,27 @@ export class GatewayBrowserClient {
   #helloFeatureCatalog?: GatewayHelloFeatureCatalog | false;
   #pendingFeatures?: GatewayHelloOk["features"];
   #connectionHello: GatewayHelloOk | null = null;
-  #lastInboundActivityAtMs = 0;
-  #silentSendAtMs: number | null = null;
-  readonly #awaitingReply = new Map<string, number>();
+  #lastInboundActivityAt = watchTime();
+  #silentSendAt: WatchTime | null = null;
+  readonly #awaitingReply = new Map<string, WatchTime>();
   #firstReplyTimer?: ReturnType<typeof setTimeout>;
   #lastProbeRoundTripMs = 0;
   #maxInboundSilenceMs: number | null = null;
   #inboundSilenceTimer?: ReturnType<typeof setInterval>;
   #inboundSilenceProbe: SilenceProbe | null = null;
   #deviceTokenRetry: "pending" | "spent" | undefined;
+  #roleRefreshScopes?: string[];
   readonly #remoteIngress = isRemoteControlUiIngress();
   #localConnectError: GatewayRequestError | null = null;
   // Close/stop advances this generation before another socket can make stale hello work look active.
   #recovery = { value: "", resolved: false, generation: 0 };
   #scopeUpgradeBinding: ScopeUpgradeBinding | null = null;
-  #reachabilityProbe: AbortController | null = null;
+  #reachabilityProbe: ReturnType<typeof startGatewayProbe> | null = null;
+  #retrying = false;
   #pendingPairing: { requestId: string; deviceId: string } | null = null;
   #pairingFailure: GatewayRequestError | null = null;
   #catalogRetryAbort?: AbortController;
-  #openingStartedAtMs = 0;
+  #openingStartedAt = watchTime();
   #startupRetryPending = false;
 
   #opts: GatewayBrowserClientOptions;
@@ -123,7 +139,7 @@ export class GatewayBrowserClient {
     }
     this.#client = new GatewayProtocolClient<ConnectPlan>({
       createSocket: (handlers) => {
-        this.#openingStartedAtMs = Date.now();
+        this.#openingStartedAt = watchTime();
         this.#startupRetryPending = false;
         this.#opts.onConnecting?.();
         this.#pairingFailure = null;
@@ -142,7 +158,10 @@ export class GatewayBrowserClient {
         }
         this.#localConnectError = null;
         this.#recovery = { ...this.#recovery, generation: context.generation, resolved: false };
+        const roleRefreshScopes = this.#roleRefreshScopes;
+        this.#roleRefreshScopes = undefined;
         const plan = await buildBrowserGatewayConnectPlan({
+          roleRefreshScopes,
           opts: this.#opts,
           ...context,
           remoteIngress: this.#remoteIngress,
@@ -204,7 +223,7 @@ export class GatewayBrowserClient {
       onClose: (context, decision) => {
         this.#retireConnection(context.generation + 1);
         const error = decision.pendingError;
-        if (decision.notify) {
+        if (decision.notify && !this.#roleRefreshScopes) {
           const info = {
             code: context.code,
             reason: context.reason,
@@ -218,19 +237,16 @@ export class GatewayBrowserClient {
             !context.reason &&
             !info.error
           ) {
-            const probe = new AbortController();
+            const probe = startGatewayProbe(this.gatewayUrl, 1_000);
             this.#reachabilityProbe = probe;
-            const timeout = setTimeout(() => probe.abort(), 1_000);
-            void probeGatewayReachability(this.#opts.url, probe.signal)
-              .then((reachability) => {
-                clearTimeout(timeout);
+            void probe.result
+              .then((result) => {
                 if (this.#reachabilityProbe === probe) {
                   this.#reachabilityProbe = null;
-                  const result = probe.signal.aborted ? "unavailable" : reachability;
                   if (result === "access-denied") {
                     reportBrowserAccessDenied();
                   }
-                  this.#opts.onClose?.({ ...info, ...(result === "live" ? { busy: true } : {}) });
+                  this.#opts.onClose?.(result === "live" ? { ...info, busy: true } : info);
                 }
               })
               .catch((callbackError: unknown) =>
@@ -241,7 +257,10 @@ export class GatewayBrowserClient {
           }
         }
       },
-      onReconnectScheduled: (delayMs) => this.#opts.onReconnectScheduled?.(delayMs),
+      onReconnectScheduled: (delayMs) => {
+        this.#retrying = true;
+        this.#opts.onReconnectScheduled?.(delayMs);
+      },
       onSocketFactoryError: (error) => {
         this.#retirePendingOwner();
         this.#retireConnectDispatch();
@@ -262,8 +281,8 @@ export class GatewayBrowserClient {
       },
       onGap: (info) => this.#opts.onGap?.(info),
       onActivity: (responseId) => {
-        this.#lastInboundActivityAtMs = Date.now();
-        this.#silentSendAtMs = null;
+        this.#lastInboundActivityAt = watchTime();
+        this.#silentSendAt = null;
         this.#clearInboundSilenceProbe(responseId);
         if (responseId !== undefined) {
           const oldest = this.#awaitingReply.keys().next().value;
@@ -291,13 +310,18 @@ export class GatewayBrowserClient {
     if (client.#remoteIngress) {
       return undefined;
     }
+    const href = globalThis.location?.href;
     const pending = Promise.withResolvers<void>();
     client.#pendingOwner = pending;
     client.start();
     return {
       client,
       adopt(options: GatewayBrowserClientOptions): GatewayBrowserClient | null {
-        if (client.#pendingOwner !== pending || options.url !== url) {
+        if (
+          client.#pendingOwner !== pending ||
+          options.url !== url ||
+          globalThis.location?.href !== href
+        ) {
           client.stop();
           return null;
         }
@@ -328,6 +352,7 @@ export class GatewayBrowserClient {
     this.#reachabilityProbe = null;
     this.#client.stop();
     this.cancelScopeUpgrade();
+    this.#roleRefreshScopes = undefined;
     this.#deviceTokenRetry = undefined;
   }
 
@@ -374,16 +399,21 @@ export class GatewayBrowserClient {
     return (
       !this.#client.connected ||
       (this.#maxInboundSilenceMs !== null &&
-        Date.now() - this.#lastInboundActivityAtMs >= this.#maxInboundSilenceMs)
+        elapsedMs(this.#lastInboundActivityAt) >= this.#maxInboundSilenceMs)
     );
   }
 
   get needsReachabilityReconnect(): boolean {
-    if (this.#pendingPairing || this.#pairingFailure || this.#startupRetryPending) {
+    if (
+      this.#reachabilityProbe ||
+      this.#pendingPairing ||
+      this.#pairingFailure ||
+      this.#startupRetryPending
+    ) {
       return false;
     }
     return this.#client.opening
-      ? Date.now() - this.#openingStartedAtMs >= STALE_OPENING_MS
+      ? !this.#retrying && elapsedMs(this.#openingStartedAt) >= STALE_OPENING_MS
       : !this.#client.connected;
   }
 
@@ -399,6 +429,10 @@ export class GatewayBrowserClient {
 
   get offlineRecoveryRetired(): boolean {
     return this.#offlineStorageRetired;
+  }
+
+  inheritFeatureCatalog(previous: GatewayBrowserClient) {
+    this.#helloFeatureCatalog = previous.#helloFeatureCatalog;
   }
 
   get offlineRecoveryScope(): string | undefined {
@@ -506,7 +540,7 @@ export class GatewayBrowserClient {
 
   #initializeInboundActivity(tickIntervalMs: number | undefined): void {
     this.#maxInboundSilenceMs = resolveMaxInboundSilenceMs(tickIntervalMs);
-    this.#lastInboundActivityAtMs = Date.now();
+    this.#lastInboundActivityAt = watchTime();
     this.#inboundSilenceTimer = setInterval(
       () => this.checkInboundSilence(),
       INBOUND_SILENCE_CHECK_INTERVAL_MS,
@@ -515,17 +549,19 @@ export class GatewayBrowserClient {
 
   #armFirstReplyTimer(): void {
     clearTimeout(this.#firstReplyTimer);
-    const deadline = this.#awaitingReply.values().next().value;
-    if (deadline !== undefined) {
-      this.#firstReplyTimer = setTimeout(() => {
-        this.#firstReplyTimer = undefined;
-        this.checkInboundSilence();
-      }, deadline - Date.now());
+    const sent = this.#awaitingReply.values().next().value;
+    if (sent !== undefined) {
+      this.#firstReplyTimer = setTimeout(
+        () => {
+          this.#firstReplyTimer = undefined;
+          this.checkInboundSilence();
+        },
+        FIRST_REPLY_TIMEOUT_MS - elapsedMs(sent),
+      );
     }
   }
 
   checkInboundSilence(wake?: boolean): void {
-    const lastActivityAtMs = this.#lastInboundActivityAtMs;
     if (!this.connected || this.#maxInboundSilenceMs === null) {
       return;
     }
@@ -533,9 +569,9 @@ export class GatewayBrowserClient {
       this.#clearInboundSilenceProbe();
       return;
     }
-    const now = Date.now();
+    const now = watchTime();
     if (this.#pendingPairing) {
-      if (now - lastActivityAtMs >= this.#maxInboundSilenceMs) {
+      if (elapsedMs(this.#lastInboundActivityAt, now) >= this.#maxInboundSilenceMs) {
         this.forceReconnect("pairing heartbeat timeout");
       }
       return;
@@ -545,7 +581,7 @@ export class GatewayBrowserClient {
       return;
     }
     let probe = this.#inboundSilenceProbe;
-    if (probe && now >= probe.deadlineMs) {
+    if (probe && elapsedMs(probe.started, now) >= probe.expiresAfterMs) {
       if (!wake) {
         this.forceReconnect("inbound silence probe timeout");
         return;
@@ -554,16 +590,16 @@ export class GatewayBrowserClient {
       probe = null;
     }
     if (probe) {
-      if (probe.confirmAtMs === null || now < probe.confirmAtMs) {
+      if (probe.confirmAfterMs === null || elapsedMs(probe.started, now) < probe.confirmAfterMs) {
         return;
       }
-      probe.confirmAtMs = null;
+      probe.confirmAfterMs = null;
     } else {
       if (
         !wake &&
-        now - lastActivityAtMs < this.#maxInboundSilenceMs &&
-        (this.#silentSendAtMs === null ||
-          now - this.#silentSendAtMs < UNANSWERED_REQUEST_SILENCE_MS)
+        elapsedMs(this.#lastInboundActivityAt, now) < this.#maxInboundSilenceMs &&
+        (this.#silentSendAt === null ||
+          elapsedMs(this.#silentSendAt, now) < UNANSWERED_REQUEST_SILENCE_MS)
       ) {
         return;
       }
@@ -571,10 +607,11 @@ export class GatewayBrowserClient {
         INBOUND_SILENCE_PROBE_TIMEOUT_MS,
         Math.min(this.#maxInboundSilenceMs, 3 * this.#lastProbeRoundTripMs),
       );
-      const confirmAtMs = now + Math.ceil(timeoutMs / 2);
+      const confirmAfterMs = Math.ceil(timeoutMs / 2);
       probe = {
-        confirmAtMs,
-        deadlineMs: confirmAtMs + timeoutMs,
+        started: now,
+        confirmAfterMs,
+        expiresAfterMs: confirmAfterMs + timeoutMs,
         sent: new Map(),
         abort: new AbortController(),
       };
@@ -585,7 +622,7 @@ export class GatewayBrowserClient {
         "health",
         { probe: false },
         {
-          timeoutMs: probe.deadlineMs - now,
+          timeoutMs: probe.expiresAfterMs - elapsedMs(probe.started, now),
           signal: probe.abort.signal,
           onSent: (id) => probe.sent.set(id, now),
         },
@@ -608,14 +645,15 @@ export class GatewayBrowserClient {
       probe.abort.abort();
       return;
     }
-    const now = this.#lastInboundActivityAtMs;
-    if (now <= probe.deadlineMs) {
-      this.#lastProbeRoundTripMs = Math.max(0, now - sent);
+    const now = this.#lastInboundActivityAt;
+    if (elapsedMs(probe.started, now) <= probe.expiresAfterMs) {
+      this.#lastProbeRoundTripMs = elapsedMs(sent, now);
     }
     queueMicrotask(() => probe.abort.abort());
   }
 
   #retireConnection(generation: number): void {
+    this.#retrying = false;
     this.#retireConnectDispatch();
     this.#catalogRetryAbort?.abort();
     this.#catalogRetryAbort = undefined;
@@ -627,7 +665,7 @@ export class GatewayBrowserClient {
     clearInterval(this.#inboundSilenceTimer);
     this.#inboundSilenceTimer = undefined;
     this.#clearInboundSilenceProbe();
-    this.#silentSendAtMs = null;
+    this.#silentSendAt = null;
     clearTimeout(this.#firstReplyTimer);
     this.#awaitingReply.clear();
     this.#lastProbeRoundTripMs = 0;
@@ -675,6 +713,21 @@ export class GatewayBrowserClient {
       })
     ) {
       this.#deviceTokenRetry = "pending";
+    }
+    if (
+      connectErrorCode === ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_STALE &&
+      error?.retryable &&
+      plan.params.caps?.includes(CONTROL_UI_ROLE_REFRESH_CAP) &&
+      isRecord(error.details) &&
+      Array.isArray(error.details.approvedScopes) &&
+      error.details.approvedScopes.every((scope) => typeof scope === "string")
+    ) {
+      this.#roleRefreshScopes = error.details.approvedScopes;
+      return {
+        closeCode: CONNECT_FAILED_CLOSE_CODE,
+        closeReason: "operator role changed",
+        reconnectDelayMs: 0,
+      };
     }
     if (
       plan.selectedAuth.usingStoredDeviceToken &&
@@ -755,10 +808,10 @@ export class GatewayBrowserClient {
           : options?.timeoutMs,
       expectFinal: longOperation || options?.expectFinal,
       onSent: (requestId) => {
-        const now = Date.now();
-        this.#silentSendAtMs ??= now;
+        const now = watchTime();
+        this.#silentSendAt ??= now;
         if ((!longOperation && !options?.detachedCommand) || this.#supportsReceipts) {
-          this.#awaitingReply.set(requestId, now + FIRST_REPLY_TIMEOUT_MS);
+          this.#awaitingReply.set(requestId, now);
           if (this.#awaitingReply.size === 1) {
             this.#armFirstReplyTimer();
           }

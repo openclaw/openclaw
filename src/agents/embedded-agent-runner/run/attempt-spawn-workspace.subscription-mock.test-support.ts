@@ -17,6 +17,7 @@ export function createSubscriptionMock(): SubscriptionMock {
     answerSegments: [] as SubscriptionMock["answerSegments"],
     getCurrentAttemptAssistant: () => undefined,
     hasSuccessfulModelResponse: () => false,
+    getLastAssistantMessageStartIndex: () => 0,
     getLastAssistantTextMessageIndex: () => undefined,
     getKeptAnswer: () => undefined,
     getLatestMcpAppChannelView: () => undefined,

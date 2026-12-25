@@ -30,6 +30,22 @@ const record = (
   metadata: { aliases: [], lifecycle: "active", ...extra } as Envelope,
 });
 
+it("skips link parsing until a record has local-link syntax", () => {
+  const lexer = vi.spyOn(markdown, "lexer");
+  const source = record("source", "Source", "source.md");
+  for (const body of [
+    "Plain text about people/alex.md and Unicode é.",
+    '<https://example.com/alex.md> https://example.com/alex.md <a href="alex.md">Alex</a> &#91;Alex&#93;',
+  ]) {
+    source.body = body;
+    expect(resolveLinks(source, [])).toEqual([]);
+  }
+  expect(lexer).not.toHaveBeenCalled();
+  source.body = "[[Alex]] [Alex](alex.md)";
+  expect(resolveLinks(source, []).map(({ href }) => href)).toEqual(["#wiki=Alex", "alex.md"]);
+  expect(lexer).toHaveBeenCalledOnce();
+});
+
 it("keeps a live record's link parse warm across unrelated document churn", () => {
   const source = record("live", "Live", "people/live.md", "[[live cache owner]]");
   const candidates = [source];

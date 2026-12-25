@@ -493,8 +493,8 @@ it.each([
           ? {
               channel: "tunnel",
               owner: true,
-              status: { state: "online" },
-              link: { linked: true, clawId: "test-claw" },
+              status: { state: "on" },
+              link: { linked: true, clawId: "test-claw", rootPub: "ed25519:root" },
             }
           : { link: { browserRequests: [request] } },
       ),

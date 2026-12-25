@@ -27,7 +27,6 @@ import {
   getAgentTestMocks,
   makeContext,
   type AgentParams,
-  type AgentCommandCall,
   setDateOnlyFakeClockActive,
   waitForAssertion,
   requireValue,
@@ -218,10 +217,8 @@ describe("gateway agent handler", () => {
     const runId = "direct-agent-cron-authority";
     let capability: CronCreatorAuthorityCapability | undefined;
     primeMainAgentRun();
-    mocks.agentCommand.mockImplementation(async (opts: AgentCommandCall) => {
-      capability = opts.cronCreatorAuthorityCapability as
-        | CronCreatorAuthorityCapability
-        | undefined;
+    mocks.agentCommand.mockImplementation(async (opts) => {
+      capability = opts.cronCreatorAuthorityCapability;
       expect(capability).toMatchObject({ active: true, runId });
       return {
         payloads: [{ text: "ok" }],
@@ -281,13 +278,7 @@ describe("gateway agent handler", () => {
       accountId: undefined,
       threadId: "topic-42",
     });
-    const call = await waitForAgentCommandCall<{
-      sessionKey?: string;
-      channel?: string;
-      to?: string;
-      accountId?: string;
-      threadId?: string;
-    }>();
+    const call = await waitForAgentCommandCall();
     expect(call.sessionKey).toBe(sessionKey);
     expect(call).toMatchObject({
       channel: "whatsapp",
@@ -336,7 +327,7 @@ describe("gateway agent handler", () => {
       });
 
       expect(mocks.resolveAgentExplicitRecipientSession).not.toHaveBeenCalled();
-      const call = await waitForAgentCommandCall<{ sessionKey?: string }>();
+      const call = await waitForAgentCommandCall();
       expect(call.sessionKey).toBe(sessionKey);
     },
   );
@@ -856,13 +847,7 @@ describe("gateway agent handler", () => {
 
     await runMainAgent("persist me", "idem-user-turn-recorder");
 
-    const call = await waitForAgentCommandCall<
-      AgentCommandCall & {
-        userTurnTranscriptRecorder?: {
-          persistApproved: () => Promise<unknown>;
-        };
-      }
-    >();
+    const call = await waitForAgentCommandCall();
     expect(call.userTurnTranscriptRecorder).toEqual(
       expect.objectContaining({
         persistApproved: expect.any(Function),
@@ -882,9 +867,7 @@ describe("gateway agent handler", () => {
       },
     });
 
-    const call = await waitForAgentCommandCall<
-      AgentCommandCall & { userTurnTranscriptRecorder?: { message?: unknown } }
-    >();
+    const call = await waitForAgentCommandCall();
     expect(call.userTurnTranscriptRecorder?.message).toMatchObject({
       role: "user",
       content: "persist me",
@@ -1357,14 +1340,7 @@ describe("gateway agent handler", () => {
 
     await runMainAgent("stale after reset", "idem-user-turn-rebound");
 
-    const call = await waitForAgentCommandCall<
-      AgentCommandCall & {
-        userTurnTranscriptRecorder?: {
-          hasPersisted: () => boolean;
-          persistApproved: () => Promise<unknown>;
-        };
-      }
-    >();
+    const call = await waitForAgentCommandCall();
     expect(call.userTurnTranscriptRecorder?.hasPersisted()).toBe(true);
     expect(mocks.persistSessionTranscriptTurn).toHaveBeenCalledTimes(1);
     mocks.loadSessionEntry.mockReturnValue({
@@ -1408,14 +1384,7 @@ describe("gateway agent handler", () => {
       { context, reqId: "idem-image-user-turn-recorder" },
     );
 
-    const call = await waitForAgentCommandCall<
-      AgentCommandCall & {
-        userTurnTranscriptRecorder?: {
-          message?: { __openclaw?: Record<string, unknown> };
-          hasPersisted: () => boolean;
-        };
-      }
-    >();
+    const call = await waitForAgentCommandCall();
     expect(call.images).toEqual([
       expect.objectContaining({
         type: "image",
@@ -1451,14 +1420,7 @@ describe("gateway agent handler", () => {
       { context, reqId: "idem-offloaded-image-user-turn-recorder" },
     );
 
-    const call = await waitForAgentCommandCall<
-      AgentCommandCall & {
-        userTurnTranscriptRecorder?: {
-          message?: { __openclaw?: Record<string, unknown> };
-          hasPersisted: () => boolean;
-        };
-      }
-    >();
+    const call = await waitForAgentCommandCall();
     expect(call.images).toEqual([]);
     expect(call.imageOrder).toEqual(["offloaded"]);
     expect(call.message).toContain("[media attached: media://inbound/");
@@ -1554,7 +1516,7 @@ describe("gateway agent handler", () => {
 
     const capturedEntry = await runMainAgentAndCaptureEntry("test-idem-failed-missing-transcript");
 
-    const call = await waitForAgentCommandCall<{ sessionId?: string }>();
+    const call = await waitForAgentCommandCall();
     expect(call.sessionId).not.toBe("failed-missing-session-id");
     expect(capturedEntry?.sessionId).not.toBe("failed-missing-session-id");
     expect(capturedEntry?.status).toBeUndefined();
@@ -1613,7 +1575,7 @@ describe("gateway agent handler", () => {
       "test-idem-terminal-main-newer-transcript",
     );
 
-    const call = await waitForAgentCommandCallAfter<{ sessionId?: string }>(commandCallCount);
+    const call = await waitForAgentCommandCallAfter(commandCallCount);
     if (scenario.expectReuse) {
       expect(call.sessionId).toBe("terminal-main-session");
       expect(capturedEntry?.sessionId).toBe("terminal-main-session");
@@ -1675,7 +1637,7 @@ describe("gateway agent handler", () => {
 
     await runMainAgent("hi", "test-idem-terminal-main-fresh-marker");
 
-    const call = await waitForAgentCommandCall<{ sessionId?: string }>();
+    const call = await waitForAgentCommandCall();
     expect(call.sessionId).toBe("terminal-main-session");
     expect(capturedEntry?.sessionId).toBe("terminal-main-session");
     expectSqliteSessionFileMarkerForEntry(capturedEntry);
@@ -1729,7 +1691,7 @@ describe("gateway agent handler", () => {
       idempotencyKey: "test-idem-terminal-main-explicit-resume",
     } as AgentParams);
 
-    const call = await waitForAgentCommandCall<{ sessionId?: string }>();
+    const call = await waitForAgentCommandCall();
     expect(call.sessionId).toBe("terminal-main-session");
     expect(capturedEntry?.sessionId).toBe("terminal-main-session");
     expectSqliteSessionFileMarkerForEntry(capturedEntry);
@@ -1786,7 +1748,7 @@ describe("gateway agent handler", () => {
         idempotencyKey: `test-idem-terminal-main-${runKind}-reuse`,
       } as AgentParams);
 
-      const call = await waitForAgentCommandCall<{ sessionId?: string }>();
+      const call = await waitForAgentCommandCall();
       expect(call.sessionId).toBe("terminal-main-session");
       expect(capturedEntry?.sessionId).toBe("terminal-main-session");
       expectSqliteSessionFileMarkerForEntry(capturedEntry);
@@ -1811,7 +1773,7 @@ describe("gateway agent handler", () => {
       "test-idem-failed-missing-default-transcript",
     );
 
-    const call = await waitForAgentCommandCall<{ sessionId?: string }>();
+    const call = await waitForAgentCommandCall();
     expect(call.sessionId).not.toBe("failed-missing-default-session-id");
     expect(capturedEntry?.sessionId).not.toBe("failed-missing-default-session-id");
     expect(capturedEntry?.status).toBeUndefined();

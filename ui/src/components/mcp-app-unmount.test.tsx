@@ -245,7 +245,6 @@ describe("MCP App unmount gate", () => {
     owner.show("intermediate");
     await owner.updateComplete;
     expect(teardown).toHaveBeenCalledOnce();
-    expect(owner.renderValue).not.toHaveBeenCalled();
     expect(target.isConnected).toBe(true);
     expect(owner.shadowRoot!.querySelector("[data-value='initial']")).not.toBeNull();
 

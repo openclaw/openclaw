@@ -12,6 +12,7 @@ import {
   lineNumber,
   selectDeterministicTranslation,
 } from "./android-app-i18n.ts";
+import { usesAppleTranslation } from "./apple-app-i18n.ts";
 import type { translateNativeEntries } from "./control-ui-i18n.ts";
 import { compareAscii as compareCodePoints } from "./lib/canonical-json.mjs";
 import {
@@ -1209,9 +1210,13 @@ function collectNativeI18nQualityFindings(
   );
 }
 
+function usesNativeTranslation(entry: NativeI18nEntry): boolean {
+  return entry.surface === "android" || usesAppleTranslation(entry);
+}
+
 export function validateNativeLocaleArtifact(
   locale: string,
-  inventory: readonly NativeI18nEntry[],
+  sourceInventory: readonly NativeI18nEntry[],
   artifactValue: unknown,
   reportObsolete?: (message: string) => void,
 ): NativeI18nQualityFinding[] {
@@ -1234,6 +1239,7 @@ export function validateNativeLocaleArtifact(
   const translations = isRecord(artifact.translations)
     ? expandNativeTranslations(locale, artifact.version, artifact.translations)
     : {};
+  const inventory = sourceInventory.filter(usesNativeTranslation);
   const inventoryById = new Map(inventory.map((entry) => [entry.id, entry]));
   for (const id of Object.keys(translations)) {
     if (!inventoryById.has(id)) {
@@ -1319,14 +1325,18 @@ function normalizeNativeRefreshIds(ids: readonly string[], force = false): strin
 
 export async function syncNativeLocale(
   locale: string,
-  entries: NativeI18nEntry[],
+  sourceInventory: readonly NativeI18nEntry[],
   options: NativeLocaleSyncOptions = {},
 ) {
+  const entries = sourceInventory.filter(usesNativeTranslation);
   const version = options.outputVersion ?? 3;
   const refreshIds = new Set(normalizeNativeRefreshIds(options.refreshIds ?? [], options.force));
   const inventoryIds = new Set(entries.map((entry) => entry.id));
   for (const id of refreshIds) {
     if (!inventoryIds.has(id)) {
+      if (sourceInventory.some((entry) => entry.id === id)) {
+        throw new Error(`native refresh ID is unused by app resources: ${id}`);
+      }
       throw new Error(`unknown native refresh ID: ${id}`);
     }
   }

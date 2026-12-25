@@ -10,6 +10,12 @@ import { deriveEnvironmentIntent } from "./service-contract.js";
 import * as support from "./service.test-support.js";
 import { workerReadyPatch } from "./store.test-support.js";
 
+const switches = vi.hoisted(() => ({ portals: true, nodes: true }));
+vi.mock(import("../../infra/gateway-subsystems.js"), async (original) => ({
+  ...(await original()),
+  gatewaySubsystems: switches,
+}));
+
 const policy = { version: 1 as const, ownerBinding: "a".repeat(64), computeWindowSeconds: 600 };
 const receipt: WorkerResourceReceipt = {
   version: 1,
@@ -236,6 +242,35 @@ describe("retained lifecycle through the environment service", () => {
       provision.mock.calls.every(([, operation]) => operation === initial.provisionOperationId),
     ).toBe(true);
     expect(f.destroy).not.toHaveBeenCalled();
+  });
+  it("refuses a suspended worker wake before provider effects but still permits pause and release", async () => {
+    const request = await seed();
+    const f = fixture();
+    switches.nodes = false;
+    try {
+      const service = f.service();
+      const ssh = await support.seedReady("ordinary-ssh");
+      await service.ensureRetainedRunning({
+        environmentId: ssh.environmentId,
+        expectedOwnerEpoch: ssh.ownerEpoch,
+        assertCurrent: request.assertCurrent,
+      });
+      await service.suspendRetained(request);
+      expect(f.observation.state).toBe("suspended");
+      f.inspect.mockClear();
+      f.setRetainedState.mockClear();
+      await expect(service.ensureRetainedRunning(request)).rejects.toThrow(
+        "Paired nodes disabled by gateway operator",
+      );
+      expect(f.inspect).not.toHaveBeenCalled();
+      expect(f.setRetainedState).not.toHaveBeenCalled();
+      expect(f.waitForRetainedNode).not.toHaveBeenCalled();
+      expect(f.observation.state).toBe("suspended");
+      await service.destroy(request.environmentId);
+      expect(f.destroy).toHaveBeenCalledOnce();
+    } finally {
+      switches.nodes = true;
+    }
   });
   it("preserves a revoked pending resume until an explicit authorized wake", async () => {
     const request = await seed();

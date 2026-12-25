@@ -1,9 +1,11 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
+import * as isolatedAgent from "../cron/isolated-agent.js";
+import { abortActiveCronTaskRuns } from "../cron/service/active-run-cancellation.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createChatFixture } from "./gateway-chat-fixture.test-support.js";
@@ -133,6 +135,26 @@ it(
           expectCancellation(outcome);
           expect(outcome.job.enabled, outcome.evidence).toBe(false);
           expect(outcome.job.state.nextRunAtMs, outcome.evidence).toBeUndefined();
+
+          const runAgent = isolatedAgent.runCronIsolatedAgentTurn;
+          const interrupted = vi
+            .spyOn(isolatedAgent, "runCronIsolatedAgentTurn")
+            .mockImplementationOnce(async (params) => {
+              const result = await runAgent(params);
+              abortActiveCronTaskRuns();
+              return result;
+            });
+          try {
+            target = await startHeldRun("at");
+            await fixture.client.request("sessions.abort", { key: target.key });
+            outcome = await settled();
+            expect(interrupted).toHaveBeenCalledOnce();
+            expectCancellation(outcome);
+            expect(outcome.job.enabled).toBe(false);
+            expect(outcome.job.state.nextRunAtMs).toBeUndefined();
+          } finally {
+            interrupted.mockRestore();
+          }
 
           await startHeldRun("every");
           await fixture.restart();
