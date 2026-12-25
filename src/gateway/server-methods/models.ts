@@ -210,10 +210,11 @@ export const modelsHandlers: GatewayRequestHandlers = {
       } else if (error instanceof SessionMutationAuthorizationChangedError) {
         failure = error.error;
       } else if (isPreparedModelRuntimeMissingOwnerError(error)) {
+        const starting = error instanceof ChatMetadataStartingError;
         failure = errorShape(ErrorCodes.UNAVAILABLE, error.message, {
           retryable: true,
-          retryAfterMs: GATEWAY_STARTUP_RETRY_AFTER_MS,
-          ...(error instanceof ChatMetadataStartingError
+          retryAfterMs: starting ? GATEWAY_STARTUP_RETRY_AFTER_MS : 0,
+          ...(starting
             ? { details: { ...gatewayStartupUnavailableDetails(), method: req.method } }
             : {}),
         });
