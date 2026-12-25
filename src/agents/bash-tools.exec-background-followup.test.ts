@@ -1431,6 +1431,52 @@ test("tells a visible child whose parent awaits its result to yield instead of e
   }
 });
 
+test("tells a turn whose reply answers a waiting request to yield instead of ending the turn", async ({
+  signal,
+}) => {
+  const sessionKey = "agent:main:a2a:direct:peer";
+  await seedOrigin(sessionKey);
+  const origin = {
+    agentId: "main",
+    sessionKey,
+    sessionId: sessionKey.replaceAll(":", "-"),
+    runId: "a2a-request",
+  };
+  const release = path.join(state.workspaceDir, "release-waiting-request");
+  try {
+    const started = await withExecRequestTurn(
+      { identity: { ...origin, answersWaitingRequest: true } },
+      async () => {
+        const exec = backgroundExec(sessionKey, {
+          ...origin,
+          sessionsYieldAvailabilityRef: { value: true },
+        });
+        return runningSession((await exec("waiting-request", waitForRelease(release))).details);
+      },
+    );
+    expect(started.followUp).toContain(
+      "The waiting request receives this turn's reply as its final answer, so if only waiting remains, call sessions_yield now",
+    );
+    expect(started.followUp).not.toContain("end this turn");
+    const laterPoll = await withExecRequestTurn(
+      { identity: { ...origin, runId: "later-turn" } },
+      () =>
+        createProcessTool({ scopeKey: sessionKey }).execute("later-poll", {
+          action: "poll",
+          sessionId: started.sessionId,
+        }),
+    );
+    const laterText = laterPoll.content
+      .map((part) => (part.type === "text" ? part.text : ""))
+      .join("");
+    expect(laterText).toContain("If only waiting remains, end this turn");
+    expect(laterText).not.toContain("The waiting request receives");
+  } finally {
+    await fs.writeFile(release, "release");
+    await withinTest(waitForExecScope(sessionKey), signal);
+  }
+});
+
 test("resumes a yielded cron run in place with the exit instead of a session event", async ({
   signal,
 }) => {

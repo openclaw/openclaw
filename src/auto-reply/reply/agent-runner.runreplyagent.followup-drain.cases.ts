@@ -11,6 +11,7 @@ import type { AgentQuestionDispatcher } from "../../agents/harness/gateway-quest
 import { registerPendingAgentQuestion } from "../../agents/harness/gateway-question.js";
 import { withPreparedEmbeddedRunToolAuthority } from "../../agents/harness/tool-authority.runtime.js";
 import { listSubagentRunsForRequester } from "../../agents/subagents/registry/subagent-registry.test-helpers.js";
+import { currentExecRequestAnswersWaitingRequest } from "../../infra/exec-request-context.js";
 import { diagnosticLogger } from "../../logging/diagnostic-runtime.js";
 import {
   createReplyOperation,
@@ -152,6 +153,29 @@ export function registerFollowupDrainCases({
         const outcome = result === "finalization failure" ? "failed" : "completed";
         expect(events).toEqual(["yielded", `physical:${outcome}`]);
       }
+    },
+  );
+
+  it.each([true, false])(
+    "tells the turn's tools whether a waiting request receives its reply (%s)",
+    async (requestWaits) => {
+      let answersWaitingRequest: boolean | undefined;
+      await mockAcceptedWaitingStatusRun(runEmbeddedAgentMock, async () => {
+        answersWaitingRequest = currentExecRequestAnswersWaitingRequest();
+        return { meta: { durationMs: 0 } };
+      });
+      const opts = requestWaits
+        ? ({
+            onQueuedFollowupReplyBatch: Object.assign(() => undefined, {
+              ownsCompletion: () => true,
+              onYielded: () => undefined,
+            }),
+          } satisfies InternalGetReplyOptions)
+        : undefined;
+      const { run, followupRun } = createMinimalRun({ opts });
+      Object.assign(followupRun, prepareQueuedOriginDelivery(opts));
+      await run();
+      expect(answersWaitingRequest).toBe(requestWaits);
     },
   );
 

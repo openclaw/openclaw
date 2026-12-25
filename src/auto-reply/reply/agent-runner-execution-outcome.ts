@@ -324,6 +324,7 @@ export async function runAgentTurnWithOutcome(
             ? { controlUiVisible: adapter.controlUiVisible }
             : {}),
           ...(adapter?.turnKind ? { turnKind: adapter.turnKind } : {}),
+          ...(sourceContinuation ? { answersWaitingRequest: true } : {}),
         },
         owners: eventExecution?.execRequestOwners,
         continues: Boolean(eventExecution?.execRequestOwners?.length),
