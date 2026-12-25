@@ -45,6 +45,7 @@ suite.define(() => {
         const block = "echo one\n\necho two\n";
         await page.evaluate((text) => navigator.clipboard.writeText(text), block);
         await paste.tap();
+        await gateway.waitForRequest("terminal.input");
         for (const direction of ["left", "right", "up", "down"]) {
           await page.getByRole("button", { name: `Move cursor ${direction}` }).tap();
         }
@@ -60,15 +61,13 @@ suite.define(() => {
           seq: enableBracketedPaste.length,
           data: enableBracketedPaste,
         });
+        await paste.tap();
+        await returnKey.tap();
         await page.evaluate(() => {
           Object.defineProperty(navigator, "clipboard", { value: undefined });
         });
         await paste.tap();
-        expect(await returnKey.isDisabled()).toBe(true);
-        await page.getByRole("textbox", { name: "Hold to paste" }).tap();
-        await page.keyboard.press("Control+v");
-        await paste.waitFor();
-        await page.keyboard.press("Enter");
+        await page.getByText(/Check clipboard access/).waitFor();
         await expect
           .poll(async () =>
             (await gateway.getRequests("terminal.input")).map((request) => request.params),
