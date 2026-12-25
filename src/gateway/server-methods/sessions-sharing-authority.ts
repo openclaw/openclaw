@@ -12,7 +12,10 @@ import {
   requireSessionRowProjection,
 } from "../session-row-projection-access.js";
 import { canManageSessionSharing, type SessionSharingTarget } from "../session-sharing-policy.js";
-import { SessionMutationFactsUnavailableError } from "../session-sharing-preparation.js";
+import {
+  SessionMutationFactsUnavailableError,
+  SessionSharingDiscoveryInvalidatedError,
+} from "../session-sharing-preparation.js";
 import { prepareProjectedSessionSharing } from "../session-sharing-read.js";
 import {
   isSameSessionSharingTarget,
@@ -25,6 +28,7 @@ export async function prepareSessionSharingAccess(
   params: Pick<GatewayRequestHandlerOptions, "client" | "context" | "respond" | "signal"> & {
     sessionKey: string;
     agentId?: string;
+    evidenceRead?: boolean;
   },
   callerChanged: () => never,
 ) {
@@ -46,11 +50,35 @@ export async function prepareSessionSharingAccess(
     }
   };
   assertCaller();
-  const facts = await prepareSessionSharingRead({ cfg, ...targetRef });
+  const profile = client?.preparedSessionProfile;
+  const policy = context.getCommittedRuntimeConfig?.() ?? cfg;
+  let facts: Awaited<ReturnType<typeof prepareSessionSharingRead>>;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      facts = await prepareSessionSharingRead({ cfg, ...targetRef });
+      break;
+    } catch (error) {
+      if (
+        !params.evidenceRead ||
+        attempt >= 2 ||
+        !(error instanceof SessionSharingDiscoveryInvalidatedError) ||
+        client?.invalidated ||
+        client?.internal?.operatorRunAuthority !== runAuthority ||
+        gatewayClientSessionCreator(client)?.id !== actorId ||
+        client?.preparedSessionProfile !== profile ||
+        context.getRuntimeConfig() !== cfg ||
+        (context.getCommittedRuntimeConfig?.() ?? cfg) !== policy
+      ) {
+        throw error;
+      }
+      assertCaller();
+    }
+  }
   return {
     projection,
     query: { key: targetRef.sessionKey, agentId: targetRef.agentId },
     storageTarget: facts.storageTarget,
+    prepareRead: facts.prepareRead,
     readCurrent() {
       assertCaller();
       const currentCfg = context.getRuntimeConfig();
@@ -102,6 +130,7 @@ export async function prepareManagedSessionAccess(
     sessionKey: string;
     agentId?: string;
     operation?: "read" | "mutation";
+    evidenceRead?: boolean;
   },
 ) {
   const { respond } = params;
@@ -165,6 +194,7 @@ export async function prepareManagedSessionAccess(
       requireManageable(prepareCurrent(assertRequest), entry);
     return {
       target: selected,
+      prepareRead: access.prepareRead,
       lifecycleStorePath: access.storageTarget.storePath,
       current,
       assertCurrent: composeSessionSourceAssertion(

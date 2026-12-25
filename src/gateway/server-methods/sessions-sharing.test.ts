@@ -628,3 +628,37 @@ it("offers making a session tool grant permanent only to role administrators", (
     admin.connect.scopes = ["operator.admin"];
     expect(await actions(admin)).toEqual([["write", ["revoke", "makePermanent"]]]);
   }));
+
+it("settles concurrent membership mutations before returning session.members.listEvidence", () =>
+  withState(async () => {
+    const sessionKey = "agent:main:sharing-concurrent-evidence";
+    await seed(sessionKey, "session-sharing-concurrent-evidence", { visibility: "shared" });
+    const reqCtx = context(vi.fn());
+    await initializeSessionReadContext(reqCtx);
+    const admin = soloClient();
+    admin.connect.scopes = ["operator.admin"];
+
+    const churnIds: string[] = [];
+    for (let round = 0; round < 5; round++) {
+      const identityId = ensureProfileForEmail(`sharing-churn-${round}@example.com`).id;
+      churnIds.push(identityId);
+      const [addRes, listWhileAdding] = await Promise.all([
+        call("session.members.add", { sessionKey, identityId }, reqCtx, admin),
+        call("session.members.listEvidence", { sessionKey }, reqCtx, admin),
+      ]);
+      expect(addRes[0]?.[0]).toBe(true);
+      expect(listWhileAdding[0]?.[0]).toBe(true);
+
+      const [removeRes, listWhileRemoving] = await Promise.all([
+        call("session.members.remove", { sessionKey, identityId }, reqCtx, admin),
+        call("session.members.listEvidence", { sessionKey }, reqCtx, admin),
+      ]);
+      expect(removeRes[0]?.[0]).toBe(true);
+      expect(listWhileRemoving[0]?.[0]).toBe(true);
+    }
+
+    const finalEvidence = sessionMembersListEvidenceResult(
+      await call("session.members.listEvidence", { sessionKey }, reqCtx, admin),
+    );
+    expect(finalEvidence.members.some((m) => churnIds.includes(m.identityId))).toBe(false);
+  }));
