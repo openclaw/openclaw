@@ -398,41 +398,45 @@ it("retries consumed retirement without redelivering after repeated persistence 
   }
 });
 
-it("releases native custody after the bounded retirement persistence budget", async () => {
+it("gives up on refused retirement writes, also when the assignment registers again", async () => {
   vi.useFakeTimers();
   const send = vi.fn(async () => ({
     delivered: false,
     path: "none" as const,
     recoveryBlocked: true as const,
   }));
-  const retire = vi.fn(async () => {
-    throw new Error("write unavailable");
-  });
-  const retireExhausted = vi.fn();
-  const owner = registerAgentHarnessCompletion({
-    scope: createAgentHarnessCompletionScope(source),
-    assignmentId: "retirement-write-budget",
-    isCurrent: () => true,
-    readiness: () => "ready",
-    observeConsumption: async () => false,
-    deliver: send,
-    retire,
-    retireExhausted,
-    settleExecution() {},
-    onError() {},
-  });
+  const outcomes: string[] = [];
+  const register = () =>
+    registerAgentHarnessCompletion({
+      scope: createAgentHarnessCompletionScope(source),
+      assignmentId: "refused-retirement",
+      isCurrent: () => true,
+      readiness: () => "ready",
+      observeConsumption: async () => false,
+      deliver: send,
+      retire: async (outcome) => {
+        outcomes.push(outcome);
+        if (outcome === "undelivered") {
+          throw new Error("write unavailable");
+        }
+      },
+      settleExecution() {},
+      onError() {},
+    });
+  const refused = Array.from({ length: 7 }, () => "undelivered");
   try {
-    await owner.complete("native result");
-    for (let attempt = 0; attempt < 6; attempt += 1) {
+    await register().complete("native result");
+    for (let attempt = 0; attempt < 7; attempt += 1) {
       await vi.runOnlyPendingTimersAsync();
     }
-    expect(retire).toHaveBeenCalledTimes(7);
-    expect(retireExhausted).toHaveBeenCalledOnce();
+    expect(outcomes).toEqual([...refused, "unavailable"]);
+    for (let registration = 0; registration < 2; registration += 1) {
+      await register().complete("native result");
+      await vi.runOnlyPendingTimersAsync();
+    }
+    expect(outcomes).toEqual([...refused, "unavailable", "unavailable", "unavailable"]);
     expect(send).toHaveBeenCalledOnce();
-    await vi.runOnlyPendingTimersAsync();
-    expect(retire).toHaveBeenCalledTimes(7);
   } finally {
-    owner.release();
     vi.useRealTimers();
   }
 });

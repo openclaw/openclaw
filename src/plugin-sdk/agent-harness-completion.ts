@@ -72,7 +72,6 @@ export function registerAgentHarnessCompletion<Completion>(params: {
     outcome: "consumed" | "undelivered" | "unavailable",
     assertCurrent: () => void,
   ): Promise<void>;
-  retireExhausted?(assertCurrent: () => void): void | Promise<void>;
   settleExecution(): void;
   onError(error: unknown): void;
 }) {

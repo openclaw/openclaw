@@ -27,7 +27,6 @@ type DetachedCompletionLifecycle<Completion> = {
     outcome: "consumed" | "undelivered" | "unavailable",
     assertCurrent: () => void,
   ): Promise<void>;
-  retireExhausted?(assertCurrent: () => void): void | Promise<void>;
   settleExecution(): void;
   onError(error: unknown): void;
 };
@@ -89,6 +88,7 @@ type DetachedCompletionOwner = {
   token?: object;
   wake: Set<() => void>;
   retiring: boolean;
+  exhausted?: true;
   references: number;
 };
 const detachedCompletionOwners = new WeakMap<object, Map<string, DetachedCompletionOwner>>();
@@ -151,7 +151,7 @@ function registerDetachedCompletion<Completion>(
         resumeObserver();
       }
     }
-    if (--shared.references === 0 && owners.get(lifecycle.key) === shared) {
+    if (--shared.references === 0 && !shared.exhausted && owners.get(lifecycle.key) === shared) {
       owners.delete(lifecycle.key);
     }
   };
@@ -199,8 +199,9 @@ function registerDetachedCompletion<Completion>(
       }
       lifecycle.onError(error);
       if (retirementAttemptCount >= DETACHED_COMPLETION_RETRY_DELAYS_MS.length) {
+        shared.exhausted = true;
         try {
-          await lifecycle.retireExhausted?.(assertCurrent);
+          await lifecycle.retire("unavailable", assertCurrent);
         } finally {
           release();
         }
