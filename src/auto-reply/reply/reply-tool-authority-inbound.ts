@@ -30,7 +30,10 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { stringifyRouteThreadId } from "../../plugin-sdk/channel-route.js";
 import { normalizeAccountId } from "../../routing/account-id.js";
 import { isSubagentSessionKey } from "../../routing/session-key.js";
-import { CRON_EXECUTION_SOURCE_TOOL } from "../../sessions/input-provenance.js";
+import {
+  CRON_EXECUTION_SOURCE_TOOL,
+  isPersonInputProvenance,
+} from "../../sessions/input-provenance.js";
 import type {
   ReplyToolAuthorityOverlay,
   ReplyToolAuthorityRequester,
@@ -89,7 +92,7 @@ export function captureReplyToolAuthorityContinuation({
     caller &&
     "kind" in caller &&
     snapshot.run.sessionKey?.trim() &&
-    (!caller.caller.inputProvenance || caller.caller.inputProvenance.kind === "external_user") &&
+    isPersonInputProvenance(caller.caller.inputProvenance) &&
     caller.caller.sessionKey?.trim() === snapshot.run.sessionKey?.trim()
       ? caller
       : undefined;

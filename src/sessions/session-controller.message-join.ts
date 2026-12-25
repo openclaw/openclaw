@@ -12,6 +12,7 @@ import {
 import type { FollowupRun } from "../auto-reply/reply/queue/types.js";
 import { prepareFollowupRunToolAuthorityFingerprint } from "../auto-reply/reply/reply-tool-authority.js";
 import type { prepareSteeringDelivery } from "../auto-reply/reply/steering-delivery-preparation.js";
+import { isPersonInputProvenance, isTalkConsultInputProvenance } from "./input-provenance.js";
 import {
   replyMessageInjectionTargetOwner,
   type ReplyMessageInjectionTarget,
@@ -31,7 +32,10 @@ export async function prepareReplyMessageContinuation(params: {
 }) {
   const owner = params.target[replyMessageInjectionTargetOwner];
   const provenance = params.input.caller.inputProvenance;
-  if (provenance && provenance.kind !== "external_user") {
+  if (
+    !isPersonInputProvenance(provenance) ||
+    (isTalkConsultInputProvenance(provenance) && params.input.caller.toolsAllow)
+  ) {
     return { kind: "unsupported" as const };
   }
   const principal = resolveRequesterPrincipalKey({
@@ -63,7 +67,8 @@ export async function prepareReplyMessageContinuation(params: {
     if (
       !selected ||
       !observation ||
-      (!selected.continuationKind && (!principal || principal !== owner.requesterPrincipalKey))
+      ((!selected.continuationKind || isTalkConsultInputProvenance(provenance)) &&
+        (!principal || principal !== owner.requesterPrincipalKey))
     ) {
       return { kind: "unsupported" as const };
     }

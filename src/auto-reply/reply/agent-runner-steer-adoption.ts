@@ -9,6 +9,10 @@ import { isIngressAdoptionLostError } from "../../channels/message/ingress-drain
 import { logVerbose } from "../../globals.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { diagnosticLogger } from "../../logging/diagnostic-runtime.js";
+import {
+  isPersonInputProvenance,
+  isTalkConsultInputProvenance,
+} from "../../sessions/input-provenance.js";
 import type {
   ReplyMessageInjectionOutcome,
   ReplyMessageInjectionRejectionReason,
@@ -142,9 +146,10 @@ export async function runActiveReplySteer(
     touchActiveSessionEntry,
     typingSignals,
   } = params;
+  const isTalkConsult = isTalkConsultInputProvenance(followupRun.run.inputProvenance);
   const isInboundUserMessage =
     followupRun.currentInboundEventKind !== "room_event" &&
-    (!followupRun.run.inputProvenance || followupRun.run.inputProvenance.kind === "external_user");
+    isPersonInputProvenance(followupRun.run.inputProvenance);
   const inputChannel = followupRun.originatingChannel ?? followupRun.run.messageProvider;
   const activeReplyOperation = params.providedReplyOperation;
   const activeReplyKey = activeReplyOperation?.key;
@@ -312,6 +317,7 @@ export async function runActiveReplySteer(
       : undefined;
     const collaborativeCaller =
       inboundCaller &&
+      !isTalkConsult &&
       readReplyInputChannel(inboundCaller) &&
       followupRun.run.config.messages?.queue?.allowCollaborativeSteering === true &&
       !isExplicitCommandTurn(resolveCommandTurnContext(params.sessionCtx))
@@ -432,7 +438,9 @@ export async function runActiveReplySteer(
       steeringMode: "all",
       steeringTiming: followupRun.controllerInput?.steer?.timing,
       isInboundUserMessage,
-      allowPendingUserInputAnswer: steeringAuthority.allowPendingUserInputAnswer,
+      allowPendingUserInputAnswer: isTalkConsult
+        ? false
+        : steeringAuthority.allowPendingUserInputAnswer,
       terminalReplyExpectation: followupRun.run.terminalReplyExpectation,
       toolAuthorityFingerprint: steeringAuthority.toolAuthorityFingerprint,
       ...(steeringAuthority.collaborativeCaller

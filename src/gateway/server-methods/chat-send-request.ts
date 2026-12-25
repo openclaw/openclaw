@@ -34,6 +34,7 @@ import { loadChatRequestIdentityKeyAsync } from "../../infra/device-identity-asy
 import type { InputProvenance } from "../../sessions/input-provenance.js";
 import {
   isProgressCardRefreshInputProvenance,
+  isTalkConsultInputProvenance,
   normalizeInputProvenance,
 } from "../../sessions/input-provenance.js";
 import {
@@ -41,7 +42,6 @@ import {
   type ProviderReviewAcknowledgment,
 } from "../../sessions/provider-review.js";
 import { isBangCommandInput } from "../../shared/bash-command-input.js";
-import { REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME } from "../../talk/agent-consult-tool.js";
 import {
   isBrowserCopilotClient,
   isBrowserOperatorUiClient,
@@ -124,9 +124,7 @@ function shouldNormalizeTalkThinking(
   request: Pick<NormalizedChatSendRequest, "p" | "systemInputProvenance">,
 ): boolean {
   return (
-    request.p.thinking !== undefined &&
-    request.systemInputProvenance?.kind === "internal_system" &&
-    request.systemInputProvenance.sourceTool === REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME
+    request.p.thinking !== undefined && isTalkConsultInputProvenance(request.systemInputProvenance)
   );
 }
 

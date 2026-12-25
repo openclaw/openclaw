@@ -21,7 +21,7 @@ import { getExistingFollowupQueue } from "./queue/state.js";
 import type { FollowupRun } from "./queue/types.js";
 import type { ReplyOperationRunState } from "./reply-operation-run-state.js";
 import { createTestReplyOperation } from "./reply-run-registry.test-helpers.js";
-import { prepareReplyToolAuthority } from "./reply-tool-authority.js";
+import { prepareReplyRunToolAuthority, prepareReplyToolAuthority } from "./reply-tool-authority.js";
 import { createQueueTestRun } from "./reply-tool-authority.test-support.js";
 
 afterEach(() => {
@@ -297,6 +297,115 @@ it.for([
           ).toBe("requester-d");
           expect(followup).toHaveBeenCalledOnce();
         }
+      } finally {
+        clearSessionQueues([key], "reset", getSessionControllerEntryForOperation(operation).target);
+        operation.complete();
+      }
+    });
+  },
+);
+
+it.each([
+  { speaker: "the same person", profileId: "alice", accepted: true },
+  { speaker: "someone else", profileId: "bob", accepted: false },
+  {
+    speaker: "someone else in a subagent chat",
+    profileId: "bob",
+    key: "agent:main:subagent:talk-wake",
+    accepted: false,
+  },
+  {
+    speaker: "the same person with read-only tools",
+    profileId: "alice",
+    toolsAllow: ["read"],
+    accepted: false,
+  },
+])(
+  "handles a Talk follow-up from $speaker during a command wake",
+  async ({ profileId, key = "agent:main:talk-wake", toolsAllow, accepted }) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const config: OpenClawConfig = {
+        agents: { entries: { main: {} } },
+        messages: { queue: { allowCollaborativeSteering: true } },
+      };
+      setRuntimeConfigSnapshot(config);
+      const person = (id: string) =>
+        createTestOperatorAuthority({
+          profileId: id,
+          scopes: ["operator.admin", "operator.read", "operator.write"],
+          source: {},
+        });
+      const wake = createQueueTestRun({
+        prompt: "command finished",
+        messageId: "command-wake",
+        originatingChannel: "webchat",
+      });
+      wake.operatorAuthority = person("alice");
+      Object.assign(wake.run, {
+        agentId: "main",
+        sessionKey: key,
+        messageProvider: "webchat",
+        senderIsOwner: true,
+        config,
+        inputProvenance: { kind: "internal_system", sourceTool: "exec" },
+      });
+      const entry = { sessionId: wake.run.sessionId, updatedAt: 1 };
+      await upsertSessionEntryCore({ agentId: "main", sessionKey: key }, entry);
+      const operation = createTestReplyOperation({
+        sessionKey: key,
+        sessionId: wake.run.sessionId,
+      });
+      await operation.bindToolAuthoritySnapshotAsync(prepareReplyRunToolAuthority(wake, entry));
+      const fingerprint = await operation.bindToolAuthorityRouteAsync(wake.run);
+      const injected: unknown[] = [];
+      attachSteerBackend(operation, fingerprint, {
+        async queueMessage() {
+          throw new Error("Expected awaited steering");
+        },
+        async queueMessageAsync(text, options, preparation) {
+          await preparation.prepareCurrent();
+          preparation.assertCurrent();
+          injected.push({ text, mayAnswerQuestion: options?.allowPendingUserInputAnswer });
+          options?.onQueueAccepted?.(true);
+        },
+      });
+      const run = createQueueTestRun({
+        prompt: "also check the docs",
+        messageId: "talk-follow-up",
+        originatingChannel: "webchat",
+      });
+      const inputProvenance = {
+        kind: "internal_system" as const,
+        sourceTool: "openclaw_agent_consult",
+      };
+      run.operatorAuthority = person(profileId);
+      run.toolsAllow = toolsAllow;
+      run.run = { ...wake.run, inputProvenance };
+      const resultState: ReplyOperationRunState = {};
+      try {
+        await expect(
+          runActiveReplySteer(
+            createSteerParams(key, run, operation, {
+              opts: { runId: "talk-follow-up" },
+              replyOperationRunState: resultState,
+              runFollowup: vi.fn(async () => {}),
+              steeringIntent: { kind: "continue-existing" },
+              sessionEntry: entry,
+              sessionCtx: {
+                Provider: "webchat",
+                Surface: "webchat",
+                OriginatingChannel: "webchat",
+                SessionKey: key,
+                InputProvenance: inputProvenance,
+              },
+            }),
+          ),
+        ).resolves.toBe("handled");
+        expect(injected).toEqual(accepted ? [{ text: run.prompt, mayAnswerQuestion: false }] : []);
+        expect(resultState.admission).toMatchObject({
+          status: "accepted",
+          mode: accepted ? "steer" : "followup",
+        });
       } finally {
         clearSessionQueues([key], "reset", getSessionControllerEntryForOperation(operation).target);
         operation.complete();

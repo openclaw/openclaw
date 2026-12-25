@@ -2,6 +2,7 @@ import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coer
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { AgentMessage } from "../../packages/agent-core/src/types.js";
 import type { RuntimeContextFragment } from "../agents/internal-runtime-context.js";
+import { REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME } from "../talk/agent-consult-tool.js";
 import { isStringOption } from "../utils/string-readers.js";
 
 const INPUT_PROVENANCE_KIND_VALUES = ["external_user", "inter_session", "internal_system"] as const;
@@ -27,6 +28,19 @@ export type InputProvenance = {
 
 export function isHostGeneratedInputProvenance(provenance: InputProvenance | undefined): boolean {
   return provenance?.kind === "internal_system" || provenance?.kind === "inter_session";
+}
+
+export function isTalkConsultInputProvenance(provenance: InputProvenance | undefined): boolean {
+  return (
+    provenance?.kind === "internal_system" &&
+    provenance.sourceTool === REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME
+  );
+}
+
+export function isPersonInputProvenance(provenance: InputProvenance | undefined): boolean {
+  return (
+    !provenance || provenance.kind === "external_user" || isTalkConsultInputProvenance(provenance)
+  );
 }
 
 export const PROGRESS_CARD_REFRESH_SOURCE_TOOL = "progress_card_refresh" as const;
