@@ -192,6 +192,30 @@ it("borrows the current Gateway plugins for detached conditions before and after
   }
 });
 
+it("evaluates an agent-less condition as the configured system agent", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "performance"] });
+  config.agents = {
+    ...config.agents,
+    ownership: "explicit",
+    defaults: { ...config.agents?.defaults, systemAgent: { agentId: "other" } },
+  };
+  setCurrentPluginMetadataSnapshot(
+    loadPluginMetadataSnapshot({ config, workspaceDir: state.workspaceDir }),
+    { config },
+  );
+  const runtime = createCronScriptRuntime({
+    config,
+    runHeadless: (params) => executeProbe(params, true),
+  });
+  await expect(
+    runtime.evaluateTrigger({ ...invocation("agentless"), agentId: undefined }),
+  ).resolves.toMatchObject({
+    kind: "evaluated",
+    fire: true,
+    state: { state: { agentId: "other", sessionKey: "agent:other:cron:agentless:trigger" } },
+  });
+});
+
 it.each(["gateway", "standalone"] as const)(
   "preserves %s artifact selection through both real preparation loads",
   async (owner) => {
