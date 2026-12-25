@@ -107,6 +107,10 @@ export const AGENT_FIELD_HELP: Record<string, string> = {
     "Per-agent utility primary. Omit to inherit the default utility primary.",
   "agents.entries.*.utilityModel.fallbacks":
     "Ordered per-agent utility fallback models. An empty list clears inherited utility fallbacks.",
+  "agents.defaults.activityRecapTimeoutSeconds":
+    "Seconds allowed for each Activity recap attempt, including model preparation (default: 20). Longer limits can delay queued recaps.",
+  "agents.entries.*.activityRecapTimeoutSeconds":
+    "Seconds allowed for this agent's Activity recap attempts. Unset inherits agents.defaults.activityRecapTimeoutSeconds.",
   "agents.defaults.decisionModel":
     "Optional provider/model for typed choices, scores, and boolean probabilities. Unset or empty disables decision calls. Supporting plugins send bounded task evidence to this provider; chat and utility models are unchanged.",
   "agents.entries.*.decisionModel":

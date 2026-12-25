@@ -521,13 +521,7 @@
   margin-inline-end: 1px;
   background: var(--muted-strong);
   mask: var(--spinner-mask-small) center / 100% 100% no-repeat;
-  animation: session-row-spin 900ms linear infinite;
-}
-
-@keyframes session-row-spin {
-  to {
-    rotate: 360deg;
-  }
+  animation: run-breathe 4.8s ease-in-out infinite;
 }
 
 .session-row__error {
@@ -901,7 +895,6 @@ a.worktree-row__owner:focus-visible {
 @media (prefers-reduced-motion: reduce) {
   .session-row__spinner {
     animation: none;
-    rotate: 40deg;
   }
 
   .session-skeleton {

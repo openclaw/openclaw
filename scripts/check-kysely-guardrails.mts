@@ -202,6 +202,7 @@ const storedTranscriptAllowPathGroups: Record<string, string[]> = {
     "src/config/sessions/session-transcript-search.worker.ts",
   ],
   "bounded maintenance deletes a session's own stored rows by row ID": [
+    "src/config/sessions/session-transcript-index-scan.worker.ts",
     "src/config/sessions/session-transcript-index-status.worker.ts",
     "src/config/sessions/session-transcript-projection-rebuild.ts",
   ],
