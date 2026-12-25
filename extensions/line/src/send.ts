@@ -322,13 +322,13 @@ export async function pushMessageLine(
     }
   }
 
+  const { quoteToken, ...pushOptions } = opts;
   if (caption) {
-    messages.push({ type: "text", text: caption });
+    messages.push({ type: "text", text: caption, ...(quoteToken ? { quoteToken } : {}) });
   }
 
-  const { quoteToken, ...pushOptions } = opts;
   return deliverLinePushBatches({
-    messages: applyLineQuoteToken(messages, quoteToken),
+    messages,
     preparationError,
     push: (batch) => pushMessagesLine(chatId, batch, pushOptions),
   });

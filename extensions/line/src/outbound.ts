@@ -14,12 +14,7 @@ import { sanitizeAssistantVisibleText } from "openclaw/plugin-sdk/text-chunking"
 import { buildLineMediaMessage } from "./outbound-media.js";
 import { deliverLinePushBatches } from "./push-recovery.js";
 import { buildLineQuickReplyFallbackText } from "./quick-reply-fallback.js";
-import {
-  applyLineQuoteToken,
-  canCarryLineQuoteToken,
-  reportLineQuoteCarrierMissing,
-  resolveLineQuoteToken,
-} from "./quote-tokens.js";
+import { applyLineQuoteToken, resolveLineQuoteToken } from "./quote-tokens.js";
 import {
   createLineQuickReply,
   LINE_PRESENTATION_CAPABILITIES,
@@ -158,21 +153,18 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
       }
       const last = messages.at(-1);
       if (last) {
-        messages[messages.length - 1] = { ...last, quickReply };
+        last.quickReply = quickReply;
       }
     }
 
     const quoteToken = resolveLineQuoteToken({ cfg, accountId, chatId: to, messageId: replyToId });
-    if (quoteToken && messages.length > 0 && !messages.some(canCarryLineQuoteToken)) {
-      reportLineQuoteCarrierMissing(to);
-    }
     if (mediaError && messages.length === 0) {
       throw mediaError;
     }
     let result: LineSendResult;
     try {
       result = await deliverLinePushBatches({
-        messages: applyLineQuoteToken(messages, quoteToken),
+        messages: applyLineQuoteToken(messages, quoteToken, { chatId: to, media: mediaMessages }),
         preparationError: mediaError,
         push: (batch) => outboundRuntime.pushMessagesLine(to, batch, sendOptions),
         onAccepted: (accepted) =>

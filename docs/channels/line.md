@@ -140,7 +140,7 @@ for `"auto"` and template values.
 
 `"batched"` and `replyToModeByChatType` are rejected on LINE.
 
-A reply is sent unquoted when:
+The quote appears once on the answer, not on an attachment link that LINE displays as text. A reply is sent unquoted when:
 
 - The quoted message is not text, image, video, or sticker.
 - The reply contains only Flex cards, media, or location pins.

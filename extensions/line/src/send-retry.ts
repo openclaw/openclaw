@@ -107,7 +107,7 @@ export const runLinePushWithRetries: typeof runLinePushAttempts = (fn, label) =>
     try {
       return await fn();
     } catch (error) {
-      sawAmbiguousAttempt ||= resolveAttemptNonDispatchRetryable(error) === undefined;
+      sawAmbiguousAttempt ||= lineReplyFailureAction(error) !== "push";
       throw error;
     }
   }, label).catch((error: unknown) => {

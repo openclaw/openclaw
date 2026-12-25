@@ -523,6 +523,48 @@ it("keeps rendered-code quick replies on final media on the actual LINE HTTP wir
   ]);
 });
 
+it.each(["direct", "auto-reply", "standalone"] as const)(
+  "keeps the quote on the caption when a WebP becomes a link on %s",
+  async (route) => {
+    const to = "line:user:Uwebp";
+    const text = "Here you go";
+    const mediaUrl = "https://example.test/image.webp";
+    const replyToId = "webp-source";
+    const quoteToken = "webp-quote";
+    const line = { quickReplies: ["Continue"] };
+    const context = { cfg: LINE_TEST_CFG, accountId: "default", to, text, replyToId };
+    recordLineQuoteToken({ accountId: "default", chatId: to, messageId: replyToId, quoteToken });
+    if (route === "direct") {
+      await lineOutboundAdapter.sendPayload!({
+        ...context,
+        payload: { text, mediaUrl, channelData: { line } },
+      });
+    } else if (route === "auto-reply") {
+      await deliverLineAutoReply({
+        ...baseDeliveryParams,
+        ...context,
+        replyToken: undefined,
+        payload: { text, mediaUrl, replyToId },
+        lineData: line,
+      });
+    } else {
+      await lineOutboundAdapter.sendMedia!({ ...context, mediaUrl });
+    }
+    expect(requests).toHaveLength(1);
+    const messages = requests[0]?.body.messages;
+    expect(messages).toMatchObject([
+      { type: "text", text: mediaUrl },
+      {
+        type: "text",
+        text,
+        quoteToken,
+        ...(route === "standalone" ? {} : { quickReply: continueReply }),
+      },
+    ]);
+    expect(messages?.[0]).not.toHaveProperty("quoteToken");
+  },
+);
+
 it("recovers a rejected card with the bounded postback label sent to LINE", async () => {
   const label = "x".repeat(5001);
   const button = { type: "postback", label: "x".repeat(20), data: "pick" };

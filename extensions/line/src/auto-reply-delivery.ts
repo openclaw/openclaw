@@ -15,12 +15,7 @@ import { chunkLineText, processLineMessage } from "./markdown-to-line.js";
 import { buildLineMediaMessage } from "./outbound-media.js";
 import { deliverLinePushBatches, getLineRecoveryText } from "./push-recovery.js";
 import { buildLineQuickReplyFallbackText } from "./quick-reply-fallback.js";
-import {
-  applyLineQuoteToken,
-  canCarryLineQuoteToken,
-  reportLineQuoteCarrierMissing,
-  resolveLineQuoteToken,
-} from "./quote-tokens.js";
+import { applyLineQuoteToken, resolveLineQuoteToken } from "./quote-tokens.js";
 import { createLineQuickReply } from "./rich-messages.js";
 import { explainLineRefusal, lineReplyFailureAction } from "./send-retry.js";
 import { pushMessagesLine, replyMessageLine } from "./send.js";
@@ -140,10 +135,7 @@ export async function deliverLineAutoReply(params: {
     const targetMessages = textMessages.length > 0 ? textMessages : richMediaMessages;
     const lastIndex = targetMessages.length - 1;
     const target = expectDefined(targetMessages[lastIndex], "last LINE auto-reply message");
-    targetMessages[lastIndex] = {
-      ...target,
-      quickReply,
-    };
+    target.quickReply = quickReply;
   }
 
   const ordered = quickReply
@@ -155,10 +147,7 @@ export async function deliverLineAutoReply(params: {
     chatId: to,
     messageId: payload.replyToId,
   });
-  if (replyQuoteToken && !ordered.some(canCarryLineQuoteToken)) {
-    reportLineQuoteCarrierMissing(to);
-  }
-  let pending = applyLineQuoteToken(ordered, replyQuoteToken);
+  let pending = applyLineQuoteToken(ordered, replyQuoteToken, { chatId: to, media: mediaMessages });
   const options = { cfg: params.cfg, accountId };
   try {
     if (pending.length > 0 && replyToken && !replyTokenUsed) {

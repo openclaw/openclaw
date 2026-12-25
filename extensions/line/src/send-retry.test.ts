@@ -138,6 +138,41 @@ describe("LINE push retries", () => {
       expect(activity).toHaveBeenCalledTimes(1);
     },
   );
+  it.each(["ECONNREFUSED", "ECONNRESET"])(
+    "only retries unquoted after proven non-delivery: %s then HTTP 400",
+    async (code) => {
+      fetchMock
+        .mockRejectedValueOnce(transportFailure(code))
+        .mockResolvedValueOnce(jsonResponse({ message: "invalid quote" }, 400))
+        .mockResolvedValueOnce(delivered("unquoted"));
+      const text = { type: "text" as const, text: "Here you go" };
+      const quoteToken = "stale-quote";
+      const sending = resolveRetryRun(
+        sendModule.pushMessagesLine(LINE_TARGET, [text], { cfg: LINE_TEST_CFG, quoteToken }),
+      );
+      const refused = code === "ECONNREFUSED";
+      if (refused) {
+        await expect(sending).resolves.toMatchObject({ messageId: "unquoted" });
+      } else {
+        await expect(sending).rejects.toMatchObject({ status: 400 });
+      }
+      const attempts = fetchMock.mock.calls.map(([, init]) => {
+        if (typeof init?.body !== "string") {
+          throw new Error("Expected a serialized LINE request");
+        }
+        return JSON.parse(init.body);
+      });
+      const quoted = { messages: [{ ...text, quoteToken }] };
+      expect(attempts).toMatchObject([quoted, quoted, ...(refused ? [{ messages: [text] }] : [])]);
+      if (refused) {
+        expect(attempts[2]).toEqual({
+          to: LINE_TARGET.slice("line:user:".length),
+          messages: [text],
+        });
+      }
+      expect(new Set(retryKeysOf(fetchMock)).size).toBe(1);
+    },
+  );
   it("keys each push separately so an unrelated send cannot be deduplicated away", async () => {
     fetchMock.mockImplementation(async () => delivered("delivered-1"));
     await pushText("first");
