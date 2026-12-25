@@ -70,7 +70,7 @@
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  animation: btn-spinner-spin 1.5s linear infinite;
+  animation: run-breathe 4.8s ease-in-out infinite;
 }
 
 .chat-details-subagents__check {
