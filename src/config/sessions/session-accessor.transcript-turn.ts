@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { AgentSelectionRequiredError, listAgentIds } from "../../agents/agent-scope-config.js";
+import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import {
   classifySessionKeyShape,
   normalizeAgentId,
@@ -38,10 +39,10 @@ import type {
   SessionTranscriptTurnPersistOptions,
   SessionTranscriptTurnPersistResult,
 } from "./session-accessor.types.js";
+import { withSessionActorStorage } from "./session-actor-storage-acquisition.js";
 import {
   captureSessionActorStorageOwner,
   getSessionActorStorageBinding,
-  withSessionActorStorage,
 } from "./session-actor-storage-binding.js";
 import { readRetainedSessionEntryFacts } from "./session-entry-read-facts.js";
 import { getSessionInputActor } from "./session-input-actor.js";
@@ -117,7 +118,6 @@ function resolveTranscriptTurnAgentId(params: {
   });
 }
 
-/** Appends one prepared ordered group in the existing transcript turn transaction. */
 export async function appendTranscriptMessages<TMessage>(
   scope: SessionTranscriptWriteScope,
   options: Pick<SessionTranscriptTurnPersistOptions, "config" | "cwd"> & {
@@ -158,11 +158,6 @@ export async function appendTranscriptMessages<TMessage>(
   return turn.messages as TranscriptMessageAppendResult<TMessage>[];
 }
 
-/**
- * Persists one logical transcript turn through its selected session owner.
- * Transcript row append(s) and the requested
- * updatedAt touch happen before transcript update delivery is published.
- */
 export async function persistSessionTranscriptTurn(
   scope: SessionTranscriptWriteScope & {
     sessionEntry?: SessionEntry;
@@ -185,7 +180,7 @@ export async function persistSessionTranscriptTurn(
   ) {
     throw new Error("Awaited transcript preparation requires an expected session id");
   }
-  if (options.sessionLifecyclePatch || options.sessionTurnMutation || options.initialSessionEntry) {
+  if (options.sessionLifecyclePatch || options.initialSessionEntry) {
     throw new Error("Cannot mutate a session turn without an expected session id");
   }
   const fixedMessages =
@@ -207,13 +202,6 @@ export async function persistSessionTranscriptTurn(
     ? resolveSessionEntryFromStore({ store: scope.sessionStore, sessionKey: target.sessionKey })
     : undefined;
   const previousSessionEntry = resolved?.existing ?? scope.sessionEntry;
-  // Route through the guarded SQLite path when the session entry was loaded
-  // from a persisted SQLite row (not an in-memory mirror), so a session-id
-  // rotation between resolve and append surfaces a visible session-rebound
-  // rejection. Use the caller's session id (target.sessionId). Mirror-only
-  // entries (from scope.sessionStore/scope.sessionEntry) and transcript-only
-  // scopes (no entry) keep the legacy append — the guarded transaction
-  // requires a persisted row to validate. (#119221)
   if (
     (target.resolveRuntimeTarget || target.selectedSessionId != null) &&
     target.storePath &&
@@ -327,7 +315,6 @@ async function appendTranscriptTurnMessages(
       appendedMessages.push(result);
     }
   }
-  // Resolve cursors only after the last explicit parent has chosen the branch.
   await rememberCommittedTranscriptMessageSequences(target, appendedMessages);
   return appendedMessages;
 }
@@ -369,6 +356,7 @@ async function persistExpectedSessionTranscriptTurn(
       return result;
     }
   }
+  using phase = observeDiagnosticsTimelinePhases("persist.transcript.target");
   const onCommittedSource = captureSessionTranscriptSourcePublication({
     ...scope,
     sessionId: expectedSessionId,
@@ -385,6 +373,7 @@ async function persistExpectedSessionTranscriptTurn(
     sessionKey: ownerScope.sessionKey,
     sessionTarget: ownerScope,
   });
+  phase.mark("persist.transcript.commit");
   const turn = await runWithOwnedSessionTranscriptWrite(
     {
       sessionFile: target.sessionKey,
@@ -420,7 +409,6 @@ async function persistExpectedSessionTranscriptTurn(
           onMessageCommitted: options.onMessageCommitted,
           onCommittedSource,
           sessionLifecyclePatch: options.sessionLifecyclePatch,
-          sessionTurnMutation: options.sessionTurnMutation,
           sessionFile: target.sessionKey!,
           touchSessionEntry: options.touchSessionEntry,
         },
@@ -440,8 +428,7 @@ async function persistExpectedSessionTranscriptTurn(
     };
   }
 
-  // The requested key remains the caller's live update route; the resolved
-  // target above is the distinct physical SQLite owner.
+  phase.mark("persist.transcript.publication");
   await publishTranscriptTurnUpdate({
     target:
       requestedSessionKey === target.sessionKey
@@ -458,7 +445,6 @@ async function persistExpectedSessionTranscriptTurn(
     scope.sessionStore[target.sessionKey] = turn.sessionEntry;
   }
   return {
-    sessionTurnMutationResult: turn.sessionTurnMutationResult,
     predicateSkipped: turn.predicateSkipped,
     messages: turn.appendedMessages,
     sessionEntry: turn.sessionEntry ?? scope.sessionEntry,
@@ -512,9 +498,6 @@ async function prepareTranscriptTurnTarget(
       agentId,
       env: scope.env,
     });
-  // A caller snapshot may retain the routing key that admitted the turn. The
-  // persisted window owns durable writes; resolving it is read-only, so a
-  // memory-only mirror still avoids materializing SQLite state.
   const binding = captureSessionTranscriptTargetBinding({
     agentId,
     ...(scope.env ? { env: scope.env } : {}),
@@ -537,8 +520,6 @@ async function prepareTranscriptTurnTarget(
         },
         { sessionKeys: [binding.sessionKey], projection: "full" },
       );
-    // A current entry proves persisted admission, not window ownership. The
-    // writer resolves that window from its first locked read; mirrors keep the reader.
     if (actor || retained?.entries[0]?.entry.sessionId === binding.sessionId) {
       return {
         ...binding,
@@ -551,8 +532,6 @@ async function prepareTranscriptTurnTarget(
   const runtimeTarget = await resolveSessionTranscriptRuntimeTarget(binding, effectiveConfig, {
     keyFormat: "agent-qualified",
   });
-  // Keep the selected locator and private storage namespace across the await.
-  // Incognito accessors resolve their owner from env even with a concrete locator.
   return {
     ...runtimeTarget,
     storePath: binding.storePath,
@@ -597,16 +576,18 @@ async function publishTranscriptTurnUpdate(params: {
     emitTranscriptUpdate(update);
     return;
   }
-  const sequencedMessages = appendedMessages.map((message) => ({
-    message,
-    messageSeq: readCommittedTranscriptMessageSequence(message),
-  }));
+  const sequencedMessages = appendedMessages.map((message) => {
+    const committedSeq = readCommittedTranscriptMessageSequence(message);
+    const survived = appendedMessages.length === 1 || committedSeq !== undefined;
+    return {
+      message,
+      messageSeq: survived ? (message.anchor?.displaySeq ?? committedSeq) : undefined,
+    };
+  });
   if (
     sequencedMessages.length > 1 &&
     sequencedMessages.some(({ messageSeq }) => messageSeq === undefined)
   ) {
-    // A legacy or rebuilding projection cannot prove each committed cursor.
-    // One history invalidation is safer than publishing duplicate final cursors.
     emitTranscriptUpdate(update);
     return;
   }
@@ -617,6 +598,7 @@ async function publishTranscriptTurnUpdate(params: {
       message: message.message,
       messageId: message.messageId,
       ...(messageSeq !== undefined ? { messageSeq } : {}),
+      ...(message.anchor ? { anchor: message.anchor } : {}),
       ...(runId ? { runId } : {}),
     });
   }

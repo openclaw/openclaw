@@ -4,6 +4,7 @@ import path from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import * as hostMemory from "../infra/host-memory.js";
 import * as windowsEncoding from "../infra/windows-encoding.js";
 
 const fsMocks = vi.hoisted(() => ({
@@ -30,13 +31,14 @@ const originalExecPath = process.execPath;
 const validatedNodePath = "/opt/Validated Node/bin/node";
 const validatedBunPath = "/opt/Validated Bun/bin/bun";
 const missingSelectedNodeError =
-  "No supported Node runtime was selected for the daemon. Install Node >=24.22.1 <25, or >=26.12.1 (Node 26 recommended), then retry.";
+  "No supported Node runtime was selected for the daemon. Install Node >=24.16.0 <25, or >=26.1.0 (Node 26 recommended), then retry.";
 const missingSelectedBunError =
-  "No supported Bun runtime was selected for the daemon. Install Bun 1.4.3 or newer with WAL-reset-safe node:sqlite, then retry.";
+  "No supported Bun runtime was selected for the daemon. Install Bun 1.4.4 or newer with WAL-reset-safe node:sqlite, then retry.";
 
 beforeEach(() => {
   vi.spyOn(os, "totalmem").mockReturnValue(64 * 1024 ** 3);
   vi.spyOn(process, "constrainedMemory").mockReturnValue(0);
+  vi.spyOn(hostMemory, "readProcessMemoryLimitBytes").mockReturnValue(0);
 });
 
 afterEach(() => {
@@ -72,6 +74,18 @@ function nodeArgs(options: Partial<Parameters<typeof resolveNodeProgramArguments
 const gatewayTail = ["gateway", "--port", "18789"];
 const nodeTail = ["node", "run", "--host", "gateway.example", "--port", "18789"];
 describe("resolveGatewayProgramArguments", () => {
+  it("runs a standalone service directly without a loose entrypoint or runtime flags", async () => {
+    process.argv = [originalExecPath, "/unavailable/source/entry.ts"];
+    const runtimePath = "/opt/immutable-runtime/openclaw";
+    await expect(gatewayArgs({ runtime: "standalone", runtimePath, dev: true })).resolves.toEqual({
+      programArguments: [runtimePath, ...gatewayTail],
+    });
+    await expect(nodeArgs({ runtime: "standalone", runtimePath })).resolves.toEqual({
+      programArguments: [runtimePath, ...nodeTail],
+    });
+    expect(fsMocks.access).not.toHaveBeenCalled();
+  });
+
   it("installs the requested start-mode override once", async () => {
     const entryPath = path.resolve("/opt/openclaw/dist/index.js");
     mockEntrypoint(entryPath);

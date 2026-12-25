@@ -7,6 +7,8 @@ import type {
 } from "openclaw/plugin-sdk/control-ui";
 import { createEffect, createMemo, createSignal, flush } from "solid-js";
 import { afterEach, vi } from "vitest";
+import type { GatewaySessionRow } from "../../api/types.ts";
+import { indexWorkboardSessions } from "../../lib/workboard/lifecycle.ts";
 import { getWorkboardState, subscribeWorkboard } from "../../lib/workboard/runtime.ts";
 import { workboardTestHost } from "../../test/host.setup.ts";
 import { waitForFast } from "../../test/wait-for.ts";
@@ -27,6 +29,9 @@ export type SelectPicker = HTMLElement & ControlUiSelectPickerProps;
 export type AgentPicker = HTMLElement & ControlUiAgentPickerProps;
 
 type WorkboardRenderProps = Parameters<typeof WorkboardView>[0];
+type WorkboardRenderOverrides = Partial<Omit<WorkboardRenderProps, "sessions">> & {
+  sessions?: readonly GatewaySessionRow[];
+};
 export function createLoadedWorkboardState() {
   const host = {};
   const state = getWorkboardState(host);
@@ -36,14 +41,14 @@ export function createLoadedWorkboardState() {
 
 export function createWorkboardRenderProps(
   host: WorkboardRenderProps["host"],
-  overrides: Partial<WorkboardRenderProps> = {},
+  { sessions = [], ...overrides }: WorkboardRenderOverrides = {},
 ): WorkboardRenderProps {
   return {
     host,
     client: null,
     connected: true,
     agentsList: null,
-    sessions: [],
+    sessions: indexWorkboardSessions(sessions),
     onOpenSession: () => undefined,
     onRefresh: () => undefined,
     ...overrides,
@@ -83,7 +88,6 @@ export function renderInto(container: HTMLElement, props: WorkboardRenderProps) 
       },
     });
     const dispose = render(() => {
-      // Prop-only renders must not re-subscribe during an owner notification.
       const currentHost = createMemo(() => current().host);
       createEffect(currentHost, (host) => subscribeWorkboard(host, publishPresentation));
       return createComponent(WorkboardView, reactiveProps);
@@ -100,15 +104,19 @@ export function renderInto(container: HTMLElement, props: WorkboardRenderProps) 
 }
 
 export function createWorkboardView(
-  overrides: Partial<WorkboardRenderProps> = {},
+  overrides: WorkboardRenderOverrides = {},
   host: WorkboardRenderProps["host"] = {},
 ) {
   const state = getWorkboardState(host);
   state.loaded = true;
   const container = document.createElement("div");
   const props = createWorkboardRenderProps(host, overrides);
-  const renderView = (next: Partial<WorkboardRenderProps> = {}) =>
-    renderInto(container, { ...props, ...next });
+  const renderView = ({ sessions, ...next }: WorkboardRenderOverrides = {}) =>
+    renderInto(container, {
+      ...props,
+      ...next,
+      sessions: sessions ? indexWorkboardSessions(sessions) : props.sessions,
+    });
   return { host, state, container, renderView };
 }
 
@@ -127,6 +135,30 @@ export function buttonByText(container: Element, text: string): HTMLButtonElemen
       button.textContent?.includes(text),
     ) ?? null
   );
+}
+
+export function openCardMenu(card: Element): HTMLElement {
+  const trigger = expectDefined(
+    card.querySelector<HTMLButtonElement>(".workboard-card__menu-trigger"),
+    "card menu trigger",
+  );
+  return openTestPopover(trigger);
+}
+
+export function openTestPopover(trigger: HTMLButtonElement): HTMLElement {
+  trigger.click();
+  flush();
+  const panel = expectDefined(
+    trigger.ownerDocument.getElementById(
+      expectDefined(trigger.getAttribute("popovertarget"), "popover target"),
+    ),
+    "popover panel",
+  );
+  panel.dispatchEvent(
+    Object.assign(new Event("beforetoggle"), { oldState: "closed", newState: "open" }),
+  );
+  flush();
+  return panel;
 }
 
 export function requireButton(root: Element, label: string) {
@@ -203,12 +235,5 @@ export function statusButton(container: Element, label: string) {
       '.workboard-status-tabs[role="group"][aria-label="Status"]',
     ),
     label,
-  );
-}
-
-export function toast(container: Element) {
-  return expectDefined(
-    container.querySelector<HTMLElement>("openclaw-workboard-toast:not([hidden])"),
-    "openclaw-workboard-toast:not([hidden])",
   );
 }

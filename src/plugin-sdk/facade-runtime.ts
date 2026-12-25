@@ -55,8 +55,6 @@ function resolveFacadeModuleLocation(
   if (runtime !== undefined) {
     return runtime;
   }
-  // Custom environments may select different installed-plugin profiles, so
-  // their facade locations must not enter the process-wide gateway cache.
   if (params.env !== undefined && params.env !== process.env) {
     return resolveFacadeModuleLocationUncached(params);
   }
@@ -119,7 +117,6 @@ function loadFacadeActivationCheckRuntime(): FacadeActivationCheckRuntimeModule 
   }
 }
 
-// Async and synchronous host readers share the same native module and memo.
 async function loadFacadeActivationCheckRuntimeAsync(): Promise<FacadeActivationCheckRuntimeModule> {
   const module =
     getFacadeActivationCheckRuntimeModule() ??
@@ -139,14 +136,16 @@ function buildFacadeActivationCheckParams(
   };
 }
 
-/** Load a bundled or registry-backed plugin public surface, tracking activation ownership. */
+export function hasBundledPluginPublicSurface(params: BundledPluginPublicSurfaceParams): boolean {
+  return resolveFacadeModuleLocation(params) !== null;
+}
+
 // oxlint-disable-next-line typescript/no-unnecessary-type-parameters -- Dynamic facade loaders use caller-supplied module surface types.
 export function loadBundledPluginPublicSurfaceModuleSync<T extends object>(
   params: BundledPluginPublicSurfaceParams,
 ): T {
   const location = resolveFacadeModuleLocation(params);
   const trackingParams = buildFacadeActivationCheckParams(params, location);
-  // Bundled identity is metadata; only registry fallback needs the activation runtime.
   const trackedPluginId = () =>
     resolveBundledMetadataManifestRecord(trackingParams)?.id ??
     loadFacadeActivationCheckRuntime().resolveTrackedFacadePluginId(trackingParams);
@@ -167,7 +166,6 @@ function wrapActivatedSurface<T extends object>(pluginId: string | undefined, lo
   return owner ? (getPluginInstance(owner)?.wrap(loaded) ?? loaded) : loaded;
 }
 
-/** Load an activated plugin public surface or throw when activation policy blocks access. */
 // oxlint-disable-next-line typescript/no-unnecessary-type-parameters -- Dynamic facade loaders use caller-supplied module surface types.
 export function loadActivatedBundledPluginPublicSurfaceModuleSync<T extends object>(
   params: BundledPluginPublicSurfaceParams,
@@ -179,7 +177,6 @@ export function loadActivatedBundledPluginPublicSurfaceModuleSync<T extends obje
   return wrapActivatedSurface(access.pluginId, loadBundledPluginPublicSurfaceModuleSync<T>(params));
 }
 
-/** Load activation asynchronously; allowed public artifacts still use the synchronous loader. */
 export async function loadActivatedBundledPluginPublicSurfaceModule<T extends object>(
   params: BundledPluginPublicSurfaceParams,
 ): Promise<T> {
@@ -187,7 +184,6 @@ export async function loadActivatedBundledPluginPublicSurfaceModule<T extends ob
   return loadActivatedBundledPluginPublicSurfaceModuleSync<T>(params);
 }
 
-/** Load an activated plugin public surface, returning null when activation policy blocks access. */
 // oxlint-disable-next-line typescript/no-unnecessary-type-parameters -- Dynamic facade loaders use caller-supplied module surface types.
 export function tryLoadActivatedBundledPluginPublicSurfaceModuleSync<T extends object>(
   params: BundledPluginPublicSurfaceParams,
@@ -201,7 +197,6 @@ export function tryLoadActivatedBundledPluginPublicSurfaceModuleSync<T extends o
   return wrapActivatedSurface(access.pluginId, loadBundledPluginPublicSurfaceModuleSync<T>(params));
 }
 
-/** Async variant of tryLoadActivatedBundledPluginPublicSurfaceModuleSync for async call sites. */
 export async function tryLoadActivatedBundledPluginPublicSurfaceModule<T extends object>(
   params: BundledPluginPublicSurfaceParams,
 ): Promise<T | null> {
@@ -209,7 +204,6 @@ export async function tryLoadActivatedBundledPluginPublicSurfaceModule<T extends
   return tryLoadActivatedBundledPluginPublicSurfaceModuleSync<T>(params);
 }
 
-/** Test-only hooks for facade activation and resolution checks. */
 export const testing = {
   setFacadeActivationCheckRuntimeForTest: setFacadeActivationCheckRuntimeModule,
   loadFacadeModuleAtLocationSync,

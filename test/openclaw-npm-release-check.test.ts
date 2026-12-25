@@ -70,7 +70,6 @@ it("rejects private QA and local build artifacts while allowing runtime files", 
     ["local application build output", "dist/OpenClaw.app/Contents/MacOS/OpenClaw"],
     ["local runtime build output", "dist-runtime/extensions/example/runtime.js"],
     ["private QA channel artifact", "dist/extensions/qa-channel/runtime-api.js"],
-    ["private QA channel docs", "docs/channels/qa-channel.md"],
     ["private QA channel SDK artifact", "dist/plugin-sdk/qa-channel-protocol.d.ts"],
     ["private QA channel SDK artifact", "dist/plugin-sdk/qa-channel.js"],
     ["private QA channel type artifact", "dist/plugin-sdk/extensions/qa-channel/api.d.ts"],
@@ -89,6 +88,8 @@ it("rejects private QA and local build artifacts while allowing runtime files", 
 
 it.each([
   ["dist/entry.js", "//#region extensions/qa-lab/src/cli.ts\n", "//#region extensions/qa-lab/"],
+  ["dist/entry.js", "// extensions/qa-lab/src/cli.ts\n", "// extensions/qa-lab/src/cli.ts"],
+  ["dist/entry.js", "//!extensions/qa-lab/src/cli.ts\n", "//!extensions/qa-lab/src/cli.ts"],
   [
     PACKAGE_DIST_INVENTORY_RELATIVE_PATH,
     JSON.stringify(["dist/extensions/qa-lab/runtime-api.js"]),

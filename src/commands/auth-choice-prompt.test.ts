@@ -5,47 +5,29 @@ import { isKeepCurrentAuthChoice, promptAuthChoiceGrouped } from "./auth-choice-
 import { makePrompter } from "./setup/__tests__/test-utils.js";
 
 const buildAuthChoiceGroups = vi.hoisted(() => vi.fn());
-const compareAuthChoiceGroups = vi.hoisted(() =>
-  vi.fn((a: AuthChoiceGroup, b: AuthChoiceGroup) => a.label.localeCompare(b.label)),
-);
-const isFeaturedAuthChoiceGroup = vi.hoisted(() =>
-  vi.fn((group: AuthChoiceGroup) =>
-    ["openai", "anthropic", "xai", "google", "openrouter"].includes(group.value),
-  ),
-);
 
-vi.mock("./auth-choice-options.js", () => ({
+vi.mock("./auth-choice-options.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./auth-choice-options.js")>()),
   buildAuthChoiceGroups,
-  compareAuthChoiceGroups,
-  isFeaturedAuthChoiceGroup,
 }));
 
 function authChoiceGroup(
-  value: string,
-  label: string,
+  groupValue: string,
+  groupLabel: string,
   methods: Array<readonly [value: string, label: string]>,
-  featured = false,
 ): AuthChoiceGroup {
   return {
-    value,
-    label,
-    options: methods.map(([methodValue, methodLabel], index) => ({
-      value: methodValue,
-      label: methodLabel,
-      ...(featured && index === 0 ? { onboardingFeatured: true } : {}),
-    })),
+    value: groupValue,
+    label: groupLabel,
+    options: methods.map(([value, label]) => ({ value, label })),
   };
 }
 
 function openAIGroup(): AuthChoiceGroup {
-  const methods: Array<readonly [string, string]> = [
+  return authChoiceGroup("openai", "OpenAI", [
     ["openai", "ChatGPT Login"],
     ["openai-api-key", "OpenAI API Key"],
-  ];
-  return {
-    ...authChoiceGroup("openai", "OpenAI", methods, true),
-    providerIds: ["openai"],
-  };
+  ]);
 }
 
 function mockGroups(groups: AuthChoiceGroup[]) {
@@ -55,20 +37,27 @@ function mockGroups(groups: AuthChoiceGroup[]) {
   });
 }
 
-function scriptedPrompter(steps: Array<string | readonly [message: string, answer: string]>) {
+function scriptedPrompter(
+  steps: ReadonlyArray<string | readonly [message: string, answer: string, searchable?: true]>,
+  unmatchedAnswers: readonly string[] = [],
+) {
   const prompts: WizardSelectParams<unknown>[] = [];
   const select = async (params: WizardSelectParams<unknown>) => {
     const step = steps[prompts.length];
-    if (!step || (typeof step !== "string" && step[0] !== params.message)) {
+    if (!step) {
       throw new Error(`unexpected prompt ${params.message}`);
     }
+    if (typeof step !== "string") {
+      expect([params.message, params.searchable]).toEqual([step[0], step[2]]);
+    }
+    const answer = typeof step === "string" ? step : step[1];
+    if (!unmatchedAnswers.includes(answer)) {
+      expect(optionValues(params)).toContain(answer);
+    }
     prompts.push(params);
-    return typeof step === "string" ? step : step[1];
+    return answer;
   };
-  const prompter = makePrompter({
-    select: vi.fn(select) as WizardPrompter["select"],
-    confirm: vi.fn(async () => true),
-  });
+  const prompter = makePrompter({ select: vi.fn(select) as WizardPrompter["select"] });
   return { prompter, prompts };
 }
 
@@ -76,22 +65,18 @@ function optionValues(prompt: WizardSelectParams<unknown> | undefined) {
   return prompt?.options.map((option) => option.value);
 }
 
+const providerSearchMessage =
+  "Model/auth provider\nProvider not listed? Find community provider plugins at https://clawhub.ai/plugins";
+
 describe("promptAuthChoiceGrouped", () => {
   beforeEach(() => {
     buildAuthChoiceGroups.mockReset();
-    compareAuthChoiceGroups
-      .mockReset()
-      .mockImplementation((a, b) => a.label.localeCompare(b.label));
-    isFeaturedAuthChoiceGroup.mockClear();
   });
 
   it("marks the configured provider and offers keep current config first", async () => {
     mockGroups([
       openAIGroup(),
-      {
-        ...authChoiceGroup("anthropic", "Anthropic", [["apiKey", "Anthropic API Key"]], true),
-        providerIds: ["anthropic"],
-      },
+      authChoiceGroup("anthropic", "Anthropic", [["apiKey", "Anthropic API Key"]]),
     ]);
     const { prompter, prompts } = scriptedPrompter([
       ["Model/auth provider", "openai"],
@@ -124,29 +109,56 @@ describe("promptAuthChoiceGrouped", () => {
     ]);
   });
 
-  it("filters guided choices while keeping featured providers and grouped methods", async () => {
-    const featuredOrder = new Map([
-      ["openai", 0],
-      ["anthropic", 1],
+  it("labels an expired configured sign-in and offers its sign-in methods before keep", async () => {
+    mockGroups([
+      authChoiceGroup("google", "Google", [
+        ["google-ai-ultra", "Sign in with Google (AI Ultra)"],
+        ["gemini-api-key", "Gemini API key"],
+      ]),
+      openAIGroup(),
     ]);
-    compareAuthChoiceGroups.mockImplementation((a, b) => {
-      const priorityA = featuredOrder.get(a.value) ?? Number.POSITIVE_INFINITY;
-      const priorityB = featuredOrder.get(b.value) ?? Number.POSITIVE_INFINITY;
-      return priorityA - priorityB || a.label.localeCompare(b.label);
+    const { prompter, prompts } = scriptedPrompter([
+      ["Model/auth provider", "google"],
+      ["Google auth method", "google-ai-ultra"],
+    ]);
+
+    const result = await promptAuthChoiceGrouped({
+      prompter,
+      includeSkip: true,
+      allowKeepCurrentProvider: true,
+      expiredSignInProviderIds: new Set(["google"]),
+      config: { agents: { defaults: { model: { primary: "google/gemini-4-hydrogen" } } } },
     });
+
+    expect(result).toBe("google-ai-ultra");
+    expect(prompts[0]?.options).toContainEqual({
+      value: "google",
+      label: "Google (sign-in expired)",
+      hint: undefined,
+    });
+    expect(optionValues(prompts[1])).toEqual([
+      "google-ai-ultra",
+      "gemini-api-key",
+      "__keep-current",
+      "__back",
+    ]);
+  });
+
+  it("filters guided choices while keeping featured providers and grouped methods", async () => {
     mockGroups([
       authChoiceGroup("minimax", "MiniMax", [
         ["minimax-global-oauth", "MiniMax OAuth (Global)"],
         ["minimax-cn-api", "MiniMax API key (CN)"],
         ["minimax-legacy", "Legacy MiniMax login"],
       ]),
-      authChoiceGroup("meta", "Meta", [["meta-api-key", "Meta API key"]], true),
+      authChoiceGroup("meta", "Meta", [["meta-api-key", "Meta API key"]]),
       openAIGroup(),
-      authChoiceGroup("anthropic", "Anthropic", [["apiKey", "Anthropic API key"]], true),
+      authChoiceGroup("anthropic", "Anthropic", [["apiKey", "Anthropic API key"]]),
+      authChoiceGroup("copilot", "Copilot", [["github-copilot", "GitHub Copilot"]]),
     ]);
     const { prompter, prompts } = scriptedPrompter([
       ["Model/auth provider", "__more"],
-      ["Model/auth provider", "minimax"],
+      "minimax",
       ["MiniMax auth method", "minimax-cn-api"],
     ]);
 
@@ -157,28 +169,55 @@ describe("promptAuthChoiceGrouped", () => {
         "openai",
         "openai-api-key",
         "apiKey",
+        "github-copilot",
         "minimax-global-oauth",
         "minimax-cn-api",
         "meta-api-key",
       ]),
     });
 
-    expect(optionValues(prompts[0])).toEqual(["openai", "anthropic", "__more", "skip"]);
-    expect(optionValues(prompts[1])).toEqual(["meta", "minimax", "__back"]);
+    expect(optionValues(prompts[0])).toEqual(["openai", "anthropic", "copilot", "__more", "skip"]);
+    expect(optionValues(prompts[1])).toEqual([
+      "openai",
+      "anthropic",
+      "copilot",
+      "meta",
+      "minimax",
+      "__back",
+    ]);
     expect(optionValues(prompts[2])).toEqual(["minimax-global-oauth", "minimax-cn-api", "__back"]);
     expect(result).toBe("minimax-cn-api");
   });
 
-  it("features caller-supplied groups first and excludes them from More", async () => {
+  it("searches featured providers under More and opens their sign-in methods", async () => {
     mockGroups([
       openAIGroup(),
-      authChoiceGroup("anthropic", "Anthropic", [["apiKey", "Anthropic API key"]], true),
-      authChoiceGroup("minimax", "MiniMax", [["minimax-api", "MiniMax API key"]]),
+      authChoiceGroup("google", "Google", [
+        ["google-ai-ultra", "Sign in with Google (AI Ultra)"],
+        ["gemini-api-key", "Gemini API key"],
+      ]),
+      authChoiceGroup("google-vertex", "Google Vertex", [["google-vertex", "Google Vertex"]]),
     ]);
     const { prompter, prompts } = scriptedPrompter([
       ["Model/auth provider", "__more"],
-      ["Model/auth provider", "minimax"],
+      [providerSearchMessage, "google", true],
+      ["Google auth method", "google-ai-ultra"],
     ]);
+
+    const result = await promptAuthChoiceGrouped({ prompter, includeSkip: true });
+
+    expect(optionValues(prompts[0])).toEqual(["openai", "google", "__more", "skip"]);
+    expect(optionValues(prompts[1])).toEqual(["openai", "google", "google-vertex", "__back"]);
+    expect(result).toBe("google-ai-ultra");
+  });
+
+  it("features caller-supplied groups first and keeps them searchable under More", async () => {
+    mockGroups([
+      openAIGroup(),
+      authChoiceGroup("anthropic", "Anthropic", [["apiKey", "Anthropic API key"]]),
+      authChoiceGroup("minimax", "MiniMax", [["minimax-api", "MiniMax API key"]]),
+    ]);
+    const { prompter, prompts } = scriptedPrompter([["Model/auth provider", "__more"], "minimax"]);
 
     const result = await promptAuthChoiceGrouped({
       prompter,
@@ -197,8 +236,8 @@ describe("promptAuthChoiceGrouped", () => {
     expect(optionValues(prompts[0])).toEqual([
       "detected-ai",
       "recommended-ai",
-      "anthropic",
       "openai",
+      "anthropic",
       "__more",
       "skip",
     ]);
@@ -206,7 +245,14 @@ describe("promptAuthChoiceGrouped", () => {
       value: "detected-ai",
       hint: "Codex CLI",
     });
-    expect(optionValues(prompts[1])).toEqual(["minimax", "__back"]);
+    expect(optionValues(prompts[1])).toEqual([
+      "openai",
+      "anthropic",
+      "detected-ai",
+      "minimax",
+      "recommended-ai",
+      "__back",
+    ]);
     expect(result).toBe("minimax-api");
   });
 
@@ -227,22 +273,24 @@ describe("promptAuthChoiceGrouped", () => {
     });
   });
 
-  it.each([
-    {
-      featured: true,
-      answers: ["__more", "missing", "minimax", "__back", "__back", "skip"],
-      searchable: [undefined, true, true, undefined, true, undefined],
-      notes: 0,
-    },
-    {
-      featured: false,
-      answers: ["minimax", "__back", "missing", "skip"],
-      searchable: [true, undefined, true, true],
-      notes: 1,
-    },
-  ])(
-    "keeps method Back on its provider page and returns More to the root (featured=$featured)",
-    async ({ featured, answers, searchable, notes }) => {
+  it.each([true, false])(
+    "keeps the ClawHub hint on searchable provider pages through recovery and Back (featured=%s)",
+    async (featured) => {
+      const steps = featured
+        ? ([
+            ["Model/auth provider", "__more"],
+            [providerSearchMessage, "missing", true],
+            [providerSearchMessage, "minimax", true],
+            ["MiniMax auth method", "__back"],
+            [providerSearchMessage, "__back", true],
+            ["Model/auth provider", "skip"],
+          ] as const)
+        : ([
+            [providerSearchMessage, "minimax", true],
+            ["MiniMax auth method", "__back"],
+            [providerSearchMessage, "missing", true],
+            [providerSearchMessage, "skip", true],
+          ] as const);
       mockGroups([
         ...(featured ? [openAIGroup()] : []),
         authChoiceGroup("minimax", "MiniMax", [
@@ -250,11 +298,11 @@ describe("promptAuthChoiceGrouped", () => {
           ["minimax-cn-api", "CN API key"],
         ]),
       ]);
-      const { prompter, prompts } = scriptedPrompter(answers);
+      const { prompter, prompts } = scriptedPrompter(steps, ["missing"]);
 
       expect(await promptAuthChoiceGrouped({ prompter, includeSkip: true })).toBe("skip");
-      expect(prompts.map((prompt) => prompt.searchable)).toEqual(searchable);
-      expect(prompter.note).toHaveBeenCalledTimes(notes);
+      expect(prompts).toHaveLength(steps.length);
+      expect(prompter.note).toHaveBeenCalledTimes(featured ? 0 : 1);
       expect(prompts.at(-1)?.options.at(-1)?.value).toBe("skip");
     },
   );

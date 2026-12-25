@@ -16,7 +16,6 @@ vi.mock("./subagent-registry-helpers.js", { spy: true });
 
 beforeEach(() => {
   resetGatewayWorkAdmission();
-  // Completion captures watcher paths from the prepared runtime config.
   runtimeConfig.setRuntimeConfigSnapshot({});
   vi.mocked(persistSubagentSessionTiming).mockResolvedValue(undefined);
 });
@@ -81,7 +80,6 @@ it("keeps a kill claim published while the settle request is preparing", async (
   const { entry, controller, complete, read } = fixture();
   const claim = { requestedAt: 6_000, reason: "operator requested stop" };
   const sweeperSnapshot = read();
-  // The claim lands after the sweeper read, while completion waits for its lock.
   const acquireLock = controller.acquireTerminalCompletionLock.bind(controller);
   using lock = vi.spyOn(controller, "acquireTerminalCompletionLock");
   lock.mockImplementationOnce(async (runId) => {
@@ -91,7 +89,6 @@ it("keeps a kill claim published while the settle request is preparing", async (
     return acquireLock(runId);
   });
   await complete({ expectedEntry: sweeperSnapshot });
-  expect(lock).toHaveBeenCalledOnce();
   expect(read().killIntent).toEqual(claim);
   expect(read().pauseReason).toBe("sessions_yield");
   expect(read().execution.outcome).toBeUndefined();

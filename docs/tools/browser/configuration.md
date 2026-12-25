@@ -1,25 +1,15 @@
 ---
-summary: "The browser config block, tab cleanup, screenshot vision, ports, SSRF policy, and picking a Chromium binary"
+summary: "The browser config block, tab cleanup, screenshot vision, ports, and SSRF policy"
 title: "Browser configuration"
 read_when:
   - You are writing the browser block in openclaw.json
   - You need the CDP port ranges or the SSRF policy options
   - You want a text-only model to read browser screenshots
-  - You want OpenClaw to launch Brave, Edge, or another Chromium browser
 ---
 
 ## Configuration
 
-Browser settings live in `~/.openclaw/openclaw.json`.
-
-With Gateway hot reload enabled, changing `browser.enabled`,
-`browser.evaluateEnabled`, or `browser.ssrfPolicy` replaces only the Browser
-control service. Pending browser operations are cancelled and OpenClaw-owned
-Chrome processes close before the new policy applies. The Gateway and other
-plugins keep running. Attached and remote browser processes stay open, but
-OpenClaw disconnects its control sessions. Browser control starts again on the
-next request when enabled; managed tabs from the retired process are not kept.
-Extension relay configuration still requires a Gateway restart.
+Browser settings live in `~/.openclaw/openclaw.json`:
 
 ```json5
 {
@@ -64,75 +54,40 @@ Extension relay configuration still requires a Gateway restart.
 }
 ```
 
-`browser.snapshotDefaults.mode: "efficient"` changes the default `snapshot`
-extraction mode when a caller does not pass an explicit `snapshotFormat` or
-`mode`. Changes apply to the next snapshot; see
-[Browser control API](/tools/browser-control) for per-call snapshot options.
+With Gateway hot reload enabled, browser changes apply without a Gateway
+restart. Changing `browser.enabled`, `browser.evaluateEnabled`,
+`browser.ssrfPolicy`, or `browser.extensionRelay.allowLegacyAuth` restarts browser
+control: running browser operations are cancelled and OpenClaw-managed browsers
+close, along with their tabs. Attached and remote browsers stay open.
 
-On drivers with stable document identity, repeated AI or role snapshots of the
-same tab, document, and option family mark newly appeared ref-bearing elements
-with `[new]`. The first snapshot—and the first snapshot after navigation—sets
-an unmarked baseline. Existing-session snapshots omit deltas.
+`browser.snapshotDefaults.mode: "efficient"` sets the snapshot mode for calls
+that do not pass `snapshotFormat` or `mode`. See
+[Browser control API](/tools/browser-control) for per-call options.
+
+After the first snapshot of a page, repeated AI or role snapshots mark new
+elements with `[new]`. Existing-session snapshots do not.
 
 ### Tab cleanup ownership
 
-Session tab cleanup applies only to tabs a session owns: tabs created by the
-OpenClaw browser tool with `action: "open"` and tabs opened from that session's
-Browser panel in the Control UI. OpenClaw does not adopt tabs that were already
-open, opened outside OpenClaw, or otherwise have unknown ownership. The
-`browser.tabCleanup` block controls periodic idle and cap sweeps for primary
-sessions. Changes apply on the next sweep without restarting the browser;
-disabling it does not disable explicit session lifecycle cleanup.
+OpenClaw cleans up only tabs that a session opened: through the browser tool's
+`action: "open"`, or through that session's Browser panel in the Control UI. It
+never closes tabs that were already open or that you opened outside OpenClaw.
 
-Ownership includes the agent identity: two agents using the same session key,
-such as `global`, have separate tab membership and cleanup. Legacy durable records
-without an agent-qualified identity are discarded as invalid bookkeeping when
-cleanup reads the tab store. Their tabs stay open: OpenClaw does not guess an
-owner or adopt them into another session. Close those tabs manually if needed.
+- Tabs close when their session is reset or ends. This includes subagent, cron,
+  and ACP sessions.
+- `browser.tabCleanup` also closes idle tabs, and tabs above the per-session cap,
+  in primary sessions. Turning it off does not stop cleanup when a session ends.
+- Managed Chrome keeps at most about eight page tabs, regardless of
+  `browser.tabCleanup`. Remote and attach-only profiles have no such cap.
 
-Periodic cleanup belongs to the Browser plugin service and continues after the
-request that first started browser control ends. Stopping or reloading that
-service cancels future sweeps and waits for active cleanup to finish.
-
-OpenClaw-managed Chrome also applies a separate, best-effort cap of eight page
-tabs when opening a tab. This cap is independent of `browser.tabCleanup`;
-remote and attach-only profiles do not use it.
-
-For host-local opens, ownership with a stable native CDP target and browser
-identity is stored in the shared SQLite state. Those records survive a Gateway
-restart and remain eligible for `/new` and other session lifecycle cleanup;
-session lifecycle cleanup includes subagent, cron, and ACP session endings.
-Records whose tool-facing target is the native CDP target also remain eligible
-for idle and per-session cap sweeps after restart. Chrome MCP target handles are
-process-local, so cold existing-session records wait for lifecycle cleanup
-rather than risking an idle sweep against activity that cannot be attributed
-safely after restart. This durable path can cover OpenClaw-managed profiles,
-regular remote CDP profiles, and existing-session profiles with an explicit
-`cdpUrl`, provided OpenClaw can resolve both the native target and a stable
-browser identity. Before closing a durable record, OpenClaw verifies that the
-configured profile and browser instance still match.
-
-Chrome MCP `--autoConnect`, CDP endpoints whose `/json/version` response lacks
-a stable browser identity, and opens whose native target cannot be resolved
-remain process-local best-effort tracking. They can be cleaned up while that
-Gateway process is running, but they are not automatically closed after a
-Gateway restart. Tabs left open before durable tracking was available are not
-retroactively adopted; close those tabs manually.
-
-Cleanup is best-effort, not a guarantee that every eligible tab closes
-immediately. A transient ownership check or close failure leaves durable
-cleanup pending for a later retry. Retries are not unbounded: when the browser
-stays unreachable and the tab has gone unused for over a day, the tracking row
-is retired so the durable store cannot fill up with tabs that can never be
-verified again.
+Cleanup is best-effort. Some tabs are not closed after a Gateway restart, for
+example tabs opened through Chrome MCP auto-connect. OpenClaw also stops tracking
+a tab if its browser stays unreachable for over a day. Close those tabs manually.
 
 ### Screenshot vision (text-only model support)
 
-When the main model is text-only (no vision/multimodal support), browser
-screenshots return image blocks that the model cannot read. Browser screenshots
-reuse the existing image-understanding configuration, so an image model
-configured for media understanding can describe screenshots as text without any
-browser-specific model settings.
+If your main model cannot read images, OpenClaw can describe browser screenshots
+as text. It uses your existing image-understanding configuration:
 
 ```json5
 {
@@ -154,201 +109,142 @@ browser-specific model settings.
 }
 ```
 
-**How it works:**
+Tag screenshot-capable entries with the `image` capability. Use
+`tools.media.models` for fallbacks, timeouts, byte limits, profiles, and provider
+request settings. If image understanding is unavailable or fails, the agent gets
+the original image.
 
-1. Agent calls `browser screenshot` and an image is captured to disk as usual.
-2. The browser tool asks the existing image-understanding runtime whether it
-   can describe the screenshot using configured media image models, shared media
-   models, image-model defaults, or an auth-backed image provider.
-3. The vision model returns a text description, which is wrapped with
-   `wrapExternalContent` (prompt injection guard) and returned to the agent
-   as a text block instead of an image block.
-4. If image understanding is unavailable, skipped, or fails, the browser falls
-   back to returning the original image block.
+If the main model supports vision and no image-understanding model is configured,
+the model reads the screenshot directly.
 
-Screenshot image blocks are private tool results: the agent can inspect them,
-but OpenClaw does not automatically attach them to channel replies. To share a
-screenshot, ask the agent to send it explicitly with the message tool.
+Screenshots are visible to the agent only. To share one in a channel, ask the
+agent to send it.
 
-Use `tools.media.models` for model fallbacks, timeouts, byte limits, profiles,
-and provider request settings. Tag screenshot-capable entries with the `image`
-capability.
+### Ports and reachability
 
-If the active main model already supports vision and no explicit image
-understanding model is configured, OpenClaw keeps the normal image result so the
-main model can read the screenshot directly.
+- The control service listens on loopback, on `gateway.port` + 2 (default
+  `18791`). `OPENCLAW_GATEWAY_PORT` takes priority over `gateway.port`.
+- Local `openclaw` profiles use CDP ports `18800`-`18899` by default. The range
+  starts 9 ports above the control port. `openclaw browser create-profile` picks a
+  port and saves it as `cdpPort`.
+- A profile you write by hand must set `cdpPort`, or `cdpUrl` for a remote
+  endpoint. Otherwise config validation fails with
+  `Profile must set cdpPort or cdpUrl`.
+- `existing-session` profiles ignore `cdpPort` and can use `cdpUrl`. See
+  [Custom Chrome MCP launch](/tools/browser/existing-session#custom-chrome-mcp-launch).
+- `extension` profiles manage their own port and reject `cdpUrl`.
+- After several launch failures in a row, OpenClaw pauses new launch attempts for
+  that profile for a short time. Fix the startup problem, or restart the Gateway
+  after the repair.
 
-<AccordionGroup>
+### SSRF policy
 
-<Accordion title="Ports and reachability">
+The SSRF policy decides which addresses the browser may open.
 
-- Control service binds to loopback on a port derived from `gateway.port` (default `18791` = gateway + 2). `OPENCLAW_GATEWAY_PORT` takes priority over `gateway.port`; either shifts the derived ports in the same family.
-- Local `openclaw` profiles use a CDP port range starting 9 ports above the control port (default `18800`-`18899`). OpenClaw allocates from that range for
-  the implicit default profile and for profiles created with
-  `openclaw browser create-profile`, writing the chosen `cdpPort` into the
-  config. A profile you declare by hand must set `cdpPort` itself, or `cdpUrl`
-  for a remote endpoint: the schema rejects an `openclaw` or `clawd` profile
-  that sets neither with `Profile must set cdpPort or cdpUrl`.
-  `existing-session` profiles use `cdpUrl` unless valid endpoint arguments in
-  `mcpArgs` override it; see [Custom Chrome MCP launch](/tools/browser/existing-session#custom-chrome-mcp-launch).
-  They ignore `cdpPort`; `extension` profiles own their relay port and reject
-  `cdpUrl`.
-- Remote and `attachOnly` CDP reachability, WebSocket handshakes, and local
-  managed-Chrome startup use built-in deadlines.
-- If the managed Chromium child exits before CDP discovery completes, startup
-  reports that child's exit status and bounded stderr rather than waiting out
-  the remaining discovery deadline.
-- Repeated managed Chrome launch/readiness failures are circuit-broken per
-  profile. After several consecutive failures, OpenClaw pauses new launch
-  attempts briefly instead of spawning Chromium on every browser tool call. Fix
-  the startup problem, disable the browser if it is not needed, or restart the
-  Gateway after repair.
+| Key under `browser.ssrfPolicy`   | Effect                                                                                                                            |
+| -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `dangerouslyAllowPrivateNetwork` | Unset: allow public hosts, block private destinations. `true`: allow private destinations. `false`: strict mode, described below. |
+| `allowedHostnames`               | Allow these hosts while the rest of the private network stays blocked.                                                            |
+| `blockedHostnames`               | Always deny these hosts. See [Browser config](/gateway/config-browser-ui-desktop#browser).                                        |
+| `allowRfc2544BenchmarkRange`     | Allow the trusted fake-IP proxy range.                                                                                            |
+| `allowIpv6UniqueLocalRange`      | Allow the trusted fake-IP proxy IPv6 range.                                                                                       |
 
-</Accordion>
+Without a `browser.ssrfPolicy` block, unrestricted agents on the same host may open
+any loopback port in OpenClaw's own local Chrome. Any explicit policy, including
+`{}`, turns this exception off. See
+[Local preview access](/gateway/security/browser-control#local-preview-access).
 
-<Accordion title="SSRF policy">
+**Strict mode** (`dangerouslyAllowPrivateNetwork: false`):
 
-- Browser navigation and open-tab requests are preflight checked. During the action and bounded post-action grace, guarded Playwright interactions (click, coordinate click, hover, drag, scroll, select, press, type, form fill, and evaluate) intercept policy-denied top-level and subframe document loads before HTTP request bytes, then best-effort re-check the final `http(s)` URL.
-- Before each fresh OpenClaw-managed Chrome launch, OpenClaw best-effort disables network prediction, suppressing Chromium's observed speculative preconnect for those denied loads. This is defense in depth, not a policy boundary: a browser reused across a control-service restart and other browser backends may not share the hardening. Playwright routing is still not a network firewall and does not intercept redirect hops, a popup's first request, Service Worker traffic, page code that runs after the bounded guard window, or every background/subresource path. Complete egress isolation requires owner-side isolation or a policy-enforcing proxy.
-- In strict SSRF mode, remote CDP endpoint discovery and `/json/version` checks (`cdpUrl`) are checked too.
-- Guarded remote CDP connections are rejected when the selected driver cannot
-  keep the approved endpoint bound to the actual socket. Use the regular
-  `openclaw` driver for Browserless, Browserbase, Notte, or other guarded
-  remote CDP providers. `existing-session`/Chrome MCP profiles with an explicit
-  `cdpUrl` or `--browserUrl`/`--wsEndpoint` MCP argument are rejected under the
-  default strict Browser policy because Chrome MCP cannot carry OpenClaw's
-  pinned DNS lookup or guarded discovery result across its subprocess boundary.
-  They remain supported only when private-network Browser access is explicitly
-  trusted. Otherwise, omit the explicit endpoint and attach Chrome MCP to a
-  host-local Chrome profile, or switch the profile to the regular driver for
-  guarded CDP.
-- Redirecting CDP discovery to a different authority remains unsupported unless
-  the active policy explicitly allows that authority change. Revalidating a
-  returned hostname is not enough; the WebSocket transport must use the endpoint
-  that passed policy validation.
-- Gateway/provider `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, and `NO_PROXY` environment variables do not automatically proxy the OpenClaw-managed browser. Managed Chrome launches direct by default so provider proxy settings do not weaken browser SSRF checks.
-- OpenClaw-managed local CDP readiness checks and DevTools WebSocket connections bypass the managed network proxy for the exact launched loopback endpoint, so `openclaw browser start` still works when an operator proxy blocks loopback egress.
-- To proxy the managed browser itself, pass explicit Chrome proxy flags through `browser.extraArgs`, such as `--proxy-server=...` or `--proxy-pac-url=...`. Strict SSRF mode blocks explicit browser proxy routing unless private-network browser access is intentionally enabled.
-- When `browser.ssrfPolicy` is absent, unrestricted same-host agents may open any loopback port in OpenClaw-owned local Chrome. Any explicit policy, including `{}`, disables this automatic exception. See [Local preview access](/tools/browser/security#local-preview-access).
-- `browser.ssrfPolicy.dangerouslyAllowPrivateNetwork` is off by default; enable only when private-network browser access is intentionally trusted.
-- `browser.ssrfPolicy.allowedHostnames` grants exact hosts while the rest of the private network remains blocked.
-- `browser.ssrfPolicy.allowRfc2544BenchmarkRange` and `browser.ssrfPolicy.allowIpv6UniqueLocalRange` narrowly allow trusted fake-IP proxy ranges.
+- URLs must use an IP address unless the hostname is in `allowedHostnames`.
+- Frames on hostnames that are not listed are denied too.
+- `existing-session` profiles refuse `http(s)` navigation and new tabs. Use the
+  managed browser with driver `openclaw`.
+- `cdpUrl` endpoints are checked as well.
 
-</Accordion>
+**What a block looks like.** A navigation that a page script requested is
+cancelled and the tab keeps its page. A denied address you type, reload, or go back
+to shows the browser's blocked page (`ERR_BLOCKED_BY_CLIENT`). A page-wide snapshot
+fails with a navigation-policy error if one of its frames is denied.
 
-<Accordion title="Profile behavior">
+<Warning>
+The policy is not a network firewall. It checks page and frame navigations. It does
+not cover `fetch`/XHR and other subresources, Service Worker traffic, a popup's
+first request, prefetches in browsers that OpenClaw did not launch, or tabs that
+OpenClaw has not navigated or acted on. In the default mode, Chrome MCP and raw CDP
+connections do not inspect intermediate redirects, so a public URL can reach a
+private destination before the result is rejected. For complete egress isolation,
+use a policy-enforcing proxy or isolate the host.
+</Warning>
 
-- `attachOnly: true` means never launch a local browser; only attach if one is already running.
-- Local managed profiles are headless by default. Set `headless: false` for a visible window; existing explicit headed settings are preserved. `headless` can be set globally or per local managed profile. Per-profile values override `browser.headless`, so one locally launched profile can stay headless while another remains visible.
-- `POST /start?headless=true` and `openclaw browser start --headless` request a
-  one-shot headless launch for local managed profiles without rewriting
-  `browser.headless` or profile config. Existing-session, attach-only, and
-  remote CDP profiles reject the override because OpenClaw does not launch those
-  browser processes.
-- Local managed profiles default to headless on every platform, including hosts
-  with a desktop session. Existing-session, extension, remote, and attach-only
-  browser processes keep their externally selected mode. Use the unambiguous browser-level form
-  `openclaw browser --json status`; trailing `openclaw browser status --json`
-  also works because `status` does not define its own `--json`. The command reports
-  `headlessSource` as `env`, `profile`, `config`,
-  `request`, or `default`.
-- Fresh headless profiles are seeded before one browser launch; they do not run
-  a temporary browser solely to create preference files. Existing profile preferences
-  and cookie encryption settings are preserved.
-- When no installed Chromium-family browser is found, OpenClaw searches the
-  Playwright cache for full Chromium. Automatic discovery never switches to
-  headless shell, even if the full browser is removed. Discovery does not load
-  Playwright or download browsers.
-  On Linux and macOS, opt in to headless shell by setting a separate managed
-  profile's `executablePath` to the shell binary and keeping that profile headless.
-  Do not reuse a full Chromium profile: switching distributions can discard its
-  localStorage. Windows managed profiles require full Chromium.
-  The shell is a Chromium engine with its own third-party license obligations,
-  not an MIT-only binary.
-- Headless shell does not create Chromium's profile lock. On Linux and macOS,
-  cross-runtime stop and reset verify the live process, CDP listener, and exact
-  profile directory; reset preserves data if a shell still uses it on another
-  port or ownership cannot be proved. Launch and reset share a cross-runtime
-  profile lock. Managed shell launch and cross-runtime cleanup are unsupported
-  on Windows and fail closed; use full Chromium or attach to an externally
-  managed browser instead.
-- `OPENCLAW_BROWSER_HEADLESS=1` forces local managed launches headless for the
-  current process. `OPENCLAW_BROWSER_HEADLESS=0` forces headed mode for ordinary
-  starts and returns an actionable error on Linux hosts without a display server;
-  an explicit `start --headless` request still wins for that one launch.
-- The browser-control route and programmatic client keep the no-display error's
-  human-readable `error` and expose the stable reason
-  `no_display_for_headed_profile`. Its `details` contain only `profile`,
-  `requestedHeadless`, `headlessSource`, and `displayPresent`, so API clients can
-  choose the correct remediation without matching message text.
-- For a running local managed profile, status and doctor query Chrome's
-  browser-level CDP endpoint for renderer, backend, device/driver, feature
-  status, driver workarounds, and accelerated video capabilities. The result is
-  cached for that browser process and exposed in full by
-  `openclaw browser --json status`. A passive status call does not launch Chrome.
-  Existing-session, extension, remote CDP, and sandbox browsers remain separate
-  and are not inspected through this managed-host path.
-- Headless managed Chrome still uses the conservative `--disable-gpu` default.
-  The diagnostics do not enable acceleration, add a global acceleration setting,
-  or grant sandbox browser device access.
-- Headless Chromium cannot show Chrome's passkey dialog, so OpenClaw answers
-  passkey requests in headless browsers as dismissed and the page stays usable.
-  See [Passkeys in headless browsers](/tools/browser-login#passkeys-in-headless-browsers).
-- `executablePath` can be set globally or per local managed profile. Per-profile values override `browser.executablePath`, so different managed profiles can launch different Chromium-based browsers. Both forms accept `~` for your OS home directory.
-- Default profile is `openclaw` (managed standalone). Use `defaultProfile: "user"` to opt into the signed-in user browser.
-- Auto-detect order: system default browser if Chromium-based; otherwise Chrome, Brave, Edge, Chromium, Chrome Canary.
-- `driver: "existing-session"` uses Chrome DevTools MCP instead of raw CDP. It can attach through Chrome MCP auto-connect, or through `cdpUrl` when you already have a DevTools endpoint for the running browser.
-- `driver: "extension"` drives your signed-in Chrome through the [OpenClaw Chrome extension](/tools/chrome-extension). The relay owns its loopback endpoint, so these profiles do not accept `cdpUrl`. This is the only signed-in-browser mode that works with nobody at the computer.
-- Set `browser.profiles.<name>.userDataDir` when an existing-session profile should attach to a non-default Chromium user profile (Brave, Edge, etc.). This path also accepts `~` for your OS home directory.
+**Remote endpoints.** Use the regular `openclaw` driver for Browserless,
+Browserbase, Notte, and other remote CDP providers. `existing-session` profiles
+with an explicit `cdpUrl`, `--browserUrl`, or `--wsEndpoint` are rejected unless
+private-network browser access is allowed. CDP discovery that redirects to a
+different host is rejected unless the policy allows it.
 
-</Accordion>
+**Proxies.** The managed browser connects directly and ignores `HTTP_PROXY`,
+`HTTPS_PROXY`, `ALL_PROXY`, and `NO_PROXY`. To proxy it, pass Chrome flags such as
+`--proxy-server=...` or `--proxy-pac-url=...` in `browser.extraArgs`. These flags
+are blocked unless private-network browser access is allowed.
 
-</AccordionGroup>
+### Profile behavior
 
-## Use Brave or another Chromium-based browser
+Browser and default profile:
 
-If your **system default** browser is Chromium-based (Chrome/Brave/Edge/etc),
-OpenClaw uses it automatically. Set `browser.executablePath` to override
-auto-detection. Top-level and per-profile `executablePath` values accept `~`
-for your OS home directory:
+- `defaultProfile` is `openclaw`, the managed browser. Set `"user"` to use your
+  signed-in browser.
+- `executablePath` can be global or per managed profile. The per-profile value wins.
+  Paths accept `~`.
+- Auto-detection uses the system default browser if it is Chromium-based. Otherwise
+  it tries Chrome, Brave, Edge, Chromium, then Chrome Canary, and last full Chromium
+  in the Playwright cache. It never downloads a browser. See
+  [Chromium browsers](/tools/browser/chromium-browsers).
+- `noSandbox` (default `false`) adds `--no-sandbox`, which some Linux setups need.
+- `extraArgs` adds launch flags to managed browsers.
 
-```bash
-openclaw config set browser.executablePath "/usr/bin/google-chrome"
-openclaw config set browser.profiles.work '{"cdpPort":18801,"executablePath":"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"}' --strict-json --merge
-```
+Drivers:
 
-Or set it in config, per platform:
+- `driver: "existing-session"` attaches through Chrome DevTools MCP, with
+  auto-connect or `cdpUrl`. Set `userDataDir` for a non-default Chromium profile such
+  as Brave or Edge. See [Existing session](/tools/browser/existing-session).
+- `driver: "extension"` drives your signed-in Chrome through the
+  [Chrome extension](/tools/chrome-extension). It is the only signed-in mode that
+  works with nobody at the computer.
+- `attachOnly: true` never launches a browser. If the endpoint accepts connections
+  but is still starting, the first operation waits up to about 30 seconds. A refused
+  connection fails at once.
 
-<Tabs>
-  <Tab title="macOS">
-```json5
-{
-  browser: {
-    executablePath: "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
-  },
-}
-```
-  </Tab>
-  <Tab title="Windows">
-```json5
-{
-  browser: {
-    executablePath: "C:\\Program Files\\BraveSoftware\\Brave-Browser\\Application\\brave.exe",
-  },
-}
-```
-  </Tab>
-  <Tab title="Linux">
-```json5
-{
-  browser: {
-    executablePath: "/usr/bin/brave-browser",
-  },
-}
-```
-  </Tab>
-</Tabs>
+Headless mode:
 
-Per-profile `executablePath` only affects local managed profiles that OpenClaw
-launches. `existing-session` profiles attach to an already-running browser
-instead, and remote CDP profiles use the browser behind `cdpUrl`.
+- Managed profiles are headless by default on every platform. Set `headless: false`
+  globally or per profile for a visible window. The per-profile value wins.
+- `OPENCLAW_BROWSER_HEADLESS=1` forces headless for the current process, and `0`
+  forces a visible window.
+- `openclaw browser start --headless` or `POST /start?headless=true` applies to one
+  launch and overrides the environment variable. Existing-session, attach-only, and
+  remote profiles reject it.
+- A visible window on a Linux host without a display fails with reason
+  `no_display_for_headed_profile`. The error's `details` contain `profile`,
+  `requestedHeadless`, `headlessSource`, and `displayPresent`.
+- `openclaw browser --json status` reports `headlessSource` as `env`, `profile`,
+  `config`, `request`, or `default`. For a running managed browser it also shows
+  graphics details.
+- Headless managed Chrome runs with `--disable-gpu`.
+- Headless browsers cannot show a passkey dialog. See
+  [Passkeys in headless browsers](/tools/browser/profiles#passkeys-in-headless-browsers).
+
+Headless shell:
+
+- OpenClaw never selects Chromium's headless shell automatically. On Linux and
+  macOS, set `executablePath` to the shell binary in a separate profile and keep that
+  profile headless. Windows managed profiles require full Chromium.
+- Do not reuse a full Chromium profile with headless shell: switching can discard its
+  localStorage.
+- Headless shell has its own third-party license obligations.
+
+## Related
+
+- [Chromium browsers](/tools/browser/chromium-browsers)
+- [Browser profiles](/tools/browser/profiles)
+- [Browser troubleshooting](/tools/browser/troubleshooting)

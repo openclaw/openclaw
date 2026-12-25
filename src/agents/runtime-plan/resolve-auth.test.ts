@@ -19,13 +19,12 @@ import {
   subscriptionRoute,
   token,
 } from "./auth-fixtures.test-support.js";
-import type { PreparedAgentRuntimeAuthAttempt } from "./prepare-auth.js";
 import {
   resolvePreparedRuntimeAuthAttempts,
   resolvePreparedRuntimeModelAuth,
   scopeAuthProfileStoreToPreparedPlan,
 } from "./resolve-auth.js";
-import type { AgentRuntimeAuthPlan } from "./types.js";
+import type { PreparedAgentRuntimeAuthAttempt, AgentRuntimeAuthPlan } from "./types.js";
 
 vi.mock("../model-auth-env-vars.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../model-auth-env-vars.js")>()),
@@ -364,6 +363,23 @@ describe("resolvePreparedRuntimeModelAuth", () => {
     ).rejects.toThrow("temporarily unavailable");
     expect(materializeModel).toHaveBeenCalledOnce();
     expect(resolveAuth).not.toHaveBeenCalled();
+  });
+
+  it("refuses a cooling profile tier with its stored billing reason", async () => {
+    const store = authStore({ [firstId]: apiKey("first-key") });
+    setProfileCooldown(store, firstId, { cooldownReason: "billing" });
+
+    await expect(
+      resolveAttempts({
+        attempts: profileThenDirect(makeProfilePlan(firstId)),
+        store,
+        resolveAuth: vi.fn(async () => ({ plan: authProvider, auth: "unused" })),
+      }),
+    ).rejects.toMatchObject({
+      reason: "billing",
+      code: "auth_profile_cooldown",
+      profileId: firstId,
+    });
   });
 
   it.each(["secret-ref", "oauth-refresh"] as const)(

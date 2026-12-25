@@ -1,15 +1,17 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import * as reconciliation from "../../config/sessions/session-transcript-reconcile.js";
-import { useReconcileWorkerObserver } from "../../config/sessions/session-transcript-reconcile.test-support.js";
-import type { SessionTranscriptReconcileWorkerMessage } from "../../config/sessions/session-transcript-reconcile.worker.js";
+import {
+  holdReconcileAck,
+  useReconcileWorkerObserver,
+} from "../../config/sessions/session-transcript-reconcile.test-support.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-import { removeTrailingMidTurnPrecheckAssistantError } from "../embedded-agent-runner/run/attempt-transcript-helpers.js";
-import { truncateOversizedToolResultsInSessionManager } from "../embedded-agent-runner/tool-result-truncation.js";
+import { normalizeCompactionRecoveryTranscriptTail } from "../embedded-agent-runner/run/attempt-transcript-helpers.js";
+import { truncateOversizedToolResultsInSessionManager } from "../embedded-agent-runner/tool-result-transcript-truncation.test-support.js";
 import {
   captureCompletedTurnMessageAnchor,
   completedTurnMessageAnchor,
@@ -65,7 +67,6 @@ it.each([false, true])(
           timestamp: 2,
         });
       }
-      // Legacy sessions can retain the synthetic error that new guarded writes omit.
       await sessionManager.appendMessageAsync(
         makeAgentAssistantMessage({
           content: [],
@@ -73,30 +74,8 @@ it.each([false, true])(
           errorMessage: "Context overflow: prompt too large for the model (mid-turn precheck).",
         }),
       );
-      const held = createDeferred();
-      let releaseAcknowledgement: (() => void) | undefined;
-      let released = false;
-      observer.onTask = ({ input, port, observeMessage }) => {
-        if (input.mode !== "disk" || input.path !== admission.storePath) {
-          return;
-        }
-        const postMessage = port.postMessage.bind(port);
-        let startingTarget = false;
-        observeMessage((message: SessionTranscriptReconcileWorkerMessage) => {
-          startingTarget =
-            message.type === "plan-start" && message.plan.sessionId === target.sessionId;
-        });
-        port.postMessage = (message: unknown, transferList) => {
-          const options = Array.isArray(transferList) ? { transfer: transferList } : transferList;
-          if (startingTarget && !released) {
-            startingTarget = false;
-            releaseAcknowledgement = () => postMessage(message, options);
-            held.resolve();
-            return;
-          }
-          postMessage(message, options);
-        };
-      };
+      const held = holdReconcileAck(observer, "plan-start", target.sessionId, admission.storePath);
+      let releaseAcknowledgement: (() => void) | undefined = held.release;
       let outcome: ReturnType<typeof finalizeTurn> | undefined;
       try {
         const result = await truncateOversizedToolResultsInSessionManager({
@@ -108,24 +87,18 @@ it.each([false, true])(
         const activeSession = {
           agent: { state: { messages: sessionManager.buildSessionContext().messages } },
         };
-        await removeTrailingMidTurnPrecheckAssistantError({ activeSession, sessionManager });
+        await normalizeCompactionRecoveryTranscriptTail({ activeSession, sessionManager });
         const joined = reconciliation.waitForSessionTranscriptIndexReconcile({
           agentId: target.agentId,
           path: admission.storePath,
         });
-        await Promise.race([
-          held.promise,
-          joined.then(() => {
-            throw new Error("expected a deferred projection rebuild");
-          }),
-        ]);
+        await awaitGateBeforeSettlement(held.paused, joined, "projection rebuilt early");
         const terminalEntryId = sessionManager.getLeafId();
         assert(terminalEntryId, "recovery must retain a terminal entry");
         const record = vi.fn();
         const controller = new AbortController();
         const waiting = createDeferred();
         const wait = reconciliation.waitForSessionTranscriptProjection;
-        // Observe the real barrier without replacing its worker or readiness checks.
         vi.spyOn(reconciliation, "waitForSessionTranscriptProjection").mockImplementation(
           (...args) => {
             const pending = wait(...args);
@@ -149,20 +122,13 @@ it.each([false, true])(
             record,
           },
         });
-        const phase = await Promise.race([
-          waiting.promise.then(() => "waiting"),
-          outcome.then(() => "finished"),
-        ]);
+        await awaitGateBeforeSettlement(waiting.promise, outcome, "finalization bypassed recovery");
         expect(record).not.toHaveBeenCalled();
-        expect(phase, "finalization must not finish without its recovered terminal anchor").toBe(
-          "waiting",
-        );
         if (cancel) {
           controller.abort(new Error("cancelled recovery"));
           await expect(outcome).rejects.toMatchObject({ name: "AbortError" });
           expect(record).not.toHaveBeenCalled();
         } else {
-          released = true;
           releaseAcknowledgement?.();
           releaseAcknowledgement = undefined;
           await outcome;
@@ -176,7 +142,6 @@ it.each([false, true])(
           );
         }
       } finally {
-        released = true;
         releaseAcknowledgement?.();
         await outcome?.catch(() => {});
         await reconciliation.waitForSessionTranscriptIndexReconcile({

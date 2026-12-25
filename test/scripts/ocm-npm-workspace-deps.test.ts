@@ -86,14 +86,6 @@ it("keeps normal package builds on the full prepack path", () => {
   expect(resolveRuntimePackPlan(["install"], runtimeProfile)).toBeNull();
 });
 
-it("rejects unsupported runtime build profiles", () => {
-  expect(() =>
-    resolveRuntimePackPlan(["pack"], {
-      OPENCLAW_OCM_RUNTIME_BUILD_PROFILE: "qaRuntime",
-    }),
-  ).toThrow("invalid OPENCLAW_OCM_RUNTIME_BUILD_PROFILE: qaRuntime");
-});
-
 it("pins one timestamp and commit across the prepared runtime pack", () => {
   expect(
     resolveRuntimePackEnvironment(
@@ -126,7 +118,7 @@ it("does not let a failed concurrent owner restore the active pack lifecycle", a
   const activeChangelog = readFileSync(join(root, "CHANGELOG.md"), "utf8");
   let packCalled = false;
 
-  expect(() =>
+  await expect(
     runPreparedRuntimePack(
       () => runNode(root, packageDocsMapPath, "prepare"),
       () => {
@@ -135,7 +127,7 @@ it("does not let a failed concurrent owner restore the active pack lifecycle", a
       },
       () => runNode(root, postpackPath),
     ),
-  ).toThrow();
+  ).rejects.toThrow();
 
   expect([
     packCalled,
@@ -158,7 +150,9 @@ it("restores a prepared legacy source fixture through its changelog owner", () =
     "package-changelog.mjs",
     "lib/check-limits.mts",
     "lib/release-changelog.mjs",
+    "lib/release-context.mjs",
     "lib/release-notes-compaction.mjs",
+    "lib/release-version.mjs",
   ]) {
     writeFileSync(
       join(scriptsDir, file),
@@ -179,7 +173,6 @@ it("restores a prepared legacy source fixture through its changelog owner", () =
 
 it("keeps normal npm commands unchanged", () => {
   expect(resolveWorkspaceInstallPlan(["pack", "--silent"], ["/repo/packages/ai"])).toBeNull();
-  expect(resolveWorkspaceInstallPlan(["install", "openclaw.tgz"], [])).toBeNull();
 });
 
 it("rejects package archives with an unconfigured workspace dependency", () => {

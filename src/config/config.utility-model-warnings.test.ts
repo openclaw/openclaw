@@ -1,4 +1,4 @@
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { testing as cliBackendsTesting } from "../agents/cli-backends.test-support.js";
 import type { CliBackendPlugin } from "../plugins/cli-backend.types.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
@@ -188,3 +188,78 @@ it("respects a mapped runtime pin on a standalone CLI provider", () => {
   );
   expect(result.warnings).toEqual([]);
 });
+
+it("resolves each utility backend once per validation and refreshes misses on the next config", () => {
+  const config = withDefaults(
+    { utilityModel: { primary: "fixture-cli/small", fallbacks: ["local/capable"] } },
+    { first: {}, second: {}, third: {} },
+  );
+  const roster = { agents: { ...config.agents, ownership: "explicit" as const } };
+  const lookup = vi.fn();
+  let available = false;
+  cliBackendsTesting.setDepsForTest({
+    resolveRuntimeCliBackends: () => [],
+    resolvePluginSetupCliBackend: ({ backend }) => {
+      lookup(backend);
+      return available && backend === "fixture-cli"
+        ? { pluginId: "fixture", backend: unsupportedBackend }
+        : undefined;
+    },
+  });
+  for (const enabled of [false, true, false]) {
+    available = enabled;
+    lookup.mockClear();
+    const result = validateConfigObjectRawWithPlugins(structuredClone(roster), {
+      pluginMetadataSnapshot: createPluginMetadataSnapshotFixture(),
+    });
+    if (!result.ok) {
+      throw new Error(JSON.stringify(result.issues));
+    }
+    expect(result.warnings).toEqual(enabled ? [warning("fixture-cli/small")] : []);
+    expect(lookup.mock.calls.map(([id]) => id)).toEqual(["fixture-cli", "local"]);
+  }
+});
+
+it.each([
+  { shape: "explicit", defaults: { model: "local/primary", utilityModel: "local/small" } },
+  { shape: "automatic", defaults: { model: "local/primary" } },
+  { shape: "aliased automatic", defaults: { model: "local/primary" }, aliased: true },
+])(
+  "warns when a role allows no $shape utility model for an agent it can use",
+  ({ defaults, aliased }) => {
+    const role = (allow: string[]) => ({
+      agents: "*" as const,
+      scopes: ["operator.read" as const, "operator.write" as const],
+      sessions: { others: "none" as const },
+      modelPolicy: { allow },
+    });
+    const small = aliased ? "local/canonical" : "local/small";
+    const result = validate(
+      {
+        agents: { defaults },
+        gateway: {
+          roles: {
+            default: "guest",
+            definitions: { guest: role(["local/primary"]), member: role([small]) },
+          },
+        },
+      },
+      [],
+      metadata({
+        id: "local",
+        modelCatalog: {
+          providers: { local: { defaultUtilityModel: "small", models: [{ id: "small" }] } },
+        },
+        ...(aliased
+          ? { modelIdNormalization: { providers: { local: { aliases: { small: "canonical" } } } } }
+          : {}),
+      }),
+    );
+    expect(result.warnings).toEqual([
+      {
+        path: "gateway.roles.definitions.guest.modelPolicy",
+        message: expect.stringContaining('Role "guest" allows no utility model for agent "main"'),
+      },
+    ]);
+  },
+);

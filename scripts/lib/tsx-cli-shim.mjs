@@ -1,11 +1,13 @@
-// Bootstraps documented JavaScript entrypoints before the TypeScript loader is active.
-import { spawn } from "node:child_process";
+import childProcess from "node:child_process";
 import { existsSync } from "node:fs";
-import { createRequire } from "node:module";
 import { constants as osConstants } from "node:os";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { ensureRepoNodeModulesLink } from "./local-check-runtime.mts";
+import { fileURLToPath } from "node:url";
+import {
+  ensureRepoNodeModulesLink,
+  resolveConfiguredModulesDir,
+  resolveTsxImport,
+} from "./local-check-runtime.mts";
 import { hasManagedCleanupParent } from "./managed-cleanup-handoff.mts";
 
 const FORWARDED_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"];
@@ -18,51 +20,12 @@ const FORWARDED_COMPILER_FLAGS = new Set([
 ]);
 const SHIM_CHECKOUT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 
-// Forward compiler policy without replaying parent loaders, evals, or debuggers.
 export function resolveForwardedNodeCompilerArgs(execArgv = process.execArgv) {
   return execArgv.filter((arg) => FORWARDED_COMPILER_FLAGS.has(arg));
 }
 
-export function resolveConfiguredModulesDir(checkoutRoot) {
-  const modulesDir =
-    (process.env.PNPM_CONFIG_MODULES_DIR ?? process.env.pnpm_config_modules_dir) ||
-    process.env.npm_config_modules_dir;
-  return modulesDir ? path.resolve(checkoutRoot, modulesDir) : undefined;
-}
-
-export function resolveTsxImport(checkoutRoot) {
-  const localModulesDir = path.resolve(checkoutRoot, "node_modules");
-  const configuredModulesDir = resolveConfiguredModulesDir(checkoutRoot);
-  const candidates = configuredModulesDir
-    ? [configuredModulesDir, localModulesDir]
-    : [localModulesDir];
-  for (const selectedModulesDir of candidates) {
-    const tsxManifest = path.join(selectedModulesDir, "tsx", "package.json");
-    if (!existsSync(tsxManifest)) {
-      continue;
-    }
-    const require = createRequire(tsxManifest);
-    // Keep compiled ESM native: tsx's CJS hook rewrites its import-only
-    // dependency edges into require() calls with incompatible export conditions.
-    const importUrl = pathToFileURL(require.resolve("tsx/esm")).href;
-    if (selectedModulesDir === configuredModulesDir) {
-      ensureRepoNodeModulesLink(selectedModulesDir, { cwd: checkoutRoot });
-    }
-    return importUrl;
-  }
-  throw new Error(
-    `Repository dependencies are missing from ${localModulesDir}. Run pnpm install --frozen-lockfile in an independently owned checkout.`,
-  );
-}
-
 function configureToolingTsx() {
-  // tsx indexes the entire shared disk cache before expiration, coupling startup
-  // to other checkouts' cache size. This flag retains its in-process Map and
-  // reaches descendant tooling before their loaders initialize.
   process.env.TSX_DISABLE_CACHE = "1";
-  // Fixtures run this checkout's tooling from a cwd without a tsconfig, which
-  // disables tsx paths mapping for workspace imports. Pin this checkout's
-  // tsconfig only for that foreign cwd; explicit env and cwd tsconfigs win.
   const checkoutTsconfig = path.join(SHIM_CHECKOUT_ROOT, "tsconfig.json");
   if (
     process.env.TSX_TSCONFIG_PATH === undefined &&
@@ -107,7 +70,6 @@ function signalChild(child, signal, detached) {
 }
 
 async function runCliShimProcess(moduleUrl, options, nodeArgs, onReady) {
-  // Native entrypoints need the explicit dependency link without loading TSX.
   if (nodeArgs.length === 0) {
     const modulesDir = resolveConfiguredModulesDir(SHIM_CHECKOUT_ROOT);
     if (modulesDir) {
@@ -115,16 +77,17 @@ async function runCliShimProcess(moduleUrl, options, nodeArgs, onReady) {
     }
   }
   const nodeExecutable = options.executable ?? (process.versions.bun ? "node" : process.execPath);
-  // The inherited-stdio Vitest wrapper alone supplies an artifact owner here.
   const commandArgs = [
     ...nodeArgs,
     ...resolveForwardedNodeCompilerArgs(),
     ...(options.execArgv ?? []),
-    // This child entry belongs to the worker asset inventory, not this module's import graph.
     ...(options.workerRun
       ? [
           path.join(SHIM_CHECKOUT_ROOT, "scripts/lib/vitest-worker-bootstrap.mts"),
           options.workerRun.descriptor.directory,
+          ...(options.workerRun.descriptor.preset && options.workerRun.descriptor.preset !== "full"
+            ? [`--worker-preset=${options.workerRun.descriptor.preset}`]
+            : []),
         ]
       : []),
     fileURLToPath(new URL(options.implementation, moduleUrl)),
@@ -135,8 +98,6 @@ async function runCliShimProcess(moduleUrl, options, nodeArgs, onReady) {
     options.detached !== false &&
     hasManagedCleanupParent()
   ) {
-    // A managed parent hands cleanup to this responsive shim. Synchronous
-    // preparation stays in our child's group until its own owner is ready.
     const { runManagedCommand } = await import("./managed-child-process.mts");
     let childSignal;
     let interrupted = false;
@@ -192,8 +153,6 @@ async function runCliShimProcess(moduleUrl, options, nodeArgs, onReady) {
     const handler = () => {
       interrupted = true;
       signalChild(child, signal, detached);
-      // A lifecycle-owning implementation must finish killing its own child groups.
-      // A competing shim deadline can kill that owner and orphan those children.
       if (options.terminationOwner !== "implementation") {
         forceKillTimer ??= setTimeout(
           () => signalChild(child, "SIGKILL", detached),
@@ -208,7 +167,7 @@ async function runCliShimProcess(moduleUrl, options, nodeArgs, onReady) {
   process.on("exit", exitHandler);
 
   try {
-    child = spawn(nodeExecutable, commandArgs, {
+    child = childProcess.spawn(nodeExecutable, commandArgs, {
       cwd: process.cwd(),
       detached,
       env: process.env,
@@ -249,26 +208,9 @@ async function runCliShimInner(moduleUrl, options, nodeArgs) {
   if (!options.workerRun) {
     return runCliShimProcess(moduleUrl, options, nodeArgs);
   }
-  // The forwarding shim owns its child's artifact loan until managed cleanup joins.
-  const completion = Promise.withResolvers();
-  /** @type {Promise<unknown> | undefined} */
-  let borrower;
-  try {
-    const result = await runCliShimProcess(moduleUrl, options, nodeArgs, (child) => {
-      borrower = options.workerRun.borrow(child, completion.promise);
-    });
-    completion.resolve(process.exitCode ?? 0);
-    return result;
-  } catch (error) {
-    if (borrower) {
-      completion.reject(error);
-    }
-    throw error;
-  } finally {
-    if (borrower) {
-      await borrower;
-    }
-  }
+  return options.workerRun.withBorrower((onReady) =>
+    runCliShimProcess(moduleUrl, options, nodeArgs, onReady),
+  );
 }
 
 async function runCliShim(moduleUrl, options, nodeArgs) {
@@ -296,8 +238,6 @@ export async function runTsxCliShim(moduleUrl, options = {}) {
       });
       if (tooling.tsxImport) {
         configureToolingTsx();
-        // Install qualified resolution before TSX loads source imports. Keeping
-        // its absolute preload also preserves fork() without a workspace link.
         return runCliShim(moduleUrl, options, [...tooling.execArgv, "--import", tooling.tsxImport]);
       }
     } catch (error) {

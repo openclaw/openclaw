@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, globSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -25,6 +25,7 @@ import * as processExec from "../../process/exec.js";
 import { buildPersistedUserTurnMessage } from "../../sessions/user-turn-transcript.js";
 import { isPidAlive } from "../../shared/pid-alive.js";
 import { withEnvAsync } from "../../test-utils/env.js";
+import { observeMainThreadFs } from "../../test-utils/main-thread-fs-spies.test-support.js";
 import { createCommandResult } from "../../test-utils/npm-spec-install-test-helpers.js";
 import {
   withOpenClawTestState,
@@ -38,6 +39,33 @@ import { stageSandboxMedia } from "./stage-sandbox-media.js";
 const SCP_STDERR_TAIL_CHARS = 16_384;
 const REMOTE_PATH = "/synthetic/attachments/report with spaces.txt";
 const SUCCESS = createCommandResult();
+
+function sandboxConfig(state: OpenClawTestState): OpenClawConfig {
+  return {
+    agents: {
+      ownership: "explicit",
+      entries: { main: {} },
+      defaults: {
+        skipBootstrap: true,
+        sandbox: {
+          mode: "all",
+          scope: "agent",
+          workspaceRoot: state.path("sandbox"),
+          workspaceAccess: "none",
+        },
+      },
+    },
+  };
+}
+
+function expectScpCommand(run: ReturnType<typeof mockSuccessfulScp>, source: string) {
+  const [argv, options] = run.mock.calls[0]!;
+  const download = argv.at(-1)!;
+  expect([argv, options]).toEqual([
+    ["scp", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "--", source, download],
+    expect.objectContaining({ maxOutputBytes: { stdout: 1, stderr: SCP_STDERR_TAIL_CHARS * 4 } }),
+  ]);
+}
 
 function mockSuccessfulScp(body: string) {
   return vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (argv) => {
@@ -62,21 +90,7 @@ function remoteStageParams(state: OpenClawTestState, abortSignal?: AbortSignal) 
   return {
     ctx,
     sessionCtx,
-    cfg: {
-      agents: {
-        ownership: "explicit" as const,
-        entries: { main: {} },
-        defaults: {
-          skipBootstrap: true,
-          sandbox: {
-            mode: "all" as const,
-            scope: "agent" as const,
-            workspaceRoot: state.path("sandbox"),
-            workspaceAccess: "none" as const,
-          },
-        },
-      },
-    },
+    cfg: sandboxConfig(state),
     agentId: "main",
     sessionKey: "agent:main:scp-fixture",
     workspaceDir: state.workspaceDir,
@@ -87,10 +101,6 @@ function remoteStageParams(state: OpenClawTestState, abortSignal?: AbortSignal) 
 const INSTALLED_REMOTE_PATH = "/installed/attachments/report.txt";
 const INSTALLED_OWNER_PLUGIN_ID = "imessage";
 
-/**
- * Builds a staging request whose only channel media contract is an official
- * plugin installed outside the bundled tree.
- */
 async function installedOwnerStageParams(params: {
   state: OpenClawTestState;
   plugins?: OpenClawConfig["plugins"];
@@ -105,21 +115,9 @@ async function installedOwnerStageParams(params: {
       'module.exports.resolveRemoteInboundAttachmentRoots = () => ["/installed/attachments"];\n',
   );
   const cfg: OpenClawConfig = {
+    ...sandboxConfig(params.state),
     channels: { imessage: { enabled: true } },
     ...(params.plugins ? { plugins: params.plugins } : {}),
-    agents: {
-      ownership: "explicit",
-      entries: { main: {} },
-      defaults: {
-        skipBootstrap: true,
-        sandbox: {
-          mode: "all",
-          scope: "agent",
-          workspaceRoot: params.state.path("sandbox"),
-          workspaceAccess: "none",
-        },
-      },
-    },
   };
   const ctx: RuntimeMsgContext = {
     Body: "synthetic attachment",
@@ -144,10 +142,6 @@ async function installedOwnerStageParams(params: {
   };
 }
 
-/**
- * Runs a scenario against an empty bundled plugin tree so the installed owner is
- * the only place a channel media contract can come from.
- */
 async function withEmptyBundledPlugins(
   state: OpenClawTestState,
   run: () => Promise<void>,
@@ -164,7 +158,6 @@ async function withEmptyBundledPlugins(
   );
 }
 
-/** Publishes the installed official owner that the staging path reads from. */
 function publishInstalledOwnerSnapshot(cfg: OpenClawConfig, pluginDir: string): void {
   const snapshot = createPluginMetadataSnapshotFixture({
     plugins: [
@@ -225,25 +218,30 @@ describe("stageSandboxMedia SCP", () => {
           if (mode === "stopped-document-only") {
             release();
           }
-          vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (argv) => {
-            const target = argv.at(-1)!;
-            const source = argv.at(-2)!;
-            await fs.writeFile(
-              target,
-              source.endsWith(".png") ? image : source.endsWith(".mp4") ? video : "cached input",
-            );
-            return SUCCESS;
-          });
+          const runScp = vi
+            .spyOn(processExec, "runCommandWithTimeout")
+            .mockImplementation(async (argv) => {
+              const target = argv.at(-1)!;
+              const source = argv.at(-2)!;
+              await fs.writeFile(
+                target,
+                source.endsWith(".png") ? image : source.endsWith(".mp4") ? video : "cached input",
+              );
+              return SUCCESS;
+            });
           try {
             const result = await stageSandboxMedia(params);
+            expect(runScp).toHaveBeenCalledTimes(3);
+            expectScpCommand(runScp, `user@gateway-host:${REMOTE_PATH}`);
             const cached = result.staged.get(0)!;
+            const fact = params.ctx.media![0]!;
+            expect(fact).toMatchObject({ staged: true, contentType: "text/plain", url: cached });
             if (canTransfer) {
               expect(cached.startsWith(path.join(getMediaDir(), "remote-cache") + path.sep)).toBe(
                 true,
               );
               expect(await fs.readFile(cached, "utf8")).toBe("cached input");
             } else {
-              const fact = params.ctx.media![0]!;
               expect(fact.workspaceDir?.startsWith(state.path("sandbox"))).toBe(true);
               expect(await fs.readFile(path.join(fact.workspaceDir!, cached), "utf8")).toBe(
                 "cached input",
@@ -251,6 +249,11 @@ describe("stageSandboxMedia SCP", () => {
             }
             expect(params.ctx.media?.[0]?.path).toBe(cached);
             expect(params.sessionCtx.media).toEqual(params.ctx.media);
+            for (const [argv] of runScp.mock.calls) {
+              await expect(fs.stat(path.dirname(argv.at(-1)!))).rejects.toMatchObject({
+                code: "ENOENT",
+              });
+            }
             expect(existsSync(state.path("sandbox"))).toBe(!canTransfer);
             const root = params.ctx.media![0]!.workspaceDir!;
             const sandbox = canTransfer
@@ -294,157 +297,67 @@ describe("stageSandboxMedia SCP", () => {
     },
   );
 
-  it("stages bytes and both contexts through the strict bounded SCP command", async () => {
-    await withOpenClawTestState({ label: "scp-stage" }, async (state) => {
-      const params = remoteStageParams(state);
-      const runScp = mockSuccessfulScp("synthetic attachment bytes");
-
-      const result = await stageSandboxMedia(params);
-      const download = runScp.mock.calls.at(-1)![0].at(-1)!;
-
-      expect(runScp).toHaveBeenCalledExactlyOnceWith(
-        [
-          "scp",
-          "-o",
-          "BatchMode=yes",
-          "-o",
-          "StrictHostKeyChecking=yes",
-          "--",
-          `user@gateway-host:${REMOTE_PATH}`,
-          download,
-        ],
-        expect.objectContaining({
-          maxOutputBytes: { stdout: 1, stderr: SCP_STDERR_TAIL_CHARS * 4 },
-        }),
-      );
-      const fact = params.ctx.media?.[0];
-      expect(fact).toMatchObject({ staged: true, contentType: "text/plain" });
-      expect(fact?.path).toBe(result.staged.get(0));
-      expect(fact?.url).toBe(fact?.path);
-      expect(fact?.workspaceDir?.startsWith(state.path("sandbox"))).toBe(true);
-      expect(params.sessionCtx.media).toEqual(params.ctx.media);
-      expect(await fs.readFile(path.join(fact!.workspaceDir!, fact!.path!), "utf8")).toBe(
-        "synthetic attachment bytes",
-      );
-      await expect(fs.stat(path.dirname(download))).rejects.toMatchObject({ code: "ENOENT" });
-    });
-  });
-
-  it("stages a remote attachment whose roots resolve from a trusted installed channel plugin", async () => {
-    await withOpenClawTestState({ label: "scp-installed-owner" }, async (state) => {
-      const params = await installedOwnerStageParams({ state });
-      await withEmptyBundledPlugins(state, async () => {
-        publishInstalledOwnerSnapshot(params.cfg, params.pluginDir);
-        try {
-          const runScp = mockSuccessfulScp("installed channel bytes");
-
-          const result = await stageSandboxMedia(params);
-          const download = runScp.mock.calls.at(-1)![0].at(-1)!;
-
-          expect(runScp).toHaveBeenCalledExactlyOnceWith(
-            [
-              "scp",
-              "-o",
-              "BatchMode=yes",
-              "-o",
-              "StrictHostKeyChecking=yes",
-              "--",
-              `user@gateway-host:${INSTALLED_REMOTE_PATH}`,
-              download,
-            ],
-            expect.objectContaining({
-              maxOutputBytes: { stdout: 1, stderr: SCP_STDERR_TAIL_CHARS * 4 },
-            }),
-          );
-          expect(result.staged.size).toBe(1);
-          const fact = params.ctx.media?.[0];
-          expect(fact).toMatchObject({ staged: true, contentType: "text/plain" });
-          expect(await fs.readFile(path.join(fact!.workspaceDir!, fact!.path!), "utf8")).toBe(
-            "installed channel bytes",
-          );
-        } finally {
-          releaseInstalledOwnerSnapshot();
-        }
+  it.each([false, true])(
+    "blocks an installed owner before loading its artifact (warm: %s)",
+    async (warm) => {
+      await withOpenClawTestState({ label: "scp-installed-owner-policy" }, async (state) => {
+        await withEmptyBundledPlugins(state, async () => {
+          const runScp = warm
+            ? mockSuccessfulScp("first transfer")
+            : vi.spyOn(processExec, "runCommandWithTimeout").mockResolvedValue({
+                ...SUCCESS,
+                code: 1,
+                stderr: "unexpected transfer",
+              });
+          try {
+            if (warm) {
+              const enabled = await installedOwnerStageParams({ state });
+              publishInstalledOwnerSnapshot(enabled.cfg, enabled.pluginDir);
+              expect((await stageSandboxMedia(enabled)).staged.size).toBe(1);
+              expect(runScp).toHaveBeenCalledOnce();
+              expectScpCommand(runScp, `user@gateway-host:${INSTALLED_REMOTE_PATH}`);
+              const fact = enabled.ctx.media?.[0];
+              expect(fact).toMatchObject({ staged: true, contentType: "text/plain" });
+              expect(await fs.readFile(path.join(fact!.workspaceDir!, fact!.path!), "utf8")).toBe(
+                "first transfer",
+              );
+              releaseInstalledOwnerSnapshot();
+            }
+            const canary = state.path(
+              "installed-plugins",
+              INSTALLED_OWNER_PLUGIN_ID,
+              "artifact-executed-canary",
+            );
+            const denied = await installedOwnerStageParams({
+              state,
+              plugins: { deny: [INSTALLED_OWNER_PLUGIN_ID] },
+              artifactBody: [
+                `require("node:fs").writeFileSync(${JSON.stringify(canary)}, "executed");`,
+                'module.exports.resolveRemoteInboundAttachmentRoots = () => ["/installed/attachments"];',
+                "",
+              ].join("\n"),
+            });
+            publishInstalledOwnerSnapshot(denied.cfg, denied.pluginDir);
+            const log = vi.spyOn(globals, "logVerbose").mockImplementation(() => {});
+            expect((await stageSandboxMedia(denied)).staged.size).toBe(0);
+            expect(runScp).toHaveBeenCalledTimes(warm ? 1 : 0);
+            expect(existsSync(canary)).toBe(false);
+            expect(log).toHaveBeenCalledWith(
+              `Blocking remote media staging from disallowed attachment path: ${INSTALLED_REMOTE_PATH}`,
+            );
+            expect(denied.ctx.media?.[0]).not.toMatchObject({ staged: true });
+          } finally {
+            releaseInstalledOwnerSnapshot();
+          }
+        });
       });
-    });
-  });
-
-  it("skips a denied installed owner before its media contract executes", async () => {
-    await withOpenClawTestState({ label: "scp-installed-owner-denied" }, async (state) => {
-      const canary = path.join(
-        state.path("installed-plugins", INSTALLED_OWNER_PLUGIN_ID),
-        "artifact-executed-canary",
-      );
-      const params = await installedOwnerStageParams({
-        state,
-        plugins: { deny: [INSTALLED_OWNER_PLUGIN_ID] },
-        artifactBody: [
-          `require("node:fs").writeFileSync(${JSON.stringify(canary)}, "executed");`,
-          'module.exports.resolveRemoteInboundAttachmentRoots = () => ["/installed/attachments"];',
-          "",
-        ].join("\n"),
-      });
-      await withEmptyBundledPlugins(state, async () => {
-        publishInstalledOwnerSnapshot(params.cfg, params.pluginDir);
-        try {
-          const log = vi.spyOn(globals, "logVerbose").mockImplementation(() => {});
-          const runScp = vi
-            .spyOn(processExec, "runCommandWithTimeout")
-            .mockResolvedValue({ ...SUCCESS, code: 1, stderr: "unexpected transfer" });
-
-          const result = await stageSandboxMedia(params);
-
-          expect(result.staged.size).toBe(0);
-          expect(runScp).not.toHaveBeenCalled();
-          expect(existsSync(canary)).toBe(false);
-          expect(log).toHaveBeenCalledWith(
-            `Blocking remote media staging from disallowed attachment path: ${INSTALLED_REMOTE_PATH}`,
-          );
-          expect(params.ctx.media?.[0]).not.toMatchObject({ staged: true });
-        } finally {
-          releaseInstalledOwnerSnapshot();
-        }
-      });
-    });
-  });
-
-  it("stops staging after an earlier transfer once the installed owner is denied", async () => {
-    await withOpenClawTestState({ label: "scp-installed-owner-reload" }, async (state) => {
-      const enabled = await installedOwnerStageParams({ state });
-      await withEmptyBundledPlugins(state, async () => {
-        publishInstalledOwnerSnapshot(enabled.cfg, enabled.pluginDir);
-        try {
-          const runScp = mockSuccessfulScp("first transfer");
-
-          expect((await stageSandboxMedia(enabled)).staged.size).toBe(1);
-          expect(runScp).toHaveBeenCalledTimes(1);
-
-          releaseInstalledOwnerSnapshot();
-          const denied = await installedOwnerStageParams({
-            state,
-            plugins: { deny: [INSTALLED_OWNER_PLUGIN_ID] },
-          });
-          publishInstalledOwnerSnapshot(denied.cfg, denied.pluginDir);
-          const log = vi.spyOn(globals, "logVerbose").mockImplementation(() => {});
-
-          expect((await stageSandboxMedia(denied)).staged.size).toBe(0);
-          expect(runScp).toHaveBeenCalledTimes(1);
-          expect(log).toHaveBeenCalledWith(
-            `Blocking remote media staging from disallowed attachment path: ${INSTALLED_REMOTE_PATH}`,
-          );
-          expect(denied.ctx.media?.[0]).not.toMatchObject({ staged: true });
-        } finally {
-          releaseInstalledOwnerSnapshot();
-        }
-      });
-    });
-  });
+    },
+  );
 
   it("logs a bounded UTF-16-safe diagnostic without publishing failed media", async () => {
     await withOpenClawTestState({ label: "scp-stderr" }, async (state) => {
       const params = remoteStageParams(state);
       const before = structuredClone([params.ctx, params.sessionCtx]);
-      // The retained window starts on the emoji's low surrogate.
       const stderr = "n".repeat(99) + "🤖" + "n".repeat(SCP_STDERR_TAIL_CHARS - 5) + "fail";
       const runScp = vi
         .spyOn(processExec, "runCommandWithTimeout")
@@ -517,6 +430,50 @@ describe("stageSandboxMedia SCP", () => {
     },
   );
 
+  it.each([".gitignore", "input-note.txt"])(
+    "cleans up only unfinished host staging when stopped after writing %s",
+    async (stopAfter) => {
+      await withOpenClawTestState({ label: "host-copy-cancel" }, async (state) => {
+        const source = await state.writeText("media/inbound/note.txt", "keep this");
+        const ctx: RuntimeMsgContext = { media: [{ path: source }] };
+        const controller = new AbortController();
+        const reason = new Error("stop during first upload");
+        const cwd = getMediaDir();
+        const before = await fs.readdir(cwd);
+        const pattern = "turn-input-*/media/inbound/openclaw-staged-*/";
+        let checkingFixture = false;
+        using observer = observeMainThreadFs(() => !checkingFixture);
+        await expect(
+          stageSandboxMedia({
+            ctx,
+            sessionCtx: structuredClone(ctx),
+            cfg: {},
+            sessionKey: "agent:main:host-stop",
+            workspaceDir: state.workspaceDir,
+            abortSignal: controller.signal,
+            assertCurrent() {
+              checkingFixture = true;
+              const visible = globSync(pattern + stopAfter, { cwd }).length;
+              checkingFixture = false;
+              if (visible) {
+                controller.abort(reason);
+              }
+            },
+          }),
+        ).rejects.toBe(reason);
+        expect(observer.calls()).toEqual({});
+        expect(ctx.media).toEqual([{ path: source }]);
+        if (stopAfter === ".gitignore") {
+          expect(await fs.readdir(cwd)).toEqual(before);
+        } else {
+          const [copy] = globSync(pattern + stopAfter, { cwd });
+          expect(await fs.readFile(path.join(cwd, copy!), "utf8")).toBe("keep this");
+          expect(globSync(pattern + ".gitignore", { cwd })).toHaveLength(1);
+        }
+      });
+    },
+  );
+
   it("retains cancellation when the final source is skipped by path policy", async () => {
     await withOpenClawTestState({ label: "stage-skipped-source-cancel" }, async (state) => {
       const sourcePath = await state.writeText("outside/blocked.txt", "must not be staged");
@@ -537,6 +494,7 @@ describe("stageSandboxMedia SCP", () => {
         });
       const log = vi.spyOn(globals, "logVerbose").mockImplementation(() => {});
 
+      using observer = observeMainThreadFs();
       await expect
         .soft(
           stageSandboxMedia({
@@ -550,6 +508,7 @@ describe("stageSandboxMedia SCP", () => {
         )
         .rejects.toBe(reason);
 
+      expect(observer.calls()).toEqual({});
       expect(resolver).toHaveBeenCalledWith(sourcePath);
       expect(log).toHaveBeenCalledWith(
         `Blocking attempt to stage media from outside media directory: ${sourcePath}`,
@@ -648,15 +607,12 @@ describe("stageSandboxMedia SCP", () => {
       );
 
       expect(resolver).toHaveBeenCalledWith(alias);
-      // Disk staging may already be complete; cancellation forbids publishing its facts.
-      const stagedFiles = (await listDirectoryTreeStrict(state.workspaceDir)).map(
+      const stagedFiles = (await listDirectoryTreeStrict(getMediaDir())).map(
         (walkEntry) => walkEntry.relativePath,
       );
       const copied = stagedFiles.find((file) => file.endsWith("input-alias-source.txt"));
       expect(copied).toBeDefined();
-      expect(await fs.readFile(path.join(state.workspaceDir, copied!), "utf8")).toBe(
-        "local attachment",
-      );
+      expect(await fs.readFile(path.join(getMediaDir(), copied!), "utf8")).toBe("local attachment");
       if (followingPath) {
         expect(stagedFiles.some((file) => file.endsWith("input-after-cancel.txt"))).toBe(false);
       }
@@ -740,7 +696,6 @@ describe("stageSandboxMedia SCP", () => {
             let exitedBeforeCleanup: boolean[] = [];
             let temporaryDirectoryRemoved = false;
             try {
-              // Readiness follows the descendant's signal handlers, not a wall-clock startup budget.
               expect(
                 await Promise.race([
                   ready.promise,
@@ -760,7 +715,6 @@ describe("stageSandboxMedia SCP", () => {
               exitedBeforeCleanup = [parentPid, descendantPid].map((pid) => !isPidAlive(pid));
             } finally {
               signal.removeEventListener("abort", onTestAbort);
-              // Stop any late attempt, then drain the owner before removing its fixture.
               await fs.writeFile(cleanupPath, "cleanup");
               for (const [index, result] of spawn.mock.results.entries()) {
                 if (spawn.mock.calls[index]?.[0][0] === "scp" && result.type === "return") {

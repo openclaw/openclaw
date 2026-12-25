@@ -14,6 +14,7 @@ import type {
   GroupPolicy,
 } from "openclaw/plugin-sdk/config-contracts";
 import { createDedupeCache } from "openclaw/plugin-sdk/dedupe-runtime";
+import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
 import { logVerbose, getChildLogger } from "openclaw/plugin-sdk/runtime-env";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import {
@@ -24,9 +25,14 @@ import { normalizeStringEntriesLower } from "openclaw/plugin-sdk/string-normaliz
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { formatSlackError } from "../errors.js";
 import { buildSlackChannelIdCandidates } from "../group-policy.js";
+import { getOptionalSlackRuntime } from "../runtime.js";
 import { renameSlackSession, setSlackSessionStatus } from "../session-status.js";
 import type { SlackMessageEvent } from "../types.js";
-import { createSlackAgentViewState } from "./agent-view-state.js";
+import {
+  readCachedSlackUserProfile,
+  resetSlackUserProfileCache,
+  resolveSlackUserProfile,
+} from "../user-profiles.js";
 import { normalizeSlackSlug } from "./allow-list.js";
 import { createSlackAssistantThreadContextStore } from "./assistant-thread-context.js";
 import { resolveSlackChannelConfig, type SlackChannelConfigEntries } from "./channel-config.js";
@@ -50,6 +56,20 @@ import { createSlackSystemEventRouteResolver } from "./system-event-session.js";
 export { buildSlackAssistantThreadMetadata } from "./assistant-thread-context.js";
 export type { SlackAssistantThreadContext } from "./assistant-thread-context.js";
 export { normalizeSlackChannelType, resolveSlackChatType } from "./channel-type.js";
+
+const SLACK_AGENT_VIEW_STATE_NAMESPACE = "agent-view-workspaces";
+const SLACK_AGENT_VIEW_THREAD_STATE_NAMESPACE = "agent-view-threads";
+const SLACK_AGENT_VIEW_STATE_MAX_ENTRIES = 4096;
+const SLACK_AGENT_VIEW_THREAD_STATE_MAX_ENTRIES = 4096;
+const SLACK_MANAGED_THREAD_CACHE_MAX_ENTRIES = 4096;
+type StoredSlackAgentViewState = {
+  experience: "agent";
+  observedAt: number;
+};
+type StoredSlackManagedThreadState = {
+  experience: "managed-thread";
+  observedAt: number;
+};
 
 type SlackChannelCacheEntry = {
   info: SlackChannelInfo;
@@ -89,7 +109,6 @@ function classifySlackChannelLookupFailure(
     }
   }
   if (error instanceof WebAPIRequestError) {
-    // Slack Web API wraps an exhausted 429 retry as a request error.
     return /^A rate limit was exceeded \(url: .+, retry-after: \d+\)$/.test(error.original.message)
       ? "rate_limited"
       : "network";
@@ -123,10 +142,15 @@ type SlackSessionTitleParams = Omit<SlackSessionStatusParams, "status"> & {
   title: string;
 };
 
-type SlackUserInfo = { name?: string; imageUrl?: string; error?: unknown };
+type SlackUserInfo = {
+  name?: string;
+  imageUrl?: string;
+  error?: unknown;
+  inactive?: true;
+  missingProfileScope?: true;
+};
 
 const SLACK_CHANNEL_CACHE_MAX_ENTRIES = 1024;
-const SLACK_USER_CACHE_MAX_ENTRIES = 2048;
 const SLACK_AVATAR_CACHE_MAX_ENTRIES = 128;
 const SLACK_AVATAR_MAX_BYTES = 256 * 1024;
 const SLACK_AVATAR_SSRF_POLICY = {
@@ -153,7 +177,6 @@ export type CreateSlackMonitorContextParams = ReturnType<typeof resolveSlackMoni
   installationIdentity?: SlackInstallationIdentity;
 
   slashCommand: Required<SlackSlashCommandConfig>;
-  mediaMaxBytes: number;
 };
 
 function createSlackMonitorContextFields(
@@ -162,10 +185,9 @@ function createSlackMonitorContextFields(
   let identity = { teamId: params.teamId, apiAppId: params.apiAppId };
   const logger = getChildLogger({ module: "slack-auto-reply" });
   const channelCache = new Map<string, SlackChannelCacheEntry>();
-  const userCache = new Map<string, { name?: string; imageUrl?: string }>();
+  resetSlackUserProfileCache(params.accountId);
   const avatarCache = new Map<string, string>();
   const pendingAvatars = new Set<string>();
-  // Rate-limit active denials while retaining periodic evidence; bound keys against config churn.
   const channelDenialWarnings = createDedupeCache({
     ttlMs: SLACK_CHANNEL_DENIAL_WARNING_TTL_MS,
     maxSize: SLACK_CHANNEL_DENIAL_WARNING_MAX_ENTRIES,
@@ -173,13 +195,158 @@ function createSlackMonitorContextFields(
   const assistantThreadContextStore = createSlackAssistantThreadContextStore({
     accountId: params.accountId,
   });
-  const agentViewState = createSlackAgentViewState({
-    accountId: params.accountId,
-    getTeamId: () => identity.teamId,
-    getApiAppId: () => identity.apiAppId,
-    warn: (action, error) =>
-      logger.warn({ error: formatSlackError(error) }, `Slack Agent View state failed to ${action}`),
-  });
+  const agentViewAccountId = params.accountId;
+
+  let enabled = false;
+  let loaded = false;
+  let persisted = false;
+  let warned = false;
+  const managedThreads = new Map<string, true>();
+
+  const warnOnce = (action: string, error: unknown) => {
+    if (warned) {
+      return;
+    }
+    warned = true;
+    logger.warn({ error: formatSlackError(error) }, `Slack Agent View state failed to ${action}`);
+  };
+
+  const createStoreOpener = <T>(namespace: string, maxEntries: number) => {
+    let store: PluginStateKeyedStore<T> | undefined;
+    return () => {
+      if (store) {
+        return store;
+      }
+      const runtime = getOptionalSlackRuntime();
+      if (!runtime) {
+        return undefined;
+      }
+      try {
+        store = runtime.state.openKeyedStore<T>({ namespace, maxEntries });
+        return store;
+      } catch (error) {
+        warnOnce("open", error);
+        return undefined;
+      }
+    };
+  };
+
+  const openWorkspaceStore = createStoreOpener<StoredSlackAgentViewState>(
+    SLACK_AGENT_VIEW_STATE_NAMESPACE,
+    SLACK_AGENT_VIEW_STATE_MAX_ENTRIES,
+  );
+  const openThreadStore = createStoreOpener<StoredSlackManagedThreadState>(
+    SLACK_AGENT_VIEW_THREAD_STATE_NAMESPACE,
+    SLACK_AGENT_VIEW_THREAD_STATE_MAX_ENTRIES,
+  );
+
+  const resolveStateKey = (thread?: [channelId: string, threadTs: string]) => {
+    const apiAppId = identity.apiAppId;
+    return apiAppId
+      ? JSON.stringify([
+          thread ? "thread" : "workspace",
+          agentViewAccountId,
+          identity.teamId,
+          apiAppId,
+          ...(thread ?? []),
+        ])
+      : undefined;
+  };
+  const record = async () => {
+    enabled = true;
+    loaded = true;
+    const stateKey = resolveStateKey();
+    if (persisted || !stateKey) {
+      return;
+    }
+    const openedStore = openWorkspaceStore();
+    if (!openedStore) {
+      return;
+    }
+    try {
+      await openedStore.register(stateKey, {
+        experience: "agent",
+        observedAt: Date.now(),
+      });
+      persisted = true;
+    } catch (error) {
+      warnOnce("persist", error);
+    }
+  };
+
+  const isEnabled = async () => {
+    if (enabled) {
+      return true;
+    }
+    if (loaded) {
+      return false;
+    }
+    const stateKey = resolveStateKey();
+    if (!stateKey) {
+      return false;
+    }
+    const openedStore = openWorkspaceStore();
+    if (!openedStore) {
+      return false;
+    }
+    try {
+      const stored = await openedStore.lookup(stateKey);
+      loaded = true;
+      enabled = stored?.experience === "agent";
+      persisted = enabled;
+      return enabled;
+    } catch (error) {
+      warnOnce("load", error);
+      return false;
+    }
+  };
+
+  const managedThreadKey = (channelId: string, threadTs: string) =>
+    JSON.stringify([channelId, threadTs]);
+  const rememberManagedThread = (key: string) => {
+    writeLruMapEntry(managedThreads, key, true, SLACK_MANAGED_THREAD_CACHE_MAX_ENTRIES);
+  };
+
+  const recordManagedThread = async (channelId: string, threadTs: string) => {
+    const key = managedThreadKey(channelId, threadTs);
+    rememberManagedThread(key);
+    const stateKey = resolveStateKey([channelId, threadTs]);
+    const openedStore = stateKey ? openThreadStore() : undefined;
+    if (!openedStore || !stateKey) {
+      return;
+    }
+    try {
+      await openedStore.register(stateKey, {
+        experience: "managed-thread",
+        observedAt: Date.now(),
+      });
+    } catch (error) {
+      warnOnce("persist", error);
+    }
+  };
+
+  const isManagedThread = async (channelId: string, threadTs: string) => {
+    const key = managedThreadKey(channelId, threadTs);
+    if (managedThreads.has(key)) {
+      return true;
+    }
+    const stateKey = resolveStateKey([channelId, threadTs]);
+    const openedStore = stateKey ? openThreadStore() : undefined;
+    if (!openedStore || !stateKey) {
+      return false;
+    }
+    try {
+      const stored = await openedStore.lookup(stateKey);
+      const found = stored?.experience === "managed-thread";
+      if (found) {
+        rememberManagedThread(key);
+      }
+      return found;
+    } catch (error) {
+      warnOnce("load", error);
+      return false;
+    }
+  };
 
   const scopedKey = (key: string, eventScope?: SlackEventScope) =>
     eventScope ? `${params.accountId}:${eventScope.teamId}:${key}` : key;
@@ -200,7 +367,6 @@ function createSlackMonitorContextFields(
     if (cached?.info.type === type) {
       return;
     }
-    // Type-only entries must not suppress a later conversations.info metadata fill.
     writeLruMapEntry(
       channelCache,
       cacheKey,
@@ -229,10 +395,14 @@ function createSlackMonitorContextFields(
     recallSlackChannelType,
   });
 
-  const resolveChannelName = async (channelId: string, eventScope?: SlackEventScope) => {
+  const resolveChannelName = async (
+    channelId: string,
+    eventScope?: SlackEventScope,
+    mode?: "fresh",
+  ): Promise<SlackChannelInfo> => {
     const cacheKey = scopedKey(channelId, eventScope);
     const cached = readLruMapEntry(channelCache, cacheKey);
-    if (cached?.metadataLoaded) {
+    if (mode !== "fresh" && cached?.metadataLoaded) {
       return cached.info;
     }
     try {
@@ -242,6 +412,9 @@ function createSlackMonitorContextFields(
       });
       const name = info.channel && "name" in info.channel ? info.channel.name : undefined;
       const channel = info.channel ?? undefined;
+      if (mode === "fresh" && (!info.ok || channel?.id !== channelId || !name?.trim())) {
+        return { lookupFailureCategory: "other" };
+      }
       const type: SlackMessageEvent["channel_type"] | undefined = channel?.is_im
         ? "im"
         : channel?.is_mpim
@@ -255,8 +428,6 @@ function createSlackMonitorContextFields(
       const purpose =
         channel && "purpose" in channel ? (channel.purpose?.value ?? undefined) : undefined;
       const entry: SlackChannelCacheEntry = {
-        // An event-carried type is authoritative and may be the only mpDM signal
-        // available to later bot, edit, and delete events with restricted scopes.
         info: { name, type: cached?.info.type ?? type, topic, purpose },
         metadataLoaded: true,
       };
@@ -264,36 +435,55 @@ function createSlackMonitorContextFields(
       return entry.info;
     } catch (error) {
       return {
-        ...cached?.info,
+        ...(mode === "fresh" ? {} : cached?.info),
         lookupFailureCategory: classifySlackChannelLookupFailure(error),
       };
     }
   };
 
+  let warnedMissingProfileScope = false;
   const resolveUserName = async (
     userId: string,
     eventScope?: SlackEventScope,
+    mode?: "cache-only" | "interaction" | "fresh",
   ): Promise<SlackUserInfo> => {
-    const cacheKey = scopedKey(userId, eventScope);
-    const cached = readLruMapEntry(userCache, cacheKey);
-    if (cached) {
-      return cached;
-    }
     try {
-      const info = await (eventScope?.client ?? params.app.client).users.info({
+      const scope = {
+        accountId: params.accountId,
+        teamId: eventScope?.teamId,
         token: params.botToken,
-        user: userId,
-      });
-      const profile = info.user?.profile;
-      const name = profile?.display_name || profile?.real_name || info.user?.name || undefined;
-      const imageUrl =
-        normalizeOptionalString(profile?.image_192) ??
-        normalizeOptionalString(profile?.image_512) ??
-        normalizeOptionalString(profile?.image_72);
-      const entry = { name, imageUrl };
-      writeLruMapEntry(userCache, cacheKey, entry, SLACK_USER_CACHE_MAX_ENTRIES);
-      return entry;
+      };
+      const profile =
+        mode === "cache-only"
+          ? readCachedSlackUserProfile(scope, userId)
+          : await resolveSlackUserProfile({
+              ...scope,
+              userId,
+              refresh: mode === "fresh",
+              client: eventScope?.client ?? params.app.client,
+            });
+      if (!profile) {
+        return {};
+      }
+      if (profile.inactive) {
+        return { inactive: true };
+      }
+      const name = profile.displayName || profile.realName || profile.handle;
+      return { name, imageUrl: profile.imageUrl };
     } catch (error) {
+      if (
+        (mode === "interaction" || mode === "fresh") &&
+        error instanceof WebAPIPlatformError &&
+        error.data.error === "missing_scope"
+      ) {
+        if (!warnedMissingProfileScope) {
+          warnedMissingProfileScope = true;
+          logger.warn(
+            "OpenClaw can't verify the Slack interaction sender. Add the users:read scope to the Slack app and reauthorize it in your workspace.",
+          );
+        }
+        return { error, missingProfileScope: true };
+      }
       return { error };
     }
   };
@@ -303,7 +493,10 @@ function createSlackMonitorContextFields(
     if (isGovSlackClient(client)) {
       return undefined;
     }
-    const imageUrl = readLruMapEntry(userCache, scopedKey(userId, eventScope))?.imageUrl;
+    const imageUrl = readCachedSlackUserProfile(
+      { accountId: params.accountId, teamId: eventScope?.teamId, token: params.botToken },
+      userId,
+    )?.imageUrl;
     if (!imageUrl) {
       return undefined;
     }
@@ -360,12 +553,9 @@ function createSlackMonitorContextFields(
       return updated.ok;
     }
     const title = truncateUtf16Safe(p.title, 200);
-    // A user rename received while the status request was in flight wins.
     if (readLruMapEntry(sessionTitles, key) !== previousTitle) {
       return true;
     }
-    // setStatus only names newly created sessions. Rename existing sessions once
-    // per display-name change; inbound user renames update this same cache.
     if (
       updated.title === title ||
       (previousTitle !== title &&
@@ -459,7 +649,6 @@ function createSlackMonitorContextFields(
         this.groupPolicy !== "disabled" &&
         channelConfig?.allowed === false &&
         channelConfig.matchSource !== undefined;
-      // Open policy still honors an explicit room disable; unlisted rooms remain open.
       const shouldDrop = !allowedByPolicy || (this.groupPolicy === "open" && explicitlyDisabled);
       if (shouldDrop) {
         if (explicitlyDisabled) {
@@ -523,10 +712,10 @@ function createSlackMonitorContextFields(
     return false;
   };
 
-  const channelRuntime = params.channelRuntime as PluginRuntime["channel"] | undefined;
+  const channelRuntime = params.channelRuntime as PluginRuntime["channel"];
   const fields = {
     ...params,
-    buildContext: channelRuntime?.inbound.buildContext,
+    buildContext: channelRuntime.inbound.buildContext,
     dispatchReplyFromConfig: channelRuntime?.reply?.dispatchReplyFromConfig,
     installationIdentity: params.installationIdentity ?? {
       kind: "degraded",
@@ -546,10 +735,10 @@ function createSlackMonitorContextFields(
     getSlackAssistantThreadContext: assistantThreadContextStore.get,
     saveSlackAssistantThreadContext: assistantThreadContextStore.save,
     setSlackSuggestedPrompts,
-    recordSlackAgentView: agentViewState.record,
-    isSlackAgentView: agentViewState.isEnabled,
-    recordSlackManagedViewThread: agentViewState.recordManagedThread,
-    isSlackManagedViewThread: agentViewState.isManagedThread,
+    recordSlackAgentView: record,
+    isSlackAgentView: isEnabled,
+    recordSlackManagedViewThread: recordManagedThread,
+    isSlackManagedViewThread: isManagedThread,
   };
   return {
     fields,
@@ -562,6 +751,7 @@ function createSlackMonitorContextFields(
 type SlackMonitorContextFields = ReturnType<typeof createSlackMonitorContextFields>["fields"];
 
 export type SlackMonitorContext = SlackMonitorContextFields & {
+  isInstallationCurrent: () => boolean;
   readRuntimeContext: () => Promise<SlackMonitorContext>;
   isRuntimePolicyCurrent: () => boolean;
 };
@@ -573,6 +763,7 @@ export function createSlackMonitorContext(
   const built = createSlackMonitorContextFields(contextParams);
   const ctx: SlackMonitorContext = {
     ...built.fields,
+    isInstallationCurrent: () => false,
     readRuntimeContext: async () => ctx,
     isRuntimePolicyCurrent: () => false,
   };

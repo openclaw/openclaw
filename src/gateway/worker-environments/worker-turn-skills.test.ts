@@ -1,159 +1,125 @@
-import { AsyncResource } from "node:async_hooks";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, realpath, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { SKILL_RESOURCE_PROTOCOL_FEATURE } from "../../../packages/gateway-protocol/src/schema/skill-resources.js";
-import { runUntilCompleted, resetCodeModeTestState } from "../../agents/code-mode.test-support.js";
-import { createAgentHarnessToolSurfaceRuntimeCore } from "../../agents/harness/tool-surface-bridge.js";
-import { createFixtureSkillEntry } from "../../skills/test-support/test-helpers.js";
-import { createWorkerGatewayToolProxies } from "../../worker/worker-gateway-tools.js";
-import { createWorkerConnectionIdentity } from "./connection-identity.test-support.js";
-import { getWorkerTurnToolSurface } from "./placement-turn-claim-events.js";
-import { WorkerRunnerCapacityError } from "./tunnel-contract.js";
+import { finalizeAgentToolAvailability } from "../../agents/agent-tool-availability.js";
+import { bindHostSkillCatalog } from "../../agents/harness/host-skills.js";
 import {
-  attachedEnvironment,
-  cleanupWorkerTurnLauncherTest,
-  createWorkerSessionTurnPlacementProvider,
-  createWorkerTurnTunnel,
-  credential,
-  placements,
-  reconcileUnchangedLocalWorkspace,
-  root,
-  seedActivePlacement,
-  sessionTarget,
-  setupWorkerTurnLauncherTest,
-  turn,
-  unusedEnvironments,
-} from "./worker-turn-launcher.test-support.js";
+  resolveSessionSkillResourceMounts,
+  resolveSessionSkillResourceSnapshot,
+} from "../../agents/session-placement-skill-resources.js";
+import { createAgentToolsSandboxContext } from "../../agents/test-helpers/agent-tools-sandbox-context.js";
+import { createInstalledSkillTools } from "../../agents/tools/installed-skill-tools.js";
+import { loadWorkspaceSkills } from "../../skills/loading/workspace-skill-loader.js";
+import { buildSkillSnapshot } from "../../skills/loading/workspace-skill-prompt.js";
+import * as worker from "./worker-turn-launcher.test-support.js";
+import { WORKER_ATTACHMENT_DIRECTORY_PREFIX } from "./workspace-path-exclusions.js";
 
-beforeEach(setupWorkerTurnLauncherTest);
+beforeEach(worker.setupWorkerTurnLauncherTest);
 afterEach(async () => {
-  await resetCodeModeTestState();
-  await cleanupWorkerTurnLauncherTest();
+  await worker.cleanupWorkerTurnLauncherTest();
   vi.unstubAllEnvs();
 });
 
-it("searches and reads installed skills from a worker RPC outside the launching turn context", async () => {
-  const bin = path.join(root, "bin");
-  await mkdir(bin);
+it("materializes fresh skill resources for each remote-exec local run and removes them afterward", async () => {
+  const physicalRoot = await realpath(worker.root);
+  const bin = path.join(physicalRoot, "bin");
+  const remote = path.join(physicalRoot, "remote");
+  await Promise.all([mkdir(bin), mkdir(remote)]);
   await writeFile(path.join(bin, "gh"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
   vi.stubEnv("PATH", `${bin}${path.delimiter}${process.env.PATH ?? ""}`);
-  await seedActivePlacement();
-  const rpc = new AsyncResource("worker-skill-rpc");
-  const input = turn("worker-skills");
-  const body = "# Plain text\nWrite plain text files with the write tool.\n";
-  const skillPath = path.join(root, "plain-text", "SKILL.md");
-  await mkdir(path.dirname(skillPath));
-  await writeFile(skillPath, body);
-  let result: Awaited<ReturnType<typeof runUntilCompleted>> | undefined;
-  const tunnel = createWorkerTurnTunnel({
-    reconcileWorkspace: reconcileUnchangedLocalWorkspace,
-    launchTurn: async ({ plan, turnClaim }) => {
-      const identity = createWorkerConnectionIdentity(turnClaim, {
-        environmentId: plan.admission.environmentId,
-        ownerEpoch: plan.admission.ownerEpoch,
-        sessionId: input.sessionId,
-        runId: input.runId,
-        credentialHash: "fixture-credential-hash",
-        protocolFeatures: ["worker-gateway-tools-v1"],
-        credentialExpiresAtMs: Number.MAX_SAFE_INTEGER,
-      });
-      const gateway = getWorkerTurnToolSurface(identity)!;
-      const surface = await gateway.getSurface(identity);
-      result = await rpc.runInAsyncScope(async () => {
-        const runtime = createAgentHarnessToolSurfaceRuntimeCore({
-          agentId: input.agentId,
-          sessionId: input.sessionId,
-          sessionKey: input.sessionKey,
-          runId: input.runId,
-          presentation: surface.presentation,
-          modelToolsEnabled: true,
-        });
-        try {
-          const tools = createWorkerGatewayToolProxies(surface, {
-            invokeGatewayTool: async (request) => ({
-              type: "res",
-              id: "fixture-reply",
-              ok: true,
-              payload: await gateway.invoke(identity, request, { send() {} }),
-            }),
-            cancelGatewayTool: async (request) => ({
-              type: "res",
-              id: "fixture-cancel",
-              ok: true,
-              payload: gateway.cancel(request),
-            }),
-          });
-          const projected = runtime
-            .compactTools(tools, { prepared: { preserveToolNames: [] } })
-            .promptToolPolicy.apply();
-          return await runUntilCompleted({
-            execTool: projected.tools.find((tool) => tool.name === "exec")!,
-            waitTool: projected.tools.find((tool) => tool.name === "wait")!,
-            code: 'return { found: await skills.search("write plain text file", 1), body: await skills.read("plain-text") };',
-          });
-        } finally {
-          runtime.cleanup();
-        }
-      });
-      throw new WorkerRunnerCapacityError();
-    },
+  await worker.seedActivePlacement("remote-exec", remote);
+  const body = "---\ndescription: Write plain text files\n---\n# Plain text\nUse the write tool.\n";
+  const skillDir = path.join(physicalRoot, "skills", "plain-text");
+  await mkdir(skillDir, { recursive: true });
+  await writeFile(path.join(skillDir, "SKILL.md"), body);
+  let reference = "Supporting instructions.\n";
+  await writeFile(path.join(skillDir, "reference.md"), reference);
+  const skillsSnapshot = await buildSkillSnapshot(physicalRoot, {
+    entries: loadWorkspaceSkills(physicalRoot, { workspaceOnly: true }),
   });
-  const provider = createWorkerSessionTurnPlacementProvider({
-    placements,
-    environments: {
-      ...unusedEnvironments(),
-      get: () => {
-        const environment = attachedEnvironment();
-        return {
-          ...environment,
-          bootstrapReceipt: {
-            ...environment.bootstrapReceipt!,
-            protocolFeatures: [
-              ...environment.bootstrapReceipt!.protocolFeatures,
-              SKILL_RESOURCE_PROTOCOL_FEATURE,
-            ],
-          },
-        };
-      },
-      acquireTurnCredential: async () => credential(),
-      startTunnel: async () => tunnel,
-    },
+  const tunnel = worker.createRemoteExecTunnel({
+    runWorkspaceCommand: vi.fn(worker.runWorkspaceCommandIn(remote)),
   });
-  try {
-    await expect(
-      provider.executeTurn(
-        { ...sessionTarget, runId: input.runId },
-        {
-          ...input,
-          config: { ...input.config, tools: { codeMode: true } },
-          toolsAllow: ["skills_search", "skills_read"],
-          skillsSnapshot: {
-            prompt: "",
-            skills: [{ name: "plain-text" }],
-            discoverySkills: [
-              {
-                ...createFixtureSkillEntry("plain-text").skill,
-                description: "Write plain text files",
-                filePath: skillPath,
-                baseDir: path.dirname(skillPath),
-                readContent: body,
-              },
-            ],
-          },
-        },
-        vi.fn(),
-      ),
-    ).rejects.toBeInstanceOf(WorkerRunnerCapacityError);
-    expect(result, String(result?.error)).toMatchObject({
-      status: "completed",
-      value: {
-        found: { skills: [{ name: "plain-text", location: skillPath }], hasMore: false },
-        body: expect.stringContaining(body),
-      },
+  const provider = worker.createWorkerSessionTurnPlacementProvider({
+    placements: worker.placements,
+    environments: worker.workerTurnEnvironments(tunnel),
+  });
+  const resourceDirectories = async () =>
+    (await readdir(remote)).filter((entry) => entry.startsWith(WORKER_ATTACHMENT_DIRECTORY_PREFIX));
+  const observed: Array<{ reference: string; search: unknown; read: unknown }> = [];
+  const runLocal = vi.fn(async () => {
+    const delivered = resolveSessionSkillResourceSnapshot(skillsSnapshot);
+    const mounts = resolveSessionSkillResourceMounts();
+    expect(delivered).toBeDefined();
+    expect(delivered).not.toBe(skillsSnapshot);
+    expect(mounts).toHaveLength(1);
+    const mounted = mounts![0]!.containerPath;
+    expect(path.relative(remote, mounted)).toMatch(
+      new RegExp(`^${WORKER_ATTACHMENT_DIRECTORY_PREFIX}[^/]+(?:/|$)`, "u"),
+    );
+    expect(await resourceDirectories()).toHaveLength(1);
+    expect(await readFile(path.join(mounted, "SKILL.md"), "utf8")).toBe(body);
+    const sandbox = {
+      ...createAgentToolsSandboxContext({
+        workspaceDir: "/unreadable/gateway",
+        containerWorkdir: remote,
+      }),
+      backendId: "node" as const,
+      readOnlyResourceMounts: mounts!,
+    };
+    const catalog = bindHostSkillCatalog({
+      snapshot: delivered!,
+      workspaceDir: sandbox.workspaceDir,
+      sandbox,
+      readable: true,
+      assertCurrent: () => {},
+    })();
+    expect(catalog.map((skill) => skill.location)).toEqual([`${mounted}/SKILL.md`]);
+    const tools = createInstalledSkillTools(catalog);
+    finalizeAgentToolAvailability(tools);
+    observed.push({
+      reference: await readFile(path.join(mounted, "reference.md"), "utf8"),
+      search: (await tools[0]!.execute("search", { query: "write plain text file", limit: 1 }))
+        .details,
+      read: (await tools[1]!.execute("read", { name: "plain-text" })).details,
     });
-  } finally {
-    rpc.emitDestroy();
-    input.preparedRunAdmission.close();
+    return { payloads: [{ text: "used skills" }], meta: { durationMs: 1 } };
+  });
+  const execute = async (runId: string) => {
+    const input = worker.turn(runId);
+    try {
+      return await provider.executeTurn(
+        { ...worker.sessionTarget, runId },
+        { ...input, skillsSnapshot },
+        runLocal,
+      );
+    } finally {
+      input.preparedRunAdmission.close();
+    }
+  };
+
+  await expect(execute("worker-skills")).resolves.toMatchObject({
+    payloads: [{ text: "used skills" }],
+  });
+  expect(await resourceDirectories()).toEqual([]);
+  reference = "Updated supporting instructions.\n";
+  await writeFile(path.join(skillDir, "reference.md"), reference);
+  await expect(execute("worker-skills-next")).resolves.toMatchObject({
+    payloads: [{ text: "used skills" }],
+  });
+  expect(await resourceDirectories()).toEqual([]);
+
+  expect(runLocal).toHaveBeenCalledTimes(2);
+  expect(observed.map((entry) => entry.reference)).toEqual([
+    "Supporting instructions.\n",
+    "Updated supporting instructions.\n",
+  ]);
+  for (const entry of observed) {
+    expect(entry.search).toMatchObject({ skills: [{ name: "plain-text" }], hasMore: false });
+    expect(entry.read).toMatchObject({ content: body });
   }
+  expect(worker.placements.get(worker.SESSION_ID)).toMatchObject({
+    state: "active",
+    turnClaim: null,
+  });
 });

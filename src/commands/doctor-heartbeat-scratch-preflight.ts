@@ -1,10 +1,12 @@
 import { inheritLegacyDefaultAgentId } from "../config/legacy.default-agent-owner.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { readDefaultProactiveJobReceiptInDatabase } from "../cron/proactive-job-receipt.kernel.js";
-import { cronStoreKey } from "../cron/store/key.js";
-import { resolveCronJobsStorePathFromConfig } from "../cron/store/paths.js";
+import {
+  resolveCronJobsStorePathFromConfig,
+  resolveCronStoreKeyInDatabase,
+} from "../cron/store/paths.js";
 import { loadCronRows } from "../cron/store/row-codec.js";
-import { withExistingOpenClawStateDatabaseArtifactPreservingReadOnly } from "../state/openclaw-state-db-readonly.js";
+import { withExistingOpenClawStateDatabaseArtifactPreservingReadOnlyAsync } from "../state/openclaw-state-db-readonly.js";
 import { decodeDoctorHeartbeatJobRows } from "./doctor-heartbeat-jobs.js";
 import {
   planDoctorHeartbeatMonitors,
@@ -14,7 +16,6 @@ import {
 import { collectHeartbeatScratchMigrationFindings } from "./doctor-heartbeat-scratch-migration.js";
 import { collectHeartbeatTaskMigrationFindings } from "./doctor-heartbeat-task-migration.js";
 
-/** Validate source safety, task conversion, and monitor ownership without entering repair. */
 export async function assertHeartbeatScratchMigrationUnambiguous(
   sourceConfig: OpenClawConfig,
   env: NodeJS.ProcessEnv,
@@ -33,14 +34,18 @@ export async function assertHeartbeatScratchMigrationUnambiguous(
   if (blocked) {
     throw new Error(blocked.message);
   }
+  if (findings.some((finding) => finding.requirement === "heartbeat-migration-deferred")) {
+    return;
+  }
   const storePath = resolveCronJobsStorePathFromConfig(cfg, env);
-  withExistingOpenClawStateDatabaseArtifactPreservingReadOnly(
+  await withExistingOpenClawStateDatabaseArtifactPreservingReadOnlyAsync(
     ({ db }) => {
-      const jobs = decodeDoctorHeartbeatJobRows(loadCronRows(db, cronStoreKey(storePath)));
+      const storeKey = resolveCronStoreKeyInDatabase(db, storePath, env);
+      const jobs = decodeDoctorHeartbeatJobRows(loadCronRows(db, storeKey));
       const { agentIds, receipts } = planDoctorHeartbeatMonitors(
         cfg,
         jobs,
-        (agentId) => readDefaultProactiveJobReceiptInDatabase(db, storePath, agentId),
+        (agentId) => readDefaultProactiveJobReceiptInDatabase(db, storeKey, agentId),
         findings.flatMap((finding) => (finding.target ? [finding.target] : [])),
       );
       for (const agentId of agentIds) {

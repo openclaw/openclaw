@@ -1,5 +1,9 @@
 import type { WorkerSessionPlacementRecord, WorkerSessionTurnClaim } from "./placement-store.js";
-import type { WorkerPlacementRedispatch } from "./service-contract.js";
+import type {
+  WorkerPlacementDispatchContract,
+  WorkerPlacementRedispatch,
+} from "./service-contract.js";
+import type { WorkerEnvironmentService } from "./service.js";
 import type { WorkerSessionWorkspace } from "./session-workspace.js";
 import type { WorkerTurnAdmissionOptions } from "./worker-turn-admission.js";
 import type {
@@ -9,8 +13,8 @@ import type {
 import type { WorkerWorkspaceOperationCoordinator } from "./workspace-operation-coordinator.js";
 
 export type WorkerTurnLauncherOptions = WorkerTurnAdmissionOptions & {
-  environments: WorkerTurnEnvironmentService;
-  /** Read-only resolution; a cancelled turn may stop waiting for these facts. */
+  environments: WorkerTurnEnvironmentService &
+    Pick<WorkerEnvironmentService, "ensureRetainedRunning">;
   resolveWorkspace: (identity: {
     sessionId: string;
     agentId: string;
@@ -22,6 +26,8 @@ export type WorkerTurnLauncherOptions = WorkerTurnAdmissionOptions & {
     signal?: AbortSignal,
   ) => Promise<WorkerSessionPlacementRecord>;
   redispatchPlacement: WorkerPlacementRedispatch;
+  /** Dispatches a placed parent's sessions_spawn child onto the parent's profile. */
+  dispatchChild?: WorkerPlacementDispatchContract["dispatch"];
   prepareAcceptedWorkspacePublication?: (claim: WorkerSessionTurnClaim) => Promise<void>;
   publishAcceptedWorkspace?: (claim: WorkerSessionTurnClaim) => Promise<void>;
   persistAbandonedPartial?: (claim: WorkerTurnPartialIdentity) => Promise<void>;

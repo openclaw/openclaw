@@ -2,6 +2,7 @@ import type { Command } from "commander";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { GatewayProtocolRequestTimeoutError } from "../../packages/gateway-client/src/protocol-request.js";
 import { GatewayClientRequestError } from "../../packages/gateway-client/src/request-error.js";
+import { expectText as expectOutput } from "../test-utils/text-assertions.js";
 import {
   createNodesProgram,
   gatewayRequests,
@@ -23,15 +24,6 @@ const statusColumns = ["Detail", "Status", "Caps", "camera", "canvas"];
 
 describe("cli program (nodes basics)", () => {
   let program: Command;
-
-  function expectOutput(output: string, included: string[], excluded: string[] = []) {
-    for (const value of included) {
-      expect(output).toContain(value);
-    }
-    for (const value of excluded) {
-      expect(output).not.toContain(value);
-    }
-  }
 
   async function runNodes(command: string, ...args: string[]) {
     runtime.log.mockClear();
@@ -235,7 +227,6 @@ describe("cli program (nodes basics)", () => {
 
       if (command === "status") {
         await runNodes(command, "--last-connected", "24h");
-        // Recorded connection facts must work without pairing scope, including disconnected nodes.
         expect(gatewayRequests().map(({ method }) => method)).not.toContain("node.pair.list");
         expectOutput(getRuntimeOutput(), ["One"], ["Two"]);
       }

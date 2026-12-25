@@ -1,5 +1,5 @@
 ---
-summary: "The sub-agent tool restriction layer and how to narrow it with config"
+summary: "Tools a sub-agent always loses, and how to narrow or delegate tools with config"
 title: "Sub-agent tool policy"
 read_when:
   - You need to know which tools a sub-agent always loses
@@ -8,64 +8,31 @@ read_when:
 
 ## Tool policy
 
-Sub-agents use the same profile and tool-policy pipeline as the parent or
-target agent first. After that, OpenClaw applies the sub-agent restriction
-layer.
+A sub-agent starts with the tool policy of its parent or target agent. OpenClaw
+then removes more tools:
 
-For a newly created child, a permitted `github_publish` capability is inherited
-when publication is unavailable only in the parent's workspace. The child's own
-workspace must still qualify for Gateway publication. Explicit denies and
-restrictive profile, sender, sandbox, runtime, and inherited policies still
-apply; this does not grant access to another session's repository or credentials.
-Existing children keep their recorded policy. Create a new child after correcting
-a policy that excluded publication.
+| Sub-agent                             | Tools removed                                                                                                                                                         |
+| ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Hidden, any depth                     | `gateway`, `openclaw`, `agents_list`, `session_status`, `progress_card`, `message`, `sessions_send`, `conversations_list`, `conversations_send`, `conversations_turn` |
+| Hidden, any depth, unless granted     | `automations` (alias `cron`). A personal grant lets a child create and edit the requester's own automations.                                                          |
+| Hidden, at the configured depth limit | Also `subagents`, `sessions_list`, `sessions_history`, `sessions_search`, and `sessions_spawn`                                                                        |
+| Visible (`visible: true`)             | None                                                                                                                                                                  |
 
-When settled children resume a requester after `sessions_yield`, the continuation
-keeps the requester policy captured at spawn. The handoff must still belong to
-the current requester session and settled batch, and every child in that batch
-must carry the same verified requester policy. Conflicting or missing child
-policies leave the continuation under its ordinary restricted policy. Current
-tool restrictions and live revocation checks still apply at execution; the
-handoff does not grant additional tools or infer a sender identity.
+You cannot restore these with `allow` or `alsoAllow`.
 
-Completion turns keep the requester's session tool definitions and catalog.
-The replayed policy gates calls instead: a denied tool reports that it is not
-available during a child-completion turn. If the requester is itself a sub-agent,
-its own inherited restrictions still apply to its listed tools.
+Other rules that apply:
 
-An automatic completion turn for a requester on the Claude CLI backend keeps that same
-captured policy. The tools reach the CLI only through OpenClaw's policy-filtered
-MCP surface, so native CLI tools stay disabled for the turn and every inherited
-deny still applies. Other CLI backends, node-hosted Claude CLI sessions, and
-settle batches do not regain requester tools. Message-tool-only replies keep
-their existing source-bound `message` grant. When that restricted surface needs
-its own Claude CLI session, the requester's next resumed turn receives the
-completion prompt and reply as bounded quoted context for that same native session; see [CLI backends](/gateway/cli-backends#sessions).
-
-Sub-agents always lose `gateway`, `agents_list`, `session_status`, `progress_card`, `cron`,
-`sessions_send`, and the `conversations_*` tools regardless of
-depth or role (system-level/interactive tools, parent-owned progress cards, direct delivery surfaces, or
-tools the main agent should coordinate). This hard-deny layer is derived from
-the persisted sub-agent session envelope on every turn, including resumed and
-visible dashboard sessions; ordinary `allow`/`alsoAllow` entries cannot override
-it. Hidden helpers also lose `message`; visible spawned dashboard sessions may use
-it for user-approved replies, subject to configured, inherited, sandbox, and channel
-restrictions. Hidden launches disable `message` before tool construction as defense
-in depth. Sub-agents at the configured depth cap additionally
-lose `subagents`, `sessions_list`, `sessions_history`, and `sessions_spawn`, so
-their communication stays on the announce chain.
-
-`sessions_history` remains a bounded recall view without secret masking here too — it
-is neither a raw transcript dump nor a prose-only rendering.
-
-By default, sub-agents below depth `5` receive `sessions_spawn`, `subagents`,
-`sessions_list`, and `sessions_history` so they can manage their children.
+- Visible sessions still follow `tools.subagents.tools`, sender restrictions, sandbox, channel policies, and spawn limits.
+- A child keeps the permissions it had when it was created. After loosening a policy, start a new child.
+- A scheduled or event-triggered run passes its Telegram posting limits to its visible children.
+- A child can get `github_publish` when only the parent's workspace could not publish. The child's own workspace must qualify, and explicit denies still apply.
+- When finished children wake their requester, the requester keeps its usual tool list, but some calls may be refused as not available during a child-completion turn.
+- On the Claude CLI backend, native CLI tools are disabled during those completion turns. See [CLI backends](/gateway/cli-backends#sessions).
 
 ### Delegate tools to a coding agent
 
-A front-door agent can remain unable to execute commands or edit files while
-handing implementation to a separately configured coding agent. Opt in for each
-target on the requesting agent:
+A front-door agent can stay unable to run commands or edit files while handing
+that work to a coding agent. Opt in for each target on the requesting agent:
 
 ```json5
 {
@@ -84,53 +51,32 @@ target on the requesting agent:
 }
 ```
 
-`delegateToolsTo` is an operator-owned permission, not a `sessions_spawn`
-argument. It names exact configured target agents; it does not replace
-`allowAgents` or permit arbitrary targets. Without this grant, the existing
-caller tool ceiling is unchanged. The intake agent remains locally restricted.
+| Key under `agents.entries.<requester>.subagents` | Default | Effect                                                                                                                                           |
+| ------------------------------------------------ | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `allowAgents`                                    | self    | Which agents the requester can start.                                                                                                            |
+| `delegateToolsTo`                                | none    | Agents, by exact ID, that can use tools the requester blocks with its own `tools.deny`.                                                          |
+| `delegateToolsWithoutOwnAllowlist`               | `false` | Also lets those agents use tools outside the requester's own `tools.allow`. Without it, a requester with a restrictive `tools.allow` is refused. |
 
-The grant applies to native cross-agent handoffs and relaxes only the requesting
-agent's own `tools.deny` layer. Global, provider, sender, conversation, sandbox,
-and inherited restrictions are not delegation grants. Duplicate denials at
-those layers remain denied, and the target still applies its own current tool
-policy and the hard sub-agent restrictions. A restrictive inherited allowlist
-cannot be discarded to make a handoff work. An explicit grant that cannot be
-projected safely fails before creation instead of starting an unusable child.
-ACP retains its original inheritance and admission checks.
+The target must be listed in both `allowAgents` and `delegateToolsTo`.
 
-The initial handoff requires a Gateway-side native tool surface and local
-placement. Cloud-worker and CLI-mediated spawn surfaces cannot originate or
-propagate the exception. Supported CLI and plugin harness targets use
-OpenClaw-mediated tools, not an ambient native command surface, so grant
-revocation can be checked before effects. Backends that cannot enforce that
-projection refuse the run.
+What still applies:
 
-Same-agent native helpers of the coding target retain the grant and any
-additional restrictions. They cannot transfer it to a third agent. Completion
-back to the intake agent preserves the intake agent’s original tool snapshot.
-Removing the target grant or its `allowAgents` admission restores the original
-ceiling on subsequent preparation and rejects retained actions that depended on
-the grant before their effects. Already-started effects are not rolled back.
-
-Existing sessions keep their recorded policy; adding this setting does not
-retroactively upgrade a previously created child.
+- Sender, sandbox, runtime, inherited, and worker restrictions still block tools. A restrictive profile or another allowlist can also prevent the handoff.
+- The grant covers native `sessions_create` and `sessions_spawn`. It does not cover ACP.
+- The handoff must start from a Gateway session. Cloud-worker and CLI-mediated spawns cannot use it.
+- The coding agent's own helpers keep the grant but cannot pass it to a third agent.
+- Existing children are not upgraded. If a spawn fails because the current turn cannot gain any tool, send a new message and try again.
+- Removing the grant or the `allowAgents` entry blocks further use. Actions already started are not rolled back.
 
 ### Override via config
 
 ```json5
 {
-  agents: {
-    defaults: {
-      subagents: {
-        maxConcurrent: 1,
-      },
-    },
-  },
   tools: {
     subagents: {
       tools: {
         // deny wins
-        deny: ["gateway", "cron"],
+        deny: ["gateway", "automations"],
         // if allow is set, it becomes allow-only (deny still wins)
         // allow: ["read", "exec", "process"]
       },
@@ -139,12 +85,10 @@ retroactively upgrade a previously created child.
 }
 ```
 
-`tools.subagents.tools.allow` is a final allow-only filter. It can narrow
-the already-resolved tool set, but it cannot **add back** a tool removed
-by `tools.profile`. For example, `tools.profile: "coding"` includes
-`web_search`/`web_fetch` but not the `browser` tool. To let
-coding-profile sub-agents use browser automation, add browser at the
-profile stage:
+`tools.subagents.tools.allow` can only narrow the tool set. It cannot add back a
+tool removed by `tools.profile`. For example, `tools.profile: "coding"` includes
+`web_search` and `web_fetch` but not `browser`. To give sub-agents the browser,
+add it at the profile stage:
 
 ```json5
 {
@@ -155,5 +99,4 @@ profile stage:
 }
 ```
 
-Use per-agent `agents.entries.*.tools.alsoAllow: ["browser"]` when only one
-agent should get browser automation.
+To give it to one agent only, use `agents.entries.*.tools.alsoAllow: ["browser"]`.

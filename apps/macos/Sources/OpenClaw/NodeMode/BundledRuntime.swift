@@ -16,6 +16,22 @@ struct BundledRuntime: Sendable {
         [self.bun.path, self.packageRoot.appendingPathComponent("openclaw.mjs").path]
     }
 
+    /// macOS keys a bare executable's Automation grant by its real path, so a per-build Bun loses
+    /// it on every app update. App-managed services run a clone of this build's Bun at one stable
+    /// path; the package and SQLite library stay per build.
+    var serviceBun: URL {
+        self.root.deletingLastPathComponent().appendingPathComponent("service/bun")
+    }
+
+    /// A service command names the stable Bun, so its build comes from the package entrypoint.
+    init?(serviceEntrypoint: String) {
+        let marker = "/lib/node_modules/openclaw/"
+        guard let range = serviceEntrypoint.range(of: marker, options: .backwards),
+              range.lowerBound > serviceEntrypoint.startIndex
+        else { return nil }
+        self.init(root: URL(fileURLWithPath: String(serviceEntrypoint[..<range.lowerBound])))
+    }
+
     var environment: [String: String] {
         [
             "PATH": self.bun.deletingLastPathComponent().path,
@@ -61,6 +77,30 @@ struct BundledRuntime: Sendable {
             ],
             currentDirectoryURL: runtime.packageRoot,
             environment: environment)
+    }
+
+    struct RemoteCredentials: Decodable, Sendable {
+        let token: String?
+        let password: String?
+    }
+
+    static func remoteCredentials(for inputs: Data) async throws -> RemoteCredentials {
+        let runtime = try self.resolve(bundle: .main)
+        let command = try runtime.command(entry: "mac-remote-credentials.js")
+        var env = ProcessInfo.processInfo.environment
+        env["OPENCLAW_SQLITE_LIBRARY"] = runtime.sqliteLibrary.path
+        env["OPENCLAW_STATE_DIR"] = OpenClawPaths.stateDirURL.path
+        env["OPENCLAW_CONFIG_PATH"] = OpenClawPaths.configURL.path
+        let result = try await BoundedProcess.run(
+            path: runtime.bun.path,
+            arguments: Array(command.dropFirst()),
+            environment: env,
+            workingDirectory: runtime.packageRoot.path,
+            input: inputs,
+            standardError: .discarded,
+            timeout: 30)
+        guard result.terminationStatus == 0 else { throw CocoaError(.fileReadUnknown) }
+        return try JSONDecoder().decode(RemoteCredentials.self, from: result.output)
     }
 
     static func resolve(bundle: Bundle) throws -> Self {

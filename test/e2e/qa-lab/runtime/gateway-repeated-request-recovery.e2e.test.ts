@@ -22,10 +22,13 @@ type StabilitySnapshot = {
 
 type MockRequestSnapshot = Partial<
   Record<"cursor" | "prompt" | "allInputText" | "model" | "outcome" | "errorCode", unknown>
->;
+> & {
+  body?: { input?: Array<{ role?: string; content?: unknown }> };
+};
 
 type ClassifiedMockRequest = Record<"cursor" | "model" | "outcome" | "errorCode", unknown> & {
-  continuation: boolean;
+  recoveryUserPromptCount: number;
+  userInputCount: number;
   prompt: "recovery" | "queued" | "other" | "missing";
   stallGuidance: boolean;
 };
@@ -37,12 +40,8 @@ const QUEUED_PROMPT =
 const QUEUED_REPLY_MARKER = "GATEWAY_REPEATED_REQUEST_QUEUED_OK";
 const RECOVERY_REASON = "repeated_model_requests_without_progress";
 const STALL_GUIDANCE_NEEDLE = "previous turn stopped making progress";
-// Shorten diagnostic reporting, not the controller-owned semantic recovery floor.
 const QA_STALL_BOUND_MS = 30_000;
 const MODEL_REQUEST_ALLOWANCE_SECONDS = 45;
-// The repeated-request clock starts on the first retry, not the initial request.
-// Three 12-second failures leave a 39-second reporting window before the fourth
-// request times out, covering a 30-second heartbeat without extending its deadline.
 const ORDINARY_RESPONSE_PAUSE_MS = 12_000;
 const STALLED_RESPONSE_PAUSE_MS = 90_000;
 const RECOVERY_PROGRESS_INTERVAL_MS = 30_000;
@@ -86,8 +85,6 @@ async function waitForStability(
     }
     const elapsedMs = Date.now() - startedAt;
     if (elapsedMs >= nextProgressAt) {
-      // Vitest suppresses test console output; write to the worker fd so the outer
-      // no-output watchdog can distinguish this production-length poll from a stalled worker.
       writeSync(
         2,
         `[gateway-repeated-request-recovery] waiting for stability evidence (${elapsedMs}ms, ${latest.length} events)\n`,
@@ -144,28 +141,31 @@ async function readClassifiedMockRequests(mockBaseUrl: string): Promise<Classifi
   return fetch(`${mockBaseUrl}/debug/requests`)
     .then((response) => response.json() as Promise<MockRequestSnapshot[]>)
     .then((records) =>
-      records.map(({ cursor, prompt, allInputText, model, outcome, errorCode }) => ({
-        cursor,
-        model,
-        continuation:
-          typeof prompt === "string" &&
-          !prompt.includes(RECOVERY_PROMPT) &&
-          !prompt.includes(QUEUED_PROMPT) &&
-          typeof allInputText === "string" &&
-          allInputText.includes(RECOVERY_PROMPT),
-        prompt:
-          typeof prompt === "string"
-            ? prompt.includes(QUEUED_PROMPT)
-              ? "queued"
-              : typeof allInputText === "string" && allInputText.includes(RECOVERY_PROMPT)
-                ? "recovery"
-                : "other"
-            : "missing",
-        stallGuidance:
-          typeof allInputText === "string" && allInputText.includes(STALL_GUIDANCE_NEEDLE),
-        outcome,
-        errorCode,
-      })),
+      records.map(({ cursor, prompt, allInputText, model, outcome, errorCode, body }) => {
+        const userInputs = (body?.input ?? []).filter((item) => item.role === "user");
+        return {
+          cursor,
+          model,
+          recoveryUserPromptCount: userInputs.reduce(
+            (count, item) =>
+              count + (JSON.stringify(item.content) ?? "").split(RECOVERY_PROMPT).length - 1,
+            0,
+          ),
+          userInputCount: userInputs.length,
+          prompt:
+            typeof prompt === "string"
+              ? prompt.includes(QUEUED_PROMPT)
+                ? "queued"
+                : prompt.includes(RECOVERY_PROMPT)
+                  ? "recovery"
+                  : "other"
+              : "missing",
+          stallGuidance:
+            typeof allInputText === "string" && allInputText.includes(STALL_GUIDANCE_NEEDLE),
+          outcome,
+          errorCode,
+        };
+      }),
     );
 }
 
@@ -227,8 +227,6 @@ it(
     expect(queued).toMatchObject({ status: "started" });
     expect(typeof queued.runId).toBe("string");
 
-    // The provider deadline, not a diagnostic tick, owns settlement. The diagnostic
-    // duration can be shorter than timeoutSeconds because observation starts later.
     const events = await waitForStability(
       gateway,
       baselineSeq,
@@ -244,7 +242,6 @@ it(
     const requested = events.filter((event) => event.type === "session.recovery.requested");
     const completed = events.filter((event) => event.type === "session.recovery.completed");
 
-    // Heartbeats may report the stall repeatedly without competing with the provider.
     expect(stalled.length).toBeGreaterThan(0);
     for (const event of stalled) {
       expect(event.ageMs).toEqual(expect.any(Number));
@@ -263,8 +260,6 @@ it(
     });
 
     await waitForQueuedReply(gateway, sessionKey);
-    // agent.wait returns pending immediately while the queue owns this run,
-    // even after its reply is visible. Observe settlement within the same budget.
     const queuedDeadline = Date.now() + 30_000;
     let queuedTerminal: GatewayChatRun;
     do {
@@ -282,33 +277,29 @@ it(
         (message) => message.role === "assistant" && messageText(message) === QUEUED_REPLY_MARKER,
       ),
     ).toHaveLength(1);
+    expect(
+      (finalHistory.messages ?? []).filter(
+        (message) => message.role === "user" && messageText(message).includes(RECOVERY_PROMPT),
+      ),
+    ).toHaveLength(1);
     const mockBaseUrl = harness?.mock?.baseUrl;
     if (!mockBaseUrl) {
       throw new Error("mock provider request evidence unavailable");
     }
     const requests = await readClassifiedMockRequests(mockBaseUrl);
     const recoveryRequests = requests.filter((request) => request.prompt === "recovery");
-    // After the fourth request times out, the existing transient-retry owner makes
-    // one same-model transcript continuation. Its no-details failure exhausts the
-    // already-used empty-error budget. This is not diagnostic liveness recovery.
-    // Mock outcomes record intent before delay; the diagnostic above proves the timeout.
-    expect(recoveryRequests).toEqual([
-      ...Array.from({ length: 4 }, () =>
+    expect(recoveryRequests).toEqual(
+      Array.from({ length: 5 }, () =>
         expect.objectContaining({
           model: "gpt-5.6-luna",
-          continuation: false,
+          prompt: "recovery",
+          recoveryUserPromptCount: 1,
           outcome: "error",
           errorCode: "response_failed_no_details",
         }),
       ),
-      expect.objectContaining({
-        model: "gpt-5.6-luna",
-        continuation: true,
-        outcome: "error",
-        errorCode: "response_failed_no_details",
-      }),
-    ]);
-    // A provider failure is not a stuck-run abort and must not inject recovery guidance.
+    );
+    expect(new Set(recoveryRequests.map((request) => request.userInputCount)).size).toBe(1);
     expect(requests.filter((request) => request.prompt === "queued")).toEqual([
       expect.objectContaining({ outcome: "success", stallGuidance: false }),
     ]);

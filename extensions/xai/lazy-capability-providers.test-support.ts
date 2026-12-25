@@ -22,21 +22,16 @@ const runtimeMocks = vi.hoisted(() => ({
   generateVideo: vi.fn(),
   listVoices: vi.fn(),
   synthesize: vi.fn(),
-  streamSynthesize: vi.fn(),
-  synthesizeTelephony: vi.fn(),
   transcriptionConnect: vi.fn(),
   transcriptionSendAudio: vi.fn(),
   transcriptionClose: vi.fn(),
-  transcriptionIsConnected: vi.fn(),
   createTranscriptionSession: vi.fn(),
   voiceConnect: vi.fn(),
   voiceSendAudio: vi.fn(),
   voiceSetMediaTimestamp: vi.fn(),
   voiceSendUserMessage: vi.fn(),
   voiceTriggerGreeting: vi.fn(),
-  voiceHandleBargeIn: vi.fn(),
   voiceSubmitToolResult: vi.fn(),
-  voiceAcknowledgeMark: vi.fn(),
   voiceClose: vi.fn(),
   voiceIsConnected: vi.fn(),
   buildImageProvider: vi.fn(),
@@ -110,7 +105,6 @@ export function createVoiceRequest(
 
 beforeEach(() => {
   const m = runtimeMocks;
-  // Refresh provider caches without reloading unchanged SDK dependencies.
   lazyProviderCase += 1;
   for (const value of Object.values(m)) {
     value.mockReset();
@@ -121,10 +115,7 @@ beforeEach(() => {
   m.generateVideo.mockResolvedValue({ videos: [] });
   m.listVoices.mockResolvedValue([]);
   m.synthesize.mockResolvedValue({ audioBuffer: Buffer.alloc(0) });
-  m.streamSynthesize.mockResolvedValue({ audioStream: {} });
-  m.synthesizeTelephony.mockResolvedValue({ audioBuffer: Buffer.alloc(0) });
   m.transcriptionConnect.mockResolvedValue(undefined);
-  m.transcriptionIsConnected.mockReturnValue(false);
   m.voiceConnect.mockResolvedValue(undefined);
   m.voiceIsConnected.mockReturnValue(false);
 
@@ -132,7 +123,7 @@ beforeEach(() => {
     connect: m.transcriptionConnect,
     sendAudio: m.transcriptionSendAudio,
     close: m.transcriptionClose,
-    isConnected: m.transcriptionIsConnected,
+    isConnected: () => false,
   });
   m.createVoiceBridge.mockImplementation(() => ({
     supportsToolResultContinuation: false,
@@ -141,9 +132,9 @@ beforeEach(() => {
     setMediaTimestamp: m.voiceSetMediaTimestamp,
     sendUserMessage: m.voiceSendUserMessage,
     triggerGreeting: m.voiceTriggerGreeting,
-    handleBargeIn: m.voiceHandleBargeIn,
+    handleBargeIn() {},
     submitToolResult: m.voiceSubmitToolResult,
-    acknowledgeMark: m.voiceAcknowledgeMark,
+    acknowledgeMark() {},
     close: m.voiceClose,
     isConnected: m.voiceIsConnected,
   }));
@@ -154,8 +145,6 @@ beforeEach(() => {
   m.buildSpeechProvider.mockReturnValue({
     listVoices: m.listVoices,
     synthesize: m.synthesize,
-    streamSynthesize: m.streamSynthesize,
-    synthesizeTelephony: m.synthesizeTelephony,
   });
   m.buildTranscriptionProvider.mockReturnValue({ createSession: m.createTranscriptionSession });
   m.buildVoiceProvider.mockReturnValue({ createBridge: m.createVoiceBridge });

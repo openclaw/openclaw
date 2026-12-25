@@ -16,7 +16,6 @@ afterEach(() => {
 it("loads recovery storage only for an admitted owner and ignores retired import failures", async () => {
   vi.stubGlobal("sessionStorage", createStorageMock());
   const { createPageState } = await import("./chat-state-page.ts");
-  // The plain state factory's composer store is separate from recovery's failed import.
   await import("../../lib/chat/composer-draft-store.runtime.ts");
   const loading = createDeferred();
   const release = createDeferred();
@@ -28,7 +27,8 @@ it("loads recovery storage only for an admitted owner and ignores retired import
     await release.promise;
     throw new Error("Synthetic recovery module unavailable");
   });
-  const { createInitializationContext } = await import("./chat-pane.test-support.ts");
+  const { createInitializationContext } =
+    await import("./chat-application-context.test-support.ts");
   const { PaneOutboxRecovery } = await import("./chat-outbox-recovery.tsx");
   const host = createPageState(
     createInitializationContext(),
@@ -49,7 +49,6 @@ it("loads recovery storage only for an admitted owner and ignores retired import
   };
   try {
     const unadmitted = createRecovery({ ...host, connected: false, client: null });
-    // Let module-import launch work run; an idle recovery has no storage operation to prepare.
     await new Promise<void>((resolve) => {
       setTimeout(resolve, 0);
     });

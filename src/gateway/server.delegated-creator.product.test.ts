@@ -1,16 +1,16 @@
 import { randomUUID, X509Certificate } from "node:crypto";
-// Real authenticated Gateway, agent/tool dispatch and persisted creator effects.
-// Only provider HTTP is replayed; authorization and storage use production owners.
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import "../agents/prepared-model-runtime.js";
 import "./server-start.js";
 import { expect, it, vi } from "vitest";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
-import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
 import { TEST_TLS_CERT_PEM, TEST_TLS_KEY_PEM } from "../../test/helpers/tls-fixture.js";
+import { createTestCheckpoint, createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { loadSessionEntryReadOnly } from "../config/sessions/session-accessor.js";
 import type { GatewayAuthConfig } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";
+import { getSessionControllerOperation } from "../sessions/session-controller.state.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
@@ -47,7 +47,6 @@ it(
         VITEST: process.env.VITEST,
         OPENCLAW_TEST_MINIMAL_GATEWAY: undefined,
         OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
-        // The replay server is local; retain the ambient proxy for external traffic.
         NO_PROXY: "127.0.0.1,localhost,::1",
         no_proxy: "127.0.0.1,localhost,::1",
       },
@@ -62,9 +61,8 @@ it(
       ]),
     );
     setUserProfileRole(people.admin!.id, "administrator");
-    const entered = createDeferredCore();
-    const release = createDeferredCore();
-    cleanup.defer(() => release.resolve());
+    const gate = createEnteredGate();
+    cleanup.defer(() => gate.release());
     const errors: unknown[] = [];
     let issued = false;
     let receipt: Receipt | undefined;
@@ -87,8 +85,7 @@ it(
       }
       if (!title && !issued) {
         issued = true;
-        entered.resolve();
-        await release.promise;
+        await gate.hold();
         writeToolCall(response, "sessions_create", {
           label: "Causal creator proof",
           user: people.selected!.id,
@@ -209,13 +206,30 @@ it(
       { runId: run.runId, timeoutMs: 60_000 },
       { timeoutMs: 65_000 },
     );
-    await awaitGateBeforeSettlement(entered.promise, terminal, "model did not request creation");
+    await gate.waitForEntry(terminal, "model did not request creation");
+    const participants = expectDefined(
+      getSessionControllerOperation(parent.key)?.personalToolParticipants,
+      "active turn participants",
+    );
+    const steerAccepted = createTestCheckpoint();
+    const acceptParticipant = participants.accept.bind(participants);
+    const participantAcceptance = vi.spyOn(participants, "accept").mockImplementation((input) => {
+      acceptParticipant(input);
+      if (input.operatorAuthority?.profileId === people.selected!.id) {
+        steerAccepted.resolve();
+      }
+    });
+    cleanup.defer(() => participantAcceptance.mockRestore());
     const steer = await send(
       selected,
       "Use my selected execution identity for this request.",
       "steer",
     );
-    release.resolve();
+    await steerAccepted.waitBefore(
+      terminal,
+      "selected steering did not reach participant acceptance",
+    );
+    gate.release();
     expect(await terminal).toMatchObject({ status: "ok" });
     expect(
       await admin.request("agent.wait", { runId: steer.runId, timeoutMs: 30_000 }),
@@ -225,9 +239,8 @@ it(
     const child = receipt!;
     const entry = () => loadSessionEntryReadOnly({ agentId: "main", sessionKey: child.sessionKey });
     expect(entry()?.createdActor).toEqual({
-      type: "human",
-      source: "profile",
-      id: people.selected!.id,
+      type: "agent",
+      id: "main",
       delegatedBy: { type: "human", source: "profile", id: people.causal!.id },
     });
     const shareParams = { sessionKey: child.sessionKey, expectedSessionId: child.sessionId };
@@ -247,10 +260,7 @@ it(
     await share(creator, false);
     expect(entry()?.publicShare).toBeUndefined();
 
-    // Pause only after the real sharing owner has admitted this request. Revoke via
-    // the real administration RPC, then let the unchanged handler reach its effect.
-    const admitted = createDeferredCore();
-    const resume = createDeferredCore();
+    const admittedGate = createEnteredGate();
     const settled = createDeferredCore();
     const prepare = sharingAuthority.prepareManagedSessionAccess;
     const handler = sessionSharingHandlers["session.publicShare.set"]!;
@@ -259,8 +269,7 @@ it(
       .mockImplementation(async (params) => {
         const access = await prepare(params);
         if (params.sessionKey === child.sessionKey && access) {
-          admitted.resolve();
-          await resume.promise;
+          await admittedGate.hold();
         }
         return access;
       });
@@ -277,18 +286,14 @@ it(
     const denied = share(creator, true);
     void denied.catch(() => undefined);
     try {
-      await awaitGateBeforeSettlement(
-        admitted.promise,
-        denied,
-        "sharing mutation did not reach real admission",
-      );
+      await admittedGate.waitForEntry(denied, "sharing mutation did not reach real admission");
       await admin.request("users.setRole", { profileId: creatorId, role: "revoked" });
-      resume.resolve();
+      admittedGate.release();
       await expect(denied).rejects.toThrow();
       await settled.promise;
       expect(entry()).toEqual(beforeRevocation);
     } finally {
-      resume.resolve();
+      admittedGate.release();
       hold.mockRestore();
       observed.mockRestore();
     }

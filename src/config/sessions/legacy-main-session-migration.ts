@@ -23,6 +23,7 @@ import {
   readClaimsFromStores,
   prepareComparisonClaimsFromStores,
   storesHaveLegacyAgentSessionKey,
+  readDeferredLegacyMainSessionInspection,
 } from "./legacy-main-session-key-scan.js";
 import { claimsMatch } from "./legacy-main-session-migration-claims.js";
 import {
@@ -157,7 +158,6 @@ function resolvePhysicalStores(params: {
   });
   for (const { target, resolved } of selectSessionStoreMaintenanceTargets(candidates, {
     ...params,
-    // Retained stores are expected state; only Doctor repair reports the skip, never every startup.
     onExcluded:
       params.mode === "doctor-fix"
         ? (pathname) =>
@@ -364,7 +364,6 @@ function isBlockingOutcome(outcome: LegacyMainSessionMigrationOutcome): boolean 
   );
 }
 
-/** Migrates retired agent-owned session keys without adding runtime read aliases. */
 async function migrateLegacyMainSessionKeysInternal(
   params: Parameters<typeof migrateLegacyMainSessionKeys>[0],
 ): Promise<LegacyMainSessionMigrationResult> {
@@ -379,10 +378,19 @@ async function migrateLegacyMainSessionKeysInternal(
     mainKey,
     warnings: [] as string[],
   };
+  if (mode === "detect" && (arming.armed || arming.reason === "owner-unresolved")) {
+    const deferred = readDeferredLegacyMainSessionInspection({
+      env,
+      legacyAgentId,
+      mainKey,
+      ...(arming.armed ? { ownerAgentId: arming.ownerAgentId } : {}),
+    });
+    if (deferred) {
+      return deferred;
+    }
+  }
   if (!arming.armed) {
     if (arming.reason === "owner-unresolved") {
-      // Owner guidance is useful only when legacy rows may exist; unreadable or JSON
-      // candidates fail open because they cannot prove the fleet is clean.
       let rowsMayExist: boolean;
       try {
         const resolved = withEngineStoreAdmission(() =>
@@ -678,7 +686,6 @@ export async function migrateLegacyMainSessionKeys(params: {
   beforePersistentApply?: () => void;
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
-  /** Bypass the startup ledger shortcut and verify the physical legacy stores. */
   forceScan?: boolean;
   legacyAgentId?: string;
   mode: LegacyMainSessionMigrationMode;
@@ -687,7 +694,6 @@ export async function migrateLegacyMainSessionKeys(params: {
   try {
     return await migrateLegacyMainSessionKeysInternal(params);
   } catch (error) {
-    // Lost caller authority must abort setup, not become a retryable store warning.
     params.beforePersistentApply?.();
     if (params.mode === "doctor-fix") {
       throw error;

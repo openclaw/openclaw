@@ -1,13 +1,9 @@
-/** Resolves and validates session-target keys used by cron jobs and delivery. */
-
 const INVALID_CRON_SESSION_TARGET_ID_ERROR = "invalid cron sessionTarget session id";
 
-/** Returns whether an error came from cron session target id validation. */
 export function isInvalidCronSessionTargetIdError(error: unknown): boolean {
   return error instanceof Error && error.message === INVALID_CRON_SESSION_TARGET_ID_ERROR;
 }
 
-/** Validates the opaque session id portion of a `session:` cron target. */
 export function assertSafeCronSessionTargetId(sessionId: string): string {
   const trimmed = sessionId.trim();
   if (!trimmed) {
@@ -19,7 +15,6 @@ export function assertSafeCronSessionTargetId(sessionId: string): string {
   return trimmed;
 }
 
-/** Extracts the persistent session key from a `session:` cron target, if present. */
 export function resolveCronSessionTargetSessionKey(
   sessionTarget?: string | null,
 ): string | undefined {
@@ -29,15 +24,16 @@ export function resolveCronSessionTargetSessionKey(
   return assertSafeCronSessionTargetId(sessionTarget.slice(8));
 }
 
-/** Returns whether cron executes the job in a detached run session. */
+export function resolveCronContinuationSessionKey(job: {
+  sessionTarget?: string | null;
+}): string | undefined {
+  return resolveCronSessionTargetSessionKey(job.sessionTarget);
+}
+
 export function isDetachedCronSessionTarget(sessionTarget?: string | null): boolean {
   return sessionTarget === "isolated" || sessionTarget === "current";
 }
 
-/**
- * Whether a captured operator source's session is this job's parent: the session
- * an in-session job runs in, or the conversation a detached child reports to.
- */
 export function isCronOperatorSourceParent(
   job: {
     sessionTarget?: string | null;
@@ -54,7 +50,6 @@ export function isCronOperatorSourceParent(
   );
 }
 
-/** Preserves `current` with a creation-time sessionKey so future active UI state is irrelevant. */
 export function resolveCronCurrentSessionTarget(params: {
   sessionTarget?: string | null;
   sessionKey?: string | null;
@@ -66,7 +61,6 @@ export function resolveCronCurrentSessionTarget(params: {
   return sessionKey ? "current" : "isolated";
 }
 
-/** Result conversation selection is independent from the execution session and channel target. */
 export function resolveCronDeliverySessionKey(job: {
   sessionTarget?: string | null;
   sessionKey?: string | null;
@@ -84,14 +78,4 @@ export function resolveCronDeliverySessionKey(job: {
   return typeof job.sessionKey === "string" && job.sessionKey.trim()
     ? job.sessionKey.trim()
     : undefined;
-}
-
-/** Returns the notification session key, falling back to a stable per-job failure session. */
-export function resolveCronNotificationSessionKey(params: {
-  jobId: string;
-  sessionKey?: string | null;
-}): string {
-  return typeof params.sessionKey === "string" && params.sessionKey.trim()
-    ? params.sessionKey.trim()
-    : `cron:${params.jobId}:failure`;
 }

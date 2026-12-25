@@ -40,7 +40,6 @@ async function checkpointParams() {
 }
 
 async function startCheckpointAttempt(params: ReturnType<typeof createParams>) {
-  // Keep the attempt budget controlled while the real SQLite workers progress.
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   const waitForProjection = observeAttemptProjectionReady();
   const harness = createStartedThreadHarness();
@@ -51,8 +50,6 @@ async function startCheckpointAttempt(params: ReturnType<typeof createParams>) {
       throw new Error("Codex attempt ended before projection activation");
     }),
   ]);
-  // A turn/start request precedes the prompt mirror and notification binding.
-  // Once ready, awaited notifications include their canonical checkpoint work.
   return {
     harness,
     run,
@@ -62,47 +59,160 @@ async function startCheckpointAttempt(params: ReturnType<typeof createParams>) {
 }
 
 describe("runCodexAppServerAttempt", () => {
-  it("persists completed commentary and final once when native item IDs change after streaming", async () => {
-    const params = await checkpointParams();
-    const { harness, run, completed } = await startCheckpointAttempt(params);
-    // Captured from pinned rust-v0.154.0: deltas retain the started ID,
-    // item/completed has a new ID, and the terminal summary repeats that new ID.
-    for (const phase of ["commentary", "final_answer"] as const) {
-      const text = phase === "commentary" ? "Checking the workspace." : "The work is complete.";
+  it.each(["none", "confirmed", "withdrawn"] as const)(
+    "persists commentary across item ID changes and publishes only the current answer (handoff: %s)",
+    async (handoff) => {
+      const params = await checkpointParams();
+      const onAgentEvent = vi.fn<NonNullable<typeof params.onAgentEvent>>();
+      params.onAgentEvent = onAgentEvent;
+      let wanted = handoff !== "none";
+      params.pluginRuntimeRefreshPending = () => wanted;
+      const { harness, run, completed } = await startCheckpointAttempt(params);
+      for (const phase of ["commentary", "final_answer"] as const) {
+        const text = phase === "commentary" ? "Checking the workspace." : "The work is complete.";
+        await harness.notify(
+          itemNotification("item/started", agentMessage(`${phase}-preview`, phase, "")),
+        );
+        await harness.notify({
+          method: "item/agentMessage/delta",
+          params: {
+            threadId: "thread-1",
+            turnId: "turn-1",
+            itemId: `${phase}-preview`,
+            delta: text,
+          },
+        });
+        await completed(agentMessage(`${phase}-completed`, phase, text));
+      }
+      if (handoff === "withdrawn") {
+        wanted = false;
+      }
       await harness.notify(
-        itemNotification("item/started", agentMessage(`${phase}-preview`, phase, "")),
+        turnCompleted({
+          id: "turn-1",
+          status: "completed",
+          items: [agentMessage("final_answer-completed", "final_answer", "The work is complete.")],
+        }),
       );
-      await harness.notify({
-        method: "item/agentMessage/delta",
-        params: { threadId: "thread-1", turnId: "turn-1", itemId: `${phase}-preview`, delta: text },
-      });
-      await completed(agentMessage(`${phase}-completed`, phase, text));
-    }
+      const result = await run;
+      const confirmed = handoff === "confirmed";
+      expect(result.assistantTexts).toEqual(["The work is complete."]);
+      expect(Boolean(result.assistantTranscriptOwned)).toBe(!confirmed);
+      const replacements = onAgentEvent.mock.calls
+        .map(([event]) => event)
+        .filter((event) => event.stream === "assistant" && event.data.replace === true);
+      expect(replacements.map((event) => event.data.text)).toEqual(
+        confirmed ? [] : ["The work is complete."],
+      );
+      const messages = await readTranscriptMessagesByIdentity(params);
+      expect(
+        messages
+          .filter((message) => message.role === "assistant")
+          .map((message) => message.content),
+      ).toEqual([
+        [{ type: "text", text: "Checking the workspace." }],
+        ...(confirmed ? [] : [[{ type: "text", text: "The work is complete." }]]),
+      ]);
+      expect(messages).not.toContainEqual(
+        expect.objectContaining({
+          __openclaw: expect.objectContaining({
+            mirrorIdentity: expect.stringContaining("preview"),
+          }),
+        }),
+      );
+    },
+  );
+
+  it("checkpoints individual reasoning occurrences around work and retains them once after settlement", async () => {
+    const params = await checkpointParams();
+    const { harness, run, raw, completed } = await startCheckpointAttempt(params);
+    const reasoning = (id: string, text: string) => ({
+      type: "reasoning",
+      id,
+      summary: [text],
+      content: [],
+    });
+    await harness.notify(itemNotification("item/started", reasoning("reason-1", "")));
+    await harness.notify({
+      method: "item/reasoning/summaryTextDelta",
+      params: {
+        threadId: "thread-1",
+        turnId: "turn-1",
+        itemId: "reason-1",
+        summaryIndex: 0,
+        delta: "Draft",
+      },
+    });
+    await completed(reasoning("reason-1", "Checking the boundaries."));
+    expect((await readTranscriptMessagesByIdentity(params)).at(-1)).toMatchObject({
+      content: [{ type: "thinking", thinking: "Checking the boundaries." }],
+      __openclaw: { mirrorIdentity: "turn-1:reasoning:reason-1" },
+    });
+    await harness.notify(itemNotification("item/started", reasoning("orphan", "")));
+    await harness.notify({
+      method: "item/reasoning/summaryTextDelta",
+      params: {
+        threadId: "thread-1",
+        turnId: "turn-1",
+        itemId: "orphan",
+        summaryIndex: 0,
+        delta: "Interrupted check.",
+      },
+    });
+    await harness.notify({
+      method: "error",
+      params: {
+        threadId: "thread-1",
+        turnId: "turn-1",
+        willRetry: true,
+        error: { message: "Stream interrupted", codexErrorInfo: "other" },
+      },
+    });
+    await completed(agentMessage("commentary-1", "commentary", "Running the check."));
+    await raw({
+      type: "function_call",
+      call_id: "check",
+      name: "exec_command",
+      arguments: '{"cmd":"check"}',
+    });
+    await completed(commandExecution("check", "OK"));
+    await raw({ type: "function_call_output", call_id: "check", output: "OK" });
+    await completed(reasoning("reason-2", "Checking the boundaries."));
+    const checkpoint = await readTranscriptMessagesByIdentity(params);
+    expect(checkpoint.map((message) => message.role)).toEqual([
+      "user",
+      "assistant",
+      "assistant",
+      "assistant",
+      "toolResult",
+      "assistant",
+    ]);
+    expect(checkpoint.at(-1)).toMatchObject({
+      content: [{ type: "thinking", thinking: "Checking the boundaries." }],
+      __openclaw: { mirrorIdentity: "turn-1:reasoning:reason-2" },
+    });
     await harness.notify(
       turnCompleted({
         id: "turn-1",
         status: "completed",
-        items: [agentMessage("final_answer-completed", "final_answer", "The work is complete.")],
+        items: [
+          reasoning("reason-1", "Checking the boundaries."),
+          reasoning("reason-2", "Checking the boundaries."),
+          agentMessage("answer", "final_answer", "Done."),
+        ],
       }),
     );
     await run;
     const messages = await readTranscriptMessagesByIdentity(params);
-    expect(
-      messages.filter((message) => message.role === "assistant").map((message) => message.content),
-    ).toEqual([
-      [{ type: "text", text: "Checking the workspace." }],
-      [{ type: "text", text: "The work is complete." }],
+    expect(messages.slice(0, checkpoint.length)).toEqual(checkpoint);
+    expect(messages.slice(checkpoint.length)).toMatchObject([
+      { content: [{ type: "thinking", thinking: "Interrupted check." }] },
+      { content: [{ type: "text", text: "Done." }] },
     ]);
-    expect(messages).not.toContainEqual(
-      expect.objectContaining({
-        __openclaw: expect.objectContaining({ mirrorIdentity: expect.stringContaining("preview") }),
-      }),
-    );
   });
 
   it("checkpoints the complete native response, not the earlier execution preview", async () => {
     const params = await checkpointParams();
-    // Prepare the history reader before the attempt budget starts.
     await readCodexMirroredSessionHistoryMessages(params);
     const { harness, run, raw, completed } = await startCheckpointAttempt(params);
     await raw({
@@ -111,7 +221,11 @@ describe("runCodexAppServerAttempt", () => {
       name: "exec_command",
       arguments: JSON.stringify({ cmd: "transcript", max_output_tokens: 24_000 }),
     });
-    await completed(commandExecution("long-command", "RAW STDOUT"));
+    await completed({
+      ...commandExecution("long-command", "RAW STDOUT"),
+      status: "failed",
+      exitCode: 1,
+    });
     expect((await readTranscriptMessagesByIdentity(params)).map((message) => message.role)).toEqual(
       ["user", "assistant"],
     );
@@ -121,6 +235,8 @@ describe("runCodexAppServerAttempt", () => {
     expect(checkpoint[2]).toMatchObject({
       role: "toolResult",
       toolCallId: "long-command",
+      isError: true,
+      details: { exitCode: 1 },
       content: [{ type: "text", text: output }],
       __openclaw: { toolOutput: { source: "provider-response", modelInput: "unverified" } },
     });
@@ -131,12 +247,11 @@ describe("runCodexAppServerAttempt", () => {
       input: "text(await tools.exec_command({cmd: 'transcript'}))",
     });
     await completed(commandExecution("nested-command", "nested stdout"));
-    // Nested native execution has no model-response ID of its own. It must
-    // checkpoint without waiting for the outer Code Mode response.
     expect(await readTranscriptMessagesByIdentity(params)).toContainEqual(
       expect.objectContaining({
         role: "toolResult",
         toolCallId: "nested-command",
+        details: expect.objectContaining({ exitCode: 0 }),
         __openclaw: expect.objectContaining({
           toolOutput: { source: "execution", modelInput: "unverified" },
         }),
@@ -152,8 +267,6 @@ describe("runCodexAppServerAttempt", () => {
     );
     await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
     await run;
-    // A fresh canonical SQLite read must retain the enriched checkpoint. The
-    // terminal mirror's idempotency hit must not resurrect the earlier stdout.
     expect((await readTranscriptMessagesByIdentity(params))[2]).toEqual(checkpoint[2]);
   });
 

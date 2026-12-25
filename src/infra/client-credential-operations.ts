@@ -1,12 +1,13 @@
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { expressionBuilder } from "kysely";
-import {
-  clearClientNativeTokens,
-  claimClientNativeToken,
-  type ClientNativeTokenSelector,
-} from "./client-credential-native-tokens.js";
-import type { ClientCredentialDatabase } from "./client-credential-schema.js";
+import type {
+  ClientCredentialDatabase,
+  ClientCredentialResult,
+  ClientIdentityRecord,
+  ClientSocketRecord,
+  ClientTokenRecord,
+} from "./client-credential-schema.js";
 import {
   salvageStoredIdentityRow,
   storedDeviceIdentityFromRow,
@@ -18,14 +19,123 @@ import {
   getNodeSqliteKysely,
 } from "./kysely-sync.js";
 
-export type ClientIdentityRecord = ClientCredentialDatabase["device_identities"];
-export type ClientTokenRecord = ClientCredentialDatabase["device_auth_tokens"];
-export type ClientSocketRecord = ClientCredentialDatabase["native_exec_socket_credentials"];
+type ClientNativeTokenSelector =
+  | { kind: "all" }
+  | { kind: "role"; role: string }
+  | { kind: "gateway"; gateway: string }
+  | { kind: "unscoped" };
+
+function encodeClientNativeTokenRole(role: string, gateway: string): string {
+  return `v2.${Buffer.from(gateway).toString("base64url")}.${Buffer.from(role.trim()).toString("base64url")}`;
+}
+
+function decodeRole(stored: string): { role: string; gateway: string | null } {
+  const parts = stored.split(".");
+  if (parts.length === 3 && parts[0] === "v2" && parts[1] !== undefined && parts[2] !== undefined) {
+    try {
+      const decode = (component: string) => {
+        if (!/^[A-Za-z0-9_-]*$/u.test(component) || component.length % 4 === 1) {
+          throw new Error("Invalid component");
+        }
+        return new TextDecoder("utf-8", { fatal: true }).decode(
+          Buffer.from(component, "base64url"),
+        );
+      };
+      return { gateway: decode(parts[1]), role: decode(parts[2]) };
+    } catch {}
+  }
+  return { role: stored, gateway: null };
+}
+
+function clearClientNativeTokens(
+  database: DatabaseSync,
+  deviceId: string,
+  selector: ClientNativeTokenSelector,
+): number {
+  const db = getNodeSqliteKysely<ClientCredentialDatabase>(database);
+  if (selector.kind === "all") {
+    return Number(
+      executeSqliteQuerySync(
+        database,
+        db.deleteFrom("device_auth_tokens").where("device_id", "=", deviceId),
+      ).numAffectedRows,
+    );
+  }
+  const rows = executeSqliteQuerySync(
+    database,
+    db.selectFrom("device_auth_tokens").select("role").where("device_id", "=", deviceId),
+  );
+  const roles = rows.rows
+    .filter(({ role }) => {
+      const decoded = decodeRole(role);
+      if (selector.kind === "role") {
+        return decoded.role === selector.role.trim();
+      }
+      if (selector.kind === "gateway") {
+        return decoded.gateway === selector.gateway;
+      }
+      return decoded.gateway === null;
+    })
+    .map(({ role }) => role);
+  if (roles.length === 0) {
+    return 0;
+  }
+  executeSqliteQuerySync(
+    database,
+    db
+      .deleteFrom("device_auth_tokens")
+      .where("device_id", "=", deviceId)
+      .where("role", "in", roles),
+  );
+  return roles.length;
+}
+
+function claimClientNativeToken(
+  database: DatabaseSync,
+  deviceId: string,
+  role: string,
+  gateway: string,
+): boolean {
+  const db = getNodeSqliteKysely<ClientCredentialDatabase>(database);
+  const legacyRole = role.trim();
+  const source = executeSqliteQueryTakeFirstSync(
+    database,
+    db
+      .selectFrom("device_auth_tokens")
+      .selectAll()
+      .where("device_id", "=", deviceId)
+      .where("role", "=", legacyRole),
+  );
+  if (!source) {
+    return false;
+  }
+  executeSqliteQuerySync(
+    database,
+    db
+      .insertInto("device_auth_tokens")
+      .values({ ...source, role: encodeClientNativeTokenRole(role, gateway) })
+      .onConflict((conflict) => conflict.columns(["device_id", "role"]).doNothing()),
+  );
+  executeSqliteQuerySync(
+    database,
+    db
+      .deleteFrom("device_auth_tokens")
+      .where("device_id", "=", deviceId)
+      .where("role", "=", legacyRole),
+  );
+  return true;
+}
+
+export type {
+  ClientCredentialResult,
+  ClientIdentityRecord,
+  ClientSocketRecord,
+  ClientTokenRecord,
+} from "./client-credential-schema.js";
 export type ClientTokenKey = Pick<ClientTokenRecord, "device_id" | "role"> & {
   gateway_scope?: string;
 };
 
-/** Typed owner operations; IPC decoding belongs at its local transport boundary. */
 export type ClientCredentialOperation =
   | { kind: "identity.read"; identity_key: string }
   | { kind: "identity.create"; identity: ClientIdentityRecord }
@@ -59,15 +169,6 @@ export type ClientCredentialOperation =
       requested?: { path?: string; token?: string };
     };
 
-export type ClientCredentialResult =
-  | { kind: "identity"; identity: ClientIdentityRecord | null }
-  | { kind: "token"; token: ClientTokenRecord | null }
-  | { kind: "tokens"; tokens: ClientTokenRecord[]; nextRole: string | null }
-  | { kind: "identityRepair"; identity: ClientIdentityRecord; repaired: boolean; rotated: boolean }
-  | { kind: "changed"; changed: boolean }
-  | { kind: "cleared"; count: number }
-  | { kind: "socket"; socket: ClientSocketRecord | null };
-
 export function performClientCredentialOperation(
   database: DatabaseSync,
   operation: ClientCredentialOperation,
@@ -91,9 +192,7 @@ export function performClientCredentialOperation(
           try {
             storedDeviceIdentityFromRow(current, key);
             return { kind: "identityRepair", identity: current, repaired: false, rotated: false };
-          } catch {
-            /* Only explicit Doctor repair may replace invalid material. */
-          }
+          } catch {}
         }
         const salvaged = current
           ? salvageStoredIdentityRow(current, key, operation.identity.updated_at_ms)
@@ -180,7 +279,6 @@ export function performClientCredentialOperation(
       const { key } = operation;
       const table =
         key.gateway_scope === undefined ? "device_auth_tokens" : "gateway_origin_device_tokens";
-      // Keep the two key spaces distinct; role strings already carry their native scope.
       const eb = expressionBuilder<
         ClientCredentialDatabase,
         "device_auth_tokens" | "gateway_origin_device_tokens"

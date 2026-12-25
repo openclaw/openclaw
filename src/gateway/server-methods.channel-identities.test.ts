@@ -1,12 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
-import {
-  validateUsersLinkChannelIdentityResult as validLink,
-  validateUsersLinkEmailResult as validEmail,
-  validateUsersListChannelIdentitiesResult as validList,
-  validateUsersUnlinkChannelIdentityResult as validUnlink,
-  validateUsersSetRoleResult as validRole,
-} from "../../packages/gateway-protocol/src/index.js";
+import { validateUsersLinkEmailResult as validProfile } from "../../packages/gateway-protocol/src/index.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveUserChannelIdentity } from "../state/user-channel-identities.js";
 import {
@@ -16,6 +10,7 @@ import {
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureGatewayOwnerProfile, ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { gatewayRequest } from "./request-frame.test-support.js";
 import { authorizationClient } from "./server-methods.authorization.test-support.js";
 import { handleGatewayRequest } from "./server-methods.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
@@ -28,10 +23,7 @@ function createRequests(profileId: string, expectedProfileId?: string, cfg: Open
     const respond = vi.fn();
     await handleGatewayRequest({
       req: {
-        type: "req",
-        id: method,
-        method,
-        params,
+        ...gatewayRequest(method, method, params),
         ...(expectedProfileId ? { expectedProfileId } : {}),
       },
       respond,
@@ -45,7 +37,11 @@ function createRequests(profileId: string, expectedProfileId?: string, cfg: Open
         logGateway: { warn: vi.fn() },
       } as unknown as GatewayRequestContext,
     });
-    return respond.mock.calls[0];
+    const response = respond.mock.calls[0];
+    if (!response) {
+      throw new Error(`No response from ${method}`);
+    }
+    return response;
   };
 }
 
@@ -78,32 +74,30 @@ it.each(["person", "shared owner"] as const)(
       const request = createRequests(admin.id, admin.id, cfg);
       const email = { email: "secondary@example.test", targetProfileId: person.id };
       const operations = [
-        ["linkChannelIdentity", link, validLink, link],
-        ["listChannelIdentities", { profileId: person.id }, validList, { links: [link] }],
-        ["unlinkChannelIdentity", link, validUnlink, { removed: true }],
-        ["setRole", { profileId: person.id, role: "admin" }, validRole, undefined],
-        ["linkEmail", email, validEmail, undefined],
+        ["create", { displayName: "Alex" }, { profileId: expect.any(String) }],
+        ["linkChannelIdentity", link, link],
+        ["listChannelIdentities", { profileId: person.id }, { links: [link] }],
+        ["unlinkChannelIdentity", link, { removed: true }],
+        ["setRole", { profileId: person.id, role: "admin" }, validProfile],
+        ["linkEmail", email, validProfile],
       ] as const;
       for (const [method, params] of operations) {
         const denied = await request(method, params, ["operator.read", "operator.write"]);
         expect(denied).toEqual([false, undefined, expect.objectContaining({ code: "FORBIDDEN" })]);
       }
       expect(resolveUserChannelIdentity(identity)).toBeUndefined();
-      const queries = vi.spyOn(DatabaseSync.prototype, "prepare");
-      try {
-        // Cover initial selected-account/role admission, worker grants and response guards
-        // through the registered in-process route, which has no WS worker brand.
-        for (const [method, params, validate, expected] of operations) {
+      {
+        using queries = vi.spyOn(DatabaseSync.prototype, "prepare");
+        for (const [method, params, expected] of operations) {
           const result = await request(method, params);
           expect(result?.[0]).toBe(true);
-          expect(validate(result?.[1])).toBe(true);
-          if (expected !== undefined) {
+          if (typeof expected === "function") {
+            expect(expected(result?.[1])).toBe(true);
+          } else {
             expect(result).toEqual([true, expected]);
           }
         }
         expect(queries).not.toHaveBeenCalled();
-      } finally {
-        queries.mockRestore();
       }
       expect(resolveUserChannelIdentity(identity)).toBeUndefined();
       expect(readResidentUserProfileIdentity(person.id)?.role).toBe("admin");
@@ -111,6 +105,32 @@ it.each(["person", "shared owner"] as const)(
     });
   },
 );
+
+it("creates distinct people with the same name without a login or channel link", async () => {
+  await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
+    const owner = ensureGatewayOwnerProfile(null);
+    const request = createRequests(owner.id);
+    const create = async () => {
+      const [ok, result] = await request("create", { displayName: "Alex" });
+      expect(ok).toBe(true);
+      const { profileId } = result;
+      expect(profileId).not.toBe(owner.id);
+      const [, { profiles }] = await request("list", {});
+      expect(profiles).toContainEqual(
+        expect.objectContaining({
+          id: profileId,
+          displayName: "Alex",
+          emails: [],
+          githubIdentity: null,
+        }),
+      );
+      expect(readResidentUserProfileIdentity(profileId)?.role).toBeNull();
+      expect(await request("listChannelIdentities", { profileId })).toEqual([true, { links: [] }]);
+      return profileId;
+    };
+    expect(await create()).not.toBe(await create());
+  });
+});
 
 it("rejects malformed or conflicting assignments without changing the saved binding", async () => {
   await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {

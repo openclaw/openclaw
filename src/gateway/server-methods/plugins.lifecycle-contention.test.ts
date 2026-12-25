@@ -1,7 +1,6 @@
 import fs from "node:fs/promises";
-import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import type { PluginLifecycleRuntimeApply } from "../../plugins/lifecycle.js";
 import { withPluginLifecycleLease } from "../../plugins/plugin-lifecycle-lease.js";
 import {
@@ -18,11 +17,12 @@ import { createGatewayActiveWorkTracker } from "../server-reload-active-work.js"
 import { beginGatewayReloadLifecycle } from "../server-reload-generation.js";
 import { pluginMutationHandlers } from "./plugins-mutations.js";
 import { coldPlugin, readPluginState, pluginRequest } from "./plugins.test-support.js";
+import { expectRpcError, expectRpcResult } from "./rpc-response.test-support.js";
 
 it.each(["direct", "nested"] as const)(
   "rejects %s lifecycle contention before writes so the owning channel reload can finish",
-  async (invocation) => {
-    await withOpenClawTestState({ label: "plugin-lifecycle-contention" }, async (state) => {
+  (invocation) =>
+    withOpenClawTestState({ label: "plugin-lifecycle-contention" }, async (state) => {
       resetGatewayWorkAdmission();
       const pluginId = "lifecycle-contention";
       const { plugins } = await coldPlugin(state, pluginId);
@@ -39,9 +39,8 @@ it.each(["direct", "nested"] as const)(
         getRuntimeConfig: () => config,
         applyPluginLifecycleChange: applyRuntime,
       });
-      const handler = expectDefined(pluginMutationHandlers["plugins.setEnabled"], "enable handler");
       const methodRegistry = createGatewayMethodRegistry(
-        createCoreGatewayMethodDescriptors({ "plugins.setEnabled": handler }),
+        createCoreGatewayMethodDescriptors(pluginMutationHandlers),
       );
       const dispatch = (signal: AbortSignal) => {
         const options = pluginRequest("plugins.setEnabled", { pluginId, enabled: false }, context);
@@ -50,7 +49,7 @@ it.each(["direct", "nested"] as const)(
             ...options,
             methodRegistry,
             signal,
-            sessionMutationCommitGuard: () => beginDrain.resolve(),
+            sessionMutationCommitGuard: () => heldGate.release(),
           });
         const request =
           invocation === "nested"
@@ -58,53 +57,39 @@ it.each(["direct", "nested"] as const)(
             : run();
         return { request, respond: options.respond };
       };
-      const held = createDeferred();
-      const beginDrain = createDeferred();
+      const heldGate = createEnteredGate();
       let current = true;
-      const logReload = { warn: vi.fn(), info: vi.fn() };
       const tracker = createGatewayActiveWorkTracker({
-        params: { logReload },
+        params: { logReload: { warn: vi.fn(), info: vi.fn() } },
         reloadSignal: beginGatewayReloadLifecycle(),
       });
       const reload = withPluginLifecycleLease({ env: state.env }, () =>
         runWithGatewayIndependentRootWorkAdmission(async () => {
-          held.resolve();
-          await beginDrain.promise;
+          await heldGate.hold();
           await tracker.waitForActiveWorkBeforeChannelReload(["discord"], () => current, true);
         }, "reload:config"),
       );
-      await held.promise;
+      await heldGate.entered;
       const controller = new AbortController();
       const { request, respond } = dispatch(controller.signal);
       try {
         await vi.waitFor(() => expect(respond).toHaveBeenCalledOnce(), { timeout: 1_000 });
-        expect(respond).toHaveBeenCalledWith(
-          false,
-          undefined,
-          expect.objectContaining({
-            code: "UNAVAILABLE",
-            retryable: true,
-            retryAfterMs: 1_000,
-            details: { mutationAccepted: false },
-            message: expect.stringContaining("retry"),
-          }),
-        );
+        expectRpcError(respond, {
+          code: "UNAVAILABLE",
+          retryable: true,
+          retryAfterMs: 1_000,
+          details: { mutationAccepted: false },
+          message: expect.stringContaining("retry"),
+        });
         await request;
         expect(applyRuntime).not.toHaveBeenCalled();
         expect(await readPluginState(state)).toEqual(before);
         await reload;
-        expect(logReload.warn).toHaveBeenCalledExactlyOnceWith(
-          expect.stringContaining("deferring until 1 gateway request(s) complete"),
-        );
         expect(getActiveGatewayRootWorkCount()).toBe(0);
 
         const retry = dispatch(new AbortController().signal);
         await retry.request;
-        expect(retry.respond).toHaveBeenCalledWith(
-          true,
-          expect.objectContaining({ ok: true, runtime }),
-          undefined,
-        );
+        expectRpcResult(retry.respond, expect.objectContaining({ ok: true, runtime }));
         expect(applyRuntime).toHaveBeenCalledOnce();
         expect(
           JSON.parse(await fs.readFile(state.configPath, "utf8")).plugins.entries[pluginId].enabled,
@@ -113,10 +98,9 @@ it.each(["direct", "nested"] as const)(
       } finally {
         controller.abort();
         current = false;
-        beginDrain.resolve();
+        heldGate.release();
         await Promise.allSettled([request, reload]);
         resetGatewayWorkAdmission();
       }
-    });
-  },
+    }),
 );

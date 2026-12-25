@@ -2,12 +2,13 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { parseIOSSimulatorTiming } from "../../scripts/lib/ios-release-e2e-diagnostics.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const simulatorId = "11111111-2222-3333-4444-555555555555";
-const keptCategories =
-  "widgets,siri,icloud,store,pim,web,health,photos,apps,messaging,connectivity,telemetry,other";
+const keptCategories = "icloud,store,pim,web,photos,messaging,connectivity";
+const keptServices = "com.apple.assistantd,com.apple.gamed";
 const checksum = "d7ae4d0c834dfea9911f113cf60e98c25ee61f2a3a85ca22d0c28c43b39ccfaf";
 type Command = { tool: string; args: string[] };
 
@@ -29,12 +30,13 @@ function runFixture(
   writeFileSync(
     runner,
     String.raw`
-import { appendFileSync, copyFileSync, existsSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 const [tool, ...args] = process.argv.slice(2);
 const root = process.env.SIMSLIM_FIXTURE_ROOT;
 const failure = process.env.SIMSLIM_FIXTURE_FAILURE;
 appendFileSync(path.join(root, "commands.jsonl"), JSON.stringify({ tool, args }) + "\n");
+if (tool === "xcrun" || (tool === "simslim" && args[0] !== "--version")) process.stderr.write("fixture progress\r");
 if (tool === "uname") {
   console.log(args[0] === "-s" ? process.env.SIMSLIM_FIXTURE_OS : process.env.SIMSLIM_FIXTURE_ARCH);
 } else if (tool === "curl") {
@@ -52,12 +54,9 @@ if (tool === "uname") {
     if (failure === "version-exit") process.exit(23);
   } else if (args[0] === failure) {
     process.exit(23);
-  } else if (args[0] === "on") {
-    writeFileSync(path.join(root, "simslim-applied"), "");
   }
 } else if (tool === "xcrun") {
-  const phase = existsSync(path.join(root, "simslim-applied")) ? "reboot-readiness" : "initial-readiness";
-  if (failure === phase) process.exit(23);
+  if (failure === "readiness") process.exit(23);
 }
 `,
   );
@@ -148,16 +147,28 @@ describe.skipIf(process.platform === "win32")("simslim installer", () => {
 });
 
 describe.skipIf(process.platform === "win32")("iOS simulator preparation", () => {
-  it("boots the explicit simulator before applying and verifying the conservative profile", () => {
+  it("applies the profile before the first simulator boot and verifies it", () => {
     const { result, commands } = runFixture("ios-simulator-prepare.sh");
     expect(result.status, result.stderr).toBe(0);
     const ready = { tool: "xcrun", args: ["simctl", "bootstatus", simulatorId, "-b"] };
     expect(commands).toEqual([
+      {
+        tool: "simslim",
+        args: ["on", simulatorId, "--except", keptCategories, "--keep", keptServices],
+      },
       ready,
-      { tool: "simslim", args: ["on", simulatorId, "--except", keptCategories] },
-      ready,
-      { tool: "simslim", args: ["verify", simulatorId, "--except", keptCategories] },
+      {
+        tool: "simslim",
+        args: ["verify", simulatorId, "--except", keptCategories, "--keep", keptServices],
+      },
     ]);
+    const timings = result.stderr
+      .split("\n")
+      .flatMap((line) => parseIOSSimulatorTiming(line) ?? []);
+    expect(timings.map(({ phase, exitCode }) => ({ phase, exitCode }))).toEqual(
+      ["configure", "ready", "verify"].map((phase) => ({ phase, exitCode: 0 })),
+    );
+    expect(timings.every(({ seconds }) => seconds >= 0)).toBe(true);
   });
 
   it.each([
@@ -174,13 +185,17 @@ describe.skipIf(process.platform === "win32")("iOS simulator preparation", () =>
   });
 
   it.each([
-    ["initial-readiness", 1],
-    ["on", 2],
-    ["reboot-readiness", 3],
-    ["verify", 4],
+    ["on", 1],
+    ["readiness", 2],
+    ["verify", 3],
   ] as const)("preserves %s failure without subsequent calls", (failure, count) => {
     const { result, commands } = runFixture("ios-simulator-prepare.sh", { failure });
     expect(result.status).toBe(23);
     expect(commands).toHaveLength(count);
+    const timings = result.stderr
+      .split("\n")
+      .flatMap((line) => parseIOSSimulatorTiming(line) ?? []);
+    expect(timings).toHaveLength(count);
+    expect(timings.at(-1)?.exitCode).toBe(23);
   });
 });

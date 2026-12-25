@@ -6,18 +6,18 @@ import { createMsFormatter, formatTimeMs } from "../../lib/format.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import type { prepareUsageDateRange } from "./helpers.ts";
-import { formatUsageCost, formatUsageTokens } from "./metrics.ts";
+import { formatPartialCost, formatUsageTokens } from "./metrics.ts";
 import { renderUsageRefreshStatus } from "./page-shell.tsx";
 import { createUsageRead, UsagePending, UsageReadStatus, type UsageRead } from "./read-status.tsx";
 import type { UsageProps, UsageSessionEntry } from "./types.ts";
 import { USAGE_TOKEN_CATEGORIES } from "./view-chart.tsx";
 
-const CHART_BAR_WIDTH_RATIO = 0.75; // Fraction of slot used for bar (rest is gap)
-const CHART_MAX_BAR_WIDTH = 8; // Max bar width in SVG viewBox units
+const CHART_BAR_WIDTH_RATIO = 0.75;
+const CHART_MAX_BAR_WIDTH = 8;
 const CHART_SELECTION_OPACITY = 0.06;
-const HANDLE_WIDTH = 5; // Width of drag handle in SVG units
+const HANDLE_WIDTH = 5;
 const HANDLE_HEIGHT = 12;
-const HANDLE_GRIP_OFFSET = 0.7; // Offset of grip lines inside handle
+const HANDLE_GRIP_OFFSET = 0.7;
 
 type TimeSeriesProps = {
   detail: UsageProps["detail"];
@@ -26,7 +26,15 @@ type TimeSeriesProps = {
 };
 
 export function deriveTimeSeries(
-  detail: UsageProps["detail"],
+  detail: Pick<
+    UsageProps["detail"],
+    | "timeSeries"
+    | "timeSeriesStatus"
+    | "timeSeriesMode"
+    | "timeSeriesBreakdownMode"
+    | "timeSeriesCursorStart"
+    | "timeSeriesCursorEnd"
+  >,
   range: ReturnType<typeof prepareUsageDateRange>,
   usage: UsageSessionEntry["usage"],
 ) {
@@ -62,17 +70,19 @@ export function deriveTimeSeries(
     cacheWrite: 0,
     totalTokens: 0,
     totalCost: 0,
+    costPartial: false,
   };
   for (const point of selectedPoints) {
     for (const key of ["input", "output", "cacheRead", "cacheWrite", "totalTokens"] as const) {
       filteredTokens[key] += point[key];
     }
     filteredTokens.totalCost += point.cost;
+    filteredTokens.costPartial ||= point.costPartial === true;
   }
   const first = selectedPoints[0];
   const last = selectedPoints.at(-1);
   const filteredUsage =
-    hasSelection && usage && first && last && timeSeries?.usageReport?.state !== "unavailable"
+    hasSelection && usage && first && last
       ? {
           ...usage,
           ...filteredTokens,
@@ -84,15 +94,6 @@ export function deriveTimeSeries(
       : undefined;
   if (status.error && !status.hasLoaded) {
     return { chart: null, emptyKey: null, showTitle: true, showStatus: true, filteredUsage };
-  }
-  if (timeSeries?.usageReport?.state === "unavailable") {
-    return {
-      chart: null,
-      emptyKey: "usage.unavailable",
-      showTitle: true,
-      showStatus: true,
-      filteredUsage,
-    };
   }
   if (!timeSeries || timeSeries.points.length < 2) {
     return {
@@ -112,26 +113,17 @@ export function deriveTimeSeries(
       filteredUsage,
     };
   }
-  let cumTokens = 0,
-    cumCost = 0;
   const isCumulative = mode === "cumulative";
   const breakdownByType = mode === "per-turn" && breakdownMode === "by-type";
-  const points = rangePoints.map((p) => {
-    cumTokens += p.totalTokens;
-    cumCost += p.cost;
-    return {
-      timestamp: p.timestamp,
-      input: p.input,
-      output: p.output,
-      cacheRead: p.cacheRead,
-      cacheWrite: p.cacheWrite,
-      cost: p.cost,
-      value: isCumulative
-        ? cumTokens
-        : breakdownByType
-          ? p.input + p.output + p.cacheRead + p.cacheWrite
-          : p.totalTokens,
-    };
+  let cumulativeTokens = 0;
+  const barValues = rangePoints.map((point) => {
+    if (isCumulative) {
+      cumulativeTokens += point.totalTokens;
+      return cumulativeTokens;
+    }
+    return breakdownByType
+      ? point.input + point.output + point.cacheRead + point.cacheWrite
+      : point.totalTokens;
   });
 
   const width = 400,
@@ -151,27 +143,36 @@ export function deriveTimeSeries(
     (total, { key }) => total + filteredTokens[key],
     0,
   );
-  const maxValue = Math.max(...points.map((p) => p.value), 1);
-  const slotWidth = chartWidth / points.length; // space per bar including gap
+  const maxValue = Math.max(...barValues, 1);
+  const slotWidth = chartWidth / rangePoints.length;
   const barWidth = Math.min(CHART_MAX_BAR_WIDTH, Math.max(1, slotWidth * CHART_BAR_WIDTH_RATIO));
   const barGap = slotWidth - barWidth;
 
   const leftHandleX = padding.left + rangeStartIdx * (barWidth + barGap);
   const rightHandleX =
-    padding.left + (Math.min(rangeEndIdx, points.length) - 1) * (barWidth + barGap) + barWidth;
-  const firstTimestamp = expectDefined(points[0], "time series first point").timestamp;
-  const lastTimestamp = expectDefined(points.at(-1), "time series last point").timestamp;
+    padding.left + (Math.min(rangeEndIdx, rangePoints.length) - 1) * (barWidth + barGap) + barWidth;
+  const firstTimestamp = expectDefined(rangePoints[0], "time series first point").timestamp;
+  const lastTimestamp = expectDefined(rangePoints.at(-1), "time series last point").timestamp;
   const cursorLeft = Math.max(firstTimestamp, Math.min(lastTimestamp, rangeStartTs));
   const cursorRight = Math.max(firstTimestamp, Math.min(lastTimestamp, rangeEndTs));
 
-  const bars = points.map((point, index) => {
+  // Cumulative tooltips, like the token bars, only include days in the visible range.
+  let runningCost = 0;
+  let runningCostPartial = false;
+  const bars = rangePoints.map((point, index) => {
+    const value = barValues[index]!;
     const x = padding.left + index * (barWidth + barGap);
-    const barHeight = (point.value / maxValue) * chartHeight;
+    const barHeight = (value / maxValue) * chartHeight;
     const y = padding.top + chartHeight - barHeight;
     const tooltipLines = [
       formatTooltipTimestamp(point.timestamp),
-      `${formatUsageTokens(point.value)} ${normalizeLowercaseStringOrEmpty(t("usage.metrics.tokens"))}`,
+      `${formatUsageTokens(value)} ${normalizeLowercaseStringOrEmpty(t("usage.metrics.tokens"))}`,
     ];
+    runningCost += point.cost;
+    runningCostPartial ||= point.costPartial === true;
+    if (isCumulative ? runningCostPartial : point.costPartial) {
+      tooltipLines.push(formatPartialCost(isCumulative ? runningCost : point.cost, true));
+    }
     if (breakdownByType) {
       tooltipLines.push(
         ...USAGE_TOKEN_CATEGORIES.map(
@@ -182,10 +183,10 @@ export function deriveTimeSeries(
     let segmentY = padding.top + chartHeight;
     const segments = breakdownByType
       ? USAGE_TOKEN_CATEGORIES.flatMap(({ key, className }) => {
-          if (point[key] <= 0 || point.value <= 0) {
+          if (point[key] <= 0 || value <= 0) {
             return [];
           }
-          const segmentHeight = barHeight * (point[key] / point.value);
+          const segmentHeight = barHeight * (point[key] / value);
           segmentY -= segmentHeight;
           return [{ className, y: segmentY, height: segmentHeight }];
         })
@@ -205,7 +206,7 @@ export function deriveTimeSeries(
       cursorRight,
       cursorLeft,
       lastTimestamp,
-      points,
+      points: rangePoints,
       padding,
       width,
       leftHandleX,
@@ -225,9 +226,6 @@ export function deriveTimeSeries(
       rangeStartTs,
       rangeEndTs,
       totalTypeTokens,
-      filteredCost: filteredTokens.totalCost,
-      cumTokens,
-      cumCost,
       filteredTokens,
     },
     emptyKey: null,
@@ -250,7 +248,6 @@ export function TimeSeriesCompact(props: TimeSeriesProps) {
 }
 
 function TimeSeriesContent(props: TimeSeriesProps & { loading: boolean; read: UsageRead }) {
-  // Loaded charts must not join the pending lane during a background refresh.
   const loading = () =>
     !props.detail.timeSeriesStatus.hasLoaded &&
     (props.loading || props.detail.timeSeriesStatus.awaitingGateway);
@@ -349,9 +346,7 @@ function TimeSeriesChart(props: {
     stopDrag?.();
     e.preventDefault();
     e.stopPropagation();
-    // Retain the callback that guards the series identity at the start of this drag.
     const initialOnRangeChange = props.callbacks.onTimeSeriesCursorRangeChange;
-    // Capture rect once at mousedown to avoid re-render offset shifts
     const rect = svg.getBoundingClientRect();
     const svgWidth = rect.width;
     const initialChartLeftPx = (model().padding.left / model().width) * svgWidth;
@@ -401,19 +396,15 @@ function TimeSeriesChart(props: {
         <div class="card-title usage-section-title">{t("usage.details.usageOverTime")}</div>
         <div class="timeseries-controls">
           {model().hasSelection ? (
-            <div class="settings-segmented settings-segmented--accent small">
-              <button
-                class="btn btn--sm settings-segmented__btn settings-segmented__btn--active"
-                onClick={() => props.callbacks.onTimeSeriesCursorRangeChange(null, null)}
-              >
-                {t("usage.details.reset")}
-              </button>
-            </div>
+            <button
+              class="btn btn--sm"
+              onClick={() => props.callbacks.onTimeSeriesCursorRangeChange(null, null)}
+            >
+              {t("usage.details.reset")}
+            </button>
           ) : undefined}
           <SettingsSegmented
             mode="buttons"
-            variant="accent"
-            class="small"
             value={model().mode}
             onChange={props.callbacks.onTimeSeriesModeChange}
             onReselect={props.callbacks.onTimeSeriesModeChange}
@@ -425,8 +416,6 @@ function TimeSeriesChart(props: {
           {!model().isCumulative ? (
             <SettingsSegmented
               mode="buttons"
-              variant="accent"
-              class="small"
               value={model().breakdownMode}
               onChange={props.callbacks.onTimeSeriesBreakdownChange}
               onReselect={props.callbacks.onTimeSeriesBreakdownChange}
@@ -512,7 +501,7 @@ function TimeSeriesChart(props: {
               </For>
             )}
           </For>
-          {/*  Selection highlight overlay (always visible between handles)  */}
+          {}
           <rect
             x={model().leftHandleX}
             y={model().padding.top}
@@ -560,7 +549,7 @@ function TimeSeriesChart(props: {
             )}
           </For>
         </svg>
-        {/*  Handle drag zones (only on handles, not full chart)  */}
+        {}
         <For each={["left", "right"] as const}>
           {(side) => {
             const x = () => (side === "left" ? model().leftHandleX : model().rightHandleX);
@@ -599,21 +588,17 @@ function TimeSeriesChart(props: {
             {" · "}
             {model().formatAxisTimestamp(model().rangeStartTs)}–
             {model().formatAxisTimestamp(model().rangeEndTs)}
-            {" · "}
-            {formatUsageTokens(model().filteredTokens.totalTokens)}
-            {" · "}
-            {formatUsageCost(model().filteredCost)}
           </>
         ) : (
           <>
             {" "}
             {model().points.length} {t("usage.overview.messagesAbbrev")}
-            {" · "}
-            {formatUsageTokens(model().cumTokens)}
-            {" · "}
-            {formatUsageCost(model().cumCost)}{" "}
           </>
         )}
+        {" · "}
+        {formatUsageTokens(model().filteredTokens.totalTokens)}
+        {" · "}
+        {formatPartialCost(model().filteredTokens.totalCost, model().filteredTokens.costPartial)}
       </div>
       {model().breakdownByType ? (
         <div class="timeseries-breakdown">

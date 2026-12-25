@@ -15,6 +15,11 @@ vi.mock("./plugin-metadata-snapshot.js", () => ({
   resolvePluginMetadataSnapshot: (...args: unknown[]) => mocks.metadata(...args),
 }));
 
+vi.mock("../infra/clawhub-plugin-catalog.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/clawhub-plugin-catalog.js")>()),
+  fetchClawHubPluginDetail: async () => ({}),
+}));
+
 vi.mock("./official-external-plugin-catalog.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./official-external-plugin-catalog.js")>();
   return {
@@ -91,7 +96,6 @@ function hostedFeedEntry({
   };
 }
 
-// Composition fixtures preserve array occurrences that the native catalog producer deduplicates.
 function compositionEntry(
   id: string,
   install: { clawhubSpec?: string; npmSpec?: string; localPath?: string } = {},
@@ -373,7 +377,6 @@ describe("plugin management Featured authority", () => {
             }
           : {}),
       };
-      // The declared ClawHub counterpart suppresses duplicates without inventing npm identity.
       const entries = mode === "clone" ? [hosted, { ...hosted }] : [hosted];
       mocks.officialCatalog.mockResolvedValue(hostedCatalog(entries));
 

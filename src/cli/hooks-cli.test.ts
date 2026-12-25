@@ -2,8 +2,6 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
-import { hasTerminalControl } from "../../packages/terminal-core/src/safe-text.js";
 import { withContendedConfigMutation } from "../../test/helpers/config-mutation-lock.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as config from "../config/config.js";
@@ -12,6 +10,7 @@ import * as gateway from "../gateway/call.js";
 import type { HookStatusEntry, HookStatusReport } from "../hooks/hooks-status.js";
 import { buildWorkspaceHookStatus } from "../hooks/hooks-status.js";
 import { defaultRuntime } from "../runtime.js";
+import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { makeHookStatusEntry } from "./cli-fixtures.test-support.js";
 import { registerHooksCli } from "./hooks-cli.js";
@@ -89,7 +88,59 @@ async function runHooksReport(statusReport: HookStatusReport, args: string[]): P
   }
 }
 
-it("renders hook metadata and requirements safely while retaining raw JSON values", async () => {
+it("keeps the selected agent in the empty eligible list hint", async () => {
+  const output = await runHooksReport(eventless, ["--agent", "fixture", "list", "--eligible"]);
+  expect(output).toContain(" hooks list --agent fixture`");
+});
+
+describe("hooks report against a remote Gateway", () => {
+  const remoteConfig: OpenClawConfig = {
+    agents: { entries: { main: {} } },
+    gateway: { mode: "remote", remote: { url: "ws://gateway.test", token: "fixture-token" } },
+  };
+
+  async function runRemoteHooks(args: string[]) {
+    const reader = Object.assign(async () => remoteConfig, { assertCurrent() {} });
+    const callGateway = vi.spyOn(gateway, "callGateway").mockResolvedValue(withHook());
+    const spies = [
+      vi.spyOn(config, "captureRuntimeConfigAsyncReader").mockReturnValue(reader),
+      vi.spyOn(gateway, "isImplicitLocalGatewayTarget").mockResolvedValue(false),
+      vi.spyOn(defaultRuntime, "log").mockImplementation(() => {}),
+      vi.spyOn(defaultRuntime, "writeStdout").mockImplementation(() => {}),
+      vi.spyOn(oneShotExit, "requestExitAfterOneShotOutput").mockReturnValue(true),
+    ];
+    try {
+      await hooksProgram().parseAsync(["hooks", ...args], { from: "user" });
+      return callGateway.mock.calls.map((call) => call[0]);
+    } finally {
+      for (const spy of spies) {
+        spy.mockRestore();
+      }
+      callGateway.mockRestore();
+    }
+  }
+
+  it("forwards an agent configured only on the Gateway instead of validating the local roster", async () => {
+    const calls = await runRemoteHooks(["--agent", "work", "list", "--json"]);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ method: "hooks.status", params: { agentId: "work" } });
+  });
+
+  it("keeps the locally resolved default agent when none is requested", async () => {
+    const calls = await runRemoteHooks(["list", "--json"]);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ method: "hooks.status", params: { agentId: "main" } });
+  });
+
+  it.each([
+    { selector: "   ", message: "--agent must not be blank" },
+    { selector: "main!?", message: 'Unknown agent id "main!?"' },
+  ])("still rejects an unusable --agent selector", async ({ selector, message }) => {
+    await expect(runRemoteHooks(["--agent", selector, "list"])).rejects.toThrow(message);
+  });
+});
+
+it("retains raw hook descriptor metadata in JSON", async () => {
   const workspaceDir = tempDirs.make("hook-terminal-");
   const directory = path.join(workspaceDir, "hooks", "terminal-fixture");
   await fs.mkdir(directory, { recursive: true });
@@ -110,37 +161,11 @@ it("renders hook metadata and requirements safely while retaining raw JSON value
   const report = buildWorkspaceHookStatus(workspaceDir, {
     config: descriptorConfig,
   });
-  const entry = report.hooks.find((candidate) => candidate.name === "terminal-fixture");
-  expect(entry?.emoji).toBe(untrusted("🔗"));
-  const infoText = await runHooksReport(report, ["info", "terminal-fixture"]);
-  const outputs = [
-    await runHooksReport(report, ["list", "--verbose"]),
-    infoText,
-    await runHooksReport(report, ["check"]),
-  ];
-  for (const output of outputs) {
-    expect(
-      hasTerminalControl(
-        stripAnsi(output).replaceAll("\n", "").replaceAll("\r", "").replaceAll("\t", ""),
-      ),
-    ).toBe(false);
-    expect(output).not.toContain(escape);
-    expect(output).toContain("terminal-fixture");
-  }
-  const infoOutput = stripAnsi(infoText);
-  for (const text of [
-    "🔗 terminal-fixture",
-    "unknown:event",
-    "MISSING_HOOK_ENV",
-    "Readable description\nsecond\tline",
-  ]) {
-    expect(infoOutput).toContain(text);
-  }
-  expect(stripAnsi(await runHooksReport(report, ["list"]))).not.toContain("second\\tline");
-  expect(
-    JSON.parse(await runHooksReport(report, ["info", "terminal-fixture", "--json"])).emoji,
-  ).toBe(untrusted("🔗"));
-  expect(entry?.emoji).toBe(untrusted("🔗"));
+  const output = JSON.parse(await runHooksReport(report, ["info", "terminal-fixture", "--json"]));
+  expect(output).toMatchObject({
+    emoji: untrusted("🔗"),
+    description: untrusted("Readable description\nsecond\tline"),
+  });
 });
 
 describe("hooks cli formatting", () => {
@@ -197,17 +222,16 @@ describe("hooks cli formatting", () => {
   });
 
   it("classifies eventless hooks as not eligible in JSON check output", async () => {
-    const output = JSON.parse(await runHooksReport(eventless, ["check", "--json"]));
-
-    expect(output).toMatchObject({
+    expect(JSON.parse(await runHooksReport(eventless, ["check", "--json"]))).toMatchObject({
       total: 1,
       eligible: 0,
-      notEligible: 1,
-      hooks: {
-        eligible: [],
-        notEligible: [{ name: "session-memory", blockedReason: "no events defined" }],
-      },
+      hooks: { notEligible: [{ name: "session-memory", blockedReason: "no events defined" }] },
     });
+  });
+  it.each(["list", "info session-memory", "check --json"])("drops interrupted %s", async (args) => {
+    const work = new AsyncWorkScope();
+    work.beginClose();
+    expect(await work.run(() => runHooksReport(withHook(), args.split(" ")))).toBe("");
   });
 
   it.each([

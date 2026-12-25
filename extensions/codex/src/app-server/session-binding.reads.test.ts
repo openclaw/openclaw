@@ -107,6 +107,49 @@ function createReadFixture() {
   return { state, store, readValue, syncLookup, lookup, lookupMany };
 }
 
+it("reads only matching rows when checking native thread ownership", async () => {
+  const { state } = await createPersistedState("thread-owner", 64);
+  const own = { kind: "conversation" as const, bindingId: "current" };
+  const other = { kind: "session" as const, agentId: "main", sessionId: "other" };
+  const entriesRead: string[] = [];
+  const trackEntries = <T extends { key: string }>(entries: T[]): T[] => {
+    entriesRead.push(...entries.map(({ key }) => key));
+    return entries;
+  };
+  const readAll = state.asyncReads.entries;
+  vi.spyOn(state.asyncReads, "entries").mockImplementation(async () =>
+    trackEntries(await readAll()),
+  );
+  const store = createLazyCodexAppServerBindingStore({
+    ...state,
+    asyncReads: {
+      ...state.asyncReads,
+      entriesInKeyRange: async (range) =>
+        trackEntries(await state.asyncReads.entriesInKeyRange(range)),
+    },
+  });
+  for (let index = 0; index < 32; index++) {
+    state.register(
+      `session:main:unrelated-${index}`,
+      activeRow({
+        threadId: `unrelated-${index}`,
+        cwd: "/repo",
+        agentWorkspaceDeveloperInstructions: "x".repeat(26_000),
+      }),
+    );
+  }
+  const binding = { threadId: "target", cwd: "/repo" };
+  state.register(bindingStoreKey(own), activeRow(binding));
+  await expect(state.asyncReads.lookup(bindingStoreKey(own))).resolves.toEqual(activeRow(binding));
+  await expect(store.hasOtherThreadOwner("target", own)).resolves.toBe(false);
+  expect(entriesRead.splice(0)).toEqual([bindingStoreKey(own)]);
+  state.register(bindingStoreKey(other), activeRow(binding));
+  await expect(store.hasOtherThreadOwner("target", own)).resolves.toBe(true);
+  expect(entriesRead.splice(0)).toEqual([bindingStoreKey(own), bindingStoreKey(other)]);
+  await expect(store.hasOtherThreadOwner("missing", own)).resolves.toBe(false);
+  expect(entriesRead).toEqual([]);
+});
+
 it.each([
   ["thread", "thread-new", "client-old", "client-old"],
   ["physical client", "thread-old", "client-new", "client-old"],
@@ -221,10 +264,6 @@ it("keeps native monitor guards current through worker-published binding reads",
   vi.spyOn(state, "lookup").mockImplementation(() => {
     throw new Error("Native guards must not open a synchronous database");
   });
-  const reader = await store.prepareRead(identity);
-  if (!reader) {
-    throw new Error("Expected a prepared native binding reader");
-  }
   const owner = createCodexNativeSubagentHistoryOwner({
     parentThreadId: binding.threadId,
     sessionId: identity.sessionId,
@@ -233,7 +272,32 @@ it("keeps native monitor guards current through worker-published binding reads",
   if (!owner) {
     throw new Error("Expected a native history owner");
   }
-  const common = { bindingStore: store, readBinding: reader.read, identity, owner };
+  const guard = await store.prepareNativeSubagentGuard(identity, owner);
+  if (!guard) {
+    throw new Error("Expected a prepared binding guard");
+  }
+  const logicalIdentity = { ...identity, sessionId: "logical-parent" };
+  const scoped = scopeCodexRunBindingStore({
+    bindingStore: store,
+    logicalIdentity,
+    physicalIdentity: identity,
+  });
+  const scopedGuard = await scoped.prepareNativeSubagentGuard(logicalIdentity, {
+    ...owner,
+    sessionId: logicalIdentity.sessionId,
+  });
+  const mismatchedGuard = await scoped.prepareNativeSubagentGuard(logicalIdentity, {
+    ...owner,
+    sessionId: "another-parent",
+  });
+  expect(scopedGuard).toBeDefined();
+  expect(mismatchedGuard).toBeDefined();
+  const common = {
+    bindingStore: store,
+    assertBindingCurrent: guard.assertCurrent,
+    identity,
+    owner,
+  };
   const submissions = createNativeSubagentSubmissionStore({
     ...common,
     assertLifecycleCurrentAsync: async () => {},
@@ -241,14 +305,16 @@ it("keeps native monitor guards current through worker-published binding reads",
   const assignments = createNativeSubagentAssignmentStore(common);
   const expectStale = () => {
     expect(() => submissions.assertCurrent()).toThrow(
-      "Native submission binding is no longer current",
+      "Native subagent binding is no longer current",
     );
     expect(() => assignments.assertCurrent()).toThrow(
-      "Native assignment binding is no longer current",
+      "Native subagent binding is no longer current",
     );
   };
   try {
-    expect(reader.read()).toEqual(binding);
+    guard.assertCurrent();
+    scopedGuard?.assertCurrent();
+    expect(mismatchedGuard?.assertCurrent).toThrow("Native subagent binding");
     await submissions.assertCurrentAsync();
     await assignments.assertCurrentAsync();
     const assignment = {
@@ -288,11 +354,26 @@ it("keeps native monitor guards current through worker-published binding reads",
     await peer.mutate(identity, { kind: "set", binding });
     submissions.assertCurrent();
     assignments.assertCurrent();
+    const key = bindingStoreKey(identity);
+    for (const replacement of [
+      { version: 1, state: "cleared", sessionId: identity.sessionId },
+      { ...activeRow(binding), sessionId: "replacement-generation" },
+      activeRow({ ...binding, appServerRuntimeFingerprint: "replacement-connection" }),
+      { version: 1, state: "active", binding: { threadId: 42 } },
+    ]) {
+      state.register(key, replacement as never);
+      expect(guard.assertCurrent).toThrow();
+      expect(scopedGuard?.assertCurrent).toThrow();
+      state.register(key, { ...activeRow(binding), sessionId: identity.sessionId });
+      guard.assertCurrent();
+      scopedGuard?.assertCurrent();
+    }
   } finally {
-    reader.release();
+    mismatchedGuard?.release();
+    scopedGuard?.release();
+    guard.release();
   }
-  expect(reader.read()).toBeUndefined();
-  expectStale();
+  expect(guard.assertCurrent).toThrow("unavailable");
 });
 
 it("propagates failed bulk acquisition without synchronous reads or retries", async () => {

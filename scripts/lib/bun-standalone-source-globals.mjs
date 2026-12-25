@@ -1,4 +1,3 @@
-/** Type-only runtime bridge for original TypeScript compiled into the standalone image. */
 export function createStandaloneSourceGlobals() {
   return `import type { Dirent, PathLike, Stats } from "node:fs";
 import type { createRequire } from "node:module";
@@ -26,15 +25,6 @@ type StandaloneFileScope = {
   rootPath: string;
   rootRealPath?: string;
 } & ({ filePath: string; absolutePath?: string } | { absolutePath: string; filePath?: string });
-type StandaloneOperationArtifact = {
-  rootDir: string;
-  hasSource(source: string): boolean;
-  resolve(source: string, rejectHardlinks?: boolean): string;
-  prepareModule(filename: string): string[];
-  linkHost(hostRoot: string): void;
-  dispose(): void;
-  disposeAsync(): Promise<void>;
-};
 type StandaloneNativeRequire = {
   (parent: string, specifier: string): unknown;
   resolve(parent: string, ...args: Parameters<NodeJS.RequireResolve>): string;
@@ -43,6 +33,8 @@ type StandaloneNativeRequire = {
 declare global {
   var __openclawStandaloneRootUrl: string;
   var __openclawStandaloneUnrenderedModuleUrl: (marker: string) => string;
+  var __openclawStandaloneExternalModulePath: (pathname: string) => string | undefined;
+  var __openclawStandaloneExternalModuleResolution: (pathname: string) => { path: string; namespace: string };
   var __openclawStandaloneEmbeddedPath: (pathname: string) => string | undefined;
   var __openclawStandaloneOriginalPath: (filename: string) => string;
   var __openclawStandaloneResolve: (parent: string, specifier: string, from?: string) => string;
@@ -74,12 +66,6 @@ declare global {
   var __openclawStandaloneDoctorHash: (filename: string) => string | undefined;
 
   var __openclawStandaloneLoadPluginModule: (target: string) => { moduleExport: unknown } | undefined;
-  var __openclawStandaloneCaptureOperationArtifact: (
-    capture: (rootDir: string, selected?: string | readonly string[]) => StandaloneOperationArtifact,
-    rootDir: string,
-    selected?: string | readonly string[],
-  ) => StandaloneOperationArtifact;
-  var __openclawStandaloneFingerprintArtifact: <T extends { origin: string; rootDir: string; source?: string; sourcePreferred?: boolean }>(record: T) => string | undefined;
 }
 `;
 }

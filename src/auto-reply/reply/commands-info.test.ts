@@ -1,8 +1,10 @@
-// Tests info-style command responses, including effective tool inventory.
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EffectiveToolInventoryResult } from "../../agents/tools-effective-inventory.types.js";
 import type { OpenClawConfig } from "../../config/config.js";
+import { decideTurnGrant } from "../../gateway/operator-admission.js";
+import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
+import { withPluginRuntimeGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
 import {
   createChannelTestPluginBase,
   createTestRegistry,
@@ -17,14 +19,16 @@ import {
 import { buildStatusPluginsReply, buildStatusReply } from "./commands-status.js";
 import type { HandleCommandsParams } from "./commands-types.js";
 import { handleWhoamiCommand } from "./commands-whoami.js";
-
-// Tests info-style commands that report context, status, skills, and session exports.
+import { buildCommandTestParams } from "./commands.test-harness.js";
 
 const buildExportTrajectoryCommandReplyMock = vi.hoisted(() =>
   vi.fn(async () => ({ text: "exported" })),
 );
 const buildExportSessionReplyMock = vi.hoisted(() =>
   vi.fn(async () => ({ text: "session exported" })),
+);
+const buildSkillsListChannelData = vi.hoisted(() =>
+  vi.fn((): { telegram: { buttons: never[] } } | null => ({ telegram: { buttons: [] } })),
 );
 const prepareSkillCommandsForAgentsMock = vi.hoisted(() => vi.fn(async () => []));
 const buildCommandsMessagePaginatedMock = vi.hoisted(() =>
@@ -43,6 +47,17 @@ vi.mock("./commands-status.js", () => ({
   buildStatusPluginsReply: vi.fn(async () => ({ text: "plugins status reply" })),
   buildStatusReply: vi.fn(async () => ({ text: "status reply" })),
 }));
+
+vi.mock("../../channels/plugins/index.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../channels/plugins/index.js")>();
+  return {
+    ...actual,
+    getChannelPlugin: (id: string) =>
+      id === "skill-buttons"
+        ? { commands: { buildSkillsListChannelData } }
+        : actual.getChannelPlugin(id),
+  };
+});
 
 vi.mock("../../skills/discovery/chat-commands.js", async () => {
   const actual = await vi.importActual<typeof import("../../skills/discovery/chat-commands.js")>(
@@ -205,6 +220,71 @@ describe("info command handlers", () => {
     expect(result?.reply?.text).toContain("Available: demo-skill");
   });
 
+  it("lists and searches skills with channel buttons", async () => {
+    const cfg = { commands: { text: true } } as OpenClawConfig;
+    const skillCommands = ["email-plan", "trip-draft", "trip-plan"].map((skillName) => ({
+      name: skillName.replace("-", "_"),
+      skillName,
+      description: `Handles ${skillName}`,
+    }));
+    const run = async (body: string) => {
+      const params = buildInfoParams(body, cfg, { Surface: "skill-buttons" });
+      params.skillCommands = skillCommands;
+      return (await handleSkillCommandUsage(params, true))?.reply?.text;
+    };
+
+    expect(await run("/skill")).toContain("Skills (1/1)");
+    expect(buildSkillsListChannelData).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        skills: skillCommands.map(({ name, skillName }) => ({ name, label: skillName })),
+      }),
+    );
+    expect(await run("/skill plan trip")).toContain("matching “plan trip” (1)");
+    expect(buildSkillsListChannelData).toHaveBeenLastCalledWith(
+      expect.objectContaining({ skills: [{ name: "trip_plan", label: "trip-plan" }] }),
+    );
+    expect(await run("/skill nothing")).toContain("No skills match “nothing”");
+    expect(await run("/skill trip_plan to Goa")).toBeUndefined();
+  });
+
+  it("lists every skill as text when the chat cannot use buttons", async () => {
+    buildSkillsListChannelData.mockReturnValueOnce(null);
+    const params = buildInfoParams("/skill", { commands: { text: true } } as OpenClawConfig, {
+      Surface: "skill-buttons",
+    });
+    params.skillCommands = Array.from({ length: 9 }, (_, index) => ({
+      name: `demo_${index}`,
+      skillName: `demo-${index}`,
+      description: "Demo",
+    }));
+
+    const reply = (await handleSkillCommandUsage(params, true))?.reply;
+
+    expect(reply?.text).toContain("Skills (1/1)");
+    expect(reply?.text).toContain("demo-8");
+    expect(reply?.text).not.toContain("Tap a skill");
+    expect(reply?.channelData).toBeUndefined();
+  });
+
+  it("shows the name to type for skills with spaces when buttons are off", async () => {
+    const run = async (body: string) => {
+      buildSkillsListChannelData.mockReturnValueOnce(null);
+      const params = buildInfoParams(body, { commands: { text: true } } as OpenClawConfig, {
+        Surface: "skill-buttons",
+      });
+      params.skillCommands = [
+        { name: "daily_brief", skillName: "Daily Brief", description: "Sums up the day" },
+        { name: "trip_plan", skillName: "trip-plan", description: "Plans a trip" },
+      ];
+      return (await handleSkillCommandUsage(params, true))?.reply?.text;
+    };
+
+    const list = await run("/skill");
+    expect(list).toContain("• daily_brief (Daily Brief) - Sums up the day");
+    expect(list).toContain("• trip-plan - Plans a trip");
+    expect(await run("/skill brief")).toContain("• daily_brief (Daily Brief)");
+  });
+
   it("loads skills when named /skill receives an empty precomputed command list", async () => {
     const params = buildInfoParams("/skill demo_skill input", {
       commands: { text: true },
@@ -354,8 +434,6 @@ describe("info command handlers", () => {
   });
 });
 
-// Tests tool listing in info command responses.
-
 function makeInventoryEntry(params: {
   id: string;
   label: string;
@@ -411,7 +489,12 @@ const toolsTestState = vi.hoisted(() => {
 
   return {
     releaseRuntimeModel: vi.fn(async () => {}),
-    resolveToolsMock: vi.fn((..._args: unknown[]) => defaultResolveTools()),
+    readAcpSessionMeta: vi.fn<
+      typeof import("../../acp/runtime/session-meta-readonly.js").readAcpSessionMetaForEntryAsync
+    >(async () => undefined),
+    resolveToolsMock: vi.fn<
+      typeof import("../../agents/tools-effective-inventory.js").resolveEffectiveToolInventory
+    >(async () => defaultResolveTools()),
     resolveRuntimeModelContextMock: vi.fn(async (_params: unknown) => ({})),
     threadingContext: {
       currentChannelId: "channel-123",
@@ -421,8 +504,14 @@ const toolsTestState = vi.hoisted(() => {
   };
 });
 
-vi.mock("../../agents/tools-effective-inventory.js", () => ({
-  resolveEffectiveToolInventory: (...args: unknown[]) => toolsTestState.resolveToolsMock(...args),
+vi.mock("../../acp/runtime/session-meta-readonly.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../acp/runtime/session-meta-readonly.js")>()),
+  readAcpSessionMetaForEntryAsync: toolsTestState.readAcpSessionMeta,
+}));
+
+vi.mock("../../agents/tools-effective-inventory.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../agents/tools-effective-inventory.js")>()),
+  resolveEffectiveToolInventory: toolsTestState.resolveToolsMock,
   acquireEffectiveToolInventoryRuntimeModelContext: async (params: unknown) => {
     const context = await toolsTestState.resolveRuntimeModelContextMock(params);
     return {
@@ -467,10 +556,137 @@ describe("handleToolsCommand", () => {
 
   beforeEach(() => {
     toolsTestState.releaseRuntimeModel.mockClear();
-    toolsTestState.resolveToolsMock.mockReset().mockImplementation(() => makeDefaultInventory());
+    toolsTestState.readAcpSessionMeta.mockReset().mockResolvedValue(undefined);
+    toolsTestState.resolveToolsMock
+      .mockReset()
+      .mockImplementation(async () => makeDefaultInventory());
     toolsTestState.resolveRuntimeModelContextMock.mockReset();
     toolsTestState.resolveRuntimeModelContextMock.mockResolvedValue({});
     setActivePluginRegistry(createTestRegistry([]));
+  });
+
+  it("uses the target session sandbox policy in the direct tool list", async () => {
+    const { resolveEffectiveToolInventory } = await vi.importActual<
+      typeof import("../../agents/tools-effective-inventory.js")
+    >("../../agents/tools-effective-inventory.js");
+    toolsTestState.resolveToolsMock.mockImplementation(resolveEffectiveToolInventory);
+    for (const required of [false, true]) {
+      const params = buildCommandTestParamsImpl(
+        "/tools",
+        {
+          ...buildConfig(),
+          agents: { defaults: { sandbox: { mode: "off" } } },
+          tools: { web: { search: { enabled: true, provider: "brave" } } },
+        },
+        undefined,
+        { workspaceDir: "/tmp" },
+      );
+      params.sessionEntry = { sessionId: "wrapper", updatedAt: 1, sandboxMode: "off" };
+      params.sessionStore = {
+        [params.sessionKey]: {
+          sessionId: "target",
+          updatedAt: 1,
+          sandboxMode: "off",
+          sandbox: required ? "required" : undefined,
+        },
+      };
+      const result = await handleToolsCommandImpl(params, true);
+      expect(result?.reply?.text).toContain("Available tools");
+      expect(result?.reply?.text?.includes("web_search")).toBe(!required);
+      expect(result?.reply?.text).toContain("read");
+    }
+  });
+
+  it("lists brokered GitHub tools only for eligible command sessions through the real inventory", async () => {
+    const { resolveEffectiveToolInventory } = await vi.importActual<
+      typeof import("../../agents/tools-effective-inventory.js")
+    >("../../agents/tools-effective-inventory.js");
+    toolsTestState.resolveToolsMock.mockImplementation(resolveEffectiveToolInventory);
+    for (const scenario of [
+      { runtime: "openclaw", expected: true },
+      { runtime: "codex", expected: true },
+      { runtime: "codex", requiredTarget: true, expected: true, expectedIdentity: false },
+      { runtime: "openclaw", excludesGitHub: true, expected: true },
+      { runtime: "codex", excludesGitHub: true, expected: false },
+      { runtime: "copilot", expected: true },
+      { runtime: "external", expected: false },
+      { runtime: "openclaw", localEmbedded: true, expected: false },
+      { runtime: "openclaw", unbound: true, expected: false },
+      { runtime: "openclaw", denied: true, expected: false },
+      { runtime: "openclaw", acp: true, expected: false },
+    ]) {
+      const cfg: OpenClawConfig = {
+        ...buildConfig(),
+        ...(scenario.excludesGitHub
+          ? {
+              plugins: {
+                entries: {
+                  codex: {
+                    config: {
+                      codexDynamicToolsExclude: ["github_publish", "github_identity_status"],
+                    },
+                  },
+                },
+              },
+            }
+          : {}),
+        agents: {
+          defaults: {
+            ...(scenario.requiredTarget ? { sandbox: { mode: "off" as const } } : {}),
+            models: { "openai/gpt-4.1": { agentRuntime: { id: scenario.runtime } } },
+          },
+        },
+        tools: {
+          deny: [
+            "gateway",
+            "nodes",
+            ...(scenario.denied ? ["github_publish", "github_identity_status"] : []),
+          ],
+        },
+      };
+      const params = buildCommandTestParamsImpl("/tools", cfg, undefined, {
+        workspaceDir: "/tmp",
+      });
+      params.provider = "openai";
+      params.model = "gpt-4.1";
+      params.sessionEntry = { sessionId: "tools-session", updatedAt: 1 };
+      if (scenario.requiredTarget) {
+        params.command.senderIsOwner = true;
+        params.sessionEntry = { sessionId: "wrapper-session", updatedAt: 1, sandboxMode: "off" };
+        params.sessionStore = {
+          [params.sessionKey]: {
+            sessionId: "tools-session",
+            updatedAt: 1,
+            sandboxMode: "off",
+            sandbox: "required",
+          },
+        };
+      }
+      toolsTestState.readAcpSessionMeta.mockResolvedValue(
+        scenario.acp
+          ? {
+              backend: "acpx",
+              agent: "main",
+              runtimeSessionName: params.sessionKey,
+              mode: "persistent",
+              state: "idle",
+              lastActivityAt: 1,
+            }
+          : undefined,
+      );
+      const gateway = { localEmbedded: scenario.localEmbedded } as GatewayRequestContext;
+      const result = await withPluginRuntimeGatewayContextResolver(
+        scenario.unbound ? undefined : () => gateway,
+        () => handleToolsCommandImpl(params, true),
+      );
+      expect(result?.reply?.text).toContain("Available tools");
+      for (const [name, expected] of [
+        ["github_publish", scenario.expected],
+        ["github_identity_status", scenario.expectedIdentity ?? scenario.expected],
+      ] as const) {
+        expect(result?.reply?.text?.includes(name), JSON.stringify(scenario)).toBe(expected);
+      }
+    }
   });
 
   it("renders a product-facing tool list", async () => {
@@ -681,5 +897,68 @@ describe("handleToolsCommand", () => {
     await handleToolsCommandImpl(params, true);
 
     expect(resolveToolsArg(toolsTestState.resolveToolsMock).accountId).toBe("work");
+  });
+});
+
+describe("denied /status", () => {
+  const controlUiOwner: Partial<MsgContext> = {
+    Provider: "webchat",
+    Surface: "webchat",
+    GatewayClientScopes: ["operator.admin"],
+    TurnGrant: decideTurnGrant(["operator.admin"]),
+  };
+
+  it.each<{
+    name: string;
+    ctx: Partial<MsgContext>;
+    allowFrom: Record<string, string[]>;
+    reply: unknown;
+  }>([
+    {
+      name: "runs for an admitted operator.admin Control UI turn outside commands.allowFrom",
+      ctx: controlUiOwner,
+      allowFrom: { "*": ["someone-else"] },
+      reply: { text: "status reply" },
+    },
+    {
+      name: "names the policy for a non-admin Control UI turn outside commands.allowFrom",
+      ctx: {
+        ...controlUiOwner,
+        GatewayClientScopes: ["operator.write"],
+        TurnGrant: decideTurnGrant(["operator.write"]),
+      },
+      allowFrom: { "*": ["someone-else"] },
+      reply: {
+        text: expect.stringContaining("`commands.allowFrom` does not include this Gateway client"),
+      },
+    },
+    {
+      name: "runs for a Control UI owner when commands.allowFrom only lists other channels",
+      ctx: controlUiOwner,
+      allowFrom: { whatsapp: ["someone-else"] },
+      reply: { text: "status reply" },
+    },
+    {
+      name: "refuses a native command from a denied channel sender",
+      ctx: { CommandSource: "native" },
+      allowFrom: { "*": ["someone-else"] },
+      reply: { text: "You are not authorized to use this command." },
+    },
+    {
+      name: "stays silent for a denied channel text sender",
+      ctx: {},
+      allowFrom: { "*": ["someone-else"] },
+      reply: undefined,
+    },
+  ])("$name", async ({ ctx, allowFrom, reply }) => {
+    const params = buildCommandTestParams(
+      "/status",
+      { commands: { text: true, allowFrom }, channels: { whatsapp: { allowFrom: ["*"] } } },
+      ctx,
+    );
+
+    const result = await handleStatusCommand(params, true);
+
+    expect(result).toEqual({ shouldContinue: false, ...(reply ? { reply } : {}) });
   });
 });

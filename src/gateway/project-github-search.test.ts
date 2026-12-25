@@ -58,6 +58,7 @@ const affiliatedRequest = ([input]: Parameters<typeof fetch>) =>
 function clock() {
   let now = 1_000;
   vi.spyOn(Date, "now").mockImplementation(() => now);
+  vi.spyOn(performance, "now").mockImplementation(() => now);
   return (value: number) => {
     now = value;
   };
@@ -219,10 +220,11 @@ describe("project GitHub search", () => {
   });
 
   it("returns normalized anonymous results in GitHub best-match order", async () => {
+    const emojiDescription = `  ${"a".repeat(499)}\ud83d\ude00  `;
     const fetchImpl = fetchReturning(
       page(
         {
-          ...repository("openclaw/openclaw", "  public project  ", "2020-01-01T00:00:00Z"),
+          ...repository("openclaw/openclaw", emojiDescription, "2020-01-01T00:00:00Z"),
           html_url: "  https://github.com/openclaw/openclaw  ",
         },
         repository("someone/recently-pushed-fork", undefined, "2026-08-25T00:00:00Z"),
@@ -237,11 +239,11 @@ describe("project GitHub search", () => {
         {
           fullName: "openclaw/openclaw",
           webUrl: "https://github.com/openclaw/openclaw",
-          description: "public project",
         },
         { fullName: "someone/recently-pushed-fork" },
       ],
     });
+    expect(result.projects[0]?.description).toBe("a".repeat(499));
     expect(fetchImpl.mock.calls[0]?.[0]).toContain("/search/repositories?");
     expect(requestUrl(fetchImpl.mock.calls[0]?.[0])).not.toContain("sort=");
   });
@@ -289,7 +291,9 @@ describe("project GitHub search", () => {
         return new Response(null, { status: 304 });
       }
       const data =
-        url.pathname === "/user/repos" ? [repository("acme/shared-project")] : { items: [] };
+        url.pathname === "/user/repos"
+          ? [repository("acme/shared-project", "ΕΛΕΓΧΟΣ")]
+          : { items: [] };
       return new Response(JSON.stringify(data), { headers: { etag: '"page-v1"' } });
     });
     const options = {
@@ -301,6 +305,10 @@ describe("project GitHub search", () => {
       ["shared", "project"].map((query) => searchRemoteProjects(query, options)),
     );
     expect(results.map(projectNames)).toEqual([["acme/shared-project"], ["acme/shared-project"]]);
+    for (const query of ["Σ", "σ", "ς"]) {
+      const { projects } = await searchRemoteProjects(query, options);
+      expect(projects).toMatchObject([{ fullName: "acme/shared-project", description: "ΕΛΕΓΧΟΣ" }]);
+    }
     const affiliatedCalls = () => fetchImpl.mock.calls.filter(affiliatedRequest);
     expect(affiliatedCalls()).toHaveLength(1);
     setTime(61_001);

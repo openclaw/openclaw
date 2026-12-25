@@ -7,6 +7,7 @@ import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { cliRecoveryEntrypoints } from "../cli/cli-entrypoint.test-support.js";
+import { readDaemonRuntimePinMigrationReceipt } from "../daemon/runtime-pin-store.js";
 import {
   readClientCredentialReceipt,
   writeClientCredentialReceipt,
@@ -51,6 +52,15 @@ const runtimes = useAutoCleanupTempDirTracker(afterAll);
 const missingMessage =
   "Local credentials are missing; restore the matching client credential backup.";
 let runtimeRoot: string;
+async function withPostgres<T>(run: (client: Client) => Promise<T>) {
+  const client = new Client({ connectionString: connection });
+  await client.connect();
+  try {
+    return await run(client);
+  } finally {
+    await client.end();
+  }
+}
 
 beforeAll(() => {
   if (!connection) {
@@ -67,15 +77,11 @@ afterAll(async () => {
   if (!connection || !namespaces.size) {
     return;
   }
-  const client = new Client({ connectionString: connection });
-  await client.connect();
-  try {
+  await withPostgres(async (client) => {
     for (const namespace of namespaces) {
       await client.query(`DROP SCHEMA "${namespace}" CASCADE`);
     }
-  } finally {
-    await client.end();
-  }
+  });
 });
 
 describe.skipIf(!connection)("PostgreSQL missing credential Doctor CLI recovery", () => {
@@ -193,7 +199,7 @@ describe.skipIf(!connection)("PostgreSQL missing credential Doctor CLI recovery"
     await closeOpenClawStateDatabaseAsync();
     const local = path.join(root, "client", "credentials.sqlite");
     const anchor = path.join(root, "state", "openclaw.sqlite");
-    return { root, env, local, anchor, namespace, identity, source: receipt(env)!.receipt.source };
+    return { root, env, local, anchor, namespace, identity };
   }
   function receipt(env: NodeJS.ProcessEnv) {
     using owner = openClientCredentialCustody(env, { readOnly: true, migration: true });
@@ -202,13 +208,56 @@ describe.skipIf(!connection)("PostgreSQL missing credential Doctor CLI recovery"
   function doctor(f: Awaited<ReturnType<typeof bootstrap>>, args: string[] = ["--fix", "--yes"]) {
     return runBuiltRuntime(runtimeRoot, f.env, ["doctor", ...args], 120_000);
   }
+  function inspectRepair(f: Awaited<ReturnType<typeof bootstrap>>) {
+    return runBuiltRuntime(
+      runtimeRoot,
+      f.env,
+      ["doctor", "--client-credentials", "--repair", "--non-interactive", "--json"],
+      60_000,
+    );
+  }
   function replaceAnchor(anchor: string) {
     fs.copyFileSync(anchor, `${anchor}.replacement`);
     fs.renameSync(`${anchor}.replacement`, anchor);
   }
 
+  it("prepares native runtime pins without the PostgreSQL secret when credentials are ready", async () => {
+    const fixture = await bootstrap();
+    const key = "OPENCLAW_TEST_NATIVE_CREDENTIALS_DSN";
+    const f = { ...fixture, env: { ...fixture.env, [key]: undefined } };
+    fs.writeFileSync(
+      f.env.OPENCLAW_CONFIG_PATH,
+      JSON.stringify({
+        database: {
+          families: { state: { engine: "postgres" } },
+          postgres: {
+            connection: { source: "env", provider: "default", id: key },
+            schemaPrefix: "credential_rebind",
+          },
+        },
+      }),
+    );
+
+    const args = ["--client-credentials", "--fix", "--non-interactive"];
+    const ready = await doctor(f, args);
+    expect(ready.code, ready.stderr || ready.stdout).toBe(0);
+    expect(readDaemonRuntimePinMigrationReceipt(f.env)).toMatchObject({
+      source_state: "none/unshipped",
+      phase: "complete",
+    });
+    expect(loadDeviceIdentityIfPresent({ env: f.env })).toEqual(f.identity);
+
+    replaceAnchor(f.anchor);
+    const recovery = await inspectRepair(f);
+    expect(recovery.code, recovery.stderr || recovery.stdout).toBe(2);
+    expect(JSON.parse(recovery.stdout).error.message).toContain(
+      "Configure a resolvable PostgreSQL DSN",
+    );
+  }, 300_000);
+
   it("repairs with --fix --yes, seals legacy imports, and survives a later anchor replacement", async () => {
-    const f = await bootstrap();
+    const prepared = await bootstrap();
+    const f = { ...prepared, source: receipt(prepared.env)!.receipt.source };
     const legacy = path.join(f.root, "identity");
     fs.mkdirSync(legacy, { recursive: true });
     const retained = {
@@ -261,21 +310,15 @@ describe.skipIf(!connection)("PostgreSQL missing credential Doctor CLI recovery"
     for (const [name, bytes] of Object.entries(retained)) {
       expect(fs.readFileSync(path.join(legacy, name), "utf8")).toBe(bytes);
     }
-    const client = new Client({ connectionString: connection });
-    await client.connect();
-    try {
-      const result = await client.query(
-        `SELECT device_id, tokens_json FROM "${f.namespace}".device_pairing_paired`,
-      );
-      expect(result.rows).toEqual([
-        {
-          device_id: "retained-remote",
-          tokens_json: '{"operator":{"token":"synthetic-remote-token"}}',
-        },
-      ]);
-    } finally {
-      await client.end();
-    }
+    const result = await withPostgres((client) =>
+      client.query(`SELECT device_id, tokens_json FROM "${f.namespace}".device_pairing_paired`),
+    );
+    expect(result.rows).toEqual([
+      {
+        device_id: "retained-remote",
+        tokens_json: '{"operator":{"token":"synthetic-remote-token"}}',
+      },
+    ]);
   }, 300_000);
 
   it("migrates authoritative PostgreSQL credentials without identity-change consent", async () => {
@@ -333,12 +376,7 @@ describe.skipIf(!connection)("PostgreSQL missing credential Doctor CLI recovery"
       }
       replaceAnchor(f.anchor);
       const before = fs.readFileSync(f.local);
-      const ordinary = await runBuiltRuntime(
-        runtimeRoot,
-        f.env,
-        ["doctor", "--client-credentials", "--repair", "--non-interactive", "--json"],
-        60_000,
-      );
+      const ordinary = await inspectRepair(f);
       const explicit = await doctor(f);
       expect(ordinary.code, ordinary.stderr).toBe(2);
       expect(explicit.code, explicit.stderr).not.toBe(0);
@@ -366,12 +404,7 @@ describe.skipIf(!connection)("PostgreSQL missing credential Doctor CLI recovery"
     expect(loadDeviceIdentityIfPresent({ env: healthy.env })).toEqual(healthy.identity);
     const sqlite = await bootstrap("sqlite");
     fs.rmSync(path.dirname(sqlite.local), { recursive: true });
-    const ordinary = await runBuiltRuntime(
-      runtimeRoot,
-      sqlite.env,
-      ["doctor", "--client-credentials", "--repair", "--non-interactive", "--json"],
-      60_000,
-    );
+    const ordinary = await inspectRepair(sqlite);
     const explicit = await doctor(sqlite);
     expect(ordinary.code, ordinary.stderr).toBe(2);
     expect(JSON.parse(ordinary.stdout).error.message).toBe(

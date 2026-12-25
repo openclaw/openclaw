@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import path from "node:path";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { Value } from "typebox/value";
@@ -7,6 +8,7 @@ import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.
 import { finalizeAgentToolAvailability } from "../agent-tool-availability.js";
 import { createAgentsWaitTool } from "./agents-wait-tool.js";
 import type { InProcessGatewayCaller } from "./in-process-gateway.js";
+import { registerSessionsSpawnAccessProgramTests } from "./sessions-spawn-tool.access-program.test-support.js";
 import type { createSessionsSpawnTool as SpawnToolFactory } from "./sessions-spawn-tool.js";
 
 const requireRecord = createRequireRecord("record", "expected-label");
@@ -27,6 +29,13 @@ export function registerSessionsSpawnInputTests({
     inProcessCreationMock: Mock;
   };
 }) {
+  registerSessionsSpawnAccessProgramTests({
+    createTool,
+    registerAcpBackendForTest,
+    mockGateway,
+    mocks: hoisted,
+  });
+
   it.each([false, true])(
     "keeps collector inputs within the declared spawn contract (placement=%s)",
     (workerPlacement) => {
@@ -51,11 +60,6 @@ export function registerSessionsSpawnInputTests({
       "runTimeoutSeconds must be a non-negative integer",
     ],
     [
-      "nonnumeric timeout",
-      { runTimeoutSeconds: "not-a-number" },
-      "runTimeoutSeconds must be a non-negative integer",
-    ],
-    [
       "retired timeout alias",
       { timeout_seconds: 2 },
       'sessions_spawn does not support "timeout_seconds". Use "runTimeoutSeconds" for a per-run timeout.',
@@ -71,29 +75,37 @@ export function registerSessionsSpawnInputTests({
       "lightContext is only supported for runtime='subagent'.",
     ],
     [
+      "ACP blind child",
+      { runtime: "acp", blind: true },
+      'blind=true requires a hidden runtime="subagent" child.',
+    ],
+    [
+      "visible blind child",
+      { visible: true, blind: true },
+      'blind=true requires a hidden runtime="subagent" child.',
+    ],
+    [
       "ACP managed worktree",
       { runtime: "acp", projectId: "example", worktree: true },
       'Managed worktree parameters are unavailable with runtime="acp"',
     ],
     [
-      "hidden project without worktree",
-      { projectId: "example" },
-      "Hidden native subagents require worktree=true",
-    ],
-    [
-      "hidden worktree name without worktree",
-      { worktreeName: "review" },
-      "Hidden native subagents require worktree=true",
-    ],
-    [
-      "hidden worktree base without worktree",
-      { worktreeBaseRef: "origin/main" },
-      "Hidden native subagents require worktree=true",
+      "unsupported visible parameters",
+      {
+        runtime: "acp",
+        thread: true,
+        mode: "session",
+        lightContext: true,
+        attachments: [{ name: "note.txt", content: "hello" }],
+        attachAs: { mountPath: "inputs" },
+        visible: true,
+      },
+      'Parameters unavailable with visible=true: runtime: supports runtime="subagent" only; thread: visible sessions route to the dashboard, not a channel thread; mode: visible sessions are persistent dashboard sessions; lightContext: bootstrap staging is not wired to the sessions.create path; attachments: attachment staging is not wired to the sessions.create path; attachAs: attachment staging is not wired to the sessions.create path',
     ],
     [
       "hidden cloud placement",
       { placement: { kind: "profile", profileId: "build" } },
-      "Cloud placement requires visible=true and worktree=true. Corrected call: sessions_spawn(",
+      "Cloud and device placement require visible=true and worktree=true. Corrected call: sessions_spawn(",
     ],
   ] as const)("%s is rejected before dispatch", async (_name, input, error) => {
     registerAcpBackendForTest();
@@ -146,13 +158,16 @@ export function registerSessionsSpawnInputTests({
       callGateway,
     });
     finalizeAgentToolAvailability([tool, createAgentsWaitTool({})]);
+    const visibleArgs = {
+      task: "Review the API change",
+      group: "Reviews",
+      projectGitUrl: "https://github.com/example/project.git",
+      worktreeName: "api-review",
+      worktreeBaseRef: "origin/main",
+    };
     const error = await tool
       .execute("hidden-visible-options", {
-        task: "Review the API change",
-        group: "Reviews",
-        projectGitUrl: "https://github.com/example/project.git",
-        worktreeName: "api-review",
-        worktreeBaseRef: "origin/main",
+        ...visibleArgs,
         completionTarget: "parent",
         cleanup: "delete",
         mode: "run",
@@ -169,24 +184,16 @@ export function registerSessionsSpawnInputTests({
         resumeSessionId: "prior-acp-session",
       })
       .catch((reason: unknown) => reason);
-    expect(error).toBeInstanceOf(Error);
-    if (!(error instanceof Error)) {
-      throw new Error("Expected visible-only parameter rejection");
-    }
+    assert(error instanceof Error, "Expected visible-only parameter rejection");
     expect(error.message).toContain("Parameters require visible=true: group, projectGitUrl");
     expect(callGateway).not.toHaveBeenCalled();
     expect(hoisted.spawnSubagentDirectMock).not.toHaveBeenCalled();
     const match = /Corrected visible call: sessions_spawn\((.*)\)$/.exec(error.message);
-    if (!match?.[1]) {
-      throw new Error("Expected an exact corrected sessions_spawn call");
-    }
+    assert(match?.[1], "Expected an exact corrected sessions_spawn call");
     const corrected: unknown = JSON.parse(match[1]);
     expect(corrected).toEqual({
-      task: "Review the API change",
-      group: "Reviews",
-      projectGitUrl: "https://github.com/example/project.git",
-      worktreeName: "api-review",
-      worktreeBaseRef: "origin/main",
+      ...visibleArgs,
+      thinking: "high",
       worktree: true,
       runtime: "subagent",
       visible: true,
@@ -216,7 +223,6 @@ export function registerSessionsSpawnInputTests({
       'With collect=true, omit to target tools.swarm.defaultAgentId ("planner")',
     );
     expect(tool.description).toContain('With runtime="acp": ACP harness id');
-    // Codex strips schema descriptions on large tool schemas; guidance must not ride on them.
     const schema = requireRecord(tool.parameters, "schema");
     expect(requireRecord(schema.properties, "properties").agentId).not.toHaveProperty(
       "description",
@@ -242,7 +248,6 @@ export function registerSessionsSpawnInputTests({
     const omitDefault = 'Omit to use the configured ACP default ("codex")';
     const descriptionFor = (agentSessionKey: string, requesterIsSubagent?: boolean) =>
       createTool({ agentSessionKey, config, requesterIsSubagent }).description;
-    // A stored subagent envelope on a non-subagent key must not narrow guidance.
     const storedKey = "agent:main:acp:child";
     await upsertSessionEntryCore(
       { agentId: "main", sessionKey: storedKey, storePath },
@@ -254,28 +259,19 @@ export function registerSessionsSpawnInputTests({
     expect(descriptionFor("agent:main:main")).toContain(omitDefault);
   });
 
-  it("applies sender restrictions and requester policy to native and ACP guidance", () => {
+  it("keeps one sessions_spawn definition for a sender-restricted turn", () => {
     registerAcpBackendForTest();
     const config = {
       acp: { defaultAgent: "main", allowedAgents: ["main"] },
       agents: { entries: { main: { subagents: { requireAgentId: true } }, planner: {} } },
     };
-    const description = createTool({
+    const owner = createTool({ config, workspaceDir: "/work" }).description;
+    const sender = createTool({
       config,
       workspaceDir: "/work",
       inheritedToolPolicySource: "sender",
     }).description;
-    expect(description).toContain(
-      'With runtime="subagent" (default): Sender policy allows only hidden helpers of the requester agent',
-    );
-    expect(description).toContain(
-      'With runtime="acp": ACP harness id from: main. agentId is required.',
-    );
-    expect(description).not.toContain('`runtime="acp"` ids: codex, claude');
-  });
-
-  it("adds no agentId guidance for a lone agent without ACP", () => {
-    const tool = createTool({ config: { agents: { entries: { main: {} } } } });
-    expect(tool.description).not.toContain("`agentId` targets:");
+    expect(sender).toBe(owner);
+    expect(sender).not.toContain("Sender policy allows only hidden helpers");
   });
 }

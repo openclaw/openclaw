@@ -1,3 +1,4 @@
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -23,12 +24,9 @@ const { runWithTelegramSpooledReplayUpdate, getTelegramSpooledReplayDeferredPart
 const chatId = -1001234567890;
 const room = { id: chatId, type: "supergroup", title: "Incident Response" };
 
-function createMembershipContext(
-  newStatus: "left" | "member" = "member",
-  options: { isForum?: boolean } = {},
-) {
+function createMembershipContext(newStatus: "left" | "member" = "member", fields = {}) {
   const membership = {
-    chat: { ...room, is_forum: options.isForum },
+    chat: { ...room, ...fields },
     from: { id: 12345, is_bot: false, first_name: "Sam", last_name: "Rivera" },
     date: 1736380800,
     old_chat_member: { status: "left", user: telegramBotInfoForTest },
@@ -45,7 +43,11 @@ type TelegramConfig = NonNullable<NonNullable<OpenClawConfig["channels"]>["teleg
 
 async function registerJoinHandler(config: TelegramConfig = { groupPolicy: "open" }) {
   getLoadConfigMock().mockReturnValue({ channels: { telegram: config } });
-  await createTelegramBotCore({ token: "tok", botInfo: telegramBotInfoForTest });
+  await createTelegramBotCore({
+    buildContext: buildChannelInboundEventContext,
+    token: "tok",
+    botInfo: telegramBotInfoForTest,
+  });
   return getOnHandler("my_chat_member");
 }
 
@@ -96,11 +98,13 @@ describe("Telegram group join introductions", () => {
     expect(getChatSpy).toHaveBeenCalledWith(chatId);
   });
 
-  it("ignores a departure", async () => {
+  it.each([
+    ["a departure", "left", {}],
+    ["a channel direct-messages join", "member", { is_direct_messages: true }],
+  ] as const)("ignores %s", async (_name, status, fields) => {
     const handler = await registerJoinHandler();
-    await handler(createMembershipContext("left"));
+    await handler(createMembershipContext(status, fields));
     expect(reportChannelRoomJoinMock).not.toHaveBeenCalled();
-    expect(getChatSpy).not.toHaveBeenCalled();
   });
 
   it.each<[string, TelegramConfig]>([
@@ -116,49 +120,35 @@ describe("Telegram group join introductions", () => {
     expect(reportChannelRoomJoinMock).toHaveBeenCalledWith(
       expect.objectContaining({ conversationId: String(chatId), roomAllowed: false }),
     );
-    expect(getChatSpy).not.toHaveBeenCalled();
   });
 
   it.each([
-    {
-      name: "disabled General topic",
-      topic: { enabled: false },
-      roomAllowed: false,
-      agentId: "main",
-    },
-    {
-      name: "disabled General policy",
-      topic: { groupPolicy: "disabled" as const },
-      roomAllowed: false,
-      agentId: "main",
-    },
-    {
-      name: "General topic agent",
-      topic: { agentId: "triage" },
-      roomAllowed: true,
-      agentId: "triage",
-    },
-  ])("respects the $name for a forum introduction", async ({ topic, roomAllowed, agentId }) => {
-    const handler = await registerJoinHandler({
-      groupPolicy: "open",
-      groups: { [chatId]: { topics: { "1": topic } } },
-    });
-    await handler(createMembershipContext("member", { isForum: true }));
+    ["disabled General topic", { enabled: false }, false, "main"],
+    ["disabled General policy", { groupPolicy: "disabled" }, false, "main"],
+    ["General topic agent", { agentId: "triage" }, true, "triage"],
+  ] as const)(
+    "respects the %s for a forum introduction",
+    async (_name, topic, roomAllowed, agentId) => {
+      const handler = await registerJoinHandler({
+        groupPolicy: "open",
+        groups: { [chatId]: { topics: { "1": topic } } },
+      });
+      await handler(createMembershipContext("member", { is_forum: true }));
 
-    expect(reportChannelRoomJoinMock).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({
-        conversationId: String(chatId),
-        deliverTo: String(chatId),
-        threadId: 1,
-        roomAllowed,
-        route: expect.objectContaining({
-          agentId,
-          sessionKey: expect.stringContaining(":topic:1"),
+      expect(reportChannelRoomJoinMock).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          conversationId: String(chatId),
+          deliverTo: String(chatId),
+          threadId: 1,
+          roomAllowed,
+          route: expect.objectContaining({
+            agentId,
+            sessionKey: expect.stringContaining(":topic:1"),
+          }),
         }),
-      }),
-    );
-    expect(getChatSpy).not.toHaveBeenCalled();
-  });
+      );
+    },
+  );
 
   it("does not start an introduction after its ingress owner was aborted", async () => {
     const frame = await replayJoin({

@@ -10,8 +10,6 @@ function scrollViewportRef(onUpdate: (element: HTMLElement) => void) {
     }
     const update = () => onUpdate(element);
     const observer = typeof ResizeObserver === "function" ? new ResizeObserver(update) : null;
-    // Ref runs before children commit. Observe their final sizes too:
-    // async content can grow without resizing the scroll viewport itself.
     let frame = 0;
     const observeChildren = () => {
       update();
@@ -37,20 +35,19 @@ function scrollViewportRef(onUpdate: (element: HTMLElement) => void) {
   };
 }
 
-export function workboardScrollFadeRef() {
+export function workboardScrollFadeRef(onViewport?: (element: HTMLElement) => void) {
   return scrollViewportRef((element) => {
+    onViewport?.(element);
     const overflow = getComputedStyle(element).overflowY;
     const maxScroll = element.scrollHeight - element.clientHeight;
     const scrollable = maxScroll > 1 && (overflow === "auto" || overflow === "scroll");
     const top = scrollable ? Math.max(0, element.scrollTop) : 0;
     const bottom = scrollable ? Math.max(0, maxScroll - element.scrollTop) : 0;
+    const scrollbarWidth = element.offsetWidth - element.clientWidth;
     element.toggleAttribute("data-scrollable", scrollable);
     element.style.setProperty("--workboard-fade-top", `${Math.min(top, 24)}px`);
     element.style.setProperty("--workboard-fade-bottom", `${Math.min(bottom, 24)}px`);
-    element.style.setProperty(
-      "--workboard-scrollbar-width",
-      `${element.offsetWidth - element.clientWidth}px`,
-    );
+    element.style.setProperty("--workboard-scrollbar-width", `${scrollbarWidth}px`);
   });
 }
 
@@ -59,7 +56,6 @@ export function boardScrollEdgesRef() {
     const first = element.firstElementChild?.getBoundingClientRect();
     const last = element.lastElementChild?.getBoundingClientRect();
     const viewport = element.getBoundingClientRect();
-    // Physical edges also work when RTL reverses scrollLeft's sign.
     element.parentElement?.toggleAttribute(
       "data-scroll-left",
       Boolean(first && last && Math.min(first.left, last.left) < viewport.left - 1),

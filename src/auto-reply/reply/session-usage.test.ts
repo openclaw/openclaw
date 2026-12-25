@@ -8,9 +8,13 @@ import { loadSessionEntry, replaceSessionEntry } from "../../config/sessions/ses
 import { memorySessionActorOwners } from "../../config/sessions/session-actor-memory-owner.js";
 import * as sessionActors from "../../config/sessions/session-actor.js";
 import { recordSessionParticipantInWorker } from "../../config/sessions/session-sharing-store.async.js";
-import type { InternalSessionEntry as SessionEntry } from "../../config/sessions/types.js";
+import {
+  SESSION_TOTAL_TOKENS_VERSION,
+  type InternalSessionEntry as SessionEntry,
+} from "../../config/sessions/types.js";
 import type { ModelDefinitionConfig } from "../../config/types.models.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { resolveModelCostConfig } from "../../model-catalog/usage-pricing.js";
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
 import { runOutsideStoreWriterContext } from "../../shared/store-writer-queue.js";
 import {
@@ -21,6 +25,7 @@ import {
   resolveIncognitoOpenClawAgentSqlitePath,
   resolveOpenClawAgentSqlitePath,
 } from "../../state/openclaw-agent-db.paths.js";
+import { estimateAggregateUsageCostAsync } from "../../utils/usage-format.js";
 import { withAgentTurnCompletion } from "./agent-runner-completion.js";
 import { prepareSessionUsageUpdate } from "./session-usage.js";
 
@@ -32,7 +37,10 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
 );
 
 describe("session actor usage accounting", () => {
-  type UsageUpdate = Parameters<typeof prepareSessionUsageUpdate>[0];
+  type UsageUpdate = Omit<Parameters<typeof prepareSessionUsageUpdate>[0], "estimatedCostUsd"> & {
+    cfg?: OpenClawConfig;
+    agentDir?: string;
+  };
   async function usageSession(seed: Partial<SessionEntry> = {}, sessionKey = "agent:main:main") {
     const root = tempDirs.make("openclaw-usage-");
     const env = { OPENCLAW_STATE_DIR: root };
@@ -64,11 +72,24 @@ describe("session actor usage accounting", () => {
               if (!completion) {
                 throw new Error("Missing usage completion owner");
               }
-              const prepared = prepareSessionUsageUpdate({ cfg: {}, ...update });
+              const { cfg, agentDir, ...usage } = update;
+              const prepared = prepareSessionUsageUpdate({
+                ...usage,
+                estimatedCostUsd: await estimateAggregateUsageCostAsync({
+                  usage: usage.usage,
+                  prepareCost: () =>
+                    resolveModelCostConfig({
+                      config: cfg ?? {},
+                      agentDir,
+                      provider: usage.providerUsed ?? entry.modelProvider,
+                      model: usage.modelUsed ?? entry.model,
+                    }),
+                }),
+              });
               if (prepared) {
-                completion.patch((current) => ({
+                completion.patch(() => ({
                   kind: "usage",
-                  update: { ...prepared.update, estimatedCostUsd: prepared.estimateCost(current) },
+                  update: prepared,
                   updatedAt: Date.now(),
                 }));
               }
@@ -82,6 +103,35 @@ describe("session actor usage accounting", () => {
       read,
     };
   }
+
+  it("replaces partial cache coverage after each committed run", async () => {
+    const session = await usageSession({ inputTokens: 10, cacheRead: 1 });
+    expect(session.read()).not.toHaveProperty("cacheUnmeasuredInput");
+    await session.update({ usage: { input: 90, cacheWrite: 10 } });
+    expect(session.read()).toMatchObject({
+      inputTokens: 90,
+      cacheWrite: 10,
+      cacheUnmeasuredInput: 100,
+    });
+    await session.update({ usage: { input: 90, cacheRead: 0, cacheWrite: 10 } });
+    expect(session.read().cacheUnmeasuredInput).toBeUndefined();
+    await session.update({
+      usage: {
+        input: 90,
+        cacheRead: 20,
+        cacheWrite: 10,
+        cacheTelemetry: { state: "unavailable" },
+        cacheUnmeasuredInput: 80,
+      },
+    });
+    expect(session.read()).toMatchObject({
+      inputTokens: 90,
+      cacheRead: 20,
+      cacheUnmeasuredInput: 80,
+    });
+    await session.update({ usage: { usageReport: { state: "unavailable" } } });
+    expect(session.read().cacheUnmeasuredInput).toBeUndefined();
+  });
 
   const priorRuntime = {
     modelProvider: "openai",
@@ -230,7 +280,7 @@ describe("session actor usage accounting", () => {
         ...retainedRuntime,
         inputTokens: 120,
         outputTokens: 8,
-        totalTokens: 100,
+        totalTokens: 108,
         totalTokensFresh: true,
       },
     },
@@ -280,7 +330,7 @@ describe("session actor usage accounting", () => {
         estimatedCostUsd: 0.25,
         totalTokens: 135,
         totalTokensFresh: true,
-        totalTokensVersion: 1,
+        totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
       },
       update: {
         usage: { usageReport: { state: "unavailable" }, contextUsage: { state: "unavailable" } },
@@ -295,6 +345,20 @@ describe("session actor usage accounting", () => {
         totalTokens: undefined,
         totalTokensFresh: false,
         totalTokensVersion: undefined,
+      },
+    },
+    {
+      name: "persists a measured empty last call even when billing is incomplete",
+      seed: { totalTokens: 43_000, totalTokensFresh: true },
+      update: {
+        usage: { usageReport: { state: "unavailable" } },
+        lastCallUsage: { input: 0, output: 0, total: 0, usageReport: { state: "available" } },
+      },
+      expected: {
+        usageReport: { state: "unavailable" },
+        totalTokens: 0,
+        totalTokensFresh: true,
+        totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
       },
     },
     {
@@ -329,7 +393,11 @@ describe("session actor usage accounting", () => {
     },
     {
       name: "marks the prior total stale when last-call context is unavailable",
-      seed: { totalTokens: 148_874, totalTokensFresh: true, totalTokensVersion: 1 },
+      seed: {
+        totalTokens: 148_874,
+        totalTokensFresh: true,
+        totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
+      },
       update: {
         usage: { input: 12, output: 15_104, cacheRead: 819_661, cacheWrite: 93_130 },
         lastCallUsage: {
@@ -370,7 +438,7 @@ describe("session actor usage accounting", () => {
       expect(stored, name).not.toHaveProperty(field);
     }
   });
-  it("accounts goal usage when fresh token snapshots are persisted", async () => {
+  it("keeps native harness Goal accounting when fresh token snapshots are persisted", async () => {
     const session = await usageSession({
       sessionId: "s1",
       updatedAt: 1,
@@ -390,32 +458,34 @@ describe("session actor usage accounting", () => {
     });
 
     await session.update({
+      agentHarnessId: "codex",
       usage: { input: 100, output: 5, total: 105 },
       lastCallUsage: { input: 100, output: 5, total: 105 },
       contextTokensUsed: 200_000,
     });
 
     expect(session.read().goal).toMatchObject({
-      tokenStart: 100,
+      tokenStart: 105,
       tokenStartFresh: true,
       tokensUsed: 0,
       status: "active",
     });
 
     await session.update({
+      agentHarnessId: "codex",
       usage: { input: 125, output: 5, total: 130 },
       lastCallUsage: { input: 125, output: 5, total: 130 },
       contextTokensUsed: 200_000,
     });
 
     expect(session.read().goal).toMatchObject({
-      tokenStart: 100,
+      tokenStart: 105,
       tokensUsed: 25,
       status: "budget_limited",
     });
   });
 
-  it("snapshots estimatedCostUsd instead of accumulating (fixes #69347)", async () => {
+  it("snapshots run billing totals without accumulating or inflating last-call context", async () => {
     const session = await usageSession();
 
     const cfg: OpenClawConfig = {
@@ -438,7 +508,16 @@ describe("session actor usage accounting", () => {
         modelUsed: "gpt-5.4",
         contextTokensUsed: 200_000,
       });
-      expect(session.read().estimatedCostUsd).toBeCloseTo(0.007725, 8);
+      const stored = session.read();
+      expect(stored).toMatchObject({
+        inputTokens: 2_000,
+        outputTokens: 500,
+        cacheRead: 1_000,
+        cacheWrite: 200,
+        totalTokens: 1_350,
+        totalTokensFresh: true,
+      });
+      expect(stored.estimatedCostUsd).toBeCloseTo(0.007725, 8);
     }
   });
 
@@ -456,7 +535,10 @@ describe("session actor usage accounting", () => {
           output: 0,
           cacheRead: 0,
           cacheWrite: 0,
-          tieredPricing: [{ input: 2, output: 0, cacheRead: 0, cacheWrite: 0, range: [200_000] }],
+          tieredPricing: [
+            { input: 1, output: 0, cacheRead: 0, cacheWrite: 0, range: [0, 200_000] },
+            { input: 2, output: 0, cacheRead: 0, cacheWrite: 0, range: [200_000] },
+          ],
         }),
         usage: {
           ...(withTokens ? { input: 300_000, output: 200 } : {}),
@@ -517,5 +599,21 @@ describe("session actor usage accounting", () => {
     for (const [field, value] of Object.entries(visibleState)) {
       expect(Reflect.get(storedEntry, field)).toEqual(value);
     }
+
+    await session.update({
+      preserveUserFacingSessionModelState: true,
+      currentContextSnapshot: { tokens: 40_030 },
+    });
+    expect(session.read()).toMatchObject({
+      ...visibleState,
+      totalTokens: 40_030,
+      totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
+    });
+    await session.update({
+      preserveUserFacingSessionModelState: true,
+      currentContextSnapshot: { tokens: undefined },
+    });
+    expect(session.read()).toMatchObject({ totalTokensFresh: false });
+    expect(session.read().totalTokensVersion).toBeUndefined();
   });
 });

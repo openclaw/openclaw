@@ -79,18 +79,13 @@ describe("active Talk voice selection", () => {
     async (order) => {
       f.emit(change);
       f.controller.ready(f.previous);
-      if (order === "ready-first") {
-        f.controller.ready(f.candidate);
-      } else {
-        f.started.resolve(f.candidate);
-      }
+      const ready = () => f.controller.ready(f.candidate);
+      const start = () => f.started.resolve(f.candidate);
+      const [first, second] = order === "ready-first" ? [ready, start] : [start, ready];
+      first();
       await Promise.resolve();
       expect(f.completions()).toEqual([]);
-      if (order === "ready-first") {
-        f.started.resolve(f.candidate);
-      } else {
-        f.controller.ready(f.candidate);
-      }
+      second();
       await vi.waitFor(() => expect(f.completions()).toHaveLength(1));
       expect(f.completions()[0]).toEqual([
         "talk.voice.complete",
@@ -143,6 +138,20 @@ describe("active Talk voice selection", () => {
     expect(f.completions()).toHaveLength(1);
     expect(f.completions()[0]?.[1]).toMatchObject({ changeId: change.changeId, outcome: "failed" });
     expect(f.listeners.size).toBe(0);
+  });
+
+  it("stops the ready replacement when the Gateway rejects its confirmation", async () => {
+    const message = "OpenClaw couldn’t confirm the voice change. Restart the call.";
+    f.request.mockRejectedValueOnce(new Error("confirmation rejected"));
+    f.emit(change);
+    f.started.resolve(f.candidate);
+    f.controller.ready(f.candidate);
+
+    await vi.waitFor(() => expect(f.cancel).toHaveBeenCalledExactlyOnceWith(message));
+    expect(f.completions().map(([, params]) => params)).toEqual([
+      { changeId: change.changeId, voiceSessionId: "new-call", outcome: "ready" },
+      { changeId: change.changeId, voiceSessionId: "new-call", outcome: "failed", error: message },
+    ]);
   });
 
   it("propagates replacement audio failure before readiness", async () => {

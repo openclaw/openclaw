@@ -1,5 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
+import { GATEWAY_CLIENT_CAPS } from "../../../packages/gateway-protocol/src/client-info.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
@@ -10,7 +12,7 @@ import {
   stageSessionPendingInput,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
-import { createDeferredCore } from "../../shared/deferred.js";
+import { readPendingInputSnapshotForTest } from "../../config/sessions/session-pending-input-snapshot.test-support.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { ensureUserProfilesSchema } from "../../state/user-profiles-schema.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -123,7 +125,7 @@ describe("registered chat read scope", () => {
           "pending receipt",
         );
         try {
-          receipt.finish("cancelled");
+          receipt.finish("cancelled", "failed");
           const context = await createHistoryReadContext({ getRuntimeConfig: () => cfg });
           const history = await request(context, client, "chat.history", {
             sessionKey: scope.sessionKey,
@@ -147,7 +149,7 @@ describe("registered chat read scope", () => {
             }
           }
         } finally {
-          receipt.finish("interrupted");
+          receipt.finish("interrupted", "failed");
         }
       });
     },
@@ -159,6 +161,7 @@ describe("registered chat read scope", () => {
       ensureUserProfilesSchema({});
       using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
       const client = roleClient("write", "pagination-owner");
+      client.connect.caps = [GATEWAY_CLIENT_CAPS.CHAT_HISTORY_QUEUE_OBSERVATION];
       const scope = {
         agentId: "main",
         sessionKey: "agent:main:paged-inputs",
@@ -188,8 +191,14 @@ describe("registered chat read scope", () => {
         const queued = expectDefined(receipts[0], "queued receipt");
         const cancelled = expectDefined(receipts[1], "cancelled receipt");
         const interrupted = expectDefined(receipts[2], "interrupted receipt");
-        cancelled.finish("cancelled");
-        interrupted.finish("interrupted");
+        cancelled.finish("cancelled", "failed");
+        interrupted.finish("interrupted", "failed");
+        await interrupted.settled?.();
+        const retained = await readPendingInputSnapshotForTest(scope, "synthetic-page-2:user");
+        expect(retained.pending).toMatchObject({
+          state: "interrupted",
+          message_json: JSON.stringify(interrupted.message),
+        });
         const context = await createHistoryReadContext();
         const history = async (pendingBefore?: number) => {
           const [ok, payload, error] = await request(context, client, "chat.history", {
@@ -209,18 +218,18 @@ describe("registered chat read scope", () => {
         };
         const first = (await history()).pendingInputs;
         expect(first).toEqual({
-          total: 23,
+          total: 22,
+          hasQueuedInput: true,
           items: [],
           queuedCount: 0,
           nextBefore: expect.any(Number),
         });
         const second = (await history(first.nextBefore)).pendingInputs;
         expect(second).toMatchObject({
-          total: 23,
+          total: 22,
           items: [
             { id: queued.inputId, state: "queued" },
             { id: cancelled.inputId, state: "cancelled" },
-            { id: interrupted.inputId, state: "interrupted" },
           ],
         });
         expect(second).not.toHaveProperty("nextBefore");
@@ -231,22 +240,27 @@ describe("registered chat read scope", () => {
           ).toThrow("Pending input ownership ended");
         }
         await queued.run(() => appendTranscriptMessage(scope, { message: queued.message }));
-        queued.finish("interrupted");
+        queued.finish("interrupted", "failed");
         expect((await history(first.nextBefore)).pendingInputs).toMatchObject({
-          total: 22,
-          items: [
-            { id: cancelled.inputId, state: "cancelled" },
-            { id: interrupted.inputId, state: "interrupted" },
-          ],
+          total: 21,
+          items: [{ id: cancelled.inputId, state: "cancelled" }],
         });
+        expect(
+          (await readPendingInputSnapshotForTest(scope, "synthetic-page-2:user")).pending,
+        ).toEqual(retained.pending);
         await upsertSessionEntryCore(scope, {
           sessionId: "replacement-physical-session",
           updatedAt: 2,
         });
-        expect((await history()).pendingInputs).toEqual({ items: [], total: 0, queuedCount: 0 });
+        expect((await history()).pendingInputs).toEqual({
+          items: [],
+          total: 0,
+          hasQueuedInput: false,
+          queuedCount: 0,
+        });
       } finally {
         for (const receipt of receipts) {
-          receipt.finish("interrupted");
+          receipt.finish("interrupted", "failed");
         }
       }
     });
@@ -283,14 +297,12 @@ describe("registered chat read scope", () => {
           message: { role: "user", content: "Synthetic old message" },
         });
         const read = transcriptReaders.readSessionMessageByIdAsync;
-        const ready = createDeferredCore();
-        const release = createDeferredCore();
+        const gate = createEnteredGate();
         const spy = vi
           .spyOn(transcriptReaders, "readSessionMessageByIdAsync")
           .mockImplementationOnce(async (...args) => {
             const result = await read(...args);
-            ready.resolve();
-            await release.promise;
+            await gate.hold();
             return result;
           });
         const lookup = request(
@@ -300,16 +312,16 @@ describe("registered chat read scope", () => {
           { sessionKey: scope.sessionKey, messageId: "async-message" },
         );
         try {
-          await ready.promise;
+          await gate.entered;
           await patchSessionEntryCore(scope, () =>
             change === "draft" ? { visibility: "draft" } : { sessionId: "replacement-session" },
           );
-          release.resolve();
+          gate.release();
           const result = await lookup;
           expect(result[0]).toBe(false);
           expect(result[1]).toBeUndefined();
         } finally {
-          release.resolve();
+          gate.release();
           spy.mockRestore();
           await lookup;
         }

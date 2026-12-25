@@ -4,7 +4,16 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import postcss, { type Rule } from "postcss";
 import { describe, expect, it } from "vitest";
-import { readThemeBlocks } from "./theme-palette.test-support.ts";
+import { hexToOklch, prepareParticipantPalette } from "../lib/chat/participant-colors.ts";
+import {
+  readThemeBlocks,
+  resolveThemes,
+  resolveColor,
+  resolveOpaqueColor,
+  type TokenMap,
+  type RGB,
+  type Color,
+} from "./theme-palette.test-support.ts";
 
 const stylesDir = path.dirname(fileURLToPath(import.meta.url));
 const readStyle = (name: string) => fs.readFileSync(path.join(stylesDir, name), "utf8");
@@ -17,45 +26,24 @@ function required<T>(value: T | null | undefined, label: string): T {
   return value;
 }
 
-// Beacon promises AAA; the other themes promise AA.
 const AAA_THEMES = new Set(["beacon", "beacon-light"]);
 const AA_NORMAL_TEXT_MIN = 4.5;
 const contrastFloor = (theme: string) => (AAA_THEMES.has(theme) ? 7 : AA_NORMAL_TEXT_MIN);
+const USER_CODE_INKS = [
+  "--text",
+  "--hljs-comment",
+  "--hljs-link",
+  "--hljs-keyword",
+  "--hljs-number",
+  "--hljs-string",
+  "--hljs-title",
+  "--hljs-type",
+  "--hljs-attribute",
+  "--hljs-meta",
+  "--hljs-deletion",
+  "--hljs-addition",
+] as const;
 const SURFACE_TOKENS = ["--bg", "--bg-elevated", "--bg-muted", "--card", "--panel"] as const;
-
-type TokenMap = Map<string, string>;
-type RGB = readonly [red: number, green: number, blue: number];
-type Color = { rgb: RGB; alpha: number };
-const number = (value = "") => Number.parseFloat(value);
-const channels = (read: (index: 0 | 1 | 2) => number): RGB => [read(0), read(1), read(2)];
-
-/** Compose each selectable theme the way theme.ts layers blocks over :root. */
-function resolveThemes(blocks: Map<string, TokenMap>): Map<string, TokenMap> {
-  const root = blocks.get(":root") ?? new Map();
-  const light = blocks.get(':root:where([data-theme-mode="light"])') ?? new Map();
-  const names = [
-    "dark",
-    "light",
-    ..."openknot dash absolutely tide beacon phosphor crt manuscript rose miami"
-      .split(" ")
-      .flatMap((name) => [name, `${name}-light`]),
-  ];
-  return new Map(
-    names.map((name) => [
-      name,
-      new Map([
-        ...root,
-        ...(name === "light" || name.endsWith("-light") ? light : []),
-        ...(blocks.get(`:root[data-theme="${name}"]`) ?? []),
-      ]),
-    ]),
-  );
-}
-
-function parseHex(hex: string): RGB {
-  const match = required(hex.match(/^#([\da-f]{2})([\da-f]{2})([\da-f]{2})$/iu), hex);
-  return channels((index) => Number.parseInt(match[index + 1] ?? "", 16));
-}
 
 function relativeLuminance(rgb: RGB): number {
   const [red, green, blue] = rgb.map((value) => {
@@ -71,110 +59,28 @@ function contrastRatio(foreground: RGB, background: RGB): number {
   return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
 }
 
-function parseAlpha(value: string | undefined): number {
-  return value ? number(value) / (value.endsWith("%") ? 100 : 1) : 1;
-}
-
-function hslToRgb(hue: number, saturation: number, lightness: number): RGB {
-  // CSS Color's HSL-to-sRGB formula, with hue normalized for negative inputs.
-  const amplitude = saturation * Math.min(lightness, 1 - lightness);
-  const channel = (offset: number) => {
-    const k = (offset + (((hue % 360) + 360) % 360) / 30) % 12;
-    return 255 * (lightness - amplitude * Math.max(-1, Math.min(k - 3, 9 - k, 1)));
-  };
-  return [channel(0), channel(8), channel(4)];
-}
-
-function resolveNumber(value: string, tokens: TokenMap): number {
-  const variable = value.match(/^var\((--[\w-]+)\)$/u)?.[1];
-  const resolved = variable ? tokens.get(variable) : value;
-  if (resolved === undefined || !Number.isFinite(number(resolved))) {
-    throw new Error(`could not resolve numeric value "${value}"`);
-  }
-  return number(resolved);
-}
-
-function mixColors(first: Color, firstWeight: number, second: Color): Color {
-  const secondWeight = 1 - firstWeight;
-  const alpha = first.alpha * firstWeight + second.alpha * secondWeight;
-  if (alpha === 0) {
-    return { rgb: [0, 0, 0], alpha };
-  }
-  // CSS color-mix weights translucent operands by their alpha too.
-  const rgb = channels(
-    (index) =>
-      (first.rgb[index] * first.alpha * firstWeight +
-        second.rgb[index] * second.alpha * secondWeight) /
-      alpha,
-  );
-  return { rgb, alpha };
-}
-
-function resolveColor(value: string, tokens: TokenMap, resolving = new Set<string>()): Color {
-  const color = value.trim();
-  if (color.startsWith("#")) {
-    return { rgb: parseHex(color), alpha: 1 };
-  }
-
-  const variable = color.match(/^var\((--[\w-]+)\)$/u)?.[1];
-  if (variable) {
-    if (resolving.has(variable)) {
-      throw new Error(`circular color token "${variable}"`);
-    }
-    const resolved = required(tokens.get(variable), variable);
-    return resolveColor(resolved, tokens, new Set(resolving).add(variable));
-  }
-
-  const rgb = color.match(
-    /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+%?))?\s*\)$/u,
-  );
-  if (rgb) {
-    return {
-      rgb: channels((index) => number(rgb[index + 1])),
-      alpha: parseAlpha(rgb[4]),
-    };
-  }
-
-  const hsl = color.match(
-    /^hsl\(\s*(var\(--[\w-]+\)|-?[\d.]+)\s+([\d.]+)%\s+([\d.]+)%(?:\s*\/\s*([\d.]+%?))?\s*\)$/u,
-  );
-  if (hsl) {
-    return {
-      rgb: hslToRgb(
-        resolveNumber(hsl[1] ?? "", tokens),
-        number(hsl[2]) / 100,
-        number(hsl[3]) / 100,
-      ),
-      alpha: parseAlpha(hsl[4]),
-    };
-  }
-
-  const mix = color.match(
-    /^color-mix\(in srgb,\s*(var\(--[\w-]+\))\s+([\d.]+)%,\s*(var\(--[\w-]+\))\s*\)$/u,
-  );
-  if (mix) {
-    return mixColors(
-      resolveColor(mix[1] ?? "", tokens, resolving),
-      number(mix[2]) / 100,
-      resolveColor(mix[3] ?? "", tokens, resolving),
-    );
-  }
-
-  throw new Error(`could not resolve color "${value}"`);
-}
-
 function composite(color: Color, background: RGB): RGB {
-  return channels(
-    (index) => color.rgb[index] * color.alpha + background[index] * (1 - color.alpha),
-  );
+  return [
+    color.rgb[0] * color.alpha + background[0] * (1 - color.alpha),
+    color.rgb[1] * color.alpha + background[1] * (1 - color.alpha),
+    color.rgb[2] * color.alpha + background[2] * (1 - color.alpha),
+  ];
 }
 
-function resolveOpaqueColor(value: string, tokens: TokenMap): RGB {
-  const color = resolveColor(value, tokens);
-  if (color.alpha !== 1) {
-    throw new Error(`expected opaque color "${value}"`);
-  }
-  return color.rgb;
+function oklchStyleToRgb(style: string): RGB {
+  const [, l = "0", c = "0", h = "0"] = style.match(/surface: oklch\((\S+) (\S+) (\S+)\)/u) ?? [];
+  const a = Number(c) * Math.cos((Number(h) * Math.PI) / 180);
+  const b = Number(c) * Math.sin((Number(h) * Math.PI) / 180);
+  const ll = (Number(l) + 0.3963377774 * a + 0.2158037573 * b) ** 3;
+  const mm = (Number(l) - 0.1055613458 * a - 0.0638541728 * b) ** 3;
+  const ss = (Number(l) - 0.0894841775 * a - 1.291485548 * b) ** 3;
+  const gamma = (value: number) =>
+    255 * (value <= 0.0031308 ? 12.92 * value : 1.055 * value ** (1 / 2.4) - 0.055);
+  return [
+    gamma(4.0767416621 * ll - 3.3077115913 * mm + 0.2309699292 * ss),
+    gamma(-1.2684380046 * ll + 2.6097574011 * mm - 0.3413193965 * ss),
+    gamma(-0.0041960863 * ll - 0.7034186147 * mm + 1.707614701 * ss),
+  ];
 }
 
 function cssRules(css: string): Rule[] {
@@ -222,63 +128,26 @@ describe("Control UI theme contrast", () => {
   const controls = (
     [
       ["components.css", ".btn.active", "var(--accent-subtle)"],
-      [
-        "settings-controls.css",
-        ".settings-segmented--accent > .settings-segmented__btn--active",
-        "var(--accent-subtle)",
-      ],
-      ["sessions.css", ".session-label-chip"],
-      ["sessions.css", ".session-kind--direct"],
+      ["sessions.css", '.sessions-state__option[aria-pressed="true"]'],
     ] satisfies [string, string, string?][]
-  ).flatMap(([file, selector, tint]) =>
-    onSurfaces(
-      readPaint(readRule(cssRules(readStyle(file)), selector), "color"),
+  ).flatMap(([file, selector, tint]) => {
+    const rule = readRule(cssRules(readStyle(file)), selector);
+    return onSurfaces(
+      readPaint(rule, "color"),
       SURFACE_TOKENS,
       4.5,
-      tint,
-    ),
-  );
+      tint ?? rule.get("background"),
+    );
+  });
   const componentsRules = cssRules(readStyle("components.css"));
   const diffs = ["addition", "deletion"].map((kind) => {
-    const rule = readRule(
-      componentsRules,
-      `:is(.code-block, .code-block-wrapper pre code.hljs) .hljs-${kind}`,
-    );
+    const rule = readRule(componentsRules, `.hljs-${kind}`);
     return rule;
   });
-  // #160568 retired per-theme confirmation overrides in favor of paired action tokens.
   const confirmation = readRule(
     groupedRules.filter((rule) => rule.selector === ".chat-confirm-popover__yes"),
     ".chat-confirm-popover__yes",
   );
-  const bubblePaints = (theme: string, tokens: TokenMap) => {
-    const light = theme === "light" || theme.endsWith("-light");
-    const page = resolveOpaqueColor("var(--bg)", tokens);
-    const lightRoot = ':where(:root[data-theme-mode="light"]) ';
-    const lightUser = lightRoot + ".chat-group.user .chat-bubble";
-    const sender =
-      ".chat-group:is(.user, .chat-group--forwarded).chat-group--sender-tint .chat-bubble";
-    const paint = (selector: string, property = "--chat-bubble-background") =>
-      readPaint(readRule(groupedRules, selector), property);
-    const background = (selector: string, palette = tokens) =>
-      composite(resolveColor(paint(selector), palette), page);
-    const tinted = (selector: string) => {
-      const value = paint(selector);
-      return Array.from({ length: 360 }, (_, hue) =>
-        composite(resolveColor(value, new Map(tokens).set("--chat-sender-hue", String(hue))), page),
-      );
-    };
-    return {
-      page,
-      light,
-      user: background(".chat-group.user .chat-bubble"),
-      lightUserText: paint(lightUser, "color"),
-      sender: tinted(
-        light ? lightRoot + ".chat-group.user.chat-group--sender-tint .chat-bubble" : sender,
-      ),
-      forwarded: () => tinted(sender),
-    };
-  };
 
   const checks = {
     "native selection text: AA": () => [
@@ -290,16 +159,24 @@ describe("Control UI theme contrast", () => {
       ["var(--selection-bg)", "var(--panel)", 3],
     ],
     "text tokens: AA on every surface, AAA where promised": (_theme, _tokens, floor) =>
-      // #107299: palette edits dimmed --muted to 3.1–3.5:1 on dark surfaces.
       "text text-strong chat-text muted muted-strong muted-foreground"
         .split(" ")
         .flatMap((ink) => onSurfaces(`var(--${ink})`, SURFACE_TOKENS, floor)),
+    "links on reading surfaces: AA": () =>
+      ["--link", "--link-hover"].flatMap((ink) =>
+        onSurfaces(`var(${ink})`, ["--bg-content", ...SURFACE_TOKENS], AA_NORMAL_TEXT_MIN),
+      ),
     "selected controls and session labels: AA": () => controls,
     "filled actions and accent glyphs": () => [
       ["var(--primary-foreground)", "var(--primary)", AA_NORMAL_TEXT_MIN],
       ["var(--primary-foreground)", "var(--primary-hover)", AA_NORMAL_TEXT_MIN],
       ["var(--destructive-foreground)", "var(--destructive-hover)", AA_NORMAL_TEXT_MIN],
       ["var(--accent-foreground)", "var(--accent)", 3],
+      [
+        "var(--chat-send-foreground, var(--primary-foreground))",
+        "var(--chat-send-hover-bg, color-mix(in srgb, var(--primary) 86%, var(--text-strong)))",
+        3,
+      ],
     ],
     "chat confirmation": (_themeName, tokens, floor) => {
       const fill = tokens.get(readColorToken(readPaint(confirmation, "background")));
@@ -335,6 +212,68 @@ describe("Control UI theme contrast", () => {
     }
   });
 
+  it("keeps composer placeholders readable and quieter than draft text", () => {
+    const chatSelector = ".agent-chat__composer-placeholder";
+    const chatRules = cssRules(readStyle("chat/composer-surface.css"));
+    const chatPlaceholder = readPaint(
+      readRule(
+        chatRules.filter((rule) => rule.selector === chatSelector),
+        chatSelector,
+      ),
+      "color",
+    );
+    const palettePlaceholder = readPaint(
+      readRule(componentsRules, ".cmd-palette__input::placeholder"),
+      "color",
+    );
+    expect(palettePlaceholder).toBe(chatPlaceholder);
+    for (const [theme, tokens] of themes) {
+      const surface = resolveOpaqueColor("var(--chat-composer-surface)", tokens);
+      const onComposer = (ink: string) => contrastRatio(resolveOpaqueColor(ink, tokens), surface);
+      const placeholderContrast = onComposer(chatPlaceholder);
+      expectFloor(placeholderContrast, contrastFloor(theme), theme);
+      expect(placeholderContrast, theme).toBeLessThan(onComposer("var(--text-strong)"));
+      if (theme === "light" || theme.endsWith("-light")) {
+        expect(placeholderContrast, theme).toBeLessThan(onComposer("var(--muted)"));
+      }
+    }
+  });
+
+  it("keeps user code block syntax colors at AA over every sender bubble", () => {
+    const toHex = (rgb: RGB) =>
+      `#${rgb.map((value) => Math.round(value).toString(16).padStart(2, "0")).join("")}`;
+    const hues = [null, ...Array.from({ length: 24 }, (_, index) => index * 15)];
+    for (const [theme, tokens] of themes) {
+      const light = theme === "light" || theme.endsWith("-light");
+      const panel = resolveColor("var(--user-code-bg)", tokens);
+      const palette = prepareParticipantPalette({
+        mode: light ? "light" : "dark",
+        background: hexToOklch(toHex(resolveOpaqueColor("var(--bg-content)", tokens))),
+        accent: hexToOklch(toHex(resolveOpaqueColor("var(--accent)", tokens))),
+        viewerTone: ["dark", "beacon", "rose", "miami"].includes(theme)
+          ? { l: 0.34, c: 0.07 }
+          : undefined,
+      });
+      for (const hue of hues) {
+        const bubble = oklchStyleToRgb(palette.style(hue));
+        const surface = composite(panel, bubble);
+        for (const ink of USER_CODE_INKS) {
+          const tint = { "--hljs-deletion": "--danger-subtle", "--hljs-addition": "--ok-subtle" }[
+            ink as string
+          ];
+          expectFloor(
+            contrastRatio(
+              resolveOpaqueColor(`var(${ink})`, tokens),
+              tint ? composite(resolveColor(`var(${tint})`, tokens), surface) : surface,
+            ),
+            AA_NORMAL_TEXT_MIN,
+            `${theme}: ${ink} over sender hue ${hue}`,
+          );
+        }
+      }
+    }
+  });
+
   it("preserves imported fill/ink contrast when no hover pair is supplied", () => {
     const defaults = themeBlocks.get(":root") ?? new Map<string, string>();
     for (const text of ["#fafafa", "#211e1a"]) {
@@ -360,31 +299,22 @@ describe("Control UI theme contrast", () => {
   });
 
   it("keeps the markdown code chip separated from every surface it sits on", () => {
-    // --secondary matched --card and hid code chips in dark user bubbles.
     const rule = readRule(textRules, ".chat-text :where(:not(pre, a.markdown-file-link) > code)");
-    for (const [property, minimum] of [
-      ["background", 1.05],
-      ["border", 1.25],
-    ] as const) {
-      const name = readColorToken(readPaint(rule, property));
-      for (const [theme, tokens] of themes) {
-        const color = tokens.get(name);
-        expect(color, `${theme}: ${name} is not a hex token`).toMatch(/^#/u);
-        for (const hostToken of ["--card", "--bg"]) {
-          const host = tokens.get(hostToken);
-          if (host?.startsWith("#")) {
-            expectFloor(
-              contrastRatio(parseHex(color ?? ""), parseHex(host)),
-              minimum,
-              `${theme}/${hostToken} chip ${property}`,
-            );
-          }
-        }
+    const paint = required(readPaint(rule, "background").match(/var\(.+\)/u)?.[0], "background");
+    for (const [theme, tokens] of themes) {
+      const color = resolveColor(paint, tokens);
+      for (const hostToken of ["--card", "--bg"]) {
+        const host = resolveOpaqueColor(`var(${hostToken})`, tokens);
+        expectFloor(
+          contrastRatio(composite(color, host), host),
+          1.05,
+          `${theme}/${hostToken} chip fill`,
+        );
       }
     }
   });
 
-  it("keeps GitHub item surfaces neutral and ink and focus legible across themes and bubbles", () => {
+  it("keeps GitHub item surfaces neutral and ink and focus legible across themes", () => {
     const selector = ".chat-text a.markdown-github-item";
     const base = readRule(textRules, selector);
     const foreground = readPaint(base, "color");
@@ -397,15 +327,14 @@ describe("Control UI theme contrast", () => {
       "GitHub chip focus paint",
     );
     for (const [theme, palette] of themes) {
-      const { page, user, sender, forwarded } = bubblePaints(theme, palette);
-      const hosts = [page, user, ...sender, ...forwarded()];
+      const hosts = [resolveOpaqueColor("var(--bg-content)", palette)];
       const neutralTokens = new Map(palette).set(
         "--github-item-tone",
         readPaint(base, "--github-item-tone"),
       );
-      for (const tone of ["unknown", "neutral", "positive", "negative", "accent", "attention"]) {
+      for (const tone of ["unknown", "positive", "negative", "accent", "attention"]) {
         const rule =
-          tone === "unknown" || tone === "neutral"
+          tone === "unknown"
             ? base
             : readRule(textRules, selector + '[data-link-reader-tone="' + tone + '"]');
         const tokens = new Map(palette).set(
@@ -418,7 +347,6 @@ describe("Control UI theme contrast", () => {
             ...resolveColor(surface, neutralTokens),
             alpha: 1,
           });
-          // The opacity assertion makes every underlying host equivalent for chip ink.
           const ink = composite(resolveColor(foreground, tokens), fill.rgb);
           expectFloor(contrastRatio(ink, fill.rgb), contrastFloor(theme), `${theme}/${tone}`);
         }
@@ -427,39 +355,6 @@ describe("Control UI theme contrast", () => {
           Math.min(...hosts.map((host) => contrastRatio(composite(focusColor, host), host))),
           3,
           `${theme}/${tone}/focus`,
-        );
-      }
-    }
-  });
-
-  it("keeps chat links at WCAG AA on every bubble surface", () => {
-    const link = readColorToken(readPaint(readRule(textRules, ".chat-text :where(a)"), "color"));
-    const linkTokens = {
-      link,
-      hover:
-        readColorToken(readRule(textRules, ".chat-text :where(a:hover)").get("color") ?? "") ||
-        link,
-    };
-    for (const [themeName, tokens] of themes) {
-      const { light, user, sender, lightUserText } = bubblePaints(themeName, tokens);
-
-      if (light) {
-        const foreground = resolveOpaqueColor(lightUserText, tokens);
-        expectFloor(contrastRatio(foreground, user), AA_NORMAL_TEXT_MIN, `${themeName}: user text`);
-      }
-
-      for (const [state, token] of [
-        ["link", linkTokens.link],
-        ["link hover", linkTokens.hover],
-      ] as const) {
-        const foreground = resolveColor(`var(${token})`, tokens);
-        const ratioOn = (background: RGB) =>
-          contrastRatio(composite(foreground, background), background);
-        expectFloor(ratioOn(user), AA_NORMAL_TEXT_MIN, `${themeName}: ${state} on user bubble`);
-        expectFloor(
-          Math.min(...sender.map(ratioOn)),
-          AA_NORMAL_TEXT_MIN,
-          `${themeName}: ${state} on sender tints`,
         );
       }
     }

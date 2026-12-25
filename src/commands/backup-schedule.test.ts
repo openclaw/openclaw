@@ -58,7 +58,6 @@ async function runCli(args: string[]) {
   await program.parseAsync(args, { from: "user" });
 }
 
-// enable --push preflights an origin remote, so push fixtures need a real repo.
 async function pushReadyRepository(): Promise<string> {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-backup-schedule-test-"));
   roots.push(root);
@@ -70,6 +69,27 @@ async function pushReadyRepository(): Promise<string> {
 }
 
 describe("scheduled backups", () => {
+  it("escapes terminal controls in the acknowledgement while preserving scheduled argv", async () => {
+    gatewayRpc.call.mockResolvedValue({ created: true, job: { id: "backup-job" } });
+    const runtime = createTestRuntime();
+    const repository = "/tmp/café\u001b[31m\nforged\tend\rrow\u0007";
+    await backupEnableCommand(runtime, { repository, every: "6h" });
+    expect(runtime.log).toHaveBeenCalledWith(
+      "Scheduled Git backups enabled: every 6h to /tmp/café\\nforged\\tend\\rrow",
+    );
+    expect(gatewayRpc.call).toHaveBeenCalledWith(
+      "cron.add",
+      expect.anything(),
+      expect.objectContaining({
+        payload: {
+          kind: "command",
+          argv: ["openclaw", "backup", "git", "create", "--repository", repository, "--all"],
+          timeoutSeconds: 86_400,
+        },
+      }),
+    );
+  });
+
   beforeEach(() => {
     gatewayRpc.call.mockReset();
     gatewayRpc.isImplicitLocalTarget.mockReset().mockResolvedValue(true);
@@ -132,6 +152,7 @@ describe("scheduled backups", () => {
             "--push",
             "--exclude-secrets",
           ],
+          timeoutSeconds: 86_400,
         },
       }),
     );
@@ -206,6 +227,7 @@ describe("scheduled backups", () => {
           "--keep-monthly",
           "0",
         ],
+        timeoutSeconds: 86_400,
       });
       expect(
         summarizeBackupSchedules([
@@ -424,7 +446,7 @@ describe("scheduled backups", () => {
         await runCli([...enableArgs, "--every", "6h"]);
         expect(await cron.readJob(managed.id)).toMatchObject({
           schedule: { everyMs: 21_600_000 },
-          payload: { argv: expect.arrayContaining(["--global"]) },
+          payload: { argv: expect.arrayContaining(["--global"]), timeoutSeconds: 86_400 },
         });
         if (renamed) {
           await runCli(["cron", "edit", managed.id, "--name", "Nightly operator backup"]);
@@ -460,7 +482,6 @@ describe("scheduled backups", () => {
     const runtime = createTestRuntime();
     gatewayRpc.call.mockResolvedValue({ created: true, job: { id: "backup-job" } });
 
-    // Default pushed schedule: redacted, no credential warning.
     await backupEnableCommand(runtime, {
       repository: await pushReadyRepository(),
       push: true,
@@ -474,7 +495,6 @@ describe("scheduled backups", () => {
     );
     expect(runtime.error).not.toHaveBeenCalled();
 
-    // Explicit --include-secrets keeps full fidelity and warns.
     await backupEnableCommand(runtime, {
       repository: await pushReadyRepository(),
       push: true,

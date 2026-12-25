@@ -3,6 +3,7 @@ import path from "node:path";
 import process from "node:process";
 import { readRegularFileSync } from "@openclaw/fs-safe/advanced";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
 import { isChannelConfigMetadataKey } from "../channels/config-metadata.js";
 import { INCLUDE_KEY } from "../config/includes.js";
 import { parseConfigJson5 } from "../config/io.js";
@@ -10,7 +11,7 @@ import { resolveConfigPath, resolveStateDir } from "../config/paths.js";
 import { redactConfigObject } from "../config/redact-snapshot.js";
 import { buildConfigSchemaCore } from "../config/schema.js";
 import { isMissingPathError } from "../infra/errors.js";
-import { resolveHomeRelativePath } from "../infra/home-dir.js";
+import { resolveFilesystemPath, resolveUserFilesystemPath } from "../infra/home-dir.js";
 import { collectRuntimeCapabilities } from "../infra/runtime-capabilities.js";
 import { assertNotUpdateCapturePath } from "../infra/update-capture-paths.js";
 import { parseBooleanValue } from "../utils/boolean.js";
@@ -42,11 +43,92 @@ import { formatDiagnosticFilenameTimestamp } from "./timestamps.js";
 
 const DEFAULT_LOG_LIMIT = 5000;
 const DEFAULT_LOG_MAX_BYTES = 1_000_000;
-// Support export must remain usable when the config is corrupt or unexpectedly
-// large. This defensive ceiling is not the product's general config-file limit.
 const SUPPORT_EXPORT_CONFIG_MAX_BYTES = 8 * 1024 * 1024;
 const SUPPORT_EXPORT_PREFIX = "openclaw-diagnostics-";
 const SUPPORT_EXPORT_SUFFIX = ".zip";
+
+type SupportConfigFields = {
+  [key: string]: SupportConfigFields | string[] | ((value: unknown) => unknown);
+};
+
+const SUPPORT_SECRET_PROVIDER_FIELDS = {
+  source: ["env", "file", "exec", "store"],
+  timeoutMs: (value: unknown) =>
+    typeof value === "number" && Number.isInteger(value) && value > 0 && value <= 120_000
+      ? value
+      : undefined,
+} satisfies SupportConfigFields;
+
+const SUPPORT_CONFIG_SECTIONS = {
+  tools: {
+    profile: ["minimal", "coding", "messaging", "full"],
+    exec: {
+      mode: ["deny", "allowlist", "ask", "auto", "full"],
+      security: ["deny", "allowlist", "full"],
+      ask: ["off", "on-miss", "always"],
+    },
+    elevated: { enabled: (value: unknown) => (typeof value === "boolean" ? value : undefined) },
+  },
+  messages: {
+    ackReaction: (value: unknown) =>
+      typeof value === "string" &&
+      (value === "" || value === "eyes" || /^\p{Extended_Pictographic}\uFE0F?$/u.test(value))
+        ? value
+        : undefined,
+  },
+  secrets: {
+    providers: (value: unknown) => {
+      const providers = asOptionalRecord(value);
+      if (!providers) {
+        return undefined;
+      }
+      const projected: Record<string, unknown> = {};
+      let i = 0;
+      for (const alias in providers) {
+        if (!Object.hasOwn(providers, alias)) {
+          continue;
+        }
+        if (++i > 1000) {
+          break;
+        }
+        const fields = projectSupportConfigFields(providers[alias], SUPPORT_SECRET_PROVIDER_FIELDS);
+        if (fields) {
+          projected[`<provider#${i}>`] = fields;
+        }
+      }
+      return Object.keys(projected).length ? projected : undefined;
+    },
+  },
+} satisfies SupportConfigFields;
+
+function projectSupportConfigFields(
+  value: unknown,
+  fields: SupportConfigFields,
+): Record<string, unknown> | undefined {
+  const record = asOptionalRecord(value);
+  if (!record) {
+    return undefined;
+  }
+  const projected: Record<string, unknown> = {};
+  for (const [key, rule] of Object.entries(fields)) {
+    if (!Object.hasOwn(record, key)) {
+      continue;
+    }
+    const field = record[key];
+    const safe =
+      typeof rule === "function"
+        ? rule(field)
+        : Array.isArray(rule)
+          ? typeof field === "string" && rule.includes(field)
+            ? field
+            : undefined
+          : projectSupportConfigFields(field, rule);
+    if (safe !== undefined) {
+      projected[key] = safe;
+    }
+  }
+  return Object.keys(projected).length ? projected : undefined;
+}
 type SupportSnapshotReader = () => unknown;
 
 type DiagnosticSupportExportOptions = {
@@ -237,13 +319,20 @@ function readConfigExport(configPath: string, options: SupportRedactionContext):
       shape.agents = { count: sortedConfigEntryKeys(agents).length };
     }
 
-    return {
-      shape,
-      sanitized: sanitizeSupportConfigValue(
-        redactConfigObject(parsed.parsed, buildConfigSchemaCore().uiHints),
-        options,
-      ),
-    };
+    const sanitized = sanitizeSupportConfigValue(
+      redactConfigObject(parsed.parsed, buildConfigSchemaCore().uiHints),
+      options,
+    );
+    const sanitizedRoot = asOptionalRecord(sanitized);
+    if (sanitizedRoot) {
+      for (const [section, fields] of Object.entries(SUPPORT_CONFIG_SECTIONS)) {
+        if (Object.hasOwn(sanitizedRoot, section)) {
+          sanitizedRoot[section] =
+            projectSupportConfigFields(root[section], fields) ?? "<redacted>";
+        }
+      }
+    }
+    return { shape, sanitized };
   } catch (error) {
     return {
       shape: configShapeReadFailure({
@@ -430,23 +519,20 @@ export async function writeDiagnosticSupportExport(options: DiagnosticSupportExp
   const now = new Date();
   const configuredOutputPath = options.outputPath;
   const filename = `${SUPPORT_EXPORT_PREFIX}${formatDiagnosticFilenameTimestamp(now)}-${process.pid}${SUPPORT_EXPORT_SUFFIX}`;
-  const raw = configuredOutputPath?.trim();
+  const raw = readNonBlankString(configuredOutputPath);
   let outputPath: string;
   if (!raw) {
     outputPath = path.join(stateDir, "logs", "support", filename);
   } else {
-    const resolved =
-      path.isAbsolute(raw) || raw.startsWith("~")
-        ? resolveHomeRelativePath(raw)
-        : path.resolve(raw);
+    const resolved = raw.startsWith("~")
+      ? resolveUserFilesystemPath(raw)
+      : resolveFilesystemPath(raw);
     outputPath = resolved;
     try {
       if (fs.statSync(resolved).isDirectory()) {
         outputPath = path.join(resolved, filename);
       }
-    } catch {
-      // Non-existing output paths are treated as files.
-    }
+    } catch {}
   }
   const generatedAt = now.toISOString();
   const configPath = resolveConfigPath(env, stateDir);

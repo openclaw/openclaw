@@ -1,13 +1,16 @@
 import { onTestFinished, vi } from "vitest";
-import type { GatewayRecoveryRuntime } from "../../../gateway/server-instance-runtime.types.js";
+import type { SqliteWorkerCommand } from "../../../infra/sqlite-worker-contract.js";
+import type { OpenClawStateWorkerOperations } from "../../../state/openclaw-state-worker-contract.js";
 import * as stateWorker from "../../../state/openclaw-state-worker-store.js";
-import { createSubagentRunRecord } from "../../subagent-test-fixtures.test-helpers.js";
+import type { DomainScope } from "../../../state/openclaw-state-worker-store.types.js";
+import {
+  acknowledgeMockSubagentRegistryWrite,
+  createSubagentRunRecord,
+} from "../../subagent-test-fixtures.test-helpers.js";
 import * as subagentMemory from "./subagent-registry-memory.js";
-import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
 import { createSubagentRegistrySweeper } from "./subagent-registry-sweeper.js";
-import type { SubagentRegistryWrite } from "./subagent-registry.store.types.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
-import { isSameSubagentRunOwner } from "./subagent-run-generation.js";
+import { captureSubagentChildCleanupSource } from "./subagent-session-cleanup.js";
 
 type SweeperOptions = Parameters<typeof createSubagentRegistrySweeper>[0];
 
@@ -36,6 +39,7 @@ export function createArchivedSubagentSweeperRun(
   return {
     ...createSubagentSweeperRun(),
     cleanup: "delete",
+    cleanupCompletedAt: Date.now() - 9_000,
     archiveAtMs: Date.now() - 1,
     execution: { status: "terminal", endedAt: Date.now() - 10_000, outcome: { status: "ok" } },
     ...overrides,
@@ -43,9 +47,9 @@ export function createArchivedSubagentSweeperRun(
 }
 
 export function createSubagentSweeperHarness(
-  runtime: { current?: GatewayRecoveryRuntime },
   entry = createSubagentSweeperRun(),
   runs = new Map<string, SubagentRunRecord>(),
+  sweeperOptions: Partial<Pick<SweeperOptions, "countPendingDescendantRuns">> = {},
 ) {
   runs.set(entry.runId, entry);
   const execute = stateWorker.runOpenClawStateWorkerOperation;
@@ -54,48 +58,27 @@ export function createSubagentSweeperHarness(
     .mockImplementation(async (owner, run, options) => {
       options?.assertCurrent?.();
       return run({
-        execute: async (command, executeOptions) => {
-          if (command.type !== "subagents.persistChanges") {
-            return execute(owner, (scope) => scope.execute(command, executeOptions), options);
-          }
-          // Scheduling tests exercise publication through the real owner; native CAS has worker coverage.
-          const write = command.input as SubagentRegistryWrite;
-          return { writeId: write.writeId, notices: [] } as never;
-        },
+        execute: vi
+          .fn()
+          .mockImplementation(
+            async (
+              command: SqliteWorkerCommand<OpenClawStateWorkerOperations>,
+              executeOptions: Parameters<DomainScope["execute"]>[1],
+            ) => {
+              if (command.type !== "subagents.persistChanges") {
+                return execute(owner, (scope) => scope.execute(command, executeOptions), options);
+              }
+              await acknowledgeMockSubagentRegistryWrite(
+                options?.createAdmission,
+                command.input.writeId,
+              );
+            },
+          ),
       });
     });
-  const completeCleanupBookkeeping = vi.fn<SweeperOptions["completeCleanupBookkeeping"]>(
-    async (params) => {
-      if (params.isCurrent && !params.isCurrent()) {
-        return;
-      }
-      await mutateSubagentRuns(
-        [params.runId],
-        (rows) => {
-          const current = rows.get(params.runId);
-          if (
-            !current ||
-            !isSameSubagentRunOwner(current, params.entry) ||
-            params.isCurrent?.() === false
-          ) {
-            return { value: undefined };
-          }
-          const draft = structuredClone(current);
-          params.finalizeDelivery?.(draft);
-          return { value: undefined, postimages: new Map([[draft.runId, draft]]) };
-        },
-        { runs },
-      );
-    },
-  );
   const callbacks = {
-    completeCleanupBookkeeping,
-    finalizeInterruptedSubagentRun: vi.fn<SweeperOptions["finalizeInterruptedSubagentRun"]>(
-      async () => 0,
-    ),
+    sweepPendingLifecycle: vi.fn(),
     completeSubagentRunWithRecovery: vi.fn(),
-    discardTerminalDelivery: vi.fn<SweeperOptions["discardTerminalDelivery"]>(),
-    emitSubagentEndedHookForRun: vi.fn(),
     notifyContextEngineSubagentEnded: vi.fn(),
     runContextEngineSubagentEnded: vi.fn(),
     callGateway: vi.fn(),
@@ -104,43 +87,38 @@ export function createSubagentSweeperHarness(
     resumeRequesterSettleWake: vi.fn(),
   };
   const childLookup = mockSubagentSweeperChildLookup(runs);
-  const collectorLookup = vi
-    .spyOn(subagentMemory, "getSubagentRunsForCollectorGroup")
-    .mockImplementation((requesterSessionKey, groupId) =>
-      [...runs].filter(
-        ([, candidate]) =>
-          candidate.collect &&
-          candidate.groupId === groupId &&
-          (candidate.swarmRequesterSessionKey ?? candidate.requesterSessionKey) ===
-            requesterSessionKey,
-      ),
+  const collectorLookup: SweeperOptions["getRunsForCollectorGroup"] = (
+    requesterSessionKey,
+    groupId,
+  ) =>
+    [...runs].filter(
+      ([, candidate]) =>
+        candidate.collect &&
+        candidate.groupId === groupId &&
+        (candidate.swarmRequesterSessionKey ?? candidate.requesterSessionKey) ===
+          requesterSessionKey,
     );
+  const cleanupSources: Parameters<typeof captureSubagentChildCleanupSource>[0] = new Map();
   const sweeper = createSubagentRegistrySweeper({
+    captureChildCleanupSource: (candidate, currentSession) =>
+      captureSubagentChildCleanupSource(cleanupSources, candidate, currentSession),
+    isTerminalTailActive: () => false,
+    countPendingDescendantRuns: async () => 0,
+    ...sweeperOptions,
     ...callbacks,
     runs,
-    resumedRuns: new Set(),
     clearPendingLifecycleError: vi.fn(),
-    clearPendingLifecycleTimeout: vi.fn(),
-    sweepPendingLifecycle: vi.fn(),
-    getGatewayRecoveryRuntime: () => runtime.current,
     resumePendingRequesterSettlements: () => false,
-    isCleanupOwnerCurrent: (selected) =>
-      isSameSubagentRunOwner(runs.get(selected.runId), selected) || !runs.has(selected.runId),
-    isTerminalTailActive: () => false,
-    sessionEffectsHostCurrent: (selected) => selected.execution.suppressSessionEffects !== true,
-    shouldSuppressSessionEffects: async (selected) =>
-      selected.execution.suppressSessionEffects === true,
-    shouldEmitEndedHookForRun: vi.fn(() => false),
     cleanupCollectorLaunchResources: vi.fn(async () => true),
     retireSupersededRun: vi.fn(),
     retireObligations: vi.fn(async () => {}),
+    detachRequester: vi.fn(async () => {}),
     getRunsForChildSession: childLookup,
     getRunsForCollectorGroup: collectorLookup,
   });
   onTestFinished(async () => {
     await sweeper.reset();
     childLookup.mockRestore();
-    collectorLookup.mockRestore();
     worker.mockRestore();
   });
   return { ...callbacks, entry, runs, sweeper };

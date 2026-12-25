@@ -1,4 +1,3 @@
-/** Tests node-host invoke command routing and event emission. */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -15,12 +14,15 @@ import {
 import type { GatewayClient } from "../gateway/client.js";
 import { saveExecApprovals } from "../infra/exec-approvals-store.test-support.js";
 import type { ExecApprovalsSnapshot } from "../infra/exec-approvals.js";
+import { logWarn } from "../logger.js";
+import { flushLogger, resetLogger, setLoggerOverride } from "../logging/logger.js";
 import { createPluginRecord } from "../plugins/loader-records.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
-import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
+import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { withMockedWindowsPlatform } from "../test-utils/vitest-spies.js";
 import * as nodeRunCommand from "./invoke-run-command.js";
 import { handleInvoke, type NodeInvokeRequestPayload } from "./invoke.js";
 import type { SkillBinsProvider } from "./runtime-skill-bins.js";
@@ -332,6 +334,54 @@ describe("node host invoke", () => {
     expect(secondController.signal.aborted).toBe(false);
   });
 
+  it.skipIf(process.platform === "win32")(
+    "finds the first executable for system.which after invalid PATH hits",
+    async () => {
+      const first = tempDirs.make("which-first-");
+      const second = tempDirs.make("which-second-");
+      fs.mkdirSync(path.join(first, "tool"));
+      fs.writeFileSync(path.join(first, "helper"), "", { mode: 0o600 });
+      const bins = ["tool", "helper"];
+      for (const bin of bins) {
+        fs.writeFileSync(path.join(second, bin), "", { mode: 0o700 });
+      }
+      const { result } = await withEnvAsync({ PATH: [first, second].join(path.delimiter) }, () =>
+        invokeCommand("system.which", { bins }),
+      );
+      expect(JSON.parse(expectDefined(result.payloadJSON, "system.which response"))).toEqual({
+        bins: { tool: path.join(second, "tool"), helper: path.join(second, "helper") },
+      });
+    },
+  );
+
+  it("keeps Windows system.which extension lookup and aliases that deny stat", async () => {
+    const dir = tempDirs.make("which-alias-");
+    const alias = path.join(dir, "alias.exe");
+    fs.writeFileSync(alias, "");
+    const build = path.join(dir, "build.cli.py");
+    fs.writeFileSync(build, "");
+    const stat = fs.statSync;
+    const spy = vi.spyOn(fs, "statSync").mockImplementation((...args) => {
+      if (String(args[0]).endsWith("alias.exe")) {
+        throw Object.assign(new Error("Access denied"), { code: "EACCES" });
+      }
+      return Reflect.apply(stat, fs, args);
+    });
+    try {
+      const { result } = await withMockedWindowsPlatform(() =>
+        withEnvAsync({ PATH: dir, PATHEXT: ".CLI.PY;.EXE" }, () =>
+          invokeCommand("system.which", { bins: ["alias", "build"] }),
+        ),
+      );
+      expect(JSON.parse(expectDefined(result.payloadJSON, "system.which response"))).toEqual({
+        bins: { alias, build },
+      });
+      expect(spy.mock.calls.some(([file]) => file === alias)).toBe(false);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it.each(["Projects "])("lists and reopens node-host directory %j", async (directory) => {
     const root = fs.realpathSync(tempDirs.make("openclaw-node-fs-listdir-"));
     fs.mkdirSync(path.join(root, "Projects"));
@@ -380,6 +430,7 @@ describe("node host invoke", () => {
         ask: "off",
         askFallback: "deny",
         autoAllowSkills: false,
+        allowAlways: true,
       },
     },
   ])("returns a redacted exec approvals snapshot $label", async ({ params, resolvedDefaults }) => {
@@ -397,6 +448,25 @@ describe("node host invoke", () => {
       },
       ...(resolvedDefaults ? { resolvedDefaults } : {}),
     });
+  });
+
+  it("rejects agents.default before reading or writing node exec approvals", async () => {
+    execApprovalsStoreMock.hasReadResult = true;
+    execApprovalsStoreMock.readResult = createExecApprovalsSnapshot();
+    execApprovalsStoreMock.hasUpdateResult = true;
+    execApprovalsStoreMock.updateResult = createExecApprovalsSnapshot();
+
+    const result = await invokeExecApprovals("system.execApprovals.set", {
+      baseHash: "hash-before",
+      file: { version: 1, agents: { default: {} } },
+    });
+
+    expect(result).toMatchObject({
+      ok: false,
+      error: { code: "INVALID_REQUEST", message: expect.stringContaining("Use agents.main") },
+    });
+    expect(execApprovalsStoreMock.readCalls).toBe(0);
+    expect(execApprovalsStoreMock.updateCalls).toBe(0);
   });
 
   it("rejects an exec approvals update with a stale base hash", async () => {
@@ -531,10 +601,12 @@ describe("node host invoke", () => {
   it.runIf(process.platform !== "win32")(
     "reports current allow-always coverage for prepared shell-wrapped system.run commands",
     async () => {
-      const { result } = await invokeCommand("system.run.prepare", {
-        command: ["/bin/sh", "-lc", "/bin/echo ok"],
-        rawCommand: "/bin/echo ok",
-      });
+      const { result } = await withEnvAsync({ BASH_ENV: undefined, ENV: undefined }, () =>
+        invokeCommand("system.run.prepare", {
+          command: ["/bin/sh", "-lc", "/bin/echo ok"],
+          rawCommand: "/bin/echo ok",
+        }),
+      );
       const payload = JSON.parse(result?.payloadJSON ?? "{}") as {
         allowAlwaysCoverage?: {
           complete?: boolean;
@@ -721,7 +793,39 @@ describe("node host invoke", () => {
         }
       });
     } finally {
-      closeOpenClawStateDatabaseForTest();
+      await closeStateDatabaseForTest();
+    }
+  });
+
+  it("retains a preparation failure stack in local logs without adding it to the response", async () => {
+    const logPath = path.join(tempDirs.make("node-prepare-diagnostic-"), "node.log");
+    const failure = new Error("approval preparation unavailable");
+    failure.stack =
+      "Error: approval preparation unavailable\n    at originalPreparation (synthetic-owner.ts:12:3)";
+    Object.freeze(failure);
+    approvalResolutionFailure.error = failure;
+    const actualLogger = await vi.importActual<typeof import("../logger.js")>("../logger.js");
+    vi.mocked(logWarn).mockImplementationOnce(actualLogger.logWarn);
+    setLoggerOverride({ level: "warn", file: logPath });
+    try {
+      const { result } = await invokeCommand("system.run.prepare", {
+        command: ["printf", "private-command-argument"],
+        env: { PRIVATE_INPUT: "private-environment-value" },
+      });
+      await flushLogger();
+      const diagnostics = fs.existsSync(logPath) ? fs.readFileSync(logPath, "utf8") : "";
+      expect(diagnostics).toContain("at originalPreparation (synthetic-owner.ts:12:3)");
+      expect(diagnostics).not.toContain("private-command-argument");
+      expect(diagnostics).not.toContain("private-environment-value");
+      expect(result).toMatchObject({
+        ok: false,
+        error: { code: "INVALID_REQUEST", message: "Error: approval preparation unavailable" },
+      });
+      expect(JSON.stringify(result)).not.toContain("originalPreparation");
+      expect(failure.stack).toContain("at originalPreparation (synthetic-owner.ts:12:3)");
+    } finally {
+      resetLogger();
+      vi.mocked(logWarn).mockReset();
     }
   });
 
@@ -764,9 +868,11 @@ describe("node host invoke", () => {
         setRuntimeConfigSnapshot({});
         saveExecApprovals({ version: 1, defaults: { security: "full", ask: "off" } });
         const executable = path.join(fs.realpathSync(state.root), "native-agent.cjs");
-        fs.writeFileSync(executable, `#!${process.execPath}\nprocess.stdout.write('ok');\n`, {
-          mode: 0o700,
-        });
+        fs.writeFileSync(
+          executable,
+          `#!${process.execPath}\nprocess.stdout.write(process.argv.includes("--version") ? "2.1.299 (Claude Code)" : "ok");\n`,
+          { mode: 0o700 },
+        );
         const request = vi.fn<GatewayClient["request"]>().mockResolvedValue(null);
         await handleInvoke(
           {
@@ -853,8 +959,6 @@ describe("node host invoke", () => {
       plan?: { policySnapshot?: unknown };
     };
     expect(payload.execPolicy).toEqual({ security: "full", ask: "off" });
-    // The plan snapshot binds persisted approval state. Effective config-layer
-    // policy is returned separately above and re-evaluated at execution.
     expect(payload.plan?.policySnapshot).toEqual({
       security: "full",
       ask: "off",

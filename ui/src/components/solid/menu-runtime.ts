@@ -6,49 +6,24 @@ import {
   type Api,
 } from "@zag-js/menu";
 import { isPointInPolygon } from "@zag-js/rect-utils";
-import { VanillaMachine, normalizeProps } from "@zag-js/vanilla";
+import { VanillaMachine } from "@zag-js/vanilla";
+import { focusProgrammatically } from "../../lib/programmatic-focus.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import type { Overlay } from "../overlay-lifecycle.ts";
 import { containsComposed } from "../overlay-registry.ts";
 import { revealInScrollRegion } from "../scroll-state.ts";
-import { MENU_FORM_CONTROL_SELECTOR } from "./menu-form-controls.ts";
+import { focusMenuRow, MENU_FORM_CONTROL_SELECTOR } from "./menu-form-controls.ts";
+import { menuPropNormalizer } from "./menu-runtime-props.ts";
 
-// Focus events use bubbling DOM names; all other listener names stay canonical.
-const normalize = (props: object) => {
-  const out: Record<string, unknown> = Object.fromEntries(Object.entries(props));
-  for (const [from, to] of [
-    ["onFocus", "onFocusIn"],
-    ["onBlur", "onFocusOut"],
-  ] as const) {
-    if (from in out) {
-      out[to] = out[from];
-      delete out[from];
-    }
-  }
-  return out;
-};
-const normalizer: Parameters<typeof connect>[1] = {
-  element: normalize,
-  button: normalize,
-  input: normalize,
-  label: normalize,
-  circle: normalize,
-  img: normalize,
-  output: normalize,
-  path: normalize,
-  select: normalize,
-  svg: normalize,
-  textarea: normalize,
-  rect: normalize,
-  style: normalizeProps.style,
-};
+type MenuNavigationItem = { value: string; disabled?: boolean; label?: string };
+
 export type MenuRuntime = {
   service: MenuService;
   read(): Api;
   start(): () => void;
   updateInputs(
     dir: "ltr" | "rtl",
-    catalog: readonly { value: string; disabled?: boolean }[] | undefined,
+    catalog: readonly MenuNavigationItem[] | undefined,
     selected: string | null | undefined,
   ): void;
   pointerDelta(x: number): number;
@@ -74,10 +49,11 @@ export type MenuRuntime = {
 export type MenuNavigationOptions = {
   ids?: MenuProps["ids"];
   surface?: "menu" | "listbox";
-  /** Searchable lists keep focus in their input while Zag moves the highlight. */
   focus?: "item" | "retain";
+  reveal?: "surface" | "caller";
   pointerFocus?: () => "menu" | "trigger";
-  items?: () => readonly { value: string; disabled?: boolean }[];
+  items?: () => readonly MenuNavigationItem[];
+  virtualized?: () => boolean;
   value?: () => string | null;
 };
 
@@ -86,15 +62,13 @@ export function createMenuRuntime(
   direction: () => "ltr" | "rtl",
   parent: MenuService | undefined,
   options: MenuNavigationOptions,
-  items: () => HTMLElement[],
+  items: (ordered?: boolean, value?: string) => HTMLElement[],
   notify: () => void,
+  onSelect: (value: string) => void,
 ): MenuRuntime {
   let lastPointerX: number | undefined;
   let lastPointerY: number | undefined;
   let focusFromKeyboard = false;
-  // Retained-focus lists reveal keyboard, opening, and catalog highlights. A pointer
-  // highlight is already under the cursor; revealing a clipped edge row would fight
-  // an in-progress wheel or trackpad scroll.
   let pointerHighlight = false;
   const ownsTarget = (target: HTMLElement) =>
     ![...overlay.children].some((child) => child.open && containsComposed(child.surface, target)) &&
@@ -102,42 +76,123 @@ export function createMenuRuntime(
       ? overlay.surface.contains(target)
       : target.closest('[role="menu"]') === overlay.surface);
   const focusItem = (service: MenuService) => {
-    if (!overlay.open) {
+    const retain = options.focus === "retain";
+    if (
+      !overlay.open ||
+      (retain && (options.reveal === "caller" || options.virtualized?.() || pointerHighlight))
+    ) {
+      return;
+    }
+    const active = retain ? null : service.scope.getActiveElement();
+    if (!focusFromKeyboard && active?.matches("input, textarea, select")) {
       return;
     }
     const id = service.computed("highlightedId");
-    const rows = items();
+    const rows = items(false);
     const node = id ? rows.find((item) => item.id === id) : undefined;
-    if (node && options.focus === "retain" && !pointerHighlight) {
-      revealInScrollRegion(overlay.surface, node);
-    }
-    const active = service.scope.getActiveElement();
-    if (
-      active instanceof HTMLElement &&
-      active.matches("input, textarea, select") &&
-      !focusFromKeyboard
-    ) {
+    if (retain) {
+      if (node) {
+        revealInScrollRegion(overlay.surface, node);
+      }
       return;
     }
     for (const item of rows) {
-      item.tabIndex = options.focus !== "retain" && item === node ? 0 : -1;
+      const tabIndex = item === node ? 0 : -1;
+      if (item.tabIndex !== tabIndex) {
+        item.tabIndex = tabIndex;
+      }
     }
     if (
       node &&
-      options.focus !== "retain" &&
       focusFromKeyboard &&
       ![...overlay.children].some((child) => child.open && containsComposed(child.surface, active))
     ) {
-      node.focus({ preventScroll: true });
-      node.scrollIntoView({ block: "nearest", inline: "nearest" });
+      focusMenuRow(node);
     }
+  };
+  const virtualCatalog = () =>
+    options.surface === "listbox" && options.virtualized?.() ? options.items?.() : undefined;
+  const isEnabled = (item: MenuNavigationItem) => !item.disabled;
+  const resolveHighlight = (
+    rows: readonly MenuNavigationItem[],
+    selected: string | null | undefined,
+    current?: string | null,
+  ) => {
+    // On refresh, a still-enabled highlight wins even if the selection came first.
+    const preferred = current ?? selected;
+    let fallback: string | null = null;
+    for (const row of rows) {
+      if (!isEnabled(row)) {
+        continue;
+      }
+      if (preferred == null || row.value === preferred) {
+        return row.value;
+      }
+      if (fallback === null || row.value === selected) {
+        fallback = row.value;
+      }
+    }
+    return fallback;
+  };
+  const enabledVirtualItems = () => virtualCatalog()?.filter(isEnabled);
+  const actions = machine.implementations?.actions;
+  const highlightAdjacent =
+    (forward: boolean): NonNullable<typeof actions>["highlightNextItem"] =>
+    (params) => {
+      const rows = virtualCatalog();
+      if (!rows) {
+        if (options.surface === "listbox" && params.context.get("highlightedValue") === "") {
+          params.context.set("highlightedValue", `${params.scope.id}:`);
+        }
+        actions?.[forward ? "highlightNextItem" : "highlightPrevItem"]?.(params);
+        return;
+      }
+      const active = params.context.get("highlightedValue");
+      const loop = params.event.loop ?? params.prop("loopFocus");
+      let first: string | null = null;
+      let previous: string | null = null;
+      let found = false;
+      // Both directions start at the first enabled match, even when values repeat.
+      for (const row of rows) {
+        if (!isEnabled(row)) {
+          continue;
+        }
+        first ??= row.value;
+        if (forward && found) {
+          params.context.set("highlightedValue", row.value);
+          return;
+        }
+        if (!found && row.value === active) {
+          if (!forward && previous !== null) {
+            params.context.set("highlightedValue", previous);
+            return;
+          }
+          found = true;
+        }
+        previous = row.value;
+      }
+      const edge = forward ? first : previous;
+      params.context.set("highlightedValue", found && !loop ? active : edge);
+    };
+  const highlightBoundary = (last: boolean, event: string, set: (value: string | null) => void) => {
+    queueMicrotask(() => {
+      const rows = virtualCatalog();
+      if (!overlay.open || !rows) {
+        return;
+      }
+      const selected =
+        event === (last ? "END" : "HOME")
+          ? undefined
+          : rows.find((row) => isEnabled(row) && row.value === options.value?.());
+      set(
+        selected?.value ?? (last ? rows.findLast(isEnabled) : rows.find(isEnabled))?.value ?? null,
+      );
+    });
   };
   // SAFETY: The pinned menu machine defines its complete computed map.
   const computed = machine.computed!;
   const adapted: typeof machine = {
     ...machine,
-    // The overlay subscription below owns controlled visibility. Keep the
-    // remaining Zag watchers without dispatching each open change twice.
     watch({ track, action, context }) {
       track([() => context.get("isSubmenu")], () => action(["setSubmenuPlacement"]));
       track([() => context.hash("anchorPoint")], () => {
@@ -154,16 +209,13 @@ export function createMenuRuntime(
           ? value == null
             ? null
             : `${params.scope.id}:${value}`
-          : // Submenu triggers keep the caller's logical value and their own DOM id.
-            ((value == null ? null : items().find((item) => item.dataset.value === value)?.id) ??
-              computed.highlightedId(params));
+          : ((value == null ? null : items(false, value)[0]?.id) ?? computed.highlightedId(params));
       },
     },
     implementations: {
       ...machine.implementations,
       effects: {
         ...machine.implementations?.effects,
-        // The native host owns geometry and dismissal, so no Floating UI or duplicate listeners.
         trackPositioning() {},
         trackInteractOutside() {},
         scrollToHighlightedItem() {},
@@ -177,7 +229,6 @@ export function createMenuRuntime(
             cancel = wait();
           };
           const doc = params.scope.getDoc();
-          // Keep slow diagonal travel alive, then let Zag settle a stopped pointer.
           const stopMoving = listen(doc, "pointermove", keepMoving);
           return () => {
             stopMoving();
@@ -186,9 +237,14 @@ export function createMenuRuntime(
         },
       },
       actions: {
-        ...machine.implementations?.actions,
+        ...actions,
         highlightFirstItem(params) {
-          // Keep Zag's queued opening focus aligned with the overlay's initial row.
+          if (virtualCatalog()) {
+            highlightBoundary(false, params.event.type, (value) =>
+              params.context.set("highlightedValue", value),
+            );
+            return;
+          }
           if (options.surface !== "listbox" && params.event.type !== "HOME") {
             const initial = items().find(
               (item) =>
@@ -203,6 +259,15 @@ export function createMenuRuntime(
           }
           machine.implementations?.actions?.highlightFirstItem?.(params);
         },
+        highlightLastItem(params) {
+          if (virtualCatalog()) {
+            highlightBoundary(true, params.event.type, (value) =>
+              params.context.set("highlightedValue", value),
+            );
+          } else {
+            machine.implementations?.actions?.highlightLastItem?.(params);
+          }
+        },
         setHighlightedItem(params) {
           if (options.surface === "listbox") {
             const target = params.event.target;
@@ -216,32 +281,71 @@ export function createMenuRuntime(
             machine.implementations?.actions?.setHighlightedItem?.(params);
           }
         },
-        // Zag treats an empty value as no active item. Its DOM navigation also
-        // accepts an item ID, so preserve the valid empty choice by using its ID.
-        highlightNextItem(params) {
-          if (options.surface === "listbox" && params.context.get("highlightedValue") === "") {
-            params.context.set("highlightedValue", `${params.scope.id}:`);
+        highlightNextItem: highlightAdjacent(true),
+        highlightPrevItem: highlightAdjacent(false),
+        highlightMatchedItem(params) {
+          const rows = enabledVirtualItems();
+          if (!rows) {
+            machine.implementations?.actions?.highlightMatchedItem?.(params);
+            return;
           }
-          machine.implementations?.actions?.highlightNextItem?.(params);
+          const state = params.refs.get("typeaheadState");
+          const search = state.keysSoFar + params.event.key;
+          const repeated =
+            search.length > 1 && Array.from(search).every((char) => char === search[0]);
+          const query = repeated ? search[0]! : search;
+          const active = params.context.get("highlightedValue");
+          const index = rows.findIndex((row) => row.value === active);
+          const ordered = index < 0 ? rows : [...rows.slice(index), ...rows.slice(0, index)];
+          const match = ordered.find((row) => {
+            if (query.length === 1 && row.value === active) {
+              return false;
+            }
+            const text = (row.label ?? row.value)
+              .split("")
+              .map((char) => {
+                const code = char.charCodeAt(0);
+                return code > 0 && code < 128
+                  ? char
+                  : code >= 128 && code <= 255
+                    ? `\\x${code.toString(16)}`
+                    : "";
+              })
+              .join("")
+              .trim();
+            return text.toLowerCase().startsWith(query.toLowerCase());
+          });
+          clearTimeout(state.timer);
+          state.keysSoFar = search;
+          state.timer = window.setTimeout(() => {
+            state.keysSoFar = "";
+            state.timer = -1;
+          }, 350);
+          if (match) {
+            params.context.set("highlightedValue", match.value);
+          }
         },
-        highlightPrevItem(params) {
-          if (options.surface === "listbox" && params.context.get("highlightedValue") === "") {
-            params.context.set("highlightedValue", `${params.scope.id}:`);
+        clickHighlightedItem(params) {
+          const rows = virtualCatalog();
+          if (rows) {
+            const value = params.context.get("highlightedValue");
+            if (value !== null && rows.some((row) => row.value === value && isEnabled(row))) {
+              onSelect(value);
+            }
+          } else {
+            machine.implementations?.actions?.clickHighlightedItem?.(params);
           }
-          machine.implementations?.actions?.highlightPrevItem?.(params);
         },
         reposition() {},
         focusTrigger() {},
         focusMenu() {},
         focusParentMenu() {},
-        // The overlay owns sibling admission without moving focus during pointer travel.
         closeSiblingMenus() {},
         setIntentPolygon(params) {
           const trigger = overlay.trigger;
           if (!trigger) {
             return;
           }
-          // Geometry reads serve pointer intent only; CSS owns every placement write.
           const box = overlay.surface.getBoundingClientRect();
           const anchor = trigger.getBoundingClientRect();
           params.context.set("currentPlacement", box.x < anchor.x ? "left-start" : "right-start");
@@ -254,7 +358,6 @@ export function createMenuRuntime(
     id: overlay.id,
     ids: options.ids,
     getRootNode: () => {
-      // The connector reads initial props before the DOM refs are bound.
       const surface = overlay.surface;
       const root = surface?.getRootNode();
       return root instanceof ShadowRoot ? root : (surface?.ownerDocument ?? document);
@@ -265,12 +368,10 @@ export function createMenuRuntime(
     closeOnSelect: false,
     "aria-label": overlay.id,
     onOpenChange({ open }) {
-      // Keyboard entry must focus a submenu that pointer hover already opened.
       if (open && overlay.open && focusFromKeyboard) {
         focusItem(service.service);
       }
       const restore = !open && containsComposed(overlay.surface, service.scope.getActiveElement());
-      // A retired sibling can still own focus through its return trigger.
       const handoff =
         open &&
         [...(overlay.parent?.children ?? [])].some(
@@ -285,16 +386,12 @@ export function createMenuRuntime(
         service.send({ type: overlay.open ? "CONTROLLED.OPEN" : "CONTROLLED.CLOSE" });
       }
     },
-    // Zag's default link click is not cancelable; native click keeps selection vetoable.
     navigate: ({ node }) => queueMicrotask(() => node.click()),
   };
-  // Keep one current input snapshot. Vanilla updateProps retains every prior
-  // source, making each subsequent prop read replay the whole update history.
   const service = new VanillaMachine(adapted, () => props);
-  const read = () => connect(service.service, normalizer);
+  const read = () => connect(service.service, menuPropNormalizer);
   const start = () => {
     props.dir = direction();
-    // Machine transitions move roving focus synchronously; markup follows through the revision.
     const unsubscribe = service.subscribe((state) => {
       notify();
       focusItem(state);
@@ -302,8 +399,6 @@ export function createMenuRuntime(
     const syncOpen = (open: boolean) => {
       props.dir = direction();
       props.open = open;
-      // Deliver the same controlled transition as the menu open-prop watcher,
-      // preserving the event that selected keyboard opening/closing behavior.
       service.send({
         type: open ? "CONTROLLED.OPEN" : "CONTROLLED.CLOSE",
         previousEvent: service.service.event,
@@ -312,13 +407,9 @@ export function createMenuRuntime(
         pointerHighlight = false;
       }
       if (open && options.items) {
-        const enabled = options.items().filter((item) => !item.disabled);
         service.send({
           type: "HIGHLIGHTED.SET",
-          value:
-            enabled.find((item) => item.value === options.value?.())?.value ??
-            enabled[0]?.value ??
-            null,
+          value: resolveHighlight(options.items(), options.value?.()),
         });
       }
     };
@@ -327,12 +418,13 @@ export function createMenuRuntime(
     syncOpen(overlay.open);
     if (parent) {
       read().setParent(parent);
-      connect(parent, normalizer).setChild(service.service);
+      connect(parent, menuPropNormalizer).setChild(service.service);
     }
     return () => {
       unsubscribe();
       stopOpen();
       service.stop();
+      clearTimeout(service.service.refs.get("typeaheadState").timer);
       if (parent) {
         const children = { ...parent.refs.get("children") };
         delete children[overlay.id];
@@ -342,7 +434,7 @@ export function createMenuRuntime(
   };
   const updateInputs = (
     dir: "ltr" | "rtl",
-    catalog: readonly { value: string; disabled?: boolean }[] | undefined,
+    catalog: readonly MenuNavigationItem[] | undefined,
     selected: string | null | undefined,
   ) => {
     const api = read();
@@ -353,15 +445,10 @@ export function createMenuRuntime(
     if (!catalog) {
       return;
     }
-    const enabled = catalog.filter((item) => !item.disabled);
-    if (!enabled.some((item) => item.value === api.highlightedValue)) {
-      const next =
-        enabled.find((item) => item.value === selected)?.value ?? enabled[0]?.value ?? null;
-      if (api.highlightedValue !== next) {
-        // Zag queues send(); a stale catalog correction must not replace a later opening choice.
-        pointerHighlight = false;
-        service.service.context.set("highlightedValue", next);
-      }
+    const next = resolveHighlight(catalog, selected, api.highlightedValue);
+    if (api.highlightedValue !== next) {
+      pointerHighlight = false;
+      service.service.context.set("highlightedValue", next);
     }
     if (options.focus === "retain") {
       focusItem(service.service);
@@ -460,7 +547,6 @@ export function createMenuRuntime(
       return {
         ...result,
         onPointerMove: (event: PointerEvent) => {
-          // WebKit can report zero movement offsets for a real mouse move.
           if (event.clientX === lastPointerX && event.clientY === lastPointerY) {
             return;
           }
@@ -485,11 +571,10 @@ export function createMenuRuntime(
             return;
           }
           focusFromKeyboard = event.detail === 0 || options.pointerFocus?.() !== "trigger";
-          if (!focusFromKeyboard) {
-            overlay.trigger?.focus({ preventScroll: true });
+          if (!focusFromKeyboard && overlay.trigger) {
+            focusProgrammatically(overlay.trigger, { preventScroll: true });
           }
           if (parentBinding && !event.defaultPrevented) {
-            // Zag ignores TRIGGER_CLICK while its submenu hover delay is pending.
             api.setOpen(true);
           } else {
             result.onClick?.(event);
@@ -528,15 +613,12 @@ export function createMenuRuntime(
                 isPointInPolygon(polygon, point)
               );
             });
-          // A leave can lock the parent before the child's document tracker is installed.
-          // A sibling's first move must release that stale lock unless its point is protected.
           if (parent && !protectedTravel) {
             parent.refs.set("pointerRoutingLocked", false);
             parent.context.set("pointerRoutingMode", "interactive");
           }
           const item = parentBinding.read().getItemProps({ value: trigger.id });
           item.onPointerMove?.(event);
-          // Parent highlighting stays corridor-protected; the child owns its hover delay.
           queueMicrotask(() => {
             service.send({ type: "TRIGGER_POINTERMOVE", target, point });
           });
@@ -574,7 +656,6 @@ export function createMenuRuntime(
             return;
           }
           if (e.key === "Escape") {
-            // A child can keep focus on its parent trigger; the registry owns deepest Escape.
             if (![...overlay.children].some((child) => child.open)) {
               overlay.keydown(e);
             }
@@ -612,7 +693,6 @@ export function createMenuRuntime(
             read().setHighlightedValue(value);
           }
           result.onKeyDown?.(e);
-          // End/Home can keep the same highlight after the user scrolls it out of view.
           focusItem(service.service);
         },
       };

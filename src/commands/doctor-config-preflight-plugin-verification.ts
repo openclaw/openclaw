@@ -19,6 +19,7 @@ import type { PluginMigrationInspection } from "./doctor/shared/plugin-migration
 import { shouldDeferConfiguredPluginInstallRepair } from "./doctor/shared/update-phase.js";
 
 type StartupPluginConvergenceResult = {
+  changed?: boolean;
   warnings?: string[];
   quarantinedPlugins: DegradedPlugin[];
   deferredPlugins?: DeferredPluginMigration[];
@@ -68,6 +69,7 @@ export async function runDoctorPluginConvergence(params: {
   env: NodeJS.ProcessEnv;
   retainedPluginIds?: readonly string[];
   measure?: ConfigSnapshotReadMeasure;
+  deferPackageRepair?: boolean;
 }): Promise<StartupPluginConvergenceResult> {
   const plan = await planStartupPluginVerification(params);
   if (!plan.required) {
@@ -77,25 +79,47 @@ export async function runDoctorPluginConvergence(params: {
     await import("./doctor/shared/plugin-migration-availability.js");
   const isUpdateRehearsal = Boolean(resolveUpdateRehearsalRoot(params.env));
   if (isUpdateRehearsal) {
-    // Shipped drivers run this preflight inside their fixed canary deadline.
     note(
       "Plugin refresh deferred to live update finalization; the canary verifies copied plugin payloads without downloading replacements.",
       `Doctor ${PLUGIN_AVAILABILITY_POLICY.severity}s`,
     );
   }
-  if (isUpdateRehearsal || shouldDeferConfiguredPluginInstallRepair(params.env)) {
+  const deferredToUpdate =
+    isUpdateRehearsal || shouldDeferConfiguredPluginInstallRepair(params.env);
+  if (deferredToUpdate || params.deferPackageRepair) {
     const payloads = await verifyStartupPluginPayloads(params, plan.installRecords);
+    const warnings: string[] = [];
+    if (!deferredToUpdate) {
+      const {
+        detectConfiguredPluginInstallHealthIssues,
+        configuredPluginInstallIssueToHealthFinding,
+      } = await import("./doctor/shared/missing-configured-plugin-install.js");
+      for (const issue of await detectConfiguredPluginInstallHealthIssues(params)) {
+        const finding = configuredPluginInstallIssueToHealthFinding(issue);
+        warnings.push(`${finding.message} ${finding.fixHint ?? ""}`.trim());
+      }
+      if (warnings.length > 0) {
+        note(
+          warnings.map((warning) => `- ${warning}`).join("\n"),
+          `Doctor ${PLUGIN_AVAILABILITY_POLICY.severity}s`,
+        );
+      }
+    }
     const { pending, ...migrationInspection } = await inspectPluginMigrationAvailability({
       ...params,
       installRecords: plan.installRecords,
-      deferInstallation: true,
+      deferInstallation: deferredToUpdate,
     });
     return {
       ...payloads,
+      ...(warnings.length > 0 ? { warnings } : {}),
       migrationInspection,
       deferredPlugins: [
         ...new Map(
-          [...(payloads.deferredPlugins ?? []), ...pending].map((entry) => [entry.pluginId, entry]),
+          [...(payloads.deferredPlugins ?? []), ...pending].map((entry) => [
+            entry.pluginId,
+            deferredToUpdate ? entry : { ...entry, command: "openclaw doctor --fix" },
+          ]),
         ).values(),
       ],
     };
@@ -161,6 +185,7 @@ export async function runDoctorPluginConvergence(params: {
     deferPlugin(plugin.pluginId, plugin.diagnostic.detail);
   }
   return {
+    changed: convergence.changes.length > 0 || convergence.configChanges.length > 0,
     ...(warnings.length > 0 ? { warnings } : {}),
     quarantinedPlugins,
     ...(migrationInspection.requiredPluginIds.length > 0 ||
@@ -192,12 +217,11 @@ export async function refreshStartupPluginQuarantine(params: {
   const { maybeRepairPluginOpenClawHostLinks } = await import("./doctor-plugin-host-links.js");
   let effectFailure: { error: unknown } | undefined;
   try {
-    // External Node/package-manager reinstalls bypass update finalization. Repair
-    // only owned host links before their stale targets can quarantine valid plugins.
     await maybeRepairPluginOpenClawHostLinks({
       env: params.env,
       installRecords: plan.installRecords,
       prompter: { shouldRepair: true },
+      gatewayStart: true,
       beforePersistentEffect: async () => {
         if (effectFailure) {
           throw effectFailure.error;

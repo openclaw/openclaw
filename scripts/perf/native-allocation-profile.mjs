@@ -1,4 +1,3 @@
-// Synthetic Linux gateways only. See native-allocation-profile.md for compilation and usage.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -85,6 +84,9 @@ function observe() {
   assert(output && path.isAbsolute(output), "absolute synthetic profile directory required");
   assert(addon && path.isAbsolute(addon), "absolute profiling addon path required");
   const { isMainThread, threadId } = threads;
+  const ancestryKey = "openclaw.nativeAllocationProfile.ancestors";
+  const ancestors = /** @type {number[]} */ (threads.getEnvironmentData(ancestryKey) ?? []);
+  threads.setEnvironmentData(ancestryKey, [...ancestors, threadId]);
   const NativeWorker = threads.Worker;
   threads.Worker = class extends NativeWorker {
     constructor(filename, options = {}) {
@@ -103,11 +105,27 @@ function observe() {
                 OPENCLAW_NATIVE_PROFILE_ADDON: addon,
               },
       });
-      // terminate() does not run the child's JavaScript exit handler.
       const childId = this.threadId;
-      this.once("exit", () =>
-        fs.rmSync(path.join(output, `${process.pid}-${childId}.ready.json`), { force: true }),
-      );
+      this.once("exit", () => {
+        for (const name of fs.readdirSync(output)) {
+          if (!name.startsWith(`${process.pid}-`) || !name.endsWith(".ready.json")) {
+            continue;
+          }
+          const file = path.join(output, name);
+          let observed;
+          try {
+            observed = read(file);
+          } catch (error) {
+            if (error.code === "ENOENT") {
+              continue;
+            }
+            throw error;
+          }
+          if (observed.threadId === childId || observed.ancestors.includes(childId)) {
+            fs.rmSync(file, { force: true });
+          }
+        }
+      });
     }
   };
   syncBuiltinESMExports();
@@ -115,6 +133,7 @@ function observe() {
     pid: process.pid,
     threadId,
     isMainThread,
+    ancestors,
     argv: process.argv,
     node: process.version,
   };
@@ -164,8 +183,6 @@ function observe() {
         sample.allocator = allocator.stats();
         sample.smaps = fs.readFileSync("/proc/self/smaps_rollup", "utf8");
         allocator.dump(`${prefix}.${command.id}.heap`);
-        // procfs advertises zero-byte sizes; copyFileSync can silently create an empty file.
-        // Read after dumping so this observation buffer does not enter the allocation profile.
         fs.writeFileSync(`${prefix}.${command.id}.smaps`, fs.readFileSync("/proc/self/smaps"));
       }
       write(`${prefix}.${command.id}.json`, sample);
@@ -190,7 +207,7 @@ async function launch(state, output, addon, jemalloc, port) {
     "openclaw-team-shape-v1",
     "synthetic fixture required",
   );
-  fs.mkdirSync(output); // Refuse reuse, including stale observations from previous processes.
+  fs.mkdirSync(output);
   for (const directory of ["home", "tmp"]) {
     fs.mkdirSync(path.join(output, directory));
   }

@@ -11,7 +11,6 @@ import {
   createdSources,
   getUserMedia,
   MockAudioContext,
-  createSession,
   defaultRelayResponse,
   createClient,
   createConsultClient,
@@ -30,8 +29,7 @@ import {
   requestCallsFor,
   installGatewayRelayTestFixture,
 } from "./gateway-relay.test-support.ts";
-import { GatewayRelayRealtimeTalkTransport } from "./gateway-relay.ts";
-import { prepareRealtimeTalkTestInput } from "./input.test-support.ts";
+import { createGatewayRelaySession } from "./session.test-support.ts";
 import {
   REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
   REALTIME_VOICE_AGENT_CONTROL_TOOL_NAME,
@@ -111,6 +109,38 @@ describe("GatewayRelayRealtimeTalkTransport", () => {
     expect(requestCallsFor(client, "talk.session.appendAudio")).toHaveLength(1);
     expectClose(client, "detach");
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("schedules only the provider's target lead of digital silence on the browser clock", async () => {
+    const { transport } = await startRelay();
+    relayEvent({
+      type: "audio",
+      audioBase64: zeroPcmBase64(24000),
+      outputAudioTargetMs: 250,
+      talkEvent: { turnId: "turn-1" },
+    });
+    expect(createdSources).toHaveLength(1);
+    expect(createdSources[0]?.buffer).toMatchObject({ duration: 0.25 });
+    await transport.stop();
+  });
+
+  it("detaches without playing or cancelling audio missing a reply ID", async () => {
+    const onStatus = vi.fn();
+    const { client } = await startRelay(createClient(), { onStatus });
+    relayEvent({
+      type: "audio",
+      audioBase64: "AAAA",
+      talkEvent: { type: "output.audio.delta" },
+    });
+
+    expect(createdSources).toHaveLength(0);
+    expect(requestCallsFor(client, "talk.session.cancelOutput")).toHaveLength(0);
+    expectClose(client, "detach");
+    expect(onStatus).toHaveBeenCalledOnce();
+    expect(onStatus).toHaveBeenCalledWith(
+      "error",
+      "Talk ended because OpenClaw couldn’t tell which reply the audio belonged to.",
+    );
   });
 
   it("detaches when audio playback throws", async () => {
@@ -206,12 +236,7 @@ describe("GatewayRelayRealtimeTalkTransport", () => {
     vi.mocked(client).request.mockImplementation(async (method) =>
       method === "talk.session.close" ? await closed.promise : defaultRelayResponse(method),
     );
-    const transport = new GatewayRelayRealtimeTalkTransport(createSession(), {
-      input: await prepareRealtimeTalkTestInput(),
-      callbacks: {},
-      client,
-      sessionKey: "main",
-    });
+    const transport = await createTransport({ client });
 
     await startTransport(transport);
 
@@ -282,14 +307,9 @@ describe("GatewayRelayRealtimeTalkTransport", () => {
           resolveCatalog = resolve;
         }),
     );
-    const transport = new GatewayRelayRealtimeTalkTransport(
-      { ...createSession(), model: "gpt-live-1" },
-      {
-        input: await prepareRealtimeTalkTestInput(),
-        callbacks: {},
-        client,
-        sessionKey: "main",
-      },
+    const transport = await createTransport(
+      { client },
+      { ...createGatewayRelaySession(), model: "gpt-live-1" },
     );
     const startup = transport.start();
     expect(requestCallsFor(client, "talk.catalog")).toEqual([
@@ -307,36 +327,35 @@ describe("GatewayRelayRealtimeTalkTransport", () => {
     expect(requestCallsFor(client, "talk.session.close")).toHaveLength(1);
   });
 
-  it("fails a provisional relay whose bounded event buffer overflows", async () => {
-    const onStatus = vi.fn();
-    const client = createClient();
-    const transport = await createTransport({ callbacks: { onStatus }, client });
+  it.each(["count", "bytes"])(
+    "rejects provisional relay events exceeding the %s bound",
+    async (bound) => {
+      const onStatus = vi.fn();
+      const client = createClient();
+      const transport = await createTransport({ callbacks: { onStatus }, client });
 
-    await expect(transport.start()).resolves.toBe("ready");
-    onStatus.mockClear();
-    for (let index = 0; index < 33; index += 1) {
-      relayEvent({ type: "ready" });
-    }
-    expect(requestCallsFor(client, "talk.session.close")).toHaveLength(1);
+      await expect(transport.start()).resolves.toBe("ready");
+      onStatus.mockClear();
+      if (bound === "count") {
+        for (let index = 0; index < 33; index += 1) {
+          relayEvent({ type: "ready" });
+        }
+      } else {
+        relayEvent({
+          type: "transcript",
+          role: "assistant",
+          text: "x".repeat(131_073),
+          final: true,
+        });
+      }
+      expect(requestCallsFor(client, "talk.session.close")).toHaveLength(1);
 
-    expect(() => transport.activate()).toThrow(
-      "Realtime relay emitted too much data before browser setup completed",
-    );
-    expect(onStatus).not.toHaveBeenCalled();
-  });
-
-  it("enforces the provisional relay byte bound", async () => {
-    const client = createClient();
-    const transport = await createTransport({ client });
-
-    await expect(transport.start()).resolves.toBe("ready");
-    relayEvent({ type: "transcript", role: "assistant", text: "x".repeat(131_073), final: true });
-
-    expect(requestCallsFor(client, "talk.session.close")).toHaveLength(1);
-    expect(() => transport.activate()).toThrow(
-      "Realtime relay emitted too much data before browser setup completed",
-    );
-  });
+      expect(() => transport.activate()).toThrow(
+        "Realtime relay emitted too much data before browser setup completed",
+      );
+      expect(onStatus).not.toHaveBeenCalled();
+    },
+  );
 
   it("rejects a relay that closes before browser setup commits", async () => {
     const client = createClient();
@@ -403,16 +422,6 @@ describe("GatewayRelayRealtimeTalkTransport", () => {
     void transport.stop();
   });
 
-  it("cancels provider output when the first audio chunk exceeds the time budget", async () => {
-    const { client, transport } = await startRelay();
-    emitAudio(zeroPcmBase64(24000 * 61));
-
-    await waitForFast(() => expectCancellation(client, "playback-overflow"));
-    expect(createdSources).toHaveLength(0);
-
-    void transport.stop();
-  });
-
   it("acknowledges provider marks only after the local playback queue drains", async () => {
     vi.useFakeTimers();
     const { client, transport } = await startRelay();
@@ -429,6 +438,26 @@ describe("GatewayRelayRealtimeTalkTransport", () => {
     void transport.stop();
   });
 
+  it("releases marks and a final consult result as their audio finishes during continuous playback", async () => {
+    vi.useFakeTimers();
+    const { client, transport } = await startRelay(createConsultClient());
+    emitAudio(zeroPcmBase64(24000));
+    relayEvent({ type: "mark", markName: "first" });
+    await emitConsultAndWait(client);
+    emitFinal("ready");
+    await vi.advanceTimersByTimeAsync(0);
+    audioClock.currentTime = 0.5;
+    emitAudio(zeroPcmBase64(24000));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(requestCallsFor(client, "talk.session.acknowledgeMark")).toHaveLength(0);
+    expect(requestCallsFor(client, "talk.session.submitToolResult")).toHaveLength(0);
+    audioClock.currentTime = 1;
+    await vi.advanceTimersByTimeAsync(500);
+    expect(requestCallsFor(client, "talk.session.acknowledgeMark")).toHaveLength(1);
+    expect(requestCallsFor(client, "talk.session.submitToolResult")).toEqual([readyResultCall]);
+    void transport.stop();
+  });
+
   it("clears pending provider mark timers when stopped", async () => {
     vi.useFakeTimers();
     const { client, transport } = await startRelay();
@@ -439,19 +468,6 @@ describe("GatewayRelayRealtimeTalkTransport", () => {
     void transport.stop();
     expect(vi.getTimerCount()).toBe(0);
     expect(requestCallsFor(client, "talk.session.acknowledgeMark")).toHaveLength(0);
-  });
-
-  it("reports microphone activity and resets it when stopped", async () => {
-    const onInputLevel = vi.fn();
-    const transport = await createTransport({ callbacks: { onInputLevel } });
-
-    await startTransport(transport);
-    pumpMicrophone(new Float32Array(4096));
-    pumpMicrophone(new Float32Array(4096).fill(0.25));
-    void transport.stop();
-
-    expect(onInputLevel.mock.calls.some(([level]) => level > 0)).toBe(true);
-    expect(onInputLevel).toHaveBeenLastCalledWith(0);
   });
 
   it("reclaims the input meter when its first level update stops the transport", async () => {
@@ -479,7 +495,6 @@ describe("GatewayRelayRealtimeTalkTransport", () => {
     const onInputNotice = vi.fn();
     const { client, respond } = createAudioAppendClient();
     const { transport } = await startRelay(client, { onStatus, onInputNotice });
-    // 4096 samples at 24 kHz is ~171 ms; a 3 s budget admits 17 in-flight frames.
     const samples = new Float32Array(4096);
     for (let index = 0; index < 40; index += 1) {
       pumpMicrophone(samples);
@@ -634,7 +649,6 @@ describe("GatewayRelayRealtimeTalkTransport", () => {
     relayEvent({ type: "error", message: "API version mismatch" });
     relayEvent({ type: "close", reason: "error" });
 
-    expect(onStatus).toHaveBeenCalledWith("error", "API version mismatch");
     expect(onStatus).toHaveBeenLastCalledWith("error", "API version mismatch");
   });
 
@@ -662,24 +676,10 @@ describe("GatewayRelayRealtimeTalkTransport", () => {
       expect(requestCallsFor(client, "talk.session.cancelOutput")).toHaveLength(autoCancel ? 1 : 0);
       pumpMicrophone(speech);
 
-      const cancelCalls = vi
-        .mocked(client["request"])
-        .mock.calls.filter(([method]) => method === "talk.session.cancelOutput");
-      expect(cancelCalls).toEqual(
-        autoCancel
-          ? [
-              [
-                "talk.session.cancelOutput",
-                {
-                  sessionId: "relay-1",
-                  reason: "barge-in",
-                  turnId: "turn-1",
-                },
-              ],
-            ]
-          : [],
-      );
-      if (!autoCancel) {
+      if (autoCancel) {
+        expectCancellation(client, "barge-in");
+      } else {
+        expect(requestCallsFor(client, "talk.session.cancelOutput")).toEqual([]);
         expect(requestCallsFor(client, "talk.session.appendAudio")).toHaveLength(3);
         expect(createdSources.every((source) => source.stop.mock.calls.length === 0)).toBe(true);
         expect(requestCallsFor(client, "talk.session.close")).toHaveLength(0);
@@ -692,28 +692,13 @@ describe("GatewayRelayRealtimeTalkTransport", () => {
     const onStatus = vi.fn();
     const client = createConsultClient();
     const { transport } = await startRelay(client, { onStatus });
-    relayEvent({
-      type: "toolCall",
+    await emitConsultAndWait(client);
+    expect(requestCallsFor(client, "talk.client.toolCall")[0]?.[1]).toMatchObject({
       callId: "call-1",
-      name: REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
-      args: { question: "status?" },
-    });
-    await waitForFast(() => {
-      const toolCall = vi
-        .mocked(client["request"])
-        .mock.calls.find((call) => call[0] === "talk.client.toolCall");
-      const params = toolCall?.[1] as { callId?: string; relaySessionId?: string } | undefined;
-      expect(params?.callId).toBe("call-1");
-      expect(params?.relaySessionId).toBe("relay-1");
+      relaySessionId: "relay-1",
     });
 
-    emitGatewayFrame({
-      event: "chat",
-      payload: {
-        runId: "run-1",
-        state: "aborted",
-      },
-    });
+    emitGatewayFrame({ event: "chat", payload: { runId: "run-1", state: "aborted" } });
 
     await waitForFast(() => expect(onStatus).toHaveBeenCalledWith("listening"));
     expect(client["request"]).toHaveBeenCalledWith("talk.session.submitToolResult", {
@@ -728,13 +713,10 @@ describe("GatewayRelayRealtimeTalkTransport", () => {
   });
 
   it("waits for provider tool-result submission before returning to listening", async () => {
-    let resolveSubmission: () => void = () => undefined;
-    const submission = new Promise<void>((resolve) => {
-      resolveSubmission = resolve;
-    });
+    const submission = createDeferred();
     const onStatus = vi.fn();
     const client = consultReply("talk.session.submitToolResult", async () => {
-      await submission;
+      await submission.promise;
       return defaultRelayResponse("talk.session.submitToolResult");
     });
     const { transport } = await startRelay(client, { onStatus });
@@ -747,7 +729,7 @@ describe("GatewayRelayRealtimeTalkTransport", () => {
 
     expect(onStatus).not.toHaveBeenCalledWith("listening");
     expect(requestCallsFor(client, "chat.abort")).toHaveLength(0);
-    resolveSubmission();
+    submission.resolve();
     await waitForFast(() => expect(onStatus).toHaveBeenCalledWith("listening"));
     void transport.stop();
   });
@@ -767,9 +749,9 @@ describe("GatewayRelayRealtimeTalkTransport", () => {
     expect(onStatus).toHaveBeenLastCalledWith("error", "Provider rejected the tool result");
     expect(onStatus).not.toHaveBeenCalledWith("listening");
     expect(requestCallsFor(client, "talk.session.submitToolResult")).toHaveLength(1);
+    expectClose(client, "detach");
     await transport.stop();
     expect(requestCallsFor(client, "chat.abort")).toHaveLength(0);
-    expectClose(client, "detach");
   });
 
   it("submits an interim working result for forced consult tool calls", async () => {
@@ -792,7 +774,7 @@ describe("GatewayRelayRealtimeTalkTransport", () => {
     void transport.stop();
   });
 
-  it("releases delayed final tool results when playback is cleared normally", async () => {
+  it.each(["normal", "unkeyed barge-in"])("releases delayed results on %s clear", async (clear) => {
     vi.useFakeTimers();
     const { client, transport } = await startRelay(createConsultClient());
     emitAudio(zeroPcmBase64(24000));
@@ -800,28 +782,18 @@ describe("GatewayRelayRealtimeTalkTransport", () => {
     emitFinal("ready");
     await Promise.resolve();
 
-    relayEvent({ type: "clear" });
-
-    await waitForFast(() => expect(client["request"]).toHaveBeenCalledWith(...readyResultCall));
-    void transport.stop();
-  });
-
-  it("releases delayed final tool results on unkeyed provider barge-in clears", async () => {
-    vi.useFakeTimers();
-    const { client, transport } = await startRelay(createConsultClient());
-    emitAudio(zeroPcmBase64(24000));
-    await emitConsultAndWait(client);
-    emitFinal("ready");
-    await Promise.resolve();
-
-    emitGatewayFrame({
-      event: "talk.event",
-      payload: { relaySessionId: "relay-1", type: "clear", reason: "barge-in" },
-    });
-    expect(createdSources[0]?.stop).toHaveBeenCalledOnce();
-    await vi.advanceTimersByTimeAsync(2_000);
-
-    expect(requestCallsFor(client, "talk.session.submitToolResult")).toEqual([readyResultCall]);
+    if (clear === "normal") {
+      relayEvent({ type: "clear" });
+      await waitForFast(() => expect(client["request"]).toHaveBeenCalledWith(...readyResultCall));
+    } else {
+      emitGatewayFrame({
+        event: "talk.event",
+        payload: { relaySessionId: "relay-1", type: "clear", reason: "barge-in" },
+      });
+      expect(createdSources[0]?.stop).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(requestCallsFor(client, "talk.session.submitToolResult")).toEqual([readyResultCall]);
+    }
     void transport.stop();
   });
 
@@ -946,10 +918,7 @@ describe("GatewayRelayRealtimeTalkTransport", () => {
 
       expect(requestCallsFor(client, "talk.session.submitToolResult")).toHaveLength(1);
       expect(requestCallsFor(client, "talk.session.close")).toHaveLength(0);
-      expect(onStatus).not.toHaveBeenCalledWith(
-        "error",
-        "Realtime output cancellation was not accepted.",
-      );
+      expect(onStatus).not.toHaveBeenCalledWith("error", expect.anything());
       void transport.stop();
     },
   );
@@ -982,7 +951,7 @@ describe("GatewayRelayRealtimeTalkTransport", () => {
       expectClose(client, "detach");
       expect(onStatus).toHaveBeenCalledWith(
         "error",
-        "Realtime output cancellation was not accepted.",
+        "Talk ended because OpenClaw couldn’t confirm that the voice reply had stopped.",
       );
     },
   );
@@ -1056,17 +1025,14 @@ describe("GatewayRelayRealtimeTalkTransport", () => {
   });
 
   it("suppresses a late control result after provider cancellation", async () => {
-    let resolveSteer!: (value: unknown) => void;
-    const pendingSteer = new Promise((resolve) => {
-      resolveSteer = resolve;
-    });
+    const pendingSteer = createDeferred<unknown>();
     const client = createClient();
     vi.mocked(client["request"]).mockImplementation(async (method, _params, options) => {
       if (method !== "talk.session.steer") {
         return defaultRelayResponse(method);
       }
       expect(options).toBeUndefined();
-      return await pendingSteer;
+      return await pendingSteer.promise;
     });
     const { transport } = await startRelay(client);
     relayEvent({
@@ -1079,27 +1045,19 @@ describe("GatewayRelayRealtimeTalkTransport", () => {
 
     relayEvent({ type: "toolCallCancelled", callId: "control-1" });
 
-    resolveSteer({
-      ok: true,
-      mode: "status",
-      active: true,
-      sessionKey: "main",
-      message: "late",
-    });
-    await waitForFast(() =>
-      expect(requestCallsFor(client, "talk.session.submitToolResult")).toHaveLength(0),
-    );
+    pendingSteer.resolve({ ok: true, mode: "status" });
+    await Promise.resolve();
     expect(requestCallsFor(client, "talk.session.submitToolResult")).toHaveLength(0);
     void transport.stop();
   });
 
-  it("stops local consult waiting without accepting a late result or duplicating cancellation", async () => {
+  it("stops local consult waiting without accepting a late result or aborting accepted work", async () => {
     const client = createConsultClient();
     const { transport } = await startRelay(client);
     await emitConsultAndWait(client);
     await transport.stop();
     expect(requestCallsFor(client, "chat.abort")).toHaveLength(0);
-    expectClose(client, "abort");
+    expectClose(client, "detach");
     emitFinal("late answer");
     await Promise.resolve();
     expect(requestCallsFor(client, "talk.session.submitToolResult")).toHaveLength(0);

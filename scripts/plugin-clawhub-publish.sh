@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Bash 5.3+ can deadlock writing heredoc pipes on macOS before the reader starts.
+
 if [[ ${OSTYPE:-} == darwin* && $BASH != /bin/bash ]] && ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 3))); then
   exec /bin/bash "$0" "$@"
 fi
 
 set -euo pipefail
 
-# Convert only absolute native paths; drive-relative CLI overrides must still fail.
+
 shell_path() {
   case "${OSTYPE}:$1" in
     msys*:[a-zA-Z]:[\\/]*|cygwin*:[a-zA-Z]:[\\/]*|msys*:\\\\*|cygwin*:\\\\*) cygpath -u "$1" ;;
@@ -28,8 +28,8 @@ mode="${1:-}"
 script_dir="$(cd "$(dirname "$(shell_path "${BASH_SOURCE[0]}")")" && pwd)"
 repo_root="$(cd "${script_dir}/.." && pwd)"
 invocation_root="$(pwd)"
-# Release workflows run trusted tooling from the candidate checkout. tsx would
-# otherwise resolve tooling workspace imports through the candidate's tsconfig paths.
+
+
 export TSX_TSCONFIG_PATH="${repo_root}/tsconfig.json"
 
 if [[ "${mode}" != "--dry-run" && "${mode}" != "--publish" && "${mode}" != "--pack" &&
@@ -133,8 +133,8 @@ source_ref="${SOURCE_REF:-$(git -C "${invocation_root}" symbolic-ref -q HEAD || 
 clawhub_workdir="${CLAWDHUB_WORKDIR:-${CLAWHUB_WORKDIR:-${invocation_root}}}"
 manual_override_reason="${OPENCLAW_CLAWHUB_MANUAL_OVERRIDE_REASON:-}"
 package_family="${OPENCLAW_CLAWHUB_PACKAGE_FAMILY:-}"
-if [[ -n "${package_family}" && "${package_family}" != "bundle-plugin" ]]; then
-  echo "OPENCLAW_CLAWHUB_PACKAGE_FAMILY must be bundle-plugin when set." >&2
+if [[ -n "${package_family}" && "${package_family}" != "bundle-plugin" && "${package_family}" != "code-plugin" ]]; then
+  echo "OPENCLAW_CLAWHUB_PACKAGE_FAMILY must be code-plugin or bundle-plugin when set." >&2
   exit 2
 fi
 release_git_dir="${OPENCLAW_CLAWHUB_RELEASE_GIT_DIR:-}"
@@ -207,8 +207,8 @@ if [[ "${packed_mode}" == "false" ]]; then
   if [[ -n "${metadata_root}" ]]; then
     metadata_args=(--clawhub-metadata "${metadata_root}/${package_dir}")
   fi
-  # Bash 3.2 treats an empty array as unset under nounset; metadata is optional.
-  # Preserve Bash's executable/shebang contract across the native Node wrapper.
+
+
   CLAWHUB_WORKDIR="${clawhub_workdir}" \
     OPENCLAW_NPM_PACKAGE_LOCK_REPO_ROOT="${invocation_root}" \
     node "${repo_root}/scripts/lib/plugin-npm-package-manifest.mjs" --run "${package_dir}" ${metadata_args[@]+"${metadata_args[@]}"} -- \
@@ -408,6 +408,10 @@ if [[ ! "${publish_retry_delay}" =~ ^[1-9][0-9]*$ || "${publish_retry_delay}" -g
 fi
 
 publish_log="${pack_dir}/publish.log"
+publish_receipt="${OPENCLAW_CLAWHUB_PUBLISH_RECEIPT:-}"
+if [[ -n "${publish_receipt}" ]]; then
+  publish_cmd+=(--json)
+fi
 publish_sleep_total=0
 verify_release_tag_target() {
   if [[ "${release_binding_count}" == "0" ]]; then
@@ -430,7 +434,7 @@ for attempt in $(seq 1 "${publish_attempts}"); do
   fi
   set +e
   CLAWHUB_WORKDIR="${clawhub_workdir}" \
-    "${clawhub_timeout[@]}" "${publish_cmd[@]}" 2>&1 | tee "${publish_log}"
+    "${clawhub_timeout[@]}" "${publish_cmd[@]}" 2>&1 >"${publish_receipt:-/dev/stdout}" | tee "${publish_log}"
   pipeline_status=("${PIPESTATUS[@]}")
   set -e
   publish_status="${pipeline_status[0]}"
@@ -440,10 +444,13 @@ for attempt in $(seq 1 "${publish_attempts}"); do
     exit "${tee_status}"
   fi
   if [[ "${publish_status}" == "0" ]]; then
+    if [[ -n "${publish_receipt}" ]]; then
+      cat "${publish_receipt}"
+    fi
     exit 0
   fi
-  # Timeouts stay retryable: replaying verified identical bytes against an
-  # immutable version can at worst fail as a conflict, never publish different bytes.
+
+
   if [[ "${publish_status}" != "124" && "${publish_status}" != "137" ]] &&
     ! grep -Eqi "rate limit|too many requests|\\b(408|425|429|5[0-9]{2})\\b|ECONNRESET|ETIMEDOUT|fetch failed|socket hang up|network error|temporarily unavailable" "${publish_log}"; then
     exit 1
@@ -453,8 +460,8 @@ for attempt in $(seq 1 "${publish_attempts}"); do
     exit 1
   fi
   if [[ "${attempt}" -lt "${publish_attempts}" ]]; then
-    # Both npm 0.23.3 and the source CLI render Retry-After as "retry in Ns".
-    # Old curl transports may lose headers; use exponential backoff in that case.
+
+
     server_delay="$(node --input-type=module - "${publish_log}" <<'NODE'
 import { readFileSync } from "node:fs";
 const output = readFileSync(process.argv[2], "utf8");

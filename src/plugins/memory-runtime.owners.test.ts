@@ -7,9 +7,16 @@ import type { EmbeddingProviderAdapter } from "./embedding-provider-types.js";
 import { createPluginRecord } from "./loader-records.js";
 import { activatePluginRegistry } from "./loader-shared.js";
 import { prepareMemoryRuntimeReload as prepareReload } from "./memory-runtime.js";
+import {
+  bindPluginMetadataSnapshotCache,
+  createPluginCache,
+  retirePluginCache,
+} from "./plugin-cache.js";
 import { getPluginInstance } from "./plugin-instance-scope.js";
+import { createPluginMetadataSnapshotFixture } from "./plugin-metadata.test-support.js";
 import type { MemoryPluginRuntime } from "./registry-contribution-types.js";
 import { createEmptyPluginRegistry } from "./registry-empty.js";
+import { getPluginLoaderCacheState } from "./registry-lifecycle.js";
 import { createTestPluginRegistry } from "./registry-runtime.test-helpers.js";
 import { disposePluginRegistryInstances as disposeRegistry } from "./runtime.js";
 import { getPluginRuntimeGatewayRequestScope as currentScope } from "./runtime/gateway-request-scope.js";
@@ -36,7 +43,6 @@ vi.mock("./host-hook-cleanup-timeout.js", async (importOriginal) => {
     ...actual,
     withPluginHostCleanupTimeout: <T>(hookId: string, cleanup: () => T | Promise<T>) => {
       const nativeSetTimeout = globalThis.setTimeout;
-      // Only the cleanup deadline is virtual; asynchronous workers and watchers keep real timers.
       globalThis.setTimeout = cleanupClock.setTimeout;
       try {
         return actual.withPluginHostCleanupTimeout(hookId, cleanup, 500);
@@ -99,7 +105,7 @@ function registerMemoryOwner(config: OpenClawConfig, options: { legacy?: boolean
   api.registerMemoryCapability({ runtime: runtimeImplementation });
   const runtime = owner.registry.memoryCapabilities[0]?.capability.runtime;
   assert(runtime);
-  return { ...owner, record, runtime, instance: getPluginInstance(record)! };
+  return { ...owner, runtime, instance: getPluginInstance(record)! };
 }
 
 function registerAdapter(
@@ -209,7 +215,6 @@ it.each([
   );
   let probe: Promise<unknown> | undefined;
   let lateManager: Awaited<ReturnType<typeof getManager>> | undefined;
-  // Each live replacement-era manager (fresh main, fenced late) owns one successor provider.
   const successorProviders = () => (mode === "late-probe" ? 0 : lateManager ? 2 : 1);
   let drain: ReturnType<ReturnType<typeof prepareReload>["drain"]> | undefined;
   try {
@@ -238,7 +243,6 @@ it.each([
       expect(close).not.toHaveBeenCalled();
     }
     if (mode !== "legacy-retained") {
-      // Only prepareReload declares an admission fence for concurrent acquisition.
       const creationsBeforeLateAcquisition = create.mock.calls.length;
       lateManager = await getManager(owner, config, { agentId: "late" });
       await expect(lateManager.probeEmbeddingAvailability()).rejects.toThrow("reloading");
@@ -300,7 +304,6 @@ it.each([
       }
       await expectAvailable(fresh);
     }
-    // A real search acquires each required successor provider, unlike advisory cached probes.
     if (lateManager) {
       if (mode.startsWith("pending")) {
         await expect(lateManager.search("replacement provider acquisition")).resolves.toEqual([]);
@@ -329,7 +332,6 @@ it.each([
     releaseClose.resolve();
     releaseProbe.resolve();
     await Promise.allSettled([probe, drain]);
-    // A failed old provider stays behind its revoked admission; join every fixture owner before assertions.
     const memoryCleanup = await Promise.allSettled([
       owner.runtime.closeAllMemorySearchManagers?.(),
       sibling.runtime.closeAllMemorySearchManagers?.(),
@@ -423,4 +425,46 @@ it("unwinds prepared memory admission when another runtime rejects preparation",
   } finally {
     await disposeRegistry(first.registry);
   }
+});
+
+it("restarts a carried-over memory service only when an embedding adapter retires", async () => {
+  const config: OpenClawConfig = {};
+  const owner = createTestPluginRegistry();
+  const record = createPluginRecord({ ...fixture, id: "memory-fixture" });
+  record.kind = "memory";
+  record.memorySlotSelected = true;
+  owner.registry.plugins.push(record);
+  const prepare = vi.fn(() => ({ drain: async () => {}, resume() {} }));
+  owner.createApi(record, { config }).registerMemoryCapability({
+    providerRuntime: { open: async () => ({ provider: null }), prepareReload: prepare },
+  });
+  const cache = createPluginCache();
+  const metadata = createPluginMetadataSnapshotFixture();
+  bindPluginMetadataSnapshotCache(metadata, cache);
+  const cached = createTestPluginRegistry();
+  const adapterRecord = createPluginRecord({
+    ...fixture,
+    id: "cached-probe",
+    contracts: { embeddingProviders: ["cached-probe"] },
+  });
+  cached.registry.plugins.push(adapterRecord);
+  cached.createApi(adapterRecord, { config }).registerEmbeddingProvider({
+    id: "cached-probe",
+    create: async () => ({ provider: null }),
+  });
+  getPluginLoaderCacheState(cache).set("cached", cached.registry);
+
+  const unchanged = prepareReload(owner.registry, owner.registry);
+  expect(unchanged.restartPluginIds).toEqual(new Set());
+  expect(prepare).not.toHaveBeenCalled();
+  unchanged.commit();
+
+  const retiring = prepareReload(owner.registry, owner.registry, metadata);
+  expect(retiring.restartPluginIds).toEqual(new Set(["memory-fixture"]));
+  expect(prepare).toHaveBeenCalledWith({
+    retireRuntime: false,
+    retiringEmbeddingProviders: [cached.registry.embeddingProviders[0]!.provider],
+  });
+  retiring.commit();
+  await retirePluginCache(cache);
 });

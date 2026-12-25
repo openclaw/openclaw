@@ -1,19 +1,23 @@
 import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
-import { getEmbeddedStandaloneRuntimeRoot } from "../../cli-invocation.mjs";
+import {
+  getEmbeddedStandaloneRuntimeRoot,
+  isStandaloneRuntimeExecutable,
+  resolveStandaloneSidecarRoot,
+} from "../../cli-invocation.mjs";
 import { nodeRuntimeFailure, type SqliteCapabilities } from "../../node-sqlite.mjs";
 import { SUPPORTED_NODE_VERSIONS } from "../../node-version.mjs";
-import { createRuntimeProcessScriptFile } from "../../runtime-process-scripts.generated.mjs";
+import type { GatewayDaemonRuntime } from "../commands/daemon-runtime.js";
 import { isMissingPathError } from "../infra/errno.js";
 import {
   isSupportedBunVersion,
   isSupportedNodeVersion,
   parseSemver,
 } from "../infra/runtime-guard.js";
+import { prepareRuntimeProcessScriptInvocation } from "../infra/runtime-process-url.js";
 import { isSqliteWalResetSafeVersion } from "../infra/sqlite-runtime-version.js";
 import { resolveStableNodePath } from "../infra/stable-node-path.js";
 import { getWindowsProgramFilesRoots } from "../infra/windows-install-roots.js";
@@ -30,8 +34,6 @@ function buildSystemNodeCandidates(
   env: Record<string, string | undefined>,
   platform: NodeJS.Platform,
 ): string[] {
-  // Prefer system package-manager Node paths over shell-managed shims; daemons
-  // launch without interactive shell init files.
   if (platform === "darwin") {
     return [
       "/opt/homebrew/bin/node",
@@ -109,9 +111,6 @@ function buildBunCandidates(
 
 const RUNTIME_PROBE_TIMEOUT_MS = 5_000;
 
-// The probe only needs to launch the runtime and, on Bun, run SQLite library selection
-// with the same inputs Gateway startup reads. Everything else (secrets, NODE_OPTIONS,
-// preloads) stays out of the child.
 const RUNTIME_PROBE_ENV_KEYS = [
   "PATH",
   "SystemRoot",
@@ -141,9 +140,7 @@ type RuntimeInfo =
       version: string | null;
       sqliteVersion: string | null;
       nodeSharedSqlite: boolean;
-      /** Set when the runtime's SQLite library selection rejected the operator's override. */
       sqliteSelectionError?: string;
-      /** Absolute library selected by the shared Bun SQLite owner, when applicable. */
       sqliteLibraryPath?: string;
       sqliteProbe: SqliteCapabilities;
       capabilityError?: string;
@@ -154,20 +151,25 @@ type SystemNodeInfo = RuntimeInfo & { path: string };
 
 async function resolveRuntimeInfo(
   runtimePath: string,
-  runtime: "node" | "bun",
+  runtime: GatewayDaemonRuntime,
   env: Record<string, string | undefined>,
   timeoutMs = RUNTIME_PROBE_TIMEOUT_MS,
 ): Promise<RuntimeInfo> {
-  const label = runtime === "node" ? "Node" : "Bun";
+  const label = runtime === "node" ? "Node" : runtime === "bun" ? "Bun" : "Standalone OpenClaw";
+  const probeRuntime = runtime === "standalone" ? "bun" : runtime;
   let cwd: string | undefined;
   try {
     cwd = process.cwd();
-    const script = createRuntimeProcessScriptFile("daemonRuntimeProbe");
+    const script = prepareRuntimeProcessScriptInvocation("daemonRuntimeProbe", runtimePath);
     let stdout: string;
     try {
       ({ stdout } = await runExec(
         runtimePath,
-        [fileURLToPath(script.url), runtime, getEmbeddedStandaloneRuntimeRoot() ?? ""],
+        [
+          ...script.argv.slice(1),
+          probeRuntime,
+          resolveStandaloneSidecarRoot(runtimePath) ?? getEmbeddedStandaloneRuntimeRoot() ?? "",
+        ],
         {
           baseEnv: buildRuntimeProbeEnv(env),
           logOutput: false,
@@ -181,13 +183,13 @@ async function resolveRuntimeInfo(
     if (!isRecord(parsed)) {
       throw new Error("Runtime check returned invalid output");
     }
-    const version = parsed[`${runtime}Version`];
+    const version = parsed[`${probeRuntime}Version`];
     const sqliteVersion = parsed.sqliteVersion;
     const sqliteSelectionError = parsed.sqliteSelectionError;
     const sqliteLibraryPath = parsed.sqliteLibraryPath;
     const probe = parsed.sqliteProbe;
     if (
-      !(typeof version === "string" || (runtime === "bun" && version === null)) ||
+      !(typeof version === "string" || (probeRuntime === "bun" && version === null)) ||
       (runtime === "node" && typeof version === "string" && !parseSemver(version)) ||
       !(typeof sqliteVersion === "string" || sqliteVersion === null) ||
       !(typeof sqliteSelectionError === "string" || sqliteSelectionError == null) ||
@@ -237,7 +239,6 @@ async function resolveRuntimeInfo(
       ...(typeof sqliteLibraryPath === "string" ? { sqliteLibraryPath } : {}),
     };
   } catch (cause) {
-    // A failed exec says nothing about runtime support. Preserve its cause and launch context.
     const error = new Error(
       `${label} runtime check failed for ${runtimePath} (cwd: ${cwd ?? "unavailable"}): ${String(cause)}. Check executable and working-directory access, then retry.`,
       { cause },
@@ -253,7 +254,14 @@ export function resolveBunRuntimeInfo(
   return resolveRuntimeInfo(bunPath, "bun", env);
 }
 
-/** Probes a recorded Node executable without inheriting service preloads or secrets. */
+export function resolveStandaloneRuntimeInfo(
+  executable: string,
+  env: Record<string, string | undefined> = process.env,
+  timeoutMs = RUNTIME_PROBE_TIMEOUT_MS,
+) {
+  return resolveRuntimeInfo(executable, "standalone", env, timeoutMs);
+}
+
 export function resolveNodeRuntimeInfo(
   nodePath: string,
   env: Record<string, string | undefined> = process.env,
@@ -262,19 +270,20 @@ export function resolveNodeRuntimeInfo(
   return resolveRuntimeInfo(nodePath, "node", env, timeoutMs);
 }
 
-/** Probe the recorded executable without substituting a discovered runtime. */
 export async function resolveRecordedDaemonRuntime(
   runtimePath: string | undefined,
   env: Record<string, string | undefined>,
-): Promise<(RuntimeInfo & { runtime: "node" | "bun"; path: string }) | undefined> {
+): Promise<(RuntimeInfo & { runtime: GatewayDaemonRuntime; path: string }) | undefined> {
   if (!runtimePath) {
     return undefined;
   }
-  const runtime = isBunRuntime(runtimePath)
-    ? "bun"
-    : isNodeRuntime(runtimePath)
-      ? "node"
-      : undefined;
+  const runtime = isStandaloneRuntimeExecutable(runtimePath)
+    ? "standalone"
+    : isBunRuntime(runtimePath)
+      ? "bun"
+      : isNodeRuntime(runtimePath)
+        ? "node"
+        : undefined;
   if (!runtime) {
     return undefined;
   }
@@ -288,7 +297,6 @@ async function isVersionManagedRealNodePath(
 ): Promise<boolean> {
   try {
     const realPath = await fs.realpath(nodePath);
-    // Symlinks in /usr/local/bin can resolve into version-manager trees.
     return isVersionManagedNodePath(realPath, platform);
   } catch {
     return false;
@@ -329,11 +337,11 @@ export async function resolveSystemNodePath(
   return null;
 }
 
-/** Resolves system Node info, preferring a supported non-version-managed install. */
 export async function resolveSystemNodeInfo(params: {
   env?: Record<string, string | undefined>;
   platform?: NodeJS.Platform;
   acceptNodeVersion?: (version: string | null) => boolean;
+  probeTimeoutMs?: () => number;
 }): Promise<SystemNodeInfo | null> {
   const env = params.env ?? process.env;
   const platform = params.platform ?? process.platform;
@@ -347,12 +355,11 @@ export async function resolveSystemNodeInfo(params: {
     if (await isVersionManagedRealNodePath(systemNode, platform)) {
       continue;
     }
-    const runtime = await resolveRuntimeInfo(systemNode, "node", env);
+    const runtime = await resolveNodeRuntimeInfo(systemNode, env, params.probeTimeoutMs?.());
     const info = { path: systemNode, ...runtime };
     if (info.status === "supported" && (params.acceptNodeVersion?.(info.version) ?? true)) {
       return info;
     }
-    // If any available candidate could not be probed, lack of support is not established.
     firstAvailable = info.status === "probe-failed" ? info : (firstAvailable ?? info);
   }
   return firstAvailable;
@@ -415,7 +422,6 @@ export async function resolvePreferredNodePath(
     return resolveStableNodePath(currentExecPath);
   }
 
-  // Prefer system Node over a version-manager shim, but retain a proven working runtime.
   const systemNode = await resolveSystemNodeInfo(params);
   if (systemNode?.status === "supported") {
     return systemNode.path;
@@ -430,6 +436,10 @@ export async function resolvePreferredNodePath(
     throw systemNode.error;
   }
   return undefined;
+}
+
+export function resolveReplacementServiceNode(env: NodeJS.ProcessEnv) {
+  return resolvePreferredNodePath({ env, runtime: "node", preferCurrentExecPath: true });
 }
 
 export async function resolvePreferredBunPath(
@@ -460,8 +470,6 @@ export async function resolvePreferredBunPath(
       return candidate;
     }
   }
-  // An invalid override rejects every Bun the same way the Gateway would at startup;
-  // advising a Bun upgrade here would hide the real next step.
   if (selectionError) {
     throw new Error(selectionError);
   }
@@ -471,10 +479,9 @@ export async function resolvePreferredBunPath(
   return undefined;
 }
 
-/** Validate an operator pin without falling back to another executable. */
 export async function resolvePinnedDaemonRuntimePath(
   input: string | undefined,
-  runtime: "node" | "bun",
+  runtime: GatewayDaemonRuntime,
   env: Record<string, string | undefined>,
 ): Promise<string | undefined> {
   if (input === undefined) {
@@ -492,10 +499,29 @@ export async function resolvePinnedDaemonRuntimePath(
     throw new Error("--runtime-path must be an absolute executable path.");
   }
   const runtimePath = paths.normalize(value);
+  const standaloneRoot = resolveStandaloneSidecarRoot(runtimePath);
   const matchesRuntime =
-    runtime === "node" ? isNodeRuntime(runtimePath) : isBunRuntime(runtimePath);
+    runtime === "standalone"
+      ? standaloneRoot !== undefined
+      : standaloneRoot !== undefined
+        ? false
+        : runtime === "node"
+          ? isNodeRuntime(runtimePath)
+          : isBunRuntime(runtimePath);
   if (!matchesRuntime) {
     throw new Error(`--runtime-path must name a ${runtime} executable: ${runtimePath}`);
+  }
+  if (runtime === "standalone") {
+    try {
+      if (!standaloneRoot || !(await fs.stat(standaloneRoot)).isDirectory()) {
+        throw new Error("not a directory");
+      }
+    } catch (cause) {
+      throw new Error(
+        `Pinned standalone runtime directory is unavailable: ${standaloneRoot ?? runtimePath}. Restore the complete standalone artifact.`,
+        { cause },
+      );
+    }
   }
   try {
     if (!(await fs.stat(runtimePath)).isFile()) {
@@ -515,7 +541,7 @@ export async function resolvePinnedDaemonRuntimePath(
       info.capabilityError ??
       (runtime === "node"
         ? `Node ${SUPPORTED_NODE_VERSIONS} with WAL-reset-safe SQLite is required.`
-        : "Bun 1.4.3+ with WAL-reset-safe node:sqlite is required.");
+        : "Bun 1.4.4+ with WAL-reset-safe node:sqlite is required.");
     throw new Error(`Pinned runtime ${runtimePath} is unsupported: ${detail}`);
   }
   return runtimePath;

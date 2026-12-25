@@ -4,19 +4,33 @@ import type { ApplicationGatewaySnapshot } from "../app/gateway.ts";
 import { t } from "../i18n/index.ts";
 import { registerSessionPlacementEnglish } from "../i18n/locales/en-session-placement.ts";
 import { formatUiError } from "../lib/format-error.ts";
+import { resolveSessionDisplayName } from "../lib/session-display.ts";
 import { readSessionMethodAccess } from "../lib/session-method-access.ts";
+import type { SessionDeleteBatchResult } from "../lib/sessions/session-capability.ts";
 import { showConfirmDialog } from "./confirm-dialog.ts";
 
 registerSessionPlacementEnglish();
 
 export function formatBatchSessionRemovalError(error: unknown): string {
-  const message = formatUiError(error);
   return readSessionWorkspaceRecoveryRequiredError(error)
-    ? `${message} ${t("sessionsView.workspaceRecoveryBatchHint")}`
-    : message;
+    ? t("sessionsView.workspaceRecoveryBatchHint")
+    : formatUiError(error);
 }
 
-/** One explicit loss decision and one retry of the already requested removal. */
+export function formatBatchSessionDeleteErrors(
+  rows: readonly { key: string; label?: string; displayName?: string }[],
+  errors: SessionDeleteBatchResult["errors"],
+): string {
+  const names = new Map(rows.map((row) => [row.key, resolveSessionDisplayName(row.key, row)]));
+  return errors
+    .map(({ target, error }) => {
+      const message = formatBatchSessionRemovalError(error);
+      const name = names.get(target.key);
+      return name ? `${name}: ${message}` : message;
+    })
+    .join("; ");
+}
+
 export async function withSessionWorkspaceRecovery<T>(params: {
   action: "delete" | "archive";
   session: { key: string; sessionId?: string; label: string; agentId?: string };
@@ -60,6 +74,7 @@ export async function withSessionWorkspaceRecovery<T>(params: {
       authorize();
       const action = params.action === "delete" ? "Delete" : "Archive";
       const confirmed = await showConfirmDialog({
+        title: t("sessionsView.discardWorkspaceTitle"),
         message: t(`sessionsView.discardWorkspace${action}Confirm`, {
           session: params.session.label,
         }),

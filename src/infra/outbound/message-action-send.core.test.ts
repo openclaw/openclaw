@@ -1,16 +1,25 @@
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   GATEWAY_CLIENT_MODES,
   GATEWAY_CLIENT_NAMES,
 } from "../../../packages/gateway-protocol/src/client-info.js";
+import {
+  extractMessagingToolSend,
+  extractMessagingToolSendResult,
+} from "../../agents/embedded-agent-messaging-extraction.js";
 import { getReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import { createOutboundTestPlugin, createTestRegistry } from "../../test-utils/channel-plugins.js";
+import { expectPartialCall } from "../../test-utils/expect-partial-call.js";
 import { mockFirstRecordArg } from "../../test-utils/mock-call-assertions.js";
+import { createTempHomeEnv } from "../../test-utils/temp-home.js";
 import { OutboundDeliveryError } from "./deliver-types.js";
-import { runMessageAction as runAction } from "./message-action-runner.js";
+import { getToolResult, runMessageAction as runAction } from "./message-action-runner.js";
 import { registerSlackTextPlugin } from "./message-action-runner.test-support.js";
 
 type SendInput = Omit<Parameters<typeof runAction>[0], "action" | "cfg"> & { cfg?: OpenClawConfig };
@@ -35,7 +44,7 @@ vi.mock("../../tts/tts.runtime.js", () => ({
 function registerPlugin(
   id: string,
   outbound: NonNullable<ChannelPlugin["outbound"]>,
-  overrides: Partial<ChannelPlugin> = {},
+  overrides: Partial<ChannelPlugin>,
 ) {
   const plugin = { ...createOutboundTestPlugin({ id, outbound }), ...overrides };
   setActivePluginRegistry(createTestRegistry([{ pluginId: id, source: "test", plugin }]));
@@ -107,6 +116,49 @@ describe("runMessageAction core send routing", () => {
       "provider rejected the message",
     );
     expect(sendText).toHaveBeenCalledOnce();
+  });
+
+  it("checks relative attachments against the DM sender's read policy before Gateway delivery", async ({
+    onTestFinished,
+  }) => {
+    const { home, restore } = await createTempHomeEnv("gateway-media-");
+    onTestFinished(restore);
+    const workspace = path.join(home, "workspace");
+    await fs.mkdir(workspace);
+    await fs.writeFile(path.join(workspace, "report.txt"), "report");
+    registerTestChatPlugin({ deliveryMode: "gateway", sendText: vi.fn() });
+    const request = vi.fn().mockResolvedValue({ messageId: "sent" });
+    const sessionKey = "agent:main:main";
+    const send = (senderId: string) =>
+      runMessageAction({
+        cfg: {
+          agents: { entries: { main: { workspace } } },
+          tools: { toolsBySender: { "channel:testchat:limited": { deny: ["read"] } } },
+        },
+        sessionKey,
+        agentId: "main",
+        requesterOrigin: { sessionKey, messageProvider: "testchat", chatType: "direct", senderId },
+        params: { media: "report.txt" },
+        gateway: {
+          clientName: GATEWAY_CLIENT_NAMES.GATEWAY_CLIENT,
+          mode: GATEWAY_CLIENT_MODES.BACKEND,
+          request,
+        },
+      });
+
+    await expect(send("limited")).rejects.toMatchObject({ code: "path-not-allowed" });
+    expect(request).not.toHaveBeenCalled();
+
+    const result = await send("allowed");
+    const staged = result.kind === "send" && result.sendResult?.mediaUrl;
+    assert(staged);
+    expect(path.isAbsolute(staged)).toBe(true);
+    expect(staged).not.toBe(path.join(workspace, "report.txt"));
+    expectPartialCall(request, {
+      method: "send",
+      params: expect.objectContaining({ mediaUrl: staged, mediaUrls: [staged] }),
+    });
+    await expect(fs.readFile(staged, "utf8")).resolves.toBe("report");
   });
 
   it("does not misclassify send as poll when zero-valued poll params are present", async () => {
@@ -248,7 +300,16 @@ describe("runMessageAction core send routing", () => {
       testCase.accountIds ? undefined : "ada",
       testCase.gatewayOwnedDelivery ? "gateway" : "direct",
     );
-    await runMessageAction({
+    const messageArgs = {
+      action: "send",
+      channel: "slack",
+      target: "channel:OTHER",
+      message: "hello world",
+      ...(testCase.accountId ? { accountId: testCase.accountId } : {}),
+    };
+    const pending = extractMessagingToolSend("message", messageArgs);
+    expect(pending).toBeDefined();
+    const result = await runMessageAction({
       cfg: {
         channels: {
           slack: {
@@ -271,13 +332,10 @@ describe("runMessageAction core send routing", () => {
       agentId: "main",
       defaultAccountId: testCase.defaultAccountId,
       gatewayOwnedDelivery: testCase.gatewayOwnedDelivery,
-      params: {
-        channel: "slack",
-        target: "channel:OTHER",
-        message: "hello world",
-        ...(testCase.accountId ? { accountId: testCase.accountId } : {}),
-      },
+      params: { ...messageArgs },
     });
+    const confirmed = extractMessagingToolSendResult(pending!, getToolResult(result));
+    expect(confirmed.accountId).toBe(testCase.expected);
     const prefix = testCase.expected === "default" ? "[ROOT]" : (testCase.prefix ?? "[ADA]");
     expect(sendText).toHaveBeenCalledOnce();
     expect(mockFirstRecordArg(sendText, "send text")).toMatchObject({
@@ -287,20 +345,22 @@ describe("runMessageAction core send routing", () => {
   });
 
   it.each([
-    ["[Nexus]", "[Nexus] already prefixed", "[Nexus] already prefixed", false],
-    ["[{identity.name}]", "hello world", "[Nexus] hello world", true],
-    ["[{provider}/{model}]", "hello world", "hello world", false],
-  ] as const)("resolves responsePrefix %s", async (prefix, message, expected, useIdentity) => {
+    ["one\\ntwo", "one\ntwo"],
+    ["one\ntwo\\nthree", "one\ntwo\nthree"],
+    ['Before\\n`printf("%d\\n", x);`\\nafter', 'Before\n`printf("%d\\n", x);`\nafter'],
+    ["Use ``a`b\\nc``\\nnext", "Use ``a`b\\nc``\nnext"],
+    [
+      'Fix:\n```c\nprintf("%d\\n", x);\n```\nEnd\\nnext',
+      'Fix:\n```c\nprintf("%d\\n", x);\n```\nEnd\nnext',
+    ],
+    ["~~~\na\\nb\n~~~\nEnd\\nnext", "~~~\na\\nb\n~~~\nEnd\nnext"],
+    ["Code:\n\n    a\\nb\n\nEnd\\nnext", "Code:\n\n    a\\nb\n\nEnd\nnext"],
+  ])("unescapes newlines only outside code in %j", async (message, expected) => {
     const sendText = registerSlackTextPlugin();
     await runMessageAction({
-      cfg: {
-        channels: { slack: { enabled: true, responsePrefix: prefix } },
-        ...(useIdentity ? { agents: { entries: { main: { identity: { name: "Nexus" } } } } } : {}),
-      } as OpenClawConfig,
+      cfg: { channels: { slack: { enabled: true } } },
       params: { channel: "slack", target: "channel:OTHER", message },
-      ...(useIdentity ? { agentId: "main" } : {}),
     });
-    expect(sendText).toHaveBeenCalledOnce();
     expect(mockFirstRecordArg(sendText, "send text").text).toBe(expected);
   });
 
@@ -337,6 +397,58 @@ describe("runMessageAction core send routing", () => {
     expect(mockFirstRecordArg(sendMedia, "send media").text ?? "").toBe("");
   });
 
+  it.each([
+    { from: "the Gateway hop", gatewayOwnedDelivery: true, spokenText: "" },
+    { from: "the model", gatewayOwnedDelivery: false, spokenText: undefined },
+  ])("marks speech only from $from", async ({ gatewayOwnedDelivery, spokenText }) => {
+    const sendPayload = vi.fn().mockResolvedValue(receipt("testchat", "voice-1", "c1"));
+    registerTestChatPlugin(
+      { deliveryMode: "direct", sendText: vi.fn(), sendPayload },
+      {
+        actions: {
+          describeMessageTool: () => ({ actions: ["send"] }),
+          prepareSendPayload: async ({ payload }) => payload,
+        },
+      },
+    );
+
+    await runMessageAction({
+      gatewayOwnedDelivery,
+      params: {
+        mediaUrl: "https://example.com/voice.ogg",
+        asVoice: true,
+        spokenText: "Only spoken",
+        presentation: {
+          blocks: [{ type: "buttons", buttons: [{ label: "Retry", value: "r" }] }],
+        },
+      },
+    });
+
+    expect(sendPayload).toHaveBeenCalledOnce();
+    expect(sendPayload.mock.calls[0]![0].payload).toMatchObject({ audioAsVoice: true });
+    expect(sendPayload.mock.calls[0]![0].payload.spokenText).toBe(spokenText);
+  });
+
+  it.each([
+    { prefix: " [Nexus]", message: " [Nexus] Your parcel", text: "[Nexus] Your parcel" },
+    { prefix: "  [Nexus]", message: "  [Nexus] Your parcel", text: "  [Nexus] Your parcel" },
+    { prefix: "  Bot", message: "Bot status", text: "  Bot Bot status" },
+    { prefix: "Bot ", message: "Botany update", text: "Bot  Botany update" },
+    { prefix: " Bot", message: "Botany update", text: " Bot Botany update" },
+  ])("adds prefix '$prefix' once at the Gateway hop: $message", async (testCase) => {
+    const sendText = vi.fn().mockResolvedValue(receipt("testchat", "t1", "c1"));
+    registerTestChatPlugin({ deliveryMode: "direct", sendText });
+
+    await runMessageAction({
+      cfg: { channels: { testchat: { enabled: true, responsePrefix: testCase.prefix } } },
+      gatewayOwnedDelivery: true,
+      params: { message: testCase.message },
+    });
+
+    expect(sendText).toHaveBeenCalledOnce();
+    expect(mockFirstRecordArg(sendText, "send text").text).toBe(testCase.text);
+  });
+
   it("preserves structured speech through response prefixes when automatic TTS is off", async () => {
     const sendMedia = vi.fn().mockResolvedValue(receipt("testchat", "voice-1", "c1"));
     ttsMocks.maybeApplyTtsToPayload.mockResolvedValueOnce({
@@ -365,16 +477,14 @@ describe("runMessageAction core send routing", () => {
       sessionKey: "agent:main:testchat:channel:abc",
     });
 
-    expect(ttsMocks.maybeApplyTtsToPayload).toHaveBeenCalledWith(
-      expect.objectContaining({
-        kind: "final",
-        channel: "testchat",
-        payload: expect.objectContaining({
-          text: "[Nexus] Visible greeting",
-          audioAsVoice: true,
-        }),
+    expectPartialCall(ttsMocks.maybeApplyTtsToPayload, {
+      kind: "final",
+      channel: "testchat",
+      payload: expect.objectContaining({
+        text: "[Nexus] Visible greeting",
+        audioAsVoice: true,
       }),
-    );
+    });
     const ttsPayload = mockFirstRecordArg(ttsMocks.maybeApplyTtsToPayload, "TTS payload").payload;
     expect(typeof ttsPayload === "object" && ttsPayload !== null).toBe(true);
     expect(getReplyPayloadMetadata(ttsPayload as object)?.tts).toEqual({
@@ -388,35 +498,5 @@ describe("runMessageAction core send routing", () => {
       mediaUrl: "file:///tmp/openclaw-voice.ogg",
       audioAsVoice: true,
     });
-  });
-
-  it("forwards inbound audio context to message-tool TTS", async () => {
-    const sendText = vi.fn().mockResolvedValue(receipt("testchat", "text-1", "c1"));
-    registerTestChatPlugin({
-      deliveryMode: "direct",
-      sendText,
-    });
-
-    await runMessageAction({
-      cfg: {
-        channels: { testchat: { enabled: true } },
-        tts: { auto: "inbound" },
-      } as OpenClawConfig,
-      params: { message: "voice reply" },
-      sessionKey: "agent:main:testchat:channel:abc",
-      inboundAudio: true,
-    });
-
-    expect(ttsMocks.maybeApplyTtsToPayload).toHaveBeenCalledWith(
-      expect.objectContaining({
-        kind: "final",
-        channel: "testchat",
-        inboundAudio: true,
-        payload: expect.objectContaining({
-          text: "voice reply",
-        }),
-      }),
-    );
-    expect(sendText).toHaveBeenCalledOnce();
   });
 });

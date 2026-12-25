@@ -4,9 +4,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { PreparedAgentRunAdmission } from "../agents/admitted-run-context.js";
 import {
+  bindCronManagementToolConstruction,
+  captureCronRequesterGrantIssuer,
+  createCronCreatorAuthorityCapability,
+  runWithCronCreatorAuthorityCapability,
+} from "../agents/cron-creator-authority-context.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
+import {
   getGatewayToolCallerIdentity as getToolCaller,
   withGatewayToolCallerIdentity as withToolCaller,
 } from "../agents/tools/gateway-caller-context.js";
+import {
+  getGroupThreadTurn,
+  recordGroupThreadReply,
+  withGroupThreadTurn,
+} from "../auto-reply/group-thread-context.js";
 import {
   resolveSessionTranscriptReadFence as readTranscriptFence,
   runWithSessionTranscriptReadFence as withTranscriptFence,
@@ -21,8 +33,8 @@ import {
   isGatewaySubordinateWorkAdmissionClosed,
   tryBeginGatewayRootWorkAdmission,
 } from "../process/gateway-work-admission.js";
-import type { UserTurnTranscriptAdmissionReceipt } from "../sessions/user-turn-transcript.types.js";
 import { AsyncWorkScope, getAsyncWorkSignal, trackAsyncWork } from "../shared/async-work-scope.js";
+import { createFirstTurnContextFixture } from "./mcp-http.context-fixture.test-support.js";
 
 const { execute, resolveTools } = vi.hoisted(() => ({ execute: vi.fn(), resolveTools: vi.fn() }));
 vi.mock("../config/io.js", () => {
@@ -34,7 +46,12 @@ vi.mock("../agents/agent-tools.before-tool-call.js", () => ({
 }));
 vi.mock("./tool-resolution.js", () => ({ resolveGatewayScopedTools: resolveTools }));
 
-import { revokeMcpLoopbackClientGrant } from "./mcp-grant-store.js";
+import { consumeCronCreatorAuthorityGrant } from "./cron-creator-authority-grant.js";
+import {
+  activateMcpLoopbackClientGrantCapture,
+  revokeMcpLoopbackClientGrant,
+  transferMcpLoopbackClientGrant,
+} from "./mcp-grant-store.js";
 import * as mcp from "./mcp-http-request.test-support.js";
 import { closeMcpLoopbackServer, ensureMcpLoopbackServer } from "./mcp-http.js";
 import { createGatewayMethodRegistry } from "./methods/registry.js";
@@ -147,29 +164,17 @@ it("serves fresh request scopes after its replacement creator closes", async () 
   await creator.drain();
   expect(await callTool()).toMatchObject({ result: { ...completed, isError: false } });
   expect(await callTool()).toMatchObject({ result: { ...completed, isError: false } });
-  expect(resolveTools).toHaveBeenCalledTimes(1);
-  expect(constructionScopes.map((signal) => signal?.aborted)).toEqual([false]);
+  expect(resolveTools).toHaveBeenCalledTimes(2);
+  expect(constructionScopes.map((signal) => signal?.aborted)).toEqual([false, false]);
   expect(executionScopes.map((signal) => signal?.aborted)).toEqual([true, true]);
+  expect(constructionScopes[1]).toBe(constructionScopes[0]);
   expect(new Set([creator.signal, ...constructionScopes, ...executionScopes]).size).toBe(4);
   await closeMcpLoopbackServer();
   expect(constructionScopes[0]?.aborted).toBe(true);
 });
 
 it("keeps Gateway readers while shedding the starting turn's async stores", async () => {
-  const session = { agentId: "main", sessionId: "first-turn-session" };
-  const receipt: UserTurnTranscriptAdmissionReceipt = {
-    ...session,
-    sessionKey: "agent:main:first-turn",
-    storePath: "first-turn-store",
-    generation: "first-turn-generation",
-    entryId: "first-turn-user",
-    rawSeq: 1,
-    effectiveParentId: null,
-    activeMessagePosition: 0,
-    logicalTurnId: "first-turn",
-    role: "user",
-  };
-  // Stands in for turn-local stores this listener does not name explicitly.
+  const { session, receipt } = createFirstTurnContextFixture();
   const turnLocal = new AsyncLocalStorage<string>();
   const readers = createSqliteReadOnlyWorkerScope();
   const readerContext = readers.run(() => readOnlyWorkerScope.getStore());
@@ -199,7 +204,7 @@ it("keeps Gateway readers while shedding the starting turn's async stores", asyn
   }
 });
 
-it("keeps each CLI grant's own ceiling and liveness for an admin dispatch after a write-only starter", async () => {
+it("keeps each CLI grant's own ceiling for an admin dispatch after a write-only starter", async () => {
   const adminDispatch = vi.fn(({ respond }: GatewayRequestHandlerOptions) =>
     respond(true, { allowed: true }),
   );
@@ -215,15 +220,13 @@ it("keeps each CLI grant's own ceiling and liveness for an admin dispatch after 
     getRuntimeConfig: () => ({}),
     getGatewayMethodRegistry: () => registry,
   });
-  const scopeFor = (client: RuntimeClient, isCurrent: () => boolean) => ({
+  const scopeFor = (client: RuntimeClient) => ({
     client,
     isWebchatConnect: () => false,
     resolveGatewayContext: () => context,
-    hasCurrentClientAuthority: isCurrent,
   });
   const writeOnly = createSyntheticPluginRuntimeClient({ scopes: ["operator.write"] });
   const admin = createSyntheticPluginRuntimeClient({ scopes: ["operator.admin"] });
-  let ownerCurrent = true;
   execute.mockImplementation(async () => {
     const result = await dispatchMethod(
       "scope.probe",
@@ -234,17 +237,15 @@ it("keeps each CLI grant's own ceiling and liveness for an admin dispatch after 
       content: [{ type: "text", text: result.ok ? "admin-dispatched" : result.error?.message }],
     };
   });
-  // A write-only restart-recovery run starts the listener with its operator authority.
-  await withGatewayScope(
-    scopeFor(writeOnly, () => true),
-    () => withOperatorAuthority({ scopes: ["operator.write"] }, ensureMcpLoopbackServer),
+  await withGatewayScope(scopeFor(writeOnly), () =>
+    withOperatorAuthority({ scopes: ["operator.write"] }, ensureMcpLoopbackServer),
   );
   const runtime = mcp.runtime();
-  const admit = async (runId: string, client: RuntimeClient, isCurrent: () => boolean) => {
+  const admit = async (runId: string, client: RuntimeClient) => {
     const admission = mcp.prepareAdmission(runId, "mcp-scope-proof");
     admissions.push(admission);
     const admittedRunContext = await admission.admit("gateway", `gateway-${runId}`);
-    return withGatewayScope(scopeFor(client, isCurrent), () =>
+    return withGatewayScope(scopeFor(client), () =>
       mcp.captureGrant(
         {
           context: { sessionKey: "agent:main:scope-proof", senderIsOwner: true },
@@ -256,8 +257,8 @@ it("keeps each CLI grant's own ceiling and liveness for an admin dispatch after 
       ),
     );
   };
-  const ownerGrant = await admit("mcp-owner", admin, () => ownerCurrent);
-  const recoveryGrant = await admit("mcp-recovery", writeOnly, () => true);
+  const ownerGrant = await admit("mcp-owner", admin);
+  const recoveryGrant = await admit("mcp-recovery", writeOnly);
 
   expect(await callTool(ownerGrant)).toMatchObject({
     result: { content: [{ text: "admin-dispatched" }], isError: false },
@@ -267,11 +268,6 @@ it("keeps each CLI grant's own ceiling and liveness for an admin dispatch after 
   });
   expect(adminDispatch).toHaveBeenCalledTimes(1);
 
-  ownerCurrent = false;
-  expect(await callTool(ownerGrant)).toMatchObject({
-    result: { content: [{ text: "Gateway requester authority changed" }] },
-  });
-  expect(adminDispatch).toHaveBeenCalledTimes(1);
   expect(revokeMcpLoopbackClientGrant(ownerGrant.token)).toBe(true);
   const revoked = await mcp.request(runtime, mcp.toolCall("scope_probe"), ownerGrant);
   expect(revoked.status).toBe(401);
@@ -279,13 +275,11 @@ it("keeps each CLI grant's own ceiling and liveness for an admin dispatch after 
 });
 
 it("joins accepted tool cleanup without closing a replacement listener", async () => {
-  const releaseCleanup = createDeferred();
-  const cleanupStarted = createDeferred();
+  const cleanupGate = createEnteredGate();
   let cleanup: Promise<unknown> | undefined;
   execute.mockImplementationOnce(() => {
     cleanup = trackAsyncWork(async () => {
-      cleanupStarted.resolve();
-      await releaseCleanup.promise;
+      await cleanupGate.hold();
       return trackAsyncWork(() => completed);
     });
     return completed;
@@ -295,19 +289,19 @@ it("joins accepted tool cleanup without closing a replacement listener", async (
   let closing: Promise<void> | undefined;
   try {
     expect(await callTool()).toMatchObject({ result: { isError: false } });
-    await cleanupStarted.promise;
+    await cleanupGate.entered;
     closing = closeMcpLoopbackServer().then(() => {
       closed = true;
     });
     await ensureMcpLoopbackServer();
     expect(await callTool()).toMatchObject({ result: { isError: false } });
     expect(closed).toBe(false);
-    releaseCleanup.resolve();
+    cleanupGate.release();
     await closing;
     await expect(cleanup).resolves.toEqual(completed);
     expect(await callTool()).toMatchObject({ result: { isError: false } });
   } finally {
-    releaseCleanup.resolve();
+    cleanupGate.release();
     await cleanup;
     await closing;
   }
@@ -318,7 +312,6 @@ describe("MCP HTTP keepalive", () => {
   beforeEach(async () => {
     execute.mockReset();
     resolveTools.mockImplementation(() => mcp.probeTools("wait_probe", execute));
-    // Keep real network I/O and deadlines; only advance the heartbeat intervals.
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     await ensureMcpLoopbackServer();
     const runtime = mcp.runtime();
@@ -376,15 +369,13 @@ describe("MCP HTTP keepalive", () => {
   it.each(["success", "serialization-error", "notification"])(
     "keeps pending calls alive without writing notification bodies: %s",
     async (outcome) => {
-      const entered = createDeferred();
-      const release = createDeferred();
+      const enteredGate = createEnteredGate();
       const block = {
         ...heartbeatResult.content[0],
         ...(outcome === "serialization-error" ? { _meta: { invalid: 1n } } : {}),
       };
       execute.mockImplementation(async () => {
-        entered.resolve();
-        await release.promise;
+        await enteredGate.hold();
         return { content: [block] };
       });
       const serverTimers = vi.getTimerCount();
@@ -392,11 +383,11 @@ describe("MCP HTTP keepalive", () => {
       const responsePromise = send("POST", outcome === "notification" ? notification : toolCall);
       let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
       try {
-        await within(entered.promise);
+        await within(enteredGate.entered);
         if (outcome === "notification") {
           expect(vi.getTimerCount()).toBe(serverTimers);
           await vi.advanceTimersByTimeAsync(60_000);
-          release.resolve();
+          enteredGate.release();
           const response = await within(responsePromise);
           expect(response.status).toBe(202);
           expect(response.headers.get("connection")).toBe("close");
@@ -415,7 +406,7 @@ describe("MCP HTTP keepalive", () => {
         await vi.advanceTimersByTimeAsync(30_000);
         body += await readText(reader);
         expect(body.trim()).toBe("");
-        release.resolve();
+        enteredGate.release();
         const activeReader = reader;
         body += await drain(() => within(activeReader.read()));
         expect(JSON.parse(body)).toEqual({
@@ -428,7 +419,7 @@ describe("MCP HTTP keepalive", () => {
         expect(execute).toHaveBeenCalledOnce();
         expect(vi.getTimerCount()).toBe(serverTimers);
       } finally {
-        release.resolve();
+        enteredGate.release();
         if (reader) {
           await reader.cancel();
         } else if (outcome !== "notification") {
@@ -455,5 +446,224 @@ describe("MCP HTTP keepalive", () => {
       await reader.cancel();
       reader.releaseLock();
     }
+  });
+});
+
+it("keeps requester grant minting at execution when management needs a construction identity", async () => {
+  await ensureMcpLoopbackServer();
+  const runId = "mcp-management-and-requester";
+  const admission = mcp.prepareAdmission(runId, "mcp-management-requester-proof");
+  admissions.push(admission);
+  const admittedRunContext = await admission.admit("gateway", runId);
+  const scope = expectDefined(
+    createCronCreatorAuthorityCapability(runId, { kind: "local" }, { source: "operator" }),
+    "Cron run scope",
+  );
+  const constructionIssuers: boolean[] = [];
+  resolveTools.mockImplementation(() => {
+    expect(getToolCaller()?.approvalAuthority).toBeDefined();
+    constructionIssuers.push(getToolCaller()?.mintCronRequesterGrant !== undefined);
+    return mcp.probeTools("scope_probe", execute);
+  });
+  execute.mockImplementation(() => {
+    const mint = expectDefined(getToolCaller()?.mintCronRequesterGrant, "execution issuer");
+    const grant = mint();
+    const redeemed = consumeCronCreatorAuthorityGrant(grant);
+    expect(redeemed.authority).toBeUndefined();
+    redeemed.assertCurrent();
+    expect(() => consumeCronCreatorAuthorityGrant(grant)).toThrow(/access has ended/);
+    return completed;
+  });
+  await runWithCronCreatorAuthorityCapability(scope, async () => {
+    const grant = mcp.captureGrant(
+      {
+        context: { sessionKey: "agent:main:scope-proof", runId, senderIsOwner: true },
+        runtimeOwnerToken: mcp.runtime().ownerToken,
+        admittedRunContext,
+        toolPolicyConfig: {},
+        cronRequesterGrantIssuer: captureCronRequesterGrantIssuer(runId),
+        withCronManagementToolConstruction: bindCronManagementToolConstruction(runId),
+      },
+      "management-and-requester-capture",
+    );
+    await mcp.json(
+      await mcp.request(mcp.runtime(), { jsonrpc: "2.0", id: 1, method: "tools/list" }, grant),
+    );
+    expect(scope.grantTokens.size).toBe(0);
+    expect(await callTool(grant)).toMatchObject({ result: { ...completed, isError: false } });
+    expect(execute).toHaveBeenCalledOnce();
+    expect(constructionIssuers).toEqual([false]);
+    expect(scope.grantTokens.size).toBe(0);
+  });
+});
+
+it("carries the CLI run's selected model to its tools, so a spawn's completion wake runs on it", async () => {
+  await ensureMcpLoopbackServer();
+  const runId = "mcp-run-model";
+  const admission = mcp.prepareAdmission(runId, "mcp-run-model-proof");
+  admissions.push(admission);
+  const admittedRunContext = await admission.admit("gateway", runId);
+  const requesterModel = { provider: "test-cli", model: "model-b" };
+  const seen: unknown[] = [];
+  execute.mockImplementation(() => {
+    seen.push(getToolCaller()?.sessionEventModel);
+    return completed;
+  });
+  const grant = mcp.captureGrant(
+    {
+      context: { sessionKey: "agent:main:scope-proof", runId, senderIsOwner: true, requesterModel },
+      runtimeOwnerToken: mcp.runtime().ownerToken,
+      admittedRunContext,
+      toolPolicyConfig: {},
+    },
+    "run-model-capture",
+  );
+  expect(await callTool(grant)).toMatchObject({ result: { ...completed, isError: false } });
+  expect(seen).toEqual([requesterModel]);
+});
+
+it("cancels only the originating CLI grant's already-started tool", async () => {
+  await ensureMcpLoopbackServer();
+  const gates = new Map<string, ReturnType<typeof createDeferred<void>>>();
+  const started = new Set<string>();
+  const effects: string[] = [];
+  execute.mockImplementation(async (_id, input, signal: AbortSignal) => {
+    const label = (input as { label: string }).label;
+    started.add(label);
+    await gates.get(label)!.promise;
+    signal.throwIfAborted();
+    effects.push(label);
+    return completed;
+  });
+  const turns = await Promise.all(
+    ["selected", "unrelated"].map(async (label) => {
+      gates.set(label, createDeferred());
+      const admission = mcp.prepareAdmission(`mcp-cancel-${label}`, "mcp-cancel-proof");
+      admissions.push(admission);
+      const admittedRunContext = await admission.admit("gateway", `gateway-${label}`);
+      const lifetime = new AbortController();
+      const grant = mcp.captureGrant(
+        {
+          context: {
+            sessionKey: "agent:main:scope-proof",
+            runId: `mcp-cancel-${label}`,
+            senderIsOwner: false,
+          },
+          runtimeOwnerToken: mcp.runtime().ownerToken,
+          admittedRunContext,
+          toolPolicyConfig: {},
+          abortSignal: lifetime.signal,
+        },
+        `capture-cancel-${label}`,
+      );
+      const pending = mcp
+        .request(mcp.runtime(), mcp.toolCall("scope_probe", { label }), grant)
+        .then(mcp.json);
+      return { label, lifetime, pending };
+    }),
+  );
+  try {
+    await vi.waitFor(() => expect(started.size).toBe(2));
+    expectDefined(turns[0], "selected turn").lifetime.abort(new Error("access removed"));
+    gates.forEach((gate) => gate.resolve());
+    await Promise.all(turns.map((turn) => turn.pending));
+    expect(effects).toEqual(["unrelated"]);
+  } finally {
+    gates.forEach((gate) => gate.resolve());
+    await Promise.allSettled(turns.map((turn) => turn.pending));
+  }
+});
+
+describe("group turn of a command-line agent", () => {
+  async function setup() {
+    await ensureMcpLoopbackServer();
+    const { ownerToken: runtimeOwnerToken } = mcp.runtime();
+    const recorded: Record<string, Array<string | undefined>> = {};
+    execute.mockImplementation(async () => {
+      await Promise.resolve();
+      const messageId = getGroupThreadTurn()?.messageId;
+      recordGroupThreadReply({ text: `answer in ${messageId}` });
+      return { content: [{ type: "text", text: messageId ?? "no group turn" }] };
+    });
+    return {
+      recorded,
+      inTurn: <T>(messageId: string, run: () => Promise<T>) =>
+        withGroupThreadTurn(
+          {
+            turn: { agentId: "reviewer", name: "Reviewer", round: 1, messageId },
+            recordReply: ({ text }) => (recorded[messageId] ??= []).push(text),
+          },
+          run,
+        ),
+      grant: async (runId: string) => {
+        const admission = mcp.prepareAdmission(runId, "mcp-scope-proof");
+        admissions.push(admission);
+        return mcp.captureGrant(
+          {
+            context: { sessionKey: "agent:main:scope-proof", senderIsOwner: true },
+            runtimeOwnerToken,
+            admittedRunContext: await admission.admit("gateway", `gateway-${runId}`),
+            toolPolicyConfig: {},
+          },
+          `capture-${runId}`,
+        );
+      },
+      reuse: (session: { token: string }, next: { token: string; captureKey: string }) => {
+        const reused = { token: session.token, captureKey: `${next.captureKey}-reused` };
+        expect(
+          transferMcpLoopbackClientGrant({
+            sourceToken: next.token,
+            targetToken: session.token,
+            runtimeOwnerToken,
+          }),
+        ).toBe(true);
+        expect(
+          activateMcpLoopbackClientGrantCapture({ ...reused, runtimeOwnerToken }),
+        ).toBeTruthy();
+        return reused;
+      },
+    };
+  }
+  const answered = (text: string) => ({ result: { content: [{ text }], isError: false } });
+
+  it("records each answer in its own group, also when the next turn reuses the session", async () => {
+    const { recorded, inTurn, grant, reuse } = await setup();
+    const both = createDeferred();
+    let ready = 0;
+    const answerTogether = (id: string) =>
+      inTurn(id, async () => {
+        const session = await grant(id);
+        if (++ready === 2) {
+          both.resolve();
+        }
+        await both.promise;
+        expect(await callTool(session)).toMatchObject(answered(id));
+        return session;
+      });
+    const [session] = await Promise.all([answerTogether("group-a"), answerTogether("group-b")]);
+
+    await inTurn("group-a-next", async () => {
+      const reused = reuse(session, await grant("group-a-next"));
+      expect(await callTool(reused)).toMatchObject(answered("group-a-next"));
+    });
+    const direct = reuse(session, await grant("direct"));
+    expect(await callTool(direct)).toMatchObject(answered("no group turn"));
+
+    expect(recorded).toEqual({
+      "group-a": ["answer in group-a"],
+      "group-b": ["answer in group-b"],
+      "group-a-next": ["answer in group-a-next"],
+    });
+  });
+
+  it("runs a late tool call without recording an answer in the ended or the next turn", async () => {
+    const { recorded, inTurn, grant } = await setup();
+    const late = await inTurn("ended", () => grant("ended"));
+
+    await inTurn("next", async () => {
+      expect(await callTool(late)).toMatchObject(answered("no group turn"));
+    });
+
+    expect(recorded).toEqual({});
   });
 });

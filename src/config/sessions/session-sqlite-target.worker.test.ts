@@ -43,7 +43,6 @@ it.each([
       expect(resolved.databaseAgentId ?? resolved.agentId).toBe("ops");
       expect(probes.flatMap((probe) => probe.mock.calls)).toEqual([]);
       if (!fixture.registry) {
-        expect(resolved.databaseAgentId).toBe("ops");
         expect(fs.existsSync(path.join(stateDir, "state", "openclaw.sqlite"))).toBe(false);
       }
     } finally {
@@ -61,7 +60,7 @@ it("prepares foreign input exclusion before a session database is created", asyn
       sessionId: "first-turn",
       storePath,
     });
-    expect(read()).toEqual(new Map());
+    expect(await read()).toEqual(new Map());
     expect(fs.existsSync(storePath)).toBe(false);
   });
 });

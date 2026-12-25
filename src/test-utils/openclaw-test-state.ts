@@ -1,6 +1,4 @@
-// Creates isolated OpenClaw state directories for integration-style tests.
 import fs from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { hasUnjoinedWork } from "../../scripts/lib/managed-child-process.mts";
 import { resolveAuthProfileDatabasePath } from "../agents/auth-profiles/sqlite.js";
@@ -10,7 +8,7 @@ import { GATEWAY_STARTUP_MUTATED_ENV_KEYS } from "../gateway/test-helpers.env.js
 import { acquireStateDatabaseSchemaLease } from "../infra/gateway-state-owner.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
-import { captureEnv, withEnv } from "./env.js";
+import { captureEnv, resolveTestTempRoot, withEnv } from "./env.js";
 import { cleanupSessionStateForTest } from "./session-state-cleanup.js";
 
 type ConfigRuntimeResettable = typeof configRuntime & {
@@ -281,7 +279,7 @@ export async function createOpenClawTestState(
   const prefix = options.prefix ?? `${DEFAULT_PREFIX}${label}-`;
   const layout = options.layout ?? "home";
   const config = scenarioConfig(options);
-  let root = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
+  let root = await fs.mkdtemp(path.join(resolveTestTempRoot(), prefix));
   const removeRoot = () =>
     fs.rm(root, {
       recursive: true,
@@ -291,8 +289,6 @@ export async function createOpenClawTestState(
     });
   let rollbackEnv: (() => void) | undefined;
   try {
-    // Keep the allocated path for rollback if canonicalization fails. macOS tmpdir
-    // sits behind /var -> /private/var; successful fixtures expose canonical paths.
     root = await fs.realpath(root);
     const paths = resolveLayout(root, layout);
 
@@ -348,7 +344,6 @@ export async function createOpenClawTestState(
       },
       writeAuthProfiles: async (store, agentId = "main") => {
         const targetAgentDir = agentDir(agentId);
-        // Fixture persistence does not need native plugin discovery.
         const [{ createAuthProfileStoreRuntime }, { createExternalAuthRuntime }] =
           await Promise.all([
             import("../agents/auth-profiles/store.js"),
@@ -380,7 +375,6 @@ export async function createOpenClawTestState(
           throw new Error("Cannot apply a released OpenClaw test state");
         }
         resetConfigRuntimeStateForTest();
-        // envVars is mutable; capture late keys before their first application.
         const newKeys = Object.keys(envVars).filter((key) => !capturedEnvKeys.has(key));
         if (newKeys.length > 0) {
           snapshots.push(captureEnv(newKeys));
@@ -388,10 +382,8 @@ export async function createOpenClawTestState(
             capturedEnvKeys.add(key);
           }
         }
-        // A later write can throw after earlier keys changed; restoration still owns them.
         envApplied = true;
         for (const [key, value] of Object.entries(envVars)) {
-          // Test fixtures apply a fixed OpenClaw env set, not plugin-provided host env.
           if (value === undefined) {
             Reflect.deleteProperty(process.env, key);
           } else {
@@ -399,8 +391,6 @@ export async function createOpenClawTestState(
           }
         }
       },
-      // The caller stops external producers first. Retain the original release,
-      // including failure, so no concurrent caller can restore selectors early.
       restoreEnv: () =>
         (releasePromise ??= Promise.resolve().then(async () => {
           releaseProfileCatalog?.();
@@ -444,8 +434,6 @@ export async function createOpenClawTestState(
 
     return state;
   } catch (error) {
-    // Acquisition has no session/auth work to drain or close. Only undo this fixture.
-    // Restore selectors synchronously before the verifier can yield.
     const rollback = (async () => {
       rollbackEnv?.();
       await removeRoot();
@@ -469,7 +457,6 @@ export async function withOpenClawTestState<T>(
   const [outcome] = await Promise.allSettled([work.track(() => fn(state))]);
   await work.drain();
   if ([...failures].some(hasUnjoinedWork)) {
-    // Promise settlement does not prove that an external child released its inputs.
     try {
       await state.restoreEnv();
     } catch (error) {

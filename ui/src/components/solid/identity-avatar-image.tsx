@@ -1,5 +1,5 @@
 import { createEffect, createMemo, createSignal, onSettled, type Accessor } from "solid-js";
-import { retainAvatarImageUrl } from "../../lib/identity-avatar-loader.ts";
+import { recordAvatarImageError, retainAvatarImageUrl } from "../../lib/identity-avatar-loader.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 
 type IdentityAvatarImageProps = {
@@ -17,7 +17,6 @@ type ImageOutcome = {
   state: "pending" | "loaded" | "failed";
 };
 
-/** Frames derive fallback presentation; the current image reports its own decoding outcome. */
 export function createIdentityAvatarPresentation(
   view: Accessor<IdentityAvatarImageProps["view"] & { pending: boolean }>,
 ) {
@@ -32,7 +31,9 @@ export function createIdentityAvatarPresentation(
       (current.source === value.imageUrl ||
         (typeof value.imageUrl === "string" && current.url === value.imageUrl))
       ? current.state
-      : "pending";
+      : typeof value.imageUrl === "string"
+        ? "loaded"
+        : "pending";
   });
   return {
     state,
@@ -44,7 +45,6 @@ export function createIdentityAvatarPresentation(
   };
 }
 
-/** The existing loader owns image resources; this binding owns DOM state and events. */
 export function IdentityAvatarImage(props: IdentityAvatarImageProps) {
   let image: HTMLImageElement;
   let release: (() => void) | undefined;
@@ -54,10 +54,10 @@ export function IdentityAvatarImage(props: IdentityAvatarImageProps) {
   };
   const load = () => state("loaded");
   const error = () => {
+    recordAvatarImageError(activeSource);
     state("failed");
     props.onImageError?.();
   };
-  // Keep the pending resource opaque: returning its Promise would make this an async memo.
   const source = createMemo(() => ({ result: props.view.imageUrl }), {
     equals: (previous, next) => previous.result === next.result,
   });
@@ -72,25 +72,13 @@ export function IdentityAvatarImage(props: IdentityAvatarImageProps) {
         return;
       }
       if (!url || image.getAttribute("src") !== url) {
-        state(url ? "pending" : "failed", url);
+        state(url ? "loaded" : "failed", url);
         if (url) {
           image.setAttribute("src", url);
         } else {
           image.removeAttribute("src");
         }
       }
-      // Refs run before their wrapper is inserted; cached decodes emit no event.
-      queueMicrotask(() => {
-        if (
-          active &&
-          url &&
-          image.getAttribute("src") === url &&
-          image.complete &&
-          image.naturalWidth > 0
-        ) {
-          load();
-        }
-      });
     };
     if (typeof result === "string" || result === null) {
       apply(result);
@@ -103,7 +91,6 @@ export function IdentityAvatarImage(props: IdentityAvatarImageProps) {
       active = false;
     };
   });
-  // Retired image nodes can still emit errors after a replacement owns the avatar.
   onSettled(() => {
     const cleanup = [() => release?.(), listen(image, "load", load), listen(image, "error", error)];
     return () => cleanup.forEach((stop) => stop());

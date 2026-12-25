@@ -1,4 +1,6 @@
 import { assert, beforeEach, describe, expect, it, vi } from "vitest";
+import type * as DoctorContractRegistry from "../plugins/doctor-contract-registry.js";
+import { createPluginDoctorConfigContractsFixture } from "../plugins/doctor-contract-registry.test-fixtures.js";
 import type { PluginManifestRecord, PluginManifestRegistry } from "../plugins/manifest-registry.js";
 import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-lifecycle.js";
 import { createPluginManifestRecordFixture as plugin } from "../plugins/plugin-metadata.test-support.js";
@@ -64,12 +66,20 @@ vi.mock("../plugins/plugin-metadata-snapshot.js", async (importOriginal) => ({
   loadPluginMetadataSnapshot: () => ({ manifestRegistry: mockLoadPluginManifestRegistry() }),
   resolvePluginMetadataSnapshot: () => ({ manifestRegistry: mockLoadPluginManifestRegistry() }),
 }));
-vi.mock("../plugins/doctor-contract-registry.js", () => ({
-  collectDoctorConfigRepairPluginIds: () => [],
-  collectRelevantDoctorPluginIds: () => [],
-  listPluginDoctorLegacyConfigRules: () => [],
-  applyPluginDoctorCompatibilityMigrations: () => ({ next: null, changes: [] }),
-}));
+vi.mock("../plugins/doctor-contract-registry.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof DoctorContractRegistry>();
+  return {
+    ...actual,
+    collectDoctorConfigRepairPluginIds: () => [],
+    collectRelevantDoctorPluginIds: () => [],
+    readPluginDoctorContracts: async (
+      params: Parameters<typeof actual.readPluginDoctorContracts>[0],
+    ) =>
+      params.surface === "configRepair"
+        ? createPluginDoctorConfigContractsFixture()
+        : actual.readPluginDoctorContracts(params),
+  };
+});
 vi.mock("../secrets/target-registry-data.js", () => ({
   buildSecretTargetRegistryFromPlugins: () => [],
   getCoreSecretTargetRegistry: () => [],
@@ -163,12 +173,27 @@ describe("config validation metadata", () => {
     expect(result.issues).toContainEqual(
       expect.objectContaining({
         path: "channels.feishu",
+        pathSegments: ["channels", "feishu"],
+        unknownSettings: { keys: ["unsupportedField"], pluginId: "openclaw-lark" },
         message:
           'invalid config for plugin openclaw-lark: must not have additional properties: "unsupportedField"',
       }),
     );
     expect(result.issues.map((issue) => issue.message)).not.toContain(
       'invalid config for plugin other-global-feishu: must not have additional properties: "unsupportedField"',
+    );
+  });
+
+  it("distinguishes a numeric channel key from an array index for names and values", () => {
+    const items = objectSchema({ enabled: { type: "boolean" } });
+    install(feishuPlugin(objectSchema({ "0": { type: "array", items } })));
+    const result = validateFeishu({ "0": [{ typo: true }, { enabled: "yes" }] });
+    assert(!result.ok);
+    expect(result.issues.map((issue) => issue.pathSegments)).toEqual(
+      expect.arrayContaining([
+        ["channels", "feishu", "0", 0],
+        ["channels", "feishu", "0", 1, "enabled"],
+      ]),
     );
   });
 

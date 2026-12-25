@@ -1,6 +1,6 @@
 import { createMeetingRoutingOwnershipSource } from "./status-call-ownership-source.js";
 
-type MeetingStatusCallSourceOptions = {
+export function createMeetingStatusCallSource(options: {
   captionEnableSource: string;
   captionSettleMs?: number;
   platform: {
@@ -14,14 +14,10 @@ type MeetingStatusCallSourceOptions = {
     manualActionReasonPrefix: string;
   };
   extraResultSource?: string;
-  /** In-page boolean expression that revalidates call ownership after media-routing awaits. */
   liveOwnershipSource?: string;
-  /** In-page statements run once audio routing settles, before captions and the status result. */
   afterAudioRoutingSource?: string;
   transcriptMaxLines?: number;
-};
-
-export function createMeetingStatusCallSource(options: MeetingStatusCallSourceOptions): string {
+}): string {
   const captionSettleMs = options.captionSettleMs ?? 1_000;
   const audioOutputsGlobal = JSON.stringify(options.platform.globals.audioOutputs);
   const captionsGlobal = JSON.stringify(options.platform.globals.captions);
@@ -303,8 +299,7 @@ export function createMeetingStatusCallSource(options: MeetingStatusCallSourceOp
   }
 ${withLiveOwnership("  }\n")}${
     options.afterAudioRoutingSource
-      ? // The hook may await; recheck ownership after it so this pass's routing still rolls back.
-        `  ${options.afterAudioRoutingSource}\n${withLiveOwnership("  recheckAudioOwnership();\n")}`
+      ? `  ${options.afterAudioRoutingSource}\n${withLiveOwnership("  recheckAudioOwnership();\n")}`
       : ""
   }  let captioning = false;
   let captionsEnabledAttempted = false;

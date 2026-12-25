@@ -11,7 +11,7 @@ import { readRequestText } from "../../test/helpers/gateway-integration-fixtures
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import { createDeferred, withTestTimeout } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { clearConfigCache, clearRuntimeConfigSnapshot } from "../config/config.js";
+import { clearRuntimeConfigSnapshot } from "../config/config.js";
 import { loadTranscriptEventsSync } from "../config/sessions/session-accessor.sqlite-read.js";
 import { clearSessionStoreCacheForTest } from "../config/sessions/store-writer-state.js";
 import { onAgentEvent } from "../infra/agent-events.js";
@@ -23,6 +23,7 @@ import {
 } from "./gateway-provider-fixture.test-support.js";
 import { readSseEvent } from "./session-history-fixtures.test-support.js";
 import { disconnectGatewayClient, startGatewayWithClient } from "./test-helpers.e2e.js";
+import { createGatewayArtifactTestEnv } from "./test-helpers.env.js";
 import { buildMockOpenAiResponsesProvider } from "./test-openai-responses-model.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -74,24 +75,12 @@ it(
     const root = tempDirs.make("openclaw-canonical-display-");
     const state = path.join(root, "state");
     const workspace = path.join(root, "workspace");
-    await Promise.all([state, workspace].map((directory) => fs.mkdir(directory)));
+    await Promise.all([state, workspace].map((directory) => fs.mkdir(directory, { mode: 0o700 })));
     const attachment = Buffer.from("canonical publication attachment\n");
     const media = path.join(workspace, "proof.txt");
     await fs.writeFile(media, attachment);
     const configPath = path.join(state, "openclaw.json");
-    const environment = {
-      OPENCLAW_HOME: root,
-      OPENCLAW_STATE_DIR: state,
-      OPENCLAW_CONFIG_PATH: configPath,
-      OPENCLAW_SKIP_CHANNELS: "1",
-      OPENCLAW_SKIP_GMAIL_WATCHER: "1",
-      OPENCLAW_SKIP_CRON: "1",
-      OPENCLAW_SKIP_CANVAS_HOST: "1",
-      OPENCLAW_SKIP_BROWSER_CONTROL_SERVER: "1",
-      OPENCLAW_SKIP_PROVIDERS: "1",
-      OPENCLAW_DISABLE_BUNDLED_PLUGINS: "0",
-      OPENCLAW_BUNDLED_PLUGINS_DIR: path.resolve("dist/extensions"),
-    };
+    const environment = createGatewayArtifactTestEnv(root, state, configPath);
     const snapshot = captureEnv(Object.keys(environment));
     for (const [key, value] of Object.entries(environment)) {
       setTestEnvValue(key, value);
@@ -118,7 +107,10 @@ it(
         if (!isRecord(body)) {
           throw new Error("Invalid synthetic endpoint request");
         }
-        if (body.model !== "canonical-proof") {
+        const hasMessageTool =
+          Array.isArray(body.tools) &&
+          body.tools.some((tool) => isRecord(tool) && tool.name === "message");
+        if (body.model !== "canonical-proof" || !hasMessageTool) {
           writeOpenAiResponsesText(response, {
             text: "Attachment requested.",
             messageId: `summary_${selected.name}`,
@@ -146,7 +138,6 @@ it(
               filename: "proof.txt",
               contentType: "text/plain",
               ...(selected.name === "dry-run" ? { dryRun: true } : {}),
-              // Keep a follow-up request open so cancellation happens after delivery.
               ...(selected.name === "cancel" ? { final: false } : {}),
             }),
           };
@@ -190,7 +181,6 @@ it(
               },
             },
           },
-          // This provider scripts direct message calls to prove publication, not discovery.
           tools: { profile: "messaging", toolSearch: false },
           plugins: {
             allow: ["openai"],
@@ -372,7 +362,6 @@ it(
         await closeProvider(provider);
         snapshot.restore();
         clearRuntimeConfigSnapshot();
-        clearConfigCache();
         clearSessionStoreCacheForTest();
       }
     }

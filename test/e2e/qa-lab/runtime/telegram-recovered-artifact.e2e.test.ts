@@ -34,8 +34,6 @@ const BOT_TOKEN = `424242:${"A".repeat(35)}`;
 const CHAT_ID = -1001234;
 const FILE_NAME = "qa-empty-response-side-effect.txt";
 const FILE_CONTENT = "side effect completed once\n";
-const RECOVERY_INSTRUCTION =
-  "Do not repeat completed tool calls or restart from scratch. Tools are unavailable in this step:";
 
 const repoRoot = path.resolve(import.meta.dirname, "../../../..");
 const fixture = createFixtureLifetime();
@@ -66,9 +64,11 @@ const documents: Array<{ chatId: string; name: string; content: string }> = [];
 const writeCalls: JsonObject[] = [];
 const toolCalls: JsonObject[] = [];
 const completedWrites: JsonObject[] = [];
-const finalizers: JsonObject[] = [];
+const finalizers: Array<{ requestId: number; callId: unknown }> = [];
 const markerResponses: boolean[] = [];
 let overloads = 0;
+let modelRequestId = 0;
+let overloadedRequestId = 0;
 const marker = `QA-RECOVERED-ARTIFACT-${randomUUID()}`;
 const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
   const pathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
@@ -81,23 +81,21 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     const body = raw.length ? (JSON.parse(raw.toString()) as JsonObject) : {};
     const input = (body.input ?? []) as JsonObject[];
     const modelRequest = pathname === "/v1/responses";
-    // A finalizer carries historical tool output too. Its current instruction
-    // must take precedence over the original failed continuation.
-    const finalizer =
-      modelRequest &&
-      JSON.stringify(input.findLast((item) => item.role === "user")?.content)?.includes(
-        RECOVERY_INSTRUCTION,
-      );
+    if (modelRequest) {
+      modelRequestId += 1;
+    }
     const completedWrite = input.find(
       (item) =>
         (item.type === "function_call_output" || item.type === "custom_tool_call_output") &&
         writeCalls.some((call) => call.call_id === item.call_id),
     );
+    const finalizer = modelRequest && completedWrite !== undefined && overloads > 0;
     if (finalizer) {
-      finalizers.push(body);
+      finalizers.push({ requestId: modelRequestId, callId: completedWrite.call_id });
     } else if (modelRequest && completedWrite) {
       completedWrites.push(completedWrite);
       overloads += 1;
+      overloadedRequestId = modelRequestId;
       writeOpenAiResponsesSse(res, [
         {
           type: "response.failed",
@@ -160,7 +158,6 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     const form = await new Response(new Uint8Array(raw), {
       headers: { "content-type": String(req.headers["content-type"]) },
     }).formData();
-    // grammY names the upload separately and sends its attachment reference in document.
     const reference = form.get("document");
     if (typeof reference !== "string" || !reference.startsWith("attach://")) {
       throw new Error("Telegram document did not reference a multipart upload");
@@ -187,7 +184,6 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
 };
 
 afterAll(async () => {
-  // Close setup admission before joining it; a timed-out acquisition can still resolve.
   setupAbort.abort();
   await runQaGatewayFixture(
     async () => {
@@ -199,11 +195,9 @@ afterAll(async () => {
   );
 });
 
-// The test deadline starts after Gateway readiness; bootstrap keeps its existing hook budget.
 beforeAll(async () => {
   await fixture.acquire(async (rejectAfterCleanup) => {
     const cleanups: Array<() => Promise<void>> = [];
-    // One composite acquisition preserves Gateway-before-endpoint cleanup ordering.
     const cleanup = () => runQaGatewayFixture(async () => {}, ...cleanups.toReversed());
     try {
       setupAbort.signal.throwIfAborted();
@@ -238,7 +232,6 @@ beforeAll(async () => {
         }
         await new Promise<void>((resolve, reject) => {
           server.close((error) => (error ? reject(error) : resolve()));
-          // Retain the cross-runtime socket drain used by withServer during teardown.
           for (const socket of sockets) {
             socket.destroy();
           }
@@ -247,7 +240,6 @@ beforeAll(async () => {
       const apiRoot = await listenLoopback(server);
       setupAbort.signal.throwIfAborted();
       workspace = fixture.createTempDir("openclaw-recovered-artifact-");
-      // Force terminal recovery after one attempt without replaying the completed write.
       await mkdir(path.join(workspace, ".openclaw"), { recursive: true });
       setupAbort.signal.throwIfAborted();
       await writeFile(
@@ -256,7 +248,6 @@ beforeAll(async () => {
       );
       setupAbort.signal.throwIfAborted();
       owner = createQaGatewayChild();
-      // Register the synchronous owner before startup can reject or time out.
       cleanups.push(() => stopQaGatewayFixture(owner));
       gateway = await owner.start(
         telegramGatewayOptions({
@@ -325,14 +316,18 @@ test("delivers a recovered artifact once while preserving its inter-session tran
     const expectSettled = () => expect.poll(activeRun, { timeout: 30_000 }).toBe(false);
     await expectSettled();
     expect(documents).toHaveLength(0);
-    // Exclude seed-run context reads, but count every recovery tool call.
     const recoveryToolStart = toolCalls.length;
-    const receipt = (await gateway.call("chat.send", {
+    const receipt = (await gateway.call("agent", {
       sessionKey,
+      channel: "webchat",
+      sourceReplyDeliveryMode: "message_tool_only",
       message: `Empty response after write recovery QA check: write ${FILE_NAME}, then reply with exact marker: \`${marker}\nMEDIA:./${FILE_NAME}\`.`,
-      deliver: false,
+      deliver: true,
+      replyChannel: "telegram",
+      replyTo: `telegram:${CHAT_ID}`,
+      replyAccountId: "proof",
       idempotencyKey: randomUUID(),
-      systemInputProvenance: {
+      inputProvenance: {
         kind: "inter_session",
         sourceTool: "sessions_send",
         sourceSessionKey: "agent:qa:artifact-requester",
@@ -352,7 +347,6 @@ test("delivers a recovered artifact once while preserving its inter-session tran
     const markerMessages = history.messages.filter(
       (message) => message.role === "assistant" && JSON.stringify(message.content).includes(marker),
     );
-    // Forwarded requests display as assistants; distinguish them from authored recovery.
     const forwardedMessages = markerMessages.filter(isProjectedForwardedMessage);
     expect(forwardedMessages).toHaveLength(1);
     expect(forwardedMessages[0]).toMatchObject({
@@ -368,7 +362,6 @@ test("delivers a recovered artifact once while preserving its inter-session tran
     );
     await expectSettled();
     expect(await readFile(path.join(workspace, FILE_NAME), "utf8")).toBe(FILE_CONTENT);
-    // Freeze delivery counts after Gateway exit, keeping both endpoints alive until then.
     await stopQaGatewayFixture(owner);
     for (const calls of [toolCalls.slice(recoveryToolStart), writeCalls, finalizers]) {
       expect(calls).toHaveLength(1);
@@ -376,10 +369,8 @@ test("delivers a recovered artifact once while preserving its inter-session tran
     expect(completedWrites).toHaveLength(1);
     expect(completedWrites[0]?.call_id).toBe(writeCalls[0]?.call_id);
     expect(overloads).toBe(1);
-    expect(finalizers[0]?.tools ?? []).toEqual([]);
-    expect(JSON.stringify(finalizers[0]?.input)).toContain(
-      "Tools are unavailable in this step: it is a text-only pass",
-    );
+    expect(finalizers.map(({ callId }) => callId)).toEqual([writeCalls[0]?.call_id]);
+    expect(finalizers[0]?.requestId).toBeGreaterThan(overloadedRequestId);
     expect(markerResponses).toEqual([true]);
     expect(documents).toEqual([
       { chatId: String(CHAT_ID), name: FILE_NAME, content: FILE_CONTENT },

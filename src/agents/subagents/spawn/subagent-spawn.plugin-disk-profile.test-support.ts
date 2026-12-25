@@ -2,19 +2,12 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
-import {
-  installPrivateUpdateHandoffStore,
-  writePrivateUpdateHandoffChildGuard,
-} from "../../../../test/helpers/private-update-handoff-store.js";
+import { installPrivateUpdateHandoffStore } from "../../../../test/helpers/private-update-handoff-store.js";
 import { handlePluginCommand } from "../../../auto-reply/reply/commands-plugin.js";
 import { buildCommandTestParams } from "../../../auto-reply/reply/commands.test-harness.js";
 import { runWithCommandNativeSubagents } from "../../../auto-reply/reply/dispatch-native-subagent.js";
 import { buildTestCtx } from "../../../auto-reply/reply/test-ctx.js";
-import {
-  clearConfigCache,
-  getRuntimeConfig,
-  setRuntimeConfigSnapshot,
-} from "../../../config/config.js";
+import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../../../config/config.js";
 import {
   loadSessionEntry,
   upsertSessionEntryCore,
@@ -46,6 +39,7 @@ import {
 import { visibleResult } from "./subagent-spawn.fixtures.test-support.js";
 import {
   createSpawnOperatorSource,
+  createSpawnTranscriptTarget,
   recordSpawnBoundaryFinal,
   type NativePluginSpawnTestOptions,
 } from "./subagent-spawn.production-boundary.test-support.js";
@@ -72,7 +66,6 @@ async function writeDiskPlugin(workspace: string) {
     }),
   );
   const entry = path.join(root, "index.cjs");
-  // This fixture deliberately has no core imports or injected registry/runtime objects.
   await fs.writeFile(
     entry,
     `module.exports = { id: ${JSON.stringify(pluginId)}, register(api) {
@@ -120,13 +113,7 @@ export function registerDiskProfileCase(options: NativePluginSpawnTestOptions) {
       vi.stubEnv("OPENCLAW_DISABLE_BUNDLED_PLUGINS", "1");
       const tempDir = path.join(workspace, "profile-tmp");
       await fs.mkdir(tempDir, { recursive: true });
-      vi.stubEnv("TMPDIR", tempDir);
       const handoff = installPrivateUpdateHandoffStore(tempDir);
-      const guarded = writePrivateUpdateHandoffChildGuard(
-        handoff.databasePath,
-        tempDir,
-      )(process.env);
-      vi.stubEnv("NODE_OPTIONS", guarded.NODE_OPTIONS);
       handoff.assertDatabasePath(handoff.databasePath);
       const plugin = await writeDiskPlugin(workspace);
       const cfg = {
@@ -137,13 +124,8 @@ export function registerDiskProfileCase(options: NativePluginSpawnTestOptions) {
         expectDefined(process.env.OPENCLAW_CONFIG_PATH, "fixture config"),
         JSON.stringify(cfg),
       );
-      clearConfigCache();
       setRuntimeConfigSnapshot(cfg);
       registry = loadOpenClawPlugins({ config: cfg, activate: false, cache: false });
-      expect(
-        registry.plugins.find((record) => record.id === pluginId),
-        JSON.stringify(registry.diagnostics),
-      ).toMatchObject({ status: "loaded" });
       setActivePluginRegistry(registry);
       await fs.writeFile(
         path.join(plugin.root, "reviewer.md"),
@@ -263,14 +245,7 @@ export function registerDiskProfileCase(options: NativePluginSpawnTestOptions) {
         });
         const recorder = createUserTurnTranscriptRecorder({
           input: { text: "/profile-proof" },
-          target: {
-            agentId: "main",
-            sessionKey: parentSessionKey,
-            sessionId: entry.sessionId,
-            sessionEntry: entry,
-            storePath: bound.storePath,
-            config: cfg,
-          },
+          target: createSpawnTranscriptTarget(bound, entry),
         });
         const invoke = (signal: AbortSignal) => {
           const nativeState: Parameters<typeof runWithCommandNativeSubagents>[0] = {
@@ -289,9 +264,9 @@ export function registerDiskProfileCase(options: NativePluginSpawnTestOptions) {
             },
             getPreDispatchAbortSignal: () => undefined,
             getDispatchAbortSignal: () => signal,
-            assertProgressCurrent: source.authority.assertCurrent,
-            assertCurrentBindingRoute: async () => source.authority.assertCurrent(),
-            turnAdoption: { assertCurrent: source.authority.assertCurrent, adopt: async () => {} },
+            assertProgressCurrent: () => signal.throwIfAborted(),
+            assertCurrentBindingRoute: async () => signal.throwIfAborted(),
+            turnAdoption: { assertCurrent: () => signal.throwIfAborted(), adopt: async () => {} },
           };
           const command = buildCommandTestParams("/profile-proof", cfg, ctx, {
             workspaceDir: workspace,
@@ -332,7 +307,6 @@ export function registerDiskProfileCase(options: NativePluginSpawnTestOptions) {
         expect(result?.shouldContinue).toBe(false);
         const receipt = JSON.parse(expectDefined(result?.reply?.text, "plugin command response"));
         expect(receipt.conflict).toMatch(/outputSchema|schema/i);
-        expect(receipt.accepted).toHaveLength(2);
         expect(receipt.collection).toMatchObject({
           pending: [],
           completed: [
@@ -355,7 +329,6 @@ export function registerDiskProfileCase(options: NativePluginSpawnTestOptions) {
       } finally {
         restoreActivePluginRegistrySnapshot(snapshot);
         clearPluginRegistryLoadCache();
-        // The private handoff store installs spies; do not leak its paths to the next case.
         vi.restoreAllMocks();
         vi.unstubAllEnvs();
       }

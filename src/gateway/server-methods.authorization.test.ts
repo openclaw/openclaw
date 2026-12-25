@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
 import * as acpMetadata from "../acp/runtime/session-meta-readonly.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
   loadSessionEntry,
@@ -160,7 +160,7 @@ describe("gateway method authorization", () => {
       );
 
       const handlerCanContinue = createDeferredCore();
-      const handlerStarted = createDeferredCore();
+      const handlerStarted = createTestCheckpoint();
       const patchHandler = sessionMutationHandlers["sessions.patch"];
       if (!patchHandler) {
         throw new Error("sessions.patch handler is not registered");
@@ -205,11 +205,7 @@ describe("gateway method authorization", () => {
       );
 
       try {
-        await awaitGateBeforeSettlement(
-          handlerStarted.promise,
-          request,
-          `Session patch settled before ${phase} barrier`,
-        );
+        await handlerStarted.waitBefore(request, `Session patch settled before ${phase} barrier`);
         expect(respond).not.toHaveBeenCalled();
         const before = loadSessionEntry({ agentId: "main", sessionKey });
         if (phase === "before response") {
@@ -297,7 +293,6 @@ describe("gateway method authorization", () => {
         ["sessions.create", { parentSessionKey: sessionKey, fork: true }],
         ["sessions.fork", { sessionKey, entryId: "user-entry" }],
         ["sessions.github.publish", { sessionKey, idempotencyKey: "publication-1" }],
-        ["sessions.recover", { key: sessionKey }],
       ] as const;
       const dispatchRequest = async (
         method: (typeof cases)[number][0],

@@ -12,7 +12,7 @@ import {
   isPluginCandidateInstallOwnerAmbiguous,
   resolvePluginCandidateInstallOwner,
 } from "./candidate-install-owner.js";
-import { normalizePluginsConfigWithResolver } from "./config-policy.js";
+import { configuredPackEntryId, normalizePluginsConfigWithResolver } from "./config-policy.js";
 import { isBundledPluginInsideDevSourceRoot } from "./dev-source-root.js";
 import {
   discoverOpenClawPlugins,
@@ -39,8 +39,7 @@ import {
   PLUGIN_MANIFEST_FILENAME,
   type PluginManifest,
 } from "./manifest.js";
-import { checkMinHostVersion } from "./min-host-version.js";
-import { satisfiesPluginApiRange, resolvePackagePluginApiRange } from "./package-compat.js";
+import { checkOpenClawPackageCompatibility } from "./package-compat.js";
 import {
   pluginCacheExistsSync,
   pluginCacheRealpathSync,
@@ -125,7 +124,6 @@ function dedupePluginDiagnostics(
   diagnostics: PluginDiagnostic[],
   discoveryDiagnostics: ReadonlySet<PluginDiagnostic>,
 ): PluginDiagnostic[] {
-  // Discovery diagnostics belong to package roots; generated compatibility warnings belong to ids.
   return dedupeByKey(diagnostics, (diagnostic) =>
     JSON.stringify([
       diagnostic.level,
@@ -173,7 +171,6 @@ function resolveDuplicatePrecedenceRank(params: {
     return 2;
   }
   if (params.candidate.origin === "bundled") {
-    // Bundled plugin ids are reserved unless the operator explicitly overrides them.
     return 3;
   }
   if (params.candidate.origin === "workspace") {
@@ -199,6 +196,7 @@ function isSameGlobalPackageDuplicate(left: PluginCandidate, right: PluginCandid
 }
 
 export type PluginManifestRegistryBuildParams = {
+  inspectingPreviousArtifact?: boolean;
   registryPath?: string;
   config?: OpenClawConfig;
   workspaceDir?: string;
@@ -233,7 +231,6 @@ export function buildPluginManifestRegistry(
       }));
   const discovered = new Set(discovery.diagnostics);
   const diagnostics: PluginDiagnostic[] = [...discovered];
-  // Decide explicit overrides before diagnosing lower-precedence collisions.
   const candidates = discovery.candidates.toSorted(
     (left, right) =>
       Number(right.origin === "config" || right.configSelected === true) -
@@ -250,7 +247,12 @@ export function buildPluginManifestRegistry(
       .map((loadPath) => path.resolve(loadPath)),
   );
 
-  for (const candidate of candidates) {
+  for (const discoveredCandidate of candidates) {
+    const selectedId = configuredPackEntryId(discoveredCandidate, normalized);
+    const candidate =
+      selectedId && selectedId !== discoveredCandidate.effectivePluginId
+        ? { ...discoveredCandidate, idHint: selectedId, effectivePluginId: selectedId }
+        : discoveredCandidate;
     const rejectHardlinks = shouldRejectHardlinkedPluginFiles({
       origin: candidate.origin,
       rootDir: candidate.rootDir,
@@ -292,8 +294,6 @@ export function buildPluginManifestRegistry(
                 manifest: {
                   id: candidate.idHint,
                   configSchema: { type: "object", additionalProperties: false },
-                  // A standalone file has nowhere to declare activation; listing it in
-                  // plugins.load.paths is the startup opt-in. Enablement policy still applies.
                   activation: { onStartup: true },
                 },
                 manifestPath: candidate.source,
@@ -328,46 +328,33 @@ export function buildPluginManifestRegistry(
           env,
           installRecords: getInstallRecords(),
         });
-      const minHostVersionCheck = checkMinHostVersion({
-        currentVersion: currentHostVersion,
-        minHostVersion: candidate.packageManifest?.install?.minHostVersion,
+      const compatibility = checkOpenClawPackageCompatibility({
+        currentHostVersion,
+        packageMetadata: candidate.packageManifest,
         allowLegacyBareSemver: allowLegacyBareMinHostVersion,
       });
-      if (!minHostVersionCheck.ok) {
+      if (
+        !compatibility.ok &&
+        !(params.inspectingPreviousArtifact && compatibility.kind === "incompatible_plugin_api")
+      ) {
         diagnostics.push({
-          level: minHostVersionCheck.kind === "invalid" ? "error" : "warn",
+          level:
+            compatibility.kind === "invalid" || compatibility.kind === "invalid_plugin_api"
+              ? "error"
+              : "warn",
+          ...(compatibility.kind === "incompatible_plugin_api"
+            ? { configDisposition: "preserve" as const }
+            : {}),
           pluginId: effectivePluginId,
           source: packageManifestSource,
           message:
-            minHostVersionCheck.kind === "invalid"
-              ? `plugin manifest invalid | ${minHostVersionCheck.error}`
-              : minHostVersionCheck.kind === "unknown_host_version"
-                ? `plugin requires OpenClaw >=${minHostVersionCheck.requirement.minimumLabel}, but this host version could not be determined; skipping load`
-                : `plugin requires OpenClaw >=${minHostVersionCheck.requirement.minimumLabel}, but this host is ${minHostVersionCheck.currentVersion}; skipping load`,
-        });
-        continue;
-      }
-      const packagePluginApiRangeCheck = resolvePackagePluginApiRange(candidate.packageManifest);
-      if (!packagePluginApiRangeCheck.ok) {
-        diagnostics.push({
-          level: "error",
-          pluginId: effectivePluginId,
-          source: packageManifestSource,
-          message: `plugin manifest invalid | ${packagePluginApiRangeCheck.error}`,
-        });
-        continue;
-      }
-      const packagePluginApiRange = packagePluginApiRangeCheck.range;
-      if (
-        packagePluginApiRange &&
-        !satisfiesPluginApiRange(currentHostVersion, packagePluginApiRange)
-      ) {
-        diagnostics.push({
-          level: "warn",
-          configDisposition: "preserve",
-          pluginId: effectivePluginId,
-          source: packageManifestSource,
-          message: `plugin requires plugin API ${packagePluginApiRange}, but this host is ${currentHostVersion}; skipping load (check "openclaw --version", OPENCLAW_COMPATIBILITY_HOST_VERSION, or run "openclaw doctor")`,
+            compatibility.kind === "invalid" || compatibility.kind === "invalid_plugin_api"
+              ? `plugin manifest invalid | ${compatibility.error}`
+              : compatibility.kind === "unknown_host_version"
+                ? `plugin requires OpenClaw >=${compatibility.requirement.minimumLabel}, but this host version could not be determined; skipping load`
+                : compatibility.kind === "incompatible"
+                  ? `plugin requires OpenClaw >=${compatibility.requirement.minimumLabel}, but this host is ${compatibility.currentVersion}; skipping load`
+                  : `plugin requires plugin API ${compatibility.range}, but this host is ${currentHostVersion}; skipping load (check "openclaw --version", OPENCLAW_COMPATIBILITY_HOST_VERSION, or run "openclaw doctor")`,
         });
         continue;
       }
@@ -387,10 +374,17 @@ export function buildPluginManifestRegistry(
       return file.ok ? `${manifestRes.manifestPath}:${file.hash}` : manifestRes.manifestPath;
     })();
 
+    const nativeManifest = isBundleRecord
+      ? loadPluginManifest(candidate.rootDir, rejectHardlinks)
+      : undefined;
     const record = isBundleRecord
       ? buildBundleManifestRecord({
           // SAFETY: discovery pairs bundle candidates with the bundle parser above.
           manifest: manifest as Parameters<typeof buildBundleManifestRecord>[0]["manifest"],
+          nativeName:
+            nativeManifest?.ok && nativeManifest.manifest.id === manifest.id
+              ? nativeManifest.manifest.name
+              : undefined,
           candidate,
           manifestPath: manifestRes.manifestPath,
           rejectHardlinks,
@@ -424,9 +418,6 @@ export function buildPluginManifestRegistry(
     );
     const existing = seenIds.get(effectivePluginId);
     if (existing) {
-      // Check whether both candidates point to the same physical directory
-      // (e.g. via symlinks or different path representations). If so, this
-      // is a false-positive duplicate and can be silently skipped.
       const samePath = existing.candidate.rootDir === candidate.rootDir;
       const samePlugin = (() => {
         if (samePath) {
@@ -441,8 +432,6 @@ export function buildPluginManifestRegistry(
           record.sourcePreferred = true;
           existing.record.sourcePreferred = true;
         }
-        // Prefer higher-precedence origins even if candidates are passed in
-        // an unexpected order (config > workspace > global > bundled).
         if (
           PLUGIN_ORIGIN_PRIORITIES[candidate.origin]?.explicit <
           PLUGIN_ORIGIN_PRIORITIES[existing.candidate.origin]?.explicit
@@ -516,7 +505,7 @@ export function buildPluginManifestRegistry(
           ? `stale plugin install record: "${effectivePluginId}" is pinned to ${overriddenCandidate.rootDir}, which belongs to a different OpenClaw installation. This installation's bundled plugin is being used instead. No uninstall is needed to use the bundled plugin. Uninstalling, even with \`--keep-files\`, removes plugin configuration; re-enabling does not restore it.`
           : explicitOverride
             ? `duplicate plugin id resolved by explicit config-selected plugin; ${overriddenCandidate.origin} plugin will be overridden by config plugin (${winnerCandidate.source})`
-            : `duplicate plugin id detected; ${overriddenCandidate.origin} plugin will be overridden by ${winnerCandidate.origin} plugin (${winnerCandidate.source})`,
+            : `duplicate plugin id detected; ${overriddenCandidate.origin} plugin will be overridden by ${winnerCandidate.origin} plugin (${winnerCandidate.source}); ignored plugin source: ${overriddenCandidate.source}`,
       });
       continue;
     }
@@ -540,7 +529,6 @@ export function buildPluginManifestRegistry(
   return { plugins, diagnostics: dedupePluginDiagnostics(diagnostics, discovered) };
 }
 
-/** Load manifest metadata from the bundled/source plugin tree without consulting operator state. */
 export function loadBundledPluginManifestRegistry(
   params: { env?: NodeJS.ProcessEnv; bundledRoot?: string } = {},
 ): PluginManifestRegistry {

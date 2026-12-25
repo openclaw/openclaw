@@ -7,17 +7,17 @@ import type {
 import type { captureSqliteWorkerEnvironmentData } from "./bun-sqlite-library.js";
 import type { NativeWorkerFailure } from "./worker-native-error.js";
 
+export const NATIVE_WORKER_LIFETIMES_KEY = Symbol.for("openclaw.nativeWorkerLifetimes");
+
 export type { NativeWorkerEvents, RetainedNativeWorker } from "@openclaw/worker-runtime/lifecycle";
 
-/** The host endpoint never crosses the supervisor transport. */
 export type NativeWorkerTaskPorts = { host: MessagePort; worker: MessagePort };
 
-/** Handle operations consume this owner contract without importing its controller. */
 export type NativeWorkerRuntime = {
   handles: { delete(id: number): boolean };
   failure?: Error;
   service(): void;
-  post(message: NativeWorkerRequest, transfers?: readonly Transferable[]): void;
+  post(message: NativeWorkerRequest, transfers?: Transferable[]): void;
   refreshReference(): void;
   resourceBroker(): Pick<SpawnBrokerHost, "captureNativeResource" | "sealNativeResources">;
 };
@@ -27,7 +27,6 @@ type NativeWorkerOptions = Omit<WorkerOptions, "env" | "transferList"> & {
   shareEnvironment: boolean;
 };
 
-/** Captured with the execution source before its admission queue can yield. */
 export type NativeWorkerResourceDescriptor = Readonly<{
   moduleUrl: string;
   workerDataKey: string;
@@ -35,7 +34,6 @@ export type NativeWorkerResourceDescriptor = Readonly<{
   connect?: () => NativeWorkerResourceConnection;
 }>;
 
-/** The existing domain owner retains its counterpart and authoritative reader fences. */
 export type NativeWorkerResourceConnection = {
   port: MessagePort;
   service(): void;
@@ -48,13 +46,11 @@ type NativeWorkerResourceRequest = {
   attachment: BrokerResourceAttachment;
 };
 
-/** The original resource owner joins its native children before physical retirement. */
 export type NativeWorkerResourceOwner = {
   close(): Promise<void>;
   encodeCloseError?: (error: unknown) => unknown;
 };
 
-/** The resource owner exchanges plain messages; the host retains its real polling port. */
 export interface NativeWorkerResourcePort {
   on(event: "message", listener: (value: unknown) => void): unknown;
   on(event: "close", listener: () => void): unknown;
@@ -86,7 +82,6 @@ export type NativeWorkerRequest =
   | { type: "post"; id: number; value: unknown; transferList: Transferable[] }
   | { type: "resource-owner"; id: number; sequence: number; value: unknown }
   | { type: "stop" | "release"; id: number }
-  | { type: "ref"; id: number; referenced: boolean }
   | { type: "cpu"; id: number; requestId: number; previous?: NodeJS.CpuUsage }
   | { type: "heap"; id: number; requestId: number };
 

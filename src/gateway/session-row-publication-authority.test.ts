@@ -93,7 +93,6 @@ it.each(["child and swarm links", "sharing role", "incognito"] as const)(
         cfg,
       });
       const projection = await createSessionRowProjection({ cfg, modelCatalog: [] });
-      // Repeat each identity on a second socket so both visible projections exercise cache hits.
       const peers = [allowed!, restricted!, allowed!, restricted!].map((profile, index) => {
         const send = vi.fn();
         const client = {
@@ -157,15 +156,21 @@ it.each(["child and swarm links", "sharing role", "incognito"] as const)(
                 expect(send.mock.calls[0]![1]).toEqual({ binary: false });
               }
             }
+            const modelRevision = read.present(record).sessionModelRevision;
             const capture = (phase: string) => {
-              // Covers recipient-local roles, preview, child and swarm visibility for every dialect.
-              // Only generated profile IDs are normalized; all other wire bytes are the contract.
               expect(
                 peers.map(({ send }) =>
                   send.mock.lastCall
                     ? String(send.mock.lastCall[0])
                         .replaceAll(allowed!.id, "allowed-profile")
                         .replaceAll(restricted!.id, "restricted-profile")
+                        .replaceAll(
+                          /"sessionModelRevision":"([^"]+)"/g,
+                          (_field, revision: string) => {
+                            expect(revision).toBe(modelRevision);
+                            return '"sessionModelRevision":"<model-revision>"';
+                          },
+                        )
                     : null,
                 ),
               ).toMatchSnapshot(`${restriction}: ${phase}`);

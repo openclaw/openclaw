@@ -30,9 +30,12 @@ it("loads the provider-id artifact without evaluating the manifest registry", as
   const policy = {
     deprecatedProfileIds: ["demo:legacy"],
     resolveModelRoutes: vi.fn(),
+    resolveModelProfileClasses: vi.fn(),
+    prepareModelProfileExtraParams: vi.fn(),
     resolveServiceTiers: vi.fn(() => ["default"]),
     isResponseModelEquivalent: vi.fn(),
     projectRealtimeVoicePublicProjection: vi.fn(),
+    supportsNativeAudioInput: vi.fn(),
   };
   const load = vi.fn(() => policy);
 
@@ -42,6 +45,8 @@ it("loads the provider-id artifact without evaluating the manifest registry", as
   vi.doMock("./manifest-registry.js", manifestRegistryModuleFactory);
   const resolve = await loadPolicy("direct-provider-policy", load);
   expect(resolve("openai")).toEqual(policy);
+  const { extractProviderPolicySurface } = await import("./provider-policy-surface.js");
+  expect(extractProviderPolicySurface(policy)).not.toHaveProperty("supportsNativeAudioInput");
   expect(load).toHaveBeenCalledWith({
     dirName: "openai",
     artifactCandidates: ["provider-policy-api.js"],

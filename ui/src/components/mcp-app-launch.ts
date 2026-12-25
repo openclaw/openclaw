@@ -4,7 +4,16 @@ import type {
 } from "../../../src/shared/mcp-app-extensions.js";
 import type { ApplicationGateway } from "../app/gateway.ts";
 
-/** The synchronous workspace owner retires presentation without cancelling admitted writes. */
+export type McpAppDisplayModeDetail = {
+  sessionKey: string;
+  present: (
+    owner: Pick<
+      import("../pages/chat/chat-pane-mcp-app.ts").ChatPaneMcpAppOwner,
+      "state" | "openAppPanel"
+    >,
+  ) => void;
+};
+
 export type McpAppPanelRetirement = (retire: () => void) => () => void;
 
 export const MCP_APP_OPEN_EVENT = "openclaw-mcp-app-open";
@@ -18,7 +27,8 @@ export type McpAppOpenDetail = McpAppExtensionTarget & {
   quickAction?: boolean;
 };
 
-/** The containing conversation accepts synchronously before any remote tool runs. */
+export type McpAppOpenEventDetail = McpAppOpenDetail | McpAppDisplayModeDetail;
+
 export function requestMcpAppOpen(element: HTMLElement, detail: McpAppOpenDetail): boolean {
   return !element.dispatchEvent(
     new CustomEvent<McpAppOpenDetail>(MCP_APP_OPEN_EVENT, {

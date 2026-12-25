@@ -1,10 +1,8 @@
-// Tooling tests that need fresh module or process state instead of shared workers.
 export const toolingIsolatedTestFiles = [
-  // Personal account authority uses the host-owned shared-state broker.
+  "test/model-request-provider-policy.test.ts",
   "test/codex-account-usage.integration.test.ts",
-  // Shipped updater composition belongs to the manual/full-release tooling tier.
+  "test/scripts/upgrade-survivor-migration-chain.test.ts",
   "src/cli/update-cli/update-command-legacy-finalize.test.ts",
-  // Sibling threads can fork and retain this fixture's listener sockets until exec.
   "test/helpers/openclaw-test-instance.acquisition.test.ts",
   "test/ollama-linklocal.transport.integration.test.ts",
   "test/plugins/bundled-provider-auth-literal-parity.test.ts",

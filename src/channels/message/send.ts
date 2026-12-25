@@ -4,7 +4,7 @@ import {
   assertSessionWriterDeliveryAuthorized,
   prepareSessionWriterDeliveryAuthority,
 } from "../../auto-reply/reply/session-writer-delivery-authority.js";
-import type { SessionDeliveryGeneration } from "../../config/sessions/session-delivery-generation.types.js";
+import type { CronRunDeliveryReceipt } from "../../cron/store/run-receipt.types.js";
 import type { DeliveryQueueStateContext } from "../../infra/delivery-queue-state-context.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import {
@@ -20,9 +20,11 @@ import {
   type OutboundDeliveryIntent,
 } from "../../infra/outbound/deliver.js";
 import type { ConversationDeliveryTarget } from "../../infra/outbound/delivery-completion.js";
+import type { DeliveryMirror } from "../../infra/outbound/mirror.js";
 import type { OutboundPayloadPlan } from "../../infra/outbound/reply-payload-parts.js";
 import { normalizeOutboundReplyFacts } from "../../infra/outbound/reply-policy.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import type { ChatRef } from "../../sessions/chat-ref.js";
 import { createLiveMessageState, markLiveMessagePreviewUpdated } from "./live.js";
 import { createMessageReceiptFromOutboundResults } from "./receipt.js";
 import { createRenderedMessageBatch } from "./rendered-batch.js";
@@ -47,6 +49,8 @@ export type DurableMessageBatchSendParams = Omit<
   /** @deprecated Use `signal`. */
   abortSignal?: AbortSignal;
   previousReceipt?: MessageReceipt;
+  /** @deprecated Destination history is automatic; removed in the next Plugin SDK major. */
+  mirror?: DeliveryMirror;
 };
 
 type DurableMessageSuppressionReason =
@@ -93,7 +97,6 @@ export type DurableMessageBatchSendResult =
       payloadOutcomes?: DurableMessagePayloadDeliveryOutcome[];
     };
 
-/** Whether platform delivery completed or advanced far enough that retry could duplicate it. */
 export function durableMessageBatchMayHaveReachedRecipient(
   result: DurableMessageBatchSendResult,
 ): boolean {
@@ -126,7 +129,6 @@ export type SerializedDurableMessagePayloadOutcome =
 export function serializeDurableMessagePayloadOutcomes(
   outcomes: DurableMessageBatchSendResult["payloadOutcomes"],
   options?: {
-    /** Internal diagnostics may retain hook metadata; model-facing JSON results must omit it. */
     includeHookEffect?: boolean;
   },
 ): SerializedDurableMessagePayloadOutcome[] | undefined {
@@ -161,7 +163,6 @@ const neverAbortedSignal = new AbortController().signal;
 
 export type DurableMessageSendContextParams = DurableMessageBatchSendParams & {
   durability?: Exclude<MessageDurabilityPolicy, "disabled">;
-  /** Runs after the durable queue intent exists and before platform delivery starts. */
   onDeliveryIntent?: (intent: DurableMessageSendIntent) => void;
   preview?: LiveMessageState<ReplyPayload>;
   onPreviewUpdate?: (
@@ -268,8 +269,10 @@ async function withMessageSendContext<T>(
       try {
         const results = await deliver({
           ...deliveryParams,
-          // Public SDK callers cannot select a private conversation storage target.
           conversationDeliveryTarget,
+          onDeliveryBatch: undefined,
+          sessionGeneration: undefined,
+          cronRunReceipt: undefined,
           payloads: rendered.payloads,
           renderedBatchPlan: rendered.plan,
           queuePolicy,
@@ -363,14 +366,16 @@ export async function sendDurableMessageBatchCore(
   params: DurableMessageSendContextParams,
   conversationDeliveryTarget?: ConversationDeliveryTarget,
   queueContext?: DeliveryQueueStateContext,
-  sessionGeneration?: SessionDeliveryGeneration,
+  sessionGeneration?: ChatRef,
   admittedReasoning?: true,
+  onDeliveryBatch?: (confirmed: boolean, bookkeepingError?: unknown) => void,
+  cronRunReceipt?: CronRunDeliveryReceipt,
 ): Promise<DurableMessageBatchSendResult> {
   return await sendMessageBatch(
     params,
     (delivery) =>
       deliverOutboundPayloadsInternal(
-        { ...delivery, sessionGeneration },
+        { ...delivery, sessionGeneration, cronRunReceipt, onDeliveryBatch },
         queueContext,
         admittedReasoning,
       ),
@@ -382,7 +387,7 @@ export async function sendStructuredDurableMessageBatchCore(
   input: Omit<DurableMessageSendContextParams, "payloads"> & {
     plan: readonly OutboundPayloadPlan[];
   },
-  sessionGeneration?: SessionDeliveryGeneration,
+  sessionGeneration?: ChatRef,
 ): Promise<DurableMessageBatchSendResult> {
   const { plan, ...params } = input;
   return await sendMessageBatch(

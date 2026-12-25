@@ -18,7 +18,7 @@ import {
   resolveMcpLoopbackScopedTools,
 } from "../../gateway/mcp-http.runtime.js";
 import type {
-  CliBackendExecuteContext,
+  CliBackendExecuteContextV2,
   CliBackendPlugin,
 } from "../../plugins/cli-backend.types.js";
 import { readTranscriptMessages } from "../../sessions/user-turn-transcript.test-support.js";
@@ -28,7 +28,6 @@ import {
   createCliRunnerPrepareFixture,
   createTestCliSessionBinding,
   createTestMcpLoopbackClientGrant,
-  createTestMcpLoopbackServerConfig,
   createWeatherSkillFixture,
 } from "../cli-runner.test-helpers.js";
 import { resolveClaudeCliProjectDirForWorkspace } from "../command/claude-cli-project-dir.js";
@@ -47,8 +46,14 @@ const nativeSessionId = "f1a63c45-3c40-4395-b97a-e1e43997c587";
 let fixture: ReturnType<typeof createCliRunnerPrepareFixture>;
 const sent: Array<
   Pick<
-    CliBackendExecuteContext,
-    "args" | "sessionId" | "useResume" | "systemPrompt" | "prompt" | "toolAvailability"
+    CliBackendExecuteContextV2,
+    | "args"
+    | "sessionId"
+    | "useResume"
+    | "systemPrompt"
+    | "prompt"
+    | "promptContext"
+    | "toolAvailability"
   >
 > = [];
 
@@ -65,18 +70,18 @@ function installBackend(args?: string[]) {
           command: process.execPath,
           ...(args ? { args, resumeArgs: [...args, "--resume", "{sessionId}"] } : {}),
         },
-        // Replace only final provider I/O; config, storage, preparation and
-        // session-reusing execution are exercised through their production paths.
         runtimeArtifact: undefined,
+        validateExecution: undefined,
         prepareExecution: async (context) => ({
           ...(await backend.prepareExecution?.(context)),
-          async *execute(input: CliBackendExecuteContext) {
+          async *executeV2(input: CliBackendExecuteContextV2) {
             sent.push({
               args: [...input.args],
               sessionId: input.sessionId,
               useResume: input.useResume,
               systemPrompt: input.systemPrompt,
               prompt: input.prompt,
+              promptContext: input.promptContext,
               toolAvailability: input.toolAvailability,
             });
             yield {
@@ -101,12 +106,11 @@ beforeEach(() => {
     getActiveMcpLoopbackRuntime: () => ({
       port: 31783,
       ownerToken: "fixture-owner",
-      nonOwnerToken: "fixture-reader",
     }),
-    createMcpLoopbackServerConfig: createTestMcpLoopbackServerConfig,
     mintMcpLoopbackClientGrant: createTestMcpLoopbackClientGrant,
     bindMcpLoopbackClientGrantAdmission: () => true,
     revokeMcpLoopbackClientGrant: () => true,
+    revokeMintedMcpLoopbackClientGrant: () => true,
     resolveMcpLoopbackPolicyTools,
     resolveMcpLoopbackScopedTools,
     resolveOpenClawReferencePaths: async () => ({ docsPath: null, sourcePath: null }),
@@ -128,7 +132,7 @@ afterEach(async () => {
   vi.unstubAllEnvs();
 });
 
-it("keeps a stored Claude conversation across the upgrade while excluding native customization", async () => {
+async function assertStoredConversationSurvivesUpgrade(toolSearch: boolean | undefined) {
   const { dir, sessionTarget } = fixture.session;
   vi.stubEnv("HOME", dir);
   const nativeSettingsPath = path.join(dir, ".claude", "settings.json");
@@ -204,9 +208,6 @@ it("keeps a stored Claude conversation across the upgrade while excluding native
     },
   });
 
-  // This is a stored v2026.10.3-format binding, not a migration. Its digest is
-  // the stable loopback config hash: port-canonicalized, including Claude's
-  // managed timeout, with no MCP topology change between the two code versions.
   replaceSessionEntrySync(sessionTarget, {
     sessionId: sessionTarget.sessionId,
     updatedAt: 2,
@@ -245,7 +246,7 @@ it("keeps a stored Claude conversation across the upgrade while excluding native
     },
     session: { store: sessionTarget.storePath },
     plugins: { enabled: false },
-    tools: { allow: ["read"] },
+    tools: { allow: ["read"], ...(toolSearch === undefined ? {} : { toolSearch }) },
   } satisfies OpenClawConfig);
   fs.writeFileSync(configPath, storedConfig);
   const io = createConfigIO({
@@ -280,6 +281,7 @@ it("keeps a stored Claude conversation across the upgrade while excluding native
   const prepareTurn = (
     completion: boolean,
     cliSessionBinding: ReturnType<typeof getCliSessionBinding>,
+    changedPrompt = false,
   ) => {
     const sessionEntry = loadSessionEntry(sessionTarget);
     expect(sessionEntry).toMatchObject({
@@ -298,6 +300,12 @@ it("keeps a stored Claude conversation across the upgrade while excluding native
       prompt: completion ? "The child completed." : "What did I ask you to remember?",
       skillsSnapshot: skills.snapshot,
       sourceReplyDeliveryMode: "automatic",
+      ...(changedPrompt
+        ? {
+            extraSystemPrompt: "Updated instructions.",
+            extraSystemPromptStatic: "Updated instructions.",
+          }
+        : {}),
       ...(completion
         ? {
             trustedInternalHandoff: {
@@ -319,8 +327,6 @@ it("keeps a stored Claude conversation across the upgrade while excluding native
     });
   };
 
-  // The stored binding predates the mediated catalog, so the first turn starts
-  // one fresh native session; Claude cannot refresh a resumed tool catalog.
   const upgraded = await prepareTurn(
     false,
     getCliSessionBinding(loadSessionEntry(sessionTarget), "claude-cli"),
@@ -336,7 +342,6 @@ it("keeps a stored Claude conversation across the upgrade while excluding native
   } finally {
     await upgraded.preparedBackend.cleanup?.();
   }
-  // A verified completion then resumes that session with the same catalog.
   const completion = await prepareTurn(true, upgradedBinding);
   try {
     expect(completion.reusableCliSession).toEqual({ mode: "reuse", sessionId: nativeSessionId });
@@ -346,13 +351,22 @@ it("keeps a stored Claude conversation across the upgrade while excluding native
     await completion.preparedBackend.cleanup?.();
   }
 
-  expect(sent).toHaveLength(2);
+  config.tools = { ...config.tools, toolSearch: true };
+  const drifted = await prepareTurn(false, upgradedBinding, true);
+  try {
+    expect(drifted.reusableCliSession).toMatchObject({ mode: "reuse-with-drift" });
+    await executePreparedCliRun(drifted, nativeSessionId);
+  } finally {
+    await drifted.preparedBackend.cleanup?.();
+  }
+
+  expect(sent).toHaveLength(3);
   expect(sent[0]?.useResume).toBe(false);
   expect(sent[0]?.args).not.toContain("--resume");
   expect(sent[1]?.sessionId).toBe(nativeSessionId);
   expect(sent[1]?.useResume).toBe(true);
   expect(sent[1]?.args).toEqual(expect.arrayContaining(["--resume", nativeSessionId]));
-  for (const turn of sent) {
+  for (const [index, turn] of sent.entries()) {
     expect(turn.args).toEqual(
       expect.arrayContaining(["--strict-mcp-config", "--disable-slash-commands"]),
     );
@@ -364,16 +378,26 @@ it("keeps a stored Claude conversation across the upgrade while excluding native
     expect(turn.args).not.toContain(nativeSettingsPath);
     expect(turn.args).not.toContain("--plugin-dir");
     expect(turn.args).not.toContain("--no-session-persistence");
-    expect(turn.toolAvailability).toEqual({ native: [], openClaw: ["read"] });
+    expect(turn.toolAvailability).toEqual({
+      native: [],
+      openClaw: ["read"],
+      ...(toolSearch === false && index < 2 ? {} : { discovery: ["ToolSearch"] }),
+    });
     expect(turn.systemPrompt).toContain("OPENCLAW_CONTEXT_SURVIVES_UPGRADE");
     expect(turn.systemPrompt).toContain("weather");
     expect(turn.systemPrompt).not.toContain("NATIVE_CUSTOMIZATION_MUST_NOT_BE_INJECTED");
     expect(turn.prompt).not.toContain("OpenClaw resumed this CLI session");
   }
   expect(nativeSkillsPlugin).not.toHaveBeenCalled();
-  // A fresh session learns the chat has history without taking another account's text.
-  expect(sent[0]?.prompt).toContain("2 earlier messages in this chat");
-  expect(sent[0]?.prompt.endsWith("What did I ask you to remember?")).toBe(true);
+  expect(sent[0]?.prompt).toContain("<conversation_history>");
+  expect(sent[0]?.prompt).toContain("User: Remember UPGRADE-HISTORY-42.");
+  expect(sent[0]?.prompt).toContain(
+    "<next_user_message>\nWhat did I ask you to remember?\n</next_user_message>",
+  );
+  expect(sent[2]?.promptContext?.prependContext).toContain(
+    "OpenClaw resumed this CLI session after prompt content changed.",
+  );
+  expect(sent[2]?.prompt).toBe("What did I ask you to remember?");
   expect(sent[1]?.prompt).toContain(`[Inter-session message] sourceSession=${childSessionKey}`);
   expect(sent[1]?.prompt.endsWith("The child completed.")).toBe(true);
   expect(sent[1]?.systemPrompt).toBe(sent[0]?.systemPrompt);
@@ -381,4 +405,9 @@ it("keeps a stored Claude conversation across the upgrade while excluding native
   expect(fs.readFileSync(nativeTranscriptPath, "utf8")).toBe(nativeTranscript);
   expect(fs.readFileSync(configPath, "utf8")).toBe(storedConfig);
   expect(fs.readFileSync(nativeSettingsPath, "utf8")).toBe(nativeSettings);
-});
+}
+
+it.each([undefined, false])(
+  "keeps a stored Claude conversation across the upgrade while excluding native customization (toolSearch=%s)",
+  assertStoredConversationSurvivesUpgrade,
+);

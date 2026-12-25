@@ -1,5 +1,8 @@
 import { setImmediate } from "node:timers/promises";
-import { AgentHarnessPreflightError } from "openclaw/plugin-sdk/agent-harness-runtime";
+import {
+  AgentHarnessPreflightError,
+  embeddedAgentLog,
+} from "openclaw/plugin-sdk/agent-harness-runtime";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   closeCodexStartupClientBestEffort,
@@ -19,8 +22,8 @@ import { getCodexAppServerTurnRouter } from "./turn-router.js";
 
 type Harness = ReturnType<typeof createClientHarness>;
 const harnesses: Harness[] = [];
-function trackedHarness() {
-  const harness = createClientHarness();
+function trackedHarness(options: Parameters<typeof createClientHarness>[0] = {}) {
+  const harness = createClientHarness(options);
   harnesses.push(harness);
   return harness;
 }
@@ -141,6 +144,41 @@ it("reports a terminal that remains running after termination", async () => {
   await expect(terminateCodexBackgroundTerminals({ request } as never, "thread-1")).rejects.toThrow(
     "Codex background-terminal cleanup failed",
   );
+});
+
+it("rechecks cleanup authority before terminating each inventoried process", async () => {
+  let current = true;
+  const revoked = new Error("Native child authority was revoked");
+  const harness = trackedHarness({
+    onWrite(line, send) {
+      const request = JSON.parse(line) as { id: number; method: string };
+      if (request.method === "thread/backgroundTerminals/list") {
+        send({ id: request.id, result: { data: [{ processId: "10" }, { processId: "20" }] } });
+      } else {
+        current = false;
+        send({ id: request.id, result: { terminated: true } });
+      }
+    },
+  });
+  await expect(
+    terminateCodexBackgroundTerminals(harness.client, "thread-1", false, undefined, () => {
+      if (!current) {
+        throw revoked;
+      }
+    }),
+  ).rejects.toMatchObject({
+    cause: expect.objectContaining({ cause: revoked }),
+  });
+  expect(harness.writes.map((line) => JSON.parse(line))).toEqual([
+    expect.objectContaining({
+      method: "thread/backgroundTerminals/list",
+      params: { threadId: "thread-1" },
+    }),
+    expect.objectContaining({
+      method: "thread/backgroundTerminals/terminate",
+      params: { threadId: "thread-1", processId: "10" },
+    }),
+  ]);
 });
 
 it("keeps strict startup retirement failures visible to lifecycle owners", async () => {
@@ -274,6 +312,68 @@ it("keeps the interrupt deadline bounded when the wall clock rewinds", async () 
   await expect(completion).resolves.toBe(false);
   expect(rpcRejected).toHaveBeenCalledOnce();
 });
+
+it.each([
+  {
+    fault: "missing completion",
+    stage: "terminal-notification",
+    reason: "not-observed",
+    request: "acknowledged",
+  },
+  {
+    fault: "process loss",
+    stage: "interrupt-request",
+    reason: "client-closed",
+    request: "unconfirmed",
+  },
+  {
+    fault: "already closed",
+    stage: "interrupt-request",
+    reason: "client-closed",
+    request: "not-sent",
+  },
+  {
+    fault: "stale authority",
+    stage: "interrupt-request",
+    reason: "request-failed",
+    request: "not-sent",
+  },
+] as const)(
+  "reports $fault without disclosing request or error contents",
+  async ({ fault, stage, reason, request }) => {
+    vi.useFakeTimers();
+    const debug = vi.spyOn(embeddedAgentLog, "debug").mockImplementation(() => {});
+    const harness = trackedHarness();
+    if (fault === "already closed") {
+      harness.client.close();
+    }
+    const completion = interrupt(harness, 100, {
+      ...(fault === "already closed" ? { turnId: "" } : {}),
+      assertCurrent: () => {
+        if (fault === "stale authority") {
+          throw new Error("private authority detail");
+        }
+      },
+    });
+    if (fault === "missing completion") {
+      harness.send({ id: lastRequest(harness).id, result: {} });
+      sendTurn(harness, "completed", "sibling-turn", "sibling-thread");
+      await vi.advanceTimersByTimeAsync(100);
+    } else if (fault === "process loss") {
+      harness.process.emit("exit", 1, null);
+    }
+    await expect(completion).resolves.toBe(false);
+    expect(harness.writes).toHaveLength(request === "not-sent" ? 0 : 1);
+    expect(debug).toHaveBeenCalledExactlyOnceWith(
+      "codex app-server turn interruption unconfirmed",
+      {
+        stage,
+        reason,
+        request,
+      },
+    );
+  },
+);
 
 it("does not act on queued activation after its physical client closes", async () => {
   const harness = trackedHarness();

@@ -85,9 +85,6 @@ function createOllamaWebSearchCredentialError(ref: { source: string; id: string 
   );
 }
 
-// Delegate configured-key resolution (literal value or env-backed SecretRef) to the shared
-// web-search resolver, then apply Ollama's marker filter so persisted non-secret placeholders
-// (e.g. the OAuth/signin marker) fall through to the ambient OLLAMA_API_KEY instead of being sent.
 function resolveConfiguredOllamaWebSearchApiKey(config?: OpenClawConfig): string | undefined {
   const credentialValue = config?.models?.providers?.ollama?.apiKey;
   const credentialRef = coerceSecretRef(credentialValue);
@@ -98,8 +95,6 @@ function resolveConfiguredOllamaWebSearchApiKey(config?: OpenClawConfig): string
       envVars: [],
     }),
   );
-  // An explicit ref selects one credential. Do not reinterpret an unavailable ref as no config,
-  // which would permit an unrelated ambient key and potentially route the query to Ollama Cloud.
   if (credentialRef && !resolvedValue) {
     throw createOllamaWebSearchCredentialError(credentialRef);
   }
@@ -160,9 +155,12 @@ async function warnOllamaWebSearchPrereqs(params: {
     return params.config;
   }
 
-  const { checkOllamaCloudAuth } = await import("./setup.runtime.js");
+  const { checkOllamaCloudAuth, OLLAMA_CLOUD_AUTH_UNAVAILABLE } =
+    await import("./setup.runtime.js");
   const auth = await checkOllamaCloudAuth(baseUrl);
-  if (!auth.signedIn) {
+  if (auth.status === "unavailable") {
+    await params.prompter.note(OLLAMA_CLOUD_AUTH_UNAVAILABLE, "Ollama Web Search");
+  } else if (auth.status === "signed-out") {
     await params.prompter.note(
       `Ollama Web Search requires \`ollama signin\`.\n${auth.signinUrl ?? "Run `ollama signin`."}`,
       "Ollama Web Search",
@@ -194,9 +192,6 @@ export function createOllamaWebSearchProvider(): Pick<
         const signal = context?.signal;
         const baseUrl = resolveOllamaWebSearchBaseUrl(config);
         const configuredApiKey = resolveConfiguredOllamaWebSearchApiKey(config);
-        // Resolve the ambient cloud key independently of the configured selected-host key so a mixed
-        // setup still reaches the Ollama Cloud fallback with OLLAMA_API_KEY after the selected-host
-        // attempts fail. Gating this on configuredApiKey would drop that final authenticated attempt.
         const envApiKey = resolveEnvOllamaWebSearchApiKey();
         const count = resolveSearchCount(
           requestedCount ?? searchConfig?.maxResults,
@@ -245,7 +240,6 @@ export function createOllamaWebSearchProvider(): Pick<
               headers,
               body,
             },
-            // Guard-owned timeoutMs also bounds DNS/proxy preflight; init.signal does not.
             timeoutMs,
             ...(signal ? { signal } : {}),
             policy: buildOllamaBaseUrlSsrFPolicy(attempt.baseUrl),
@@ -287,9 +281,6 @@ export function createOllamaWebSearchProvider(): Pick<
             signal?.throwIfAborted();
             break;
           } finally {
-            // The 401/403 branches throw before the stream is touched, leaving release
-            // to force-close the active dispatcher. Start cancellation first; awaiting
-            // it can deadlock when capture tees the stream.
             if (!response.bodyUsed) {
               void response.body?.cancel().catch(() => undefined);
             }

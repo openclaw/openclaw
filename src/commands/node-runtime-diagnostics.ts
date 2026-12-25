@@ -1,9 +1,10 @@
-/** Read-only Node findings shared by Doctor and status commands. */
 import { nodeRuntimeFailure } from "../../node-sqlite.mjs";
 import {
+  formatNodeSecurityWarning,
   formatUnsupportedNodeVersionMessage,
   SUPPORTED_NODE_VERSIONS,
 } from "../../node-version.mjs";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import { isDefaultInstallIdentity } from "../config/paths.js";
 import { isNodeRuntime } from "../daemon/runtime-binary.js";
 import { resolveNodeRuntimeInfo } from "../daemon/runtime-paths.js";
@@ -16,7 +17,6 @@ import { detectRuntime } from "../infra/runtime-guard.js";
 
 const CHECK_ID = "core/doctor/node-runtime";
 
-/** Inspect the CLI and recorded service without starting or repairing the service. */
 export async function collectNodeRuntimeFindings(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<HealthFinding[]> {
@@ -24,20 +24,23 @@ export async function collectNodeRuntimeFindings(
   const cliRuntime = await detectRuntime();
   if (cliRuntime.kind === "node" && cliRuntime.sqliteProbe) {
     const failure = nodeRuntimeFailure(cliRuntime.version, cliRuntime.sqliteProbe);
-    if (failure) {
+    const securityWarning = failure ? null : formatNodeSecurityWarning(cliRuntime.version);
+    if (failure || securityWarning) {
       const installOwner = await readInstallOwner(
         await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url, argv1: process.argv[1] }),
       );
       findings.push({
         checkId: CHECK_ID,
-        severity: "error",
+        severity: failure ? "error" : "warning",
         source: "cli",
-        message: failure,
-        requirement: SUPPORTED_NODE_VERSIONS,
+        message: failure ?? `SECURITY WARNING: ${securityWarning}`,
+        requirement: failure ? SUPPORTED_NODE_VERSIONS : "recommended Node security patches",
         target: cliRuntime.execPath ?? undefined,
         fixHint: installOwner
           ? formatInstallOwnerMessage(installOwner)
-          : formatUnsupportedNodeVersionMessage(cliRuntime.version),
+          : failure
+            ? formatUnsupportedNodeVersionMessage(cliRuntime.version)
+            : "Upgrade the Node.js runtime to the recommended security patch level. Compatible older Node remains usable.",
       });
     }
   }
@@ -52,7 +55,9 @@ export async function collectNodeRuntimeFindings(
       if (runtime.status === "probe-failed") {
         throw runtime.error;
       }
-      if (runtime.status === "unsupported") {
+      const securityWarning =
+        runtime.status === "supported" ? formatNodeSecurityWarning(runtime.version) : null;
+      if (runtime.status === "unsupported" || securityWarning) {
         const layout = await summarizeGatewayServiceLayout(command);
         const owner = await readInstallOwner(
           layout?.packageRootReal ?? layout?.packageRoot ?? null,
@@ -61,15 +66,26 @@ export async function collectNodeRuntimeFindings(
           checkId: CHECK_ID,
           severity: "warning",
           source: "gateway-service",
-          message: `Gateway service Node ${runtime.version ?? "unknown"} is unsupported. Required: ${SUPPORTED_NODE_VERSIONS}.`,
-          requirement: SUPPORTED_NODE_VERSIONS,
+          message: securityWarning
+            ? `SECURITY WARNING: Recorded Gateway service runtime: ${securityWarning}`
+            : `Gateway service Node ${runtime.version ?? "unknown"} is unsupported. Required: ${SUPPORTED_NODE_VERSIONS}.`,
+          requirement: securityWarning
+            ? "recommended Node security patches"
+            : SUPPORTED_NODE_VERSIONS,
           fixHint: owner
             ? formatInstallOwnerMessage(owner)
-            : [
-                ...(runtime.capabilityError ? [runtime.capabilityError] : []),
-                formatUnsupportedNodeVersionMessage(runtime.version),
-                "After switching Node, refresh a managed Gateway with `openclaw gateway install --force`; for an externally managed service, have its deployment owner update the launcher.",
-              ].join("\n"),
+            : securityWarning
+              ? [
+                  "If you set the Gateway port with `--port` at install time, include `--port <existing-port>` in either command below to keep that port. Reinstalling can start a stopped or unloaded service and restore automatic startup at login or boot, even if you disabled it. Use either command only if you want the managed Gateway running now and starting automatically.",
+                  `If you pinned the managed Gateway runtime, update the pin to the upgraded Node with \`${formatRecoveryCommand('openclaw gateway install --runtime-path "<absolute-path-to-node>"', env)}\`.`,
+                  `If the runtime is unpinned, run \`${formatRecoveryCommand("openclaw gateway install --runtime node", env)}\` to select Node again and restart the service. If Doctor still reports the old version, use the pin command above.`,
+                  "For an externally managed service, have its deployment owner update the launcher. Compatible older Node remains usable.",
+                ].join("\n")
+              : [
+                  ...(runtime.capabilityError ? [runtime.capabilityError] : []),
+                  formatUnsupportedNodeVersionMessage(runtime.version),
+                  "After switching Node, refresh a managed Gateway with `openclaw gateway install --force`; for an externally managed service, have its deployment owner update the launcher.",
+                ].join("\n"),
         });
       }
     }

@@ -4,7 +4,6 @@ import type {
   OpenClawPluginToolContext,
 } from "openclaw/plugin-sdk/core";
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
-// Whatsapp tests cover agent tools login plugin behavior.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { startWebLoginWithQr, waitForWebLogin } from "../login-qr-api.js";
 import { registerWhatsAppLoginTool } from "./agent-tools-login.js";
@@ -52,12 +51,38 @@ describe("createWhatsAppLoginTool", () => {
     vi.clearAllMocks();
   });
 
-  it.each([false, undefined])("hides the login tool when owner status is %s", (senderIsOwner) => {
-    expect(resolveRegisteredLoginTool({ senderIsOwner })).toBeNull();
-  });
+  it.each([false, undefined])(
+    "lists the same login tool when owner status is %s but refuses every action",
+    async (senderIsOwner) => {
+      const owner = createOwnerLoginTool();
+      const tool = resolveRegisteredLoginTool({ senderIsOwner });
+      if (!tool) {
+        throw new Error("expected WhatsApp login tool for non-owner sender");
+      }
+      expect(tool.name).toBe(owner.name);
+      expect(tool.description).toBe(owner.description);
+      expect(tool.parameters).toBe(owner.parameters);
+
+      for (const action of ["start", "wait"]) {
+        await expect(
+          tool.execute(`tool-call-${action}`, { action }, new AbortController().signal),
+        ).rejects.toMatchObject({
+          name: "ToolAuthorizationError",
+          status: 403,
+          message:
+            "OpenClaw didn’t run WhatsApp login. This turn doesn’t have Gateway owner authority. Ask the Gateway owner to run it. Do not retry whatsapp_login.",
+        });
+      }
+      expect(startWebLoginWithQrMock).not.toHaveBeenCalled();
+      expect(waitForWebLoginMock).not.toHaveBeenCalled();
+    },
+  );
 
   it("rejects credential persistence after the owning tool execution closes", async () => {
     const tool = createOwnerLoginTool();
+    const next = createOwnerLoginTool();
+    expect(next.parameters).toBe(tool.parameters);
+    expect(next.execute).not.toBe(tool.execute);
     const controller = new AbortController();
     let beforeCredentialPersistence: (() => Promise<void>) | undefined;
     startWebLoginWithQrMock.mockImplementationOnce(async (options) => {
@@ -71,9 +96,9 @@ describe("createWhatsAppLoginTool", () => {
 
     await expect(
       tool.execute("tool-call-retained", { action: "start" }, controller.signal),
-    ).rejects.toThrow("WhatsApp login authority is no longer active");
+    ).rejects.toThrow("WhatsApp login was stopped. Start a new login to retry.");
     await expect(beforeCredentialPersistence?.()).rejects.toThrow(
-      "WhatsApp login authority is no longer active",
+      "WhatsApp login was stopped. Start a new login to retry.",
     );
     expect(startWebLoginWithQrMock).toHaveBeenCalledOnce();
   });
@@ -107,8 +132,6 @@ describe("createWhatsAppLoginTool", () => {
       .properties.currentQrDataUrl?.pattern;
 
     expect(pattern).toBe("^data:image/png;base64,.+$");
-    expect(pattern?.startsWith("^")).toBe(true);
-    expect(pattern?.endsWith("$")).toBe(true);
 
     const expression = new RegExp(pattern ?? "");
     expect(expression.test("data:image/png;base64,YQ==")).toBe(true);
@@ -160,6 +183,7 @@ describe("createWhatsAppLoginTool", () => {
   it.each([
     { label: "explicit start", args: { action: "start" } },
     { label: "omitted action", args: {} },
+    { label: "string force flag", args: { action: "start", force: "true" } },
   ])("passes string timeoutMs through to $label", async ({ args }) => {
     startWebLoginWithQrMock.mockResolvedValueOnce({
       connected: false,

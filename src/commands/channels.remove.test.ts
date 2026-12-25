@@ -1,4 +1,3 @@
-// Channels remove tests cover config mutation, plugin catalog repair hints, and account removal behavior.
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChannelPluginCatalogEntry } from "../channels/plugins/catalog.js";
 import {
@@ -11,6 +10,7 @@ import { createScopedChannelConfigAdapter } from "../plugin-sdk/channel-config-h
 import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
+import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
 import {
   ensureChannelSetupPluginInstalled,
@@ -73,11 +73,21 @@ vi.mock("../gateway/call.js", () => ({
 }));
 
 const prompterMocks = vi.hoisted(() => ({
+  intro: vi.fn(),
+  select: vi.fn(),
+  outro: vi.fn(),
   confirm: vi.fn(async () => true),
 }));
 
 vi.mock("../wizard/clack-prompter.js", () => ({
   createClackPrompter: () => prompterMocks,
+}));
+
+const terminalMocks = vi.hoisted(() => ({ isTerminalInteractive: vi.fn(() => true) }));
+
+vi.mock("../cli/terminal-interactivity.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../cli/terminal-interactivity.js")>()),
+  isTerminalInteractive: terminalMocks.isTerminalInteractive,
 }));
 
 const runtime = createTestRuntime();
@@ -137,10 +147,42 @@ describe("channelsRemoveCommand", () => {
     );
     registryRefreshMocks.refreshPluginRegistryAfterConfigMutation.mockClear();
     gatewayMocks.callGateway.mockClear();
+    prompterMocks.select.mockReset();
+    prompterMocks.outro.mockClear();
     prompterMocks.confirm.mockClear();
+    terminalMocks.isTerminalInteractive.mockReset().mockReturnValue(true);
     gatewayMocks.callGateway.mockResolvedValue({ stopped: true });
     setActivePluginRegistry(createTestRegistry());
   });
+
+  it.each([false, true])(
+    "skips empty removal pickers (channel present: %s)",
+    async (hasChannel) => {
+      configMocks.readConfigFileSnapshot.mockResolvedValue(createTestConfigSnapshot({}));
+      if (hasChannel) {
+        const plugin = createExternalChatDeletePlugin();
+        plugin.config.listAccountIds = () => [];
+        setActivePluginRegistry(
+          createTestRegistry([{ pluginId: plugin.id, plugin, source: "test" }]),
+        );
+        prompterMocks.select.mockResolvedValueOnce(plugin.id);
+      }
+
+      vi.stubEnv("OPENCLAW_PROFILE", "default");
+      await channelsRemoveCommand({}, runtime, { hasFlags: false });
+
+      expect(prompterMocks.select).toHaveBeenCalledTimes(hasChannel ? 1 : 0);
+      expect(prompterMocks.outro).toHaveBeenCalledWith(
+        expect.stringContaining(hasChannel ? "No accounts available" : "No channels available"),
+      );
+      expect(prompterMocks.outro).toHaveBeenCalledWith(
+        expect.stringContaining("openclaw --profile default channels list"),
+      );
+      expect(prompterMocks.confirm).not.toHaveBeenCalled();
+      expect(gatewayMocks.callGateway).not.toHaveBeenCalled();
+      expect(configMocks.writeConfigFile).not.toHaveBeenCalled();
+    },
+  );
 
   it("asks users to add an external channel plugin before removing its account", async () => {
     configMocks.readConfigFileSnapshot.mockResolvedValue(
@@ -218,37 +260,30 @@ describe("channelsRemoveCommand", () => {
     expect(offsetMocks.deleteTelegramUpdateOffset).toHaveBeenCalledWith({ accountId: "default" });
   });
 
+  it("rejects an unknown channel before asking for confirmation", async () => {
+    await channelsRemoveCommand({ channel: "nope" }, runtime, { hasFlags: true });
+    expect(prompterMocks.confirm).not.toHaveBeenCalled();
+    expectNoRemoval('Unknown channel "nope"');
+  });
+
   it("keeps omitted removal on literal default when the plugin selects another default", async () => {
     const plugin = createExternalChatDeletePlugin();
     const defaultAccountId = vi.fn(() => "work");
     plugin.config.defaultAccountId = defaultAccountId;
     mockInstalledPlugin(plugin);
+    terminalMocks.isTerminalInteractive.mockReturnValue(false);
 
     await channelsRemoveCommand({ channel: "external-chat", delete: true }, runtime, {
       hasFlags: true,
     });
 
+    expect(prompterMocks.confirm).not.toHaveBeenCalled();
     expect(plugin.config.deleteAccount).toHaveBeenCalledWith(
       expect.objectContaining({ accountId: "default" }),
     );
     expect(defaultAccountId).not.toHaveBeenCalled();
     expect(firstWrittenChannelsConfig()?.channels?.["external-chat"]).toBeUndefined();
     expect(runtime.log).toHaveBeenCalledWith('Deleted external-chat account "default".');
-  });
-
-  it("rejects a blank --account before deleting or writing config", async () => {
-    const scopedPlugin = createExternalChatDeletePlugin();
-    mockInstalledPlugin(scopedPlugin);
-
-    await expect(
-      channelsRemoveCommand({ channel: "external-chat", account: "   ", delete: true }, runtime, {
-        hasFlags: true,
-      }),
-    ).rejects.toThrow("--account must not be blank");
-
-    expect(scopedPlugin.config.deleteAccount).not.toHaveBeenCalled();
-    expect(configMocks.writeConfigFile).not.toHaveBeenCalled();
-    expect(runtime.log).not.toHaveBeenCalled();
   });
 
   function installWorkAccountChannel() {
@@ -262,9 +297,6 @@ describe("channelsRemoveCommand", () => {
         },
       }),
     );
-    catalogMocks.listChannelPluginCatalogEntries.mockReturnValue([
-      createExternalChatCatalogEntry(),
-    ]);
     const sectionKey = "external-chat";
     const scopedPlugin: ChannelPlugin = {
       ...createExternalChatDeletePlugin(),
@@ -285,15 +317,7 @@ describe("channelsRemoveCommand", () => {
         ),
       },
     };
-    vi.mocked(loadChannelSetupPluginRegistrySnapshotForChannel).mockResolvedValue(
-      createTestRegistry([
-        {
-          pluginId: "@vendor/external-chat-plugin",
-          plugin: scopedPlugin,
-          source: "test",
-        },
-      ]),
-    );
+    mockInstalledPlugin(scopedPlugin);
     return scopedPlugin;
   }
 
@@ -334,6 +358,45 @@ describe("channelsRemoveCommand", () => {
     const onAccountConfigChanged = vi.fn();
     plugin.lifecycle = { onAccountConfigChanged };
 
+    vi.stubEnv("OPENCLAW_PROFILE", "default");
+    terminalMocks.isTerminalInteractive.mockReturnValue(false);
+    prompterMocks.intro.mockClear();
+    await channelsRemoveCommand({ agent: "main" }, runtime, { hasFlags: false });
+    expect(prompterMocks.intro).not.toHaveBeenCalled();
+    expect(prompterMocks.select).not.toHaveBeenCalled();
+    expect(gatewayMocks.callGateway).not.toHaveBeenCalled();
+    expect(configMocks.writeConfigFile).not.toHaveBeenCalled();
+    expect(runtime.exit).toHaveBeenCalledWith(1);
+    const wizardRefusal = runtime.error.mock.calls[0]?.[0];
+    expect(wizardRefusal).toContain("requires a TTY");
+    expect(wizardRefusal).toContain("openclaw --profile default channels list");
+    expect(wizardRefusal).toContain(
+      "openclaw --profile default channels remove --agent main --channel <id> --account <id>",
+    );
+    expect(wizardRefusal).toContain("interactive terminal");
+    expect(wizardRefusal).toContain("--delete");
+
+    runtime.error.mockClear();
+    runtime.exit.mockClear();
+    await channelsRemoveCommand({ channel: "external-chat", agent: "main" }, runtime, {
+      hasFlags: true,
+    });
+    expect(prompterMocks.confirm).not.toHaveBeenCalled();
+    expect(plugin.config.setAccountEnabled).not.toHaveBeenCalled();
+    expect(configMocks.writeConfigFile).not.toHaveBeenCalled();
+    expect(runtime.exit).toHaveBeenCalledWith(1);
+    const refusal = runtime.error.mock.calls[0]?.[0];
+    expect(refusal).toContain("needs a TTY to confirm");
+    expect(refusal).toContain(
+      "openclaw --profile default channels remove --agent main --channel external-chat --account default",
+    );
+    expect(refusal).toContain("interactive terminal");
+    expect(refusal).toContain("--delete");
+    expect(refusal).not.toContain("config set channels.");
+
+    terminalMocks.isTerminalInteractive.mockReturnValue(true);
+    runtime.error.mockClear();
+    runtime.exit.mockClear();
     await channelsRemoveCommand({ channel: "external-chat" }, runtime, { hasFlags: true });
 
     expect(firstWrittenChannelsConfig()?.channels?.["external-chat"]).toEqual({
@@ -358,6 +421,142 @@ describe("channelsRemoveCommand", () => {
     });
     expect(runtime.log).toHaveBeenCalledWith('Disabled external-chat account "default".');
     expect(runtime.error).not.toHaveBeenCalled();
+  });
+
+  it("points a no-agent non-TTY retry at an explicit agent when the profile requires one", async () => {
+    configMocks.readConfigFileSnapshot.mockResolvedValue(
+      createTestConfigSnapshot({
+        agents: {
+          ownership: "explicit",
+          entries: { ops: {}, research: {} },
+        },
+        channels: { telegram: { botToken: "123:abc", enabled: true } },
+      }),
+    );
+
+    vi.stubEnv("OPENCLAW_PROFILE", "default");
+    terminalMocks.isTerminalInteractive.mockReturnValue(false);
+    prompterMocks.intro.mockClear();
+    await channelsRemoveCommand({}, runtime, { hasFlags: false });
+
+    expect(prompterMocks.intro).not.toHaveBeenCalled();
+    expect(runtime.exit).toHaveBeenCalledWith(1);
+    const wizardRefusal = runtime.error.mock.calls[0]?.[0];
+    expect(wizardRefusal).toContain("requires a TTY");
+    expect(wizardRefusal).toContain(
+      "openclaw --profile default channels remove --agent <id> --channel <id> --account <id>",
+    );
+    expect(wizardRefusal).toContain("openclaw --profile default agents list");
+    expect(wizardRefusal).toContain("several explicit agents and no system agent");
+    expect(wizardRefusal).toContain("installed only in another agent's workspace");
+
+    runtime.error.mockClear();
+    runtime.exit.mockClear();
+    await channelsRemoveCommand({ agent: "ops" }, runtime, { hasFlags: false });
+    const agentRefusal = runtime.error.mock.calls[0]?.[0];
+    expect(agentRefusal).toContain(
+      "openclaw --profile default channels remove --agent ops --channel <id> --account <id>",
+    );
+    expect(agentRefusal).not.toContain("--agent <id>");
+    expect(agentRefusal).not.toContain("several explicit agents and no system agent");
+    expect(agentRefusal).toContain("installed only in another agent's workspace");
+
+    runtime.error.mockClear();
+    runtime.exit.mockClear();
+    await channelsRemoveCommand({ agent: "" }, runtime, { hasFlags: false });
+    const blankRefusal = runtime.error.mock.calls[0]?.[0];
+    expect(blankRefusal).toContain("channels remove --agent <id> --channel <id> --account <id>");
+    expect(blankRefusal).toContain("openclaw --profile default agents list");
+
+    runtime.error.mockClear();
+    runtime.exit.mockClear();
+    await channelsRemoveCommand({ agent: "oops" }, runtime, { hasFlags: false });
+    const unknownRefusal = runtime.error.mock.calls[0]?.[0];
+    expect(unknownRefusal).toContain("channels remove --agent <id> --channel <id> --account <id>");
+    expect(unknownRefusal).toContain("openclaw --profile default agents list");
+    expect(unknownRefusal).not.toContain("--agent oops");
+
+    runtime.error.mockClear();
+    runtime.exit.mockClear();
+    await channelsRemoveCommand({ agent: "oops\nEVIL" }, runtime, { hasFlags: false });
+    const controlRefusal = runtime.error.mock.calls[0]?.[0];
+    expect(controlRefusal).toContain('"oops\\nEVIL" is not a configured agent');
+    expect(controlRefusal).not.toContain("\n");
+  });
+
+  it("does not fall back to `main` for an unrepresentable --agent when main is in the roster", async () => {
+    configMocks.readConfigFileSnapshot.mockResolvedValue(
+      createTestConfigSnapshot({
+        agents: {
+          ownership: "explicit",
+          entries: { main: {}, ops: {} },
+        },
+        channels: { telegram: { botToken: "123:abc", enabled: true } },
+      }),
+    );
+
+    vi.stubEnv("OPENCLAW_PROFILE", "default");
+    terminalMocks.isTerminalInteractive.mockReturnValue(false);
+    prompterMocks.intro.mockClear();
+    await channelsRemoveCommand({ agent: "???" }, runtime, { hasFlags: false });
+
+    expect(runtime.exit).toHaveBeenCalledWith(1);
+    const refusal = runtime.error.mock.calls[0]?.[0];
+    expect(refusal).toContain("channels remove --agent <id> --channel <id> --account <id>");
+    expect(refusal).toContain('"???" is not a configured agent');
+    expect(refusal).not.toContain("--agent main");
+  });
+
+  it("qualifies the list hint when the system agent differs from the removal agent", async () => {
+    configMocks.readConfigFileSnapshot.mockResolvedValue(
+      createTestConfigSnapshot({
+        agents: {
+          ownership: "explicit",
+          defaults: { systemAgent: { agentId: "research" } },
+          entries: { ops: {}, research: {} },
+        },
+        channels: { telegram: { botToken: "123:abc", enabled: true } },
+      }),
+    );
+
+    vi.stubEnv("OPENCLAW_PROFILE", "default");
+    terminalMocks.isTerminalInteractive.mockReturnValue(false);
+    prompterMocks.intro.mockClear();
+    await channelsRemoveCommand({ agent: "ops" }, runtime, { hasFlags: false });
+
+    const refusal = runtime.error.mock.calls[0]?.[0];
+    expect(refusal).toContain(
+      "openclaw --profile default channels remove --agent ops --channel <id> --account <id>",
+    );
+    expect(refusal).toContain("installed only in another agent's workspace");
+
+    runtime.error.mockClear();
+    runtime.exit.mockClear();
+    await channelsRemoveCommand({ agent: "oops" }, runtime, { hasFlags: false });
+    const unknownRefusal = runtime.error.mock.calls[0]?.[0];
+    expect(unknownRefusal).toContain("openclaw --profile default channels remove --agent <id>");
+    expect(unknownRefusal).not.toContain("--agent oops");
+    expect(unknownRefusal).not.toContain("--agent research");
+
+    runtime.error.mockClear();
+    runtime.exit.mockClear();
+    await channelsRemoveCommand({ agent: "" }, runtime, { hasFlags: false });
+    const blankRefusal = runtime.error.mock.calls[0]?.[0];
+    expect(blankRefusal).toContain(
+      "openclaw --profile default channels remove --agent <id> --channel <id> --account <id>",
+    );
+    expect(blankRefusal).toContain("--agent must not be blank");
+    expect(blankRefusal).not.toContain("--agent research");
+
+    runtime.error.mockClear();
+    runtime.exit.mockClear();
+    await channelsRemoveCommand({}, runtime, { hasFlags: false });
+    const bareRefusal = runtime.error.mock.calls[0]?.[0];
+    expect(bareRefusal).toContain(
+      "openclaw --profile default channels remove --channel <id> --account <id>",
+    );
+    expect(bareRefusal).toContain("openclaw --profile default channels list to find");
+    expect(bareRefusal).not.toContain("installed only in another agent's workspace");
   });
 
   it("refuses a fresh no-op deletion result before runtime, lifecycle, or config effects", async () => {
@@ -425,11 +624,11 @@ describe("channelsRemoveCommand", () => {
       callOrder.push("output");
     });
 
-    await channelsRemoveCommand(
-      { channel: "external-chat", account: "Work", delete: true },
-      runtime,
-      { hasFlags: true },
-    );
+    const removeWork = () =>
+      channelsRemoveCommand({ channel: "external-chat", account: "Work", delete: true }, runtime, {
+        hasFlags: true,
+      });
+    await removeWork();
 
     expect(plugin.config.deleteAccount).toHaveBeenCalledExactlyOnceWith({ cfg, accountId: "work" });
     expect(gatewayMocks.callGateway).toHaveBeenCalledWith({
@@ -450,6 +649,20 @@ describe("channelsRemoveCommand", () => {
     });
     expect(callOrder).toEqual(["delete", "stop", "lifecycle", "persist", "output"]);
     expect(runtime.log).toHaveBeenCalledWith('Deleted external-chat account "work".');
+
+    configMocks.writeConfigFile.mockClear();
+    const scope = new AsyncWorkScope();
+    const reason = new Error("channels remove interrupted");
+    gatewayMocks.callGateway.mockImplementation(async () => {
+      scope.beginClose(reason);
+      throw new Error("gateway unavailable");
+    });
+    await expect(scope.run(removeWork)).rejects.toBe(reason);
+    expect(gatewayMocks.callGateway).toHaveBeenLastCalledWith(
+      expect.objectContaining({ signal: scope.signal }),
+    );
+    expect(configMocks.writeConfigFile).not.toHaveBeenCalled();
+    await scope.drain();
   });
 
   it.each([
@@ -510,11 +723,6 @@ describe("channelsRemoveCommand", () => {
         },
       },
     });
-    plugin.config.deleteAccount = (params) =>
-      deleteAccountFromConfigSection({
-        ...params,
-        sectionKey: "external-chat",
-      });
     plugin.gateway = { startAccount: vi.fn() };
     const onAccountRemoved = vi.fn();
     plugin.lifecycle = { onAccountRemoved };

@@ -15,17 +15,122 @@ import {
 import type { GatewayServiceState } from "../daemon/service-types.js";
 import { GatewayServiceAuthorityError } from "../daemon/service-update-authority.js";
 import { formatErrorMessage } from "../infra/errors.js";
-import { UpdateDoctorError } from "../infra/update-doctor-result.js";
+import { reserveGatewayStateRestoration } from "../infra/gateway-state-owner-record.js";
+import { DoctorMaintenanceRefusalError, UpdateDoctorError } from "../infra/update-doctor-result.js";
 import { createUpdateFailureFact, type UpdateFailureFact } from "../infra/update-failure-facts.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import type { RuntimeEnv } from "../runtime.js";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
+import { traceDoctorMaintenancePending } from "./doctor-maintenance-pending.js";
+import type { createDoctorMaintenanceState } from "./doctor-maintenance-state.js";
 import type { DoctorOptions } from "./doctor-prompter.js";
-import { assertDoctorServiceSelection } from "./doctor-service-repair-policy.js";
+import {
+  assertDoctorServiceSelection,
+  hasOperatorDisabledGateway,
+} from "./doctor-service-repair-policy.js";
 
 type StoppedGatewayInspection =
   | { kind: "owned-offline" }
   | { kind: "not-ours"; reason: string }
   | { kind: "inconclusive"; reason: string };
+
+export async function finishDoctorGatewayMaintenance(params: {
+  state: Pick<
+    Awaited<ReturnType<typeof createDoctorMaintenanceState>>,
+    "env" | "owner" | "resources"
+  >;
+  stopped: boolean;
+  config: OpenClawConfig | undefined;
+  assertCustody?: () => void;
+  release: (assertCurrent: () => void) => Promise<Error | undefined>;
+  restore: (config: OpenClawConfig, assertCurrent: () => void) => Promise<void>;
+  isCleanupUncertain: () => boolean;
+}) {
+  let cfg = params.config;
+  const { state } = params;
+  const owner = state.owner;
+  const restoration =
+    params.stopped && owner
+      ? reserveGatewayStateRestoration(resolveOpenClawStateSqlitePath(state.env), () =>
+          owner.assertCurrent(),
+        )
+      : undefined;
+  const assertCurrent = () => {
+    params.assertCustody?.();
+    restoration?.assertCurrent();
+  };
+  try {
+    const settledFailure = await params.release(assertCurrent);
+    if (!cfg && params.stopped) {
+      try {
+        const { readConfigFileSnapshot } = await import("../config/config.js");
+        cfg = (await readConfigFileSnapshot({ skipPluginValidation: true, observe: false })).config;
+      } catch (error) {
+        throw new DoctorMaintenanceRefusalError(
+          `Doctor could not restore the Gateway because persisted repair state is not ready: ${formatErrorMessage(error)}`,
+          { kind: "data-at-risk", reason: "incomplete-migration" },
+          { cause: error },
+        );
+      }
+    }
+    if (cfg) {
+      await params.restore(cfg, assertCurrent);
+    }
+    if (settledFailure) {
+      throw settledFailure;
+    }
+  } finally {
+    if (!params.isCleanupUncertain() && !state.resources) {
+      restoration?.release();
+    }
+  }
+}
+
+export async function resolveUnstoppedGatewayRestoration(params: {
+  before: PreManagedServiceStop;
+  serviceEnv: NodeJS.ProcessEnv;
+  root: string;
+  leaveStopped: boolean;
+  reportStopped: boolean;
+}): Promise<{ restore: boolean; warning?: string }> {
+  const { before, serviceEnv } = params;
+  const verdict = before.serviceUpdateVerdict;
+  if (verdict?.kind === "owned" && verdict.requiresInstallRootRefresh) {
+    const { inspectGatewayServiceInstallationDrift } = await import("../daemon/service-layout.js");
+    const drift = await inspectGatewayServiceInstallationDrift(
+      { packageRootReal: verdict.root },
+      params.root,
+    );
+    if (drift) {
+      const { formatGatewayServiceInstallationDrift } = await import("../cli/daemon-cli/shared.js");
+      const warning = formatGatewayServiceInstallationDrift(drift, serviceEnv, {
+        stopped: true,
+        port: before.servicePort,
+      });
+      return { restore: false, warning };
+    }
+  }
+  if (
+    !params.leaveStopped &&
+    before.offline === true &&
+    verdict?.kind === "owned" &&
+    !verdict.requiresInstallRootRefresh
+  ) {
+    return { restore: true };
+  }
+  if (
+    params.reportStopped &&
+    verdict?.kind === "owned" &&
+    before.runtimeInspected &&
+    !before.running
+  ) {
+    return {
+      restore: false,
+      warning: `The Gateway service was already stopped when this repair ran, so repair did not start it. A failed update or a person may have stopped it. If it is still stopped, start it with \`${formatCliCommand("openclaw gateway start", serviceEnv)}\`, then check \`${formatCliCommand("openclaw gateway status --deep", serviceEnv)}\`.`,
+    };
+  }
+  return { restore: false };
+}
 
 export async function restoreDoctorGatewayService(params: {
   before: PreManagedServiceStop;
@@ -65,7 +170,7 @@ export async function restoreDoctorGatewayService(params: {
     import("../cli/update-cli/update-command-service-maintenance.js"),
   ]);
   const service = resolveGatewayService();
-  const restoredState = await withGatewayServiceOperationLock(serviceEnv, async (assertCurrent) => {
+  const restored = await withGatewayServiceOperationLock(serviceEnv, async (assertCurrent) => {
     const assertInspectionCurrent = () => {
       assertCustody?.();
       assertCurrent();
@@ -74,15 +179,32 @@ export async function restoreDoctorGatewayService(params: {
       assertInspectionCurrent();
       assertRestoreAdmission?.();
     };
-    assertMaintenanceCurrent();
+    const assertAutoStartCurrent = async () => {
+      assertMaintenanceCurrent();
+      if (before.serviceAutoStartEnabled === undefined) {
+        return;
+      }
+      const readEnabled = service.isEnabled;
+      if (!readEnabled) {
+        throw new Error(
+          "Gateway native autostart policy could not be verified after Doctor repair.",
+        );
+      }
+      const enabled = await settle(() => readEnabled({ env: serviceEnv }));
+      assertMaintenanceCurrent();
+      if (enabled !== before.serviceAutoStartEnabled) {
+        throw new Error(
+          "Gateway native autostart policy changed during Doctor repair; automatic restoration was refused. Inspect gateway status --deep before starting it.",
+        );
+      }
+    };
+    await assertAutoStartCurrent();
     const readCurrent = () =>
       settle(() =>
         readGatewayServiceState(service, {
           env: serviceEnv,
           requireEffective: true,
           requireLoadedCommand: true,
-          // LoadUnit only loads metadata. Keep live custody here; fresh update
-          // admission surrounds inspection and activation, outside the read budget.
           ...(process.platform === "linux" && before.serviceManagerUid !== undefined
             ? {
                 loadForInspection: {
@@ -128,7 +250,6 @@ export async function restoreDoctorGatewayService(params: {
         }
         inspectionFailure = error;
       }
-      assertMaintenanceCurrent();
       return current;
     };
     await readInspection();
@@ -201,7 +322,18 @@ export async function restoreDoctorGatewayService(params: {
         installation = verdict;
       }
     }
+    const reportDisabledTask = () => {
+      const warning = `Gateway Scheduled Task is disabled, so Doctor left the Gateway stopped. Start it with \`${formatCliCommand("openclaw gateway start", serviceEnv)}\` (this re-enables the task), then check \`${formatCliCommand("openclaw gateway status --deep", serviceEnv)}\`.`;
+      warnings.push(warning);
+      params.runtime.log(warning);
+    };
     if (!(await mayRestore())) {
+      return undefined;
+    }
+    if (!before.windowsTaskAutoStartRecovery && (await hasOperatorDisabledGateway(serviceEnv))) {
+      if (process.platform === "win32") {
+        reportDisabledTask();
+      }
       return undefined;
     }
     if (
@@ -209,13 +341,20 @@ export async function restoreDoctorGatewayService(params: {
       (installation.requiresInstallRootRefresh || writeConfig)
     ) {
       const originalInstallation = installation;
+      await traceDoctorMaintenancePending("service-definition");
       if (!inspectionFailure) {
-        // Reversing our stop cannot authorize an installation rewrite during another update.
+        const assertInstallationAdmission = () => {
+          assertRestoreAdmission?.();
+          if (params.assertInstallationAdmission !== assertRestoreAdmission) {
+            params.assertInstallationAdmission?.();
+          }
+        };
         const assertInstallationCurrent = () => {
-          assertMaintenanceCurrent();
-          params.assertInstallationAdmission?.();
+          assertInspectionCurrent();
+          assertInstallationAdmission();
         };
         assertInstallationCurrent();
+        await assertAutoStartCurrent();
         const [{ maybeRepairGatewayServiceConfig }, { createDoctorPrompter }] = await Promise.all([
           import("./doctor-gateway-services.js"),
           import("./doctor-prompter.js"),
@@ -241,8 +380,6 @@ export async function restoreDoctorGatewayService(params: {
                   {
                     async writeConfig(nextConfig) {
                       assertInstallationCurrent();
-                      // Failed maintenance entry has no inspected Doctor writer context.
-                      // Do not fall back to an independent config replacement on recovery.
                       if (!writeConfig) {
                         throw new Error(
                           "Doctor config writer is unavailable during service restoration.",
@@ -254,14 +391,20 @@ export async function restoreDoctorGatewayService(params: {
                     },
                     serviceMaintenance: {
                       managerUid: before.serviceManagerUid,
-                      assertCurrent: assertInstallationCurrent,
+                      windowsTaskAutoStartSuspended:
+                        originalInstallation.requiresInstallRootRefresh &&
+                        before.windowsTaskAutoStartRecovery !== undefined,
+                      assertCurrent: assertInspectionCurrent,
                       assertReadCurrent: assertInspectionCurrent,
+                      beforeMutation: async () => {
+                        await assertAutoStartCurrent();
+                        params.assertInstallationAdmission?.();
+                      },
                     },
                   },
                 ),
               );
             } finally {
-              // The native writer records its settled result, including compensation.
               expectedDefinitionFingerprint =
                 currentGatewayServiceRebindReceipt()?.after ?? originalDefinition;
             }
@@ -280,23 +423,27 @@ export async function restoreDoctorGatewayService(params: {
           warnings.push(warning);
           params.runtime.log(warning);
         }
-        assertInstallationCurrent();
+        assertInspectionCurrent();
         const repairedState = before.stopped ? await readCurrent() : await readInspection();
-        assertInstallationCurrent();
+        assertInspectionCurrent();
         if (!repairedState) {
+          assertInstallationAdmission();
           await mayRestore();
           return undefined;
         }
         assertDoctorServiceSelection(env, repairedState.env);
         const repaired = await revalidate(repairedState);
-        assertInstallationCurrent();
-        if (repaired.kind === "owned" && !repaired.requiresInstallRootRefresh) {
-          if (
-            originalInstallation.requiresInstallRootRefresh ||
-            repairedState.runtime?.status === "running"
-          ) {
-            return repairedState;
-          }
+        assertInspectionCurrent();
+        const owned = repaired.kind === "owned" && !repaired.requiresInstallRootRefresh;
+        if (
+          owned &&
+          (originalInstallation.requiresInstallRootRefresh ||
+            repairedState.runtime?.status === "running")
+        ) {
+          return { state: repairedState, assertAdmission: assertInstallationAdmission };
+        }
+        assertInstallationAdmission();
+        if (owned) {
           current = repairedState;
         } else if (before.stopped && !originalInstallation.requiresInstallRootRefresh) {
           throw new Error(
@@ -324,22 +471,41 @@ export async function restoreDoctorGatewayService(params: {
       params.runtime.log(warning);
     }
     assertMaintenanceCurrent();
+    if (
+      process.platform === "win32" &&
+      service.isEnabled &&
+      !current?.command?.startupEntryPaths?.length
+    ) {
+      const readEnabled = service.isEnabled;
+      const enabled = await settle(() => readEnabled({ env: current?.env ?? serviceEnv }));
+      assertMaintenanceCurrent();
+      if (!enabled) {
+        reportDisabledTask();
+        return undefined;
+      }
+    }
     const restore = current && !inspectionFailure ? service.restart : service.start;
     await settle(async () => {
       await restore({
         env: current?.env ?? serviceEnv,
         stdout: params.options.json ? process.stderr : process.stdout,
         preserveDefinition: true,
-        assertCurrent: assertMaintenanceCurrent,
+        preserveAutoStart: true,
+        beforeMutation: assertAutoStartCurrent,
+        beforeEffect: assertMaintenanceCurrent,
+        assertCurrent: assertInspectionCurrent,
         ...(before.serviceSystemdIdentity
           ? { systemdIdentity: before.serviceSystemdIdentity }
           : {}),
       });
     });
-    assertMaintenanceCurrent();
-    return current ?? { env: serviceEnv, command: null };
+    assertInspectionCurrent();
+    return {
+      state: current ?? { env: serviceEnv, command: null },
+      assertAdmission: assertRestoreAdmission,
+    };
   });
-  return { service, state: restoredState, cfg };
+  return { service, ...restored, cfg };
 }
 
 export async function recordDoctorGatewayRestorationRefusal({

@@ -2,6 +2,13 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { GatewayBrowserClient, GatewayHelloOk } from "../../api/gateway.ts";
 import type { AgentsListResult } from "../../api/types.ts";
 import { fetchAssistantIdentity } from "../../app/assistant-identity.ts";
+import { pendingReconnectReply } from "../../app/connection-bootstrap.ts";
+import type { ApplicationContext } from "../../app/context.ts";
+import { hasSameOriginGatewayTransport } from "../../dev-gateway.ts";
+import {
+  normalizeAssistantIdentity,
+  type AssistantIdentity,
+} from "../../lib/assistant-identity.ts";
 import { isRenderableControlUiAvatarUrl } from "../../lib/avatar.ts";
 import { readMessageSenderSession, resolveMessageRole } from "../../lib/chat/message-normalizer.ts";
 import { resolveAvatarImageUrl, retainAvatarImageUrl } from "../../lib/identity-avatar-loader.ts";
@@ -28,6 +35,7 @@ type ChatAvatarHost = {
   connectionEpoch?: number;
   hello: GatewayHelloOk | null;
   sessionKey: string;
+  cacheChatAvatarSource?: (agentId: string, source: string | null) => void;
 };
 
 const chatAvatarRequestVersions = new WeakMap<object, number>();
@@ -53,6 +61,26 @@ export function resolveAgentIdForSession(
     return resolveUiSelectedGlobalAgentId(host) || DEFAULT_AGENT_ID;
   }
   return readSessionDefaults(host)?.defaultAgentId?.trim() || DEFAULT_AGENT_ID;
+}
+
+export function cachedChatAssistantIdentity(
+  state: Pick<ChatAvatarHost, "sessionKey" | "assistantAgentId" | "agentsList" | "hello">,
+  context?: Pick<ApplicationContext, "agentIdentity" | "config" | "gateway">,
+): AssistantIdentity {
+  const agentId = resolveAgentIdForSession(state);
+  const bootstrap = context?.config.current.assistantIdentity;
+  if (
+    context &&
+    bootstrap?.agentId === agentId &&
+    hasSameOriginGatewayTransport(context.gateway.connection.gatewayUrl)
+  ) {
+    return bootstrap;
+  }
+  const cached = context?.agentIdentity.get(agentId);
+  if (cached) {
+    return normalizeAssistantIdentity({ ...cached, avatar: cached.avatar || cached.emoji });
+  }
+  return { name: bootstrap && !bootstrap.agentId ? bootstrap.name : "", avatar: null };
 }
 
 function beginChatAvatarRequest(host: ChatAvatarHost): number {
@@ -116,13 +144,13 @@ async function loadChatAvatarSnapshot(host: ChatAvatarHost, agentId: string) {
     const imageUrl = managed ? resolveAvatarImageUrl(avatar) : hasImage ? avatar : null;
     release = retainAvatarImageUrl(imageUrl);
     const url = await imageUrl;
-    // A failed replacement keeps the displayed image; empty/text identities clear it.
     if (hasImage && url === null) {
       release();
       return null;
     }
     return {
       release,
+      source: hasImage ? avatar : null,
       status: identity.avatarStatus ?? null,
       reason: identity.avatarReason ?? null,
       url,
@@ -139,6 +167,17 @@ export async function refreshSenderAgentAvatars(
   if (!host) {
     return;
   }
+  const reply = host.connected && host.client && pendingReconnectReply(host.client);
+  if (reply) {
+    if (senderAvatarRequests.get(host) !== reply) {
+      senderAvatarRequests.set(host, reply);
+      const current = captureChatConnectionOwner(host);
+      if ((await reply) && current() && senderAvatarRequests.get(host) === reply) {
+        await refreshSenderAgentAvatars(host);
+      }
+    }
+    return;
+  }
   const inputs = [
     host.chatMessages,
     host.agentsList,
@@ -153,7 +192,6 @@ export async function refreshSenderAgentAvatars(
     return;
   }
   senderAvatarInputs.set(host, inputs);
-  // A unique token keeps a batch retired by invalidation from becoming current again.
   const request = {};
   senderAvatarRequests.set(host, request);
   const sessionKey = host.sessionKey;
@@ -161,7 +199,6 @@ export async function refreshSenderAgentAvatars(
   const connectionIsCurrent = captureChatConnectionOwner(host);
   const agents = host.agentsList?.agents;
   const remainingIds = new Set(agents?.map((agent) => agent.id));
-  // Consume each sender once, reserving one cache slot for the current agent.
   const ids: string[] = [];
   if (host.connected) {
     for (const message of host.chatMessages) {
@@ -178,7 +215,6 @@ export async function refreshSenderAgentAvatars(
     }
   }
   const previousAvatars = host.senderAgentAvatars;
-  // Empty/disconnected batches clear synchronously; only awaited loads need the stale fence.
   const snapshots = ids.length
     ? await Promise.all(ids.map((id) => loadChatAvatarSnapshot(host, id)))
     : [];
@@ -207,11 +243,11 @@ export async function refreshSenderAgentAvatars(
       const snapshot = snapshots[index];
       if (snapshot) {
         rememberChatAvatarReference(host, id, snapshot.release);
+        host.cacheChatAvatarSource?.(id, snapshot.source);
       }
       return [id, snapshot ? snapshot.url : (previousAvatars?.get(id) ?? null)];
     }),
   );
-  // Identity invalidation and image leases refresh independently; unchanged URLs keep rows memoized.
   if (
     avatars.size !== (previousAvatars?.size ?? 0) ||
     [...avatars].some(([id, url]) => previousAvatars?.get(id) !== url)
@@ -233,13 +269,17 @@ export async function refreshChatAvatar(host: ChatAvatarHost) {
   if (!showingSameAgent) {
     clearChatAvatarState(host);
   }
+  const current = () =>
+    connectionIsCurrent() &&
+    chatAvatarRequestVersions.get(host) === requestVersion &&
+    host.sessionKey === sessionKey &&
+    resolveAgentIdForSession(host) === agentId;
+  const reply = host.client && pendingReconnectReply(host.client);
+  if (reply && (!(await reply) || !current())) {
+    return;
+  }
   const snapshot = await loadChatAvatarSnapshot(host, agentId);
-  if (
-    !connectionIsCurrent() ||
-    chatAvatarRequestVersions.get(host) !== requestVersion ||
-    host.sessionKey !== sessionKey ||
-    resolveAgentIdForSession(host) !== agentId
-  ) {
+  if (!current()) {
     snapshot?.release();
     return;
   }
@@ -249,6 +289,7 @@ export async function refreshChatAvatar(host: ChatAvatarHost) {
     host.chatAvatarReason = snapshot.reason;
     host.chatAvatarUrl = snapshot.url;
     chatAvatarDisplayedAgents.set(host, agentId);
+    host.cacheChatAvatarSource?.(agentId, snapshot.source);
   } else if (!showingSameAgent) {
     clearChatAvatarState(host);
   }

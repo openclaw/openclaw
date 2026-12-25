@@ -104,6 +104,7 @@ const collectCronCodexRuntimePolicyTargetsReadOnly = vi.hoisted(() =>
 const runPostCorePluginConvergence = vi.hoisted(() =>
   vi.fn(async (): Promise<StartupConvergenceResult> => ({
     changes: [],
+    configChanges: [],
     notices: [],
     warnings: [],
     errored: false,
@@ -234,7 +235,9 @@ vi.mock("./doctor/shared/startup-plugin-convergence-plan.js", () => ({
   planStartupPluginConvergence,
 }));
 
+// mock-isolation: supply synthetic config snapshots without reading operator config.
 vi.mock("../config/io.js", () => ({
+  createConfigIO: () => ({ readConfigShrinkNotice: async () => null }),
   readConfigFileSnapshot,
   readConfigFileSnapshotWithPluginMetadata,
   recoverConfigFromJsonRootSuffix: vi.fn(),

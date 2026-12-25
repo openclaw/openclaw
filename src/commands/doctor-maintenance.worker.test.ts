@@ -71,7 +71,6 @@ function claimHistoricalProjection(stateDir: string) {
     ...process.env,
     OPENCLAW_STATE_DIR: stateDir,
   });
-  // Shipped Gateways know this exclusive sidecar, not the newer root lock.
   const descriptor = fs.openSync(stateLockPath, "wx", 0o600);
   fs.closeSync(descriptor);
   fs.unlinkSync(stateLockPath);
@@ -175,8 +174,16 @@ describe("Doctor maintenance with shared-state workers", () => {
               if (databaseGenerations) {
                 vi.spyOn(
                   api.updateState,
-                  "readUpdateDatabaseGenerationsIsolated",
-                ).mockImplementation(async (paths) => api.generations(paths));
+                  "readUpdateDatabaseGenerationPairIsolated",
+                ).mockImplementation(async (paths) => {
+                  const generations = await api.generations(paths);
+                  return {
+                    committed: generations,
+                    physical: generations,
+                    emptyReaderAlternates: {},
+                    rebuiltIndexAlternates: {},
+                  };
+                });
               }
               const admittedGenerations = databaseGenerations
                 ? await api.generations([databasePath])
@@ -222,8 +229,6 @@ describe("Doctor maintenance with shared-state workers", () => {
                 expect(await readRelay()).toEqual(relayRecord(2));
               }
               if (databaseGenerations) {
-                // The published updater retains old path keys; relocation must not certify
-                // their missing generations as eligible for automatic restoration.
                 expect(maintenance!.databaseWrites).toEqual({
                   unchanged: false,
                   fromGenerations: admittedGenerations,
@@ -298,7 +303,6 @@ it("releases cron custody before Doctor finishes, without waiting for CLI cleanu
       } finally {
         await maintenance!.finish(cfg);
       }
-      // A successor must acquire custody while the Doctor process is still alive.
       const successor = await api.lock(`${api.statePath(state.env)}.cron-authority`, {
         retries: { retries: 0, factor: 1, minTimeout: 1, maxTimeout: 1 },
         stale: 0,

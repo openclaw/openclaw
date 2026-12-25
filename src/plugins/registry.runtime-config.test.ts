@@ -435,7 +435,6 @@ describe("plugin registry runtime config scope", () => {
       };
       const { builder, record, api, owner } = registered("pending-runtime", {}, runtime);
       markPluginRegistryActive(builder.registry);
-      // Channel monitors retain instance custody without pinning a registry generation.
       const consumer =
         mode === "custody" ? owner.retainConsumer(undefined, undefined, "custody") : undefined;
       const successor = createEmptyPluginRegistry();
@@ -460,7 +459,6 @@ describe("plugin registry runtime config scope", () => {
         await expect(pending).resolves.toMatchObject({ text: "intermediate" });
         await setImmediate();
         expect(queryObjects(PendingRegistry)).toBe(0);
-        // Retaining the completed caller-visible Promise must not retain its old selection.
         await expect(pending).resolves.toMatchObject({ text: "intermediate" });
       } finally {
         resume.resolve();
@@ -544,17 +542,23 @@ describe("plugin registry runtime config scope", () => {
   });
 
   it("adds plugin context to lazy runtime resolution failures", () => {
-    const runtime = new Proxy({} as PluginRuntime, {
-      get() {
-        throw new Error("Unable to resolve plugin runtime module; loader=/tmp/openclaw-loader.js");
-      },
+    vi.spyOn(sdkAlias, "resolvePluginRuntimeModulePathWithDiagnostics").mockReturnValue({
+      modulePath: "/tmp/openclaw-loader.js",
+      packageRoot: "/tmp/openclaw-package",
+      candidates: ["/tmp/openclaw-runtime.js"],
+      resolvedPath: null,
+      error: "fixture runtime is missing",
     });
+    const runtime = createLazyPluginRuntime({ pluginSdkResolution: "src" });
     const { api } = registered("diagnostic-plugin", { name: "Diagnostic Plugin" }, runtime);
 
-    const read = () => api.runtime.version;
+    const read = () => api.runtime.channel.commands;
     expect(read).toThrowError(Error);
     expect(read).toThrow(
-      /(?=.*Unable to resolve plugin runtime module)(?=.*pluginRuntimeContext=pluginId:diagnostic-plugin)(?=.*property:version)(?=.*source:\/plugins\/diagnostic-plugin\/index.js)/s,
+      /(?=.*Unable to resolve plugin runtime module)(?=.*pluginRuntimeContext=pluginId:diagnostic-plugin)(?=.*property:channel)(?=.*source:\/plugins\/diagnostic-plugin\/index.js)/s,
+    );
+    expect(read).toThrow(
+      "loader=/tmp/openclaw-loader.js; packageRoot=/tmp/openclaw-package; pluginSdkResolution=src; candidates=/tmp/openclaw-runtime.js; resolverError=fixture runtime is missing",
     );
   });
 
@@ -825,7 +829,6 @@ it.each(["bundled", "global", "config", "workspace"] as const)(
       expect(resolveAgentHarnessQueueInputAdapter(registeredHarness)).toBe(
         origin === "bundled" ? "human-and-question-permission" : "legacy-question-category",
       );
-      // A replacement object with the same public fields is not that registration.
       expect(() => resolveAgentHarnessQueueInputAdapter({ ...registeredHarness })).toThrow(
         "changed during input adapter resolution",
       );

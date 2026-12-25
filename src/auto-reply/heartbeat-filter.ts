@@ -19,7 +19,6 @@ import {
 } from "./heartbeat.js";
 import { HEARTBEAT_TOKEN, SILENT_REPLY_TOKEN } from "./tokens.js";
 
-// Saved transcripts retain calls to the retired response tool.
 const HEARTBEAT_RESPONSE_TOOL_NAME = "heartbeat_respond";
 
 const HEARTBEAT_TASK_PROMPT_PREFIX =
@@ -29,9 +28,10 @@ const HEARTBEAT_TASK_PROMPT_COMPLETIONS = [
     (token) => `After completing all due tasks, reply ${token}.`,
   ),
   HEARTBEAT_RESPONSE_TOOL_INSTRUCTIONS,
+  `After completing all due tasks, reply with exactly ${SILENT_REPLY_TOKEN} as the entire final answer.`,
   `After completing all due tasks, use ${HEARTBEAT_RESPONSE_TOOL_NAME}`,
 ];
-type HeartbeatTranscriptMessage = { role: string; content?: unknown };
+type HeartbeatTranscriptMessage = { role: string; content?: unknown; __openclaw?: unknown };
 
 function isVisibleHeartbeatResponseToolCall(block: Record<string, unknown>): boolean {
   const nested = isRecord(block.function) ? block.function : undefined;
@@ -95,8 +95,6 @@ function resolveMessageText(content: unknown): { text: string; hasNonTextContent
       hasNonTextContent = true;
       continue;
     }
-    // Provider thinking/reasoning is not user-visible output; it must not keep a
-    // no-op heartbeat acknowledgement in future model request history.
     if (
       block.type === "thinking" ||
       block.type === "reasoning" ||
@@ -118,7 +116,6 @@ function resolveMessageText(content: unknown): { text: string; hasNonTextContent
   return { text, hasNonTextContent };
 }
 
-/** Return whether a user message is an internal heartbeat prompt. */
 export function isHeartbeatUserMessage(
   message: HeartbeatTranscriptMessage,
   heartbeatPrompt?: string,
@@ -162,7 +159,6 @@ export function isHeartbeatUserMessage(
   );
 }
 
-/** Return whether an assistant message is only a heartbeat acknowledgement. */
 export function isHeartbeatOkResponse(
   message: HeartbeatTranscriptMessage,
   ackMaxChars?: number,
@@ -238,7 +234,6 @@ function resolveHeartbeatArtifactSpanEnd(
     if (!message) {
       break;
     }
-    // Both the next wake and an ordinary user turn end this heartbeat span.
     if (message.role === "user" && !isEmbeddedToolResultOnlyContent(message.content)) {
       break;
     }
@@ -279,7 +274,6 @@ function resolveHeartbeatArtifactSpanEnd(
   return index;
 }
 
-/** Remove heartbeat-only prompt, ack, and silent tool artifacts from a transcript. */
 export function filterHeartbeatTranscriptArtifacts<T extends HeartbeatTranscriptMessage>(
   messages: T[],
   ackMaxChars?: number,

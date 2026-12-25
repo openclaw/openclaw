@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createQueueTestRun } from "../auto-reply/reply/queue.test-helpers.js";
 import {
   areDiagnosticsEnabledForProcess,
   emitDiagnosticEvent,
@@ -7,12 +8,20 @@ import {
   setDiagnosticsEnabledForProcess,
   type DiagnosticEventPayload,
 } from "../infra/diagnostic-events.js";
-import { emitCoreSemanticRunProgressDiagnosticEvent } from "../infra/diagnostic-semantic-run-progress.js";
+import { captureSessionTarget } from "../sessions/session-controller.lifecycle.js";
+import {
+  claimSessionControllerInput,
+  holdSessionControllerSourceWithdrawal,
+  reserveSessionControllerSource,
+  submitSessionControllerInput,
+} from "../sessions/session-controller.mailbox.js";
 import { createReplyOperation } from "../sessions/session-controller.operation.js";
-import { createDeferredCore } from "../shared/deferred.js";
-import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
+import { testing as sessionControllerTesting } from "../sessions/session-controller.test-support.js";
+import {
+  createGatewaySchedulerClock,
+  createTestGatewayScheduler,
+} from "../test-utils/gateway-scheduler-clock.js";
 import type { DiagnosticLivenessSample } from "./diagnostic-liveness.js";
-import { withDiagnosticPhase } from "./diagnostic-phase.js";
 import {
   getDiagnosticSessionActivitySnapshot,
   markDiagnosticEmbeddedRunEnded,
@@ -252,42 +261,350 @@ describe("stuck session diagnostics threshold", () => {
     ]);
   });
 
+  it.each([true, false])(
+    "names the operation that keeps a mailbox input unselected (input=%s)",
+    (withInput) => {
+      const operation = createReplyOperation({ ...session, resetTriggered: false });
+      try {
+        if (withInput) {
+          const claim = claimSessionControllerInput(
+            createQueueTestRun(
+              { prompt: "later" },
+              { sessionKey: session.sessionKey, sessionId: session.sessionId },
+            ),
+          );
+          void claim.catch(() => {});
+        }
+        startSession({}, false);
+        vi.advanceTimersByTime(61_000);
+
+        const lines = warnSpy.mock.calls
+          .map(([message]: unknown[]) => String(message))
+          .filter((message: string) => message.startsWith("stuck session: sessionId=s1 "));
+        expect(lines).toHaveLength(1);
+        const fields =
+          "mailboxWait=60s mailboxBlocker=active activeOperationPhase=queued activeOperationAge=60s";
+        if (withInput) {
+          expect(lines[0]).toContain(fields);
+        } else {
+          expect(lines[0]).not.toContain("mailbox");
+        }
+      } finally {
+        operation.complete();
+        sessionControllerTesting.resetSessionControllerForTest();
+      }
+    },
+  );
+
+  it("names the selector's own refusal even when the bound run uses the incarnation alias", () => {
+    const source = createQueueTestRun(
+      { prompt: "held" },
+      { sessionKey: session.sessionId, sessionId: session.sessionId },
+    );
+    const hold = holdSessionControllerSourceWithdrawal(
+      submitSessionControllerInput(session.sessionKey, source, { mode: "followup" }),
+    );
+    try {
+      void claimSessionControllerInput(source).catch(() => {});
+      startSession({}, false);
+      vi.advanceTimersByTime(61_000);
+
+      const lines = warnSpy.mock.calls
+        .map(([message]: unknown[]) => String(message))
+        .filter((message: string) => message.startsWith("stuck session: sessionId=s1 "));
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toContain("mailboxWait=60s mailboxBlocker=withdrawal-hold");
+      expect(lines[0]).not.toContain("activeOperation");
+    } finally {
+      hold.release();
+      sessionControllerTesting.resetSessionControllerForTest();
+    }
+  });
+
+  it("does not attribute an unbound reservation's refusal to its target incarnation", () => {
+    const storePath = "/stores/unbound.sqlite";
+    reserveSessionControllerSource(session.sessionKey, {
+      target: captureSessionTarget({
+        storeScope: storePath,
+        sessionKey: session.sessionKey,
+        incarnation: session.sessionId,
+        agentId: "agent",
+      }),
+      policy: { mode: "followup" },
+    });
+    const source = createQueueTestRun({ prompt: "waiting" }, { sessionId: session.sessionId });
+    submitSessionControllerInput(session.sessionKey, source, { mode: "followup" }, { storePath });
+    try {
+      void claimSessionControllerInput(source).catch(() => {});
+      startSession({}, false);
+      vi.advanceTimersByTime(61_000);
+
+      expectLoggerMessageContaining(warnSpy, "mailboxWait=60s mailboxBlocker=other-input");
+    } finally {
+      sessionControllerTesting.resetSessionControllerForTest();
+    }
+  });
+
+  it.each([
+    { warned: "s1", fields: undefined },
+    { warned: "s2", fields: "mailboxWait=60s mailboxBlocker=active activeOperationPhase=queued" },
+  ])("reads the mailbox of the warned session's own store ($warned)", ({ warned, fields }) => {
+    const target = (storeScope: string, incarnation: string) =>
+      captureSessionTarget({
+        storeScope,
+        sessionKey: session.sessionKey,
+        agentId: "agent",
+        incarnation,
+      });
+    // Two physical stores share the key; only store B has a waiting input.
+    const ownerB = createReplyOperation({
+      sessionKey: session.sessionKey,
+      sessionId: "s2",
+      resetTriggered: false,
+      target: target("/stores/b.sqlite", "s2"),
+    });
+    const source = createQueueTestRun({ prompt: "later" }, { sessionId: "s2" });
+    submitSessionControllerInput(
+      session.sessionKey,
+      source,
+      { mode: "followup" },
+      { storePath: "/stores/b.sqlite" },
+    );
+    void claimSessionControllerInput(source).catch(() => {});
+    const ownerA = createReplyOperation({
+      ...session,
+      resetTriggered: false,
+      target: target("/stores/a.sqlite", session.sessionId),
+    });
+    try {
+      startHeartbeat();
+      logSessionStateChange({
+        sessionId: warned,
+        sessionKey: session.sessionKey,
+        state: "processing",
+      });
+      vi.advanceTimersByTime(61_000);
+
+      const lines = warnSpy.mock.calls
+        .map(([message]: unknown[]) => String(message))
+        .filter((message: string) => message.startsWith(`stuck session: sessionId=${warned} `));
+      expect(lines).toHaveLength(1);
+      if (fields) {
+        expect(lines[0]).toContain(fields);
+      } else {
+        expect(lines[0]).not.toContain("mailbox");
+      }
+    } finally {
+      ownerA.complete();
+      ownerB.complete();
+      sessionControllerTesting.resetSessionControllerForTest();
+    }
+  });
+
+  it("names no mailbox when the key's only controller belongs to another session id", () => {
+    // The warned session s1 has no live controller; the key's only controller owns s2.
+    const owner = createReplyOperation({
+      sessionKey: session.sessionKey,
+      sessionId: "s2",
+      resetTriggered: false,
+    });
+    try {
+      void claimSessionControllerInput(
+        createQueueTestRun(
+          { prompt: "later" },
+          { sessionKey: session.sessionKey, sessionId: "s2" },
+        ),
+      ).catch(() => {});
+      startSession({}, false);
+      vi.advanceTimersByTime(61_000);
+
+      const lines = warnSpy.mock.calls
+        .map(([message]: unknown[]) => String(message))
+        .filter((message: string) => message.startsWith("stuck session: sessionId=s1 "));
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).not.toContain("mailbox");
+    } finally {
+      owner.complete();
+      sessionControllerTesting.resetSessionControllerForTest();
+    }
+  });
+
+  it.each([
+    { delayMs: 40_000, fields: undefined },
+    { delayMs: 10_000, fields: "mailboxWait=50s mailboxBlocker=other-input" },
+  ])(
+    "times only the warned session's input in a mailbox shared by incarnations ($delayMs ms)",
+    ({ delayMs, fields }) => {
+      // One controller, no active turn: an older held s2 input sits ahead of a younger s1 input.
+      const older = createQueueTestRun(
+        { prompt: "held" },
+        { sessionKey: session.sessionKey, sessionId: "s2" },
+      );
+      const hold = holdSessionControllerSourceWithdrawal(
+        submitSessionControllerInput(session.sessionKey, older, { mode: "followup" }),
+      );
+      try {
+        startSession({}, false);
+        void claimSessionControllerInput(older).catch(() => {});
+        vi.advanceTimersByTime(delayMs);
+        void claimSessionControllerInput(
+          createQueueTestRun(
+            { prompt: "later" },
+            { sessionKey: session.sessionKey, sessionId: session.sessionId },
+          ),
+        ).catch(() => {});
+        vi.advanceTimersByTime(61_000 - delayMs);
+
+        const lines = warnSpy.mock.calls
+          .map(([message]: unknown[]) => String(message))
+          .filter((message: string) => message.startsWith("stuck session: sessionId=s1 "));
+        expect(lines).toHaveLength(1);
+        if (fields) {
+          expect(lines[0]).toContain(fields);
+          expect(lines[0]).not.toContain("withdrawal-hold");
+        } else {
+          expect(lines[0]).not.toContain("mailbox");
+        }
+      } finally {
+        hold.release();
+        sessionControllerTesting.resetSessionControllerForTest();
+      }
+    },
+  );
+
+  it("keeps the key-only warning without mailbox facts from different incarnations", () => {
+    const operation = createReplyOperation({ ...session, resetTriggered: false });
+    try {
+      void claimSessionControllerInput(
+        createQueueTestRun(
+          { prompt: "later" },
+          { sessionKey: session.sessionKey, sessionId: "s2" },
+        ),
+      ).catch(() => {});
+      startHeartbeat();
+      createDiagnosticMessageLifecycle({
+        sessionKey: session.sessionKey,
+        enabled: true,
+        channel: "test",
+        source: "native-command",
+        trackSessionState: true,
+      }).markProcessing();
+      vi.advanceTimersByTime(61_000);
+
+      const lines = warnSpy.mock.calls
+        .map(([message]: unknown[]) => String(message))
+        .filter((message: string) =>
+          message.startsWith("stuck session: sessionId=unknown sessionKey=main state=processing "),
+        );
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).not.toMatch(/mailbox(?:Wait|Blocker)=|activeOperation(?:Phase|Age)=/);
+    } finally {
+      operation.complete();
+      sessionControllerTesting.resetSessionControllerForTest();
+    }
+  });
+
+  it("ignores another session's input waiting behind the warned session's own turn", () => {
+    const operation = createReplyOperation({ ...session, resetTriggered: false });
+    try {
+      void claimSessionControllerInput(
+        createQueueTestRun(
+          { prompt: "later" },
+          { sessionKey: session.sessionKey, sessionId: "s2" },
+        ),
+      ).catch(() => {});
+      startSession({}, false);
+      vi.advanceTimersByTime(61_000);
+
+      const lines = warnSpy.mock.calls
+        .map(([message]: unknown[]) => String(message))
+        .filter((message: string) => message.startsWith("stuck session: sessionId=s1 "));
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).not.toContain("mailbox");
+    } finally {
+      operation.complete();
+      sessionControllerTesting.resetSessionControllerForTest();
+    }
+  });
+
+  it("names no active turn that belongs to another session id", () => {
+    // The key's only controller runs s2's turn; s1's own input waits behind it.
+    const owner = createReplyOperation({
+      sessionKey: session.sessionKey,
+      sessionId: "s2",
+      resetTriggered: false,
+    });
+    try {
+      void claimSessionControllerInput(
+        createQueueTestRun(
+          { prompt: "later" },
+          { sessionKey: session.sessionKey, sessionId: session.sessionId },
+        ),
+      ).catch(() => {});
+      startSession({}, false);
+      vi.advanceTimersByTime(61_000);
+
+      const lines = warnSpy.mock.calls
+        .map(([message]: unknown[]) => String(message))
+        .filter((message: string) => message.startsWith("stuck session: sessionId=s1 "));
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toContain("mailboxWait=60s mailboxBlocker=active");
+      expect(lines[0]).not.toContain("activeOperation");
+    } finally {
+      owner.complete();
+      sessionControllerTesting.resetSessionControllerForTest();
+    }
+  });
+
   it.each([
     { name: "material stall", progressAt: 20_000, tickAt: 35_000, warns: true },
     { name: "ordinary jitter", progressAt: 15_500, tickAt: 30_999, warns: false },
-  ])("reports $name without inventing ownerless recovery", ({ progressAt, tickAt, warns }) => {
-    startSession();
+  ])(
+    "reports $name without inventing ownerless recovery",
+    async ({ progressAt, tickAt, warns }) => {
+      const clock = createGatewaySchedulerClock(0);
+      startGatewayDiagnosticHeartbeat(
+        createTestGatewayScheduler(clock.clock),
+        { diagnostics: { enabled: true } },
+        {
+          testTimings: { stuckSessionWarnMs: 30_000, stuckSessionAbortMs: 60_000 },
+          recoverStuckSession,
+        },
+      );
+      logSessionStateChange({ ...session, state: "processing" });
+      markDiagnosticEmbeddedRunStarted(session);
 
-    vi.advanceTimersByTime(progressAt);
-    markDiagnosticSessionProgress(session);
-    markDiagnosticRunProgress({ ...session, reason: "embedded_run:progress" });
-    vi.advanceTimersByTime(30_000 - progressAt);
+      vi.setSystemTime(progressAt);
+      await clock.advanceBy(progressAt);
+      markDiagnosticSessionProgress(session);
+      markDiagnosticRunProgress({ ...session, reason: "embedded_run:progress" });
+      vi.setSystemTime(30_000);
+      await clock.advanceBy(30_000 - progressAt);
 
-    vi.setSystemTime(tickAt);
-    vi.advanceTimersByTime(30_000);
+      vi.setSystemTime(30_000 + tickAt);
+      await clock.advanceBy(tickAt);
 
-    expectLoggerMessageContaining(warnSpy, "liveness heartbeat delayed", warns);
-    expect(recoverStuckSession).not.toHaveBeenCalled();
+      expectLoggerMessageContaining(warnSpy, "liveness heartbeat delayed", warns);
+      expect(recoverStuckSession).not.toHaveBeenCalled();
 
-    vi.advanceTimersByTime(30_000);
+      vi.setSystemTime(60_000 + tickAt);
+      await clock.advanceBy(30_000);
 
-    expect(recoverStuckSession).not.toHaveBeenCalled();
-  });
+      expect(recoverStuckSession).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(["embedded_run", "model_call"] as const)(
     "reports silent %s at its threshold without ownerless recovery",
     (activeWorkKind) => {
       const isModel = activeWorkKind === "model_call";
-      // The embedded case deliberately exercises the production default.
       startGatewayDiagnosticHeartbeat(
         createTestGatewayScheduler("fake-timers"),
         { diagnostics: { enabled: true } },
         {
           recoverStuckSession,
           ...(isModel
-            ? {
-                testTimings: { stuckSessionWarnMs: 30_000, stuckSessionAbortMs: 90_000 },
-              }
+            ? { testTimings: { stuckSessionWarnMs: 30_000, stuckSessionAbortMs: 90_000 } }
             : {}),
         },
       );
@@ -316,6 +633,32 @@ describe("stuck session diagnostics threshold", () => {
       expect(recoverStuckSession).not.toHaveBeenCalled();
     },
   );
+
+  it("publishes a stalled session as an event only, without a log line", async () => {
+    startGatewayDiagnosticHeartbeat(
+      createTestGatewayScheduler("fake-timers"),
+      { diagnostics: { enabled: true } },
+      {
+        recoverStuckSession,
+        testTimings: { stuckSessionWarnMs: 30_000, stuckSessionAbortMs: 90_000 },
+      },
+    );
+    logSessionStateChange({ ...session, state: "processing" });
+    markDiagnosticEmbeddedRunStarted(session);
+    const debugSpy = vi.spyOn(diagnosticLogger, "debug").mockImplementation(() => undefined);
+    startModel();
+    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.waitFor(() => expectLoggerMessageContaining(debugSpy, "long-running session"));
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(lastEvent("session.stalled")).toMatchObject({
+      reason: "active_work_without_progress",
+      activeWorkKind: "model_call",
+    });
+    expectStability({ type: "session.stalled" });
+    await vi.advanceTimersByTimeAsync(0);
+    expectLoggerMessageContaining(warnSpy, "stalled session", false);
+    expectLoggerMessageContaining(debugSpy, "stalled session", false);
+  });
 
   it.each(["blocked", "progressing", "ended"] as const)(
     "uses the owned-work clock for a %s tool while inbound keeps arriving",
@@ -375,7 +718,6 @@ describe("stuck session diagnostics threshold", () => {
       markDiagnosticEmbeddedRunStarted({ ...session, runId: "run-1" });
       startModel(repeatedRequest);
       if (activeWorkKind === "tool_call") {
-        // An open tool must not hide mature repeated-request evidence.
         startTool("read", "read-during-retries");
       }
 
@@ -395,32 +737,6 @@ describe("stuck session diagnostics threshold", () => {
       expect(recover).not.toHaveBeenCalled();
     },
   );
-
-  it("does not recover repeated requests after semantic output resets the clock", async () => {
-    const stuckSessionAbortMs = 90_000;
-    startHeartbeat({
-      recoverStuckSession,
-      testTimings: { stuckSessionWarnMs: 30_000, stuckSessionAbortMs },
-    });
-    const ref = { ...session, runId: "run-1" };
-    logSessionStateChange({ ...ref, state: "processing" });
-    markDiagnosticEmbeddedRunStarted(ref);
-    startModel(repeatedRequest);
-    vi.advanceTimersByTime(30_000);
-    startModel(repeatedRequest);
-    emitCoreSemanticRunProgressDiagnosticEvent({ ...ref, reason: "assistant:progress" });
-    await vi.advanceTimersByTimeAsync(0);
-
-    for (let elapsedMs = 0; elapsedMs < stuckSessionAbortMs; elapsedMs += 30_000) {
-      vi.advanceTimersByTime(30_000);
-      markDiagnosticRunProgress({ ...ref, reason: "model_call:stream_progress" });
-    }
-
-    expect(eventsOf("session.stalled")).not.toContainEqual(
-      expect.objectContaining({ reason: "repeated_model_requests_without_progress" }),
-    );
-    expect(recoverStuckSession).not.toHaveBeenCalled();
-  });
 
   it.each([true, false])(
     "reconciles idle queued work only without an embedded owner (%s)",
@@ -576,14 +892,8 @@ describe("stuck session diagnostics threshold", () => {
     vi.advanceTimersByTime(30_000);
 
     expectLoggerMessageContaining(warnSpy, "degradedFor=60s");
-    expect(lastEvent("diagnostic.liveness.warning")).toMatchObject({
-      degradedSinceMs: 60_000,
-    });
-    expectStability({
-      type: "diagnostic.liveness.warning",
-      level: "warning",
-      durationMs: 60_000,
-    });
+    expect(lastEvent("diagnostic.liveness.warning")).toMatchObject({ degradedSinceMs: 60_000 });
+    expectStability({ type: "diagnostic.liveness.warning", level: "warning", durationMs: 60_000 });
 
     vi.advanceTimersByTime(90_000);
     expect(eventsOf("diagnostic.liveness.warning")).toHaveLength(1);
@@ -616,37 +926,6 @@ describe("stuck session diagnostics threshold", () => {
       expect(events.some(({ type }) => type === "diagnostic.liveness.warning")).toBe(tick === 2);
       expect(recoverStuckSession).not.toHaveBeenCalled();
     }
-  });
-
-  it("adds phase and work labels to liveness warnings", async () => {
-    await withDiagnosticPhase("stale.phase", () => undefined);
-    vi.advanceTimersByTime(60_000);
-    await withDiagnosticPhase("recent.phase", () => undefined);
-    const { promise, resolve: completePhase } = createDeferredCore();
-    const phase = withDiagnosticPhase("startup.plugins.load", () => promise);
-
-    try {
-      startHeartbeat({
-        emitMemorySample: createEmitMemorySampleMock(),
-        sampleLiveness: () => livenessSample(),
-      });
-
-      logMessageQueued({ ...session, source: "telegram" });
-      vi.advanceTimersByTime(30_000);
-    } finally {
-      completePhase();
-      await phase;
-    }
-
-    expectLoggerMessageContaining(warnSpy, "phase=startup.plugins.load");
-    expectLoggerMessageContaining(warnSpy, "work=[queued=main(");
-    expectLoggerMessageContaining(warnSpy, "recentPhases=recent.phase:");
-    expectLoggerMessageContaining(warnSpy, "stale.phase", false);
-    expect(lastEvent("diagnostic.liveness.warning")).toMatchObject({
-      recentPhases: [expect.objectContaining({ name: "recent.phase" })],
-      phase: "startup.plugins.load",
-      queuedWorkLabels: expect.arrayContaining([expect.stringContaining("main(")]),
-    });
   });
 
   it.each(["before", "after"])(

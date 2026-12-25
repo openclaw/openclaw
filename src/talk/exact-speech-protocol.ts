@@ -1,12 +1,14 @@
 import { formatErrorMessage } from "../infra/errors.js";
-import { buildRealtimeVoiceAgentConsultChatMessage } from "./agent-consult-tool.js";
+import {
+  buildRealtimeVoiceAgentConsultChatMessage,
+  parseRealtimeVoiceAgentConsultArgs,
+} from "./agent-consult-tool.js";
 
 export type RealtimeVoiceConsultToolCallOutcome =
   | { kind: "exact-speech-echo"; text: string }
   | { kind: "consult"; message: string }
   | { kind: "malformed"; error: string };
 
-/** Build the internal user message that asks a realtime model to speak exact text. */
 export function buildRealtimeVoiceSpeakExactMessage(params: {
   text: string;
   surfaceLabel: string;
@@ -19,15 +21,28 @@ export function buildRealtimeVoiceSpeakExactMessage(params: {
   ].join("\n");
 }
 
-/** Classify a provider consult call before normal agent delegation. */
+export function readRealtimeVoicePlaybackEcho(
+  args: unknown,
+  options: { retainedExactSpeechTexts: readonly string[]; surfaceLabel: string },
+): string | undefined {
+  let question: string;
+  try {
+    question = typeof args === "string" ? args : parseRealtimeVoiceAgentConsultArgs(args).question;
+  } catch {
+    return undefined;
+  }
+  return options.retainedExactSpeechTexts.find(
+    (text) =>
+      question ===
+      buildRealtimeVoiceSpeakExactMessage({ text, surfaceLabel: options.surfaceLabel }),
+  );
+}
+
 export function classifyRealtimeVoiceConsultToolCall(
   args: unknown,
   options: { retainedExactSpeechTexts: readonly string[] },
 ): RealtimeVoiceConsultToolCallOutcome {
   const message = collectRealtimeConsultArgStrings(args).join("\n");
-  // The retained set is the session-owned fact that authorizes the bypass; the
-  // marker alone is untrusted model tool-call text and must never select the
-  // privileged replay path on its own.
   if (message.includes("Speak this exact OpenClaw answer")) {
     const text = readJsonStringAfterLabel(message, "Answer:");
     if (text !== undefined && options.retainedExactSpeechTexts.includes(text)) {
@@ -35,8 +50,6 @@ export function classifyRealtimeVoiceConsultToolCall(
     }
   }
 
-  // Once completed speech leaves this session-local retained set, a late echo
-  // intentionally falls through to a normal consult instead of guessing.
   for (const text of options.retainedExactSpeechTexts) {
     if (text && message.includes(JSON.stringify(text))) {
       return { kind: "exact-speech-echo", text };

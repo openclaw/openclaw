@@ -12,7 +12,6 @@ import {
 } from "../state/openclaw-state-db.js";
 import { inspectCurrentConversationBindingRecordsInDatabase as readBindings } from "./outbound/current-conversation-bindings.kernel.js";
 import { assertNoRetiredRuntimeStateFiles } from "./state-migrations.retired-runtime-files.js";
-import { migrateRetiredRuntimeState } from "./state-migrations.retired-runtime.js";
 import { runLegacyStateMigrationSteps } from "./state-migrations.steps.js";
 
 const binding = {
@@ -64,11 +63,18 @@ function write(relative: string, value: unknown) {
   return { file, bytes };
 }
 function migrate() {
-  return migrateRetiredRuntimeState({ stateDir, env, assertCurrent() {} });
+  return repairRetiredDoctorState(env);
 }
 function expectArchived({ file, bytes }: ReturnType<typeof write>, suffix = ".migrated") {
   expect(fs.existsSync(file)).toBe(false);
   expect(fs.readFileSync(`${file}${suffix}`)).toEqual(bytes);
+}
+function countImportedRowsSql(table: string) {
+  const where =
+    table === "config_machine_state"
+      ? " WHERE state_key IN ('voicewake.triggers', 'voicewake.routing')"
+      : "";
+  return `SELECT COUNT(*) AS count FROM ${table}${where}`;
 }
 
 it("preserves meaningful settings and bindings while archiving every retired source", async () => {
@@ -108,6 +114,10 @@ it("preserves meaningful settings and bindings while archiving every retired sou
   expect(haltedBy).toBeUndefined();
   expect(receipts[0]?.outcome).toBe("warning");
   expect(result?.warnings).toHaveLength(fixtures.length);
+  expect(result?.warnings.join("\n")).not.toContain("/focus");
+  expect(result?.warnings.join("\n")).toContain(
+    "There is no command to reconnect these conversations. The archive preserves the original file, including any conversation and target-session details.",
+  );
   expect(readSetting("voicewake.triggers", { env })).toEqual(["wake up", "computer"]);
   expect(readSetting("voicewake.routing", { env })).toMatchObject({
     defaultTarget: { agentId: "work" },
@@ -132,6 +142,45 @@ it("preserves meaningful settings and bindings while archiving every retired sou
   expect(() => assertNoRetiredRuntimeStateFiles(stateDir, env)).not.toThrow();
   expect(await migrate()).toEqual({ changes: [], warnings: [] });
 });
+
+it.each([false, true])(
+  "reports read-only routing guidance while preserving legacy bytes (malformed: %s)",
+  async (malformed) => {
+    const routing = {
+      version: 1,
+      defaultTarget: { agentId: "work" },
+      routes: [{ trigger: "robot wake", target: { sessionKey: "agent:main:voice" } }],
+      updatedAtMs: 1730000000000,
+    };
+    const source = write(
+      "settings/voicewake-routing.json",
+      malformed ? "{malformed\n" : JSON.stringify(routing, null, 2) + "\n",
+    );
+
+    const result = await migrate();
+
+    expectArchived(source);
+    if (malformed) {
+      expect(readSetting("voicewake.routing", { env })).toBeUndefined();
+      expect(result.changes).toEqual([]);
+      expect(result.warnings.join("\n")).toContain(
+        "Could not import settings/voicewake-routing.json",
+      );
+    } else {
+      expect(readSetting("voicewake.routing", { env })).toEqual(routing);
+      expect(result.changes).toContain(
+        "Migrated settings/voicewake-routing.json → shared SQLite state (existing values retained)",
+      );
+    }
+    const guidance = result.warnings.join("\n");
+    expect(guidance).toContain(`${source.file}.migrated`);
+    expect(guidance).toContain("Voice Wake routing is read-only");
+    expect(guidance).toContain("no supported routing editor");
+    expect(guidance).toContain("Consult the archive");
+    expect(guidance).not.toContain("Restore the archived");
+    expect(guidance).not.toContain("routing settings");
+  },
+);
 
 it("keeps canonical settings and preserves a distinct earlier archive", async () => {
   writeConfigMachineState("voicewake.triggers", ["current phrase"], { env });
@@ -166,7 +215,7 @@ it.each(imports)(
     expect(result.warnings.join("\n")).toContain("must be valid UTF-8");
     expect(result.changes).not.toContainEqual(expect.stringContaining(`Migrated ${relative}`));
     expect(
-      openOpenClawStateDatabase({ env }).db.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get(),
+      openOpenClawStateDatabase({ env }).db.prepare(countImportedRowsSql(table)).get(),
     ).toMatchObject({ count: 0 });
     expectArchived(source);
     expectArchived(valid);
@@ -186,7 +235,7 @@ it.each(imports)(
       await expect(migrate()).rejects.toThrow("synthetic runtime import failure");
       expect(fs.readFileSync(source.file)).toEqual(source.bytes);
       expect(() => assertNoRetiredRuntimeStateFiles(stateDir, env)).toThrow("doctor --fix");
-      expect(db.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get()).toMatchObject({
+      expect(db.prepare(countImportedRowsSql(table)).get()).toMatchObject({
         count: 0,
       });
     } finally {
@@ -194,7 +243,7 @@ it.each(imports)(
     }
     await migrate();
     expectArchived(source);
-    expect(db.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get()).toMatchObject({
+    expect(db.prepare(countImportedRowsSql(table)).get()).toMatchObject({
       count: 1,
     });
     expect(() => assertNoRetiredRuntimeStateFiles(stateDir, env)).not.toThrow();
@@ -204,6 +253,6 @@ it.each(imports)(
 it("does not import another profile's default-home approval", async () => {
   const source = write(approvalsFile, { version: 1, approvals: [] });
   const profileDir = path.join(path.dirname(stateDir), ".openclaw-work");
-  await migrateRetiredRuntimeState({ stateDir: profileDir, env, assertCurrent() {} });
+  await repairRetiredDoctorState({ ...env, OPENCLAW_STATE_DIR: profileDir });
   expect(fs.readFileSync(source.file)).toEqual(source.bytes);
 });

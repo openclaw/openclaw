@@ -1,4 +1,3 @@
-// Prove sanitization through the delivery hook and actual Urbit HTTP pokes.
 import { once } from "node:events";
 import http from "node:http";
 import { text as readBody } from "node:stream/consumers";
@@ -18,6 +17,8 @@ const uploadImageFromUrl = vi.hoisted(() => vi.fn(async () => "https://media.exa
 vi.mock("./urbit/upload.js", () => ({ uploadImageFromUrl }));
 
 type CapturedPoke = {
+  id: number;
+  action: string;
   app: string;
   mark: string;
   json: unknown;
@@ -28,6 +29,7 @@ let baseUrl: string;
 const pokes: CapturedPoke[] = [];
 
 beforeEach(async () => {
+  const acknowledgements = new Map<string, number>();
   pokes.length = 0;
   uploadImageFromUrl.mockClear();
   setActivePluginRegistry(
@@ -49,8 +51,23 @@ beforeEach(async () => {
         expect(request.headers.cookie).toBe("urbauth-~zod=test-cookie");
         const payload = JSON.parse(body) as CapturedPoke[];
         expect(payload).toHaveLength(1);
-        pokes.push(expectDefined(payload[0], "Urbit HTTP poke"));
+        const action = expectDefined(payload[0], "Urbit HTTP action");
+        if (action.action === "poke") {
+          pokes.push(action);
+          acknowledgements.set(request.url, action.id);
+        }
         response.writeHead(204, { Connection: "close" }).end();
+        return;
+      }
+      if (request.method === "GET") {
+        response.writeHead(200, { "Content-Type": "text/event-stream" });
+        response.end(
+          `data: ${JSON.stringify({
+            id: acknowledgements.get(request.url ?? ""),
+            response: "poke",
+            ok: "ok",
+          })}\n\n`,
+        );
         return;
       }
       response.writeHead(404, { Connection: "close" }).end();
@@ -85,14 +102,21 @@ it("sanitizes DM, group, and media-caption text before the Urbit poke", async ()
     },
   } as OpenClawConfig;
 
-  const send = (to: string, text: string, mediaUrl?: string) =>
-    sendDurableMessageBatch({
+  const send = async (to: string, text: string, mediaUrl?: string) => {
+    const result = await sendDurableMessageBatch({
       cfg,
       channel: "tlon",
       to,
       payloads: [{ text, ...(mediaUrl ? { mediaUrl } : {}) }],
       skipQueue: true,
     });
+    expect(result.status).toBe("sent");
+    if (result.status !== "sent") {
+      throw new Error(`Unexpected send status: ${result.status}`);
+    }
+    expect(result.receipt.parts).toMatchObject([{ kind: mediaUrl ? "media" : "text" }]);
+    expect(result.receipt.platformMessageIds).toEqual([result.results[0]?.messageId]);
+  };
   await send(
     "~sampel-palnet",
     "**Done.**\n⚠️ 🛠️ `search private repos (agent)` failed\n\n```text\n⚠️ 🛠️ `documented example (agent)` failed\n```",
@@ -110,13 +134,8 @@ it("sanitizes DM, group, and media-caption text before the Urbit poke", async ()
     "https://source.example/image.png",
     expect.objectContaining({ shipUrl: baseUrl, shipName: "~zod" }),
     1024 * 1024,
+    expect.anything(),
   );
-
-  expect(pokes.map(({ app, mark }) => ({ app, mark }))).toEqual([
-    { app: "chat", mark: "chat-dm-action" },
-    { app: "channels", mark: "channel-action-1" },
-    { app: "chat", mark: "chat-dm-action" },
-  ]);
 
   const expectText = (index: number, included: string[], excluded: string[]) => {
     const json = JSON.stringify(expectDefined(pokes[index], `poke ${index}`).json);

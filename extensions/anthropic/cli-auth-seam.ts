@@ -1,3 +1,4 @@
+import path from "node:path";
 import { runUtf8CommandWithTimeout } from "openclaw/plugin-sdk/process-runtime";
 import {
   filterStringEntries,
@@ -21,17 +22,6 @@ const CLAUDE_CLI_AUTH_METHODS = [
   "none",
 ] as const;
 
-type ClaudeCliAuthStatus =
-  | {
-      status: "available";
-      authMethod?: (typeof CLAUDE_CLI_AUTH_METHODS)[number];
-      email?: string;
-    }
-  | { status: "missing" | "unreadable" }
-  | { status: "timeout"; timeoutMs: number };
-
-// Mirrors the CLI runner's child-env contract (src/agents/cli-runner/execute.ts): keys listed
-// here survive the Claude clear list for native-login runs, so readiness must probe them too.
 const CLI_BACKEND_PRESERVE_ENV = "OPENCLAW_LIVE_CLI_BACKEND_PRESERVE_ENV";
 
 function readPreservedCliEnv(env: NodeJS.ProcessEnv): ReadonlySet<string> {
@@ -49,12 +39,11 @@ function readPreservedCliEnv(env: NodeJS.ProcessEnv): ReadonlySet<string> {
   return new Set(raw.split(/[,\s]+/).filter(Boolean));
 }
 
-/** Ask Claude CLI whether its own login is usable without reading token material. */
 export async function probeClaudeCliAuthStatus(params?: {
   command?: string;
   env?: NodeJS.ProcessEnv;
   signal?: AbortSignal;
-}): Promise<ClaudeCliAuthStatus> {
+}) {
   const env = { ...(params?.env ?? process.env) };
   const preserved = readPreservedCliEnv(env);
   for (const name of CLAUDE_CLI_CLEAR_ENV) {
@@ -69,41 +58,53 @@ export async function probeClaudeCliAuthStatus(params?: {
       packageName: "@anthropic-ai/claude-code",
     });
     const invocation = materializeWindowsSpawnProgram(program, ["auth", "status", "--json"]);
+    params?.signal?.throwIfAborted();
     const result = await runUtf8CommandWithTimeout([invocation.command, ...invocation.argv], {
       baseEnv: env,
       maxOutputBytes: 64 * 1024,
       maxCombinedOutputBytes: 64 * 1024,
       terminateOnOutputLimit: true,
       timeoutMs: CLAUDE_CLI_AUTH_TIMEOUT_MS,
-      signal: params?.signal,
       killProcessTree: true,
     });
     params?.signal?.throwIfAborted();
     if (result.termination === "timeout") {
-      return { status: "timeout", timeoutMs: CLAUDE_CLI_AUTH_TIMEOUT_MS };
+      return { status: "timeout" as const, timeoutMs: CLAUDE_CLI_AUTH_TIMEOUT_MS };
     }
     if (result.termination !== "exit" || result.code === null) {
-      return { status: "unreadable" };
+      return { status: "unreadable" as const };
     }
     const parsed: unknown = JSON.parse(result.stdout);
     if (!isRecord(parsed) || typeof parsed.loggedIn !== "boolean") {
-      return { status: "unreadable" };
+      return { status: "unreadable" as const };
     }
     if (!parsed.loggedIn) {
-      return { status: "missing" };
+      return { status: "missing" as const };
     }
     if (result.code !== 0) {
-      return { status: "unreadable" };
+      return { status: "unreadable" as const };
     }
     const authMethod = CLAUDE_CLI_AUTH_METHODS.find((method) => method === parsed.authMethod);
+    const subscriptionType =
+      authMethod === "claude.ai"
+        ? ["pro", "max", "team", "enterprise"].find((plan) => plan === parsed.subscriptionType)
+        : undefined;
     const email = authMethod === "claude.ai" ? normalizeOptionalString(parsed.email) : undefined;
+    const configDirectory = normalizeOptionalString(parsed.configDirectory);
     return {
-      status: "available",
+      status: "available" as const,
       ...(authMethod ? { authMethod } : {}),
+      ...(subscriptionType ? { subscriptionType } : {}),
       ...(email && email.length <= 320 && !/[\r\n]/u.test(email) ? { email } : {}),
+      ...(configDirectory && path.isAbsolute(configDirectory) ? { configDirectory } : {}),
     };
-  } catch {
+  } catch (error) {
     params?.signal?.throwIfAborted();
-    return { status: "unreadable" };
+    return {
+      status:
+        isRecord(error) && error.code === "ENOENT"
+          ? ("not-installed" as const)
+          : ("unreadable" as const),
+    };
   }
 }

@@ -1,7 +1,3 @@
-// Synthetic historical-window startup workload; use a fresh root for each cold sample.
-// Default settling includes memory-core's five-minute follow-up; 30 seconds isolates the initial pass.
-// node --import ./scripts/tsx.mjs scripts/perf/session-lifecycle-boot.ts --mode seed --root <internal-dir> --sessions 1000
-// SQLMEASURE_OBSERVER=<frozen-observer.cjs> node --import ./scripts/tsx.mjs scripts/perf/session-lifecycle-boot.ts --mode run --root <internal-dir> --output <new-internal-dir>
 import { spawn } from "node:child_process";
 import { closeSync, mkdirSync, openSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir, loadavg } from "node:os";
@@ -33,6 +29,7 @@ const { values } = parseArgs({
     agents: { type: "string", default: "1" },
     worktrees: { type: "string", default: "0" },
     "empty-transcripts": { type: "boolean", default: false },
+    "cold-archives": { type: "boolean", default: false },
     entry: { type: "string", default: "dist/entry.js" },
     "settle-seconds": { type: "string", default: "330" },
     "steady-seconds": { type: "string", default: "60" },
@@ -57,7 +54,6 @@ const agentIds = Array.from({ length: agentCount }, (_, index) =>
   index === 0 ? "main" : `synthetic-${index}`,
 );
 
-// The workload only owns descendants of the campaign's internal scratch directory.
 function internalPath(raw: string | undefined, label: string, existing: boolean): string {
   if (!raw || !path.isAbsolute(raw)) {
     throw new Error(`${label} requires an absolute internal campaign path`);
@@ -91,6 +87,7 @@ const env = createGatewayBenchEnv(path.join(root, "home"), configPath, {
 });
 
 if (values.mode === "seed") {
+  let archivedTranscripts = 0;
   mkdirSync(root, { mode: 0o700 });
   for (const directory of ["home", "state", "tmp", "workspace"]) {
     mkdirSync(path.join(root, directory));
@@ -113,7 +110,6 @@ if (values.mode === "seed") {
     logging: { file: path.join(root, "gateway-file.log") },
   } satisfies OpenClawConfig;
   writeFileSync(configPath, JSON.stringify(config));
-  // Storage resolvers capture their environment on import; bind before loading them.
   process.env = env;
   const [agentDb, stateDb, { writeSessionEntry }, { appendTranscriptEventsInTransaction }] =
     await Promise.all([
@@ -142,7 +138,6 @@ if (values.mode === "seed") {
       agentDb.runOpenClawAgentWriteTransaction((database) => {
         for (let index = agentIndex; index < sessions; index += agentCount) {
           const sessionKey = `agent:${agentId}:synthetic-lifecycle-${index}`;
-          // Rotation through the real entry owner leaves one unreferenced historical window.
           for (const generation of ["historical", "current"]) {
             const sessionId = `synthetic-lifecycle-${index}-${generation}`;
             writeSessionEntry(database, sessionKey, { sessionId, updatedAt: old });
@@ -182,6 +177,22 @@ if (values.mode === "seed") {
         }
       }, options);
     }
+    if (values["cold-archives"]) {
+      const { runSessionColdStorageMaintenance } =
+        await import("../../src/config/sessions/session-cold-storage.js");
+      const result = await runSessionColdStorageMaintenance({
+        config: {
+          ...config,
+          session: {
+            maintenance: { mode: "warn", coldStorage: { enabled: true, afterDays: 0 } },
+          },
+        },
+      });
+      if (result.archivedTranscripts === 0) {
+        throw new Error("Synthetic cold-archive cohort was not created");
+      }
+      archivedTranscripts = result.archivedTranscripts;
+    }
   } finally {
     await agentDb.closeOpenClawAgentDatabasesAsync();
     await stateDb.closeOpenClawStateDatabaseAsync();
@@ -192,6 +203,8 @@ if (values.mode === "seed") {
     agents: agentCount,
     worktrees,
     emptyTranscripts: values["empty-transcripts"],
+    coldArchives: values["cold-archives"],
+    archivedTranscripts,
     windows: sessions * 2,
     events: values["empty-transcripts"] ? 0 : sessions * 4,
   };
@@ -205,7 +218,8 @@ if (values.mode === "seed") {
     fixture.sessions !== sessions ||
     (fixture.agents ?? 1) !== agentCount ||
     (fixture.worktrees ?? 0) !== worktrees ||
-    (fixture.emptyTranscripts ?? false) !== values["empty-transcripts"]
+    (fixture.emptyTranscripts ?? false) !== values["empty-transcripts"] ||
+    (fixture.coldArchives ?? false) !== values["cold-archives"]
   ) {
     throw new Error("Expected matching synthetic session-lifecycle fixture");
   }
@@ -335,7 +349,6 @@ if (values.mode === "seed") {
       loadAfter: loadavg(),
     };
     writeFileSync(path.join(output, "result.json"), JSON.stringify(summary, null, 2));
-    // Compatible with the frozen statement-counts.py Gateway/main-thread classification.
     writeFileSync(
       path.join(output, "evidence.json"),
       JSON.stringify({

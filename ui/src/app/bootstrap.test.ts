@@ -3,20 +3,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CONTROL_UI_BASE_PATH_ATTRIBUTE } from "../../../src/gateway/control-ui-contract.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
-import { routeIdFromPath } from "../app-routes.ts";
+import * as applicationRoutes from "../app-routes.ts";
+import * as channelCapabilities from "../lib/channels/index.ts";
 import {
   isDefaultChatLanding,
   startModelSetupFirstRunRedirectAfterLocation,
 } from "../pages/model-setup/first-run.ts";
+import { createTestGatewayClient } from "../test-helpers/gateway-client.ts";
 import { makeLocation, makeRoutingGateway } from "./bootstrap.test-support.ts";
 import { bootstrapApplication as createApplication } from "./bootstrap.ts";
 import type { ApplicationContext } from "./context.ts";
 import * as gatewayStore from "./gateway-store.ts";
 import { loadSettings, saveSettings } from "./settings.ts";
 
-// Startup progress (dynamic imports, gateway subscribe, router start) is not a
-// performance assertion, so these waits must not inherit vi.waitFor's 1s default:
-// under a loaded CI runner that budget expires before startup reaches the step.
 const STARTUP_STEP_WAIT = { timeout: 15_000 };
 let activeRuntime: ReturnType<typeof createApplication> | undefined;
 function bootstrapApplication() {
@@ -53,6 +52,39 @@ describe("bootstrapApplication", () => {
     return bootstrapApplication();
   }
 
+  it("owns one Channels capability only after first use and rejects acquisition after stop", async () => {
+    const createChannels = vi.spyOn(channelCapabilities, "createChannelCapability");
+    const runtime = openAt("/chat/main/example-deadbeef");
+    const gateway = runtime.context.gateway;
+    expect(createChannels).not.toHaveBeenCalled();
+
+    const request = vi.fn(async () => null);
+    const currentSnapshot = {
+      ...gateway.snapshot,
+      client: createTestGatewayClient(request),
+      phase: "connected" as const,
+    };
+    vi.spyOn(gateway, "snapshot", "get").mockReturnValue(currentSnapshot);
+    const channels = runtime.context.acquireChannels(createChannels);
+    expect(channels.state.connected).toBe(true);
+    expect(runtime.context.acquireChannels(createChannels)).toBe(channels);
+    expect(createChannels).toHaveBeenCalledExactlyOnceWith(gateway);
+    await channels.refresh();
+    expect(request).toHaveBeenCalledOnce();
+
+    runtime.stop();
+    runtime.stop();
+    await channels.refresh();
+    expect(request).toHaveBeenCalledOnce();
+    expect(() => runtime.context.acquireChannels(createChannels)).toThrow();
+    expect(createChannels).toHaveBeenCalledOnce();
+
+    const unused = bootstrapApplication();
+    unused.stop();
+    expect(() => unused.context.acquireChannels(createChannels)).toThrow();
+    expect(createChannels).toHaveBeenCalledOnce();
+  });
+
   it.each(["chat", "dashboard"])(
     "gives the initial %s transcript priority over bulk reads",
     async (face) => {
@@ -85,7 +117,6 @@ describe("bootstrapApplication", () => {
       await runtime.start();
       expect(startGateway).toHaveBeenCalledOnce();
       expect(changed).toHaveBeenCalledOnce();
-      // The shared Linux bridge must not receive a Mac-only action.
       expect(postMessage).not.toHaveBeenCalled();
       runtime.stop();
       expect(Reflect.get(window, "__OPENCLAW_NATIVE_GATEWAY_HEALTH__")).toMatchObject({
@@ -127,20 +158,27 @@ describe("bootstrapApplication", () => {
 
   it.each([
     { pathname: "/chat/main/example-deadbeef", routeId: "chat", warmed: true },
+    { pathname: "/dashboard/main/example-deadbeef", routeId: "dashboard", warmed: true },
+    { pathname: "/", routeId: "chat", warmed: false },
+    { pathname: "/chat", routeId: "chat", warmed: false },
+    { pathname: "/chat/main", routeId: "chat", warmed: false },
     { pathname: "/approve/exec%3A1", routeId: "chat", warmed: false },
   ] as const)(
-    "warms only explicit application routes at startup: $pathname",
+    "warms only explicit application routes during bootstrap before start: $pathname",
     async ({ pathname, routeId, warmed }) => {
       window.history.replaceState({}, "", pathname);
-      const runtime = bootstrapApplication();
-      const route = runtime.router.getRoute(routeId);
+      const router = applicationRoutes.createApplicationRouter();
+      const route = router.getRoute(routeId);
       if (!route) {
         throw new Error(`Missing route ${routeId}`);
       }
       const component = vi.spyOn(route, "component").mockResolvedValue({ renderSolid: () => null });
       const loader = vi.spyOn(route, "loader");
+      vi.spyOn(applicationRoutes, "createApplicationRouter").mockReturnValue(router);
+      const runtime = bootstrapApplication();
       vi.spyOn(runtime.context.gateway, "start").mockImplementation(() => {});
-      expect(component).not.toHaveBeenCalled();
+      expect(component).toHaveBeenCalledTimes(warmed ? 1 : 0);
+      expect(loader).not.toHaveBeenCalled();
       const starting = runtime.start();
       expect(component).toHaveBeenCalledTimes(warmed ? 1 : 0);
       expect(loader).not.toHaveBeenCalled();
@@ -204,7 +242,7 @@ describe("bootstrapApplication", () => {
     });
     expect(request).not.toHaveBeenCalled();
     expect(replaceRoute).toHaveBeenCalledOnce();
-    expect(replaceRoute).toHaveBeenCalledWith("model-setup", { search: "?firstRun=1" });
+    expect(replaceRoute).toHaveBeenCalledWith("model-providers", { search: "?firstRun=1" });
   });
 
   it("does not replace a user route with the deferred default chat location", async () => {
@@ -217,7 +255,7 @@ describe("bootstrapApplication", () => {
       history: { location: () => currentLocation, replace: vi.fn() },
       initialLocationReady: Promise.resolve(makeLocation("/chat/main")),
       installLocation,
-      shouldInstallLocation: () => isDefaultChatLanding(currentLocation, "", routeIdFromPath),
+      shouldInstallLocation: () => isDefaultChatLanding(currentLocation, ""),
     });
 
     expect(installLocation).not.toHaveBeenCalled();
@@ -367,7 +405,6 @@ describe("bootstrapApplication", () => {
     pushState.mockClear();
     replaceState.mockClear();
 
-    // Re-clicking the active nav item: no new history entry, Back stays live.
     await runtime.context.navigateAndWait("about");
 
     expect(pushState).not.toHaveBeenCalled();
@@ -405,8 +442,6 @@ describe("bootstrapApplication", () => {
     vi.spyOn(gatewayStore, "createApplicationGateway").mockImplementation((...args) => {
       const gateway = createGateway(...args);
       const subscribe = gateway.subscribe;
-      // The released-link resolver subscribes during construction. Keep the
-      // real owner cold and track its subscriptions before bootstrap sees it.
       vi.spyOn(gateway, "start").mockImplementation(() => {});
       vi.spyOn(gateway, "subscribe").mockImplementation((listener) => {
         activeSubscriptions.add(listener);
@@ -426,7 +461,6 @@ describe("bootstrapApplication", () => {
       throw new Error("expected application lifecycle signal");
     }
     signal.addEventListener("abort", () => {
-      // Readiness retires on abort, before the other application disposers run.
       for (const listener of constructionSubscriptions) {
         if (!activeSubscriptions.has(listener)) {
           readinessSubscriptions.add(listener);
@@ -450,20 +484,40 @@ describe("bootstrapApplication", () => {
     expect(routerStart).not.toHaveBeenCalled();
   });
 
-  it("stops the router immediately and again after an in-flight start settles", async () => {
-    const runtime = openAt("/settings/appearance", "main");
-    const routerStarted = createDeferred();
-    const routerStart = vi.spyOn(runtime.router, "start").mockReturnValue(routerStarted.promise);
+  it("keeps a stopped dynamic route retired when its in-flight start settles", async () => {
+    const runtime = openAt("/chat/main/chat/proof", "agent:main:chat:proof");
+    const component = createDeferred<{ renderSolid: () => null }>();
+    vi.spyOn(runtime.router.getRoute("chat")!, "component").mockReturnValue(component.promise);
+    const routerStart = vi.spyOn(runtime.router, "start");
     const routerStop = vi.spyOn(runtime.router, "stop");
 
     const start = runtime.start();
     await vi.waitFor(() => expect(routerStart).toHaveBeenCalledOnce(), STARTUP_STEP_WAIT);
+    const pending = runtime.router.getState().pendingMatches[0];
+    expect(pending?.routeId).toBe("chat");
     runtime.stop();
     expect(routerStop).toHaveBeenCalledOnce();
+    expect(pending?.abortController.signal.aborted).toBe(true);
+    const stoppedState = runtime.router.getState();
+    const stoppedLocation = window.location.href;
+    const lateRoutes: string[] = [];
+    const unsubscribe = runtime.router.subscribe((state) => {
+      lateRoutes.push(
+        ...state.matches.map((match) => match.routeId),
+        ...state.pendingMatches.map((match) => match.routeId),
+      );
+    });
 
-    routerStarted.resolve();
-    await start;
-    expect(routerStop).toHaveBeenCalledTimes(2);
+    try {
+      component.resolve({ renderSolid: () => null });
+      await start;
+      expect(routerStop).toHaveBeenCalledTimes(2);
+      expect(lateRoutes).toEqual([]);
+      expect(runtime.router.getState()).toEqual(stoppedState);
+      expect(window.location.href).toBe(stoppedLocation);
+    } finally {
+      unsubscribe();
+    }
   });
 
   it("resolves runtime startup when the initial route is not found", async () => {

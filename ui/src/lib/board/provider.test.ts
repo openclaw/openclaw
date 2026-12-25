@@ -1,9 +1,15 @@
 // @vitest-environment node
 import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayEventFrame } from "../../api/gateway.ts";
+import {
+  createConnectionBootstrapCoordinator,
+  pendingReconnectReply,
+  releasePendingReconnectReply,
+} from "../../app/connection-bootstrap.ts";
 import type { GatewayRequestHandler } from "../../test-helpers/gateway-client.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { GatewayBoardProvider } from "./gateway-provider.ts";
 import { BoardMcpAppViewCache } from "./mcp-app-view-cache.ts";
 import {
@@ -100,12 +106,113 @@ function acquire(
   onTestFinished(() => lease.release());
   return lease;
 }
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+useMockCleanup({ realTimers: true, unstubGlobals: true });
 describe("board leases", () => {
+  it.each(["hidden", "before render", "explicit", "visible sibling", "retired"] as const)(
+    "observes a second foreground hold on a warm board: %s",
+    async (mode) => {
+      const client = boardClient();
+      const lease = acquire(client);
+      await loaded(lease.provider, snapshot());
+      const bootstrap = createConnectionBootstrapCoordinator();
+      onTestFinished(() => bootstrap.reset());
+      const pane = {};
+      bootstrap.setForegroundRoute(KEY);
+      bootstrap.synchronize({ client, connected: true });
+      const hold = (runId: string) => {
+        bootstrap.setForegroundPane(pane, {
+          client,
+          sessionKey: KEY,
+          ready: true,
+          replyHost: pane,
+          replyRunId: () => runId,
+        });
+        bootstrap.prioritizeReconnect(client);
+        expect(pendingReconnectReply(client)).toBeDefined();
+        return () => releasePendingReconnectReply(client, pane, runId);
+      };
+      const first = hold("one");
+      lease.update(client, true, capabilities, true);
+      await lease.retrySnapshot();
+      expect(client.requests).toHaveBeenCalledTimes(2);
+      first();
+      lease.update(client, true, capabilities, false);
+      const second = hold("two");
+      if (mode === "visible sibling") {
+        acquire(client);
+      }
+      if (mode !== "before render") {
+        lease.update(client, true, capabilities, true);
+      }
+      client.requests.mockResolvedValue(snapshot(2));
+      client.emit("board.changed", { sessionKey: KEY, revision: 2 });
+      await vi.dynamicImportSettled();
+      if (mode === "visible sibling") {
+        await loaded(lease.provider, snapshot(2));
+      } else {
+        expect(client.requests).toHaveBeenCalledTimes(2);
+      }
+      if (mode === "explicit") {
+        await lease.retrySnapshot();
+        await loaded(lease.provider, snapshot(2));
+      }
+      if (mode === "retired") {
+        lease.release();
+      }
+      expect(pendingReconnectReply(client)).toBeDefined();
+      second();
+      if (mode !== "retired") {
+        await loaded(lease.provider, snapshot(2));
+      }
+      await vi.dynamicImportSettled();
+      expect(client.requests).toHaveBeenCalledTimes(mode === "retired" ? 2 : 3);
+    },
+  );
+
+  it.each(["hidden", "released", "manual refresh"] as const)(
+    "defers an automatic change once the last board demand is %s",
+    async (mode) => {
+      const client = boardClient();
+      const hidden = acquire(client);
+      await loaded(hidden.provider, snapshot());
+      const bootstrap = createConnectionBootstrapCoordinator();
+      onTestFinished(() => bootstrap.reset());
+      const owner = {};
+      const runId = "foreground";
+      bootstrap.setForegroundRoute(KEY);
+      bootstrap.setForegroundPane(owner, {
+        client,
+        sessionKey: KEY,
+        ready: true,
+        replyHost: owner,
+        replyRunId: () => runId,
+      });
+      bootstrap.prioritizeReconnect(client);
+      bootstrap.synchronize({ client, connected: true });
+      hidden.update(client, true, capabilities, true);
+      if (mode === "manual refresh") {
+        await hidden.retrySnapshot();
+        expect(client.requests).toHaveBeenCalledTimes(2);
+      } else {
+        const visible = acquire(client);
+        if (mode === "released") {
+          visible.release();
+        } else {
+          visible.update(client, true, capabilities, true);
+        }
+      }
+      const prior = client.requests.mock.calls.length;
+      client.requests.mockResolvedValue(snapshot(2));
+      client.emit("board.changed", { sessionKey: KEY, revision: 2 });
+      await vi.dynamicImportSettled();
+      expect(pendingReconnectReply(client)).toBeDefined();
+      expect(client.requests).toHaveBeenCalledTimes(prior);
+      releasePendingReconnectReply(client, owner, runId);
+      await loaded(hidden.provider, snapshot(2));
+      expect(client.requests).toHaveBeenCalledTimes(prior + 1);
+    },
+  );
+
   it("persists authoritative receipts for late and surviving leases", async () => {
     let now = 1000;
     vi.spyOn(Date, "now").mockImplementation(() => now);
@@ -292,6 +399,82 @@ describe("board leases", () => {
   });
 });
 describe("board snapshots and refreshes", () => {
+  it("retains unchanged report data while applying full snapshots and layout changes", async () => {
+    const report = (name: string) =>
+      widget({
+        name,
+        contentKind: "plugin",
+        pluginKind: "session:report",
+        instanceId: `report-${name}`,
+        props: { blocks: [{ type: "text", text: name }] },
+      });
+    const initial = snapshot(1, { widgets: [report("first"), report("second")] });
+    const f = fixture(initial);
+    await loaded(f.p, initial);
+    const changed = {
+      ...initial.widgets[0]!,
+      revision: 2,
+      props: { blocks: [{ type: "text", text: "Updated report" }] },
+    };
+    const refresh = snapshot(2, { widgets: [changed, structuredClone(initial.widgets[1]!)] });
+    f.request.mockResolvedValueOnce(refresh);
+    f.client.emit("board.changed", { sessionKey: KEY, revision: 2, widget: "first" });
+    await loaded(f.p, refresh);
+    expect(f.p.snapshot$.value.widgets[0]).toBe(changed);
+    const retained = f.p.snapshot$.value.widgets[1]!;
+    expect(retained).toBe(initial.widgets[1]);
+
+    const moved = {
+      ...structuredClone(retained),
+      sizeW: 8,
+      position: 0,
+      kindLabel: "Saved report",
+    };
+    const layout = snapshot(3, { widgets: [moved, { ...changed, position: 1 }] });
+    f.request.mockResolvedValueOnce(layout);
+    await f.p.applyOps([{ kind: "widget_resize", name: "second", sizeW: 8, sizeH: 4 }]);
+    expect(f.p.snapshot$.value).toEqual(layout);
+    expect(f.p.snapshot$.value.widgets[0]!.props).toBe(retained.props);
+
+    const withoutLabel = report("second");
+    const cleared = snapshot(4, { widgets: [withoutLabel] });
+    f.request.mockResolvedValueOnce(cleared);
+    await f.p.applyOps([{ kind: "widget_remove", name: "first" }]);
+    expect(f.p.snapshot$.value).toEqual(cleared);
+    expect(f.p.snapshot$.value.widgets[0]!.props).toBe(retained.props);
+    expect(f.p.snapshot$.value.widgets[0]).not.toHaveProperty("kindLabel");
+  });
+  it.each(["revision", "instance", "named refresh", "missing identity", "ticket"] as const)(
+    "does not retain report data across %s changes",
+    async (change) => {
+      const original = widget({
+        contentKind: "plugin",
+        pluginKind: "session:report",
+        instanceId: change === "missing identity" ? undefined : "report-instance",
+        props: { blocks: [{ type: "text", text: "Before" }] },
+      });
+      const f = fixture(snapshot(1, { widgets: [original] }));
+      await loaded(f.p, f.initial);
+      const replacement = {
+        ...original,
+        ...(change === "revision" ? { revision: 2 } : {}),
+        ...(change === "instance" ? { instanceId: "replacement-instance" } : {}),
+        ...(change === "ticket"
+          ? { viewTicket: "new-ticket", viewTicketTtlMs: 60_000, frameUrl: "/new-frame" }
+          : {}),
+        props: { blocks: [{ type: "text", text: "After" }] },
+      };
+      const refreshed = snapshot(2, { widgets: [replacement] });
+      f.request.mockResolvedValueOnce(refreshed);
+      f.client.emit("board.changed", {
+        sessionKey: KEY,
+        revision: 2,
+        ...(change === "named refresh" ? { widget: original.name } : {}),
+      });
+      await loaded(f.p, refreshed);
+      expect(f.p.snapshot$.value.widgets[0]).toBe(replacement);
+    },
+  );
   it.each([null, { widgets: [{}] }, { tabs: [{}] }])(
     "ignores malformed cache %j but permits a valid restore",
     (raw) => {
@@ -355,7 +538,7 @@ describe("board snapshots and refreshes", () => {
     f.p.restoreSnapshot(f.initial, Date.now());
     expect(f.p.snapshot$.value.tabs).toEqual([]);
   });
-  it.each(["UNAVAILABLE", "FORBIDDEN"] as const)(
+  it.each(["UNAVAILABLE", "FORBIDDEN", "INVALID_REQUEST"] as const)(
     "stops definitive %s polling until reconnect",
     async (code) => {
       vi.useFakeTimers();
@@ -373,7 +556,7 @@ describe("board snapshots and refreshes", () => {
       expect(f.request).toHaveBeenCalledTimes(2);
       expect(vi.getTimerCount()).toBe(0);
       expect(f.p.snapshot$.value).toEqual(
-        code === "FORBIDDEN" ? snapshot(0, { tabs: [] }) : f.initial,
+        code === "UNAVAILABLE" ? f.initial : snapshot(0, { tabs: [] }),
       );
       expect(f.p.loadError$.value).toBe(error.message);
       f.request.mockResolvedValue(recovered);
@@ -383,6 +566,33 @@ describe("board snapshots and refreshes", () => {
       expect(f.request).toHaveBeenCalledTimes(3);
       expect(f.p.snapshot$.value).toEqual(recovered);
       expect(f.p.loadError$.value).toBeNull();
+    },
+  );
+  it.each([
+    { code: "UNAVAILABLE", retryable: true },
+    { code: "INVALID_REQUEST", retryable: true },
+    {
+      code: "INVALID_REQUEST",
+      details: { code: "SESSION_MUTATION_AUTHORIZATION_CHANGED", method: "board.get" },
+    },
+  ] as const)(
+    "keeps the last board and retries a recoverable read without another event (%j)",
+    async (error) => {
+      vi.useFakeTimers();
+      const f = fixture();
+      await vi.advanceTimersByTimeAsync(0);
+      const recovered = snapshot(2);
+      f.request
+        .mockRejectedValueOnce(
+          new GatewayProtocolRequestError({ ...error, message: "Retry the read" }),
+        )
+        .mockResolvedValue(recovered);
+      f.changed(2);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(f.p.snapshot$.value).toEqual(f.initial);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(f.p.snapshot$.value).toEqual(recovered);
+      expect(f.request).toHaveBeenCalledTimes(3);
     },
   );
   it.each([false, true])(
@@ -551,6 +761,7 @@ describe("board snapshots and refreshes", () => {
       sandboxUrl: "https://sandbox.example/host",
       sandboxPort: 18_790,
       sandboxOrigin: "https://sandbox.example:18790",
+      sandboxShellHtml: "<p>Trusted shell</p>",
     };
     const layout = snapshot(2, { widgets: [{ ...plain, sizeW: 8 }] });
     const grant = snapshot(3, { widgets: [{ ...layout.widgets[0]!, grantState: "granted" }] });

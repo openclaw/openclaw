@@ -1,8 +1,9 @@
-import { statSync } from "node:fs";
+import { realpath } from "node:fs/promises";
 import { deserialize } from "node:v8";
 import { readRegularFile } from "@openclaw/fs-safe/advanced";
 import { isPathInside, safeRealpathSync } from "@openclaw/fs-safe/path";
 import { resolveStateDir } from "../../../config/state-dir.js";
+import { statIfExists } from "../../../infra/path-existence.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../../../infra/runtime-process-url.js";
 import { resolveRuntimeWorkerArgv } from "../../../infra/runtime-worker-url.js";
 import { isSqliteFilePath } from "../../../infra/sqlite-file-path.js";
@@ -13,45 +14,73 @@ import {
 import { runCommandBuffered } from "../../../process/exec.js";
 import { getSpawnBroker } from "../../../process/spawn-broker/context.js";
 import { withChildProcessOperation } from "../../../process/spawn-diagnostics.js";
+import {
+  captureReadFilePage,
+  type ReadFilePage,
+  type ReadFilePageParams,
+} from "./read-file-page.js";
 import type { FileReadResult } from "./read-file.worker.js";
 
-function requiresIsolatedRead(filePath: string): boolean {
+async function requiresIsolatedRead(filePath: string): Promise<boolean> {
   const stateDir = resolveStateDir();
   if (isSqliteFilePath(filePath) || isPathInside(stateDir, filePath)) {
     return true;
   }
-  const realPath = safeRealpathSync(filePath);
-  // Metadata probes never close SQLite descriptors; aliases and hardlinks can hide database names.
+  const realPath = await realpath(filePath).catch(() => undefined);
+  if (!realPath) {
+    return true;
+  }
+  const stat = await statIfExists(realPath);
   return (
-    !realPath ||
     isSqliteFilePath(realPath) ||
     isPathInside(safeRealpathSync(stateDir) ?? stateDir, realPath) ||
-    statSync(realPath, { throwIfNoEntry: false })?.nlink !== 1
+    stat?.nlink !== 1
   );
 }
 
 export async function readLocalFile(filePath: string, signal?: AbortSignal): Promise<Buffer> {
-  if (!requiresIsolatedRead(filePath)) {
+  if (!(await requiresIsolatedRead(filePath))) {
     return (await readRegularFile({ filePath })).buffer;
   }
-  // Closing a raw descriptor in any Gateway thread drops SQLite's POSIX locks on that inode.
   const broker = getSpawnBroker();
   if (broker) {
-    return await broker.readFile(filePath, resolveCommandProcessSignal(signal));
+    return broker.readFile(filePath, resolveCommandProcessSignal(signal));
   }
-  // Standalone CLI callers have no Gateway broker to retain a separate-process reader.
-  return await withCommandProcessScope(async () => {
+  return (await readFileInWorker(filePath, signal)).buffer;
+}
+
+export async function captureLocalReadFile(
+  filePath: string,
+  params: ReadFilePageParams,
+  signal?: AbortSignal,
+): Promise<ReadFilePage> {
+  if (!(await requiresIsolatedRead(filePath))) {
+    return captureReadFilePage(filePath, params, signal);
+  }
+  const broker = getSpawnBroker();
+  if (broker) {
+    return broker.readFilePage(filePath, params, resolveCommandProcessSignal(signal));
+  }
+  return readFileInWorker(filePath, signal, params);
+}
+
+async function readFileInWorker(
+  filePath: string,
+  signal: AbortSignal | undefined,
+  page?: ReadFilePageParams,
+): Promise<ReadFilePage> {
+  return withCommandProcessScope(async () => {
     const result = await withChildProcessOperation("agent.file-read", () =>
       runCommandBuffered(
         [
           process.execPath,
           ...resolveRuntimeWorkerArgv(resolveRuntimeProcessEntrypointUrl("fileToolRead")),
           filePath,
+          ...(page ? ["page", JSON.stringify(page)] : []),
         ],
         {
           input: "",
           signal,
-          // Preserve fs.readFile's byte limit, including the serialized result envelope.
           maxOutputBytes: { stdout: Number.MAX_SAFE_INTEGER, stderr: 64 * 1024 },
         },
       ),
@@ -59,11 +88,11 @@ export async function readLocalFile(filePath: string, signal?: AbortSignal): Pro
     if (result.code !== 0 || result.termination !== "exit") {
       throw result.error ?? new Error(`File read failed: ${result.termination}`);
     }
-    // SAFETY: The private child serializes only the read result after closing its descriptor.
+    // SAFETY: The private child serializes only its read result after closing its descriptor.
     const reply = deserialize(result.stdout) as FileReadResult;
     if ("error" in reply) {
       throw Object.assign(reply.error, { code: reply.code });
     }
-    return reply.buffer;
+    return reply;
   }, signal);
 }

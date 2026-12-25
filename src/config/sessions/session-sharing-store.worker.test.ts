@@ -9,15 +9,10 @@ import {
 import { initializeSessionReadContext } from "../../gateway/server-methods/sessions-read-cache.test-support.js";
 import { sessionSharingHandlers } from "../../gateway/server-methods/sessions-sharing.js";
 import {
-  identifiedClient,
   sessionSharingTestContext as context,
   soloClient,
 } from "../../gateway/server-methods/sessions-sharing.test-support.js";
-import type {
-  GatewayClient,
-  GatewayRequestContext,
-  RespondFn,
-} from "../../gateway/server-methods/types.js";
+import type { GatewayRequestContext, RespondFn } from "../../gateway/server-methods/types.js";
 import { createSessionMembershipProjection } from "../../gateway/session-membership-projection.js";
 import { getSessionRowProjection } from "../../gateway/session-row-projection-access.js";
 import { prepareSessionMutationFacts } from "../../gateway/session-sharing-preparation.js";
@@ -60,12 +55,14 @@ import { captureDurableSessionActor } from "./session-actor-durable.js";
 import { readSessionActorEntryFacts } from "./session-actor-replica.js";
 import { setCanonicalSqliteSessionMainKey } from "./session-canonical-key.js";
 import { updateSessionGroupCategoriesInWorker } from "./session-group-categories.js";
+import { updateSessionProfileInvolvementAsync } from "./session-involvement-store.js";
 import { assignSessionOwnerInWorker } from "./session-metadata-write.async.js";
 import { recordSessionParticipantInWorker as recordSessionParticipant } from "./session-sharing-store.async.js";
 import {
   addSessionMember,
   readSessionMembersInWorker,
   removeSessionMember,
+  setSessionMemberAccess,
 } from "./session-sharing-store.js";
 import { bindSqliteWorkerBackend } from "./session-sharing-store.worker.js";
 import { historyLane } from "./session-transcript-worker-resources.js";
@@ -204,8 +201,8 @@ async function call(
   method: "session.members.list" | "session.members.listEvidence",
   params: Record<string, unknown>,
   requestContext: GatewayRequestContext,
-  client: GatewayClient = soloClient(),
 ) {
+  const client = soloClient();
   const responses: Parameters<RespondFn>[] = [];
   await sessionSharingHandlers[method]?.({
     req: { type: "req", id: "members-worker-test", method },
@@ -218,26 +215,50 @@ async function call(
   return responses;
 }
 
-it("rechecks the current manager after the membership read yields", async () => {
+it("owns membership snapshot preconditions without a separate transcript pin", async () => {
   await withState(async () => {
     await captureRuntimeConfigAsyncReader()();
-    const scope = mainScope("member-reader-authority");
-    await upsertSessionEntryCore(scope, {
-      sessionId: "member-reader-authority",
+    const scope = mainScope("membership-precondition");
+    const entry = {
+      sessionId: "original",
       updatedAt: 1,
-      createdActor: { type: "human", source: "profile", id: "owner" },
+      createdActor: { type: "human" as const, source: "profile" as const, id: "owner" },
+    };
+    await upsertSessionEntryCore(scope, entry);
+    const precondition = {
+      sessionId: entry.sessionId,
+      createdActor: entry.createdActor,
+      visibility: undefined,
+      incognito: undefined,
+    };
+    await addSessionMember(scope, { ...memberRow("guest", 2), expectedEntry: precondition });
+    await setSessionMemberAccess(scope, {
+      identityId: "guest",
+      access: "send",
+      expectedEntry: precondition,
     });
-    await addSessionMember(scope, memberRow("guest", 2));
-    const client = identifiedClient("owner");
-    const requestContext = await readContext();
-    const pending = call(
-      "session.members.listEvidence",
-      { sessionKey: scope.sessionKey },
-      requestContext,
-      client,
-    );
-    client.authenticatedUserProfile = identifiedClient("other").authenticatedUserProfile;
-    await expect(pending).rejects.toThrow("session ownership changed before sharing read");
+    for (const changed of [
+      { sessionId: "different" },
+      { createdActor: { ...entry.createdActor, id: "other" } },
+      { visibility: "read-only" as const },
+      { incognito: true as const },
+    ]) {
+      const stale = { ...precondition, ...changed };
+      await expect(
+        addSessionMember(scope, {
+          ...memberRow("other", 3),
+          expectedEntry: stale,
+        }),
+      ).rejects.toThrow("session ownership changed before sharing mutation");
+      await expect(
+        setSessionMemberAccess(scope, {
+          identityId: "guest",
+          access: "read",
+          expectedEntry: stale,
+        }),
+      ).rejects.toThrow("session ownership changed before sharing mutation");
+    }
+    expect(await readMembers(scope)).toEqual([{ ...memberRow("guest", 2), access: "send" }]);
   });
 });
 
@@ -267,7 +288,7 @@ it("commits aliased worker membership and participant facts before publishing, a
       },
     };
     const authority = { assertCurrent() {}, assertReadable() {}, authorize() {} };
-    let actor: ReturnType<typeof captureDurableSessionActor> | undefined;
+    let actor: Awaited<ReturnType<typeof captureDurableSessionActor>> | undefined;
     const expectedEntry = {
       sessionId: entry.sessionId,
       createdActor: entry.createdActor,
@@ -303,7 +324,7 @@ it("commits aliased worker membership and participant facts before publishing, a
         kind: "participants",
         projection: { participants: [{ identity: peer }], participantCount: 1 },
       });
-      actor = captureDurableSessionActor({
+      actor = await captureDurableSessionActor({
         database: { agentId: "main", path: database.path },
         target: actorTarget,
         lifetime: authority,
@@ -322,7 +343,7 @@ it("commits aliased worker membership and participant facts before publishing, a
       expect(after?.participants).toMatchObject([{ contributionCount: 2, lastPromptedAt: 4 }]);
       expect(after?.version).toEqual({ ...before.version, sequence: before.version.sequence + 1 });
       expect(readSessionActorEntryFacts(actorTarget)?.participants).toEqual(after?.participants);
-      expect(participantLifecycle).toHaveBeenCalledTimes(2);
+      expect(participantLifecycle).toHaveBeenCalledTimes(1);
       await expect(
         addSessionMember(scope, {
           identityId: "stale",
@@ -440,6 +461,10 @@ it.each([
   { mutation: "membership", receipt: "conflicting", closeBeforeFailure: false },
   { mutation: "membership", receipt: "missing", closeBeforeFailure: false },
   { mutation: "membership", receipt: "missing", closeBeforeFailure: true },
+  { mutation: "invitation", receipt: "valid", closeBeforeFailure: false },
+  { mutation: "invitation", receipt: "conflicting", closeBeforeFailure: false },
+  { mutation: "invitation", receipt: "missing", closeBeforeFailure: false },
+  { mutation: "invitation", receipt: "missing", closeBeforeFailure: true },
 ] as const)(
   "settles committed $mutation with $receipt receipt when the ordinary worker reply is lost (host closed: $closeBeforeFailure)",
   async ({ mutation, receipt, closeBeforeFailure }) => {
@@ -454,7 +479,10 @@ it.each([
         updatedAt: 1,
         category: " Work ",
       });
-      await addSessionMember(scope, memberRow("guest", 2));
+      if (mutation !== "invitation") {
+        await addSessionMember(scope, memberRow("guest", 2));
+      }
+      const initialMembers = mutation === "invitation" ? [] : ["guest"];
       const database = openOpenClawAgentDatabase({ agentId: scope.agentId, path: scope.storePath });
       const aliasedScope = {
         agentId: "other",
@@ -490,7 +518,9 @@ it.each([
       const sharing = await prepareSessionMutationFacts({ cfg, ...scope });
       const unavailable = "Session access facts are unavailable";
       const expectUnavailable = () =>
-        expect(prepareSessionMutationFacts({ cfg, ...scope })).rejects.toThrow(unavailable);
+        expect(prepareSessionMutationFacts({ cfg, ...scope })).rejects.toThrow(
+          mutation === "category" ? unavailable : "restart the Gateway",
+        );
       const publishedMemberships: boolean[] = [];
       const stopPublic = sessionChanges.subscribe((change) => {
         if (
@@ -515,10 +545,19 @@ it.each([
             }
             const facts: unknown = structuredClone(committed.facts);
             if (receipt === "conflicting") {
-              if (!isRecord(facts) || !isRecord(facts.result) || !isRecord(facts.result.facts)) {
+              if (!isRecord(facts) || !isRecord(facts.result)) {
                 throw new Error("Expected native membership commit receipt");
               }
-              facts.result.facts.present = true;
+              const memberFact =
+                mutation === "invitation" && Array.isArray(facts.result.memberFacts)
+                  ? facts.result.memberFacts.find(
+                      (fact: unknown) => isRecord(fact) && fact.kind === "member",
+                    )
+                  : facts.result.facts;
+              if (!isRecord(memberFact)) {
+                throw new Error("Expected native membership fact");
+              }
+              memberFact.present = mutation !== "invitation";
             }
             observer({ facts });
           }),
@@ -545,7 +584,14 @@ it.each([
               type: keyof Operations,
               run: () => Promise<T>,
             ): Promise<T> => {
-              if (type !== (mutation === "category" ? "category.apply" : "remove")) {
+              if (
+                type !==
+                (mutation === "category"
+                  ? "category.apply"
+                  : mutation === "invitation"
+                    ? "involvement"
+                    : "remove")
+              ) {
                 return run();
               }
               mutations++;
@@ -587,17 +633,28 @@ it.each([
               from: "Work",
               assertTargetCurrent: assertCurrent,
             })
-          : removeSessionMember(scope, "guest", undefined, "lost-member-reply", assertCurrent);
+          : mutation === "invitation"
+            ? updateSessionProfileInvolvementAsync(scope, {
+                expectedSessionId: "lost-member-reply",
+                profileIds: ["guest"],
+                assertCurrent,
+                change: {
+                  kind: "mention",
+                  source: { generation: "invitation-generation", sequence: 1, timestamp: 1 },
+                  invitation: { addedBy: "owner", profileIds: ["guest"] },
+                },
+              })
+            : removeSessionMember(scope, "guest", undefined, "lost-member-reply", assertCurrent);
       try {
         await projection.prepare();
-        expect(projection.membership(database.path, scope.sessionKey)).toEqual(["guest"]);
+        expect(projection.membership(database.path, scope.sessionKey)).toEqual(initialMembers);
         await expect(
           run(() => {
             throw new Error("manager already revoked");
           }),
         ).rejects.toThrow("manager already revoked");
         expect(changes).toEqual([]);
-        expect(projection.membership(database.path, scope.sessionKey)).toEqual(["guest"]);
+        expect(projection.membership(database.path, scope.sessionKey)).toEqual(initialMembers);
         expect(committedCache()?.get(scope.sessionKey)?.category).toBe(" Work ");
         if (receipt !== "valid") {
           const outcome = await run().then(
@@ -611,16 +668,24 @@ it.each([
           if (closeBeforeFailure) {
             await closeOpenClawAgentDatabaseByPathAsync(database.path, database.agentId);
           }
-          expect(await readMembers(scope)).toEqual([]);
+          expect((await readMembers(scope)).map((member) => member.identityId)).toEqual(
+            mutation === "invitation" ? ["guest"] : [],
+          );
           expect(() => sharing.readCurrent(cfg)).toThrow(unavailable);
           await expectUnavailable();
           open.mockRestore();
           corruptReceipt.mockRestore();
-          await addSessionMember(scope, memberRow("guest", 3));
+          if (mutation === "invitation") {
+            await removeSessionMember(scope, "guest", undefined, "lost-member-reply");
+          } else {
+            await addSessionMember(scope, memberRow("guest", 3));
+          }
           await expectUnavailable();
           return;
         }
-        await expect(run()).resolves.toEqual(mutation === "category" ? 2 : memberRow("guest", 2));
+        await expect(run()).resolves.toEqual(
+          mutation === "category" ? 2 : mutation === "invitation" ? true : memberRow("guest", 2),
+        );
         expect(changes).toEqual(
           mutation === "category"
             ? [scope.sessionKey, aliasedScope.sessionKey].map((sessionKey) =>
@@ -630,18 +695,35 @@ it.each([
                   facts: expect.objectContaining({ kind: "category", category: null }),
                 }),
               )
-            : [
-                expect.objectContaining({
-                  sessionKey: scope.sessionKey,
-                  storePath: database.path,
-                  facts: {
-                    kind: "member",
-                    sessionId: "lost-member-reply",
-                    identityId: "guest",
-                    present: false,
-                  },
-                }),
-              ],
+            : mutation === "invitation"
+              ? [
+                  expect.objectContaining({
+                    sessionKey: scope.sessionKey,
+                    storePath: database.path,
+                    facts: {
+                      kind: "member",
+                      sessionId: "lost-member-reply",
+                      identityId: "guest",
+                      present: true,
+                    },
+                  }),
+                  expect.objectContaining({
+                    sessionKey: scope.sessionKey,
+                    facts: { kind: "unchanged" },
+                  }),
+                ]
+              : [
+                  expect.objectContaining({
+                    sessionKey: scope.sessionKey,
+                    storePath: database.path,
+                    facts: {
+                      kind: "member",
+                      sessionId: "lost-member-reply",
+                      identityId: "guest",
+                      present: false,
+                    },
+                  }),
+                ],
         );
         if (mutation === "category") {
           expect(cachesAtPublication).toHaveLength(2);
@@ -651,9 +733,11 @@ it.each([
           }
           expect(loadSessionEntry(aliasedScope)?.category).toBeUndefined();
         }
-        const members = mutation === "category" ? ["guest"] : [];
+        const members = mutation === "membership" ? [] : ["guest"];
         expect([...sharing.readCurrent(cfg).membership]).toEqual(members);
-        expect(publishedMemberships).toEqual([mutation === "category"]);
+        expect(publishedMemberships).toEqual(
+          mutation === "invitation" ? [true, true] : [mutation === "category"],
+        );
         expect(projection.membership(database.path, scope.sessionKey)).toEqual(members);
         expect(projection.needsPreparation).toBe(false);
         expect((await readMembers(scope)).map((member) => member.identityId)).toEqual(members);

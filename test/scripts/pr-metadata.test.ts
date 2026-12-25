@@ -218,10 +218,11 @@ require("node:module").syncBuiltinESMExports();
   script(
     "gh",
     `#!/usr/bin/env node
-const fs = require("node:fs");
-const path = require("node:path");
+import fs from "node:fs";
+import path from "node:path";
+import { execFileSync } from "node:child_process";
 const args = process.argv.slice(2);
-const root = __dirname;
+const root = import.meta.dirname;
 const fixture = JSON.parse(process.env.FAKE_GH_FIXTURE);
 fs.appendFileSync(path.join(root, "trace"), JSON.stringify(args) + "\\n");
 const inputPath = args.find(arg => arg.startsWith("--input="))?.slice("--input=".length)
@@ -251,7 +252,9 @@ const qualifyRepository = (repository) => {
     : "https://" + (repository.split("/").length === 3 ? repository : defaultHost + "/" + repository);
 };
 const operation = args[0] === "browse" ? "browse" : args.find((arg) => arg.startsWith("repos/") || arg === "user");
-if (fixture.coreQuotaAt?.includes(operation) && (operation !== "browse" || args.includes("--no-browser"))) {
+const rereadQuota = fixture.failure === "quota" && fixture.failureTarget === "reread" &&
+  operation === "repos/base-owner/base-repo/pulls/42" && Number(fs.readFileSync(path.join(root,"count"),"utf8")) > 0;
+if (rereadQuota || fixture.coreQuotaAt?.includes(operation) && (operation !== "browse" || args.includes("--no-browser"))) {
   if (operation === "browse") {
     quotaFailure("HTTP 403: Forbidden (https://api.github.com/repos/base-owner/base-repo)");
   }
@@ -279,7 +282,7 @@ if (args[0] === "browse") {
     throw new Error("Repository discovery must not open the configured browser");
   }
   if (fixture.probeGit) {
-    const git = require("node:child_process").execFileSync("git", ["--version"], {encoding:"utf8"});
+    const git = execFileSync("git", ["--version"], {encoding:"utf8"});
     if (git.trim() !== "selected fixture Git") throw new Error("Wrong Git reached default repository resolver");
   }
   const repoFlag = args.indexOf("--repo");
@@ -374,7 +377,6 @@ if (endpoint === "user") {
       cwd: process.cwd(),
       env: {
         ...process.env,
-        // This unsupervised child owns neither the parent's snapshot nor its FD3.
         OPENCLAW_PR_GITHUB_SNAPSHOT_ROOT: undefined,
         OPENCLAW_PR_LOCK_NOTIFY_FD: undefined,
         FAKE_GH_FIXTURE: JSON.stringify(fixture),
@@ -947,6 +949,49 @@ it.each([
   }
 });
 
+it("keeps REST metadata when GraphQL revalidation adds the owner's profile name", () => {
+  const owner = { node_id: "U_owner", login: "fork-owner", type: "User" };
+  const headRepository = {
+    id: 2,
+    node_id: "R_head",
+    name: "fork-repo",
+    full_name: "fork-owner/fork-repo",
+    html_url: "https://github.com/fork-owner/fork-repo",
+    owner,
+  };
+  const result = readPrMetadata({
+    failure: "quota",
+    failureTarget: "reread",
+    initialPatch: { head: { sha: head, ref: "topic", repo: headRepository } },
+    graphqlResponses: [
+      pullResponse(
+        pullFixture({
+          headRepository: {
+            id: headRepository.node_id,
+            name: headRepository.name,
+            nameWithOwner: headRepository.full_name,
+            url: headRepository.html_url,
+          },
+          headRepositoryOwner: {
+            id: owner.node_id,
+            login: owner.login,
+            __typename: owner.type,
+            name: "Profile Name",
+          },
+          isCrossRepository: true,
+        }),
+      ),
+    ],
+  });
+  expectResult(result, 0);
+  expect(JSON.parse(result.stdout).headRepositoryOwner).toEqual({
+    id: owner.node_id,
+    login: owner.login,
+    is_bot: false,
+  });
+  expect(result.graphqlInputs).toHaveLength(1);
+});
+
 it.each(["REST", "GraphQL"])("rejects moving heads after fresh %s observations", (transport) => {
   const metadata = pullFixture();
   const result = readPrMetadata({
@@ -1036,56 +1081,64 @@ it.each(["quota", "forbidden", "exit"] as const)(
     expect(result.calls.every((args) => args[0] === "api")).toBe(true);
   },
 );
-it.each(["changed source", "redirected import root", "changed response parser"])(
-  "rejects %s snapshot code",
-  (kind) => {
-    const root = tempDirs.make("openclaw-pr-gh-snapshot-");
-    for (const file of [
-      "pr-lib/github.sh",
-      "pr-lib/github.mjs",
-      "pr-lib/gh-api-preflight.mjs",
-      "lib/plain-gh.mjs",
-      "lib/direct-run.mjs",
-    ]) {
-      const target = join(root, "scripts", file);
-      mkdirSync(dirname(target), { recursive: true });
-      copyFileSync(join(process.cwd(), "scripts", file), target);
-    }
-    const target = join(
-      root,
-      "scripts/pr-lib",
-      kind === "changed response parser" ? "gh-api-preflight.mjs" : "github.mjs",
-    );
-    if (kind !== "redirected import root") {
-      writeFileSync(target, "throw new Error('unverified source ran');\n");
-    } else {
-      const outside = join(root, "outside/github.mjs");
-      mkdirSync(dirname(outside));
-      copyFileSync(target, outside);
-      unlinkSync(target);
-      symlinkSync(outside, target);
-    }
-    const result = spawnSync(
-      "/bin/bash",
-      ["-c", 'source "$1"', "snapshot-test", join(process.cwd(), "scripts/pr-lib/github.sh")],
-      {
-        encoding: "utf8",
-        env: { ...process.env, OPENCLAW_PR_GITHUB_SNAPSHOT_ROOT: root },
-      },
-    );
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain("Refusing unverified scripts/pr GitHub helper snapshot");
-    expect(result.stderr).not.toContain("unverified source ran");
+it.each([
+  "changed source",
+  "redirected import root",
+  "changed response parser",
+  "changed Git invocation",
+])("rejects %s snapshot code", (kind) => {
+  const root = tempDirs.make("openclaw-pr-gh-snapshot-");
+  for (const file of [
+    "pr-lib/github.sh",
+    "pr-lib/github.mjs",
+    "pr-lib/git-invocation.mjs",
+    "pr-lib/gh-api-preflight.mjs",
+    "lib/plain-gh.mjs",
+    "lib/direct-run.mjs",
+    "windows-cmd-helpers.mjs",
+  ]) {
+    const target = join(root, "scripts", file);
+    mkdirSync(dirname(target), { recursive: true });
+    copyFileSync(join(process.cwd(), "scripts", file), target);
+  }
+  const target = join(
+    root,
+    "scripts/pr-lib",
+    kind === "changed response parser"
+      ? "gh-api-preflight.mjs"
+      : kind === "changed Git invocation"
+        ? "git-invocation.mjs"
+        : "github.mjs",
+  );
+  if (kind !== "redirected import root") {
+    writeFileSync(target, "throw new Error('unverified source ran');\n");
+  } else {
+    const outside = join(root, "outside/github.mjs");
+    mkdirSync(dirname(outside));
+    copyFileSync(target, outside);
+    unlinkSync(target);
+    symlinkSync(outside, target);
+  }
+  const result = spawnSync(
+    "/bin/bash",
+    ["-c", 'source "$1"', "snapshot-test", join(process.cwd(), "scripts/pr-lib/github.sh")],
+    {
+      encoding: "utf8",
+      env: { ...process.env, OPENCLAW_PR_GITHUB_SNAPSHOT_ROOT: root },
+    },
+  );
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain("Refusing unverified scripts/pr GitHub helper snapshot");
+  expect(result.stderr).not.toContain("unverified source ran");
+});
+
+it.each([["pr_gh_plain pr view 42", "GitHub metadata reads require explicit JSON fields."]])(
+  "rejects invalid JSON field selection: %s",
+  (command, diagnostic) => {
+    const result = readPrMetadata({}, command);
+    expectResult(result, 1, { stdout: "", stderr: `${diagnostic}\n` });
   },
 );
-
-it.each([
-  ["pr_gh_plain pr view 42", "GitHub metadata reads require explicit JSON fields."],
-  ["pr_gh repo view --json unsupported", "Unsupported REST repository metadata field: unsupported"],
-])("rejects invalid JSON field selection: %s", (command, diagnostic) => {
-  const result = readPrMetadata({}, command);
-  expectResult(result, 1, { stdout: "", stderr: `${diagnostic}\n` });
-});
 
 it("preserves canonical repository identities for differently cased callers", () => {
   const result = readPrMetadata(

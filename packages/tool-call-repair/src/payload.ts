@@ -24,22 +24,17 @@ import {
   utf8ByteLengthWithinLimit,
 } from "./grammar.js";
 
-/** Parsed standalone plain-text tool call block with source offsets for repair. */
 export type PlainTextToolCallBlock = {
   arguments: Record<string, unknown>;
-  /** Exclusive end offset of the parsed block. */
   end: number;
-  /** Tool name parsed from bracket, Harmony, or XML-ish syntax. */
   name: string;
   raw: string;
-  /** Inclusive start offset of the parsed block. */
   start: number;
 };
 
 const DEFAULT_MAX_PLAIN_TEXT_TOOL_PAYLOAD_BYTES = 256_000;
 const MAX_PLAIN_TEXT_TOOL_NAME_CHARS = 120;
 const HARMONY_CHANNELS = ["commentary", "analysis", "final"] as const;
-// Case folding only admits candidates; the canonical Harmony scanner retains its case rules.
 const PLAIN_TEXT_TOOL_CALL_CANDIDATE_RE =
   /(?:^|[\r\n])[^\S\r\n]*(?:\[(?:tool:)?[A-Za-z0-9_-]+\]\s*(?:\{|<parameter=)|(?:<\|channel\|>)?(?:commentary|analysis|final)[ \t]+to=|<function=)/i;
 
@@ -233,7 +228,6 @@ function scanHarmonyOpening(text: string, start: number): PlainTextJsonToolCallO
   return { kind: "complete", cursor, value };
 }
 
-/** Uncapped structural scan shared by parsing, stripping, and stream buffering. */
 export function scanPlainTextJsonToolCall(
   text: string,
   start = 0,
@@ -288,7 +282,6 @@ export function scanPlainTextJsonToolCall(
     : { ...value, payload, kind: "complete", end: json.end };
 }
 
-/** Classifies one JSON/XML call candidate and provides monotonic scan progress. */
 export function scanPlainTextToolCall(
   text: string,
   start = 0,
@@ -502,7 +495,6 @@ export function parseStandalonePlainTextToolCallBlocks(
   return blocks.length > 0 ? blocks : null;
 }
 
-/** Removes full-line standalone plain-text tool-call blocks from user-visible text. */
 export function stripPlainTextToolCallBlocks(
   text: string,
   options: { resolveProtectedRanges?: PlainTextToolCallProtectedRangeResolver } = {},
@@ -513,14 +505,77 @@ export function stripPlainTextToolCallBlocks(
   return projectPlainTextToolCallBlocks(text, options).text;
 }
 
-/** Call-grammar settlement; callers also retain any mutable Markdown ownership. */
+export function createPlainTextToolCallBraceProbe(
+  includePrefixes = false,
+): (delta: string) => boolean {
+  let lineStart = true;
+  let header = "";
+  let awaitingPayload = "";
+  return (delta) => {
+    for (const char of delta) {
+      if (char === "\r" || char === "\n") {
+        lineStart = true;
+        header = "";
+        if (awaitingPayload && !awaitingPayload.endsWith("\n")) {
+          awaitingPayload += "\n";
+        }
+        continue;
+      }
+      if (awaitingPayload) {
+        if (/\s/u.test(char)) {
+          continue;
+        }
+        const opening = char === "{" ? scanBracketOpening(awaitingPayload + char, 0) : undefined;
+        awaitingPayload = "";
+        if (opening?.kind === "complete") {
+          return true;
+        }
+      }
+      if (header) {
+        header += char;
+        if (char === "]") {
+          awaitingPayload = header;
+          header = "";
+        } else if (
+          /\s/u.test(char) ||
+          header.length > MAX_PLAIN_TEXT_TOOL_NAME_CHARS + "[tool:]".length
+        ) {
+          header = "";
+        }
+        continue;
+      }
+      if (!lineStart || /[^\S\r\n]/u.test(char)) {
+        continue;
+      }
+      lineStart = false;
+      if (
+        includePrefixes &&
+        (char === "[" || char === "<" || HARMONY_CHANNELS.some((channel) => channel[0] === char))
+      ) {
+        return true;
+      }
+      if (char === "[") {
+        header = char;
+      }
+    }
+    return false;
+  };
+}
+
 export function projectPlainTextToolCallBlocks(
   text: string,
   options: {
     resolveProtectedRanges?: PlainTextToolCallProtectedRangeResolver;
     settleBefore?: number;
+    preview?: boolean;
+    isProtectionSettled?: (offset: number) => boolean;
   } = {},
-): { text: string; retainStart: number; retainedOutputStart: number } {
+): {
+  text: string;
+  retainStart: number;
+  retainedOutputStart: number;
+  unsettled: boolean;
+} {
   let protectedRanges: ReturnType<PlainTextToolCallProtectedRangeResolver> | undefined;
   const isProtected = (offset: number) =>
     isOffsetInProtectedRanges(
@@ -533,6 +588,12 @@ export function projectPlainTextToolCallBlocks(
   let retainStart = 0;
   let retainedOutputStart = 0;
   let pending = false;
+  const pendingResult = (end?: number) => ({
+    text: result + text.slice(cursor, end),
+    retainStart,
+    retainedOutputStart,
+    unsettled: true,
+  });
   while (index < text.length) {
     const lineStart = index === 0 || text[index - 1] === "\n" || text[index - 1] === "\r";
     if (!lineStart) {
@@ -544,34 +605,48 @@ export function projectPlainTextToolCallBlocks(
       retainedOutputStart = result.length + index - cursor;
     }
     const blockStart = skipLineIndentation(text, index);
-    if (
+    const protectedCandidate =
       (text[blockStart] === "[" ||
         text[blockStart] === "<" ||
         HARMONY_CHANNELS.some((channel) => channel[0] === text[blockStart])) &&
-      isProtected(blockStart)
+      isProtected(blockStart);
+    if (
+      protectedCandidate &&
+      (!options.preview || options.isProtectionSettled?.(blockStart) !== false)
     ) {
       index += 1;
       continue;
     }
     const scan = scanPlainTextToolCall(text, blockStart);
     if (scan.kind === "invalid") {
-      // The scanner owns everything before `at` as one malformed candidate. Honor that
-      // progress so nested line starts inside its payload are not rescanned quadratically.
       index = Math.max(index + 1, scan.next);
       continue;
+    }
+    if (options.preview && (scan.kind === "prefix" || protectedCandidate)) {
+      return pendingResult(index);
     }
     pending ||= scan.kind === "prefix" || !scan.settled;
     let blockEnd = scan.kind === "complete" ? scan.end : scan.completeEnd;
     if (blockEnd === undefined) {
-      return { text: result + text.slice(cursor), retainStart, retainedOutputStart };
+      return pendingResult();
     }
     result += text.slice(cursor, index);
     while (true) {
       const adjacentStart = skipLineIndentation(text, blockEnd);
-      if (isProtected(adjacentStart)) {
+      const protectedAdjacent = isProtected(adjacentStart);
+      if (
+        protectedAdjacent &&
+        (!options.preview || options.isProtectionSettled?.(adjacentStart) !== false)
+      ) {
         break;
       }
       const adjacent = scanPlainTextToolCall(text, adjacentStart);
+      if (
+        options.preview &&
+        (adjacent.kind === "prefix" || (protectedAdjacent && adjacent.kind === "complete"))
+      ) {
+        return pendingResult(cursor);
+      }
       pending ||= adjacent.kind === "prefix" || (adjacent.kind === "complete" && !adjacent.settled);
       const adjacentEnd =
         adjacent.kind === "complete"
@@ -592,10 +667,14 @@ export function projectPlainTextToolCallBlocks(
     index = cursor;
   }
   result += text.slice(cursor);
-  // Keep a terminal CR until a possible LF settles newline consumption.
   if (!pending && text.endsWith("\n") && text.length <= (options.settleBefore ?? text.length)) {
     retainStart = text.length;
     retainedOutputStart = result.length;
   }
-  return { text: result, retainStart, retainedOutputStart };
+  return {
+    text: result,
+    retainStart,
+    retainedOutputStart,
+    unsettled: pending,
+  };
 }

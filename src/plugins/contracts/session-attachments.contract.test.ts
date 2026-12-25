@@ -1,9 +1,9 @@
-// Session attachment contract tests cover plugin session attachment metadata and storage.
 import * as fs from "node:fs/promises";
 import path from "node:path";
 import { FILE_TYPE_SNIFF_MAX_BYTES } from "@openclaw/media-core/mime";
 import { registerTestPlugin } from "openclaw/plugin-sdk/plugin-test-contracts";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { createSilentPluginLogger } from "../../../test/helpers/mock-logger.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import { loadSessionEntry } from "../../config/sessions/session-accessor.js";
 import { withTempConfig } from "../../gateway/test-temp-config.js";
@@ -45,15 +45,6 @@ vi.mock("../../channels/plugins/index.js", () => ({
 vi.mock("../../infra/outbound/message.js", () => ({
   sendMessage: workflowMocks.sendMessage,
 }));
-
-function createSilentPluginLogger() {
-  return {
-    info() {},
-    warn() {},
-    error() {},
-    debug() {},
-  };
-}
 
 const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-session-attachments-");
 
@@ -134,8 +125,6 @@ describe("plugin session attachments", () => {
     workflowMocks.sendMessage.mockReset();
     resetPluginRuntimeStateForTest();
     clearPluginLoaderCache();
-    delete (globalThis as { proofAttachmentApi?: OpenClawPluginApi }).proofAttachmentApi;
-    delete (globalThis as { proofAttachmentLog?: unknown[] }).proofAttachmentLog;
   });
 
   it("sends validated files through the session delivery route with portable hints", async () => {

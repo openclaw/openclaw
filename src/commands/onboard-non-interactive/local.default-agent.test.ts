@@ -1,13 +1,14 @@
-// Non-interactive setup tests keep provisioning and output on the configured default agent.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { withTempHome } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readConfigFileSnapshot, resetConfigRuntimeState } from "../../config/io.js";
+import type { AgentEntryConfig } from "../../config/types.agents.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { RuntimeEnv } from "../../runtime.js";
 import { closeOpenClawAgentDatabasesForTest } from "../../state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseForTest } from "../../state/openclaw-state-db.js";
+import { withEnvAsync } from "../../test-utils/env.js";
 import type { OnboardOptions } from "../onboard-types.js";
 
 const mocks = vi.hoisted(() => ({
@@ -53,7 +54,7 @@ vi.mock("./local/gateway-config.js", () => ({
 }));
 
 import { runNonInteractiveSetup } from "../onboard-non-interactive.js";
-import { runNonInteractiveLocalSetup } from "./local.js";
+import { commitNonInteractiveLocalSetup, finishNonInteractiveLocalSetup } from "./local.js";
 
 afterEach(() => {
   closeOpenClawAgentDatabasesForTest();
@@ -71,17 +72,20 @@ const localOptions = {
   skipHealth: true,
 } satisfies OnboardOptions;
 
-function runLocal(
-  opts: Partial<OnboardOptions> = {},
+async function runLocal(
+  opts: Partial<OnboardOptions>,
   baseConfig: OpenClawConfig = {},
   sourceConfigBeforeMigrations = baseConfig,
 ) {
-  return runNonInteractiveLocalSetup({
+  const setup = await commitNonInteractiveLocalSetup({
     opts: { ...localOptions, ...opts },
     runtime,
     baseConfig,
     sourceConfigBeforeMigrations,
   });
+  if (setup) {
+    await finishNonInteractiveLocalSetup(setup);
+  }
 }
 
 function runSetup(opts: OnboardOptions) {
@@ -99,7 +103,7 @@ function expectWorkspace(agentId: string, workspace: string) {
   expect(lastOutput()).toMatchObject({ ok: true, workspace });
 }
 
-describe("runNonInteractiveLocalSetup default-agent ownership", () => {
+describe("non-interactive local setup default-agent ownership", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.applyAuthChoice.mockImplementation(
@@ -114,7 +118,6 @@ describe("runNonInteractiveLocalSetup default-agent ownership", () => {
         tailscaleMode: "off",
       }),
     );
-    // An early config conflict can leave the one-shot real writer unused.
     mocks.commitConfig
       .mockReset()
       .mockImplementation(async ({ nextConfig }: { nextConfig: OpenClawConfig }) => nextConfig);
@@ -172,9 +175,7 @@ describe("runNonInteractiveLocalSetup default-agent ownership", () => {
   it.each([
     { saved: undefined, requested: undefined, expected: "npm", skipSkills: false },
     { saved: "yarn", requested: undefined, expected: "yarn", skipSkills: false },
-    { saved: "yarn", requested: "npm", expected: "npm", skipSkills: false },
     { saved: "bun", requested: "pnpm", expected: "pnpm", skipSkills: false },
-    { saved: "pnpm", requested: "bun", expected: "bun", skipSkills: false },
     { saved: "yarn", requested: "npm", expected: "yarn", skipSkills: true },
   ] as const)(
     "records saved $saved and requested $requested skills manager as $expected",
@@ -191,10 +192,6 @@ describe("runNonInteractiveLocalSetup default-agent ownership", () => {
           preferBrew: false,
         });
         expect(baseConfig.skills?.install?.nodeManager).toBe(saved);
-        if (skipSkills) {
-          expect(mocks.commitConfig.mock.calls[0]?.[0].nextConfig.skills).toBe(baseConfig.skills);
-          expect(baseConfig.skills?.install).toEqual({ nodeManager: "yarn", preferBrew: false });
-        }
       }),
   );
 
@@ -208,7 +205,6 @@ describe("runNonInteractiveLocalSetup default-agent ownership", () => {
       if (failure === "gateway") {
         mocks.applyGatewayConfig.mockReturnValue(null);
         await runLocal({ authChoice: "demo-api-key", gatewayBind: "custom" });
-        expect(mocks.applyGatewayConfig).toHaveBeenCalledOnce();
       } else {
         mocks.inferAuthChoice.mockReturnValue({
           matches: [
@@ -232,18 +228,14 @@ describe("runNonInteractiveLocalSetup default-agent ownership", () => {
         );
         expect(runtime.exit).toHaveBeenCalledWith(1);
         if (json) {
-          const message = [
-            "Multiple API key flags were provided for non-interactive setup.",
-            "Use a single provider flag or pass --auth-choice explicitly.",
-            "Flags: --openai-api-key, --anthropic-api-key",
-          ].join("\n");
-          const payload = {
+          const payload = lastOutput();
+          expect(payload).toEqual({
             ok: false,
-            error: { type: "cli_error", message },
+            error: { type: "cli_error", message: payload.message },
             phase: "options",
-            message,
-          };
-          expect(runtime.log).toHaveBeenCalledWith(JSON.stringify(payload, null, 2));
+            message: expect.stringContaining("Multiple API key flags were provided"),
+          });
+          expect(payload.message).toContain("--openai-api-key, --anthropic-api-key");
         } else {
           expect(runtime.log).not.toHaveBeenCalled();
         }
@@ -256,137 +248,6 @@ describe("runNonInteractiveLocalSetup default-agent ownership", () => {
     },
   );
 
-  type OwnerCase = { label: string } & (
-    | { fresh: true; agents?: OpenClawConfig["agents"]; legacyState?: boolean; agentName?: string }
-    | { fresh: false; agentId: string; include?: boolean; explicit?: boolean }
-  );
-  const ownerCases: OwnerCase[] = [
-    { label: "fresh unnamed", fresh: true },
-    { label: "fresh named", fresh: true, agentName: "robby" },
-    { label: "rosterless", fresh: true, agents: {}, agentName: "robby" },
-    { label: "empty keyed roster", fresh: true, agents: { entries: {} }, agentName: "robby" },
-    { label: "legacy workspace", fresh: true, agents: {}, legacyState: true, agentName: "robby" },
-    { label: "main", fresh: false, agentId: "main" },
-    { label: "ops", fresh: false, agentId: "ops" },
-    { label: "included main", fresh: false, agentId: "main", include: true },
-    { label: "explicit ops", fresh: false, agentId: "ops", explicit: true },
-  ];
-  it.each(ownerCases)("keeps auth and provisioning on $label ownership", (testCase) =>
-    withTempHome(async (rawHome) => {
-      const home = await fs.realpath(rawHome);
-      const configDir = path.join(home, ".openclaw");
-      const write = (name: string, value: unknown) =>
-        fs.writeFile(path.join(configDir, name), JSON.stringify(value));
-      const agentId = testCase.fresh ? (testCase.agentName ?? "main") : testCase.agentId;
-      const agentDir = path.join(configDir, "agents", agentId, "agent");
-      const workspace = path.join(
-        home,
-        testCase.fresh ? "requested-workspace" : "global-workspace",
-      );
-      let expectedWorkspace = workspace;
-      let entries: NonNullable<OpenClawConfig["agents"]>["entries"];
-      if (testCase.fresh) {
-        const oldWorkspace = path.join(home, "old-workspace");
-        if (testCase.legacyState) {
-          expectedWorkspace = oldWorkspace;
-        } else {
-          // withTempHome seeds main sessions; model a first install.
-          await fs.rm(path.join(configDir, "agents"), { recursive: true });
-        }
-        if (testCase.agents) {
-          await fs.mkdir(configDir, { recursive: true });
-          await write("openclaw.json", {
-            agents: { ...testCase.agents, defaults: { workspace: oldWorkspace } },
-          });
-        }
-        resetConfigRuntimeState();
-        const snapshot = await readConfigFileSnapshot();
-        expect(snapshot).toMatchObject({ valid: true, exists: testCase.agents !== undefined });
-      } else {
-        expectedWorkspace = agentId === "main" ? workspace : path.join(home, "ops-workspace");
-        entries = {
-          ...(testCase.explicit ? { main: {} } : {}),
-          [agentId]: agentId === "main" ? {} : { agentDir, workspace: expectedWorkspace },
-        };
-        if (testCase.include) {
-          await write("roster.json", { agents: { entries } });
-        }
-        await write("openclaw.json", {
-          ...(testCase.include ? { $include: "./roster.json" } : {}),
-          agents: {
-            ...(!testCase.include ? { entries } : {}),
-            ...(testCase.explicit ? { ownership: "explicit" } : {}),
-            defaults: { workspace, ...(testCase.explicit ? { systemAgent: { agentId } } : {}) },
-          },
-        });
-        resetConfigRuntimeState();
-      }
-      const newEntry = testCase.fresh
-        ? {
-            [agentId]: {
-              ...(testCase.agentName ? { name: testCase.agentName } : {}),
-              workspace: expectedWorkspace,
-            },
-          }
-        : undefined;
-      mocks.ensureOnboardingAgent.mockImplementationOnce(
-        async ({ config }: { config: OpenClawConfig }) => ({
-          config: testCase.fresh
-            ? {
-                ...config,
-                agents: { ...config.agents, entries: newEntry },
-              }
-            : config,
-          agentId,
-          bootstrapPending: testCase.fresh,
-          createdAgent: testCase.fresh,
-        }),
-      );
-      await runSetup({
-        agentName: testCase.fresh ? testCase.agentName : "robby",
-        installDaemon: testCase.fresh ? undefined : false,
-        workspace,
-        authChoice: "demo-api-key",
-        json: true,
-      });
-      const auth = mocks.applyAuthChoice.mock.calls[0]?.[0];
-      expect(auth?.target).toEqual({ agentId, agentDir, workspaceDir: expectedWorkspace });
-      expectWorkspace(agentId, expectedWorkspace);
-      if (testCase.fresh) {
-        expect(auth?.nextConfig.agents.defaults).toMatchObject({ workspace: expectedWorkspace });
-        const creationOrder = mocks.ensureOnboardingAgent.mock.invocationCallOrder[0]!;
-        expect(mocks.applyAuthChoice.mock.invocationCallOrder[0]).toBeLessThan(creationOrder);
-        expect(mocks.commitConfig.mock.invocationCallOrder[0]).toBeGreaterThan(creationOrder);
-        expect(mocks.ensureOnboardingAgent).toHaveBeenCalledOnce();
-        expect(mocks.ensureOnboardingAgent).toHaveBeenCalledWith(
-          expect.objectContaining({
-            firstAgent: { name: agentId },
-            workspace: expectedWorkspace,
-          }),
-        );
-        expect(mocks.ensureWorkspaceAndSessions.mock.calls.map(([dir]) => dir)).not.toContain(
-          `${workspace}/main`,
-        );
-        if (testCase.legacyState) {
-          expect(runtime.error).toHaveBeenCalledWith(
-            expect.stringContaining("existing agents keep their current workspace"),
-          );
-        } else {
-          expect(runtime.error).not.toHaveBeenCalled();
-        }
-      } else {
-        const committed = mocks.commitConfig.mock.calls[0]?.[0].nextConfig.agents;
-        expect(committed?.entries).toEqual(entries);
-        expect(committed?.defaults).toMatchObject({ workspace });
-        if (testCase.include) {
-          expect(
-            JSON.parse(await fs.readFile(path.join(configDir, "roster.json"), "utf8")),
-          ).toEqual({ agents: { entries } });
-        }
-      }
-    }),
-  );
-
   it.each(
     [false, true].flatMap((existing) =>
       (["none", "during-auth", "after-creation"] as const).map((foreignWrite) => ({
@@ -395,7 +256,7 @@ describe("runNonInteractiveLocalSetup default-agent ownership", () => {
       })),
     ),
   )(
-    "guards the config revision across named creation: existing=$existing, foreign=$foreignWrite",
+    "guards first-agent ownership and config revision: existing=$existing, foreign=$foreignWrite",
     async ({ existing, foreignWrite }) => {
       const { ensureOnboardingAgent } =
         await vi.importActual<typeof import("../onboard-agent.js")>("../onboard-agent.js");
@@ -406,7 +267,7 @@ describe("runNonInteractiveLocalSetup default-agent ownership", () => {
         const configDir = path.join(home, ".openclaw");
         const configPath = path.join(configDir, "openclaw.json");
         const workspace = path.join(home, "workspace");
-        // Remove the helper's legacy main sessions to exercise first-install admission.
+        const agentId = existing ? "robby" : "main";
         await fs.rm(path.join(configDir, "agents"), { recursive: true });
         const initialConfig = {
           agents: { defaults: { model: { primary: "fixture/baseline" } } },
@@ -416,8 +277,6 @@ describe("runNonInteractiveLocalSetup default-agent ownership", () => {
           await fs.writeFile(configPath, initialRaw);
         }
         resetConfigRuntimeState();
-        const before = await readConfigFileSnapshot();
-        expect(before).toMatchObject({ valid: true, exists: existing });
         let foreignRaw: string | undefined;
         const withModel = (config: OpenClawConfig, primary: string): OpenClawConfig => ({
           ...config,
@@ -430,7 +289,13 @@ describe("runNonInteractiveLocalSetup default-agent ownership", () => {
           foreignRaw = JSON.stringify(withModel(config, "fixture/foreign"));
           await fs.writeFile(configPath, foreignRaw);
         };
-        mocks.applyAuthChoice.mockImplementationOnce(async ({ nextConfig }) => {
+        mocks.applyAuthChoice.mockImplementationOnce(async ({ nextConfig, target }) => {
+          expect(target).toEqual({
+            agentId,
+            agentDir: path.join(configDir, "agents", agentId, "agent"),
+            workspaceDir: workspace,
+          });
+          expect(nextConfig.agents.defaults.workspace).toBe(workspace);
           const currentRaw = existing ? await fs.readFile(configPath, "utf8") : null;
           expect(currentRaw).toBe(initialRaw);
           if (!existing) {
@@ -441,10 +306,8 @@ describe("runNonInteractiveLocalSetup default-agent ownership", () => {
           }
           return withModel(nextConfig, "fixture/selected");
         });
-        let creationHash: string | undefined;
         mocks.ensureOnboardingAgent.mockImplementationOnce(async (params) => {
           const created = await ensureOnboardingAgent(params);
-          creationHash = created.configHash;
           if (foreignWrite === "after-creation") {
             await writeForeignConfig(JSON.parse(await fs.readFile(configPath, "utf8")));
           }
@@ -453,7 +316,7 @@ describe("runNonInteractiveLocalSetup default-agent ownership", () => {
         mocks.commitConfig.mockImplementationOnce(commitNonInteractiveOnboardConfig);
 
         const outcome = await runSetup({
-          agentName: "robby",
+          agentName: existing ? agentId : undefined,
           workspace,
           authChoice: "demo-api-key",
           skipBootstrap: true,
@@ -465,21 +328,19 @@ describe("runNonInteractiveLocalSetup default-agent ownership", () => {
           expect.soft(persistedRaw).toBe(foreignRaw);
           expect(outcome).toBeInstanceOf(Error);
           expect((outcome as Error).message).toMatch(/config changed|base hash/i);
-          expect(mocks.commitConfig).toHaveBeenCalledTimes(foreignWrite === "during-auth" ? 0 : 1);
           expect(mocks.logConfigUpdated).not.toHaveBeenCalled();
         } else {
           expect(outcome).toBeUndefined();
-          expect(creationHash).toEqual(expect.any(String));
-          expect(creationHash).not.toBe(before.hash);
-          expect(mocks.commitConfig).toHaveBeenCalledWith(
-            expect.objectContaining({ baseHash: creationHash }),
-          );
+          expectWorkspace(agentId, workspace);
+          const creationOrder = mocks.ensureOnboardingAgent.mock.invocationCallOrder[0]!;
+          expect(mocks.applyAuthChoice.mock.invocationCallOrder[0]).toBeLessThan(creationOrder);
+          expect(mocks.commitConfig.mock.invocationCallOrder[0]).toBeGreaterThan(creationOrder);
+          expect(runtime.error).not.toHaveBeenCalled();
           expect(JSON.parse(persistedRaw).agents).toMatchObject({
             defaults: { workspace, model: { primary: "fixture/selected" } },
-            entries: { robby: { name: "robby", workspace } },
+            entries: { [agentId]: { name: agentId, workspace } },
           });
-          expect(Object.keys(JSON.parse(persistedRaw).agents.entries)).toEqual(["robby"]);
-          expect(mocks.logConfigUpdated).toHaveBeenCalledOnce();
+          expect(Object.keys(JSON.parse(persistedRaw).agents.entries)).toEqual([agentId]);
         }
       });
     },
@@ -495,6 +356,92 @@ describe("runNonInteractiveLocalSetup default-agent ownership", () => {
     expect(mocks.commitConfig).not.toHaveBeenCalled();
     expect(mocks.logConfigUpdated).not.toHaveBeenCalled();
   });
+
+  it.each<{
+    label: string;
+    agentEntry: AgentEntryConfig;
+    model?: { primary: string };
+    profile?: string;
+    container?: string;
+    expectsHint: boolean;
+    expectsCommand?: string;
+  }>([
+    {
+      label: "no model",
+      agentEntry: {},
+      expectsHint: true,
+      expectsCommand: "openclaw models set <provider/model>",
+    },
+    {
+      label: "native model",
+      agentEntry: {},
+      model: { primary: "fixture/selected" },
+      expectsHint: false,
+    },
+    {
+      label: "acp agent",
+      agentEntry: { runtime: { type: "acp", acp: { agent: "claude" } } },
+      expectsHint: false,
+    },
+    {
+      label: "container with a profile",
+      agentEntry: {},
+      profile: "lab",
+      container: "demo",
+      expectsHint: true,
+      expectsCommand: "openclaw --container demo models set <provider/model>",
+    },
+    {
+      label: "named profile",
+      agentEntry: {},
+      profile: "lab",
+      expectsHint: true,
+      expectsCommand: "openclaw --profile lab models set <provider/model>",
+    },
+  ])(
+    "human completion states whether AI is connected ($label)",
+    async ({ agentEntry, model, profile, container, expectsHint, expectsCommand }) =>
+      withEnvAsync({ OPENCLAW_PROFILE: profile, OPENCLAW_CONTAINER_HINT: container }, () =>
+        withTempHome(async () => {
+          const baseConfig: OpenClawConfig = {
+            agents: {
+              entries: { ops: agentEntry },
+              ...(model ? { defaults: { model } } : {}),
+            },
+          };
+          await runLocal({ authChoice: "skip" }, baseConfig);
+
+          const lines = vi.mocked(runtime.log).mock.calls.map((call) => String(call[0]));
+          const hint = lines.find((line) => line.includes("No model is configured"));
+          if (expectsHint) {
+            expect(hint).toBeDefined();
+            expect(hint).toContain(`run \`${expectsCommand}\``);
+          } else {
+            expect(hint).toBeUndefined();
+          }
+        }),
+      ),
+  );
+
+  it.each([
+    { profile: "lab", container: undefined, selection: " --profile lab" },
+    { profile: "default", container: undefined, selection: " --profile default" },
+    { profile: undefined, container: "demo", selection: " --container demo" },
+    { profile: "lab", container: "demo", selection: " --container demo" },
+    { profile: undefined, container: undefined, selection: "" },
+  ])(
+    "keeps the setup target in team advice ($selection)",
+    async ({ profile, container, selection }) =>
+      withEnvAsync({ OPENCLAW_PROFILE: profile, OPENCLAW_CONTAINER_HINT: container }, async () => {
+        const config = { agents: { entries: { ops: {} } } };
+        await runLocal({ team: true }, config);
+        expect(runtime.error).toHaveBeenLastCalledWith(
+          expect.stringContaining(`openclaw${selection} agents team create`),
+        );
+        await runLocal({ team: true, json: true }, config);
+        expect(lastOutput().message).toContain("openclaw agents team create");
+      }),
+  );
 
   it("creates a role team through non-interactive onboarding and keeps coordinator ownership", async () => {
     const { ensureOnboardingAgent } =

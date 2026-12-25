@@ -48,7 +48,7 @@ it(
         executablePath: process.execPath,
         argsPrefix: ["dist/entry.js"],
         cwd: process.cwd(),
-        usePackagedPlugins: true,
+        usePackagedPlugins: false,
       },
       transportBaseUrl: "http://127.0.0.1",
       controlUiEnabled: false,

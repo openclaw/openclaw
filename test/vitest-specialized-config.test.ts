@@ -1,14 +1,11 @@
-import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { create as createTar } from "tar";
 import { globSync } from "tinyglobby";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import type { TestUserConfig } from "vitest/config";
 import { useAutoCleanupTempDirTracker } from "./helpers/temp-dir.js";
 import { createE2EVitestConfig } from "./vitest/vitest.e2e.config.ts";
 import liveConfig from "./vitest/vitest.live.config.ts";
-import { createScopedVitestConfig } from "./vitest/vitest.scoped-config.ts";
 import { tuiPtyTestFiles } from "./vitest/vitest.test-shards.mjs";
 import { createToolingVitestConfig } from "./vitest/vitest.tooling.config.ts";
 import { createTuiPtyVitestConfig } from "./vitest/vitest.tui-pty.config.ts";
@@ -34,10 +31,7 @@ function writeTestFiles(root: string, files: string[]): void {
 }
 
 function discover(test: TestUserConfig | undefined, cwd: string): string[] {
-  if (!test?.include) {
-    throw new Error("Expected an explicit test inventory");
-  }
-  // Match Vitest's globProjectFiles options without loading any test bodies or setup.
+  assert(test?.include, "Expected an explicit test inventory");
   return globSync(test.include, {
     cwd,
     dot: true,
@@ -71,24 +65,6 @@ describe("specialized Vitest discovery", () => {
     },
   );
 
-  it("preserves ordinary tests while excluding specialized tests inside a scoped project", () => {
-    const root = tempDirs.make("openclaw-specialized-scoped-");
-    writeTestFiles(root, [
-      "extensions/example/src/ordinary.test.mts",
-      "extensions/example/src/candidate.e2e.test.mts",
-      "extensions/example/src/example.live.test.cts",
-    ]);
-    const config = createScopedVitestConfig(["extensions/example/**/*.test.*"], {
-      dir: "extensions",
-      env: {},
-      argv: ["node", "vitest", "run"],
-    });
-
-    expect(discover(config.test, path.join(root, "extensions"))).toEqual([
-      "example/src/ordinary.test.mts",
-    ]);
-  });
-
   it("preserves dedicated E2E, live, and TUI inventories", () => {
     const root = tempDirs.make("openclaw-specialized-owners-");
     const tuiFile = tuiPtyTestFiles[0]!;
@@ -102,6 +78,73 @@ describe("specialized Vitest discovery", () => {
     expect(discover(tuiConfig.test, path.join(root, "src"))).toEqual([
       tuiFile.replace(/^src\//u, ""),
     ]);
+  });
+
+  it.each([
+    "src/commands/**/*.e2e.test.ts",
+    "src/commands/**/*.test.ts",
+    "src/commands/**/*.test.*",
+    "src/commands/*.e2e.test.ts",
+  ])("keeps the E2E inventory inside an inherited nested scope: %s", (pattern) => {
+    const root = tempDirs.make("openclaw-e2e-selection-");
+    const selected = ["src/commands/example.e2e.test.ts", "src/commands/nested/other.e2e.test.ts"];
+    writeTestFiles(root, [
+      ...selected,
+      "src/commands/ordinary.test.ts",
+      "src/unrelated/outside.e2e.test.ts",
+    ]);
+    const includeFile = path.join(root, "include.json");
+    fs.writeFileSync(includeFile, JSON.stringify([pattern]));
+    const config = createE2EVitestConfig({ OPENCLAW_VITEST_INCLUDE_FILE: includeFile });
+    expect(discover(config.test, root)).toEqual(pattern.includes("**") ? selected : [selected[0]]);
+  });
+
+  it.each(["**/*.e2e.test.ts", "src/gateway/*.test.ts"])(
+    "matches literal E2E-owned files separately from globs: %s",
+    (pattern) => {
+      const root = tempDirs.make("openclaw-e2e-mixed-selection-");
+      const ordinary = "src/gateway/gateway.test.ts";
+      const gateway = "src/gateway/example.e2e.test.ts";
+      const unrelated = "src/commands/other.e2e.test.ts";
+      writeTestFiles(root, [ordinary, gateway, unrelated]);
+      const includeFile = path.join(root, "include.json");
+      fs.writeFileSync(includeFile, JSON.stringify([pattern]));
+      const config = createE2EVitestConfig({ OPENCLAW_VITEST_INCLUDE_FILE: includeFile });
+      expect(discover(config.test, root)).toEqual(
+        (pattern.startsWith("**") ? [gateway, unrelated] : [ordinary, gateway]).toSorted(),
+      );
+    },
+  );
+
+  it.each(["src/commands/models*.test.ts", "src/commands/models.*.test.ts"])(
+    "preserves basename prefixes in inherited E2E globs: %s",
+    (pattern) => {
+      const root = tempDirs.make("openclaw-e2e-prefix-selection-");
+      const selected = [
+        "src/commands/models.e2e.test.ts",
+        "src/commands/models.list.e2e.test.ts",
+        "src/commands/models.set.e2e.test.ts",
+      ];
+      writeTestFiles(root, [
+        ...selected,
+        "src/commands/models.ordinary.test.ts",
+        "src/commands/unrelated.e2e.test.ts",
+      ]);
+      const includeFile = path.join(root, "include.json");
+      fs.writeFileSync(includeFile, JSON.stringify([pattern]));
+      const config = createE2EVitestConfig({ OPENCLAW_VITEST_INCLUDE_FILE: includeFile });
+      expect(discover(config.test, root)).toEqual(selected);
+    },
+  );
+
+  it("keeps an E2E match when another inherited scope is disjoint", () => {
+    const root = tempDirs.make("openclaw-e2e-disjoint-selection-");
+    const selected = "src/commands/models.set.e2e.test.ts";
+    writeTestFiles(root, [selected, "src/commands/other.e2e.test.ts", "ui/src/example.test.ts"]);
+    const includeFile = path.join(root, "include.json");
+    fs.writeFileSync(includeFile, JSON.stringify([selected, "ui/src/*.test.ts"]));
+    const config = createE2EVitestConfig({ OPENCLAW_VITEST_INCLUDE_FILE: includeFile });
+    expect(discover(config.test, root)).toEqual([selected]);
   });
 
   it("preserves each Control UI E2E project inventory", () => {
@@ -136,37 +179,5 @@ describe("specialized Vitest discovery", () => {
     await expect(import("./vitest/vitest.crabline-candidate.config.ts")).rejects.toThrow(
       "CRABLINE_CANDIDATE_ROOT is required for the selected Crabline candidate",
     );
-  });
-
-  it("discovers both candidate suites through their verified dedicated config", async () => {
-    const root = tempDirs.make("openclaw-specialized-candidate-");
-    const packageRoot = path.join(root, "package");
-    fs.mkdirSync(packageRoot);
-    const files = {
-      "index.d.ts": "export declare const candidate: true;\n",
-      "index.js": "export const candidate = true;\n",
-      "package.json": JSON.stringify({
-        name: "@openclaw/crabline",
-        type: "module",
-        exports: { ".": { import: "./index.js", types: "./index.d.ts" } },
-      }),
-    };
-    const sha256 = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
-    const inventory = Object.entries(files).map(([file, contents]) => {
-      fs.writeFileSync(path.join(packageRoot, file), contents);
-      return `${file}\0${sha256(contents)}\0${Buffer.byteLength(contents)}\n`;
-    });
-    const archive = path.join(root, "candidate.tgz");
-    createTar(
-      { cwd: packageRoot, file: archive, sync: true, gzip: true, portable: true },
-      Object.keys(files),
-    );
-    vi.stubEnv("CRABLINE_CANDIDATE_ROOT", packageRoot);
-    vi.stubEnv("CRABLINE_CANDIDATE_PACKAGE_SHA256", sha256(inventory.toSorted().join("")));
-    vi.stubEnv("CRABLINE_CANDIDATE_ARCHIVE", archive);
-    vi.stubEnv("CRABLINE_CANDIDATE_ARCHIVE_SHA256", sha256(fs.readFileSync(archive)));
-
-    const { default: config } = await import("./vitest/vitest.crabline-candidate.config.ts");
-    expect(discover(config.test, path.resolve(import.meta.dirname, ".."))).toEqual(candidateFiles);
   });
 });

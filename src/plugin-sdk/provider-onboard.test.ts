@@ -5,9 +5,9 @@ import {
   applyOpencodeZenModelDefault,
   applyAgentDefaultMediaModel,
   applyProviderConfigWithDefaultModels,
+  applyProviderConnectionConfig,
   createAliasOnlyPresetAppliers,
   OPENCODE_ZEN_DEFAULT_MODEL,
-  resolveAgentModelPrimaryValue,
   type OpenClawConfig,
 } from "./provider-onboard.js";
 
@@ -29,43 +29,38 @@ const modelRef = "example/default";
 const appliers = createAliasOnlyPresetAppliers({ modelRef, alias: "Example" });
 
 it("adds only the alias entry in provider-only mode", () => {
-  const cfg: OpenClawConfig = {
-    models: { mode: "merge", providers: {} },
-    agents: { defaults: { models: { "other/model": { alias: "Other" } } } },
+  const other = { "other/model": { alias: "Other" } };
+  const cfg = {
+    ...withDefaults({ models: structuredClone(other) }),
+    models: { mode: "merge" as const, providers: {} },
   };
-
   const result = appliers.applyProviderConfig(cfg);
-
   expect(result.models).toBe(cfg.models);
   expect(result.agents?.defaults?.model).toBeUndefined();
   expect(result.agents?.defaults?.models).toEqual({
-    "other/model": { alias: "Other" },
+    ...other,
     [modelRef]: { alias: "Example" },
   });
 });
 
 it("preserves entry fields and alias while replacing the primary", () => {
+  const entry = { alias: "Custom", params: { temperature: 0.2 } };
   const cfg = withDefaults({
     model: { primary: "old/model", fallbacks: ["fallback/model"] },
-    models: { [modelRef]: { alias: "Custom", params: { temperature: 0.2 } } },
+    models: { [modelRef]: structuredClone(entry) },
   });
 
   const result = appliers.applyConfig(cfg);
 
-  expect(resolveAgentModelPrimaryValue(result.agents?.defaults?.model)).toBe(modelRef);
   expect(result.agents?.defaults?.model).toEqual({
     primary: modelRef,
     fallbacks: ["fallback/model"],
   });
-  expect(result.agents?.defaults?.models?.[modelRef]).toEqual({
-    alias: "Custom",
-    params: { temperature: 0.2 },
-  });
+  expect(result.agents?.defaults?.models?.[modelRef]).toEqual(entry);
 });
 it("applyOpencodeZenModelDefault no-ops when already the legacy default", () => {
   const cfg = withDefaults({ model: "opencode-zen/claude-opus-4-5" });
-  const applied = applyOpencodeZenModelDefault(cfg);
-  expect(applied).toEqual({ changed: false, next: cfg });
+  expect(applyOpencodeZenModelDefault(cfg)).toEqual({ changed: false, next: cfg });
 });
 
 it("preserves fallbacks when setting primary", () => {
@@ -94,9 +89,54 @@ it("writes catalog model rows to config without their catalog family", () => {
   );
   const { family: _family, ...authored } = row;
   expect(written.models?.providers?.["family-host"]?.models).toEqual([authored]);
-  // Strict config validation rejects the catalog-only field the onboarding write omits.
   const models = structuredClone(written.models);
   expect(validateConfigObjectRaw({ models }).ok).toBe(true);
   models!.providers!["family-host"]!.models[0]!.family = "moonshot";
   expect(validateConfigObjectRaw({ models }).ok).toBe(false);
 });
+
+it("keeps live catalog facts out of replace mode config", () => {
+  const authored = buildCatalogModel("small");
+  const row = Object.freeze({
+    ...authored,
+    parameterCount: 8_000_000_000,
+    family: "local",
+    inference: { chat: true },
+    catalogReasoningEfforts: true,
+  });
+  const config = applyProviderConnectionConfig(
+    { models: { mode: "replace" } },
+    {
+      providerId: "local-host",
+      api: "openai-completions",
+      baseUrl: "http://localhost:8080/v1",
+      catalogModels: [row],
+    },
+  );
+  expect(config.models?.providers?.["local-host"]?.models).toStrictEqual([authored]);
+  expect(validateConfigObjectRaw({ models: config.models }).ok).toBe(true);
+  expect(
+    validateConfigObjectRaw({
+      models: {
+        providers: { "local-host": { baseUrl: "http://localhost:8080/v1", models: [row] } },
+      },
+    }).ok,
+  ).toBe(false);
+  expect(row.parameterCount).toBe(8_000_000_000);
+});
+
+it.each([{ chat: false }, { chat: true, chatEvidence: "unlikely" }] as const)(
+  "rejects a mixed catalog before erasing chat evidence %j",
+  (inference) => {
+    const config = { models: { mode: "replace" as const } };
+    expect(() =>
+      applyProviderConnectionConfig(config, {
+        providerId: "local-host",
+        api: "openai-completions",
+        baseUrl: "http://localhost:8080/v1",
+        catalogModels: [buildCatalogModel("chat"), buildCatalogModel("other", { inference })],
+      }),
+    ).toThrow("Cannot seed local-host/other");
+    expect(config.models).toStrictEqual({ mode: "replace" });
+  },
+);

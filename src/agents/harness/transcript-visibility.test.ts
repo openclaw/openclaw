@@ -1,46 +1,15 @@
-import { describe, expect, it, onTestFinished } from "vitest";
-import { createAutomationResultRecorder } from "../../infra/agent-run-registry.automation.js";
-import { claimAgentRunContext, releaseAgentRunContext } from "../../infra/agent-run-registry.js";
+import { expect, it } from "vitest";
+import type { InputProvenance } from "../../sessions/input-provenance.js";
 import type { AgentMessage } from "../runtime/index.js";
 import { makeAgentAssistantMessage } from "../test-helpers/agent-message-fixtures.js";
 import { projectAgentHarnessTranscriptMessageForDisplay } from "./transcript-visibility.js";
 
-it("hides scheduled execution prose even without a live run registry", () => {
-  const inputProvenance = { kind: "internal_system", sourceTool: "cron_execution" } as const;
-  const input = { role: "user", content: "Check the queue", timestamp: 1 } as const;
-  expect(
-    projectAgentHarnessTranscriptMessageForDisplay({
-      hidden: false,
-      inputProvenance,
-      message: input,
-    }),
-  ).toMatchObject({ display: false });
-  for (const text of ["The change is ready.", "Approval is required.", "The check failed."]) {
-    const message = { role: "assistant", content: [{ type: "text", text }] } as AgentMessage;
-    expect(
-      projectAgentHarnessTranscriptMessageForDisplay({ hidden: false, inputProvenance, message }),
-    ).toMatchObject({ display: false });
-  }
-});
+const scheduled = { kind: "internal_system", sourceTool: "cron_execution" } as const;
+const project = (message: AgentMessage, inputProvenance?: InputProvenance) =>
+  projectAgentHarnessTranscriptMessageForDisplay({ hidden: false, inputProvenance, message });
 
-it("keeps quiet execution artifacts out of history without hiding attention or ordinary replies", () => {
-  const runId = "quiet-history";
-  const claim = claimAgentRunContext(
-    runId,
-    {
-      cronRunsByJobId: new Map([["job", { nextCheckEnabled: false, assertCurrent: () => {} }]]),
-    },
-    { trackOwner: true, ownsContext: true },
-  );
-  onTestFinished(() => releaseAgentRunContext(runId, claim));
-  const inputProvenance = { kind: "internal_system", sourceTool: "cron_execution" } as const;
-  const project = (message: AgentMessage) =>
-    projectAgentHarnessTranscriptMessageForDisplay({
-      hidden: false,
-      runId,
-      inputProvenance,
-      message,
-    });
+it("hides scheduled and internal plugin artifacts without a run registry, but preserves errors and ordinary replies", () => {
+  const input = { role: "user", content: "Check the queue", timestamp: 1 } as const;
   const reply = makeAgentAssistantMessage({ content: [{ type: "text", text: "Still waiting." }] });
   const call = makeAgentAssistantMessage({
     content: [
@@ -55,61 +24,95 @@ it("keeps quiet execution artifacts out of history without hiding attention or o
     isError: false,
     timestamp: 0,
   };
-  // Provisional text cannot become visible before a later no_change result.
-  expect(project(reply)).toMatchObject({ display: false });
-  expect(project(call)).toMatchObject({ display: false });
-  expect(project(result)).toMatchObject({ display: false });
-  createAutomationResultRecorder(runId, "job")({ outcome: "no_change" });
-  expect(project(reply)).toMatchObject({ display: false });
+  const internal = {
+    kind: "internal_system",
+    sourceTool: "plugin",
+    internalPluginId: "fixture",
+  } as const;
+  for (const message of [input, reply, call, result]) {
+    expect(project(message, scheduled)).toMatchObject({ display: false });
+    expect(project(message, internal)).toMatchObject({ display: false });
+  }
+  const human = { ...input, provenance: { kind: "external_user" } };
+  expect(project(human, internal)).toBe(human);
+  expect(project(reply, { kind: "internal_system", sourceTool: "plugin" })).toBe(reply);
   expect(Reflect.get(reply, "display")).toBeUndefined();
   for (const stopReason of ["error", "aborted"] as const) {
     const error = makeAgentAssistantMessage({
       content: [{ type: "text", text: "The check failed." }],
       stopReason,
     });
-    expect(project(error)).toBe(error);
+    expect(project(error, scheduled)).toBe(error);
+    expect(project(error, internal)).toBe(error);
+    const failedCall = { ...call, stopReason };
+    expect(project(failedCall, internal)).toBe(failedCall);
   }
   const errorResult = { ...result, isError: true };
-  expect(project(errorResult)).toBe(errorResult);
-  expect(
-    projectAgentHarnessTranscriptMessageForDisplay({ hidden: false, runId, message: reply }),
-  ).toBe(reply);
+  expect(project(errorResult, scheduled)).toBe(errorResult);
+  expect(project(reply)).toBe(reply);
 });
 
 const refresh = { kind: "internal_system", sourceTool: "progress_card_refresh" } as const;
-describe("progress refresh transcript visibility", () => {
-  it("hides status-only user, assistant and tool messages", () => {
-    for (const role of ["user", "assistant", "toolResult"] as const) {
-      const message = {
-        role,
-        content: [{ type: "text", text: "Refresh-only content" }],
-      } as AgentMessage;
-      expect(
-        projectAgentHarnessTranscriptMessageForDisplay({
-          hidden: false,
-          inputProvenance: refresh,
-          message,
-        }),
-      ).toMatchObject({ display: false });
-      expect(Reflect.get(message, "display")).toBeUndefined();
-    }
+it("hides status-only user, assistant and tool messages", () => {
+  for (const role of ["user", "assistant", "toolResult"] as const) {
+    const message = {
+      role,
+      content: [{ type: "text", text: "Refresh-only content" }],
+    } as AgentMessage;
+    expect(project(message, refresh)).toMatchObject({ display: false });
+    expect(Reflect.get(message, "display")).toBeUndefined();
+  }
+});
+it("hides steered refresh input using its own provenance", () => {
+  const input = {
+    role: "user",
+    content: "Update the card",
+    timestamp: 1,
+    provenance: refresh,
+  } as AgentMessage;
+  expect(project(input)).toMatchObject({ display: false });
+});
+
+it("keeps only the final reply of a private completion turn out of later context", () => {
+  const text = { type: "text", text: "1. Ask first. 2. Drop it." } as const;
+  const reply = makeAgentAssistantMessage({ content: [text] });
+  const call = makeAgentAssistantMessage({
+    content: [text, { type: "toolCall", id: "call-1", name: "message", arguments: {} }],
+    stopReason: "toolUse",
   });
-  it("hides steered refresh input without hiding the active human turn's answer", () => {
-    const input = {
-      role: "user",
-      content: "Update the card",
-      timestamp: 1,
-      provenance: refresh,
-    } as AgentMessage;
-    const answer = {
-      role: "assistant",
-      content: [{ type: "text", text: "The actual work is complete." }],
-    } as AgentMessage;
-    expect(
-      projectAgentHarnessTranscriptMessageForDisplay({ hidden: false, message: input }),
-    ).toMatchObject({ display: false });
-    expect(projectAgentHarnessTranscriptMessageForDisplay({ hidden: false, message: answer })).toBe(
-      answer,
-    );
+  const error = makeAgentAssistantMessage({ content: [text], stopReason: "error" });
+  const intermediate = [
+    makeAgentAssistantMessage({
+      content: [
+        { ...text, textSignature: JSON.stringify({ v: 1, id: "note-1", phase: "commentary" }) },
+      ],
+    }),
+    makeAgentAssistantMessage({
+      content: [{ type: "thinking", thinking: "Compare both results." }],
+    }),
+    { ...reply, endTurn: false },
+    { ...reply, openclawAsyncDelivery: { itemId: "async-1" } },
+    { ...reply, openclawStreamFallback: { source: "segment", itemId: "segment-1" } },
+  ] as AgentMessage[];
+  const projectPrivate = (message: AgentMessage) =>
+    projectAgentHarnessTranscriptMessageForDisplay({
+      hidden: true,
+      privateCompletion: true,
+      message,
+    });
+
+  expect(projectPrivate(reply)).toEqual({
+    ...reply,
+    display: false,
+    excludeFromContext: true,
+  });
+  expect(projectPrivate(call)).toEqual({ ...call, display: false });
+  expect(projectPrivate(error)).toEqual({ ...error, display: false });
+  for (const message of intermediate) {
+    expect(projectPrivate(message)).toEqual({ ...message, display: false });
+  }
+  expect(projectAgentHarnessTranscriptMessageForDisplay({ hidden: true, message: reply })).toEqual({
+    ...reply,
+    display: false,
   });
 });

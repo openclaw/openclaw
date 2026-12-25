@@ -3,24 +3,16 @@ import fs from "node:fs/promises";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect, it, vi } from "vitest";
 import { parseTelegramTargetForTest } from "../../test/helpers/infra/telegram-targets.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { waitForExecScope } from "../agents/bash-process-registry.js";
 import { resetProcessRegistryForTests } from "../agents/bash-process-registry.test-support.js";
 import { createExecTool } from "../agents/bash-tools.exec-run.js";
 import { nodeCommand } from "../agents/bash-tools.lifecycle.test-support.js";
+import { TRUNCATED_REPLY_NOTICE_TEXT } from "../agents/embedded-agent-runner/run/incomplete-turn-resolution.js";
 import type { RunEmbeddedAgentParams } from "../agents/embedded-agent-runner/run/params.js";
 import { buildPayloads } from "../agents/embedded-agent-runner/run/payloads.test-helpers.js";
-import { resolveEmbeddedRunTerminal } from "../agents/embedded-agent-runner/run/terminal-resolution.js";
-import {
-  expectComplete,
-  makeTerminalInput,
-  textAssistant,
-} from "../agents/embedded-agent-runner/run/terminal-resolution.test-support.js";
 import { runEmbeddedAgent } from "../agents/embedded-agent.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import * as runtimePlugins from "../agents/runtime-plugins.js";
 import {
   createAdmittedGatewayToolCallerIdentity,
@@ -59,7 +51,7 @@ type CompletionRoutingCase = {
   global?: true;
   redirected?: true;
   changeRoute?: "topic" | "account";
-  actionableFailure?: true;
+  providerAuthFailure?: true;
   groupMessageToolOnly?: true;
 };
 const completionRoutingCases: CompletionRoutingCase[] = [
@@ -72,9 +64,9 @@ const completionRoutingCases: CompletionRoutingCase[] = [
   { name: "command started on another account", changeRoute: "account" },
   { name: "failed turn", reply: "failed" },
   {
-    name: "failed turn with actionable provider guidance",
+    name: "provider auth failure in an automatic group reply",
     reply: "failed",
-    actionableFailure: true,
+    providerAuthFailure: true,
   },
   { name: "failed tool, no final text", reply: "tool-warning" },
   { name: "answer with a trailing status notice", reply: "status" },
@@ -170,10 +162,10 @@ it.for(completionRoutingCases)(
             receipts.push(receipt);
             return receipt;
           });
-        const modelEntered = createDeferred();
+        const modelEntered = createTestCheckpoint();
         const routeReady = createDeferred();
         const answer = "The job printed RESULT-7F3A.";
-        const actionableFailureText = "⚠️ Provider authentication expired. Sign in again.";
+        const rawProviderAuthFailure = "⚠️ Provider authentication expired. Sign in again.";
         const toolError = { toolName: "exec", error: "Command exited with code 1" };
         const makeExec = (trigger: "user" | "event") =>
           createExecTool({
@@ -240,11 +232,11 @@ it.for(completionRoutingCases)(
             expect(await fs.readFile(state.path("report.txt"), "utf8")).toBe("RESULT-7F3A");
           }
           if (testCase.reply === "failed") {
-            if (!testCase.actionableFailure) {
+            if (!testCase.providerAuthFailure) {
               throw new Error("opaque-private-runner-detail");
             }
             return {
-              payloads: [{ text: actionableFailureText, isError: true }],
+              payloads: [{ text: rawProviderAuthFailure, isError: true }],
               meta: {
                 durationMs: 1,
                 error: { kind: "retry_limit", message: "Synthetic terminal model failure" },
@@ -257,41 +249,6 @@ it.for(completionRoutingCases)(
               meta: { durationMs: 1 },
             };
           }
-          if (testCase.reply === "truncated") {
-            const provider = expectDefined(params.provider, "admitted provider");
-            const modelId = expectDefined(params.model, "admitted model");
-            const assistant = textAssistant(answer, {
-              provider,
-              model: modelId,
-              stopReason: "length",
-            });
-            const resolved = await resolveEmbeddedRunTerminal(
-              makeTerminalInput({
-                runParams: {
-                  sessionId: params.sessionId,
-                  sessionKey: params.sessionKey,
-                  runId: params.runId,
-                },
-                provider,
-                modelId,
-                modelTransportId: modelId,
-                activeErrorContext: { provider, model: modelId },
-                agentMeta: { sessionId: params.sessionId, provider, model: modelId },
-                reportedModelRef: { provider, model: modelId },
-                assistant,
-                attemptOverrides: {
-                  assistantTexts: [answer],
-                  currentAttemptReplayMetadata: {
-                    hadPotentialSideEffects: false,
-                    replaySafe: true,
-                  },
-                },
-                payloadsWithToolMedia: [{ text: answer }],
-              }),
-            );
-            expectComplete(resolved);
-            return resolved.result;
-          }
           return {
             payloads:
               testCase.reply === "status"
@@ -299,9 +256,11 @@ it.for(completionRoutingCases)(
                     { text: answer },
                     { text: "🧩 Active Memory: status=policy-disabled", isStatusNotice: true },
                   ]
-                : testCase.reply === "quiet"
-                  ? []
-                  : [{ text: answer }],
+                : testCase.reply === "truncated"
+                  ? [{ text: answer }, { text: TRUNCATED_REPLY_NOTICE_TEXT }]
+                  : testCase.reply === "quiet"
+                    ? []
+                    : [{ text: answer }],
             meta: {
               durationMs: 1,
               terminalReply:
@@ -321,10 +280,10 @@ it.for(completionRoutingCases)(
           );
           await makeExec("user").execute("first-command", { command, background: true });
           await waitForExecScope(scope.sessionKey);
+          await vi.waitFor(() => expect(receipts).toHaveLength(1), { timeout: 5_000 });
           const first = expectDefined(receipts[0], "first ordinary completion");
           if (testCase.changeRoute) {
-            await awaitGateBeforeSettlement(
-              modelEntered.promise,
+            await modelEntered.waitBefore(
               first.settled,
               "Completion settled before entering the model",
             );
@@ -349,6 +308,7 @@ it.for(completionRoutingCases)(
           });
           if (testCase.reply === "chain") {
             await waitForExecScope(scope.sessionKey);
+            await vi.waitFor(() => expect(receipts).toHaveLength(2), { timeout: 10_000 });
             const second = expectDefined(receipts[1], "chained ordinary completion");
             await expect(second.accepted).resolves.toEqual({ ok: true });
             await expect(second.settled).resolves.toMatchObject({
@@ -365,15 +325,18 @@ it.for(completionRoutingCases)(
             }
           } else if (testCase.reply === "failed") {
             expect(send, JSON.stringify({ sent, outcome })).toHaveBeenCalledTimes(
-              testCase.actionableFailure ? 1 : 0,
+              testCase.providerAuthFailure ? 1 : 0,
             );
-            if (testCase.actionableFailure) {
+            if (testCase.providerAuthFailure) {
+              const safeFailure =
+                "OpenClaw couldn’t sign in to the model provider. Ask the Gateway owner to check the model provider connection.";
               expect(sendPrepared.mock.calls[0]?.[0].plan.payload).toMatchObject({
                 isError: true,
-                text: expect.stringContaining("Sign in again"),
+                text: `> ${safeFailure}`,
               });
-              expect(sent[0]).toContain("openclaw configure");
-              expect(sent[0]).not.toContain(actionableFailureText);
+              expect(sent[0]).toContain(safeFailure);
+              expect(sent[0]).not.toMatch(/\/login|openclaw configure/u);
+              expect(sent[0]).not.toContain(rawProviderAuthFailure);
               expect(sent[0]).not.toContain("Synthetic terminal model failure");
               expect(outcome.delivered).toBe(true);
             }
@@ -390,7 +353,7 @@ it.for(completionRoutingCases)(
               expect(sent).toContain("🧩 Active Memory: status=policy-disabled");
             }
             if (testCase.reply === "truncated") {
-              expect(sent).toHaveLength(2);
+              expect(sent).toEqual([answer, TRUNCATED_REPLY_NOTICE_TEXT]);
             }
           }
           for (const [request] of [...sendRaw.mock.calls, ...sendPrepared.mock.calls]) {

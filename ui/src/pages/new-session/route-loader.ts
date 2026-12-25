@@ -49,7 +49,6 @@ export async function load(
   ) {
     return unresolved();
   }
-  // Current discovery must confirm catalog targets; unavailable rosters can retry.
   const loadedAgentsList = initialAgentsState.agentsList ?? (await context.agents.ensureList());
   const gateway = context.gateway.snapshot;
   const agentsState = context.agents.state;
@@ -75,6 +74,6 @@ export async function load(
   if (!agentId) {
     return plain;
   }
-  const target = await resolveCreateTarget(gateway.client, requestedLocation.catalogId, agentId);
+  const target = await resolveCreateTarget(gateway, requestedLocation.catalogId, agentId);
   return target ? { ...plain, ...target } : plain;
 }

@@ -6,6 +6,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { writeJsonFile } from "../../test/helpers/temp-repo.js";
+import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 import { clearPluginMetadataLifecycleCaches } from "./plugin-metadata-lifecycle.js";
 import {
   installOpenClawInternalCorePackageNativeResolver,
@@ -96,9 +97,7 @@ function createInternalCoreAliasFixture(prefix: string) {
   const coreSourceParent = writeFile(path.join(root, "src", "host-probe.js"));
   return {
     coreSourceParent,
-    loaderModulePath,
     moduleUrl: pathToFileURL(loaderModulePath).href,
-    root,
     sourcePath,
   };
 }
@@ -203,8 +202,6 @@ describe("installOpenClawPluginSdkNativeResolver", () => {
     };
     installOpenClawPluginSdkNativeResolver(narrowOptions);
     installOpenClawPluginSdkNativeResolver(broadOptions);
-    // A demand outside the nested root gives the broad host precedence even
-    // though it was installed second; the later path was not demanded yet.
     expectSdk(broadEntry, broad.root);
     expectSdk(narrowEntry, broad.root, "channel-outbound", ".js");
 
@@ -241,12 +238,24 @@ describe("installOpenClawPluginSdkNativeResolver", () => {
 
   it("keeps SDK and internal schema aliases available for native ESM lazy imports", () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-sdk-native-esm-resolver-"));
-    const { loaderModulePath } = writeFakeOpenClawPackage(root, ["late-entry", "process-runtime"]);
+    const { loaderModulePath } = writeFakeOpenClawPackage(root, [
+      "late-entry",
+      "process-runtime",
+      "race-entry",
+      "broken-entry",
+    ]);
     writeFile(
       path.join(root, "dist/plugin-sdk/late-entry.js"),
       'export const late = "late-adapter";\n',
     );
-    // Internal alias scans are host snapshots; keep the alias-free host separate.
+    writeFile(
+      path.join(root, "dist/plugin-sdk/race-entry.js"),
+      'export const raceMarker = "race-recovered";\n',
+    );
+    writeFile(
+      path.join(root, "dist/plugin-sdk/broken-entry.js"),
+      'throw new Error("sdk load boom");\n',
+    );
     const aliasFreeRoot = path.join(root, "alias-free-host");
     writeJsonFile(path.join(aliasFreeRoot, "package.json"), { name: "openclaw", type: "module" });
     const aliasFreeLoaderPath = writeFile(path.join(aliasFreeRoot, "loader.js"));
@@ -272,7 +281,7 @@ describe("installOpenClawPluginSdkNativeResolver", () => {
     const entryPath = writeExternalPluginEntry(path.join(root, "external-plugin"));
     writeFile(
       entryPath,
-      'import { defineChannelMessageAdapter } from "openclaw/plugin-sdk/channel-outbound"; export * as workerRuntime from "openclaw/plugin-sdk/process-runtime"; export const eager = defineChannelMessageAdapter(); export const loadLazy = () => import("./lazy.js");\n',
+      'import { defineChannelMessageAdapter } from "openclaw/plugin-sdk/channel-outbound"; export * as workerRuntime from "openclaw/plugin-sdk/process-runtime"; export const eager = defineChannelMessageAdapter(); export const loadLazy = () => import("./lazy.js"); export { raceMarker } from "openclaw/plugin-sdk/race-entry";\n',
     );
     writeFile(
       path.join(path.dirname(entryPath), "lazy.js"),
@@ -289,6 +298,7 @@ import Module from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { installOpenClawInternalCorePackageNativeResolver, installOpenClawPluginSdkNativeResolver } from ${JSON.stringify(resolverModuleUrl)};
+import { getPluginCache } from ${JSON.stringify(new URL("./plugin-cache.ts", resolverModuleUrl).href)};
 const { root, loaderModulePath, aliasFreeLoaderPath, aiToolSchemaPath, coreEntryPath, entryPath } = ${JSON.stringify({ root, loaderModulePath, aliasFreeLoaderPath, aiToolSchemaPath, coreEntryPath, entryPath })};
 const originalResolver = Module._resolveFilename;
 installOpenClawInternalCorePackageNativeResolver({ moduleUrl: pathToFileURL(aliasFreeLoaderPath).href });
@@ -299,6 +309,25 @@ installOpenClawPluginSdkNativeResolver({
   pluginModulePath: entryPath,
   pluginSdkResolution: "dist",
 });
+// Simulate the prewarm require() colliding with an in-flight import() of the same
+// module; the production resolve hook must tolerate the race and let import finish.
+const raceTargetPath = path.join(root, "dist", "plugin-sdk", "race-entry.js");
+const originalCreateRequire = Module.createRequire;
+let raceHits = 0;
+Module.createRequire = (filename) => {
+  const nativeRequire = originalCreateRequire(filename);
+  return (id) => {
+    if (id === raceTargetPath) {
+      raceHits += 1;
+      throw Object.assign(new Error("ESM is still loading"), { code: "ERR_REQUIRE_ESM_RACE_CONDITION" });
+    }
+    return nativeRequire(id);
+  };
+};
+const contexts = getPluginCache().sdk.contexts;
+const contextValues = contexts.values.bind(contexts);
+let contextScans = 0;
+contexts.values = () => { contextScans += 1; return contextValues(); };
 const module = await import(pathToFileURL(entryPath).href);
 const lazy = await module.loadLazy();
 const core = await import(pathToFileURL(coreEntryPath).href);
@@ -306,23 +335,36 @@ for (const [key, entry] of [["poolSource", "index"], ["workerSource", "worker"],
   assert.equal(module.workerRuntime[key], pathToFileURL(fs.realpathSync(path.join(root, "packages", "worker-runtime", "src", entry + ".ts"))).href);
 }
 assert.equal(core.schemaSource, pathToFileURL(fs.realpathSync(aiToolSchemaPath)).href);
-console.log(JSON.stringify({ aliasFreeUnchanged, eager: module.eager, lazy: lazy.lazy }));
+assert.equal(contextScans, 0, "native imports must not scan prepared SDK contexts");
+assert.equal(raceHits, process.versions.bun ? 0 : 1, "prewarm must encounter the simulated race exactly once");
+const brokenWrapperPath = path.join(path.dirname(entryPath), "broken-wrapper.mjs");
+fs.writeFileSync(brokenWrapperPath, 'import "openclaw/plugin-sdk/broken-entry";');
+await assert.rejects(import(pathToFileURL(brokenWrapperPath).href), /sdk load boom/);
+console.log(JSON.stringify({ aliasFreeUnchanged, eager: module.eager, lazy: lazy.lazy, raceMarker: module.raceMarker, raceHits }));
 `,
     );
 
-    // Under Bun, tsx's Node hooks redirect SDK aliases before the native plugin can resolve them.
-    const probeArgs = process.versions.bun ? [probePath] : ["--import", "tsx", probePath];
-    const result = spawnSync(process.execPath, probeArgs, {
-      cwd: process.cwd(),
-      encoding: "utf8",
-    });
-    fs.rmSync(root, { recursive: true, force: true });
-    expect(result).toMatchObject({ stderr: "", status: 0 });
-    expect(JSON.parse(result.stdout)).toMatchObject({
-      aliasFreeUnchanged: true,
-      eager: "adapter",
-      lazy: "late-adapter",
-    });
+    try {
+      for (const runtime of new Set([process.execPath, resolveTestNodeExecPath()])) {
+        const probeArgs =
+          process.versions.bun && runtime === process.execPath
+            ? [probePath]
+            : ["--import", pathToFileURL(path.resolve("scripts/tsx.mjs")).href, probePath];
+        const result = spawnSync(runtime, probeArgs, {
+          cwd: process.cwd(),
+          encoding: "utf8",
+        });
+        expect(result).toMatchObject({ stderr: "", status: 0 });
+        expect(JSON.parse(result.stdout)).toMatchObject({
+          aliasFreeUnchanged: true,
+          eager: "adapter",
+          lazy: "late-adapter",
+          raceMarker: "race-recovered",
+        });
+      }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("resolves internal core packages only for OpenClaw-owned source parents", () => {
@@ -335,6 +377,7 @@ console.log(JSON.stringify({ aliasFreeUnchanged, eager: module.eager, lazy: lazy
         "transports",
         "internal/tool-schema",
         "internal/runtime",
+        "internal/env-api-keys",
         "internal/openai-responses-payload-policy",
         "internal/google",
         "internal/google-model-family",

@@ -1,20 +1,23 @@
 package ai.openclaw.app.ui
 
-import ai.openclaw.app.NodeRuntime
+import ai.openclaw.app.GatewayControlPage
 import ai.openclaw.app.R
-import ai.openclaw.app.gateway.normalizeGatewayTlsFingerprintInput
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawPlainIconButton
 import ai.openclaw.app.ui.design.ClawScaffold
 import ai.openclaw.app.ui.design.ClawTheme
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.util.Log
 import android.view.ContextThemeWrapper
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.InputMethodManager
+import android.webkit.MimeTypeMap
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebMessage
 import android.webkit.WebMessagePort
@@ -22,6 +25,9 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -41,15 +47,18 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.net.toUri
@@ -58,6 +67,10 @@ import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -67,7 +80,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import okio.ByteString.Companion.toByteString
+import java.io.ByteArrayInputStream
 
 @Composable
 internal fun ControlUiScreenFrame(
@@ -76,34 +89,55 @@ internal fun ControlUiScreenFrame(
   onBack: () -> Unit,
   modifier: Modifier = Modifier,
   headerActions: @Composable () -> Unit = {},
+  compact: Boolean = false,
   content: @Composable BoxScope.() -> Unit,
 ) {
   ClawScaffold(
-    contentPadding = PaddingValues(start = ClawTheme.spacing.lg, top = 14.dp, end = ClawTheme.spacing.lg, bottom = 6.dp),
+    contentPadding = PaddingValues(start = ClawTheme.spacing.lg, top = if (compact) 4.dp else 14.dp, end = ClawTheme.spacing.lg, bottom = if (compact) 4.dp else 6.dp),
   ) {
-    Column(modifier = Modifier.fillMaxSize().then(modifier), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(9.dp),
-      ) {
-        ClawPlainIconButton(
-          icon = Icons.AutoMirrored.Filled.ArrowBack,
-          contentDescription = nativeString("Back"),
-          onClick = onBack,
-        )
-        Text(
-          text = title,
-          style = ClawTheme.type.title,
-          color = ClawTheme.colors.text,
-          modifier = Modifier.weight(1f),
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
-        headerActions()
-        Icon(imageVector = icon, contentDescription = null, tint = ClawTheme.colors.textMuted)
+    val touchTarget = ClawTheme.spacing.touchTarget
+    // Keep the content at one composition site when the header moves beside it.
+    Layout(
+      modifier = Modifier.fillMaxSize().then(modifier),
+      content = {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(9.dp),
+        ) {
+          ClawPlainIconButton(
+            icon = Icons.AutoMirrored.Filled.ArrowBack,
+            contentDescription = nativeString("Back"),
+            onClick = onBack,
+          )
+          if (!compact) {
+            Text(
+              text = title,
+              style = ClawTheme.type.title,
+              color = ClawTheme.colors.text,
+              modifier = Modifier.weight(1f),
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+            headerActions()
+            Icon(imageVector = icon, contentDescription = null, tint = ClawTheme.colors.textMuted)
+          }
+        }
+        Box(content = content)
+      },
+    ) { measurables, constraints ->
+      val width = constraints.maxWidth
+      val height = constraints.maxHeight
+      val gap = (if (compact) 8.dp else 10.dp).roundToPx()
+      val headerWidth = if (compact) touchTarget.roundToPx().coerceAtMost(width) else width
+      val header = measurables[0].measure(Constraints(minWidth = headerWidth, maxWidth = headerWidth, maxHeight = height))
+      val contentWidth = if (compact) (width - header.width - gap).coerceAtLeast(0) else width
+      val contentHeight = if (compact) height else (height - header.height - gap).coerceAtLeast(0)
+      val body = measurables[1].measure(Constraints.fixed(contentWidth, contentHeight))
+      layout(width, height) {
+        header.placeRelative(0, 0)
+        body.placeRelative(if (compact) header.width + gap else 0, if (compact) 0 else header.height + gap)
       }
-      Box(modifier = Modifier.fillMaxWidth().weight(1f), content = content)
     }
   }
 }
@@ -129,10 +163,12 @@ internal fun ControlUiUnavailable(
 @Suppress("DEPRECATION")
 @Composable
 internal fun ControlUiWebView(
-  page: NodeRuntime.GatewayControlPage,
+  page: GatewayControlPage,
   url: String,
   modifier: Modifier = Modifier,
   interactive: Boolean = true,
+  onUnhandledBack: (() -> Unit)? = null,
+  onLeaveRoute: (() -> Unit)? = null,
   onExternalLink: ((String) -> Unit)? = null,
 ) {
   val context = LocalContext.current
@@ -140,13 +176,24 @@ internal fun ControlUiWebView(
   val darkAppearance = LocalResolvedAppearanceIsDark.current
   var rendererGeneration by remember { mutableIntStateOf(0) }
   val currentExternalLink by rememberUpdatedState(onExternalLink)
+  val currentLeaveRoute by rememberUpdatedState(onLeaveRoute)
   var currentUrl by remember(page, url) { mutableStateOf(url) }
+  val download = if (currentUrl.startsWith("${page.baseUrl.trimEnd('/')}/dashboard/")) rememberDashboardDownload() else null
 
   // A WebView reads prefers-color-scheme from the Context it was built with, so an appearance
   // flip has to rebuild it; keying on the resolved boolean keeps that to real dark/light changes.
   // The reload is safe because both Control UI surfaces reattach to server-side state: the shell
   // outlives the page, and the desktop session lingers on the Gateway long enough to re-observe.
   key(page, currentUrl, darkAppearance, rendererGeneration) {
+    var activeView by remember { mutableStateOf<WebView?>(null) }
+    if (onUnhandledBack != null) {
+      BackHandler {
+        val view = activeView ?: return@BackHandler onUnhandledBack()
+        view.evaluateJavascript("window.dispatchEvent(new Event('openclaw:native-file-back', { cancelable: true }))") { result ->
+          if (result != "false" && view.isAttachedToWindow) onUnhandledBack()
+        }
+      }
+    }
     AndroidView(
       modifier = modifier,
       factory = {
@@ -175,26 +222,38 @@ internal fun ControlUiWebView(
           WebSettingsCompat.setAlgorithmicDarkeningAllowed(webSettings, false)
         }
         webView.overScrollMode = View.OVER_SCROLL_NEVER
-        // The native gateway connection already established this route's trust.
-        // Reuse only that exact accepted fingerprint; every other SSL error cancels.
-        // The same client protects both terminal and dashboard pages.
+        // The same client protects both terminal and dashboard pages. A pinned
+        // gateway never admits embedded pages; see the refusal in installAuth.
         val client =
           ControlUiWebViewClient(
             page = page,
             navigationUrl = url.takeIf { onExternalLink != null },
             onExternalLink = { currentExternalLink?.invoke(it) },
             onNavigate = { nextUrl ->
-              currentUrl = nextUrl
-              rendererGeneration += 1
+              val leaveRoute = currentLeaveRoute
+              if (leaveRoute != null && controlUiPath(nextUrl) != controlUiPath(url)) {
+                leaveRoute()
+              } else {
+                currentUrl = nextUrl
+                rendererGeneration += 1
+              }
             },
             onRendererGone = { rendererGeneration += 1 },
           )
         webView.webViewClient = client
-        if (client.installAuth(webView) && client.isGatewayPage(currentUrl)) {
+        if (client.installAuth(webView, download) && client.isGatewayPage(currentUrl)) {
+          if (onUnhandledBack != null) activeView = webView
           webView.loadUrl(client.authenticatedUrl(currentUrl))
         } else {
           // Never silently create a separately paired browser identity for an invalid route.
-          webView.loadData("Reconnect the app to reopen this gateway page.", "text/plain", "UTF-8")
+          // A pinned connection is an intentional restriction, so reconnecting cannot clear it.
+          val message =
+            if (client.refusesPinnedGateway) {
+              nativeString("Embedded pages are unavailable on certificate-pinned gateways. Use the native screens instead.")
+            } else {
+              "Reconnect the app to reopen this gateway page."
+            }
+          webView.loadData(message, "text/plain", "UTF-8")
         }
         webView
       },
@@ -237,6 +296,50 @@ private fun controlUiWebViewContext(
 }
 
 private const val NATIVE_GATEWAY_AUTH_BRIDGE = "OpenClawNativeGatewayAuth"
+private const val DOWNLOAD_BRIDGE = "OpenClawDownload"
+
+@Composable
+private fun rememberDashboardDownload(): (ByteArray) -> Unit {
+  val context = LocalContext.current
+  val scope = rememberCoroutineScope()
+  var pending by remember { mutableStateOf<ByteArrayInputStream?>(null) }
+  val picker =
+    rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+      val data = pending ?: return@rememberLauncherForActivityResult
+      pending = null
+      val uri = result.data?.data?.takeIf { result.resultCode == Activity.RESULT_OK } ?: return@rememberLauncherForActivityResult
+      scope.launch {
+        try {
+          withContext(Dispatchers.IO) {
+            checkNotNull(context.contentResolver.openOutputStream(uri)).use { data.copyTo(it) }
+          }
+        } catch (cancelled: CancellationException) {
+          throw cancelled
+        } catch (_: Exception) {
+          Log.w("OpenClaw", "Could not write the Dashboard download")
+        }
+      }
+    }
+  return { data ->
+    val end = data.indexOf(0)
+    if (pending == null && end > 0) {
+      val name =
+        data
+          .decodeToString(0, end)
+          .substringAfterLast('/')
+          .substringAfterLast('\\')
+          .ifBlank { "download" }
+      val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.').lowercase())
+      pending = ByteArrayInputStream(data, end + 1, data.size - end - 1)
+      picker.launch(
+        Intent(Intent.ACTION_CREATE_DOCUMENT)
+          .addCategory(Intent.CATEGORY_OPENABLE)
+          .setType(mime ?: "application/octet-stream")
+          .putExtra(Intent.EXTRA_TITLE, name),
+      )
+    }
+  }
+}
 
 internal fun controlUiFocusUrlBuilder(
   baseUrl: String,
@@ -281,7 +384,7 @@ private fun sameControlUiOrigin(
 }
 
 /** Released UIs consume the accepted shared fields; current UI selects native signing. */
-internal fun controlUiStartupAuth(page: NodeRuntime.GatewayControlPage): JsonObject =
+internal fun controlUiStartupAuth(page: GatewayControlPage): JsonObject =
   buildJsonObject {
     put("gatewayUrl", page.baseUrl.replaceFirst("http", "ws"))
     put("nativeConnectAuth", true)
@@ -293,12 +396,8 @@ internal fun controlUiStartupAuth(page: NodeRuntime.GatewayControlPage): JsonObj
     if (legacy?.containsKey("password") == true) put("token", JsonNull)
   }
 
-private const val X509_CERTIFICATE_BUNDLE_KEY = "x509-certificate"
-
-// WebKit 1.17's lint detector reports Kotlin WebViewClient constructors even when this callback exists.
-@SuppressLint("MissingOnRenderProcessGone")
 private class ControlUiWebViewClient(
-  private val page: NodeRuntime.GatewayControlPage,
+  private val page: GatewayControlPage,
   private val navigationUrl: String? = null,
   private val onExternalLink: (String) -> Unit = {},
   private val onNavigate: (String) -> Unit,
@@ -338,7 +437,20 @@ private class ControlUiWebViewClient(
       .toString()
   }
 
-  fun installAuth(view: WebView): Boolean {
+  /** True when the native connection enforces a TLS pin that this WebView cannot honor. */
+  val refusesPinnedGateway: Boolean
+    get() = page.tlsFingerprintSha256 != null
+
+  fun installAuth(
+    view: WebView,
+    download: ((ByteArray) -> Unit)?,
+  ): Boolean {
+    // Successful platform-CA-trusted handshakes and the page's own WebSockets
+    // never invoke onReceivedSslError, so a WebView cannot enforce the native
+    // pin across every document and connection. Refuse to install embedded
+    // auth, evaluate credentials, or load any remote page while the native
+    // connection actually enforces that pin.
+    if (refusesPinnedGateway) return false
     val origin = controlUiOriginRule(page.baseUrl) ?: return false
     val root = basePath ?: return false
     if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
@@ -352,6 +464,16 @@ private class ControlUiWebViewClient(
           val response = respondToChallenge(message.data) ?: return@addWebMessageListener
           if (isActiveDocument(view) && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
             reply.postMessage(response)
+          }
+        }
+        if (download != null && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_ARRAY_BUFFER)) {
+          WebViewCompat.addWebMessageListener(view, DOWNLOAD_BRIDGE, setOf(origin)) { source, message, sourceOrigin, isMainFrame, _ ->
+            if (message.type != WebMessageCompat.TYPE_ARRAY_BUFFER || !isActiveDocument(view) || source !== view || !isMainFrame ||
+              !sameControlUiOrigin(sourceOrigin.toString(), page.baseUrl)
+            ) {
+              return@addWebMessageListener
+            }
+            download(message.arrayBuffer)
           }
         }
         authInstalled = true
@@ -368,6 +490,14 @@ private class ControlUiWebViewClient(
               Object.defineProperty(window, "__OPENCLAW_NATIVE_CONTROL_AUTH__", {
                 value: $payload,
                 configurable: true,
+              });
+              if (window.$DOWNLOAD_BRIDGE) window.navigation?.addEventListener("navigate", async event => {
+                const url = event.destination.url;
+                if (event.downloadRequest == null || !url.startsWith("blob:")) return;
+                event.preventDefault();
+                const file = await (await fetch(url)).blob();
+                const data = new Blob([event.downloadRequest || "download", "\0", file]);
+                window.$DOWNLOAD_BRIDGE.postMessage(await data.arrayBuffer());
               });
             })();
             """.trimIndent(),
@@ -444,6 +574,7 @@ private class ControlUiWebViewClient(
     authScript = null
     if (authInstalled && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
       WebViewCompat.removeWebMessageListener(view, NATIVE_GATEWAY_AUTH_BRIDGE)
+      WebViewCompat.removeWebMessageListener(view, DOWNLOAD_BRIDGE)
     }
     authInstalled = false
   }
@@ -508,71 +639,4 @@ private class ControlUiWebViewClient(
     onRendererGone()
     return true
   }
-
-  // Android lint cannot infer the exact pin and origin checks below; every other path cancels.
-  // WebView exposes no pre-document certificate hook for successful CA-trusted handshakes;
-  // this callback extends native pin trust only to recoverable self-signed errors.
-  @SuppressLint("WebViewClientOnReceivedSslError")
-  override fun onReceivedSslError(
-    view: WebView,
-    handler: android.webkit.SslErrorHandler,
-    error: android.net.http.SslError,
-  ) {
-    // SslCertificate exposes the encoded leaf only through its AOSP saveState bundle.
-    val encodedCertificate =
-      android.net.http.SslCertificate
-        .saveState(error.certificate)
-        ?.getByteArray(X509_CERTIFICATE_BUNDLE_KEY)
-    if (
-      shouldProceedForPinnedControlUiSslError(
-        pageBaseUrl = page.baseUrl,
-        expectedFingerprint = page.tlsFingerprintSha256,
-        errorUrl = error.url,
-        encodedCertificate = encodedCertificate,
-      )
-    ) {
-      // The native gateway connection already accepted this exact certificate.
-      // Never extend the exception to another origin or a different certificate.
-      handler.proceed()
-    } else {
-      handler.cancel()
-    }
-  }
-}
-
-internal fun shouldProceedForPinnedControlUiSslError(
-  pageBaseUrl: String,
-  expectedFingerprint: String?,
-  errorUrl: String?,
-  encodedCertificate: ByteArray?,
-): Boolean {
-  val expected =
-    expectedFingerprint
-      ?.let(::normalizeGatewayTlsFingerprintInput)
-      ?: return false
-  val certificate = encodedCertificate ?: return false
-  if (!sameHttpsOrigin(pageBaseUrl, errorUrl)) return false
-  return certificate.toByteString().sha256().hex() == expected
-}
-
-private fun sameHttpsOrigin(
-  pageBaseUrl: String,
-  errorUrl: String?,
-): Boolean {
-  val pageOrigin = parsedHttpsOrigin(pageBaseUrl) ?: return false
-  val errorOrigin = errorUrl?.let(::parsedHttpsOrigin) ?: return false
-  return pageOrigin == errorOrigin
-}
-
-private data class HttpsOrigin(
-  val host: String,
-  val port: Int,
-)
-
-private fun parsedHttpsOrigin(rawUrl: String): HttpsOrigin? {
-  val uri = rawUrl.toUri()
-  if (!uri.scheme.equals("https", ignoreCase = true)) return null
-  val host = uri.host?.lowercase(java.util.Locale.US) ?: return null
-  val port = uri.port.takeIf { it >= 0 } ?: 443
-  return HttpsOrigin(host = host, port = port)
 }

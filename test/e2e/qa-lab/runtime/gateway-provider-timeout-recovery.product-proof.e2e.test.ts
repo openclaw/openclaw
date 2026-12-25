@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createQaGatewayChild, type QaGatewayChild } from "../../../../extensions/qa-lab/api.js";
 import { startOpenAiResponsesModelServer } from "../../../helpers/openai-responses-model-fixture.js";
 import { createDeferred } from "../../../helpers/promise.js";
-import { stopQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";
+import { runCleanups, stopQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";
 import {
   messageText,
   sendChat,
@@ -35,7 +35,6 @@ type ProviderProof = {
 };
 
 function writeProgress(phase: string): void {
-  // E2E runs suppress console output. The worker fd reaches the runner's silence watchdog.
   writeSync(2, `${JSON.stringify({ phase })}\n`);
 }
 
@@ -47,7 +46,6 @@ async function startControlledProvider() {
     bindError: "controlled provider did not bind a loopback port",
     onRequest: async (request, response) => {
       for await (const chunk of request) {
-        // Consume the real provider request before holding its response open.
         void chunk;
       }
       proof.requestStartedAt = Date.now();
@@ -92,25 +90,13 @@ describe.runIf(process.env.OPENCLAW_PROVIDER_TIMEOUT_RECOVERY_PROOF === "1")(
 
     afterAll(async () => {
       writeProgress("fixture-cleanup-started");
-      const errors: unknown[] = [];
-      for (const cleanup of cleanups.splice(0).toReversed()) {
-        try {
-          await cleanup();
-        } catch (error) {
-          errors.push(error);
-        }
-      }
-      writeProgress("fixture-cleanup-complete");
-      if (errors.length === 1) {
-        throw errors[0];
-      }
-      if (errors.length > 1) {
-        throw new AggregateError(errors, "provider-timeout recovery proof cleanup failed");
+      try {
+        await runCleanups(cleanups, "provider-timeout recovery proof cleanup failed");
+      } finally {
+        writeProgress("fixture-cleanup-complete");
       }
     });
 
-    // Vitest gives fixture hooks their own bounded budget; the unchanged test
-    // deadline starts only after Gateway bootstrap has completed.
     beforeAll(async () => {
       writeProgress("fixture-bootstrap-started");
       provider = await startControlledProvider();

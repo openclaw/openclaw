@@ -1,27 +1,6 @@
-/**
- * Five-field cron expressions (minute hour day-of-month month day-of-week)
- * evaluated in an IANA time zone. Supports *, numbers, ranges, lists and
- * steps; day-of-month and day-of-week combine with cron's OR rule when both
- * are restricted. Only the Knowledge maintenance schedule uses this.
- */
 type Field = { values: Set<number>; any: boolean };
-export type Cron = {
-  expr: string;
-  timeZone: string;
-  minute: Field;
-  hour: Field;
-  dom: Field;
-  month: Field;
-  dow: Field;
-};
-type Wall = {
-  minute: number;
-  hour: number;
-  day: number;
-  month: number;
-  weekday: number;
-  key: string;
-};
+export type Cron = ReturnType<typeof parseCron>;
+type Wall = ReturnType<typeof wall>;
 
 const MINUTE = 60_000;
 const BOUNDS: [number, number][] = [
@@ -53,8 +32,7 @@ function field(source: string, [min, max]: [number, number]): Field {
   return { values, any: source === "*" };
 }
 
-/** Parse and validate an expression and time zone; throws a readable error. */
-export function parseCron(expr: string, timeZone: string): Cron {
+export function parseCron(expr: string, timeZone: string) {
   const parts = expr.trim().split(/\s+/u);
   if (parts.length !== 5) {
     throw new Error(
@@ -81,7 +59,7 @@ export function parseCron(expr: string, timeZone: string): Cron {
 }
 
 const formatters = new Map<string, Intl.DateTimeFormat>();
-function wall(ms: number, timeZone: string): Wall {
+function wall(ms: number, timeZone: string) {
   let format = formatters.get(timeZone);
   if (!format) {
     formatters.set(
@@ -118,19 +96,25 @@ function dayMatches(cron: Cron, w: Wall) {
   return cron.dom.any || cron.dow.any ? dom && dow : dom || dow;
 }
 
-/**
- * First matching minute strictly after `afterMs`, as UTC ms. A wall-clock
- * minute repeated by a daylight-saving fall-back fires once (its first
- * occurrence); a skipped one does not fire.
- */
+function civilDay(w: Wall) {
+  return w.key.slice(0, w.key.indexOf(" "));
+}
+
 export function nextRun(cron: Cron, afterMs: number): number {
   let t = Math.floor(afterMs / MINUTE) * MINUTE + MINUTE;
   const seen = wall(afterMs, cron.timeZone).key;
   for (let i = 0; i < 600_000; i++) {
     const w = wall(t, cron.timeZone);
-    // Skip whole wall days or hours that cannot match.
     if (!dayMatches(cron, w)) {
       t += ((23 - w.hour) * 60 + (60 - w.minute)) * MINUTE;
+      const landed = wall(t, cron.timeZone);
+      if ((landed.hour !== 0 || landed.minute !== 0) && civilDay(landed) !== civilDay(w)) {
+        const midnight = t - (landed.hour * 60 + landed.minute) * MINUTE;
+        const mid = wall(midnight, cron.timeZone);
+        if (mid.hour === 0 && mid.minute === 0 && civilDay(mid) === civilDay(landed)) {
+          t = midnight;
+        }
+      }
       continue;
     }
     if (!cron.hour.values.has(w.hour)) {

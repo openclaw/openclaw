@@ -28,6 +28,7 @@ import { getFileLockProcessStartTime } from "../shared/pid-alive.js";
 import { truncateUtf8Prefix } from "../utils/utf8-truncate.js";
 import { hasErrnoCode } from "./errno.js";
 import { createFileLockManager } from "./file-lock-manager.js";
+import { runWithMainThreadTask } from "./main-thread-stall.js";
 import { isLockOwnerDefinitelyStale } from "./stale-lock-file.js";
 import { resolvePreferredOpenClawTmpDir } from "./tmp-openclaw-dir.js";
 
@@ -45,7 +46,6 @@ const uploadQueue = new BoundedSerialQueue({
 
 type CleanupState = {
   retentionMs: number;
-  // One deadline per observed upload, including legacy inventories above the admission limit.
   deadlines: Map<string, { dev: bigint; ino: bigint; expiresAt: number }>;
   timer?: ReturnType<typeof setTimeout>;
   nextAt?: number;
@@ -54,7 +54,6 @@ type CleanupState = {
 const cleanupRoots = new Map<string, CleanupState>();
 const cleanupRecoveries = new Map<string, Promise<void>>();
 
-/** Windows temp variables can point at a shared directory; inherit the user's profile ACL instead. */
 function resolveTerminalUploadRoot(platform: NodeJS.Platform = process.platform): string {
   return platform === "win32" ? path.join(homedir(), ".openclaw", "tmp") : tmpdir();
 }
@@ -62,7 +61,6 @@ function resolveTerminalUploadRoot(platform: NodeJS.Platform = process.platform)
 export type TerminalUploadFile = {
   name: string;
   contentBase64: string;
-  /** Host-only client policy, carried unchanged through the terminal staging adapter. */
   assertCommitAllowed?: () => void;
 };
 
@@ -71,7 +69,6 @@ export type TerminalUploadResult = ProtocolTerminalUploadResult;
 function sanitizeTerminalUploadName(name: string): string {
   const safe = sanitizeUntrustedFileName(name, "upload").replace(/[!%]/gu, "_");
   const truncated = truncateUtf8Prefix(safe, MAX_STAGED_NAME_BYTES).replace(/[. ]+$/u, "");
-  // Truncation can expose a device name hidden by trailing padding.
   return sanitizeUntrustedFileName(truncated, "upload");
 }
 
@@ -110,12 +107,13 @@ function scheduleCleanup(root: string, state: CleanupState, at: number): void {
       () => {
         state.timer = undefined;
         state.nextAt = undefined;
-        void ensureTerminalUploadCleanup({ tempRoot: root, retentionMs: state.retentionMs });
+        void runWithMainThreadTask("terminal-upload:cleanup", () =>
+          ensureTerminalUploadCleanup({ tempRoot: root, retentionMs: state.retentionMs }),
+        );
       },
       Math.max(0, at - Date.now()),
     ),
-  );
-  state.timer.unref?.();
+  ).unref();
 }
 
 async function withUploadLock<T>(
@@ -168,8 +166,6 @@ async function withUploadLock<T>(
       }
     });
   } finally {
-    // A failed release retains fs-safe's held entry. Only finished callbacks
-    // publish a retry, so recovery can never release an active upload or scan.
     const release = async () => {
       await lock.release();
       if (pendingUploadLockReleases.get(root) === release) {
@@ -225,7 +221,6 @@ async function readUploadBytes(
   return { bytes, empty };
 }
 
-/** Disk is authoritative across processes, restarts, and files moved by an operator. */
 async function scanUploads(
   root: string,
   state: CleanupState,
@@ -262,11 +257,9 @@ async function scanUploads(
       unseen.delete(directory);
       let deadline = state.deadlines.get(directory);
       if (!deadline || deadline.dev !== stats.dev || deadline.ino !== stats.ino) {
-        // Keep fractional milliseconds so recovery cannot expire an upload early.
         const mtimeMs =
           Number(stats.mtimeNs / 1_000_000n) + Number(stats.mtimeNs % 1_000_000n) / 1_000_000;
         if (mtimeMs > nowMs) {
-          // Persist the clamp so another process cannot extend a future-dated upload.
           await assertHeld();
           await lutimes(directory, stats.atime, new Date(nowMs));
         }
@@ -292,7 +285,6 @@ async function scanUploads(
             MAX_RETAINED_BYTES - options.incomingBytes - bytes,
           );
           if (usage.empty) {
-            // rmdir is atomic and cannot remove a file that appeared after a move.
             await assertHeld();
             try {
               await rmdir(directory);
@@ -355,7 +347,6 @@ async function runTerminalUploadCleanupRecovery(
   }
 }
 
-/** Recovers existing uploads with a streaming scan and one cleanup timer per root. */
 export function ensureTerminalUploadCleanup(options?: {
   tempRoot?: string;
   retentionMs?: number;
@@ -372,7 +363,6 @@ export function ensureTerminalUploadCleanup(options?: {
   return recovery;
 }
 
-/** Stages one browser-selected file in a private, expiring temporary directory. */
 export async function stageTerminalUpload(
   file: TerminalUploadFile,
   options?: { platform?: NodeJS.Platform; tempRoot?: string },
@@ -384,7 +374,6 @@ export async function stageTerminalUpload(
       assertCommitAllowed?.();
       const tempRoot = options?.tempRoot ?? resolveTerminalUploadRoot(options?.platform);
       if ((options?.platform ?? process.platform) === "win32" && !options?.tempRoot) {
-        // The user profile supplies the restrictive DACL, including for the root lock.
         await mkdir(tempRoot, { recursive: true, mode: 0o700 });
       }
       const root = await realpath(tempRoot);

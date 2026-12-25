@@ -8,7 +8,6 @@ import { secretRefKey } from "../secrets/ref-contract.js";
 import { resolveAuthProfileSecretOwnerId } from "../secrets/runtime-auth-profile-owner.js";
 import { SecretSurfaceUnavailableError } from "../secrets/runtime-degraded-state.js";
 import { hasUsableOAuthCredential } from "./auth-profiles/credential-state.js";
-import { resolveApiKeyForProfile } from "./auth-profiles/oauth.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import type {
   ProviderApiKeyResolver,
@@ -20,8 +19,6 @@ const unavailableDiscoveryAuthProfiles = new WeakMap<object, string>();
 
 function throwUnavailableDiscoveryAuthProfile(profileId: string, error: unknown): never {
   if (typeof error === "object" && error !== null) {
-    // Preserve the selected account across the fail-closed throw so the catalog
-    // outcome can retain profile provenance without exposing secret details.
     unavailableDiscoveryAuthProfiles.set(error, profileId);
   }
   throw error;
@@ -33,7 +30,6 @@ export function resolveUnavailableDiscoveryAuthProfileId(error: unknown): string
     : undefined;
 }
 
-/** Prepares transient auth facts without changing synchronous catalog callback contracts. */
 export async function prepareProviderDiscoveryAuth(
   {
     agentDir,
@@ -64,14 +60,13 @@ export async function prepareProviderDiscoveryAuth(
     if (!ref) {
       continue;
     }
-    // Cold catalog readers can use env material without a Gateway auth snapshot.
     const envValue = ref.source === "env" ? normalizeOptionalString(env[ref.id.trim()]) : undefined;
     if (envValue) {
       profiles.set(profileId, () => envValue);
       continue;
     }
+    const { resolveApiKeyForProfile } = await import("./auth-profiles/oauth.js");
     try {
-      // Only the canonical owner may redeem this exact profile's published ref.
       const resolved = await resolveApiKeyForProfile({
         cfg: config,
         store: authStore,
@@ -91,8 +86,6 @@ export async function prepareProviderDiscoveryAuth(
       }
       profiles.set(profileId, () => resolved.apiKey);
     } catch (error) {
-      // An unused account must not break another provider. Surface its failure
-      // only when a callback selects that exact profile, before HTTP can run.
       profiles.set(profileId, () => throwUnavailableDiscoveryAuthProfile(profileId, error));
     }
   }
@@ -107,7 +100,28 @@ export async function prepareProviderDiscoveryAuth(
   };
 }
 
-/** Excludes only failed expiring OAuth candidates for one live catalog hook. */
+export function selectExpiringCatalogOAuthProfile(
+  authStore: AuthProfileStore,
+  resolveProviderAuth: ProviderAuthResolver,
+  provider: string,
+  excludeProfileIds?: readonly string[],
+) {
+  let auth: ReturnType<ProviderAuthResolver>;
+  try {
+    auth = resolveProviderAuth(provider, { excludeProfileIds });
+  } catch {
+    return undefined;
+  }
+  const credential = auth.profileId ? authStore.profiles[auth.profileId] : undefined;
+  return auth.mode === "oauth" &&
+    auth.profileId &&
+    credential?.type === "oauth" &&
+    !credential.oauthRef &&
+    !hasUsableOAuthCredential(credential)
+    ? { profileId: auth.profileId, authFlow: auth.authFlow }
+    : undefined;
+}
+
 export async function prepareProviderCatalogOAuthAuth(
   {
     agentDir,
@@ -132,24 +146,18 @@ export async function prepareProviderCatalogOAuthAuth(
   const failures: Array<{ profileId: string; message: string }> = [];
   let failedAuthFlow: string | undefined;
   let preparedProfile: { profileId: string; apiKey: string; authFlow?: string } | undefined;
-  // Let an admitted refresh finish persisting its rotation, but do not start
-  // another candidate after the catalog owner closes preparation admission.
   while (isActive()) {
-    let auth: ReturnType<ProviderAuthResolver>;
-    try {
-      auth = resolveProviderAuth(provider, { excludeProfileIds: failedProfileIds });
-    } catch {
+    const auth = selectExpiringCatalogOAuthProfile(
+      authStore,
+      resolveProviderAuth,
+      provider,
+      failedProfileIds,
+    );
+    if (!auth) {
       break;
     }
-    if (!auth.profileId || auth.mode !== "oauth") {
-      break;
-    }
-    const credential = authStore.profiles[auth.profileId];
-    if (
-      credential?.type !== "oauth" ||
-      credential.oauthRef ||
-      hasUsableOAuthCredential(credential)
-    ) {
+    const { resolveApiKeyForProfile } = await import("./auth-profiles/oauth.js");
+    if (!isActive()) {
       break;
     }
     let message = "No OAuth credential was returned";
@@ -201,8 +209,6 @@ export async function prepareProviderCatalogOAuthAuth(
         ...(failedAuthFlow ? { authFlow: failedAuthFlow } : {}),
       };
     }
-    // Refresh owns a separate store; the captured catalog snapshot can still
-    // contain the old token and grants. Carry both facts for this exact profile.
     return preparedProfile && auth.profileId === preparedProfile.profileId
       ? {
           ...auth,

@@ -2,6 +2,7 @@
 import { createEffect, createRoot, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { createTestChatPane, getPaneTestRuntime } from "./chat-pane.test-support.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
@@ -32,7 +33,6 @@ function setup() {
   state.currentSessionId = "physical-session";
   state.chatMessages = [{ role: "user", content: "loaded" }];
   state.chatHasAutoScrolled = true;
-  state.chatUserNearBottom = true;
   const scrollport = document.createElement("div");
   const height = 2000;
   Object.defineProperties(scrollport, {
@@ -74,6 +74,57 @@ function setup() {
 }
 
 describe("transcript arrival scroll ownership", () => {
+  it("keeps tool activity out of an unchanged text projection while publishing output and receipts", () => {
+    const { state, published } = setup();
+    state.chatRunId = "tool-run";
+    const text = vi.fn();
+    disposals.push(
+      createRoot((stop) => {
+        createEffect(() => state.chatStream, text);
+        return stop;
+      }),
+    );
+    flush();
+    text.mockClear();
+    published.mockClear();
+    for (const seq of [1, 2, 3]) {
+      handlePageGatewayEvent(
+        state,
+        gatewayEventFrame("agent", {
+          sessionKey: state.sessionKey,
+          runId: "tool-run",
+          seq,
+          ts: seq,
+          stream: "tool",
+          data: {
+            toolCallId: "command",
+            name: "exec",
+            phase: seq === 1 ? "start" : "update",
+            partialResult: `Output ${seq}`,
+          },
+        }),
+      );
+      vi.advanceTimersToNextFrame();
+      flush();
+    }
+    vi.advanceTimersByTime(80);
+    flush();
+    expect(state.chatRunStartup).toMatchObject({ state: "activity", seq: 3 });
+    expect(state.chatToolMessages[0]?.content).toContainEqual({
+      type: "toolresult",
+      name: "exec",
+      text: "Output 3",
+    });
+    expect(published).toHaveBeenCalled();
+    expect(text).not.toHaveBeenCalled();
+    state.chatStream = "Actual answer";
+    flush();
+    expect(text).toHaveBeenCalledExactlyOnceWith("Actual answer", null);
+    state.chatStream = null;
+    flush();
+    expect(text).toHaveBeenCalledTimes(2);
+  });
+
   it("keeps text publications out of the message and run-state projections", () => {
     const { state, runtime, stream, dispose, published } = setup();
     state.chatRunId = "stream-run";
@@ -99,17 +150,16 @@ describe("transcript arrival scroll ownership", () => {
     flush();
     observed.mockClear();
     const delta = (seq: number) =>
-      handlePageGatewayEvent(state, {
-        type: "event",
-        event: "chat",
-        payload: {
+      handlePageGatewayEvent(
+        state,
+        gatewayEventFrame("chat", {
           state: "delta",
           sessionKey: state.sessionKey,
           runId: "stream-run",
           seq,
           message: { role: "assistant", content: [{ type: "text", text: `Reply ${seq}` }] },
-        },
-      });
+        }),
+      );
     delta(1);
     vi.advanceTimersToNextFrame();
     flush();

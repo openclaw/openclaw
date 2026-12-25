@@ -33,7 +33,6 @@ import type {
 } from "./session-cost-usage-worker.types.js";
 import type { UsageCostTranscriptFile } from "./session-cost-usage.types.js";
 
-// Computation holds no actor FIFO turn. Direct detail waits; background overlaps return busy.
 const refreshes = new Map<string, Deferred>();
 type UsageCostOwnerLocation = Pick<SessionActorStorageBinding, "agentId" | "path">;
 type CapturedUsageCostOwner = NonNullable<ReturnType<typeof captureSessionActorStorageOwner>>;
@@ -69,15 +68,14 @@ function transcriptFile(
   };
 }
 
-/** Selected memory acquisition bypasses the database worker and its host SQL requests completely. */
 export async function runSessionActorUsage(
   binding: SessionActorStorageBinding | CapturedUsageCostOwner,
   operation: UsageCostWorkerOperation,
-  resolveCost: UsageCostResolver,
+  prepareCost: () => Promise<UsageCostResolver>,
   waitForRefresh = false,
 ): Promise<UsageCostWorkerResult | { kind: "busy" }> {
   if ("actor" in binding) {
-    return runCapturedSessionActorUsage(binding, operation, resolveCost, waitForRefresh);
+    return runCapturedSessionActorUsage(binding, operation, prepareCost, waitForRefresh);
   }
   const selected =
     binding.binding?.agentId === binding.agentId && binding.binding.path === binding.path
@@ -99,7 +97,7 @@ export async function runSessionActorUsage(
     return await runCapturedSessionActorUsage(
       { ...binding, actor },
       operation,
-      resolveCost,
+      prepareCost,
       waitForRefresh,
     );
   } finally {
@@ -110,9 +108,18 @@ export async function runSessionActorUsage(
 async function runCapturedSessionActorUsage(
   binding: UsageCostMemorySource,
   operation: UsageCostWorkerOperation,
-  resolveCost: UsageCostResolver,
+  prepareCost: () => Promise<UsageCostResolver>,
   waitForRefresh: boolean,
 ): Promise<UsageCostWorkerResult | { kind: "busy" }> {
+  if (
+    operation.kind === "overview" ||
+    operation.kind === "overview-sql" ||
+    operation.kind === "logs" ||
+    operation.kind === "timeseries" ||
+    operation.kind === "latency"
+  ) {
+    throw new Error("Private session usage has no overview quarter rows");
+  }
   const refresh = operation.kind === "refresh";
   const key = refreshKey(binding);
   if (refresh) {
@@ -135,9 +142,9 @@ async function runCapturedSessionActorUsage(
     const requested =
       operation.kind === "sessions"
         ? operation.sessions.map((entry) => entry.sessionFile)
-        : operation.kind === "summary"
-          ? undefined
-          : operation.sessionFiles;
+        : operation.kind === "refresh"
+          ? operation.sessionFiles
+          : undefined;
     const requestedSessionId = (file: string) => {
       const marker = parseSqliteSessionFileMarker(file);
       if (!marker || marker.agentId !== binding.agentId || marker.storePath !== binding.path) {
@@ -182,15 +189,13 @@ async function runCapturedSessionActorUsage(
         return [file.filePath, { file, instance }] as const;
       }),
     );
-    const selectedFiles = requested?.map((file) => files.get(file)?.file);
     if (operation.kind === "inventory") {
       return {
         kind: "inventory",
-        files: (selectedFiles ?? [...files.values()].map(({ file }) => file))
+        files: [...files.values()]
+          .map(({ file }) => file)
           .filter(
-            (file): file is UsageCostTranscriptFile =>
-              file !== undefined &&
-              (operation.minMtimeMs === undefined || file.mtimeMs >= operation.minMtimeMs),
+            (file) => operation.minMtimeMs === undefined || file.mtimeMs >= operation.minMtimeMs,
           )
           .map(({ kind, sourcePath, sessionId, mtimeMs }) => ({
             kind,
@@ -271,25 +276,22 @@ async function runCapturedSessionActorUsage(
                 ...operation,
                 files: [...files.values()].map(({ file }) => file),
               }),
+              staleSessionFiles: [],
             }
           : {
               kind: "sessions" as const,
               ...(await projectSessionCostSummaries({
                 ...source,
                 ...operation,
-                files: selectedFiles ?? [],
+                files: operation.sessions.map(({ sessionFile }) => files.get(sessionFile)?.file),
               })),
               remainingReportBytes: Math.max(0, decodeBudget.remainingBytes),
             };
-      // This is the disclosure boundary; ordinary bookkeeping uses the captured immutable snapshot.
       binding.actor?.snapshot(binding.authority);
       return { ...result, invalidRows: [...invalidRows.values()] };
     }
     if (!binding.actor) {
       return { kind: "refresh", changed: false };
-    }
-    if (selectedFiles?.some((file) => !file)) {
-      throw new Error("A requested usage transcript is unavailable");
     }
     const rebuild = new Set(operation.rebuildRows?.map((row) => row.key));
     const selected = requested && new Set(requested);
@@ -328,7 +330,7 @@ async function runCapturedSessionActorUsage(
         file,
         events: instance.events ?? [],
         pricingFingerprint: operation.pricingFingerprint,
-        resolveCosts: async (pairs) => pairs.map(resolveCost),
+        resolveCosts: async (pairs) => pairs.map(await prepareCost()),
       });
       const encoded = encodeUsageCostRollup(entry);
       const outcome = await binding.actor.storage!.mutate(

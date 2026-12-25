@@ -15,7 +15,8 @@ export type PluginHookSkillArtifact = {
 
 export type PluginHookSkillChangedEvent = {
   action: "created" | "updated" | "removed";
-  source: "workshop" | "clawhub" | "source-install" | "upload";
+  source: "workshop" | "clawhub" | "source-install" | "upload" | "plugin";
+  pluginId?: string;
   occurredAt: string;
   before?: PluginHookSkillArtifact;
   after?: PluginHookSkillArtifact;

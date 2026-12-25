@@ -14,18 +14,43 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+function playback() {
+  const requestFrame = vi.fn<(callback: FrameRequestCallback) => number>(() => 1);
+  const cancelFrame = vi.fn();
+  vi.stubGlobal("requestAnimationFrame", requestFrame);
+  vi.stubGlobal("cancelAnimationFrame", cancelFrame);
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  return { requestFrame, cancelFrame, visibility };
+}
+
+function mountMascot(attributes: Record<string, string> = {}) {
+  const mascot = document.createElement("openclaw-mascot");
+  for (const [name, value] of Object.entries(attributes)) {
+    mascot.setAttribute(name, value);
+  }
+  document.body.append(mascot);
+  return mascot;
+}
+
+function canvasRenderer() {
+  const draw = vi.spyOn(mascotCanvas, "drawMascot").mockImplementation(() => {});
+  const context: Pick<CanvasRenderingContext2D, "setTransform" | "clearRect"> = {
+    setTransform: vi.fn(),
+    clearRect: vi.fn(),
+  };
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(
+    context as CanvasRenderingContext2D,
+  );
+  vi.stubGlobal("Path2D", vi.fn());
+  return { draw, context };
+}
+
 it("replaces the animated mascot with a same-size neutral mark and restores it on theme changes", async () => {
   const warning = vi.spyOn(console, "warn");
   delete document.documentElement.dataset.themeMascot;
   setCurrentThemeBranding(resolveThemeBranding({ mascot: "claw", critters: [] }));
-  const requestFrame = vi.fn(() => 1);
-  const cancelFrame = vi.fn();
-  vi.stubGlobal("requestAnimationFrame", requestFrame);
-  vi.stubGlobal("cancelAnimationFrame", cancelFrame);
-  vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
-  const mascot = document.createElement("openclaw-mascot");
-  mascot.setAttribute("size", "48");
-  document.body.append(mascot);
+  const { requestFrame, cancelFrame } = playback();
+  const mascot = mountMascot({ size: "48" });
   await waitForSolid(() => expect(mascot.querySelector("canvas")).not.toBeNull());
   await waitForSolid(() => expect(requestFrame).toHaveBeenCalledOnce());
 
@@ -48,22 +73,17 @@ it("pauses for reduced motion and hidden documents, and cancels playback on remo
   const warning = vi.spyOn(console, "warn");
   const motionQuery = Object.assign(new EventTarget(), { matches: false });
   vi.stubGlobal("matchMedia", () => motionQuery);
-  const requestFrame = vi.fn(() => 1);
-  const cancelFrame = vi.fn();
-  vi.stubGlobal("requestAnimationFrame", requestFrame);
-  vi.stubGlobal("cancelAnimationFrame", cancelFrame);
-  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
-  const mascot = document.createElement("openclaw-mascot");
-  document.body.append(mascot);
+  const { requestFrame, cancelFrame, visibility } = playback();
+  const mascot = mountMascot();
   await waitForSolid(() => expect(requestFrame).toHaveBeenCalledOnce());
 
   motionQuery.matches = true;
-  motionQuery.dispatchEvent(Object.assign(new Event("change"), { matches: true }));
+  motionQuery.dispatchEvent(new Event("change"));
   await waitForSolid(() => expect(cancelFrame).toHaveBeenCalledOnce());
   expect(requestFrame).toHaveBeenCalledOnce();
 
   motionQuery.matches = false;
-  motionQuery.dispatchEvent(Object.assign(new Event("change"), { matches: false }));
+  motionQuery.dispatchEvent(new Event("change"));
   await waitForSolid(() => expect(requestFrame).toHaveBeenCalledTimes(2));
 
   visibility.mockReturnValue("hidden");
@@ -78,37 +98,20 @@ it("pauses for reduced motion and hidden documents, and cancels playback on remo
   mascot.remove();
   await waitForSolid(() => expect(cancelFrame).toHaveBeenCalledTimes(3));
   document.dispatchEvent(new Event("visibilitychange"));
-  motionQuery.dispatchEvent(Object.assign(new Event("change"), { matches: false }));
+  motionQuery.dispatchEvent(new Event("change"));
   expect(requestFrame).toHaveBeenCalledTimes(3);
   expect(warning.mock.calls.flat().join(" ")).not.toContain("STRICT_READ_UNTRACKED");
 });
 
 it("draws current size and expression across animation frames and reduced-motion updates", async () => {
   const warning = vi.spyOn(console, "warn");
-  const draw = vi.spyOn(mascotCanvas, "drawMascot").mockImplementation(() => {});
-  const context: Pick<CanvasRenderingContext2D, "setTransform" | "clearRect"> = {
-    setTransform: vi.fn(),
-    clearRect: vi.fn(),
-  };
-  // SAFETY: The vector renderer is stubbed; these are the only context operations used by the host.
-  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(
-    context as CanvasRenderingContext2D,
-  );
-  vi.stubGlobal("Path2D", vi.fn());
+  const { draw, context } = canvasRenderer();
   vi.stubGlobal("devicePixelRatio", 2);
   vi.spyOn(performance, "now").mockReturnValue(1_000);
   const motionQuery = Object.assign(new EventTarget(), { matches: false });
   vi.stubGlobal("matchMedia", () => motionQuery);
-  vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
-  const requestFrame = vi.fn<(callback: FrameRequestCallback) => number>(() => 1);
-  vi.stubGlobal("requestAnimationFrame", requestFrame);
-  const cancelFrame = vi.fn();
-  vi.stubGlobal("cancelAnimationFrame", cancelFrame);
-  const mascot = document.createElement("openclaw-mascot");
-  mascot.setAttribute("size", "48");
-  mascot.setAttribute("mood", "working");
-  mascot.setAttribute("tease", "");
-  document.body.append(mascot);
+  const { requestFrame, cancelFrame } = playback();
+  const mascot = mountMascot({ size: "48", mood: "working", tease: "" });
   await waitForSolid(() => expect(mascot.querySelector("canvas")?.width).toBe(96));
   expect(context.setTransform).toHaveBeenLastCalledWith(2, 0, 0, 2, 0, 0);
   expect(context.clearRect).toHaveBeenLastCalledWith(0, 0, 48, 48);
@@ -135,16 +138,7 @@ it("draws current size and expression across animation frames and reduced-motion
 });
 
 it("draws while hidden and retains the same canvas when motion first starts and resumes", async () => {
-  const draw = vi.spyOn(mascotCanvas, "drawMascot").mockImplementation(() => {});
-  const context: Pick<CanvasRenderingContext2D, "setTransform" | "clearRect"> = {
-    setTransform: vi.fn(),
-    clearRect: vi.fn(),
-  };
-  // SAFETY: The renderer is stubbed; the host only uses these two context methods.
-  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(
-    context as CanvasRenderingContext2D,
-  );
-  vi.stubGlobal("Path2D", vi.fn());
+  const { draw } = canvasRenderer();
   let intersect: IntersectionObserverCallback | undefined;
   const targets = new Set<Element>();
   vi.stubGlobal(
@@ -164,20 +158,13 @@ it("draws while hidden and retains the same canvas when motion first starts and 
       }
     },
   );
-  vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
-  const requestFrame = vi.fn(() => 1);
-  const cancelFrame = vi.fn();
-  vi.stubGlobal("requestAnimationFrame", requestFrame);
-  vi.stubGlobal("cancelAnimationFrame", cancelFrame);
-  const mascot = document.createElement("openclaw-mascot");
-  mascot.setAttribute("size", "48");
-  document.body.append(mascot);
+  const { requestFrame, cancelFrame } = playback();
+  const mascot = mountMascot({ size: "48" });
   await waitForSolid(() => expect(intersect).toBeDefined());
   const canvas = mascot.querySelector("canvas");
   expect(canvas).not.toBeNull();
   expect(mascot.style.getPropertyValue("--openclaw-mascot-size")).toBe("48px");
   expect(requestFrame).not.toHaveBeenCalled();
-  expect(draw).toHaveBeenCalled();
   expect(draw.mock.lastCall?.[3]).toBe(48);
   const setVisible = (isIntersecting: boolean) => {
     // SAFETY: The callback reads only the target and its intersection state.

@@ -1,4 +1,3 @@
-// Openai tests cover realtime voice provider plugin behavior.
 import { resolveConfiguredRealtimeVoiceProviderAsync } from "openclaw/plugin-sdk/realtime-voice";
 import type { InternalRealtimeVoiceBrowserSessionCreateRequest } from "openclaw/plugin-sdk/realtime-voice-provider";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -186,10 +185,6 @@ describe("OpenAI realtime voice browser authentication", () => {
       model: "gpt-realtime-2.1",
       expiresAt: 1_765_000_000_000,
     });
-    // originator, version, and User-Agent are server-side attribution headers; they
-    // must not be forwarded to the browser so that the browser's direct SDP POST to
-    // api.openai.com passes the CORS preflight (only authorization,content-type
-    // allowed — #76435). All three are filtered, leaving no browser offer headers.
     expect((session as { offerHeaders?: Record<string, string> }).offerHeaders).toBeUndefined();
   });
 
@@ -458,6 +453,29 @@ describe("OpenAI realtime public projection", () => {
   beforeEach(resetTestState);
   afterEach(restoreTestEnvironment);
 
+  it.each(["gpt-live-1", "gpt-live-1.2"])(
+    "keeps %s native video separate from browser snapshots and relay audio",
+    async (model) => {
+      const { api, project } = projectionFixture(true);
+      const context = { providerConfig: { apiKey: "test-api-key", model }, model };
+      const video = model === "gpt-live-1.2";
+      for (const clientControl of [undefined, { owner: "gateway" as const }]) {
+        const request = { ...context, clientControl };
+        const expected = { supportsVideoFrames: false, supportsWebRTCVideo: video };
+        expect(api.resolveBrowserSessionCapabilities(request)).toMatchObject(expected);
+        expect(await api.resolveBrowserSessionCapabilitiesAsync(request)).toMatchObject(expected);
+      }
+      expect(api.resolveGatewayRelayCapabilities(context)).toMatchObject({
+        supportsVideoFrames: false,
+        supportsWebRTCVideo: false,
+      });
+      expect(project({ model })).toEqual({
+        config: { model },
+        clientHints: { gatewayRelaySupported: !video },
+      });
+    },
+  );
+
   it("preserves native Talk for forced agent consult", () => {
     const config = { model: "gpt-live-1-codex", consultRouting: "force-agent-consult" };
     expect(projectRealtimeVoicePublicProjection({ providerConfig: config, config })).toEqual({
@@ -466,38 +484,34 @@ describe("OpenAI realtime public projection", () => {
     });
   });
 
-  it.each([false, true])(
-    "advertises the subscription relay capability independently of OAuth readiness=%s",
-    async (hasOAuth) => {
-      isProviderAuthProfileConfiguredMock.mockImplementation(
-        ({ profileTypes }: { profileTypes?: readonly string[] }) =>
-          hasOAuth && profileTypes?.includes("oauth") === true,
-      );
-      const { project, relayConfigured } = projectionFixture();
-      const providerConfig = { model: "gpt-live-1-codex" };
-
-      expect(project(providerConfig)).toEqual({
+  it("separates subscription relay projection from credential and endpoint readiness", async () => {
+    const { project, relayConfigured } = projectionFixture();
+    const providerConfig = { model: "gpt-live-1-codex" };
+    expect(project(providerConfig)).toEqual({
+      config: providerConfig,
+      clientHints: { gatewayRelaySupported: true },
+    });
+    expect(await relayConfigured(providerConfig)).toBe(false);
+    isProviderAuthProfileConfiguredMock.mockImplementation(
+      ({ profileTypes }: { profileTypes?: readonly string[] }) =>
+        profileTypes?.includes("oauth") === true,
+    );
+    expect(await relayConfigured(providerConfig)).toBe(true);
+    for (const [endpoint, supportsRelay] of [
+      [{ azureEndpoint: " https://example.openai.azure.com " }, false],
+      [{ azureDeployment: " live-deployment " }, false],
+      [{ baseUrl: " wss://voice.example.test/realtime " }, false],
+      [{ baseUrl: " " }, true],
+      [{ azureEndpoint: "", azureDeployment: " \t " }, true],
+    ] as const) {
+      const config = { ...providerConfig, ...endpoint };
+      expect(project(config, providerConfig)).toEqual({
         config: providerConfig,
-        clientHints: { gatewayRelaySupported: true },
+        clientHints: { gatewayRelaySupported: supportsRelay },
       });
-      expect(await relayConfigured(providerConfig)).toBe(hasOAuth);
-      for (const [azureConfig, supportsRelay] of [
-        [{ azureEndpoint: " https://example.openai.azure.com " }, false],
-        [{ azureDeployment: " live-deployment " }, false],
-        [{ baseUrl: " wss://voice.example.test/realtime " }, false],
-        [{ baseUrl: " " }, true],
-        [{ azureEndpoint: "", azureDeployment: " \t " }, true],
-        [{ azureEndpoint: " \t ", azureDeployment: "" }, true],
-      ] as const) {
-        const azureProviderConfig = { ...providerConfig, ...azureConfig };
-        expect(project(azureProviderConfig, providerConfig)).toEqual({
-          config: providerConfig,
-          clientHints: { gatewayRelaySupported: supportsRelay },
-        });
-        expect(await relayConfigured(azureProviderConfig)).toBe(hasOAuth && supportsRelay);
-      }
-    },
-  );
+      expect(await relayConfigured(config)).toBe(supportsRelay);
+    }
+  });
 
   it("admits opaque realtime models without publishing them", async () => {
     const { provider, api, project, relayConfigured } = projectionFixture(true);

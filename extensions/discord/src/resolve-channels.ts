@@ -1,7 +1,7 @@
 import { DISCORD_DIRECTORY_LOOKUP_TIMEOUT_MS, DiscordApiError, fetchDiscord } from "./api.js";
 import { isDiscordThreadChannelType } from "./channel-type.js";
 import { listDiscordGuildChannels, listGuilds, type DiscordGuildChannel } from "./guilds.js";
-import { normalizeDiscordSlug } from "./monitor/allow-list.js";
+import { normalizeDiscordDisplaySlug, normalizeDiscordSlug } from "./monitor/allow-list.js";
 import {
   filterDiscordGuilds,
   parseDiscordAllowlistInput,
@@ -20,6 +20,7 @@ export type DiscordChannelResolution = {
   input: string;
   resolved: boolean;
   guildId?: string;
+  ambiguousGuildIds?: string[];
   guildName?: string;
   channelId?: string;
   channelName?: string;
@@ -127,6 +128,9 @@ export async function resolveDiscordChannelAllowlist(params: {
   }
   const fetcher = params.fetcher ?? fetch;
   const guilds = await listGuilds(token, fetcher, {
+    allPages: params.entries.some((input) =>
+      Boolean(parseDiscordAllowlistInput(input, "channel").guild),
+    ),
     timeoutMs: DISCORD_DIRECTORY_LOOKUP_TIMEOUT_MS,
   });
   const channelsByGuild = new Map<string, Promise<DiscordChannelSummary[]>>();
@@ -148,18 +152,36 @@ export async function resolveDiscordChannelAllowlist(params: {
         return ids;
       }
     }
-    const slug = normalizeDiscordSlug(query);
-    return channels.filter((channel) => normalizeDiscordSlug(channel.name) === slug);
+    const slug = normalizeDiscordDisplaySlug(query);
+    if (!slug) {
+      return [];
+    }
+    const matchSlug =
+      normalizeDiscordSlug(query) === slug ? normalizeDiscordSlug : normalizeDiscordDisplaySlug;
+    return channels.filter((channel) => matchSlug(channel.name) === slug);
   }
 
   const resolveEntry = async (input: string): Promise<DiscordChannelResolution> => {
     const parsed = parseDiscordAllowlistInput(input, "channel");
     const unresolved = { input, resolved: false };
+    const guildScoped = Boolean(parsed.guildId || parsed.guild);
+    const matches = guildScoped
+      ? filterDiscordGuilds(guilds, {
+          allMatches: true,
+          guildId: parsed.guildId,
+          guildName: parsed.guild,
+        })
+      : [];
+    if (matches.length > 1) {
+      return {
+        ...unresolved,
+        ambiguousGuildIds: matches.map((match) => match.id),
+        note: "multiple servers match; configure a server ID",
+      };
+    }
+    const scopedGuild = matches[0];
     if (parsed.guildOnly) {
-      const guild = filterDiscordGuilds(guilds, {
-        guildId: parsed.guildId,
-        guildName: parsed.guild,
-      })[0];
+      const guild = scopedGuild;
       return {
         input,
         resolved: Boolean(guild),
@@ -199,10 +221,7 @@ export async function resolveDiscordChannelAllowlist(params: {
       return { ...unresolved, guildId: parsed.guildId, channelId };
     }
 
-    const guildScoped = Boolean(parsed.guildId || parsed.guild);
-    const guild = guildScoped
-      ? filterDiscordGuilds(guilds, { guildId: parsed.guildId, guildName: parsed.guild })[0]
-      : undefined;
+    const guild = scopedGuild;
     const channelName = guildScoped ? parsed.name?.trim() : input.trim().replace(/^#/, "");
     if (guildScoped && (!guild || !channelName)) {
       return {

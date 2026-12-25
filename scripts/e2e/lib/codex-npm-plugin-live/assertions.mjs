@@ -204,8 +204,6 @@ function readSessionEntry(sessionId) {
   }
   const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
-    // Keep the aggregate check and row materialization on one SQLite snapshot.
-    // The release runner never loads transcript JSON until SQL proves the whole set is bounded.
     db.exec("BEGIN");
     try {
       const row = db
@@ -670,8 +668,6 @@ function assertFollowthroughTranscript({ transcriptEvents, progressMarker, compl
       (call, index) =>
         call.text !== expected[index] ||
         call.args.action !== "send" ||
-        // Extended-stable candidates can predate this optional Codex control.
-        // Current progress sends use `false`; completion may omit it or use `true`.
         (index === 0
           ? call.args.final !== undefined && call.args.final !== false
           : call.args.final !== undefined && call.args.final !== true),
@@ -829,8 +825,6 @@ function assertAudit() {
   if (!cliPath) {
     throw new Error("assert-audit requires the installed OPENCLAW_E2E_CLI_BIN");
   }
-  // CLI runs mint independent run ids. This fresh state contains exactly the three
-  // completed local turns; select retained identity keys, never session/route guesses.
   const database = new DatabaseSync(path.join(stateDir(), "state", "openclaw.sqlite"), {
     readOnly: true,
   });
@@ -859,6 +853,38 @@ function assertAudit() {
       ),
   });
   console.log(`codex_audit_identity: ${JSON.stringify(result)}`);
+}
+
+function diagnoseFollowthrough(sessionId = process.argv[3]) {
+  let diagnostic;
+  try {
+    const { sessionKey, transcriptEvents } = readSessionEntry(sessionId);
+    const timeline = extractOpenClawToolTimeline(transcriptEvents);
+    const calls = timeline.filter((entry) => entry.type === "call" && entry.name === "message");
+    diagnostic = {
+      status: "available",
+      sessionKeyPresent: Boolean(sessionKey),
+      messageCalls: calls.slice(0, 16).map((call) => {
+        const args = call.args && typeof call.args === "object" ? call.args : {};
+        const result = findToolResult(timeline, call, Number.POSITIVE_INFINITY, false);
+        return {
+          action: args.action === "send" ? "send" : "other-or-missing",
+          final: typeof args.final === "boolean" ? args.final : "omitted-or-invalid",
+          routeFields: Object.fromEntries(
+            ["channel", "target", "to", "channelId", "targets"].map((key) => [
+              key,
+              Object.hasOwn(args, key),
+            ]),
+          ),
+          result: !result ? "missing" : result.isError ? "failed" : "completed",
+        };
+      }),
+      truncated: calls.length > 16,
+    };
+  } catch {
+    diagnostic = { status: "unavailable" };
+  }
+  console.log("codex_followthrough_routing: " + JSON.stringify(diagnostic));
 }
 
 function assertFollowthrough() {
@@ -971,6 +997,7 @@ const commands = {
   "assert-agent-turn": assertAgentTurn,
   "assert-audit": assertAudit,
   "assert-followthrough": assertFollowthrough,
+  "diagnose-followthrough": diagnoseFollowthrough,
   "assert-uninstalled": assertUninstalled,
   "assert-agent-error": assertAgentError,
 };

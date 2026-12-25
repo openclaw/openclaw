@@ -7,9 +7,6 @@ import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, beforeEach, expect, it, type TestContext } from "vitest";
 import {
-  formatBoundaryCheckSuccessSummary,
-  formatSlowCompileSummary,
-  formatSkippedCompileProgress,
   installCanaryArtifactCleanup,
   resolveCompileConcurrency,
   resolveCanaryArtifactPaths,
@@ -17,44 +14,22 @@ import {
   runNodeStepsWithConcurrency,
 } from "../../scripts/check-extension-package-tsc-boundary.mts";
 import {
+  fixturePidBeforeSettlement,
   fixtureReceiptClientSource,
-  openFixtureReceiptChannel,
-  type FixtureReceiptChannel,
+  useFixtureReceipts,
 } from "../helpers/fixture-receipts.js";
 import { isProcessAlive } from "../helpers/process-wait.js";
 import { startProcessWatchdogFixture } from "../helpers/process-watchdog.js";
 import { withinTest } from "../helpers/promise.js";
 import { createTempDirTracker } from "../helpers/temp-dir.js";
 import { materializeNativeCompiler } from "./native-boundary-fixture.js";
+import { resolveNativeDeclarationFixtureSources } from "./native-declaration-fixture-sources.js";
+import { fixtureGit } from "./release-publish.test-support.js";
 
 const tempRoots = createTempDirTracker();
-let receipts: FixtureReceiptChannel;
-beforeAll(async () => {
-  receipts = await openFixtureReceiptChannel();
-});
-afterAll(async () => {
-  await receipts.close();
-});
-
-async function fixturePidBeforeSettlement(pidPath: string, operation: PromiseLike<unknown>) {
-  const readPid = (error: unknown = new Error(`timeout waiting for pid in ${pidPath}`)) => {
-    const pid = fs.existsSync(pidPath) ? Number(fs.readFileSync(pidPath, "utf8")) : 0;
-    if (!Number.isInteger(pid) || pid <= 0) {
-      throw error;
-    }
-    return pid;
-  };
-  // The fixture writes the PID before its receipt; a separate output/exit can arrive first.
-  const settled = Promise.resolve(operation).then(
-    () => readPid(),
-    (error: unknown) => readPid(error),
-  );
-  return await Promise.race([receipts.waitFor(pidPath, "ready").then(() => readPid()), settled]);
-}
+const getReceipts = useFixtureReceipts(beforeAll, afterAll, "required");
 
 async function waitForFixtureExit(pid: number, signal: AbortSignal) {
-  // Strict group cleanup can leave Darwin zombies awaiting the OS reaper. These foreign
-  // PIDs have no child handle; only the test lifetime bounds their final disappearance.
   while (isProcessAlive(pid)) {
     await delay(5, undefined, { signal }).catch((error: unknown) => {
       throw new Error(`process still alive: ${pid}`, { cause: error });
@@ -82,11 +57,10 @@ async function failedStep(label: string, source: string) {
 
 function descendantScript(childPidPath: string, atomic = false) {
   return [
-    fixtureReceiptClientSource(receipts.endpoint),
+    fixtureReceiptClientSource(getReceipts().endpoint),
     "import fs from 'node:fs';",
     "process.on('SIGTERM', () => {});",
     `const pidPath = ${JSON.stringify(childPidPath)};`,
-    // The signal test publishes atomically before its parent can observe the file.
     atomic
       ? "fs.writeFileSync(pidPath + '.tmp', String(process.pid)); fs.renameSync(pidPath + '.tmp', pidPath);"
       : "fs.writeFileSync(pidPath, String(process.pid));",
@@ -118,7 +92,7 @@ async function runningGroup(
     }
   });
   childPid = await withinTest(
-    fixturePidBeforeSettlement(path.join(root, "child.pid"), operation),
+    fixturePidBeforeSettlement(getReceipts(), path.join(root, "child.pid"), operation),
     context.signal,
   );
   expect(isProcessAlive(childPid)).toBe(true);
@@ -126,12 +100,11 @@ async function runningGroup(
 }
 
 beforeEach(({ onTestFinished }) => {
-  // Register first so process cleanup runs before removing files still owned by a child.
   onTestFinished(tempRoots.cleanup);
 });
 
 it("compiles packaged roots and invalidates them when exports or inherited paths change", () => {
-  const root = tempRoots.make("openclaw-boundary-canary-");
+  let root = tempRoots.make("openclaw-boundary-canary-");
   const write = (file: string, contents: string) => {
     const target = path.join(root, file);
     fs.mkdirSync(path.dirname(target), { recursive: true });
@@ -170,13 +143,16 @@ it("compiles packaged roots and invalidates them when exports or inherited paths
     "extensions/demo/openclaw.plugin.json": '{"id":"demo"}',
     "extensions/larger/package.json": '{"name":"@openclaw/larger"}',
     "extensions/demo/src/worker.ts": "export const worker = true;\n",
+    "extensions/demo/src/sorting-only.ts": "export const unused = true;\n",
     "extensions/demo/test-api.ts": 'export * from "./src/private.test-helper.js";\n',
     "extensions/demo/src/private.test-helper.ts": 'export const value: number = "invalid";\n',
   })) {
     write(file, source);
   }
-  // Hold preparation fixed; scheduling, config parsing, and compilation remain real.
-  write("scripts/prepare-extension-package-boundary-artifacts.mts", "export {};\n");
+  write(
+    "scripts/prepare-extension-package-boundary-artifacts.mts",
+    `console.log("preparation request: " + (process.argv.find(arg => arg.startsWith("--extensions=")) ?? "full"));\n`,
+  );
   for (const file of [
     "check-extension-package-tsc-boundary.mts",
     "compile-extension-boundary.mts",
@@ -187,12 +163,31 @@ it("compiles packaged roots and invalidates them when exports or inherited paths
     write(`scripts/${file}`, fs.readFileSync(path.resolve("scripts", file), "utf8"));
   }
   materializeNativeCompiler(root);
+  write(
+    ".artifacts/sorting-stat-preload.cjs",
+    `const fs = require("node:fs");
+const path = require("node:path");
+const watched = path.resolve("extensions/demo/src/sorting-only.ts");
+const stat = fs.statSync;
+let calls = 0;
+fs.statSync = (file, ...args) => {
+  if (typeof file === "string" && path.resolve(file) === watched) calls++;
+  return stat(file, ...args);
+};
+require("node:module").syncBuiltinESMExports();
+process.on("exit", () => {
+  fs.mkdirSync(".artifacts", { recursive: true });
+  fs.writeFileSync(".artifacts/sorting-stats.json", JSON.stringify({ calls }));
+});\n`,
+  );
   for (const file of [
     "scripts/lib",
     "packages/normalization-core/src",
     "packages/normalization-core/package.json",
+    "src/infra/directory-walk.ts",
     "src/shared/non-packaged-plugin-dirs.ts",
     "src/plugins/package-entrypoints.ts",
+    ...resolveNativeDeclarationFixtureSources(),
   ]) {
     fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
     fs.cpSync(path.resolve(file), path.join(root, file), { recursive: true });
@@ -202,21 +197,70 @@ it("compiles packaged roots and invalidates them when exports or inherited paths
     fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
     fs.symlinkSync(path.resolve(file), path.join(root, file));
   }
-  const run = () =>
+  const git = fixtureGit(root, "Boundary fixture", "fixture@example.invalid", true);
+  git("init", "-q");
+  git("add", "extensions");
+  const commitManifests = () => {
+    git("add", "extensions/demo/package.json", "extensions/larger/package.json");
+    git("commit", "-qm", "fixture");
+    return git("rev-parse", "HEAD");
+  };
+  const fullBase = commitManifests();
+  write("extensions/larger/package.json", '{"name":"@openclaw/larger","version":"1.0.0"}');
+  const subsetBase = commitManifests();
+  write("extensions/demo/package.json", JSON.stringify({ ...demoPackage, version: "1.0.0" }));
+  commitManifests();
+  const run = (base = fullBase, sharedSdk = false) =>
     spawnSync(
       process.execPath,
-      ["scripts/check-extension-package-tsc-boundary.mts", "--mode=compile"],
+      [
+        "--import",
+        pathToFileURL(path.join(root, ".artifacts/sorting-stat-preload.cjs")).href,
+        "scripts/check-extension-package-tsc-boundary.mts",
+        "--mode=compile",
+      ],
       {
         cwd: root,
         encoding: "utf8",
         timeout: 20_000,
-        env: { ...process.env, OPENCLAW_EXTENSION_BOUNDARY_CONCURRENCY: "1" },
+        env: {
+          ...process.env,
+          OPENCLAW_EXTENSION_BOUNDARY_CONCURRENCY: "1",
+          GITHUB_EVENT_NAME: "pull_request",
+          OPENCLAW_CI_EXTENSION_BOUNDARY_BASE: base,
+          OPENCLAW_CI_SHARED_SDK: sharedSdk ? "1" : "0",
+          OPENCLAW_CI_EXTENSION_BOUNDARY_FULL: "",
+          GITHUB_STEP_SUMMARY: "",
+        },
       },
     );
+  expectCompile(
+    run(subsetBase, true),
+    0,
+    "1 selected, 1 skipped",
+    'preparation request: --extensions=["demo"]',
+    "compiled plugins: 1",
+  );
   const cold = run();
   expect(cold.error, cold.stderr).toBeUndefined();
-  expectCompile(cold, 0, "compiled plugins: 2");
+  expectCompile(
+    cold,
+    0,
+    "compiled plugins: 2",
+    "2 selected, 0 skipped",
+    "preparation request: full",
+  );
+  for (const id of ["demo", "larger"]) {
+    expect(cold.stdout).toContain(
+      `| ${id} | selected | PR changes extensions/${id}/package.json |`,
+    );
+  }
   expect(cold.stdout.indexOf("] larger")).toBeLessThan(cold.stdout.indexOf("] demo"));
+  const sortingStats = () =>
+    JSON.parse(fs.readFileSync(path.join(root, ".artifacts/sorting-stats.json"), "utf8")) as {
+      calls: number;
+    };
+  expect(sortingStats().calls).toBeGreaterThan(0);
   const receipt = JSON.parse(
     fs.readFileSync(
       path.join(root, ".artifacts/extension-package-boundary/compile/demo.inputs.json"),
@@ -225,6 +269,65 @@ it("compiles packaged roots and invalidates them when exports or inherited paths
   );
   expect(receipt.inputs.some((file: string) => file.endsWith("/demo/src/worker.ts"))).toBe(true);
   expectCompile(run(), 0, "compiled plugins: 0", "skipped plugins: 2");
+  expect(sortingStats().calls).toBe(0);
+  write(
+    "extensions/larger/src/value.ts",
+    `export const value = ${JSON.stringify("y".repeat(2001))};\n`,
+  );
+  expectCompile(
+    run(),
+    0,
+    "compiled plugins: 1",
+    "skipped plugins: 1",
+    "[2/2] larger\n",
+    "[2/2] larger (",
+  );
+  expect(sortingStats().calls).toBe(0);
+  const relocatedRoot = tempRoots.make("openclaw-boundary-relocated-");
+  fs.rmdirSync(relocatedRoot);
+  fs.renameSync(root, relocatedRoot);
+  root = relocatedRoot;
+  expectCompile(run(), 0, "compiled plugins: 0", "skipped plugins: 2");
+  const originalIndex = fs.readFileSync(path.join(root, "extensions/demo/index.ts"), "utf8");
+  const external = tempRoots.make("openclaw-boundary-external-");
+  fs.writeFileSync(
+    path.join(external, "outside.d.ts"),
+    "export type Escaped = MissingBoundaryType;\n",
+  );
+  const alias = path.join(root, "extensions/demo/escaped");
+  fs.symlinkSync(external, alias, "junction");
+  for (const emit of [false, true]) {
+    const inputReceipt = path.join(root, `.artifacts/worker-${emit}.inputs.json`);
+    const outDir = path.join(root, `.artifacts/worker-${emit}`);
+    const request = {
+      configFile: path.join(
+        root,
+        ".artifacts/extension-package-boundary/compile/demo.tsconfig.json",
+      ),
+      inputReceipt,
+      compilerOptions: { outDir, skipLibCheck: false },
+      emit,
+    };
+    const worker = () =>
+      spawnSync(
+        process.execPath,
+        ["scripts/compile-extension-boundary.mts", JSON.stringify(request)],
+        {
+          cwd: root,
+          encoding: "utf8",
+          timeout: 20_000,
+        },
+      );
+    expectCompile(worker(), 0);
+    expect(JSON.parse(fs.readFileSync(inputReceipt, "utf8")).inputs).toContain(
+      "extensions/demo/index.ts",
+    );
+    write("extensions/demo/index.ts", 'export type { Escaped } from "./escaped/outside.js";\n');
+    expectCompile(worker(), 1, "Declaration input escapes checkout");
+    expect(fs.existsSync(inputReceipt)).toBe(false);
+    write("extensions/demo/index.ts", originalIndex);
+  }
+  fs.unlinkSync(alias);
   write("test/new-unrelated.test.ts", 'export const unrelated: number = "invalid";\n');
   expectCompile(run(), 0, "compiled plugins: 0", "skipped plugins: 2");
   write(
@@ -248,6 +351,24 @@ it("compiles packaged roots and invalidates them when exports or inherited paths
   expect(
     fs.existsSync(path.join(root, ".artifacts/extension-package-boundary/compile/demo.json")),
   ).toBe(false);
+
+  const relocatedGit = fixtureGit(root, "Boundary fixture", "fixture@example.invalid", true);
+  const broadBase = relocatedGit("rev-parse", "HEAD");
+  for (let index = 0; index < 8; index++) {
+    const dir = `extensions/consumer-${index}`;
+    write(`${dir}/tsconfig.json`, '{"extends":"../tsconfig.package-boundary.base.json"}');
+    write(`${dir}/package.json`, JSON.stringify({ name: `@openclaw/consumer-${index}` }));
+    write(`${dir}/index.ts`, "export const ok = true;\n");
+  }
+  relocatedGit("add", "extensions/consumer-*");
+  relocatedGit("commit", "-qm", "add boundary consumers");
+  expectCompile(
+    run(broadBase, true),
+    0,
+    "8 selected, 2 skipped",
+    "preparation request: full",
+    "compiled plugins: 8",
+  );
 }, 30_000);
 it("cleans stale artifacts for every extension id passed to the cleanup hook", () => {
   const rootDir = tempRoots.make("openclaw-boundary-canary-");
@@ -281,52 +402,6 @@ it("parses extension boundary compile concurrency strictly", () => {
       resolveCompileConcurrency({ OPENCLAW_EXTENSION_BOUNDARY_CONCURRENCY: value }, 32),
     ).toThrow("OPENCLAW_EXTENSION_BOUNDARY_CONCURRENCY must be a positive integer");
   }
-});
-
-it("formats a success summary with counts and elapsed time", () => {
-  expect(
-    formatBoundaryCheckSuccessSummary({
-      mode: "all",
-      compileCount: 84,
-      skippedCompileCount: 13,
-      canaryCount: 12,
-      prepElapsedMs: 12_345,
-      compileElapsedMs: 54_321,
-      canaryElapsedMs: 6_789,
-      elapsedMs: 54_321,
-    }),
-  ).toBe(`extension package boundary check passed
-mode: all
-compiled plugins: 84
-skipped plugins: 13
-canary plugins: 12
-prep elapsed: 12345ms
-compile elapsed: 54321ms
-canary elapsed: 6789ms
-elapsed: 54321ms
-`);
-});
-
-it("formats skipped compile progress concisely", () => {
-  expect(formatSkippedCompileProgress({ skippedCount: 13, totalCount: 97 })).toBe(
-    "skipped 13 fresh plugin compiles before running 84 stale plugin checks\n",
-  );
-  expect(formatSkippedCompileProgress({ skippedCount: 97, totalCount: 97 })).toBe(
-    "skipped 97 fresh plugin compiles\n",
-  );
-});
-
-it("formats the slowest plugin compiles in descending order", () => {
-  expect(
-    formatSlowCompileSummary({
-      compileTimings: [
-        { extensionId: "quick", elapsedMs: 40 },
-        { extensionId: "slow", elapsedMs: 900 },
-        { extensionId: "medium", elapsedMs: 250 },
-      ],
-      limit: 2,
-    }),
-  ).toBe(["slowest plugin compiles:", "- slow: 900ms", "- medium: 250ms", ""].join("\n"));
 });
 
 it("keeps full failure output on the thrown error for canary detection", async () => {
@@ -389,7 +464,6 @@ it.skipIf(process.platform === "win32").for(["timeout", "sibling abort"])(
         () => (command = runNodeStepAsync("hung-step-group", ["--eval", script], 100)),
       );
     } else {
-      // Fail only after the child-alive assertion, not on a wall-clock race.
       const failAfterTestAckScript = [
         "const fs = require('node:fs');",
         `const ackPath = ${JSON.stringify(abortAckPath)};`,
@@ -429,7 +503,6 @@ it.skipIf(process.platform === "win32")(
     const script = parentScript(descendantScript(childPidPath, true));
     const runnerScript = [
       `import { runNodeStepAsync } from ${JSON.stringify(scriptUrl)};`,
-      // Exercise cold startup beyond the former two-second readiness deadline.
       "await new Promise((resolve) => setTimeout(resolve, 3100));",
       `try { await runNodeStepAsync('parent-signal-step-group', ['--eval', ${JSON.stringify(
         script,

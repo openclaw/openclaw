@@ -35,6 +35,10 @@ import { commitCronConversationResult } from "../conversation-result.js";
 import { resolveCronDeliveryPlan } from "../delivery-plan.js";
 import { makeCronJob } from "../delivery.test-helpers.js";
 import { createCliDeps } from "../isolated-agent.delivery.test-helpers.js";
+import {
+  claimCronRunReceiptForTest,
+  receiptFenceForTest,
+} from "../store/run-receipt-store.test-support.js";
 import type { CronStoredJob } from "../types.js";
 import type { DispatchCronDeliveryParams } from "./delivery-dispatch-types.js";
 import type { dispatchCronDelivery } from "./delivery-dispatch.js";
@@ -123,6 +127,7 @@ async function createCompletionFixture(
   const payload: ReplyPayload = { text: "Example report", mediaUrl: imagePath };
   const job: CronStoredJob = {
     ...makeCronJob({ id: "report-job", sessionTarget, sessionKey }),
+    agentId: "main",
     ...(sessionTarget === "isolated"
       ? {
           sourceConversation: { sessionKey, ...generation },
@@ -131,14 +136,17 @@ async function createCompletionFixture(
       : {}),
   };
   const params: DispatchCronDeliveryParams = {
-    deliveryAttemptFence: null,
+    deliveryAttemptFence: receiptFenceForTest(
+      claimCronRunReceiptForTest(path.join(state.stateDir, "cron", "jobs.json"), job, 1000),
+    ),
     cfgWithAgentDefaults: cfg,
     deps: createCliDeps(),
     job,
     agentId: "main",
     agentSessionKey: "agent:main:cron:report-job",
     sourceSessionKey: sessionKey,
-    sourceSessionGeneration: generation,
+    sourceSessionGeneration:
+      sessionTarget === "isolated" ? { sessionId, lifecycleRevision: undefined } : generation,
     runSessionKey: "agent:main:cron:report-job:run:report-run",
     sessionId: "report-run",
     lifecycleRevision: "run-generation",
@@ -184,7 +192,6 @@ async function createCompletionFixture(
       return;
     }
     updates += 1;
-    // Observe records at publication, before a wrongly late write could make the test pass.
     const { entries } = managedImageRecordReadOperations["managedImages.entries"](
       { sessionKey },
       database.db,
@@ -216,7 +223,6 @@ async function createCompletionFixture(
         runStartedAt: params.runStartedAt,
         conversation: { sessionKey, ...generation },
         payloads: params.deliveryPayloads,
-        text: params.synthesizedText,
         signal: params.abortSignal,
         deliveryAttemptFence: params.deliveryAttemptFence,
       }),

@@ -4,7 +4,6 @@ import { readPreparedGatewaySessionRowPolicy } from "./server-model-catalog-view
 import type { Inputs } from "./session-row-projection-record.js";
 
 function changedModelAgents(previous: Inputs["modelCatalog"], next: Inputs["modelCatalog"]) {
-  // Missing policy owners can still resolve rows through active plugin metadata.
   if (
     !(previous instanceof Map) ||
     !(next instanceof Map) ||
@@ -36,7 +35,6 @@ function changedModelAgents(previous: Inputs["modelCatalog"], next: Inputs["mode
   return changed;
 }
 
-/** The projection's one catalog snapshot survives asynchronous renewal. */
 export function createSessionRowProjectionCatalog(params: {
   modelCatalog?: Inputs["modelCatalog"];
   getModelCatalog?: () => Promise<Inputs["modelCatalog"]>;
@@ -45,9 +43,11 @@ export function createSessionRowProjectionCatalog(params: {
 }) {
   let modelCatalog = params.modelCatalog;
   let catalogDirty = Boolean(params.getModelCatalog);
+  let invalidationRevision = 0;
   let pending: Promise<void> | undefined;
   let replacement: Promise<void> | undefined;
-  let disposed = false;
+  let presentedDuringReplacement = false;
+  const lifecycle = new AbortController();
   const unsubscribe = registerPreparedModelRuntimePublicationListener((event) => {
     if (event.phase === "catalog-status") {
       return;
@@ -55,16 +55,13 @@ export function createSessionRowProjectionCatalog(params: {
     if (event.phase === "invalidated" && event.replacement) {
       replacement = event.replacement;
       const settled = () => {
-        // A superseded reload must not release its successor's catalog gate.
-        if (!disposed && replacement === event.replacement) {
+        if (!lifecycle.signal.aborted && replacement === event.replacement) {
           replacement = undefined;
           params.onInvalidated();
         }
       };
-      // Scoped auth invalidations need not publish globally; only the owner gate can pause reads.
       void replacement.then(settled, settled).catch(() => {});
     }
-    // An incomplete catalog read still needs the next publication to recover its rows.
     if (
       event.phase !== "failed" &&
       event.modelFactsChanged === false &&
@@ -75,12 +72,23 @@ export function createSessionRowProjectionCatalog(params: {
     }
     params.onInvalidated();
   });
-  return {
+  const catalog = {
     get current() {
       return modelCatalog;
     },
+    notePresented() {
+      if (replacement) {
+        presentedDuringReplacement = true;
+      }
+    },
     get isRefreshing() {
-      return !disposed && pending !== undefined;
+      return !lifecycle.signal.aborted && pending !== undefined;
+    },
+    get hasPendingWork() {
+      return (
+        !lifecycle.signal.aborted &&
+        (catalogDirty || pending !== undefined || replacement !== undefined)
+      );
     },
     get needsInitialRead() {
       return catalogDirty && modelCatalog === undefined;
@@ -88,25 +96,32 @@ export function createSessionRowProjectionCatalog(params: {
     invalidate() {
       if (params.getModelCatalog) {
         catalogDirty = true;
+        invalidationRevision++;
       }
     },
     refresh() {
-      if (disposed || !catalogDirty || (replacement && modelCatalog !== undefined)) {
+      if (
+        lifecycle.signal.aborted ||
+        !catalogDirty ||
+        (replacement && modelCatalog !== undefined)
+      ) {
         return Promise.resolve();
       }
       if (pending) {
         return pending;
       }
+      const readRevision = invalidationRevision;
       const work = (async () => {
         const next = await params.getModelCatalog?.();
-        // Replacement can begin while the catalog read yields.
-        if (disposed || (replacement && modelCatalog !== undefined)) {
+        if (lifecycle.signal.aborted || (replacement && modelCatalog !== undefined)) {
           return;
         }
-        // A concurrent catalog change is adopted by the next publication.
-        const changed = changedModelAgents(modelCatalog, next);
+        const changed = presentedDuringReplacement
+          ? undefined
+          : changedModelAgents(modelCatalog, next);
         modelCatalog = next;
-        catalogDirty = false;
+        catalogDirty = invalidationRevision !== readRevision;
+        presentedDuringReplacement = false;
         params.onRefreshed(changed);
       })().finally(() => {
         pending = undefined;
@@ -116,8 +131,9 @@ export function createSessionRowProjectionCatalog(params: {
       return work;
     },
     dispose() {
-      disposed = true;
+      lifecycle.abort(new Error("Session row projection is no longer active"));
       unsubscribe();
     },
   };
+  return catalog;
 }

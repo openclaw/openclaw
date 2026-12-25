@@ -24,25 +24,23 @@ import {
 import { parseOpenClawSchemaVersions } from "../../state/openclaw-schema-versions.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
+import { suspendUpdateProgressForDoctor } from "./progress.js";
 import { withUpdateCommandExecutorChild } from "./update-command-executor.js";
 import type { UpdateDoctorInput } from "./update-command-migrated-types.js";
 import { UpdateCommandRecoveryPendingError } from "./update-command-recovery-error.js";
 
-/** Inspect the same published --check contract consumed by candidate canary. */
 export async function inspectUpdateDoctorChildSupport(
   worker: { workerUrl: URL; argv: string[] },
   options: CommandOptions,
   assertCurrent: () => void,
-): Promise<boolean> {
+): Promise<{ doctorConfigWrites: boolean; doctorRetirementOnly: boolean }> {
   assertCurrent();
   try {
     await fs.lstat(worker.workerUrl);
   } catch (cause) {
     if (hasErrnoCode(cause, "ENOENT")) {
-      // Candidate canary preserves this pre-worker published-target contract.
-      // Only the expected worker's absence qualifies, never a failed command.
       assertCurrent();
-      return false;
+      return { doctorConfigWrites: false, doctorRetirementOnly: false };
     }
     throw new UpdateCommandRecoveryPendingError("Target Doctor worker could not be inspected.", {
       cause,
@@ -67,7 +65,6 @@ export async function inspectUpdateDoctorChildSupport(
     );
   }
   assertCurrent();
-  // A broken check is not evidence of an older, supported CLI contract.
   const contract = safeParseJsonRecord(result.stdout);
   if (
     result.code !== 0 ||
@@ -84,27 +81,23 @@ export async function inspectUpdateDoctorChildSupport(
   if (capability !== undefined && capability !== "pid-start-v1") {
     throw new UpdateCommandRecoveryPendingError("Target Doctor authority protocol is unsupported.");
   }
-  // v2026.9.3 reports its schemas but has no delegated Doctor entrypoint.
-  return capability === "pid-start-v1";
+  if (
+    contract.doctorRetirementOnly !== undefined &&
+    typeof contract.doctorRetirementOnly !== "boolean"
+  ) {
+    throw new UpdateCommandRecoveryPendingError("Target Doctor retirement capability is invalid.");
+  }
+  return {
+    doctorConfigWrites: capability === "pid-start-v1",
+    doctorRetirementOnly: contract.doctorRetirementOnly === true,
+  };
 }
 
-export type UpdateDoctorChildContext = {
-  runId: string;
-  executorFence: UpdateRecoveryFence;
-  requester?: Readonly<UpdateRequester>;
-  /** The parent mutation fence is suspended while its child owns effects. */
-  assertRequesterCurrent: () => void;
-  onStateHandoff?: () => void;
-  onProcessSettlement?: (step: UpdateStepResult) => void;
-};
-
-/** Both delegated and standalone update Doctors publish through the same result channel. */
 export async function runUpdateDoctorProcess(
   context: {
     runId: string;
     root: string;
     processNamespace?: UpdateDoctorProcessNamespace;
-    /** Only the delegated worker waits for the complete private grant before Doctor effects. */
     privateInputContract?: "delegated-doctor";
     onProcessSettlement?: (step: UpdateStepResult) => void;
   },
@@ -125,7 +118,10 @@ export async function runUpdateDoctorProcess(
     context.processNamespace,
     context.privateInputContract,
   );
+  let resumeProgress = () => {};
   try {
+    resumeProgress = await suspendUpdateProgressForDoctor(context.runId);
+    await closeOpenClawStateDatabaseByPathAsync(statePath);
     let outcome: { result: SpawnResult } | { error: unknown };
     try {
       outcome = {
@@ -169,23 +165,32 @@ export async function runUpdateDoctorProcess(
     return outcome.result;
   } finally {
     try {
-      // Doctor's foreign schema writes require cold admission, including retained parent handles.
       await closeOpenClawStateDatabaseByPathAsync(statePath);
     } finally {
       try {
         revokeSqliteDatabaseAdmissionsForPath(statePath);
       } finally {
-        custody.close();
+        try {
+          custody.close();
+        } finally {
+          resumeProgress();
+        }
       }
     }
   }
 }
 
-/** Package and finalization Doctors use the same private-input/native-child owner. */
 export async function withUpdateDoctorChild<T>(
   params: {
     root: string;
-    context: UpdateDoctorChildContext;
+    context: {
+      runId: string;
+      executorFence: UpdateRecoveryFence;
+      requester?: Readonly<UpdateRequester>;
+      assertRequesterCurrent: () => void;
+      onStateHandoff?: () => void;
+      onProcessSettlement?: (step: UpdateStepResult) => void;
+    };
     input: Omit<UpdateDoctorInput, "executor" | "runId" | "root" | "requester">;
   },
   operation: (
@@ -229,8 +234,6 @@ export async function withUpdateDoctorChild<T>(
             beforeInput: (pid, spawnedArgv) => {
               context.assertRequesterCurrent();
               bindChild(pid, spawnedArgv);
-              // Only the bound target may read state-backed policy after migration.
-              // The parent retains identity and native custody, never schema admission.
               context.onStateHandoff?.();
             },
           },
@@ -240,7 +243,6 @@ export async function withUpdateDoctorChild<T>(
   );
 }
 
-/** Adapt the owned process result to the existing fresh-Doctor diagnostic contract. */
 export function assertUpdateDoctorChildSucceeded(child: SpawnResult): void {
   if (
     child.code === 0 &&

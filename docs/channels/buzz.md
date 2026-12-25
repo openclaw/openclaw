@@ -10,39 +10,20 @@ title: "Buzz"
 Buzz is an official channel plugin that connects OpenClaw agents to team rooms
 in a hosted or self-hosted Buzz workspace.
 
-## What it does
+<a id="what-it-does" />
 
-- Receives normal, rich-content, and structured-diff messages from approved
-  Buzz rooms
-- Replies in the same room and thread
-- Shows typing while an accepted agent turn is running
-- Preserves Markdown in replies and sends text through OpenClaw's built-in
-  `message` tool
-- Sends native Buzz mentions to current room members from replies and proactive
-  messages
-- Supports mention requirements and sender allowlists
-- Discovers rooms after the bot has been approved
-- Resolves current Buzz profile names, avatars, room names, and room membership
-  through OpenClaw's directory commands
-- Reconnects and avoids processing the same message twice
+It supports text, rich-content, and structured-diff messages, threads, typing,
+native mentions, sender allowlists, and room and member directories. Direct
+messages, media and files, native reactions, room creation and administration,
+automatic relay and room-role approval, and guided identity rotation are not
+supported.
 
-The current plugin supports group rooms, Markdown text, and inbound structured
-diffs. Direct messages, media and files, native reactions, room creation, and
-automatic admin approval are not supported yet.
+<a id="buzz-identity-and-room-model" />
 
-## Buzz identity and room model
-
-Buzz uses Nostr keypairs for identity:
-
-- The **private key** lets OpenClaw authenticate and sign messages. It stays with
-  the Gateway.
-- The **public key** identifies the bot. Buzz owners use it for relay approval,
-  room admins use it to grant the **Bot** role, and OpenClaw can use public keys
-  in sender allowlists.
-
-The relay URL points to one Buzz workspace. Each room has a UUID, and OpenClaw
-treats each configured UUID as a separate group conversation. One Gateway and
-bot identity can serve many rooms. You do not need a Gateway per agent or room.
+Buzz uses Nostr keypairs. The **private key** stays with the Gateway and signs
+messages. The **public key** identifies the bot for relay approval, the room
+**Bot** role, and sender allowlists. Each room has a UUID and is a separate group
+conversation; one bot identity can serve many rooms.
 
 ## Before you start
 
@@ -68,59 +49,34 @@ Check the [application result](/plugins/manage-plugins#apply-changes-and-inspect
 
 ## Guided setup
 
-Run:
-
 ```bash
 openclaw channels add --channel buzz
 ```
 
-The setup flow walks through the following steps:
+1. Choose an existing Buzz account or add a named account, and enter the relay
+   URL if it has none.
+2. Reuse the account's bot identity or generate one.
+3. Give the displayed public key to a room owner or admin, who
+   [grants the **Bot** role](#bot-approval). If the wait expires, choose Retry
+   (same relay and identity) or Back.
+4. Select rooms and the default outbound room. At least one authorized room is
+   required.
+5. Save. When the Gateway is running, OpenClaw verifies the room.
 
-1. Choose an existing Buzz account or add a named account.
-2. Enter the Buzz relay URL if one is not already configured for that account.
-3. OpenClaw reuses that account's bot identity or generates one automatically.
-4. If the bot does not have room access yet, give the displayed public key to a
-   Buzz room owner or admin.
-5. OpenClaw waits for Buzz to confirm the **Bot** role and continues
-   automatically. If the automatic wait expires, retry authenticated discovery
-   or go back without changing the generated identity.
-6. If Buzz returns one room, OpenClaw selects it. If Buzz returns several,
-   select the rooms to use and the default outbound room.
-7. OpenClaw saves the configuration and silently verifies the authenticated
-   room when the Gateway is running.
-
-Fresh setup accepts normal messages from current members of the configured
-rooms without requiring a composer mention. Existing explicit mention and
-sender-allowlist settings are preserved when setup is rerun.
-
-Setup resolves the selected account's `privateKey` and `authTag` SecretRefs
-without replacing the references in your configuration. If a configured secret
-is unavailable, setup reports the error without saving account changes. Make
-the secret available and rerun setup. Existing accounts are not disabled.
-Select at least one authorized room to complete setup, or go back to leave it.
-
-The automatic room-access wait is bounded. If access is not granted in time,
-setup remains open and offers authenticated Retry/Back controls. Every retry
-reuses the same relay and bot identity. The timeout does not disable Buzz or
-exit setup.
+Fresh setup accepts messages from current room members without a mention.
+Rerunning setup preserves mention and sender-allowlist settings and existing
+`privateKey` and `authTag` SecretRefs; if a secret is unavailable, setup reports
+the error and saves nothing.
 
 ### Bot approval
 
-Every target room must contain the bot identity with the **Bot** role. An
-existing human member or ordinary room member role is not sufficient.
-
-At startup, OpenClaw skips active configured rooms where the bot lacks the Bot
-role and logs a warning for each skipped room. Other eligible rooms stay online.
-If active configured rooms remain but none has the Bot role, the account cannot
-start.
-
-When the relay reports a membership change for a skipped room, OpenClaw checks
-its signed roster again. A confirmed Bot role starts that room without restarting
-healthy rooms. A live Bot-role downgrade in a subscribed room still cancels the
-account's active work and reconnects with fresh memberships.
+Every target room must contain the bot identity with the **Bot** role; a human
+or ordinary member role is not enough. At startup, OpenClaw skips rooms without
+that role and logs a warning. If no room has it, the account cannot start. A
+room that later gains the role starts without a restart.
 
 Buzz desktop cannot reliably assign the Bot role to an externally managed
-OpenClaw identity. Use the Buzz CLI as the existing human room owner or admin:
+identity. As the human room owner or admin, use the Buzz CLI:
 
 ```bash
 buzz channels add-member \
@@ -129,81 +85,30 @@ buzz channels add-member \
   --role bot
 ```
 
-Run that command as the existing human owner or admin. Never give OpenClaw that
-human private key.
-
-After the Gateway connects, OpenClaw preserves an existing non-empty Buzz
-profile display name. For a new profile it uses the configured Buzz channel
-account name, then the identity name of the single agent routed to the
-configured Buzz rooms, and finally `OpenClaw`. This replaces the shortened
-public key in Buzz after its profile cache refreshes.
-
-OpenClaw also registers the same public identity in Buzz's agent directory. It
-preserves an existing agent-directory profile and channel-add policy. For a new
-profile it allows authorized Buzz users to add the identity. This lets Buzz
-assign the **Bot** role when the identity is invited to additional rooms
-instead of treating it as a normal member. OpenClaw still receives messages
-only from rooms explicitly selected in that account's `groups`: use
-`channels.buzz.groups` for the implicit root identity or
-`channels.buzz.accounts.<id>.groups` for a nested identity.
-
-Buzz displays `owner unavailable` when the bot profile has no valid NIP-OA
-owner attestation. This does not mean room access failed. Configure the selected
-identity's `authTag` at `channels.buzz.authTag` for the implicit root identity or
-`channels.buzz.accounts.<id>.authTag` for a nested identity. OpenClaw includes
-that attestation in the published profile so Buzz can show the verified human
-owner.
-
-While the Gateway is connected, OpenClaw publishes and refreshes the bot's
-ephemeral Buzz presence every 30 seconds. Buzz removes the presence when the
-last authenticated Gateway connection for that bot identity closes, so
-multiple Gateway instances do not incorrectly mark one another offline.
-If the relay stops acknowledging presence, OpenClaw reconnects the affected
-Buzz account instead of leaving an open but stalled connection marked ready.
-An explicit presence rejection remains a warning, not a reconnect trigger.
-
-The local Buzz `just dev` relay does not require separate relay membership by
-default. A hosted or closed relay may require the bot public key to be added to
-the workspace community first. Adding community membership grants relay access.
-It does not add the identity to a room with the Bot role.
+A hosted or closed relay may first require the bot in the workspace community.
+This grants relay access only, not the Bot role in a room:
 
 ```bash
 buzz-admin add-member --pubkey <BOT_PUBLIC_KEY> --role member
 ```
 
-OpenClaw cannot grant room or relay access. It displays only the bot public key
-needed by the authorized human.
+### Bot profile and presence
+
+OpenClaw keeps an existing profile display name. A new profile uses the Buzz
+account name, then the identity name of the single agent routed to the rooms,
+then `OpenClaw`. It also registers the bot in Buzz's agent directory, so later
+room invitations assign the **Bot** role; OpenClaw still receives messages only
+from rooms listed in `groups`.
+
+Buzz shows `owner unavailable` when the profile has no valid NIP-OA owner
+attestation. Room access is unaffected. Set the identity's `authTag` to show the
+verified human owner.
 
 ## Agent tools and messaging
 
-The Buzz plugin does not add a separate Buzz-only agent tool. It registers Buzz
-as a destination for OpenClaw's built-in `message` tool and normal reply
-delivery.
-
-Agents can:
-
-- Reply to an incoming Buzz message in its room or thread
-- Show room- or thread-scoped typing while generating a reply
-- Receive Buzz kind `9` normal messages, kind `40002` rich-content messages,
-  and kind `40008` structured diffs
-- Send Markdown text to an approved Buzz room as a normal kind `9` message
-- Send native room-member mentions from normal replies and proactive messages
-- Use the configured default room when a workflow does not specify a target
-- Use the routed agent's normal skills, memory, and allowed tools
-
-Structured diffs include their repository, commit, file, branch, pull request,
-language, description, truncation status, and unified-diff content in the agent
-context when those fields are present. Diff content is not interpreted as an
-OpenClaw command or textual mention.
-
-Typing uses Buzz's ephemeral kind `20002` on the active authenticated Gateway
-connection. Ordinary replies refresh it every three seconds. Heartbeat-driven
-replies use OpenClaw's shared typing interval, which defaults to six seconds.
-OpenClaw stops refreshing when the turn completes, is cancelled, fails, or the
-Gateway shuts down. Typing failures do not block the reply or reconnect the
-Gateway solely to send an ephemeral event.
-
-Humans and automations can test the same outbound path from the CLI:
+Agents reply in the incoming room or thread, and can use the built-in `message`
+tool to send Markdown text to an approved room. Without a target, the configured
+default room is used. There is no separate Buzz tool.
 
 ```bash
 openclaw message send \
@@ -212,14 +117,14 @@ openclaw message send \
   --message "Hello from OpenClaw"
 ```
 
+OpenClaw receives kind `9` normal messages, kind `40002` rich-content messages,
+and kind `40008` structured diffs, and sends kind `9`. Diff content is never
+treated as a command or mention.
+
 ### Native mentions
 
-Write a unique current room member's profile name as `@Display Name`. OpenClaw
-keeps the visible text unchanged and adds the native Buzz `p` tag, including on
-threaded replies. Names are resolved only against the target room's current
-relay-signed membership and bounded profile snapshot.
-
-For an explicit identity, include its NIP-27 reference in the message:
+Write a current room member's unique profile name as `@Display Name`, or include
+an explicit NIP-27 reference:
 
 ```bash
 openclaw message send \
@@ -228,32 +133,15 @@ openclaw message send \
   --message "Please review this, nostr:npub1..."
 ```
 
-The referenced public key must be a current member of the target room. Without
-an explicit identity, unknown names and duplicate profile names fail visibly
-instead of sending text that looks like a mention without notifying anyone.
-When the message contains an explicit identity, unresolved or ambiguous labels
-remain presentation text. Include every intended identity explicitly. Ambiguous
-errors list candidate public keys so the sender can retry with the intended
-`nostr:npub...` identity. Out-of-room public keys always fail. Mention-like text
-inside inline or fenced Markdown code is ignored, and one message can carry at
-most 50 native mentions.
-
-Connected Gateways resolve names from their existing in-memory directory
-snapshot and do not query the relay per message. Profiles beyond the bounded
-snapshot require an explicit `nostr:npub...` identity. A standalone mention send
-loads membership and profiles through one bounded authenticated relay session,
-publishes, and closes it. Standalone messages without mention syntax keep the
-existing direct publish path.
+- The referenced public key must be a current room member, or the send fails.
+- Without an explicit identity, unknown or duplicate names fail. Ambiguous errors
+  list candidate public keys so you can retry with `nostr:npub...`.
+- When a message contains an explicit identity, other names stay plain text.
+  Include every intended identity explicitly.
+- Mentions inside inline or fenced code are ignored.
+- One message carries at most 50 native mentions.
 
 ### Directory and sender labels
-
-OpenClaw keeps a bounded snapshot of the configured rooms, their current
-relay-signed member lists, room metadata, and kind `0` member profiles. Incoming
-agent context uses the current profile and room names when available, while the
-sender public key remains the stable authorization, routing, and session
-identity.
-
-Inspect the same data from the CLI:
 
 ```bash
 openclaw directory self --channel buzz
@@ -264,36 +152,15 @@ openclaw directory groups members \
   --group-id buzz:<ROOM_UUID>
 ```
 
-When the Gateway is connected, directory reads reuse its authenticated Buzz
-connection and in-memory snapshot. A standalone directory command opens one
-bounded authenticated connection, loads the current snapshot, and closes it.
-Ordinary directory errors are logged without reconnecting. If a directory snapshot
-query does not reach EOSE within 10 seconds, OpenClaw treats the Buzz relay session
-as stalled and recycles only that Buzz account connection. The Gateway keeps
-running. Live member profile reads are best-effort: new membership selections
-replace unfinished reads without waiting for EOSE. A failed or stalled profile
-read can leave fallback labels until the next selection change or reconnect.
+Archived rooms are omitted. One account can configure up to 1,020 rooms. Near that
+limit, some members show as public keys; mention them with `nostr:npub...`.
 
-Archived rooms are omitted from directory results and live room subscriptions.
-If a configured room is archived or restored while OpenClaw is connected, the
-plugin recycles only its Buzz connection so the subscription set matches the
-relay's current metadata. The Gateway keeps running.
-
-Each configured room uses one room-scoped relay subscription. OpenClaw reserves
-four of Buzz's 1,024 connection subscriptions for membership notifications and
-concurrent profile, membership, and metadata queries, so one account can
-configure up to 1,020 rooms. Near that limit, optional member profile
-subscriptions are reduced first. Directory entries continue to work with stable
-public keys and stable fallback labels.
-
-Unique current room names can resolve as outbound targets through OpenClaw's
-shared directory lookup. The explicit `buzz:<ROOM_UUID>` target remains the
-safest choice for automation and for rooms with duplicate names.
+Unique room names work as targets. Use `buzz:<ROOM_UUID>` for automation and for
+rooms with duplicate names.
 
 ### Route rooms to different agents
 
-Standard OpenClaw bindings can send each Buzz room to a different agent,
-workspace, or model while one Gateway and Buzz bot serve all of them:
+Standard bindings can send each room to a different agent:
 
 ```json5
 {
@@ -310,13 +177,6 @@ workspace, or model while one Gateway and Buzz bot serve all of them:
   },
   bindings: [
     {
-      agentId: "support",
-      match: {
-        channel: "buzz",
-        peer: { kind: "group", id: "buzz:<SUPPORT_ROOM_UUID>" },
-      },
-    },
-    {
       agentId: "engineering",
       match: {
         channel: "buzz",
@@ -329,43 +189,22 @@ workspace, or model while one Gateway and Buzz bot serve all of them:
 }
 ```
 
-The channel-wide binding sends other admitted Buzz rooms to `support`.
-See [Channel routing](/channels/channel-routing) for matching precedence.
+The channel-wide binding sends all other rooms to `support`. See
+[Channel routing](/channels/channel-routing) for precedence.
 
 ## Access control
 
-Buzz applies two independent controls:
+| Control             | Setting                                                                                                                            |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| Who can start runs  | `groupPolicy`: `open` allows every current room member, `disabled` stops ingress, `allowlist` admits only keys in `groupAllowFrom` |
+| Mentions            | `requireMention: true` requires a bot mention. Use it only when members' Buzz clients can address the bot                          |
+| Bot-started threads | `requireMentionInBotThreads: false` accepts unmentioned replies in threads this bot started; `true` requires mentions there        |
 
-- **Require mentions**: the agent responds only when the bot is mentioned.
-- **Sender access**: allow every current member of an approved room, disable
-  room ingress, or additionally restrict room members to selected Buzz public
-  keys.
-
-Fresh guided setup allows normal messages from current members of the selected
-rooms. OpenClaw loads Buzz's relay-signed room roster before accepting messages,
-checks membership before queuing and again after asynchronous admission, and
-follows live relay-signed roster updates, including role changes. A removal
-invalidates queued messages immediately. Cancelled admission is not committed as
-processed. Bounded snapshot refreshes confirm membership-change notifications.
-Membership does not require per-message relay queries or Gateway polling.
-Removing a sender does not cancel a room turn already admitted for that sender.
-Losing the bot's own Bot role or stopping its connection still fences output.
-
-Startup and reconnect recover eligible messages from the last 24 hours, but
-never from before that room's first activation by this Buzz account. That
-activation floor survives restarts. Sender-supplied timestamps do not advance it.
-Replay deduplication prevents completed messages from running again.
-
-Use `groupPolicy: "allowlist"` with `groupAllowFrom` in manual configuration
-when only specific room members should be able to activate the agent.
-Each room can override `groupPolicy`, `groupAllowFrom`, or both. An omitted room
-setting inherits the account-wide value. An explicitly empty room allowlist
-denies every sender when its effective policy is `"allowlist"`.
-Set `requireMention: true` only when the Buzz client used by those members can
-address the bot identity.
-
-Set `requireMentionInBotThreads: false` in a room to accept unmentioned replies
-in threads started by that Buzz bot while keeping mentions required elsewhere:
+Set these at account level or per room under `groups.<roomId>`
+(`requireMention` and `requireMentionInBotThreads` are per room). Omitted room
+settings inherit the account value. `groupAllowFrom` takes 64-character hex
+public keys; an empty effective allowlist denies every sender. Replying inside
+someone else's thread does not make it bot-started.
 
 ```json5
 {
@@ -382,76 +221,48 @@ in threads started by that Buzz bot while keeping mentions required elsewhere:
 }
 ```
 
-For a named account, use `channels.buzz.accounts.<id>.groups.<roomId>`.
-Setting the option to `true` requires mentions in bot-started threads even if
-the room otherwise accepts unmentioned messages. Omitting it preserves the
-room's current mention policy. Sender restrictions and command authorization
-remain unchanged.
+Removing a member from the room drops their queued messages but does not cancel a
+running turn. If the bot loses its Bot role, it stops replying.
 
-OpenClaw verifies the root message's signature, author, room, and lack of a
-parent thread. A bot reply inside someone else's thread does not make that
-thread bot-owned. Missing roots are queried through the existing authenticated
-relay; verified roots are cached for the connection. If ownership cannot be
-verified, the room's normal mention policy applies.
+After a restart or reconnect, OpenClaw picks up messages from the last 24 hours, but
+never from before the room's first activation.
 
-These controls decide who can start an agent run. They do not limit what the
-routed agent can do after a message is accepted. Treat room messages as
-untrusted input, and configure that agent's [sandbox and tool policy](/gateway/sandbox-vs-tool-policy-vs-elevated)
+These controls decide who can start a run, not what the agent can do. Treat room
+messages as untrusted input and configure the agent's
+[sandbox and tool policy](/gateway/sandbox-vs-tool-policy-vs-elevated)
 for the room's trust level.
 
 ### Bot conversations
 
-Authorized room members with the relay-assigned **Bot** role can activate the
-agent under the same mention and sender rules. Within each Gateway, OpenClaw
-limits repeated exchanges between each bot pair in the same relay and room:
-the default budget is 20 accepted messages in 60 seconds, followed by a
-60-second cooldown. Changing threads does not reset the budget. Restarting the
-Gateway clears this in-memory budget. Separate Gateways have separate budgets.
-Human messages are unaffected, and suppressed bot turns are logged without
-starting an agent run.
-
-Use the shared `channels.defaults.botLoopProtection` settings to adjust
-`maxEventsPerWindow`, `windowSeconds`, or `cooldownSeconds`. Setting
-`enabled: false` disables this protection. Bot classification comes from the latest
-received relay-signed room roster, never a display name or message content. If an
-authorized bot stops replying during a busy exchange, check the suppression log
-and allow the cooldown to expire before adjusting the budget.
+Other room members with the **Bot** role can activate the agent under the same
+mention and sender rules. Each bot pair in a room is limited to 20 accepted
+messages in 60 seconds, then a 60-second cooldown. Human messages are unaffected.
+Tune `maxEventsPerWindow`, `windowSeconds`, `cooldownSeconds`, or `enabled`
+under `channels.defaults.botLoopProtection` ([Bot loop protection](/channels/bot-loop-protection)).
 
 ### Passive room context
 
-Set `channels.buzz.historyLimit` to a number from `1` to `20` to include recent
-unmentioned messages with the next accepted turn (mention or authorized command)
-in the same room and thread.
-The default is `0` (off). A new reply thread does not import top-level room history.
-Sender access still applies: denied senders are never recorded, and senders no
-longer in the current room roster are removed before context is included.
+Set `channels.buzz.historyLimit` (`1` to `20`, default `0` = off) to include
+recent unmentioned messages with the next accepted turn in the same room or
+thread. Denied senders are never included. History is in memory and clears on
+reconnect or restart. Each message is truncated to 512 UTF-8 bytes, with a
+1,024-byte total.
 
-Passive messages do not start an agent run, record a session, or send typing.
-History stays in memory for the current connection, separately for each room and
-thread, and is cleared on reconnect or restart. Each message is truncated to
-512 UTF-8 bytes. The newest complete entries fit within a 1,024-byte rendered
-context budget, including labels and markers. Older entries are discarded.
-An accepted turn consumes its context without deleting messages that arrived
-while the reply was running.
+### Thread sessions
 
-Membership is checked against the latest received roster when context is used.
-If the same identity leaves and rejoins before then, its previously authorized
-messages can remain in the window. Leaving does not erase conversation history.
+Each reply thread has its own session and starts without the room transcript or
+a room-level `/model` override. Top-level messages use the room session.
 
 ### Reply placement
 
-Buzz keeps automatic replies threaded by default (`channels.buzz.replyToMode: "all"`).
-Set `replyToMode: "off"` to send automatic replies at the top level of the room,
-including replies to messages inside existing threads. Typing indicators follow
-the same placement, including heartbeat typing.
-
-This changes delivery only: inbound thread context and session identity remain
-intact. Explicit message-tool or CLI sends with a thread or reply target still
-honor that target. To restore the default, use `"all"` or remove the setting.
+Automatic replies are threaded by default (`channels.buzz.replyToMode: "all"`).
+Set `replyToMode: "off"` to reply at the top level of the room. Explicit
+message-tool or CLI sends with a thread target still honor it.
 
 ## Manual configuration
 
-Guided setup is recommended. The equivalent configuration looks like:
+Guided setup is recommended. The equivalent configuration, with a second room
+restricted to one sender:
 
 ```json5
 {
@@ -465,6 +276,10 @@ Guided setup is recommended. The equivalent configuration looks like:
         "7c4a6d2a-2ed9-4b4e-a5e2-4d705ee9b34c": {
           requireMention: false,
         },
+        "940d0c32-4eb7-46d7-9d5b-d975aaef87f7": {
+          groupPolicy: "allowlist",
+          groupAllowFrom: ["<64_CHARACTER_HEX_SENDER_PUBLIC_KEY>"],
+        },
       },
       defaultTo: "7c4a6d2a-2ed9-4b4e-a5e2-4d705ee9b34c",
     },
@@ -472,62 +287,35 @@ Guided setup is recommended. The equivalent configuration looks like:
 }
 ```
 
-For a narrower sender policy:
-
-```json5
-{
-  channels: {
-    buzz: {
-      groupPolicy: "allowlist",
-      groupAllowFrom: ["<64_CHARACTER_HEX_SENDER_PUBLIC_KEY>"],
-    },
-  },
-}
-```
-
-To restrict one room while keeping other configured rooms open:
-
-```json5
-{
-  channels: {
-    buzz: {
-      groupPolicy: "open",
-      groups: {
-        "7c4a6d2a-2ed9-4b4e-a5e2-4d705ee9b34c": {
-          groupPolicy: "allowlist",
-          groupAllowFrom: ["<64_CHARACTER_HEX_SENDER_PUBLIC_KEY>"],
-        },
-      },
-    },
-  },
-}
-```
-
-Room UUIDs identify the targets directly. Use the UUID shown during discovery or ask
-a room admin for it. A unique current room name can resolve through the live
-directory, but automation should use `buzz:<ROOM_UUID>` to avoid ambiguity.
-
-For manual configuration, `groupAllowFrom` entries must use the 64-character
-hexadecimal form.
+| Key               | Type                            | Default     | Description                                                                                                   |
+| ----------------- | ------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------- |
+| `name`            | string                          |             | Account name; used for a new bot profile display name                                                         |
+| `relayUrl`        | `wss://` (or `ws://`) URL       |             | Buzz workspace relay (env fallback `BUZZ_RELAY_URL` for the root identity)                                    |
+| `privateKey`      | string or SecretRef             |             | Bot private key (env fallback `BUZZ_PRIVATE_KEY` for the root identity)                                       |
+| `authTag`         | string or SecretRef             |             | Operator-issued authorization (env fallback `BUZZ_AUTH_TAG` for root only)                                    |
+| `groupPolicy`     | `open \| allowlist \| disabled` | `allowlist` | Room sender access                                                                                            |
+| `groupAllowFrom`  | hex public keys                 |             | Sender allowlist (64-character hex)                                                                           |
+| `groups.<roomId>` | object                          |             | Enabled rooms with `enabled`, `requireMention`, `requireMentionInBotThreads`, `groupPolicy`, `groupAllowFrom` |
+| `defaultTo`       | room UUID                       |             | Default outbound room                                                                                         |
+| `historyLimit`    | `0`–`20`                        | `0`         | Passive room context                                                                                          |
+| `replyToMode`     | `all \| off`                    | `all`       | Thread or top-level automatic replies                                                                         |
+| `responsePrefix`  | string                          |             | Reply prefix (see below)                                                                                      |
+| `defaultAccount`  | account ID                      |             | Account used when a command omits `--account`                                                                 |
+| `enabled`         | boolean                         |             | `channels.buzz.enabled: false` disables all accounts                                                          |
+| `accounts.<id>`   | object                          |             | Named bot identities (see below)                                                                              |
 
 ### Reply prefix
 
-Set `channels.buzz.responsePrefix` to prefix automatic agent replies, for
-example `"[Support]"`. Use `"auto"` for the routed agent's identity name,
-`"[{model}]"` for its selected model, or `""` to disable an inherited global
-prefix. Explicit `message` tool and CLI text sends also apply literal and
-identity prefixes. See [shared prefix behavior](/concepts/messages#prefixes-threading-and-replies)
-for model-dependent templates. A named account can override the root prefix
-with `channels.buzz.accounts.<id>.responsePrefix`.
-CLI sends that omit `--account` use the selected default account's prefix too.
-An account-level `""` suppresses the inherited root prefix.
+Set `channels.buzz.responsePrefix` to prefix automatic replies, for example
+`"[Support]"`. Use `"auto"` for the agent's identity name, `"[{model}]"` for
+its model, or `""` to disable an inherited prefix. Named accounts override it
+with `channels.buzz.accounts.<id>.responsePrefix`. For explicit sends, see
+[shared prefix behavior](/concepts/messages#prefixes-threading-and-replies).
 
 ### Multiple bot identities
 
 One Gateway can run independent Buzz accounts, each with its own relay, bot key,
-`authTag`, and selected rooms. Run `openclaw channels add --channel buzz`
-and choose a new account to configure it interactively. Adding a named account
-does not move or replace the existing root identity.
+`authTag`, and rooms. Run guided setup again and choose a new account.
 
 ```json5
 {
@@ -550,146 +338,67 @@ does not move or replace the existing root identity.
 }
 ```
 
-Named accounts inherit root policy and delivery settings, but never root
-`name`, `relayUrl`, `privateKey`, `authTag`, `groups`, or `defaultTo`. Set those
-identity and room fields on each account. An explicit `accounts.default` also
-owns a complete identity and replaces the implicit root identity. It does not
-borrow root credentials or `BUZZ_*` environment variables.
-
-Set `defaultAccount` to select the account used when a command omits `--account`.
-Otherwise the implicit root/default identity is preferred, then the first
-configured account in sorted order. Account keys use lowercase letters, digits,
-hyphens, and underscores, start with a letter or digit, and are at most 64
-characters. `constructor` and `prototype` are reserved.
-
-Use `--account ada` with message and directory commands, and add `accountId: "ada"`
-to a binding's `match` object when routing that bot to an agent. Set
-`channels.buzz.accounts.ada.enabled: false` to disable only Ada.
-`channels.buzz.enabled: false` disables all Buzz accounts. Buzz does not yet
-support account disabling or deletion through `channels remove`.
-
-Editing an existing named account reloads only that account, leaving healthy
-sibling accounts connected. Changes to shared Buzz settings, `accounts.default`,
-or removed accounts reload the whole channel. Account shutdown waits for admitted
-message work and pending profile synchronization before starting a replacement.
+- Named accounts inherit root policy and delivery settings, but never `name`,
+  `relayUrl`, `privateKey`, `authTag`, `groups`, or `defaultTo`.
+- An explicit `accounts.default` replaces the root identity and does not read
+  root credentials or `BUZZ_*` variables.
+- Without `defaultAccount`, the root/default identity is preferred, then the
+  first account in sorted order.
+- Account keys use lowercase letters, digits, hyphens, and underscores, start
+  with a letter or digit, and are at most 64 characters. `constructor` and
+  `prototype` are reserved.
+- Use `--account ada` with message and directory commands, and
+  `accountId: "ada"` in a binding's `match`.
+- `channels.buzz.accounts.ada.enabled: false` disables only Ada. `channels remove`
+  does not support disabling or deleting Buzz accounts.
 
 ### Bot key storage
 
-The default guided path reuses the current bot identity or generates a private
-key and stores it in the selected account's `privateKey`, following OpenClaw's current
-plaintext config convention.
+Guided setup stores a generated private key as plaintext in the account's
+`privateKey`. For an existing key, it accepts plaintext or an `env`, `file`, or
+`exec` SecretRef. See [Secrets management](/gateway/secrets). Self-hosted
+operators can generate a key with `buzz-admin generate-key`.
 
-For an existing key, setup can use plaintext or an existing `env`, `file`, or
-`exec` SecretRef. See [Secrets management](/gateway/secrets) for provider setup.
-The implicit root default identity can also read:
+The root identity can also read environment variables:
 
 ```bash
 export BUZZ_RELAY_URL="wss://buzz.example.com"
 export BUZZ_PRIVATE_KEY="nsec1..."
 ```
 
-With `BUZZ_PRIVATE_KEY` set, non-interactive setup can also save an account name:
+With `BUZZ_PRIVATE_KEY` set, non-interactive setup can save credentials and an
+account name. Use guided setup to select rooms before starting a new bot:
 
 ```bash
 openclaw channels add --channel buzz --name "Support bot" \
   --relay-url wss://buzz.example.com --use-env
 ```
 
-Omitting `--name` or supplying a blank name preserves the existing name. This
-command saves credentials and settings. Use guided setup to discover and select
-rooms before starting a new bot.
-
-An `authTag` is the delegated authorization value a hosted workspace operator
-issues for one identity. Set the value the operator gives you on the selected
-identity's `authTag`. The implicit root identity uses
-`channels.buzz.authTag` and can fall back to `BUZZ_AUTH_TAG`. Nested identities,
-including `accounts.default`, use `channels.buzz.accounts.<id>.authTag` and
-never borrow that environment fallback. The field accepts the same plaintext or
-SecretRef forms as the private key. Treat this delegated, reusable value as a
-secret: keep it out of logs, screenshots, chat, and source control, and prefer a
-SecretRef for persistent deployments. Request a replacement and revoke the old
-value whenever the bot identity or relay authorization changes, or if either
-credential may have been exposed.
-
-Self-hosted operators can generate a key manually for recovery or advanced
-setup:
-
-```bash
-buzz-admin generate-key
-```
+An `authTag` is the delegated authorization a hosted workspace operator issues
+for one identity. Set `channels.buzz.authTag` for the root identity, or
+`channels.buzz.accounts.<id>.authTag` for others, which have no environment
+fallback. Treat it as a secret: prefer a SecretRef, keep it out of logs and
+source control, and request a replacement whenever the identity or relay
+authorization changes or either credential may be exposed.
 
 ## Verify the connection
-
-Run the authenticated channel check:
 
 ```bash
 openclaw channels status --channel buzz --probe
 ```
 
-A successful check confirms that the bot can authenticate and that Buzz reports
-the selected room with the **Bot** role.
-
-Then send a real message:
-
-```bash
-openclaw message send \
-  --channel buzz \
-  --target buzz:<ROOM_UUID> \
-  --message "OpenClaw Buzz test"
-```
-
-For a full round trip, have an allowed Buzz user mention the bot and confirm that
-OpenClaw replies in the room.
-
-### QA Lab round trip
-
-Source checkouts can exercise the production Buzz channel path with two
-dedicated test identities:
-
-```bash
-pnpm openclaw qa buzz \
-  --credential-file /secure/path/buzz-qa-credentials.json \
-  --provider-mode mock-openai
-```
-
-The command runs a real relay canary and mention-gating check while using the
-fixed-response mock model. The private JSON credential
-file contains `relayUrl`, `roomId`, `driverPrivateKey`, and `sutPrivateKey`, plus
-optional `driverAuthTag` and `sutAuthTag` values for closed relays. Both test
-public keys must be room members, and the SUT public key must have the **Bot**
-role. A closed relay may require both public keys to be enrolled separately.
-Use `--credential-source convex` for pooled QA credentials.
-
-Use `wss://` for hosted relays. Plaintext `ws://` credential URLs are accepted
-only for loopback development relays.
-
-Never use a human owner or admin private key. Private keys and optional
-`authTag` values are parent-harness secrets and must not appear in logs,
-artifacts, screenshots, shell history, or source control.
+A successful check confirms the bot authenticates and has the **Bot** role in
+the selected room. Then send a [test message](#agent-tools-and-messaging), have
+an allowed Buzz user mention the bot, and confirm the reply.
 
 ## Rotate the bot identity
 
-Bot identity rotation requires admin approval for the new public key:
-
 1. Generate a new dedicated bot identity.
 2. Have an admin approve its public key for the relay and every configured room.
-3. Replace the configured private key and verify that [hot reload](/gateway/configuration/hot-reload) applies the change. Restart the Gateway if the key comes from a changed service environment.
+   Finish this before switching keys to minimize downtime.
+3. Replace the configured private key and confirm [hot reload](/gateway/configuration/hot-reload) applies it. Restart the Gateway if the key comes from a changed service environment.
 4. Test outbound and inbound messages.
 5. Remove the old public key from the rooms and relay.
-
-Complete approval before switching keys to minimize downtime. Rotation is not
-automatic today.
-
-## Current limits and roadmap
-
-These follow-up areas are planned but are not part of the current plugin:
-
-- Direct messages
-- Media and file upload or download
-- Native emoji reactions
-- Creating or administering rooms from OpenClaw
-- Automatic relay membership and room-role approval
-- Guided bot identity rotation
 
 ## Troubleshooting
 
@@ -701,6 +410,7 @@ These follow-up areas are planned but are not part of the current plugin:
 | The bot receives messages but does not reply | Confirm the sender is still a room member, then check the optional sender allowlist and mention requirement. |
 | Setup says the Gateway is not running        | Start it with `openclaw gateway`, then run `openclaw channels status --probe`.                               |
 | Automatic room discovery expires             | Grant the Bot role, then choose Retry; the same identity remains active.                                     |
+| A bot stops replying in a busy exchange      | Check the bot-loop suppression log and let the cooldown expire before raising the budget.                    |
 
 ## Related
 

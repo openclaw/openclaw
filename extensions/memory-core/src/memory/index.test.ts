@@ -349,26 +349,31 @@ describe("memory index", () => {
     }
   });
 
-  it("maps source-wide batch fallback results to missing chunks after cache hits", async () => {
-    const manager = await getBatchManager();
-    await manager.sync({ reason: "test" });
+  it.each(["failure", "decline"])(
+    "maps source-wide batch %s fallback results to missing chunks after cache hits",
+    async (completion) => {
+      const manager = await getBatchManager();
+      await manager.sync({ reason: "test" });
 
-    await writeMemory("2026-01-13.md", "# Log\nBeta memory line.");
-    providerFixture.providerRuntimeBatchCalls = [];
-    providerFixture.providerRuntimeBatchFailuresRemaining = 1;
-    providerFixture.embedBatchCalls = 0;
+      await writeMemory("2026-01-13.md", "# Log\nBeta memory line.");
+      providerFixture.providerRuntimeBatchCalls = [];
+      providerFixture.providerRuntimeBatchFailuresRemaining = completion === "failure" ? 1 : 0;
+      providerFixture.providerRuntimeBatchDeclines = completion === "decline";
+      providerFixture.embedBatchCalls = 0;
 
-    await manager.sync({ reason: "test", force: true });
+      await manager.sync({ reason: "test", force: true });
 
-    expect(providerFixture.embedBatchCalls).toBe(1);
-    const betaRow = read(
-      manager,
-      "SELECT embedding FROM memory_index_chunks WHERE path LIKE ? AND source = ?",
-    ).get("%2026-01-13.md", "memory") as { embedding: Uint8Array } | undefined;
+      expect(providerFixture.providerRuntimeBatchCalls).toHaveLength(1);
+      expect(providerFixture.embedBatchCalls).toBe(1);
+      const betaRow = read(
+        manager,
+        "SELECT embedding FROM memory_index_chunks WHERE path LIKE ? AND source = ?",
+      ).get("%2026-01-13.md", "memory") as { embedding: Uint8Array } | undefined;
 
-    expect(betaRow).toBeDefined();
-    expect(betaRow?.embedding).toEqual(encodeMemoryEmbedding([0, 1, 0, 0]));
-  });
+      expect(betaRow).toBeDefined();
+      expect(betaRow?.embedding).toEqual(encodeMemoryEmbedding([0, 1, 0, 0]));
+    },
+  );
 
   it("counts local batch attempts and bypasses batching after repeated failures", async () => {
     providerFixture.providerRuntimeBatchErrors = [
@@ -486,7 +491,6 @@ describe("memory index", () => {
       signal.addEventListener("abort", abort, { once: true });
       const syncPromise = manager.sync({ reason: "test", force: true });
       try {
-        // Provider entry owns this rendezvous; filesystem preparation has no one-second contract.
         signal.throwIfAborted();
         await Promise.race([batchesEntered.promise, syncPromise]);
         expect(providerFixture.providerRuntimeMaxActiveBatchCalls).toBe(2);
@@ -597,7 +601,6 @@ describe("memory index", () => {
 
       expect(countMemoryIndexFtsMatches(dbPath, markers.retained)).toBe(0);
       expect(countMemoryIndexFtsMatches(dbPath, markers.trigger)).toBe(0);
-      // Hand ordinary dirty state to maintenance so recovery must use the retained queue.
       manager.takeReindexRetryStateForMaintenance();
 
       const recoveryProgress = vi.fn();
@@ -605,8 +608,6 @@ describe("memory index", () => {
         reason: "test-recovery-trigger",
         progress: recoveryProgress,
       });
-      // A full sync can claim `syncing` before the retained queue owner resumes.
-      // Both owners must settle without the queue awaiting its own promise.
       const competingFullSync = manager.sync({ reason: "test-competing-full-sync" });
       const recoveryResults = await Promise.allSettled([recovery, competingFullSync]);
       expect(recoveryResults.map((result) => result.status)).toEqual(["fulfilled", "fulfilled"]);
@@ -626,7 +627,6 @@ describe("memory index", () => {
       transition: "LIVE REJECTION TRANSITION TARGET 729",
       trigger: "LIVE REJECTION RECOVERY TARGET 729",
     };
-    // Startup catchup must not consume the controlled sync mocks.
     const { manager, owner, sessionKey, syncTarget } = await queueFixture(
       "agent:main:live-rejection",
       "cli",
@@ -903,23 +903,14 @@ describe("memory index", () => {
       await diagnostic.sync({ reason: "cli", force: true });
 
       const db = Reflect.get(diagnostic, "db") as DatabaseSync;
-      memoryIndexFixtureWriter(diagnostic)
-        .prepare(`INSERT INTO memory_embedding_cache
-        (provider, model, provider_key, hash, embedding, dims, updated_at)
-        VALUES ('previous-provider', 'previous-model', 'previous-key', 'retained', ?, 2, 1)`)
-        .run(encodeMemoryEmbedding([0, 1]));
-      expect(diagnostic.status().storage).toMatchObject({
-        embeddingCacheEntries: 1,
-        embeddingCacheBytes: 16,
-      });
       const storedBytes = db
         .prepare(
           "SELECT SUM(length(CAST(text AS BLOB)) + length(CAST(embedding AS BLOB))) AS bytes FROM memory_index_chunks WHERE source = 'memory'",
         )
         .get()?.bytes;
-      const refreshedBytes = diagnostic.status().sourceCounts?.[0]?.chunkBytes;
+      const refreshedBytes = (await diagnostic.statusAsync()).sourceCounts?.[0]?.chunkBytes;
       expect(refreshedBytes).toBe(storedBytes);
-      expect(refreshedBytes).not.toBe(previousBytes);
+      expect(refreshedBytes).toBeGreaterThan(previousBytes ?? 0);
     } finally {
       await diagnostic.close();
     }

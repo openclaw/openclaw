@@ -8,6 +8,7 @@ import {
   captureAsyncWorkTracker,
   getAsyncWorkSignal,
   isAsyncWorkScopeActiveHere,
+  runOutsideRetiredAsyncWorkScope,
   trackAsyncWork,
 } from "./async-work-scope.js";
 import { createDeferredCore, type Deferred } from "./deferred.js";
@@ -18,7 +19,6 @@ const gates: Deferred[] = [];
 const background: Promise<unknown>[] = [];
 const cleanups: (() => void)[] = [];
 afterEach(async () => {
-  // Release gates and join descendants before closing their owners.
   gates.splice(0).forEach((gate) => gate.resolve());
   while (background.length || scopes.length) {
     await Promise.allSettled(background.splice(0));
@@ -60,11 +60,19 @@ async function releaseHeld(
   gate.resolve();
   await Promise.all([closing, ...work]);
 }
-// Released chunks retain this carrier while package replacement drains their work.
 const carrier = resolveGlobalSingleton(
   Symbol.for("openclaw.asyncWorkScope"),
   () => new AsyncLocalStorage<AsyncWorkScope>(),
 );
+
+it("exposes an already-aborted signal when first read after drain", async () => {
+  const scope = makeScope();
+  await scope.drain();
+  const signal = scope.signal;
+  expect(signal.aborted).toBe(true);
+  expect(signal.reason).toMatchObject({ name: "AbortError" });
+  expect(scope.signal).toBe(signal);
+});
 
 it.each([false, true])("restores synchronous context (throws=%s)", async (throws) => {
   const scope = makeScope();
@@ -193,26 +201,39 @@ it("excludes newly admitted disposal work while another owner enters its next ph
   await Promise.all([abortWork, disposal, nextPhase]);
 });
 
-it("joins synchronous descendants during drain and fences late work", async () => {
-  const { scope, gate } = makeHeldScope();
-  let child: Promise<void> | undefined;
-  const closing = scope.run(() => {
-    const drain = own(scope.drain());
-    child = trackAsyncWork(() =>
-      scope.run(() => {
-        expect(getAsyncWorkSignal()).toBe(scope.signal);
-        return gate.promise;
-      }),
+it.each([false, true])(
+  "joins synchronous descendants without duplicate pending work (settled=%s)",
+  async (settled) => {
+    const { scope, gate } = makeHeldScope();
+    if (settled) {
+      void own(scope.track(() => undefined));
+    }
+    const deferreds = vi.spyOn(
+      Promise as PromiseConstructor & { withResolvers: typeof createDeferredCore },
+      "withResolvers",
     );
-    return drain;
-  });
-  expect(scope.signal.aborted).toBe(true);
-  expect(getAsyncWorkSignal()).toBeUndefined();
-  await releaseHeld(closing, gate, child);
-  const late = vi.fn();
-  expect(() => scope.run(late)).toThrow("Async work scope is closed");
-  expect(late).not.toHaveBeenCalled();
-});
+    let child: Promise<void> | undefined;
+    const closing = scope.run(() => {
+      const drain = own(scope.drain());
+      child = trackAsyncWork(() =>
+        scope.run(() => {
+          expect(getAsyncWorkSignal()).toBe(scope.signal);
+          return gate.promise;
+        }),
+      );
+      return drain;
+    });
+    const created = deferreds.mock.calls.length;
+    deferreds.mockRestore();
+    expect(scope.signal.aborted).toBe(true);
+    expect(getAsyncWorkSignal()).toBeUndefined();
+    await releaseHeld(closing, gate, child);
+    const late = vi.fn();
+    expect(() => scope.run(late)).toThrow("Async work scope is closed");
+    expect(late).not.toHaveBeenCalled();
+    expect(created).toBe(settled ? 1 : 2);
+  },
+);
 
 it("settles work for cleanup without closing its captured tracker, then fences final drain", async () => {
   const scope = makeScope();
@@ -284,11 +305,10 @@ it("rejects a late async continuation before invoking its producer", async () =>
 
 describe("async work resources", () => {
   it("releases settled results and producer data while accepted work remains", () => {
-    // This proves V8 retention even when the test runner uses Bun.
     const output = execNodeEvalSync(
       `import assert from "node:assert/strict";
        import { setImmediate as nextTurn } from "node:timers/promises";
-       import { queryObjects } from "node:v8";
+       import { forceFullGc } from ${JSON.stringify(new URL("../test-utils/retention.ts", import.meta.url).href)};
        import { runWithAsyncWorkResources, runWithTrackedCancellation } from ${JSON.stringify(new URL("./async-work-resources.ts", import.meta.url).href)};
        import { AsyncWorkScope, trackAsyncWork } from ${JSON.stringify(new URL("./async-work-scope.ts", import.meta.url).href)};
 
@@ -327,7 +347,7 @@ describe("async work resources", () => {
            );
            const control = new WeakRef({});
            await nextTurn();
-           queryObjects(WeakRef);
+           forceFullGc();
            assert.equal(control.deref(), undefined, mode + " GC control");
            assert.equal(references.input.deref(), undefined, mode + " producer data");
            assert.equal(references.output.deref(), undefined, mode + " settled result");
@@ -341,6 +361,7 @@ describe("async work resources", () => {
        }
        console.log("foreground data released");`,
       {
+        execArgv: ["--expose-gc"],
         imports: ["./scripts/tsx.mjs"],
         timeout: 10_000,
       },
@@ -392,4 +413,77 @@ describe("async work resources", () => {
     await outcome;
     expect(release).toHaveBeenCalledOnce();
   });
+});
+
+describe("runOutsideRetiredAsyncWorkScope", () => {
+  const read = () => runOutsideRetiredAsyncWorkScope(() => getAsyncWorkSignal());
+
+  it("runs a continuation captured in a drained scope without that scope's abort", async () => {
+    const drained = new AsyncWorkScope();
+    const resume = drained.run(() => AsyncLocalStorage.snapshot());
+    await drained.drain();
+
+    expect(drained.isRetired).toBe(true);
+    expect(resume(() => getAsyncWorkSignal()?.aborted)).toBe(true);
+    expect(resume(read)).toBeUndefined();
+  });
+
+  it("keeps an open scope and an explicitly closed scope's reason", async () => {
+    const open = new AsyncWorkScope();
+    const closed = new AsyncWorkScope();
+    const reason = new Error("Gateway is closing");
+    const resume = closed.run(() => AsyncLocalStorage.snapshot());
+    closed.beginClose(reason);
+
+    expect(open.run(read)).toBe(open.signal);
+    expect(closed.isRetired).toBe(false);
+    expect(resume(read)?.reason).toBe(reason);
+  });
+});
+
+it("avoids per-drain Error.prepareStackTrace allocations on clean close while preserving custom abort reasons", async () => {
+  const originalPrepare = Object.getOwnPropertyDescriptor(Error, "prepareStackTrace");
+  let prepareCalls = 0;
+  Error.prepareStackTrace = (err, stack) => {
+    prepareCalls += 1;
+    const original = originalPrepare?.value as
+      | ((err: Error, stack: NodeJS.CallSite[]) => unknown)
+      | undefined;
+    return original ? original.call(Error, err, stack) : String(err);
+  };
+  try {
+    const reasons: DOMException[] = [];
+    for (let i = 0; i < 50; i += 1) {
+      const scope = makeScope();
+      const signal = scope.signal;
+      await scope.drain();
+      expect(signal.aborted).toBe(true);
+      expect(signal.reason).toBeInstanceOf(DOMException);
+      expect(signal.reason).toMatchObject({ name: "AbortError" });
+      reasons.push(signal.reason as DOMException);
+    }
+    expect(prepareCalls).toBe(0);
+    expect(new Set(reasons).size).toBe(50);
+    Object.assign(reasons[0]!, { requestId: "req-1" });
+    expect((reasons[1] as DOMException & { requestId?: string }).requestId).toBeUndefined();
+
+    const lateScope = makeScope();
+    await lateScope.drain();
+    expect(lateScope.signal.reason).toBeInstanceOf(DOMException);
+    expect(lateScope.signal.reason).not.toBe(reasons[0]);
+    expect(prepareCalls).toBe(0);
+
+    const customScope = makeScope();
+    const customSignal = customScope.signal;
+    const customReason = new Error("explicit shutdown");
+    customScope.beginClose(customReason);
+    expect(customSignal.reason).toBe(customReason);
+    await customScope.drain();
+  } finally {
+    if (originalPrepare) {
+      Object.defineProperty(Error, "prepareStackTrace", originalPrepare);
+    } else {
+      Reflect.deleteProperty(Error, "prepareStackTrace");
+    }
+  }
 });

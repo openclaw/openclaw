@@ -2,14 +2,14 @@ import fs from "node:fs";
 import { copyFile, rename } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../../config/io.js";
 import { prepareQualifiedSessionEntryTarget } from "../../config/sessions/session-accessor.entry.js";
 import { resolveSessionTranscriptDatabasePath } from "../../config/sessions/session-accessor.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import * as transcriptAnchors from "../../config/sessions/session-transcript-anchor-read.js";
-import { targetDiscoveryLane } from "../../config/sessions/session-transcript-worker-resources.js";
+import { sessionStoreLane } from "../../config/sessions/session-transcript-worker-resources.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import {
   closeOpenClawAgentDatabaseByPathAsync,
@@ -22,8 +22,8 @@ import { createChatReplySessionReader } from "./chat-send-reply-session.js";
 import { createChatSendWorkAdmission } from "./chat-send-work-admission.js";
 
 function observeTargetRequests(onKind: (kind: unknown) => void | Promise<void>) {
-  const run = targetDiscoveryLane.pool.run.bind(targetDiscoveryLane.pool);
-  return vi.spyOn(targetDiscoveryLane.pool, "run").mockImplementation(async (...args) => {
+  const run = sessionStoreLane.pool.run.bind(sessionStoreLane.pool);
+  return vi.spyOn(sessionStoreLane.pool, "run").mockImplementation(async (...args) => {
     const reply = await run(...args);
     if (
       reply.ok &&
@@ -39,6 +39,80 @@ function observeTargetRequests(onKind: (kind: unknown) => void | Promise<void>) 
     return reply;
   });
 }
+
+it.each(["marker", "reasoning", "answer", "media", "source"] as const)(
+  "classifies repetition-stop delivery with %s",
+  async (kind) => {
+    await withOpenClawTestState({ label: "repetition-marker-delivery" }, async () => {
+      const { dispatch, append } = await createReplyTranscriptFixture();
+      dispatch.captureAgentTranscriptStart();
+      const prefix =
+        kind === "reasoning"
+          ? [{ type: "thinking", thinking: "Checking." }]
+          : kind === "answer"
+            ? [{ type: "text", text: "The write is done." }]
+            : kind === "media"
+              ? [{ type: "image", data: "AAAA", mimeType: "image/png" }]
+              : [];
+      await append("stopped", {
+        role: "assistant",
+        stopReason: "error",
+        errorCode: "openclaw_repetitive_output",
+        content: [...prefix, { type: "text", text: "[Repetitive output stopped]" }],
+        ...(kind === "source"
+          ? { openclawDeliveryMirror: { kind: "message-tool-source-reply", final: true } }
+          : {}),
+      });
+      expect(await dispatch.resolveReplyDeliveryFacts()).toEqual({
+        source: kind === "source" ? "delivered" : "missing",
+        terminal: kind === "marker" || kind === "reasoning" ? "missing" : "delivered",
+      });
+    });
+  },
+);
+
+it.each([
+  { earlierAnswer: true, terminal: "delivered" },
+  { earlierAnswer: false, terminal: "missing" },
+] as const)(
+  "reports $terminal before a refused fragment (earlier answer: $earlierAnswer)",
+  async ({ earlierAnswer, terminal }) => {
+    await withOpenClawTestState({ label: "refused-fragment-delivery" }, async () => {
+      const { dispatch, append } = await createReplyTranscriptFixture();
+      dispatch.captureAgentTranscriptStart();
+      await append("tool-step", {
+        role: "assistant",
+        stopReason: "toolUse",
+        content: [
+          {
+            type: "text",
+            text: "The note is saved.",
+            textSignature: JSON.stringify({
+              v: 1,
+              id: "step",
+              phase: earlierAnswer ? "final_answer" : "commentary",
+            }),
+          },
+          { type: "toolCall", id: "call", name: "exec", arguments: {} },
+        ],
+      });
+      await append("refused", {
+        role: "assistant",
+        stopReason: "error",
+        content: [{ type: "text", text: "Checking the no" }],
+        diagnostics: [
+          {
+            type: "provider_refusal",
+            timestamp: 1,
+            details: { provider: "anthropic", category: "bio" },
+          },
+        ],
+      });
+      expect((await dispatch.resolveReplyDeliveryFacts()).terminal).toBe("delivered");
+      expect((await dispatch.resolveReplyDeliveryFacts(0, 1)).terminal).toBe(terminal);
+    });
+  },
+);
 
 it("distinguishes committed source replies from terminal deliveries", async () => {
   await withOpenClawTestState({ label: "chat-delivery-one-snapshot" }, async () => {
@@ -104,8 +178,7 @@ it.each(["release", "replacement"] as const)(
           }
         },
       );
-      const reading = createDeferred();
-      const resume = createDeferred();
+      const readingGate = createEnteredGate();
       let hold = false;
       let inventories = 0;
       const spy = observeTargetRequests((kind) => {
@@ -113,8 +186,7 @@ it.each(["release", "replacement"] as const)(
           inventories += 1;
         }
         if (hold && kind === "session-exact-entries") {
-          reading.resolve();
-          return resume.promise;
+          return readingGate.hold();
         }
         return undefined;
       });
@@ -146,17 +218,13 @@ it.each(["release", "replacement"] as const)(
         });
         const pending = reader.readCurrentSession();
         void pending.catch(() => {});
-        await awaitGateBeforeSettlement(
-          reading.promise,
-          pending,
-          "reply read did not reach the worker",
-        );
+        await readingGate.waitForEntry(pending, "reply read did not reach the worker");
         work.release();
-        resume.resolve();
+        readingGate.release();
         await expect(pending).rejects.toThrow("reply work ended");
         expect(inventories).toBe(0);
       } finally {
-        resume.resolve();
+        readingGate.release();
         work.release();
         spy.mockRestore();
       }

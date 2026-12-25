@@ -1,13 +1,8 @@
-/** Write-side cron codec: converts a finished service event into a run-history entry.
- * Kept separate from run-history-detail.ts so the read/history codec stays free of the
- * agents failover tree (which transitively pulls the sandbox module graph). */
-import { resolveCronRunErrorReason } from "./run-error-reason.js";
 import type { CronRunLogEntry } from "./run-log-types.js";
-import type { CronEvent, CronRunErrorClassification } from "./types.js";
+import type { CronEvent } from "./types.js";
 
 type CronFinishedEvent = CronEvent & { action: "finished" };
 
-/** Uses execution timing for the timestamp shared by history and runtime state. */
 function resolveCronRunEndedAt(event: CronFinishedEvent, fallbackTs: number): number {
   if (
     typeof event.runAtMs === "number" &&
@@ -20,13 +15,11 @@ function resolveCronRunEndedAt(event: CronFinishedEvent, fallbackTs: number): nu
   return fallbackTs;
 }
 
-/** Builds the legacy run-history record from one finished service event. */
 export function cronRunLogEntryFromEvent(
   event: CronFinishedEvent,
   fallbackTs: number,
-  errorClassification?: CronRunErrorClassification,
+  errorReason: CronRunLogEntry["errorReason"],
 ): CronRunLogEntry {
-  const errorReason = resolveCronRunErrorReason(event.error, event.provider, errorClassification);
   return {
     ts: resolveCronRunEndedAt(event, fallbackTs),
     jobId: event.jobId,

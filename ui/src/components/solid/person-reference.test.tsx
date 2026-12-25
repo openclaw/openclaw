@@ -2,6 +2,7 @@
 import { getQueriesForElement } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, assert, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import type { ApplicationContext } from "../../app/context-types.ts";
 import { captureI18nStateForTesting } from "../../i18n/lib/translate.test-support.ts";
 import { i18n } from "../../i18n/lib/translate.ts";
 import * as idleImport from "../../lib/idle-import.ts";
@@ -12,6 +13,7 @@ import {
 } from "../../lib/sessions/navigation-handoff.ts";
 import { createSidebarTestRouter } from "../../test-helpers/app-sidebar-router.ts";
 import { sessionListResult } from "../../test-helpers/chat-model.ts";
+import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import {
   createSessionOwnerMenuHarness,
@@ -67,15 +69,25 @@ function openReference(host: PersonReferenceElement) {
   return { trigger, card: queries().getByRole("dialog") };
 }
 
-it("shares the admitted directory read and only resolves the currently open card", async () => {
-  const pending = Promise.withResolvers<ReturnType<typeof sessionOwnerProfiles>>();
-  const { context: ownerContext, request } = createSessionOwnerMenuHarness(() => pending.promise);
-  const context = { ...ownerContext, router: createSidebarTestRouter() };
+function mountProvider(context: ApplicationContext) {
   const provider = document.createElement("div");
   const view = mountSolid(() => <ApplicationProvider host={provider} value={context} />, {
     container: provider,
   });
   document.body.append(provider);
+  async function dispose() {
+    provider.remove();
+    view.unmount();
+    await settle();
+  }
+  return { provider, dispose };
+}
+
+it("shares the admitted directory read and only resolves the currently open card", async () => {
+  const pending = Promise.withResolvers<ReturnType<typeof sessionOwnerProfiles>>();
+  const { context: ownerContext, request } = createSessionOwnerMenuHarness(() => pending.promise);
+  const context = { ...ownerContext, router: createSidebarTestRouter() };
+  const { provider, dispose } = mountProvider(context);
   try {
     const alice = await createReference("profile-alice", "Alice", provider);
     const bob = await createReference("profile-bob", "Bob", provider);
@@ -98,9 +110,7 @@ it("shares the admitted directory read and only resolves the currently open card
     expect(second.card.getAttribute("aria-label")).toBe("Activity for Bob");
     expect(second.trigger.getAttribute("aria-expanded")).toBe("true");
   } finally {
-    provider.remove();
-    view.unmount();
-    await settle();
+    await dispose();
   }
 });
 
@@ -118,11 +128,7 @@ it("observes the connection only for the open card and samples reconnects before
     };
   });
   onTestFinished(() => subscription.mockRestore());
-  const provider = document.createElement("div");
-  const view = mountSolid(() => <ApplicationProvider host={provider} value={context} />, {
-    container: provider,
-  });
-  document.body.append(provider);
+  const { provider, dispose } = mountProvider(context);
   try {
     const alice = await createReference("profile-alice", "Alice", provider);
     const idleListeners = activeListeners.size;
@@ -147,9 +153,7 @@ it("observes the connection only for the open card and samples reconnects before
     expect(reopened.card.isConnected).toBe(false);
     expect(activeListeners.size).toBe(idleListeners);
   } finally {
-    provider.remove();
-    view.unmount();
-    await settle();
+    await dispose();
   }
   expect(activeListeners.size).toBe(0);
 });
@@ -191,11 +195,7 @@ it.each(["immediate", "deferred", "reconnected"] as const)(
       globalThis.addEventListener(SESSION_NAVIGATION_INTENT_EVENT, hold);
       onTestFinished(() => globalThis.removeEventListener(SESSION_NAVIGATION_INTENT_EVENT, hold));
     }
-    const provider = document.createElement("div");
-    const view = mountSolid(() => <ApplicationProvider host={provider} value={context} />, {
-      container: provider,
-    });
-    document.body.append(provider);
+    const { provider, dispose } = mountProvider(context);
     try {
       const host = await createReference("profile-ada", "Ada", provider);
       const { card } = openReference(host);
@@ -225,9 +225,7 @@ it.each(["immediate", "deferred", "reconnected"] as const)(
         });
       }
     } finally {
-      provider.remove();
-      view.unmount();
-      await settle();
+      await dispose();
     }
   },
 );
@@ -286,7 +284,9 @@ it("disconnects a retired mention without retiring another card or losing exclus
 it("refreshes an open unresolved card after a locale change without replacing it", async () => {
   const alice = await createReference("alice", "Alice");
   const { trigger, card } = openReference(alice);
-  expect(queries(card).getByRole("status").textContent).toBe("Could not load people. Try again.");
+  await waitForSolid(() =>
+    expect(queries(card).getByRole("status").textContent).toBe("Couldn’t load people. Try again."),
+  );
   expect(card.getAttribute("aria-label")).toBe("Activity for Alice");
 
   await i18n.setLocale("de");
@@ -295,7 +295,7 @@ it("refreshes an open unresolved card after a locale change without replacing it
   expect(queries(alice).getByRole("button")).toBe(trigger);
   expect(card.getAttribute("aria-label")).toBe("Aktivität von Alice");
   expect(queries(card).getByRole("status").textContent).toBe(
-    "Personen konnten nicht geladen werden. Versuchen Sie es erneut.",
+    i18n.translateActive("chat.mentions.unavailable") ?? "Couldn’t load people. Try again.",
   );
   expect(trigger.getAttribute("aria-expanded")).toBe("true");
 });
@@ -318,11 +318,7 @@ it.each(["escape", "profile", "disconnect", "connection"] as const)(
     });
     const { context: ownerContext, request, publish } = createSessionOwnerMenuHarness();
     const context = { ...ownerContext, router: createSidebarTestRouter() };
-    const provider = document.createElement("div");
-    const view = mountSolid(() => <ApplicationProvider host={provider} value={context} />, {
-      container: provider,
-    });
-    document.body.append(provider);
+    const { provider, dispose } = mountProvider(context);
     try {
       const host = await createReference("profile-ada", "Ada", provider);
       const directoryReads = request.mock.calls.filter(
@@ -351,8 +347,218 @@ it.each(["escape", "profile", "disconnect", "connection"] as const)(
       );
     } finally {
       gate.resolve();
-      provider.remove();
-      view.unmount();
+      await dispose();
     }
+  },
+);
+
+const welcomeKey = "agent:main:welcome-sam";
+const guestRoster = {
+  users: [
+    { profileId: "profile-joshua", displayName: "Joshua", online: false },
+    {
+      profileId: "profile-josh",
+      displayName: "Josh",
+      avatarUrl: "/api/users/profile-josh/avatar?v=4",
+      online: true,
+    },
+  ],
+  truncated: false,
+};
+
+async function mountPersonContext(options: {
+  guest: boolean;
+  handler: Parameters<typeof createSessionOwnerMenuHarness>[0];
+  methods?: string[];
+}) {
+  const harness = createSessionOwnerMenuHarness(options.handler);
+  if (options.guest) {
+    harness.publish({
+      hello: gatewayHelloForMethods(options.methods ?? ["users.mentionable", "sessions.create"], [
+        "operator.sessions.write",
+      ]),
+      selfUser: {
+        id: "profile-sam",
+        identity: { type: "profile", id: "profile-sam" },
+        name: "Sam",
+      },
+    });
+  }
+  const context = { ...harness.context, router: createSidebarTestRouter() };
+  const { provider, dispose } = mountProvider(context);
+  onTestFinished(dispose);
+  const session = document.createElement("section");
+  session.dataset.chatSessionKey = welcomeKey;
+  const outside = document.createElement("section");
+  provider.append(session, outside);
+  const calls = (method: string) =>
+    harness.request.mock.calls.filter(([name]) => name === method).map(([, params]) => params);
+  const roster = (query: string, placement: "session" | "outside") =>
+    placement === "session"
+      ? { sessionKey: welcomeKey, query }
+      : { agentId: context.agentSelection.state.selectedId, query };
+  return { ...harness, session, outside, calls, roster };
+}
+
+it("resolves a guest's mention through the session roster by exact profile id", async () => {
+  const { session, calls } = await mountPersonContext({
+    guest: true,
+    handler: (method) =>
+      method === "users.mentionable" ? guestRoster : sessionOwnerProfiles("Ada"),
+  });
+  const host = await createReference("profile-josh", "@josh", session);
+  const { card } = openReference(host);
+  await waitForSolid(() =>
+    expect(queries(card).getByRole("heading", { name: "Josh" })).toBeTruthy(),
+  );
+  expect(queries(card).queryByText("Couldn’t load people. Try again.")).toBeNull();
+  expect(card.querySelector("img")?.getAttribute("src")).toBe("/api/users/profile-josh/avatar?v=4");
+  expect(calls("users.list")).toEqual([]);
+  expect(calls("users.mentionable")).toEqual([{ sessionKey: welcomeKey, query: "josh" }]);
+
+  document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  const reopened = openReference(host);
+  await waitForSolid(() =>
+    expect(queries(reopened.card).getByRole("heading", { name: "Josh" })).toBeTruthy(),
+  );
+  expect(calls("users.mentionable")).toHaveLength(1);
+});
+
+it("resolves a guest's mention outside a session through the selected agent's roster", async () => {
+  const { session, outside, calls, context } = await mountPersonContext({
+    guest: true,
+    handler: (method) =>
+      method === "users.mentionable" ? guestRoster : sessionOwnerProfiles("Ada"),
+  });
+  const agentId = context.agentSelection.state.selectedId;
+  expect(agentId).toBeTruthy();
+  const host = await createReference("profile-josh", "@josh", outside);
+  const { card } = openReference(host);
+  await waitForSolid(() =>
+    expect(queries(card).getByRole("heading", { name: "Josh" })).toBeTruthy(),
+  );
+  expect(card.textContent).not.toContain("Couldn’t load people");
+  expect(card.querySelector("img")?.getAttribute("src")).toBe("/api/users/profile-josh/avatar?v=4");
+  expect(calls("users.list")).toEqual([]);
+  expect(calls("users.mentionable")).toEqual([{ agentId, query: "josh" }]);
+
+  document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  openReference(host);
+  const inSession = await createReference("profile-josh", "@josh", session);
+  const sessionCard = openReference(inSession);
+  await waitForSolid(() =>
+    expect(queries(sessionCard.card).getByRole("heading", { name: "Josh" })).toBeTruthy(),
+  );
+  expect(calls("users.mentionable")).toEqual([
+    { agentId, query: "josh" },
+    { sessionKey: welcomeKey, query: "josh" },
+  ]);
+});
+
+it.each([
+  ["session", "self"],
+  ["session", "missing"],
+  ["session", "refused"],
+  ["outside", "self"],
+  ["outside", "missing"],
+  ["outside", "refused"],
+  ["outside", "no new sessions"],
+] as const)(
+  "shows the mention label quietly when a guest's %s %s mention has no roster match",
+  async (placement, outcome) => {
+    const fixture = await mountPersonContext({
+      guest: true,
+      methods: outcome === "no new sessions" ? ["users.mentionable"] : undefined,
+      handler: (method) =>
+        method !== "users.mentionable"
+          ? sessionOwnerProfiles("Ada")
+          : outcome === "refused"
+            ? Promise.reject(new Error("forbidden"))
+            : guestRoster,
+    });
+    const [id, label] =
+      outcome === "self" ? ["profile-sam", "@Sam"] : ["profile-renamed", "@Old Name"];
+    const host = await createReference(id, label, fixture[placement]);
+    const { card } = openReference(host);
+    const name = label.slice(1);
+    await waitForSolid(() => expect(queries(card).getByRole("heading", { name })).toBeTruthy());
+    expect(card.textContent).not.toContain("Couldn’t load people");
+    expect(card.querySelector("img")).toBeNull();
+    expect(fixture.calls("users.list")).toEqual([]);
+    expect(fixture.calls("users.mentionable")).toEqual(
+      outcome === "self" || outcome === "no new sessions" ? [] : [fixture.roster(name, placement)],
+    );
+  },
+);
+
+it.each(["session", "outside"] as const)(
+  "keeps staff %s on the people directory without consulting a roster",
+  async (placement) => {
+    const fixture = await mountPersonContext({
+      guest: false,
+      handler: (method) =>
+        method === "users.mentionable" ? guestRoster : sessionOwnerProfiles("Ada", "Josh"),
+    });
+    const known = await createReference("profile-josh", "@josh", fixture[placement]);
+    const first = openReference(known);
+    await waitForSolid(() =>
+      expect(queries(first.card).getByRole("heading", { name: "Josh" })).toBeTruthy(),
+    );
+    const missing = await createReference("profile-renamed", "@Old Name", fixture[placement]);
+    const second = openReference(missing);
+    await waitForSolid(() =>
+      expect(queries(second.card).getByRole("status").textContent).toBe(
+        "Couldn’t load people. Try again.",
+      ),
+    );
+    expect(fixture.calls("users.list").length).toBeGreaterThan(0);
+    expect(fixture.calls("users.mentionable")).toEqual([]);
+  },
+);
+
+it("keeps a failed staff directory outside a session on its retry status", async () => {
+  const { outside, calls } = await mountPersonContext({
+    guest: false,
+    handler: (method) =>
+      method === "users.list" ? Promise.reject(new Error("unavailable")) : guestRoster,
+  });
+  const host = await createReference("profile-josh", "@josh", outside);
+  const { card } = openReference(host);
+  await waitForSolid(() =>
+    expect(queries(card).getByRole("status").textContent).toBe("Couldn’t load people. Try again."),
+  );
+  expect(calls("users.list").length).toBeGreaterThan(0);
+  expect(calls("users.mentionable")).toEqual([]);
+});
+
+it.each(["session", "outside"] as const)(
+  "retires a guest's %s roster read across reconnects without reviving its card",
+  async (placement) => {
+    let pending = Promise.withResolvers<typeof guestRoster>();
+    const fixture = await mountPersonContext({
+      guest: true,
+      handler: (method) =>
+        method === "users.mentionable" ? pending.promise : sessionOwnerProfiles("Ada"),
+    });
+    const { calls, publish, context } = fixture;
+    const host = await createReference("profile-josh", "@josh", fixture[placement]);
+    const { card } = openReference(host);
+    await waitForSolid(() => expect(calls("users.mentionable")).toHaveLength(1));
+    const { hello } = context.gateway.snapshot;
+    publish({ phase: "reconnecting" });
+    pending.resolve(guestRoster);
+    await settle();
+    expect(card.isConnected).toBe(false);
+    expect(dialog()).toBeNull();
+
+    pending = Promise.withResolvers<typeof guestRoster>();
+    publish({ phase: "connected", hello: { ...hello! } });
+    const reopened = openReference(host);
+    await waitForSolid(() => expect(calls("users.mentionable")).toHaveLength(2));
+    expect(calls("users.mentionable")[1]).toEqual(fixture.roster("josh", placement));
+    pending.resolve(guestRoster);
+    await waitForSolid(() =>
+      expect(queries(reopened.card).getByRole("heading", { name: "Josh" })).toBeTruthy(),
+    );
   },
 );

@@ -4,9 +4,16 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { performance } from "node:perf_hooks";
 import { appendRegularFileSync } from "@openclaw/fs-safe/advanced";
+import { hasObservedModelUsage } from "../agents/usage.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { CommandQueueWait } from "../process/command-queue.types.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import type { DiagnosticBaseEvent } from "./diagnostic-event-snapshot.js";
 import { isDiagnosticFlagEnabled } from "./diagnostic-flags.js";
+import type { DiagnosticModelCallUsage } from "./diagnostic-model-call-types.js";
+import type { DiagnosticModelUsageFields } from "./diagnostic-model-usage-types.js";
+import type { DiagnosticRunScopeFields } from "./diagnostic-run-types.js";
+import { getActiveDiagnosticTraceContext } from "./diagnostic-trace-context.js";
 import { isTruthyEnvValue } from "./env.js";
 import { runWithMainThreadTask } from "./main-thread-stall.js";
 
@@ -23,6 +30,59 @@ type DiagnosticsTimelineEventType =
   | "childProcess.exit";
 
 type DiagnosticsTimelineAttributes = Record<string, string | number | boolean | null>;
+
+export function modelUsageTimelineAttributes(
+  usage: DiagnosticModelCallUsage | undefined,
+): DiagnosticsTimelineAttributes {
+  const attributes: DiagnosticsTimelineAttributes = {
+    usageState:
+      usage?.usageReport?.state ?? (hasObservedModelUsage(usage) ? "available" : "unreported"),
+  };
+  for (const key of [
+    "input",
+    "output",
+    "cacheRead",
+    "cacheWrite",
+    "cacheWrite1h",
+    "cacheWrite5m",
+    "reasoningTokens",
+    "promptTokens",
+    "total",
+  ] as const) {
+    const value = usage?.[key];
+    if (value !== undefined) {
+      attributes[key] = value;
+    }
+  }
+  return attributes;
+}
+
+export function recordDiagnosticModelUsageTimeline(
+  event: DiagnosticModelUsageFields &
+    Pick<DiagnosticBaseEvent, "trace"> &
+    Pick<DiagnosticRunScopeFields, "sessionId">,
+): void {
+  if (!isDiagnosticsTimelineEnabled()) {
+    return;
+  }
+  const trace = event.trace ?? getActiveDiagnosticTraceContext();
+  emitDiagnosticsTimelineEvent({
+    type: "mark",
+    name: "model.usage",
+    provider: event.provider,
+    attributes: {
+      ...modelUsageTimelineAttributes({ ...event.usage, usageReport: event.usageReport }),
+      ...(event.model ? { model: event.model } : {}),
+      ...(event.sessionId ? { sessionId: event.sessionId } : {}),
+      ...(trace ? { traceId: trace.traceId } : {}),
+      ...(event.purpose ? { purpose: event.purpose } : {}),
+      ...(event.runtimeKind ? { runtimeKind: event.runtimeKind } : {}),
+      ...(event.completionId ? { completionId: event.completionId } : {}),
+      ...(event.attemptId ? { attemptId: event.attemptId } : {}),
+      ...(event.costUsd !== undefined ? { costUsd: event.costUsd } : {}),
+    },
+  });
+}
 
 type DiagnosticsTimelineEvent = {
   type: DiagnosticsTimelineEventType;
@@ -62,7 +122,6 @@ export type DiagnosticsTimelineOptions = {
   env?: NodeJS.ProcessEnv;
 };
 
-/** Active timeline span carried through async-local scope for nested diagnostics. */
 type ActiveDiagnosticsTimelineSpan = Pick<
   DiagnosticsTimelineEvent,
   "name" | "phase" | "parentSpanId" | "attributes"
@@ -76,34 +135,55 @@ type StartedDiagnosticsTimelineSpan = ActiveDiagnosticsTimelineSpan & {
 };
 
 const activeDiagnosticsTimelineSpan = new AsyncLocalStorage<ActiveDiagnosticsTimelineSpan>();
+export type AdmissionDiagnostics = {
+  phase?: "laneMs" | "writerMs" | "placementMs";
+  phaseStartedAt?: number;
+  laneMs?: number;
+  writerMs?: number;
+  placementMs?: number;
+  queueWait?: Readonly<CommandQueueWait>;
+};
+
+export function transitionAdmissionPhase(
+  state: AdmissionDiagnostics,
+  phase?: AdmissionDiagnostics["phase"],
+) {
+  const now = performance.now();
+  const previous = state.phase;
+  const elapsed = previous ? now - state.phaseStartedAt! : 0;
+  if (previous) {
+    state[previous] = (state[previous] ?? 0) + elapsed;
+  }
+  state.phase = phase;
+  state.phaseStartedAt = now;
+  try {
+    spanObserver.getStore()?.(previous ?? "agent.admission", undefined, elapsed, state);
+  } catch {}
+}
+
 type SpanObserver = (
   name: string,
   attributes: DiagnosticsTimelineAttributes | undefined,
   durationMs?: number,
+  admission?: AdmissionDiagnostics,
 ) => (() => void) | undefined;
 const spanObserver = new AsyncLocalStorage<SpanObserver>();
 
-/** Observe existing spans within one request, independently of timeline file logging. */
 export function withDiagnosticsTimelineObserver<T>(observer: SpanObserver, run: () => T): T {
   return spanObserver.run(observer, run);
 }
 
-/** Forward an owner's measured duration without timing the same operation again. */
 export function recordDiagnosticsTimelineDuration(name: string, durationMs: number) {
   try {
     spanObserver.getStore()?.(name, undefined, durationMs)?.();
-  } catch {
-    // Diagnostic observers cannot change the measured operation.
-  }
+  } catch {}
 }
 
 function observeSpan(name: string, options: DiagnosticsTimelineSpanOptions) {
   let finish: (() => void) | undefined;
   try {
     finish = spanObserver.getStore()?.(name, options.attributes);
-  } catch {
-    // Best-effort observers cannot change the operation they measure.
-  }
+  } catch {}
   if (!finish) {
     return undefined;
   }
@@ -111,14 +191,11 @@ function observeSpan(name: string, options: DiagnosticsTimelineSpanOptions) {
     [Symbol.dispose]() {
       try {
         finish?.();
-      } catch {
-        // Preserve the original result or failure.
-      }
+      } catch {}
     },
   };
 }
 
-/** Consecutive owner phases cover waits and synchronous work without gaps or extra async hops. */
 export function observeDiagnosticsTimelinePhases(initialPhase: string) {
   let current = observeSpan(initialPhase, {});
   return {
@@ -135,24 +212,26 @@ export function observeDiagnosticsTimelinePhases(initialPhase: string) {
 const timelineWriter = resolveGlobalSingleton(
   Symbol.for("openclaw.diagnosticsTimelineWriter"),
   () => {
-    let pending: { path: string; content: string; bytes: number } | undefined;
+    type Capture = { path: string; id: string; sequence: number; failedWrites: number };
+    let capture: Capture | undefined;
+    let pending: { capture: Capture; content: string; bytes: number } | undefined;
     let scheduledFlush: NodeJS.Immediate | undefined;
     let exiting = false;
     let warnedAboutWrite = false;
     const createdDirs = new Set<string>();
 
-    function append(path: string, content: string): void {
+    function append(owner: Capture, content: string): void {
       try {
-        const dir = dirname(path);
+        const dir = dirname(owner.path);
         if (!createdDirs.has(dir)) {
           mkdirSync(dir, { recursive: true });
           createdDirs.add(dir);
         }
-        appendRegularFileSync({ filePath: path, content });
+        appendRegularFileSync({ filePath: owner.path, content });
       } catch (error) {
+        owner.failedWrites++;
         if (!warnedAboutWrite) {
           warnedAboutWrite = true;
-          // Diagnostics stay best-effort; do not replay a possibly partially written batch.
           console.warn(`[diagnostics] failed to write timeline event: ${String(error)}`);
         }
       }
@@ -166,11 +245,10 @@ const timelineWriter = resolveGlobalSingleton(
       const batch = pending;
       pending = undefined;
       if (batch) {
-        append(batch.path, batch.content);
+        append(batch.capture, batch.content);
       }
     }
 
-    // Install before the first event, including events first emitted by later exit listeners.
     process.once("exit", () => {
       exiting = true;
       flush();
@@ -178,24 +256,36 @@ const timelineWriter = resolveGlobalSingleton(
 
     return {
       flush,
-      write(path: string, content: string): void {
+      write(path: string, event: DiagnosticsTimelineEvent, env: NodeJS.ProcessEnv): void {
+        if (capture?.path !== path) {
+          flush();
+          capture = { path, id: randomUUID(), sequence: 0, failedWrites: 0 };
+        }
+        const content = serializeTimelineEvent(
+          {
+            ...event,
+            attributes: {
+              ...event.attributes,
+              captureId: capture.id,
+              sequence: ++capture.sequence,
+              failedWrites: capture.failedWrites,
+            },
+          },
+          env,
+        );
         const bytes = Buffer.byteLength(content, "utf8");
-        if (
-          pending &&
-          (pending.path !== path || pending.bytes + bytes > MAX_PENDING_TIMELINE_BYTES)
-        ) {
+        if (pending && pending.bytes + bytes > MAX_PENDING_TIMELINE_BYTES) {
           flush();
         }
-        // Capacity applies to retained work; preserve an oversized event without queuing or dropping it.
         if (exiting || bytes > MAX_PENDING_TIMELINE_BYTES) {
-          append(path, content);
+          append(capture, content);
           return;
         }
         if (pending) {
           pending.content += content;
           pending.bytes += bytes;
         } else {
-          pending = { path, content, bytes };
+          pending = { capture, content, bytes };
         }
         scheduledFlush ??= setImmediate(flush).unref();
       },
@@ -203,12 +293,10 @@ const timelineWriter = resolveGlobalSingleton(
   },
 );
 
-/** Makes all previously emitted timeline events visible before reading or closing their files. */
 export function flushDiagnosticsTimeline(): void {
   timelineWriter.flush();
 }
 
-/** Returns true when diagnostics flags and a JSONL output path both allow timeline writes. */
 export function isDiagnosticsTimelineEnabled(options: DiagnosticsTimelineOptions = {}): boolean {
   const { config, env = process.env } = options;
   const path = env.OPENCLAW_DIAGNOSTICS_TIMELINE_PATH;
@@ -239,7 +327,7 @@ function normalizeAttributes(
   for (const [key, value] of Object.entries(attributes)) {
     if (typeof value === "number") {
       if (Number.isFinite(value)) {
-        normalized[key] = normalizeNumber(value) ?? 0;
+        normalized[key] = value;
       }
       continue;
     }
@@ -286,7 +374,6 @@ function serializeTimelineEvent(event: DiagnosticsTimelineEvent, env: NodeJS.Pro
   return `${JSON.stringify(normalized)}\n`;
 }
 
-/** Queues one normalized event; bounded batches append on the next event-loop turn. */
 export function emitDiagnosticsTimelineEvent(
   event: DiagnosticsTimelineEvent,
   options: DiagnosticsTimelineOptions = {},
@@ -299,13 +386,32 @@ export function emitDiagnosticsTimelineEvent(
   if (!path) {
     return;
   }
-  timelineWriter.write(path, serializeTimelineEvent(event, env));
+  timelineWriter.write(path, event, env);
 }
 
-/** Replays a completed span after its activation config becomes available. */
+export function startDiagnosticsTimeline(exclusiveProcess: boolean): void {
+  emitDiagnosticsTimelineEvent({
+    type: "mark",
+    name: "timeline.capture.started",
+    attributes: { exclusiveProcess },
+  });
+}
+
+export function finishDiagnosticsTimeline(
+  complete: boolean,
+  options: DiagnosticsTimelineOptions = {},
+): void {
+  flushDiagnosticsTimeline();
+  emitDiagnosticsTimelineEvent(
+    { type: "mark", name: "timeline.capture.completed", attributes: { complete } },
+    options,
+  );
+  flushDiagnosticsTimeline();
+}
+
 export function emitCompletedDiagnosticsTimelineSpan(
   name: string,
-  durationMs: number,
+  timing: { startedAt: number; completedAt: number },
   options: DiagnosticsTimelineSpanOptions = {},
 ): void {
   if (!isDiagnosticsTimelineEnabled(options)) {
@@ -318,11 +424,25 @@ export function emitCompletedDiagnosticsTimelineSpan(
     parentSpanId: options.parentSpanId,
     attributes: options.attributes,
   };
-  emitDiagnosticsTimelineEvent({ type: "span.start", ...span }, options);
-  emitDiagnosticsTimelineEvent({ type: "span.end", ...span, durationMs }, options);
+  emitDiagnosticsTimelineEvent(
+    {
+      type: "span.start",
+      ...span,
+      timestamp: new Date(performance.timeOrigin + timing.startedAt).toISOString(),
+    },
+    options,
+  );
+  emitDiagnosticsTimelineEvent(
+    {
+      type: "span.end",
+      ...span,
+      timestamp: new Date(performance.timeOrigin + timing.completedAt).toISOString(),
+      durationMs: timing.completedAt - timing.startedAt,
+    },
+    options,
+  );
 }
 
-/** Returns the currently active span so callers can preserve parentage across memoized work. */
 export function getActiveDiagnosticsTimelineSpan(): ActiveDiagnosticsTimelineSpan | undefined {
   return activeDiagnosticsTimelineSpan.getStore();
 }
@@ -391,7 +511,6 @@ function emitFinishedDiagnosticsTimelineSpan(
   );
 }
 
-/** Measures async work as a start/end timeline span, emitting an error span before rethrowing. */
 export async function measureDiagnosticsTimelineSpan<T>(
   name: string,
   run: () => Promise<T> | T,
@@ -412,7 +531,6 @@ export async function measureDiagnosticsTimelineSpan<T>(
   }
 }
 
-/** Measures sync work as a start/end timeline span, emitting an error span before rethrowing. */
 export function measureDiagnosticsTimelineSpanSync<T>(
   name: string,
   run: () => T,

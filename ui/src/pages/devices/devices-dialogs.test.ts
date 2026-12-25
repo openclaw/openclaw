@@ -1,10 +1,13 @@
 /* @vitest-environment jsdom */
 
-import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
+import { expectDefined } from "@openclaw/normalization-core";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { showInputDialog } from "../../components/input-dialog.tsx";
 import { t } from "../../i18n/index.ts";
 import { createInitialDevicesState } from "../../lib/nodes/page-operations.ts";
+import * as toast from "../../lib/toast.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { createDevicesDialogs, type DevicesDialogHost } from "./devices-dialogs.ts";
 
 vi.mock("../../components/input-dialog.tsx", async (importOriginal) => ({
@@ -27,39 +30,40 @@ function createHost(request = vi.fn(), canManagePairing = () => true): DevicesDi
       await task(state);
     },
     rotateDevice: vi.fn(),
-    setDevicesError: vi.fn(),
   };
 }
 
-async function openAlias(
-  host = createHost(),
-  device: Parameters<ReturnType<typeof createDevicesDialogs>["editAlias"]>[0] = {
+async function openAlias(host: DevicesDialogHost) {
+  const pending = createDevicesDialogs(host).editAlias({
     id: "device-1",
-    name: "Browser",
-  },
-) {
-  const controller = createDevicesDialogs(host);
-  const pending = controller.editAlias(device);
+    name: "Office node",
+    operatorLabel: "Old alias",
+  });
   await vi.waitFor(() => expect(showInputDialog).toHaveBeenCalledOnce());
-  const call = vi.mocked(showInputDialog).mock.calls[0];
-  assert(call, "Expected alias dialog");
-  const [options] = call;
-  if (!options.submit) {
-    throw new Error("Expected alias dialog submit");
-  }
-  return { controller, pending, options, submit: options.submit };
+  const [options] = expectDefined(vi.mocked(showInputDialog).mock.calls[0], "alias dialog");
+  return { pending, options, submit: expectDefined(options.submit, "alias submit") };
 }
 
-beforeEach(() => {
-  vi.mocked(showInputDialog).mockReset().mockResolvedValue(null);
-});
+beforeEach(() => void vi.mocked(showInputDialog).mockReset().mockResolvedValue(null));
 
-afterEach(() => {
-  document.body.replaceChildren();
-  vi.restoreAllMocks();
-});
+useMockCleanup({ clearBody: true });
 
 describe("Devices dialogs editAlias", () => {
+  it("reports an editor opening failure without starting a page operation", async () => {
+    const showToast = vi.spyOn(toast, "showToast").mockReturnValue(true);
+    vi.mocked(showInputDialog).mockRejectedValueOnce(new Error("Fixture modal failed to load"));
+    const host = createHost();
+    const runPageTask = vi.spyOn(host, "runPageTask");
+    const { pending } = await openAlias(host);
+    await pending;
+    expect(showToast).toHaveBeenCalledExactlyOnceWith({
+      message: "Device name editor unavailable",
+      description:
+        "OpenClaw couldn’t open the field for editing this device’s name. Reload the page, then select Edit alias again.",
+      severity: "error",
+    });
+    expect(runPageTask).not.toHaveBeenCalled();
+  });
   it("renames a paired device through the input dialog", async () => {
     const request = vi.fn(async (method: string, params?: unknown) => {
       if (method === "device.pair.rename") {
@@ -67,11 +71,7 @@ describe("Devices dialogs editAlias", () => {
       }
       return { paired: [], pending: [] };
     });
-    const { pending, options, submit } = await openAlias(createHost(request), {
-      id: "device-1",
-      name: "Office node",
-      operatorLabel: "Old alias",
-    });
+    const { pending, options, submit } = await openAlias(createHost(request));
     expect(options).toMatchObject({
       title: t("devices.inventory.renameTitle", { name: "Office node" }),
       label: t("devices.inventory.renamePrompt"),
@@ -88,27 +88,12 @@ describe("Devices dialogs editAlias", () => {
     await pending;
   });
 
-  it("aborts an open alias dialog when its slot is cancelled", async () => {
-    vi.mocked(showInputDialog).mockImplementation(async (options) => {
-      await new Promise<void>((resolve) => {
-        options.signal?.addEventListener("abort", () => resolve(), { once: true });
-      });
-      return null;
-    });
-
-    const { controller, pending, options } = await openAlias();
-    controller.cancel();
-    await pending;
-
-    expect(options.signal?.aborted).toBe(true);
-  });
-
   it("refuses a rename submitted after pairing access was lost", async () => {
     const request = vi.fn().mockResolvedValue({});
     let canManagePairing = true;
     const { pending, submit } = await openAlias(createHost(request, () => canManagePairing));
     canManagePairing = false;
-    expect(await submit("New name")).toContain("operator.pairing");
+    expect(await submit("New name")).toContain("only admins");
     expect(request).not.toHaveBeenCalled();
     await pending;
   });

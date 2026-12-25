@@ -25,11 +25,32 @@ export class CodexThreadBindingConflictError extends Error {
   }
 }
 
+export class CodexThreadBackgroundCommandError extends AgentHarnessPreflightError {
+  constructor(message: string) {
+    super(message, {
+      userMessage:
+        "Your message did not run because a background command is still running. Wait for it to finish, or send /stop, then resend your message. /stop stops the session work you can control, including background services and child tasks.",
+      summaryAsTitle: true,
+    });
+  }
+}
+
+const NATIVE_THREAD_BUSY_CODE = "NATIVE_THREAD_BUSY";
+
+export class CodexThreadBusyError extends AgentHarnessPreflightError {
+  override readonly code = NATIVE_THREAD_BUSY_CODE;
+}
+
 export class CodexAdoptedThreadActiveError extends AgentHarnessPreflightError {
-  constructor(
-    message = "Codex session became active in another runner; wait for it to finish before continuing",
-  ) {
-    super(message);
+  override readonly code?: string;
+
+  constructor(message?: string, options?: { userMessage?: string }) {
+    super(
+      message ??
+        "Codex session became active in another runner; wait for it to finish before continuing",
+      options,
+    );
     this.name = "CodexAdoptedThreadActiveError";
+    this.code = message === undefined ? NATIVE_THREAD_BUSY_CODE : undefined;
   }
 }

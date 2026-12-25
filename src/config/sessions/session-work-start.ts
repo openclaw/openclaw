@@ -6,8 +6,8 @@ import {
   resolveIncognitoSessionExpiresAt,
   isIncognitoSessionKey,
 } from "../../shared/incognito-session-key.js";
-import type { SessionRestartResume } from "./restart-resume.js";
 import type { InternalSessionEntry } from "./types.js";
+import { formatSessionWorkStartChange } from "./work-start-error.js";
 
 type SessionWorkStartEntry = Pick<
   InternalSessionEntry,
@@ -15,7 +15,6 @@ type SessionWorkStartEntry = Pick<
   | "createdAt"
   | "incognito"
   | "initializationPending"
-  | "mainRestartRecovery"
   | "modelSelectionLocked"
   | "sessionId"
   | "pendingProjectGitUrl"
@@ -25,25 +24,15 @@ type SessionWorkStartEntry = Pick<
 > &
   Partial<Pick<InternalSessionEntry, "updatedAt">>;
 
-type SessionWorkStartOptions = {
-  /** Already-accepted transcript/delivery results settle without dispatching new model work. */
-  purpose?: "accepted-result-settlement";
-  allowRestartTombstoneReplacement?: boolean;
-  restartResume?: SessionRestartResume;
-  expectedSessionId?: string;
-  /** Only workspace preparers and lifecycle cancellation may enter pending sessions. */
+export type SessionWorkTargetOptions = { expectedSessionId?: string };
+
+type SessionWorkStartOptions = SessionWorkTargetOptions & {
+  purpose?: "accepted-result-settlement" | "lifecycle-reset";
   allowPendingWorkspace?: true;
   providerReviewAcknowledgment?: ProviderReviewAcknowledgment;
   runId?: string;
 };
 
-export function isRestartRecoveryTombstone(
-  entry: SessionWorkStartEntry | null | undefined,
-): boolean {
-  return entry?.mainRestartRecovery?.tombstone !== undefined;
-}
-
-/** Stable Gateway error detail for stale session lifecycle requests. */
 export const SESSION_LIFECYCLE_CHANGED_ERROR_REASON = "session-changed";
 
 type SessionWorkStartBlockReason =
@@ -52,7 +41,6 @@ type SessionWorkStartBlockReason =
   | "expired"
   | "initialization_pending"
   | "provider_review"
-  | "restart_tombstone"
   | "archived"
   | "workspace_pending";
 
@@ -68,7 +56,35 @@ export class SessionWorkStartError extends Error {
   }
 }
 
-/** One work-start policy supplies both user errors and recovery disposition. */
+type WorkTargetEntry = Pick<InternalSessionEntry, "sessionId"> | null | undefined;
+
+function matchesWorkTarget(entry: WorkTargetEntry, expectedSessionId: string) {
+  return entry?.sessionId === expectedSessionId;
+}
+
+export function sessionWorkTargetFromEntry(entry: WorkTargetEntry) {
+  const expectedSessionId = entry?.sessionId.trim();
+  return expectedSessionId ? { expectedSessionId } : undefined;
+}
+
+export function captureSessionWorkTarget({ expectedSessionId }: SessionWorkTargetOptions) {
+  if (!expectedSessionId) {
+    return undefined;
+  }
+  const requestIdentity = { expectedSessionId };
+  return {
+    requestIdentity,
+    requiredSessionId: expectedSessionId,
+    matches: (entry: WorkTargetEntry) => matchesWorkTarget(entry, expectedSessionId),
+    assertAvailable(sessionKey: string, entry: SessionWorkStartEntry | null | undefined) {
+      const block = resolveSessionWorkStartBlock(sessionKey, entry, requestIdentity);
+      if (block) {
+        throw block;
+      }
+    },
+  };
+}
+
 export function resolveSessionWorkStartBlock(
   sessionKey: string,
   entry: SessionWorkStartEntry | null | undefined,
@@ -80,10 +96,10 @@ export function resolveSessionWorkStartBlock(
       `Session "${sessionKey}" was deleted while starting work. Retry.`,
     );
   }
-  if (options?.expectedSessionId && entry?.sessionId !== options.expectedSessionId) {
+  if (options?.expectedSessionId && !matchesWorkTarget(entry, options.expectedSessionId)) {
     return new SessionWorkStartError(
       "changed",
-      `Session "${sessionKey}" changed while starting work. Retry.`,
+      formatSessionWorkStartChange(sessionKey, "session replaced"),
     );
   }
   const incognitoExpiresAt = entry ? resolveIncognitoSessionExpiresAt(entry) : undefined;
@@ -104,12 +120,12 @@ export function resolveSessionWorkStartBlock(
       true,
     );
   }
-  if (entry?.providerReview && options?.purpose !== "accepted-result-settlement") {
+  if (entry?.providerReview && !options?.purpose) {
     try {
       if (!options?.providerReviewAcknowledgment) {
         return new SessionWorkStartError(
           "provider_review",
-          `Session "${sessionKey}" is paused as a precaution. Review the provider findings in chat before continuing.`,
+          `Session "${sessionKey}" is paused as a precaution. Review the provider findings, or reset the chat (Reset chat in the review dialog, or /reset in a chat channel).`,
         );
       }
       assertProviderReviewAcknowledgment(options.providerReviewAcknowledgment, {
@@ -121,32 +137,6 @@ export function resolveSessionWorkStartBlock(
       return new SessionWorkStartError(
         "provider_review",
         `Session "${sessionKey}" provider review changed. Refresh the findings before continuing.`,
-      );
-    }
-  }
-  const restartRecoveryTombstone = isRestartRecoveryTombstone(entry);
-  if (restartRecoveryTombstone) {
-    const resume = options?.restartResume;
-    const canResume = Boolean(
-      resume &&
-      !entry?.providerReview &&
-      entry?.archivedAt === undefined &&
-      entry?.sessionId === resume.sessionId &&
-      entry.lifecycleRevision === resume.lifecycleRevision &&
-      entry.mainRestartRecovery?.cycleId === resume.expectedState.mainRestartRecoveryCycleId &&
-      entry.mainRestartRecovery?.revision === resume.expectedState.mainRestartRecoveryRevision &&
-      !entry.mainRestartRecovery?.tombstone?.recoveredSessionKey,
-    );
-    // Acknowledgment owns continuation of the reviewed conversation, never its replacement.
-    if (options?.allowRestartTombstoneReplacement === true && !entry?.providerReview) {
-      return undefined;
-    }
-    if (!canResume) {
-      return new SessionWorkStartError(
-        "restart_tombstone",
-        entry?.modelSelectionLocked === true
-          ? `Session "${sessionKey}" ended during restart recovery and cannot be replaced while model selection is locked. Open it in WebChat and use Resume.`
-          : `Session "${sessionKey}" ended during restart recovery. Use Resume in WebChat, or /new or /reset to start a replacement session.`,
       );
     }
   }

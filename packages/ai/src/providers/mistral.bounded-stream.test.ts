@@ -1,9 +1,10 @@
 import http from "node:http";
 import { assert, describe, expect, it } from "vitest";
 import * as httpFixtures from "../../../../test/helpers/gateway-integration-fixtures.js";
+import { withinTest } from "../../../../test/helpers/promise.js";
 import { createBoundedMistralFetcher, streamMistral } from "./mistral.js";
 import { makeProviderModel } from "./provider-model.test-support.js";
-import { serializeSse } from "./provider-stream.test-support.js";
+import { makeStallingStream, serializeSse } from "./provider-stream.test-support.js";
 
 const MAX = 16 * 1024 * 1024;
 const TOTAL = 18 * 1024 * 1024;
@@ -18,24 +19,9 @@ async function withServer<T>(handler: http.RequestListener, run: (url: string) =
   }
 }
 
-async function settleWithin<T>(promise: Promise<T>, label: string): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(() => reject(new Error(`${label} did not settle`)), 250);
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 describe("Mistral bounded-stream-read real wire proof (loopback http.createServer)", () => {
   it("caps an oversized body streamed chunked over real wire", async () => {
     const fetcher = createBoundedMistralFetcher(fetch);
-    // Pending writes may retain this buffer, so keep its bytes unchanged.
     const chunk = Buffer.alloc(1024 * 1024);
     await withServer(
       (_req, res) => {
@@ -59,7 +45,6 @@ describe("Mistral bounded-stream-read real wire proof (loopback http.createServe
           /mistral: stream body exceeds \d+ bytes \(got (\d+)\)/,
         );
         expect(match).not.toBeNull();
-        // TCP framing can merge chunks, but the cap must fire before the full body.
         const got = Number(match?.[1]);
         expect(got).toBeGreaterThan(MAX);
         expect(got).toBeLessThan(TOTAL);
@@ -69,13 +54,13 @@ describe("Mistral bounded-stream-read real wire proof (loopback http.createServe
 });
 
 describe("Mistral bounded-stream-read direct (synthetic ReadableStream)", () => {
-  it("finishes wrapped response cancellation after handing cleanup upstream", async () => {
+  it("finishes wrapped response cancellation after handing cleanup upstream", async ({
+    signal,
+  }) => {
     let cancelStarted = false;
-    const upstreamBody = new ReadableStream<Uint8Array>({
-      cancel() {
-        cancelStarted = true;
-        return new Promise<void>(() => {});
-      },
+    const upstreamBody = makeStallingStream([], () => {
+      cancelStarted = true;
+      return new Promise<void>(() => {});
     });
     const fetcher = createBoundedMistralFetcher(
       async () => new Response(upstreamBody, { status: 200 }),
@@ -84,9 +69,7 @@ describe("Mistral bounded-stream-read direct (synthetic ReadableStream)", () => 
     const reader = wrapped.body?.getReader();
     assert(reader, "bounded Mistral response did not expose a body reader");
 
-    await expect(
-      settleWithin(reader.cancel("done"), "wrapped response cancel"),
-    ).resolves.toBeUndefined();
+    await expect(withinTest(reader.cancel("done"), signal)).resolves.toBeUndefined();
     expect(cancelStarted).toBe(true);
     reader.releaseLock();
   });

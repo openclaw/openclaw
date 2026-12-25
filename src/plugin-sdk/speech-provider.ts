@@ -1,4 +1,3 @@
-// Private provider construction helpers; keep registry and execution imports out of this leaf.
 export type { SpeechProviderPlugin } from "../plugins/types.js";
 export {
   normalizeApplyTextNormalization,
@@ -21,3 +20,14 @@ export { MAX_AUDIO_BYTES } from "@openclaw/media-core/constants";
 
 export { retryAsync } from "../infra/retry.js";
 export { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+
+export {
+  buildOpenAiSpeechRequestBody,
+  OPENAI_TTS_MODELS,
+  OPENAI_TTS_VOICES,
+} from "../tts/openai-speech-payload.js";
+export {
+  buildGradiumSpeechRequestBody,
+  DEFAULT_GRADIUM_VOICE_ID,
+  resolveGradiumSpeechPlaybackFormat,
+} from "../tts/gradium-speech-payload.js";

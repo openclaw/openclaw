@@ -3,7 +3,6 @@ import path from "node:path";
 import timers from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
-import type { SpawnResult } from "openclaw/plugin-sdk/process-runtime";
 import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, vi } from "vitest";
@@ -16,7 +15,7 @@ import { createNodeBootstrapFixture } from "./crabbox-worker-node-enrollment.tes
 import { createCrabboxWorkerProvider } from "./crabbox-worker-provider.js";
 
 export const OPENCLAW_ROOT = path.resolve(path.sep, "workspace", "openclaw");
-export const WORKER_WALLPAPER_PATH = fileURLToPath(
+const WORKER_WALLPAPER_PATH = fileURLToPath(
   new URL("../assets/openclaw-worker-wallpaper.png", import.meta.url),
 );
 type ProviderDependencies = Parameters<typeof createCrabboxWorkerProvider>[0];
@@ -104,17 +103,7 @@ export function createProviderTestHarness(
   return { ...fixtures, tempDirs };
 }
 
-export function commandResult(overrides: Partial<SpawnResult> = {}): SpawnResult {
-  return {
-    stdout: "",
-    stderr: "",
-    code: 0,
-    signal: null,
-    killed: false,
-    termination: "exit",
-    ...overrides,
-  };
-}
+export { commandResult } from "../../test-support/command-result.test-support.js";
 
 export function nodeEnrollmentFixture(
   setupCode: string,
@@ -151,7 +140,7 @@ export function classProfile(
   };
 }
 
-export function mappedCatalog(profiles: unknown[]) {
+function mappedCatalog(profiles: unknown[]) {
   return { disposition: "mapped", profiles };
 }
 

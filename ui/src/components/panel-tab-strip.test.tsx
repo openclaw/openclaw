@@ -28,11 +28,12 @@ type StripOptions = Partial<StripProps> & { container?: HTMLDivElement };
 type MountedStrip = { update: (props: StripProps) => void; unmount: () => void };
 const strips = new Map<HTMLDivElement, MountedStrip>();
 
-async function renderStrip(options: StripOptions) {
+async function renderStrip(options: StripOptions = {}) {
   const container = options.container ?? host();
+  const tabs = options.tabs ?? [TAB];
   const props: StripProps = {
-    tabs: options.tabs ?? [],
-    activeId: options.activeId ?? options.tabs?.[0]?.id ?? null,
+    tabs,
+    activeId: options.activeId ?? tabs[0]?.id ?? null,
     ariaControls: "test-tab-panel",
     onSelect: vi.fn(),
     onClose: vi.fn(),
@@ -166,7 +167,7 @@ it("keeps interactive native controls mounted across tab updates", async () => {
   const control = document.createElement("button");
   control.textContent = "First action";
   control.addEventListener("click", () => onAction(control.textContent));
-  const container = await renderStrip({ tabs: [TAB], newControl: control });
+  const container = await renderStrip({ newControl: control });
   expect(tabStrip(container, "-new-control").getAttribute("slot")).toBe("nav");
   const button = tabStrip(container, "-new-control button");
   button.click();
@@ -194,7 +195,7 @@ it("retains icon content when tab projections and callbacks change", async () =>
   renderedTabs(container)
     .find((tab) => tab.dataset.tabValue === TAB.id)
     ?.click();
-  expect(onSelect).toHaveBeenCalledExactlyOnceWith(TAB.id);
+  expect(onSelect).toHaveBeenCalledExactlyOnceWith(TAB.id, expect.any(MouseEvent));
   icon.textContent = "Updated icon";
   flush();
   expect(tabStrip(container, "-tab__icon span")).toBe(iconElement);
@@ -222,10 +223,7 @@ it("keeps a fixed tab selectable without a close action", async () => {
   const onClose = vi.fn();
   const onSelect = vi.fn();
   const container = await renderStrip({
-    tabs: [
-      { ...TAB, closable: false },
-      { ...TAB, id: "tab-2", domId: "test-tab-2", label: "Second tab" },
-    ],
+    tabs: [makeTab(1, { closable: false }), makeTab(2, { label: "Second tab" })],
     activeId: "tab-2",
     onClose,
     onSelect,
@@ -239,9 +237,9 @@ it("keeps a fixed tab selectable without a close action", async () => {
   tab.dispatchEvent(new MouseEvent("auxclick", { button: 1, bubbles: true }));
   expect(onClose).not.toHaveBeenCalled();
   tab.click();
-  expect(onSelect).toHaveBeenCalledWith(TAB.id);
+  expect(onSelect).toHaveBeenCalledWith(TAB.id, expect.any(MouseEvent));
 
-  await renderStrip({ tabs: [TAB], container, onClose });
+  await renderStrip({ container, onClose });
   expect(container.querySelector(".tabstrip-tab__close")).not.toBeNull();
   tab.dispatchEvent(new MouseEvent("auxclick", { button: 1, bubbles: true }));
   expect(onClose).toHaveBeenCalledExactlyOnceWith(TAB.id);
@@ -265,7 +263,6 @@ it.each([false, true])(
         closing = close.promise.then(async () => {
           const previous = container;
           container = await renderStrip({ tabs: [remaining], focusOwner });
-          // The replacement may mount before the old owner is retired.
           unmountStrip(previous);
           previous.remove();
           if (outsideFocus) {
@@ -348,15 +345,11 @@ it("batches overflow reads after content commits and skips unchanged renders", a
 
 it("shares a read-before-write frame without sharing strip cancellation", async () => {
   const clock = tabMeasurementClock();
-  const first = await renderStrip({ tabs: [TAB] });
+  const first = await renderStrip();
   const second = await renderStrip({ tabs: [makeTab(2)] });
   const operations: string[] = [];
-  for (const [name, container] of [
-    ["first", first],
-    ["second", second],
-  ] as const) {
-    recordMeasurement(tabStrip(container, "-tab__label"), name, operations);
-  }
+  recordMeasurement(tabStrip(first, "-tab__label"), "first", operations);
+  recordMeasurement(tabStrip(second, "-tab__label"), "second", operations);
   clock.flush();
   expect(operations).toEqual(["read first", "read second", "write first", "write second"]);
 
@@ -368,15 +361,14 @@ it("shares a read-before-write frame without sharing strip cancellation", async 
   expect(operations).toEqual(["read second", "write second"]);
 });
 
-it("measures the visible label when its tooltip wrapper changes", async () => {
+it("measures the visible label when the strip presentation changes", async () => {
   const clock = tabMeasurementClock();
   const container = host();
-  for (const labelTooltip of [undefined, "Full label", undefined]) {
-    await renderStrip({ container, tabs: [{ ...TAB, label: "A long label", labelTooltip }] });
+  for (const presentation of [undefined, "desktop", undefined] as const) {
+    await renderStrip({ container, presentation, tabs: [{ ...TAB, label: "A long label" }] });
     const label = tabStrip(container, "-tab__label");
     widths(label, 100, 200);
     await clock.settle(container);
-    expect(label.closest("openclaw-tooltip") !== null).toBe(Boolean(labelTooltip));
     expect(overflowState(label)).toEqual([true, true]);
   }
 });
@@ -384,12 +376,13 @@ it("measures the visible label when its tooltip wrapper changes", async () => {
 it.each(["ltr", "rtl"])("refreshes scroll edges across disconnect/reconnect (%s)", async (dir) => {
   document.documentElement.dir = dir;
   const clock = tabMeasurementClock();
-  const container = await renderStrip({ tabs: [TAB] });
+  const container = await renderStrip();
   await clock.settle(container, false);
   let contentEdges: [number, number] = [0, 200];
   const measure = () => {
     const group = tabStrip(container)!;
     measureEdges(group, () => [0, 100]);
+    group.scrollBy = vi.fn();
     const reads = [...group.children].map((child) => measureEdges(child, () => contentEdges));
     return { group, reads };
   };
@@ -419,7 +412,7 @@ it.each(["ltr", "rtl"])("refreshes scroll edges across disconnect/reconnect (%s)
   expectReadCount(0);
 
   contentEdges = [0, 100];
-  await renderStrip({ tabs: [TAB], container });
+  await renderStrip({ container });
   await clock.settle(container, false);
   ({ group, reads } = measure());
   clock.flush();
@@ -447,7 +440,6 @@ it("reorders draggable tabs at the requested edge", async () => {
   expect(dataTransfer.getData("application/x-openclaw-panel-tab")).toBe(sourceId);
   dispatchDrag(target!, "dragover", dataTransfer, 110);
   flush();
-  // Drop clears the preview; capture it first.
   const previewed = target?.classList.contains("is-drop-before");
   dispatchDrag(target!, "drop", dataTransfer, 110);
 
@@ -469,3 +461,25 @@ it("omits dragging and ignores dragstart for a tab with draggable false", async 
   expect(tabStrip(container)?.hasAttribute("data-dragged-panel-tab")).toBe(false);
   expect(onReorder).not.toHaveBeenCalled();
 });
+
+it.each(["tab", "strip"])(
+  "skips a pending active-tab reveal when the %s detaches",
+  async (detached) => {
+    const clock = tabMeasurementClock();
+    const tabs = [makeTab(1), makeTab(2)];
+    const container = await renderStrip({ tabs });
+    await clock.settle(container);
+    const group = tabStrip(container);
+    const scrollBy = vi.fn();
+    group.scrollBy = scrollBy;
+    measureEdges(group, () => [0, 100]);
+    const tab = renderedTabs(container)[1]!;
+    const read = measureEdges(tab, () => [150, 180]);
+
+    const update = renderStrip({ tabs, activeId: "tab-2", container });
+    (detached === "tab" ? tab : container).remove();
+    await update;
+    expect(read).not.toHaveBeenCalled();
+    expect(scrollBy).not.toHaveBeenCalled();
+  },
+);

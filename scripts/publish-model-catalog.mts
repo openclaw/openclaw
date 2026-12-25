@@ -19,10 +19,10 @@ import {
   type ModelPricingSource,
 } from "@openclaw/model-catalog-core/model-catalog-pricing";
 import { normalizeModelCatalogProviderId } from "@openclaw/model-catalog-core/model-catalog-refs";
+import { ModelInferenceCapabilitiesSchema } from "@openclaw/model-catalog-core/model-inference-capabilities";
 import { parseStrictFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ModelCatalogModel } from "../packages/model-catalog-core/src/model-catalog-types.js";
-import { ModelInferenceCapabilitiesSchema } from "../packages/model-catalog-core/src/model-inference-capabilities.js";
 import type {
   RemoteModelCatalogBundle,
   RemoteModelCatalogBundleV2,
@@ -30,7 +30,12 @@ import type {
   RemoteModelCatalogPricing,
   RemoteModelCatalogPricingV2,
 } from "../packages/model-catalog-core/src/remote-catalog-bundle.js";
+import { projectModelProfileDefaultValue } from "../src/plugins/provider-manifest-defaults-values.js";
+import { PROVIDER_MANIFEST_MODEL_DEFAULTS } from "../src/plugins/provider-manifest-defaults.generated.js";
+import type { ProfileDefaultSource } from "../src/plugins/provider-manifest-defaults.types.js";
+import { readObjectPath } from "../src/shared/dot-path.js";
 import { sortJsonValueKeys } from "./lib/canonical-json.mjs";
+import { catalogRowCount, catalogSchemaVersion } from "./lib/catalog-compare-released-gate.mts";
 import { importToolingTypeScript } from "./lib/import-tooling-typescript.mts";
 import { publishModelCatalogPair } from "./lib/publish-model-catalog-files.mts";
 import { resolveRepoRoot } from "./lib/repo-root.mjs";
@@ -39,6 +44,8 @@ type ModelCatalogManifestInput = {
   pluginId: string;
   manifestPath: string;
   manifest: {
+    id?: string;
+    providerCatalogEntry?: string;
     providers?: string[];
     modelCatalog?: {
       providers?: Record<string, unknown>;
@@ -46,6 +53,7 @@ type ModelCatalogManifestInput = {
       suppressions?: Array<{ provider?: string; model?: string; when?: unknown }>;
     };
     modelPricing?: { providers?: Record<string, unknown> };
+    providerAuthChoices?: Array<{ provider?: unknown; onboardingScopes?: unknown }>;
   };
 };
 
@@ -72,27 +80,25 @@ type SourcedPricing = {
   source: string;
   pricing: PublishedModelPricing;
   passthroughOnly?: true;
-  /** Later sources' rates, for providers whose policy excludes the winning source. */
   alternatives?: SourcedPricing[];
 };
-/** Standalone v2 prices: one upstream table plus provider-owned prices for uncatalogued models. */
 type StandalonePricing = {
   upstream: Map<string, SourcedPricing>;
   provider: Map<string, SourcedPricing>;
 };
 const MODEL_CATALOG_MIN_VERSION = "2026.7.0";
-export const MODEL_CATALOG_MIN_MODELS = 200;
+const MODEL_CATALOG_MIN_MODELS = 200;
 
 const SCRIPT_LABEL = "publish-model-catalog";
 const PRICING_FETCH_TIMEOUT_MS = 60_000;
 const MAX_PRICING_CATALOG_BYTES = 5 * 1024 * 1024;
-// models.dev serves every provider's metadata in one document (5.1 MiB in October 2026).
+const MODELS_DEV_CONDITIONS_URL = "https://models.opencode.ai/experimental/v2.0/api.json";
 const MAX_MODELS_DEV_CATALOG_BYTES = 32 * 1024 * 1024;
-const BUNDLE_SIZE_WARNING_BYTES = 2 * 1024 * 1024;
 const CLIENT_BUNDLE_LIMIT_BYTES = 4 * 1024 * 1024;
+const CLIENT_BUNDLE_WARNING_RATIO = 0.9;
+const MAX_SHRINK_RATIO = 0.05;
 const RECOMMENDED_MODELS_FILE = "scripts/lib/recommended-models.json";
 const MAX_RECOMMENDED_MODELS = 200;
-// Catalog rows carry no release dates, so recency falls back to version order.
 const NO_RELEASE_DATES: ReadonlyMap<string, number> = new Map();
 const defaultRootDir = resolveRepoRoot(import.meta.url);
 const NATIVE_CATALOG_PARSER_EXPORTS = {
@@ -119,10 +125,35 @@ export function parsePublishModelCatalogArgs(args: string[]) {
   let out: string | undefined;
   let outV2: string | undefined;
   let outV3: string | undefined;
+  let skipOversizedV1 = false;
+  let allowShrink = false;
+  const previous: { v1?: string; v2?: string; v3?: string } = {};
+  const previousFlags = {
+    "--previous": "v1",
+    "--previous-v2": "v2",
+    "--previous-v3": "v3",
+  } as const;
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
     if (arg === "--dry-run") {
       dryRun = true;
+      continue;
+    }
+    if (arg === "--skip-oversized-v1") {
+      skipOversizedV1 = true;
+      continue;
+    }
+    if (arg === "--allow-shrink") {
+      allowShrink = true;
+      continue;
+    }
+    if (arg && Object.hasOwn(previousFlags, arg)) {
+      previous[previousFlags[arg as keyof typeof previousFlags]] = requireOptionValue(
+        args,
+        index,
+        arg,
+      );
+      index += 1;
       continue;
     }
     if (arg === "--pricing") {
@@ -152,6 +183,9 @@ export function parsePublishModelCatalogArgs(args: string[]) {
   return {
     dryRun,
     pricing,
+    skipOversizedV1,
+    allowShrink,
+    previous,
     ...(out ? { out } : {}),
     ...(outV2 ? { outV2 } : {}),
     ...(outV3 ? { outV3 } : {}),
@@ -195,6 +229,46 @@ async function loadClientBundleValidator(version: 1 | 2 | 3 = 1) {
   return (bundle: unknown) => sanitize(parse(bundle));
 }
 
+function strippedKeys(input: unknown, parsed: unknown, at: string): string[] {
+  if (Array.isArray(input)) {
+    return Array.isArray(parsed)
+      ? input.flatMap((value, index) => strippedKeys(value, parsed[index], `${at}[${index}]`))
+      : [];
+  }
+  if (!isRecord(input) || !isRecord(parsed)) {
+    return [];
+  }
+  return Object.entries(input).flatMap(([key, value]) =>
+    Object.hasOwn(parsed, key)
+      ? strippedKeys(value, parsed[key], `${at}.${key}`)
+      : value === undefined
+        ? []
+        : [`${at}.${key}`],
+  );
+}
+
+function nonChatProviders(manifest: ModelCatalogManifestInput["manifest"]): Map<string, string[]> {
+  const scopes = new Map<string, Set<string>>();
+  for (const choice of manifest.providerAuthChoices ?? []) {
+    if (typeof choice?.provider !== "string") {
+      continue;
+    }
+    const declared = Array.isArray(choice.onboardingScopes)
+      ? choice.onboardingScopes.filter((scope): scope is string => typeof scope === "string")
+      : [];
+    const providerScopes = scopes.get(choice.provider) ?? new Set<string>();
+    for (const scope of declared.length > 0 ? declared : ["text-inference"]) {
+      providerScopes.add(scope);
+    }
+    scopes.set(choice.provider, providerScopes);
+  }
+  return new Map(
+    [...scopes]
+      .filter(([, providerScopes]) => !providerScopes.has("text-inference"))
+      .map(([provider, providerScopes]) => [provider, [...providerScopes]]),
+  );
+}
+
 export async function assembleModelCatalogBundle(options: {
   manifests: ModelCatalogManifestInput[];
   generatedAt: number;
@@ -208,18 +282,31 @@ export async function assembleModelCatalogBundle(options: {
     if (!isRecord(declaredProviders)) {
       continue;
     }
+    const nonChat = nonChatProviders(entry.manifest);
     for (const [providerId, provider] of Object.entries(declaredProviders)) {
       if (Object.hasOwn(providers, providerId)) {
         throw new Error(`provider ${providerId} is declared by more than one plugin manifest`);
       }
+      const surfaces = nonChat.get(providerId);
+      const chatRow =
+        surfaces && isRecord(provider) && Array.isArray(provider.models)
+          ? provider.models.find(
+              (model: unknown) =>
+                !isRecord(model) || !isRecord(model.inference) || model.inference.chat !== false,
+            )
+          : undefined;
+      if (surfaces && chatRow !== undefined) {
+        const id = isRecord(chatRow) ? String(chatRow.id) : "(invalid row)";
+        throw new Error(
+          `${entry.pluginId}: provider ${providerId} is offered only for ${surfaces.join(", ")}; model ${providerId}/${id} must declare inference.chat: false`,
+        );
+      }
       if (isRecord(provider)) {
-        // Credential ownership belongs to the installed manifest, never a downloaded catalog.
-        // Manifests shipped since 2026.9.7 may still carry the retired authoring field.
-        // Families stay installed-manifest facts too; hosts keep the bundled row's family.
         const {
           authScope: _authScope,
           recommendedModels: _retired,
           family: _family,
+          defaultUtilityModels: _routedUtilityDefaults,
           ...v1Provider
         } = provider;
         providers[providerId] = Array.isArray(v1Provider.models)
@@ -240,7 +327,6 @@ export async function assembleModelCatalogBundle(options: {
     }
   }
 
-  // Runtime-discovered providers can intentionally have no static catalog rows.
   for (const [providerId, provider] of Object.entries(providers)) {
     if (isRecord(provider) && Array.isArray(provider.models) && provider.models.length === 0) {
       delete providers[providerId];
@@ -256,8 +342,6 @@ export async function assembleModelCatalogBundle(options: {
   const validateBundle: BundleValidator =
     options.validateBundle ?? (await loadClientBundleValidator());
   const validated = validateBundle(bundle);
-  // The assembly is canonical source data, not a legacy wire projection. Preserve
-  // validated task declarations until v1/v2 and v3 are projected separately.
   for (const [id, provider] of Object.entries(validated.providers)) {
     const source = providers[id];
     if (!isRecord(source) || !Array.isArray(source.models)) {
@@ -266,7 +350,7 @@ export async function assembleModelCatalogBundle(options: {
     const declarations = new Map(
       source.models.flatMap((model) =>
         isRecord(model) && typeof model.id === "string" && model.inference !== undefined
-          ? [[model.id.trim(), ModelInferenceCapabilitiesSchema.parse(model.inference)] as const]
+          ? [[model.id.trim(), parseInferenceDeclaration(id, model.id, model.inference)] as const]
           : [],
       ),
     );
@@ -278,7 +362,42 @@ export async function assembleModelCatalogBundle(options: {
     }
   }
   assertModelCatalogCompleteness(validated);
+  const defaults: readonly ProfileDefaultSource[] = PROVIDER_MANIFEST_MODEL_DEFAULTS;
+  if (defaults.length === 0) {
+    return validated;
+  }
+  for (const { manifest } of options.manifests) {
+    if (manifest.providerCatalogEntry === undefined) {
+      continue;
+    }
+    for (const providerId of Object.keys(manifest.modelCatalog?.providers ?? {})) {
+      const provider = validated.providers[providerId];
+      if (provider) {
+        provider.models = provider.models.map((model) => {
+          const source = defaults.find(
+            (entry) =>
+              entry.pluginId === manifest.id &&
+              entry.providerCatalogEntry === manifest.providerCatalogEntry &&
+              entry.provider === providerId &&
+              entry.model === model.id,
+          );
+          return source
+            ? projectModelProfileDefaultValue(model, source.defaultThinkingLevel)
+            : model;
+        });
+      }
+    }
+  }
   return validated;
+}
+
+function parseInferenceDeclaration(provider: string, modelId: string, inference: unknown) {
+  const parsed = ModelInferenceCapabilitiesSchema.parse(inference);
+  const unknown = strippedKeys(inference, parsed, "inference");
+  if (unknown.length > 0) {
+    throw new Error(`model ${provider}/${modelId.trim()}: unknown field ${unknown.join(", ")}`);
+  }
+  return parsed;
 }
 
 function assertModelCatalogCompleteness(bundle: PublishedModelCatalogBundle) {
@@ -432,7 +551,6 @@ function buildPricingCandidates(
   if (seen.has(ref) || !policy) {
     return [];
   }
-  // models.dev prices are pre-keyed by OpenClaw provider; `provider` only picks the entry.
   const namespace = source.id === "modelsDev" ? providerId : (policy.provider ?? providerId);
   const candidates = modelIdVariants(modelId, policy.modelIdTransforms).map(
     (id) => `${namespace}/${id}`,
@@ -467,7 +585,6 @@ function readPricingPolicies(manifests: ModelCatalogManifestInput[]): PricingPol
   return policies;
 }
 
-/** Maps each OpenClaw provider to the models.dev entry that bills it. */
 function readModelsDevPricingProviders(
   manifests: ModelCatalogManifestInput[],
   policies: PricingPolicies,
@@ -475,13 +592,10 @@ function readModelsDevPricingProviders(
   const providers = new Map<string, string>();
   for (const { manifest } of manifests) {
     const ownedProviders = new Set((manifest.providers ?? []).map(normalizeModelCatalogProviderId));
-    // The metadata mapping names the same billing entry unless pricing policy overrides it.
     const mapped = normalizeModelCatalog(manifest.modelCatalog, { ownedProviders })?.modelsDev;
     for (const providerId of ownedProviders) {
       const policy = policies.get(providerId)?.modelsDev;
       const named = (policy && policy.provider) || mapped?.[providerId];
-      // A pass-through gateway has its own price list only when its manifest names one;
-      // otherwise it bills the vendor's rate (Cloudflare Unified Billing, for example).
       if (named || !(policy && policy.passthroughProviderModel)) {
         providers.set(providerId, named || providerId);
       }
@@ -532,8 +646,6 @@ async function readJsonResponse(response: Response, source: string, maxBytes: nu
 }
 
 function createModelCatalogSourceLoader(fetchImpl: typeof fetch = fetch): ModelCatalogSourceLoader {
-  // Metadata and pricing consume the same response within one publication. A failed
-  // metadata request must not be retried as pricing and publish a smaller catalog.
   const sources = new Map<string, Promise<unknown>>();
   return (url, label) => {
     let source = sources.get(url);
@@ -546,7 +658,7 @@ function createModelCatalogSourceLoader(fetchImpl: typeof fetch = fetch): ModelC
           readJsonResponse(
             response,
             label,
-            url === MODELS_DEV_CATALOG_URL
+            url === MODELS_DEV_CATALOG_URL || url === MODELS_DEV_CONDITIONS_URL
               ? MAX_MODELS_DEV_CATALOG_BYTES
               : MAX_PRICING_CATALOG_BYTES,
           ),
@@ -571,7 +683,6 @@ function isModelsDevModel(value: unknown, modelId: string): value is ModelsDevMo
   );
 }
 
-// Metadata only: cost stays with the provider pricing policy in enrichModelCatalogPricing.
 function translateModelsDevModel(model: ModelsDevModel): ModelCatalogModel {
   const contextWindow = parseStrictFiniteNumber(model.limit.context);
   const maxTokens = parseStrictFiniteNumber(model.limit.output);
@@ -612,19 +723,19 @@ export async function hydrateModelCatalogFromModelsDev(options: {
     const ownedProviders = new Set((manifest.providers ?? []).map(normalizeModelCatalogProviderId));
     const catalog = normalizeModelCatalog(manifest.modelCatalog, { ownedProviders });
     for (const [provider, source] of Object.entries(catalog?.modelsDev ?? {})) {
-      // A runtime-discovered provider declares no static rows, which normalization
-      // drops; its raw declaration still supplies the transport for models.dev rows.
       const declared =
         catalog?.providers?.[provider] ?? manifest.modelCatalog?.providers?.[provider];
       if (!isRecord(declared)) {
         continue;
       }
-      const { family: _family, ...hostedProvider } = declared;
+      const {
+        family: _family,
+        defaultUtilityModels: _routedUtilityDefaults,
+        ...hostedProvider
+      } = declared;
       options.bundle.providers[provider] ??= { ...hostedProvider, models: [] };
       mappings.set(provider, source);
     }
-    // Endpoint-specific rules remain runtime-owned. Another plugin cannot veto
-    // an owner's imports through an unowned shared-catalog suppression.
     for (const { provider, model, when } of catalog?.suppressions ?? []) {
       if (ownedProviders.has(provider) && when === undefined) {
         suppressions.add(`${provider}/${model.toLowerCase()}`);
@@ -650,8 +761,6 @@ export async function hydrateModelCatalogFromModelsDev(options: {
       upstreamProvider.id !== upstreamProviderId ||
       !isRecord(upstreamProvider.models)
     ) {
-      // One renamed or broken upstream provider must not freeze every other
-      // provider's catalog updates. Its manifest rows still publish as authored.
       process.stderr.write(
         `[${SCRIPT_LABEL}] warning: models.dev catalog missing or malformed for provider ${upstreamProviderId}; publishing ${providerId} without models.dev hydration\n`,
       );
@@ -667,8 +776,6 @@ export async function hydrateModelCatalogFromModelsDev(options: {
     let filled = 0;
     let skipped = 0;
     const additions = Object.entries(upstreamProvider.models).flatMap(([modelId, rawModel]) => {
-      // Agents need tool calling; models.dev rows without it are embeddings, image, guard, and
-      // safety models that would only clutter the picker.
       if (
         !isModelsDevModel(rawModel, modelId) ||
         rawModel.tool_call !== true ||
@@ -703,10 +810,6 @@ export async function hydrateModelCatalogFromModelsDev(options: {
   return result;
 }
 
-/**
- * Providers whose public, keyless /models lists the ids requests send. Novita's list mixes
- * the case of some ids, so only a case-insensitive miss means it no longer serves the row.
- */
 const PROVIDER_MODEL_INVENTORIES: Readonly<
   Record<string, { url: string; caseInsensitive?: true }>
 > = {
@@ -722,7 +825,6 @@ const PROVIDER_MODEL_INVENTORIES: Readonly<
   "vercel-ai-gateway": { url: "https://ai-gateway.vercel.sh/v1/models" },
 };
 
-/** Marks published rows a provider's live inventory no longer lists as deprecated. */
 export async function retireUnservedModels(options: {
   bundle: PublishedModelCatalogBundle;
   fetchImpl?: typeof fetch;
@@ -748,7 +850,6 @@ export async function retireUnservedModels(options: {
     const ids = rows.flatMap((row) =>
       isRecord(row) && typeof row.id === "string" && row.id ? [row.id] : [],
     );
-    // An empty or partial inventory is an outage, not proof every model was retired.
     if (ids.length === 0 || ids.length !== rows.length) {
       process.stderr.write(
         `[${SCRIPT_LABEL}] warning: ${providerId} model inventory is empty or malformed; publishing ${providerId} without inventory retirement\n`,
@@ -775,15 +876,10 @@ export async function retireUnservedModels(options: {
   return result;
 }
 
-/** Providers that publish their own featured list; its picks lead their recommendations. */
 const PROVIDER_FEATURED_MODELS: Readonly<Record<string, string>> = {
   nvidia: "https://assets.ngc.nvidia.com/products/api-catalog/featured-models.json",
 };
 
-/**
- * Matches each provider's featured list to its served rows, in feed order. An unavailable
- * or malformed feed leaves that provider on the global list alone.
- */
 export async function resolveProviderFeaturedModels(options: {
   bundle: PublishedModelCatalogBundle;
   fetchImpl?: typeof fetch;
@@ -839,11 +935,50 @@ export async function resolveProviderFeaturedModels(options: {
   return result;
 }
 
+function readModelsDevPricing(model: Record<string, unknown>, models: unknown) {
+  const cost = model.cost;
+  if (!isRecord(cost) || !Array.isArray(cost.tiers) || typeof model.id !== "string") {
+    return cost;
+  }
+  const text = readObjectPath(models, [model.id, "cost", "text"]);
+  const strict = new Set<number>();
+  const inclusive = new Set<number>();
+  for (const side of ["input", "output"]) {
+    const overrides = readObjectPath(text, [side, "overrides"]);
+    for (const override of Array.isArray(overrides) ? overrides : []) {
+      const when = readObjectPath(override, ["when"]);
+      if (!isRecord(when) || Object.keys(when).length !== 1 || !isRecord(when.context)) {
+        continue;
+      }
+      const { gt, gte } = when.context;
+      if (typeof gt === "number") {
+        strict.add(gt);
+      }
+      if (typeof gte === "number") {
+        inclusive.add(gte);
+      }
+    }
+  }
+  const tiers = [];
+  for (const price of cost.tiers) {
+    if (!isRecord(price) || !isRecord(price.tier) || price.tier.type !== "context") {
+      continue;
+    }
+    const { size } = price.tier;
+    if (typeof size !== "number" || inclusive.has(size) === strict.has(size)) {
+      return undefined;
+    }
+    tiers.push({ ...price, tier: { ...price.tier, inclusive: inclusive.has(size) } });
+  }
+  return { ...cost, tiers };
+}
+
 async function parsePricingCatalog(
   source: PricingSource,
   body: unknown,
   policies: PricingPolicies,
   modelsDevProviders: ReadonlyMap<string, string>,
+  loadSource: ModelCatalogSourceLoader,
 ): Promise<LoadedPricingSource> {
   const catalog: PricingCatalog = new Map();
   const aliases: string[][] = [];
@@ -891,10 +1026,8 @@ async function parsePricingCatalog(
       }
     }
   } else if (source.id === "modelsDev") {
-    // Each OpenClaw provider reads the models.dev entry that bills it, keyed in its own
-    // namespace for its catalog rows. Vendors are also keyed under their models.dev slug
-    // (`moonshotai/…`), the `vendor/model` ID that gateways pass through.
     const gateways = readPassthroughProviders(policies);
+    let conditions: unknown;
     for (const [providerId, upstreamId] of modelsDevProviders) {
       if (!sourcePolicy(policies, providerId, source)) {
         continue;
@@ -906,8 +1039,22 @@ async function parsePricingCatalog(
       const rows = Object.entries(provider.models).map(([id, model]) =>
         isRecord(model) && model.id === id ? model : undefined,
       );
+      if (
+        !conditions &&
+        rows.some((model) => Array.isArray(readObjectPath(model, ["cost", "tiers"])))
+      ) {
+        conditions = await loadSource(MODELS_DEV_CONDITIONS_URL, "models.dev conditions").catch(
+          (error: unknown) => {
+            process.stderr.write(
+              `[${SCRIPT_LABEL}] warning: skipping unverified context prices: ${String(error)}\n`,
+            );
+            return {};
+          },
+        );
+      }
+      const models = readObjectPath(conditions, [upstreamId, "models"]);
       const prices = normalizeModelPricingCatalog(rows, normalizeUpstreamModelPricing, {
-        readPricing: (model) => model.cost,
+        readPricing: (model) => readModelsDevPricing(model, models),
       });
       if (!prices) {
         process.stderr.write(
@@ -923,8 +1070,6 @@ async function parsePricingCatalog(
       }
     }
   } else if (source.id === "openRouter") {
-    // OpenRouter's feed is OpenRouter's billing, promotions included. Its IDs look like
-    // vendor keys (`openai/gpt-…`), so namespace them to price only OpenRouter routes.
     for (const row of Array.isArray(body.data) ? body.data : []) {
       if (!isRecord(row)) {
         continue;
@@ -967,7 +1112,7 @@ async function fetchPricingSources(
     sources.map(async (source) => {
       try {
         const body = await loadSource(source.url, source.label);
-        return await parsePricingCatalog(source, body, policies, modelsDevProviders);
+        return await parsePricingCatalog(source, body, policies, modelsDevProviders, loadSource);
       } catch (cause) {
         return {
           source,
@@ -976,7 +1121,6 @@ async function fetchPricingSources(
       }
     }),
   );
-  // Join all fetches before the final failure marker, and never re-stamp stale owner prices.
   const failure = loaded.find((entry) => "error" in entry && entry.source.authoritative);
   if (failure && "error" in failure) {
     throw failure.error;
@@ -999,12 +1143,10 @@ function selectProviderPricingSources(
   policies: PricingPolicies,
 ): LoadedPricingSource[] {
   const eligible = sources.filter((source) => sourcePolicy(policies, providerId, source));
-  // A native feed owns unavailable prices too; other vendors cannot fill its gaps.
   const native = eligible.find((source) => source.authoritative);
   return native ? [native] : eligible;
 }
 
-/** Providers that charge a vendor's price for `vendor/model` IDs, such as gateways. */
 function readPassthroughProviders(policies: PricingPolicies): Set<string> {
   return new Set(
     [...policies].flatMap(([id, policy]) =>
@@ -1033,7 +1175,6 @@ function materializePolicyRuntimePricing(
       }
     }
     const providerSources = selectProviderPricingSources(providerId, sources, policies);
-    // A provider's own price from any source beats the vendor price it passes through.
     for (const passthrough of [false, true]) {
       for (const source of providerSources) {
         const policy = sourcePolicy(policies, providerId, source);
@@ -1061,7 +1202,6 @@ function materializePolicyRuntimePricing(
           for (const runtimeKey of runtimeKeys) {
             if (!metadataOwnedKeys.has(runtimeKey) && !hosted.has(runtimeKey)) {
               hosted.set(runtimeKey, pricing);
-              // V2 resolves passthrough keys from the upstream table at lookup time.
               if (!passthrough) {
                 providerPrices?.set(runtimeKey, { source: source.id, pricing });
               }
@@ -1101,8 +1241,6 @@ export async function enrichModelCatalogPricing(options: {
           pricing: candidates.map((key) => source.catalog.get(key)).find(Boolean),
         };
       });
-      // Flat third-party estimates cannot replace a declared context-price schedule.
-      // Native feeds remain authoritative, including removal of old tiers or prices.
       const chosen = matches.find(
         ({ source, pricing }) =>
           source.authoritative ||
@@ -1115,14 +1253,12 @@ export async function enrichModelCatalogPricing(options: {
         options.pricingSelections?.set(model, { status: "known", source: chosen.source.id });
         enriched += 1;
       } else if (chosen) {
-        // Keep the metadata row: removing it would revive the bundled seed's stale price.
         delete model.cost;
         options.pricingSelections?.set(model, { status: "unavailable", source: chosen.source.id });
         process.stderr.write(
           `[${SCRIPT_LABEL}] warning: ${chosen.source.label} pricing unavailable for ${providerId}/${model.id}; preserving metadata without cost\n`,
         );
       }
-      // Native zero prices keep standalone entries as evidence of free, not unknown, usage.
       if ((model.cost && hasKnownPricing(model.cost)) || (chosen && !chosen.pricing)) {
         const key = `${providerId}/${model.id}`;
         coveredKeys.add(key);
@@ -1139,15 +1275,12 @@ export async function enrichModelCatalogPricing(options: {
   const gateways = readPassthroughProviders(policies);
   const hosted: PricingCatalog = new Map();
   for (const source of sources) {
-    // Opted-in feeds only enter the owner's mapped namespace, never the global fallback map.
     if (!source.authoritative) {
       for (const [key, pricing] of source.catalog) {
         const existing = hosted.get(key);
         if (!existing || !hasKnownPricing(existing)) {
           hosted.set(key, pricing);
         }
-        // Unpruned: gateways pass through to catalogued vendor models too. A gateway's own
-        // keys are its billing, served from providerPricing rather than as vendor prices.
         const slash = key.indexOf("/");
         if (
           options.standalonePricing &&
@@ -1177,7 +1310,6 @@ export async function enrichModelCatalogPricing(options: {
   }
   for (const key of coveredKeys) {
     hosted.delete(key);
-    // Catalog rows own these keys; direct lookups must not revive an unknown row's price.
     const upstream = options.standalonePricing?.upstream.get(key);
     if (upstream) {
       upstream.passthroughOnly = true;
@@ -1199,7 +1331,6 @@ export async function enrichModelCatalogPricing(options: {
   return { modelsEnriched: enriched, pricingEntries: hosted.size };
 }
 
-// Released chat-only formats cannot admit native tasks or video-only inputs.
 function projectReleasedModelInputs(bundle: PublishedModelCatalogBundle): void {
   for (const [id, provider] of Object.entries(bundle.providers)) {
     const omitted = new Set<string>();
@@ -1269,7 +1400,6 @@ function serializeStandalonePricing(prices: Map<string, SourcedPricing> | undefi
   );
 }
 
-/** Reads the curated global list; publication fails on any entry that is not canonical. */
 function readRecommendedModels(rootDir: string): string[] {
   const ids: unknown = JSON.parse(
     fs.readFileSync(path.join(rootDir, RECOMMENDED_MODELS_FILE), "utf8"),
@@ -1294,14 +1424,9 @@ function readRecommendedModels(rootDir: string): string[] {
   return ids;
 }
 
-/**
- * Maps canonical keys to a provider's served row ids. Deprecated, disabled and replaced
- * rows are not served.
- */
 function servedModelIdsByKey(
   models: readonly Pick<ModelCatalogModel, "id" | "name" | "status" | "replacedBy">[],
 ): Map<string, string> {
-  // The shortest id is the base alias, ahead of dated, tagged, or -fast variants.
   const idByKey = new Map<string, string>();
   for (const { id, name, status, replacedBy } of models) {
     if (replacedBy || status === "deprecated" || status === "disabled") {
@@ -1316,11 +1441,6 @@ function servedModelIdsByKey(
   return idByKey;
 }
 
-/**
- * Projects the global list onto one provider's served model rows, in list order. A
- * listed model is hidden when the provider also serves a newer listed member of its
- * family.
- */
 export function projectRecommendedModels(
   recommendedModels: readonly string[],
   models: readonly Pick<ModelCatalogModel, "id" | "name" | "status" | "replacedBy">[],
@@ -1341,11 +1461,7 @@ export function projectRecommendedModels(
     .map(({ id }) => id);
 }
 
-/**
- * A provider's featured models lead its recommendations as listed, so the global family
- * rule never hides a provider pick; the global projection follows without repeats.
- */
-async function assembleVersionedModelCatalogBundle(
+export async function assembleVersionedModelCatalogBundle(
   bundle: PublishedModelCatalogBundle,
   pricingSelections: WeakMap<ModelCatalogModel, PricingSelection>,
   standalonePricing?: StandalonePricing,
@@ -1380,6 +1496,14 @@ async function assembleVersionedModelCatalogBundle(
           : provider.defaultUtilityModel,
       ...(recommended.length > 0 ? { recommendedModels: recommended } : {}),
     };
+    if (version === 3) {
+      if (!chatModels.some((model) => model.id === provider.defaultModel)) {
+        delete providers[providerId].defaultModel;
+      }
+      if (!chatModels.some((model) => model.id === provider.defaultUtilityModel)) {
+        delete providers[providerId].defaultUtilityModel;
+      }
+    }
     for (const model of provider.models) {
       if (version === 2 && model.inference?.chat === false) {
         continue;
@@ -1409,7 +1533,6 @@ async function assembleVersionedModelCatalogBundle(
     }
   }
   const validateBundle = await loadClientBundleValidator(version);
-  // schemaVersion gates admission; never copy v1's older client floor onto newer wires.
   const upstreamPricing = serializeStandalonePricing(standalonePricing?.upstream);
   const providerPricing = serializeStandalonePricing(standalonePricing?.provider);
   return validateBundle({
@@ -1423,25 +1546,7 @@ async function assembleVersionedModelCatalogBundle(
   });
 }
 
-export async function assembleModelCatalogBundleV2(
-  bundle: PublishedModelCatalogBundle,
-  pricingSelections: WeakMap<ModelCatalogModel, PricingSelection>,
-  standalonePricing?: StandalonePricing,
-  recommendedModels: readonly string[] = [],
-  featuredModels: Readonly<Record<string, { ids: readonly string[] }>> = {},
-): Promise<RemoteModelCatalogBundleV2> {
-  // SAFETY: the requested wire version selects its corresponding client validator.
-  return (await assembleVersionedModelCatalogBundle(
-    bundle,
-    pricingSelections,
-    standalonePricing,
-    recommendedModels,
-    featuredModels,
-    2,
-  )) as RemoteModelCatalogBundleV2;
-}
-
-export function serializeModelCatalogBundleV2(
+export function serializeVersionedModelCatalogBundle(
   bundle: RemoteModelCatalogBundleV2 | RemoteModelCatalogBundleV3,
 ): string {
   const models = bundle.models
@@ -1468,6 +1573,44 @@ export function serializeModelCatalogBundleV2(
     null,
     2,
   )}\n`;
+}
+
+function catalogProviders(bundle: unknown): string[] {
+  const providers = (bundle as { providers?: unknown } | null)?.providers;
+  return isRecord(providers) ? Object.keys(providers) : [];
+}
+
+function checkCatalogShrink(params: {
+  feed: "v1" | "v2" | "v3";
+  next: unknown;
+  previousFile: string | undefined;
+  allowShrink: boolean;
+}): string | undefined {
+  const { feed, next, previousFile, allowShrink } = params;
+  if (!previousFile) {
+    return undefined;
+  }
+  if (!fs.existsSync(previousFile)) {
+    return `shrink guard ${feed}: no previous file ${previousFile}; not compared`;
+  }
+  const previous: unknown = JSON.parse(fs.readFileSync(previousFile, "utf8"));
+  if (`v${catalogSchemaVersion(previous)}` !== feed) {
+    throw new Error(`--previous ${feed} file ${previousFile} is not a ${feed} catalog`);
+  }
+  const [before, after] = [catalogRowCount(previous), catalogRowCount(next)];
+  const kept = new Set(catalogProviders(next));
+  const lostProviders = catalogProviders(previous).filter((provider) => !kept.has(provider));
+  const change = before > 0 ? ((after - before) / before) * 100 : 0;
+  const line = `shrink guard ${feed}: ${before} -> ${after} rows (${change.toFixed(1)}%)${lostProviders.length > 0 ? `, lost providers ${lostProviders.join(",")}` : ""}`;
+  if (after >= before * (1 - MAX_SHRINK_RATIO) && lostProviders.length === 0) {
+    return line;
+  }
+  if (allowShrink) {
+    return `${line}; allowed by --allow-shrink`;
+  }
+  throw new Error(
+    `${line}; refusing to publish a shrink above ${MAX_SHRINK_RATIO * 100}% or a lost provider. Rerun with --allow-shrink if the removal is intended`,
+  );
 }
 
 function resolveSourceCommit(rootDir: string): string {
@@ -1501,7 +1644,6 @@ export async function runPublishModelCatalog(
   const recommendedModels = readRecommendedModels(rootDir);
   let bundle = await assembleModelCatalogBundle({ manifests, generatedAt, sourceCommit });
   const pricingSelections = new WeakMap<ModelCatalogModel, PricingSelection>();
-  // Capture seed ownership before hydration/enrichment can replace its cost.
   for (const provider of Object.values(bundle.providers)) {
     for (const model of provider.models) {
       if (model.cost && hasKnownPricing(model.cost)) {
@@ -1540,12 +1682,9 @@ export async function runPublishModelCatalog(
       )
     : undefined;
   projectReleasedModelInputs(bundle);
-  // Validate after all enrichment so metadata-only and dry-run output obey the
-  // same client contract as priced catalogs.
   const validateBundle = await loadClientBundleValidator();
-  // Project while selection facts still refer to the assembled model objects.
   const bundleV2 = args.outV2
-    ? await assembleModelCatalogBundleV2(
+    ? await assembleVersionedModelCatalogBundle(
         bundle,
         pricingSelections,
         standalonePricing,
@@ -1557,18 +1696,33 @@ export async function runPublishModelCatalog(
   const summary = assertModelCatalogCompleteness(bundle);
   const serialized = serializeModelCatalogBundle(bundle);
   const bundleBytes = Buffer.byteLength(serialized);
-  const serializedV2 = bundleV2 ? serializeModelCatalogBundleV2(bundleV2) : undefined;
+  const serializedV2 = bundleV2 ? serializeVersionedModelCatalogBundle(bundleV2) : undefined;
   const bundleV2Bytes = serializedV2 ? Buffer.byteLength(serializedV2) : 0;
-  const serializedV3 = bundleV3 ? serializeModelCatalogBundleV2(bundleV3) : undefined;
+  const serializedV3 = bundleV3 ? serializeVersionedModelCatalogBundle(bundleV3) : undefined;
   const bundleV3Bytes = serializedV3 ? Buffer.byteLength(serializedV3) : 0;
-  if (bundleBytes > BUNDLE_SIZE_WARNING_BYTES) {
-    process.stderr.write(
-      `[${SCRIPT_LABEL}] warning: bundle size ${bundleBytes} bytes exceeds ${BUNDLE_SIZE_WARNING_BYTES} bytes\n`,
-    );
+  for (const [feed, bytes] of [
+    ["v1", bundleBytes],
+    ["v2", bundleV2Bytes],
+    ["v3", bundleV3Bytes],
+  ] as const) {
+    if (bytes > CLIENT_BUNDLE_LIMIT_BYTES * CLIENT_BUNDLE_WARNING_RATIO) {
+      process.stderr.write(
+        `[${SCRIPT_LABEL}] warning: ${feed} bundle ${bytes} bytes is ${((bytes / CLIENT_BUNDLE_LIMIT_BYTES) * 100).toFixed(1)}% of the ${CLIENT_BUNDLE_LIMIT_BYTES}-byte client limit (warns above ${CLIENT_BUNDLE_WARNING_RATIO * 100}%)\n`,
+      );
+    }
   }
-  if (bundleBytes > CLIENT_BUNDLE_LIMIT_BYTES) {
+  const skipV1 =
+    bundleBytes > CLIENT_BUNDLE_LIMIT_BYTES &&
+    args.skipOversizedV1 &&
+    Boolean(serializedV2 || serializedV3);
+  if (bundleBytes > CLIENT_BUNDLE_LIMIT_BYTES && !skipV1) {
     throw new Error(
       `catalog bundle ${bundleBytes} bytes exceeds client limit ${CLIENT_BUNDLE_LIMIT_BYTES} bytes`,
+    );
+  }
+  if (skipV1) {
+    process.stderr.write(
+      `[${SCRIPT_LABEL}] warning: v1 bundle ${bundleBytes} bytes exceeds client limit ${CLIENT_BUNDLE_LIMIT_BYTES} bytes; v1 not written, the previous v1 stays served\n`,
     );
   }
   if (bundleV2Bytes > CLIENT_BUNDLE_LIMIT_BYTES) {
@@ -1600,19 +1754,44 @@ export async function runPublishModelCatalog(
         `[${SCRIPT_LABEL}] featured provider=${providerId} matched=${ids.length}${skipped.length > 0 ? ` skipped=${skipped.join(",")}` : ""}\n`,
     )
     .join("");
+  const shrinkSummary = (
+    [
+      ["v1", bundle],
+      ["v2", bundleV2],
+      ["v3", bundleV3],
+    ] as const
+  )
+    .flatMap(([feed, next]) => {
+      const line =
+        next &&
+        checkCatalogShrink({
+          feed,
+          next,
+          previousFile: args.previous[feed],
+          allowShrink: args.allowShrink,
+        });
+      return line ? [`[${SCRIPT_LABEL}] ${line}\n`] : [];
+    })
+    .join("");
   const stats = `schemaVersion=1 providers=${summary.providers} models=${summary.models} costModels=${summary.costModels} pricingEnriched=${pricingResult.modelsEnriched} pricingEntries=${pricingResult.pricingEntries} bundleBytes=${bundleBytes} generatedAt=${bundle.generatedAt} minVersion=${bundle.minVersion} sourceCommit=${bundle.sourceCommit}`;
   if (args.dryRun) {
     process.stdout.write(
-      `[${SCRIPT_LABEL}] dry-run ${stats}\n${hydrationSummary}${retirementSummary}${featuredSummary}`,
+      `[${SCRIPT_LABEL}] dry-run ${stats}\n${shrinkSummary}${hydrationSummary}${retirementSummary}${featuredSummary}`,
     );
-    return { bundle, summary, pricingEnriched: pricingResult.modelsEnriched, wrote: false };
+    return {
+      bundle,
+      summary,
+      pricingEnriched: pricingResult.modelsEnriched,
+      wrote: false,
+      v1Skipped: skipV1,
+    };
   }
   if (!args.out) {
     throw new Error("output path is required outside dry-run mode");
   }
   const outputFile = path.resolve(rootDir, args.out);
   const outputs = [
-    { file: outputFile, content: serialized },
+    ...(skipV1 ? [] : [{ file: outputFile, content: serialized }]),
     ...(args.outV2 && serializedV2
       ? [{ file: path.resolve(rootDir, args.outV2), content: serializedV2 }]
       : []),
@@ -1620,7 +1799,7 @@ export async function runPublishModelCatalog(
       ? [{ file: path.resolve(rootDir, args.outV3), content: serializedV3 }]
       : []),
   ];
-  if (outputs.length > 1) {
+  if (outputs.length > 1 || skipV1) {
     await publishModelCatalogPair(outputs, (message) =>
       process.stderr.write(`[${SCRIPT_LABEL}] warning: ${message}\n`),
     );
@@ -1628,20 +1807,26 @@ export async function runPublishModelCatalog(
     fs.mkdirSync(path.dirname(outputFile), { recursive: true });
     fs.writeFileSync(outputFile, serialized);
   }
-  for (const [version, published, bytes, out] of [
-    [2, bundleV2, bundleV2Bytes, args.outV2],
-    [3, bundleV3, bundleV3Bytes, args.outV3],
-  ] as const) {
-    if (published) {
-      process.stdout.write(
-        `[${SCRIPT_LABEL}] published schemaVersion=${version} models=${published.models.length} recommendedProviders=${Object.values(published.providers).filter((provider) => provider.recommendedModels).length} bundleBytes=${bytes} out=${out}\n`,
-      );
-    }
+  if (bundleV2) {
+    process.stdout.write(
+      `[${SCRIPT_LABEL}] published schemaVersion=2 models=${bundleV2.models.length} recommendedProviders=${Object.values(bundleV2.providers).filter((provider) => provider.recommendedModels).length} bundleBytes=${bundleV2Bytes} out=${args.outV2}\n`,
+    );
+  }
+  if (bundleV3) {
+    process.stdout.write(
+      `[${SCRIPT_LABEL}] published schemaVersion=3 models=${bundleV3.models.length} bundleBytes=${bundleV3Bytes} out=${args.outV3}\n`,
+    );
   }
   process.stdout.write(
-    `[${SCRIPT_LABEL}] published ${stats} out=${args.out}\n${hydrationSummary}${retirementSummary}${featuredSummary}`,
+    `[${SCRIPT_LABEL}] ${skipV1 ? "skipped oversized" : "published"} ${stats} out=${args.out}\n${shrinkSummary}${hydrationSummary}${retirementSummary}${featuredSummary}`,
   );
-  return { bundle, summary, pricingEnriched: pricingResult.modelsEnriched, wrote: true };
+  return {
+    bundle,
+    summary,
+    pricingEnriched: pricingResult.modelsEnriched,
+    wrote: true,
+    v1Skipped: skipV1,
+  };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {

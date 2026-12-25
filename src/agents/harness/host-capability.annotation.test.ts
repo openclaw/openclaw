@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { convertMessages } from "../../../packages/ai/src/openai-completions-messages.js";
 import { resolveOpenAICompletionsCompat } from "../../../packages/ai/src/transports/openai-completions-compat.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
@@ -51,6 +51,7 @@ import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { normalizeMessagesForLlmBoundary } from "../embedded-agent-runner/run/attempt-llm-boundary.js";
 import { createEnteredGate } from "../entered-gate.test-support.js";
 import { convertToLlm } from "../sessions/messages.js";
+import { makeProviderModelFixture } from "../test-helpers/provider-model-fixture.js";
 import { withGatewayToolCallerIdentity } from "../tools/gateway-caller-context.js";
 import type { ContextEngineLogicalTurnLease } from "./context-engine-logical-turn.js";
 import {
@@ -105,7 +106,7 @@ async function withAdmission(
 
 async function prepareAdmission(
   storePath: string,
-  options: Parameters<typeof withAdmission>[1] = {},
+  options: NonNullable<Parameters<typeof withAdmission>[1]>,
 ) {
   const runId = randomUUID();
   const target = {
@@ -221,6 +222,17 @@ async function holdTranscriptWriter(target: Parameters<typeof resolveSqliteTrans
   };
 }
 
+it("finds an earlier ACP request in the chat the harness reads", () =>
+  withAdmission(async ({ hostCapabilities, prior }) => {
+    await expect(
+      hostCapabilities.findAcpRequest?.(`${prior.messageId}:acp:interrupted`),
+    ).resolves.toMatchObject({
+      id: prior.messageId,
+      message: { role: "user", content: "prior" },
+    });
+    await expect(hostCapabilities.findAcpRequest?.("missing:acp:request")).resolves.toBeUndefined();
+  }));
+
 describe("host-owned current admission annotation", () => {
   it("annotates the exact cron run while its same-ID base row changes", async () => {
     const cronBaseKey = "agent:main:cron:annotation";
@@ -245,7 +257,6 @@ describe("host-owned current admission annotation", () => {
         const unsubscribe = onInternalSessionTranscriptUpdate(updates);
         const pending = f.annotate();
         try {
-          // Publish only after the real selector captured authority, before the real SQLite rewrite.
           await Promise.race([entered.promise, pending]);
           expect(rewriteCall).toHaveBeenCalledOnce();
           await upsertSessionEntryCore(base, {
@@ -288,6 +299,93 @@ describe("host-owned current admission annotation", () => {
       { cronBaseKey },
     );
   });
+
+  it.each([
+    "annotated",
+    "provenance",
+    "writer",
+    "lifecycle",
+    "edited",
+    "late-writer",
+    "retired-host",
+  ] as const)(
+    "confirms only the still-admitted recording after native annotation (%s)",
+    async (scenario) => {
+      await withAdmission(
+        async (f) => {
+          expect(f.recorder.getPersistedMessage?.()?.excludeFromContext).toBe(true);
+          if (scenario === "writer") {
+            f.patchSession({ activeWriterRunId: "successor" });
+          } else if (scenario === "lifecycle") {
+            f.patchSession({ lifecycleRevision: "successor" });
+          } else if (scenario === "edited") {
+            await sessionMessageRewrite.rewritePreparedTranscriptMessageAtAnchor(
+              f.receipt(),
+              () => ({ ...f.recorder.getPersistedMessage?.(), content: "edited" }),
+            );
+          }
+          if (
+            scenario === "annotated" ||
+            scenario === "late-writer" ||
+            scenario === "retired-host"
+          ) {
+            await f.annotate();
+            expect(f.recorder.getPersistedMessage?.()).toMatchObject({
+              excludeFromContext: true,
+              __openclaw: nativeAnnotation(),
+            });
+            if (scenario === "late-writer") {
+              f.patchSession({ activeWriterRunId: "successor" });
+            } else if (scenario === "retired-host") {
+              f.closeHost();
+              const replacement = f.createHost();
+              onTestFinished(replacement.close);
+              const annotate = expectDefined(
+                replacement.capabilities.annotateCurrentUserTurn,
+                "replacement annotation",
+              );
+              await annotate(nativeAnnotation());
+              await f.expectRefused(undefined, "no longer active");
+            }
+          } else {
+            await f.expectRefused(
+              scenario === "provenance" ? nativeAnnotation("different") : nativeAnnotation(),
+            );
+          }
+          const held = await loadTranscriptEvents(f.target);
+          f.recorder.markSentToProvider?.();
+          await f.recorder.waitForRuntimePersistence();
+          const stored = await loadTranscriptEvents(f.target);
+          if (
+            scenario !== "annotated" &&
+            scenario !== "provenance" &&
+            scenario !== "retired-host"
+          ) {
+            expect(stored).toEqual(held);
+            return;
+          }
+          const confirmed = f.recorder.getPersistedMessage?.();
+          expect(confirmed?.excludeFromContext).toBeUndefined();
+          expect(stored.at(-1)).toMatchObject({ message: confirmed });
+          if (scenario === "annotated" || scenario === "retired-host") {
+            expect(confirmed).toMatchObject({ __openclaw: nativeAnnotation() });
+          }
+        },
+        {
+          beforeMessageWrite: ({ message }) => ({
+            ...message,
+            __openclaw: {
+              ...message["__openclaw"],
+              chatSendRuntime: { recordingRevision: "recording" },
+              media: [
+                { url: "media://inbound/test.wav", contentType: "audio/wav", nativeAudio: true },
+              ],
+            },
+          }),
+        },
+      );
+    },
+  );
 
   it("refreshes only the admitted collected input while preserving source custody", async () => {
     const hook = vi.fn<NonNullable<CreateUserTurnTranscriptRecorderParams["beforeMessageWrite"]>>(
@@ -374,7 +472,7 @@ describe("host-owned current admission annotation", () => {
         } finally {
           host?.close();
           for (const source of sources) {
-            source.finishPendingInput?.("interrupted");
+            source.finishPendingInput?.("interrupted", "failed");
           }
         }
       },
@@ -496,18 +594,14 @@ describe("host-owned current admission annotation", () => {
               upstreamUserText: "native prompt",
             },
           });
-          const model = {
+          const model = makeProviderModelFixture({
             api: "openai-completions",
             provider: "openai",
             id: "gpt-5.5",
             name: "GPT-5.5",
             baseUrl: "https://api.openai.com/v1",
-            reasoning: false,
-            input: ["text"],
-            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
             contextWindow: 100000,
-            maxTokens: 4096,
-          } satisfies Parameters<typeof convertMessages>[0];
+          }) satisfies Parameters<typeof convertMessages>[0];
           const modelBytes = (message: typeof originalMessage) =>
             JSON.stringify(
               convertMessages(
@@ -676,7 +770,10 @@ describe("host-owned current admission annotation", () => {
         sessionId: f.target.sessionId,
         ownerEpoch: 7,
       });
-      let placement = await placements.startDispatch(f.target);
+      let placement = await placements.startDispatch({
+        ...f.target,
+        executionMode: "worker-turn",
+      });
       for (const [from, to, patch] of [
         ["requested", "provisioning", { environmentId: "annotation-worker" }],
         ["provisioning", "syncing", { workerBundleHash: "a".repeat(64) }],
@@ -710,7 +807,11 @@ describe("host-owned current admission annotation", () => {
           sessionKey: f.target.sessionKey,
           operationalRunInstance: f.admittedRunContext.operationalRunInstance,
           workerTurnClaim: claim,
-          receiptAuthority: () => placements.validateTurnClaim(claim),
+          receiptAuthority: () => {
+            if (!placements.validateTurnClaim(claim)) {
+              throw new Error("worker turn claim is no longer current");
+            }
+          },
         },
         () => f.createHost(),
       );

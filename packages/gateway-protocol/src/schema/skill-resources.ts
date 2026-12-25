@@ -1,10 +1,9 @@
 import { Type, type Static } from "typebox";
 import { closedObject } from "./closed-object.js";
-import { SkillLibraryFileSchema, SKILL_LIBRARY_MAX_FILES } from "./skill-library.js";
+import { SkillLibraryFileSchema, SKILL_LIBRARY_MAX_FILES } from "./skill-library-schemas.js";
 
 export const SKILL_RESOURCE_MAX_SKILLS = 256;
 
-/** Portable, bounded skill resources; paths are relative to a worker-owned resource directory. */
 export const SkillResourceDeliverySchema = closedObject({
   version: Type.Literal(1),
   skills: Type.Array(
@@ -17,10 +16,7 @@ export const SkillResourceDeliverySchema = closedObject({
       revision: Type.String({ pattern: "^[a-f0-9]{64}$" }),
       files: Type.Array(SkillLibraryFileSchema, { maxItems: SKILL_LIBRARY_MAX_FILES }),
     }),
-    // Aggregate transport holds the default catalog (up to 150) plus up to 64 managed pins.
-    // This does not expand the existing total byte or model-context budgets.
     { maxItems: SKILL_RESOURCE_MAX_SKILLS },
   ),
 });
 export type SkillResourceDelivery = Static<typeof SkillResourceDeliverySchema>;
-export const SKILL_RESOURCE_PROTOCOL_FEATURE = "skill-resources-v1";

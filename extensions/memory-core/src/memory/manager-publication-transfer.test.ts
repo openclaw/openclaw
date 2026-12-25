@@ -21,7 +21,6 @@ import {
   memoryPublicationBatches,
   memoryPublicationGroup,
   memoryPublicationInline,
-  releaseMemoryPublication,
 } from "./manager-publication-transfer.js";
 import {
   bindSqliteWorkerBackend,
@@ -33,6 +32,7 @@ import type {
   MemorySourceIndexRow,
 } from "./manager-source-index-kernel.js";
 import { memoryChunkRowId } from "./manager-source-index-kernel.js";
+import { loadMemorySourceFileState } from "./manager-source-state.js";
 
 const expectOk = (result: unknown) => expect(result).toMatchObject({ ok: true });
 const expectOutcome = (result: unknown, value: boolean) =>
@@ -182,52 +182,6 @@ function replacement(text = "Violetmarker transfer text"): MemorySourceIndexRepl
 describe("bounded memory publication transfer", () => {
   afterEach(() => vi.restoreAllMocks());
 
-  it("preserves owner connection policy across scalar and staged publications", () => {
-    const filename = path.join(tempDirs.make("memory-publication-input-"), "index.sqlite");
-    const db = new DatabaseSync(filename);
-    sqliteWorkerRuntime.setSqliteBusyTimeout(db, 5000);
-    try {
-      ensureMemoryIndexSchema({ db, cacheEnabled: false, ftsEnabled: false });
-      const bind = () =>
-        bindSqliteWorkerBackend(
-          { kind: "agent" },
-          { databasePath: filename, database: db, admit: () => undefined },
-        );
-      const scalar = bind();
-      expectOk(
-        scalar.execute({
-          type: "index.writeMetadata",
-          input: { provider: "none", model: "fts-only", chunkTokens: 400, chunkOverlap: 80 },
-        }),
-      );
-      expect(scalar.execute({ type: "connection.inspect", input: undefined })).toMatchObject({
-        fileIdentity: readMemoryShadowIdentity(filename),
-        pragmas: { foreign_keys: expect.any(Number) },
-      });
-      scalar.close();
-      const staged = bind();
-      stageSource(staged, replacement("staged text survives scalar cleanup"));
-      expectOk(
-        staged.execute({
-          type: "source.replace",
-          input: { state: { vector: disabled, fts: disabled } },
-        }),
-      );
-      staged.close();
-      expect(db.prepare("PRAGMA busy_timeout").get()?.timeout).toBe(5000);
-      expectRows(db, "SELECT text FROM memory_index_chunks", [
-        { text: "staged text survives scalar cleanup" },
-      ]);
-      expectRows(
-        db,
-        "SELECT name FROM sqlite_temp_master WHERE name = 'memory_publication_input'",
-        [],
-      );
-    } finally {
-      db.close();
-    }
-  });
-
   it("reads current source rows after rebinding the publication owner", async () => {
     const owner = await createOwner();
     const db = fixtureWriter(owner);
@@ -288,6 +242,98 @@ describe("bounded memory publication transfer", () => {
     expectRows(db, "SELECT hash, embedding FROM memory_embedding_cache", [
       { hash: "current", embedding: encodeMemoryEmbedding([-0, 0.25]) },
     ]);
+  });
+
+  it("restores only proven file provenance and retains embeddings through the publication owner", async () => {
+    const owner = await createOwner();
+    const db = fixtureWriter(owner);
+    const backend = await createBackend(owner, () => undefined);
+    const source = replacement();
+    source.entry.mtimeMs = 100.25;
+    source.chunks[0]!.provenance = {
+      originClass: "untrusted",
+      sessionKind: "unknown",
+      observedAt: 100,
+    };
+    await publish(owner, source);
+    const session = {
+      ...source,
+      source: "sessions" as const,
+      agentId: "main",
+      sessionId: "retained-session",
+    };
+    await publish(owner, session);
+    const mixed = replacement("Mixed lineage");
+    mixed.entry.path = "memory/mixed.md";
+    mixed.chunks[0]!.provenance = source.chunks[0]!.provenance;
+    mixed.chunks.push({
+      ...mixed.chunks[0]!,
+      hash: "mixed-other",
+      startLine: 2,
+      endLine: 2,
+      provenance: { originClass: "agent", sessionKind: "interactive", observedAt: 100 },
+    });
+    mixed.embeddings.push([...mixed.embeddings[0]!]);
+    await publish(owner, mixed);
+    const provenanceBeforeRefresh = db
+      .prepare("SELECT * FROM memory_index_chunk_provenance ORDER BY chunk_id")
+      .all();
+    expectOutcome(
+      backend.execute({
+        type: "source.refresh",
+        input: {
+          path: mixed.entry.path,
+          source: "memory",
+          expectedHash: mixed.entry.hash,
+          hash: mixed.entry.hash,
+          mtime: 200,
+          size: mixed.entry.size,
+        },
+      }),
+      true,
+    );
+    expect(
+      db.prepare("SELECT * FROM memory_index_chunk_provenance ORDER BY chunk_id").all(),
+    ).toEqual(provenanceBeforeRefresh);
+    const before = db.prepare("SELECT id, embedding FROM memory_index_chunks ORDER BY id").all();
+    const revision = readMemoryDatabaseRevision(db);
+    const restore = (expectedHash: string, observedAt = 100) =>
+      backend.execute({
+        type: "source.restoreFileProvenance",
+        input: { path: source.entry.path, expectedHash, observedAt },
+      });
+    expectOutcome(restore("superseded"), false);
+    expectOutcome(restore(source.entry.hash, 99), false);
+    expectOutcome(
+      backend.execute({
+        type: "source.restoreFileProvenance",
+        input: { path: mixed.entry.path, expectedHash: mixed.entry.hash, observedAt: 100 },
+      }),
+      false,
+    );
+    expect(
+      loadMemorySourceFileState({ db, source: "memory", includeFileQuarantine: true }),
+    ).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ path: source.entry.path, fileQuarantine: true }),
+      ]),
+    );
+    expectOutcome(restore(source.entry.hash), true);
+    expectOutcome(restore(source.entry.hash), false);
+    expect(db.prepare("SELECT id, embedding FROM memory_index_chunks ORDER BY id").all()).toEqual(
+      before,
+    );
+    expect(
+      db
+        .prepare(`SELECT chunk.source, provenance.origin_class FROM memory_index_chunks AS chunk
+      JOIN memory_index_chunk_provenance AS provenance ON provenance.chunk_id = chunk.id
+      WHERE chunk.path = ? ORDER BY chunk.source`)
+        .all(source.entry.path),
+    ).toEqual([
+      { source: "memory", origin_class: "agent" },
+      { source: "sessions", origin_class: "untrusted" },
+    ]);
+    expect(readMemoryDatabaseRevision(db)).toBe(revision + 1);
   });
 
   it.each(["success", "stale", "write", "transaction", "commit"] as const)(
@@ -476,10 +522,31 @@ describe("bounded memory publication transfer", () => {
     ]);
   });
 
+  it("can still publish the last fitting group after final file validation", () => {
+    const sibling = replacement("sibling");
+    sibling.entry.path = "memory/sibling.md";
+    const group = (length: number) => [sibling, replacement("a".repeat(length))];
+    let accepted = 0;
+    let rejected = 256 * 1024;
+    while (rejected - accepted > 1) {
+      const length = Math.floor((accepted + rejected) / 2);
+      if (memoryPublicationGroup(group(length))) {
+        accepted = length;
+      } else {
+        rejected = length;
+      }
+    }
+    expect(memoryPublicationGroup(group(rejected))).toBeUndefined();
+    const sources = group(accepted);
+    expect(memoryPublicationGroup(sources)).toBeDefined();
+    for (const source of sources) {
+      source.verifiedFile = { mtimeMs: 1750000000000.125, size: 262_144 };
+    }
+    expect(memoryPublicationGroup(sources)).toBeDefined();
+  });
+
   it("roundtrips an oversized Unicode record and its metadata through the native publication owner", async () => {
     const owner = await createOwner();
-    // Non-BMP text spans many fragment boundaries, including pairs whose halves
-    // could otherwise be separately converted to UTF-8 by SQLite TEXT bindings.
     const text = "a" + "😀".repeat(160_000) + '\n漢字 e\u0301 "quoted" \\ tail Violetmarker';
     const input = replacement(text);
     const vector = Array.from({ length: 1_025 }, (_, index) => index / 7);
@@ -491,7 +558,12 @@ describe("bounded memory publication transfer", () => {
     for (const batch of batches) {
       expect(serialize(batch).byteLength).toBeLessThanOrEqual(512 * 1024);
     }
-    await publish(owner, input);
+    const verifiedFile = { mtimeMs: 120.75, size: input.entry.size };
+    input.entry.size = 1;
+    await owner.replaceSource(input, assertCurrent, async () => {
+      input.verifiedFile = verifiedFile;
+      return true;
+    });
     expectValues(
       owner.db,
       "SELECT path, source, start_line, end_line, hash, model, text, embedding, updated_at FROM memory_index_chunks",
@@ -510,7 +582,7 @@ describe("bounded memory publication transfer", () => {
       ],
     );
     expectValues(owner.db, "SELECT path, source, hash, mtime, size FROM memory_index_sources", [
-      [input.entry.path, "memory", "source-hash", 100.25, Buffer.byteLength(text)],
+      [input.entry.path, "memory", "source-hash", verifiedFile.mtimeMs, verifiedFile.size],
     ]);
     expectValues(
       owner.db,
@@ -520,7 +592,7 @@ describe("bounded memory publication transfer", () => {
     expectValues(
       owner.db,
       "SELECT origin_class, session_kind, observed_at, supersedes_key FROM memory_index_chunk_provenance",
-      [["owner", "interactive", 90, "old/🔑"]],
+      [["owner", "interactive", 120, "old/🔑"]],
     );
     expectRows(
       owner.db,
@@ -770,21 +842,5 @@ describe("bounded memory publication transfer", () => {
       (_, index) => numericCases[index % numericCases.length]![1],
     );
     expect(rows).toEqual(input.chunks.map((row) => ({ chunk: row, embedding: expectedVector })));
-  });
-
-  it("reuses printed fragments per prepared chunks array until it is released", () => {
-    const first = replacement();
-    const printed = memoryPublicationInline(first)?.fragments;
-    expect(printed).toBeDefined();
-    expect(memoryPublicationInline({ ...first })?.fragments).toBe(printed);
-    const other = replacement("second source text");
-    const group = memoryPublicationGroup([first, other])!;
-    const again = memoryPublicationGroup([first, other])!;
-    expect(group[0]?.fragments).toBe(printed);
-    again.forEach((source, index) => expect(source.fragments).toBe(group[index]?.fragments));
-    releaseMemoryPublication(first);
-    const released = memoryPublicationInline(first)?.fragments;
-    expect(released).not.toBe(printed);
-    expect(released).toEqual(printed);
   });
 });

@@ -1,4 +1,6 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { expectCollected } from "openclaw/plugin-sdk/test-env";
 import { expect, it, vi } from "vitest";
 import {
   claimCodexAppServerLiveThread as claimThread,
@@ -20,6 +22,20 @@ import { createClientHarness } from "./test-support.js";
 import { CODEX_APP_SERVER_VERSION } from "./version.js";
 
 export function registerSharedClientIdleTests() {
+  it("releases the last caller's scope while the shared client remains idle", async () => {
+    const harness = createIdleLifecycleHarness();
+    vi.spyOn(CodexAppServerClient, "start").mockResolvedValue(harness.client);
+    const client = await getLeasedSharedCodexAppServerClient();
+    const context = new AsyncLocalStorage<object>();
+    function releaseInTurn() {
+      const turn = {};
+      context.run(turn, () => releaseLeasedSharedCodexAppServerClient(client));
+      return new WeakRef(turn);
+    }
+    await expectCollected(releaseInTurn());
+    expect(client.getCloseError()).toBeUndefined();
+  });
+
   it("reuses discovery across minute polls, then retires after five idle minutes", async () => {
     vi.useFakeTimers();
     const start = vi.spyOn(CodexAppServerClient, "start");
@@ -52,7 +68,11 @@ export function registerSharedClientIdleTests() {
     "releasing",
     "background",
   ] as const)("idle retirement waits for %s ownership to settle", async (kind) => {
-    const { client, send } = await startIdleClient();
+    vi.useFakeTimers();
+    const harness = createIdleLifecycleHarness();
+    vi.spyOn(CodexAppServerClient, "start").mockResolvedValue(harness.client);
+    const { send } = harness;
+    const client = await getLeasedSharedCodexAppServerClient();
     const releaseGate = createDeferred<void>();
     const failure = vi.fn();
     let finish: () => Promise<unknown>;
@@ -103,25 +123,11 @@ export function registerSharedClientIdleTests() {
   });
 }
 
-async function startIdleClient() {
-  vi.useFakeTimers();
-  const harness = createIdleLifecycleHarness();
-  vi.spyOn(CodexAppServerClient, "start").mockResolvedValue(harness.client);
-  return { ...harness, client: await getLeasedSharedCodexAppServerClient() };
-}
-
 function createIdleLifecycleHarness() {
   const responses = {
     initialize: { userAgent: `codex-cli/${CODEX_APP_SERVER_VERSION}` },
     "model/list": {
-      data: [
-        {
-          ...createModelFixture("fixture-model"),
-          displayName: "Fixture",
-          description: "Fixture",
-          isDefault: true,
-        },
-      ],
+      data: [createModelFixture("fixture-model")],
     },
     "thread/unsubscribe": {},
   };

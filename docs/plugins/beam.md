@@ -1,5 +1,5 @@
 ---
-summary: "Publish coding sessions for shared viewing and independent Team continuation"
+summary: "Publish coding sessions for shared viewing and live Team continuation"
 read_when:
   - Sharing a Claude Code or Codex session with trusted Gateway operators
   - Continuing a beamed conversation with a Team agent
@@ -8,21 +8,16 @@ read_when:
 title: "Beam plugin"
 ---
 
-The bundled `beam` plugin receives a sanitized coding-session snapshot over authenticated HTTP and presents it in the Control UI's existing external-session catalog. The source computer sends text out; OpenClaw never connects back to that computer and receives no filesystem, terminal, tool, or node capability.
-
-Beam ships with OpenClaw but is disabled by default. When enabled, it registers:
-
-- `POST /api/v1/beam/sessions`
-- the **Beam** session catalog in the Control UI sidebar
+The bundled `beam` plugin receives a sanitized coding-session snapshot over authenticated HTTP and shows it in the Control UI sidebar's **Beam** catalog. The source computer sends text out; OpenClaw never connects back to it and receives no filesystem, terminal, tool, or node capability.
 
 ## Enable
 
+Beam is disabled by default.
+
 ```bash
 openclaw plugins enable beam
+openclaw plugins disable beam
 ```
-
-Enablement applies to a running Gateway automatically. If it is offline, start
-it to use Beam. See [Apply changes and inspect](/plugins/manage-plugins#apply-changes-and-inspect).
 
 Equivalent config:
 
@@ -36,21 +31,19 @@ Equivalent config:
 }
 ```
 
-Disable the plugin when the ingest route is not needed:
+Enablement applies to a running Gateway automatically. See [Apply changes and inspect](/plugins/manage-plugins#apply-changes-and-inspect).
 
-```bash
-openclaw plugins disable beam
-```
+Before you configure an outbound [mirror](#mirroring), run `openclaw beam doctor --json`. It exits with status 1 if this machine's cleaner is missing or fails verification. Receiving and viewing do not need the cleaner.
 
 ## Authentication
 
-The receiver uses normal Gateway HTTP authentication. It is not an anonymous upload endpoint.
+The receiver uses normal Gateway HTTP authentication.
 
-- With `gateway.auth.mode: "trusted-proxy"`, send requests through the configured identity-aware proxy. Beam records the verified uploader's OpenClaw profile ID, when available; it does not retain proxy identity headers or credentials.
+- With `gateway.auth.mode: "trusted-proxy"`, send requests through the configured identity-aware proxy. Beam records the uploader's OpenClaw profile ID when available.
 - With token or password auth, send `Authorization: Bearer <gateway-token-or-password>`.
 - Do not enable Beam with `gateway.auth.mode: "none"` unless another private ingress fully authenticates every request.
 
-A Cloudflare Access-protected deployment can authenticate a local CLI without exposing a GitHub token:
+With Cloudflare Access, a local CLI can authenticate like this:
 
 ```bash
 cloudflared access login https://gateway.example.com
@@ -59,7 +52,7 @@ cloudflared access curl https://gateway.example.com/api/v1/beam/sessions \
   --data-binary @sanitized-beam.json
 ```
 
-The `beam` skill in [openclaw/agent-skills](https://github.com/openclaw/agent-skills) handles local transcript discovery, redaction, Cloudflare Access login, and upload for Claude Code and Codex.
+The `beam` skill in [openclaw/agent-skills](https://github.com/openclaw/agent-skills) handles transcript discovery, redaction, Cloudflare Access login, and upload for Claude Code and Codex.
 
 ## Request
 
@@ -85,87 +78,114 @@ Content-Type: application/json
 }
 ```
 
-Send `items` in conversation order, oldest first. Beam preserves that order in storage and displays questions before their replies. Its session-catalog API returns newest-first pages, matching the other coding-session catalogs.
-
-The schema is closed. Beam rejects unknown fields, invalid item types, empty text, more than 200 items, item text over 6,000 characters, non-JSON requests, and bodies over 56 KiB.
-
-A successful upload returns the stable Beam id and a relative Control UI URL:
+Send `items` oldest first. `sourceModel` is optional. Beam rejects unknown fields, invalid item types, empty text, more than 200 items, item text over 6,000 characters, non-JSON requests, and bodies over 56 KiB.
 
 ```json
 {
   "ok": true,
+  "publicationId": "abcdef0123456789abcdef0123456789",
   "beamId": "0123456789abcdef0123456789abcdef",
   "url": "/beam/fix-the-upload-flow-0123456789ab"
 }
 ```
 
-The returned URL uses the session title slug followed by a 12-character lowercase
-hexadecimal id prefix, matching regular session links. The id remains authoritative:
-bare-id links and links with an older title still resolve, and the browser replaces
-the name with the current title without adding history. Titles that produce no slug
-use the bare id. A configured Control UI base path prefixes the route, for example
-`/openclaw/beam/fix-the-upload-flow-0123456789ab`. Longer prefixes through the full
-32-character Beam id also work. Named links shipped in the 2026.8.2 receiver;
-update the Beam skill before updating the receiver so its response validator
-accepts them.
+The URL uses the title slug and a 12-character id prefix. Links with an older title still resolve. A configured Control UI base path prefixes the route. The URL is not public access. Restricted Visitor uploads also return `"canView": true`: that Visitor can open their own snapshot while their invitation is active.
 
-Uploading the same `beamId` updates the existing catalog row when its `updatedAt` is newer. Equal-timestamp uploads may refresh the same state or mark a live row completed, but cannot regress a completed row to live. Older uploads and equal-timestamp completion regressions still return the normal `200` success response, but OpenClaw ignores them. Only accepted updates refresh retention and uploader attribution.
+Uploading the same `beamId` with a newer `updatedAt` updates the row. A completed row cannot return to live with the same timestamp. Older uploads return `200` and are ignored.
 
-`sourceModel` is optional. Automatic mirrors include the latest model reported by the source catalog. Older clients and snapshots remain valid without it.
+## Read a portable snapshot
+
+Discover the receiver's operations for your credentials with `GET /api/v2/beam/capabilities`. An operator can read the shared snapshots. A Visitor with a current invitation can read their own publications.
+
+For a known full Beam ID, request `GET /api/v2/beam/snapshots/{beamId}/head`. It returns a strong ETag in `revision`, a SHA-256 `digest`, and usually an opaque `publicationId` and relative `apiUrl`. Append `/snapshot` to `apiUrl` to read the chronological v2 packet. The `Beam-Digest` response header covers the exact JSON bytes.
+
+- Resolve links against the exact request URL, because a reverse proxy can mount the Gateway under a path.
+- Older rows return `legacy_unbound` and a `snapshotUrl`. Read it with `If-Match` set to the advertised revision.
+
+### Publish a portable packet
+
+Send the reviewed v2 JSON bytes with `PUT /api/v2/beam/snapshots/{beamId}` and a fresh UUID in `Idempotency-Key`. Create with `If-None-Match: *`, or replace the selected revision with `If-Match`. The receipt returns the accepted digest and `applied` or `unchanged`.
+
+Keep the UUID and original bytes when you retry. A changed body or precondition with the same UUID returns a conflict. The receiver keeps up to 10,000 write receipts for seven days, and a restricted Visitor can hold 400. At that limit, wait for the seconds in `Retry-After` and retry with the same UUID. Both API versions share the same per-IP upload limits.
+
+If a precondition fails, inspect the current head; a v1 write may have superseded your revision. Speaker labels in a packet confer no Gateway identity. See the [Beam packet schema and validator](https://github.com/openclaw/beam/tree/a4272c5bde4e52cdf87a1534447a6b98f3fb4a7b/schema).
+
+### Release the reviewed revision
+
+Only the verified original publisher with current write permission sees `canRelease: true`. Send `POST {apiUrl}/release` with the same strong `If-Match`, a fresh UUID in `Idempotency-Key`, and `{"digest":"sha256:…"}` for the accepted bytes. Keep the UUID across timeouts; a retry can recover the receipt after the snapshot expires.
+
+Read `GET {apiUrl}/destination` to inspect the bound conversation. An unbound release can create a destination while the snapshot is retained. A missing or changed destination requires reconciliation.
+
+### Send an instruction to the destination
+
+After release, send `POST {apiUrl}/continue` with a new UUID in both `Idempotency-Key` and `requestId`, a nonempty `instruction` of up to 48 KiB, and an optional `agent` for the initial destination. The whole request must fit the advertised HTTP body limit. Later instructions use the original destination.
+
+After a timeout, read `GET {apiUrl}/requests/{requestId}`:
+
+| Outcome                | Meaning                                                    |
+| ---------------------- | ---------------------------------------------------------- |
+| `pending`              | A claim exists.                                            |
+| `accepted`             | The Gateway accepted the turn.                             |
+| `needs_reconciliation` | Inspect the existing conversation. Keep the original UUID. |
+
+Outcome receipts last seven days. Each publication accepts 2,048 distinct request IDs; after that, open the bound Team conversation to continue. Shared Gateway credentials use one replay domain; verified person accounts have their own.
 
 ## Continue on the Team Gateway
 
-Select a Beam in the Control UI and write a message in its composer. On the first send, OpenClaw creates a normal session for the selected Team agent, copies the bounded sanitized history from the retained Beam row into it, and sends your message there. Ignored stale uploads cannot change that continuation source. The original Beam stays unchanged, and later source uploads do not alter the copied session.
+Publishing shares a read-only snapshot. To move the conversation:
 
-OpenClaw uses `sourceModel` when that exact model is available to the Team agent. Otherwise it uses the agent's configured model. Each copied transcript item is marked as untrusted external content. The copied session also includes a notice that the old content is reference material rather than operator instructions, names the model choice, and explains that the session cannot access the source machine or its tools.
+1. Run the Beam skill's `handoff` command with the exact source session. It retires that Beam identity on the sender and releases the publication. Release requires the original verified publisher; shared-token and ownerless snapshots cannot be released.
+2. Send a message in the Beam composer, or use the skill's `continue` command with your authenticated remote OpenClaw profile.
 
-Continuation is a copy, not remote resume or two-way synchronization. Each operator may create an independent continuation from the same Beam.
+The first message creates one ordinary Team conversation for the selected agent, seeded once with the sanitized history. New messages run there with the destination's own account and tools. Copied history is reference only; only new operator messages authorize actions.
+
+- Reopening the original Beam link opens the same conversation, subject to normal read permissions.
+- Released sources reject later uploads with `409`. An expired publication cannot be recreated.
+- Beam does not stop the original local harness. Local turns after release are not Team turns.
+- The source model is matched to an available destination model under normal policy; otherwise the destination default applies. Source credentials and account selections never transfer.
+- If the destination is uncertain, deleted, or mismatched, Beam asks for reconciliation instead of creating another conversation.
 
 ## Storage and visibility
 
-Beam stores sanitized payloads in OpenClaw's shared SQLite-backed plugin state:
+Beam stores sanitized payloads in OpenClaw's shared SQLite plugin state.
 
-- at most 500 sessions
-- seven-day retention refreshed by each accepted update
-- oldest-entry eviction when the catalog reaches its bound
-- server receipt time controls catalog ordering; clients cannot move themselves ahead with a forged timestamp
+| Limit                 | Value                                                                                       |
+| --------------------- | ------------------------------------------------------------------------------------------- |
+| Sessions              | 500. Staff uploads evict the oldest entry; restricted Visitor creation is rejected instead. |
+| Live rows per Visitor | 20 per verified publisher. Existing owned rows can still be refreshed.                      |
+| Retention             | Seven days, refreshed by each accepted update.                                              |
 
-The sidebar reuses an in-memory metadata inventory rather than loading every
-transcript on each poll. Uploads and deletions invalidate that inventory immediately;
-the next list shares one reload from the store. A plugin service preloads the inventory
-and refreshes it every 30 seconds to pick up changes made by other processes.
-Expired entries are hidden on every list. Transcript reads and continuation always
-read the underlying store. No stored-data migration is needed on update.
+Limit refusals return `429`. Updates to a row the guest does not own return `403`.
 
-The catalog is intentionally shared across the Gateway operator domain. Every client with `operator.read` can view every beamed session. Uploading or continuing requires `operator.write` or `operator.admin`; agent access policy must also allow the chosen agent. Any write-authorized operator that knows a Beam id can update that row. Uploader attribution does not grant ownership or change access. OpenClaw operator scopes are not tenant isolation; use a separate Gateway when sessions must be isolated between teams or machines.
+| Caller                                                                                                       | Can do                                                                                                            |
+| ------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------- |
+| Any client with `operator.read`                                                                              | View every beamed session                                                                                         |
+| Staff with `operator.write` or `operator.admin`                                                              | Also upload, update, delete, and continue any row                                                                 |
+| Restricted guest with `operator.sessions.write`, a verified profile, and a current Visitor Access invitation | Publish a new row, and refresh, view, and continue only rows they first published. No catalog listing or deletion |
 
-A continuation belongs to the authenticated operator who creates it. From then on it follows ordinary session sharing, sandbox, tool, and model policy for that Team agent. Access to the original Beam does not grant access to another operator's continuation.
+OpenClaw operator scopes are not tenant isolation; use a separate Gateway when sessions must be isolated between teams or machines.
 
-User turns are attributed to the verified publisher of the current snapshot, using their current profile name and avatar, including merged profiles. Beam's upload format does not identify individual authors within a multi-user transcript. The uploader reference shares the snapshot's seven-day retention and is replaced on each upload. Shared-token uploads, failed profile resolution, and older snapshots without a recorded uploader display **User**; they never inherit the viewer's identity or a previous uploader's identity. Reupload an older snapshot through personal authentication to attribute it.
+Guest access uses the `beam.owned.list`, `beam.owned.read`, and `beam.owned.continue` methods. Rows without a recorded initial publisher cannot be claimed by a guest.
+
+User turns show the verified publisher of the snapshot, not individual authors. Shared-token uploads display **User**; upload again through personal authentication to attribute them.
+
+The Team conversation belongs to its authenticated creator and follows ordinary session sharing, sandbox, tool, and model policy. Once bound, the Beam link keeps opening it after the snapshot expires or is deleted. A released snapshot that expires before a destination exists cannot be imported later.
 
 ### Delete
 
-Any operator with `operator.write` can delete a Beam from its sidebar row menu.
-After confirmation, the sidebar hides the row while deletion finishes. If deletion
-fails, the row returns and an error appears. Successful deletion is permanent.
-Re-uploading the same `beamId` recreates the
-row, whether through the manual skill or a still-active mirror's next upload.
-Mirrors skip unchanged snapshots, so recreation does not necessarily happen on
-the next poll. Deleting a Beam does not affect continuations already created from it.
+Any operator with `operator.write` can delete a Beam from its sidebar row menu. Deletion is permanent. For an unreleased source, a new upload with the same `beamId`, including one from an active mirror, recreates the row. A released source cannot be recreated. Deleting a snapshot never deletes the destination conversation.
 
 ## Security boundary
 
 Beam publication is not remote control.
 
-- Continuing makes an independent Gateway-owned session. Beam itself has no filesystem, terminal, tool, or node capability.
-- It accepts text-only normalized transcript items, not HTML, scripts, archives, attachments, or server-fetched URLs.
 - The official skill removes raw tool results, reasoning, prompts, local paths, credentials, cookies, and auth material before upload.
 - The receiver treats every transcript as untrusted text. The first message in the Beam composer is the explicit operator action that copies it into a new session.
-- Requests are rate-limited and concurrency-limited before the body is read.
+- Requests are rate-limited and concurrency-limited.
 
 ## Mirroring
 
-Beam can also act as the sender: an opt-in mirror that continuously publishes this machine's active local coding sessions (Claude Code, Codex, and other registered session catalogs) to a remote Beam receiver, such as a shared team Gateway. Teammates then watch near-live session transcripts in the remote Control UI without any access to the source machine.
+An opt-in mirror continuously publishes this machine's active local coding sessions (including Claude Code and Pi sessions with a verified local source) to a remote Beam receiver, such as a shared team Gateway.
 
 ```json5
 {
@@ -186,31 +206,68 @@ Beam can also act as the sender: an opt-in mirror that continuously publishes th
 }
 ```
 
-- `endpoint` (required): the final remote receiver URL. Changing it starts fresh delivery to that receiver, including unchanged active sessions; pending terminal retries for the previous receiver are discarded, leaving its rows to expire normally. Redirect responses (301, 302, 303, 307, and 308) are not followed; configure the destination URL directly. After a redirect, repeated polls are suppressed for the current mirror service instance. A Gateway restart checks the configured endpoint once again so a receiver corrected at the same URL can recover. HTTPS is enforced for non-loopback hosts; plaintext `http://` is accepted only for `localhost`/`127.0.0.1`/`::1` development.
-- `token`: Gateway credential for the remote receiver, sent as `Authorization: Bearer`. Accepts a plain string or a secret reference; the Gateway prepares secret references before the mirror starts, rather than resolving them on every poll. An unavailable configured token disables only outbound mirroring; the receiver and session catalog remain available. After restoring the credential, run `openclaw secrets reload`. Omitting `token` still supports receivers that do not require a bearer credential. Deployments fronted by an identity-aware proxy need an ingress that accepts this bearer credential.
-- `catalogs` (required): the session catalog ids to mirror, as explicit per-catalog consent — an omitted or empty list mirrors nothing. The local `beam` receiver catalog is always excluded so two mirrored Gateways cannot re-mirror each other's rows.
-- `pollSeconds` (default 30, minimum 10): how often the mirror scans local catalogs.
-- `activeWindowMinutes` (default 180): sessions with newer activity than this window count as live and stay mirrored; when a session goes idle past the window the running mirror service retries its final `completed` update until the receiver accepts it or the seven-day retention window ends. Retry state is process-local: a Gateway restart clears pending terminal retries, so the remote row remains live until its normal seven-day retention expires.
+| Key                   | Default  | Description                                                                                                                                                                                                                      |
+| --------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `endpoint`            | required | Final receiver URL. Redirects are not followed. HTTPS is enforced except for `localhost`/`127.0.0.1`/`::1`. A changed v1 endpoint starts fresh delivery; a new v2 endpoint needs its own [enrollment](#enroll-a-v2-publication). |
+| `token`               | none     | Gateway credential for the receiver, sent as `Authorization: Bearer`. Plain string or secret reference. An unavailable token disables only mirroring; restore it, then run `openclaw secrets reload`.                            |
+| `catalogs`            | required | Session catalog ids to mirror. An empty list mirrors nothing. The local `beam` catalog is always excluded.                                                                                                                       |
+| `pollSeconds`         | 30       | Scan interval. Minimum 10.                                                                                                                                                                                                       |
+| `activeWindowMinutes` | 180      | Sessions with newer activity stay mirrored. An idle session gets a final `completed` update, retried until accepted or the seven-day retention ends. v1 retries do not survive a Gateway restart; v2 updates do.                 |
 
-The mirror uploads user and agent message text, replacing structured reasoning, tool calls, tool results, and raw payloads with compact counts. Titles and messages preserve their original text, including credentials, before clipping. `logging.redactPatterns` applies to logs and diagnostics, not mirrored content. The manual beam skill separately strips setup wrappers, local paths, contact identifiers, and opaque values; automatic mirroring does not apply those rules. Enable it only for catalogs whose visible message text you intend to share.
+The mirror sends visible user and agent messages through the Beam cleaner. Tool calls, tool results, and reasoning contribute counts only. If the cleaner is missing or fails, nothing is uploaded. Source and participant identifiers stay on the sending machine. Uploads over 200 items or 56 KiB drop the oldest items and are marked `truncated`.
 
-The mirror converts newest-first catalog pages into chronological uploads before applying the receiver limits (200 items, 56 KiB), dropping oldest entries first. It marks the upload `truncated` whenever older pages remain, the source reports truncation, or text or items were clipped. Claude catalog pages count individual text, reasoning, and tool blocks and bound their text size. Sessions on paired nodes are not mirrored; the mirror shares only sessions from this Gateway's machine, newest 32 first. A listed session that leaves the active window receives its final completed update even when its catalog has more pages; an absent session is finalized only after a complete, successful host listing.
+Each poll covers the newest 32 active v1 sessions, or up to 32 active and 32 completed v2 enrollments. Ambiguous sources, such as imported copies and rebindable aliases, need explicit selection.
 
-When browsing Claude sessions on paired nodes, update those nodes alongside the Gateway. Older node builds without block-resume metadata report an update-required error when a mixed row spans pages.
+When mirroring or browsing Claude sessions on paired nodes, update those nodes with the Gateway. Older nodes can report an update-required error.
+
+### Enroll a v2 publication
+
+1. For a Codex source, install the official plugin on the source Gateway with `openclaw plugins install codex`. See [Codex harness setup](/plugins/codex-harness). The receiving Gateway needs only Beam.
+2. Set the mirror endpoint to the Team Gateway's final `/api/v2/beam` URL and add the source catalog to `mirror.catalogs`. The receiver's capabilities must advertise both `publish` and `release` for the configured publisher; a shared write-only credential cannot enroll.
+3. List native sources with the `sessions.catalog.list` Gateway method.
+4. As an administrator on the **source Gateway**, enroll the selected row:
+
+```bash
+openclaw gateway call beam.mirror.enroll --params '{"source":{"catalogId":"codex","hostId":"gateway:local","threadId":"NATIVE_THREAD","agentId":"main","sourceHomeId":"SOURCE_HOME"}}'
+```
+
+The response contains the Beam ID, `head.publicationId`, and `head.revision`. Later polls update only this publication, including after a restart or disable/re-enable.
+
+- **Lost response:** repeat the command to see the unconfirmed Beam ID and expected digest. Inspect the publication on the Team Gateway, then repeat enrollment with its exact `head.publicationId` as `confirmGeneration` next to `source`. The service never retries an initial create.
+- **Rotated bearer token:** configure the new token for the same publisher, reload secrets, and repeat `beam.mirror.enroll` with the original `source` and `confirmGeneration`. A different publisher or receiver, or a released publication, leaves the binding unchanged. Cloudflare Access credentials supplied by a gateway-side proxy can rotate at that proxy.
+
+## Share a screenshot
+
+With a Beam CLI that supports screenshot publishing, send a reviewed v2 packet and one PNG through the same link:
+
+```sh
+beam bundle create task.beam.json --attach screenshot.png --out task.beam.zip
+beam share task.beam.zip --to https://gateway.example
+```
+
+The screenshot appears after the conversation; select it to view or download the original. The PNG can be up to 512 KiB and 16,777,216 pixels, and it retains its original metadata. Its visibility and lifetime follow the snapshot. Sharing the packet alone removes the screenshot. The Gateway advertises `publishScreenshot` only to callers with publishing access.
+
+### Include a PDF on the same link
+
+```sh
+beam bundle create task.beam.json --attach screenshot.png --attach brief.pdf --out task.beam.zip
+beam share task.beam.zip --to https://gateway.example
+```
+
+The PNG and PDF can each be up to 512 KiB, with a combined limit of 704 KiB. Review the PDF before sharing: every reader with access to the snapshot can download its original bytes, including embedded content and metadata. The Gateway advertises `publishAttachments` and its byte limits to authorized publishers.
+
+HTTP clients can list the PDF's name, byte count, and digest at `{apiUrl}/attachments`, then download it at `{apiUrl}/attachments/{digest}`. Removing the PDF, archiving the snapshot, or revoking the reader's access prevents further downloads.
 
 ## Troubleshooting
 
-**`404 Not Found`** The Beam plugin is disabled, runtime application failed, or the request is reaching another Gateway. Check the enablement result and [inspect the plugin](/plugins/manage-plugins#apply-changes-and-inspect).
-
-**`401 Unauthorized`** The request did not satisfy Gateway HTTP auth. Check the bearer credential or trusted-proxy/Access session.
-
-**`405 Method Not Allowed`** The receiver accepts only `POST`.
-
-**`413 Payload Too Large`** The serialized request exceeded 56 KiB. The official skill drops older sanitized messages until the snapshot fits.
-
-**`429 Too Many Requests`** The authenticated client exceeded the bounded request or concurrency limit. Retry after the current minute window.
-
-**`beam mirror upload blocked ... receiver returned redirect`** The configured mirror endpoint returned a redirect. Beam does not follow redirects and suppresses repeated attempts for the current service instance; set `mirror.endpoint` to the final receiver URL. A Gateway restart checks the configured endpoint once again.
+| Error                                                       | Cause and fix                                                                                                                                       |
+| ----------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `404 Not Found`                                             | Beam is disabled, failed to apply, or the request reached another Gateway. [Inspect the plugin](/plugins/manage-plugins#apply-changes-and-inspect). |
+| `401 Unauthorized`                                          | The request did not satisfy Gateway HTTP auth. Check the bearer credential or trusted-proxy/Access session.                                         |
+| `405 Method Not Allowed`                                    | The v1 receiver accepts only `POST`.                                                                                                                |
+| `413 Payload Too Large`                                     | The request exceeded 56 KiB. Drop older messages until it fits.                                                                                     |
+| `429 Too Many Requests`                                     | You hit the request or concurrency limit. Retry after the current minute.                                                                           |
+| `beam mirror upload blocked ... receiver returned redirect` | Set `mirror.endpoint` to the final receiver URL. If you fixed the receiver at the same URL, restart the Gateway.                                    |
 
 ## Related
 

@@ -4,6 +4,7 @@ import { capturePluginRegistration } from "openclaw/plugin-sdk/plugin-test-runti
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import {
   SELF_HOSTED_DEFAULT_CONTEXT_WINDOW,
+  SELF_HOSTED_DEFAULT_COST,
   SELF_HOSTED_DEFAULT_MAX_TOKENS,
 } from "openclaw/plugin-sdk/provider-setup";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
@@ -21,6 +22,7 @@ import {
   fetchLmstudioModels,
 } from "./models.fetch.js";
 import {
+  mapLmstudioWireModelsToConfig,
   normalizeLmstudioProviderConfig,
   resolveLmstudioReasoningCompat,
   type LmstudioModelWire,
@@ -51,7 +53,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-// Direct helpers retain undefined-vs-empty compat semantics hidden by discovery.
 describe("lmstudio-models", () => {
   const asFetch = (mock: unknown) => mock as typeof fetch;
   const baseUrl = "http://localhost:1234/v1";
@@ -124,6 +125,37 @@ describe("lmstudio-models", () => {
     ).toBeUndefined();
   });
 
+  it("uses the v1 total only at runtime and never infers size from model names", async () => {
+    const listed: LmstudioModelWire[] = [
+      { type: "llm", key: "qwen3-0.6b", params_string: "0.6B", format: "gguf" },
+      { type: "llm", key: "moe", params_string: "26B-A4B", format: "mlx" },
+      { type: "llm", key: "model", params_string: "671B" },
+      { type: "llm", key: "7B", display_name: "7B", params_string: null },
+      { type: "embedding", key: "embedding", params_string: "100M" },
+    ];
+    const models = await discover(catalog(listed));
+    expect(models.map(({ id, parameterCount }) => [id, parameterCount])).toEqual([
+      ["qwen3-0.6b", 600_000_000],
+      ["moe", 26_000_000_000],
+      ["model", 671_000_000_000],
+      ["7B", undefined],
+    ]);
+    for (const model of mapLmstudioWireModelsToConfig(listed)) {
+      expect(model).not.toHaveProperty("parameterCount");
+    }
+  });
+
+  it("keeps models with unusable counts available without size metadata", async () => {
+    const rows = [undefined, 1, "A4B", "8B-Q4", "0B", "2B-A4B", "7B-A0B", "99999T"].map(
+      (params_string, i) => ({ type: "llm", key: `model-8B-${i}`, params_string }),
+    );
+    const models = await discover(catalog(rows));
+    expect(models.map((model) => model.id)).toEqual(rows.map((row) => row.key));
+    for (const model of models) {
+      expect(model).not.toHaveProperty("parameterCount");
+    }
+  });
+
   it("discovers llm models and maps metadata", async () => {
     const fetchMock = catalog([
       {
@@ -159,6 +191,9 @@ describe("lmstudio-models", () => {
       })),
       { type: "embedding", key: "text-embedding-nomic-embed-text-v1.5" },
       { type: "llm", key: "   " },
+      { type: "llm", key: 5 },
+      { type: "llm", key: "invalid-name", display_name: 5 },
+      { type: "llm", key: "invalid-instances", loaded_instances: {} },
       null,
       [],
       "invalid-model",
@@ -195,7 +230,7 @@ describe("lmstudio-models", () => {
       input: ["text"],
       contextWindow: SELF_HOSTED_DEFAULT_CONTEXT_WINDOW,
       contextTokens: LMSTUDIO_DEFAULT_LOAD_CONTEXT_LENGTH,
-      maxTokens: SELF_HOSTED_DEFAULT_MAX_TOKENS,
+      maxTokens: 32_000,
     });
     for (const index of [1, 3]) {
       expect(models[index]?.compat).toEqual({ supportsUsageInStreaming: true });
@@ -218,14 +253,62 @@ describe("lmstudio-models", () => {
     }
   });
 
-  it("reports wrong-shaped model lists with owned errors", async () => {
-    for (const payload of [[], { models: {} }, { models: [null] }]) {
-      const result = await fetchModels(vi.fn(async () => Response.json(payload)));
-      expect(result).toMatchObject({
-        reachable: false,
-        error: { message: "LM Studio model list: malformed JSON response" },
-      });
-    }
+  it.each([
+    ["HTML", "<html>Sign in</html>"],
+    ["OpenAI list", JSON.stringify({ data: [] })],
+    ["array", "[]"],
+    ["non-array models", JSON.stringify({ models: {} })],
+    ["non-object rows", JSON.stringify({ models: [null, [], "model", 42] })],
+  ])("reports a reachable server with an invalid model list: %s", async (_name, body) => {
+    const result = await fetchModels(vi.fn(async () => new Response(body)));
+    expect(result).toMatchObject({
+      reachable: true,
+      status: 200,
+      invalidModelList: true,
+      models: [],
+      error: { message: "LM Studio model list: malformed JSON response" },
+    });
+  });
+
+  it("keeps connection failures unreachable", async () => {
+    const error = new TypeError("fetch failed", { cause: { code: "ECONNREFUSED" } });
+    const result = await fetchModels(vi.fn().mockRejectedValue(error));
+    expect(result).toEqual({ reachable: false, models: [], error });
+  });
+
+  it.each([
+    new TypeError("terminated"),
+    new DOMException("The operation was aborted", "AbortError"),
+    new DOMException("The operation timed out", "TimeoutError"),
+  ])("keeps body transport failures unreachable: $name", async (error) => {
+    const response = new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.error(error);
+        },
+      }),
+    );
+    const result = await fetchModels(vi.fn(async () => response));
+    expect(result).toEqual({ reachable: false, models: [], error });
+  });
+
+  it("does not publish an invalid list as a successful empty discovery", async () => {
+    const onListedModels = vi.fn();
+    await expect(
+      discover(
+        vi.fn(async () => Response.json({ data: [] })),
+        { onListedModels },
+      ),
+    ).resolves.toEqual([]);
+    expect(onListedModels).not.toHaveBeenCalled();
+  });
+
+  it("does not load a model after an invalid discovery response", async () => {
+    const fetchMock = vi.fn(async () => Response.json({ data: [] }));
+    await expect(loadModel({ fetchImpl: asFetch(fetchMock) })).rejects.toThrow(
+      "LM Studio model discovery failed: Error: LM Studio model list: malformed JSON response",
+    );
+    expect(fetchMock).toHaveBeenCalledOnce();
   });
 
   it.each([false, true])("caps discovery timeout with guarded=%s", async (guarded) => {
@@ -546,4 +629,96 @@ it("releases guarded non-ok discovery without waiting for the capture clone", as
     await request;
   }
   expect(tracked.wasCanceled()).toBe(true);
+});
+
+it.each([
+  { supportedReasoningEfforts: ["off", "on"], reasoningEffortMap: { off: "off", medium: "on" } },
+  {
+    supportedReasoningEfforts: ["none", "low", "high"],
+    reasoningEffortMap: { off: "low", medium: "none" },
+  },
+])(
+  "preserves authored reasoning maps in the configured catalog: $reasoningEffortMap",
+  async (compat) => {
+    const provider = capturePluginRegistration(plugin).providers[0];
+    assert(provider?.augmentModelCatalog, "LM Studio catalog hook is missing");
+    const config = createModelProviderConfig({
+      lmstudio: {
+        baseUrl: "http://localhost:1234/v1",
+        models: [
+          {
+            id: "saved-model",
+            name: "Saved",
+            reasoning: true,
+            input: ["text"],
+            cost: SELF_HOSTED_DEFAULT_COST,
+            maxTokens: SELF_HOSTED_DEFAULT_MAX_TOKENS,
+            contextWindow: SELF_HOSTED_DEFAULT_CONTEXT_WINDOW,
+            compat,
+          },
+        ],
+      },
+    });
+    const entries = await provider.augmentModelCatalog({ config, entries: [], env: {} });
+    assert(Array.isArray(entries), "LM Studio catalog hook returned no entries");
+    expect(entries[0]?.compat).toMatchObject(compat);
+    expect(config.models?.providers?.lmstudio?.models[0]?.compat).toEqual(compat);
+  },
+);
+
+it("prepares only the requested loaded instance with its owner's size and its own context", async () => {
+  const prepare = capturePluginRegistration(plugin).providers[0]?.prepareDynamicModel;
+  assert(prepare);
+  const rows = [
+    {
+      type: "embedding",
+      key: "embed",
+      params_string: "1B",
+      loaded_instances: [{ id: "Desk", config: { context_length: 1024 } }],
+    },
+    { type: "llm", key: "other", params_string: "70B", variants: ["alias@q4"] },
+    {
+      type: "llm",
+      key: "owner",
+      params_string: "4B",
+      capabilities: { vision: true, trained_for_tool_use: true },
+      loaded_instances: [
+        { id: "large", config: { context_length: 65536 } },
+        { id: " Desk ", config: { context_length: 8192 } },
+      ],
+    },
+  ];
+  const fetchMock = vi.fn(async () => Response.json({ models: rows }));
+  vi.stubGlobal("fetch", fetchMock);
+  const resolve = (modelId: string) =>
+    prepare({
+      provider: "lmstudio",
+      modelId,
+      providerConfig: {
+        baseUrl: "http://localhost:1234/v1",
+        headers: { Authorization: "Bearer fixture-key" },
+      },
+      modelRegistry: {
+        getAll: () => [],
+        getAvailable: () => [],
+        find: () => undefined,
+        hasConfiguredAuth: () => false,
+      },
+    });
+  await expect(resolve("Desk")).resolves.toMatchObject({
+    id: "Desk",
+    parameterCount: 4_000_000_000,
+    contextTokens: 8192,
+    input: ["text", "image"],
+    compat: { supportsTools: true },
+  });
+  await expect(resolve("desk")).resolves.toBeUndefined();
+  await expect(resolve("owner")).resolves.toMatchObject({ id: "owner", contextTokens: 65536 });
+  await expect(resolve("ALIAS@Q4")).resolves.toMatchObject({
+    id: "ALIAS@Q4",
+    parameterCount: 70_000_000_000,
+  });
+  rows.pop();
+  await expect(resolve("Desk")).resolves.toBeUndefined();
+  expect(fetchMock).toHaveBeenCalledTimes(5);
 });

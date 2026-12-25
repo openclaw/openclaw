@@ -42,7 +42,7 @@ afterEach(() => {
 const createService = createMockGatewayService;
 const startArgs = { env: {}, stdout: process.stdout };
 const gatewayCommand = { programArguments: ["openclaw", "gateway", "run"] };
-function startableService(overrides: Partial<GatewayService> = {}) {
+function startableService(overrides: Partial<GatewayService>) {
   return createService({
     readCommand: vi.fn(async () => gatewayCommand),
     isLoaded: vi.fn(async () => true),
@@ -235,7 +235,6 @@ describe("readGatewayServiceState", () => {
           errorCode: "ENOENT",
         });
         if (node) {
-          // Only the fixture HOME contains definitions; no native manager is contacted.
           const access = fs.access;
           vi.spyOn(fs, "access").mockImplementation(async (target, mode) => {
             if (!String(target).startsWith(`${home}${path.sep}`)) {
@@ -246,6 +245,7 @@ describe("readGatewayServiceState", () => {
           vi.spyOn(fs, "readdir").mockResolvedValue([]);
         }
         const lstat = fs.lstat;
+        const directory = await lstat(home);
         vi.spyOn(fs, "lstat").mockImplementation(async (target, options) => {
           const name = String(target);
           if (node && !name.startsWith(`${home}${path.sep}`)) {
@@ -254,7 +254,12 @@ describe("readGatewayServiceState", () => {
           if (condition === "unreadable" && name === unit) {
             throw Object.assign(new Error("permission denied"), { code: "EACCES" });
           }
-          // The host may run systemd; this fixture models a separate managerless namespace.
+          if (name === "/run/systemd/system") {
+            if (condition === "absent" || portUsage) {
+              throw Object.assign(new Error("missing"), { code: "ENOENT" });
+            }
+            return directory;
+          }
           if (name === "/run/systemd" || /^\/run\/user\/\d+\/systemd$/.test(name)) {
             throw Object.assign(new Error("missing"), { code: "ENOENT" });
           }
@@ -277,7 +282,11 @@ describe("readGatewayServiceState", () => {
           return;
         }
         if (condition === "absent") {
-          const run = await admitUpdateCommandRun({ opts: { restart: shouldRestart }, root: home });
+          const run = await admitUpdateCommandRun({
+            env: process.env,
+            opts: { restart: shouldRestart },
+            root: home,
+          });
           expect(run.env.HOME).toBe(home);
           expect(getUpdateRun(run.runId, { env: run.env })?.status).toBe("running");
         }

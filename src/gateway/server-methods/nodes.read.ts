@@ -18,7 +18,7 @@ import {
 import { resolveLocalNodeId } from "../../node-host/local-id.js";
 import type { NodeListNode } from "../../shared/node-list-types.js";
 import { recordRemoteNodeInfo, refreshRemoteNodeBins } from "../../skills/runtime/remote.js";
-import { readKnownNodeCatalog } from "../node-catalog-read.js";
+import { readKnownNodeCatalog, withSshNodes } from "../node-catalog-read.js";
 import { updateNodeRunnerInventory } from "../node-registry-private.js";
 import type { NodeSession } from "../node-registry.js";
 import {
@@ -36,7 +36,7 @@ function safeNodeReadProjection(
   node: NodeListNode,
   ownDeviceId: string | undefined,
 ): NodeListNode | null {
-  if (!node.paired && !node.connected) {
+  if (!node.paired && !node.connected && !node.nodeId.startsWith("ssh:")) {
     return null;
   }
   const {
@@ -46,8 +46,6 @@ function safeNodeReadProjection(
     pendingDeclaredPermissions: _pendingDeclaredPermissions,
     ...safeNode
   } = node;
-  // A read-scoped mobile client may guide its user to approve this phone, but must not expose
-  // another node's approval target or any pending capability declaration.
   return node.nodeId === ownDeviceId && pendingRequestId
     ? { ...safeNode, pendingRequestId }
     : safeNode;
@@ -71,9 +69,10 @@ async function listNodesForClient(params: {
   const { nodes: preparedNodes, connectedNodes } = await readKnownNodeCatalog(
     params.context.nodeRegistry,
   );
+  const inventory = withSshNodes(preparedNodes, params.context.getRuntimeConfig());
   const catalogNodes = params.nodeId
-    ? preparedNodes.filter((node) => node.nodeId === params.nodeId)
-    : preparedNodes;
+    ? inventory.filter((node) => node.nodeId === params.nodeId)
+    : inventory;
   const nodes = catalogNodes.map((node) =>
     node.nodeId === localNodeId ? Object.assign({}, node, { gatewayLocal: true }) : node,
   );
@@ -125,8 +124,6 @@ const handlePluginSurfaceRefresh: GatewayRequestHandler = ({ params, respond, cl
       url: currentUrl,
     })
   ) {
-    // A prior in-flight request already rotated this capability. Return its
-    // result instead of invalidating it with a second rotation.
     respond(
       true,
       {
@@ -318,9 +315,6 @@ export const nodeReadHandlers: GatewayRequestHandlers = {
         ? currentSession.pairingGeneration
         : undefined;
     if (!connId || !pairingGeneration) {
-      // A registered session without a pairing generation usually means the
-      // node's capability surface is still awaiting operator approval; name
-      // that state and the exact approve command instead of a generic retry.
       const pendingSurface = (await listNodePairing()).pending.find(
         (entry) => entry.nodeId === nodeId,
       );

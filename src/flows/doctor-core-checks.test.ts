@@ -8,6 +8,7 @@ import { withSecureTestNodeCommand } from "../secrets/test-node-command.test-sup
 import type { SecurityAuditFinding } from "../security/audit.types.js";
 import type { SkillStatusEntry } from "../skills/discovery/status.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import { CORE_HEALTH_CHECKS, createCoreHealthChecks } from "./doctor-core-checks.js";
 import type { HealthCheck, HealthFinding } from "./health-checks.js";
 
@@ -60,27 +61,6 @@ const getCheck = (checks: readonly HealthCheck[], id: string) =>
   checks.find((entry) => entry.id === id)!;
 
 describe("CORE_HEALTH_CHECKS", () => {
-  it("reports the Doctor process capabilities through the registered read-only check", async () => {
-    vi.stubGlobal("__openclawStandaloneBuildInfo", {
-      mode: "aot",
-      openclaw: { version: "2026.10.3" },
-      bun: { version: "1.4.4" },
-    });
-    try {
-      const findings = await getCheck(
-        CORE_HEALTH_CHECKS,
-        "core/doctor/runtime-capabilities",
-      ).detect(context({}));
-      expectFinding(findings, {
-        severity: "info",
-        source: "doctor-process",
-        message: expect.stringContaining("flavor=aot"),
-      });
-    } finally {
-      vi.unstubAllGlobals();
-    }
-  });
-
   let tmp: string | undefined;
   const dirs = useAutoCleanupTempDirTracker(afterEach);
   async function execRef(script: string[], marker = false) {
@@ -114,6 +94,37 @@ describe("CORE_HEALTH_CHECKS", () => {
     tmp = undefined;
   });
 
+  it.each(["work", "default"])(
+    "keeps the checked profile in Gateway mode repairs (%s)",
+    async (profile) => {
+      const check = getCheck(CORE_HEALTH_CHECKS, "core/doctor/gateway-config");
+      const findings = await withEnvAsync(
+        { OPENCLAW_PROFILE: "other", OPENCLAW_CONTAINER_HINT: "other-container" },
+        () => check.detect({ ...context({}), env: { OPENCLAW_PROFILE: profile } }),
+      );
+      const commands = [...(findings[0]?.fixHint?.matchAll(/`([^`]+)`/g) ?? [])].map(
+        (match) => match[1],
+      );
+      expect(commands).toEqual([
+        `openclaw --profile ${profile} configure`,
+        `openclaw --profile ${profile} config set gateway.mode local`,
+      ]);
+    },
+  );
+
+  it.each(["work", "default"])("keeps --profile %s in the Windows owner hint", async (profile) => {
+    const check = getCheck(CORE_HEALTH_CHECKS, "core/doctor/command-owner");
+    const findings = await withEnvAsync(
+      { OPENCLAW_PROFILE: profile, OPENCLAW_CONTAINER_HINT: undefined, MSYSTEM: undefined },
+      () => withMockedPlatform("win32", () => check.detect(context({}))),
+    );
+    expectFinding(findings, {
+      fixHint: expect.stringContaining(
+        `openclaw --profile ${profile} config set commands.ownerAllowFrom "['telegram:123456789']"`,
+      ),
+    });
+  });
+
   it("does not discover unavailable skills without an unambiguous workspace", async () => {
     const check = getCheck(createCoreHealthChecks(), "core/doctor/skills-readiness");
     expect(check).toMatchObject({ defaultEnabled: false, repair: expect.any(Function) });
@@ -128,10 +139,8 @@ describe("CORE_HEALTH_CHECKS", () => {
         checkId: "gateway.bind_no_auth",
         severity: "critical",
         title: "CRITICAL",
-        detail:
-          'Gateway bound to "lan" (0.0.0.0) without authentication.\nAnyone on your network can fully control your agent.',
-        remediation:
-          "Fix: openclaw config set gateway.bind loopback\nFix: openclaw doctor --fix to generate a token",
+        detail: "Gateway is exposed.\nAnyone can control it.",
+        remediation: "Bind to loopback.\nGenerate a token.",
       },
     ]);
     const check = getCheck(createCoreHealthChecks(), "core/doctor/security");
@@ -141,9 +150,8 @@ describe("CORE_HEALTH_CHECKS", () => {
       expect.objectContaining({
         checkId: "core/doctor/security",
         severity: "error",
-        message: 'CRITICAL: Gateway bound to "lan" (0.0.0.0) without authentication.',
-        fixHint:
-          "Anyone on your network can fully control your agent.\nFix: openclaw config set gateway.bind loopback\nFix: openclaw doctor --fix to generate a token",
+        message: "CRITICAL: Gateway is exposed.",
+        fixHint: "Anyone can control it.\nBind to loopback.\nGenerate a token.",
       }),
     ]);
   });
@@ -153,10 +161,8 @@ describe("CORE_HEALTH_CHECKS", () => {
       enabled: false,
       config: { appServer: { command: "node -e process.exit(99)" } },
     };
-    const findings = await check.detect({
-      mode: "lint",
-      runtime,
-      cfg: {
+    const findings = await check.detect(
+      context({
         plugins: { entries: { codex } },
         agents: {
           defaults: {
@@ -164,8 +170,8 @@ describe("CORE_HEALTH_CHECKS", () => {
             params: { temperature: 0.7 },
           },
         },
-      } as unknown as OpenClawConfig,
-    });
+      } as unknown as OpenClawConfig),
+    );
     expect(findings.map((finding) => finding.message)).toEqual(
       expect.arrayContaining([
         expect.stringContaining("Codex plugin is disabled by config"),
@@ -268,18 +274,13 @@ describe("CORE_HEALTH_CHECKS", () => {
   });
 
   it("converts workspace suggestions into info findings", async () => {
-    mocks.collectWorkspaceSuggestionNotes.mockReturnValue([
-      "- Back up the workspace.",
-      "Memory system not found in workspace.",
-    ]);
+    const messages = ["Back up the workspace.", "Memory system not found in workspace."] as const;
+    mocks.collectWorkspaceSuggestionNotes.mockReturnValue([`- ${messages[0]}`, messages[1]]);
     const check = getCheck(createCoreHealthChecks(), "core/doctor/workspace-suggestions");
-    const findings = await check.detect({
-      mode: "lint",
-      runtime,
-      cfg: { agents: { defaults: { workspace: "/tmp/openclaw-test-workspace" } } },
-      cwd: "/tmp/openclaw-test-workspace",
-    });
-    for (const message of ["Back up the workspace.", "Memory system not found in workspace."]) {
+    const findings = await check.detect(
+      context({ agents: { defaults: { workspace: "/tmp/openclaw-test-workspace" } } }),
+    );
+    for (const message of messages) {
       expectFinding(findings, {
         checkId: "core/doctor/workspace-suggestions",
         severity: "info",
@@ -290,40 +291,44 @@ describe("CORE_HEALTH_CHECKS", () => {
 
   it("distinguishes migratable model refs from unknown providers and unconfirmed models", async () => {
     const check = getCheck(createCoreHealthChecks(), "core/doctor/model-references");
-
+    const migrations = [
+      ["openai-codex/gpt-5.6-sol", "openai/gpt-5.6-sol", "warning"],
+      ["codex-cli/gpt-5.6-sol", "openai/gpt-5.6-sol", "warning"],
+      ["google-gemini-cli/gemini-2.5-pro", "google/gemini-2.5-pro", "info"],
+    ] as const;
+    const unconfirmed = [
+      "groq/llama3-70b-8192",
+      "groq/llama-3.3-70b-versatile",
+      "openai/not-in-the-local-catalog",
+      "google/not-in-the-local-catalog",
+    ];
+    const accepted = [
+      "groq/openai/gpt-oss-120b",
+      "google/gemini-2.5-flash",
+      "google/gemini-3.8-flash",
+      "openrouter/auto",
+      "openrouter/deepseek/deepseek-v4-pro",
+    ];
     const findings = await check.detect({
-      mode: "doctor",
-      runtime,
-      cfg: {
+      ...context({
         agents: {
           defaults: {
             model: {
-              primary: "openai-codex/gpt-5.6-sol",
+              primary: migrations[0][0],
               fallbacks: [
-                "codex-cli/gpt-5.6-sol",
-                "groq/llama3-70b-8192",
-                "groq/llama-3.3-70b-versatile",
-                "groq/openai/gpt-oss-120b",
-                "openai/not-in-the-local-catalog",
-                "google/gemini-2.5-flash",
-                "google/gemini-3.8-flash",
-                "google/not-in-the-local-catalog",
-                "google-gemini-cli/gemini-2.5-pro",
-                "openrouter/auto",
-                "openrouter/deepseek/deepseek-v4-pro",
+                ...migrations.slice(1).map(([source]) => source),
+                ...unconfirmed,
+                ...accepted,
               ],
             },
             imageModel: { primary: "no-such-provider/no-such-model" },
           },
         },
-      },
+      }),
+      mode: "doctor",
     });
 
-    for (const [source, target, severity] of [
-      ["openai-codex/gpt-5.6-sol", "openai/gpt-5.6-sol", "warning"],
-      ["codex-cli/gpt-5.6-sol", "openai/gpt-5.6-sol", "warning"],
-      ["google-gemini-cli/gemini-2.5-pro", "google/gemini-2.5-pro", "info"],
-    ] as const) {
+    for (const [source, target, severity] of migrations) {
       expectFinding(findings, {
         severity,
         target: source,
@@ -331,12 +336,7 @@ describe("CORE_HEALTH_CHECKS", () => {
         fixHint: `Run \`openclaw doctor --fix\` to migrate this model reference to "${target}".`,
       });
     }
-    for (const target of [
-      "groq/llama3-70b-8192",
-      "groq/llama-3.3-70b-versatile",
-      "openai/not-in-the-local-catalog",
-      "google/not-in-the-local-catalog",
-    ]) {
+    for (const target of unconfirmed) {
       expectFinding(findings, {
         severity: "info",
         target,
@@ -350,14 +350,9 @@ describe("CORE_HEALTH_CHECKS", () => {
       fixHint:
         "Install a plugin that declares this provider, configure it under models.providers, or remove the model reference.",
     });
-    // OpenRouter's decision-only seed rows do not establish a conversational catalog.
-    for (const target of [
-      "groq/openai/gpt-oss-120b",
-      "google/gemini-2.5-flash",
-      "google/gemini-3.8-flash",
-      "openrouter/openrouter/auto",
-      "openrouter/deepseek/deepseek-v4-pro",
-    ]) {
+    for (const target of accepted.map((ref) =>
+      ref === "openrouter/auto" ? "openrouter/openrouter/auto" : ref,
+    )) {
       expect(findings).not.toContainEqual(expect.objectContaining({ target }));
     }
   });

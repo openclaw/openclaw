@@ -31,17 +31,25 @@ export function pluginList(
   plugins: v2.PluginSummary[],
   marketplace: { name?: string; path?: string | null } = {},
 ): v2.PluginListResponse {
+  const { name = CODEX_PLUGINS_MARKETPLACE_NAME, path = "/marketplaces/openai-curated" } =
+    marketplace;
   return {
-    marketplaces: [
-      {
-        name: marketplace.name ?? CODEX_PLUGINS_MARKETPLACE_NAME,
-        path: marketplace.path === undefined ? "/marketplaces/openai-curated" : marketplace.path,
-        interface: null,
-        plugins,
-      },
-    ],
+    marketplaces: [{ name, path, interface: null, plugins }],
     marketplaceLoadErrors: [],
     featuredPluginIds: [],
+  };
+}
+
+export function pluginSearch(
+  plugins: v2.PluginSummary[],
+  marketplace: { name?: string; path?: string | null } = {},
+  nextCursor: string | null = null,
+): v2.PluginSearchResponse {
+  const { name = CODEX_PLUGINS_MARKETPLACE_NAME, path = "/marketplaces/openai-curated" } =
+    marketplace;
+  return {
+    data: plugins.map((plugin) => ({ plugin, marketplaceName: name, marketplacePath: path })),
+    nextCursor,
   };
 }
 
@@ -80,8 +88,6 @@ export function pluginDetail(
           ? "/marketplaces/openai-curated"
           : marketplace.marketplacePath,
       summary: pluginSummary(pluginName, { installed: true, enabled: true }),
-      description: null,
-      skills: [],
       apps,
       mcpServers: marketplace.mcpServers ?? [],
     },
@@ -102,14 +108,6 @@ export function appInfo(id: string, accessible: boolean, enabled = true): v2.App
   return {
     id,
     name: id,
-    description: null,
-    logoUrl: null,
-    logoUrlDark: null,
-    distributionChannel: null,
-    branding: null,
-    appMetadata: null,
-    labels: null,
-    installUrl: null,
     isAccessible: accessible,
     isEnabled: enabled,
     pluginDisplayNames: [],

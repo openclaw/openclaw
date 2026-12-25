@@ -1,4 +1,3 @@
-/** Installs native Node resolution aliases so plugins can import the OpenClaw SDK in dev and tests. */
 import fs from "node:fs";
 import Module from "node:module";
 import path from "node:path";
@@ -27,7 +26,6 @@ type ModuleWithResolver = typeof Module & {
   _resolveFilename?: ResolveFilename;
 };
 
-/** Resolver install options for CJS `_resolveFilename` and modern ESM loader hooks. */
 type InstallOpenClawPluginSdkNativeResolverOptions = {
   pluginModulePath?: string;
   allowedParentRoots?: readonly string[];
@@ -48,9 +46,6 @@ const INTERNAL_CORE_PACKAGE_ALIASES = [
     ).map((entry) => [entry.subpath, entry.srcFile] as const),
   },
   {
-    // Mirrors packages/ai/package.json exports; dist file names do not follow
-    // the src layout (dist/diagnostics.mjs <- src/utils/diagnostics.ts), so the
-    // generic export-map derivation cannot be used here.
     packageName: "@openclaw/ai",
     packageDir: "ai",
     subpaths: [
@@ -70,6 +65,7 @@ const INTERNAL_CORE_PACKAGE_ALIASES = [
         path.join("internal", "openai-responses-payload-policy.ts"),
       ],
       ["internal/retry-after", path.join("internal", "retry-after.ts")],
+      ["internal/env-api-keys", path.join("internal", "env-api-keys.ts")],
       ["internal/runtime", path.join("internal", "runtime.ts")],
       ["internal/shared", path.join("internal", "shared.ts")],
       ["internal/tool-schema", path.join("internal", "tool-schema.ts")],
@@ -142,8 +138,6 @@ function isNativeHostPackage(packageRoot: string): boolean {
   const facts = getPluginSdkHostFacts(getPluginCache().sdk, packageRoot);
   if (facts.nativePackage === undefined) {
     try {
-      // This native host probe historically follows package.json symlinks.
-      // Keep that read contract distinct from checked SDK manifest reads.
       const parsed: unknown = JSON.parse(
         fs.readFileSync(path.join(packageRoot, "package.json"), "utf8"),
       );
@@ -243,6 +237,29 @@ function resolveAliasTargetForParentUrl(
   }
 }
 
+function resolveHostSdkTargetForParentUrl(
+  request: string,
+  parentUrl: string | undefined,
+  filename: string,
+): string | undefined {
+  if (!parentUrl?.startsWith("file:")) {
+    return undefined;
+  }
+  const sdkRoot = path.dirname(filename);
+  if (path.dirname(fileURLToPath(parentUrl)) !== path.dirname(sdkRoot)) {
+    return undefined;
+  }
+  for (const aliases of getPluginCache().sdk.contexts.values()) {
+    if (aliases.sdkRoots.includes(sdkRoot)) {
+      const target = aliases.resolveAlias(request);
+      if (target && path.normalize(target) === filename) {
+        return target;
+      }
+    }
+  }
+  return undefined;
+}
+
 export function resolvePluginNativeAliasForParent(
   request: string,
   parentFilename: string | undefined,
@@ -280,8 +297,6 @@ export function resolvePluginNativeAliasForParent(
       if (!parent.roots.has(root)) {
         continue;
       }
-      // Eager registration used the first SDK demand, not installation order,
-      // to break ties between overlapping roots. Preserve that order lazily.
       provider.order ??= native.nextSdkProviderOrder++;
       const target = provider.resolveAlias(
         request.endsWith(".js") ? request.slice(0, -3) : request,
@@ -362,7 +377,6 @@ function installResolver(): void {
     });
   }
   const previousResolveFilename = moduleWithResolver[nodeResolveFilenameProperty];
-  // Packaged runtimes without aliases must retain the runtime's native resolution path.
   if (!previousResolveFilename) {
     installed = Boolean(bun);
     return;
@@ -375,24 +389,41 @@ function installResolver(): void {
       resolve(specifier, context, nextResolve) {
         const aliasTarget = resolveAliasTargetForParentUrl(specifier, context.parentURL);
         const resolved = aliasTarget
-          ? { shortCircuit: true, url: pathToFileURL(aliasTarget).href }
+          ? nextResolve(
+              context.conditions.includes("require")
+                ? aliasTarget
+                : pathToFileURL(aliasTarget).href,
+              context,
+            )
           : nextResolve(specifier, context);
         if (context.conditions.includes("import") && resolved.url.startsWith("file:")) {
           const filename = fileURLToPath(resolved.url);
-          const sdkTarget = isPluginSdkAliasSpecifier(specifier)
+          const sdkRoot = path.dirname(filename);
+          const sdkRequest = getPluginCache().sdk.roots.has(sdkRoot)
+            ? `openclaw/plugin-sdk/${path.basename(filename, path.extname(filename))}`
+            : undefined;
+          const pluginSdkTarget = isPluginSdkAliasSpecifier(specifier)
             ? aliasTarget
-            : Array.from(getPluginCache().sdk.contexts.values()).some(({ sdkRoots }) =>
-                  sdkRoots.includes(path.dirname(filename)),
-                )
-              ? resolveAliasTargetForParentUrl(
-                  `openclaw/plugin-sdk/${path.basename(filename, path.extname(filename))}`,
-                  context.parentURL,
-                )
+            : sdkRequest
+              ? resolveAliasTargetForParentUrl(sdkRequest, context.parentURL)
               : undefined;
-          // Built plugins use relative SDK URLs. Match the authorized host alias before
-          // evaluation so later synchronous loads never inherit an uninstantiated job.
+          const hostSdkTarget =
+            !pluginSdkTarget && sdkRequest
+              ? resolveHostSdkTargetForParentUrl(sdkRequest, context.parentURL, filename)
+              : undefined;
+          const sdkTarget = pluginSdkTarget ?? hostSdkTarget;
           if (sdkTarget && pathToFileURL(sdkTarget).href === resolved.url) {
-            Module.createRequire(import.meta.url)(sdkTarget);
+            try {
+              Module.createRequire(import.meta.url)(sdkTarget);
+            } catch (error) {
+              const code = isRecord(error) ? error.code : undefined;
+              if (
+                code !== "ERR_REQUIRE_ESM_RACE_CONDITION" &&
+                !(hostSdkTarget && code === "ERR_REQUIRE_ASYNC_MODULE")
+              ) {
+                throw error;
+              }
+            }
           }
         }
         return resolved;

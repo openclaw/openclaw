@@ -1,14 +1,9 @@
 import fs, { type Dirent } from "node:fs";
 import path from "node:path";
 
-// Listed in package.json for the packaging/generator source closure; published installs skip that source-only generation path.
-
 export type DirectoryWalkOptions = {
-  /** Maximum entry depth; immediate children have depth 1. Default: 64. */
   maxDepth?: number;
-  /** Maximum number of entries, including directories and symlinks. Default: 100,000. */
   maxEntries?: number;
-  /** Keep the directory entry but omit its descendants from this inventory. */
   skipDirectory?: (entry: DirectoryWalkEntry) => boolean;
 };
 
@@ -29,7 +24,11 @@ export class DirectoryWalkLimitError extends Error {
   }
 }
 
-function createWalk(root: string, options: DirectoryWalkOptions) {
+function createWalk(
+  root: string,
+  options: DirectoryWalkOptions,
+  visit: (entry: DirectoryWalkEntry) => void,
+) {
   const maxDepth = options.maxDepth ?? 64;
   const maxEntries = options.maxEntries ?? 100_000;
   for (const [name, value] of Object.entries({ maxDepth, maxEntries })) {
@@ -37,21 +36,21 @@ function createWalk(root: string, options: DirectoryWalkOptions) {
       throw new RangeError(name + " must be a nonnegative safe integer");
     }
   }
-  const entries: DirectoryWalkEntry[] = [];
+  let visited = 0;
   const pending = [{ relativePath: "", depth: 1 }];
   return {
-    entries,
     pending,
     add(dirent: Dirent, parent: { relativePath: string; depth: number }) {
       if (parent.depth > maxDepth) {
         throw new DirectoryWalkLimitError(root, "maxDepth", maxDepth);
       }
-      if (entries.length >= maxEntries) {
+      if (visited >= maxEntries) {
         throw new DirectoryWalkLimitError(root, "maxEntries", maxEntries);
       }
+      visited += 1;
       const relativePath = path.join(parent.relativePath, dirent.name);
       const entry = { relativePath, dirent };
-      entries.push(entry);
+      visit(entry);
       if (dirent.isDirectory() && !options.skipDirectory?.(entry)) {
         pending.push({ relativePath, depth: parent.depth + 1 });
       }
@@ -63,19 +62,12 @@ function compareEntries(a: DirectoryWalkEntry, b: DirectoryWalkEntry): number {
   return a.relativePath < b.relativePath ? -1 : a.relativePath > b.relativePath ? 1 : 0;
 }
 
-/**
- * List all descendants in relative-path lexical order, without following symlinks.
- * Symlinks are entries, not directories; a symlink root is rejected. Missing roots
- * throw ENOENT. Limits throw rather than return an incomplete inventory. opendir
- * supplies Dirents (the withFileTypes contract) incrementally, so a single wide
- * directory cannot allocate an unbounded readdir result before the entry limit.
- * This is an inventory, not an authorization boundary against concurrent renames.
- */
-export async function listDirectoryTreeStrict(
+export async function visitDirectoryTreeStrict(
   root: string,
+  visit: (entry: DirectoryWalkEntry) => void,
   options: DirectoryWalkOptions = {},
-): Promise<DirectoryWalkEntry[]> {
-  const walk = createWalk(root, options);
+): Promise<void> {
+  const walk = createWalk(root, options, visit);
   if ((await fs.promises.lstat(path.resolve(root))).isSymbolicLink()) {
     throw Object.assign(new Error("Directory scan root must not be a symlink: " + root), {
       code: "ERR_DIRECTORY_WALK_ROOT_SYMLINK",
@@ -87,15 +79,23 @@ export async function listDirectoryTreeStrict(
       walk.add(entry, parent);
     }
   }
-  return walk.entries.toSorted(compareEntries);
 }
 
-/** Synchronous counterpart of listDirectoryTreeStrict, for bootstrap and script callers. */
-export function listDirectoryTreeStrictSync(
+export async function listDirectoryTreeStrict(
   root: string,
   options: DirectoryWalkOptions = {},
-): DirectoryWalkEntry[] {
-  const walk = createWalk(root, options);
+): Promise<DirectoryWalkEntry[]> {
+  const entries: DirectoryWalkEntry[] = [];
+  await visitDirectoryTreeStrict(root, (entry) => entries.push(entry), options);
+  return entries.toSorted(compareEntries);
+}
+
+export function visitDirectoryTreeStrictSync(
+  root: string,
+  visit: (entry: DirectoryWalkEntry) => void,
+  options: DirectoryWalkOptions = {},
+): void {
+  const walk = createWalk(root, options, visit);
   if (fs.lstatSync(path.resolve(root)).isSymbolicLink()) {
     throw Object.assign(new Error("Directory scan root must not be a symlink: " + root), {
       code: "ERR_DIRECTORY_WALK_ROOT_SYMLINK",
@@ -111,5 +111,13 @@ export function listDirectoryTreeStrictSync(
       directory.closeSync();
     }
   }
-  return walk.entries.toSorted(compareEntries);
+}
+
+export function listDirectoryTreeStrictSync(
+  root: string,
+  options: DirectoryWalkOptions = {},
+): DirectoryWalkEntry[] {
+  const entries: DirectoryWalkEntry[] = [];
+  visitDirectoryTreeStrictSync(root, (entry) => entries.push(entry), options);
+  return entries.toSorted(compareEntries);
 }

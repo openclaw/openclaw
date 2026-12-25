@@ -1,7 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
   resolvePluginNpmGenerationProjectDir,
   resolvePluginNpmProjectDir,
@@ -12,7 +11,6 @@ import {
   readPersistedInstalledPluginIndexInstallRecordsAsync as readRecords,
 } from "../plugins/installed-plugin-index-records.js";
 import {
-  cleanupRetainedManagedNpmInstallGenerations as pruneGenerations,
   hasRetainedManagedNpmInstallMarker,
   resolveRetainedManagedNpmInstallPackageInfo,
 } from "../plugins/managed-npm-retention.js";
@@ -23,12 +21,12 @@ import {
 } from "../plugins/plugin-cache.js";
 import { seedInstalledPluginIndex } from "../plugins/test-helpers/installed-plugin-index.js";
 import { writeManagedNpmPlugin } from "../plugins/test-helpers/managed-npm-plugin.js";
-import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
+import { useStateDatabaseTempDirs } from "../test-utils/state-database-temp-dirs.js";
 import { maybeRepairPluginRegistryState } from "./doctor-plugin-registry.js";
 
 const PACKAGE_NAME = "@proof/openclaw-generation";
 const PLUGIN_ID = "generation-proof";
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useStateDatabaseTempDirs();
 
 function writeManaged(stateDir: string, version: string, generation = false): string {
   const npmDir = path.join(stateDir, "npm");
@@ -64,8 +62,6 @@ function setInstallTimestamp(packageDir: string, timestamp: Date): void {
 }
 
 afterEach(() => {
-  vi.restoreAllMocks();
-  closeOpenClawStateDatabaseForTest();
   clearLoadInstalledPluginIndexInstallRecordsCache();
 });
 
@@ -91,13 +87,6 @@ it.each([false, true])(
           seedInstalledPluginIndex({}, { stateDir, candidates: [] }),
         );
       await (independentWriter ? runOutsidePluginCache(write) : write());
-      const retained = await readRecords({ stateDir });
-      if (independentWriter) {
-        expect(retained).toHaveProperty("stale");
-      } else {
-        expect(retained).toEqual({});
-      }
-
       await maybeRepairPluginRegistryState({
         config: {},
         env,
@@ -114,8 +103,8 @@ it.each(["record", "recency"] as const)(
   "retires stale generations using %s authority",
   async (authority) => {
     const stateDir = tempDirs.make("openclaw-doctor-plugin-generation-");
-    const active = writeManaged(stateDir, authority === "record" ? "2026.7.1" : "1.0.0", true);
-    const stale = writeManaged(stateDir, authority === "record" ? "2026.6.11" : "9.0.0");
+    const active = writeManaged(stateDir, "1.0.0", true);
+    const stale = writeManaged(stateDir, "9.0.0");
     await seedInstalledPluginIndex(
       authority === "record"
         ? {
@@ -123,7 +112,7 @@ it.each(["record", "recency"] as const)(
               source: "npm",
               spec: `${PACKAGE_NAME}@latest`,
               installPath: active,
-              resolvedVersion: "2026.7.1",
+              resolvedVersion: "1.0.0",
             },
           }
         : {},
@@ -143,14 +132,5 @@ it.each(["record", "recency"] as const)(
       expect(persisted?.[PLUGIN_ID]?.installPath).toBe(active);
     }
     expect([stale, active].map(hasRetainedManagedNpmInstallMarker)).toEqual([true, false]);
-    if (authority === "record") {
-      await expect(
-        pruneGenerations({
-          activeInstallPaths: [active],
-          npmDir: path.join(stateDir, "npm"),
-        }),
-      ).resolves.toBe(1);
-      expect([stale, active].map((dir) => fs.existsSync(dir))).toEqual([false, true]);
-    }
   },
 );

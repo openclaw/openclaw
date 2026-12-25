@@ -1,21 +1,25 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { clearRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { requireNodeSqlite } from "../infra/node-sqlite.js";
 import { readSqliteDatabaseIntegrityVerification } from "../infra/sqlite-database-admission.js";
 import { readStableSqliteFileGeneration } from "../infra/sqlite-file-generation.js";
+import { assertSqliteDatabaseHeader } from "../infra/sqlite-integrity.js";
 import { readSqliteNumberPragma } from "../infra/sqlite-pragma.test-support.js";
 import { recordOpenClawAgentDatabaseOpenFailure } from "./openclaw-agent-db-lifecycle.js";
 import {
   clearOpenClawAgentDatabaseOpenFailure,
   closeOpenClawAgentDatabasesForTest,
+  closeOpenClawAgentDatabasesAsync,
   openOpenClawAgentDatabase,
 } from "./openclaw-agent-db.js";
 import {
   clearOpenClawDatabaseQuarantine,
   readOpenClawDatabaseQuarantineFailure,
+  recordOpenClawDatabaseQuarantine,
 } from "./openclaw-quarantine-store.js";
 import {
   readPersistedQuarantineRow,
@@ -24,12 +28,17 @@ import {
 import { recordOpenClawStateDatabaseOpenFailure } from "./openclaw-state-db-cache.js";
 import {
   closeOpenClawStateDatabaseForTest,
+  closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
   repairOpenClawStateDatabaseSchema,
 } from "./openclaw-state-db.js";
 
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) => {
-  afterEach(() => {
+  afterEach(async () => {
+    await closeOpenClawAgentDatabasesAsync();
+    await closeOpenClawStateDatabaseAsync();
+    clearRuntimeConfigSnapshot();
+    vi.unstubAllEnvs();
     using teardown = new DisposableStack();
     teardown.defer(cleanup);
     teardown.defer(closeOpenClawStateDatabaseForTest);
@@ -85,6 +94,39 @@ it("revalidates a latched integrity failure after external repair", () => {
   expect(f.agent().db.isOpen).toBe(true);
 });
 
+it("retains a recorded corruption verdict across writes until verified Doctor recovery", () => {
+  const database = f.agent();
+  expect(
+    readOpenClawDatabaseQuarantineFailure("agent", database.path, { env: f.env }),
+  ).toBeUndefined();
+  recordOpenClawDatabaseQuarantine(database.path, "corrupt index", {
+    env: f.env,
+    assertCurrent() {},
+  });
+  database.db.exec("CREATE TABLE later_write (id INTEGER PRIMARY KEY) STRICT");
+  expect(
+    readOpenClawDatabaseQuarantineFailure("agent", database.path, { env: f.env }),
+  ).toMatchObject(damage);
+  closeOpenClawAgentDatabasesForTest();
+  expect(f.agent).toThrow(damage);
+  expect(clearOpenClawAgentDatabaseOpenFailure(database.path, { env: f.env })).toBe(true);
+  expect(f.agent().db.isOpen).toBe(true);
+});
+
+it("rejects an impossible freelist header without a full database scan", () => {
+  const database = openDatabase(f.databasePath);
+  database.exec("CREATE TABLE probe(id INTEGER PRIMARY KEY)");
+  assertSqliteDatabaseHeader(database, f.databasePath);
+  database.close();
+  const bytes = fs.readFileSync(f.databasePath);
+  bytes.writeUInt32BE(0xffff_ffff, 36);
+  fs.writeFileSync(f.databasePath, bytes);
+  using damaged = openDatabase(f.databasePath, true);
+  expect(() => assertSqliteDatabaseHeader(damaged, f.databasePath)).toThrow(
+    /header is inconsistent|malformed/iu,
+  );
+});
+
 it("reports an uncleared quarantine row instead of claiming repair success", () => {
   const agentPath = f.agent().path;
   f.state();
@@ -98,7 +140,6 @@ it("reports an uncleared quarantine row instead of claiming repair success", () 
   expect(before).toMatchObject({ kind: "agent", reason: "corrupt index" });
   {
     using quarantine = openDatabase(f.storePath);
-    // chmod cannot refuse writes from root; fail the real SQLite writes instead.
     quarantine.exec(`
         CREATE TRIGGER refuse_quarantine_clear BEFORE DELETE ON quarantined_databases
         BEGIN SELECT RAISE(ABORT, 'quarantine store is read-only'); END;

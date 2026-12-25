@@ -4,11 +4,7 @@ import path from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import type { CliDeps } from "../cli/deps.types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isCronJobActive } from "../cron/active-jobs.js";
@@ -18,7 +14,7 @@ import { captureCronSchedulerWakeForTest } from "../cron/service/scheduler-actor
 import * as cronServiceState from "../cron/service/state.js";
 import * as cronRunFinalization from "../cron/service/timer-outcome-finalization.js";
 import {
-  loadCronJobsStoreWithConfigJobs as loadJobs,
+  loadCronJobsStoreWithConfigJobsByKey,
   resolveCronJobsStorePathFromConfigAsync,
 } from "../cron/store.js";
 import {
@@ -61,6 +57,7 @@ vi.mock("./cron-stream-watchers.js", async (importOriginal) => ({
   }),
 }));
 
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { buildGatewayCronService } from "./server-cron.js";
 import { sessionHasAutomation } from "./session-automation-index.js";
@@ -73,6 +70,12 @@ type StartedGatewayCron = ReturnType<typeof buildGatewayCronService> & {
   cleanupError?: Error;
 };
 const fixtures: StartedGatewayCron[] = [];
+
+function loadJobs({ cron }: StartedGatewayCron) {
+  return loadCronJobsStoreWithConfigJobsByKey(
+    expectDefined(cron.getStoreKey?.(), "prepared cron store key"),
+  );
+}
 
 async function startGatewayCron(
   label: string,
@@ -192,7 +195,7 @@ describe("gateway cron stop-and-drain automation ownership", () => {
       startGatewayCron("timer-scope"),
     );
     const cronState = expectDefined(ownedState, "constructed cron state");
-    const entered = createDeferred();
+    const entered = createTestCheckpoint();
     const release = createDeferred();
     const sibling = vi.fn();
     await original.cron.add({
@@ -215,19 +218,12 @@ describe("gateway cron stop-and-drain automation ownership", () => {
     const tick = wake(cronState);
     let drain: Promise<void> | undefined;
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(
-          entered.promise,
-          Promise.resolve(tick),
-          "Worker maintenance gate",
-        ),
-        signal,
-      );
+      await entered.waitBefore(Promise.resolve(tick), "Worker maintenance gate", signal);
       const observed = observe(expectDefined(original.cron.stopAndDrain?.(), "cron drain"));
       drain = observed.settled;
       original.scheduler.schedule({ id: "cron-drain-sibling", delayMs: 0, run: sibling });
       await withinTest(Promise.resolve(original.clock.advanceBy(0)), signal);
-      await loadJobs(original.storePath);
+      await loadJobs(original);
       expect(sibling).toHaveBeenCalledOnce();
       expect(original.scheduler.signal.aborted).toBe(false);
       expect(observed.outcome).toBeUndefined();
@@ -245,7 +241,7 @@ describe("gateway cron stop-and-drain automation ownership", () => {
   });
 
   it("waits for durable manual-run finalization even when exit-watcher cleanup fails", async () => {
-    const finalizationEntered = createDeferred();
+    const finalizationEntered = createTestCheckpoint();
     const releaseFinalization = createDeferred();
     const stopError = new Error("exit watcher drain failed");
     let jobId: string | undefined;
@@ -266,20 +262,14 @@ describe("gateway cron stop-and-drain automation ownership", () => {
       const job = await addCommand(original, "finalization drain", false);
       jobId = job.id;
       run = original.cron.run(job.id, "force");
-      await awaitGateBeforeSettlement(
-        finalizationEntered.promise,
-        run,
-        "Cron run settled before entering finalization",
-      );
+      await finalizationEntered.waitBefore(run, "Cron run settled before entering finalization");
       expect(await waitForActiveCronTaskRuns(0)).toEqual({ drained: true, active: 0 });
       expect(isCronJobActive(job.id)).toBe(true);
       cancelAllMock.mockRejectedValueOnce(stopError);
       original.cleanupError = stopError;
       const observed = observe(expectDefined(original.cron.stopAndDrain?.(), "cron drain"));
       drain = observed.settled;
-      const pending = (await loadJobs(original.storePath)).store.jobs.find(
-        (entry) => entry.id === job.id,
-      );
+      const pending = (await loadJobs(original)).store.jobs.find((entry) => entry.id === job.id);
       expect(pending?.state.runningAtMs).toEqual(expect.any(Number));
       expect(pending?.state.lastRunStatus).toBeUndefined();
       expect(observed.outcome).toBeUndefined();
@@ -288,9 +278,7 @@ describe("gateway cron stop-and-drain automation ownership", () => {
       await expect(run).resolves.toMatchObject({ ok: true, ran: true });
       await drain;
       expect(observed.outcome).toEqual({ ok: false, error: stopError });
-      const completed = (await loadJobs(original.storePath)).store.jobs.find(
-        (entry) => entry.id === job.id,
-      );
+      const completed = (await loadJobs(original)).store.jobs.find((entry) => entry.id === job.id);
       expect(completed).toMatchObject({ enabled: false, state: { lastRunStatus: "ok" } });
       expect(completed?.state.runningAtMs).toBeUndefined();
       expect(isCronJobActive(job.id)).toBe(false);
@@ -411,7 +399,6 @@ describe("gateway cron stop-and-drain automation ownership", () => {
     try {
       original.cron.stop();
       exitWatcherDrain.reject(error);
-      // cron.stop has no returned promise; its owner must observe rejection itself.
       await nextTurn();
       expect(sessionHasAutomation("agent:main:main", original.cfg)).toBe(false);
       await expect(original.cron.stopAndDrain?.()).rejects.toBe(error);

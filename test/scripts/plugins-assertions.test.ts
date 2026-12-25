@@ -30,6 +30,8 @@ import { closeHttpServer, listenLoopback } from "../helpers/gateway-integration-
 import { awaitGateBeforeSettlement, withinTest } from "../helpers/promise.js";
 import { runNodeScript } from "../helpers/run-node-script.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { writeJsonFile as writeJson } from "../helpers/temp-repo.js";
+import { isProcessPresent } from "./run-process.test-support.js";
 
 const npmArtifact = {
   artifactKind: "npm-pack",
@@ -55,10 +57,6 @@ function shellQuote(value: string): string {
   return `'${value.replace(/'/gu, `'\\''`)}'`;
 }
 
-function writeJson(filePath: string, value: unknown) {
-  mkdirSync(path.dirname(filePath), { recursive: true });
-  writeFileSync(filePath, `${JSON.stringify(value, null, 2)}\n`, "utf8");
-}
 function runAssertion(command: string, env: NodeJS.ProcessEnv) {
   return spawnSync(process.execPath, [ASSERTIONS_SCRIPT, command], {
     encoding: "utf8",
@@ -128,15 +126,6 @@ function writeFixtureServerShims(
   chmodSync(path.join(binDir, "node"), 0o755);
   chmodSync(path.join(binDir, "sleep"), 0o755);
   writeFileSync(pidPath, "");
-}
-
-function isProcessAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 function runPluginsSweepShell(script: string, env: NodeJS.ProcessEnv = {}) {
@@ -442,7 +431,6 @@ done
     expect(result.status, result.stderr).toBe(0);
     for (const index of [0, 1]) {
       const version = JSON.parse(readFileSync(path.join(root, `version-${index}.json`), "utf8"));
-      // npm versions differ in scalar/array output; each command emits one complete JSON value.
       expect(Array.isArray(version) ? version : [version]).toEqual(["1.0.0"]);
     }
   });
@@ -484,8 +472,7 @@ done
     expect(result.status, result.stderr || result.stdout).toBe(0);
     const pid = Number(readFileSync(pidPath, "utf8"));
     expect(Number.isInteger(pid)).toBe(true);
-    // The shell EXIT trap joins this exact fixture child before returning.
-    expect(isProcessAlive(pid)).toBe(false);
+    expect(isProcessPresent(pid)).toBe(false);
     if (!stubborn) {
       expect(readFileSync(cleanupPath, "utf8")).toBe("caller-cleanup");
     }
@@ -500,7 +487,6 @@ done
     fixtures.run(async () => {
       const root = fixtures.createTempDir("openclaw-plugin-npm-publication-");
       const registryScript = "scripts/e2e/lib/plugins/npm-registry-server.mjs";
-      // Docker and private observers copy this plain-Node closure without repository packages.
       for (const file of [registryScript, "scripts/lib/bounded-response.mjs"]) {
         mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
         copyFileSync(file, path.join(root, file));
@@ -591,7 +577,6 @@ fs.renameSync = (source, destination) => {
       try {
         for await (const line of lines) {
           const observation = JSON.parse(line) as (typeof observations)[number];
-          // The writer stays at this boundary until this independent process has read it.
           observations.push({
             ...observation,
             observed: existsSync(portFile) ? readFileSync(portFile, "utf8") : null,
@@ -676,7 +661,6 @@ fs.renameSync = (source, destination) => {
       const root = autoCleanupTempDirs.make("openclaw-plugin-npm-fixture-package-");
       const packageDir = path.join(root, "package");
       const portFile = path.join(root, "port");
-      // On POSIX, a relative D:/ path reproduces GNU tar's Windows remote-archive parsing.
       const archiveDir = process.platform === "win32" ? root : "D:/packages";
       const tarballPath = path.join(archiveDir, "openclaw.tgz");
       mkdirSync(path.resolve(root, archiveDir), { recursive: true });
@@ -703,7 +687,6 @@ fs.renameSync = (source, destination) => {
         version: "2026.7.1-beta.3",
         env: {
           OPENCLAW_NPM_REGISTRY_DIST_TAGS: "latest=0.0.0,beta=2026.7.1-beta.3",
-          // Fail locally if GNU tar mistakes the synthetic drive letter for a remote host.
           TAR_OPTIONS: "--rsh-command=false",
         },
       });
@@ -919,9 +902,17 @@ fs.renameSync = (source, destination) => {
     expect(legacy.status).toBe(0);
   });
 
-  it.each(["managed root", "peer host", "optional dependency"])(
-    "rejects ClawHub paths outside the expected %s",
-    (boundary) => {
+  it.each([
+    { boundary: "managed root", standaloneHost: false },
+    { boundary: "peer host", standaloneHost: false },
+    { boundary: "peer host", standaloneHost: true },
+    { boundary: "peer symlink", standaloneHost: true },
+    { boundary: "optional dependency", standaloneHost: true },
+    { boundary: "valid peer", standaloneHost: false },
+    { boundary: "valid peer", standaloneHost: true },
+  ])(
+    "checks ClawHub $boundary (standalone host=$standaloneHost)",
+    ({ boundary, standaloneHost }) => {
       const escaped = boundary === "managed root";
       const wrongPeerTarget = boundary === "peer host";
       const { root, state, scratch, env } = pluginHome("openclaw-plugins-clawhub-path-");
@@ -931,6 +922,10 @@ fs.renameSync = (source, destination) => {
         : path.join(extensionsRoot, CLAWHUB_ID);
       mkdirSync(extensionsRoot, { recursive: true });
       mkdirSync(installPath, { recursive: true });
+      const expectedHostRoot = standaloneHost
+        ? path.join(root, "standalone", "runtime")
+        : process.cwd();
+      mkdirSync(expectedHostRoot, { recursive: true });
       const record = {
         artifactFormat: "zip",
         artifactKind: "legacy-zip",
@@ -943,15 +938,16 @@ fs.renameSync = (source, destination) => {
       };
       if (record.artifactKind === "npm-pack") {
         mkdirSync(path.join(installPath, "node_modules"), { recursive: true });
-        const peerTarget = wrongPeerTarget ? path.join(root, "other-host") : process.cwd();
+        const peerTarget = wrongPeerTarget ? path.join(root, "other-host") : expectedHostRoot;
         if (wrongPeerTarget) {
           mkdirSync(peerTarget);
         }
-        symlinkSync(
-          peerTarget,
-          path.join(installPath, "node_modules", "openclaw"),
-          process.platform === "win32" ? "junction" : "dir",
-        );
+        const peerPath = path.join(installPath, "node_modules", "openclaw");
+        if (boundary === "peer symlink") {
+          mkdirSync(peerPath);
+        } else {
+          symlinkSync(peerTarget, peerPath, process.platform === "win32" ? "junction" : "dir");
+        }
         if (boundary === "optional dependency") {
           const dependencyPath = path.join(installPath, "node_modules", "is-number");
           const dependencyTarget = path.join(root, "other-dependency");
@@ -976,19 +972,71 @@ fs.renameSync = (source, destination) => {
         ...env,
         CLAWHUB_PLUGIN_ID: CLAWHUB_ID,
         CLAWHUB_PLUGIN_SPEC: CLAWHUB_SPEC,
+        OPENCLAW_E2E_HOST_ROOT: standaloneHost ? expectedHostRoot : "",
       });
 
+      if (boundary === "valid peer") {
+        expect(result.status, result.stderr).toBe(0);
+        return;
+      }
       expect(result.status).toBe(1);
       if (escaped) {
         expect(result.stderr).toContain("ClawHub install path resolved outside");
       } else {
-        const expectedError = wrongPeerTarget
-          ? `expected ClawHub openclaw peer ${realpathSync(path.join(root, "other-host"))} to target ${realpathSync(process.cwd())}`
-          : `ClawHub isolated dependency resolved outside ${installPath}: ${realpathSync(path.join(root, "other-dependency", "package.json"))}`;
+        const expectedError =
+          boundary === "peer symlink"
+            ? `ClawHub openclaw peer is not a symlink: ${path.join(installPath, "node_modules", "openclaw")}`
+            : wrongPeerTarget
+              ? `expected ClawHub openclaw peer ${realpathSync(path.join(root, "other-host"))} to target ${realpathSync(expectedHostRoot)}`
+              : `ClawHub isolated dependency resolved outside ${installPath}: ${realpathSync(path.join(root, "other-dependency", "package.json"))}`;
         expect(result.stderr.match(/^(?:Error|error): (.*)$/m)?.[1]).toBe(expectedError);
       }
     },
   );
+
+  it.for(["2147483648", String(Number.MAX_SAFE_INTEGER)])(
+    "rejects overflowing ClawHub preflight timeout %s before making a request",
+    (timeoutMs, { signal }) =>
+      fixtures.run(async () => {
+        let requests = 0;
+        const result = await clawhubPreflight(
+          signal,
+          (_request, response) => {
+            requests += 1;
+            response.end("{}");
+          },
+          { OPENCLAW_PLUGINS_E2E_CLAWHUB_PREFLIGHT_TIMEOUT_MS: timeoutMs },
+        );
+        expect(result.status).not.toBe(0);
+        expect(result.stderr).toContain(
+          `invalid OPENCLAW_PLUGINS_E2E_CLAWHUB_PREFLIGHT_TIMEOUT_MS: ${timeoutMs}`,
+        );
+        expect(result.stderr).not.toContain("TimeoutOverflowWarning");
+        expect(requests).toBe(0);
+      }),
+  );
+
+  it("accepts the maximum ClawHub preflight timeout for request and response body", ({ signal }) =>
+    fixtures.run(async () => {
+      const result = await clawhubPreflight(
+        signal,
+        (_request, response) => {
+          setImmediate(() => {
+            response.writeHead(200, { "content-type": "application/json" });
+            response.write('{"package":');
+            setImmediate(() => {
+              response.end(JSON.stringify({ family: "code-plugin", runtimeId: CLAWHUB_ID }) + "}");
+            });
+          });
+        },
+        { OPENCLAW_PLUGINS_E2E_CLAWHUB_PREFLIGHT_TIMEOUT_MS: "2147483647" },
+      );
+      expect(result.status).toBe(0);
+      expect(result.stdout).toContain(
+        "Using ClawHub package @openclaw/kitchen-sink (code-plugin).",
+      );
+      expect(result.stderr).not.toContain("TimeoutOverflowWarning");
+    }));
 
   it.for(["request timeout", "body timeout", "body limit"])(
     "bounds ClawHub package preflight: %s",

@@ -7,7 +7,7 @@ title: "Troubleshooting"
 sidebarTitle: "Troubleshooting"
 ---
 
-This is the deep runbook. Start at [/help/troubleshooting](/help/troubleshooting) for the fast triage flow first.
+Start with the [quick checks](/help/troubleshooting). Use this page when you need more detail.
 
 ## Command ladder
 
@@ -29,8 +29,7 @@ Healthy signals:
 
 ## Symptom index
 
-This page is an index. The runbook sections are documented on six pages,
-grouped by symptom area. Open the page that matches what you are seeing.
+Open the page that matches what you see.
 
 | Page                                                                                  | Read it when                                                                                 |
 | ------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
@@ -43,9 +42,7 @@ grouped by symptom area. Open the page that matches what you are seeing.
 
 ## Where each section moved
 
-Every anchor this page used to publish is kept here, so an existing link such
-as `/gateway/troubleshooting#gateway-rejected-invalid-config` still resolves. Each entry points at
-the page that now holds the content.
+Links to old sections of this page still work. Each entry points to the section's new page.
 
 - <a id="after-an-update" />[After an update](/gateway/troubleshooting/updates-and-rollbacks#after-an-update)
 - <a id="prepared-model-runtime-publication-timeout" />[Prepared model runtime publication timeout](/gateway/troubleshooting/updates-and-rollbacks#prepared-model-runtime-publication-timeout)
@@ -84,7 +81,7 @@ the page that now holds the content.
 - <a id="gateway-probe-warnings" />[Gateway check warnings](/gateway/troubleshooting/config-validation-and-probes#gateway-probe-warnings)
 - <a id="channel-connected%2C-messages-not-flowing" /><a id="channel-connected-messages-not-flowing" />[Channel connected, messages not flowing](/gateway/troubleshooting/channel-delivery-and-tools#channel-connected-messages-not-flowing)
 - <a id="cron-and-heartbeat-delivery" />[Cron and heartbeat delivery](/gateway/troubleshooting/channel-delivery-and-tools#cron-and-heartbeat-delivery)
-- <a id="common-signatures-3" />[Common signatures (cron and heartbeat)](/gateway/troubleshooting/channel-delivery-and-tools#common-signatures)
+- <a id="common-signatures-3" />[Automation delivery diagnostics](/gateway/troubleshooting/channel-delivery-and-tools#automation-delivery)
 - <a id="node-paired%2C-tool-fails" /><a id="node-paired-tool-fails" />[Node paired, tool fails](/gateway/troubleshooting/channel-delivery-and-tools#node-paired-tool-fails)
 - <a id="browser-tool-fails" />[Browser tool fails](/gateway/troubleshooting/channel-delivery-and-tools#browser-tool-fails)
 - <a id="plugin-executable-signatures" />[Plugin / executable signatures](/gateway/troubleshooting/channel-delivery-and-tools#plugin-executable-signatures)
@@ -93,7 +90,7 @@ the page that now holds the content.
 
 ## If you upgraded and something suddenly broke
 
-Most post-upgrade breakage is config drift or stricter defaults now being enforced.
+Most problems after an upgrade come from old config or stricter defaults.
 
 <AccordionGroup>
   <Accordion title="1. Auth and URL override behavior changed">
@@ -126,7 +123,7 @@ Most post-upgrade breakage is config drift or stricter defaults now being enforc
 
     What to check:
 
-    - Non-loopback binds (`lan`, `tailnet`, `custom`) need a valid gateway auth path: shared token/password auth, or a correctly configured non-loopback `trusted-proxy` deployment.
+    - Non-loopback binds (`lan`, `tailnet`, `custom`) need auth: a token, a password, or a correctly configured `trusted-proxy`.
     - Old keys like `gateway.token` do not replace `gateway.auth.token`.
 
     Common signatures:

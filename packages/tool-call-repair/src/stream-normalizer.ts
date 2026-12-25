@@ -22,6 +22,7 @@ import {
   findPotentialCallStart,
   findTrailingCallPrefix,
   nextAtLineStart,
+  orderByContentIndex,
   scanHasNamedCandidate,
   type StandalonePlainTextToolCallCandidate,
   type TextRange,
@@ -36,38 +37,24 @@ import {
 export { projectScrubbedPlainTextToolCallMessage } from "./stream-normalizer-snapshot.js";
 export type { PlainTextToolCallNameMatcher } from "./contracts.js";
 
-/** Result of repairing the final message carried by a provider stream `done` event. */
 export type PlainTextToolCallMessageNormalization =
   | (PlainTextToolCallMessageProjection & { kind: "promoted" | "scrubbed" })
   | undefined;
 
 export type PlainTextToolCallStreamNormalizerOptions = {
-  /** Expands a promoted final message into provider-native tool-call stream events. */
   createPromotedToolCallEvents(message: Record<string, unknown>): Iterable<unknown>;
-  /** Tool-name matcher scoped to the exact request being normalized. */
   matcher: PlainTextToolCallNameMatcher;
-  /** Resolves source ranges that must remain literal user-visible text. */
   resolveProtectedRanges?: PlainTextToolCallProtectedRangeResolver;
-  /**
-   * Opts a fence-based `resolveProtectedRanges` into the incremental fast path so a
-   * candidate-shaped delta can skip a full re-parse (see protection-fast-path.ts's safety
-   * contract). Leave unset for any resolver whose protected ranges are not exactly CommonMark
-   * fenced/indented/inline code spans — the fast path only tracks fence state, so trusting it
-   * for a differently defined resolver would silently drop that resolver's protection.
-   */
   protectedRangesFenceCompatible?: boolean;
-  /** Promotes an eligible terminal snapshot or scrubs every recognized candidate. */
   normalizeTerminalMessage(params: {
     allowPromotion: boolean;
     message: unknown;
     preserveEmptyTextBlocks?: boolean;
   }): PlainTextToolCallMessageNormalization;
-  /** Stop after the first normalized done event when the wrapped provider has completed. */
   stopAfterDone?: boolean;
 };
 
 const MAX_PENDING_EVENTS = 256;
-// Retain bounded visible history only for split Markdown ownership; terminal snapshots stay canonical.
 const MAX_PROTECTION_CONTEXT_CHARS = 1_000_000;
 
 type CandidatePendingState = {
@@ -75,16 +62,14 @@ type CandidatePendingState = {
   bufferBytes: number;
   entryBytes: number;
   entries?: Record<string, unknown>[];
-  /** Buffer offsets of queued entries, used to keep replayed output in arrival order. */
-  entryOffsets?: WeakMap<Record<string, unknown>, number>;
+  entryOffsets: WeakMap<Record<string, unknown>, number>;
   kind: "candidate";
   nextScanChars: number;
   parts: StandalonePlainTextToolCallCandidate["parts"];
   sequenceOverCap: boolean;
   snapshotOffset: number;
   template: Record<string, unknown>;
-  /** Latest text template per content block, used to replay prefix segments in place. */
-  templates?: Map<number, Record<string, unknown>>;
+  templates: Map<number, Record<string, unknown>>;
 };
 
 type SuppressingPendingState = {
@@ -104,36 +89,17 @@ function isTextStreamEvent(event: Record<string, unknown>): boolean {
   return event.type === "text_start" || event.type === "text_delta" || event.type === "text_end";
 }
 
-/** A confirmed preceding-context verdict, keyed by the partial's own reported length. */
 type PrecedingContextVerdict = { precedingLength: number; trusted: boolean };
 
 function resolvePartialProtectionCheck(params: {
   authoritative: boolean;
-  contentIndex: number;
+  candidate: StandalonePlainTextToolCallCandidate;
   incoming: string;
-  partial: unknown;
+  part: TextRange;
   resolveProtectedRanges: PlainTextToolCallProtectedRangeResolver;
 }): ((offset: number) => boolean) | undefined {
-  const candidate = extractStandaloneCandidate(params.partial);
-  const record = asOptionalObjectRecord(params.partial);
-  if (!candidate || !record) {
-    return undefined;
-  }
-  let blockStart = 0;
-  let blockText: string | undefined;
-  if (typeof record.content === "string") {
-    if (params.contentIndex !== 0) {
-      return undefined;
-    }
-    blockText = record.content;
-  } else {
-    const part = candidate.parts.find((entry) => entry.contentIndex === params.contentIndex);
-    if (!part) {
-      return undefined;
-    }
-    blockStart = part.start;
-    blockText = candidate.text.slice(part.start, part.end);
-  }
+  const { candidate, part } = params;
+  const blockText = candidate.text.slice(part.start, part.end);
   const incomingStart = params.authoritative ? 0 : blockText.length - params.incoming.length;
   if (
     incomingStart < 0 ||
@@ -143,7 +109,7 @@ function resolvePartialProtectionCheck(params: {
   }
   const protectedRanges = params.resolveProtectedRanges(candidate.text);
   return (offset) =>
-    isOffsetInProtectedRanges(blockStart + incomingStart + offset, protectedRanges);
+    isOffsetInProtectedRanges(part.start + incomingStart + offset, protectedRanges);
 }
 
 function eventTemplate(event: Record<string, unknown>): Record<string, unknown> {
@@ -179,48 +145,37 @@ function pendingEventBytes(record: Record<string, unknown>): number {
   return Math.min(MAX_PAYLOAD_BYTES + 1, delta + content);
 }
 
-function pendingQueueOverCap(pending: PendingState): boolean {
-  return (
-    pending.entryBytes > MAX_PAYLOAD_BYTES || (pending.entries?.length ?? 0) > MAX_PENDING_EVENTS
+function pendingEntryBytes(entries: readonly Record<string, unknown>[] = []): number {
+  return entries.reduce(
+    (total, entry) => Math.min(MAX_PAYLOAD_BYTES + 1, total + pendingEventBytes(entry)),
+    0,
   );
-}
-
-function rememberPendingEntryOffsets(
-  pending: CandidatePendingState,
-  entries: readonly Record<string, unknown>[],
-  offset: number,
-): void {
-  pending.entryOffsets ??= new WeakMap<Record<string, unknown>, number>();
-  const offsets = pending.entryOffsets;
-  for (const entry of entries) {
-    offsets.set(entry, offset);
-  }
 }
 
 function queuePendingEvent(pending: PendingState, record: Record<string, unknown>): void {
   if (!pending.entries) {
     return;
   }
-  const event = { ...record };
   pending.entryBytes = Math.min(
     MAX_PAYLOAD_BYTES + 1,
-    pending.entryBytes + pendingEventBytes(event),
+    pending.entryBytes + pendingEventBytes(record),
   );
   const previous = pending.entries.at(-1);
   if (
     typeof previous?.delta === "string" &&
-    typeof event.delta === "string" &&
-    previous.type === event.type &&
-    eventContentIndex(previous) === eventContentIndex(event)
+    typeof record.delta === "string" &&
+    previous.type === record.type &&
+    eventContentIndex(previous) === eventContentIndex(record)
   ) {
-    previous.delta += event.delta;
-    if (Object.hasOwn(event, "partial")) {
-      previous.partial = event.partial;
+    previous.delta += record.delta;
+    if (Object.hasOwn(record, "partial")) {
+      previous.partial = record.partial;
     }
   } else {
+    const event = { ...record };
     pending.entries.push(event);
     if (pending.kind === "candidate") {
-      rememberPendingEntryOffsets(pending, [event], pending.buffer.length);
+      pending.entryOffsets.set(event, pending.buffer.length);
     }
   }
 }
@@ -231,6 +186,7 @@ function appendPendingText(
   record: Record<string, unknown>,
 ): void {
   queuePendingEvent(pending, record);
+  const contentIndex = eventContentIndex(record);
   if (text) {
     const start = pending.buffer.length;
     const high = pending.buffer.charCodeAt(pending.buffer.length - 1);
@@ -241,7 +197,6 @@ function appendPendingText(
       pending.bufferBytes + cappedUtf8ByteLength(text) - (joinedPair ? 2 : 0),
     );
     pending.buffer += text;
-    const contentIndex = eventContentIndex(record);
     const previous = pending.parts.at(-1);
     if (previous?.contentIndex === contentIndex) {
       previous.end = pending.buffer.length;
@@ -249,9 +204,8 @@ function appendPendingText(
       pending.parts.push({ contentIndex, start, end: pending.buffer.length });
     }
   }
-  const template = eventTemplate(record);
-  pending.templates?.set(eventContentIndex(record), template);
-  pending.template = template;
+  pending.template = eventTemplate(record);
+  pending.templates.set(contentIndex, pending.template);
 }
 
 function replayFalsePositiveCandidate(pending: CandidatePendingState): Record<string, unknown>[] {
@@ -293,7 +247,6 @@ type PendingClassification =
   | {
       candidate: StandalonePlainTextToolCallCandidate;
       kind: "trim";
-      /** Decided prefix, replayed at its original block and event offsets. */
       replayedText?: string;
       removedRanges?: readonly TextRange[];
     };
@@ -316,19 +269,18 @@ function sliceCandidateFrom(
 
 function classifyPending(
   pending: CandidatePendingState,
-  matcher: PlainTextToolCallNameMatcher,
-  resolveProtectedRanges?: PlainTextToolCallProtectedRangeResolver,
+  { matcher, resolveProtectedRanges }: PlainTextToolCallStreamNormalizerOptions,
   finalize = false,
 ): PendingClassification {
   const candidate = { text: pending.buffer, parts: pending.parts };
-  const view = createCandidateScanView(candidate);
+  const view = createCandidateScanView(candidate, resolveProtectedRanges);
   const terminalScan = scanPlainTextToolCall(view.text, skipLineIndentation(view.text, 0), {
     matcher,
     maxPayloadBytes: MAX_PAYLOAD_BYTES,
     structuralLineBreaks: view.structuralLineBreaks,
   });
   const hasNamedCandidate = scanHasNamedCandidate(terminalScan);
-  const sequences = findCandidateCallSequences(candidate, matcher, resolveProtectedRanges);
+  const sequences = findCandidateCallSequences(view, matcher);
   const overCapRanges = sequences.filter(({ overCap }) => overCap);
   const leading = sequences[0]?.start === 0 ? sequences[0] : undefined;
   if (leading?.activeStart !== undefined && (pending.sequenceOverCap || overCapRanges.length > 0)) {
@@ -350,65 +302,46 @@ function classifyPending(
     const suppressor = text ? undefined : createOverCapSuppressor(view, matcher);
     return suppressor ? { kind: "suppress", suppressor } : { kind: "stripped", text };
   }
-  if (
-    leading &&
-    leading.activeStart === undefined &&
-    skipWhitespace(candidate.text, leading.end) < candidate.text.length
-  ) {
-    const activeStart =
-      sequences.at(-1)?.activeStart ??
-      findTrailingCallPrefix(candidate, matcher, resolveProtectedRanges, leading.end)?.start;
-    if (!finalize && activeStart !== undefined) {
-      // Retain only the undecided tail; completed calls and prose must not grow its buffer.
-      return {
-        candidate: sliceCandidateFrom(candidate, activeStart),
-        kind: "trim",
-        replayedText: candidate.text.slice(0, activeStart),
-        removedRanges: sequences,
-      };
+  if (leading) {
+    if (leading.activeStart !== undefined) {
+      return !hasNamedCandidate && finalize ? { kind: "false-positive" } : { kind: "pending" };
+    }
+    if (skipWhitespace(candidate.text, leading.end) === candidate.text.length) {
+      return pending.sequenceOverCap || pending.bufferBytes > MAX_PAYLOAD_BYTES
+        ? { kind: "stripped", text: "" }
+        : { kind: "pending" };
+    }
+    if (!finalize) {
+      const activeStart =
+        sequences.at(-1)?.activeStart ?? findTrailingCallPrefix(view, matcher, leading.end)?.start;
+      if (activeStart !== undefined) {
+        return {
+          candidate: sliceCandidateFrom(candidate, activeStart),
+          kind: "trim",
+          replayedText: candidate.text.slice(0, activeStart),
+          removedRanges: sequences,
+        };
+      }
     }
     return { kind: "stripped", text: createRangeRemover(sequences)(candidate.text) };
   }
-  if (leading && leading.activeStart === undefined) {
-    return pending.sequenceOverCap || pending.bufferBytes > MAX_PAYLOAD_BYTES
-      ? { kind: "stripped", text: "" }
-      : { kind: "pending" };
-  }
-  if (leading?.activeStart !== undefined) {
-    return !hasNamedCandidate && finalize ? { kind: "false-positive" } : { kind: "pending" };
-  }
   const firstSequence = sequences[0];
-  if (firstSequence && firstSequence.start > 0) {
-    // An earlier chunk can buffer a line that looked candidate-shaped before later text
-    // proved it is not a call. Replay only that false-positive prefix: call text stays
-    // private, and an active tail keeps buffering for the same repair decision.
-    if (firstSequence.activeStart !== undefined) {
-      return {
-        candidate: sliceCandidateFrom(candidate, firstSequence.activeStart),
-        kind: "trim",
-        replayedText: candidate.text.slice(0, firstSequence.start),
-      };
-    }
+  if (firstSequence) {
     if (
-      sequences.length > 1 ||
-      skipWhitespace(candidate.text, firstSequence.end) < candidate.text.length
+      firstSequence.activeStart === undefined &&
+      (sequences.length > 1 ||
+        skipWhitespace(candidate.text, firstSequence.end) < candidate.text.length)
     ) {
       return { kind: "stripped", text: createRangeRemover(sequences)(candidate.text) };
     }
-    // Nothing visible follows the call yet, but a later chunk can still deliver the
-    // block's trailing line break. Stripping now would make that break visible, so keep
-    // the call buffered exactly like a leading complete call does.
     return {
-      candidate: sliceCandidateFrom(candidate, firstSequence.start),
+      candidate: sliceCandidateFrom(candidate, firstSequence.activeStart ?? firstSequence.start),
       kind: "trim",
       replayedText: candidate.text.slice(0, firstSequence.start),
     };
   }
-  const trailingPrefix = findTrailingCallPrefix(candidate, matcher, resolveProtectedRanges);
+  const trailingPrefix = findTrailingCallPrefix(view, matcher);
   if (trailingPrefix && trailingPrefix.start > 0 && (!finalize || trailingPrefix.named)) {
-    // A line-start tail can still complete into a call on a later chunk ("<funct" plus
-    // "ion=read>"). Keep only that tail private and re-surface the prefix, so the call
-    // decision stops depending on where the provider's chunks happen to split.
     return {
       candidate: sliceCandidateFrom(candidate, trailingPrefix.start),
       kind: "trim",
@@ -430,19 +363,6 @@ function classifyPending(
     : { kind: "false-positive" };
 }
 
-function orderByContentIndex(
-  events: readonly unknown[],
-  message: Record<string, unknown>,
-): unknown[] {
-  const contentLength = Array.isArray(message.content) ? message.content.length : 0;
-  const order = (event: unknown) => {
-    const index = asNonNegativeInteger(asOptionalObjectRecord(event)?.contentIndex);
-    return index !== undefined && index < contentLength ? index : contentLength;
-  };
-  return events.toSorted((left, right) => order(left) - order(right));
-}
-
-/** Coordinates bounded candidate buffering; terminal snapshots remain the source of truth. */
 export async function* normalizePlainTextToolCallStreamEvents(
   source: AsyncIterable<unknown>,
   options: PlainTextToolCallStreamNormalizerOptions,
@@ -454,6 +374,11 @@ export async function* normalizePlainTextToolCallStreamEvents(
   let sawStreamStart = false;
   let preserveTerminalContentIndexes = false;
   const heldTextStarts = new Map<number, Record<string, unknown>>();
+  const takeTextStart = (key: number) => {
+    const held = heldTextStarts.get(key);
+    heldTextStarts.delete(key);
+    return held;
+  };
   const lineStarts = new Map<number, boolean>();
   const emittedTextUnits = new Map<number, number>();
   const blockTextUnits = new Map<number, number>();
@@ -462,9 +387,7 @@ export async function* normalizePlainTextToolCallStreamEvents(
   let protectionContextOverflow = false;
   let protectionBlockContentIndex: number | undefined;
   let protectionBlockStart = 0;
-  // Reset per block; a changed preceding length invalidates the cached verdict.
   let protectionBlockPrefixVerdict: PrecedingContextVerdict | undefined;
-  // Authoritative snapshots restart at the block prefix; deltas use the live scan.
   let protectionScan = createProtectionScanState();
   let protectionScanAtBlockStart = createProtectionScanState();
 
@@ -514,14 +437,6 @@ export async function* normalizePlainTextToolCallStreamEvents(
     }
     protectionContextLength += text.length;
   };
-  const materializeProtectionPrefix = (authoritative: boolean): string => {
-    if (protectionContextOverflow) {
-      return "";
-    }
-    const context = protectionChunks.join("");
-    return authoritative ? context.slice(0, protectionBlockStart) : context;
-  };
-  // Joining the growing current block to read its fixed prefix would be quadratic.
   const materializeBoundedPrefix = (length: number): string => {
     let result = "";
     for (const chunk of protectionChunks) {
@@ -571,28 +486,20 @@ export async function* normalizePlainTextToolCallStreamEvents(
     projection?: PlainTextToolCallMessageProjection,
   ): Record<string, unknown> | undefined => {
     let eventProjection = projection ?? scrubSnapshot(event.partial, true, true);
-    const projectedEvent = { ...event };
-    if (eventProjection && typeof event.contentIndex === "number") {
-      let contentIndex = eventProjection.sourceToProjectedContentIndex.get(event.contentIndex);
-      if (contentIndex === undefined && projection) {
-        const partialProjection = scrubSnapshot(event.partial, true, true);
-        const partialContentIndex = partialProjection?.sourceToProjectedContentIndex.get(
-          event.contentIndex,
-        );
-        if (partialProjection && partialContentIndex !== undefined) {
-          eventProjection = partialProjection;
-          contentIndex = partialContentIndex;
-        }
-      }
-      if (contentIndex === undefined) {
+    if (!eventProjection) {
+      return { ...event };
+    }
+    let projected = projectEventIndex(event, eventProjection);
+    if (!projected && projection) {
+      eventProjection = scrubSnapshot(event.partial, true, true);
+      if (!eventProjection) {
         return undefined;
       }
-      projectedEvent.contentIndex = contentIndex;
+      projected = projectEventIndex(event, eventProjection);
     }
-    if (eventProjection && Object.hasOwn(projectedEvent, "partial")) {
-      projectedEvent.partial = eventProjection.message;
-    }
-    return projectedEvent;
+    return projected && Object.hasOwn(event, "partial")
+      ? { ...projected, partial: eventProjection.message }
+      : projected;
   };
   const forceProjectPendingAux = (
     candidate: PendingState,
@@ -600,10 +507,11 @@ export async function* normalizePlainTextToolCallStreamEvents(
     retainedTextContentIndex?: number,
   ): Record<string, unknown>[] => {
     return (candidate.entries ?? []).flatMap((event) => {
-      if (isTextStreamEvent(event)) {
-        if (event.type !== "text_start" || eventContentIndex(event) !== retainedTextContentIndex) {
-          return [];
-        }
+      if (
+        isTextStreamEvent(event) &&
+        (event.type !== "text_start" || eventContentIndex(event) !== retainedTextContentIndex)
+      ) {
+        return [];
       }
       const projected = projectPendingAuxEvent(event, projection);
       return projected ? [projected] : [];
@@ -619,11 +527,9 @@ export async function* normalizePlainTextToolCallStreamEvents(
     template: Record<string, unknown>;
     text: string;
   }> => {
-    // Buffered entries mark where reasoning and text arrived, so replay can split the
-    // decided prefix at those boundaries instead of emitting it as one late segment.
     const boundaries = new Set<number>();
     for (const entry of state.entries ?? []) {
-      const offset = state.entryOffsets?.get(entry);
+      const offset = state.entryOffsets.get(entry);
       if (offset !== undefined && offset > 0 && offset < replayedText.length) {
         boundaries.add(offset);
       }
@@ -636,34 +542,21 @@ export async function* normalizePlainTextToolCallStreamEvents(
       text: string;
     }> = [];
     for (const part of state.parts) {
-      const start = Math.min(part.start, replayedText.length);
       const end = Math.min(part.end, replayedText.length);
-      if (end <= start) {
+      if (end <= part.start) {
         continue;
       }
-      // Each block keeps its own offset origin so unit accounting follows the block that
-      // actually streamed the text, and each segment reuses its block's event template.
       const blockStart = part.start === 0 ? state.snapshotOffset : 0;
-      const template = state.templates?.get(part.contentIndex) ?? state.template;
-      const cuts = [start, ...cutsByPart.filter((cut) => cut > start && cut < end), end];
-      for (let index = 0; index + 1 < cuts.length; index += 1) {
-        const from = cuts[index];
-        const to = cuts[index + 1];
-        if (from === undefined || to === undefined) {
-          break;
-        }
-        const segment = replayedText.slice(from, to);
-        const skip =
-          from === start
-            ? Math.max(
-                0,
-                (emittedTextUnits.get(part.contentIndex) ?? 0) - (blockStart + (from - part.start)),
-              )
-            : 0;
-        const text = skip > 0 ? segment.slice(skip) : segment;
+      const template = state.templates.get(part.contentIndex) ?? state.template;
+      let from = part.start;
+      let skip = Math.max(0, (emittedTextUnits.get(part.contentIndex) ?? 0) - blockStart);
+      for (const to of [...cutsByPart.filter((cut) => cut > part.start && cut < end), end]) {
+        const text = replayedText.slice(from + skip, to);
         if (text) {
           chunks.push({ contentIndex: part.contentIndex, start: from, template, text });
         }
+        from = to;
+        skip = 0;
       }
     }
     return chunks;
@@ -673,7 +566,6 @@ export async function* normalizePlainTextToolCallStreamEvents(
     classification: Extract<PendingClassification, { kind: "trim" }>,
     projection?: PlainTextToolCallMessageProjection,
   ): Record<string, unknown>[] => {
-    // Replay decided prose without calls, preserving its order with auxiliary events.
     const trimmed = classification.candidate;
     const output: Record<string, unknown>[] = [];
     const replayChunks =
@@ -705,7 +597,7 @@ export async function* normalizePlainTextToolCallStreamEvents(
       if (isTextStreamEvent(event)) {
         continue;
       }
-      flushReplayBefore(state.entryOffsets?.get(event) ?? Number.POSITIVE_INFINITY);
+      flushReplayBefore(state.entryOffsets.get(event) ?? Number.POSITIVE_INFINITY);
       const projected = projectPendingAuxEvent(event, projection);
       if (projected) {
         output.push(projected);
@@ -713,20 +605,16 @@ export async function* normalizePlainTextToolCallStreamEvents(
     }
     flushReplayBefore(Number.POSITIVE_INFINITY);
     const trimmedOffset = state.buffer.length - trimmed.text.length;
-    // A trim can drop earlier blocks whole, so the retained suffix may start inside a later
-    // block. Its origin belongs to that block, not to the concatenated buffer: replay
-    // slicing and authoritative snapshots both count offsets from the block's own start.
-    let retainedBlockOffset = 0;
-    if (classification.replayedText !== undefined && trimmedOffset > 0) {
-      for (const part of state.parts) {
-        if (part.end <= trimmedOffset) {
-          continue;
-        }
-        const blockLocal = part.start === 0 ? state.snapshotOffset : 0;
-        retainedBlockOffset = Math.max(0, blockLocal + trimmedOffset - part.start);
-        break;
-      }
-    }
+    const retained =
+      classification.replayedText !== undefined && trimmedOffset > 0
+        ? state.parts.find((part) => part.end > trimmedOffset)
+        : undefined;
+    state.snapshotOffset = retained
+      ? Math.max(
+          0,
+          (retained.start === 0 ? state.snapshotOffset : 0) + trimmedOffset - retained.start,
+        )
+      : 0;
     state.buffer = trimmed.text;
     state.bufferBytes = cappedUtf8ByteLength(trimmed.text);
     state.entries = undefined;
@@ -734,7 +622,6 @@ export async function* normalizePlainTextToolCallStreamEvents(
     state.nextScanChars = 256;
     state.parts = trimmed.parts;
     state.sequenceOverCap = classification.replayedText === undefined;
-    state.snapshotOffset = classification.replayedText === undefined ? 0 : retainedBlockOffset;
     state.template = {
       ...state.template,
       contentIndex: trimmed.parts[0]?.contentIndex ?? state.template.contentIndex,
@@ -742,651 +629,552 @@ export async function* normalizePlainTextToolCallStreamEvents(
     return output;
   };
 
-  async function* normalizeEvents() {
-    for await (const sourceEvent of source) {
-      let record = asOptionalObjectRecord(sourceEvent);
-      if (!record) {
-        yield sourceEvent;
+  const emit = (event: unknown): unknown => {
+    const record = asOptionalObjectRecord(event);
+    if (record?.type === "text_delta" && typeof record.delta === "string") {
+      const key = eventContentIndex(record);
+      emittedTextUnits.set(key, (emittedTextUnits.get(key) ?? 0) + record.delta.length);
+    }
+    return event;
+  };
+  function* emitAll(events: Iterable<unknown>) {
+    for (const event of events) {
+      yield emit(event);
+    }
+  }
+
+  function* ensureStreamStart() {
+    if (!sawStreamStart) {
+      yield emit({ type: "start", partial: { role: "assistant", content: [] } });
+      sawStreamStart = true;
+    }
+  }
+
+  const terminalClassification = () =>
+    pending?.kind === "candidate" ? classifyPending(pending, options, true) : undefined;
+  function* drainPending(
+    classification: PendingClassification | undefined,
+    projection?: PlainTextToolCallMessageProjection,
+    scrubbedDone = false,
+  ) {
+    if (!pending) {
+      return;
+    }
+    if (pending.kind === "candidate") {
+      if (classification?.kind === "trim") {
+        yield* emitAll(applyCandidateTrim(pending, classification, projection));
+        return;
+      }
+      if (!scrubbedDone && classification?.kind === "false-positive") {
+        yield* emitAll(replayFalsePositiveCandidate(pending));
+        return;
+      }
+      if (
+        scrubbedDone &&
+        projection &&
+        (classification?.kind === "false-positive" ||
+          (classification?.kind === "stripped" && classification.text))
+      ) {
+        const template = projectEventIndex(pending.template, projection);
+        if (template) {
+          const projectedText = projectedTextForEvent(pending.template, projection);
+          const sanitizedText =
+            projectedText ?? (classification.kind === "stripped" ? classification.text : "");
+          const emittedUnits = emittedTextUnits.get(eventContentIndex(pending.template)) ?? 0;
+          const novelText = sanitizedText.slice(projectedText ? emittedUnits : 0);
+          if (novelText) {
+            yield emit(createSyntheticTextDelta(template, novelText, projection.message));
+          }
+        }
+      }
+    }
+    yield* emitAll(forceProjectPendingAux(pending, projection));
+  }
+
+  for await (const sourceEvent of source) {
+    let record = asOptionalObjectRecord(sourceEvent);
+    if (!record) {
+      yield emit(sourceEvent);
+      continue;
+    }
+    const type = typeof record.type === "string" ? record.type : "";
+    sawStreamStart ||= type === "start";
+    if (scrubFuturePartials && !pending && type !== "done" && type !== "error") {
+      const sanitized = sanitizeEventPartial(record);
+      if (!sanitized) {
         continue;
       }
-      const type = typeof record.type === "string" ? record.type : "";
-      sawStreamStart ||= type === "start";
-      if (
-        scrubFuturePartials &&
-        !pending &&
-        type !== "done" &&
-        type !== "error" &&
-        record.partial !== undefined
-      ) {
-        const sanitized = sanitizeEventPartial(record);
-        if (!sanitized) {
-          continue;
+      record = sanitized;
+    }
+
+    if (isTextStreamEvent(record)) {
+      const text =
+        typeof record.delta === "string"
+          ? record.delta
+          : typeof record.content === "string"
+            ? record.content
+            : undefined;
+      const key = eventContentIndex(record);
+      const blockLengthBefore = blockTextUnits.get(key) ?? 0;
+      if (text !== undefined) {
+        blockTextUnits.set(
+          key,
+          type === "text_delta" ? blockLengthBefore + text.length : text.length,
+        );
+      }
+      if (type === "text_start" && !text && !pending) {
+        const previous = heldTextStarts.get(key);
+        if (previous) {
+          yield emit(previous);
         }
-        record = sanitized;
+        heldTextStarts.set(key, record);
+        continue;
       }
 
-      if (isTextStreamEvent(record)) {
-        const text =
-          typeof record.delta === "string"
-            ? record.delta
-            : typeof record.content === "string"
-              ? record.content
-              : undefined;
-        const key = eventContentIndex(record);
-        const blockLengthBefore = blockTextUnits.get(key) ?? 0;
-        if (text !== undefined) {
-          blockTextUnits.set(
-            key,
-            type === "text_delta" ? blockLengthBefore + text.length : text.length,
-          );
-        }
-        if (type === "text_start" && (text === undefined || text === "") && !pending) {
-          const previous = heldTextStarts.get(key);
-          if (previous) {
-            yield previous;
+      if (text === undefined) {
+        if (pending?.kind === "candidate") {
+          queuePendingEvent(pending, record);
+        } else if (!pending) {
+          const held = takeTextStart(key);
+          if (held) {
+            yield emit(held);
           }
-          heldTextStarts.set(key, record);
-          continue;
+          yield emit(record);
         }
+        continue;
+      }
 
-        if (text === undefined) {
-          if (pending?.kind === "candidate") {
-            queuePendingEvent(pending, record);
-          } else if (!pending) {
-            const held = heldTextStarts.get(key);
-            if (held) {
-              yield held;
-              heldTextStarts.delete(key);
-            }
-            yield record;
-          }
-          continue;
-        }
-
-        let incoming = text;
-        let incomingRecord = record;
-        const closesText = type === "text_end";
-        let authoritative = closesText;
-        let sequenceOverCap = false;
-        beginProtectionBlock(eventContentIndex(record));
-        while (true) {
-          if (pending?.kind === "suppressing") {
-            if (closesText) {
-              const projection = scrubSnapshot(
-                record.partial ?? { role: "assistant", content: incoming },
-                true,
-                true,
-              );
-              yield* forceProjectPendingAux(pending, projection);
-              const projectedText = projection && projectedTextForEvent(record, projection);
-              const novelText = projectedText?.slice(emittedTextUnits.get(key) ?? 0);
-              if (novelText && projection) {
-                yield createSyntheticTextDelta(record, novelText, projection.message);
-              }
-              pending = undefined;
-              scrubFuturePartials = true;
-              break;
-            }
-            if (!pending.suppressor) {
-              const projection = scrubSnapshot(record.partial, true, true);
-              yield* forceProjectPendingAux(pending, projection);
-              pending = undefined;
-              continue;
-            }
-            const consumed = consumeOverCapSuppressor(pending.suppressor, incoming);
-            if (!consumed.complete) {
-              break;
-            }
-            scrubFuturePartials = true;
-            overCapSequenceOpen = true;
-            const partialProjection = scrubSnapshot(record.partial, true, true);
-            const partial = partialProjection?.message;
-            yield* forceProjectPendingAux(pending, partialProjection);
-            incoming = consumed.suffix;
-            sequenceOverCap = true;
-            if (!incoming) {
-              pending = { entryBytes: 0, kind: "suppressing" };
-              break;
+      let incoming = text;
+      let incomingRecord = record;
+      const authoritative = type === "text_end";
+      beginProtectionBlock(key);
+      try {
+        if (pending?.kind === "suppressing") {
+          if (authoritative) {
+            const projection = scrubSnapshot(
+              record.partial ?? { role: "assistant", content: incoming },
+              true,
+              true,
+            );
+            yield* emitAll(forceProjectPendingAux(pending, projection));
+            const projectedText = projection && projectedTextForEvent(record, projection);
+            const novelText = projectedText?.slice(emittedTextUnits.get(key) ?? 0);
+            if (novelText && projection) {
+              yield emit(createSyntheticTextDelta(record, novelText, projection.message));
             }
             pending = undefined;
-            incomingRecord = {
-              ...eventTemplate(record),
-              type: "text_delta",
-              delta: incoming,
-              ...(partial ? { partial } : {}),
-            };
-            authoritative = false;
+            scrubFuturePartials = true;
+            continue;
           }
+          const consumed =
+            pending.suppressor && consumeOverCapSuppressor(pending.suppressor, incoming);
+          if (consumed && !consumed.complete) {
+            continue;
+          }
+          const projection = scrubSnapshot(record.partial, true, true);
+          yield* emitAll(forceProjectPendingAux(pending, projection));
+          pending = undefined;
+          if (consumed) {
+            scrubFuturePartials = true;
+            overCapSequenceOpen = true;
+            incoming = consumed.suffix;
+            if (!incoming) {
+              pending = { entryBytes: 0, kind: "suppressing" };
+              continue;
+            }
+            incomingRecord = createSyntheticTextDelta(record, incoming, projection?.message);
+          }
+        }
 
-          if (!pending) {
-            const atLineStart =
-              authoritative ||
-              sequenceOverCap ||
-              overCapSequenceOpen ||
-              (lineStarts.get(key) ?? true);
-            let callStart = findPotentialCallStart(incoming, atLineStart, options.matcher);
-            if (callStart !== null && options.resolveProtectedRanges) {
-              if (protectionContextOverflow) {
-                // Bounded live history no longer proves ownership. Preserve bytes and let the
-                // authoritative terminal snapshot decide instead of deleting literal content.
-                callStart = null;
-              } else {
-                // Only opted-in CommonMark resolvers can use carried fence state.
-                // Otherwise the caller's full parse remains authoritative.
-                const carriedScan = authoritative ? protectionScanAtBlockStart : protectionScan;
-                // Event order can differ from content-index order when providers interleave
-                // blocks or omit earlier deltas. Trust carried state only when the partial's
-                // preceding text agrees. Missing partials reuse the verdict, or trust an
-                // uncached scan. Changed lengths need a fresh, bounded prefix comparison.
-                const partial = incomingRecord.partial;
-                const contentIndex = eventContentIndex(incomingRecord);
-                const trackedLength = protectionBlockStart;
-                const cached = protectionBlockPrefixVerdict;
-                const candidate = extractStandaloneCandidate(partial);
-                const part = candidate?.parts.find((entry) => entry.contentIndex === contentIndex);
-                if (candidate && part && (!cached || cached.precedingLength !== part.start)) {
-                  const trusted =
-                    part.start === trackedLength &&
-                    (part.start === 0 ||
-                      candidate.text.slice(0, part.start) ===
-                        materializeBoundedPrefix(protectionBlockStart));
-                  protectionBlockPrefixVerdict = { precedingLength: part.start, trusted };
-                }
-                const untrackedPrecedingContext = !(protectionBlockPrefixVerdict?.trusted ?? true);
-                let isProtectedAt: ((offset: number) => boolean) | undefined =
-                  !untrackedPrecedingContext && options.protectedRangesFenceCompatible
-                    ? resolveProtectionFastPath(carriedScan, incoming)
-                    : undefined;
-                if (!isProtectedAt) {
-                  // Prefer a matching provider snapshot when carried state cannot prove
-                  // protection. Parsing it before the fast path would be quadratic.
+        if (!pending) {
+          const atLineStart = authoritative || overCapSequenceOpen || (lineStarts.get(key) ?? true);
+          let callStart = findPotentialCallStart(incoming, atLineStart, options.matcher);
+          if (callStart !== null && options.resolveProtectedRanges) {
+            if (protectionContextOverflow) {
+              callStart = null;
+            } else {
+              const carriedScan = authoritative ? protectionScanAtBlockStart : protectionScan;
+              const cached = protectionBlockPrefixVerdict;
+              const candidate = extractStandaloneCandidate(incomingRecord.partial);
+              const part = candidate?.parts.find((entry) => entry.contentIndex === key);
+              if (candidate && part && (!cached || cached.precedingLength !== part.start)) {
+                const trusted =
+                  part.start === protectionBlockStart &&
+                  (part.start === 0 ||
+                    candidate.text.slice(0, part.start) ===
+                      materializeBoundedPrefix(protectionBlockStart));
+                protectionBlockPrefixVerdict = { precedingLength: part.start, trusted };
+              }
+              let isProtectedAt =
+                protectionBlockPrefixVerdict?.trusted !== false &&
+                options.protectedRangesFenceCompatible
+                  ? resolveProtectionFastPath(carriedScan, incoming, callStart)
+                  : undefined;
+              if (!isProtectedAt && candidate) {
+                const span =
+                  part ??
+                  (candidate.parts.length === 0 && key === 0
+                    ? { start: 0, end: candidate.text.length }
+                    : undefined);
+                if (span) {
                   isProtectedAt = resolvePartialProtectionCheck({
                     authoritative,
-                    contentIndex: eventContentIndex(incomingRecord),
+                    candidate,
                     incoming,
-                    partial: incomingRecord.partial,
+                    part: span,
                     resolveProtectedRanges: options.resolveProtectedRanges,
                   });
                 }
-                if (!isProtectedAt) {
-                  const protectionPrefix = materializeProtectionPrefix(authoritative);
-                  const protectedRanges = options.resolveProtectedRanges(
-                    `${protectionPrefix}${incoming}`,
-                  );
-                  isProtectedAt = (offset) =>
-                    isOffsetInProtectedRanges(protectionPrefix.length + offset, protectedRanges);
-                }
-                callStart = findPotentialCallStart(
-                  incoming,
-                  atLineStart,
-                  options.matcher,
-                  isProtectedAt,
+              }
+              if (!isProtectedAt) {
+                const protectionPrefix = authoritative
+                  ? materializeBoundedPrefix(protectionBlockStart)
+                  : protectionChunks.join("");
+                const protectedRanges = options.resolveProtectedRanges(
+                  `${protectionPrefix}${incoming}`,
                 );
+                isProtectedAt = (offset) =>
+                  isOffsetInProtectedRanges(protectionPrefix.length + offset, protectedRanges);
               }
+              callStart = findPotentialCallStart(
+                incoming,
+                atLineStart,
+                options.matcher,
+                isProtectedAt,
+              );
             }
-            if (callStart === null) {
-              const held = heldTextStarts.get(key);
-              if (held) {
-                yield held;
-                heldTextStarts.delete(key);
-              }
-              yield incomingRecord;
-              if (incoming) {
-                const continuesScrubbedSequence = overCapSequenceOpen;
-                overCapSequenceOpen = false;
-                const contentIndex = eventContentIndex(incomingRecord);
-                preserveTerminalContentIndexes ||=
-                  (sequenceOverCap || continuesScrubbedSequence) && contentIndex > 0;
-              }
-              lineStarts.set(key, nextAtLineStart(atLineStart, incoming));
-              advanceProtectionContext(incoming, authoritative);
-              break;
+          }
+          if (callStart === null) {
+            const held = takeTextStart(key);
+            if (held) {
+              yield emit(held);
             }
-            const visiblePrefix = incoming.slice(0, callStart);
-            advanceProtectionContext(visiblePrefix, authoritative);
-            const emittedUnits = emittedTextUnits.get(key) ?? 0;
-            const emittedPrefixUnits = authoritative ? emittedUnits : 0;
-            const novelVisiblePrefix = visiblePrefix.slice(emittedPrefixUnits);
-            if (novelVisiblePrefix) {
-              const held = heldTextStarts.get(key);
-              if (held) {
-                yield held;
-                heldTextStarts.delete(key);
-              }
-              const visibleProjection = scrubSnapshot(incomingRecord.partial, true, true);
-              const visibleTemplate = visibleProjection
-                ? projectEventIndex(incomingRecord, visibleProjection)
-                : incomingRecord;
-              if (visibleTemplate) {
-                yield createSyntheticTextDelta(
+            yield emit(incomingRecord);
+            if (incoming) {
+              preserveTerminalContentIndexes ||= overCapSequenceOpen && key > 0;
+              overCapSequenceOpen = false;
+            }
+            lineStarts.set(key, nextAtLineStart(atLineStart, incoming));
+            advanceProtectionContext(incoming, authoritative);
+            continue;
+          }
+          const visiblePrefix = incoming.slice(0, callStart);
+          advanceProtectionContext(visiblePrefix, authoritative);
+          const novelVisiblePrefix = visiblePrefix.slice(
+            authoritative ? (emittedTextUnits.get(key) ?? 0) : 0,
+          );
+          if (novelVisiblePrefix) {
+            const held = takeTextStart(key);
+            if (held) {
+              yield emit(held);
+            }
+            const visibleProjection = scrubSnapshot(incomingRecord.partial, true, true);
+            const visibleTemplate = visibleProjection
+              ? projectEventIndex(incomingRecord, visibleProjection)
+              : incomingRecord;
+            if (visibleTemplate) {
+              yield emit(
+                createSyntheticTextDelta(
                   visibleTemplate,
                   novelVisiblePrefix,
                   asOptionalObjectRecord(visibleProjection?.message),
-                );
-              }
-            }
-            const candidateText = incoming.slice(callStart);
-            const candidateRecord =
-              typeof incomingRecord.delta === "string"
-                ? { ...incomingRecord, delta: candidateText }
-                : authoritative
-                  ? incomingRecord
-                  : { ...incomingRecord, content: candidateText };
-            const held = heldTextStarts.get(key);
-            heldTextStarts.delete(key);
-            const entries = [...(held ? [{ ...held }] : []), { ...candidateRecord }];
-            pending = {
-              buffer: candidateText,
-              bufferBytes: cappedUtf8ByteLength(candidateText),
-              entries,
-              entryBytes: entries.reduce((total, entry) => {
-                return Math.min(MAX_PAYLOAD_BYTES + 1, total + pendingEventBytes(entry));
-              }, 0),
-              kind: "candidate",
-              nextScanChars: 256,
-              parts: [
-                {
-                  contentIndex: eventContentIndex(candidateRecord),
-                  start: 0,
-                  end: candidateText.length,
-                },
-              ],
-              sequenceOverCap: sequenceOverCap || overCapSequenceOpen,
-              snapshotOffset: authoritative ? callStart : blockLengthBefore + callStart,
-              template: eventTemplate(candidateRecord),
-              templates: new Map([
-                [eventContentIndex(candidateRecord), eventTemplate(candidateRecord)],
-              ]),
-            };
-            rememberPendingEntryOffsets(pending, entries, 0);
-            overCapSequenceOpen = false;
-          } else if (pending.kind === "candidate") {
-            if (authoritative) {
-              const contentIndex = eventContentIndex(incomingRecord);
-              const partIndex = pending.parts.findLastIndex(
-                (part) => part.contentIndex === contentIndex,
+                ),
               );
-              const part = pending.parts[partIndex];
-              if (part) {
-                const blockOffset = part.start === 0 ? pending.snapshotOffset : 0;
-                const blockText = incoming.slice(blockOffset);
-                const previousLength = part.end - part.start;
-                const lengthDelta = blockText.length - previousLength;
-                const candidateText =
-                  pending.buffer.slice(0, part.start) + blockText + pending.buffer.slice(part.end);
-                const retained = pending.entries?.filter(
-                  (event) => !isTextStreamEvent(event) || event.type === "text_start",
-                );
-                pending.buffer = candidateText;
-                pending.bufferBytes = cappedUtf8ByteLength(candidateText);
-                const bufferedText = createSyntheticTextDelta(
-                  pending.template,
-                  candidateText,
-                  asOptionalObjectRecord(record.partial),
-                );
-                const snapshotText = { ...incomingRecord, content: incoming };
-                pending.entries = [...(retained ?? []), bufferedText, snapshotText];
-                rememberPendingEntryOffsets(pending, [bufferedText], 0);
-                rememberPendingEntryOffsets(pending, [snapshotText], candidateText.length);
-                pending.parts = pending.parts.map((entry, index) =>
-                  index < partIndex
-                    ? entry
-                    : index === partIndex
-                      ? { ...entry, end: entry.start + blockText.length }
-                      : {
-                          ...entry,
-                          start: entry.start + lengthDelta,
-                          end: entry.end + lengthDelta,
-                        },
-                );
-                // The extended buffer still starts where it did in the content block, so
-                // keep its block offset: replay slicing and later snapshots share that origin.
-                pending.template = eventTemplate(incomingRecord);
-                pending.templates?.set(contentIndex, pending.template);
-              } else {
-                // A text_end snapshot is authoritative for its own content block. Carry a
-                // newly observed block into classification or visible text can vanish at EOF.
-                appendPendingText(pending, incoming, incomingRecord);
-              }
-            } else {
-              appendPendingText(pending, incoming, incomingRecord);
-            }
-            if (!incoming && !authoritative) {
-              break;
             }
           }
+          const candidateText = incoming.slice(callStart);
+          const candidateRecord = { ...incomingRecord };
+          if (typeof candidateRecord.delta === "string") {
+            candidateRecord.delta = candidateText;
+          } else if (!authoritative) {
+            candidateRecord.content = candidateText;
+          }
+          const held = takeTextStart(key);
+          const entries = [...(held ? [{ ...held }] : []), candidateRecord];
+          const template = eventTemplate(candidateRecord);
+          pending = {
+            buffer: candidateText,
+            bufferBytes: cappedUtf8ByteLength(candidateText),
+            entries,
+            entryBytes: pendingEntryBytes(entries),
+            entryOffsets: new WeakMap(entries.map((entry) => [entry, 0])),
+            kind: "candidate",
+            nextScanChars: 256,
+            parts: [{ contentIndex: key, start: 0, end: candidateText.length }],
+            sequenceOverCap: overCapSequenceOpen,
+            snapshotOffset: (authoritative ? 0 : blockLengthBefore) + callStart,
+            template,
+            templates: new Map([[key, template]]),
+          };
+          overCapSequenceOpen = false;
+        } else {
+          const partIndex = authoritative
+            ? pending.parts.findLastIndex((part) => part.contentIndex === key)
+            : -1;
+          const part = pending.parts[partIndex];
+          if (part) {
+            const blockOffset = part.start === 0 ? pending.snapshotOffset : 0;
+            const blockText = incoming.slice(blockOffset);
+            const previousLength = part.end - part.start;
+            const lengthDelta = blockText.length - previousLength;
+            const candidateText =
+              pending.buffer.slice(0, part.start) + blockText + pending.buffer.slice(part.end);
+            const retained = pending.entries?.filter(
+              (event) => !isTextStreamEvent(event) || event.type === "text_start",
+            );
+            pending.buffer = candidateText;
+            pending.bufferBytes = cappedUtf8ByteLength(candidateText);
+            const bufferedText = createSyntheticTextDelta(
+              pending.template,
+              candidateText,
+              asOptionalObjectRecord(record.partial),
+            );
+            const snapshotText = { ...incomingRecord, content: incoming };
+            pending.entries = [...(retained ?? []), bufferedText, snapshotText];
+            pending.entryOffsets.set(bufferedText, 0);
+            pending.entryOffsets.set(snapshotText, candidateText.length);
+            pending.parts = pending.parts.map((entry, index) =>
+              index < partIndex
+                ? entry
+                : index === partIndex
+                  ? { ...entry, end: entry.start + blockText.length }
+                  : {
+                      ...entry,
+                      start: entry.start + lengthDelta,
+                      end: entry.end + lengthDelta,
+                    },
+            );
+            pending.template = eventTemplate(incomingRecord);
+            pending.templates.set(key, pending.template);
+          } else {
+            appendPendingText(pending, incoming, incomingRecord);
+          }
+          if (!incoming && !authoritative) {
+            continue;
+          }
+        }
 
-          if (pending.kind !== "candidate") {
-            break;
-          }
-          const shouldClassify =
-            authoritative ||
-            pending.bufferBytes > MAX_PAYLOAD_BYTES ||
-            pending.buffer.length <= 256 ||
-            pending.buffer.length >= pending.nextScanChars;
-          if (!shouldClassify) {
-            break;
-          }
-          const classification = classifyPending(
-            pending,
-            options.matcher,
-            options.resolveProtectedRanges,
-            closesText,
-          );
-          pending.nextScanChars = Math.max(pending.buffer.length + 1, pending.nextScanChars * 2);
-          if (classification.kind === "pending") {
-            break;
-          }
-          if (classification.kind === "trim") {
-            scrubFuturePartials = true;
-            const partialProjection = scrubSnapshot(record.partial, true, true);
-            yield* applyCandidateTrim(pending, classification, partialProjection);
-            break;
-          }
-          if (classification.kind === "suppress") {
-            const entries = pending.entries?.filter((event) => !isTextStreamEvent(event));
-            scrubFuturePartials = true;
-            pending = {
-              entries,
-              entryBytes:
-                entries?.reduce((total, entry) => {
-                  return Math.min(MAX_PAYLOAD_BYTES + 1, total + pendingEventBytes(entry));
-                }, 0) ?? 0,
-              kind: "suppressing",
-              suppressor: classification.suppressor,
-            };
-            break;
-          }
-          if (classification.kind === "false-positive") {
-            yield* replayFalsePositiveCandidate(pending);
-            const replayText = pending.buffer;
-            pending = undefined;
-            if (replayText) {
-              overCapSequenceOpen = false;
-              lineStarts.set(key, nextAtLineStart(lineStarts.get(key) ?? true, replayText));
-              advanceProtectionContext(replayText);
-            }
-            break;
-          }
-
+        const shouldClassify =
+          authoritative ||
+          pending.bufferBytes > MAX_PAYLOAD_BYTES ||
+          pending.buffer.length <= 256 ||
+          pending.buffer.length >= pending.nextScanChars;
+        if (!shouldClassify) {
+          continue;
+        }
+        const classification = classifyPending(pending, options, authoritative);
+        pending.nextScanChars = Math.max(pending.buffer.length + 1, pending.nextScanChars * 2);
+        if (classification.kind === "pending") {
+          continue;
+        }
+        if (classification.kind === "trim") {
           scrubFuturePartials = true;
           const partialProjection = scrubSnapshot(record.partial, true, true);
-          const authoritativeProjection =
-            partialProjection ??
-            (authoritative
-              ? scrubSnapshot({ role: "assistant", content: pending.buffer }, true, true)
-              : undefined);
-          const projectedText =
-            authoritativeProjection &&
-            projectedTextForEvent(pending.template, authoritativeProjection);
-          const sanitizedText = projectedText ?? classification.text;
-          overCapSequenceOpen = sanitizedText.length === 0;
-          const outputProjection = partialProjection;
-          const contentIndex = eventContentIndex(pending.template);
-          const partial =
-            outputProjection?.message ??
-            (contentIndex === 0
-              ? { role: "assistant", content: [{ type: "text", text: sanitizedText }] }
-              : undefined);
-          yield* forceProjectPendingAux(
-            pending,
-            outputProjection,
-            sanitizedText ? contentIndex : undefined,
-          );
-          // Provider text deltas append to the cumulative text_end snapshot. Count UTF-16
-          // units so slicing uses the same offsets without retaining streamed text.
-          const emittedUnits = emittedTextUnits.get(key) ?? 0;
-          const novelOffset = projectedText
-            ? emittedUnits
-            : authoritative
-              ? Math.max(0, emittedUnits - pending.snapshotOffset)
-              : 0;
-          const novelText = sanitizedText.slice(novelOffset);
-          preserveTerminalContentIndexes ||= sanitizedText.length > 0 && contentIndex > 0;
-          if (novelText) {
-            yield createSyntheticTextDelta(pending.template, novelText, partial);
-          }
-          lineStarts.set(key, nextAtLineStart(lineStarts.get(key) ?? true, sanitizedText));
-          advanceProtectionContext(sanitizedText);
-          pending = undefined;
-          break;
+          yield* emitAll(applyCandidateTrim(pending, classification, partialProjection));
+          continue;
         }
-        if (closesText) {
+        if (classification.kind === "suppress") {
+          const entries = pending.entries?.filter((event) => !isTextStreamEvent(event));
+          scrubFuturePartials = true;
+          pending = {
+            entries,
+            entryBytes: pendingEntryBytes(entries),
+            kind: "suppressing",
+            suppressor: classification.suppressor,
+          };
+          continue;
+        }
+        if (classification.kind === "false-positive") {
+          yield* emitAll(replayFalsePositiveCandidate(pending));
+          const replayText = pending.buffer;
+          pending = undefined;
+          if (replayText) {
+            overCapSequenceOpen = false;
+            lineStarts.set(key, nextAtLineStart(lineStarts.get(key) ?? true, replayText));
+            advanceProtectionContext(replayText);
+          }
+          continue;
+        }
+
+        scrubFuturePartials = true;
+        const partialProjection = scrubSnapshot(record.partial, true, true);
+        const authoritativeProjection: PlainTextToolCallMessageProjection | undefined =
+          partialProjection ??
+          (authoritative
+            ? scrubSnapshot({ role: "assistant", content: pending.buffer }, true, true)
+            : undefined);
+        const projectedText: string | undefined =
+          authoritativeProjection &&
+          projectedTextForEvent(pending.template, authoritativeProjection);
+        const sanitizedText: string = projectedText ?? classification.text;
+        overCapSequenceOpen = sanitizedText.length === 0;
+        const contentIndex = eventContentIndex(pending.template);
+        const partial =
+          partialProjection?.message ??
+          (contentIndex === 0
+            ? { role: "assistant", content: [{ type: "text", text: sanitizedText }] }
+            : undefined);
+        yield* emitAll(
+          forceProjectPendingAux(
+            pending,
+            partialProjection,
+            sanitizedText ? contentIndex : undefined,
+          ),
+        );
+        const emittedUnits = emittedTextUnits.get(key) ?? 0;
+        const novelOffset = projectedText
+          ? emittedUnits
+          : authoritative
+            ? Math.max(0, emittedUnits - pending.snapshotOffset)
+            : 0;
+        const novelText = sanitizedText.slice(novelOffset);
+        preserveTerminalContentIndexes ||= sanitizedText.length > 0 && contentIndex > 0;
+        if (novelText) {
+          yield emit(createSyntheticTextDelta(pending.template, novelText, partial));
+        }
+        lineStarts.set(key, nextAtLineStart(lineStarts.get(key) ?? true, sanitizedText));
+        advanceProtectionContext(sanitizedText);
+        pending = undefined;
+      } finally {
+        if (authoritative) {
           emittedTextUnits.delete(key);
           blockTextUnits.delete(key);
           protectionBlockContentIndex = undefined;
           protectionBlockStart = protectionContextLength;
         }
-        continue;
       }
+      continue;
+    }
 
-      if (type === "done") {
-        // Keep a later visible suffix at the content index used by its streamed delta.
-        const requestedNormalization = options.normalizeTerminalMessage({
-          allowPromotion: record.reason === "stop" || record.reason === "toolUse",
-          message: record.message,
-          preserveEmptyTextBlocks: preserveTerminalContentIndexes,
-        });
-        const forcedProjection = forceScrubTerminal
-          ? scrubSnapshot(record.message, preserveTerminalContentIndexes, true)
+    if (type === "done") {
+      let normalized = options.normalizeTerminalMessage({
+        allowPromotion: record.reason === "stop" || record.reason === "toolUse",
+        message: record.message,
+        preserveEmptyTextBlocks: preserveTerminalContentIndexes,
+      });
+      const terminalCandidate =
+        !normalized && !forceScrubTerminal
+          ? extractStandaloneCandidate(record.message, false)
           : undefined;
-        const terminalCandidate = requestedNormalization
-          ? undefined
-          : extractStandaloneCandidate(record.message, false);
-        const terminalHasIncompleteCandidate =
-          terminalCandidate &&
+      if (
+        forceScrubTerminal ||
+        (terminalCandidate &&
           findCandidateCallSequences(
-            terminalCandidate,
+            createCandidateScanView(terminalCandidate, options.resolveProtectedRanges),
             options.matcher,
-            options.resolveProtectedRanges,
-          ).some((sequence) => sequence.activeStart !== undefined);
-        const terminalCandidateProjection = terminalHasIncompleteCandidate
-          ? scrubSnapshot(record.message, preserveTerminalContentIndexes, true)
-          : undefined;
-        const normalized = forcedProjection
-          ? ({ kind: "scrubbed", ...forcedProjection } as const)
-          : forceScrubTerminal
-            ? undefined
-            : (requestedNormalization ??
-              (terminalCandidateProjection
-                ? ({ kind: "scrubbed", ...terminalCandidateProjection } as const)
-                : undefined));
-        if (normalized?.kind === "promoted") {
-          if (!sawStreamStart) {
-            yield { type: "start", partial: { role: "assistant", content: [] } };
-            sawStreamStart = true;
-          }
-          const promoted = [...options.createPromotedToolCallEvents(normalized.message)];
-          const auxiliary =
-            pending?.kind === "candidate" ? forceProjectPendingAux(pending, normalized) : [];
-          yield* orderByContentIndex([...promoted, ...auxiliary], normalized.message);
-          yield { ...record, reason: "toolUse", message: normalized.message };
-        } else if (normalized?.kind === "scrubbed") {
-          if (pending?.kind === "candidate") {
-            const classification = classifyPending(
-              pending,
-              options.matcher,
-              options.resolveProtectedRanges,
-              true,
-            );
-            if (classification.kind === "trim") {
-              yield* applyCandidateTrim(pending, classification, normalized);
-            } else if (classification.kind === "stripped" && classification.text) {
-              const template = projectEventIndex(pending.template, normalized);
-              if (template) {
-                const projectedText = projectedTextForEvent(pending.template, normalized);
-                const sanitizedText = projectedText ?? classification.text;
-                const emittedUnits = emittedTextUnits.get(eventContentIndex(pending.template)) ?? 0;
-                const novelText = sanitizedText.slice(projectedText ? emittedUnits : 0);
-                if (novelText) {
-                  yield createSyntheticTextDelta(template, novelText, normalized.message);
-                }
-              }
-            }
-          }
-          if (pending) {
-            yield* forceProjectPendingAux(pending, normalized);
-          }
-          yield { ...record, message: normalized.message };
-        } else {
-          let message = record.message;
-          const pendingClassification =
-            pending?.kind === "candidate"
-              ? classifyPending(pending, options.matcher, options.resolveProtectedRanges, true)
-              : undefined;
-          if (pending?.kind === "candidate" && pendingClassification?.kind === "false-positive") {
-            yield* replayFalsePositiveCandidate(pending);
-          } else if (pending) {
-            const projection = scrubSnapshot(record.message, true, true);
-            if (pending.kind === "candidate" && pendingClassification?.kind === "trim") {
-              yield* applyCandidateTrim(pending, pendingClassification, projection);
-            } else {
-              yield* forceProjectPendingAux(pending, projection);
-            }
-            message = projection?.message ?? message;
-          }
-          yield message === record.message ? record : { ...record, message };
-        }
-        pending = undefined;
-        overCapSequenceOpen = false;
-        scrubFuturePartials = false;
-        forceScrubTerminal = false;
-        sawStreamStart = false;
-        preserveTerminalContentIndexes = false;
-        heldTextStarts.clear();
-        lineStarts.clear();
-        emittedTextUnits.clear();
-        blockTextUnits.clear();
-        protectionChunks.length = 0;
-        protectionContextLength = 0;
-        protectionContextOverflow = false;
-        protectionBlockContentIndex = undefined;
-        protectionBlockStart = 0;
-        // Carried block state belongs to the completion that just ended. Without this a
-        // following completion would start inside its fence while the materialized
-        // context is empty, and the fast path would call its first line protected.
-        protectionScan = createProtectionScanState();
-        protectionScanAtBlockStart = createProtectionScanState();
-        if (options.stopAfterDone) {
-          return;
-        }
-        continue;
+          ).some((sequence) => sequence.activeStart !== undefined))
+      ) {
+        const projection = scrubSnapshot(record.message, preserveTerminalContentIndexes, true);
+        normalized = projection ? { kind: "scrubbed", ...projection } : undefined;
       }
-
-      if (type === "error") {
-        const pendingClassification =
-          pending?.kind === "candidate"
-            ? classifyPending(pending, options.matcher, options.resolveProtectedRanges, true)
-            : undefined;
-        const knownCandidate =
-          pending?.kind === "suppressing" ||
-          (pending?.kind === "candidate" && pendingClassification?.kind !== "false-positive");
-        const streamedPartial = scrubSnapshot(record.partial, true, knownCandidate);
-        const streamedError = scrubSnapshot(
-          record.error,
-          preserveTerminalContentIndexes,
-          knownCandidate,
-        );
-        const projection = streamedPartial ?? streamedError;
-        if (pending?.kind === "candidate" && pendingClassification?.kind === "trim") {
-          yield* applyCandidateTrim(pending, pendingClassification, projection);
-        } else {
-          if (pending?.kind === "candidate" && !knownCandidate) {
-            yield* replayFalsePositiveCandidate(pending);
-          }
-          if (pending && knownCandidate) {
-            yield* forceProjectPendingAux(pending, projection);
-          }
-        }
-        yield {
-          ...record,
-          ...(streamedPartial ? { partial: streamedPartial.message } : {}),
-          ...(streamedError ? { error: streamedError.message } : {}),
-        };
+      if (normalized?.kind === "promoted") {
+        yield* ensureStreamStart();
+        const promoted = [...options.createPromotedToolCallEvents(normalized.message)];
+        const auxiliary =
+          pending?.kind === "candidate" ? forceProjectPendingAux(pending, normalized) : [];
+        yield* emitAll(orderByContentIndex([...promoted, ...auxiliary], normalized.message));
+        yield emit({ ...record, reason: "toolUse", message: normalized.message });
+      } else {
+        const classification = terminalClassification();
+        const projection =
+          normalized ??
+          (pending && classification?.kind !== "false-positive"
+            ? scrubSnapshot(record.message, true, true)
+            : undefined);
+        yield* drainPending(classification, projection, Boolean(normalized));
+        yield emit(projection ? { ...record, message: projection.message } : record);
+      }
+      if (options.stopAfterDone) {
         return;
       }
-
-      if (pending) {
-        if (!pending.entries) {
-          const sanitized = sanitizeEventPartial(record);
-          if (sanitized) {
-            yield sanitized;
-          }
-          continue;
-        }
-        queuePendingEvent(pending, record);
-        if (pendingQueueOverCap(pending)) {
-          const classification =
-            pending.kind === "candidate"
-              ? classifyPending(pending, options.matcher, options.resolveProtectedRanges)
-              : undefined;
-          if (pending.kind === "candidate" && classification?.kind === "false-positive") {
-            yield* replayFalsePositiveCandidate(pending);
-            // Replayed text can open a fence that protects later candidates.
-            advanceProtectionContext(pending.buffer);
-            pending = undefined;
-            continue;
-          }
-          if (pending.kind === "candidate" && classification?.kind === "trim") {
-            yield* applyCandidateTrim(pending, classification);
-          }
-          forceScrubTerminal = true;
-          if (pending.kind === "candidate") {
-            scrubFuturePartials = true;
-          }
-          if (!sawStreamStart) {
-            yield { type: "start", partial: { role: "assistant", content: [] } };
-            sawStreamStart = true;
-          }
-          yield* forceProjectPendingAux(pending);
-          pending.entries = undefined;
-          pending.entryBytes = 0;
-          if (classification?.kind === "suppress") {
-            pending = {
-              entryBytes: 0,
-              kind: "suppressing",
-              suppressor: classification.suppressor,
-            };
-          }
-        }
-      } else {
-        for (const held of heldTextStarts.values()) {
-          yield held;
-        }
-        heldTextStarts.clear();
-        yield record;
-      }
+      pending = undefined;
+      overCapSequenceOpen = false;
+      scrubFuturePartials = false;
+      forceScrubTerminal = false;
+      sawStreamStart = false;
+      preserveTerminalContentIndexes = false;
+      heldTextStarts.clear();
+      lineStarts.clear();
+      emittedTextUnits.clear();
+      blockTextUnits.clear();
+      protectionChunks.length = 0;
+      protectionContextLength = 0;
+      protectionContextOverflow = false;
+      protectionBlockContentIndex = undefined;
+      protectionBlockStart = 0;
+      protectionScan = createProtectionScanState();
+      protectionScanAtBlockStart = createProtectionScanState();
+      continue;
     }
 
-    if (pending?.kind === "candidate") {
-      const classification = classifyPending(
-        pending,
-        options.matcher,
-        options.resolveProtectedRanges,
-        true,
+    if (type === "error") {
+      const classification = terminalClassification();
+      const knownCandidate = pending !== undefined && classification?.kind !== "false-positive";
+      const streamedPartial = scrubSnapshot(record.partial, true, knownCandidate);
+      const streamedError = scrubSnapshot(
+        record.error,
+        preserveTerminalContentIndexes,
+        knownCandidate,
       );
-      if (classification.kind === "false-positive") {
-        yield* replayFalsePositiveCandidate(pending);
-      } else if (classification.kind === "trim") {
-        yield* applyCandidateTrim(pending, classification);
-      } else {
-        yield* forceProjectPendingAux(pending);
+      yield* drainPending(classification, streamedPartial ?? streamedError);
+      yield emit({
+        ...record,
+        ...(streamedPartial ? { partial: streamedPartial.message } : {}),
+        ...(streamedError ? { error: streamedError.message } : {}),
+      });
+      return;
+    }
+
+    if (!pending) {
+      for (const held of heldTextStarts.values()) {
+        yield emit(held);
       }
-    } else if (pending) {
-      yield* forceProjectPendingAux(pending);
+      heldTextStarts.clear();
+      yield emit(record);
+      continue;
     }
-    for (const held of heldTextStarts.values()) {
-      yield held;
+    if (!pending.entries) {
+      const sanitized = sanitizeEventPartial(record);
+      if (sanitized) {
+        yield emit(sanitized);
+      }
+      continue;
     }
+    queuePendingEvent(pending, record);
+    if (pending.entryBytes <= MAX_PAYLOAD_BYTES && pending.entries.length <= MAX_PENDING_EVENTS) {
+      continue;
+    }
+    if (pending.kind === "candidate") {
+      const classification = classifyPending(pending, options);
+      if (classification.kind === "false-positive") {
+        yield* emitAll(replayFalsePositiveCandidate(pending));
+        advanceProtectionContext(pending.buffer);
+        pending = undefined;
+        continue;
+      }
+      if (classification.kind === "trim") {
+        yield* emitAll(applyCandidateTrim(pending, classification));
+      } else if (classification.kind === "suppress") {
+        pending = {
+          kind: "suppressing",
+          entries: pending.entries,
+          entryBytes: 0,
+          suppressor: classification.suppressor,
+        };
+      }
+      scrubFuturePartials = true;
+    }
+    forceScrubTerminal = true;
+    yield* ensureStreamStart();
+    yield* emitAll(forceProjectPendingAux(pending));
+    pending.entries = undefined;
+    pending.entryBytes = 0;
   }
-  for await (const event of normalizeEvents()) {
-    const record = asOptionalObjectRecord(event);
-    if (record?.type === "text_delta" && typeof record.delta === "string") {
-      const key = eventContentIndex(record);
-      const previous = emittedTextUnits.get(key) ?? 0;
-      emittedTextUnits.set(key, previous + record.delta.length);
-    }
-    yield event;
+
+  if (pending) {
+    yield* drainPending(terminalClassification());
+  }
+  for (const held of heldTextStarts.values()) {
+    yield emit(held);
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

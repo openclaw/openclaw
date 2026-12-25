@@ -31,6 +31,7 @@ it("keeps host E2Es and browser suites in their own projects", () => {
 });
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   for (const directory of directories.splice(0)) {
     rmSync(directory, { recursive: true, force: true });
   }
@@ -63,9 +64,10 @@ function uiSequencer(
   getTestSpecificationResult = (
     _file: TestSpecification,
   ): { failed: boolean; duration: number } | undefined => undefined,
+  shard?: { count: number; index: number },
 ) {
   return new UiE2eSequencer({
-    config: { root: repoRoot },
+    config: { root: repoRoot, shard },
     cache: { getTestSpecificationResult },
   } as unknown as ConstructorParameters<typeof UiE2eSequencer>[0]);
 }
@@ -91,8 +93,6 @@ it("balances the measured tail while retaining every discovered file exactly onc
   }
   timings["test/deleted.e2e.test.ts"] = 900;
   const shards = await gatewayShards(files, 2);
-  // The unmeasured file inherits 60 seconds from the discovered 120s/200-byte
-  // sample. Equal file-count hashing cannot enforce this 100s/80s split.
   expect(shards).toEqual([[files[0]], [files[2], files[1]]]);
   expect(await gatewayShards(files.toReversed(), 2)).toEqual(shards);
 });
@@ -114,6 +114,71 @@ it("keeps shared UI/Gateway partition ties deterministic without collapsing spec
   expect(new Set(shards.flat())).toEqual(new Set(discovered));
 });
 
+function discoverUiSpecs(env: Record<string, string>) {
+  const ui = createUiE2eVitestConfig(env, []).test!;
+  return (ui.projects ?? []).flatMap((project) => {
+    if (typeof project !== "object" || project === null || !("test" in project) || !project.test) {
+      return [];
+    }
+    const config = project.test;
+    return globSync(config.include ?? [], { cwd: repoRoot, exclude: config.exclude }).map((file) =>
+      Object.assign({ moduleId: path.join(repoRoot, file) } as TestSpecification, {
+        project: { name: config.name, config },
+      }),
+    );
+  });
+}
+
+it("moves only selected serial UI fixtures into the existing FRV overflow slot", async () => {
+  const files = discoverUiSpecs({});
+  const fourShards = () =>
+    Promise.all(
+      [1, 2, 3, 4].map((index) => uiSequencer(undefined, { count: 4, index }).shard(files)),
+    );
+  vi.stubEnv("OPENCLAW_FRV_UI_E2E_OVERFLOW", undefined);
+  const stock = await fourShards();
+  vi.stubEnv("OPENCLAW_FRV_UI_E2E_OVERFLOW", "1");
+  const moved = await uiSequencer(undefined, { count: 5, index: 5 }).shard(files);
+  expect(moved).toHaveLength(2);
+  expect(moved.every((file) => file.project.config.sequence.groupOrder === 1)).toBe(true);
+  const regular = await fourShards();
+  expect(regular).toEqual(stock.map((shard) => shard.filter((file) => !moved.includes(file))));
+  const combined = [...regular.flat(), ...moved];
+  expect(combined).toHaveLength(files.length);
+  expect(new Set(combined)).toEqual(new Set(files));
+});
+
+it("keeps the UI worker borrowers together without changing discovered or selected files", async () => {
+  const discovered = discoverUiSpecs({ OPENCLAW_UI_E2E_SKIP_REAL_GATEWAY: "1" });
+  const borrowerPaths = new Set(
+    [
+      "guest-person-identities",
+      "model-providers-profile-outcomes",
+      "post-deploy-session-entry",
+      "question-guest",
+      "screen-requester-routing",
+    ].map((name) => path.join(repoRoot, "ui/src/e2e", `${name}.e2e.test.ts`)),
+  );
+  expect(discovered.filter((file) => borrowerPaths.has(file.moduleId))).toHaveLength(5);
+  const partition = (files: TestSpecification[]) =>
+    Promise.all(
+      Array.from({ length: 6 }, (_, offset) =>
+        uiSequencer(undefined, { count: 6, index: offset + 1 }).shard(files),
+      ),
+    );
+  const selected = discovered.filter(
+    (file) => !file.moduleId.endsWith("post-deploy-session-entry.e2e.test.ts"),
+  );
+  for (const files of [discovered, selected]) {
+    const shards = await partition(files);
+    expect(shards.flat()).toHaveLength(files.length);
+    expect(new Set(shards.flat())).toEqual(new Set(files));
+    const owners = shards.filter((shard) => shard.some((file) => borrowerPaths.has(file.moduleId)));
+    expect(owners).toHaveLength(1);
+    expect(await partition(files.toReversed())).toEqual(shards);
+  }
+});
+
 it("starts expensive standalone UI work early without crossing serial phase barriers", async () => {
   const specs = uiSpecs([
     [400, 10, "ui-e2e-bundled", 0],
@@ -122,25 +187,30 @@ it("starts expensive standalone UI work early without crossing serial phase barr
     [50, 100, "ui-e2e-serial", 1],
     [60, 200, "ui-e2e-serial", 1],
     [70, 300, "ui-e2e-real-gateway", 2],
+    [80, 20, "ui-e2e-real-gateway", 2],
+    [60, 400, "ui-e2e-real-gateway-standalone", 2],
   ]);
   const sequencer = uiSequencer();
   // eslint-disable-next-line unicorn/no-array-sort -- TestSequencer.sort is Vitest's ordering API.
   const ordered = await sequencer.sort(specs);
-  expect(ordered).toEqual([specs[2], specs[0], specs[1], specs[4], specs[3], specs[5]]);
+  expect(ordered).toEqual([2, 0, 1, 4, 3, 7, 5, 6].map((index) => specs[index]));
   // eslint-disable-next-line unicorn/no-array-sort -- TestSequencer.sort is Vitest's ordering API.
   expect(await sequencer.sort(specs.toReversed())).toEqual(ordered);
 });
 
-it("keeps native failed-first and observed-duration ordering for warm UI runs", async () => {
-  const specs = uiSpecs([
-    [100, 100, "ui-e2e-bundled", 0],
-    [80, 1, "ui-e2e-bundled", 0],
-    [20, 50, "ui-e2e-bundled", 0],
-  ]);
-  const results = new Map(
-    specs.map((file, index) => [file, { failed: index === 1, duration: [500, 1, 90][index]! }]),
-  );
-  const sequencer = uiSequencer((file) => results.get(file));
-  // eslint-disable-next-line unicorn/no-array-sort -- TestSequencer.sort is Vitest's ordering API.
-  expect(await sequencer.sort(specs)).toEqual([specs[1], specs[0], specs[2]]);
-});
+it.each([0, 2])(
+  "keeps native failed-first and observed-duration ordering for warm UI phase %i",
+  async (groupOrder) => {
+    const specs = uiSpecs([
+      [100, 100, "parallel", groupOrder],
+      [80, 1, "parallel", groupOrder],
+      [20, 50, "parallel", groupOrder],
+    ]);
+    const results = new Map(
+      specs.map((file, index) => [file, { failed: index === 1, duration: [500, 1, 90][index]! }]),
+    );
+    const sequencer = uiSequencer((file) => results.get(file));
+    // eslint-disable-next-line unicorn/no-array-sort -- TestSequencer.sort is Vitest's ordering API.
+    expect(await sequencer.sort(specs)).toEqual([specs[1], specs[0], specs[2]]);
+  },
+);

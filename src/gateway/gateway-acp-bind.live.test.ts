@@ -1,7 +1,5 @@
-// ACP bind live gateway tests exercise real ACP runtime sessions, cron visibility, and image probe routing.
 import { randomBytes, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
-import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
@@ -9,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import { renderCatFacePngBase64 } from "../../test/helpers/live-image-probe.js";
 import { getAcpRuntimeBackend } from "../acp/runtime/registry.js";
 import { isLiveTestEnabled, readLiveTestConfig } from "../agents/live-test-helpers.js";
-import { clearConfigCache, clearRuntimeConfigSnapshot } from "../config/config.js";
+import { clearRuntimeConfigSnapshot } from "../config/config.js";
 import { isTruthyEnvValue } from "../infra/env.js";
 import { clearPluginLoaderCache } from "../plugins/loader.test-fixtures.js";
 import { resetPluginRuntimeStateForTest } from "../plugins/runtime.js";
@@ -19,6 +17,7 @@ import { setTestEnvValue } from "../test-utils/env.js";
 import { sleep } from "../utils.js";
 import type { GatewayClient } from "./client.js";
 import { connectTestGatewayClient } from "./gateway-cli-backend.live-helpers.js";
+import { waitForGatewayPort } from "./gateway-port.test-support.js";
 import {
   assertCronJobMatches,
   assertCronJobVisibleViaCli,
@@ -249,38 +248,6 @@ async function prepareCodexHomeForLiveBindTest(tempRoot: string): Promise<void> 
   await fs.writeFile(configPath, nextConfig, "utf8");
   process.env.CODEX_HOME = codexHome;
   logLiveStep(`using Codex ACP model ${model}`);
-}
-
-async function waitForGatewayPort(params: {
-  host: string;
-  port: number;
-  timeoutMs?: number;
-}): Promise<void> {
-  const timeoutMs = params.timeoutMs ?? CONNECT_TIMEOUT_MS;
-  const startedAt = Date.now();
-
-  while (Date.now() - startedAt < timeoutMs) {
-    const connected = await new Promise<boolean>((resolve) => {
-      const socket = net.createConnection({
-        host: params.host,
-        port: params.port,
-      });
-      const finish = (ok: boolean) => {
-        socket.removeAllListeners();
-        socket.destroy();
-        resolve(ok);
-      };
-      socket.once("connect", () => finish(true));
-      socket.once("error", () => finish(false));
-      socket.setTimeout(1_000, () => finish(false));
-    });
-    if (connected) {
-      return;
-    }
-    await sleep(250);
-  }
-
-  throw new Error(`timed out waiting for gateway port ${params.host}:${String(params.port)}`);
 }
 
 async function connectClient(params: { url: string; token: string; timeoutMs?: number }) {
@@ -735,7 +702,6 @@ describeLive("gateway live (ACP bind)", () => {
       await fs.writeFile(tempConfigPath, `${JSON.stringify(nextCfg, null, 2)}\n`);
       setTestEnvValue("OPENCLAW_CONFIG_PATH", tempConfigPath);
       logLiveStep(`using parent live model ${parentModel}`);
-      clearConfigCache();
       clearRuntimeConfigSnapshot();
       clearPluginLoaderCache();
       resetPluginRuntimeStateForTest();
@@ -770,8 +736,6 @@ describeLive("gateway live (ACP bind)", () => {
         const { mainAssistantTexts, spawnedSessionKey } = bindResult;
         logLiveStep("bind command completed");
         expect(mainAssistantTexts.join("\n\n")).toContain("Bound this conversation to");
-        // Raw harness ids stay owned by the requesting `main` agent; this lane configures no agent
-        // named after the harness, which would keep its own namespace instead.
         expect(spawnedSessionKey).toMatch(/^agent:main:acp:/);
         logLiveStep(`binding announced for session ${spawnedSessionKey ?? "missing"}`);
 
@@ -802,8 +766,6 @@ describeLive("gateway live (ACP bind)", () => {
           }
         }
         if (!firstBoundHistory) {
-          // Correlate by transcript order instead of counts: a late spawn reply
-          // precedes this uniquely tokened user turn and cannot satisfy the check.
           const deadline = Date.now() + 60_000;
           let correlatedHistory: { messages?: unknown[] } | null = null;
           let correlatedAssistantText = "";
@@ -867,8 +829,6 @@ describeLive("gateway live (ACP bind)", () => {
           }
         }
         if (!recallHistory) {
-          // The intermediate recall is advisory for every connector; the later
-          // marker remains the shared strict proof of bound transcript progress.
           recallHistory = firstBoundHistory;
           logLiveStep(
             "bound memory recall response not observed; continuing from previous bound transcript",
@@ -1108,7 +1068,6 @@ describeLive("gateway live (ACP bind)", () => {
         logLiveStep("bound session created cron via MCP and CLI verification passed");
       } finally {
         try {
-          clearConfigCache();
           clearRuntimeConfigSnapshot();
           await client?.stopAndWait({ timeoutMs: 2_000 }).catch(() => {});
           await server?.close();
@@ -1121,4 +1080,3 @@ describeLive("gateway live (ACP bind)", () => {
     LIVE_TIMEOUT_MS + 360_000,
   );
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

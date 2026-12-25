@@ -1,6 +1,7 @@
 import { requestSessionEntryCurrentAdmission } from "../../../config/sessions/session-entry-current-admission.worker.js";
 import type { EngineConnection } from "../../../infra/sql-connection.js";
 import { deferSqlitePostCommitPublication } from "../../../infra/sqlite-post-commit.js";
+import { retryBusyWorkerBegin } from "../../../infra/sqlite-worker-admission-retry.js";
 import {
   deferSqliteWorkerCommitReceipt,
   requestSqliteWorkerOperationAdmission,
@@ -73,18 +74,21 @@ export function readSubagentRunsInWorker(
   return { type: command.type, runs: new Map(rows.map((entry) => [entry.runId, entry])) };
 }
 
-/** The row owner's worker adapter commits FIFO-planned rows and terminal signals together. */
 export const subagentRegistryOperations = {
   "subagents.persistChanges": (
     input: SubagentRegistryWrite,
     context: WorkerWriteOperationContext,
-  ): SubagentRegistryWriteReceipt => {
+  ): void => {
     const { writeId, values, deleteRunIds, terminalEvents = [] } = input;
-    let committedReceipt: SubagentRegistryWriteReceipt | undefined;
+    let committed = false;
     try {
-      return context.write((writer): SubagentRegistryWriteReceipt => {
-        requestSqliteWorkerOperationAdmission({ stage: "transaction", facts: writeId });
-        writeSubagentRunValuesInDatabase(writer, values, deleteRunIds);
+      const database = context.open();
+      requestSqliteWorkerOperationAdmission({ stage: "transaction", facts: writeId });
+      const write = (writer: typeof database) => {
+        writeSubagentRunValuesInDatabase(writer, values, deleteRunIds, {
+          reason: input.removalReason ?? "owner_released",
+          terminalRows: input.terminalRows,
+        });
         const { notices } = recordSessionStateEventsInDatabase(writer.db, terminalEvents);
         for (const [eventIndex, event] of terminalEvents.entries()) {
           requestSessionEntryCurrentAdmission(event.sessionEntryCurrentSource, {
@@ -99,16 +103,17 @@ export const subagentRegistryOperations = {
         };
         deferSqliteWorkerCommitReceipt(writer.db, receipt);
         deferSqlitePostCommitPublication(writer.db, () => {
-          committedReceipt = receipt;
+          committed = true;
         });
-        return receipt;
-      });
+      };
+      retryBusyWorkerBegin(database, write, (operation, busyTimeoutMs) =>
+        context.write(operation, { busyTimeoutMs }),
+      );
     } catch (error) {
-      if (!committedReceipt) {
+      if (!committed) {
         throw error;
       }
       log.warn("Subagent registry write committed before cleanup failed", { error });
-      return committedReceipt;
     }
   },
 };

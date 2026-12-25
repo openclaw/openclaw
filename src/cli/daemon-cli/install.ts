@@ -9,15 +9,22 @@ import {
   isGatewayDaemonRuntime,
 } from "../../commands/daemon-runtime.js";
 import { resolveGatewayInstallToken } from "../../commands/gateway-install-token.js";
+import { warnIfSystemdUserLingerDisabled } from "../../commands/systemd-linger.js";
 import { resolveFutureConfigActionBlock } from "../../config/future-version-guard.js";
 import { readConfigFileSnapshotForWrite } from "../../config/io.js";
 import { replaceConfigFile } from "../../config/mutate.js";
 import { resolveGatewayPort } from "../../config/paths.js";
+import type { ConfigFileSnapshot } from "../../config/types.js";
+import { resolveContainerHostServiceBlock } from "../../daemon/container-host.js";
+import {
+  installDurableServiceCli,
+  isDisposableEntrypoint,
+} from "../../daemon/durable-service-entrypoint.js";
 import { OPENCLAW_WRAPPER_ENV_KEY, resolveOpenClawWrapperPath } from "../../daemon/program-args.js";
 import { isNodeRuntime } from "../../daemon/runtime-binary.js";
 import {
   resolveRecordedDaemonRuntime,
-  resolvePreferredNodePath,
+  resolveReplacementServiceNode,
   resolvePinnedDaemonRuntimePath,
 } from "../../daemon/runtime-paths.js";
 import {
@@ -28,8 +35,11 @@ import { readEmbeddedGatewayToken } from "../../daemon/service-audit.js";
 import { mergeGatewayServiceEnv } from "../../daemon/service-env-merge.js";
 import {
   sanitizeServiceInspectionError,
+  ServiceInspectionError,
   ServiceStartRefusalError,
 } from "../../daemon/service-inspection-error.js";
+import { resolveServiceEntrypoint, resolveServiceInvocation } from "../../daemon/service-layout.js";
+import { omitProcessLocalServiceEnv } from "../../daemon/service-managed-env.js";
 import { reconcileGatewayServiceDefinition } from "../../daemon/service-reconciliation.js";
 import type {
   GatewayServiceDefinitionBackupReceipt,
@@ -43,8 +53,16 @@ import {
   assertGatewayServiceUpdateCurrent,
   isUpdateOwnedGatewayServiceCommand,
 } from "../../daemon/service-update-authority.js";
-import { resolveGatewayService, type GatewayServiceCommandConfig } from "../../daemon/service.js";
+import {
+  resolveGatewayService,
+  stageGatewayBunLaunchAgent,
+  type GatewayServiceCommandConfig,
+} from "../../daemon/service.js";
 import { isNonFatalSystemdInstallProbeError } from "../../daemon/systemd-exec.js";
+import { renderSystemdUnavailableHints } from "../../daemon/systemd-hints.js";
+import { isNodeSystemdEnvironment } from "../../daemon/systemd-service-files.js";
+import { findInstalledSystemdGatewayScope } from "../../daemon/systemd.js";
+import { installGatewayTerminalCli } from "../../daemon/terminal-cli.js";
 import { resolveGatewayAuth } from "../../gateway/auth.js";
 import {
   defaultGatewayBindMode,
@@ -59,9 +77,9 @@ import {
   normalizeEnvVarKey,
 } from "../../infra/host-env-security.js";
 import { resolveOpenClawPackageRoot } from "../../infra/openclaw-root.js";
-import { parseTcpPort } from "../../infra/tcp-port.js";
+import { parseTcpPort, parseTcpPortFromArgs } from "../../infra/tcp-port.js";
+import { isWSL } from "../../infra/wsl.js";
 import { defaultRuntime } from "../../runtime.js";
-import { omitSecretEgressProxyEnvironment } from "../../secrets/egress-proxy/environment.js";
 import { createLazyPromise } from "../../shared/lazy-promise.js";
 import { formatCliCommand } from "../command-format.js";
 import { formatInvalidConfigPort, formatInvalidPortOption } from "../error-format.js";
@@ -70,7 +88,6 @@ import { buildDaemonServiceSnapshot, installDaemonServiceAndEmit } from "./respo
 import { createDaemonInstallActionContext, resolveDaemonInstallBlockMessage } from "./shared.js";
 import type { DaemonInstallOptions } from "./types.js";
 
-/** Merge safe existing service environment into the current install invocation environment. */
 export function mergeInstallInvocationEnv(params: {
   env: NodeJS.ProcessEnv;
   existingServiceEnv?: Record<string, string>;
@@ -79,7 +96,7 @@ export function mergeInstallInvocationEnv(params: {
   const normalizeInstallEnvKey = (key: string) => (platform === "win32" ? key.toUpperCase() : key);
   const currentEnv: NodeJS.ProcessEnv = {};
   for (const [rawKey, rawValue] of Object.entries(
-    omitSecretEgressProxyEnvironment(params.env, platform),
+    omitProcessLocalServiceEnv(params.env, platform),
   )) {
     const key = normalizeEnvVarKey(rawKey, { portable: true });
     if (!key || isDangerousHostEnvVarName(key)) {
@@ -91,7 +108,12 @@ export function mergeInstallInvocationEnv(params: {
     return currentEnv;
   }
   const preservedServiceEnv: NodeJS.ProcessEnv = {};
-  for (const [rawKey, rawValue] of Object.entries(params.existingServiceEnv)) {
+  for (const [rawKey, rawValue] of Object.entries(
+    omitProcessLocalServiceEnv(params.existingServiceEnv, platform),
+  )) {
+    if (rawValue === undefined) {
+      continue;
+    }
     const key = normalizeEnvVarKey(rawKey, { portable: true });
     if (!key) {
       continue;
@@ -113,8 +135,6 @@ export function mergeInstallInvocationEnv(params: {
     ) {
       continue;
     }
-    // An installed CA file is additive, operator-owned Node startup trust; retain it on reinstall.
-    // Never replay service-owned TLS-disable, proxy, or loader overrides from the old environment.
     if (
       isDangerousHostEnvVarName(key) ||
       (isDangerousHostEnvOverrideVarName(key) && upper !== "NODE_EXTRA_CA_CERTS")
@@ -133,7 +153,30 @@ export function mergeInstallInvocationEnv(params: {
   };
 }
 
-/** Install or refresh the managed Gateway service. */
+async function warnIfGatewayStopsAtLogout(
+  warn: (message: string) => void,
+  existing?: GatewayServiceCommandConfig | null,
+): Promise<void> {
+  if (
+    process.platform !== "linux" ||
+    isUpdateOwnedGatewayServiceCommand() ||
+    isTruthyEnvValue(process.env.OPENCLAW_UPDATE_IN_PROGRESS)
+  ) {
+    return;
+  }
+  if (
+    existing &&
+    (isNodeSystemdEnvironment(existing.environment ?? {}) ||
+      resolveServiceInvocation(existing.programArguments)?.kind === "node")
+  ) {
+    return;
+  }
+  const installed = await findInstalledSystemdGatewayScope(process.env).catch(() => null);
+  if (installed?.scope === "user") {
+    await warnIfSystemdUserLingerDisabled("Gateway", warn);
+  }
+}
+
 export async function runDaemonInstall(opts: DaemonInstallOptions) {
   let definitionBackup: GatewayServiceDefinitionBackupReceipt | undefined;
   const { json, stdout, warnings, warn, emit, emitMessage, fail } =
@@ -145,6 +188,32 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
   }
 
   const service = resolveGatewayService();
+  if (
+    opts.stageOnly &&
+    process.platform === "darwin" &&
+    opts.force &&
+    opts.runtime === "bun" &&
+    opts.runtimePath &&
+    !opts.expectedRuntimePin &&
+    !opts.restoreServiceCli
+  ) {
+    try {
+      const staged = await stageGatewayBunLaunchAgent({
+        env: process.env,
+        runtimePath: opts.runtimePath,
+      });
+      emitMessage({
+        ok: true,
+        result: staged ? "installed" : "already-installed",
+        message: staged
+          ? "Gateway service files refreshed."
+          : "Keeping the Gateway’s custom launcher and its saved settings.",
+      });
+    } catch (error) {
+      fail(`Gateway refresh failed: ${String(error)}`);
+    }
+    return;
+  }
   let existingServiceCommand: GatewayServiceCommandConfig | null;
   try {
     existingServiceCommand = await service.readCommand(process.env, {
@@ -153,11 +222,15 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
     });
   } catch (error) {
     const message = sanitizeServiceInspectionError(error).message;
-    // No installer writes precede this read; the updater can retain the unchanged definition.
+    const hints =
+      error instanceof ServiceInspectionError && error.reason === "service-manager-unavailable"
+        ? renderSystemdUnavailableHints({ wsl: await isWSL(), kind: "generic_unavailable" })
+        : undefined;
     fail(
       error instanceof ServiceStartRefusalError
         ? `SERVICE_DEFINITION_UNKNOWN: ${message}`
         : message,
+      hints,
     );
     return;
   }
@@ -171,19 +244,47 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
     }
     loaded = false;
   }
+  if (opts.stageOnly && (process.platform !== "linux" || !loaded || !opts.force)) {
+    fail(
+      "File-only refresh requires --force and an enabled Linux Gateway or a saved macOS Gateway with an explicit Bun runtime path.",
+    );
+    return;
+  }
   const existingManagedCommand = resolveManagedGatewayServiceCommand(existingServiceCommand);
   const existingServiceEnv = existingManagedCommand?.environment;
   const installEnv = mergeInstallInvocationEnv({
     env: process.env,
     existingServiceEnv,
   });
+  const containerBlock = existingManagedCommand
+    ? undefined
+    : await resolveContainerHostServiceBlock({
+        service: "gateway",
+        wrapperPath: opts.wrapper ?? installEnv[OPENCLAW_WRAPPER_ENV_KEY],
+      });
+  if (containerBlock) {
+    fail(containerBlock.message, containerBlock.hints, "container-shares-host-manager");
+    return;
+  }
+  const readForInstall = async <T extends object>(
+    read: () => Promise<T>,
+    snapshotOf?: (value: T) => ConfigFileSnapshot,
+  ) => {
+    if (!loaded || !opts.force || opts.stageOnly) {
+      return await read();
+    }
+    const { readServiceStartupState } = await import("./service-start-maintenance.js");
+    return await readServiceStartupState(read, "repair", snapshotOf);
+  };
   let pinSnapshot;
   try {
-    pinSnapshot = await withDaemonRuntimePinMigration(installEnv, () =>
-      readDaemonRuntimePinForInstall(
-        { kind: "gateway", env: installEnv },
-        existingServiceCommand,
-        opts.runtime !== undefined || opts.runtimePath !== undefined,
+    pinSnapshot = await readForInstall(() =>
+      withDaemonRuntimePinMigration(installEnv, () =>
+        readDaemonRuntimePinForInstall(
+          { kind: "gateway", env: installEnv },
+          existingServiceCommand,
+          opts.runtime !== undefined || opts.runtimePath !== undefined,
+        ),
       ),
     );
   } catch (error) {
@@ -210,7 +311,6 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
     }
   }
   if (opts.expectedRuntimePin !== undefined) {
-    // This interop path defers startup preparation until custody and recovery inputs are valid.
     const { ensureConfigReady } = await import("../program/config-guard.js");
     await ensureConfigReady({
       runtime: defaultRuntime,
@@ -222,7 +322,6 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
   const effectiveServiceEnv = mergeGatewayServiceEnv(process.env, existingServiceCommand);
   const assertWritable = async () => {
     try {
-      // Drop-ins can redirect effective state away from the files this install will publish.
       for (const environment of [effectiveServiceEnv, installEnv]) {
         const capability = await service
           .readDefinitionMutationCapability?.({ env: process.env, environment })
@@ -241,8 +340,9 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
     return;
   }
 
-  let { snapshot: configSnapshot, writeOptions: configWriteOptions } =
-    await readConfigFileSnapshotForWrite();
+  const readInstallConfig = () =>
+    readForInstall(readConfigFileSnapshotForWrite, (result) => result.snapshot);
+  let { snapshot: configSnapshot, writeOptions: configWriteOptions } = await readInstallConfig();
   const futureBlock = resolveFutureConfigActionBlock({
     action: "install or rewrite the gateway service",
     snapshot: configSnapshot,
@@ -257,14 +357,23 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
     fail(formatInvalidPortOption("--port"));
     return;
   }
-  const port = portOverride ?? resolveGatewayPort(cfg);
+  const installedPort =
+    loaded && !opts.force && !existingServiceCommand?.foreignServiceAccount
+      ? parseTcpPortFromArgs(existingManagedCommand?.programArguments)
+      : null;
+  const port =
+    portOverride ??
+    resolveGatewayPort({ gateway: { port: cfg.gateway?.port ?? installedPort ?? undefined } });
   if (!Number.isFinite(port) || port <= 0 || port > 65_535) {
     fail(formatInvalidConfigPort("gateway.port"));
     return;
   }
-  const runtimeRaw = opts.runtime || resolveGatewayDaemonRuntime([pinnedRuntimePath ?? ""]);
+  const runtimeRaw =
+    opts.runtime ||
+    pinSnapshot.pin?.runtime ||
+    resolveGatewayDaemonRuntime([pinnedRuntimePath ?? ""]);
   if (!isGatewayDaemonRuntime(runtimeRaw)) {
-    fail('Invalid --runtime (use "node" or "bun")');
+    fail('Invalid --runtime (use "node", "bun", or "standalone")');
     return;
   }
   let runtime = runtimeRaw;
@@ -374,11 +483,7 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
         : undefined;
     if (replacement) {
       try {
-        runtimePath = await resolvePreferredNodePath({
-          env: installEnv,
-          runtime: "node",
-          preferCurrentExecPath: true,
-        });
+        runtimePath = await resolveReplacementServiceNode(installEnv);
       } catch (error) {
         fail(`Gateway runtime selection failed: ${String(error)}`);
         return;
@@ -398,7 +503,10 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
     }
   }
   const buildInstallPlan = (
-    options: Pick<Parameters<typeof buildGatewayInstallPlan>[0], "runtimeExplicit" | "warn">,
+    options: Pick<
+      Parameters<typeof buildGatewayInstallPlan>[0],
+      "runtimeExplicit" | "warn" | "installDurableCli"
+    >,
   ) =>
     buildGatewayInstallPlan({
       allowUnconfigured: opts.allowUnconfigured,
@@ -429,6 +537,10 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
         }
         if (pinChanged) {
           return "Gateway runtime selection changed; refreshing the install.";
+        }
+        const currentEntrypoint = resolveServiceEntrypoint(currentCommand);
+        if (currentEntrypoint && (await isDisposableEntrypoint(currentEntrypoint))) {
+          return "Gateway service runs from a temporary npx or pnpm dlx copy that can be deleted; refreshing the install.";
         }
         const getPlannedInstall = createLazyPromise(() =>
           buildInstallPlan({ warn: () => undefined }),
@@ -481,6 +593,15 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
         }
         const currentEnvironment = currentCommand.environment ?? {};
         const currentNodeExtraCaCerts = currentEnvironment.NODE_EXTRA_CA_CERTS?.trim();
+        if (
+          currentNodeExtraCaCerts &&
+          !resolveNodeStartupTlsEnvironment({
+            env: currentEnvironment,
+            execPath: currentExecPath,
+          }).NODE_EXTRA_CA_CERTS
+        ) {
+          return "Gateway service trusts the outdated macOS CA bundle; refreshing the install.";
+        }
         const expectedNodeExtraCaCerts = resolveNodeStartupTlsEnvironment({
           env: {
             ...autoRefreshEnv,
@@ -532,7 +653,7 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
       },
       afterWrite: { mode: "auto" },
     });
-    const refreshed = await readConfigFileSnapshotForWrite();
+    const refreshed = await readInstallConfig();
     configSnapshot = refreshed.snapshot;
     configWriteOptions = refreshed.writeOptions;
     cfg = configSnapshot.valid ? configSnapshot.sourceConfig : configSnapshot.config;
@@ -540,6 +661,7 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
   }
 
   if (loaded && !opts.force && !autoRefreshMessage) {
+    await warnIfGatewayStopsAtLogout(warn, existingServiceCommand);
     emitMessage({
       ok: true,
       result: "already-installed",
@@ -566,42 +688,74 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
     warn(warning);
   }
 
-  const { programArguments, workingDirectory, environment, environmentValueSources } =
-    await buildInstallPlan({
-      runtimeExplicit: opts.runtime !== undefined || opts.runtimePath !== undefined,
-      warn,
-    });
-  const install = async (definitionTransaction?: GatewayServiceDefinitionTransactionHooks) => {
-    await service.install({
-      runtimePinUpdate: {
-        expected: pinSnapshot,
-        pin: pinnedRuntimePath ? { runtime, path: pinnedRuntimePath } : undefined,
-        ...(opts.expectedRuntimePin !== undefined
-          ? {
-              requireDefinitionMatch: true as const,
-              // Recovery replaces a failed service; definition and pin custody still fence changes.
-              ...(!restoreServiceCli && pinSnapshot.definition !== undefined
-                ? { requireRunning: true as const }
-                : {}),
-            }
-          : {}),
-      },
-      env: installEnv,
-      stdout,
-      warn,
-      programArguments,
-      workingDirectory,
-      environment,
-      environmentValueSources,
-      definitionTransaction,
-    });
-  };
-  const successMessage = `Gateway service installed. Runtime readiness has not been checked; startup may still be in progress. Check with ${formatCliCommand("openclaw gateway status")} and ${formatCliCommand("openclaw health")}.`;
+  const {
+    programArguments,
+    workingDirectory,
+    environment,
+    environmentValueSources,
+    durableCliReplacement,
+  } = await buildInstallPlan({
+    runtimeExplicit: opts.runtime !== undefined || opts.runtimePath !== undefined,
+    installDurableCli: true,
+    warn,
+  });
+  const install =
+    (beforeMutation?: () => Promise<void>, beforeRecovery?: () => Promise<void>) =>
+    async (definitionTransaction?: GatewayServiceDefinitionTransactionHooks) => {
+      const write = opts.stageOnly ? service.stage : service.install;
+      await write({
+        beforeMutation,
+        beforeRecovery,
+        runtimePinUpdate: {
+          expected: pinSnapshot,
+          pin: pinnedRuntimePath ? { runtime, path: pinnedRuntimePath } : undefined,
+          ...(opts.expectedRuntimePin !== undefined
+            ? {
+                requireDefinitionMatch: true as const,
+                ...(!restoreServiceCli && pinSnapshot.definition !== undefined
+                  ? { requireRunning: true as const }
+                  : {}),
+              }
+            : {}),
+        },
+        env: installEnv,
+        stdout,
+        warn,
+        programArguments,
+        workingDirectory,
+        environment,
+        environmentValueSources,
+        definitionTransaction,
+      });
+    };
+  if (
+    !opts.runtime &&
+    !opts.runtimePath &&
+    !opts.expectedRuntimePin &&
+    !opts.restoreServiceCli &&
+    !wrapperPath &&
+    !isUpdateOwnedGatewayServiceCommand() &&
+    !isTruthyEnvValue(process.env.OPENCLAW_UPDATE_IN_PROGRESS)
+  ) {
+    const { tryAdoptManagedGatewayPackage } = await import("./lifecycle.js");
+    if ((await tryAdoptManagedGatewayPackage(service, "start", json)) === false) {
+      return;
+    }
+  }
+  const successMessage = opts.stageOnly
+    ? "Gateway service files refreshed without starting the service."
+    : `Gateway service installed. Runtime readiness has not been checked; startup may still be in progress. Run ${formatCliCommand("openclaw gateway start")} to wait until it is ready.`;
   await installDaemonServiceAndEmit({
     serviceNoun: "Gateway",
     service,
     successMessage,
     onVerified: async () => {
+      await installGatewayTerminalCli({
+        env: installEnv,
+        command: { programArguments, workingDirectory, environment },
+        warn,
+      });
+      await warnIfGatewayStopsAtLogout(warn);
       if (!json) {
         defaultRuntime.log(successMessage);
       }
@@ -609,27 +763,34 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
     warnings,
     emit,
     fail,
-    install: async () => {
-      if (
-        isUpdateOwnedGatewayServiceCommand() ||
-        isTruthyEnvValue(process.env.OPENCLAW_UPDATE_IN_PROGRESS)
-      ) {
-        definitionBackup = await reconcileGatewayServiceDefinition({
-          env: installEnv,
-          root: (await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url })) ?? undefined,
-          command: existingServiceCommand,
-          expectedCommand: {
-            programArguments,
-            workingDirectory,
-            environment,
-            environmentValueSources,
-          },
-          install,
-          warn,
-        });
-      } else {
-        await install();
-      }
-    },
+    install: () =>
+      installDurableServiceCli({
+        env: installEnv,
+        replacement: durableCliReplacement,
+        verify: () => service.isLoaded({ env: process.env }),
+        warn,
+        install: async (beforeMutation, beforeRecovery) => {
+          if (
+            isUpdateOwnedGatewayServiceCommand() ||
+            isTruthyEnvValue(process.env.OPENCLAW_UPDATE_IN_PROGRESS)
+          ) {
+            definitionBackup = await reconcileGatewayServiceDefinition({
+              env: installEnv,
+              root: (await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url })) ?? undefined,
+              command: existingServiceCommand,
+              expectedCommand: {
+                programArguments,
+                workingDirectory,
+                environment,
+                environmentValueSources,
+              },
+              install: install(beforeMutation, beforeRecovery),
+              warn,
+            });
+          } else {
+            await install(beforeMutation, beforeRecovery)();
+          }
+        },
+      }),
   });
 }

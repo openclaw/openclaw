@@ -1,14 +1,19 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { createServer } from "node:http";
+import type { Socket } from "node:net";
 import { parseErrorResponse } from "@modelcontextprotocol/client";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   closeHttpServer,
   listenLoopback,
 } from "../../test/helpers/gateway-integration-fixtures.js";
+import { runWithDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
+import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-trace-propagation.js";
 import { buildMcpHttpFetch, buildMcpOAuthHttpFetch } from "./mcp-http-fetch.js";
 import { withMcpOAuthBearer } from "./mcp-oauth-fetch.js";
 import { operatorMcpOAuthIdentity } from "./mcp-oauth-identity.js";
+import * as pool from "./provider-transport-dispatcher-pool.js";
 
 const testGlobal = globalThis as Record<string, unknown>;
 const TEST_UNDICI_RUNTIME_DEPS_KEY = "__OPENCLAW_TEST_UNDICI_RUNTIME_DEPS__";
@@ -17,9 +22,15 @@ const { lookupMock, oauthResolveMock } = vi.hoisted(() => ({
   oauthResolveMock: vi.fn(),
 }));
 
-vi.mock("node:dns/promises", () => ({
-  lookup: lookupMock,
-}));
+vi.mock("node:dns/promises", async (importOriginal) => {
+  const actual = await importOriginal<
+    typeof import("node:dns/promises") & { default: typeof import("node:dns/promises") }
+  >();
+  const overrides = {
+    lookup: lookupMock,
+  };
+  return { ...actual, ...overrides, default: { ...actual.default, ...overrides } };
+});
 
 vi.mock("./mcp-oauth.js", () => ({
   recordMcpOAuthAuthorizationRequired: vi.fn(),
@@ -28,15 +39,13 @@ vi.mock("./mcp-oauth.js", () => ({
 
 class TestAgent {
   constructor(readonly options: { connect?: Record<string, unknown> }) {}
+
+  dispatch = vi.fn();
 }
 
-class TestEnvHttpProxyAgent {
-  constructor(readonly options: unknown) {}
-}
+const TestEnvHttpProxyAgent = vi.fn();
 
-class TestProxyAgent {
-  constructor(readonly options: unknown) {}
-}
+const TestProxyAgent = vi.fn();
 
 function useFetch(fetch: (url: string | URL | Request, init?: RequestInit) => Promise<Response>) {
   testGlobal[TEST_UNDICI_RUNTIME_DEPS_KEY] = {
@@ -97,9 +106,56 @@ describe("MCP HTTP fetch helpers", () => {
     });
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    await pool.closeProviderTransportDispatcherPool();
     vi.unstubAllEnvs();
     delete testGlobal[TEST_UNDICI_RUNTIME_DEPS_KEY];
+  });
+
+  it("reuses HTTP connections across MCP clients without sharing credentials or authority", async () => {
+    delete testGlobal[TEST_UNDICI_RUNTIME_DEPS_KEY];
+    const sockets = new Set<Socket>();
+    const closed: Promise<unknown>[] = [];
+    let requests = 0;
+    const server = createServer((request, response) => {
+      requests += 1;
+      if (!sockets.has(request.socket)) {
+        sockets.add(request.socket);
+        closed.push(once(request.socket, "close"));
+      }
+      request.resume();
+      response.end(request.headers.authorization);
+    });
+    const resourceUrl = await listenLoopback(server);
+    onTestFinished(async () => {
+      await pool.closeProviderTransportDispatcherPool();
+      await closeHttpServer(server);
+    });
+    let admitted = true;
+    const createClient = () =>
+      buildMcpHttpFetch({
+        resourceUrl,
+        beforeRequest() {
+          if (!admitted) {
+            throw new Error("MCP authority retired");
+          }
+        },
+      });
+    for (let index = 0; index < 6; index += 1) {
+      const credential = `Bearer synthetic-client-${index % 2}`;
+      const response = await createClient()(resourceUrl, {
+        method: "POST",
+        headers: { authorization: credential },
+        body: '{"jsonrpc":"2.0","id":1,"method":"tools/list"}',
+      });
+      expect(await response.text()).toBe(credential);
+    }
+    admitted = false;
+    await expect(createClient()(resourceUrl)).rejects.toThrow("MCP authority retired");
+    expect(requests).toBe(6);
+    expect(sockets.size).toBeLessThan(requests);
+    await pool.closeProviderTransportDispatcherPool();
+    await Promise.all(closed);
   });
 
   it("scopes TLS overrides to the MCP resource origin", async () => {
@@ -129,7 +185,6 @@ describe("MCP HTTP fetch helpers", () => {
       });
     });
     const resourceUrl = "https://mcp.example.com/mcp";
-    // Removal: expect true after Bun exposes the Request.keepalive getter.
     const expectedKeepalive = process.versions.bun ? undefined : true;
     const fetch = withMcpOAuthBearer({
       fetchFn: buildMcpHttpFetch({ resourceUrl }),
@@ -203,6 +258,96 @@ describe("MCP HTTP fetch helpers", () => {
       );
     },
   );
+
+  describe("automatic traceparent", () => {
+    const resourceUrl = "https://mcp.example.test/mcp";
+    const trace = { traceId: "a".repeat(32), spanId: "b".repeat(16), traceFlags: "01" };
+    const parent = "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01";
+    const config = { resourceUrl, propagateTraceparent: true };
+    const observed = () => fetchCalls.map((init) => new Headers(init?.headers).get("traceparent"));
+    function enableExport() {
+      onTestFinished(
+        registerDiagnosticTracePropagationBridge({
+          prepareEvent() {},
+          resolveTraceContext: (active) => ({ ...active, exportEligible: true }),
+        }),
+      );
+    }
+
+    it("requires both server consent and an active exporter, never on the authorization fetch", async () => {
+      const resource = buildMcpHttpFetch(config);
+      const post = { method: "POST" };
+      await runWithDiagnosticTraceContext(trace, async () => {
+        await resource(resourceUrl, post);
+        enableExport();
+        await buildMcpHttpFetch({ resourceUrl })(resourceUrl, post);
+        await buildMcpOAuthHttpFetch(config)("https://mcp.example.test/token", post);
+        await resource("https://mcp.example.test:8443/mcp", post);
+        await resource(resourceUrl, { method: "GET" });
+        await resource(resourceUrl, { method: "DELETE" });
+        await resource(resourceUrl, post);
+      });
+      expect(observed()).toEqual([null, null, null, null, null, null, parent]);
+    });
+
+    it("applies config, a per-hop provider, then the automatic fallback in that order", async () => {
+      enableExport();
+      const configured = "00-00112233445566778899aabbccddeeff-ffeeddccbbaa9988-00";
+      const provider = "00-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee-ffffffffffffffff-01";
+      const guard = pool.fetchWithProviderHttpGuard;
+      const spy = vi.spyOn(pool, "fetchWithProviderHttpGuard").mockImplementation((opts) => {
+        const dispatch = opts.fetchImpl;
+        assert(dispatch);
+        return guard({
+          ...opts,
+          fetchImpl(input, init) {
+            const headers = new Headers(init?.headers);
+            if (!headers.has("traceparent")) {
+              headers.set("traceparent", provider);
+            }
+            return dispatch(input, { ...init, headers });
+          },
+        });
+      });
+      onTestFinished(() => {
+        spy.mockRestore();
+      });
+      await runWithDiagnosticTraceContext(trace, async () => {
+        const fetch = buildMcpHttpFetch(config);
+        await fetch(resourceUrl, { method: "POST", headers: { TraceParent: configured } });
+        await fetch(resourceUrl, { method: "POST" });
+        spy.mockRestore();
+        await buildMcpHttpFetch(config)(resourceUrl, { method: "POST" });
+      });
+      expect(observed()).toEqual([configured, provider, parent]);
+    });
+
+    it.each([
+      [301, "/next", "GET", null],
+      [302, "/next", "GET", null],
+      [303, "/next", "GET", null],
+      [307, "/next", "POST", parent],
+      [308, "/next", "POST", parent],
+      [307, "https://other.example.test/mcp", "POST", null],
+      [308, "https://other.example.test/mcp", "POST", null],
+    ] as const)(
+      "rechecks the method and origin on %i to %s",
+      async (status, location, method, expected) => {
+        enableExport();
+        useFetch(async (_url, init) => {
+          fetchCalls.push(init);
+          return fetchCalls.length === 1
+            ? new Response(null, { status, headers: { location } })
+            : new Response(null);
+        });
+        await runWithDiagnosticTraceContext(trace, () =>
+          buildMcpHttpFetch(config)(resourceUrl, { method: "POST", body: "{}" }),
+        );
+        expect(fetchCalls.map((init) => init?.method)).toEqual(["POST", method]);
+        expect(observed()).toEqual([parent, expected]);
+      },
+    );
+  });
 
   it("composes caller cancellation with the configured timeout", async () => {
     const controller = new AbortController();

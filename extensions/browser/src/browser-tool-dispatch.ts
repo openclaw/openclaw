@@ -1,4 +1,3 @@
-/** Browser tab action dispatch. Execution routing is prepared once by the tool owner. */
 import type { AgentToolResult } from "openclaw/plugin-sdk/agent-core";
 import {
   jsonResult,
@@ -6,6 +5,8 @@ import {
   readPositiveIntegerParam,
   readStringParam,
 } from "openclaw/plugin-sdk/channel-actions";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import type { DecisionRuntimeV2 } from "openclaw/plugin-sdk/decisions";
 import { formatErrorMessage } from "openclaw/plugin-sdk/security-runtime";
 import {
   asNullableRecord,
@@ -13,8 +14,11 @@ import {
   readStringValue,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { textResult } from "openclaw/plugin-sdk/tool-results";
+import { requestBrowserLogin } from "./browser-login.js";
 import type { BrowserProxyRequest } from "./browser-node-proxy.js";
+import { browserLoginForTab } from "./browser-runtime-state.js";
 import type { createBrowserToolSessionTabs } from "./browser-tool-session-tabs.js";
+import { judgeBrowserPage } from "./browser-tool.judge.js";
 import type { BrowserToolCapabilities } from "./browser-tool.schema.js";
 import {
   executeScreenshotAction,
@@ -28,7 +32,7 @@ import {
   wrapBrowserExternalText,
 } from "./browser-tool.snapshot.js";
 import { BROWSER_ACT_KIND_FACTS } from "./browser/act-kinds.js";
-import type { BrowserActionOk, BrowserBatchAbort } from "./browser/client-actions-types.js";
+import type { BrowserActionOk } from "./browser/client-actions-types.js";
 import {
   browserAct,
   browserArmDialog,
@@ -103,31 +107,12 @@ function formatAgentTab(source: BrowserTab): Record<string, unknown> {
     title: source.title,
     url: source.url,
     ...(source.urlUnavailableReason ? { urlUnavailableReason: source.urlUnavailableReason } : {}),
+    ...(source.crashed ? { crashed: true } : {}),
     type: source.type,
     ...(targetId ? { targetId } : {}),
-    ...(source.wsUrl ? { wsUrl: source.wsUrl } : {}),
   };
 }
 
-function formatTabsToolResult(result: {
-  running: boolean;
-  tabs: BrowserTab[];
-}): AgentToolResult<unknown> {
-  const formattedTabs = result.tabs.map(formatAgentTab);
-  const wrapped = wrapBrowserExternalJson({
-    kind: "tabs",
-    payload: { running: result.running, tabs: formattedTabs },
-    includeWarning: false,
-  });
-  return textResult(wrapped.wrappedText, {
-    ...wrapped.safeDetails,
-    running: result.running,
-    tabCount: formattedTabs.length,
-    tabs: formattedTabs,
-  });
-}
-
-/** Protect page-controlled model text while preserving the shipped structured result contract. */
 function formatBrowserExternalToolResult(params: {
   kind: "act" | "download" | "tabs";
   payload: unknown;
@@ -137,16 +122,20 @@ function formatBrowserExternalToolResult(params: {
     payload: params.payload,
     includeWarning: false,
   });
-  // The Browser tool already marks the turn as network-tainted, and replay
-  // strips details; changing this public structured payload breaks callers.
   return textResult(wrapped.wrappedText, params.payload);
 }
 
+/** A browser request failed because its tab is gone, directly or as the cause. */
+export function isTabNotFoundError(err: unknown): boolean {
+  const record = asNullableRecord(err);
+  const notFound =
+    (record?.status === 404 || String(err).includes("404:")) &&
+    String(err).includes("tab not found");
+  return notFound || (record?.cause !== undefined && isTabNotFoundError(record.cause));
+}
+
 function isChromeStaleTargetError(usesChromeMcp: boolean, err: unknown): boolean {
-  const status = err && typeof err === "object" && "status" in err ? err.status : null;
-  const msg = String(err);
-  const isTabNotFound = (status === 404 || msg.includes("404:")) && msg.includes("tab not found");
-  return usesChromeMcp && isTabNotFound;
+  return usesChromeMcp && isTabNotFoundError(err);
 }
 
 function canRetryChromeActAfterSoleTargetRefresh(request: BrowserActRequest): boolean {
@@ -170,26 +159,6 @@ function actObservedNavigation(result: BrowserActResponse): boolean {
   );
 }
 
-function formatActToolResult(
-  result: unknown,
-  aborted: BrowserBatchAbort | undefined,
-): AgentToolResult<unknown> {
-  const formatted = formatBrowserExternalToolResult({ kind: "act", payload: result });
-  if (!aborted) {
-    return formatted;
-  }
-  // Navigation aborts get fresh page state (or an unavailable hint) appended by
-  // finishActResult, so only the closed case tells the model to snapshot manually.
-  const note =
-    aborted.reason === "navigation"
-      ? `Batch aborted after action ${aborted.afterAction} because the page navigated; ${aborted.skipped} remaining action(s) skipped. Earlier refs are stale.`
-      : `Batch aborted after action ${aborted.afterAction} because the page or browser context closed; ${aborted.skipped} remaining action(s) skipped. Take a new snapshot before continuing.`;
-  return {
-    ...formatted,
-    content: [...formatted.content, { type: "text", text: note }],
-  };
-}
-
 function readOptionalTargetAndTimeout(params: Record<string, unknown>) {
   const targetId = normalizeOptionalString(params.targetId);
   const timeoutMs = readPositiveIntegerParam(params, "timeoutMs", {
@@ -207,6 +176,7 @@ function readTargetUrlParam(params: Record<string, unknown>) {
 }
 
 export async function executeBrowserTabAction(context: {
+  getConfig?: () => OpenClawConfig;
   action: string;
   actRequest?: Parameters<typeof browserAct>[1];
   params: Record<string, unknown>;
@@ -214,17 +184,25 @@ export async function executeBrowserTabAction(context: {
   profile?: string;
   proxyRequest: BrowserProxyRequest | null;
   nodeRoute?: Parameters<typeof createBrowserToolSessionTabs>[0]["nodeRoute"];
-  sessionTabs: ReturnType<typeof createBrowserToolSessionTabs>;
+  sessionTabs: Pick<
+    ReturnType<typeof createBrowserToolSessionTabs>,
+    "touch" | "untrack" | "trackOpened"
+  >;
+  /** A target the tool filled in from the session's last tab, not the caller. */
+  implicitTargetId?: string;
   capabilities: BrowserToolCapabilities;
   isUserBrowserProfile: boolean;
   boundTargetId?: string;
   toolTimeoutMs?: number;
   requestedTimeoutMs?: number;
   signal?: AbortSignal;
-  opts?: BrowserScreenshotOptions;
+  opts?: BrowserScreenshotOptions & { agentSessionKey?: string };
+  defaultProfile?: string;
+  judgment?: { decisions: DecisionRuntimeV2; agentId: string };
   onTabActivity: (targetId: string | undefined, openedProfile?: string) => void | Promise<void>;
 }): Promise<AgentToolResult<unknown>> {
   const {
+    getConfig,
     action,
     params,
     baseUrl,
@@ -232,6 +210,7 @@ export async function executeBrowserTabAction(context: {
     proxyRequest,
     nodeRoute,
     sessionTabs,
+    implicitTargetId,
     capabilities,
     isUserBrowserProfile,
     toolTimeoutMs,
@@ -251,7 +230,7 @@ export async function executeBrowserTabAction(context: {
     return jsonResult(result);
   };
   const target = proxyRequest ?? baseUrl;
-  const actionOptions = { input: params, target, profile, signal };
+  const actionOptions = { input: params, target, profile, signal, getConfig };
   const clientOptions = { profile, timeoutMs: toolTimeoutMs, signal };
   async function executeTabsAction(): Promise<AgentToolResult<unknown>> {
     const result = await browserTabs(target, {
@@ -260,9 +239,23 @@ export async function executeBrowserTabAction(context: {
       signal,
     });
     const tabs = result.tabs.filter(
-      (tab) => !context.boundTargetId || readStringValue(tab.targetId) === context.boundTargetId,
+      (tab) =>
+        ((target && !proxyRequest?.isHostFallbackActive()) || !browserLoginForTab(tab.targetId)) &&
+        (!context.boundTargetId || readStringValue(tab.targetId) === context.boundTargetId),
     );
-    return formatTabsToolResult({ running: result.running, tabs });
+    const running = result.running;
+    const formattedTabs = tabs.map(formatAgentTab);
+    const wrapped = wrapBrowserExternalJson({
+      kind: "tabs",
+      payload: { running, tabs: formattedTabs },
+      includeWarning: false,
+    });
+    return textResult(wrapped.wrappedText, {
+      ...wrapped.safeDetails,
+      running,
+      tabCount: formattedTabs.length,
+      tabs: formattedTabs,
+    });
   }
 
   async function executeConsoleAction(): Promise<AgentToolResult<unknown>> {
@@ -285,7 +278,6 @@ export async function executeBrowserTabAction(context: {
     });
   }
 
-  /** Read browser debug logs, keeping counts aligned with the bounded payload. */
   async function executeDebugLogAction(
     kind: "requests" | "errors",
   ): Promise<AgentToolResult<unknown>> {
@@ -309,7 +301,6 @@ export async function executeBrowserTabAction(context: {
     return formatBrowserDebugLogResult("errors", result, result.errors, limit);
   }
 
-  /** Extract visible page prose with the same trust boundary as snapshots. */
   async function executeTextAction(): Promise<AgentToolResult<unknown>> {
     const targetId = normalizeOptionalString(params.targetId);
     const selector = normalizeOptionalString(params.selector);
@@ -345,7 +336,6 @@ export async function executeBrowserTabAction(context: {
     });
   }
 
-  /** Apply settings in order and pin later changes to the first resolved tab. */
   async function executeEmulateAction(): Promise<AgentToolResult<unknown>> {
     const settings = [
       ["device", "device", "name"],
@@ -399,7 +389,6 @@ export async function executeBrowserTabAction(context: {
     return formatBrowserExternalToolResult({ kind: "download", payload: result });
   }
 
-  /** Execute browser actions with route-owned timeout semantics and stale-tab recovery. */
   async function executeActAction(request: BrowserActRequest): Promise<AgentToolResult<unknown>> {
     if ("timeoutMs" in request && request.timeoutMs !== undefined) {
       normalizePositiveTimeoutMs(request.timeoutMs);
@@ -407,8 +396,6 @@ export async function executeBrowserTabAction(context: {
     const effectiveRequest = proxyRequest
       ? request
       : withLocalActTimeout(request, isUserBrowserProfile);
-    // resolvedTargetId is the id the act actually ran against (retry paths swap
-    // it), so page-state capture must use it rather than the original request's.
     const finishActResult = async (
       result: BrowserActResponse,
       resolvedTargetId: string | undefined,
@@ -419,13 +406,22 @@ export async function executeBrowserTabAction(context: {
           ? sessionTabs.untrack
           : touchTab;
       await onTabResult(resolvedTargetId);
-      const formatted = formatActToolResult(result, aborted);
+      let formatted = formatBrowserExternalToolResult({ kind: "act", payload: result });
+      if (aborted) {
+        const note =
+          aborted.reason === "navigation"
+            ? `Batch aborted after action ${aborted.afterAction} because the page navigated; ${aborted.skipped} remaining action(s) skipped. Earlier refs are stale.`
+            : `Batch aborted after action ${aborted.afterAction} because the page or browser context closed; ${aborted.skipped} remaining action(s) skipped. Take a new snapshot before continuing.`;
+        formatted = {
+          ...formatted,
+          content: [...formatted.content, { type: "text", text: note }],
+        };
+      }
       if (!actObservedNavigation(result)) {
         return formatted;
       }
-      // Batch aborts snapshot at navigation commit, so a slow page can still be
-      // loading; the model may need one follow-up snapshot for late content.
       return await appendNavigatedPageState({
+        getConfig,
         result: formatted,
         targetId: resolvedTargetId,
         target: proxyRequest ?? baseUrl,
@@ -469,10 +465,13 @@ export async function executeBrowserTabAction(context: {
           freshTargetId && normalizeOptionalString(effectiveRequest.targetId)
             ? { ...effectiveRequest, targetId: freshTargetId }
             : null;
-        // This is same-agent continuity, not identity recovery: only target-independent
-        // waits may retry, against the one freshly listed tab. Ref-scoped and scripted
-        // operations require explicit fresh selection (and a fresh snapshot for refs).
-        if (retryRequest && canRetryChromeActAfterSoleTargetRefresh(effectiveRequest)) {
+        // Retarget only a caller's explicit tab: a session's remembered tab
+        // must not adopt whichever tab another session left open.
+        if (
+          retryRequest &&
+          effectiveRequest.targetId !== implicitTargetId &&
+          canRetryChromeActAfterSoleTargetRefresh(effectiveRequest)
+        ) {
           const retried = await dispatchAct(retryRequest);
           return await finishActResult(retried.result, retried.targetId);
         }
@@ -504,6 +503,29 @@ export async function executeBrowserTabAction(context: {
     return await finishActResult(dispatched.result, dispatched.targetId);
   }
   switch (action) {
+    case "requestLogin": {
+      const selectedProfile = profile ?? context.defaultProfile;
+      if (
+        target ||
+        context.boundTargetId ||
+        !opts?.agentSessionKey ||
+        !opts.agentId ||
+        !selectedProfile
+      ) {
+        throw new Error("Request sign-in on a host browser tab in this conversation.");
+      }
+      const result = await requestBrowserLogin({
+        agentId: opts.agentId,
+        sessionKey: opts.agentSessionKey,
+        profile: selectedProfile,
+        targetId: readStringParam(params, "targetId"),
+        listTabs: (name) => browserTabs(undefined, { profile: name, signal }),
+        targetUrl: readStringParam(params, "targetUrl") ?? readStringParam(params, "url"),
+        signal,
+      });
+      await touchTab(result.targetId);
+      return jsonResult(result);
+    }
     case "tabs":
       return await executeTabsAction();
     case "open": {
@@ -511,6 +533,7 @@ export async function executeBrowserTabAction(context: {
       const label = normalizeOptionalString(params.label);
       const opened = await browserOpenTab(target, targetUrl, {
         ...clientOptions,
+        muted: true,
         timeoutMs: requestedTimeoutMs,
         requestTimeoutMs: requestedTimeoutMs === undefined ? toolTimeoutMs : undefined,
         label,
@@ -530,7 +553,13 @@ export async function executeBrowserTabAction(context: {
         readStringValue(opened.targetId),
         readStringValue(opened.resolvedProfile),
       );
-      const { ownership: _ownership, resolvedProfile: _resolvedProfile, ...agentVisible } = opened;
+      const {
+        ownership: _ownership,
+        resolvedProfile: _resolvedProfile,
+        wsUrl: _wsUrl,
+        wsLookup: _wsLookup,
+        ...agentVisible
+      } = opened;
       return formatBrowserExternalToolResult({
         kind: "tabs",
         payload: agentVisible,
@@ -579,12 +608,11 @@ export async function executeBrowserTabAction(context: {
         kind: result.download ? "download" : "act",
         payload: result,
       });
-      // A navigation that resolved to a download leaves the document
-      // unchanged, so inline page state would describe the wrong thing.
       if (result.download) {
         return formatted;
       }
       return await appendNavigatedPageState({
+        getConfig,
         result: formatted,
         targetId: navigatedTargetId,
         target,
@@ -598,6 +626,21 @@ export async function executeBrowserTabAction(context: {
       const canonicalTargetId = readStringValue(asNullableRecord(result.details)?.targetId);
       await touchTab(canonicalTargetId ?? targetId);
       return result;
+    }
+    case "judge": {
+      if (!context.judgment) {
+        throw new Error("Browser judgment requires this agent's bound Decision runtime.");
+      }
+      const result = await judgeBrowserPage({
+        target,
+        targetId: normalizeOptionalString(params.targetId),
+        profile,
+        signal,
+        ...context.judgment,
+      });
+      await touchTab(result.targetId);
+      const wrapped = wrapBrowserExternalJson({ kind: "judge", payload: result });
+      return textResult(wrapped.wrappedText, { ...wrapped.safeDetails, ...result });
     }
     case "requests":
     case "errors":

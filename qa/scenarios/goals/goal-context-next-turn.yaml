@@ -17,7 +17,7 @@ scenario:
     - The assertion reads the captured provider request rather than inferring context from the visible reply.
   docsRefs:
     - docs/tools/goal.md
-    - docs/channels/qa-channel.md
+    - contributing/channels/qa-channel.md
   codeRefs:
     - src/auto-reply/reply/inbound-meta.ts
     - src/config/sessions/goals.ts

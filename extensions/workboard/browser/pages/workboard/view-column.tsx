@@ -1,16 +1,21 @@
 /** @jsxImportSource @solidjs/web */
 import type { JSX } from "@solidjs/web";
-import { createMemo, For, onSettled } from "solid-js";
+import { createMemo, For, onSettled, Show } from "solid-js";
 import { icons } from "../../components/icons.tsx";
+import { workboardLocale } from "../../host.ts";
 import { t } from "../../i18n/index.ts";
 import { createElementRefs } from "../../lib/element-refs.ts";
-import { isActiveWorkboardCard } from "../../lib/workboard/card-state.ts";
+import {
+  isActiveWorkboardCard,
+  matchesWorkboardArchiveFilter,
+} from "../../lib/workboard/card-state.ts";
 import { moveWorkboardCard } from "../../lib/workboard/mutations.ts";
 import type { WorkboardCard, WorkboardStatus } from "../../lib/workboard/types.ts";
 import { matchesAgentScope } from "./agent-filter.ts";
 import { matchesBoardFilter } from "./board-filter.ts";
 import { openCreateModal, workboardCardModalId } from "./view-card-modal.tsx";
 import { WorkboardCardView, type WorkboardCardSurface } from "./view-card.tsx";
+import { createWorkboardColumnWindow } from "./view-column-window.ts";
 import {
   canMutate,
   formatStatusLabel,
@@ -23,9 +28,29 @@ import { workboardScrollFadeRef } from "./view-scroll-fade.ts";
 function dropBeforeCardId(
   event: DragEvent,
   draggedCardId: string | null,
-  items: Iterable<HTMLElement>,
+  cards: readonly WorkboardCard[],
+  items: () => Iterable<HTMLElement>,
+  beforeAt: (clientY: number, draggedId: string | null) => string | null | undefined,
 ): string | null {
-  for (const item of items) {
+  const row =
+    event.target instanceof Element
+      ? event.target.closest<HTMLElement>(".workboard-column__item")
+      : null;
+  if (row && row.closest(".workboard-column") === event.currentTarget) {
+    if (row.dataset.cardId !== draggedCardId) {
+      const bounds = row.getBoundingClientRect();
+      if (event.clientY < bounds.top + bounds.height / 2) {
+        return row.dataset.cardId ?? null;
+      }
+    }
+    const index = cards.findIndex((card) => card.id === row.dataset.cardId);
+    return cards.slice(index + 1).find((card) => card.id !== draggedCardId)?.id ?? null;
+  }
+  const logical = beforeAt(event.clientY, draggedCardId);
+  if (logical !== undefined) {
+    return logical;
+  }
+  for (const item of items()) {
     if (item.dataset.cardId === draggedCardId) {
       continue;
     }
@@ -40,7 +65,9 @@ export function WorkboardColumn(input: {
   workboard: WorkboardProps;
   status: WorkboardStatus;
   cards: WorkboardCard[];
+  unfilteredCards: WorkboardCard[];
   cardRefs?: ReturnType<typeof createElementRefs<HTMLElement>>;
+  menuCardId?: string;
   options?: {
     surface?: WorkboardCardSurface;
     boardFilter?: string;
@@ -58,16 +85,29 @@ export function WorkboardColumn(input: {
     return canMutate(input.workboard);
   });
   const surface = createMemo(() => input.options?.surface ?? "page");
+  const columnWindow = createWorkboardColumnWindow({
+    cards: () => input.cards,
+    enabled: () => surface() === "page",
+    layout: () => `${state().layout}:${workboardLocale()}`,
+    retained: () => [
+      state().draggedCardId,
+      state().dragBeforeCardId,
+      state().detailCardId,
+      input.menuCardId,
+      input.cards.find((card) => state().selectedCardIds.has(card.id))?.id,
+    ],
+    rows,
+  });
   const collapsible = createMemo(() => surface() !== "widget");
   const canCreate = createMemo(() => surface() !== "widget" && writable());
   const label = createMemo(() => formatStatusLabel(input.status));
   const hasHiddenCards = createMemo(
     () =>
       input.cards.length === 0 &&
-      state().cards.some(
+      input.unfilteredCards.some(
         (card) =>
           card.status === input.status &&
-          (state().showArchived || isActiveWorkboardCard(card)) &&
+          matchesWorkboardArchiveFilter(state(), card) &&
           matchesBoardFilter(card, input.options?.boardFilter ?? state().boardFilter) &&
           matchesAgentScope(
             card,
@@ -102,7 +142,6 @@ export function WorkboardColumn(input: {
       aria-haspopup="dialog"
       aria-expanded={state().draftOpen ? "true" : "false"}
       aria-controls={workboardCardModalId}
-      disabled={state().dispatching}
       onClick={() => {
         openCreateModal(state(), input.workboard, input.status);
         input.workboard.onRequestUpdate?.();
@@ -152,7 +191,6 @@ export function WorkboardColumn(input: {
     );
   };
   const restoreToggleFocus = (event: MouseEvent) => {
-    // List toggles retain their DOM node; board toggles are replaced on collapse.
     pendingToggleFocus =
       surface() !== "list" && event.detail === 0 && event.currentTarget instanceof HTMLButtonElement
         ? event.currentTarget
@@ -189,7 +227,13 @@ export function WorkboardColumn(input: {
           if (event.dataTransfer) {
             event.dataTransfer.dropEffect = "move";
           }
-          const beforeCardId = dropBeforeCardId(event, state().draggedCardId, orderedRows());
+          const beforeCardId = dropBeforeCardId(
+            event,
+            state().draggedCardId,
+            input.cards,
+            orderedRows,
+            columnWindow.beforeAt,
+          );
           if (
             state().dragOverStatus !== input.status ||
             state().dragBeforeCardId !== beforeCardId
@@ -205,7 +249,6 @@ export function WorkboardColumn(input: {
         if (!(column instanceof HTMLElement)) {
           return;
         }
-        // Moving between cards in the same column keeps that destination active.
         if (event.relatedTarget instanceof Node && column.contains(event.relatedTarget)) {
           return;
         }
@@ -218,7 +261,13 @@ export function WorkboardColumn(input: {
       onDrop={(event: DragEvent) => {
         event.preventDefault();
         const cardId = event.dataTransfer?.getData("text/plain") || state().draggedCardId;
-        const beforeCardId = dropBeforeCardId(event, cardId, orderedRows());
+        const beforeCardId = dropBeforeCardId(
+          event,
+          cardId,
+          input.cards,
+          orderedRows,
+          columnWindow.beforeAt,
+        );
         state().draggedCardId = null;
         state().dragOverStatus = null;
         state().dragBeforeCardId = null;
@@ -233,6 +282,7 @@ export function WorkboardColumn(input: {
         void moveWorkboardCard({
           ...workboardMutationContext(input.workboard),
           cardId: card.id,
+          expectedUpdatedAt: card.updatedAt,
           status: input.status,
           beforeCardId,
           boardFilter: input.options?.boardFilter ?? state().boardFilter,
@@ -357,52 +407,78 @@ export function WorkboardColumn(input: {
               class="workboard-column__cards"
               id={surface() === "list" ? `workboard-column-cards-${input.status}` : undefined}
               role={surface() === "list" ? "list" : undefined}
-              ref={workboardScrollFadeRef()}
+              ref={[workboardScrollFadeRef(), columnWindow.viewportRef()]}
+              onScroll={columnWindow.scroll}
+              onFocusIn={columnWindow.focus}
             >
-              {input.cards.length ? (
-                <For each={input.cards} keyed={(card) => card.id}>
-                  {(card) => (
-                    <div
-                      class={[
-                        "workboard-column__item",
-                        dropTarget() && state().dragBeforeCardId === card().id
-                          ? "workboard-column__item--drop-before"
-                          : "",
-                        dropTarget() &&
-                        state().dragBeforeCardId === null &&
-                        card().id === lastDropCardId()
-                          ? "workboard-column__item--drop-after"
-                          : "",
-                      ]}
-                      role={surface() === "list" ? "listitem" : undefined}
-                      data-card-id={card().id}
-                      ref={rows.ref(() => card().id)}
-                    >
-                      <WorkboardCardView
-                        workboard={input.workboard}
-                        card={card()}
-                        cardRefs={input.cardRefs}
-                        surface={surface()}
-                      />
-                    </div>
-                  )}
-                </For>
-              ) : state().draggedCardId ? (
-                <div class="workboard-empty">{t("workboard.emptyColumn")}</div>
-              ) : !hasHiddenCards() && canCreate() ? (
-                renderCreateButton("workboard-column__add workboard-column__add--empty", true)
-              ) : (
-                <div class="workboard-column__empty">
-                  <span>
-                    {t(
-                      hasHiddenCards()
-                        ? "workboard.emptyFilteredTitle"
-                        : "workboard.emptyColumnTitle",
+              <div
+                ref={columnWindow.contentRef}
+                class={[
+                  "workboard-column__window",
+                  { "workboard-column__window--active": columnWindow.active() },
+                ]}
+                style={{ height: columnWindow.height() }}
+                data-window-layout={columnWindow.layoutKey()}
+              >
+                {input.cards.length ? (
+                  <For each={input.cards} keyed={(card) => card.id}>
+                    {(card) => (
+                      <div class="workboard-column__slot">
+                        <Show when={columnWindow.includes(card().id)}>
+                          <div
+                            class={[
+                              "workboard-column__item",
+                              dropTarget() && state().dragBeforeCardId === card().id
+                                ? "workboard-column__item--drop-before"
+                                : "",
+                              dropTarget() &&
+                              state().dragBeforeCardId === null &&
+                              card().id === lastDropCardId()
+                                ? "workboard-column__item--drop-after"
+                                : "",
+                            ]}
+                            role={surface() === "list" ? "listitem" : undefined}
+                            data-card-id={card().id}
+                            ref={[rows.ref(() => card().id), columnWindow.rowRef()]}
+                            style={
+                              columnWindow.active()
+                                ? {
+                                    position: "absolute",
+                                    top: `${columnWindow.top(card().id)}px`,
+                                    left: "0",
+                                    right: "0",
+                                  }
+                                : undefined
+                            }
+                          >
+                            <WorkboardCardView
+                              workboard={input.workboard}
+                              card={state().inlinePreviews.get(card()) ?? card()}
+                              cardRefs={input.cardRefs}
+                              surface={surface()}
+                            />
+                          </div>
+                        </Show>
+                      </div>
                     )}
-                  </span>
-                  {hasHiddenCards() ? <span>{t("workboard.emptyFilteredHint")}</span> : null}
-                </div>
-              )}
+                  </For>
+                ) : state().draggedCardId ? (
+                  <div class="workboard-empty">{t("workboard.emptyColumn")}</div>
+                ) : !hasHiddenCards() && canCreate() ? (
+                  renderCreateButton("workboard-column__add workboard-column__add--empty", true)
+                ) : (
+                  <div class="workboard-column__empty">
+                    <span>
+                      {t(
+                        hasHiddenCards()
+                          ? "workboard.emptyFilteredTitle"
+                          : "workboard.emptyColumnTitle",
+                      )}
+                    </span>
+                    {hasHiddenCards() ? <span>{t("workboard.emptyFilteredHint")}</span> : null}
+                  </div>
+                )}
+              </div>
               {canCreate() &&
               !state().draggedCardId &&
               input.cards.length > 0 &&

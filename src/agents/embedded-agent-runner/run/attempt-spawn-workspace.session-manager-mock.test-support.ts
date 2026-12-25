@@ -1,7 +1,14 @@
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
-import type { Mock } from "vitest";
+import { type Mock, vi } from "vitest";
 import type { AgentMessage } from "../../runtime/index.js";
+import { sessionManagerReleaseTranscript } from "../../sessions/session-manager-core.js";
+import { sessionManagerReadInitialContext } from "../../sessions/session-manager-current-turn.js";
+import {
+  sessionManagerReadPromptHistory,
+  sessionManagerReadToolResultProjectionEntries,
+  sessionManagerReadTranscriptBranch,
+} from "../../sessions/session-manager-view-types.js";
 
 type UnknownMock = Mock<(...args: unknown[]) => unknown>;
 
@@ -86,6 +93,17 @@ export function resetSessionManagerMocks(
   sessionManager.resetLeafAsync.mockReset();
   sessionManager.setNextUserMessagePersistence.mockReset();
   sessionManager.buildSessionContext.mockReset().mockReturnValue({ messages });
+  Object.assign(sessionManager, {
+    [sessionManagerReleaseTranscript]: vi.fn(),
+    [sessionManagerReadInitialContext]: async () => sessionManager.buildSessionContext(),
+    [sessionManagerReadTranscriptBranch]: () => sessionManager.getBranch(),
+    [sessionManagerReadPromptHistory]: () => ({
+      entries: sessionManager.getBranch(),
+      historyBoundaryCount: sessionManager.getBoundaryCount(),
+    }),
+    [sessionManagerReadToolResultProjectionEntries]: () =>
+      sessionManager.getToolResultProjectionEntries(),
+  });
   sessionManager.appendThinkingLevelChange.mockReset();
   sessionManager.appendModelChange.mockReset();
   sessionManager.appendCustomEntryAsync.mockReset();

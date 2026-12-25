@@ -1,5 +1,6 @@
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import type { ApplicationGateway } from "../../app/gateway.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
 import { formatUiError } from "../format-error.ts";
 import { showToast } from "../toast.ts";
@@ -74,15 +75,45 @@ export type SessionDeletionOperationsHost = Pick<
 
 export function createSessionDeletions(host: DeletionHost) {
   let retainedOwner: { scope: SessionListScope } = { scope: {} };
-  // Canonical generation and request order outlive an individual mutation,
-  // including rollback. Retired IDs share this owner with the active claim.
   const deletions = new Map<string, DeletionOwner>();
-  const prepareIdentity = () => {
-    const snapshot = host.snapshot();
+  /** Every live record; deletionState() reads only these and their owners. */
+  const live = new Set<Deletion>();
+  let rowIdentityScope: readonly unknown[] | undefined;
+  let rowIdentities = new WeakMap<
+    GatewaySessionRow,
+    { key: string; agentId: string | null | undefined; identity: string }
+  >();
+  const prepareIdentity = (snapshot = host.snapshot()) => {
     const selectedAgentId = resolveUiSelectedGlobalAgentId(snapshot);
     return (key: string, agentId?: string | null) => {
       const canonical = resolveUiConversationIdentity(snapshot, key, agentId);
       return `${canonical.sessionKey}\0${canonical.agentId ?? normalizeAgentId(agentId ?? selectedAgentId)}`;
+    };
+  };
+  const prepareRowIdentity = () => {
+    const snapshot = host.snapshot();
+    const defaults = snapshot.hello?.snapshot?.sessionDefaults;
+    const scope = [
+      snapshot.assistantAgentId,
+      defaults !== undefined,
+      defaults?.defaultAgentId,
+      defaults?.mainKey,
+      defaults?.mainSessionKey,
+    ];
+    if (!rowIdentityScope || scope.some((value, index) => value !== rowIdentityScope![index])) {
+      rowIdentityScope = scope;
+      rowIdentities = new WeakMap();
+    }
+    const identify = prepareIdentity(snapshot);
+    return (row: GatewaySessionRow, ownerAgentId?: string | null) => {
+      const agentId = row.agentId ?? ownerAgentId;
+      const cached = rowIdentities.get(row);
+      if (cached && cached.key === row.key && cached.agentId === agentId) {
+        return cached.identity;
+      }
+      const identity = identify(row.key, agentId);
+      rowIdentities.set(row, { key: row.key, agentId, identity });
+      return identity;
     };
   };
   const identity = (key: string, agentId?: string | null) => prepareIdentity()(key, agentId);
@@ -101,8 +132,7 @@ export function createSessionDeletions(host: DeletionHost) {
     !owner?.sessionId || !sessionId || owner.sessionId === sessionId;
   const reportError = (message: string) => {
     host.publish({ ...host.readState(), error: message }, "operation");
-    // The initiating header/organizer may already be retired by navigation or reconnect.
-    showToast({ message });
+    showToast({ severity: "error", message });
   };
   const stateOf = (deletion: Deletion | undefined, sessionId?: string) => {
     if (
@@ -155,31 +185,27 @@ export function createSessionDeletions(host: DeletionHost) {
       return existing;
     }
     const deletion: Deletion = { target, sessionId, owner, phase: "pending", rows: new WeakMap() };
-    // A stale confirmation still sends its selected ID, without claiming a
-    // published successor or letting earlier roster requests retire its intent.
     if (!sessionId || !owner.sessionId || sessionId === owner.sessionId) {
       owner.active = deletion;
       owner.sessionId = sessionId;
       owner.revision = host.requestRevision();
     }
     owner.records.add(deletion);
+    live.add(deletion);
     return deletion;
   };
   const rollback = (deletion: Deletion) => {
     if (!owns(deletion) || deletion.phase === "confirmed") {
       return;
     }
-    // Restore only rows removed from this query; newer rows and unrelated
-    // mutations keep their current values. Never restore a whole snapshot.
     deletion.phase = "rollback";
     host.redecorateLists();
     deletion.owner.records.delete(deletion);
+    live.delete(deletion);
     if (deletion.owner.active === deletion) {
       deletion.owner.active = undefined;
     }
     publish();
-    // Rejection can follow a server commit. Roll back only the UI intent,
-    // then let the current roster queries reconcile authoritative membership.
     host.invalidateLists();
   };
   const confirm = (deletion: Deletion, key: string) => {
@@ -232,7 +258,6 @@ export function createSessionDeletions(host: DeletionHost) {
         record.target.expectedSessionId ??= record.sessionId;
         const token = Symbol("delete");
         record.deferredToken = token;
-        // Coalescing releases older field claims before this deletion hides its row.
         record.phase = "rollback";
         const conversation = resolveUiConversationIdentity(snapshot, target.key, target.agentId);
         const agentId = conversation.agentId ?? normalizeAgentId(target.agentId);
@@ -261,7 +286,6 @@ export function createSessionDeletions(host: DeletionHost) {
             (candidate) =>
               candidate.key === conversation.sessionKey && candidate.sessionId === record.sessionId,
           );
-          // Coalescing an unsent archive retains archive-only deletion authorization.
           if (record.target.archivedOnly && row && !row.archived) {
             record.archiveBeforeDelete = true;
           }
@@ -277,8 +301,6 @@ export function createSessionDeletions(host: DeletionHost) {
       }
       return result;
     }
-    // Claim the complete selection before the first RPC. Cloud teardown may
-    // take time, but the remaining selected rows must disappear together.
     const records = new Map<Deletion, Map<string, SessionDeleteTarget>>();
     for (const target of targets) {
       const record = begin(target);
@@ -287,7 +309,7 @@ export function createSessionDeletions(host: DeletionHost) {
       records.set(record, callerTargets);
     }
     publish();
-    return import("./session-delete-operation.ts").then(
+    return retryControlUiImport(() => import("./session-delete-operation.ts")).then(
       ({ settleSessionDeleteBatch }) =>
         settleSessionDeleteBatch(records, targets, scope, operationsHost),
       (error: unknown) => {
@@ -312,7 +334,9 @@ export function createSessionDeletions(host: DeletionHost) {
     acceptsGeneration: (key: string, sessionId?: string, agentId?: string | null) =>
       acceptsGeneration(deletions.get(identity(key, agentId)), sessionId),
     deletionState: (key: string, agentId?: string | null, sessionId?: string) =>
-      stateOf(find(deletions.get(identity(key, agentId)), sessionId), sessionId),
+      live.size === 0
+        ? undefined
+        : stateOf(find(deletions.get(identity(key, agentId)), sessionId), sessionId),
     deleteMany: removeMany,
     async delete(
       this: void,
@@ -335,7 +359,6 @@ export function createSessionDeletions(host: DeletionHost) {
       result: SessionsListResult | null,
       agentId: string | null,
     ): SessionsListResult | null {
-      // Stable query identity preserves the hidden row across reconnect for rollback.
       if (retainedOwner.scope.agentId !== (agentId ?? undefined)) {
         retainedOwner = { scope: { agentId: agentId ?? undefined } };
       }
@@ -348,9 +371,7 @@ export function createSessionDeletions(host: DeletionHost) {
       if (!result || deletions.size === 0) {
         return result;
       }
-      // A projection shares one snapshot of alias defaults; the next projection
-      // prepares them again so reconnects never retain stale session identities.
-      const identify = prepareIdentity();
+      const identify = prepareRowIdentity();
       let rows = result.sessions;
       for (const [id, generation] of deletions) {
         for (const deletion of generation.records) {
@@ -359,7 +380,7 @@ export function createSessionDeletions(host: DeletionHost) {
             deletion.phase === "rollback" &&
             generation.active === deletion &&
             saved &&
-            !rows.some((row) => identify(row.key, row.agentId ?? owner.scope.agentId) === id)
+            !rows.some((row) => identify(row, owner.scope.agentId) === id)
           ) {
             if (rows === result.sessions) {
               rows = rows.slice();
@@ -369,8 +390,7 @@ export function createSessionDeletions(host: DeletionHost) {
         }
       }
       const sessions = rows.filter((row, index) => {
-        const agentId = row.agentId ?? owner.scope.agentId;
-        const generation = deletions.get(identify(row.key, agentId));
+        const generation = deletions.get(identify(row, owner.scope.agentId));
         if (!acceptsGeneration(generation, row.sessionId)) {
           return false;
         }
@@ -389,8 +409,6 @@ export function createSessionDeletions(host: DeletionHost) {
         : {
             ...result,
             count: sessions.length,
-            // totalCount/offset describe the server's pagination window. Only
-            // its next response can change them; row overlays must not shift it.
             sessions,
           };
     },
@@ -398,16 +416,14 @@ export function createSessionDeletions(host: DeletionHost) {
       if (!result) {
         return result;
       }
-      const identify = prepareIdentity();
+      const identify = prepareRowIdentity();
       const sessions = result.sessions.filter((row) => {
-        const id = identify(row.key, row.agentId ?? agentId);
+        const id = identify(row, agentId);
         let owner = deletions.get(id);
         if (!owner) {
           owner = { revision: issuedRevision, sessionId: row.sessionId, records: new Set() };
           deletions.set(id, owner);
         } else if (row.sessionId && row.sessionId !== owner.sessionId) {
-          // Only a later canonical read establishes a successor. Cached rows,
-          // history and events pass through the pure generation filter in apply.
           if (
             issuedRevision <= owner.revision ||
             find(owner, row.sessionId)?.sessionId === row.sessionId
@@ -451,12 +467,13 @@ export function createSessionDeletions(host: DeletionHost) {
     retireConnection(retainDeferred: boolean) {
       for (const [key, owner] of deletions) {
         for (const record of owner.records) {
-          // Only unsent intents follow a replacement client; old RPC receipts retire as before.
           if (!retainDeferred || !record.deferredToken || record.operation) {
             if (retainDeferred) {
               rollback(record);
             }
-            owner.records.delete(record);
+            if (owner.records.delete(record)) {
+              live.delete(record);
+            }
           }
         }
         if (owner.active && !owner.records.has(owner.active)) {
@@ -467,7 +484,18 @@ export function createSessionDeletions(host: DeletionHost) {
         }
       }
     },
-    clear: () => deletions.clear(),
+    /** Every fact deletionState() reads, by value. */
+    facts: () =>
+      [...live].map(
+        (record) =>
+          `deletion\0${record.target.key}\0${record.target.agentId ?? ""}\0${record.phase}\0${record.sessionId ?? ""}\0${record.owner.active === record}\0${record.owner.sessionId ?? ""}`,
+      ),
+    clear: () => {
+      deletions.clear();
+      live.clear();
+      rowIdentities = new WeakMap();
+      rowIdentityScope = undefined;
+    },
   };
   return api;
 }

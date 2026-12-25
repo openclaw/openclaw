@@ -231,6 +231,9 @@ struct UpdateError {
 }
 
 pub fn schedule_auto_check(app: AppHandle) {
+    if crate::test_profile::enabled() {
+        return;
+    }
     let state = app.state::<UpdaterState>();
     if state.auto_check_started.swap(true, Ordering::AcqRel) {
         return;
@@ -266,9 +269,28 @@ pub fn relaunch(app: AppHandle) {
 
 #[tauri::command]
 pub fn open_release_page(app: AppHandle) -> Result<(), String> {
-    app.opener()
-        .open_url(RELEASE_URL, None::<&str>)
-        .map_err(|error| format!("Could not open release page: {error}"))
+    try_open_release_page(&app, None)
+}
+
+fn try_open_release_page(
+    app: &AppHandle,
+    notify: Option<&dyn Fn(&str, &str)>,
+) -> Result<(), String> {
+    open_release_page_with(|url| app.opener().open_url(url, None::<&str>), notify)
+}
+
+fn open_release_page_with<E: std::fmt::Display>(
+    open_url: impl FnOnce(&str) -> Result<(), E>,
+    notify: Option<&dyn Fn(&str, &str)>,
+) -> Result<(), String> {
+    open_url(RELEASE_URL).map_err(|error| {
+        eprintln!("Could not open release page: {error}");
+        let title = "OpenClaw couldn’t open the release page";
+        if let Some(notify) = notify {
+            notify(title, &format!("In your browser, go to {RELEASE_URL}"));
+        }
+        title.to_owned()
+    })
 }
 
 pub(crate) fn perform_action(app: &AppHandle) {
@@ -284,9 +306,10 @@ fn activate(app: &AppHandle, relaunch: bool) {
     match action {
         ClaimedAction::None => {}
         ClaimedAction::OpenDownloadPage => {
-            if let Err(error) = open_release_page(app.clone()) {
-                crate::notify::notify(app, "OpenClaw", &error);
-            }
+            let _ = try_open_release_page(
+                app,
+                Some(&|title, body| crate::notify::notify(app, title, body)),
+            );
         }
         ClaimedAction::Restart => app.restart(),
         ClaimedAction::Install(deferred) => {
@@ -313,6 +336,17 @@ fn activate(app: &AppHandle, relaunch: bool) {
 // progress/ready/errors always surface, since the user has been told an update
 // is coming.
 async fn run_check(app: AppHandle, manual: bool) {
+    if crate::test_profile::enabled() {
+        if manual {
+            deliver_error(
+                &app,
+                true,
+                TerminalResultKind::CheckFailed,
+                "Updates are disabled for this isolated AOT test app.",
+            );
+        }
+        return;
+    }
     let manual_pending = Arc::clone(&app.state::<UpdaterState>().manual_pending);
     if manual {
         manual_pending.store(true, Ordering::Release);
@@ -587,6 +621,71 @@ fn manual_notification_body(version: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn release_page_open_reports_only_rejection_with_safe_copy() {
+        const URL: &str = "https://github.com/openclaw/openclaw/releases/latest";
+        let notices = std::cell::RefCell::new(Vec::new());
+        let notify = |title: &str, body: &str| {
+            notices
+                .borrow_mut()
+                .push((title.to_owned(), body.to_owned()));
+        };
+        assert!(open_release_page_with(
+            |url| {
+                assert_eq!(url, URL);
+                Ok::<(), &str>(())
+            },
+            Some(&notify),
+        )
+        .is_ok());
+        assert!(notices.borrow().is_empty());
+
+        let bridge_error = open_release_page_with(
+            |url| {
+                assert_eq!(url, URL);
+                Err("SYNTHETIC_BRIDGE_OPEN_REFUSAL")
+            },
+            None,
+        )
+        .unwrap_err();
+        let tray_error = open_release_page_with(
+            |url| {
+                assert_eq!(url, URL);
+                Err("SYNTHETIC_TRAY_OPEN_REFUSAL")
+            },
+            Some(&notify),
+        )
+        .unwrap_err();
+        let title = "OpenClaw couldn’t open the release page";
+        assert_eq!(
+            *notices.borrow(),
+            [(title.to_owned(), format!("In your browser, go to {URL}"))],
+        );
+        assert_eq!(bridge_error, title);
+        assert_eq!(tray_error, title);
+    }
+
+    #[test]
+    fn package_managed_update_payload_serializes_the_release_url() {
+        let payload = serde_json::to_value(ManualUpdateInfo {
+            update: UpdateInfo {
+                version: "2099.1.1".to_owned(),
+                notes: None,
+            },
+            release_url: RELEASE_URL,
+        })
+        .unwrap();
+        assert_eq!(
+            payload,
+            serde_json::json!({
+                "version": "2099.1.1",
+                "notes": null,
+                "releaseUrl": "https://github.com/openclaw/openclaw/releases/latest",
+            }),
+        );
+        println!("X5_RELEASE_PAYLOAD={payload}");
+    }
 
     #[test]
     fn install_kind_covers_every_platform_path() {

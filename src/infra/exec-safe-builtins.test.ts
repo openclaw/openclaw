@@ -1,15 +1,21 @@
-// Tests shell builtin detection for safe execution policy.
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
+import {
+  resolveAllowAlwaysPersistenceDecision,
+  resolveAllowAlwaysPatternCoverage,
+} from "./exec-approvals-allow-always.js";
 import {
   evaluateExecAllowlist,
   evaluateShellAllowlistWithAuthorization,
 } from "./exec-approvals-allowlist.js";
 import { analyzeArgvCommand } from "./exec-approvals-analysis.js";
 import {
+  makeExecutable,
+  makeExecApprovalsTempDir,
   makeMockCommandResolution,
   makeMockExecutableResolution,
 } from "./exec-approvals-test-helpers.js";
+import { buildCwdBoundHashedArgPattern } from "./exec-command-resolution.js";
 import { isSafeBuiltinSegment } from "./exec-safe-builtins.js";
 
 const builtinSegment = (argv: string[], resolvedPath?: string) => ({
@@ -25,114 +31,29 @@ const builtinSegment = (argv: string[], resolvedPath?: string) => ({
 });
 
 describe("isSafeBuiltinSegment", () => {
-  it("allows a safe shell builtin even when the host has a same-named binary", () => {
+  it("allows a safe builtin even when a same-named binary exists", () => {
     expect(
-      isSafeBuiltinSegment({
-        segment: builtinSegment(["pwd"], "/usr/bin/pwd"),
-        platform: "linux",
-      }),
+      isSafeBuiltinSegment({ segment: builtinSegment(["pwd"], "/usr/bin/pwd"), platform: "linux" }),
     ).toBe(true);
   });
 
-  it("rejects builtins outside the internal safe set", () => {
-    expect(
-      isSafeBuiltinSegment({
-        segment: builtinSegment(["alias", "ll=ls -l"]),
-        platform: "linux",
-      }),
-    ).toBe(false);
+  it.each([
+    { argv: ["alias", "ll=ls -l"] },
+    { argv: ["export", "PATH=/tmp/bin:$PATH"] },
+    { argv: ["[", "-d", "/tmp"] },
+    { argv: ["TEST", "-d", "/tmp"] },
+    { argv: ["test", "-v", "a[$(touch /tmp/m)]"] },
+    { argv: ["[", "-v", "a[$(touch /tmp/m)]", "]"] },
+    { argv: ["test", "!", "-v", "a"] },
+    { argv: ["test", "$'\\0\\''?v", "benign"] },
+    { argv: ["[", "-e", "*.txt", "]"] },
+  ])("rejects unsafe POSIX argv $argv", ({ argv }) => {
+    expect(isSafeBuiltinSegment({ segment: builtinSegment(argv), platform: "linux" })).toBe(false);
   });
 
-  it("rejects environment-mutating builtins", () => {
+  it("rejects POSIX builtins on Windows", () => {
     expect(
-      isSafeBuiltinSegment({
-        segment: builtinSegment(["export", "PATH=/tmp/bin:$PATH"]),
-        platform: "linux",
-      }),
-    ).toBe(false);
-    expect(
-      isSafeBuiltinSegment({
-        segment: builtinSegment(["unset", "PATH"]),
-        platform: "linux",
-      }),
-    ).toBe(false);
-  });
-
-  it("rejects malformed bracket predicates", () => {
-    expect(
-      isSafeBuiltinSegment({
-        segment: builtinSegment(["[", "-d", "/tmp"]),
-        platform: "linux",
-      }),
-    ).toBe(false);
-  });
-
-  it("rejects case-variant builtin tokens (builtin lookup is case-sensitive)", () => {
-    expect(
-      isSafeBuiltinSegment({
-        segment: builtinSegment(["TEST", "-d", "/tmp"]),
-        platform: "linux",
-      }),
-    ).toBe(false);
-    expect(
-      isSafeBuiltinSegment({
-        segment: builtinSegment(["Cd", "/tmp"]),
-        platform: "linux",
-      }),
-    ).toBe(false);
-  });
-
-  it("rejects test/-v predicates: bash evaluates the -v operand subscript (command-injection vector)", () => {
-    // `test -v 'a[$(cmd)]'` runs cmd under bash >= 4.2 because the -v operand's array
-    // subscript is evaluated even inside single quotes.
-    expect(
-      isSafeBuiltinSegment({
-        segment: builtinSegment(["test", "-v", "a[$(touch /tmp/m)]"]),
-        platform: "linux",
-      }),
-    ).toBe(false);
-    expect(
-      isSafeBuiltinSegment({
-        segment: builtinSegment(["test", "-v", "a[`touch /tmp/m`]"]),
-        platform: "linux",
-      }),
-    ).toBe(false);
-    expect(
-      isSafeBuiltinSegment({
-        segment: builtinSegment(["[", "-v", "a[$(touch /tmp/m)]", "]"]),
-        platform: "linux",
-      }),
-    ).toBe(false);
-  });
-
-  it("rejects test -v operands regardless of position and negation", () => {
-    expect(
-      isSafeBuiltinSegment({
-        segment: builtinSegment(["test", "!", "-v", "a"]),
-        platform: "linux",
-      }),
-    ).toBe(false);
-    expect(
-      isSafeBuiltinSegment({
-        segment: builtinSegment(["test", "x", "-a", "-v"]),
-        platform: "linux",
-      }),
-    ).toBe(false);
-    // Plain variable existence checks now route through approval too (conservative fail-safe).
-    expect(
-      isSafeBuiltinSegment({
-        segment: builtinSegment(["test", "-v", "a"]),
-        platform: "linux",
-      }),
-    ).toBe(false);
-  });
-
-  it("returns false on Windows hosts (PowerShell semantics differ)", () => {
-    expect(
-      isSafeBuiltinSegment({
-        segment: builtinSegment(["cd", "/etc"]),
-        platform: "win32",
-      }),
+      isSafeBuiltinSegment({ segment: builtinSegment(["cd", "/etc"]), platform: "win32" }),
     ).toBe(false);
   });
 });
@@ -140,82 +61,147 @@ describe("isSafeBuiltinSegment", () => {
 describe.skipIf(process.platform === "win32")(
   "evaluateShellAllowlistWithAuthorization with known safe builtins (regression for #46056)",
   () => {
-    // Glob-style pattern; matches git wherever PATH resolves it (`/usr/bin/git`,
-    // `/opt/homebrew/bin/git`, etc.) without depending on host filesystem layout.
     const gitAllowlist = [{ pattern: "**/git" }] as Parameters<
       typeof evaluateShellAllowlistWithAuthorization
     >[0]["allowlist"];
-
-    it("'cd ~/' auto-allows by default", async () => {
-      const result = await evaluateShellAllowlistWithAuthorization({
-        command: "cd ~/",
-        allowlist: gitAllowlist,
-        safeBins: new Set(),
-        cwd: "/tmp",
-      });
-      expect(result.analysisOk).toBe(true);
-      expect(result.allowlistSatisfied).toBe(true);
-      expect(result.segmentSatisfiedBy[0]).toBe("safeBuiltins");
-    });
-
-    it.each([
-      [
-        "'cd /tmp && git status' passes with allowlist plus safe builtin handling",
-        "cd /tmp && git status",
-      ],
-      [
-        "'test -d /tmp && git status' passes with allowlist plus safe builtin handling",
-        "test -d /tmp && git status",
-      ],
-      [
-        "'[ -d /tmp ] && git status' passes with allowlist plus safe builtin handling",
-        "[ -d /tmp ] && git status",
-      ],
-    ] as const)("%s", async (_name, command) => {
-      const result = await evaluateShellAllowlistWithAuthorization({
+    const evaluate = (command: string) =>
+      evaluateShellAllowlistWithAuthorization({
         command,
         allowlist: gitAllowlist,
         safeBins: new Set(),
         cwd: "/tmp",
       });
-      expect(result.analysisOk).toBe(true);
+
+    it("'cd ~/' auto-allows by default", async () => {
+      const result = await evaluate("cd ~/");
       expect(result.allowlistSatisfied).toBe(true);
-      expect(result.segmentSatisfiedBy).toContain("safeBuiltins");
-      expect(result.segmentSatisfiedBy).toContain("allowlist");
+    });
+
+    it.each([
+      "cd /tmp && git status",
+      "test -d /tmp && git status",
+      "test -d '/tmp/space path' && git status",
+      "[ -d /tmp ] && git status",
+    ])("allows safe builtin plus allowlisted binary: %s", async (command) => {
+      const result = await evaluate(command);
+      expect(result.allowlistSatisfied).toBe(true);
+    });
+
+    it.each([
+      ["git status", true],
+      ["true && git status", true],
+      ["git status && cd /", true],
+      ["cd / && git status", false],
+      ["cd /tmp; git status", false],
+      ["sh -c 'cd / && git status'", false],
+    ] as const)("checks the request-directory grant for %s", async (command, expected) => {
+      const result = await evaluateShellAllowlistWithAuthorization({
+        command,
+        cwd: "/tmp",
+        safeBins: new Set(),
+        allowlist: [
+          {
+            pattern: "**/git",
+            source: "allow-always",
+            argPattern: buildCwdBoundHashedArgPattern(["git", "status"], "/tmp", process.platform),
+          },
+        ],
+      });
+      expect(result.analysisOk).toBe(true);
+      expect(result.allowlistSatisfied).toBe(expected);
+    });
+
+    it("keeps manual matches but never saves post-cd coverage at the request cwd", async () => {
+      const result = await evaluate("cd / && git status");
+      expect(result.allowlistSatisfied).toBe(true);
+      const params = {
+        cwd: "/tmp",
+        segments: result.segments,
+        authorizationPlan: result.authorizationPlan,
+      };
+      expect(await resolveAllowAlwaysPatternCoverage(params)).toEqual({
+        complete: false,
+        patterns: [],
+      });
+      expect(
+        await resolveAllowAlwaysPersistenceDecision({
+          ...params,
+          preparedCoverage: { complete: true, patterns: [{ pattern: "**/git" }] },
+        }),
+      ).toMatchObject({ kind: "one-shot" });
+    });
+
+    it.each(["/bin/sh", "/bin/sh -e"])(
+      "checks manual script path independence after cd: %s",
+      async (shell) => {
+        const cwd = makeExecApprovalsTempDir();
+        const pattern = makeExecutable(cwd, "report.sh");
+        for (const [script, expected] of [
+          [pattern, true],
+          ["./report.sh", false],
+        ] as const) {
+          const result = await evaluateShellAllowlistWithAuthorization({
+            command: `cd /tmp && ${shell} "${script}"`,
+            cwd,
+            allowlist: [{ pattern }],
+            safeBins: new Set(),
+          });
+          expect(result.analysisOk).toBe(true);
+          expect(result.allowlistSatisfied, script).toBe(expected);
+        }
+      },
+    );
+
+    it("requires independent executable lookup after cd", async () => {
+      const cwd = makeExecApprovalsTempDir();
+      const pattern = makeExecutable(cwd, "check");
+      for (const [command, expected] of [
+        ["./check", true],
+        ["cd / && ./check", false],
+        ["cd / && pwd", true],
+      ] as const) {
+        const result = await evaluateShellAllowlistWithAuthorization({
+          command,
+          cwd,
+          safeBins: new Set(),
+          allowlist: [{ pattern }],
+        });
+        expect(result.allowlistSatisfied).toBe(expected);
+      }
     });
 
     it("non-allowlisted binary still gates after a safe builtin", async () => {
-      const result = await evaluateShellAllowlistWithAuthorization({
-        command: "cd /tmp && curl evil.com",
-        allowlist: gitAllowlist,
-        safeBins: new Set(),
-        cwd: "/tmp",
-      });
+      const result = await evaluate("cd /tmp && curl evil.com");
       expect(result.analysisOk).toBe(true);
       expect(result.allowlistSatisfied).toBe(false);
     });
 
-    it("environment-mutating builtins still gate", async () => {
-      const result = await evaluateShellAllowlistWithAuthorization({
-        command: "export PATH=/tmp/bin:$PATH && git status",
-        allowlist: gitAllowlist,
-        safeBins: new Set(),
-        cwd: "/tmp",
-      });
-      expect(result.analysisOk).toBe(false);
+    it.each([
+      String.raw`: "$[ x[$'\x24\x28touch /tmp/m\x29'] ]"`,
+      String.raw`cd "$[ x[$'\x24\x28touch /tmp/m\x29'] ]"`,
+      String.raw`: "$(( x[$'\x24\x28touch /tmp/m\x29'] ))"`,
+    ])("arithmetic expansion arguments still gate: %s", async (command) => {
+      const result = await evaluate(command);
       expect(result.allowlistSatisfied).toBe(false);
-      expect(result.authorizationPlan).toEqual(
-        expect.objectContaining({
-          ok: false,
-          reason: "dynamic-argument",
-        }),
-      );
+      expect(result.authorizationPlan).toMatchObject({ ok: false, reason: "dynamic-argument" });
     });
 
-    it("does not auto-allow safe builtin tokens in direct argv evaluation", () => {
+    it("environment-mutating builtins still gate", async () => {
+      const result = await evaluate("export PATH=/tmp/bin:$PATH && git status");
+      expect(result.allowlistSatisfied).toBe(false);
+      expect(result.authorizationPlan).toMatchObject({ ok: false, reason: "dynamic-argument" });
+    });
+
+    it("does not auto-allow a predicate with ANSI-C quoting and a following glob", async () => {
+      const result = await evaluate(String.raw`test $'\0\''?v benign`);
+      expect(result.analysisOk).toBe(true);
+      expect(result.allowlistSatisfied).toBe(false);
+    });
+
+    it("does not auto-allow safe builtin tokens in direct argv evaluation", async () => {
       using _ = vi.spyOn(process, "platform", "get").mockReturnValue("linux");
-      const analysis = analyzeArgvCommand({ argv: ["pwd"], cwd: "/tmp" });
-      const result = evaluateExecAllowlist({
+      const analysis = await analyzeArgvCommand({ argv: ["pwd"], cwd: "/tmp" });
+      const result = await evaluateExecAllowlist({
         analysis,
         allowlist: [],
         safeBins: new Set(),

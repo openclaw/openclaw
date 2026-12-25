@@ -5,7 +5,6 @@ export async function waitForMcpAppTimingEvents(
   readEvents: () => Promise<McpAppFixtureEvent[]>,
   scenario: string,
 ): Promise<McpAppFixtureEvent[]> {
-  // Retain upstream terminal evidence even when the browser already failed.
   await expect
     .poll(
       async () =>
@@ -89,5 +88,5 @@ export function assertMcpAppTimingEvents(
   expect(written.monotonicMs - incoming.monotonicMs).toBeLessThan(10_000);
   expect(sent.monotonicMs - ready.monotonicMs).toBeGreaterThanOrEqual(7900);
   expect(sent.monotonicMs - ready.monotonicMs).toBeLessThan(10_000);
-  expect(start.monotonicMs).toBeGreaterThanOrEqual(written.monotonicMs);
+  expect(start.monotonicMs).toBeLessThan(written.monotonicMs);
 }

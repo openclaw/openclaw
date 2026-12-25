@@ -1,19 +1,11 @@
 import type { ChannelAccountSnapshot } from "openclaw/plugin-sdk/channel-contract";
-import { DEFAULT_EMOJIS } from "openclaw/plugin-sdk/channel-feedback";
 import { describe, expect, it } from "vitest";
 import type { TelegramChatDetails, TelegramGetChat } from "./bot/types.js";
 import { collectTelegramStatusIssues } from "./status-issues.js";
 import {
-  buildTelegramStatusReactionVariants,
   resolveTelegramAllowedReactions,
   resolveTelegramReactionVariant,
 } from "./status-reaction-variants.js";
-
-function expectMessage(message: string | undefined, ...texts: string[]) {
-  for (const text of texts) {
-    expect(message).toContain(text);
-  }
-}
 
 function collectIssues(overrides: Partial<ChannelAccountSnapshot>) {
   return collectTelegramStatusIssues([
@@ -21,89 +13,130 @@ function collectIssues(overrides: Partial<ChannelAccountSnapshot>) {
   ]);
 }
 
-function expectRuntimeIssue(issues: ReturnType<typeof collectIssues>) {
-  expect(issues).toHaveLength(1);
-  expect(issues[0]).toMatchObject({ channel: "telegram", accountId: "main", kind: "runtime" });
-}
-
 describe("collectTelegramStatusIssues", () => {
-  it("reports privacy-mode and wildcard unmentioned-group configuration risks", () => {
-    const issues = collectIssues({
-      allowUnmentionedGroups: true,
-      audit: {
-        hasWildcardUnmentionedGroups: true,
-        unresolvedGroups: 2,
-      },
-    });
-
-    expect(issues).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ channel: "telegram", accountId: "main", kind: "config" }),
-      ]),
-    );
-    expectMessage(
-      issues.map((issue) => issue.message).join("\n"),
-      "privacy mode",
-      'uses "*"',
-      "unresolvedGroups=2",
-    );
+  const runtime = (mode: string, lastError: string) => ({
+    running: true,
+    mode,
+    connected: false,
+    lastStartAt: Date.now() - 121_000,
+    lastError,
   });
-
-  it("reports unreachable groups with match metadata", () => {
-    const issues = collectIssues({
-      audit: {
-        groups: [
-          {
-            chatId: "-100123",
-            ok: false,
-            status: "left",
-            error: "403",
-            matchKey: "alerts",
-            matchSource: "channels.telegram.groups",
-          },
-        ],
+  it.each<[string, Partial<ChannelAccountSnapshot>, string, RegExp | RegExp[], string?]>([
+    [
+      "configuration risks",
+      {
+        allowUnmentionedGroups: true,
+        audit: { hasWildcardUnmentionedGroups: true, unresolvedGroups: 2 },
       },
-    });
-
-    expectRuntimeIssue(issues);
-    expectMessage(
-      issues[0]?.message,
-      "Group -100123 not reachable",
-      "alerts",
-      "channels.telegram.groups",
-    );
-  });
-
-  it.each([
+      "config",
+      [/privacy mode/, /uses "\*"/, /unresolvedGroups=2/],
+    ],
+    [
+      "unreachable",
+      {
+        audit: {
+          groups: [
+            {
+              chatId: "-100123",
+              ok: false,
+              status: "left",
+              error: "403",
+              matchKey: "alerts",
+              matchSource: "channels.telegram.groups",
+            },
+          ],
+        },
+      },
+      "runtime",
+      /Group -100123 not reachable.*alerts.*channels\.telegram\.groups/,
+    ],
     [
       "polling",
-      "network timeout",
-      "has not completed a successful getUpdates call",
+      runtime("polling", "network timeout"),
+      "runtime",
+      /has not completed a successful getUpdates call.*network timeout/,
       "channels status --probe",
     ],
     [
-      "polling",
-      "Telegram isolated polling spool handler timed out",
-      "spool backlog is stalled",
-      undefined,
+      "spool",
+      runtime("polling", "Telegram isolated polling spool handler timed out"),
+      "runtime",
+      /spool backlog is stalled.*Telegram isolated polling spool handler timed out/,
     ],
-    ["webhook", "fetch failed", "setWebhook has not completed", "webhook URL"],
-  ] as const)("reports disconnected %s runtime: %s", (mode, error, message, fix) => {
-    const issues = collectIssues({
-      running: true,
-      mode,
-      connected: false,
-      lastStartAt: Date.now() - 121_000,
-      lastError: error,
-    });
-    expectRuntimeIssue(issues);
-    expectMessage(issues[0]?.message, message, error);
+    [
+      "webhook",
+      runtime("webhook", "fetch failed"),
+      "runtime",
+      /setWebhook has not completed.*fetch failed/,
+      "webhook URL",
+    ],
+  ])("reports %s", (name, snapshot, kind, message, fix) => {
+    const issues = collectIssues(snapshot);
+    expect(issues).toEqual(
+      (message instanceof RegExp ? [message] : message).map((pattern) =>
+        expect.objectContaining({
+          channel: "telegram",
+          accountId: "main",
+          kind,
+          message: expect.stringMatching(pattern),
+        }),
+      ),
+    );
     if (fix) {
       expect(issues[0]?.fix).toContain(fix);
     }
-    if (error.includes("spool")) {
+    if (name === "spool") {
       expect(issues[0]?.message).not.toContain("has not completed a successful getUpdates call");
     }
+  });
+
+  const probe = (canReadAllGroupMessages: boolean | null, ok = true) => ({
+    ok,
+    bot: { canReadAllGroupMessages },
+  });
+  const privacyOn = /but Telegram privacy mode is on for this bot/;
+  const privacyUnknown = /could not check whether Telegram privacy mode is on/;
+  it.each<[string, Partial<ChannelAccountSnapshot>, RegExp | undefined]>([
+    ["requireMention=false, privacy off", { probe: probe(true) }, undefined],
+    ["requireMention=false, privacy on", { probe: probe(false) }, privacyOn],
+    [
+      "requireMention=true, privacy off",
+      { allowUnmentionedGroups: false, probe: probe(true) },
+      undefined,
+    ],
+    [
+      "requireMention=true, privacy on",
+      { allowUnmentionedGroups: false, probe: probe(false) },
+      undefined,
+    ],
+    ["privacy missing from the probe", { probe: probe(null) }, privacyUnknown],
+    ["a failed probe", { probe: probe(false, false) }, privacyUnknown],
+    ["no probe", {}, privacyUnknown],
+  ])("gives the right privacy guidance for %s", (_name, snapshot, expected) => {
+    const messages = collectIssues({ allowUnmentionedGroups: true, ...snapshot })
+      .map((issue) => issue.message)
+      .filter((message) => message.includes("privacy mode"));
+    expect(messages).toEqual(expected ? [expect.stringMatching(expected)] : []);
+  });
+
+  it("checks privacy mode per account", () => {
+    const issues = collectTelegramStatusIssues([
+      {
+        accountId: "open",
+        enabled: true,
+        configured: true,
+        allowUnmentionedGroups: true,
+        probe: { ok: true, bot: { canReadAllGroupMessages: true } },
+      },
+      {
+        accountId: "private",
+        enabled: true,
+        configured: true,
+        allowUnmentionedGroups: true,
+        probe: { ok: true, bot: { canReadAllGroupMessages: false } },
+      },
+    ]);
+    expect(issues.map((issue) => issue.accountId)).toEqual(["private"]);
   });
 
   it.each([
@@ -122,7 +155,7 @@ describe("collectTelegramStatusIssues", () => {
         ...(activityAge === undefined ? {} : { lastTransportActivityAt: now - activityAge }),
       });
       if (stale) {
-        expectRuntimeIssue(issues);
+        expect(issues).toMatchObject([{ channel: "telegram", accountId: "main", kind: "runtime" }]);
         expect(issues[0]?.message).toContain("polling transport is stale");
       } else {
         expect(issues).toStrictEqual([]);
@@ -143,13 +176,13 @@ describe("resolveTelegramAllowedReactions", () => {
     ["missing metadata", { id: 1 }, null],
     [
       "standard/custom but not paid",
-      reactions([emoji("👍"), custom("abc"), emoji("🔥"), { type: "paid" }]),
-      [emoji("👍"), custom("abc"), emoji("🔥")],
-    ],
-    [
-      "presentation selectors",
-      reactions([{ type: "emoji", emoji: "❤️" } as never, custom("❤️")]),
-      [emoji("❤"), custom("❤️")],
+      reactions([
+        emoji("👍"),
+        custom("❤️"),
+        { type: "emoji", emoji: "❤️" } as never,
+        { type: "paid" },
+      ]),
+      [emoji("👍"), custom("❤️"), emoji("❤")],
     ],
     ["malformed payload", { available_reactions: emoji("👍") } as never, []],
     ["getChat fallback", { id: 1 }, [emoji("👍")], async () => reactions([emoji("👍")])],
@@ -163,10 +196,7 @@ describe("resolveTelegramReactionVariant", () => {
     expect(
       resolveTelegramReactionVariant({
         requestedEmoji: "👨‍💻",
-        variantsByRequestedEmoji: buildTelegramStatusReactionVariants({
-          ...DEFAULT_EMOJIS,
-          coding: "👨‍💻",
-        }),
+        variantsByRequestedEmoji: new Map([["👨‍💻", ["👨‍💻", "⚡"]]]),
         allowedEmojiReactions: new Set(["🎉"]),
       }),
     ).toBeUndefined();

@@ -1,6 +1,7 @@
 import type { GatewayClientRequestOptions } from "@openclaw/gateway-client";
 import { afterEach, vi } from "vitest";
-import { GatewayRequestError, type GatewayBrowserClient } from "../../api/gateway.ts";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { BrowserDashboardTarget, BrowserInspectedNode } from "./browser-client.ts";
 import {
   createBrowserPanel,
@@ -11,6 +12,7 @@ import type { BrowserPanelView } from "./browser-panel-surface.ts";
 import type { BrowserTabTarget } from "./browser-target.ts";
 
 const BROWSER_PANEL_TEST_PAGE_TITLE = "Page";
+const panelCleanups: Array<() => void> = [];
 
 export function stubBrowserPanelTestStageBounds(stage: Element): void {
   vi.spyOn(stage, "getBoundingClientRect").mockReturnValue({
@@ -38,6 +40,9 @@ export type BrowserRequestEnvelope = {
 
 export function setupBrowserPanelTestCleanup(): void {
   afterEach(() => {
+    for (const cleanup of panelCleanups.splice(0)) {
+      cleanup();
+    }
     vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
@@ -110,6 +115,10 @@ export class TestBrowserPanelHost implements BrowserPanelHost {
   createPanel(): BrowserPanel {
     const panel = createBrowserPanel(this, this.notify);
     panel.input.elements.stage = this.stage;
+    panelCleanups.push(() => {
+      this.isConnected = false;
+      panel.suspendView();
+    });
     return panel;
   }
 
@@ -205,7 +214,6 @@ export function stubScreenshotMedia(): void {
   );
 }
 
-// Open the native action menu before querying its lazy entries.
 export async function openBrowserActions(panel: HTMLElement) {
   const trigger = panel.querySelector<HTMLButtonElement>(
     '.bp-toolbar button[aria-haspopup="menu"]',

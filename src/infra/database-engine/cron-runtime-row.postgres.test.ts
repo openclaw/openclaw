@@ -90,6 +90,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
                         startedAt: 1_000,
                         endedAt: 2_000,
                         status: "ok",
+                        errorReason: undefined,
                         completionStatus: "succeeded",
                         deliveryState: {
                           status: "not-requested",
@@ -146,7 +147,6 @@ for (const engine of ["sqlite", "postgres"] as const) {
             runOpenClawStateWriteTransaction(
               ({ db }) => {
                 upsertCronJobRow(db, storeKey, { ...job, id: "heartbeat-monitor" }, 1);
-                // Current writers no longer create legacy heartbeat definitions.
                 db.prepare(
                   "UPDATE cron_jobs SET declaration_key = ?, payload_kind = ?, job_json = ? WHERE store_key = ? AND job_id = ?",
                 ).run(

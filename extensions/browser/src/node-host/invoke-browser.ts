@@ -7,16 +7,15 @@ import {
 import { hasBrowserControlWork } from "../browser-control-state.js";
 import { BROWSER_PROXY_COMMAND, BROWSER_PROXY_UPLOAD_COMMAND } from "../browser-node-commands.js";
 import {
-  assertBrowserProxyFileCountWithinLimit,
   assertBrowserProxyFileBytesWithinLimits,
   BROWSER_PROXY_ERROR_ENVELOPE,
   BROWSER_PROXY_OWNED_TAB_CLOSE_PATH,
   createBrowserProxyFailure,
+  collectBrowserProxyFilePaths,
   type BrowserProxyEnvelope,
   type BrowserProxyFile,
   type BrowserProxyRoute,
   type BrowserProxyUploadV1,
-  visitBrowserProxyFilePaths,
 } from "../browser-proxy-envelope.js";
 import { resolveBrowserProxyTimeoutMs } from "../browser-proxy-timeouts.js";
 import {
@@ -84,17 +83,14 @@ function readOwnedTabCloseRequest(value: unknown) {
 }
 
 const BROWSER_PROXY_STATUS_TIMEOUT_MS = 750;
-// Leave one MiB for the fixed node.invoke.result frame around payloadJSON.
 const BROWSER_PROXY_MAX_ENCODED_PAYLOAD_BYTES = 24 * 1024 * 1024;
 
 function countBrowserProxyEncodedPayloadBytes(serialized: string): number {
-  // Native JSON serialization has already escaped C0 units and lone surrogates.
   let bytes = Buffer.byteLength(serialized, "utf8") + 2;
   for (const character of '"\\') {
     const code = character.charCodeAt(0);
     let index = serialized.indexOf(character);
     while (index !== -1) {
-      // Skip sparse escapes natively and count dense escapes in bounded runs.
       const end = Math.min(index + 128, serialized.length);
       for (; index < end; index++) {
         if (serialized.charCodeAt(index) === code) {
@@ -121,15 +117,6 @@ function resolveBrowserProxyConfig(cfg = loadBrowserConfigForRuntimeRefresh()) {
 
 export function hasBrowserNodeHostWork(): boolean {
   return hasBrowserControlWork() || hasBrowserProxyUploadWork();
-}
-
-function collectBrowserProxyPaths(payload: unknown): string[] {
-  const paths = new Set<string>();
-  visitBrowserProxyFilePaths(payload, (filePath) => {
-    paths.add(filePath);
-    assertBrowserProxyFileCountWithinLimit(paths.size);
-  });
-  return [...paths];
 }
 
 async function readBrowserProxyFiles(filePaths: string[]): Promise<BrowserProxyFile[]> {
@@ -174,6 +161,7 @@ function combineBrowserProxySignals(
 function isWsBackedBrowserProxyPath(path: string): boolean {
   return (
     path === "/act" ||
+    path === "/operator/input" ||
     path === "/download" ||
     path === "/navigate" ||
     path === "/pdf" ||
@@ -311,9 +299,6 @@ export async function runBrowserProxyCommand(
   if (isPersistentBrowserProfileMutation(method, path)) {
     throw new Error("INVALID_REQUEST: browser.proxy cannot mutate persistent browser profiles");
   }
-  // System-profile listing and import read the local Keychain/Chrome; they are
-  // host-local by contract and must never run on a browser node, which would
-  // leak that node's local profile metadata.
   if (isBrowserHostLocalRoute(method, path)) {
     throw new Error("INVALID_REQUEST: browser.proxy cannot run host-local browser routes");
   }
@@ -332,7 +317,7 @@ export async function runBrowserProxyCommand(
   assertCurrent();
 
   const timeoutMs = resolveBrowserProxyTimeoutMs(params.timeoutMs);
-  const deadlineAt = Date.now() + timeoutMs;
+  const deadlineAt = performance.now() + timeoutMs;
   const timeoutDetails = {
     method,
     path,
@@ -348,7 +333,6 @@ export async function runBrowserProxyCommand(
     }
     query[key] = typeof value === "string" ? value : String(value);
   }
-  // A default-profile change must not redirect work after its route was selected.
   if (effectiveProfile || requestedProfile) {
     query.profile = effectiveProfile || requestedProfile;
   }
@@ -410,7 +394,7 @@ export async function runBrowserProxyCommand(
     await discardStagedBrowserProxyUpload(stagedUpload);
     throw error;
   }
-  const remainingTimeoutMs = deadlineAt - Date.now();
+  const remainingTimeoutMs = deadlineAt - performance.now();
   if (remainingTimeoutMs <= 0) {
     await discardStagedBrowserProxyUpload(stagedUpload);
     throw new Error(formatBrowserProxyTimeoutMessage({ ...timeoutDetails, status: null }));
@@ -453,8 +437,6 @@ export async function runBrowserProxyCommand(
   if (response.status >= 400) {
     await discardStagedBrowserProxyUpload(stagedUpload);
     if (params.errorEnvelope === BROWSER_PROXY_ERROR_ENVELOPE) {
-      // New callers opt into the closed envelope; older Gateways retain the
-      // shipped status-prefixed node error during rolling upgrades.
       return JSON.stringify(createBrowserProxyFailure(response.status, response.body, route));
     }
     const detail =
@@ -478,8 +460,8 @@ export async function runBrowserProxyCommand(
     });
   }
 
-  const paths = collectBrowserProxyPaths(result);
-  const files = paths.length > 0 ? await readBrowserProxyFiles(paths) : undefined;
+  const paths = collectBrowserProxyFilePaths(result);
+  const files = paths.size > 0 ? await readBrowserProxyFiles([...paths]) : undefined;
 
   const payload: BrowserProxyEnvelope = {
     result,
@@ -487,7 +469,6 @@ export async function runBrowserProxyCommand(
     ...(includeRoute ? { route } : {}),
   };
   const serialized = JSON.stringify(payload);
-  // Node results carry this JSON as a string inside a second JSON frame.
   if (countBrowserProxyEncodedPayloadBytes(serialized) > BROWSER_PROXY_MAX_ENCODED_PAYLOAD_BYTES) {
     throw new Error("browser proxy payload exceeds 24 MiB encoded limit");
   }

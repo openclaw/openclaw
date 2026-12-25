@@ -68,9 +68,7 @@ suite.define(() => {
           "Diagnostic output",
         ]);
         await openChatSidePanelType(pane, "Terminal");
-        // Embedded desktop opens on Sessions; choose the already-owned session.
-        await embedded.locator(".tp-session.is-current").click();
-        await typeInTerminal(page, embedded, "diagnostic-command\r");
+        await typeInTerminal(page, embedded, "d\r");
         const sessionId = inputSession(await gateway.waitForRequest("terminal.input"));
         await dock(pane, "bottom");
         await terminalCanvas(bottom).waitFor();
@@ -125,12 +123,12 @@ suite.define(() => {
         }
         if (mixed) {
           await pane.locator(".sidebar-region__right-runtime .tabstrip-tab.is-live").click();
-          await typeInTerminal(page, embedded, "LIVE_WITH_DIAGNOSTICS\r");
+          await typeInTerminal(page, embedded, "l\r");
           const liveId = await lastInputSession(gateway);
           expect(liveId).not.toBe(sessionId);
           await dock(pane, "bottom");
           await bottom.locator('.tabstrip-tab.is-live[aria-selected="true"]').waitFor();
-          await typeInTerminal(page, bottom, "LIVE_STILL_SELECTED\r");
+          await typeInTerminal(page, bottom, "s\r");
           expect(await lastInputSession(gateway)).toBe(liveId);
           await bottom.locator(".tabstrip-tab.is-exited").click();
           await expectOriginalCanvas(bottom);
@@ -171,14 +169,11 @@ suite.define(() => {
             await sidebar.getByRole("link", { name: label, exact: true }).click();
             await header.getByText(label, { exact: true }).waitFor();
           };
-          // Keep an independent Files panel in B while moving A’s terminal.
           await selectChat("Other conversation");
           await openChatSidePanelType(activePane, "Files");
           await selectChat("Docking check");
           await openChatSidePanelType(activePane, "Terminal");
-          // Embedded desktop opens on Sessions; choose the already-owned session.
-          await embedded.locator(".tp-session.is-current").click();
-          await typeInTerminal(page, embedded, "echo DOCKING_CONTINUITY\r");
+          await typeInTerminal(page, embedded, "i\r");
           const sessionId = inputSession(await gateway.waitForRequest("terminal.input"));
           await selectChat("Other conversation");
           await expect.poll(() => embedded.isVisible()).toBe(false);
@@ -201,7 +196,6 @@ suite.define(() => {
             }
             await expect.poll(() => liveTabs(bottom).count()).toBe(2);
             await bottom.locator(".tabstrip-tab").first().click();
-            // A visible first canvas does not mean the remaining restored sessions have booted.
             const restoreAfter = await gateway.deferNext("terminal.attach");
             await openChatSidePanelType(activePane, "Terminal");
             await gateway.waitForRequest("terminal.attach", { after: restoreAfter });
@@ -247,7 +241,6 @@ suite.define(() => {
               );
               await openPicker();
               if (picker === "keyboard") {
-                // Chat chrome delegates unadvertised printable keys to the composer.
                 const labels = await menu
                   .getByRole("menuitemradio")
                   .evaluateAll((elements) =>
@@ -286,14 +279,14 @@ suite.define(() => {
           if (populated) {
             await expect.poll(() => rightTabs(activePane).count()).toBe(3);
           }
-          await typeInTerminal(page, embedded, "ROUND_TRIP_OK\r");
+          await typeInTerminal(page, embedded, "ok\r");
           await expect
             .poll(async () =>
               (await gateway.getRequests("terminal.input"))
                 .map((request) => (request.params as { data: string }).data)
                 .join(""),
             )
-            .toContain("ROUND_TRIP_OK");
+            .toContain("ok\r");
           const inputs = await gateway.getRequests("terminal.input");
           expect(inputs.every((request) => inputSession(request) === sessionId)).toBe(true);
           expect(await gateway.getRequests("terminal.open")).toHaveLength(populated ? 3 : 1);
@@ -302,29 +295,28 @@ suite.define(() => {
             expect(await activePane.locator('[data-panel-slot="workspace"]').count()).toBe(1);
           }
           if (populated) {
-            // B stays mounted while A hands its restored tabs to the bottom host.
             await selectChat("Docking check");
             await openChatSidePanelType(activePane, "Terminal");
             await embedded.locator(".tp-session-menu--inline").waitFor();
             await dock(activePane, "bottom");
             await expect.poll(() => liveTabs(bottom).count()).toBe(3);
             await selectChat("Other conversation");
-            await typeInTerminal(page, bottom, "RETAINED_SOURCE\r");
+            await typeInTerminal(page, bottom, "a\r");
             const retainedId = await lastInputSession(gateway);
             await dock(bottom, "right");
-            await typeInTerminal(page, embedded, "RETAINED_DESTINATION\r");
+            await typeInTerminal(page, embedded, "b\r");
             expect(await lastInputSession(gateway)).toBe(retainedId);
             await rightTabs(activePane).last().click();
-            await typeInTerminal(page, embedded, "DESTINATION_TAB\r");
+            await typeInTerminal(page, embedded, "c\r");
             const destinationId = await lastInputSession(gateway);
             expect(destinationId).not.toBe(sessionId);
             await dock(activePane, "bottom");
             await expect.poll(() => liveTabs(bottom).count()).toBe(3);
-            await typeInTerminal(page, bottom, "BOTTOM_RETURN\r");
+            await typeInTerminal(page, bottom, "d\r");
             expect(await lastInputSession(gateway)).toBe(destinationId);
             await dock(bottom, "right");
             await expect.poll(() => rightTabs(activePane).count()).toBe(3);
-            await typeInTerminal(page, embedded, "RIGHT_RETURN\r");
+            await typeInTerminal(page, embedded, "e\r");
             expect(await lastInputSession(gateway)).toBe(destinationId);
             expect(await gateway.getRequests("terminal.open")).toHaveLength(3);
             expect(await gateway.getRequests("terminal.close")).toHaveLength(0);
@@ -335,7 +327,7 @@ suite.define(() => {
           await expect.poll(() => embedded.isVisible()).toBe(false);
           await selectChat(destination);
           await terminalCanvas(embedded).waitFor();
-          await page.locator(".sidebar-rail .sidebar-new-session").click();
+          await page.locator(".sidebar-session-toolbar .sidebar-new-session").click();
           await expect.poll(() => new URL(page.url()).pathname).toBe("/new");
           await expect.poll(() => bottom.locator(".tp").count()).toBe(0);
         },

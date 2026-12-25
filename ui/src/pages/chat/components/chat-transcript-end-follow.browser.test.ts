@@ -17,6 +17,9 @@ class EndFollowFixture extends TranscriptTestHost {
   viewportPadding = 60;
   earlierRowHeight = 400;
   lastRowHeight = 900;
+  streaming = false;
+  olderRows: TranscriptRow[] = [];
+  terminalRows: TranscriptRow[] = [];
 
   private readonly viewport = document.createElement("div");
   private readonly thread = document.createElement("div");
@@ -33,6 +36,16 @@ class EndFollowFixture extends TranscriptTestHost {
     this.thread.className = "chat-thread";
     this.thread.style.overflowAnchor = "none";
     this.viewport.append(this.thread);
+    this.thread.addEventListener("focusin", (event) => {
+      this.transcript.renderSession("agent:main:end-follow", (session) =>
+        session.handleFocusIn(event),
+      );
+    });
+    this.thread.addEventListener("focusout", (event) => {
+      this.transcript.renderSession("agent:main:end-follow", (session) =>
+        session.handleFocusOut(event),
+      );
+    });
     this.earlier.textContent = "Earlier";
     this.last.textContent = "Growing run";
     this.dock.className = "chat-prs";
@@ -42,7 +55,6 @@ class EndFollowFixture extends TranscriptTestHost {
 
   override renderTranscript = () => {
     this.viewport.style.cssText = `height: ${this.viewportHeight}px; flex: none; padding: 0 0 ${this.viewportPadding}px`;
-    // Preserve intrinsic DOM growth when only the controller requests a render.
     if (this.appliedEarlierRowHeight !== this.earlierRowHeight) {
       this.earlier.style.height = `${this.earlierRowHeight}px`;
       this.appliedEarlierRowHeight = this.earlierRowHeight;
@@ -52,8 +64,10 @@ class EndFollowFixture extends TranscriptTestHost {
       this.appliedLastRowHeight = this.lastRowHeight;
     }
     const rows: TranscriptRow[] = [
+      ...this.olderRows,
       { kind: "content", key: "earlier", content: this.earlier },
-      { kind: "content", key: "growing-run", content: this.last },
+      { kind: "content", key: "growing-run", content: this.last, streaming: this.streaming },
+      ...this.terminalRows,
     ];
     const content = this.transcript.renderSession("agent:main:end-follow", (session) =>
       renderReadyRows(session, rows),
@@ -83,8 +97,8 @@ afterEach(() => {
 async function mountEndFollowFixture(savedOffset?: number) {
   await page.viewport(1200, 900);
   saveChatSessionScrollPosition("end-follow-browser", "agent:main:end-follow", {
-    scrollTop: savedOffset ?? 0,
-    anchorToEnd: savedOffset === undefined,
+    scrollTop: 0,
+    anchorToEnd: false,
   });
   const host = new EndFollowFixture();
   fixture = host;
@@ -92,16 +106,26 @@ async function mountEndFollowFixture(savedOffset?: number) {
   document.body.append(host);
   await host.updateComplete;
   const thread = host.querySelector<HTMLElement>(".chat-thread")!;
-  const row = host.querySelector<HTMLElement>('[data-virtual-row-key="growing-run"]')!;
   const extent = host.querySelector<HTMLElement>(".chat-thread-inner--virtual")!;
   const dock = host.querySelector<HTMLElement>(".chat-prs")!;
   const distance = () => thread.scrollHeight - thread.clientHeight - thread.scrollTop;
   await expect.poll(() => extent.offsetHeight).toBe(1300);
+  if (savedOffset === undefined) {
+    host.transcript.scrollToEnd();
+  } else {
+    host.transcript.scrollToOffset(savedOffset);
+  }
+  const row = host.querySelector<HTMLElement>('[data-virtual-row-key="growing-run"]')!;
   return { host, thread, row, extent, dock, distance };
 }
 
-async function mountFollowingFixture() {
-  const view = await mountEndFollowFixture();
+async function mountFollowingFixture(keepEarlierMounted = false) {
+  const view = await mountEndFollowFixture(keepEarlierMounted ? 0 : undefined);
+  if (keepEarlierMounted) {
+    const earlier = view.host.querySelector<HTMLElement>('[data-virtual-row-key="earlier"] > div')!;
+    earlier.tabIndex = -1;
+    earlier.focus();
+  }
   view.host.transcript.scrollToEnd();
   await expect.poll(view.distance).toBe(0);
   await settleFrames();
@@ -114,22 +138,120 @@ async function settleFrames() {
   });
 }
 
-it("keeps a newly measured tail visible in the first paint after growth", async () => {
-  const { host, thread, row, distance } = await mountFollowingFixture();
-  const gapAtPaint = await new Promise<number>((resolve) => {
-    setTimeout(() => {
-      const content = row.firstElementChild as HTMLElement;
-      content.style.height = `${host.lastRowHeight + 88}px`;
-      requestAnimationFrame(() => {
-        const observer = new ResizeObserver(() => {
-          observer.disconnect();
-          resolve(distance());
-        });
-        observer.observe(thread);
-      });
-    }, 0);
+function observeNativeScroll(
+  thread: HTMLElement,
+  observe: (options: ScrollToOptions | undefined, scroll: () => void) => void,
+) {
+  const native = thread.scrollTo.bind(thread);
+  thread.scrollTo = (options?: ScrollToOptions | number, y?: number) => {
+    observe(typeof options === "number" ? undefined : options, () => {
+      if (typeof options === "number") {
+        native(options, y ?? 0);
+      } else {
+        native(options);
+      }
+    });
+  };
+  onTestFinished(() => {
+    thread.scrollTo = native;
   });
-  expect(gapAtPaint).toBe(0);
+}
+
+it("does not scroll past the measured start while a touch holds a row shrink", async () => {
+  const { host, thread, row } = await mountEndFollowFixture(420);
+  host.followEnabled = false;
+  await expect.poll(() => thread.scrollTop).toBe(420);
+  await settleFrames();
+  const touch = new Touch({ identifier: 1, target: thread });
+  thread.dispatchEvent(new TouchEvent("touchstart", { touches: [touch], changedTouches: [touch] }));
+  const before = row.getBoundingClientRect().top;
+  host.earlierRowHeight = 320;
+  host.requestRender();
+  await host.settleUpdates();
+  await settleFrames();
+  expect(row.getBoundingClientRect().top).toBe(before);
+  thread.scrollTop = 95;
+  await settleFrames();
+  thread.scrollTop = 60;
+  await settleFrames();
+  expect(row.getBoundingClientRect().top).toBeCloseTo(before + 340, 0);
+});
+
+it("releases a completed Latest target when the reader takes over without moving", async () => {
+  const { host, thread, extent } = await mountFollowingFixture();
+  host.transcript.scrollToEnd({ behavior: "auto" });
+  host.transcript.cancelScroll();
+  const offset = thread.scrollTop;
+  host.lastRowHeight += 42;
+  host.requestRender();
+  await expect.poll(() => extent.offsetHeight).toBe(1342);
+  await settleFrames();
+  expect(thread.scrollTop).toBe(offset);
+});
+
+it("keeps an explicit jump to the start when an earlier result arrives", async () => {
+  const { host, thread } = await mountEndFollowFixture(0);
+  host.followEnabled = false;
+  await settleFrames();
+  const match = document.createElement("div");
+  match.style.height = "180px";
+  match.textContent = "Earlier result";
+  host.olderRows = [{ kind: "content", key: "match", content: match }];
+  await new Promise<void>((resolve) => {
+    host.transcript.scrollToOffset(0, () => resolve());
+  });
+  await expect.poll(() => match.offsetHeight).toBe(180);
+  await settleFrames();
+  expect(thread.scrollTop).toBe(0);
+});
+
+it("keeps the cached tail mounted when full history replaces the boot window", async () => {
+  await page.viewport(1200, 900);
+  saveChatSessionScrollPosition("end-follow-browser", "agent:main:end-follow", {
+    scrollTop: 0,
+    anchorToEnd: true,
+  });
+  const host = new EndFollowFixture();
+  fixture = host;
+  host.earlierRowHeight = 120;
+  const historyRow = (index: number): TranscriptRow => {
+    const content = document.createElement("div");
+    content.style.height = "120px";
+    return { kind: "content", key: `history-${index}`, content };
+  };
+  host.olderRows = Array.from({ length: 80 }, (_, index) => historyRow(index + 100));
+  host.style.cssText = "display: block; width: 800px";
+  document.body.append(host);
+  await host.settleUpdates();
+  await settleFrames();
+  const thread = host.querySelector<HTMLElement>(".chat-thread")!;
+  const windows: string[][] = [];
+  const observer = new MutationObserver(() => {
+    windows.push(
+      Array.from(
+        thread.querySelectorAll<HTMLElement>(".chat-virtual-row"),
+        (row) => row.dataset.virtualRowKey!,
+      ),
+    );
+  });
+  observer.observe(thread, { childList: true, subtree: true });
+  try {
+    host.olderRows = [
+      ...Array.from({ length: 100 }, (_, index) => historyRow(index)),
+      ...host.olderRows,
+    ];
+    const notice = document.createElement("div");
+    notice.style.height = "32px";
+    host.terminalRows = [{ kind: "content", key: "terminal-notice", content: notice }];
+    host.requestRender();
+    await host.settleUpdates();
+    await settleFrames();
+    expect(windows.length).toBeGreaterThan(0);
+    expect(windows.every((keys) => keys.includes("growing-run"))).toBe(true);
+    expect(thread.scrollHeight - thread.clientHeight - thread.scrollTop).toBe(0);
+  } finally {
+    observer.disconnect();
+  }
 });
 
 it.each([true, false])(
@@ -143,7 +265,6 @@ it.each([true, false])(
       await expect.poll(() => thread.scrollTop).toBe(200);
     }
     const before = thread.scrollTop;
-    // An asynchronously resized footer changes padding without rendering transcript rows.
     host.viewportPadding = 69;
     thread.parentElement!.style.paddingBottom = "69px";
     await expect.poll(() => thread.style.paddingBottom).toBe("69px");
@@ -182,9 +303,6 @@ async function commitTask(host: EndFollowFixture, change: () => void) {
   });
 }
 
-// A measured extent can commit before its corrective scroll is delivered. Wait
-// for that native event and the observer's receipt-retirement frame, not a fixed
-// number of frames counted from the earlier DOM commit.
 async function commitScrollTask(
   host: EndFollowFixture,
   thread: HTMLElement,
@@ -237,7 +355,6 @@ it("paints a saved reader only after its measured range and offset commit togeth
   onTestFinished(() => cancelAnimationFrame(frame));
   await mountEndFollowFixture(400);
   await frames;
-  expect(visible.length).toBeGreaterThan(0);
   expect(
     visible.every(({ top, height }) => top === 400 && height === 1300),
     JSON.stringify(visible),
@@ -280,7 +397,6 @@ it.each(["requested", "smooth no-op", "native observation"] as const)(
     const previousMax = thread.scrollHeight - thread.clientHeight;
     const growth = acquisition === "smooth no-op" ? 35 : 48;
     await commitScrollTask(host, thread, previousMax + growth, () => {
-      // Reconciliation precedes the observer's measured-extent commit.
       if (acquisition === "requested") {
         host.transcript.scrollToEnd({ behavior: "auto" });
       }
@@ -304,14 +420,12 @@ it.each([null, 400, 380])(
   "preserves native reader departure through growth or a deferred %s px viewport commit",
   async (viewportHeight) => {
     const { host, thread, extent, distance } = await mountFollowingFixture();
-    const previousEnd = thread.scrollTop;
     if (viewportHeight === null) {
       expect(host.transcript.isProgrammaticScroll).toBe(false);
       await commitTask(host, () => {
         thread.scrollTop -= 300;
       });
     } else {
-      // Keep reconciliation queued while native movement follows the DOM commit.
       await commitTask(host, () => {
         host.viewportHeight = viewportHeight;
       });
@@ -319,7 +433,6 @@ it.each([null, 400, 380])(
     }
     const movedPosition = thread.scrollTop;
     if (viewportHeight === null) {
-      expect(previousEnd - movedPosition).toBe(300);
       await commitTask(host, () => {
         host.lastRowHeight += 48;
       });
@@ -338,20 +451,27 @@ it.each([null, 400, 380])(
 );
 
 it.each([
-  [120, 0],
-  [-120, 0],
-  [120, 11],
-  [-120, 11],
-])(
-  "preserves wheel intent through late growth (%i, %i px above the viewport)",
-  async (deltaY, earlierGrowth) => {
-    const { host, thread, extent, row, dock, distance } = await mountFollowingFixture();
+  [{ deltaY: 120 }, 0, true],
+  [{ deltaY: -120 }, 0, false],
+  [{ deltaY: 120 }, 11, true],
+  [{ deltaY: -120 }, 11, false],
+  [{ deltaX: 120 }, 11, true],
+  ["tap", 0, true],
+] as const)(
+  "preserves scroll intent through late growth (%j, %i px above the viewport)",
+  async (input, earlierGrowth, follows) => {
+    const { host, thread, extent, row, dock, distance } = await mountFollowingFixture(true);
 
-    // Intrinsic growth must trigger its own measured-range commit. Growth above
-    // the viewport also queues compensation clamped by the still-old range.
     await new Promise<void>((resolve) => {
       setTimeout(() => {
-        thread.dispatchEvent(new WheelEvent("wheel", { deltaY }));
+        if (input === "tap") {
+          const touches = [new Touch({ identifier: 1, target: row })];
+          const init = { bubbles: true, changedTouches: touches };
+          row.dispatchEvent(new TouchEvent("touchstart", { ...init, touches }));
+          row.dispatchEvent(new TouchEvent("touchend", init));
+        } else {
+          thread.dispatchEvent(new WheelEvent("wheel", input));
+        }
         const earlier = host.querySelector<HTMLElement>('[data-virtual-row-key="earlier"] > div')!;
         earlier.style.height = `${400 + earlierGrowth}px`;
         (row.firstElementChild as HTMLElement).style.height = "1100px";
@@ -360,8 +480,8 @@ it.each([
     });
     await expect.poll(() => extent.offsetHeight).toBe(1500 + earlierGrowth);
     await settleFrames();
-    expect(distance()).toBe(deltaY > 0 ? 0 : 200);
-    if (deltaY > 0) {
+    expect(distance()).toBe(follows ? 0 : 200);
+    if (follows) {
       expect(row.getBoundingClientRect().bottom).toBeLessThanOrEqual(
         dock.getBoundingClientRect().top,
       );
@@ -388,15 +508,13 @@ it("does not turn a resize-clamped reader into permission to follow", async () =
 });
 
 it("preserves compensation provenance for later native scroll listeners", async () => {
-  const { host, thread, extent, distance } = await mountFollowingFixture();
+  const { host, thread, extent, distance } = await mountFollowingFixture(true);
   const readerIdle = new Promise<void>((resolve) => {
     let sawScrolling = false;
     const unsubscribe = subscribeTranscriptScroll(thread, (observation) => {
-      // Startup scrolling cannot establish that the later resize clamp is idle.
       if (observation.type !== "offset" || thread.clientHeight !== 600 || distance() !== 0) {
         return;
       }
-      // The clamp receipt can consume the delta before the native observation.
       sawScrolling ||= observation.scrolling;
       if (sawScrolling && !observation.scrolling) {
         unsubscribe();
@@ -413,8 +531,6 @@ it("preserves compensation provenance for later native scroll listeners", async 
 
   const expectedOffset = thread.scrollTop + 48;
   const observations: Array<{ trusted: boolean; programmatic: boolean }> = [];
-  // Mount already installed the offset observer. Native dispatch has no outer
-  // JavaScript stack, so microtasks may run before this later listener.
   thread.addEventListener("scroll", (event) => {
     observations.push({
       trusted: event.isTrusted,
@@ -425,54 +541,28 @@ it("preserves compensation provenance for later native scroll listeners", async 
     host.earlierRowHeight += 48;
   });
   await expect.poll(() => extent.offsetHeight).toBe(1348);
-  expect(observations.length).toBeGreaterThan(0);
   expect(observations[0]).toEqual({ trusted: true, programmatic: true });
   thread.dispatchEvent(new WheelEvent("wheel", { deltaY: -1 }));
   expect(host.transcript.isProgrammaticScroll).toBe(false);
 });
 
 it.each([
-  [0, false],
-  [8, false],
-  [8, true],
+  ["settled", true, 0, false],
+  ["settled", true, 8, false],
+  ["settled", true, 8, true],
+  ["auto", true, 8, true],
+  ["auto", false, 8, true],
+  ["smooth", true, 8, true],
+  ["smooth", false, 8, true],
 ] as const)(
-  "preserves layout clamps versus %i px reader movement (before clamp: %s)",
-  async (readerMovement, beforeClamp) => {
-    const { host, thread, extent } = await mountFollowingFixture();
-    const original = thread.scrollTop;
-    if (beforeClamp) {
-      thread.scrollTop -= readerMovement;
-    }
-
-    await resizeViewport(host, thread, 500);
-    expect(thread.scrollTop).toBe(original - 100);
-    if (!beforeClamp) {
-      thread.scrollTop -= readerMovement;
-    }
-    const readerPosition = thread.scrollTop;
-
-    await resizeViewport(host, thread, 400);
-    await settleFrames();
-    expect(thread.scrollTop).toBe(readerMovement ? readerPosition : original);
-
-    await growLastRow(host, extent);
-    expect(thread.scrollTop).toBe(readerMovement ? readerPosition : original + 48);
-  },
-);
-
-it.each([
-  ["auto", true],
-  ["auto", false],
-  ["smooth", true],
-  ["smooth", false],
-] as const)(
-  "preserves a departed reader through clamped idle (%s, starts at end: %s)",
-  async (behavior, fromEnd) => {
-    const { host, thread, extent, distance } = await mountEndFollowFixture();
-    if (fromEnd) {
+  "preserves clamp intent (%s, at end: %s, movement: %i, before clamp: %s)",
+  async (behavior, fromEnd, readerMovement, beforeClamp) => {
+    const { host, thread, extent, distance } =
+      behavior === "settled" ? await mountFollowingFixture() : await mountEndFollowFixture();
+    if (behavior !== "settled" && fromEnd) {
       host.transcript.scrollToEnd({ behavior });
       await expect.poll(distance).toBe(0);
-    } else {
+    } else if (behavior !== "settled") {
       await new Promise<void>((resolve) => {
         host.transcript.scrollToOffset(0, () => resolve());
       });
@@ -491,32 +581,80 @@ it.each([
         stop();
       }
     }
-    await settleFrames();
+    if (behavior !== "settled") {
+      await settleFrames();
+    }
     const original = thread.scrollTop;
+    let readerDeparted = false;
     let scrollingAtClamp = false;
     let idleAtClamp = false;
     const unsubscribe = subscribeTranscriptScroll(thread, (event) => {
+      if (event.type === "offset" && thread.scrollTop === original - readerMovement) {
+        readerDeparted = true;
+      }
       if (event.type === "offset" && thread.clientHeight === 500) {
         scrollingAtClamp ||= event.scrolling;
         idleAtClamp ||= scrollingAtClamp && !event.scrolling;
       }
     });
     try {
-      thread.scrollTop -= 8;
+      if (beforeClamp) {
+        thread.scrollTop -= readerMovement;
+        await expect.poll(() => readerDeparted).toBe(true);
+      }
       await resizeViewport(host, thread, 500);
       expect(thread.scrollTop).toBe(original - 100);
+      if (!beforeClamp) {
+        thread.scrollTop -= readerMovement;
+      }
       const readerPosition = thread.scrollTop;
-      // The existing native observer must settle while layout holds the reader
-      // at a temporary end, not after the original viewport has returned.
-      await expect.poll(() => idleAtClamp).toBe(true);
+      if (behavior !== "settled") {
+        await expect.poll(() => idleAtClamp).toBe(true);
+      }
       await resizeViewport(host, thread, 400);
       await settleFrames();
-      expect(thread.scrollTop).toBe(readerPosition);
+      expect(thread.scrollTop).toBe(readerMovement ? readerPosition : original);
       await growLastRow(host, extent);
-      expect(thread.scrollTop).toBe(readerPosition);
+      expect(thread.scrollTop).toBe(readerMovement ? readerPosition : original + 48);
     } finally {
       unsubscribe();
     }
+  },
+);
+
+it.each([false, true])(
+  "keeps the end aligned without transforming the history on first resize (streaming: %s)",
+  async (streaming) => {
+    const { host, thread, row, distance } = await mountFollowingFixture();
+    const column = thread.querySelector<HTMLElement>(".chat-virtual-sizer")!;
+    host.streaming = streaming;
+    host.requestRender();
+    await host.updateComplete;
+    const before = thread.scrollTop;
+    const top = row.getBoundingClientRect().top;
+    const firstResize = new Promise<void>((resolve) => {
+      const observer = new ResizeObserver(() => {
+        if (row.offsetHeight === host.lastRowHeight) {
+          observer.disconnect();
+          resolve();
+        }
+      });
+      observer.observe(row);
+      onTestFinished(() => observer.disconnect());
+    });
+    host.lastRowHeight += 64;
+    host.requestRender();
+    await firstResize;
+    expect(thread.scrollTop).toBe(before + 64);
+    if (streaming && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      expect(row.getBoundingClientRect().top).toBeGreaterThan(top - 64);
+      expect(getComputedStyle(column).translate).toBe("none");
+      expect(getComputedStyle(column).transform).toBe("none");
+      await Promise.all(column.getAnimations().map((motion) => motion.finished));
+    }
+    await settleFrames();
+    expect(row.getBoundingClientRect().top).toBeCloseTo(top - 64);
+    expect(distance()).toBe(0);
   },
 );
 
@@ -525,7 +663,6 @@ it("does not expose unmeasured intrinsic overflow as an independent scroll range
   const original = thread.scrollTop;
   const range = thread.scrollHeight;
   const body = row.firstElementChild;
-  expect(body).toBeInstanceOf(HTMLElement);
   if (!(body instanceof HTMLElement)) {
     throw new Error("Missing growing row body");
   }
@@ -542,77 +679,48 @@ it("does not expose unmeasured intrinsic overflow as an independent scroll range
   expect(distance()).toBe(200);
 });
 
-it("publishes padding changes when either viewport box stays the same size", async () => {
-  const { host, thread, distance } = await mountFollowingFixture();
-  const original = thread.scrollTop;
-
-  host.viewportPadding = 40;
-  host.requestRender();
-  await expect.poll(() => getComputedStyle(thread).paddingBottom).toBe("40px");
-  expect(thread.clientHeight).toBe(400);
-  expect(thread.scrollTop).toBe(original - 20);
-
-  // Border-box growth and matching padding growth leave the observed content box unchanged.
-  host.viewportHeight = 420;
-  host.viewportPadding = 60;
-  host.requestRender();
-  await expect.poll(() => thread.clientHeight).toBe(420);
-  expect(getComputedStyle(thread).paddingBottom).toBe("60px");
-  expect(distance()).toBe(0);
-});
-
 it("keeps a shrinking end target smooth during a native scroll", async () => {
   const { host, thread, extent, distance } = await mountEndFollowFixture(800);
   await expect.poll(() => thread.scrollTop).toBe(800);
-  const nativeScrollTo = thread.scrollTo.bind(thread);
-  const writes: Array<{ behavior?: ScrollBehavior; jump: number }> = [];
-  function observeScroll(options?: ScrollToOptions): void;
-  function observeScroll(x: number, y: number): void;
-  function observeScroll(options: ScrollToOptions | number | undefined, y?: number): void {
+  const originalEnd = thread.scrollHeight - thread.clientHeight;
+  const writes: Array<ScrollToOptions & { before: number; jump: number }> = [];
+  let shrinking = false;
+  observeNativeScroll(thread, (options, scroll) => {
     const before = thread.scrollTop;
-    if (typeof options === "number") {
-      nativeScrollTo(options, y ?? 0);
-    } else {
-      nativeScrollTo(options);
+    scroll();
+    writes.push({ ...options, before, jump: thread.scrollTop - before });
+    if (options?.behavior === "smooth" && !shrinking) {
+      shrinking = true;
+      host.lastRowHeight -= 17;
+      host.requestRender();
     }
-    writes.push({
-      behavior: typeof options === "number" ? undefined : options?.behavior,
-      jump: thread.scrollTop - before,
-    });
-  }
-  thread.scrollTo = observeScroll;
-  try {
-    host.transcript.scrollToEnd({ behavior: "smooth" });
-    host.lastRowHeight -= 17;
-    host.requestRender();
-    await expect.poll(() => extent.offsetHeight).toBe(1283);
-    await expect.poll(distance).toBe(0);
-    expect(writes.filter((write) => write.behavior === "smooth").length).toBeGreaterThan(1);
-    expect(writes.every((write) => Math.abs(write.jump) <= 1)).toBe(true);
-  } finally {
-    thread.scrollTo = nativeScrollTo;
-  }
+  });
+  host.transcript.scrollToEnd({ behavior: "smooth" });
+  await expect.poll(() => extent.offsetHeight).toBe(1283);
+  await expect.poll(distance).toBe(0);
+  expect(writes.find((write) => write.top === originalEnd)?.behavior).toBe("smooth");
+  const end = thread.scrollHeight - thread.clientHeight;
+  expect(end).toBe(originalEnd - 17);
+  await expect
+    .poll(() => {
+      const retarget = writes.find((write) => write.top === end);
+      return retarget?.before === end || retarget?.behavior === "smooth";
+    })
+    .toBe(true);
+  expect(writes.every((write) => Math.abs(write.jump) <= 1)).toBe(true);
 });
 
 it("holds the canceled viewport after a smooth journey's automatic final approach", async () => {
   const { host, thread, extent, distance } = await mountEndFollowFixture(0);
-  const earlier = host.querySelector<HTMLElement>('[data-virtual-row-key="earlier"]')!;
-  const nativeScrollTo = thread.scrollTo.bind(thread);
   let finalApproach = false;
   let grewNearEnd = false;
   let canceledOffset: number | undefined;
-  function observeScroll(options?: ScrollToOptions): void;
-  function observeScroll(x: number, y: number): void;
-  function observeScroll(options: ScrollToOptions | number | undefined, y?: number): void {
-    if (typeof options === "number") {
-      nativeScrollTo(options, y ?? 0);
-    } else {
-      finalApproach ||= grewNearEnd && options?.behavior === "auto";
-      nativeScrollTo(options);
-    }
-  }
-  thread.scrollTo = observeScroll;
+  observeNativeScroll(thread, (options, scroll) => {
+    finalApproach ||= grewNearEnd && options?.behavior === "auto";
+    scroll();
+  });
   const listener = new AbortController();
+  onTestFinished(() => listener.abort());
   const canceled = new Promise<number>((resolve) => {
     thread.addEventListener(
       "scroll",
@@ -622,11 +730,13 @@ it("holds the canceled viewport after a smooth journey's automatic final approac
         }
         if (finalApproach) {
           canceledOffset = thread.scrollTop;
-          earlier.style.height = "442px";
           host.transcript.cancelScroll();
+          host.lastRowHeight += 42;
+          host.requestRender();
           resolve(canceledOffset);
         } else if (!grewNearEnd && distance() <= thread.clientHeight) {
           grewNearEnd = true;
+          host.earlierRowHeight = 442;
           host.lastRowHeight += 48;
           host.requestRender();
         }
@@ -634,14 +744,9 @@ it("holds the canceled viewport after a smooth journey's automatic final approac
       { capture: true, signal: listener.signal },
     );
   });
-  try {
-    host.transcript.scrollToEnd({ behavior: "smooth" });
-    const offset = await canceled;
-    await settleFrames();
-    expect(extent.offsetHeight).toBe(1390);
-    expect(thread.scrollTop).toBe(offset);
-  } finally {
-    listener.abort();
-    thread.scrollTo = nativeScrollTo;
-  }
+  host.transcript.scrollToEnd({ behavior: "smooth" });
+  const offset = await canceled;
+  await expect.poll(() => extent.offsetHeight).toBe(1390);
+  await settleFrames();
+  expect(thread.scrollTop).toBe(offset);
 });

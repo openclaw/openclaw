@@ -8,7 +8,6 @@ import {
   isRecord,
   readAccountStatusSnapshot,
   collectIssuesForEnabledAccounts,
-  type AccountStatusSnapshot,
 } from "openclaw/plugin-sdk/status-helpers";
 import { asFiniteNumber, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 
@@ -21,10 +20,10 @@ const TELEGRAM_ACCOUNT_STATUS_FIELDS = [
   "lastTransportActivityAt",
   "lastError",
   "allowUnmentionedGroups",
+  "probe",
   "audit",
 ] as const;
 
-type TelegramAccountStatus = AccountStatusSnapshot<(typeof TELEGRAM_ACCOUNT_STATUS_FIELDS)[number]>;
 type AddTelegramStatusIssue = (
   kind: ChannelStatusIssue["kind"],
   message: string,
@@ -36,63 +35,12 @@ function appendTelegramRuntimeError(message: string, lastError: unknown): string
   return error ? `${message}: ${error}` : message;
 }
 
-function isTelegramPollingBacklogStallError(lastError: unknown): boolean {
-  return /isolated polling spool (?:backlog stalled|handler timed out)/.test(
-    normalizeOptionalString(lastError) ?? "",
-  );
-}
-
-function collectTelegramRuntimeIssues(params: {
-  account: TelegramAccountStatus;
-  addIssue: AddTelegramStatusIssue;
-  now: number;
-}) {
-  const { account, addIssue, now } = params;
-  const mode = normalizeOptionalString(account.mode);
-  if (account.running !== true || (mode !== "polling" && mode !== "webhook")) {
-    return;
+function readCanReadAllGroupMessages(probe: unknown): boolean | undefined {
+  if (!isRecord(probe) || probe.ok !== true || !isRecord(probe.bot)) {
+    return undefined;
   }
-
-  const lastStartAt = asFiniteNumber(account.lastStartAt) ?? null;
-  const fix =
-    mode === "polling"
-      ? `Run: ${formatCliCommand("openclaw channels status --probe")} (or restart the gateway). Check the bot token, proxy/network settings, and logs if it persists.`
-      : `Run: ${formatCliCommand("openclaw channels status --probe")} (or restart the gateway). Check the webhook URL, secret, TLS/proxy reachability, and Telegram setWebhook logs if it persists.`;
-
-  if (account.connected === false) {
-    const withinStartupGrace = lastStartAt != null && now - lastStartAt < TELEGRAM_CONNECT_GRACE_MS;
-    if (!withinStartupGrace) {
-      const message =
-        mode === "webhook"
-          ? "Telegram webhook listener is running but setWebhook has not completed since startup"
-          : isTelegramPollingBacklogStallError(account.lastError)
-            ? "Telegram isolated polling spool backlog is stalled while Bot API polling is still succeeding"
-            : "Telegram polling is running but has not completed a successful getUpdates call since startup";
-      addIssue("runtime", appendTelegramRuntimeError(message, account.lastError), fix);
-    }
-    return;
-  }
-
-  const lastTransportActivityAt = asFiniteNumber(account.lastTransportActivityAt) ?? null;
-  if (mode === "polling" && account.connected === true && lastTransportActivityAt != null) {
-    if (lastStartAt != null && lastTransportActivityAt < lastStartAt) {
-      const lifecycleAgeMs = Math.max(0, now - lastStartAt);
-      if (lifecycleAgeMs <= TELEGRAM_POLLING_STALE_TRANSPORT_MS) {
-        return;
-      }
-    }
-    const ageMs = now - lastTransportActivityAt;
-    if (ageMs > TELEGRAM_POLLING_STALE_TRANSPORT_MS) {
-      addIssue(
-        "runtime",
-        appendTelegramRuntimeError(
-          `Telegram polling transport is stale (last successful getUpdates ${Math.max(0, Math.floor(ageMs / 60_000))}m ago)`,
-          account.lastError,
-        ),
-        fix,
-      );
-    }
-  }
+  const value = probe.bot.canReadAllGroupMessages;
+  return typeof value === "boolean" ? value : undefined;
 }
 
 export function collectTelegramStatusIssues(
@@ -110,18 +58,67 @@ export function collectTelegramStatusIssues(
         issues.push({ channel: "telegram", accountId, kind, message, fix });
       };
 
-      collectTelegramRuntimeIssues({
-        account,
-        addIssue,
-        now,
-      });
+      const mode = normalizeOptionalString(account.mode);
+      if (account.running === true && (mode === "polling" || mode === "webhook")) {
+        const lastStartAt = asFiniteNumber(account.lastStartAt) ?? null;
+        const fix =
+          mode === "polling"
+            ? `Run: ${formatCliCommand("openclaw channels status --probe")} (or restart the gateway). Check the bot token, proxy/network settings, and logs if it persists.`
+            : `Run: ${formatCliCommand("openclaw channels status --probe")} (or restart the gateway). Check the webhook URL, secret, TLS/proxy reachability, and Telegram setWebhook logs if it persists.`;
+        if (account.connected === false) {
+          const withinStartupGrace =
+            lastStartAt != null && now - lastStartAt < TELEGRAM_CONNECT_GRACE_MS;
+          if (!withinStartupGrace) {
+            const message =
+              mode === "webhook"
+                ? "Telegram webhook listener is running but setWebhook has not completed since startup"
+                : /isolated polling spool (?:backlog stalled|handler timed out)/.test(
+                      normalizeOptionalString(account.lastError) ?? "",
+                    )
+                  ? "Telegram isolated polling spool backlog is stalled while Bot API polling is still succeeding"
+                  : "Telegram polling is running but has not completed a successful getUpdates call since startup";
+            addIssue("runtime", appendTelegramRuntimeError(message, account.lastError), fix);
+          }
+        } else {
+          const lastTransportActivityAt = asFiniteNumber(account.lastTransportActivityAt) ?? null;
+          if (
+            mode === "polling" &&
+            account.connected === true &&
+            lastTransportActivityAt != null &&
+            (lastStartAt == null ||
+              lastTransportActivityAt >= lastStartAt ||
+              Math.max(0, now - lastStartAt) > TELEGRAM_POLLING_STALE_TRANSPORT_MS)
+          ) {
+            const ageMs = now - lastTransportActivityAt;
+            if (ageMs > TELEGRAM_POLLING_STALE_TRANSPORT_MS) {
+              addIssue(
+                "runtime",
+                appendTelegramRuntimeError(
+                  `Telegram polling transport is stale (last successful getUpdates ${Math.max(0, Math.floor(ageMs / 60_000))}m ago)`,
+                  account.lastError,
+                ),
+                fix,
+              );
+            }
+          }
+        }
+      }
 
       if (account.allowUnmentionedGroups === true) {
-        addIssue(
-          "config",
-          "Config allows unmentioned group messages (requireMention=false). Telegram Bot API privacy mode will block most group messages unless disabled.",
-          "In BotFather run /setprivacy → Disable for this bot (then restart the gateway).",
-        );
+        const canReadAllGroupMessages = readCanReadAllGroupMessages(account.probe);
+        if (canReadAllGroupMessages === false) {
+          addIssue(
+            "config",
+            "Config allows unmentioned group messages (requireMention=false), but Telegram privacy mode is on for this bot. Telegram withholds most messages in groups where the bot is not an admin.",
+            "In BotFather run /setprivacy → Disable for this bot, or make it an admin in those groups. If messages still do not arrive, remove and re-add the bot.",
+          );
+        } else if (canReadAllGroupMessages === undefined) {
+          addIssue(
+            "config",
+            "Config allows unmentioned group messages (requireMention=false), but OpenClaw could not check whether Telegram privacy mode is on for this bot.",
+            `Run: ${formatCliCommand("openclaw channels status --probe")} to check. If privacy mode is on, disable it with /setprivacy in BotFather or make the bot a group admin.`,
+          );
+        }
       }
 
       const audit = account.audit;

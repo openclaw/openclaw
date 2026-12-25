@@ -8,18 +8,14 @@ title: "Knowledge maintenance"
 sidebarTitle: "Maintenance"
 ---
 
-Knowledge runs one small scheduled pass. Part of the
-[Knowledge plugin](/plugins/knowledge) guide.
-
-The pass currently does one job, **relink**: it links claims that
+Knowledge runs a daily **relink** pass. It links claims that
 `knowledge_remember` saved without a subject to the one entity page they name.
-Relink never calls a model, never creates pages or stores, and never changes
-claim text, evidence, or lifecycle.
+Relink never calls a model, creates pages, or changes claim text. Part of the
+[Knowledge plugin](/plugins/knowledge) guide.
 
 ## Relink
 
-A claim qualifies when it is active, valid, has no linked entities, and cites a
-retained `knowledge_remember` excerpt. Claims are processed in stable ID order:
+Relink looks at active remembered claims with no linked entities:
 
 | Outcome                    | Rule                                                                                         |
 | -------------------------- | -------------------------------------------------------------------------------------------- |
@@ -28,15 +24,12 @@ retained `knowledge_remember` excerpt. Claims are processed in stable ID order:
 | `linked` (tier `mention`)  | The claim text names exactly one entity page by ID, title, or alias, with no competing name. |
 | `ambiguous` / `no_subject` | Anything else. The claim stays unlinked.                                                     |
 
-A link is an `entities` annotation, published through the normal journal,
-receipt, and local Git path. Each link's request ID derives from the claim ID,
-revision, and subject, so an interrupted pass replays instead of duplicating. A
-link that cannot publish counts as `failed` and is retried on the next pass.
+A link that cannot be saved counts as `failed` and is retried on the next pass.
 
 ### Run it on demand
 
-`knowledge_relink` runs relink in the caller's authorized partition. It needs
-writes enabled.
+`knowledge_relink` runs relink in the caller's partition. It needs writes
+enabled.
 
 - `dryRun: true` reports counts and up to 10 examples per outcome without
   publishing. Run it first.
@@ -49,8 +42,8 @@ writes enabled.
 ## Schedule
 
 The pass is on by default and runs daily at 03:30 in the Gateway host's time
-zone. It uses the plugin service scheduler, so it does not appear in OpenClaw
-automations. It runs only while `writesEnabled` is `true`.
+zone, only while `writesEnabled` is `true`. It does not appear in OpenClaw
+automations.
 
 ```json5
 {
@@ -70,19 +63,13 @@ automations. It runs only while `writesEnabled` is `true`.
 }
 ```
 
-`schedule` is a five-field cron expression (minute, hour, day, month, weekday).
-An invalid schedule or time zone does not disable the plugin: the pass is not
-scheduled, a warning is logged, and **Settings → Maintenance** shows the error.
+`schedule` is a five-field cron expression in the configured time zone. With an
+invalid schedule or time zone, the pass does not run and **Settings →
+Maintenance** shows the error.
 
-Each pass visits every store and every conversation partition in it, in pages of
-500 claims. Stores that do not exist yet or are not ready are skipped and never
-created. One failing store does not stop the others. A plugin reload or store
-reassignment ends the current pass.
-
-The next slot and the last results persist in
-`<state dir>/knowledge/registry.sqlite`. If a slot passes while the Gateway is
-down, the pass catches up 60 seconds after the next start. Two passes never run
-at once.
+Each pass covers every existing store and its conversation partitions. If the
+Gateway was down at the scheduled time, the pass runs shortly after the next
+start.
 
 ## Status
 
@@ -96,27 +83,17 @@ openclaw gateway call plugins.sessionAction --params '{"pluginId":"knowledge","a
 
 Each pass logs one summary line, as a warning if any store failed.
 
-Relink adapts the free `page` and `mention` tiers of gbrain's relink. It has no
-model tier: a claim that cannot be resolved stays unlinked rather than receiving
-an unsupported guess.
-
 ## Agent review
 
-Relink leaves claims that name no page, or more than one. An operator can hand
-those to an agent: set `maintenance.reviewJobId` to an automation whose agent
-turn follows the `knowledge-unlinked-claims` skill. After a pass that leaves
-private claims with no linked page and no source page, whichever tool saved
-them, maintenance queues that automation once. It
-does not queue it when nothing is left, and a disabled automation does not run.
-The last pass reports the review's outcome (`enqueued`, `not_needed`, `skipped`,
-`unavailable`, or `failed`) and how many claims were left.
+Claims that relink leaves unlinked are handled by **Knowledge Consolidation**, a
+[scribe](/plugins/knowledge/scribes). It reviews every private claim with no
+linked page and no source page, and does not cover conversation partitions. After
+an administrator opens the Control UI, it runs weekly for the default agent, on
+Sundays at 3:45 AM. Nightly runs cost more.
+Use the Scribes tab to change the schedule or set it up for another agent.
 
-The review edits private knowledge, so the automation must run in a session
-with the owner's private access: a kept worker spawned from the owner's direct
-conversation. The skill's "Setting up the scheduled review" section gives the
-steps. Conversation partitions are not reviewed.
+You can also ask an agent to run the `knowledge-claim-consolidation` skill on one
+page, or on the claims about one subject since a date.
 
-The `knowledge-unlinked-claims` skill is the agent workflow for the claims relink
-leaves unlinked. It chooses subject pages with judgment, creates pages for
-substantial missing subjects, retires exact duplicates and explicitly replaced
-claims, and folds durable outcomes into page State.
+If validation rejects `maintenance.reviewJobId`, run `openclaw doctor --fix` to
+remove it.

@@ -36,6 +36,7 @@ type PersistedSessionCapabilityEntry = Pick<
   | "subagentRole"
   | "subagentControlScope"
   | "spawnedBy"
+  | "forkSource"
   | "completionOwnerSessionKey"
   | "inheritedToolPolicyVersion"
   | "inheritedToolPolicySource"
@@ -47,11 +48,8 @@ export type SessionCapabilityEntry = {
   [Key in keyof PersistedSessionCapabilityEntry]?: unknown;
 } & { clientCapabilities?: string[] };
 
-/** A complete store view; reads are memoized only for the current synchronous resolution. */
 export type SessionCapabilityLookup = {
-  /** Cross-agent owner projection: missing rows are authoritative, never a database fallback. */
   authoritative?: true;
-  /** Reuse this memo when depth fallback revisits the same logical store. */
   scope?: { storePath: string; agentId: string };
   get: (sessionKey: string) => SessionCapabilityEntry | undefined;
   getById: (sessionId: string) => SessionCapabilityEntry | undefined;
@@ -61,7 +59,6 @@ export type SessionCapabilityStore =
   | Record<string, SessionCapabilityEntry>
   | SessionCapabilityLookup;
 
-/** Capture the memory namespace while reading its current policy at each effect. */
 export function createMemorySessionCapabilityStore(
   memory:
     | CapturedSessionActorStorageOwner
@@ -134,7 +131,6 @@ export function createMemorySessionCapabilityStore(
   };
 }
 
-/** Facts from an owning read in the same synchronous policy resolution. */
 export type PreparedSessionCapabilityEntry = {
   sessionKey: string;
   entry: SessionCapabilityEntry;
@@ -168,7 +164,6 @@ export type SessionCapabilityRead = { storePath: string; agentId: string } & (
   | { sessionId: string; sessionKey?: never }
 );
 
-/** Data-only inputs consumed by a prepared requester policy, including absent rows. */
 export type SessionCapabilitySnapshot = {
   query: SessionCapabilityRead;
   facts: Array<{ field: keyof PersistedSessionCapabilityEntry; value: unknown }> | undefined;
@@ -182,6 +177,7 @@ const capabilityFields = [
   "subagentRole",
   "subagentControlScope",
   "spawnedBy",
+  "forkSource",
   "completionOwnerSessionKey",
   "inheritedToolPolicyVersion",
   "inheritedToolPolicySource",
@@ -202,9 +198,34 @@ function recordCapabilityRead(
   return entry;
 }
 
+/** True for a read that needs worker preparation while no prepared read is active to supply it. */
+export function isUnpreparedSessionCapabilityRead(error: unknown): boolean {
+  return (
+    error instanceof SessionCapabilityReadRequired &&
+    !preparedReads.getStore() &&
+    !legacyReader.getStore()
+  );
+}
+
 class SessionCapabilityReadRequired extends Error {
   constructor(readonly query: SessionCapabilityRead) {
     super("Session capability metadata requires worker preparation");
+  }
+}
+
+class SessionCapabilityRefreshRequired extends SessionCapabilityReadRequired {
+  constructor(query: SessionCapabilityRead, cause: Error) {
+    super(query);
+    this.name = "SessionCapabilityMetadataChangedError";
+    this.message = "Session capability metadata changed";
+    this.cause = cause;
+  }
+}
+
+class SessionCapabilityMetadataChangedError extends Error {
+  constructor(message: string, cause: Error) {
+    super(message, { cause });
+    this.name = "SessionCapabilityMetadataChangedError";
   }
 }
 
@@ -218,7 +239,6 @@ const legacyReader = new AsyncContext<
 >(Symbol("legacySessionCapabilityReader"));
 const readKey = (query: SessionCapabilityRead) => JSON.stringify(query);
 
-/** Only deprecated synchronous SDK adapters may install their compatibility reader. */
 export function withLegacySessionCapabilityReader<T>(
   reader: (query: SessionCapabilityRead) => SessionCapabilityEntry | undefined,
   read: () => T,
@@ -226,7 +246,6 @@ export function withLegacySessionCapabilityReader<T>(
   return legacyReader.run(reader, read);
 }
 
-/** Prepare only the metadata a synchronous capability policy actually consumes. */
 export async function withPreparedSessionCapabilityRead<T>(
   read: () => T,
   options?: { retain?: boolean; onRead?: (snapshot: SessionCapabilitySnapshot) => void },
@@ -239,7 +258,6 @@ export async function withPreparedSessionCapabilityRead<T>(
   }
 }
 
-/** Retain worker-prepared policy until its existing writer receipt invalidates the facts. */
 export async function prepareSessionCapabilityRead<T>(read: () => T) {
   const prepared = await prepareCapabilityReads(read, true);
   return { read: prepared.read, release: prepared.release };
@@ -254,9 +272,12 @@ async function prepareCapabilityReads<T>(
   const entries = new Map(!retain || inherited?.retain ? inherited?.entries : undefined);
   const scope = { entries, retain, onRead: onRead ?? inherited?.onRead };
   const releases: Array<() => void> = [];
+  const refreshed = new Set<string>();
   let active = true;
   const release = () => {
     active = false;
+    entries.clear();
+    scope.onRead = undefined;
     for (const cleanup of releases.splice(0)) {
       cleanup();
     }
@@ -269,7 +290,10 @@ async function prepareCapabilityReads<T>(
       return preparedReads.run(scope, read);
     } catch (error) {
       if (error instanceof SessionCapabilityReadRequired) {
-        throw new Error("Session capability metadata changed; prepare it again", { cause: error });
+        throw new SessionCapabilityMetadataChangedError(
+          "Session capability metadata changed; prepare it again",
+          error,
+        );
       }
       throw error;
     }
@@ -285,6 +309,13 @@ async function prepareCapabilityReads<T>(
         const { withSessionEntriesFromStoreInWorker } =
           await import("../../../config/sessions/session-entry-read-runtime.js");
         const query = error.query;
+        if (error instanceof SessionCapabilityRefreshRequired) {
+          const key = readKey(query);
+          if (refreshed.has(key)) {
+            throw error;
+          }
+          refreshed.add(key);
+        }
         let missingCurrent = true;
         if (retain) {
           releases.push(
@@ -326,7 +357,7 @@ async function prepareCapabilityReads<T>(
               return () => {
                 assertAgentSessionWriteAdmission(database, query.agentId);
                 if (!missingCurrent) {
-                  throw new Error("Session capability metadata changed", { cause: error });
+                  throw new SessionCapabilityRefreshRequired(query, error);
                 }
                 return undefined;
               };
@@ -359,7 +390,7 @@ async function prepareCapabilityReads<T>(
             return () => {
               assertAgentSessionWriteAdmission(database, query.agentId);
               if (!predicate.isCurrent() || !idCurrent) {
-                throw new Error("Session capability metadata changed", { cause: error });
+                throw new SessionCapabilityRefreshRequired(query, error);
               }
               return entry;
             };
@@ -382,7 +413,6 @@ async function prepareCapabilityReads<T>(
   }
 }
 
-/** Read the existing owner projection; standalone policy resolution prepares worker facts first. */
 export function createSubagentSessionStore(
   storePath: string,
   agentId: string,

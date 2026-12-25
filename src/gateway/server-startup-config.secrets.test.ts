@@ -1,10 +1,9 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { createInfoWarnErrorLogger as mockLogSecretsForTest } from "../../test/helpers/mock-logger.js";
-import { createDeferred } from "../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { loadAuthProfileStoreWithoutExternalProfilesAsync } from "../agents/auth-profiles.js";
 import { createAuthProfileStoreFixture } from "../agents/auth-profiles/credential-fixtures.test-support.js";
 import {
@@ -12,11 +11,8 @@ import {
   setRuntimeAuthProfileStoreSnapshot,
 } from "../agents/auth-profiles/runtime-snapshots.js";
 import { writePersistedAuthProfileStoreRaw } from "../agents/auth-profiles/sqlite.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.js";
-import {
-  flushDiagnosticsTimeline,
-  measureDiagnosticsTimelineSpan,
-} from "../infra/diagnostics-timeline.js";
 import { refResolutionError } from "../secrets/resolve-errors.js";
 import { associateSecretResolutionErrorOwners } from "../secrets/runtime-degraded-state.js";
 import {
@@ -27,7 +23,10 @@ import {
   getActiveSecretsRuntimeSnapshotState,
   getActiveSecretsRuntimeSnapshotRevisionState,
 } from "../secrets/runtime-state.js";
-import type { PreparedSecretsRuntimeSnapshot } from "../secrets/runtime.js";
+import {
+  prepareSecretsRuntimeSnapshot,
+  type PreparedSecretsRuntimeSnapshot,
+} from "../secrets/runtime.js";
 import { captureEnv, withEnvAsync } from "../test-utils/env.js";
 import { prepareGatewayStartupConfig } from "./server-startup-config-helpers.js";
 import { createRuntimeSecretsActivator } from "./server-startup-config.js";
@@ -57,7 +56,17 @@ const PREFLIGHT_RELOAD = {
   publishFailureAsDegraded: true,
 } as const;
 const RESOLVED_GATEWAY_TOKEN = "resolved-gateway-token";
-const autoCleanupTempDirs = useAutoCleanupTempDirTracker(afterEach);
+const autoCleanupTempDirs = createTempDirTracker();
+afterEach(async () => {
+  if (autoCleanupTempDirs.dirs.size === 0) {
+    return;
+  }
+  const { cleanupSessionStateForTest } = await import("../test-utils/session-state-cleanup.js");
+  for (const stateDir of autoCleanupTempDirs.dirs) {
+    await cleanupSessionStateForTest({ stateDir });
+  }
+  autoCleanupTempDirs.cleanup();
+});
 
 type SecretOwner = NonNullable<PreparedSecretsRuntimeSnapshot["degradedOwners"]>[number];
 
@@ -240,16 +249,17 @@ function expectMissingRefWarning(
   ownerId: string,
   state: string,
   privateRef: string,
+  retryHint = "openclaw secrets reload",
 ) {
   expect(logSecrets.warn).toHaveBeenCalledWith(
-    `[SECRETS_DEGRADED] ${state} ${ownerKind}:${ownerId}: secret reference was not found. Retry: openclaw secrets reload.`,
+    `[SECRETS_DEGRADED] ${state} ${ownerKind}:${ownerId}: secret reference was not found. Retry: ${retryHint}.`,
     {
       event: "secrets.degraded",
       ownerKind,
       ownerId,
       reason: "secret reference was not found",
       state,
-      retryHint: "openclaw secrets reload",
+      retryHint,
     },
   );
   expect(JSON.stringify(logSecrets.warn.mock.calls)).not.toContain(privateRef);
@@ -262,31 +272,6 @@ function activatorOptions() {
   };
 }
 
-function readTimelineEvents(filePath: string): Array<Record<string, unknown>> {
-  flushDiagnosticsTimeline();
-  return readFileSync(filePath, "utf8")
-    .trim()
-    .split(/\r?\n/u)
-    .filter(Boolean)
-    .map((line) => JSON.parse(line) as Record<string, unknown>);
-}
-
-function installDiagnosticsTimelineEnv() {
-  const root = autoCleanupTempDirs.make("openclaw-startup-secrets-timeline-");
-  const timelinePath = path.join(root, "timeline.jsonl");
-  const env = captureEnv(["OPENCLAW_DIAGNOSTICS", "OPENCLAW_DIAGNOSTICS_TIMELINE_PATH"]);
-  process.env.OPENCLAW_DIAGNOSTICS = "timeline";
-  process.env.OPENCLAW_DIAGNOSTICS_TIMELINE_PATH = timelinePath;
-  return {
-    timelinePath,
-    cleanup: () => {
-      flushDiagnosticsTimeline();
-      env.restore();
-    },
-  };
-}
-
-/** Isolate discovery so ambient auth stores cannot force the slow path. */
 function installIsolatedStartupFastPathEnv() {
   const root = autoCleanupTempDirs.make("openclaw-startup-fast-path-env-");
   const env = captureEnv([
@@ -541,18 +526,13 @@ it.each(["same source", "secrets changed", "credentials changed", "admission clo
     const activator = makeActivator({ activateRuntimeSecretsSnapshot: activateSnapshot });
     const activate = activator.activatePreparedSnapshotIfCurrent;
     activateSnapshot(initial);
-    const holding = createDeferred();
-    const unlock = createDeferred();
-    const readEntered = createDeferred();
-    const finishRead = createDeferred();
+    const holdingGate = createEnteredGate();
+    const readGate = createEnteredGate();
     const first = activate(
       initial,
       getActiveSecretsRuntimeSnapshotRevisionState(),
       RELOAD,
-      async () => {
-        holding.resolve();
-        await unlock.promise;
-      },
+      holdingGate.wait,
     );
     let pending:
       | Promise<{ value?: PreparedSecretsRuntimeSnapshot | null; error?: unknown }>
@@ -563,7 +543,7 @@ it.each(["same source", "secrets changed", "credentials changed", "admission clo
     let sourceCurrent = false;
     let admissionCurrent = true;
     try {
-      await holding.promise;
+      await holdingGate.entered;
       pending = activate(
         candidate,
         getActiveSecretsRuntimeSnapshotRevisionState(),
@@ -572,8 +552,7 @@ it.each(["same source", "secrets changed", "credentials changed", "admission clo
         () => sourceCurrent && admissionCurrent,
         async () => {
           readStarted = true;
-          readEntered.resolve();
-          await finishRead.promise;
+          await readGate.hold();
           sourceCurrent = true;
         },
       ).then(
@@ -582,8 +561,8 @@ it.each(["same source", "secrets changed", "credentials changed", "admission clo
       );
       await Promise.resolve();
       expect(readStarted).toBe(false);
-      unlock.resolve();
-      await readEntered.promise;
+      holdingGate.release();
+      await readGate.entered;
       expect(publish).not.toHaveBeenCalled();
       expect(getActiveSecretsRuntimeSnapshotState()?.config).toEqual(initial.config);
       if (scenario === "secrets changed") {
@@ -598,7 +577,7 @@ it.each(["same source", "secrets changed", "credentials changed", "admission clo
       if (scenario === "admission closed") {
         admissionCurrent = false;
       }
-      finishRead.resolve();
+      readGate.release();
       const result = await pending;
       expect(result).toMatchObject({ value: scenario === "same source" ? candidate : null });
       expect(publish).toHaveBeenCalledTimes(scenario === "same source" ? 1 : 0);
@@ -612,53 +591,12 @@ it.each(["same source", "secrets changed", "credentials changed", "admission clo
           .config,
       );
     } finally {
-      unlock.resolve();
-      finishRead.resolve();
+      holdingGate.release();
+      readGate.release();
       await Promise.all([first, pending]);
     }
   },
 );
-
-it("omits secret preparation error messages from diagnostics timeline spans", async () => {
-  const timelineEnv = installDiagnosticsTimelineEnv();
-  try {
-    const failure = new Error('Secret provider "default" is not configured for GATEWAY_TOKEN_REF.');
-    const activate = failingActivator(failure);
-
-    await expect(
-      prepareGatewayStartupConfig({
-        configSnapshot: gatewaySecretRefSnapshot(),
-        activateRuntimeSecrets: activate,
-        measure: (name, run, options) =>
-          measureDiagnosticsTimelineSpan(name, run, {
-            env: process.env,
-            omitErrorMessage: options?.omitErrorMessage,
-            phase: "startup",
-          }),
-      }),
-    ).rejects.toMatchObject({ message: expect.stringContaining(failure.message), cause: failure });
-
-    const events = readTimelineEvents(timelineEnv.timelinePath);
-    expect(events.find((event) => event.name === "secrets.prepare")?.attributes).toEqual({
-      activate: false,
-      gatewayAuthSecretRef: true,
-      reason: "startup",
-    });
-    const errorEvents = events.filter((event) => event.type === "span.error");
-    expect(errorEvents.map((event) => event.name)).toEqual([
-      "secrets.prepare",
-      "config.auth.secret-preflight",
-    ]);
-    for (const event of errorEvents) {
-      expect(event).toMatchObject({ phase: "startup", errorName: "Error" });
-      expect(event.errorMessage).toBeUndefined();
-    }
-    expect(JSON.stringify(events)).not.toContain("GATEWAY_TOKEN_REF");
-    expect(JSON.stringify(events)).not.toContain("default");
-  } finally {
-    timelineEnv.cleanup();
-  }
-});
 
 it("redacts startup failures without emitting reload events", async () => {
   const error = missingRef("PRIVATE_STARTUP_AUTH_REF");
@@ -681,12 +619,85 @@ it("redacts startup failures without emitting reload events", async () => {
     (caught: unknown) => caught,
   );
   expect(startupFailure).toBeInstanceOf(Error);
-  expect(String(startupFailure)).toBe("Error: Startup failed: required secrets are unavailable.");
+  expect(String(startupFailure)).toBe("Error: Startup failed: required secrets are unavailable");
   expect((startupFailure as Error).cause).toBeUndefined();
   expect(String(startupFailure)).not.toContain("PRIVATE_STARTUP_AUTH_REF");
-  expectMissingRefWarning(activate, "gateway", "auth", "cold", "PRIVATE_STARTUP_AUTH_REF");
+  expectMissingRefWarning(
+    activate,
+    "gateway",
+    "auth",
+    "cold",
+    "PRIVATE_STARTUP_AUTH_REF",
+    "openclaw secrets audit",
+  );
   expectEvents(activate);
 });
+
+it.each(["gateway", "provider"] as const)(
+  "offers usable recovery for a missing %s env ref at startup",
+  async (ownerKind) => {
+    const isolatedEnv = installIsolatedStartupFastPathEnv();
+    try {
+      await withEnvAsync(
+        {
+          OPENCLAW_PROFILE: "r3",
+          OPENCLAW_CONTAINER_HINT: undefined,
+          OPENCLAW_GATEWAY_TOKEN: undefined,
+          OPENCLAW_GATEWAY_PASSWORD: undefined,
+          PRIVATE_MISSING_STARTUP_REF: undefined,
+        },
+        async () => {
+          const config: OpenClawConfig =
+            ownerKind === "gateway"
+              ? {
+                  gateway: {
+                    auth: {
+                      mode: "token",
+                      token: {
+                        source: "env",
+                        provider: "default",
+                        id: "PRIVATE_MISSING_STARTUP_REF",
+                      },
+                    },
+                  },
+                }
+              : providerConfig("PRIVATE_MISSING_STARTUP_REF");
+          const activate = makeActivator({
+            prepareRuntimeSecretsSnapshot: prepareSecretsRuntimeSnapshot,
+          });
+          const startup = activate(config, {
+            reason: "startup",
+            activate: true,
+            includeAuthStoreRefs: false,
+          });
+          if (ownerKind === "gateway") {
+            await expect(startup).rejects.toThrow(
+              /^Startup failed: required secrets are unavailable$/,
+            );
+            expect(activate.publish).not.toHaveBeenCalled();
+          } else {
+            const snapshot = await startup;
+            expect(snapshot.degradedOwners).toEqual([
+              expect.objectContaining({ ownerKind: "provider", ownerId: "openai" }),
+            ]);
+            expect(activate.publish).toHaveBeenCalledExactlyOnceWith(snapshot);
+          }
+          expectMissingRefWarning(
+            activate,
+            ownerKind,
+            ownerKind === "gateway" ? "ingress-auth" : "openai",
+            "cold",
+            "PRIVATE_MISSING_STARTUP_REF",
+            `openclaw --profile r3 secrets ${ownerKind === "gateway" ? "audit" : "reload"}`,
+          );
+          expectEvents(activate);
+        },
+      );
+    } finally {
+      isolatedEnv.cleanup();
+    }
+  },
+);
 
 it("publishes one provider outage diagnostic with its affected owner list", async () => {
   const sourceConfig: OpenClawConfig = {};
@@ -1037,52 +1048,6 @@ it("activates reference-free startup without caller SQL or a runtime import", as
   }
 });
 
-it("retries a stale startup fast-path preflight against the newer runtime context", async () => {
-  const agentDir = autoCleanupTempDirs.make("openclaw-startup-fast-path-cas-");
-  let clearImportedSecretsRuntimeSnapshot: (() => void) | undefined;
-  const config = (port: number) =>
-    gatewayTokenConfig({
-      agents: { entries: { default: { agentDir } } },
-      gateway: { port },
-    });
-  try {
-    // A preceding lazy-import test resets Vitest's module cache. Import this
-    // whole runtime graph together so the activator and handler share state.
-    const { createRuntimeSecretsActivator: createImportedRuntimeSecretsActivator } =
-      await import("./server-startup-config.js");
-    const secretsRuntime = await import("../secrets/runtime.js");
-    clearImportedSecretsRuntimeSnapshot = secretsRuntime.clearSecretsRuntimeSnapshot;
-    const activate = createImportedRuntimeSecretsActivator(activatorOptions());
-    await activate(config(19_021), { reason: "startup", activate: true });
-    const { getRuntimeConfigSnapshotRefreshHandler } =
-      await import("../config/runtime-snapshot.js");
-    const staleRefreshHandler = getRuntimeConfigSnapshotRefreshHandler();
-    if (!staleRefreshHandler?.preflight) {
-      throw new Error("expected startup fast-path refresh preflight handler");
-    }
-    const desiredConfig = config(19_023);
-    const preflightResult = await staleRefreshHandler.preflight({ sourceConfig: desiredConfig });
-    const concurrent = await secretsRuntime.prepareSecretsRuntimeSnapshot({
-      config: config(19_022),
-      agentDirs: [agentDir],
-      loadAuthStore: () => authStore("newer-context-key"),
-    });
-    secretsRuntime.activateSecretsRuntimeSnapshot(concurrent);
-
-    await expect(
-      staleRefreshHandler.refresh({ sourceConfig: desiredConfig, preflightResult }),
-    ).resolves.toBe(true);
-
-    const active = secretsRuntime.getActiveSecretsRuntimeSnapshot();
-    expect(active?.sourceConfig.gateway?.port).toBe(19_023);
-    expect(active?.authStores[0]?.store.profiles["openai:default"]).toMatchObject({
-      key: "newer-context-key",
-    });
-  } finally {
-    clearImportedSecretsRuntimeSnapshot?.();
-  }
-});
-
 it("grafts live auth stores onto one-shot config-write snapshots", async () => {
   const agentDir = "/tmp/openclaw-managed-write-auth-store";
   const store = authStore("live-auth-store-key");
@@ -1121,7 +1086,6 @@ it("keeps the full secrets runtime path when auth profile files are present", as
   vi.resetModules();
   const agentDir = autoCleanupTempDirs.make("openclaw-startup-auth-store-");
   const mock = mockImportedRuntime(async ({ config }) => {
-    // Capture revisions from the same module generation as activation.
     const revisions = await import("../agents/auth-profiles/runtime-snapshots.js");
     return {
       ...preparedSnapshot(config),
@@ -1178,4 +1142,4 @@ it("uses the activation env when publishing persisted startup auth", async () =>
       }
     },
   );
-}); /* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
+});

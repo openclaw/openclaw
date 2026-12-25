@@ -12,12 +12,10 @@ type CacheAdmissionOwner = {
   notifyTerminalFailure(pathname: string, error: Error): void;
 };
 
-/** Keep cached reads and terminal failures with their exact native owner. */
 export function createStateDatabaseCacheAdmission(owner: CacheAdmissionOwner) {
   return {
     closeTerminalFailure(pathname: string, error: Error): void {
       markOpenClawStateDatabaseFailure(error, pathname);
-      // A refused open must also retire schema facts republished during acquisition.
       revokeSqliteDatabaseAdmissionsForPath(pathname);
       owner.invalidate(pathname);
       const cached = owner.cachedDatabases.get(pathname);
@@ -36,11 +34,10 @@ export function createStateDatabaseCacheAdmission(owner: CacheAdmissionOwner) {
       }
       throwSqliteLifecycleErrors(errors, "Terminal shared-state failure cleanup failed");
     },
-    read<T>(pathname: string, operation: (database: OpenClawStateDatabase) => T): T | undefined {
-      const database = owner.cachedDatabases.get(pathname);
-      if (!database) {
-        return undefined;
-      }
+    read<T>(
+      database: OpenClawStateDatabase,
+      operation: (database: OpenClawStateDatabase) => T,
+    ): T | undefined {
       if (!database.db.isOpen) {
         return operation(database);
       }
@@ -51,7 +48,6 @@ export function createStateDatabaseCacheAdmission(owner: CacheAdmissionOwner) {
           return operation(database);
         });
       } catch (error) {
-        // Only read-scope setup failures belong here; the consuming owner handles its read.
         if (admitted) {
           throw error;
         }

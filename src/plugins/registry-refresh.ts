@@ -1,4 +1,3 @@
-// Registry refresh helper shared by plugin config mutations that need post-write discovery repair.
 import { createConfigIO } from "../config/io.factory.js";
 import { createManagedRuntimeEnvBase } from "../config/io.runtime-env.js";
 import { formatConfigIssueSummary } from "../config/issue-format.js";
@@ -9,13 +8,12 @@ import type { InstalledPluginIndexRefreshReason } from "./installed-plugin-index
 import { createPluginCache, getScopedPluginCache, withPluginCache } from "./plugin-cache.js";
 import {
   hasPluginLifecycleLease,
-  withPluginLifecycleLease,
+  withPluginLifecycleLeaseAsync,
   type PluginMetadataLeaseContext,
 } from "./plugin-lifecycle-lease.js";
 import { tracePluginLifecyclePhaseAsync } from "./plugin-lifecycle-trace.js";
 import { refreshPluginRegistry } from "./plugin-registry-refresh.js";
 
-/** Optional warning sink for best-effort registry/cache refresh failures. */
 export type PluginRegistryRefreshLogger = {
   warn?: (message: string) => void;
 };
@@ -24,7 +22,6 @@ type PluginRegistryRefreshParams = {
   reason: InstalledPluginIndexRefreshReason;
   workspaceDir?: string;
   env?: NodeJS.ProcessEnv;
-  /** Tentative replacement prepared under the caller's still-active lifecycle lease. */
   installRecords?: Awaited<ReturnType<typeof loadInstalledPluginIndexInstallRecords>>;
   invalidateRuntimeCache?: boolean;
   policyPluginIds?: readonly string[];
@@ -33,7 +30,6 @@ type PluginRegistryRefreshParams = {
   lease?: PluginMetadataLeaseContext;
 };
 
-/** Refresh inventory from the committed file, including deferred runtime changes. */
 export async function refreshPluginRegistryAfterConfigMutation(
   params: PluginRegistryRefreshParams & { configPath?: string },
 ): Promise<void> {
@@ -51,7 +47,6 @@ export async function refreshPluginRegistryAfterConfigMutation(
       throw error;
     }
   };
-  // A one-shot refusal from either owner check must survive best-effort warning conversion.
   const guardLease = (lease: PluginMetadataLeaseContext): PluginMetadataLeaseContext => ({
     databasePath: lease.databasePath,
     stateLease: lease.stateLease,
@@ -75,8 +70,6 @@ export async function refreshPluginRegistryAfterConfigMutation(
   const refresh = async (acquiredLease: PluginMetadataLeaseContext) => {
     const lease = guardLease(acquiredLease);
     try {
-      // Standalone policy writes retain their lease's package facts. Gateway source
-      // mutations leave enclosing caches intact, so refresh those independently.
       const scoped = getScopedPluginCache();
       const cache =
         params.reason === "policy-changed" &&
@@ -86,7 +79,6 @@ export async function refreshPluginRegistryAfterConfigMutation(
           ? scoped
           : createPluginCache();
       await withPluginCache(cache, async () => {
-        // Completed operations supply observations; only the retained owner can replace rows.
         const installRecords =
           (suppliedRecordsOwned ? params.installRecords : undefined) ??
           (await tracePluginLifecyclePhaseAsync(
@@ -101,7 +93,6 @@ export async function refreshPluginRegistryAfterConfigMutation(
         await tracePluginLifecyclePhaseAsync(
           "registry refresh",
           async () => {
-            // Resolve source paths before plugin migrations and validation.
             const snapshot = await createConfigIO({
               configPath: params.configPath,
               env: createManagedRuntimeEnvBase(params.env),
@@ -135,7 +126,7 @@ export async function refreshPluginRegistryAfterConfigMutation(
     if (callerLease) {
       await refresh(callerLease);
     } else {
-      await withPluginLifecycleLease(params.env ? { env: params.env } : {}, refresh);
+      await withPluginLifecycleLeaseAsync(params.env ? { env: params.env } : {}, refresh);
     }
   } catch (error) {
     if (authorityRefusal) {

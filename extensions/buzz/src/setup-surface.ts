@@ -8,17 +8,12 @@ import {
   type ChannelSetupWizardAdapter,
   type SecretInput,
 } from "openclaw/plugin-sdk/setup";
+import { listBuzzAccountIds, resolveBuzzAccountConfig } from "./account-config.js";
 import { waitForBuzzRoomAccess } from "./room-access-wait.js";
 import { discoverBuzzRooms, type BuzzDiscoveredRoom } from "./room-discovery.js";
 import { patchBuzzAccountConfig } from "./setup-core.js";
 import { verifyBuzzAfterSetup } from "./setup-verify.js";
-import {
-  decodeBuzzPrivateKey,
-  listBuzzAccountIds,
-  resolveBuzzAccount,
-  resolveBuzzAccountConfig,
-  resolveBuzzPublicKey,
-} from "./types.js";
+import { decodeBuzzPrivateKey, resolveBuzzAccount, resolveBuzzPublicKey } from "./types.js";
 
 const channel = "buzz" as const;
 type BuzzSetupPrompter = Parameters<ChannelSetupWizardAdapter["configure"]>[0]["prompter"];
@@ -51,8 +46,6 @@ async function resolveSetupCredential(params: {
   field: "privateKey" | "authTag";
 }): Promise<string | undefined> {
   const { config, configPath, allowEnv } = resolveBuzzAccountConfig(params);
-  // Setup receives authored config, not the Gateway's materialized secret snapshot.
-  // Resolve through the canonical provider without replacing the saved reference.
   const { resolveConfiguredSecretInputWithFallback } =
     await import("openclaw/plugin-sdk/secret-input-runtime");
   const resolved = await resolveConfiguredSecretInputWithFallback({
@@ -154,8 +147,6 @@ export const buzzSetupWizard: ChannelSetupWizardAdapter = {
       decodeBuzzPrivateKey(currentPrivateKey);
       privateKey = currentPrivateKey;
     } else if (secretInputMode !== "ref") {
-      // Back navigation replays the full channel setup function. Keep one generated
-      // identity per account/session so replay cannot invalidate already granted access.
       let accountKeys = generatedPrivateKeys.get(prompter);
       if (!accountKeys) {
         accountKeys = new Map();

@@ -118,16 +118,13 @@ export function useClientVoiceDigestHarness() {
       }),
     recoverStale: (params: Partial<Parameters<typeof closeStaleClientVoiceSessions>[0]> = {}) =>
       closeStaleClientVoiceSessions({ agentId: "main", config: {}, ...params }),
-    recordEffect(this: void, runId: string, toolCallId: string) {
-      recordMutationEvents(runId, toolCallId);
-    },
+    recordEffect: recordMutationEvents,
     get stateDir() {
       return stateDir;
     },
   };
 }
 
-/** Give each delivery attempt its real settlement barrier without sealing later test phases. */
 export async function withClientVoiceDigestSettlement(
   run: (settle: () => Promise<void>) => Promise<void>,
 ): Promise<void> {

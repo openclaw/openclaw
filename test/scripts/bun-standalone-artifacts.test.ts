@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import vm from "node:vm";
 import { parse as parseAcorn } from "acorn";
 import { describe, expect, it } from "vitest";
@@ -7,11 +8,11 @@ import { createStandaloneSourceParser } from "../../scripts/lib/bun-standalone-s
 
 const runtimeRoot = "/removed-build/runtime";
 const parsers = [
-  { name: "Acorn", parse: createStandaloneParser(parseAcorn) },
-  { name: "Babel ESTree", parse: createStandaloneSourceParser() },
+  { name: "Acorn", parse: createStandaloneParser(parseAcorn), typed: false },
+  { name: "Babel ESTree", parse: createStandaloneSourceParser(), typed: true },
 ];
 
-describe.each(parsers)("standalone artifact syntax contract: $name", ({ parse }) => {
+describe.each(parsers)("standalone artifact syntax contract: $name", ({ parse, typed }) => {
   function transform(contents: string) {
     return createStandaloneArtifactAdapter({
       runtimeRoot,
@@ -20,46 +21,14 @@ describe.each(parsers)("standalone artifact syntax contract: $name", ({ parse })
     }).transform({ filename: `${runtimeRoot}/dist/owner.mjs`, contents });
   }
 
-  it("delegates fingerprint identity and retains the original fallback body", () => {
-    const marker = "openclaw-plugin-runtime-artifact-v1\0";
-    const adapted = transform(`// π 🦞\r\nlet fallbacks = 0;
-function fingerprint(record) { fallbacks++; return JSON.stringify([${JSON.stringify(marker)}, record]); }
-({ fingerprint, readFallbacks: () => fallbacks });`);
-    expect(adapted.count).toBe(1);
-    const hook: { identity: string | undefined } = { identity: "image-identity" };
-    const loaded = vm.runInNewContext(adapted.contents, {
-      __openclawStandaloneFingerprintArtifact: () => hook.identity,
-    });
-    expect(loaded.fingerprint({ id: 7 })).toBe("image-identity");
-    expect(loaded.readFallbacks()).toBe(0);
-    hook.identity = undefined;
-    expect(loaded.fingerprint({ id: 7 })).toBe(JSON.stringify([marker, { id: 7 }]));
-    expect(loaded.readFallbacks()).toBe(1);
-  });
-
-  it("rewrites the owning capture call through its nested availability check", () => {
-    const marker = "Bundled plugin code changed; restart the Gateway before using state operations";
-    const adapted = transform(`function prepare(root, paths) {
-  const selected = capture(root || ".", paths);
-  function assertAvailable() { throw new Error(${JSON.stringify(marker)}); }
-  return selected;
-}
-prepare("", ["entry.js"]);`);
-    expect(adapted.count).toBe(1);
-    const captured: unknown[][] = [];
-    const original = () => {
-      throw new Error("Unexpected original capture");
-    };
-    expect(
-      vm.runInNewContext(adapted.contents, {
-        capture: original,
-        __openclawStandaloneCaptureOperationArtifact: (...args: unknown[]) => {
-          captured.push(args);
-          return "image-capture";
-        },
-      }),
-    ).toBe("image-capture");
-    expect(captured).toEqual([[original, ".", ["entry.js"]]]);
+  it.runIf(typed)("accepts every current plugin source", () => {
+    const directory = new URL("../../src/plugins/", import.meta.url);
+    const adapted = fs
+      .readdirSync(directory)
+      .toSorted()
+      .filter((name) => name.endsWith(".ts") && !/\.(?:d|test)\.ts$/u.test(name))
+      .filter((name) => transform(fs.readFileSync(new URL(name, directory), "utf8")).count > 0);
+    expect(adapted).toEqual(["plugin-module-loader-cache.ts"]);
   });
 
   it("admits the image plugin before running fallback counters", () => {

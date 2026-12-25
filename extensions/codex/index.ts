@@ -1,4 +1,5 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import {
   resolveEffectiveEnableState,
   resolveLivePluginConfigObject,
@@ -12,6 +13,7 @@ import { registerCodexCliMetadata } from "./cli-metadata.js";
 import {
   createCodexAppServerAgentHarness,
   createCodexAppServerNativeCompaction,
+  retireCodexAppServerBuild,
 } from "./harness.js";
 import { buildCodexMediaUnderstandingProvider } from "./media-understanding-provider.js";
 import codexProviderDiscovery from "./provider-discovery.js";
@@ -45,6 +47,10 @@ import { buildCodexMigrationProvider } from "./src/migration/provider.js";
 import { createCodexPluginsTool } from "./src/native-plugin-tool.js";
 import { createCodexThreadsTool } from "./src/native-thread-tool.js";
 import {
+  createCodexNodeAppServerCommand,
+  createCodexNodeAppServerInvokePolicy,
+} from "./src/node-app-server.js";
+import {
   createCodexCliSessionNodeHostCommands,
   createCodexCliSessionNodeInvokePolicies,
   listCodexCliSessionsOnNode,
@@ -72,6 +78,20 @@ import {
 } from "./src/supervision-tools.js";
 import { createCodexWebSearchProvider } from "./src/web-search-provider.js";
 
+const loadAccountUsage = createLazyRuntimeModule(() => import("./src/account-usage-runtime.js"));
+const loadPluginState = createLazyRuntimeModule(
+  () => import("openclaw/plugin-sdk/plugin-state-runtime"),
+);
+const loadConfigMutation = createLazyRuntimeModule(
+  () => import("openclaw/plugin-sdk/config-mutation"),
+);
+const loadSessionBinding = createLazyRuntimeModule(
+  () => import("./src/app-server/session-binding.js"),
+);
+const loadSessionRetirement = createLazyRuntimeModule(
+  () => import("./src/app-server/session-retirement.js"),
+);
+
 const ENDED_SESSION_REASONS: ReadonlySet<string> = new Set(["new", "reset", "idle", "daily"]);
 
 export default definePluginEntry({
@@ -85,14 +105,12 @@ export default definePluginEntry({
     api.registerGatewayMethod(
       "codex.accountUsage",
       async (options) => {
-        const { handleCodexAccountUsage } = await import("./src/account-usage-runtime.js");
+        const { handleCodexAccountUsage } = await loadAccountUsage();
         await handleCodexAccountUsage(options);
       },
       { scope: "operator.admin" },
     );
     api.registerService(codexNativeProfileRecoveryService);
-    // Bundled modules may execute from a shared dist chunk, so import.meta.url
-    // cannot identify the owning plugin package or its pinned dependencies.
     setManagedCodexPluginRoot(api.rootDir);
     api.registerProvider(codexProviderDiscovery);
     const resolveCurrentConfig = () => api.runtime.config.current() as OpenClawConfig;
@@ -107,11 +125,6 @@ export default definePluginEntry({
         id: "codex",
         origin: "bundled",
         rootConfig: liveConfig,
-        // Core auto-enables this bundled plugin whenever the operator declares a
-        // codex config block, so a live block is the plugin-side default. Gating
-        // on a feature flag (supervision) here would silently drop unrelated
-        // harness settings such as appServer.homeScope; feature gates belong in
-        // the feature's own surface (see requireLiveToolPolicy).
         enabledByDefault: livePluginConfig !== undefined,
       }).enabled;
       return enabled ? livePluginConfig : undefined;
@@ -147,19 +160,20 @@ export default definePluginEntry({
     const openBindingMutationStore = () =>
       (bindingMutationStore ??=
         api.runtime.state.openKeyedStoreV2<StoredCodexAppServerBinding>(bindingStateOptions));
-    // The base registration runtime deliberately rejects state access. Open the
-    // store only when a proxied runtime performs the first binding operation.
     const lazyBindingStateStore: Parameters<typeof createLazyCodexAppServerBindingStore>[0] = {
-      // Final effect guards retain raw SDK revocations through 2026-12-31.
       lookup: (key) => openBindingStateStore().lookup(key),
       prepareRead: async (key) => {
-        const { preparePluginStateRead } = await import("openclaw/plugin-sdk/plugin-state-runtime");
+        const { preparePluginStateRead } = await loadPluginState();
         return await preparePluginStateRead(openBindingMutationStore(), key);
+      },
+      prepareGuard: async (key, assertValueCurrent) => {
+        const { preparePluginStateGuard } = await loadPluginState();
+        return await preparePluginStateGuard(openBindingMutationStore(), key, assertValueCurrent);
       },
       asyncReads: {
         lookup: (key) => openBindingMutationStore().lookup(key),
         lookupMany: (keys) => openBindingMutationStore().lookupMany(keys),
-        entries: () => openBindingMutationStore().entries(),
+        entriesInKeyRange: (range) => openBindingMutationStore().entriesInKeyRange(range),
       },
       withCurrent: (authority) =>
         api.runtime.state.openKeyedStoreV2<StoredCodexAppServerBinding>(
@@ -171,8 +185,6 @@ export default definePluginEntry({
       (managedThreadStateStore ??= api.runtime.state.openKeyedStoreV2<StoredCodexManagedThread>({
         namespace: CODEX_MANAGED_THREAD_NAMESPACE,
         maxEntries: CODEX_MANAGED_THREAD_MAX_ENTRIES,
-        // Catalog-only ownership may evict its oldest row. Modern rollouts/transcripts are
-        // rediscovered from provenance; very old markerless sessions may reappear after eviction.
         overflowPolicy: "evict-oldest",
       }));
     const lazyManagedThreadStateStore: NonNullable<
@@ -254,16 +266,21 @@ export default definePluginEntry({
             });
           },
         },
-        { names: [...CODEX_SUPERVISION_COMPAT_TOOL_NAMES] },
+        { names: [...CODEX_SUPERVISION_COMPAT_TOOL_NAMES], workspaceAccess: "execute" },
       );
     }
     const agentHarnessOptions = {
+      pluginConfig: registrationConfig,
       bindingStore,
       sessionCatalogControlFactory,
       resolveConfig: resolveCurrentConfig,
       resolvePluginConfig: resolveCurrentPluginConfig,
       runtime: api.runtime,
     };
+    api.lifecycle.registerRuntimeLifecycle({
+      id: "codex-app-server",
+      retireBuild: retireCodexAppServerBuild,
+    });
     api.registerAgentHarness(createCodexAppServerAgentHarness(agentHarnessOptions), {
       nativeCompaction: createCodexAppServerNativeCompaction(agentHarnessOptions),
     });
@@ -285,7 +302,7 @@ export default definePluginEntry({
             getPluginConfig: resolveCurrentPluginConfig,
           }),
       },
-      { name: "codex_threads" },
+      { name: "codex_threads", workspaceAccess: "execute" },
     );
     api.registerToolMetadata({
       toolName: "codex_threads",
@@ -304,7 +321,7 @@ export default definePluginEntry({
             getPluginConfig: resolveCurrentPluginConfig,
           }),
       },
-      { name: "codex_plugins" },
+      { name: "codex_plugins", workspaceAccess: "execute" },
     );
     api.registerToolMetadata({
       toolName: "codex_plugins",
@@ -321,6 +338,8 @@ export default definePluginEntry({
     for (const policy of createCodexCliSessionNodeInvokePolicies()) {
       api.registerNodeInvokePolicy(policy);
     }
+    api.registerNodeHostCommand(createCodexNodeAppServerCommand());
+    api.registerNodeInvokePolicy(createCodexNodeAppServerInvokePolicy());
     api.registerNodeHostCommand(createCodexNodeExecServerCommand());
     api.registerNodeInvokePolicy(createCodexNodeExecServerInvokePolicy());
     api.registerCommand(
@@ -350,7 +369,7 @@ export default definePluginEntry({
               });
             },
             mutate: async (update, assertCurrent) => {
-              const { mutateConfigFile } = await import("openclaw/plugin-sdk/config-mutation");
+              const { mutateConfigFile } = await loadConfigMutation();
               await mutateConfigFile({
                 writeOptions: { assertCurrent },
                 mutate: (draft) => {
@@ -385,31 +404,17 @@ export default definePluginEntry({
         return;
       }
       const sessionKey = event.sessionKey ?? ctx.sessionKey;
-      // A cross-key handoff (dashboard "New Chat", a fork) fires session_end on
-      // the parent only to start an INDEPENDENT child session under a different
-      // key; that child owns its own Codex thread binding (a Codex fork is a new
-      // thread, not a transfer of the parent's). Retiring the parent's still-live
-      // binding here would strand it, so skip when the successor provably lives
-      // under a different session key. The only cross-key emitter (gateway child
-      // creation) keeps the parent row live; same-key rollovers omit or repeat
-      // the key and still retire, as do unknown-current-key ends (no provable
-      // handoff) and later idle/daily ends. See #106778.
       const endedSessionKey = sessionKey?.trim();
       const nextSessionKey = event.nextSessionKey?.trim();
       if (endedSessionKey && nextSessionKey && nextSessionKey !== endedSessionKey) {
         return;
       }
-      // Reset hooks already clear in-place lifecycle state before the next turn.
-      // A delayed session_end must not retire a replacement that reuses the id.
       if (event.nextSessionId?.trim() === event.sessionId.trim()) {
         return;
       }
       const config = resolveCurrentConfig();
       const [{ sessionBindingIdentity }, { retireCodexAppServerSessionGeneration }] =
-        await Promise.all([
-          import("./src/app-server/session-binding.js"),
-          import("./src/app-server/session-retirement.js"),
-        ]);
+        await Promise.all([loadSessionBinding(), loadSessionRetirement()]);
       await retireCodexAppServerSessionGeneration({
         bindingStore,
         identity: sessionBindingIdentity({

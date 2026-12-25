@@ -18,8 +18,12 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 import {
   createGitHubReadIdentity,
+  clearNativeGitHubTokenCache,
+  readNativeGitHubConfiguration,
+  refreshNativeGitHubConfiguration,
   readCachedNativeGitHubToken,
   readNativeGitHubToken,
 } from "./github-read-identity.js";
@@ -36,6 +40,7 @@ const account = (id = 101, login = "native-user") => Response.json({ id, login, 
 
 beforeEach(() => {
   run.mockReset();
+  clearNativeGitHubTokenCache();
   vi.stubEnv("GH_TOKEN", undefined);
   vi.stubEnv("GITHUB_TOKEN", undefined);
 });
@@ -46,27 +51,23 @@ afterEach(() => {
 });
 
 function pausedAuthority() {
-  const entered = createDeferredCore();
-  const release = createDeferredCore();
+  const enteredGate = createEnteredGate();
   return {
-    wait: async () => {
-      entered.resolve();
-      await release.promise;
-    },
+    wait: enteredGate.wait,
     async reject(pending: Promise<unknown>, reason: string, revoke: () => void) {
       const outcome = pending.then(
         () => "delivered",
         () => "refused",
       );
       try {
-        expect(await Promise.race([entered.promise.then(() => "checking"), outcome])).toBe(
+        expect(await Promise.race([enteredGate.entered.then(() => "checking"), outcome])).toBe(
           "checking",
         );
         revoke();
-        release.resolve();
+        enteredGate.release();
         await expect(pending).rejects.toThrow(reason);
       } finally {
-        release.resolve();
+        enteredGate.release();
         await outcome;
       }
     },
@@ -95,6 +96,50 @@ const assertActive =
       throw new Error(reason);
     }
   };
+
+it("publishes only authoritative process-native configuration and retires an invalidated sample", async () => {
+  const configDir = tempDirs.make("github-native-config-");
+  vi.stubEnv("GH_CONFIG_DIR", configDir);
+  const rewriteHosts = (content: string) =>
+    fs.writeFile(path.join(configDir, "hosts.yml"), content);
+  run
+    .mockResolvedValueOnce(commandResult("", 1))
+    .mockResolvedValueOnce(commandResult('{"hosts":{}}'));
+  await refreshNativeGitHubConfiguration();
+  expect(readNativeGitHubConfiguration("github.com")).toBe("unconfigured");
+  expect(readNativeGitHubConfiguration("other.example.com")).toBe("unknown");
+  run.mockResolvedValue(commandResult("", 1));
+  await rewriteHosts("github.com: {}\n");
+  await refreshNativeGitHubConfiguration();
+  expect(readNativeGitHubConfiguration("github.com")).toBe("unknown");
+  run.mockResolvedValue(commandResult("synthetic-native-token"));
+  await refreshNativeGitHubConfiguration();
+  expect(readNativeGitHubConfiguration("github.com")).toBe("configured");
+  const gate = createDeferredCore<ReturnType<typeof commandResult>>();
+  run.mockReturnValueOnce(gate.promise);
+  const sampling = refreshNativeGitHubConfiguration();
+  clearNativeGitHubTokenCache();
+  gate.resolve(commandResult("synthetic-native-token"));
+  await sampling;
+  expect(readNativeGitHubConfiguration("github.com")).toBe("unknown");
+});
+
+it("resamples a known native configuration only after gh rewrites hosts.yml", async () => {
+  const configDir = tempDirs.make("github-native-sample-");
+  vi.stubEnv("GH_CONFIG_DIR", configDir);
+  run.mockResolvedValue(commandResult("synthetic-native-token"));
+  await refreshNativeGitHubConfiguration();
+  await refreshNativeGitHubConfiguration();
+  expect(run).toHaveBeenCalledOnce();
+  expect(readNativeGitHubConfiguration("github.com")).toBe("configured");
+  await fs.writeFile(path.join(configDir, "hosts.yml"), "github.com:\n  user: synthetic\n");
+  await refreshNativeGitHubConfiguration();
+  await refreshNativeGitHubConfiguration();
+  expect(run).toHaveBeenCalledTimes(2);
+  clearNativeGitHubTokenCache();
+  await refreshNativeGitHubConfiguration();
+  expect(run).toHaveBeenCalledTimes(3);
+});
 
 describe("native GitHub identity absence", () => {
   const launchFailure = (code = "ENOENT") => ({
@@ -196,6 +241,62 @@ describe("native GitHub identity absence", () => {
       ["gh", "auth", "token", "--hostname", "a.ghe.example.test"],
       ["gh", "auth", "token", "--hostname", "b.ghe.example.test"],
     ]);
+  });
+
+  it("caches deterministic absent native tokens per scope until hosts.yml changes and does not cache timeouts", async () => {
+    const configDirA = tempDirs.make("github-native-absent-cache-a-");
+    const configDirB = tempDirs.make("github-native-absent-cache-b-");
+    const envA = {
+      GH_CONFIG_DIR: configDirA,
+      GH_TOKEN: undefined,
+      GITHUB_TOKEN: undefined,
+      GH_ENTERPRISE_TOKEN: undefined,
+      GITHUB_ENTERPRISE_TOKEN: undefined,
+    };
+    const envB = {
+      GH_CONFIG_DIR: configDirB,
+      GH_TOKEN: undefined,
+      GITHUB_TOKEN: undefined,
+      GH_ENTERPRISE_TOKEN: undefined,
+      GITHUB_ENTERPRISE_TOKEN: undefined,
+    };
+    run.mockResolvedValueOnce(commandResult("", 1)).mockResolvedValueOnce(commandResult("", 1));
+    await expect(readCachedNativeGitHubToken(envA)).resolves.toBeUndefined();
+    await expect(readCachedNativeGitHubToken(envB)).resolves.toBeUndefined();
+    // Interleaved repeat reads hit each scope's cached absence with zero extra spawns.
+    await expect(readCachedNativeGitHubToken(envA)).resolves.toBeUndefined();
+    await expect(readCachedNativeGitHubToken(envB)).resolves.toBeUndefined();
+    expect(run).toHaveBeenCalledTimes(2);
+
+    // Writing hosts.yml in configDirA invalidates only envA while envB stays cached.
+    await fs.writeFile(path.join(configDirA, "hosts.yml"), "github.com:\n  user: synthetic\n");
+    run.mockResolvedValueOnce(commandResult("synthetic-logged-in-token"));
+    await expect(readCachedNativeGitHubToken(envA)).resolves.toBe("synthetic-logged-in-token");
+    await expect(readCachedNativeGitHubToken(envB)).resolves.toBeUndefined();
+    expect(run).toHaveBeenCalledTimes(3);
+
+    // Nonzero exits when hosts.yml is present (e.g. transient keyring failure) are not cached.
+    clearNativeGitHubTokenCache();
+    run.mockResolvedValueOnce(commandResult("", 1));
+    await expect(readCachedNativeGitHubToken(envA)).resolves.toBeUndefined();
+    run.mockResolvedValueOnce(commandResult("synthetic-keyring-recovered-token"));
+    await expect(readCachedNativeGitHubToken(envA)).resolves.toBe(
+      "synthetic-keyring-recovered-token",
+    );
+    expect(run).toHaveBeenCalledTimes(5);
+
+    // Transient timeouts are not cached as absent.
+    clearNativeGitHubTokenCache();
+    await fs.rm(path.join(configDirA, "hosts.yml"));
+    run.mockResolvedValueOnce({
+      ...commandResult("", 1),
+      code: null,
+      termination: "timeout" as const,
+    });
+    await expect(readCachedNativeGitHubToken(envA)).resolves.toBeUndefined();
+    run.mockResolvedValueOnce(commandResult("synthetic-recovered-token"));
+    await expect(readCachedNativeGitHubToken(envA)).resolves.toBe("synthetic-recovered-token");
+    expect(run).toHaveBeenCalledTimes(7);
   });
 
   it("rejects an ambient Enterprise token bound to another host", async () => {
@@ -326,9 +427,39 @@ describe("prepared GitHub read authority", () => {
     expect(run).not.toHaveBeenCalled();
   });
 
+  it.each([undefined, "other.ghe.example.test"])(
+    "keeps publication token extraction bound to its verified issuer (ambient host: %s)",
+    async (ambientHost) => {
+      const host = "ghe.example.test";
+      const config = { gateway: { github: { host, apiBaseUrl: `https://${host}/api/v3` } } };
+      setRuntimeConfigSnapshot(config);
+      run.mockImplementation(async () => commandResult("native-enterprise-publication"));
+      const publication = await prepareGitHubPublicationIdentity(
+        readOptions({
+          config,
+          env: {
+            GH_HOST: ambientHost,
+            GH_TOKEN: undefined,
+            GITHUB_TOKEN: undefined,
+            GH_ENTERPRISE_TOKEN: undefined,
+            GITHUB_ENTERPRISE_TOKEN: undefined,
+          },
+        }),
+      );
+      expect(run.mock.calls[0]?.[0]).toEqual(["gh", "auth", "token", "--hostname", host]);
+      expect(fetch).toHaveBeenCalledWith(`https://${host}/api/v3/user`, expect.anything());
+      await expect(readNativeGitHubToken(publication.env, true, publication.host)).resolves.toBe(
+        "native-enterprise-publication",
+      );
+      expect(run).toHaveBeenCalledOnce();
+      expect(publication.env.GH_HOST).toBe(host);
+    },
+  );
+
   it("caches native reads for 60 seconds but reads publication tokens live", async () => {
     let now = Date.now();
     vi.spyOn(Date, "now").mockImplementation(() => now);
+    vi.spyOn(performance, "now").mockImplementation(() => now);
     let token = "native-before-ttl";
     run.mockImplementation(async () => commandResult(token));
     const options = readOptions();
@@ -358,7 +489,6 @@ describe("prepared GitHub read authority", () => {
     const options = readOptions();
     const readers = Array.from({ length: 15 }, () => prepareRead(options));
     await entered.promise;
-    // Let all admitted callers reach the shared pending native read.
     await Promise.resolve();
     expect(run).toHaveBeenCalledOnce();
     clearGitHubCredentialVerificationCache();
@@ -532,7 +662,12 @@ describe("prepared GitHub read authority", () => {
   });
 
   it("binds system read authority to its selected profile and verified account", async () => {
-    const env = { OPENCLAW_STATE_DIR: tempDirs.make("openclaw-github-read-selection-") };
+    const stateDir = tempDirs.make("openclaw-github-read-selection-");
+    const env = {
+      get OPENCLAW_STATE_DIR() {
+        return stateDir;
+      },
+    };
     const profileId = `ghp_${"3".repeat(32)}`;
     const replacementProfileId = `ghp_${"4".repeat(32)}`;
     const configured = (selectedId: string): OpenClawConfig => ({
@@ -558,15 +693,24 @@ describe("prepared GitHub read authority", () => {
     const rotated = await prepare();
     expect(rotated.selection).toEqual(identity.selection);
     expect(rotated.cacheScope).not.toBe(identity.cacheScope);
+    const stateDirReads = vi.spyOn(env, "OPENCLAW_STATE_DIR", "get");
+    for (let index = 0; index < 10; index++) {
+      rotated.assertSelected();
+    }
+    expect(stateDirReads).not.toHaveBeenCalled();
     config = configured(replacementProfileId);
     expect(() => rotated.assertSelected()).toThrow("identity changed");
     expect(run).not.toHaveBeenCalled();
   });
 
   it("admits explicit anonymous reads only while native credentials remain absent", async () => {
-    run.mockImplementation(async (argv: string[]) =>
-      argv[2] === "status" ? commandResult('{"hosts":{}}') : commandResult("", 1),
-    );
+    run.mockImplementation(async (argv: string[], { env }: { env: NodeJS.ProcessEnv }) => {
+      if (argv[2] !== "status") {
+        return commandResult("", 1);
+      }
+      const hosts = env.GH_HOST ? { [env.GH_HOST]: [{ state: "error" }] } : {};
+      return commandResult(JSON.stringify({ hosts }));
+    });
     const options = readOptions();
     await expect(prepareRead(options)).rejects.toThrow("credential is unavailable");
     const identity = await prepareRead({ ...options, allowAnonymous: true });

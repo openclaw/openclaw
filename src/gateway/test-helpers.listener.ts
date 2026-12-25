@@ -15,7 +15,6 @@ import type { GatewayServer } from "./server.js";
 const offsets = [0, 1, 2, 3, 4];
 const isCleanupError = (cause: unknown) => cause instanceof GatewayStartupCleanupError;
 
-/** Claim a Gateway E2E port block; release it only after the Gateway bound to it has closed. */
 export const acquireGatewayE2ePortBlock = () => acquireTestPortBlock({ offsets });
 export const getGatewayTestPort = () => getDeterministicFreePortBlock({ offsets });
 
@@ -49,7 +48,7 @@ export async function startClaimedGateway(
 
 type ListenerReservation = {
   listener: ReturnType<typeof createServer>;
-  adopt: () => void;
+  adopted: boolean;
 };
 
 async function createListenerDispatcher() {
@@ -64,19 +63,18 @@ async function createListenerDispatcher() {
       const runtime = await createTransport(
         reservation ? { ...params, testListener: reservation.listener } : params,
       );
-      reservation?.adopt();
+      if (reservation) {
+        reservation.adopted = true;
+      }
       return runtime;
     });
   return { listeners, restore: () => spy.mockRestore() };
 }
 
-// Overlapping startups share the original constructor and its import. Recapturing
-// an installed spy would replace that same mock and make it call itself.
 let activeDispatcher:
   | { ready: ReturnType<typeof createListenerDispatcher>; pending: number }
   | undefined;
 
-/** Retain the exact loopback listener until the real Gateway transport adopts it. */
 export async function reserveGatewayTestListener(port: number | TestPortClaim = 0) {
   const rejectEarlyConnection = (socket: Socket) => socket.destroy();
   const { claim, listener, releaseListener } = await reserveTestPortListener({
@@ -84,16 +82,15 @@ export async function reserveGatewayTestListener(port: number | TestPortClaim = 
     ...(port ? { port } : {}),
     createListener: () => createServer().on("connection", rejectEarlyConnection),
   });
-  let adopted = false;
+  const reservation = { listener, adopted: false };
   const closeUnadopted = async () => {
-    if (!adopted && listener.listening) {
+    if (!reservation.adopted && listener.listening) {
       await releaseListener();
     }
     if (!listener.listening) {
       await claim.release();
     }
   };
-  // The reservation owner returns only after binding this exact claimed port.
   return {
     port: claim.port,
     listener,
@@ -108,12 +105,7 @@ export async function reserveGatewayTestListener(port: number | TestPortClaim = 
           !dispatcher.listeners.has(claim.port),
           "Reserved Gateway listener is already starting",
         );
-        dispatcher.listeners.set(claim.port, {
-          listener,
-          adopt: () => {
-            adopted = true;
-          },
-        });
+        dispatcher.listeners.set(claim.port, reservation);
         try {
           const result = await run();
           listener.off("connection", rejectEarlyConnection);

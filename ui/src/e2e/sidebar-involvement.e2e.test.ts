@@ -30,8 +30,6 @@ suite.define(() => {
         const own = sessionRow("agent:main:dashboard:mine", "My dependency update", now, {
           owner: { actor: viewer },
         });
-        // Membership is server-owned: even an empty participant preview cannot
-        // exclude a conversation returned by the personal query.
         const shared = sessionRow(sharedKey, "Shared PR review", now + 1, {
           owner: { actor: bot },
           participants: [],
@@ -95,6 +93,7 @@ suite.define(() => {
         await gateway.waitForRequest("sessions.list", { match: { involvingMe: true } });
         await sidebar.getByText("My dependency update", { exact: true }).waitFor();
         await toggle.waitFor();
+        await expect.poll(async () => (await toggle.textContent())?.trim()).toBe("1");
         if ((await toggle.getAttribute("aria-expanded")) !== "true") {
           await toggle.click();
         }
@@ -117,7 +116,6 @@ suite.define(() => {
         expect(await row(unrelatedNestedKey).count()).toBe(0);
         expect(await row(sharedKey).count()).toBe(1);
         expect(await row(nestedKey).count()).toBe(1);
-        expect((await toggle.textContent())?.trim()).toBe("1");
         await chooseSidebarOwner(page, "all");
         await row(unrelatedKey).waitFor();
         await row(unrelatedNestedKey).waitFor();

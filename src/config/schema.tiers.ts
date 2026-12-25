@@ -5,23 +5,17 @@ import { asSchemaObject, type ConfigJsonSchemaObject } from "./schema.shared.js"
 const ROOT_TIER_PATHS = `
 accessGroups acp agents approvals attachments auth bindings broadcast browser channels
 cloudWorkers commands cron database desktop diagnostics discovery env gateway hooks logging mcp memory messages
-meta models nodeHost plugins proxy secrets security session skills storage surfaces talk telemetry tools transcripts
+meta models nodeHost plugins proxy repositoryBranchPrefix secrets security session skills storage surfaces talk telemetry tools transcripts
 tts ui update wizard worktreeAcceleration worktreeMaxCount worktreeRoot
 `
   .trim()
   .split(/\s+/);
 
-// Curated from the common-settings seed. Broad containers stay listed only
-// when their user-facing children are uniformly common; operational tuning
-// beneath those containers is restored to advanced while tiers are resolved.
-// Per-tool toggles plus deny/alsoAllow stay common; absolute allowlists,
-// agent-to-agent policy, per-sender routing, and elevated access stay advanced.
 const COMMON_TIER_PATHS = `
 bindings commands messages session
 acp.allowedAgents
 agents.defaults.elevatedDefault agents.defaults.embeddedAgent.projectSettingsPolicy
 agents.defaults.fastModeDefault
-agents.defaults.compaction.model
 agents.defaults.imageModel.primary agents.defaults.model
 agents.defaults.mediaModels agents.defaults.model.primary agents.defaults.modelPolicy.allow
 agents.defaults.pdfModel.primary agents.defaults.sandbox.browser.enabled
@@ -149,7 +143,7 @@ secrets.providers.*.path secrets.providers.*.source skills.allowBundled
 skills.entries.*.apiKey skills.entries.*.config skills.entries.*.enabled
 skills.entries.*.env skills.install.allowUploadedArchives skills.install.nodeManager
 skills.load.allowSymlinkTargets skills.load.extraDirs
-skills.workshop.autonomous.channelNotices skills.workshop.autonomous.mode talk.provider talk.providers.*.apiKey
+talk.provider talk.providers.*.apiKey
 talk.realtime.brain talk.realtime.mode talk.realtime.provider
 talk.realtime.model talk.realtime.providers.*.apiKey talk.realtime.speakerVoice talk.speechLocale
 tools.alsoAllow tools.deny tools.exec
@@ -176,6 +170,8 @@ const ADVANCED_TUNING_PATHS = new Set([
   "agents.entries.*.tools.github.allowInSandbox",
   "agents.entries.*.tools.github.app",
   "session.maintenance.preserveRecent",
+  "session.maintenance.trajectoryArchiveGuard",
+  "gateway.nodes.ssh",
   "tools.github.app",
   "tools.sessions.allowThreadTargets",
 ]);
@@ -227,8 +223,6 @@ function createHintMatcher(
     }
     let best: HintRule | undefined;
     let prefix = parts.slice(0, -1).join(".");
-    // Prefixes narrow the search; specificity and authored order still decide
-    // precedence across buckets, including the empty prefix for leading wildcards.
     for (;;) {
       const candidate = wildcardsByPrefix
         .get(`${parts.length}:${prefix}`)
@@ -268,7 +262,6 @@ function mergeTierHint(
 ): void {
   const current = hints[path];
   if (current?.advanced !== advanced) {
-    // Generated exact tiers must retain the wildcard metadata they shadow in clients.
     hints[path] = { ...(current ?? inherited), advanced };
   }
 }
@@ -313,7 +306,6 @@ function visitSchemaNodes<T>(
   walk(schema, "", initialState);
 }
 
-/** Add authored common/advanced tier boundaries to the base hint map. */
 export function applyConfigTierHints(
   hints: ConfigUiHints,
   options?: { includePluginOwnedChannels?: boolean },
@@ -334,16 +326,13 @@ export function applyConfigTierHints(
   return next;
 }
 
-/** Materialize the resolved tier on every schema path for RPC/UI consumers. */
 export function applyResolvedConfigTierHints(
   schema: Record<string, unknown>,
   hints: ConfigUiHints,
 ): ConfigUiHints {
   const next = { ...hints };
-  const matchHint = createHintMatcher(hints);
+  const matchAuthoredHint = createHintMatcher(hints);
   const authoredTier = createTierMatcher(hints);
-  // Discover numeric defaults across every composition branch before resolving
-  // inheritance; generated wildcard hints participate in normal tier precedence.
   visitSchemaNodes(schema, undefined, (node, path) => {
     if (
       path &&
@@ -351,7 +340,7 @@ export function applyResolvedConfigTierHints(
       splitPath(path).at(-1) !== "port" &&
       authoredTier(path) === undefined
     ) {
-      mergeTierHint(next, path, true, matchHint(path));
+      mergeTierHint(next, path, true, matchAuthoredHint(path));
     }
     return undefined;
   });
@@ -360,7 +349,7 @@ export function applyResolvedConfigTierHints(
   visitSchemaNodes(schema, true, (_node, path, inheritedTier) => {
     const advanced = path ? (matchTier(path) ?? inheritedTier) : inheritedTier;
     if (path) {
-      mergeTierHint(next, path, advanced, matchHint(path));
+      mergeTierHint(next, path, advanced, matchAuthoredHint(path));
     }
     return advanced;
   });

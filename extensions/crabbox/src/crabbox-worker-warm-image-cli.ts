@@ -1,7 +1,7 @@
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import {
   crabboxWarmImageRecoveryHint,
-  CRABBOX_WARM_IMAGE_WAIT_HINT,
+  crabboxWarmImageWaitHint,
 } from "./crabbox-worker-warm-image-records.js";
 import {
   type CrabboxState,
@@ -58,7 +58,7 @@ export function registerCrabboxWarmImageCommands(program: CliProgram, state: Cra
         }
         const lines = options.recover
           ? [
-              "Selected recovery record cleared; retained images and other allocation choices are preserved. No provider commands were run.",
+              "Selected recovery record and capture-source allocation cleared; retained images and other allocation choices are preserved. No provider commands were run.",
               nextSteps,
             ]
           : [];
@@ -93,12 +93,12 @@ export function registerCrabboxWarmImageCommands(program: CliProgram, state: Cra
                 `  ${crabboxWarmImageRecoveryHint(image.capture.selector, image.capture.checkpointIds)}`,
               );
             } else if (image.capture.stale) {
-              lines.push(`  ${CRABBOX_WARM_IMAGE_WAIT_HINT}`);
+              lines.push(`  ${crabboxWarmImageWaitHint(image.capture, image.allocations)}`);
             }
           }
           if (image.retirement) {
             lines.push(
-              `  Checkpoint deletion pending: ${image.retirement.checkpointId}; retried during the next warm-image capture or worker teardown.`,
+              `  Checkpoint deletion pending: ${image.retirement.checkpointId}; retried during periodic maintenance or the next warm-image capture or worker teardown.`,
             );
           }
         }

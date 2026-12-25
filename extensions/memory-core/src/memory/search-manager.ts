@@ -1,7 +1,6 @@
-// Memory Core owns Gateway indexes for both local and host-provided files.
 import { getAgentWorkspaceAccess } from "openclaw/plugin-sdk/agent-workspace-runtime";
+import type { AcquireConfiguredProviderLocalService } from "openclaw/plugin-sdk/embedding-providers";
 import { extractErrorCode, formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import {
   resolveAgentWorkspaceDir,
   resolveMemorySearchConfig,
@@ -9,10 +8,8 @@ import {
 } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
 import type { MemorySearchManager } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
-import type { MemoryCoreAcquireLocalService } from "./embedding-local-service.js";
+import { loadMemoryManagerRuntime } from "./manager-runtime-loader.js";
 import type { MemoryCoreRuntimeHost } from "./runtime-host.js";
-
-const loadManagerRuntime = createLazyRuntimeModule(() => import("../../manager-runtime.js"));
 
 type MemorySearchManagerPurpose = "default" | "status" | "cli";
 type MemorySearchManagerParams = {
@@ -20,7 +17,8 @@ type MemorySearchManagerParams = {
   agentId: string;
   purpose?: MemorySearchManagerPurpose;
   inspectSources?: boolean;
-  acquireLocalService?: MemoryCoreAcquireLocalService;
+  signal?: AbortSignal;
+  acquireLocalService?: AcquireConfiguredProviderLocalService;
   runInBackgroundContext?: MemoryCoreRuntimeHost["runInBackgroundContext"];
 };
 
@@ -41,16 +39,20 @@ export async function getMemorySearchManager(
   const startedAt = Date.now();
   let result: Omit<MemorySearchManagerResult, "debug">;
   try {
+    params.signal?.throwIfAborted();
     const settings = resolveMemorySearchConfig(params.cfg, params.agentId);
     const access = settings?.sources.includes("memory")
       ? getAgentWorkspaceAccess(resolveAgentWorkspaceDir(params.cfg, params.agentId), "memoryFiles")
       : undefined;
-    const { MemoryIndexManager } = await loadManagerRuntime();
+    const { MemoryIndexManager } = await loadMemoryManagerRuntime();
     result = {
       manager: await MemoryIndexManager.get({ ...params, memoryFiles: access?.memoryFiles }),
     };
   } catch (err) {
-    result = { manager: null, error: formatErrorMessage(err), code: extractErrorCode(err) };
+    result =
+      params.signal?.aborted && err === params.signal.reason
+        ? { manager: null }
+        : { manager: null, error: formatErrorMessage(err), code: extractErrorCode(err) };
   }
   return {
     ...result,
@@ -62,22 +64,14 @@ export async function getMemorySearchManager(
   };
 }
 
-export async function closeAllMemorySearchManagers(): Promise<void> {
-  if (!loadManagerRuntime.peek()) {
-    return;
-  }
-  const { closeAllMemoryIndexManagers } = await loadManagerRuntime();
-  await closeAllMemoryIndexManagers();
-}
-
 export async function closeMemorySearchManager(params: {
   cfg: OpenClawConfig;
   agentId: string;
 }): Promise<void> {
-  if (!loadManagerRuntime.peek()) {
+  if (!loadMemoryManagerRuntime.peek()) {
     return;
   }
-  const { closeMemoryIndexManagersForAgent } = await loadManagerRuntime();
+  const { closeMemoryIndexManagersForAgent } = await loadMemoryManagerRuntime();
   await closeMemoryIndexManagersForAgent({
     agentId: normalizeAgentId(params.agentId),
   });

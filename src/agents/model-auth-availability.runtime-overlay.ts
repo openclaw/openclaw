@@ -1,30 +1,25 @@
-/** Runtime-snapshot credential overlay for read-only auth availability. */
 import { hasNonEmptyString as hasSecret } from "@openclaw/normalization-core/string-coerce";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { parseSecretRef } from "../config/types.secrets.js";
 import { hasUsableOAuthCredential } from "./auth-profiles/credential-state.js";
 import type { AuthProfileCredential, AuthProfileStore } from "./auth-profiles/types.js";
 
-export type RuntimeCredentialOverlay = {
-  overlay: (profileId: string, credential: AuthProfileCredential) => AuthProfileCredential;
-  /** Profiles whose secret value came from the runtime snapshot. */
-  hydratedProfileIds: ReadonlySet<string>;
-};
-
-/** Overlays prepared runtime secrets onto persisted profiles with the same secret ref. */
 export function createRuntimeCredentialOverlay(params: {
   cfg: OpenClawConfig;
+  authStore: AuthProfileStore;
   runtimeStore: Pick<AuthProfileStore, "profiles"> | undefined;
   now: number;
-}): RuntimeCredentialOverlay {
+}): {
+  overlay: (profileId: string, credential: AuthProfileCredential) => AuthProfileCredential;
+  hydratedProfileIds: ReadonlySet<string>;
+  orderStore: AuthProfileStore;
+} {
   const hydratedProfileIds = new Set<string>();
   const overlay = (profileId: string, credential: AuthProfileCredential): AuthProfileCredential => {
     const runtime = params.runtimeStore?.profiles[profileId];
     if (!runtime || credential.type !== runtime.type || credential.provider !== runtime.provider) {
       return credential;
     }
-    // The snapshot key plus profile id and provider/type establish runtime ownership.
-    // Only ref-only stubs bootstrap; inline persisted OAuth remains authoritative.
     if (
       credential.type === "oauth" &&
       runtime.type === "oauth" &&
@@ -64,5 +59,20 @@ export function createRuntimeCredentialOverlay(params: {
       ? { ...credential, key: value }
       : { ...credential, token: value };
   };
-  return { overlay, hydratedProfileIds };
+  const orderProfiles = params.runtimeStore
+    ? Object.fromEntries(
+        Object.entries(params.authStore.profiles).map(([profileId, credential]) => [
+          profileId,
+          overlay(profileId, credential),
+        ]),
+      )
+    : params.authStore.profiles;
+  return {
+    overlay,
+    hydratedProfileIds,
+    orderStore:
+      orderProfiles === params.authStore.profiles
+        ? params.authStore
+        : { ...params.authStore, profiles: orderProfiles },
+  };
 }

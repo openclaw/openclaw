@@ -6,7 +6,6 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import process from "node:process";
-import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import {
   buildScriptEvidenceSummary,
@@ -48,6 +47,7 @@ import {
 } from "./lib/code-mode-matrix-provider.ts";
 import type { MatrixUsageAccounting } from "./lib/code-mode-matrix-usage.ts";
 import { previewForDevToolLog, redactJsonValueForDevToolLog } from "./lib/dev-tooling-safety.ts";
+import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { groupBy } from "./lib/group-by.mts";
 
 const execFileAsync = promisify(execFile);
@@ -67,6 +67,7 @@ const DEFAULT_ADMISSION = {
 };
 
 export type CodeModeMatrixMode = "direct" | "auto" | "code";
+export type CodeModeMatrixAutoTier = "preferred" | "capable" | "unflagged";
 const MATRIX_TASKS = [
   "read",
   "dependent-read-write",
@@ -82,6 +83,7 @@ export type CodeModeMatrixOptions = {
   allowFailures: boolean;
   dryRun: boolean;
   gatewayExecutor?: CodeModeExecutorId;
+  expectedAutoTier?: CodeModeMatrixAutoTier;
   keepState: boolean;
   models: string[];
   modes: CodeModeMatrixMode[];
@@ -168,6 +170,7 @@ export type RunCellParams = SourceIdentity & {
   buildSha256: string;
   cell: MatrixCell;
   executor?: CodeModeExecutorId;
+  expectedAutoTier?: CodeModeMatrixAutoTier;
   keepState: boolean;
   outputDir: string;
   repoRoot: string;
@@ -193,15 +196,16 @@ Runs repeated Code Mode acceptance cells through the normal embedded agent path.
 
 Options:
   --model <provider/model>  Model reference; repeat for multiple models
-  --mode <mode>             direct | auto | code; repeat to select modes
+  --mode <mode>             direct | auto | code; Gateway auto omits tools.codeMode
   --executor <executor>     node | quickjs for Gateway tasks only (default: node)
+  --expect-auto-tier <tier> Assert preferred | capable | unflagged for every Gateway auto cell
   --task <task>             ${MATRIX_TASKS.join(" | ")}; repeat to select tasks
                             (default: read, dependent-read-write)
   --repetitions <n>         Runs per model/mode/task cell (default: ${DEFAULT_REPETITIONS}, max: ${MAX_REPETITIONS})
   --timeout <seconds>       Per-run agent deadline (default: ${DEFAULT_TIMEOUT_SECONDS})
   --thinking <level>        Agent thinking level (default: low)
   --concurrency <n>         Concurrent root cells per wave, 1–3 (default: 2)
-  --schedule <path>         JSON array of {model,task,repetition,firstMode} paired waves
+  --schedule <path>         JSON array of {model,task,repetition,firstMode} direct/code or direct/auto waves
   --max-cells <n>           Admit complete waves up to this count (default: 36)
   --max-tokens <n>          Stop new waves at observed token total (default: 1000000)
   --max-known-cost-usd <n>  Stop new waves at known cost (default: 25)
@@ -346,6 +350,15 @@ export function parseCodeModeMatrixOptions(
         options.gatewayExecutor = value;
         break;
       }
+      case "--expect-auto-tier": {
+        recordOnce(arg);
+        const value = requireOptionArgument(argv, index, arg);
+        if (value !== "preferred" && value !== "capable" && value !== "unflagged") {
+          throw new Error("--expect-auto-tier must be preferred, capable, or unflagged.");
+        }
+        options.expectedAutoTier = value;
+        break;
+      }
       case "--task":
         collectUnique(tasks, parseTask(requireOptionArgument(argv, index, arg)), arg);
         break;
@@ -426,9 +439,11 @@ export function parseCodeModeMatrixOptions(
   if (
     tasks.some(isMatrixPerformanceTask) &&
     modes.length > 0 &&
-    (modes.length !== 2 || !modes.includes("direct") || !modes.includes("code"))
+    (modes.length !== 2 ||
+      !modes.includes("direct") ||
+      (!modes.includes("code") && !modes.includes("auto")))
   ) {
-    throw new Error("Performance tasks require both explicit direct/code treatment arms.");
+    throw new Error("Performance tasks require paired direct/code or direct/auto treatment arms.");
   }
   if (
     options.baselineResults &&
@@ -445,6 +460,19 @@ export function parseCodeModeMatrixOptions(
         ? ["direct", "code"]
         : ["direct", "auto", "code"];
   options.tasks = tasks.length > 0 ? tasks : ["read", "dependent-read-write"];
+  if (
+    options.expectedAutoTier !== undefined &&
+    (!options.modes.includes("auto") || options.tasks.some((task) => !isGatewayTask(task)))
+  ) {
+    throw new Error("--expect-auto-tier requires a Gateway auto arm and only Gateway tasks.");
+  }
+  if (
+    seen.has("--executor") &&
+    options.tasks.some(isGatewayTask) &&
+    options.modes.includes("auto")
+  ) {
+    throw new Error("Gateway auto measures the default executor; omit --executor.");
+  }
   return options;
 }
 
@@ -651,7 +679,6 @@ export async function reserveCodeModeMatrixOutputDir(
           if ((mkdirError as NodeJS.ErrnoException).code !== "EEXIST") {
             throw mkdirError;
           }
-          // A concurrent creator won the race. Inspect its path before proceeding.
         }
       }
     }
@@ -662,10 +689,11 @@ type MatrixScheduleEntry = {
   model: string;
   task: CodeModeMatrixTask;
   repetition: number;
-  firstMode: "direct" | "code";
+  firstMode: CodeModeMatrixMode;
 };
 
 async function buildCellWaves(options: CodeModeMatrixOptions): Promise<MatrixCell[][]> {
+  const pairedMode = options.modes.includes("code") ? "code" : "auto";
   let schedule: MatrixScheduleEntry[];
   if (options.schedulePath) {
     const value: unknown = JSON.parse(await fs.readFile(options.schedulePath, "utf8"));
@@ -675,9 +703,9 @@ async function buildCellWaves(options: CodeModeMatrixOptions): Promise<MatrixCel
     if (
       options.modes.length !== 2 ||
       !options.modes.includes("direct") ||
-      !options.modes.includes("code")
+      !options.modes.includes(pairedMode)
     ) {
-      throw new Error("--schedule requires exactly --mode direct and --mode code.");
+      throw new Error("--schedule requires exactly direct/code or direct/auto modes.");
     }
     schedule = value.map((row: unknown): MatrixScheduleEntry => {
       if (
@@ -695,17 +723,17 @@ async function buildCellWaves(options: CodeModeMatrixOptions): Promise<MatrixCel
         row.repetition < 1 ||
         row.repetition > options.repetitions ||
         !("firstMode" in row) ||
-        (row.firstMode !== "direct" && row.firstMode !== "code")
+        (row.firstMode !== "direct" && row.firstMode !== pairedMode)
       ) {
         throw new Error(
-          "Each schedule wave must select an admitted model, task, repetition, and direct/code firstMode.",
+          "Each schedule wave must select an admitted model, task, repetition, and paired firstMode.",
         );
       }
       return {
         model: row.model,
         task: parseTask(row.task),
         repetition: row.repetition,
-        firstMode: row.firstMode,
+        firstMode: row.firstMode === "direct" ? "direct" : pairedMode,
       };
     });
   } else {
@@ -715,8 +743,7 @@ async function buildCellWaves(options: CodeModeMatrixOptions): Promise<MatrixCel
           model,
           task,
           repetition: index + 1,
-          firstMode:
-            (modelIndex + taskIndex + index) % 2 === 0 ? ("direct" as const) : ("code" as const),
+          firstMode: (modelIndex + taskIndex + index) % 2 === 0 ? ("direct" as const) : pairedMode,
         })),
       ),
     );
@@ -729,11 +756,11 @@ async function buildCellWaves(options: CodeModeMatrixOptions): Promise<MatrixCel
     }
     seen.add(key);
     const modes: CodeModeMatrixMode[] =
-      options.modes.includes("direct") && options.modes.includes("code")
+      options.modes.includes("direct") && options.modes.includes(pairedMode)
         ? [
             firstMode,
-            firstMode === "direct" ? ("code" as const) : ("direct" as const),
-            ...options.modes.filter((mode) => mode === "auto"),
+            firstMode === "direct" ? pairedMode : ("direct" as const),
+            ...options.modes.filter((mode) => mode !== "direct" && mode !== pairedMode),
           ]
         : options.modes;
     return modes.map((mode) => ({
@@ -756,7 +783,6 @@ function verificationCode(cell: MatrixCell): string {
 }
 
 function taskFixture(cell: MatrixCell): MatrixTaskFixture & { files: Record<string, string> } {
-  // Every model/mode gets identical inputs for a task repetition.
   const code = verificationCode({ ...cell, id: `${cell.task}-${cell.repetition}` });
   const facts = { "facts.txt": `project=openclaw\nverification_code=${code}\n` };
   if (cell.task === "read") {
@@ -942,8 +968,6 @@ export function classifyCodeModeMatrixCell(params: {
   const identity =
     params.envelope.provider === requestedProvider && params.envelope.model === requestedModel;
   const outerToolExecution = (params.envelope.toolSummary?.calls ?? 0) > 0;
-  // Direct and auto evaluate the model-visible outer tool surface. Forced Code
-  // Mode additionally proves that the exec cell reached a nested catalog tool.
   const toolExecution =
     outerToolExecution && (params.mode !== "code" || (params.envelope.bridgeCalls?.call ?? 0) > 0);
   const oracle = { answer, effect, engagement, identity, toolExecution };
@@ -1372,8 +1396,6 @@ function summarizeResults(results: CodeModeMatrixCellResult[]) {
       p50WallMs: summarizeMetric(group.map((result) => result.elapsedMs)).p50 ?? 0,
       metrics: {
         assistantTurns: summarizeMetric(group.map((result) => result.assistantTurns)),
-        // Embedded tool summaries include nested terminals; only Gateway traces
-        // observe outer calls. Keep scopes separate rather than filling gaps.
         toolCalls: summarizeMetric(group.map((result) => result.toolSummary?.calls)),
         outerToolCalls: summarizeMetric(group.map((result) => result.gateway?.outerCalls)),
         bridgeSearchCalls: summarizeMetric(group.map((result) => result.bridgeCalls?.search)),
@@ -1517,7 +1539,6 @@ export async function runCodeModeModelMatrix(
     await (deps.buildCliArtifacts ?? buildMatrixCliArtifacts)(options.repoRoot);
   }
   if (!options.dryRun && options.runtimeDir) {
-    // Current source can be clean after reverting edits that produced the retained artifacts.
     for (const stamp of [".buildstamp", ".runtime-postbuildstamp"]) {
       const value: unknown = JSON.parse(
         await fs.readFile(path.join(runtimeRepoRoot, "dist", stamp), "utf8"),
@@ -1536,8 +1557,6 @@ export async function runCodeModeModelMatrix(
       }
     }
   }
-  // Build first so its output set is complete, then reserve evidence storage
-  // before hashing. Dry runs also write evidence, so every run needs isolation.
   await assertOutputOutsideRuntimeArtifacts(options.repoRoot, outputDir);
   if (options.runtimeDir) {
     await assertOutputOutsideRuntimeArtifacts(runtimeRepoRoot, outputDir);
@@ -1583,6 +1602,7 @@ export async function runCodeModeModelMatrix(
       ...matrixProviderAuthSelection(model),
     })),
     modes: options.modes,
+    expectedAutoTier: options.expectedAutoTier ?? null,
     ...(options.tasks.some(isGatewayTask)
       ? { gatewayExecutor: options.gatewayExecutor ?? "node" }
       : {}),
@@ -1598,8 +1618,6 @@ export async function runCodeModeModelMatrix(
       "Whole waves are admitted. Token, known-cost, and wall limits are soft; already admitted cells settle. Missing usage and price evidence are not zero.",
   };
   await writeJson(path.join(outputDir, "manifest.json"), manifest);
-  // Persist the complete schedule before any cell starts. An interrupted or dry
-  // run retains null selections instead of inventing successful observations.
   await writeEvidence(now.toISOString());
   if (options.dryRun) {
     const summary = { status: "dry-run", total: cells.length };
@@ -1661,8 +1679,6 @@ export async function runCodeModeModelMatrix(
             options.gatewayExecutor ?? "node",
           )
         : undefined;
-      // Repetitions are independent scheduled cells, not retries whose eventual
-      // success could hide an earlier failure.
       const occurrenceId = invocation.begin(index, null);
       let result: CodeModeMatrixCellResult;
       const cellStartedAt = Date.now();
@@ -1671,6 +1687,7 @@ export async function runCodeModeModelMatrix(
           abortSignal: abortController.signal,
           buildSha256: buildSha256 ?? "dry-run",
           cell,
+          ...(cell.mode === "auto" ? { expectedAutoTier: options.expectedAutoTier } : {}),
           ...(workload ? { executor: workload.settings.executor } : {}),
           gitSha: sourceIdentity.gitSha,
           keepState: options.keepState,
@@ -1720,8 +1737,6 @@ export async function runCodeModeModelMatrix(
           source: "code-mode-model-matrix",
           sha256: createHash("sha256").update(artifactBytes).digest("hex"),
         };
-        // The envelope observes provider/model responses, not a target runtime's
-        // package, protocol, account, or proof class. Keep this receipt prepared-only.
         invocation.complete(occurrenceId, {
           status: evidenceStatus(result),
           entries: buildCodeModeMatrixEvidence({
@@ -1915,7 +1930,6 @@ async function main(): Promise<void> {
   }
 }
 
-const entrypoint = process.argv[1];
-if (entrypoint && import.meta.url === pathToFileURL(path.resolve(entrypoint)).href) {
+if (isDirectRunUrl(process.argv[1], import.meta.url)) {
   await main();
 }

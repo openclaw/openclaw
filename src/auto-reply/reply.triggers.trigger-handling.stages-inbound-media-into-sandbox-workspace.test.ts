@@ -1,12 +1,15 @@
 import fs from "node:fs/promises";
 import path, { basename, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { readCloneFileMetadata } from "@openclaw/fs-safe/copy";
 import { afterEach, beforeEach, describe, expect, it as baseTest, vi } from "vitest";
 import { slugifySessionKey } from "../agents/sandbox/shared.js";
-import { resolveStagedInputMediaPaths } from "../media/staged-inputs.js";
-import { MEDIA_MAX_BYTES } from "../media/store.js";
+import { resolveStagedInputMediaPaths, STAGED_INPUT_MAX_BYTES } from "../media/staged-inputs.js";
+import { getMediaDir, MEDIA_MAX_BYTES } from "../media/store.js";
+import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
+import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { CONFIG_DIR } from "../utils.js";
-import { SANDBOX_MEDIA_MAX_BYTES, stageSandboxMedia } from "./reply/stage-sandbox-media.js";
+import { stageSandboxMedia } from "./reply/stage-sandbox-media.js";
 import {
   createSandboxMediaContexts,
   createSandboxWorkspacePreparation,
@@ -113,11 +116,35 @@ function expectUnstaged({ ctx, sessionCtx, result }: StagedMedia, source: string
 }
 
 describe("stageSandboxMedia", () => {
+  it.for([
+    { bytes: 64 * 1024, cloned: false },
+    { bytes: 32 * 1024 * 1024, cloned: true },
+  ])(
+    "copies independent inputs with size-appropriate transfer work: %j",
+    async ({ bytes, cloned }, { media: m }) => {
+      const original = Buffer.alloc(bytes, 42);
+      const source = await m.inbound("independent.bin", original);
+      const stagedPath = expectStaged(await m.stageMedia(source), m.sandboxDir);
+      const destination = join(m.sandboxDir, stagedPath);
+      expect((await fs.readFile(destination)).equals(original)).toBe(true);
+      const [sourceMetadata, stagedMetadata] = await readCloneFileMetadata([source, destination]);
+      if (sourceMetadata) {
+        expect(stagedMetadata?.cloneId === sourceMetadata.cloneId).toBe(cloned);
+        expect(stagedMetadata?.ino).not.toBe(sourceMetadata.ino);
+      }
+      await fs.writeFile(destination, "edited staged input");
+      expect((await fs.readFile(source)).equals(original)).toBe(true);
+      await fs.writeFile(source, "edited original");
+      await expect(fs.readFile(destination, "utf8")).resolves.toBe("edited staged input");
+    },
+  );
+
   it("leaves no staged input directory when an owned source is missing", async ({ media: m }) => {
     sandboxMocks.ensureSandboxWorkspaceForSession.mockResolvedValue(null);
     const projectFile = await m.write("openclaw/keep.txt", "existing project file");
     const missingPath = await m.inbound("missing.png", "small input");
     await fs.unlink(missingPath);
+    const mediaEntries = await fs.readdir(getMediaDir());
     const { ctx, sessionCtx } = createSandboxMediaContexts(missingPath);
     const originalMedia = structuredClone(ctx.media);
 
@@ -125,6 +152,7 @@ describe("stageSandboxMedia", () => {
 
     expect(result.staged).toEqual(new Map());
     expect(ctx.media).toEqual(originalMedia);
+    expect(await fs.readdir(getMediaDir())).toEqual(mediaEntries);
     expect(sessionCtx.media).toEqual(originalMedia);
     expect(await fs.readdir(m.workspaceDir)).toEqual(["keep.txt"]);
     await expect(fs.readFile(projectFile, "utf8")).resolves.toBe("existing project file");
@@ -152,7 +180,10 @@ describe("stageSandboxMedia", () => {
     );
 
     const stagedPath = result.staged.get(0)!;
-    expect(ctx.media?.[0]).toMatchObject({ path: stagedPath, workspaceDir, staged: true });
+    const root = ctx.media?.[0]?.workspaceDir ?? "";
+    expect(dirname(root)).toBe(getMediaDir());
+    expect(ctx.media?.[0]).toMatchObject({ path: stagedPath, staged: true });
+    await expectPathMissing(join(workspaceDir, "media", "inbound"));
     await expect(fs.readFile(stagedPath, "utf8")).resolves.toBe("image-bytes");
   });
 
@@ -170,7 +201,6 @@ describe("stageSandboxMedia", () => {
   });
 
   it("keeps host-staged inbound images available to native vision", async ({ media: m }) => {
-    const { workspaceDir } = m;
     sandboxMocks.ensureSandboxWorkspaceForSession.mockResolvedValue(null);
     const fileName = "host-photo.png";
     await m.inbound(fileName, "host-image-bytes");
@@ -187,12 +217,14 @@ describe("stageSandboxMedia", () => {
     const result = await m.run({ ctx, sessionCtx });
 
     const stagedPath = ctx.media?.[0]?.path ?? "";
+    const workspaceDir = ctx.media?.[0]?.workspaceDir ?? "";
+    expect(dirname(workspaceDir)).toBe(getMediaDir());
     const stagedRelativePath = path.relative(workspaceDir, stagedPath).replaceAll(path.sep, "/");
     expect(stagedRelativePath).toMatch(
       new RegExp(`^media/inbound/openclaw-staged-[0-9a-f-]+/input-${fileName}$`),
     );
     expect(result.staged).toEqual(new Map([[0, stagedPath]]));
-    expect(ctx.media?.[0]).toMatchObject({ path: stagedPath, workspaceDir });
+    expect(ctx.media?.[0]).toMatchObject({ path: stagedPath, url: mediaUri, staged: true });
     expect(sessionCtx.media).toEqual(ctx.media);
     await expect(fs.readFile(stagedPath, "utf8")).resolves.toBe("host-image-bytes");
     await expect(fs.readFile(existingProjectFile, "utf8")).resolves.toBe("project-file");
@@ -307,7 +339,7 @@ describe("stageSandboxMedia", () => {
     ]
   >([
     ["above generic store limit", MEDIA_MAX_BYTES + 1, true],
-    ["above sandbox limit", SANDBOX_MEDIA_MAX_BYTES + 1, false],
+    ["above sandbox limit", STAGED_INPUT_MAX_BYTES + 1, false],
     ["agent limit", 50 * 1024 * 1024 + 1, true, { agent: 51 }],
     ["channel limit", 50 * 1024 * 1024 + 1, true, { channel: 51 }],
     ["account overrides channel", 50 * 1024 * 1024 + 1, true, { channel: 50, account: 51 }],
@@ -343,9 +375,29 @@ describe("stageSandboxMedia", () => {
       await expectPathMissing(join(sandboxDir, "media", "inbound"));
       if (!limits) {
         expect(warn).toHaveBeenCalledWith(
-          `Inbound media staging skipped for input-large.bin: file exceeds limit of ${SANDBOX_MEDIA_MAX_BYTES} bytes (got ${size})`,
+          `Inbound media staging skipped for input-large.bin: file exceeds limit of ${STAGED_INPUT_MAX_BYTES} bytes (got ${size})`,
         );
       }
+    }
+  });
+
+  it("stages a file the channel's declared platform limit admitted", async ({ media: m }) => {
+    const plugin = createChannelTestPluginBase({
+      id: "roomchat",
+      capabilities: { chatTypes: ["direct"], mediaMaxMb: { inbound: 1024 } },
+    });
+    setActivePluginRegistry(createTestRegistry([{ pluginId: "roomchat", source: "test", plugin }]));
+    try {
+      const size = STAGED_INPUT_MAX_BYTES + 1;
+      const mediaPath = await m.inbound("large.bin", "");
+      await fs.truncate(mediaPath, size);
+      const { ctx, sessionCtx } = createSandboxMediaContexts(mediaPath);
+      ctx.Surface = "roomchat";
+      const result = await m.run({ ctx, sessionCtx });
+      const stagedPath = expectStaged({ ctx, sessionCtx, result }, m.sandboxDir);
+      await expect(fs.stat(join(m.sandboxDir, stagedPath))).resolves.toMatchObject({ size });
+    } finally {
+      resetPluginRuntimeStateForTest();
     }
   });
 });

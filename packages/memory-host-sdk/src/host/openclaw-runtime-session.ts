@@ -1,74 +1,28 @@
-// Session/runtime facade for memory transcript helpers.
 import path from "node:path";
-import { isMainThread } from "node:worker_threads";
 import { isValidAgentId, normalizeAgentId } from "@openclaw/normalization-core/agent-id";
 import { cloneEnvWithPlatformSemantics } from "../../../../src/config/config-env-vars.js";
-import {
-  readTranscriptExportSnapshotReadOnlySync,
-  readTranscriptStatsBatchReadOnlySync as readAccessorTranscriptStatsBatchReadOnlySync,
-  readTranscriptStatsSync as readAccessorTranscriptStatsSync,
-} from "../../../../src/config/sessions/session-accessor.js";
+import { readTranscriptStatsSync as readAccessorTranscriptStatsSync } from "../../../../src/config/sessions/session-accessor.js";
 import type { SessionTranscriptReadScope } from "../../../../src/config/sessions/session-accessor.types.js";
-import {
-  captureSessionActorStorageOwner,
-  withSessionActorStorage,
-  type SelectedSessionActorStorageBinding,
-} from "../../../../src/config/sessions/session-actor-storage-binding.js";
+import { withSessionActorStorage } from "../../../../src/config/sessions/session-actor-storage-acquisition.js";
+import type { SelectedSessionActorStorageBinding } from "../../../../src/config/sessions/session-actor-storage-binding.js";
 import { warnPluginSdkDeprecation } from "../../../../src/plugins/sdk-deprecation.js";
-import { getAsyncWorkSignal } from "../../../../src/shared/async-work-scope.js";
 import { createLazyRuntimeMethodBinder } from "../../../../src/shared/lazy-runtime.js";
-import { IncognitoSessionSyncAccessError } from "../../../../src/state/incognito-session-error.js";
+import { captureMemoryOwner } from "./session-memory-authority.js";
 
 export { readAccessorTranscriptStatsSync as readTranscriptStatsSync };
 export { readTranscriptStatsAsync } from "../../../../src/config/sessions/session-transcript-stats.js";
 export { warnPluginSdkDeprecation };
-export { readTranscriptExportSnapshotReadOnlySync };
 export { readRestoredSessionTranscript } from "../../../../src/config/sessions/session-cold-storage-read.js";
 export { readTranscriptStatsBatchReadOnlyAsync } from "../../../../src/config/sessions/session-transcript-stats-batch.js";
-export { SessionTranscriptColdError } from "../../../../src/config/sessions/session-cold-storage-state.js";
+export { SessionTranscriptColdError } from "../../../../src/config/sessions/session-transcript-cold-error.js";
 export { cloneEnvWithPlatformSemantics };
 
-/** Synchronous SDK calls cannot open memory-only session storage. */
-export function assertBoundIncognitoMemorySyncAccess(
-  scope: Pick<SessionTranscriptReadScope, "agentId" | "env" | "storePath" | "sessionKey">,
-  method: string,
-  replacement: string,
-) {
-  if (captureMemoryOwner(scope)) {
-    throw new IncognitoSessionSyncAccessError(method, replacement);
-  }
-}
+export type SessionEntrySnapshot = NonNullable<
+  ReturnType<
+    typeof import("../../../../src/config/sessions/session-accessor.sqlite-export-read.js").readTranscriptExportSnapshotReadOnlySync
+  >
+>;
 
-/** @deprecated Await readTranscriptStatsBatchReadOnlyAsync. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
-export function readTranscriptStatsBatchReadOnlySync(
-  scopes: Parameters<typeof readAccessorTranscriptStatsBatchReadOnlySync>[0],
-) {
-  if (isMainThread) {
-    warnPluginSdkDeprecation({
-      family: "session-store",
-      method: "readTranscriptStatsBatchReadOnlySync",
-      replacement: "readTranscriptStatsBatchReadOnlyAsync",
-    });
-  }
-  for (const scope of scopes) {
-    assertBoundIncognitoMemorySyncAccess(
-      scope,
-      "readTranscriptStatsBatchReadOnlySync",
-      "readTranscriptStatsBatchReadOnlyAsync",
-    );
-  }
-  return readAccessorTranscriptStatsBatchReadOnlySync(scopes);
-}
-
-function captureMemoryOwner(
-  scope: Pick<SessionTranscriptReadScope, "agentId" | "env" | "storePath" | "sessionKey">,
-) {
-  const signal = getAsyncWorkSignal();
-  const assertCurrent = () => signal?.throwIfAborted();
-  return captureSessionActorStorageOwner(scope, { assertCurrent, authorize: assertCurrent });
-}
-
-/** Capture the memory namespace once; reads never create a missing owner or session. */
 export function captureIncognitoMemoryReader(scope: SessionTranscriptReadScope) {
   const namespace = captureMemoryOwner(scope);
   if (!namespace) {
@@ -102,7 +56,11 @@ export function captureIncognitoMemoryReader(scope: SessionTranscriptReadScope) 
     sessionKey: scope.sessionKey,
   };
   return {
-    memoryEntry(absPath: string, options: import("./session-files.js").BuildSessionEntryOptions) {
+    memoryEntry(
+      absPath: string,
+      options: import("./session-files.js").BuildSessionEntryOptions,
+      sink: import("./session-entry-render.js").SessionEntryRenderSink,
+    ) {
       return read(async (memory) => {
         const { buildSessionEntryFromSnapshot } = await import("./session-files.js");
         const snapshot = await memory.actor.storage.read(
@@ -125,10 +83,10 @@ export function captureIncognitoMemoryReader(scope: SessionTranscriptReadScope) 
             sessionKey: snapshot.sessionKey,
           },
           snapshot,
-          // A plugin callback is a disclosure effect; use the captured actor's live permission.
           () => {
             memory.actor.snapshot(memory.authority);
           },
+          sink,
         );
       }, null);
     },
@@ -145,7 +103,6 @@ export function captureIncognitoMemoryReader(scope: SessionTranscriptReadScope) 
   };
 }
 
-/** Keep worker launch machinery behind the memory host's existing lazy runtime bridge. */
 const bindTranscriptRead = createLazyRuntimeMethodBinder(
   () => import("../../../../src/config/sessions/session-transcript-read-worker-runtime.js"),
 );
@@ -153,16 +110,8 @@ const bindTranscriptInventory = createLazyRuntimeMethodBinder(
   () => import("../../../../src/config/sessions/session-transcript-inventory-runtime.js"),
 );
 
-export const prepareSessionEntriesInWorker = bindTranscriptRead(
-  (runtime) => runtime.prepareSessionEntriesInWorker,
-);
-
-export const prepareSessionEntryInWorker = bindTranscriptRead(
-  (runtime) => runtime.prepareSessionEntryInWorker,
-);
-
-export const readSessionEntrySnapshotInWorker = bindTranscriptRead(
-  (runtime) => runtime.readSessionEntrySnapshotInWorker,
+export const streamSessionEntriesInWorker = bindTranscriptRead(
+  (runtime) => runtime.streamSessionEntriesInWorker,
 );
 
 export const readSessionTranscriptCorpusInWorker = bindTranscriptInventory(
@@ -177,7 +126,7 @@ export {
   isUsageCountedSessionTranscriptFileName,
   parseUsageCountedSessionIdFromFileName,
 } from "../../../../src/config/sessions/artifacts.js";
-export { materializeSessionArchiveForRead } from "../../../../src/config/sessions/archive-compression.js";
+export { readSessionArchiveText } from "../../../../src/config/sessions/archive-compression.js";
 export { resolveSessionTranscriptsDirForAgent } from "../../../../src/config/sessions/paths.js";
 export type { SessionEntry } from "../../../../src/config/sessions/types.js";
 export {
@@ -185,17 +134,13 @@ export {
   resolveStorePath,
 } from "../../../../src/plugin-sdk/session-store-runtime.js";
 export { onSessionTranscriptUpdate } from "../../../../src/sessions/transcript-events.js";
-export { prepareAssistantTranscriptText } from "../../../../src/shared/chat-message-content.js";
 
-/** Extracts the agent id from a canonical `agents/<id>/sessions` directory path. */
 export function extractAgentIdFromSessionsDir(sessionsDir: string): string | null {
   const parts = path.normalize(path.resolve(sessionsDir)).split(path.sep).filter(Boolean);
   const sessionsSegment = parts.at(-1);
   const agentId = parts.at(-2);
   const agentsSegment = parts.at(-3);
   const isWindows = process.platform === "win32";
-  // Windows preserves path casing while matching canonical segments without it.
-  // Reject malformed ids before normalization to prevent cross-agent aliasing.
   if (
     !sessionsSegment ||
     !agentId ||
@@ -209,7 +154,6 @@ export function extractAgentIdFromSessionsDir(sessionsDir: string): string | nul
   return isWindows ? normalizeAgentId(agentId) : agentId;
 }
 
-/** Finds the nearest canonical sessions owner without escaping its directory. */
 export function extractAgentIdFromSessionPath(absPath: string): string | null {
   let currentDir = path.dirname(path.resolve(absPath));
   while (true) {
@@ -218,8 +162,6 @@ export function extractAgentIdFromSessionPath(absPath: string): string | null {
       (process.platform === "win32" ? currentSegment.toLowerCase() : currentSegment) === "sessions";
     if (isSessionsDir) {
       const agentId = extractAgentIdFromSessionsDir(currentDir);
-      // Nested transcript folders may also be named `sessions`; only a
-      // canonical agents/<id>/sessions ancestor establishes ownership.
       if (agentId) {
         return agentId;
       }

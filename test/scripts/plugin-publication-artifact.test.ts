@@ -5,7 +5,10 @@ import { createServer } from "node:http";
 import path from "node:path";
 import { crc32, deflateRawSync, gzipSync } from "node:zlib";
 import { describe, expect, it, vi } from "vitest";
-import { downloadExactActionsArtifactArchive } from "../../scripts/lib/actions-artifact-archive.mjs";
+import {
+  downloadExactActionsArtifactArchive,
+  validateActionsArtifactProducerJob,
+} from "../../scripts/lib/actions-artifact-archive.mjs";
 import {
   createPluginPublicationArtifact,
   downloadActionsArtifactArchive,
@@ -784,6 +787,39 @@ describe("plugin publication artifact", () => {
     },
   );
 
+  it.each([
+    { label: "short outer deadline caps explicit phase deadline", phaseMs: 480_000, outerMs: 500 },
+    { label: "long outer deadline preserves default phase deadline", outerMs: 600_000 },
+  ])("bounds artifact transfer phases: $label", async (scenario) => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    try {
+      const fixture = createDownloadFixture();
+      const urls: string[] = [];
+      const result = downloadExactActionsArtifactArchive({
+        expected: fixture.expected,
+        deadlineMs: scenario.phaseMs === undefined ? undefined : Date.now() + scenario.phaseMs,
+        outerDeadlineMs: Date.now() + scenario.outerMs,
+        fetchImpl: async (input: string | URL | Request) => {
+          urls.push(String(input));
+          return urls.length === 1
+            ? new Response("rate limited", { status: 429, headers: { "retry-after": "300" } })
+            : fixture.fetchImpl(input);
+        },
+        token: "test-token",
+      });
+      const assertion = expect(result).rejects.toThrow(
+        "deadline would be exceeded before the permitted retry",
+      );
+      await Promise.all([assertion, vi.advanceTimersByTimeAsync(300_000)]);
+      expect(urls).toEqual([
+        "https://api.github.com/repos/" + REPOSITORY + "/actions/artifacts/" + ARTIFACT_ID,
+      ]);
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  });
+
   it.each([403])("does not retry permanent HTTP %i artifact failures", async (status) => {
     const fixture = createDownloadFixture();
     let requests = 0;
@@ -916,6 +952,50 @@ describe("plugin publication artifact", () => {
     }
   });
 
+  it.each(["in_progress", "pending", "queued", "requested", "waiting"])(
+    "keeps release completion required when observational archives allow %s runs",
+    async (status) => {
+      const fixture = createDownloadFixture();
+      Object.assign(fixture.workflowRun, {
+        status,
+        conclusion: null,
+        created_at: "2026-01-01T00:00:00Z",
+      });
+      Object.assign(fixture.artifactMetadata, { created_at: "2026-01-01T00:01:00Z" });
+      await expect(downloadFixture(fixture)).rejects.toThrow("immutable publication tuple");
+      await expect(
+        downloadFixture(fixture, {
+          expected: { ...fixture.expected, runStatePolicy: "completed-success-or-failure" },
+        }),
+      ).rejects.toThrow("must be completed");
+      const expected = {
+        ...fixture.expected,
+        runStatePolicy: "completed-producer-before-cutoff",
+        producerJobId: 1000,
+        producerStepName: "Upload adaptive CI observations",
+      };
+      await expect(downloadFixture(fixture, { expected })).rejects.toThrow("publication cutoff");
+      fixture.bodies.set("/actions/jobs/1000", {
+        id: 1000,
+        run_id: RUN_ID,
+        run_attempt: RUN_ATTEMPT,
+        head_sha: WORKFLOW_SHA,
+        check_run_url: `https://api.github.com/repos/${REPOSITORY}/check-runs/1000`,
+        status: "completed",
+        conclusion: "failure",
+        started_at: "2026-01-01T00:00:00Z",
+        completed_at: "2026-01-01T00:01:02Z",
+        steps: [
+          { name: "Upload adaptive CI observations", status: "completed", conclusion: "success" },
+        ],
+      });
+      const result = await downloadFixture(fixture, {
+        expected: { ...expected, publishedBefore: "2026-01-01T00:02:00Z" },
+      });
+      expect(result.archiveBytes).toEqual(fixture.zip);
+    },
+  );
+
   it("reuses only an exact successful producer job from the current or a prior attempt", async () => {
     const producerJobName = "Pack immutable ClawHub bootstrap artifacts";
 
@@ -963,6 +1043,49 @@ describe("plugin publication artifact", () => {
     );
   });
 
+  it("requires explicit same-attempt upload-step binding to consume an active producer job", () => {
+    const fixture = createDownloadFixture(2);
+    const producerJobName = "Publish plugins, then OpenClaw";
+    const workflowJobs = {
+      total_count: 1,
+      jobs: [
+        {
+          ...workflowJobsMetadata(producerJobName, 2, "success").jobs[0]!,
+          status: "in_progress",
+          conclusion: null,
+          steps: [
+            { name: "Upload immutable artifact", status: "completed", conclusion: "success" },
+          ],
+        },
+      ],
+    };
+    const params = {
+      expected: {
+        ...fixture.expected,
+        consumerRunAttempt: 2,
+        producerJobName,
+        producerStepName: "Upload immutable artifact",
+        runStatePolicy: "same-run-producer-success",
+      },
+      workflowJobs,
+    };
+    expect(() => validateActionsArtifactProducerJob(params)).toThrow("producer job");
+    expect(() =>
+      validateActionsArtifactProducerJob({ ...params, allowActiveJob: true }),
+    ).not.toThrow();
+    expect(() =>
+      validateActionsArtifactProducerJob({
+        ...params,
+        allowActiveJob: true,
+        expected: { ...params.expected, consumerRunAttempt: 3 },
+      }),
+    ).toThrow("producer job");
+    workflowJobs.jobs[0]!.steps[0]!.conclusion = "failure";
+    expect(() => validateActionsArtifactProducerJob({ ...params, allowActiveJob: true })).toThrow(
+      "producer step",
+    );
+  });
+
   it("rejects ZIP traversal, additional files, and byte tampering", () => {
     const fixture = createFixture();
     const tarball = zipFile(TARBALL_NAME, fixture.tarball);
@@ -992,7 +1115,6 @@ describe("plugin publication artifact", () => {
   it("rejects changed ZIP payload bytes with matching header checksums", () => {
     const zip = createZip([{ bytes: Buffer.from("payload"), name: "payload.txt" }]);
     const dataOffset = 30 + Buffer.byteLength("payload.txt");
-    // Keep both header CRCs unchanged so corruption reaches the payload check.
     zip[dataOffset] = zip.readUInt8(dataOffset) ^ 0xff;
 
     expect(() => inspectTestZip(zip)).toThrow(/checksum mismatch for payload\.txt/u);

@@ -3,17 +3,21 @@ import {
   isSessionEntryDataSql,
   observeHostDataSql,
 } from "../../test/helpers/sqlite-statement-execution-counter.js";
-import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
+import {
+  replaceSessionEntry,
+  resolveSessionTranscriptDatabasePath,
+} from "../config/sessions/session-accessor.js";
 import { captureSessionEntrySourceAssertion } from "../config/sessions/session-entry-source-authority.js";
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { buildAgentRunTerminalOutcomeFromLifecycleEvent } from "./agent-run-terminal-outcome.js";
+import { rememberCliForkRequester, readLiveCliForkRequester } from "./cli-fork-requester.js";
 import {
   clearCliSessionInStore,
   buildCliSessionForkRunParams,
   persistCliSessionBindingResult,
   persistStoppedFirstCliSessionInStore,
-  restoreCliSessionForkInStore,
+  armCliSessionForkInStore,
 } from "./cli-session-store.js";
 import { getCliSessionBinding, resolveCliSessionReuse } from "./cli-session.js";
 import {
@@ -59,7 +63,7 @@ function createStoreFixture(storePath: string) {
       }),
     fork: (options: Partial<Parameters<typeof buildCliSessionForkRunParams>[0]> = {}) =>
       buildCliSessionForkRunParams({ ...forkParams, ...options }, () => {}),
-    clear: (options: Partial<Parameters<typeof clearCliSessionInStore>[0]> = {}) =>
+    clear: (options: Partial<Parameters<typeof clearCliSessionInStore>[0]>) =>
       clearCliSessionInStore({ ...target, ...options }),
   };
 }
@@ -255,7 +259,6 @@ it.for(["aborted-publish", "aborted-clear", "closed-clear"])(
         },
       },
     );
-    // The row is unchanged; revocation happens after async patch planning starts.
     if (operation.startsWith("closed")) {
       open = false;
     }
@@ -280,14 +283,45 @@ it.for(["aborted-publish", "aborted-clear", "closed-clear"])(
   },
 );
 
-it.for([
-  ["claim", true],
-  ["restore", true],
-  ["successor", true],
-  ["successor", false],
-] as const)(
-  "%s preserves checkpoint and account checks with forceReuse=%s",
-  async ([operation, forceReuse], { f }) => {
+it("leaves a crashed fork recoverable until its successor is durable", async ({ f }) => {
+  const source = { sessionId: "claude-source-session", forkNextResume: true as const };
+  const child = makeSessionEntry({
+    cliSessionBindings: { "claude-cli": source, "google-gemini-cli": source },
+  });
+  await f.seed(child);
+  const logical = { ...f.target, sessionId: child.sessionId };
+  const physical = { ...logical, storePath: resolveSessionTranscriptDatabasePath(logical) };
+  rememberCliForkRequester(
+    {
+      ...logical,
+      canonicalKey: logical.sessionKey,
+      readSource: { agentId: logical.agentId, path: physical.storePath },
+    },
+    child,
+    { userEntryId: "opener", run: { runId: "requester", instanceId: "requester-instance" } },
+  );
+  const other = f.fork({ provider: "google-gemini-cli" });
+  expect(readLiveCliForkRequester(physical, "google-gemini-cli", "opener")).toBeUndefined();
+  expect(await other.claimCliSessionFork()).toBe(true);
+  await other.persistCliSessionForkSuccessor("other-child-native");
+  expect(await f.fork().claimCliSessionFork()).toBe(true);
+  expect(readLiveCliForkRequester(physical, "claude-cli", "opener")?.runId).toBe("requester");
+
+  const restarted = createStoreFixture(f.target.storePath);
+  restarted.sessionStore[f.target.sessionKey] = f.read()!;
+  expect(getCliSessionBinding(restarted.sessionStore[f.target.sessionKey], "claude-cli")).toEqual(
+    source,
+  );
+  const next = restarted.fork();
+  expect(await next.claimCliSessionFork()).toBe(true);
+  await next.persistCliSessionForkSuccessor("child-native");
+  expect(readLiveCliForkRequester(physical, "claude-cli", "opener")).toBeUndefined();
+  expect(getCliSessionBinding(f.read(), "claude-cli")).toEqual({ sessionId: "child-native" });
+});
+
+it.for([true, false])(
+  "keeps checkpoint and account checks through fork handoff (forceReuse=%s)",
+  async (forceReuse, { f }) => {
     const { storePath, sessionKey } = f.target;
     const sourceBinding = {
       sessionId: "claude-source-session",
@@ -297,35 +331,20 @@ it.for([
       authEpoch: "epoch-1",
       authEpochVersion: 3,
     };
-    const source = makeSessionEntry({
-      cliSessionBindings: {
-        "claude-cli": {
-          ...sourceBinding,
-          ...(operation === "claim" ? { forkNextResume: true } : {}),
-        },
-      },
-    });
+    const source = makeSessionEntry({ cliSessionBindings: { "claude-cli": sourceBinding } });
     const sessionStore = await f.seed(source);
     await replaceSessionEntry({ storePath, sessionKey }, { ...source, label: "concurrent update" });
     const callbacks = f.fork();
-    if (operation === "claim") {
-      expect(await callbacks.claimCliSessionFork()).toBe(true);
-    } else if (operation === "restore") {
-      const restored = await restoreCliSessionForkInStore(f.forkParams);
-      expect(restored?.cliSessionBindings?.["claude-cli"]?.forkNextResume).toBe(true);
-    } else {
-      await callbacks.persistCliSessionForkSuccessor("claude-fork-session");
-    }
+    await armCliSessionForkInStore(f.forkParams);
+    expect(await callbacks.claimCliSessionFork()).toBe(true);
+    expect(await callbacks.claimCliSessionFork()).toBe(false);
+    await callbacks.persistCliSessionForkSuccessor("claude-fork-session");
     for (const value of [sessionStore[sessionKey], f.read()]) {
       expect(value?.cliSessionBindings?.["claude-cli"]).toEqual({
         ...sourceBinding,
-        sessionId: operation === "successor" ? "claude-fork-session" : "claude-source-session",
-        ...(operation === "restore" ? { forkNextResume: true } : {}),
+        sessionId: "claude-fork-session",
       });
       expect(value?.label).toBe("concurrent update");
-    }
-    if (operation === "claim") {
-      await expect(callbacks.claimCliSessionFork()).resolves.toBe(false);
     }
     if (!forceReuse) {
       expect(
@@ -347,7 +366,7 @@ it.for([
   ["consume", "lifecycle-replaced"],
   ["consume", "writer-replaced"],
   ["consume", "claim-released"],
-  ["restore", "claim-released"],
+  ["arm", "claim-released"],
   ["successor", "claim-released"],
 ] as const)(
   "rejects a stale %s after the durable row is %s",
@@ -356,7 +375,7 @@ it.for([
     const sourceBinding = {
       sessionId: "claude-source-session",
       forceReuse: true,
-      ...(operation === "consume" ? { forkNextResume: true as const } : {}),
+      ...(operation !== "arm" ? { forkNextResume: true as const } : {}),
     };
     const cached = makeSessionEntry({
       lifecycleRevision: "source-lifecycle",
@@ -380,20 +399,22 @@ it.for([
     const before = f.read();
 
     let open = true;
-    const callbacks = f.fork({
-      assertCommitAllowed: () => {
-        if (!open) {
-          throw new Error("claim released");
-        }
-      },
-    });
+    const assertCommitAllowed = () => {
+      if (!open) {
+        throw new Error("claim released");
+      }
+    };
+    const callbacks = f.fork({ assertCommitAllowed });
+    if (operation === "successor") {
+      expect(await callbacks.claimCliSessionFork()).toBe(true);
+    }
     const result =
       operation === "publish"
         ? f.publish(nativeResult("late-native-session"))
         : operation === "consume"
           ? callbacks.claimCliSessionFork()
-          : operation === "restore"
-            ? callbacks.restoreCliSessionFork()
+          : operation === "arm"
+            ? armCliSessionForkInStore({ ...f.forkParams, assertCommitAllowed })
             : callbacks.persistCliSessionForkSuccessor("claude-successor-session");
 
     if (durableState === "claim-released") {
@@ -451,56 +472,40 @@ it.for(["present", "missing-before-run", "missing-after-run", "missing-cache"] a
   },
 );
 
+const unbound = makeSessionEntry();
 it.for([
-  ["fills an empty binding", makeSessionEntry(), undefined, "stopped-first-session"],
+  ["empty binding", unbound, unbound, "stopped-first-session", false],
+  ["bound meanwhile", unbound, boundEntry("bound-meanwhile"), "bound-meanwhile", false],
+  ["reset session", unbound, makeSessionEntry({ sessionId: "reset" }), undefined, false],
   [
-    "keeps a binding bound meanwhile",
-    makeSessionEntry(),
-    boundEntry("bound-meanwhile"),
-    "bound-meanwhile",
-  ],
-  [
-    "skips a reset session",
-    makeSessionEntry(),
-    makeSessionEntry({ sessionId: "openclaw-session-after-reset" }),
+    "released writer",
+    makeSessionEntry({ activeWriterRunId: "old" }),
+    makeSessionEntry({ activeWriterRunId: "new" }),
     undefined,
+    false,
   ],
-  [
-    "skips a released writer",
-    makeSessionEntry({ activeWriterRunId: "stopped-run" }),
-    makeSessionEntry({ activeWriterRunId: "next-run" }),
-    undefined,
-  ],
+  ["closed turn", unbound, unbound, undefined, true],
 ] as const)(
   "persists a stopped first CLI session: %s",
-  async ([_case, working, durable, expected], { f }) => {
-    await f.seed({ ...working }, durable ? { ...durable } : { ...working });
-
-    await persistStoppedFirstCliSessionInStore({
+  async ([_case, working, durable, expected, closed], { f }) => {
+    await f.seed({ ...working }, { ...durable });
+    const rejection = new Error("settlement closed");
+    const persistence = persistStoppedFirstCliSessionInStore({
       ...f.target,
       binding: { sessionId: "stopped-first-session", authEpochVersion: 7 },
       expectedSession: { ...working },
-      assertSettlementCurrent: () => {},
+      assertSettlementCurrent: () => {
+        if (closed) {
+          throw rejection;
+        }
+      },
     });
-
-    expect(getCliSessionBinding(f.read(), "claude-cli")?.sessionId).toBe(expected);
+    if (closed) {
+      await expect(persistence).rejects.toBe(rejection);
+      expect(getCliSessionBinding(f.read(), "claude-cli")).toBeUndefined();
+    } else {
+      await persistence;
+      expect(getCliSessionBinding(f.read(), "claude-cli")?.sessionId).toBe(expected);
+    }
   },
 );
-
-it("refuses a stopped first CLI session after its turn owner closed", async ({ f }) => {
-  const working = makeSessionEntry();
-  await f.seed({ ...working });
-  const closed = new Error("settlement closed");
-
-  await expect(
-    persistStoppedFirstCliSessionInStore({
-      ...f.target,
-      binding: { sessionId: "stopped-first-session" },
-      expectedSession: working,
-      assertSettlementCurrent: () => {
-        throw closed;
-      },
-    }),
-  ).rejects.toBe(closed);
-  expect(getCliSessionBinding(f.read(), "claude-cli")).toBeUndefined();
-});

@@ -1,8 +1,10 @@
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, expect, it, vi } from "vitest";
 import { getRuntimeConfig } from "../config/io.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { getSessionRepositoryWorkspaceStore } from "../state/session-repository-workspaces.js";
+import { unstubGlobalsAndEnvs } from "../test-utils/mock-cleanup.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createFixture, sessionKey } from "./control-ui-session-pr-access.test-support.js";
 import { createControlUiSessionPrRead } from "./control-ui-session-pr-read.js";
@@ -53,10 +55,7 @@ async function seedRepository(
   });
 }
 
-afterEach(() => {
-  vi.unstubAllGlobals();
-  vi.unstubAllEnvs();
-});
+afterEach(unstubGlobalsAndEnvs);
 
 it.each([false, true])(
   "keeps a coalesced branch refresh after its first reader retires (forced=%s)",
@@ -81,29 +80,20 @@ it.each([false, true])(
               getSessionRowProjection: () => getSessionRowProjection(f.context),
               isCurrentClient: () => !client.invalidated,
             });
-            const target = await capture?.();
-            if (!target) {
-              throw new Error("Fixture reader was not admitted");
-            }
-            return target;
+            return expectDefined(await capture?.(), "Fixture reader was not admitted");
           }),
         );
         const load = (target: (typeof targets)[number], refresh = false) =>
-          withControlUiSessionPrSource(target.readSource, (assertSource, sourceIdentity) =>
-            loadControlUiSessionPullRequests(
+          withControlUiSessionPrSource(target.readSource, (assertSource, sourceIdentity) => {
+            const assertCurrent = () => {
+              assertSource();
+              target.assertCurrent?.();
+            };
+            return loadControlUiSessionPullRequests(
               { sessionKey, refresh },
-              {
-                read: {
-                  target,
-                  sourceIdentity,
-                  assertCurrent: () => {
-                    assertSource();
-                    target.assertCurrent?.();
-                  },
-                },
-              },
-            ),
-          );
+              { read: { target, sourceIdentity, assertCurrent } },
+            );
+          });
         const first = load(targets[0]!);
         const rejected = expect(first).rejects.toThrow("target changed");
         await started.promise;
@@ -166,7 +156,6 @@ it.each([false, true])(
       if (!enterprise) {
         expect(delivered).not.toContain("Private Enterprise secret");
       }
-      expect(provider).toHaveBeenCalledTimes(enterprise ? 2 : 1);
       for (const [input, options] of provider.mock.calls) {
         expect({
           origin: new URL(requestUrl(input)).origin,

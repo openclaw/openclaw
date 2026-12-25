@@ -1,6 +1,6 @@
-import { stripCompactionReplayCheckpointInPlace } from "@openclaw/ai/transports";
+import { readAssistantThinkingAppend } from "@openclaw/ai/internal/shared";
 import { createInlineCodeState } from "../../packages/markdown-core/src/code-spans.js";
-import type { AssistantMessage } from "../llm/types.js";
+import type { AssistantHistoryMessage, ThinkingContent } from "../llm/types.js";
 import { extractTextFromChatContent } from "../shared/chat-content.js";
 import {
   isAssistantTextContentBlockType,
@@ -15,6 +15,7 @@ import {
   createTextProjection,
   trimTextFilter,
   trimTextPreservingCode,
+  type TextFilter,
 } from "../shared/text/text-projection.js";
 import {
   sanitizeUserFacingText,
@@ -25,7 +26,7 @@ import type { AgentMessage } from "./runtime/index.js";
 
 export { stripDowngradedToolCallText } from "../shared/text/downgraded-tool-call-text.js";
 
-export function isAssistantMessage(msg: AgentMessage | undefined): msg is AssistantMessage {
+export function isAssistantMessage(msg: AgentMessage | undefined): msg is AssistantHistoryMessage {
   return msg?.role === "assistant";
 }
 
@@ -56,14 +57,60 @@ export function sanitizeAssistantVisibleStreamText(
   });
 }
 
-export function createAssistantVisibleStreamText(phase?: AssistantPhase) {
+export function createAssistantVisibleStreamText(
+  phase?: AssistantPhase,
+  options?: { preserveTrailingWhitespace?: boolean },
+) {
   return createTextProjection([
     ...assistantVisibleTextFilters(
       phase === "final_answer" ? "final-answer-delivery" : "delivery",
       true,
+      options,
     ),
     ...userFacingTextFilters(false, true),
+    trimTextFilter(options?.preserveTrailingWhitespace ? "start" : "both", {
+      preserveCodeIndentation: true,
+    }),
+  ]);
+}
+
+export function createAssistantCommentaryProjection(
+  earlierParts: readonly string[] = [],
+  breaks: readonly number[] = [],
+) {
+  const join = (parts: readonly string[]) =>
+    parts
+      .map((part) => trimTextPreservingCode(part))
+      .filter(Boolean)
+      .join("\n");
+  const prepend = (prefix: string): TextFilter[] =>
+    prefix
+      ? [
+          {
+            transform: (tail) => (tail ? `${prefix}\n${tail}` : prefix),
+            create() {
+              let hadTail = false;
+              return ({ text, delta }) => {
+                const append = !hadTail && text && delta !== null ? `\n${delta}` : delta;
+                hadTail = Boolean(text);
+                return { text: text ? `${prefix}\n${text}` : prefix, delta: append };
+              };
+            },
+          },
+        ]
+      : [];
+  let start = 0;
+  const visiblePrefix: string[] = [];
+  for (const end of breaks) {
+    visiblePrefix.push(sanitizeAssistantText(join(earlierParts.slice(start, end)), "commentary"));
+    start = end;
+  }
+  return createTextProjection([
     trimTextFilter("both", { preserveCodeIndentation: true }),
+    ...prepend(join(earlierParts.slice(start))),
+    ...assistantVisibleTextFilters("delivery"),
+    ...prepend(visiblePrefix.filter(Boolean).join("\n")),
+    ...userFacingTextFilters(),
   ]);
 }
 
@@ -73,12 +120,17 @@ function finalizeAssistantExtraction(errorContext: boolean, extracted: string): 
     : sanitizeUserFacingText(extracted);
 }
 
+export type AssistantTextSource = {
+  content?: unknown;
+  stopReason?: unknown;
+  phase?: unknown;
+};
+
 function prepareEmbeddedAssistantTextForPhase(
-  msg: AssistantMessage,
+  msg: AssistantTextSource,
   requestedPhase: AssistantPhase,
   prepareText?: Parameters<typeof prepareAssistantVisibleText>[1],
 ): () => string {
-  // Replacement callbacks own their text; source snapshots project inside their callback.
   const nativeToolMarkerBlocks =
     requestedPhase === "final_answer" && !prepareText
       ? findNativeToolMarkerTextBlocks(msg)
@@ -90,7 +142,7 @@ function prepareEmbeddedAssistantTextForPhase(
       return selectedPhase === "final_answer" && !extracted.trim() ? "" : extracted;
     };
   };
-  const messagePhase = normalizeAssistantPhase((msg as { phase?: unknown }).phase);
+  const messagePhase = normalizeAssistantPhase(msg.phase);
   if (typeof msg.content === "string") {
     const selectedPhase =
       requestedPhase === "final_answer" && messagePhase !== "final_answer"
@@ -123,7 +175,6 @@ function prepareEmbeddedAssistantTextForPhase(
       break;
     }
   }
-  // An empty final text block still owns the answer; only absence allows unphased fallback.
   const selectedPhase =
     requestedPhase === "final_answer" &&
     !hasFinalAnswerText &&
@@ -155,7 +206,6 @@ function prepareEmbeddedAssistantTextForPhase(
       part.text = prepareText(part.text, index === parts.length - 1, part.phase, part.contentIndex);
     }
   }
-  // Adjacent blocks in the same phase share markup state; a phase boundary stays explicit.
   const groupedParts: { text: string; phase?: AssistantPhase; contentIndex: number }[] = [];
   for (const part of parts) {
     const text = trimTextPreservingCode(part.text);
@@ -184,9 +234,8 @@ function prepareEmbeddedAssistantTextForPhase(
   );
 }
 
-/** Prepare selected source parts now; render their visible text only when requested. */
 export function prepareAssistantVisibleText(
-  msg: AssistantMessage,
+  msg: AssistantTextSource,
   prepareText?: (
     text: string,
     final: boolean,
@@ -197,37 +246,31 @@ export function prepareAssistantVisibleText(
   return prepareEmbeddedAssistantTextForPhase(msg, "final_answer", prepareText);
 }
 
-/** Extract text intended for users, preferring explicit final-answer phase blocks. */
 export function extractAssistantVisibleText(
-  msg: AssistantMessage,
+  msg: AssistantTextSource,
   prepareText?: Parameters<typeof prepareAssistantVisibleText>[1],
 ): string {
   return prepareAssistantVisibleText(msg, prepareText)();
 }
 
 export function extractAssistantCommentaryText(
-  msg: AssistantMessage,
+  msg: AssistantTextSource,
   prepareText?: Parameters<typeof prepareAssistantVisibleText>[1],
 ): string {
   return prepareEmbeddedAssistantTextForPhase(msg, "commentary", prepareText)();
 }
 
-export function extractEmbeddedAssistantText(msg: AssistantMessage): string {
+export function extractEmbeddedAssistantText(msg: AssistantHistoryMessage): string {
   const extracted =
     extractTextFromChatContent(msg.content, {
       sanitizeText: (text) => sanitizeAssistantText(text),
       joinWith: "\n",
       normalizeText: (text) => text.trimEnd(),
     }) ?? "";
-  // Only apply keyword-based error rewrites when the assistant message is actually an error.
-  // Otherwise normal prose that *mentions* errors (e.g. "context overflow") can get clobbered.
-  // Gate on stopReason only — a non-error response with an errorMessage set (e.g. from a
-  // background tool failure) should not have its content rewritten (#13935).
   return finalizeAssistantExtraction(msg.stopReason === "error", extracted);
 }
 
-/** Extract native thinking block text; signature-only blocks (no summary) surface nothing. */
-export function extractAssistantThinking(msg: AssistantMessage): string {
+export function extractAssistantThinking(msg: AssistantHistoryMessage): string {
   if (!Array.isArray(msg.content)) {
     return "";
   }
@@ -240,7 +283,6 @@ export function extractAssistantThinking(msg: AssistantMessage): string {
     const rawThinking = Reflect.get(block, "thinking");
     if (type === "thinking" && typeof rawThinking === "string") {
       const thinking = rawThinking.trim();
-      // Empty signed summaries produce no bubble; the original block still owns API replay.
       if (thinking) {
         blocks.push(thinking);
       }
@@ -249,14 +291,86 @@ export function extractAssistantThinking(msg: AssistantMessage): string {
   return blocks.join("\n");
 }
 
+export function createAssistantThinkingStream() {
+  let reasoningProjection = createTextProjection([trimTextFilter("both")]);
+  let reasoningRaw: string | undefined;
+  const reasoningPrefixBlocks: string[] = [];
+  let reasoningPrefix = "";
+  let reasoningText = "";
+  return {
+    get text() {
+      return reasoningText;
+    },
+    update(input: string | AssistantHistoryMessage["content"], fallback?: string) {
+      let tail: ThinkingContent | undefined;
+      let prefixLength = 0;
+      let prefixUnchanged = typeof input !== "string" && reasoningRaw !== undefined;
+      if (Array.isArray(input)) {
+        for (const block of input) {
+          if (block?.type !== "thinking" || typeof block.thinking !== "string") {
+            continue;
+          }
+          if (tail) {
+            if (reasoningPrefixBlocks[prefixLength] !== tail.thinking) {
+              prefixUnchanged = false;
+              reasoningPrefixBlocks[prefixLength] = tail.thinking;
+            }
+            prefixLength++;
+          }
+          tail = block;
+        }
+      }
+      if (!prefixUnchanged || reasoningPrefixBlocks.length !== prefixLength) {
+        prefixUnchanged = false;
+        reasoningPrefixBlocks.length = prefixLength;
+        reasoningPrefix =
+          prefixLength === 0
+            ? ""
+            : reasoningPrefixBlocks
+                .map((raw) => raw.trim())
+                .filter(Boolean)
+                .join("\n");
+      }
+      const text = typeof input === "string" ? input : (tail?.thinking ?? "");
+      const append =
+        tail && reasoningRaw !== undefined
+          ? readAssistantThinkingAppend(tail, reasoningRaw)
+          : undefined;
+      const previousTail = reasoningProjection.text;
+      const projected =
+        text === reasoningRaw
+          ? { text: previousTail, delta: "" }
+          : append !== undefined
+            ? reasoningProjection.append(append)
+            : reasoningProjection.replace(text);
+      reasoningRaw = typeof input === "string" ? undefined : text;
+      let delta = prefixUnchanged ? projected.delta : null;
+      if (delta !== null && !previousTail && projected.text && reasoningPrefix) {
+        delta = "\n" + delta;
+      }
+      reasoningText = !reasoningPrefix
+        ? projected.text
+        : delta !== null
+          ? reasoningText + delta
+          : reasoningPrefix + (projected.text ? "\n" : "") + projected.text;
+      if (!reasoningText && fallback?.trim()) {
+        reasoningText = fallback.trim();
+        delta = null;
+        reasoningRaw = undefined;
+        reasoningProjection = createTextProjection([trimTextFilter("both")]);
+      }
+      projected.text = reasoningText;
+      projected.delta = delta;
+      return projected;
+    },
+  };
+}
+
 export function formatReasoningMessage(text: string): string {
   const trimmed = text.trim();
   if (!trimmed) {
     return "";
   }
-  // Keep a plain prefix so existing parsing/detection keeps working.
-  // Note: Underscore markdown cannot span multiple lines on Telegram, so we wrap
-  // each non-empty line separately.
   const italicLines = trimmed
     .split("\n")
     .map((line) => (line ? `_${line}_` : line))
@@ -307,9 +421,6 @@ export function createThinkingTagStreamState(): ThinkingTagStreamState {
 
 function splitThinkingTaggedText(text: string): ThinkTaggedSplitBlock[] | null {
   const trimmedStart = text.trimStart();
-  // Avoid false positives: only treat it as structured thinking when it begins
-  // with a think tag (common for local/OpenAI-compat providers that emulate
-  // reasoning blocks via tags).
   if (
     !trimmedStart.startsWith("<") ||
     !THINKING_TAG_OPEN_RE.test(trimmedStart) ||
@@ -330,10 +441,9 @@ function splitThinkingTaggedText(text: string): ThinkTaggedSplitBlock[] | null {
   };
 
   for (const match of text.matchAll(THINKING_TAG_SCAN_RE)) {
-    const index = match.index ?? 0;
+    const index = match.index;
     const isClose = match[1]?.includes("/") ?? false;
 
-    // Ignore nested opens and unmatched closes.
     if (isClose !== inThinking) {
       continue;
     }
@@ -350,7 +460,7 @@ function splitThinkingTaggedText(text: string): ThinkTaggedSplitBlock[] | null {
   return blocks.some((block) => block.type === "thinking") ? blocks : null;
 }
 
-export function promoteThinkingTagsToBlocks(message: AssistantMessage): void {
+export function promoteThinkingTagsToBlocks(message: AssistantHistoryMessage): void {
   if (
     !Array.isArray(message.content) ||
     message.content.some((block) => block && typeof block === "object" && block.type === "thinking")
@@ -358,7 +468,7 @@ export function promoteThinkingTagsToBlocks(message: AssistantMessage): void {
     return;
   }
 
-  const next: AssistantMessage["content"] = [];
+  const next: AssistantHistoryMessage["content"] = [];
   let changed = false;
 
   for (const block of message.content) {
@@ -388,7 +498,6 @@ export function promoteThinkingTagsToBlocks(message: AssistantMessage): void {
     return;
   }
   message.content = next;
-  stripCompactionReplayCheckpointInPlace(message);
 }
 
 export function extractThinkingFromTaggedText(text: string): string {
@@ -399,7 +508,7 @@ export function extractThinkingFromTaggedText(text: string): string {
   let lastIndex = 0;
   let inThinking = false;
   for (const match of text.matchAll(THINKING_TAG_SCAN_RE)) {
-    const idx = match.index ?? 0;
+    const idx = match.index;
     if (inThinking) {
       result += text.slice(lastIndex, idx);
     }
@@ -415,8 +524,6 @@ export function extractThinkingFromTaggedStream(
   state: ThinkingTagStreamState,
   delta: string,
 ): string {
-  // Indexing the growing rope flattens the entire reply on each token. Scan the
-  // appended chunk directly; a checkpoint reset still needs its unscanned prefix.
   const unscanned =
     text.length - state.scannedOffset === delta.length ? delta : text.slice(state.scannedOffset);
   for (let offset = 0; offset < unscanned.length; offset += 1) {

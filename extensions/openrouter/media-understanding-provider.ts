@@ -80,7 +80,9 @@ export const openrouterMediaUnderstandingProvider: MediaUnderstandingProvider = 
         capability: "audio",
         transport: "media-understanding",
       });
-    const temperature = asFiniteNumber(params.query?.temperature);
+    const { temperature: rawTemperature, ...upstreamOptions } = params.query ?? {};
+    const temperature = asFiniteNumber(rawTemperature);
+    const upstreamSlug = model.includes("/") ? model.slice(0, model.indexOf("/")) : undefined;
 
     const payload = await postJsonResponse({
       url: `${baseUrl}/audio/transcriptions`,
@@ -93,6 +95,9 @@ export const openrouterMediaUnderstandingProvider: MediaUnderstandingProvider = 
         },
         ...(params.language?.trim() ? { language: params.language.trim() } : {}),
         ...(temperature !== undefined ? { temperature } : {}),
+        ...(upstreamSlug && Object.keys(upstreamOptions).length > 0
+          ? { provider: { options: { [upstreamSlug]: upstreamOptions } } }
+          : {}),
       },
       timeoutMs: params.timeoutMs,
       ...(params.signal ? { signal: params.signal } : {}),

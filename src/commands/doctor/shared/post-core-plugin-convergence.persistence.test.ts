@@ -21,6 +21,7 @@ import {
 } from "../../../plugins/test-helpers/installed-plugin-index.js";
 import { writeManagedNpmPlugin } from "../../../plugins/test-helpers/managed-npm-plugin.js";
 import { runPluginUpdateAttempt } from "../../../plugins/update-attempt.js";
+import { runPluginUpdateWithClawHubLease } from "../../../plugins/update-template-lifecycle.js";
 import * as pluginUpdates from "../../../plugins/update.js";
 import {
   withOpenClawTestState,
@@ -41,7 +42,7 @@ type Layout = "managed" | "registered";
 
 function createPeerPlugin(
   state: OpenClawTestState,
-  layout: Layout = "managed",
+  layout: Layout,
   contents: "missing-modules" | "stale-link" | "package-copy" = "stale-link",
 ) {
   const packageDir =
@@ -99,9 +100,9 @@ it.for(["managed", "registered"] as const)(
         rowAtRevocation = readRow({ env: state.env });
         controller.abort(refusal);
       };
-      const unlink = fs.unlinkSync.bind(fs);
-      const unlinkSpy = vi.spyOn(fs, "unlinkSync").mockImplementation((file) => {
-        unlink(file);
+      const unlink = fs.promises.unlink.bind(fs.promises);
+      const unlinkSpy = vi.spyOn(fs.promises, "unlink").mockImplementation(async (file) => {
+        await unlink(file);
         if (layout === "managed" && file === linkPath) {
           revoke();
         }
@@ -114,7 +115,7 @@ it.for(["managed", "registered"] as const)(
         }
         return result;
       });
-      const symlinkSpy = vi.spyOn(fs, "symlinkSync");
+      const symlinkSpy = vi.spyOn(fs.promises, "symlink");
       syncBuiltinESMExports();
       const params = {
         ...peer.params,
@@ -219,7 +220,6 @@ it("keeps restored indexed packages usable under a fresh owner after marker comp
   expect(markerPaths.map((marker) => fs.existsSync(marker))).toEqual([false, true]);
   expect(fs.readFileSync(state.configPath, "utf8")).toBe(configBefore);
 
-  // Continuation needs fresh ownership and metadata, not saved compensation snapshots.
   await withPluginLifecycleLease({ env: state.env }, async (lease) => {
     const freshRecords = await loadInstalledPluginIndexInstallRecords({ env: state.env });
     expect(freshRecords).toEqual(records);
@@ -236,6 +236,7 @@ it("keeps restored indexed packages usable under a fresh owner after marker comp
   await cleanupGatewayRetiredPluginArtifacts({
     log,
     startupInstallPaths: [],
+    startupConfig: cfg,
     signal: new AbortController().signal,
     assertCurrent: () => {},
   });
@@ -283,21 +284,25 @@ it("retains an initiating-owner read failure across install error normalization"
   const refusal = new Error("initiating-owner store read failed");
   let checks = 0;
   vi.spyOn(pluginUpdates, "updateNpmInstalledPlugins").mockImplementationOnce(async (params) => {
-    // The real attempt owner catches installer exceptions. No package child is launched here.
     vi.spyOn(pluginInstaller, "installPluginFromNpmSpec").mockImplementationOnce(async () => {
       await Promise.resolve();
       await params.beforePersistentEffect?.();
       return { ok: false, error: "fixture installer did not publish" };
     });
-    const attempt = await runPluginUpdateAttempt({
+    const attempt = await runPluginUpdateWithClawHubLease({
       pluginId: "peerplugin",
-      record,
-      config: params.config,
       dryRun: false,
-      effectiveSpec: record.spec,
-      trustedSourceLinkedOfficialInstall: false,
-      logger: {},
-      onNpmInstall: () => {},
+      run: () =>
+        runPluginUpdateAttempt({
+          pluginId: "peerplugin",
+          record,
+          config: params.config,
+          dryRun: false,
+          effectiveSpec: record.spec,
+          trustedSourceLinkedOfficialInstall: false,
+          logger: {},
+          onNpmInstall: () => {},
+        }),
     });
     if (attempt.kind !== "exception") {
       throw new Error("fixture expected normalized refusal");
@@ -339,8 +344,8 @@ it.for(["missing-modules", "stale-link", "package-copy"] as const)(
       observe("mkdir", args[0]);
       return mkdir(...args);
     });
-    const unlink = fs.unlinkSync.bind(fs);
-    vi.spyOn(fs, "unlinkSync").mockImplementation((...args) => {
+    const unlink = fs.promises.unlink.bind(fs.promises);
+    vi.spyOn(fs.promises, "unlink").mockImplementation((...args) => {
       observe("unlink", args[0]);
       return unlink(...args);
     });
@@ -349,8 +354,8 @@ it.for(["missing-modules", "stale-link", "package-copy"] as const)(
       observe("rm", args[0]);
       return rm(...args);
     });
-    const symlink = fs.symlinkSync.bind(fs);
-    vi.spyOn(fs, "symlinkSync").mockImplementation((...args) => {
+    const symlink = fs.promises.symlink.bind(fs.promises);
+    vi.spyOn(fs.promises, "symlink").mockImplementation((...args) => {
       observe("symlink", args[1]);
       return symlink(...args);
     });
@@ -358,7 +363,6 @@ it.for(["missing-modules", "stale-link", "package-copy"] as const)(
     await runPostCorePluginConvergence({
       ...params,
       beforePersistentEffect: () => {
-        // Observe the submission turn; no lease, filesystem result or clock is mocked.
         inAdmissionTurn = true;
         queueMicrotask(() => {
           inAdmissionTurn = false;
@@ -375,3 +379,192 @@ it.for(["missing-modules", "stale-link", "package-copy"] as const)(
     expect(fs.realpathSync(linkPath)).not.toBe(fs.realpathSync(state.root));
   },
 );
+
+it("preserves settings without reporting plugin load failures when a configured path disappears", async ({
+  state,
+}) => {
+  const installPath = writeManagedNpmPlugin({
+    stateDir: state.stateDir,
+    packageName: "@acme/updated",
+    pluginId: "updated",
+    version: "2.0.0",
+  });
+  fs.writeFileSync(
+    path.join(installPath, "openclaw.plugin.json"),
+    JSON.stringify({
+      id: "updated",
+      doctorContract: { configRepair: true },
+      configSchema: { type: "object" },
+    }),
+  );
+  fs.writeFileSync(
+    path.join(installPath, "doctor-contract-api.mjs"),
+    `export function normalizeCompatibilityConfig() { throw new Error("must not run with incomplete discovery"); }`,
+  );
+  const missing = state.path("unavailable");
+  const cfg = {
+    plugins: {
+      load: { paths: [missing] },
+      allow: ["updated", "unavailable"],
+      entries: {
+        updated: { enabled: true, config: { oldSetting: 1 } },
+        unavailable: { enabled: true, config: { retained: 7 } },
+      },
+    },
+  };
+  const record: PluginInstallRecord = {
+    source: "npm",
+    spec: "@acme/updated",
+    installPath,
+    version: "2.0.0",
+  };
+  await state.writeConfig(cfg);
+  await seedInstalledPluginIndex(
+    { updated: { ...record, version: "1.0.0" } },
+    { config: cfg, env: state.env },
+  );
+  const result = await runPostCorePluginConvergence({
+    cfg,
+    env: state.env,
+    baselineInstallRecords: { updated: record },
+    configPersistence: "caller",
+  });
+  expect(result.config).toEqual(cfg);
+  expect(result.configChanges).toEqual([]);
+  expect(result.warnings).toEqual([]);
+  expect(result.notices).toContainEqual(
+    expect.objectContaining({
+      reason: "configured-plugin-path-unavailable",
+      message: expect.stringContaining(missing),
+    }),
+  );
+  expect(result.errored).toBe(false);
+});
+
+it.for([
+  ["all succeed", undefined],
+  ["one throws", "throws"],
+  ["one cannot load", "cannot-load"],
+] as const)("applies the settings migrations of updated plugins when %s", async ([, failure]) => {
+  await withOpenClawTestState(
+    {
+      label: "convergence-settings-migration",
+      env: {
+        PROBE_TOKEN: "resolved-token",
+        PROBE_PATH: "/resolved-path",
+        OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
+      },
+    },
+    async (state) => {
+      const installPlugin = (
+        pluginId: string,
+        normalizer: string,
+      ): PluginInstallRecord & { installPath: string } => {
+        const packageName = `@acme/${pluginId}`;
+        const installPath = writeManagedNpmPlugin({
+          stateDir: state.stateDir,
+          packageName,
+          pluginId,
+          version: "2.0.0",
+        });
+        fs.writeFileSync(
+          path.join(installPath, "doctor-contract-api.mjs"),
+          `export function normalizeCompatibilityConfig({ cfg }) { ${normalizer} }`,
+        );
+        return { source: "npm", spec: packageName, installPath, version: "2.0.0" };
+      };
+      const moveToken = (pluginId: string) => `
+        const config = structuredClone(cfg);
+        const settings = config.plugins.entries["${pluginId}"].config;
+        if (settings.oldToken === undefined) return { config, changes: [] };
+        settings.token = settings.oldToken;
+        if (!settings.path.startsWith("/")) settings.path = "/" + settings.path;
+        delete settings.oldToken;
+        return { config, changes: ["Moved the token."] };`;
+      const records = {
+        broken: installPlugin(
+          "broken",
+          failure === "throws"
+            ? 'throw new Error("fixture migration refused");'
+            : moveToken("broken"),
+        ),
+        current: installPlugin("current", moveToken("current")),
+        renamed: installPlugin("renamed", moveToken("renamed")),
+        updated: installPlugin("updated", moveToken("updated")),
+      };
+      if (failure === "cannot-load") {
+        fs.writeFileSync(
+          path.join(records.broken.installPath, "openclaw.plugin.json"),
+          JSON.stringify({
+            id: "broken",
+            doctorContract: { configRepair: true },
+            configSchema: { type: "object" },
+          }),
+        );
+        fs.writeFileSync(
+          path.join(records.broken.installPath, "doctor-contract-api.mjs"),
+          'throw new Error("fixture module refused");',
+        );
+      }
+      const config = (oldToken: string, webPath: string) => ({
+        plugins: {
+          allow: Object.keys(records),
+          entries: Object.fromEntries(
+            Object.keys(records).map((id) => [
+              id,
+              { enabled: true, config: { oldToken, path: webPath } },
+            ]),
+          ),
+        },
+      });
+      const cfg = config("resolved-token", "/resolved-path");
+      await state.writeConfig(config("${PROBE_TOKEN}", "${PROBE_PATH}"));
+      await seedInstalledPluginIndex(
+        {
+          broken: { ...records.broken, version: "1.0.0" },
+          // Same artifact with an older install timestamp is not an update.
+          current: { ...records.current, installedAt: "2026-01-01T00:00:00.000Z" },
+          renamed: { ...records.renamed, version: "1.0.0" },
+          updated: { ...records.updated, version: "1.0.0" },
+        },
+        { config: cfg, env: state.env },
+      );
+
+      const result = await runPostCorePluginConvergence({
+        cfg,
+        env: state.env,
+        baselineInstallRecords: records,
+        configPersistence: "caller",
+      });
+
+      // The first plugin's failed migration keeps its settings; the others still migrate.
+      const migrated = { token: "${PROBE_TOKEN}", path: "${PROBE_PATH}" };
+      const kept = { oldToken: "${PROBE_TOKEN}", path: "${PROBE_PATH}" };
+      expect(result.config.plugins?.entries).toEqual({
+        broken: { enabled: true, config: failure ? kept : migrated },
+        current: { enabled: true, config: kept },
+        renamed: { enabled: true, config: migrated },
+        updated: { enabled: true, config: migrated },
+      });
+      expect(result.configChanges).toEqual([
+        "Updated plugin settings for the new plugin versions.",
+      ]);
+      expect(result.warnings).toEqual(
+        failure
+          ? [
+              expect.objectContaining({
+                kind: "load",
+                pluginId: "broken",
+                message: expect.stringMatching(
+                  failure === "throws"
+                    ? /Plugin "broken" config repair failed: fixture migration refused.*openclaw doctor --fix/
+                    : /Plugin "broken" config repair could not be loaded.*openclaw doctor --fix/,
+                ),
+              }),
+            ]
+          : [],
+      );
+      expect(result.errored).toBe(false);
+    },
+  );
+});

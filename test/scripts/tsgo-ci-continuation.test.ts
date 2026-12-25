@@ -21,7 +21,7 @@ function readJsonLines<T>(file: string): T[] {
     .map((line) => JSON.parse(line));
 }
 
-function fixture() {
+function fixture(termination?: { config: string; signal: NodeJS.Signals }) {
   const root = fs.realpathSync(lifetime.createTempDir("tsgo-ci-continuation-"));
   const { file, write, json } = fixtureFiles(root);
   json("package.json", { type: "module" });
@@ -36,6 +36,7 @@ function fixture() {
 import fs from "node:fs";
 const config = process.argv[process.argv.indexOf("-p") + 1];
 fs.appendFileSync(${JSON.stringify(events)}, JSON.stringify(config) + "\\n");
+${termination ? `if (config === ${JSON.stringify(termination.config)}) process.kill(process.pid, ${JSON.stringify(termination.signal)});` : ""}
 console.log("src/fixture.ts(1,1): error TS2322: Type 'string' is not assignable to type 'number'.");
 process.exitCode = 2;
 `,
@@ -46,6 +47,7 @@ process.exitCode = 2;
   }
   overrideNativeFixtureExecutable(root, compiler);
   return {
+    file,
     override(source: string, replacement: string) {
       const target = write("override.mjs", replacement);
       return preparedScriptWrapperEnv([], ciEnv(), [
@@ -58,7 +60,7 @@ process.exitCode = 2;
           [path.join(root, "scripts/run-tsgo-core-test-shards.mts"), ...args],
           env,
           undefined,
-          { cwd: root, signal, requireProcessTreeExit: true },
+          { cwd: root, signal, requireProcessTreeExit: process.platform !== "win32" },
         ),
       ),
     events: () => readJsonLines<string>(events),
@@ -90,15 +92,110 @@ it.for([
   expect(result.stdout).not.toContain("[ci-static:tsgo:completion]");
 });
 
+it.runIf(process.platform !== "win32").for([
+  { signal: "SIGTERM" as const, code: 143 },
+  { signal: "SIGKILL" as const, code: 137 },
+])("preserves $signal after an earlier diagnostic failure", async (termination, { signal }) => {
+  const f = fixture({ config: TSGO_ROOT_TEST_SHARDS[1].config, signal: termination.signal });
+  const result = await f.run(["--ci-graphs-json", '["test-root"]'], signal, ciEnv());
+  expect(result, result.stderr).toMatchObject({ error: undefined, status: termination.code });
+  expect(f.events()).toEqual(TSGO_ROOT_TEST_SHARDS.slice(0, 2).map((shard) => shard.config));
+  expect(result.stdout).not.toContain("[ci-static:tsgo:completion]");
+  expect(fs.readdirSync(f.file(".artifacts/dist-artifacts.lock"))).toEqual([]);
+});
+
+const boundaryFailure = {
+  module: "scripts/check-tsgo-core-boundary.mts",
+  source: `export class CoreTsgoBoundaryInterruptedError extends Error {}
+export async function checkCoreTsgoGraphBoundary() { throw new Error("fixture boundary failure"); }
+`,
+  args: ["--changed-paths-json", '["src/fixture.test.ts"]', "--stripe", "1/5"],
+  error: "fixture boundary failure",
+};
+
+it.for([
+  { first: "diagnostic", last: "cleanup", status: 1 },
+  { first: "interrupt", last: "cleanup", status: 1 },
+  { first: "diagnostic", last: "interrupt", status: 143 },
+])(
+  "preserves $last after a prior $first query failure",
+  async ({ first, last, status }, { signal }) => {
+    const f = fixture();
+    for (const source of [
+      "scripts/check-tsgo-core-boundary.mts",
+      "src/utils/run-with-concurrency.ts",
+    ]) {
+      const target = f.file(source);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.copyFileSync(source, target);
+    }
+    fs.symlinkSync(
+      path.resolve("node_modules/p-map"),
+      f.file("node_modules/p-map"),
+      process.platform === "win32" ? "junction" : "dir",
+    );
+    const env = f.override(
+      "scripts/lib/managed-child-process.mts",
+      `export * from ${JSON.stringify(new URL("../../scripts/lib/managed-child-process.mts", import.meta.url).href)};
+import { EventEmitter } from "node:events";
+import fs from "node:fs";
+let queries = 0;
+export async function runManagedCommand(command) {
+  if (command.args.includes("--showConfig")) {
+    const stdout = new EventEmitter();
+    command.onReady({ stdout, stderr: new EventEmitter() });
+    stdout.emit("data", Buffer.from(JSON.stringify({
+      files: [], compilerOptions: { tsBuildInfoFile: command.args[1] + ".tsbuildinfo" },
+    })));
+    return 0;
+  }
+  if (command.args.includes("--listFilesOnly")) {
+    if (queries++ === 0) {
+      ${first === "interrupt" ? 'command.onSignal("SIGTERM");' : ""}
+      return ${first === "interrupt" ? 143 : 2};
+    }
+    // The first query's pure Promise chain settles before the next event-loop turn.
+    await new Promise(setImmediate);
+    ${
+      last === "interrupt"
+        ? 'command.onSignal("SIGTERM"); return 143;'
+        : `throw Object.assign(new Error("fixture compiler tree not joined"), {
+      code: "EPROCESSGROUP_CLEANUP_FAILED", processTreeState: "indeterminate",
+    });`
+    }
+  }
+  fs.writeFileSync("unexpected-type-build", "started");
+  return 2;
+}
+`,
+    );
+    const result = await f.run(boundaryFailure.args, signal, env);
+    expect(result.status).toBe(status);
+    if (last === "cleanup") {
+      expect(result.stderr).toContain("EPROCESSGROUP_CLEANUP_FAILED");
+      expect(result.stderr).toContain("fixture compiler tree not joined");
+    } else {
+      expect(result.stderr).toContain("interrupted by SIGTERM");
+    }
+    expect(fs.existsSync(f.file("unexpected-type-build"))).toBe(false);
+  },
+);
+
 it.for([
   {
     name: "runs changed-path types after boundary validation fails",
-    module: "scripts/check-tsgo-core-boundary.mts",
-    source: `export class CoreTsgoBoundaryInterruptedError extends Error {}
-export async function checkCoreTsgoGraphBoundary() { throw new Error("fixture boundary failure"); }
-`,
-    args: ["--changed-paths-json", '["src/fixture.test.ts"]', "--stripe", "1/5"],
-    error: "fixture boundary failure",
+    ...boundaryFailure,
+    status: 1,
+    termination: undefined,
+  },
+  {
+    name: "preserves compiler termination after boundary validation fails",
+    ...boundaryFailure,
+    status: 143,
+    termination: {
+      config: "test/tsconfig/tsconfig.core.test.agents-root.json",
+      signal: "SIGTERM" as const,
+    },
   },
   {
     name: "keeps the watchdog stop when CI drains ordinary failures",
@@ -112,14 +209,21 @@ export async function runManagedCommand(command) {
 `,
     args: ["--ci-graphs-json", '["test-root"]'],
     error: "killed the tsgo process tree",
+    status: 124,
+    termination: undefined,
   },
-])("$name", async ({ module, source, args, error }, { signal }) => {
-  const f = fixture();
+])("$name", async ({ module, source, args, error, status, termination }, { signal }) => {
+  const f = fixture(termination);
   const result = await f.run(args, signal, f.override(module, source));
-  expect(result).toMatchObject({ status: 1, stderr: expect.stringContaining(error) });
+  expect(result).toMatchObject({ status, stderr: expect.stringContaining(error) });
   if (module.endsWith("check-tsgo-core-boundary.mts")) {
-    expect(result.stdout).toContain("error TS2322");
-    expect(f.events().length).toBeGreaterThan(1);
+    if (termination) {
+      expect(f.events()).toEqual([termination.config]);
+      expect(result.stdout).not.toContain("[ci-static:tsgo:completion]");
+    } else {
+      expect(result.stdout).toContain("error TS2322");
+      expect(f.events().length).toBeGreaterThan(1);
+    }
   } else {
     const commands = f.commands("managed-calls.json");
     expect(commands).toHaveLength(1);

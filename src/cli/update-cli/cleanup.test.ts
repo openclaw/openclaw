@@ -9,6 +9,7 @@ import { readSourceConfigBestEffort } from "../../config/io.js";
 import { GatewayLockError } from "../../infra/gateway-lock.js";
 import { GatewayStateOwnerContentionError } from "../../infra/gateway-state-owner.js";
 import { defaultRuntime, ExitError } from "../../runtime.js";
+import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { updateCleanupCommand } from "./cleanup.js";
 
 vi.mock(import("../../commands/doctor-session-sqlite-recovery-inventory.js"), async (original) => ({
@@ -27,13 +28,11 @@ vi.mock(import("../../config/io.js"), async (original) => ({
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(readSourceConfigBestEffort).mockResolvedValue({});
+  vi.mocked(inspectSessionSqliteRecovery).mockResolvedValue(cleanupReport());
   vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
   vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 function cleanupReport(status: "preview" | "complete" = "preview") {
   return summarizeRecoveryCleanup(
@@ -43,9 +42,12 @@ function cleanupReport(status: "preview" | "complete" = "preview") {
   );
 }
 
+function expectJson(result: unknown) {
+  expect(defaultRuntime.writeJson).toHaveBeenCalledExactlyOnceWith(result, 2);
+}
+
 it("streams progress before one final JSON result", async () => {
   const report = cleanupReport("complete");
-  vi.mocked(inspectSessionSqliteRecovery).mockReturnValue({ ...report, status: "preview" });
   vi.mocked(retireSessionSqliteRecovery).mockImplementation(async ({ onProgress }) => {
     for (const phase of ["verifying", "claiming", "removing-capture"] as const) {
       onProgress?.({ phase, path: "/fixture/original", index: 1, total: 2, bytes: 42 });
@@ -62,28 +64,42 @@ it("streams progress before one final JSON result", async () => {
     "Retiring original 1/2: /fixture/original (42 bytes)\n",
     "Removing capture 1/2: /fixture/original (42 bytes)\n",
   ]);
-  expect(defaultRuntime.writeJson).toHaveBeenCalledExactlyOnceWith({ ...report, dryRun: false }, 2);
+  expectJson({ ...report, dryRun: false });
 });
+
+it.each([undefined, "default", "work"])(
+  "keeps refused cleanup recovery on profile %s",
+  async (profile) => {
+    vi.stubEnv("OPENCLAW_PROFILE", profile);
+    vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
+    const report = cleanupReport();
+    await expect(updateCleanupCommand({ json: true })).rejects.toEqual(new ExitError(1));
+    expectJson({ ...report, status: "refused", dryRun: false });
+    const command = profile
+      ? `openclaw --profile ${profile} update cleanup --dry-run`
+      : "openclaw update cleanup --dry-run";
+    expect(defaultRuntime.error).toHaveBeenCalledWith(
+      `Nothing removed. Review with \`${command}\`; use --yes to acknowledge permanent rollback loss.`,
+    );
+    expect(retireSessionSqliteRecovery).not.toHaveBeenCalled();
+  },
+);
 
 it.each(["refused", "blocked"] as const)("reports %s once", async (status) => {
   const report = cleanupReport();
-  vi.mocked(inspectSessionSqliteRecovery).mockReturnValue(report);
   vi.mocked(retireSessionSqliteRecovery).mockResolvedValue({ ...report, status: "blocked" });
 
   await expect(updateCleanupCommand({ json: true, yes: status === "blocked" })).rejects.toEqual(
     new ExitError(1),
   );
 
-  expect(defaultRuntime.writeJson).toHaveBeenCalledExactlyOnceWith(
-    { ...report, status, dryRun: false },
-    2,
-  );
+  expectJson({ ...report, status, dryRun: false });
   expect(retireSessionSqliteRecovery).toHaveBeenCalledTimes(status === "blocked" ? 1 : 0);
   expect(vi.mocked(defaultRuntime.error).mock.calls.flat().join("\n")).not.toContain("exit 1");
 });
 
 const stopFirst =
-  "Error: Stop the Gateway first (openclaw --profile work gateway stop), then retry.";
+  "Error: Stop the Gateway first (openclaw --profile work gateway stop --force), then retry.";
 it.each([
   [new Error("inventory unavailable"), "Error: inventory unavailable"],
   [new GatewayStateOwnerContentionError("/fixture/state/openclaw.sqlite"), stopFirst],
@@ -98,9 +114,25 @@ it.each([
   vi.mocked(readSourceConfigBestEffort).mockRejectedValueOnce(error);
   vi.stubEnv("OPENCLAW_PROFILE", "work");
   await expect(updateCleanupCommand({ json: true, yes: true })).rejects.toEqual(new ExitError(1));
+  expectJson({ ok: false, status: "blocked", error: { type: "cli_error", message } });
+  expect(retireSessionSqliteRecovery).not.toHaveBeenCalled();
+});
+
+it("keeps the inspected recovery report when retirement throws", async () => {
+  const report = cleanupReport();
+  vi.mocked(inspectSessionSqliteRecovery).mockResolvedValue(report);
+  vi.mocked(retireSessionSqliteRecovery).mockRejectedValueOnce(new Error("retirement unavailable"));
+
+  await expect(updateCleanupCommand({ json: true, yes: true })).rejects.toEqual(new ExitError(1));
+
   expect(defaultRuntime.writeJson).toHaveBeenCalledExactlyOnceWith(
-    { status: "blocked", error: message },
+    {
+      ...report,
+      ok: false,
+      status: "blocked",
+      error: { type: "cli_error", message: "Error: retirement unavailable" },
+    },
     2,
   );
-  expect(retireSessionSqliteRecovery).not.toHaveBeenCalled();
+  expect(defaultRuntime.error).not.toHaveBeenCalled();
 });

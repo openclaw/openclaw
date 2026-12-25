@@ -18,6 +18,7 @@ import {
 import { withOpenClawStateLease } from "../../state/openclaw-state-lease.js";
 import * as allocation from "./allocation.js";
 import { captureWorktreeMutationHeartbeat } from "./allocation.test-support.js";
+import * as capacityStore from "./capacity-store.js";
 import * as capacity from "./capacity.js";
 import {
   createWorktreeCapacityStatfs,
@@ -49,7 +50,6 @@ describe("ManagedWorktreeService capacity", () => {
     repo = await initializeRepository(root);
     stateDir = path.join(root, "state");
     env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
-    // Exercise full-checkout admission; clone allowances have their own suite.
     service = new ManagedWorktreeService({
       env,
       getConfig: () => ({ worktreeAcceleration: false }),
@@ -211,7 +211,7 @@ describe("ManagedWorktreeService capacity", () => {
       const stat = fsSync.statSync;
       vi.spyOn(fsSync, "statSync").mockImplementation((...args) => {
         const result = stat(...args);
-        if (result?.isDirectory()) {
+        if (result?.isDirectory() && typeof result.dev === "number") {
           result.dev = isData(args[0]) ? 2 : 1;
         }
         return result;
@@ -442,28 +442,108 @@ describe("ManagedWorktreeService capacity", () => {
     expect(await git(repo, "branch", "--list", "openclaw/unknown-space")).toBe("");
   });
 
-  it("serializes distinct repositories competing for disk headroom", async () => {
+  it("rejects insufficient headroom without waiting for a debt-free repository", async ({
+    signal,
+  }) => {
+    const otherRepo = await initializeRepository(path.join(root, "other"));
+    const planning = createDeferred();
+    const release = createDeferred();
+    const waiting = createDeferred<string>();
+    const estimate = capacity.estimateWorktreeGitBytes;
+    vi.spyOn(capacity, "estimateWorktreeGitBytes").mockImplementation(async (...args) => {
+      if (args[0] === repo) {
+        planning.resolve();
+        await withinTest(release.promise, signal);
+      }
+      return estimate(...args);
+    });
+    const wait = allocation.waitForWorktreeCapacity;
+    vi.spyOn(allocation, "waitForWorktreeCapacity").mockImplementation(async (...args) => {
+      waiting.resolve(args[0].reservationKey);
+      return wait(...args);
+    });
+    const first = service.create({ repoRoot: repo, name: "planning", baseRef: "HEAD", signal });
+    const controller = new AbortController();
+    let second: ReturnType<typeof service.create> | undefined;
+    try {
+      await withinTest(
+        awaitGateBeforeSettlement(
+          planning.promise,
+          first,
+          "First repository did not reach planning",
+        ),
+        signal,
+      );
+      availableBytes = 4 * GiB;
+      second = service.create({
+        repoRoot: otherRepo,
+        name: "no-headroom",
+        baseRef: "HEAD",
+        signal: controller.signal,
+      });
+      await expect(
+        withinTest(
+          Promise.race([
+            second,
+            waiting.promise.then((key) => {
+              throw new Error(`Blocked on debt-free reservation ${key}`);
+            }),
+          ]),
+          signal,
+        ),
+      ).rejects.toThrow(/Insufficient disk space/);
+      expect(await git(otherRepo, "branch", "--list", "openclaw/*")).toBe("");
+    } finally {
+      controller.abort();
+      availableBytes = 100 * GiB;
+      release.resolve();
+      await Promise.allSettled([first, second]);
+    }
+    expect(await first).toMatchObject({ name: "planning" });
+    expect(await readPendingWorktrees(env)).toEqual([]);
+  });
+
+  it("serializes distinct repositories competing for disk headroom", async ({ signal }) => {
     const otherRepo = await initializeRepository(path.join(root, "other"));
     const otherService = new ManagedWorktreeService({
       env,
       getConfig: () => ({ worktreeAcceleration: false }),
     });
+    availableBytes = 4 * GiB + 8 * 1024;
+    const release = createDeferred();
+    const waiting = createDeferred();
+    const wait = allocation.waitForWorktreeCapacity;
+    vi.spyOn(allocation, "waitForWorktreeCapacity").mockImplementation(async (...args) => {
+      waiting.resolve();
+      return wait(...args);
+    });
     const realRun = commandExec.runCommandWithTimeout;
     let pressureInjected = false;
     vi.spyOn(commandExec, "runCommandWithTimeout").mockImplementation(async (argv, options) => {
+      if (isWorktreeHydration(argv)) {
+        await withinTest(release.promise, signal);
+      }
       const result = await realRun(argv, options);
       if (isWorktreeHydration(argv) && result.code === 0) {
-        // The first checkout still passes its postchecks, but a second checkout
-        // cannot fit its estimate. Without the shared lease both materializations can start.
         availableBytes = 4 * GiB;
         pressureInjected = true;
       }
       return result;
     });
-    const outcomes = await Promise.allSettled([
+    const creating = Promise.allSettled([
       service.create({ repoRoot: repo, name: "last-one", baseRef: "HEAD" }),
       otherService.create({ repoRoot: otherRepo, name: "last-two", baseRef: "HEAD" }),
     ]);
+    try {
+      await withinTest(
+        awaitGateBeforeSettlement(waiting.promise, creating, "Contender did not wait for headroom"),
+        signal,
+      );
+    } finally {
+      release.resolve();
+      await creating;
+    }
+    const outcomes = await creating;
     expect(pressureInjected).toBe(true);
     expect(outcomes.filter((result) => result.status === "fulfilled")).toHaveLength(1);
     expect(outcomes.filter((result) => result.status === "rejected")).toEqual([
@@ -529,7 +609,6 @@ describe("ManagedWorktreeService capacity", () => {
           signal,
         );
         expect(settled).toBe(false);
-        // Advance only elapsed acquisition time; keep the real holder's expiry and timers live.
         elapsedMs = 6 * 60_000;
         await withinTest(
           awaitGateBeforeSettlement(
@@ -590,7 +669,8 @@ describe("ManagedWorktreeService capacity", () => {
 
     const replacement = await service.create(params);
     expect(replacement.id).not.toBe(original.id);
-    expect(replacement.name).toBe("missing-owned-2");
+    expect(replacement.name).toMatch(/^missing-owned-[0-9a-f]{6}$/);
+    expect(replacement.name).not.toBe(original.name);
     expect(await fs.readFile(path.join(replacement.path, "README.md"), "utf8")).toBe("base\n");
     expect(getRegistryWorktree(env, original.id)?.removedAt).toEqual(expect.any(Number));
     expect(
@@ -624,6 +704,101 @@ describe("ManagedWorktreeService capacity", () => {
     expect(await git(repo, "branch", "--list", "openclaw/setup-space")).toBe("");
   });
 
+  describe.skipIf(process.platform === "win32")("repository setup allowance", () => {
+    let script: string;
+    const setupDemands = () =>
+      vi
+        .mocked(capacityStore.reserveWorktreeCapacity)
+        .mock.calls.map(([input]) => input.request.demands.find((demand) => demand.bytes > 0))
+        .filter((demand) => demand !== undefined);
+
+    beforeEach(async () => {
+      script = path.join(repo, ".openclaw", "worktree-setup.sh");
+      await fs.mkdir(path.dirname(script));
+      await fs.writeFile(
+        script,
+        '#!/bin/sh\n[ -f "$OPENCLAW_SOURCE_TREE_PATH/fail-setup" ] && exit 3\nprintf ran > setup-ran\n',
+        { mode: 0o755 },
+      );
+      vi.spyOn(capacityStore, "reserveWorktreeCapacity");
+    });
+
+    const pressureAfterCheckout = (bytes: number) => {
+      const realRun = commandExec.runCommandWithTimeout;
+      return vi
+        .spyOn(commandExec, "runCommandWithTimeout")
+        .mockImplementation(async (argv, options) => {
+          const result = await realRun(argv, options);
+          if (isWorktreeHydration(argv) && result.code === 0) {
+            availableBytes = bytes;
+          }
+          return result;
+        });
+    };
+
+    it("does not reserve room for ignored source files", async () => {
+      const ignored = path.join(repo, "node_modules", "cache.bin");
+      await fs.mkdir(path.dirname(ignored));
+      await fs.writeFile(ignored, "");
+      await fs.truncate(ignored, 20 * GiB);
+      availableBytes = 12 * GiB;
+
+      const created = await service.create({ repoRoot: repo, name: "ignored", baseRef: "HEAD" });
+
+      expect(await fs.readFile(path.join(created.path, "setup-ran"), "utf8")).toBe("ran");
+      expect(setupDemands().at(-1)?.bytes).toBe(4 * GiB);
+    });
+
+    it("reserves the full commit estimate above 4 GiB and retries after low space", async () => {
+      const estimate = capacity.estimateWorktreeGitBytes;
+      vi.spyOn(capacity, "estimateWorktreeGitBytes").mockImplementation(async (...args) =>
+        args[0] === repo ? 5 * GiB : await estimate(...args),
+      );
+      const setupThreshold = 4 * GiB + 5 * GiB;
+      const pressure = pressureAfterCheckout(setupThreshold - 1024 ** 2);
+
+      await expect(
+        service.create({ repoRoot: repo, name: "large-setup", baseRef: "HEAD" }),
+      ).rejects.toThrow(/disk space/i);
+
+      expect(setupDemands().at(-1)?.bytes).toBe(5 * GiB);
+      expect(await service.listRegistryRecords()).toEqual([]);
+      expect(await readPendingWorktrees(env)).toEqual([]);
+      expect(await git(repo, "branch", "--list", "openclaw/large-setup")).toBe("");
+      pressure.mockRestore();
+      availableBytes = 100 * GiB;
+      pressureAfterCheckout(setupThreshold + 16 * 1024 ** 2);
+
+      const created = await service.create({
+        repoRoot: repo,
+        name: "large-setup",
+        baseRef: "HEAD",
+      });
+
+      expect(await fs.readFile(path.join(created.path, "setup-ran"), "utf8")).toBe("ran");
+      expect(setupDemands().at(-1)?.bytes).toBe(5 * GiB);
+    });
+
+    it("releases the reservation of a failed setup before the retry", async () => {
+      await fs.writeFile(path.join(repo, "fail-setup"), "");
+      await expect(
+        service.create({ repoRoot: repo, name: "setup-retry", baseRef: "HEAD" }),
+      ).rejects.toThrow(/worktree setup/);
+      expect(await service.listRegistryRecords()).toEqual([]);
+      expect(await git(repo, "branch", "--list", "openclaw/setup-retry")).toBe("");
+
+      await fs.rm(path.join(repo, "fail-setup"));
+      availableBytes = 8 * GiB + 64 * 1024 ** 2;
+      const created = await service.create({
+        repoRoot: repo,
+        name: "setup-retry",
+        baseRef: "HEAD",
+      });
+
+      expect(await fs.readFile(path.join(created.path, "setup-ran"), "utf8")).toBe("ran");
+    });
+  });
+
   it("archives a large unchanged checkout with space for only its snapshot writes", async () => {
     const unchanged = Buffer.alloc(16 * 1024 ** 2, 7);
     await fs.writeFile(path.join(repo, "unchanged.bin"), unchanged);
@@ -635,11 +810,29 @@ describe("ManagedWorktreeService capacity", () => {
       baseRef: "HEAD",
     });
     await git(created.path, "config", "diff.autoRefreshIndex", "false");
-    await fs.writeFile(path.join(created.path, "uncommitted.txt"), "preserved delta\n");
+    const dirtyContent = "preserved delta\n";
+    await fs.writeFile(path.join(created.path, "uncommitted.txt"), dirtyContent);
     availableBytes = 144 * 1024 ** 2;
+    const admissions = vi.mocked(capacityStore.reserveWorktreeCapacity);
+    admissions.mockClear();
 
     await service.remove({ id: created.id, reason: "archive" });
 
+    const snapshots = admissions.mock.calls
+      .map(([input]) => input.request)
+      .filter((request) => request.snapshot);
+    expect.soft(snapshots).toHaveLength(1);
+    expect(snapshots.at(-1)?.demands).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          path: path.join(repo, ".git"),
+          bytes: expect.any(Number),
+        }),
+      ]),
+    );
+    expect(
+      snapshots.at(-1)?.demands.find((demand) => demand.path === path.join(repo, ".git"))?.bytes,
+    ).toBeGreaterThanOrEqual(2 * Buffer.byteLength(dirtyContent));
     const removed = getRegistryWorktree(env, created.id)!;
     await expect(fs.stat(created.path)).rejects.toMatchObject({ code: "ENOENT" });
     expect(await git(repo, "show", `${removed.snapshotRef}:uncommitted.txt`)).toBe(
@@ -651,7 +844,7 @@ describe("ManagedWorktreeService capacity", () => {
       true,
     );
     expect(await fs.readFile(path.join(restored.path, "uncommitted.txt"), "utf8")).toBe(
-      "preserved delta\n",
+      dirtyContent,
     );
   });
 

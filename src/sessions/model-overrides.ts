@@ -10,12 +10,9 @@ export {
   ModelSelectionLockedError,
 } from "./model-selection-error.js";
 
-/** User or automatic model/provider override selection for a session entry. */
-export type ModelOverrideSelection = {
-  provider: string;
-  model: string;
-  isDefault?: boolean;
-};
+export type ModelOverrideSelection =
+  | { provider: string; model: string; isDefault?: boolean }
+  | { provider?: undefined; model?: undefined; isDefault: true };
 
 export const MODEL_SELECTION_LOCKED_RESET_MESSAGE =
   "This session cannot be reset while model selection is locked.";
@@ -26,7 +23,6 @@ export function isModelSelectionLocked(entry: SessionEntry | undefined): boolean
   return entry?.modelSelectionLocked === true;
 }
 
-/** A locked harness owns both model selection and transcript lineage. */
 export function assertModelSelectionUnlocked(
   entry: SessionEntry,
   message = MODEL_SELECTION_LOCKED_MESSAGE,
@@ -59,7 +55,6 @@ function setField<K extends keyof SessionEntry>(
   return true;
 }
 
-/** Applies a model/auth-profile override to a session entry and clears stale runtime fields. */
 export function applyModelOverrideToSessionEntry(params: {
   entry: SessionEntry;
   selection: ModelOverrideSelection;
@@ -108,7 +103,6 @@ export function applyModelOverrideToSessionEntry(params: {
     updated = clearDefinedFields(entry, "model", "modelProvider") || updated;
   }
 
-  // Switching to the default may only replace steering/fallback runtime fields.
   if (selection.isDefault && runtimePresent && !runtimeAligned) {
     selectionUpdated = true;
   }
@@ -116,8 +110,13 @@ export function applyModelOverrideToSessionEntry(params: {
   const shouldClearModelDerivedState = selectionUpdated || (runtimePresent && !runtimeAligned);
   if (shouldClearModelDerivedState) {
     updated =
-      clearDefinedFields(entry, "contextTokens", "contextTokensSource", "contextBudgetStatus") ||
-      updated;
+      clearDefinedFields(
+        entry,
+        "contextTokens",
+        "contextTokensSource",
+        "contextBudgetStatus",
+        "promptCacheExpiresAt",
+      ) || updated;
   }
 
   if (profileOverride) {
@@ -132,12 +131,8 @@ export function applyModelOverrideToSessionEntry(params: {
     updated = clearDefinedFields(entry, "authProfileOverrideCompactionCount") || updated;
   }
 
-  // Clear stale fallback notice when the user explicitly switches models.
   if (updated) {
     if ((selectionUpdated || profileUpdated) && params.markLiveSwitchPending) {
-      // Pending without modelOverride is the deliberate encoding for "switch
-      // back to the agent default": the default branch above also clears the
-      // runtime model fields so live-switch resolution lands on the default.
       entry.liveModelSwitchPending = true;
     }
     delete entry.fallbackNotice;
@@ -147,15 +142,18 @@ export function applyModelOverrideToSessionEntry(params: {
   return { updated };
 }
 
-/** Repairs overrides where legacy provider/model fields were stored as provider/model strings. */
 export function repairProviderWrappedModelOverride(params: {
   entry: SessionEntry;
   defaultProvider: string;
   defaultModel?: string;
+  isKnownRoute: (ref: { provider: string; model: string }) => boolean;
 }): { updated: boolean } {
   const overrideProvider = normalizeOptionalString(params.entry.providerOverride);
   const overrideModel = normalizeOptionalString(params.entry.modelOverride);
   if (!overrideProvider || !overrideModel) {
+    return { updated: false };
+  }
+  if (params.isKnownRoute({ provider: overrideProvider, model: overrideModel })) {
     return { updated: false };
   }
 

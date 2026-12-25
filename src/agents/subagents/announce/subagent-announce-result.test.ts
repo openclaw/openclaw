@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { mainSessionTarget } from "../../../../test/helpers/main-session-target.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { applyAssistantDeliveryDirectives } from "../../../config/sessions/transcript-assistant-delivery.js";
 import {
   isVisibleAssistantResultEventForRun,
   matchesTranscriptEvent,
@@ -9,10 +11,10 @@ import { textAssistant } from "../../test-helpers/sparse-transcript.test-support
 import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
 import { copySubagentRunRuntimeOwner } from "../registry/subagent-run-generation.js";
 import {
-  testing,
   readChildCompletionFindings as prepareFindings,
   readSubagentRunAnnounceResult as prepareResult,
-} from "./subagent-announce-output.test-support.js";
+} from "./subagent-announce-output.js";
+import { outputTesting as testing } from "./subagent-announce-overrides.test-support.js";
 
 describe("exact-run announcement results", () => {
   const published = new Map<string, SubagentRunRecord>();
@@ -36,12 +38,7 @@ describe("exact-run announcement results", () => {
       execution: {
         status: "terminal",
         outcome: { status: "ok" },
-        transcriptTarget: {
-          agentId: "main",
-          sessionId: `${id}-session`,
-          sessionKey,
-          storePath,
-        },
+        transcriptTarget: mainSessionTarget(`${id}-session`, sessionKey, storePath),
       },
       completion: {
         required: true,
@@ -118,6 +115,36 @@ describe("exact-run announcement results", () => {
     expect(findTranscriptEvent).not.toHaveBeenCalled();
   });
 
+  it("delivers a joined result instead of rereading only its last answer", async () => {
+    const child = completedChild("last answer");
+    child.completion = {
+      required: true,
+      resultText: "early answer\n\nlast answer",
+      terminalReply: { disposition: "visible", text: "last answer" },
+    };
+    await expect(readResult(child)).resolves.toMatchObject({
+      text: "early answer\n\nlast answer",
+      turnTainted: true,
+    });
+  });
+
+  it("shows the failure next to an early reply when the last turn fails", async () => {
+    const child = completedChild("early answer");
+    child.execution.outcome = { status: "error", error: "model request failed" };
+    child.completion = { required: true, resultText: "early answer" };
+    const findings = await readFindings([child]);
+    expect(findings?.text).toMatch(/status: .*model request failed[\s\S]*early answer/u);
+  });
+
+  it("marks a joined result as network content because its sources are not recorded", async () => {
+    const child = completedChild("early answer\n\nlast answer");
+    child.completion = { required: true, resultText: "early answer\n\nlast answer" };
+    await expect(readResult(child)).resolves.toMatchObject({
+      text: "early answer\n\nlast answer",
+      turnTainted: true,
+    });
+  });
+
   it("keeps silent producer evidence authoritative over retained transcript text", async () => {
     const child = completedChild("old result");
     child.completion = {
@@ -128,6 +155,83 @@ describe("exact-run announcement results", () => {
     const findTranscriptEvent = installTranscript([assistant(child.runId, "old result")]);
     await expect(readResult(child)).resolves.toMatchObject({ text: undefined });
     expect(findTranscriptEvent).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { display: true },
+    {
+      openclawDeliveryMirror: {
+        kind: "message-tool-source-reply",
+        final: true,
+        sourceTurnId: "delivered-turn",
+      },
+    },
+  ])("preserves an explicitly delivered literal silence token: %j", async (visibility) => {
+    const child = completedChild("delivered answer");
+    const event = assistant(child.runId, "NO_REPLY");
+    installTranscript([{ ...event, message: { ...event.message, ...visibility } }]);
+    await expect(readResult(child)).resolves.toMatchObject({ text: "NO_REPLY" });
+  });
+
+  it("preserves the stored display contract after delivery directives are projected", async () => {
+    const child = completedChild("captured native answer");
+    const event = assistant(child.runId, "");
+    const message = applyAssistantDeliveryDirectives({
+      ...event.message,
+      content: [
+        { type: "text", text: "[[reply_to_current]]NO_REPLY\nRiver " },
+        { type: "text", text: "stones.\nNO_REPLY" },
+      ],
+    });
+    installTranscript([{ ...event, message }]);
+    await expect(readResult(child)).resolves.toMatchObject({
+      text: "NO_REPLY\nRiverstones.\nNO_REPLY",
+    });
+  });
+
+  it.each([
+    {
+      content:
+        "[[reply_to_current]]QA-PARENT-PRIVATE-CHILD1-0123456789ABCDEF0123456789ABCDEF\nMEDIA:./qa-private-result.png",
+      expected:
+        "QA-PARENT-PRIVATE-CHILD1-0123456789ABCDEF0123456789ABCDEF\nMEDIA:./qa-private-result.png",
+    },
+    {
+      content: [
+        { type: "text", text: "River " },
+        { type: "text", text: "stones.\nMEDIA:./qa-private-result.png" },
+      ],
+      expected: "River\nstones.\nMEDIA:./qa-private-result.png",
+    },
+  ])(
+    "retains child media references for parent review: $expected",
+    async ({ content, expected }) => {
+      const child = completedChild("captured native answer");
+      const event = assistant(child.runId, "");
+      installTranscript([{ ...event, message: { ...event.message, content } }]);
+      await expect(readResult(child)).resolves.toMatchObject({ text: expected });
+    },
+  );
+
+  it("recovers the complete multipart native answer beyond the terminal snapshot", async () => {
+    const first = "long answer ".repeat(500).trim();
+    const text = `${first}\nrequired-final-part`;
+    const child = completedChild(text);
+    const event = assistant(child.runId, "");
+    installTranscript([
+      {
+        ...event,
+        message: {
+          ...event.message,
+          content: [
+            { type: "text", text: `${first} ` },
+            { type: "text", text: "required-final-part" },
+          ],
+        },
+      },
+    ]);
+    expect(child.completion?.terminalReply).not.toEqual({ disposition: "visible", text });
+    await expect(readResult(child)).resolves.toMatchObject({ text });
   });
 
   it.each(["retired", "recovered", "before batch", "after batch"] as const)(
@@ -162,7 +266,6 @@ describe("exact-run announcement results", () => {
                 : "transcript identity changed during announcement",
             );
       await started.promise;
-      // Let the first child's continuation finish while the second remains held.
       if (batch) {
         await Promise.resolve();
       }

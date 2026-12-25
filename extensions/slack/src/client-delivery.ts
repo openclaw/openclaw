@@ -1,4 +1,3 @@
-// Slack plugin module owns WebClient-scoped message and file delivery primitives.
 import type { MessageMetadata } from "@slack/types";
 import type { Block, ChatPostMessageResponse, KnownBlock, WebClient } from "@slack/web-api";
 import { bufferToBlobPart } from "openclaw/plugin-sdk/blob-runtime";
@@ -10,6 +9,7 @@ import {
 import { buildTimeoutAbortSignal } from "openclaw/plugin-sdk/extension-shared";
 import { withTrustedEnvProxyGuardedFetchMode } from "openclaw/plugin-sdk/fetch-runtime";
 import { extensionForMime } from "openclaw/plugin-sdk/media-mime";
+import type { OutboundMediaAccess } from "openclaw/plugin-sdk/media-runtime";
 import { loadOutboundMediaFromUrl } from "openclaw/plugin-sdk/outbound-media";
 import { retryAsync } from "openclaw/plugin-sdk/retry-runtime";
 import { logVerbose, sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
@@ -21,15 +21,16 @@ import {
   normalizeTrimmedStringList,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { formatSlackError, getSlackWebApiErrorData } from "./errors.js";
+import { buildSlackLiteralText } from "./literal-text.js";
 import {
   buildSlackMessageIdentityPayload,
   hasSlackMessageIdentity,
   type SlackPostMessageIdentity,
 } from "./post-message-identity.js";
-import {
-  buildSlackPostMessagePayload,
-  type SlackPostMessagePayload,
-  type SlackUnfurlOptions,
+import type {
+  SlackBasePostMessagePayload,
+  SlackPostMessagePayload,
+  SlackUnfurlOptions,
 } from "./post-message-payload.js";
 
 const SLACK_COMMERCIAL_API_HOSTNAME = "slack.com";
@@ -49,12 +50,6 @@ const SLACK_DNS_RETRY_CODES = new Set(["EAI_AGAIN", "ENOTFOUND", "UND_ERR_DNS_RE
 const SLACK_DNS_RETRY_ATTEMPTS = 2;
 const SLACK_DNS_RETRY_BASE_DELAY_MS = 250;
 
-// Slack reports provider verdicts as `slack_webapi_platform_error` with the code in
-// `data.error`; these two mean no recipient can ever see the message, so durable
-// recovery must stop retrying. Everything else rethrows by identity — the
-// `invalid_blocks` and custom-identity fallbacks match on the original value.
-// Pre-dispatch calls only: PlatformMessageNotDispatchedError asserts no send began,
-// so a call made after onPlatformSendDispatch must stay ambiguous instead.
 export function rethrowSlackPermanentOutboundApiRejection(err: unknown): never {
   const rawData =
     isRecord(err) && err.code === "slack_webapi_platform_error" ? err.data : undefined;
@@ -92,8 +87,6 @@ function hasSlackDnsRequestSignal(err: unknown): boolean {
 }
 
 function resolveSlackUploadTimeoutLogUrl(url: string): string | undefined {
-  // Slack puts the upload capability in the URL path. Timeout diagnostics may
-  // name the origin, but must not retain that capability-bearing path.
   return URL.parse(url)?.origin;
 }
 
@@ -167,8 +160,6 @@ function resolveSlackUploadTransportPolicy(params: { uploadUrl: string; slackApi
   if (slackOwnedUploadPolicy) {
     return { requireHttps: true, policy: slackOwnedUploadPolicy };
   }
-  // Default Slack capabilities stay Slack-hosted. An operator-selected API
-  // root may additionally return upload capabilities on its exact origin.
   if (normalizeSlackOrigin(uploadUrl) !== normalizeSlackOrigin(apiUrl)) {
     throw new Error("Slack external upload URL must match the configured Slack API origin");
   }
@@ -235,19 +226,43 @@ function classifySlackCustomIdentityError(err: unknown): "scope" | "argument" | 
   return scopes.includes("chat:write.customize") ? "scope" : undefined;
 }
 
+export function slackComparisonText(accepted: string, rendered: string, sourceMarkdown?: string) {
+  return accepted === rendered ? (sourceMarkdown ?? accepted) : accepted;
+}
+
 export async function postSlackMessageBestEffort(params: {
   client: WebClient;
   channelId: string;
   text: string;
   threadTs?: string;
   replyBroadcast?: boolean;
+  sourceMarkdown?: string;
   identity?: SlackPostMessageIdentity;
   blocks?: (Block | KnownBlock)[];
   metadata?: MessageMetadata;
   mrkdwn?: boolean;
+  literalText?: boolean;
   unfurl?: SlackUnfurlOptions;
 }) {
-  const basePayload = buildSlackPostMessagePayload(params);
+  const threadPayload =
+    params.replyBroadcast && params.threadTs
+      ? { thread_ts: params.threadTs, reply_broadcast: true as const }
+      : params.threadTs
+        ? { thread_ts: params.threadTs }
+        : {};
+  const basePayload: SlackBasePostMessagePayload = {
+    channel: params.channelId,
+    text: params.text,
+    ...(params.blocks?.length ? { blocks: params.blocks } : {}),
+    ...(params.metadata ? { metadata: params.metadata } : {}),
+    ...(params.mrkdwn !== undefined ? { mrkdwn: params.mrkdwn } : {}),
+    ...threadPayload,
+    unfurl_links: params.unfurl?.unfurlLinks ?? false,
+    ...(params.unfurl?.unfurlMedia !== undefined
+      ? { unfurl_media: params.unfurl.unfurlMedia }
+      : {}),
+    ...(params.literalText ? buildSlackLiteralText(params.text) : {}),
+  };
   const postChatMessage = params.client.chat.postMessage.bind(params.client.chat);
   const post = async (payload: SlackPostMessagePayload, identity?: SlackPostMessageIdentity) => ({
     response: await withSlackDnsRequestRetry("chat.postMessage", () =>
@@ -295,8 +310,14 @@ export async function postSlackMessageBestEffort(params: {
     }
   })();
   const timestamp = requireSlackPostMessageTimestamp(posted.response);
+  const acceptedText = posted.response.message?.text ?? basePayload.text;
   return {
     ...posted,
+    comparisonText: slackComparisonText(
+      acceptedText,
+      basePayload.text,
+      params.replyBroadcast ? params.sourceMarkdown : undefined,
+    ),
     response: { ...posted.response, ts: timestamp },
   };
 }
@@ -306,10 +327,7 @@ export async function uploadSlackFile(params: {
   completionClient?: WebClient;
   channelId: string;
   mediaUrl: string;
-  mediaAccess?: {
-    localRoots?: readonly string[];
-    readFile?: (filePath: string) => Promise<Buffer>;
-  };
+  mediaAccess?: OutboundMediaAccess;
   uploadFileName?: string;
   uploadTitle?: string;
   mediaLocalRoots?: readonly string[];
@@ -329,7 +347,6 @@ export async function uploadSlackFile(params: {
     mediaReadFile: params.mediaReadFile,
     ...(params.optimizeImages !== undefined ? { optimizeImages: params.optimizeImages } : {}),
   });
-  // Slack classifies previews by filename even when the upload body has a MIME type.
   const uploadFileName =
     params.uploadFileName ?? fileName ?? `upload${extensionForMime(contentType) ?? ""}`;
   const uploadTitle = params.uploadTitle ?? uploadFileName;
@@ -347,8 +364,6 @@ export async function uploadSlackFile(params: {
     uploadUrl: uploadUrlResp.upload_url,
     slackApiUrl: params.client.slackApiUrl,
   });
-  // Bound only the byte transfer. Completion may commit server-side before its
-  // response arrives, so timing it out would create unsafe unknown-send retries.
   const { signal: uploadTimeoutSignal, cleanup: cleanupUploadTimeout } = buildTimeoutAbortSignal({
     timeoutMs: SLACK_UPLOAD_POST_TIMEOUT_MS,
     operation: "slack-upload-file",
@@ -363,8 +378,6 @@ export async function uploadSlackFile(params: {
           ...(contentType ? { headers: { "Content-Type": contentType } } : {}),
           body: new Blob([bufferToBlobPart(buffer)]),
         },
-        // The signal bounds the whole transfer; the guarded timeout also applies
-        // the same budget to Undici's connect, header, and body phases.
         timeoutMs: SLACK_UPLOAD_POST_TIMEOUT_MS,
         signal: uploadTimeoutSignal,
         beforeRequest: params.assertDirectAdapterHandoff,
@@ -379,19 +392,13 @@ export async function uploadSlackFile(params: {
         throw new Error(`Failed to upload file: HTTP ${uploadResp.status}`);
       }
     } finally {
-      // Slack's status is the upload result; discard any response body so its
-      // keep-alive or proxy socket cannot outlive this transfer.
       await uploadResp.body?.cancel().catch(() => undefined);
       await release();
     }
   } catch (error) {
-    // Slack discards raw uploads that never reach completion. Every failure in
-    // this transfer block is therefore safe to retry; finalization stays unmarked.
     const outcome = uploadTimeoutSignal?.aborted ? "timed out" : "failed";
     throw new PlatformMessageNotDispatchedError(
       `Slack external upload ${outcome} before completion dispatch`,
-      // Upload capabilities live in the URL path. Preserve only safe transport
-      // metadata so flattened cause logging cannot disclose that path.
       { cause: buildSlackUploadFailureCause(error) },
     );
   } finally {
@@ -399,10 +406,6 @@ export async function uploadSlackFile(params: {
   }
 
   await params.onPlatformSendDispatch?.();
-  // Completion is single-use after acceptance. Slack's method contract permits
-  // the write client's explicit-429 retries; this owner retries pre-connect DNS only.
-  // Dispatch is already recorded above, so this call is the ambiguous send:
-  // no rejection here may claim non-dispatch, however definitive its code reads.
   const completionClient = params.completionClient ?? params.client;
   const completeResp = await withSlackDnsRequestRetry("files.completeUploadExternal", () =>
     completionClient.files.completeUploadExternal({

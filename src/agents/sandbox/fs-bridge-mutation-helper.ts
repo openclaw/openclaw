@@ -1,9 +1,4 @@
 import { PATH_ALIAS_POLICIES } from "@openclaw/fs-safe/advanced";
-/**
- * Shell plans for pinned sandbox filesystem operations.
- *
- * Selects the local interpreter and supplies quoted Python source to local and remote transports.
- */
 import { GUEST_FILESYSTEM_PYTHON } from "@openclaw/fs-safe/guest";
 import type {
   PathSafetyCheck,
@@ -12,7 +7,6 @@ import type {
 } from "./fs-bridge-path-safety.js";
 import type { SandboxResolvedFsPath } from "./fs-paths.js";
 
-// Plans carry path-safety checks alongside the command so checks and execution stay coupled.
 export type SandboxFsCommandPlan = {
   checks: PathSafetyCheck[];
   script: string;
@@ -37,6 +31,20 @@ export const PINNED_MUTATION_ACTION_LABELS = {
 } as const;
 
 export const SANDBOX_PINNED_MUTATION_PYTHON_SHELL_LITERAL = `'${GUEST_FILESYSTEM_PYTHON.replaceAll("'", `'\\''`)}'`;
+
+export const SANDBOX_PINNED_READ_TOO_LARGE_EXIT_CODE = 27;
+
+const sandboxPinnedReadPython = [
+  "import errno, sys",
+  "try:",
+  `    exec(${JSON.stringify(GUEST_FILESYSTEM_PYTHON)})`,
+  "except OSError as error:",
+  "    if sys.argv[1] == 'read' and len(sys.argv) > 5 and error.errno == errno.EFBIG:",
+  `        sys.exit(${SANDBOX_PINNED_READ_TOO_LARGE_EXIT_CODE})`,
+  "    raise",
+].join("\n");
+
+export const SANDBOX_PINNED_READ_PYTHON_SHELL_LITERAL = `'${sandboxPinnedReadPython.replaceAll("'", `'\\''`)}'`;
 
 export type PinnedSandboxOperation =
   | {
@@ -75,7 +83,6 @@ function pinnedEntryArgs(pinned: PinnedSandboxEntry): string[] {
   return [pinned.mountRootPath, pinned.relativeParentPath, pinned.basename];
 }
 
-/** Encode only already-admitted pinned facts; transport and path checks stay with each bridge. */
 export function buildPinnedMutationArgs(operation: PinnedSandboxOperation): string[] {
   switch (operation.kind) {
     case "read":
@@ -150,7 +157,6 @@ export function buildPinnedMutationPlan(operation: CheckedPinnedOperation): Sand
   const args = buildPinnedMutationArgs(operation);
   return {
     checks,
-    // -c executes reliably on older Python builds while stdin carries payload bytes.
     script: [
       "set -eu",
       "python_cmd=''",

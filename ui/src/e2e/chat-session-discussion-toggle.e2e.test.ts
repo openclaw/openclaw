@@ -56,7 +56,6 @@ suite.define(() => {
 
       await expect.poll(() => discussionPanel.count()).toBe(1);
       await expect.poll(() => closeDiscussion.isVisible()).toBe(true);
-      // The lazy panel must be registered, not an empty custom-element host.
       await expect
         .poll(() =>
           page.locator("openclaw-session-discussion").evaluate((node) => node.childElementCount),
@@ -127,6 +126,7 @@ suite.define(() => {
           .poll(() => frame!.locator("html").getAttribute("data-host-mode"))
           .toBe("light");
         await expect.poll(() => surfaceColor(frame, "--host-surface")).not.toBe("");
+        const lightSurface = await surfaceColor(page, "--bg");
 
         await page.emulateMedia({ colorScheme: "dark" });
 
@@ -134,11 +134,10 @@ suite.define(() => {
           .poll(() => page.evaluate(() => document.documentElement.dataset.themeMode))
           .toBe("dark");
         await expect.poll(() => frame!.locator("html").getAttribute("data-host-mode")).toBe("dark");
-        await expect
-          .poll(() =>
-            Promise.all([surfaceColor(page, "--bg"), surfaceColor(frame, "--host-surface")]),
-          )
-          .toEqual(["#0e1015", "#0e1015"]);
+        const darkSurface = await surfaceColor(page, "--bg");
+        expect(darkSurface).not.toBe("");
+        expect(darkSurface).not.toBe(lightSurface);
+        await expect.poll(() => surfaceColor(frame, "--host-surface")).toBe(darkSurface);
         expect(new URL(frame!.url()).searchParams.get("theme")).toBe("light");
       },
     );

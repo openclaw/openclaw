@@ -16,9 +16,9 @@ type GitNetworkResult = {
 };
 
 const log = createSubsystemLogger("git/network");
-const RETRY_DELAY_MS = 1_000;
+const DEFAULT_RETRY_DELAYS_MS = [1_000];
+export const UPDATE_GIT_RETRY_DELAYS_MS = [1_000, 5_000, 15_000] as const;
 
-/** Resolve owner-prepared Git argv without mistaking a global option value for a command. */
 export function gitCommandName(args: readonly string[]): string | undefined {
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index]!;
@@ -43,7 +43,6 @@ export function gitCommandName(args: readonly string[]): string | undefined {
   return undefined;
 }
 
-/** Clone retries require destination cleanup by the clone owner, not this argv classifier. */
 export function retryableGitNetworkOperation(
   args: readonly string[],
 ): GitNetworkOperation | undefined {
@@ -67,22 +66,22 @@ function isTransientGitFailure(result: GitNetworkResult): boolean {
   const stderr =
     typeof result.stderr === "string" ? result.stderr : Buffer.from(result.stderr).toString("utf8");
   if (
-    /authentication failed|permission denied|access denied|repository not found|could not read username|couldn't find remote ref|not our ref|certificate|host key verification failed|no space left|disk quota|cannot lock ref|bad object|returned error: (?:401|403|404)\b/iu.test(
+    /authentication failed|permission denied|access denied|repository not found|could not read username|couldn't find remote ref|not our ref|certificate|host key verification failed|no space left|disk quota|cannot lock ref|bad object|checksum|corrupt|inflate:|hash mismatch|SHA(?:1|256) mismatch|CRC mismatch|returned error: (?:401|403|404)\b/iu.test(
       stderr,
     )
   ) {
     return false;
   }
-  return /did not send all necessary objects|could not resolve (?:host|proxy)|temporary failure in name resolution|failed to connect|connection (?:reset|timed out|refused|closed)|transfer closed with \d+ bytes remaining to read|remote end hung up unexpectedly|unexpected disconnect|early EOF|empty reply from server|TLS connection was non-properly terminated|SSL_ERROR_SYSCALL|HTTP\/2.*(?:stream|internal_error)|RPC failed; curl (?:5|6|7|18|28|35|52|55|56|92)\b|returned error: (?:408|429|500|502|503|504)\b/iu.test(
+  return /did not send all necessary objects|could not resolve (?:host|proxy)|temporary failure in name resolution|failed to connect|connection (?:reset|timed out|refused|closed)|transfer closed with \d+ bytes remaining to read|remote end hung up unexpectedly|unexpected disconnect|\bEOF\b|ECONNRESET|ETIMEDOUT|empty reply from server|TLS connection was non-properly terminated|SSL_ERROR_SYSCALL|HTTP\/2.*(?:stream|internal_error)|RPC failed; curl (?:5|6|7|18|28|35|52|55|56|92)\b|returned error: (?:408|429|5\d\d)\b/iu.test(
     stderr,
   );
 }
 
-/** Retry one settled network read within its optional deadline and caller-owned admission. */
 export async function withGitNetworkRetry<T extends GitNetworkResult>(
   operation: GitNetworkOperation | undefined,
   options: {
     timeoutMs?: number;
+    retryDelaysMs?: readonly number[];
     signal?: AbortSignal;
     beforeRun?: () => void;
     startRun?: GitOperationStarter;
@@ -90,45 +89,66 @@ export async function withGitNetworkRetry<T extends GitNetworkResult>(
   run: (timeoutMs: number | undefined) => Promise<T>,
 ): Promise<T> {
   const deadline = performance.now() + (options.timeoutMs ?? Infinity);
-  const attempt = (timeoutMs: number | undefined) => {
+  const cancelled = (prior: T): T => ({
+    ...prior,
+    code: null,
+    signal: null,
+    termination: "signal",
+  });
+  const attempt = (previousResult?: T) => {
+    let timeoutMs = options.timeoutMs;
     const start = () => {
+      // The starter can wait before invoking us. Recheck retries here so that
+      // waiting cannot grant extra time or restart a cancelled operation.
+      if (previousResult && options.signal?.aborted) {
+        return Promise.resolve(cancelled(previousResult));
+      }
       options.beforeRun?.();
+      if (previousResult && timeoutMs !== undefined) {
+        timeoutMs = Math.floor(deadline - performance.now());
+        if (timeoutMs <= 0) {
+          return Promise.resolve(previousResult);
+        }
+      }
       return run(timeoutMs);
     };
     return options.startRun ? options.startRun(start) : start();
   };
-  const result = await attempt(options.timeoutMs);
-  if (!operation || !isTransientGitFailure(result)) {
-    return result;
-  }
-  const cancelled = (): T => ({ ...result, code: null, signal: null, termination: "signal" });
-  if (options.signal?.aborted) {
-    return cancelled();
-  }
-  if (deadline - performance.now() <= RETRY_DELAY_MS) {
-    return result;
-  }
-  log.warn(`Git ${operation} hit a transient failure; retrying once`, {
-    operation,
-    attempt: 1,
-    maxAttempts: 2,
-    delayMs: RETRY_DELAY_MS,
-    exitCode: result.code,
-  });
-  try {
-    await sleepWithAbort(RETRY_DELAY_MS, options.signal);
-  } catch (error) {
-    if (options.signal?.aborted) {
-      return cancelled();
+  let result = await attempt();
+  const delays = options.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS;
+  for (const [index, delayMs] of delays.entries()) {
+    if (!operation || !isTransientGitFailure(result)) {
+      break;
     }
-    throw error;
+    if (options.signal?.aborted) {
+      return cancelled(result);
+    }
+    if (deadline - performance.now() <= delayMs) {
+      break;
+    }
+    log.warn(`Git ${operation} hit a transient failure; retrying`, {
+      operation,
+      attempt: index + 1,
+      maxAttempts: delays.length + 1,
+      delayMs,
+      exitCode: result.code,
+    });
+    try {
+      await sleepWithAbort(delayMs, options.signal);
+    } catch (error) {
+      if (options.signal?.aborted) {
+        return cancelled(result);
+      }
+      throw error;
+    }
+    if (options.signal?.aborted) {
+      return cancelled(result);
+    }
+    const remainingMs = Math.floor(deadline - performance.now());
+    if (remainingMs <= 0) {
+      break;
+    }
+    result = await attempt(result);
   }
-  if (options.signal?.aborted) {
-    return cancelled();
-  }
-  const remainingMs = Math.floor(deadline - performance.now());
-  if (remainingMs <= 0) {
-    return result;
-  }
-  return await attempt(options.timeoutMs === undefined ? undefined : remainingMs);
+  return result;
 }

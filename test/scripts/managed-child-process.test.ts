@@ -21,12 +21,9 @@ import {
   runNodeStepsInParallel,
 } from "../../scripts/prepare-extension-package-boundary-artifacts.mts";
 import { isPidAlive } from "../../src/shared/pid-alive.js";
+import { withEnv, withEnvAsync } from "../../src/test-utils/env.js";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
-import {
-  fixtureReceiptClientSource,
-  openFixtureReceiptChannel,
-  type FixtureReceiptChannel,
-} from "../helpers/fixture-receipts.js";
+import { fixtureReceiptClientSource, useFixtureReceipts } from "../helpers/fixture-receipts.js";
 import { startProcessWatchdogFixture } from "../helpers/process-watchdog.js";
 import { awaitGateBeforeSettlement, createDeferred, withinTest } from "../helpers/promise.js";
 import { runQaGatewayFixture } from "../helpers/qa-gateway-cleanup.js";
@@ -46,13 +43,7 @@ vi.mock("node:child_process", async (importOriginal) => {
 
 const { createTempDir } = createScriptTestHarness();
 const posixIt = process.platform === "win32" ? it.skip : it;
-let receipts: FixtureReceiptChannel;
-beforeAll(async () => {
-  receipts = await openFixtureReceiptChannel();
-});
-afterAll(async () => {
-  await receipts.close();
-});
+const getReceipts = useFixtureReceipts(beforeAll, afterAll, "required");
 const joinedTestBodies = new WeakMap<TestContext, Promise<unknown>>();
 function runJoinedManagedTest(context: TestContext, body: () => Promise<void>) {
   const run = Promise.resolve().then(() => {
@@ -101,27 +92,6 @@ function runController(dir: string, source: string, bin = testNodeExecPath, forc
   expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
 }
 
-function restoreEnvValue(key: string, value: string | undefined): void {
-  if (value === undefined) {
-    delete process.env[key];
-    return;
-  }
-  process.env[key] = value;
-}
-
-function withDefaultWindowsSystemRoot(run: () => void): void {
-  const originalSystemRoot = process.env.SystemRoot;
-  const originalWindir = process.env.WINDIR;
-  try {
-    process.env.SystemRoot = "C:\\Windows";
-    delete process.env.WINDIR;
-    run();
-  } finally {
-    restoreEnvValue("SystemRoot", originalSystemRoot);
-    restoreEnvValue("WINDIR", originalWindir);
-  }
-}
-
 function expectProcessPid(pid: number | undefined): number {
   if (pid == null) {
     throw new Error("Expected spawned process to expose a pid");
@@ -129,7 +99,6 @@ function expectProcessPid(pid: number | undefined): number {
   return pid;
 }
 
-// Call after installing handlers and keepalive: existence must mean a complete, ready PID.
 function publishReadyPidScript(argIndex: number): string {
   return `
 const pidPath = process.argv[${argIndex}];
@@ -138,10 +107,9 @@ fs.renameSync(pidPath + ".tmp", pidPath);
 `;
 }
 
-// PID records are committed before receipts. A completed operation can beat the side channel.
 async function fixturePidBeforeSettlement(file: string, operation: PromiseLike<unknown>) {
   await Promise.race([
-    receipts.waitFor(file, "ready"),
+    getReceipts().waitFor(file, "ready"),
     Promise.resolve(operation).then(
       () => {
         if (!fs.existsSync(file)) {
@@ -169,7 +137,6 @@ const joinGate = <T>(gate: PromiseLike<T>, operation: PromiseLike<unknown>, sign
 
 describe("managed-child-process", () => {
   afterEach(async (context) => {
-    // Inner hooks run before the harness removes PID evidence. onTestFinished retains errors.
     await joinedTestBodies.get(context)?.catch(() => {});
   });
   it("registers with the containing owner when the command creates its own TMP leaf", async () => {
@@ -224,8 +191,6 @@ assert.doesNotThrow(() => process.kill(-pgid, 0));
 assertFixtureProcessGroupStopped(pgid);
 `,
       );
-      // Keep a witnessed exited descendant, independent of the runtime's loaders.
-      // The subreaper adopts it until the real supervisor has settled.
       let output = "";
       const code = await runManagedCommand({
         bin: "python3",
@@ -273,7 +238,6 @@ assertFixtureProcessGroupStopped(pgid);
     });
     const ps = vi.mocked(spawnSync).mockImplementation((...call) =>
       psResult(
-        // Without thread enumeration, a zombie leader can conceal a live thread.
         scenario.name === "live sibling thread" &&
           !(Array.isArray(call[1]) && call[1].includes("-L"))
           ? "12345 Z\n"
@@ -327,7 +291,7 @@ assertFixtureProcessGroupStopped(pgid);
         "leaf.mjs",
         `
 import fs from "node:fs";
-${fixtureReceiptClientSource(receipts.endpoint)}
+${fixtureReceiptClientSource(getReceipts().endpoint)}
 process.on("SIGTERM", () => {});
 setInterval(() => {}, 1_000);
 fs.writeFileSync(process.argv[2], String(process.pid));
@@ -345,7 +309,6 @@ sendReceipt(process.argv[2], "ready");
         leafPid = await readyPid(leafPidPath, closed, signal);
         process.kill(-launcher.pid!, "SIGTERM");
         await expect(withinTest(closed, signal)).resolves.toEqual({ code: 143, signal: null });
-        // Launcher completion joins the strict implementation and its managed process tree.
         expect(isPidAlive(leafPid)).toBe(false);
       } finally {
         if (launcher.pid && isProcessAlive(launcher.pid)) {
@@ -430,7 +393,7 @@ sendReceipt(process.argv[2], "ready");
   });
 
   it("signals Windows managed process trees with taskkill", () => {
-    withDefaultWindowsSystemRoot(() => {
+    withEnv({ SystemRoot: "C:\\Windows", WINDIR: undefined }, () => {
       const child = {
         kill: vi.fn(),
         pid: 12345,
@@ -480,13 +443,12 @@ sendReceipt(process.argv[2], "ready");
 
       expect(runTaskkill).not.toHaveBeenCalled();
       expect(child.kill).not.toHaveBeenCalled();
-      // Exit retires PID authority, not proof that inherited descendants are gone.
       expect(result).toEqual({ processTreeState: "indeterminate" });
     },
   );
 
   it.each([false, true])("escalates trusted Windows taskkill (stdio only: %s)", (stdioOnly) => {
-    withDefaultWindowsSystemRoot(() => {
+    withEnv({ SystemRoot: "C:\\Windows", WINDIR: undefined }, () => {
       const child = { kill: vi.fn(() => (stdioOnly ? true : undefined)), pid: process.pid };
       const runTaskkill = vi
         .fn()
@@ -666,8 +628,6 @@ sendReceipt(process.argv[2], "ready");
         .mockClear()
         .mockImplementation((...call) => {
           inspected = true;
-          // Mirror /proc reporting: without -L, ps collapses a pthread_exit leader
-          // with a live sibling thread into one Z process row; -L exposes the thread.
           const threadRows = Array.isArray(call[1]) && call[1].includes("-L");
           const stdout =
             snapshot === "zombie-leader"
@@ -736,7 +696,6 @@ sendReceipt(process.argv[2], "ready");
     "includes Linux snapshot work in the $mode deadline (drain: $cleanupDrainTimeoutMs)",
     ({ mode, cleanupDrainTimeoutMs }) => {
       const dir = createTempDir("openclaw-managed-probe-deadline-");
-      // Deliberately failed mock cleanup owns its claim separately from real fixture jobs.
       createVitestResourceOwner(dir);
       runController(
         dir,
@@ -962,7 +921,7 @@ if (mode === "waiter") {
         `
 import { spawn } from "node:child_process";
 import fs from "node:fs";
-${fixtureReceiptClientSource(receipts.endpoint)}
+${fixtureReceiptClientSource(getReceipts().endpoint)}
 
 process.on("SIGTERM", () => fs.writeFileSync(process.argv[4], "SIGTERM\\n"));
 setInterval(() => {}, 1_000);
@@ -1134,8 +1093,6 @@ setInterval(() => {}, 1_000);
     joinedTest(async ({ signal }) => {
       const root = createTempDir("managed-command-owner-");
       const owner = createVitestResourceOwner(root);
-      const originalSystemRoot = process.env.SystemRoot;
-      const originalWindir = process.env.WINDIR;
       let childPid = 0;
       let childClosed: Promise<unknown> | undefined;
       const runTaskkill = vi.fn(() => ({
@@ -1143,43 +1100,41 @@ setInterval(() => {}, 1_000);
         status: null,
       }));
       try {
-        process.env.SystemRoot = "C:\\Windows";
-        delete process.env.WINDIR;
-        await expect(
-          runNodeCommand({
-            args: ["-e", "setInterval(() => {}, 1_000)"],
-            onReady: (child) => {
-              childPid = expectProcessPid(child.pid);
-              childClosed = waitForClose(child);
-            },
-            platform: "win32",
-            runTaskkill,
-            env: fixtureEnv(root),
-            timeoutMs: 200,
-          }),
-        ).rejects.toMatchObject({
-          code: "EPROCESSGROUP_CLEANUP_FAILED",
-          manualRecoveryRequired: true,
-          processTreeState: "indeterminate",
-        });
+        await withEnvAsync({ SystemRoot: "C:\\Windows", WINDIR: undefined }, async () => {
+          await expect(
+            runNodeCommand({
+              args: ["-e", "setInterval(() => {}, 1_000)"],
+              onReady: (child) => {
+                childPid = expectProcessPid(child.pid);
+                childClosed = waitForClose(child);
+              },
+              platform: "win32",
+              runTaskkill,
+              env: fixtureEnv(root),
+              timeoutMs: 200,
+            }),
+          ).rejects.toMatchObject({
+            code: "EPROCESSGROUP_CLEANUP_FAILED",
+            manualRecoveryRequired: true,
+            processTreeState: "indeterminate",
+          });
 
-        expect(runTaskkill).toHaveBeenCalledWith(
-          taskkillPath,
-          ["/PID", String(childPid), "/T", "/F"],
-          {
-            killSignal: "SIGKILL",
-            stdio: ["ignore", "pipe", "pipe"],
-            timeout: 10_000,
-          },
-        );
-        if (!childClosed) {
-          throw new Error("Expected managed child close observer");
-        }
-        await withinTest(childClosed, signal);
-        expect(() => owner.assertReleased()).toThrow("Unreleased Vitest resource claim");
+          expect(runTaskkill).toHaveBeenCalledWith(
+            taskkillPath,
+            ["/PID", String(childPid), "/T", "/F"],
+            {
+              killSignal: "SIGKILL",
+              stdio: ["ignore", "pipe", "pipe"],
+              timeout: 10_000,
+            },
+          );
+          if (!childClosed) {
+            throw new Error("Expected managed child close observer");
+          }
+          await withinTest(childClosed, signal);
+          expect(() => owner.assertReleased()).toThrow("Unreleased Vitest resource claim");
+        });
       } finally {
-        restoreEnvValue("SystemRoot", originalSystemRoot);
-        restoreEnvValue("WINDIR", originalWindir);
         if (childPid && isProcessAlive(childPid)) {
           process.kill(childPid, "SIGKILL");
         }
@@ -1192,7 +1147,6 @@ setInterval(() => {}, 1_000);
     "joins actual output close events after %s",
     (mode) => {
       const dir = createTempDir("openclaw-managed-output-close-");
-      // A failed mock join retains its own claim, separate from real test children.
       createVitestResourceOwner(dir);
       runController(
         dir,
@@ -1341,7 +1295,7 @@ try {
       const failPath = path.join(dir, "fail");
       const leaf = `
 import fs from 'node:fs';
-${fixtureReceiptClientSource(receipts.endpoint)}
+${fixtureReceiptClientSource(getReceipts().endpoint)}
 process.on('SIGTERM', () => {});
 setInterval(() => {}, 1000);
 process.once('disconnect', () => {
@@ -1478,8 +1432,6 @@ child.once('message', () => {});
     "joins reentrant $first cancellation (setup failure: $setupFails, cleanup failure: $cleanupFails)",
     async ({ first, setupFails, cleanupFails }) => {
       const dir = createTempDir("openclaw-managed-reentrant-");
-      // Deliberate failed finalization owns a separate namespace; the controller
-      // joins its real child before this fixture is removed.
       createVitestResourceOwner(dir);
       runController(
         dir,
@@ -1613,8 +1565,6 @@ child.once("message", () => ${typeof exit === "string" ? `process.kill(process.p
           expect(outcome).toBe(143);
           expect(fs.readFileSync(receivedSignalPath, "utf8")).toBe("SIGTERM");
         } else if (output !== "ignore") {
-          // Open descendant output keeps the original command timeout active
-          // while the group drains; its cancellation must precede forced cleanup.
           const timeout = {
             code: "ETIMEDOUT",
             message: "Managed command timed out after 1000ms",
@@ -1650,7 +1600,6 @@ child.once("message", () => ${typeof exit === "string" ? `process.kill(process.p
           )
           .toBe(false);
       } finally {
-        // Recover the recorded PID even when an unexpected success fails the assertion.
         if (fs.existsSync(descendantPidPath)) {
           const descendantPid = Number(fs.readFileSync(descendantPidPath, "utf8"));
           if (Number.isSafeInteger(descendantPid) && descendantPid > 1) {
@@ -1707,7 +1656,7 @@ child.once("message", () => ${typeof exit === "string" ? `process.kill(process.p
         `
 	import { spawn } from "node:child_process";
 	import fs from "node:fs";
-${fixtureReceiptClientSource(receipts.endpoint)}
+${fixtureReceiptClientSource(getReceipts().endpoint)}
 
 	const descendant = spawn(process.execPath, [
 	  "-e",
@@ -1767,7 +1716,6 @@ import { runManagedCommand } from ${JSON.stringify(helperUrl)};
         const result = await withinTest(closed, signal);
 
         expect(result).toEqual({ code: 143, signal: null });
-        // Signal finalization joins the owned group before the runner returns its exit code.
         expect(isProcessAlive(childPid)).toBe(false);
         await waitForFixtureDead(descendantPid, signal);
         expect(isProcessAlive(descendantPid)).toBe(false);
@@ -1793,7 +1741,6 @@ import { runManagedCommand } from ${JSON.stringify(helperUrl)};
   );
 });
 
-// Orphaned fixture PIDs have no ChildProcess event; their former owner has already joined.
 async function waitForFixtureDead(pid: number, signal: AbortSignal) {
   while (isPidAlive(pid)) {
     if (signal.aborted) {
@@ -1822,7 +1769,6 @@ function isProcessAlive(pid: number) {
   }
   try {
     const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
-    // kill(pid, 0) also succeeds for a terminated process awaiting reaping.
     return stat.charAt(stat.lastIndexOf(")") + 2) !== "Z";
   } catch {
     return false;

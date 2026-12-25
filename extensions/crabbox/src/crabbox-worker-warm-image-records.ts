@@ -1,6 +1,86 @@
-// Doctor and runtime share record policy without loading a state-store implementation.
 import { createHash } from "node:crypto";
+import type { WorkerProvider } from "openclaw/plugin-sdk/plugin-entry";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import type { CrabboxOperatingSystem } from "./crabbox-worker-profile.js";
+import type { RecipePreparation } from "./crabbox-worker-warm-image-recipe.js";
+
+type WorkerNodeRuntimeIdentity = NonNullable<
+  NonNullable<Parameters<WorkerProvider["provision"]>[2]>["nodeRuntimeIdentity"]
+>;
+export type WarmStartStatus = Parameters<
+  NonNullable<NonNullable<Parameters<WorkerProvider["provision"]>[2]>["reportStartStatus"]>
+>[0];
+export type WarmColdReason = Extract<WarmStartStatus, { mode: "cold" }>["reason"];
+
+export type WarmImageRecord = {
+  checkpointId: string;
+  kind: string;
+  state: "pending" | "available";
+  createdAtMs: number;
+  preparationKey: string | null;
+  cacheKey: string | null;
+  purpose: "session" | "reserve" | null;
+  lastDemandAtMs: number | null;
+  pinned?: { atMs: number };
+  baseCommit?: string;
+  runtimeIdentity?: WorkerNodeRuntimeIdentity;
+};
+
+export type WarmAllocationRecord = {
+  coldReason?: WarmColdReason;
+  choice: { kind: "cold" } | { kind: "checkpoint"; checkpointId: string };
+  machineClass: string;
+  os?: CrabboxOperatingSystem;
+  phase: "pending" | "prepared" | "enrolled";
+  captureSkipped?: string;
+  preparationKey: string | null;
+  cacheKey: string | null;
+  purpose: "session" | "reserve" | null;
+  demandAtMs: number | null;
+  imageGeneration: { checkpointId: string; createdAtMs: number } | null;
+  publicationBase?: { checkpointId: string; createdAtMs: number };
+  baseCommit?: string;
+  runtimeIdentity?: WorkerNodeRuntimeIdentity;
+};
+
+export type WarmProfileRecord = {
+  version: 3;
+  latestColdReason?: WarmColdReason;
+  profileId?: string;
+  backend?: string;
+  machineClass?: string;
+  os?: CrabboxOperatingSystem;
+  projectLabel?: string;
+  projectRoot?: string;
+  projectKey?: string;
+  recipePreparation?: RecipePreparation;
+  recipePreparationAtMs?: number;
+  image?: WarmImageRecord;
+  previous?: WarmImageRecord;
+  captureUnsupported?: { atMs: number; provider: string; message: string };
+  allocations: Record<string, WarmAllocationRecord>;
+  operation?: WarmImageOperation;
+};
+
+const allocationHoldsCheckpoint = (allocation: WarmAllocationRecord, checkpointId: string) =>
+  (allocation.choice.kind === "checkpoint" && allocation.choice.checkpointId === checkpointId) ||
+  allocation.imageGeneration?.checkpointId === checkpointId;
+
+export const isCrabboxWarmImageHeld = (
+  record: Pick<WarmProfileRecord, "allocations">,
+  checkpointId: string,
+) =>
+  Object.values(record.allocations).some((allocation) =>
+    allocationHoldsCheckpoint(allocation, checkpointId),
+  );
+
+export const crabboxWarmImageHoldingLeaseIds = (
+  record: Pick<WarmProfileRecord, "allocations">,
+  checkpointId: string,
+) =>
+  Object.entries(record.allocations)
+    .filter(([, allocation]) => allocationHoldsCheckpoint(allocation, checkpointId))
+    .map(([id]) => id);
 
 export type WarmImageOperation =
   | {
@@ -42,8 +122,15 @@ export function crabboxWarmImageCaptureStatus(record: { operation?: WarmImageOpe
   };
 }
 
-export const CRABBOX_WARM_IMAGE_WAIT_HINT =
-  "The capture may still be preparing its source or waiting for provider readiness. Inspect openclaw crabbox warm-images --json and allow the owning capture to settle.";
+export function crabboxWarmImageWaitHint(
+  capture: { stale: boolean; leaseId?: string },
+  allocations: WarmProfileRecord["allocations"],
+): string {
+  if (capture.stale && capture.leaseId && !Object.hasOwn(allocations, capture.leaseId)) {
+    return "The capture may still be running, but this profile has no allocation for its source lease. Run openclaw crabbox warm-images --json. Check the owning Gateway and compare the lease ID and start time with the Crabbox catalog.";
+  }
+  return "The capture may still be preparing its source or waiting for provider readiness. Inspect openclaw crabbox warm-images --json and allow the owning capture to settle.";
+}
 
 export function crabboxWarmImageRecoveryHint(selector: string, checkpointIds?: string[]): string {
   return `${checkpointIds?.length ? `Candidate checkpoints: ${checkpointIds.join(", ")}. ` : ""}Stop the owning Gateway and capture processes, confirm any worker being recovered is stopped, and resolve any untracked checkpoint in the Crabbox catalog before running: openclaw crabbox warm-images --recover ${selector} --acknowledge-provider-cleanup. Then restart the Gateway; the next eligible worker can capture again.`;
@@ -53,7 +140,6 @@ export function crabboxLegacyWarmImageCaptureSelector(key: string, record: unkno
   return `legacy-${createHash("sha256").update(JSON.stringify({ key, record })).digest("hex")}`;
 }
 
-// Recovery selectors bind the original row bytes; preserve property order and prefixes.
 export const legacyLeaseSelector = (key: string, value: unknown) =>
   `legacy-lease-${createHash("sha256").update(JSON.stringify({ key, value })).digest("hex")}`;
 

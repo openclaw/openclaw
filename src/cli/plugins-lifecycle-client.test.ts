@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GatewayPendingRequests } from "../../packages/gateway-client/src/pending-request.js";
 import { GatewayClientRequestError } from "../../packages/gateway-client/src/request-error.js";
 import { buildCapabilityConsentErrorDetails } from "../../packages/gateway-protocol/src/capability-consent-error-details.js";
-import { assertClawsLabsEnabled, ClawsLabsDisabledError } from "../claws/labs-gate.js";
+import { assertTemplatesEnabled, TemplatesDisabledError } from "../templates/availability.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import type { PluginLifecycleGateway } from "./plugins-lifecycle-client.js";
 import { waitForSignalExitBarriers } from "./signal-exit-barrier.js";
@@ -97,6 +97,17 @@ describe("plugin lifecycle CLI transport", () => {
     expect(mocks.call).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    { capabilities: ["plugin-runtime-version"], sent: { runtimeVersion: true } },
+    { capabilities: [], sent: {} },
+  ])("asks for the loaded plugin version only when advertised: $capabilities", async (hello) => {
+    mocks.call.mockImplementation(({ onHelloOk, params }) => {
+      onHelloOk({ features: { capabilities: hello.capabilities } });
+      return { ...params };
+    });
+    expect(await dispatch("plugins.list", { runtimeVersion: true })).toEqual(hello.sent);
+  });
+
   it("keeps lifecycle admission bounded even when admitted drain may wait indefinitely", async () => {
     const busy = await createPluginRefusalResponse(600_000);
     mocks.call.mockRejectedValue(busy);
@@ -176,7 +187,9 @@ describe("plugin lifecycle CLI transport", () => {
     mocks.call.mockReturnValue(reply.promise);
     let labsEnabled = true;
     const commitGuard = vi.fn(() =>
-      assertClawsLabsEnabled({ gateway: { controlUi: { experimental: { claws: labsEnabled } } } }),
+      assertTemplatesEnabled({
+        gateway: { controlUi: { experimental: { templates: labsEnabled } } },
+      }),
     );
     const reload = await resolvePluginBatchReload();
     const result = reload!(targets, { commitGuard });
@@ -186,7 +199,7 @@ describe("plugin lifecycle CLI transport", () => {
     labsEnabled = false;
     reply.resolve({ runtime: runtimeReceipt });
 
-    await expect(result).rejects.toBeInstanceOf(ClawsLabsDisabledError);
+    await expect(result).rejects.toBeInstanceOf(TemplatesDisabledError);
     expect(commitGuard).toHaveBeenCalledOnce();
   });
 

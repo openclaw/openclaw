@@ -10,18 +10,20 @@ import * as authProfileStore from "./auth-profiles/store-runtime.js";
 import { createEmptyAgentDiscoveryStores } from "./embedded-agent-runner/model.js";
 import { modelDefinition } from "./model-auth.fixtures.test-support.js";
 import { appendLiveModelCandidates } from "./test-helpers/live-model-dynamic-candidates.js";
-import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
+import {
+  makeConfiguredModel,
+  makeProviderModelFixture,
+} from "./test-helpers/provider-model-fixture.js";
 
-const metadataSnapshot = createPluginMetadataSnapshotFixture({
-  plugins: ["deepseek", "xai"].map((id) => {
-    const rootDir = fileURLToPath(new URL(`../../extensions/${id}`, import.meta.url));
-    const loaded = loadPluginManifest(rootDir);
-    if (!loaded.ok) {
-      throw new Error(loaded.error);
-    }
-    return Object.assign(loaded.manifest, { rootDir, source: path.join(rootDir, "index.ts") });
-  }),
+const metadataPlugins = ["deepseek", "xai"].map((id) => {
+  const rootDir = fileURLToPath(new URL(`../../extensions/${id}`, import.meta.url));
+  const loaded = loadPluginManifest(rootDir);
+  if (!loaded.ok) {
+    throw new Error(loaded.error);
+  }
+  return Object.assign(loaded.manifest, { rootDir, source: path.join(rootDir, "index.ts") });
 });
+let metadataSnapshot: ReturnType<typeof createPluginMetadataSnapshotFixture>;
 const config: OpenClawConfig = {
   plugins: {
     enabled: true,
@@ -35,7 +37,7 @@ const fetchMock = vi.fn(() => {
 });
 
 beforeEach(() => {
-  // Model selection uses empty auth data; credential storage is outside this contract.
+  metadataSnapshot = createPluginMetadataSnapshotFixture({ plugins: metadataPlugins });
   vi.spyOn(authProfileStore, "loadAuthProfileStoreForRuntimeAsync").mockResolvedValue({
     version: 1,
     profiles: {},
@@ -73,7 +75,7 @@ describe("explicit live model candidates", () => {
           id: "deepseek-v4-flash",
           api: "openai-completions",
           baseUrl: "https://api.deepseek.com",
-          input: ["text"],
+          input: ["text", "image"],
         },
         {
           provider: "deepseek",
@@ -181,15 +183,11 @@ describe("explicit live model candidates", () => {
         api: "openai-completions",
         baseUrl: "https://api.x.ai/v1",
         models: [
-          {
+          makeConfiguredModel({
             id: "grok-4.20-multi-agent-0309",
             name: "Suppressed model",
-            reasoning: true,
-            input: ["text"],
-            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-            contextWindow: 128_000,
             maxTokens: 4_096,
-          },
+          }),
         ],
       });
       const result = await appendLiveModelCandidates({

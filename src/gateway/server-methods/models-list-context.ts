@@ -1,6 +1,12 @@
-import type { ModelsListParams } from "../../../packages/gateway-protocol/src/schema/model-catalog.js";
+import type {
+  ModelsListResult,
+  ModelsListParams,
+} from "../../../packages/gateway-protocol/src/schema/model-catalog.js";
 import type { RuntimeAuthMaterialization } from "../../agents/auth-profiles/runtime-materializations.js";
-import type { createModelCatalogDecisions } from "../../agents/model-catalog-decisions.js";
+import type {
+  createModelCatalogDecisions,
+  ModelCatalogDecisionParams,
+} from "../../agents/model-catalog-decisions.js";
 import type { ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
 import type { createOpenAIModelRoutesResolver } from "../../agents/openai-model-routes.js";
 import type { ResolvedPublishedModelCatalogOwner } from "../../agents/prepared-model-catalog.types.js";
@@ -30,13 +36,13 @@ export type BuildModelsListResultParams = {
   agentId?: string;
   requesterProfileId?: string;
   readScope?: ChatMetadataReadParams;
-  /** Request authority does not imply a session/account-selection projection. */
   publicationScope?: Pick<
     ChatMetadataReadParams,
     "isCurrent" | "assertCurrent" | "withCurrent" | "beforeRequest"
   >;
   preparationAuthority?: CurrentReadAuthority;
   params: ModelsListParams;
+  waitForCatalogRefresh?: true;
   includeManualSelection?: boolean;
   preloadedCatalog?: {
     agentId: string;
@@ -55,3 +61,8 @@ export type PreparedModelsListRequest = {
   requesterProfileId?: string;
   readScope?: ChatMetadataReadParams;
 };
+
+export const preparedRecordingCatalog = new WeakMap<
+  ModelsListResult["models"],
+  { projector: ReturnType<typeof createModelCatalogDecisions>; params: ModelCatalogDecisionParams }
+>();

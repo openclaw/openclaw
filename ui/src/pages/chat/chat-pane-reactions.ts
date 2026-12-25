@@ -4,16 +4,19 @@ import type {
   SessionReactionsListResult,
   SessionReactionsSetResult,
 } from "../../../../packages/gateway-protocol/src/index.js";
+import { pendingReconnectReply } from "../../app/connection-bootstrap.ts";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import { canReactToSession } from "../../app/operator-access.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
-import { scopedAgentParamsForSession } from "../../lib/sessions/index.ts";
+import { scopedAgentParamsForSession } from "../../lib/sessions/navigation.ts";
 import { uiSessionEventMatches } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
+import { projectChatMessageReactions } from "./chat-message-reactions-snapshot.ts";
 import { ChatPaneSharingActions } from "./chat-pane-sharing-actions.ts";
 import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.ts";
+import { cacheChatSessionSnapshot, readChatSessionSnapshot } from "./session-message-cache.ts";
 
 type PendingReaction = {
   messageId: string;
@@ -29,6 +32,7 @@ export abstract class ChatPaneReactions extends ChatPaneSharingActions {
   private reactionGeneration = 0;
   private reactionReadUpdates: Map<string, MessageReactionSummary[]> | undefined;
   private reactionServer = new Map<string, MessageReactionSummary[]>();
+  private reactionHydrated = false;
   private readonly reactionPending = new Map<string, PendingReaction>();
   private readonly reactionRevisions = new Map<string, number>();
   private readonly reactionWrites = new Map<string, symbol>();
@@ -40,6 +44,7 @@ export abstract class ChatPaneReactions extends ChatPaneSharingActions {
     this.reactionReadGeneration = -1;
     this.collaboration.reactions = new Map();
     this.reactionServer = new Map();
+    this.reactionHydrated = false;
     this.reactionPending.clear();
     this.reactionReadUpdates = undefined;
     this.reactionRevisions.clear();
@@ -76,12 +81,28 @@ export abstract class ChatPaneReactions extends ChatPaneSharingActions {
       this.reactionTarget = target;
       this.reactionOwner = owner;
     }
-    // Baseline reads wait for the transcript; live events and writes still apply immediately.
+    if (
+      available &&
+      !this.reactionHydrated &&
+      this.ownsChatSnapshot({ sessionKey: state.sessionKey })
+    ) {
+      const snapshot = readChatSessionSnapshot(state.chatMessagesBySession, state, {
+        sessionKey: state.sessionKey,
+      });
+      if (snapshot?.sessionId === sessionId && snapshot.messageReactions) {
+        this.reactionHydrated = true;
+        this.reactionServer = new Map([
+          ...Object.entries(snapshot.messageReactions),
+          ...this.reactionServer,
+        ]);
+        this.publishReactions();
+      }
+    }
     if (
       !available ||
       !scope ||
-      !this.transcriptReady ||
-      this.reactionReadGeneration === scope.generation
+      this.reactionReadGeneration === scope.generation ||
+      pendingReconnectReply(scope.client)
     ) {
       return;
     }
@@ -104,7 +125,7 @@ export abstract class ChatPaneReactions extends ChatPaneSharingActions {
         if (!isCurrent() || result.sessionId !== sessionId) {
           return;
         }
-        // Events committed after the list began outrank its older snapshot.
+        this.reactionHydrated = true;
         this.reactionServer = new Map([...Object.entries(result.reactions), ...updates]);
         this.publishReactions();
       })
@@ -172,6 +193,41 @@ export abstract class ChatPaneReactions extends ChatPaneSharingActions {
       reactions.set(pending.messageId, summaries);
     }
     this.collaboration.reactions = reactions;
+    this.cacheSessionReactions();
+  }
+
+  protected cacheSessionReactions(): void {
+    const state = this.state;
+    if (
+      !state ||
+      !this.reactionHydrated ||
+      this.reactionOwner !== gatewayPresentationScope(this.context.gateway)
+    ) {
+      return;
+    }
+    const target = { sessionKey: state.sessionKey };
+    if (!this.ownsChatSnapshot(target)) {
+      return;
+    }
+    const snapshot = readChatSessionSnapshot(state.chatMessagesBySession, state, target);
+    if (
+      !snapshot ||
+      snapshot.sessionId !== (selectedChatSessionRow(state)?.sessionId ?? state.currentSessionId)
+    ) {
+      return;
+    }
+    const messageReactions = projectChatMessageReactions(snapshot.messages, this.reactionServer);
+    const entries = Object.entries(messageReactions);
+    if (
+      entries.length === Object.keys(snapshot.messageReactions ?? {}).length &&
+      entries.every(([id, summaries]) => snapshot.messageReactions?.[id] === summaries)
+    ) {
+      return;
+    }
+    cacheChatSessionSnapshot(state.chatMessagesBySession, state, target, {
+      ...snapshot,
+      messageReactions,
+    });
   }
 
   protected readonly handleMessageReaction = (
@@ -220,7 +276,15 @@ export abstract class ChatPaneReactions extends ChatPaneSharingActions {
       state.sessionKey === sessionKey &&
       (selectedChatSessionRow(state)?.sessionId ?? state.currentSessionId) === sessionId;
     const key = `reaction:${sessionKey}:${messageId}:${emoji}`;
-    let pending: PendingReaction | undefined;
+    const self = gatewayPresentationScope(gateway).displayUser;
+    const pending: PendingReaction | undefined =
+      self?.identity?.type === "profile"
+        ? { messageId, emoji, remove, identity: { id: self.identity.id, label: self.name } }
+        : undefined;
+    if (pending) {
+      this.reactionPending.set(key, pending);
+      this.publishReactions();
+    }
     const run = async (requestClient: NonNullable<typeof client>) => {
       const publicationScope = deferredOwner ? this.captureConnectionScope() : scope;
       const revision = this.reactionRevisions.get(messageId) ?? 0;
@@ -253,35 +317,31 @@ export abstract class ChatPaneReactions extends ChatPaneSharingActions {
           !requestClient.offlineRecoveryRetired &&
           gatewayPresentationScope(gateway) === deferredOwner
         ) {
-          showToast({ message: formatUiError(error) });
+          showToast({ severity: "error", message: formatUiError(error) });
         }
       } finally {
-        if (ownsTarget()) {
-          if (pending && this.reactionPending.get(key) === pending) {
-            this.reactionPending.delete(key);
-          }
-          if (this.reactionWrites.get(messageId) === operation) {
-            this.reactionWrites.delete(messageId);
-          }
+        const removePending = pending && this.reactionPending.get(key) === pending;
+        if (removePending) {
+          this.reactionPending.delete(key);
+        }
+        if (this.reactionWrites.get(messageId) === operation) {
+          this.reactionWrites.delete(messageId);
+        }
+        if (removePending || ownsTarget()) {
           this.publishReactions();
         }
       }
     };
     if (!scope || deferredOwner) {
-      const self = deferredOwner?.displayUser;
-      if (self?.identity?.type !== "profile") {
+      if (!pending) {
         return;
       }
-      pending = { messageId, emoji, remove, identity: { id: self.identity.id, label: self.name } };
       const discard = () => {
         if (ownsTarget() && this.reactionPending.get(key) === pending) {
           this.reactionPending.delete(key);
           this.publishReactions();
         }
       };
-      // Install the replacement before the queue discards its superseded intent.
-      this.reactionPending.set(key, pending);
-      this.publishReactions();
       const agentId = resolveChatAgentId(state);
       if (
         !context.gateway.defer({

@@ -1,6 +1,7 @@
 import { ask } from "./ask-dialog.js";
 import { renderClaim, summaryLink } from "./claim-view.js";
 import { evidenceView } from "./evidence-view.js";
+import { t } from "./i18n/index.js";
 import { displayAliases, identityTag } from "./knowledge-presentation.js";
 import { markdownView } from "./markdown-view.js";
 import type { Page } from "./page-context.js";
@@ -17,15 +18,16 @@ import {
   tile,
   withoutTitleHeading,
 } from "./page-dom.js";
-import { fileDetails, sourcesRail } from "./record-files.js";
-import { aboutLinks, relationshipEndpoints } from "./record-links.js";
+import { fileDetails } from "./record-files.js";
+import { versionMenu } from "./record-history.js";
 import { recordPanels } from "./record-panels.js";
+import { sourcesRail } from "./record-sources.js";
+import { recordTimeline } from "./record-timeline.js";
 import { claimVersions } from "./record-versions.js";
-import { formatSourceDate, sourceDateNote } from "./temporal.js";
+import { formatSourceDate, validSourceDate } from "./temporal.js";
 import { foldTimeline } from "./timeline-fold.js";
 import { icon } from "./ui-icons.js";
 
-// Field values come from JSON: primitives read as text and anything else as JSON.
 const fieldText = (name: string, value: unknown) =>
   name === "occurred_at" && typeof value === "string"
     ? formatSourceDate(value)
@@ -33,12 +35,31 @@ const fieldText = (name: string, value: unknown) =>
       ? String(value)
       : JSON.stringify(value);
 
-/** Full record page: header, notes or statement, and the aside; panels load after commit. */
+function sourceDateNote(value: string): string {
+  if (!validSourceDate(value)) {
+    return "";
+  }
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    return t("knowledge.record.dateOnlyNote");
+  }
+  const instant = new Date(value);
+  const local = [
+    instant.getFullYear(),
+    String(instant.getMonth() + 1).padStart(2, "0"),
+    String(instant.getDate()).padStart(2, "0"),
+  ].join("-");
+  return local !== instant.toISOString().slice(0, 10)
+    ? t("knowledge.record.storedAs", {
+        time: instant.toISOString().slice(0, 16).replace("T", " "),
+      })
+    : "";
+}
+
 export async function showDetail(
   ui: Page,
   id: string,
   n: number,
-  target: HTMLElement,
+  detailTarget: HTMLElement,
   pages = 1,
   waitForPanels = false,
 ) {
@@ -46,33 +67,41 @@ export async function showDetail(
     s,
     feature,
     live,
-    errorText,
     failure,
+    errorText,
     empty,
     agentName,
     askLabel,
     open,
     load,
     renderToolbar,
+    content,
   } = ui;
   const pending: Promise<unknown>[] = [];
-  const result = await feature.invoke("record", {
-    id,
-    maxChars: 65536,
-    includeEvidence: true,
-    metadataView: "compact",
-    includeReferences: true,
-    referenceLimit: 20,
-  });
+  let historyError: unknown;
+  const [result, history] = await Promise.all([
+    feature.invoke("record_detail", {
+      id,
+      maxChars: 65536,
+      includeEvidence: true,
+      metadataView: "compact",
+      includeReferences: true,
+      referenceLimit: 20,
+    }),
+    feature.invoke("history", { id, limit: 50 }).catch((error: unknown) => {
+      if (s.version) {
+        throw error;
+      }
+      historyError = error;
+      return undefined;
+    }),
+  ]);
   if (!live(n)) {
     return;
   }
   if (!result.record) {
-    target.replaceChildren(
-      empty(
-        "Record unavailable",
-        "This record cannot be opened in the current scope. No matching record was selected arbitrarily.",
-      ),
+    detailTarget.replaceChildren(
+      empty(t("knowledge.record.unavailable"), t("knowledge.record.unavailableBody")),
     );
     return;
   }
@@ -86,7 +115,13 @@ export async function showDetail(
     meta?.occurred_at ??
     (typeof meta?.fields?.occurred_at === "string" ? meta.fields.occurred_at : undefined);
   if (occurred) {
-    heading.append(el("p", `Occurred ${formatSourceDate(occurred)}`, "knowledge-occurred"));
+    heading.append(
+      el(
+        "p",
+        t("knowledge.common.occurred", { date: formatSourceDate(occurred) }),
+        "knowledge-occurred",
+      ),
+    );
     const note = sourceDateNote(occurred);
     if (note) {
       heading.append(el("p", note, "knowledge-muted"));
@@ -100,7 +135,7 @@ export async function showDetail(
     (result.mergedFrom ?? []).map((page) => page.title),
   );
   if (names.length) {
-    const aliases = el("span", "Also called ", "knowledge-aliases");
+    const aliases = el("span", `${t("knowledge.record.aliases")} `, "knowledge-aliases");
     for (const alias of names) {
       aliases.append(chip(alias));
     }
@@ -142,52 +177,70 @@ export async function showDetail(
   entityTile.classList.remove("knowledge-tile-plain");
   head.append(entityTile, heading, askButton);
   const back = button(
-    "← Knowledge",
+    t("knowledge.record.back"),
     () => {
       s.selectedId = "";
       renderToolbar();
       void load();
+      content.focus();
     },
     "knowledge-back",
   );
-  back.setAttribute("aria-label", "← Knowledge");
-  back.replaceChildren(icon("arrowLeft", 14), el("span", "Knowledge"));
+  back.setAttribute("aria-label", t("knowledge.record.backLabel"));
+  back.replaceChildren(icon("arrowLeft", 14), el("span", t("knowledge.common.knowledge")));
   const breadcrumb = el("nav", undefined, "knowledge-breadcrumb");
-  breadcrumb.setAttribute("aria-label", "Breadcrumb");
+  breadcrumb.setAttribute("aria-label", t("knowledge.record.breadcrumb"));
   breadcrumb.append(back, icon("chevronRight", 12), el("span", label(r.type)));
   const grid = el("div", undefined, "knowledge-entity-grid"),
     main = el("div", undefined, "knowledge-entity-main"),
     aside = el("aside", undefined, "knowledge-entity-aside");
   if (!r.valid) {
-    main.append(el("p", "This record has validation issues.", "knowledge-notice"));
+    main.append(el("p", t("knowledge.record.invalid"), "knowledge-notice"));
   }
   if (r.lifecycle === "merged") {
-    // A merged page is history; its name, links and claims now belong to the survivor.
     const into = result.mergedInto,
       notice = el(
         "p",
-        `Merged${meta?.lifecycle_change?.at ? ` ${date(meta.lifecycle_change.at)}` : ""} into ${into?.title ?? "another page"}. Its name, links and claims now count toward that page.`,
+        t(meta?.lifecycle_change?.at ? "knowledge.record.mergedOn" : "knowledge.record.merged", {
+          date: meta?.lifecycle_change?.at ? date(meta.lifecycle_change.at) : "",
+          page: into?.title ?? t("knowledge.record.anotherPage"),
+        }),
         "knowledge-notice",
       );
     head.classList.add("knowledge-historical");
     main.append(notice);
     askButton.remove();
     if (into) {
-      main.append(button(`Open ${into.title} →`, () => open(into.id), "knowledge-quiet"));
+      main.append(
+        button(
+          t("knowledge.record.openMerged", { page: into.title }),
+          () => open(into.id),
+          "knowledge-quiet",
+        ),
+      );
     }
   } else if (r.lifecycle !== "active") {
     head.classList.add("knowledge-historical");
     main.append(
       el(
         "p",
-        `Viewing history · ${r.lifecycle === "withdrawn" ? "Withdrawn" : "Replaced"}${meta?.lifecycle_change?.at ? ` ${date(meta.lifecycle_change.at)}` : ""}. ${r.lifecycle === "withdrawn" ? "Not used in search, connections or answers." : "An earlier version. Search and answers use the current one."}`,
+        t(
+          `knowledge.record.history.${r.lifecycle === "withdrawn" ? "withdrawn" : "replaced"}${meta?.lifecycle_change?.at ? "On" : ""}`,
+          {
+            date: meta?.lifecycle_change?.at ? date(meta.lifecycle_change.at) : "",
+          },
+        ),
         "knowledge-notice",
       ),
     );
     askButton.remove();
   }
   if (result.mergedFrom?.length) {
-    const from = el("p", "Merged from ", "knowledge-merged-from knowledge-muted");
+    const from = el(
+      "p",
+      `${t("knowledge.record.mergedFrom")} `,
+      "knowledge-merged-from knowledge-muted",
+    );
     for (const page of result.mergedFrom) {
       from.append(summaryLink(ui, page));
     }
@@ -198,34 +251,37 @@ export async function showDetail(
     change && typeof change === "object" && "reason" in change && typeof change.reason === "string"
       ? change.reason
       : undefined;
-  // A current claim's correction reason belongs with its versions; history keeps the notice.
   const reasonInVersions =
     r.kind === "claim" && r.lifecycle === "active" && Boolean(meta?.supersedes);
-  // A merge reason explains the banner above it rather than warning again.
   if (reason && r.lifecycle === "merged") {
-    main.append(el("p", `Reason: ${reason}`, "knowledge-muted knowledge-merge-reason"));
+    main.append(
+      el("p", t("knowledge.record.reason", { reason }), "knowledge-muted knowledge-merge-reason"),
+    );
   } else if (reason && !reasonInVersions) {
     main.append(el("p", reason, "knowledge-notice"));
   }
   const supersededBy = meta?.superseded_by;
   if (typeof supersededBy === "string") {
-    main.append(button("View replacement →", () => open(supersededBy), "knowledge-quiet"));
+    main.append(
+      button(t("knowledge.record.viewReplacement"), () => open(supersededBy), "knowledge-quiet"),
+    );
   }
   const supersedes = meta?.supersedes;
   if (typeof supersedes === "string" && r.kind !== "claim") {
-    main.append(button("View original assertion", () => open(supersedes), "knowledge-quiet"));
+    main.append(
+      button(t("knowledge.record.viewOriginal"), () => open(supersedes), "knowledge-quiet"),
+    );
   }
   let versionsNode: HTMLElement | undefined;
   if (r.kind === "claim" && (meta?.supersedes || meta?.superseded_by)) {
     const versions = el("section", undefined, "knowledge-versions");
     versionsNode = versions;
-    versions.append(el("h3", "Versions"));
+    versions.append(el("h3", t("knowledge.record.versions")));
     if (reason && reasonInVersions) {
-      versions.append(el("p", `Correction reason: ${reason}`, "knowledge-muted"));
+      versions.append(
+        el("p", t("knowledge.record.correctionReason", { reason }), "knowledge-muted"),
+      );
     }
-    // A correction writes a new record (revision 1) and rewrites the old one as superseded,
-    // so per-record revisions don't order versions. Number them by position in the
-    // supersedes chain instead, oldest = v1, and list newest first.
     pending.push(claimVersions(ui, r, n, versions));
   }
   const body = el("div", undefined, "knowledge-summary"),
@@ -246,13 +302,12 @@ export async function showDetail(
   };
   let renderedNotes = foldTimeline(markdownView(bodyText, navigateNotes, notesLinks));
   body.append(renderedNotes);
-  // Fetch only an explicitly requested next window; reject mixed revisions.
   if (result.content.nextOffset !== null) {
     let next = result.content.nextOffset;
     const readMore = async () => {
       more.disabled = true;
       try {
-        const page = await feature.invoke("record", {
+        const page = await feature.invoke("record_detail", {
           id,
           offset: next,
           metadataView: "none",
@@ -262,10 +317,8 @@ export async function showDetail(
           return;
         }
         if (page.record?.hash !== r.hash) {
-          throw new Error("Record changed; reopen it before reading more notes.");
+          throw new Error(t("knowledge.record.notesChanged"));
         }
-        // Reparse the accumulated source: comments, code fences and links
-        // may span transport windows and must not become separate documents.
         notesText += page.record.body ?? "";
         notesLinks = [
           ...new Map(
@@ -291,7 +344,7 @@ export async function showDetail(
       }
     };
     const more = button(
-      "Read more notes",
+      t("knowledge.record.readMore"),
       () => {
         void readMore();
       },
@@ -299,13 +352,13 @@ export async function showDetail(
     );
     body.append(more);
   }
-  // Long agent-written notes preview behind a disclosure so structured
-  // sections (attendance, claims) stay near the top of the page.
   if (bodyText.length > longBodyChars) {
     const notes = el("details", undefined, "knowledge-notes-toggle"),
       summary = el("summary");
     notes.dataset.readingKey = `notes:${id}`;
-    summary.append(disclosureLabel("Show full notes", "Show less"));
+    summary.append(
+      disclosureLabel(t("knowledge.record.showFullNotes"), t("knowledge.common.showLess")),
+    );
     notes.append(summary);
     body.dataset.clamped = "true";
     body.append(notes);
@@ -313,7 +366,17 @@ export async function showDetail(
   body.append(
     el(
       "span",
-      `${r.writtenByAgentId ? `Saved by ${agentName(r.writtenByAgentId)}` : "Author not recorded"} · revision ${r.revision}${meta?.updated_at ? ` · updated ${date(meta.updated_at)}` : ""}`,
+      [
+        r.writtenByAgentId
+          ? t("knowledge.record.savedBy", {
+              agent: agentName(r.writtenByAgentId) ?? r.writtenByAgentId,
+            })
+          : t("knowledge.record.authorUnknown"),
+        t("knowledge.record.revision", { revision: String(r.revision) }),
+        meta?.updated_at ? t("knowledge.record.updatedOn", { date: date(meta.updated_at) }) : "",
+      ]
+        .filter(Boolean)
+        .join(" · "),
       "knowledge-summary-meta",
     ),
   );
@@ -326,24 +389,28 @@ export async function showDetail(
   }
   if (meta?.identity?.candidates?.length) {
     const candidates = el("section");
-    candidates.append(el("h3", "Possible identity matches"));
+    candidates.append(el("h3", t("knowledge.record.candidates")));
     for (const candidate of meta.identity.candidates) {
       const match = result.references?.find((ref) => ref.id === candidate.id);
       const card = el("section", undefined, "knowledge-candidate knowledge-surface");
       card.append(
         button(
-          `Possible match: ${match?.title ?? "Candidate identity"}`,
+          t("knowledge.record.candidate", {
+            title: match?.title ?? t("knowledge.record.candidateUnknown"),
+          }),
           () => open(candidate.id),
           "knowledge-quiet",
         ),
         el("p", candidate.basis),
         el(
           "p",
-          `Both records stay separate unless ${agentName() ?? "your agent"} finds evidence they’re the same person.`,
+          t("knowledge.record.candidateBody", {
+            agent: agentName() ?? t("knowledge.common.yourAgent"),
+          }),
           "knowledge-muted",
         ),
         button(
-          `${askLabel()} to check`,
+          t("knowledge.record.askCheck", { agent: agentName() ?? t("knowledge.common.yourAgent") }),
           () => ask(ui, r, false, { id: candidate.id, title: match?.title ?? candidate.id }),
           "knowledge-quiet",
         ),
@@ -362,14 +429,20 @@ export async function showDetail(
                 nextEvidenceOffset: null,
               },
               () => live(n),
-              errorText,
             ),
           );
         } else {
           card.append(
             el(
               "p",
-              `Evidence: ${evidence.filename ?? evidence.path}${evidence.start_line ? ` · lines ${evidence.start_line}–${evidence.end_line ?? evidence.start_line}` : ""}. Open the record to inspect this citation.`,
+              t("knowledge.record.candidateEvidence", {
+                file: evidence.start_line
+                  ? `${evidence.filename ?? evidence.path} · ${t("knowledge.common.lines", {
+                      from: String(evidence.start_line),
+                      to: String(evidence.end_line ?? evidence.start_line),
+                    })}`
+                  : (evidence.filename ?? evidence.path),
+              }),
               "knowledge-muted",
             ),
           );
@@ -380,12 +453,13 @@ export async function showDetail(
     main.append(candidates);
   }
   const merged = r.lifecycle === "merged";
-  // A merged page's notes are history; keep them readable but out of the way.
   if (r.kind === "page" && merged) {
     const notes = el("details", undefined, "knowledge-merged-notes"),
       summary = el("summary");
     notes.dataset.readingKey = `merged-notes:${id}`;
-    summary.append(disclosureLabel("Notes from before the merge", "Hide notes"));
+    summary.append(
+      disclosureLabel(t("knowledge.record.mergedNotes"), t("knowledge.record.hideNotes")),
+    );
     notes.append(summary, body);
     main.append(notes);
   } else if (r.kind === "page") {
@@ -394,7 +468,7 @@ export async function showDetail(
     const statement = el("section", undefined, "knowledge-statement"),
       surface = el("div", undefined, "knowledge-surface knowledge-claim-groups");
     if (r.kind !== "claim") {
-      statement.append(el("h3", "Relationship & evidence"));
+      statement.append(el("h3", t("knowledge.record.relationship")));
     }
     surface.append(
       renderClaim(
@@ -420,7 +494,7 @@ export async function showDetail(
     attendanceRows = el("div", undefined, "knowledge-surface");
   const attendanceIds = new Set<string>();
   if (r.type === "meeting") {
-    attended.append(el("h3", "Attended"), attendanceRows);
+    attended.append(el("h3", t("knowledge.record.attended")), attendanceRows);
     main.append(attended);
   }
   const knownFrom = el("span");
@@ -428,46 +502,157 @@ export async function showDetail(
     facts.append(knownFrom);
   }
   const owned = el("section");
-  owned.append(el("h3", `Commitments owned · owner only, not about ${r.title}`));
+  owned.append(el("h3", t("knowledge.record.owned", { title: r.title })));
   const claims = el("section"),
-    connections = el("section"),
-    learned = el("section");
+    connections = el("section");
   if (r.kind === "page" && !merged) {
-    claims.append(el("h3", `What ${agentName() ?? "your agent"} knows`));
+    if (r.type !== "meeting") {
+      main.append(recordTimeline(ui, id, n, pending));
+    }
+    claims.append(
+      el(
+        "h3",
+        t("knowledge.record.knows", { agent: agentName() ?? t("knowledge.common.yourAgent") }),
+      ),
+    );
     main.append(claims, owned);
     owned.hidden = true;
   }
-  connections.append(el("h3", "Connections"));
-  // Claims and connections naming a merged page resolve to the survivor, so they're listed there.
+  connections.append(el("h3", t("knowledge.record.connections")));
   if (merged) {
     const survivor = result.mergedInto,
-      moved = el("p", "Connections now appear on ", "knowledge-muted");
+      moved = el(
+        "p",
+        survivor
+          ? `${t("knowledge.record.connectionsMoved")} `
+          : t("knowledge.record.connectionsMovedUnknown"),
+        "knowledge-muted",
+      );
     if (survivor) {
       moved.append(button(survivor.title, () => open(survivor.id), "knowledge-quiet"));
-    } else {
-      moved.append("the page this was merged into.");
     }
     connections.append(moved);
   }
-  learned.append(el("h3", "Learned in"), el("p", "Conversation not recorded.", "knowledge-muted"));
-  aside.append(connections, learned);
-  const { files, filePanel, checkpointValue, historyList, technical } = fileDetails(ui, r, id, n);
-  aside.append(files);
-  sourcesRail(ui, result, r, id, n, aside, learned);
+  const { files, filePanel, checkpointValue, technical } = fileDetails(ui, r, id, n);
+  aside.append(connections, files);
+  if (!history) {
+    const retry = el("div", undefined, "knowledge-file-actions");
+    retry.append(
+      el("p", `${t("knowledge.files.history")}: ${errorText(historyError)}`, "knowledge-error"),
+      button(t("knowledge.common.retry"), () => void load()),
+    );
+    main.prepend(retry);
+  }
+  if (r.kind === "page") {
+    const sources = sourcesRail(ui, result, r.type, id, n);
+    if (sources) {
+      aside.insertBefore(sources, files);
+    }
+  }
   if (r.kind === "page" && result.evidence?.length) {
     const originals = el("details", undefined, "knowledge-retained-originals");
     originals.append(
-      el("summary", "Retained originals"),
-      evidenceView(feature, result, () => live(n), errorText),
+      el("summary", t("knowledge.record.originals")),
+      evidenceView(feature, result, () => live(n)),
     );
     filePanel.append(originals);
   }
   grid.append(main, aside);
-  target.replaceChildren(breadcrumb, head, grid);
-  aboutLinks(ui, result, r, n, aside, pending);
+  detailTarget.replaceChildren(breadcrumb, head, grid);
+  if (history) {
+    await versionMenu(ui, r, result, history, { head, askButton, grid });
+    if (!live(n)) {
+      return;
+    }
+  }
+  if (r.kind === "claim" && meta?.entities?.length) {
+    const about = el("section", undefined, "knowledge-about"),
+      targets = el("div", undefined, "knowledge-surface knowledge-connections");
+    about.append(el("h3", t("knowledge.claim.about")), targets);
+    aside.prepend(about);
+    const ids = [...new Set(meta.entities)].slice(0, 20);
+    pending.push(
+      Promise.all(
+        ids.map(
+          async (entityId) =>
+            result.references?.find((ref) => ref.id === entityId) ??
+            (await feature.invoke("record_detail", { id: entityId, view: "summary" })).record,
+        ),
+      )
+        .then((records) => {
+          if (!live(n)) {
+            return;
+          }
+          for (const record of records) {
+            if (record) {
+              const row = el("div", undefined, "knowledge-connection");
+              row.append(summaryLink(ui, record));
+              targets.append(row);
+            }
+          }
+          if (!targets.children.length) {
+            targets.append(
+              el("p", t("knowledge.record.linkedUnavailable"), "knowledge-aside-empty"),
+            );
+          }
+          if (meta.entities!.length > ids.length) {
+            about.append(el("p", t("knowledge.record.linkedLimit"), "knowledge-muted"));
+          }
+        })
+        .catch((error: unknown) => {
+          if (live(n)) {
+            targets.append(failure(error));
+          }
+        }),
+    );
+  }
   const refs = el("div", undefined, "knowledge-surface knowledge-connections");
   connections.append(refs);
-  relationshipEndpoints(ui, result, r, n, refs, pending);
+  if (r.kind === "relationship") {
+    for (const [role, endpointId] of [
+      [t("knowledge.record.from"), meta?.from],
+      [t("knowledge.record.to"), meta?.to],
+    ] as const) {
+      const row = el("div", undefined, "knowledge-connection"),
+        copy = el("span", undefined, "knowledge-connection-copy");
+      copy.append(
+        el("small", role),
+        el("span", t(endpointId ? "knowledge.common.loading" : "knowledge.record.pageUnknown")),
+      );
+      row.append(copy);
+      refs.append(row);
+      if (!endpointId) {
+        continue;
+      }
+      pending.push(
+        (async () => {
+          const target =
+            result.references?.find((ref) => ref.id === endpointId) ??
+            (await feature.invoke("record_detail", { id: endpointId, view: "summary" })).record;
+          if (!live(n)) {
+            return;
+          }
+          copy.replaceChildren(
+            el("small", role),
+            el("span", target?.title ?? t("knowledge.record.pageUnavailable")),
+          );
+          if (target) {
+            const destination = button("", () => open(target.id), "knowledge-connection-link");
+            destination.append(tile(target.type, 24, target.kind), copy);
+            row.replaceChildren(destination);
+          }
+        })().catch((error: unknown) => {
+          if (live(n)) {
+            copy.replaceChildren(
+              el("small", role),
+              el("span", t("knowledge.record.pageUnavailable")),
+            );
+            row.append(failure(error));
+          }
+        }),
+      );
+    }
+  }
   await recordPanels(ui, {
     id,
     n,
@@ -487,6 +672,6 @@ export async function showDetail(
     merged,
     technical,
     checkpointValue,
-    historyList,
+    history,
   });
 }

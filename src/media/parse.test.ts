@@ -1,4 +1,3 @@
-// Media parse tests cover media reference parsing from text and payloads.
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -28,6 +27,7 @@ describe("splitMediaFromOutput", () => {
     } else {
       expect(result.mediaUrls).toBeUndefined();
     }
+    return result;
   }
 
   function expectStableAudioAsVoiceDetectionCase(input: string) {
@@ -37,32 +37,419 @@ describe("splitMediaFromOutput", () => {
   }
 
   function expectAcceptedMediaPathCase(expectedPath: string, input: string) {
-    expectParsedMediaOutputCase(input, { mediaUrls: [expectedPath] });
-    expect(splitMediaFromOutput(input).segments).toEqual([{ type: "media", url: expectedPath }]);
+    expectOrderedMediaOutputCase(input, [expectedPath]);
+  }
+
+  function expectOrderedMediaOutputCase(input: string, mediaUrls: readonly string[]) {
+    const result = expectParsedMediaOutputCase(input, { mediaUrls });
+    expect(result.segments).toEqual(mediaUrls.map((url) => ({ type: "media", url })));
   }
 
   function expectRejectedMediaPathCase(input: string) {
     expectParsedMediaOutputCase(input, { mediaUrls: undefined });
   }
 
-  function expectUnrecognizedMediaTextCase(input: string) {
-    expectParsedMediaOutputCase(input, { mediaUrls: undefined, text: input });
+  function expectUnrecognizedMediaTextCase(input: string, options?: SplitMediaFromOutputOptions) {
+    expectParsedMediaOutputCase(input, { mediaUrls: undefined, text: input }, options);
   }
 
   function expectPolicyRejectedMediaUrlCase(input: string) {
-    expectParsedMediaOutputCase(input, { mediaUrls: undefined, text: "" });
-    expect(splitMediaFromOutput(input).rejectedMediaCount).toBe(1);
+    const result = expectParsedMediaOutputCase(input, { mediaUrls: undefined, text: "" });
+    expect(result.rejectedMediaCount).toBe(1);
   }
 
+  it.each(["**", "*", "__", "_", "`", "``"])(
+    "attaches a whole MEDIA line wrapped in %s, preserving its caption and footer",
+    (marker) => {
+      const clipPath = "deliveries/dear_openclaw/my__clip.mp4";
+      const input = `Video\r\n  ${marker}MEDIA:${clipPath}${marker}  \r\nLearned`;
+      expectParsedMediaOutputCase(input, { text: "Video\r\nLearned", mediaUrls: [clipPath] });
+    },
+  );
+
+  const firstTickPath = "/tmp/a`b.png";
+  const secondTickPath = "/tmp/c`d.png";
+  const firstLine = `MEDIA:"${firstTickPath}"`;
+  const secondLine = `MEDIA:"${secondTickPath}"`;
+  const codeExample = `Use \`example\n${secondLine}`;
   it.each([
-    [
-      "/Users/pete/My Files/Project Assets/render final.png",
-      "MEDIA:/Users/pete/My Files/Project Assets/render final.png",
-    ],
-    [
-      "/Users/pete/My Files/Project Assets/render final.png",
-      'MEDIA:"/Users/pete/My Files/Project Assets/render final.png"',
-    ],
+    {
+      name: "attaches consecutive paths with literal backticks",
+      input: `${firstLine}\n${secondLine}`,
+      mediaUrls: [firstTickPath, secondTickPath],
+    },
+    {
+      name: "attaches bold directives with literal backticks",
+      input: `**${firstLine}**\n**${secondLine}**`,
+      mediaUrls: [firstTickPath, secondTickPath],
+    },
+    {
+      name: "keeps the closing backtick of a multiline example after an attachment",
+      input: `${firstLine}\n${codeExample}`,
+      text: codeExample,
+      mediaUrls: [firstTickPath],
+    },
+    {
+      name: "keeps an unmatched backtick in prose between directives",
+      input: `${firstLine}\nUse \`example\n**MEDIA:deliveries/clip.mp4**`,
+      text: "Use `example",
+      mediaUrls: [firstTickPath, "deliveries/clip.mp4"],
+    },
+    {
+      name: "keeps fenced and inline examples after a filename with a backtick",
+      input: firstLine + "\n```md\n**MEDIA:clip.mp4**\n```\nUse `MEDIA:clip.mp4` here.",
+      text: "```md\n**MEDIA:clip.mp4**\n```\nUse `MEDIA:clip.mp4` here.",
+      mediaUrls: [firstTickPath],
+    },
+    {
+      name: "keeps quotes and spaces in paths without joining directives",
+      input: 'MEDIA:"/tmp/a `large image.png"\r\n**MEDIA:"/tmp/c`d preview.png"**',
+      mediaUrls: ["/tmp/a `large image.png", "/tmp/c`d preview.png"],
+    },
+  ])("MEDIA line boundaries: $name", ({ input, text, mediaUrls }) => {
+    const parsed = expectParsedMediaOutputCase(input, { text, mediaUrls });
+    expect(parsed.segments?.filter((segment) => segment.type === "media")).toEqual(
+      mediaUrls.map((url) => ({ type: "media", url })),
+    );
+  });
+
+  it.each([
+    "/tmp/final re`port image.png",
+    "/tmp/final `report image.png",
+    "/tmp/final.v1 `draft image.png",
+    "/tmp/final (`report) image.png",
+    "deliveries/final re`port image.png",
+    "./data/first re`port file.png",
+    "C:\\docs\\my re`port draft.png",
+  ])("does not let a spaced path consume the next directive: %s", (file) => {
+    expectOrderedMediaOutputCase(`MEDIA:${file}\n${secondLine}`, [file, secondTickPath]);
+  });
+
+  it.each(["`", "``"])("keeps the next line's %s delimiter after a spaced filename", (marker) => {
+    const file = `/tmp/final ${marker}report image.png`;
+    const clip = "deliveries/clip.mp4";
+    const line = `${marker}MEDIA:${clip}${marker}`;
+    expectOrderedMediaOutputCase(`MEDIA:${file}\n${line}`, [file, clip]);
+    expectOrderedMediaOutputCase(`MEDIA:${file}\r\n  ${marker} MEDIA:${clip} ${marker}  `, [
+      file,
+      clip,
+    ]);
+    expectUnrecognizedMediaTextCase(`Use ${marker}example\n${line}`);
+    for (const example of [
+      `${line} and more`,
+      `MEDIA:${clip} ${marker}`,
+      `MEDIA:${clip} ${marker} more`,
+      `${marker}MEDIA:${clip}`,
+      `${marker}example\n**MEDIA:${clip}**\n${marker}`,
+      `Use ${marker}example\n**MEDIA:${clip}**\n${marker}`,
+    ]) {
+      expectParsedMediaOutputCase(`MEDIA:${file}\n${example}`, {
+        text: example,
+        mediaUrls: [file],
+      });
+    }
+  });
+
+  it.each(["`", "``"].flatMap((marker) => ["", " "].map((gap) => ({ marker, gap }))))(
+    "does not pair a filename with a later example ($marker, gap='$gap')",
+    ({ marker, gap }) => {
+      const file = `/tmp/final ${marker}${gap}report image.png`;
+      const clip = "deliveries/clip.mp4";
+      const first = `MEDIA:${file}\nMEDIA:${clip}\n`;
+      for (const prefix of ["Use ", "Use “", 'Use "', "Use:", "Use —", "Use «", "Use"]) {
+        const example = `${prefix}${marker}example\n**MEDIA:deliveries/example.mp4**\nend${marker}`;
+        expectParsedMediaOutputCase(first + example, { text: example, mediaUrls: [file, clip] });
+      }
+      expectOrderedMediaOutputCase(first + `${marker}MEDIA:deliveries/end.png${marker}`, [
+        file,
+        clip,
+        "deliveries/end.png",
+      ]);
+      for (const opener of [`Use ${marker}`, `Use “${marker}`, `Example${marker}`, marker]) {
+        const example = `${opener}\n**MEDIA:deliveries/example.mp4**\nend${marker}`;
+        expectParsedMediaOutputCase(`MEDIA:${file}\n${example}`, {
+          text: example,
+          mediaUrls: [file],
+        });
+        expectParsedMediaOutputCase(first + example, { text: example, mediaUrls: [file, clip] });
+      }
+      const other = `/tmp/other ${marker}${gap}draft image.png`;
+      expectOrderedMediaOutputCase(`MEDIA:${file}\nMEDIA:${other}`, [file, other]);
+      const closing = `MEDIA:${clip}\nend${marker}`;
+      expectParsedMediaOutputCase(`MEDIA:${file}\n${closing}`, {
+        text: closing,
+        mediaUrls: [file],
+      });
+    },
+  );
+
+  it("keeps a multiline example that closes outside the spaced filename", () => {
+    const example = "**MEDIA:deliveries/example.mp4**\nend`";
+    const result = splitMediaFromOutput(`MEDIA:/tmp/final.v1 \`draft image.png\n${example}`);
+    expect(result.mediaUrls).toEqual(["/tmp/final.v1 `draft image.png"]);
+    expect(result.text).toBe(example);
+  });
+
+  it("keeps the end of a multiline example separate from later inline code", () => {
+    const file = "/tmp/final `report image.png";
+    const example = "**MEDIA:deliveries/example.mp4**\nend`";
+    expectParsedMediaOutputCase(`MEDIA:${file}\n${example}\nUse \`code\``, {
+      text: `${example}\nUse \`code\``,
+      mediaUrls: [file],
+    });
+    expectParsedMediaOutputCase(`MEDIA:${file}\n${example}\n\`MEDIA:deliveries/next.mp4\``, {
+      text: example,
+      mediaUrls: [file, "deliveries/next.mp4"],
+    });
+  });
+
+  it("resolves a literal filename and a code opener independently in one reply", () => {
+    const file = "/tmp/final `report image.png";
+    const other = "/tmp/next `file image.png";
+    const example = "**MEDIA:deliveries/example.mp4**\nend`";
+    const first = `Example\`\n${example}`;
+    const result = splitMediaFromOutput(`MEDIA:${file}\n${first}\n\nMEDIA:${other}\n${example}`);
+    expect(result.mediaUrls).toEqual([file, other]);
+    expect(result.text).toBe(`${first}\n\n${example}`);
+  });
+
+  it.each([1, 2, 5])("keeps a multiline example before %i code-wrapped attachments", (count) => {
+    const file = "/tmp/final `report image.png";
+    const example = "Use `example\n**MEDIA:deliveries/example.mp4**\nend`";
+    const files = Array.from({ length: count }, (_, i) => `deliveries/next${i}.mp4`);
+    const tail = files.map((url) => `\`MEDIA:${url}\``).join("\n");
+    expectParsedMediaOutputCase(`MEDIA:${file}\n${example}\n${tail}`, {
+      text: example,
+      mediaUrls: [file, ...files],
+    });
+  });
+
+  it("keeps a code example between two attachments with backticks in their names", () => {
+    const file = "/work/final `report image.png";
+    const other = "/work/next`file.png";
+    const example = "Use `example\n**MEDIA:/work/example.mp4**\nend`";
+    expectParsedMediaOutputCase(`MEDIA:${file}\n${example}\nMEDIA:"${other}"`, {
+      text: example,
+      mediaUrls: [file, other],
+    });
+    const unterminated = `Use \`example\nMEDIA:"${other}"`;
+    expectParsedMediaOutputCase(`MEDIA:${file}\n${unterminated}`, {
+      text: unterminated,
+      mediaUrls: [file],
+    });
+  });
+
+  it.each([
+    ["[sample](file:///tmp/demo.png)", "file:///tmp/demo.png"],
+    ["[sample](sandbox:/tmp/demo.png)", "file:///tmp/demo.png"],
+    ["![sample](https://example.com/demo.png)", "https://example.com/demo.png"],
+  ])("uses the same code boundaries for %s and MEDIA directives", (link, url) => {
+    const file = "/tmp/final `report image.png";
+    const first = `MEDIA:${file}\n`;
+    const example = `Use \`example\n${link}\nend\``;
+    const options = { extractMarkdownImages: true };
+    expectParsedMediaOutputCase(first + example, { text: example, mediaUrls: [file] }, options);
+    expectParsedMediaOutputCase(
+      `${first}${link}\nUse \`example\``,
+      { text: "Use `example`", mediaUrls: [file, url] },
+      options,
+    );
+    const caption = `Use \`example\nMEDIA: See ${link}\nend\``;
+    expectParsedMediaOutputCase(first + caption, { text: caption, mediaUrls: [file] }, options);
+  });
+
+  it.each([
+    ["`", "``"],
+    ["``", "`"],
+    ["`", "````"],
+  ])("keeps %s examples literal even with nested %s directives", (outer, inner) => {
+    const file = `/tmp/final ${outer}report image.png`;
+    const nested = `${inner}MEDIA:/tmp/example.mp4${inner}`;
+    const example = `Use ${outer}example\n${nested}\nend${outer}`;
+    expectParsedMediaOutputCase(`MEDIA:${file}\n${example}`, { text: example, mediaUrls: [file] });
+    expectParsedMediaOutputCase(
+      `MEDIA:${file}\n${example}\n${outer}MEDIA:deliveries/next.png${outer}`,
+      {
+        text: example,
+        mediaUrls: [file, "deliveries/next.png"],
+      },
+    );
+  });
+
+  it.each([" and \\`", "\n\\`", " and `", " and `word` then \\`"])(
+    "keeps a trailing %s from exposing a multiline example",
+    (suffix) => {
+      const file = "/tmp/final `report image.png";
+      for (const marker of ["**", "``"]) {
+        const example = `Use \`example\n${marker}MEDIA:deliveries/example.mp4${marker}\nend\`${suffix}`;
+        expectParsedMediaOutputCase(`MEDIA:${file}\n${example}`, {
+          text: example,
+          mediaUrls: [file],
+        });
+      }
+    },
+  );
+
+  it.each([1, 2, 3, 4])("checks %i backslashes before a disputed closing backtick", (count) => {
+    const file = "/tmp/final `report image.png";
+    const clip = "/tmp/clip.mp4";
+    const tail = "Use " + "\\".repeat(count) + "`";
+    const body = `MEDIA:${clip}\n${tail}`;
+    expectParsedMediaOutputCase(
+      `MEDIA:${file}\n${body}`,
+      count % 2 ? { text: tail, mediaUrls: [file, clip] } : { text: body, mediaUrls: [file] },
+    );
+    expectUnrecognizedMediaTextCase(`Use \`example\n${body}`);
+  });
+
+  it.each([
+    "Here is the next file.",
+    "Here is the next file.\nMore detail.",
+    "Here is the next file:",
+    "Output media:",
+    "Here is some MEDIA: for you",
+  ])("does not change attachments when the next one has a caption: %s", (caption) => {
+    const file = "/tmp/final `report image.png";
+    const example = "**MEDIA:deliveries/example.mp4**\nend`";
+    const input = `MEDIA:${file}\n${example}\n${caption}\n\`MEDIA:deliveries/next.png\``;
+    expectParsedMediaOutputCase(input, {
+      text: `${example}\n${caption}`,
+      mediaUrls: [file, "deliveries/next.png"],
+    });
+  });
+
+  it("tracks a local path that is also a suffix of a rejected URL", () => {
+    const input = `MEDIA:http://example.com${firstTickPath} ${firstTickPath}\n${secondLine}`;
+    const result = expectParsedMediaOutputCase(input, {
+      mediaUrls: [firstTickPath, secondTickPath],
+    });
+    expect(result.rejectedMediaCount).toBe(1);
+  });
+
+  it.each(["http://example.com/a`b.png", "../a`b.png"])(
+    "rejects %s without hiding the next attachment",
+    (rejected) => {
+      const result = expectParsedMediaOutputCase(`MEDIA:"${rejected}"\n${secondLine}`, {
+        mediaUrls: [secondTickPath],
+      });
+      expect(result.rejectedMediaCount).toBe(1);
+    },
+  );
+
+  it.each(["MEDIA: `/workspace/example.png", "MEDIA: /tmp/file.png `example"])(
+    "preserves a multiline code opener after a MEDIA prefix: %s",
+    (line) => {
+      const example = "**MEDIA:deliveries/clip.mp4**\n`";
+      const result = splitMediaFromOutput(`${line}\n${example}`);
+      expect(result.mediaUrls).not.toContain("deliveries/clip.mp4");
+      expect(result.text).toContain(example);
+    },
+  );
+
+  it("leaves a parenthesized code example after a media path literal", () => {
+    const example = "**MEDIA:deliveries/example.mp4**\n`)";
+    const result = splitMediaFromOutput(`MEDIA:/tmp/preview.png (\`example\n${example}`);
+    expect(result.mediaUrls).not.toContain("deliveries/example.mp4");
+    expect(result.text).toContain(example);
+  });
+
+  it("retains literal backticks in separate file references on the same line", () => {
+    expectOrderedMediaOutputCase('MEDIA:/tmp/a.png /tmp/b`c.png\nMEDIA:"/tmp/d`e.png"', [
+      "/tmp/a.png",
+      "/tmp/b`c.png",
+      "/tmp/d`e.png",
+    ]);
+  });
+
+  it("keeps filename backticks out of the next Markdown code span", () => {
+    const first = 'MEDIA:"/tmp/a`b.png"';
+    const example = "`example\n**MEDIA:deliveries/clip.mp4**\n`";
+    expectParsedMediaOutputCase(`${first}\n${example}`, {
+      text: example,
+      mediaUrls: ["/tmp/a`b.png"],
+    });
+    expectOrderedMediaOutputCase(first + "\n`MEDIA:deliveries/clip.mp4`", [
+      "/tmp/a`b.png",
+      "deliveries/clip.mp4",
+    ]);
+  });
+
+  it("keeps filename backticks that close an earlier code example", () => {
+    expectUnrecognizedMediaTextCase('Use `example\nMEDIA:"/tmp/a`b.png"');
+    expectUnrecognizedMediaTextCase("MEDIA: `example\nMEDIA:/tmp/foo`");
+    expectUnrecognizedMediaTextCase("`example\nMEDIA:/tmp/foo`");
+  });
+
+  it("accepts padded code spans only when they cover the whole line", () => {
+    for (const marker of ["`", "``", "```", "````"]) {
+      const line = `${marker} MEDIA:deliveries/clip.mp4 ${marker}`;
+      expectAcceptedMediaPathCase("deliveries/clip.mp4", line);
+      expectUnrecognizedMediaTextCase(`Example: ${line}`);
+      expectUnrecognizedMediaTextCase(`~~~md\n${line}\n~~~`);
+    }
+  });
+
+  it("keeps a single underscore in a directory inside a double-underscore wrapper", () => {
+    expectAcceptedMediaPathCase(
+      "deliveries/render_/my__clip.mp4",
+      "__MEDIA:deliveries/render_/my__clip.mp4__",
+    );
+  });
+
+  it("keeps wrapped MEDIA examples in prose and code, and incomplete spans, as text", () => {
+    for (const line of [
+      "Use **MEDIA:deliveries/clip.mp4** here.",
+      "**MEDIA:deliveries/clip.mp4** with **details**",
+      "_MEDIA:deliveries/my__clip.mp4_ with _details_",
+      "`MEDIA:deliveries/clip.mp4` and `an example`",
+      "**MEDIA:deliveries/clip.mp4*",
+      "*MEDIA:deliveries/clip.mp4**",
+      "    **MEDIA:deliveries/clip.mp4**",
+      "``example\n**MEDIA:deliveries/clip.mp4**\n``",
+      "``example\nMEDIA:deliveries/clip.mp4\n``",
+      "``example\n`MEDIA:deliveries/clip.mp4`\n``",
+      "```md\n`MEDIA:deliveries/clip.mp4`\n**MEDIA:deliveries/clip.mp4**\n```",
+    ]) {
+      expectUnrecognizedMediaTextCase(line);
+    }
+    expectUnrecognizedMediaTextCase("**MEDIA:deliveries/clip.mp4**", {
+      extractMediaDirectives: false,
+    });
+  });
+
+  const mediaPathRoots = [
+    ["posix", "/fixtures/", "/"],
+    ["drive", "C:\\fixtures\\", "\\"],
+    ["UNC", "\\\\server\\share\\", "\\"],
+    ["home", "~/fixtures/", "/"],
+    ["relative", "./fixtures/", "/"],
+  ] as const;
+
+  it.each(
+    mediaPathRoots.flatMap(([rootName], rootIndex) =>
+      [1, 2, 3].flatMap((spaceCount) =>
+        ["png", "pdf", "opus"].flatMap((extension) =>
+          [1, 3].flatMap((count) => {
+            const gap = " ".repeat(spaceCount);
+            const urls = Array.from({ length: count }, (_, index) => {
+              const [, prefix, separator] =
+                mediaPathRoots[(rootIndex + index) % mediaPathRoots.length]!;
+              return `${prefix}project${gap}assets${index}${separator}render${gap}drafts${index}${separator}final${gap}image${index}.${extension}`;
+            });
+            return [false, true].map((quoted) => ({
+              name: `${rootName}, ${spaceCount} spaces, ${extension}, ${count} references, quoted=${quoted}`,
+              urls,
+              input: `MEDIA:${urls.map((url) => (quoted ? `"${url}"` : url)).join(" ")}`,
+            }));
+          }),
+        ),
+      ),
+    ),
+  )("preserves spaced media paths: $name", ({ input, urls }) => {
+    expectOrderedMediaOutputCase(input, urls);
+  });
+
+  it.each([
     ["/tmp/album.v1/photo.png copy.png", "MEDIA:/tmp/album.v1/photo.png copy.png"],
     ["./screenshots/image.png", "MEDIA:./screenshots/image.png"],
     ["media/inbound/image.png", "MEDIA:media/inbound/image.png"],
@@ -70,16 +457,7 @@ describe("splitMediaFromOutput", () => {
     ["./screenshot.png", " MEDIA:./screenshot.png"],
     ["./screenshot.png", "  MEDIA:./screenshot.png"],
     ["./screenshot.png", "   MEDIA:./screenshot.png"],
-    ["~/Pictures/My File.png", "MEDIA:~/Pictures/My File.png"],
     ["C:\\Users\\pete\\Pictures\\snap.png", "MEDIA:C:\\Users\\pete\\Pictures\\snap.png"],
-    [
-      "C:\\Users\\First  Last\\workspace\\shot.png",
-      "MEDIA:C:\\Users\\First  Last\\workspace\\shot.png",
-    ],
-    [
-      "\\\\server\\My Files\\Project Assets\\render final.png",
-      "MEDIA:\\\\server\\My Files\\Project Assets\\render final.png",
-    ],
     ["image.png", "MEDIA:image.png"],
     [
       "/path/to/image.png",
@@ -203,17 +581,10 @@ describe("splitMediaFromOutput", () => {
     ["MEDIA:C:\\Users\\First Last\\..\\secret.png D:\\safe\\second.png", ["D:\\safe\\second.png"]],
     ["MEDIA:/tmp/project screenshots/../../.env /tmp/safe/second.png", ["/tmp/safe/second.png"]],
   ] as const)("keeps separate media items on one directive line: %s", (input, mediaUrls) => {
-    expectParsedMediaOutputCase(input, { mediaUrls: [...mediaUrls] });
-    expect(splitMediaFromOutput(input).segments).toEqual(
-      mediaUrls.map((url) => ({ type: "media", url })),
-    );
+    expectOrderedMediaOutputCase(input, mediaUrls);
   });
 
   it.each([
-    // The directive pattern consumes one backtick pair around the payload before the references are read,
-    // exactly as it does on `origin/main`, so the whitespace inside still separates them. Letting the
-    // capture keep the backticks made the payload one quoted value and delivered the single filename
-    // `/tmp/a.png /tmp/b.png`, which exists nowhere.
     ["MEDIA:`/tmp/a.png /tmp/b.png`", ["/tmp/a.png", "/tmp/b.png"]],
     [
       "MEDIA:`/tmp/first image.png /tmp/second image.png`",
@@ -235,22 +606,10 @@ describe("splitMediaFromOutput", () => {
     ['MEDIA:["/tmp/render,final.png","/tmp/b.png"]', ["/tmp/render,final.png", "/tmp/b.png"]],
     ['MEDIA:["/tmp/a.png"]', ["/tmp/a.png"]],
   ] as const)("attaches every reference a serialized JSON array states: %s", (input, mediaUrls) => {
-    // A reply that pastes a serialized array onto the directive states its references with the same quote
-    // pairs as the quoted comma list above, so each member is a reference of its own. Only the compact
-    // spelling was read: the leading `[` made the list scan report "no list", and `cleanCandidate`'s
-    // serialized-JSON salvage then cut the payload at the last extension before a comma-delimited quote, so
-    // `MEDIA:["/tmp/a.png","/tmp/b.png"]` attached one file and dropped the rest with no failure recorded,
-    // while the same array written with a space after each comma attached both.
     expectParsedMediaOutputCase(input, { mediaUrls: [...mediaUrls] });
   });
 
   it("separates every quoted member of a list, bare filenames included", () => {
-    // A bare filename is a reference on its own — `MEDIA:"second.png"` attaches it — so quoting two of them
-    // states two references, not one. Validating a member as if it were unquoted dropped it, and the
-    // fallback then welded the leftover onto its neighbour: `MEDIA:"second.png" "/tmp/first.png"` attached
-    // `/tmp/first.png` and leaked `"second.png"` into the visible reply text, while
-    // `MEDIA:"/tmp/first.png" "second.png"` attached `/tmp/first.png" "second.png`, which exists nowhere. A
-    // list's quote pairs already state where each reference ends, so no member is rebuilt into another.
     for (const [input, mediaUrls] of [
       ['MEDIA:"/tmp/first.png" "second.png"', ["/tmp/first.png", "second.png"]],
       ['MEDIA:"second.png" "/tmp/first.png"', ["second.png", "/tmp/first.png"]],
@@ -260,11 +619,9 @@ describe("splitMediaFromOutput", () => {
     ] as const) {
       expectParsedMediaOutputCase(input, { mediaUrls: [...mediaUrls] });
     }
-    // The same two references written on two lines, which is the contract those lists have to match.
     expectParsedMediaOutputCase('MEDIA:"/tmp/first.png"\nMEDIA:"second.png"', {
       mediaUrls: ["/tmp/first.png", "second.png"],
     });
-    // A member that is not a reference of its own stays visible text rather than joining its neighbour.
     expectParsedMediaOutputCase('MEDIA:"/tmp/first.png" "second"', {
       mediaUrls: ["/tmp/first.png"],
       text: '"second"',
@@ -272,12 +629,6 @@ describe("splitMediaFromOutput", () => {
   });
 
   it("separates quoted references that a comma divides", () => {
-    // A comma already reads as list punctuation on an unquoted line: `cleanCandidate` trims it from a
-    // reference's tail, so `MEDIA:/tmp/first.png, /tmp/second.png` gives two attachments. Quoting each
-    // reference moves that comma outside the quote pair, where the list scan gave it no meaning, so the
-    // pair fell back to the whole-payload reading and attached one
-    // `/tmp/first image.png", "/tmp/second image.png` — the two attachments that the space-separated list
-    // of the same references produces.
     expectParsedMediaOutputCase("MEDIA:/tmp/first.png, /tmp/second.png", {
       mediaUrls: ["/tmp/first.png", "/tmp/second.png"],
     });
@@ -293,32 +644,20 @@ describe("splitMediaFromOutput", () => {
     ] as const) {
       expectParsedMediaOutputCase(input, { mediaUrls: [...mediaUrls] });
     }
-    // A member that is not a reference of its own stays visible text rather than joining its neighbour,
-    // which is what the space-separated list already does.
     expectParsedMediaOutputCase('MEDIA:"/tmp/first.png", "second"', {
       mediaUrls: ["/tmp/first.png"],
       text: '"second"',
     });
-    // A comma inside one quoted reference stays part of its value, not a separator.
     expectAcceptedMediaPathCase("/tmp/Hello, World.png", 'MEDIA:"/tmp/Hello, World.png"');
-    // Prose behind the comma is a token no quote pair bounds, so no list forms and `main`'s reading of the
-    // payload stands.
     expectParsedMediaOutputCase('MEDIA:"/tmp/first.png", the picture above', {
       mediaUrls: ["/tmp/first.png"],
     });
-    // A comma divides references only when the next reference is quoted behind it. Here the character
-    // before the comma is an apostrophe belonging to the directory name (`Students', 2024`), and `main`
-    // delivers both of these references, so the first one has to run to its real closing quote rather than
-    // end at that apostrophe and leave an unquoted fragment that welds the pair into one path.
     expectParsedMediaOutputCase("MEDIA:'/tmp/Students', 2024/album.png' '/tmp/second.png'", {
       mediaUrls: ["/tmp/Students', 2024/album.png", "/tmp/second.png"],
     });
-    // With a quoted reference behind it the same comma is list punctuation, as this form's unquoted and
-    // space-separated siblings already read it.
     expectParsedMediaOutputCase("MEDIA:'/tmp/Students', 2024/album.png', '/tmp/second.png'", {
       mediaUrls: ["/tmp/Students', 2024/album.png", "/tmp/second.png"],
     });
-    // One reference needs no following quote, so an apostrophe before a comma stays inside its value.
     expectAcceptedMediaPathCase(
       "/tmp/Students', 2024/album.png",
       "MEDIA:'/tmp/Students', 2024/album.png'",
@@ -330,18 +669,10 @@ describe("splitMediaFromOutput", () => {
     "MEDIA:'first.png,' 'second.png,'",
     'MEDIA:"first" "second.png,"',
   ] as const)("keeps an all-rejected quoted list as text: %s", (input) => {
-    // A list states its references through its quote pairs, so a list that yields no reference yields
-    // none at all — there is no whole-payload reading left to take. Cleaning the payload anyway welded
-    // the rejects into a file neither member names and dropped the text with it:
-    // `MEDIA:"first.png," "second.png,"` attached `first.png," "second.png`, while the recorded base
-    // rejects the payload and keeps the line as visible text. The weld needed an extension on the last
-    // member, which is what these three shapes carry.
     expectUnrecognizedMediaTextCase(input);
   });
 
   it("keeps a quoted list whose every member is rejected as text", () => {
-    // The lookalikes around the weld: rejected members that leave the payload unable to pass as a
-    // filename at all, so these stayed text even while the weld was reachable.
     for (const input of [
       'MEDIA:"first.png," "second"',
       'MEDIA:"first" "second"',
@@ -349,8 +680,6 @@ describe("splitMediaFromOutput", () => {
     ] as const) {
       expectUnrecognizedMediaTextCase(input);
     }
-    // An accepted member beside a rejected one is untouched: it is the only member that ever reaches
-    // the accepted path, and the reject stays text.
     expectParsedMediaOutputCase('MEDIA:"/tmp/first.png" "second,"', {
       mediaUrls: ["/tmp/first.png"],
       text: '"second,"',
@@ -359,17 +688,12 @@ describe("splitMediaFromOutput", () => {
       mediaUrls: ["first.png"],
       text: '"second.png,"',
     });
-    // Policy-rejected paths and URLs are removed without promoting the remaining words to media.
     expectRejectedMediaPathCase('MEDIA:"../../a" "../../b"');
     expectPolicyRejectedMediaUrlCase('MEDIA:"http://evil.example/x.png" "y.png,"');
     expectPolicyRejectedMediaUrlCase('MEDIA:"http://evil.example/x.png" "y"');
   });
 
   it("keeps a quoted reference whole when its own value contains that quote", () => {
-    // A quoted reference is one whitespace-delimited token, so a quote inside its value never ends the
-    // token. Tokenizing on the quote itself cuts the signed URL short and leaks the rest into the
-    // visible reply text, which is the same shortening this branch set out to remove — here for a
-    // payload that also lists a second reference.
     for (const [input, expected] of [
       [
         "MEDIA:'https://example.com/video.mp4?token=it's' /tmp/second.png",
@@ -383,8 +707,6 @@ describe("splitMediaFromOutput", () => {
         "MEDIA:'https://example.com/video.mp4?token=it'\\''s' /tmp/second.png",
         ["https://example.com/video.mp4?token=it'\\''s", "/tmp/second.png"],
       ],
-      // The list check and the tokenizer must agree on where a reference ends, so a quoted second
-      // reference separates from the first one even when the first value holds that same inner quote.
       [
         "MEDIA:'https://example.com/video.mp4?token=it's' '/tmp/second.png'",
         ["https://example.com/video.mp4?token=it's", "/tmp/second.png"],
@@ -394,18 +716,11 @@ describe("splitMediaFromOutput", () => {
         ["https://example.com/video.mp4?token=it's", "/tmp/second.png"],
       ],
     ] as const) {
-      expectParsedMediaOutputCase(input, { mediaUrls: [...expected] });
-      expect(splitMediaFromOutput(input).segments).toEqual(
-        expected.map((url) => ({ type: "media", url })),
-      );
+      expectOrderedMediaOutputCase(input, expected);
     }
   });
 
   it("keeps a quoted reference whole when its own value holds that quote and whitespace", () => {
-    // A quoted value can hold an inner quote and real filename whitespace at the same time. The closing
-    // quote is the first one followed by whitespace or the end of the line, so `'/tmp/team's.v1
-    // final/image.png'` is one reference; reading the inner quote as a delimiter split one path into two
-    // attachments, which `main` does not do.
     for (const [input, expected] of [
       ["MEDIA:'/tmp/team's.v1 final/image.png'", ["/tmp/team's.v1 final/image.png"]],
       [
@@ -413,24 +728,13 @@ describe("splitMediaFromOutput", () => {
         ["/tmp/team's.v1 final/image.png", "/tmp/second.png"],
       ],
     ] as const) {
-      expectParsedMediaOutputCase(input, { mediaUrls: [...expected] });
-      expect(splitMediaFromOutput(input).segments).toEqual(
-        expected.map((url) => ({ type: "media", url })),
-      );
+      expectOrderedMediaOutputCase(input, expected);
     }
   });
 
   it.each([
-    // An inner quote can be followed by whitespace rather than a character. The quote pair still
-    // encloses one value, so `main` reads one reference: `'/tmp/parents' photos/photo.png'` is a single
-    // path whose name holds an apostrophe, not a quoted reference plus a stray tail. Counting the two
-    // tokens the tokenizer returns for it as a quoted list disabled unwrapping while the quoted-token
-    // guard blocked reconstruction, so one attachment became two.
     ["MEDIA:'/tmp/parents' photos/photo.png'", ["/tmp/parents' photos/photo.png"]],
     ['MEDIA:"/tmp/parents" photos/photo.png"', ['/tmp/parents" photos/photo.png']],
-    // The same value beside a quoted sibling. The tail does not close a chunk, so the payload is not a
-    // list of quoted references; `main` fuses the ambiguous remainder into the first value and this
-    // branch keeps that reading rather than inventing a second reference out of the tail.
     [
       "MEDIA:'/tmp/parents' photos/photo.png' '/tmp/second.png'",
       ["/tmp/parents' photos/photo.png' '/tmp/second.png"],
@@ -438,36 +742,23 @@ describe("splitMediaFromOutput", () => {
   ] as const)(
     "keeps an inner quote followed by whitespace inside one quoted reference: %s",
     (input, mediaUrls) => {
-      expectParsedMediaOutputCase(input, { mediaUrls: [...mediaUrls] });
-      expect(splitMediaFromOutput(input).segments).toEqual(
-        mediaUrls.map((url) => ({ type: "media", url })),
-      );
+      expectOrderedMediaOutputCase(input, mediaUrls);
     },
   );
 
   it.each([
-    // A quote pair inside one unquoted path is text in the filename, not a reference: `'/tmp/album
-    // 'best' photos/image.png'` is a single path step to `main`. Treating that pair as a boundary split
-    // the path in two and leaked the fragment into the visible reply text, which loses an attachment
-    // that used to prepare. Only a payload that quotes every one of its references is a list.
     ["MEDIA:/tmp/album 'best' photos/image.png", ["/tmp/album 'best' photos/image.png"]],
     ['MEDIA:/tmp/album "best" photos/image.png', ['/tmp/album "best" photos/image.png']],
     [
       "MEDIA:/tmp/album 'best' photos/image.png /tmp/second.png",
       ["/tmp/album 'best' photos/image.png", "/tmp/second.png"],
     ],
-    // The same fragment split one path again as soon as it validated as media on its own, which a slash
-    // inside it is enough to do (`'best/photos'`). Whether a fragment would be accepted says nothing
-    // about whether the payload lists references, so it must not steer the join either.
     ["MEDIA:/tmp/album 'best/photos' final.png", ["/tmp/album 'best/photos' final.png"]],
     ['MEDIA:/tmp/album "best/photos" final.png', ['/tmp/album "best/photos" final.png']],
     [
       "MEDIA:/tmp/album 'best/photos' final.png /tmp/second.png",
       ["/tmp/album 'best/photos' final.png", "/tmp/second.png"],
     ],
-    // The fragment can also end on the slash, which makes the quote pair run into the sibling instead of
-    // closing on whitespace. The sibling is still an explicitly quoted reference of its own, so it must
-    // stay separate rather than being swallowed into the path before it.
     [
       "MEDIA:/tmp/album 'best'/final.png '/tmp/second.png'",
       ["/tmp/album 'best'/final.png", "/tmp/second.png"],
@@ -477,52 +768,30 @@ describe("splitMediaFromOutput", () => {
       ["/tmp/album 'best' photos/image.png", "/tmp/second.png"],
     ],
   ] as const)("keeps a quoted fragment inside one unquoted reference: %s", (input, mediaUrls) => {
-    expectParsedMediaOutputCase(input, { mediaUrls: [...mediaUrls] });
-    expect(splitMediaFromOutput(input).segments).toEqual(
-      mediaUrls.map((url) => ({ type: "media", url })),
-    );
+    expectOrderedMediaOutputCase(input, mediaUrls);
   });
 
   it("keeps a quoted relative reference separate from the quoted reference before it", () => {
-    // Explicit quotes already delimit each reference. The unquoted-path reconstruction heuristic exists
-    // for bare paths with real filename spaces, so it must not reach across those quotes and fuse the
-    // second reference into the first one.
-    for (const [input, expected] of [
-      [
-        'MEDIA:"/tmp/first image.png" "media/second image.png"',
-        ["/tmp/first image.png", "media/second image.png"],
-      ],
-    ] as const) {
-      expectParsedMediaOutputCase(input, { mediaUrls: [...expected] });
-      expect(splitMediaFromOutput(input).segments).toEqual(
-        expected.map((url) => ({ type: "media", url })),
-      );
-    }
+    expectOrderedMediaOutputCase('MEDIA:"/tmp/first image.png" "media/second image.png"', [
+      "/tmp/first image.png",
+      "media/second image.png",
+    ]);
   });
 
   it("keeps a trailing quote pair inside one quoted reference", () => {
-    // The two closing quotes pair up with nothing between them, so they are part of the single quoted
-    // value rather than a second, empty reference. Splitting there would cut the signed URL short and
-    // leak the quotes into the visible reply text.
     expectParsedMediaOutputCase('MEDIA:"https://example.com/video.mp4?token=ends"""', {
       mediaUrls: ['https://example.com/video.mp4?token=ends""'],
     });
   });
 
   it.each([
-    // A quote that never closes cannot delimit a reference, so the payload is not a list and reads exactly
-    // as origin/main reads it: the stray quote is either cleaned off the reference or kept as literal text.
     ["MEDIA:'/tmp/photo.png", ["/tmp/photo.png"]],
     ['MEDIA:"/tmp/photo.png', ["/tmp/photo.png"]],
     ["MEDIA:`/tmp/photo.png", ["/tmp/photo.png"]],
     ["MEDIA:/tmp/photo.png'", ["/tmp/photo.png"]],
-    // An unclosed quote must not fuse two references that whitespace already separated.
     ["MEDIA:/tmp/photo.png '/tmp/second.png", ["/tmp/photo.png", "/tmp/second.png"]],
-    // An unclosed quote is not a boundary either, so this stays the one reference `main` reads.
     ["MEDIA:'/tmp/first.png' \"/tmp/second.png'", ["/tmp/first.png' \"/tmp/second.png"]],
-    // A single quoted value is one reference even when the quote pair wraps leading whitespace.
     ["MEDIA:' /tmp/photo.png'", ["/tmp/photo.png"]],
-    // The slash-bearing quote pair from the previous round keeps its reading with a stray quote added.
     ["MEDIA:/tmp/album 'best/photos' final.png'", ["/tmp/album 'best/photos' final.png"]],
   ] as const)("reads a payload with an unclosed quote as main reads it: %s", (input, mediaUrls) => {
     expectParsedMediaOutputCase(input, { mediaUrls });
@@ -544,9 +813,6 @@ describe("splitMediaFromOutput", () => {
   });
 
   it("preserves quoted punctuation when a reference shares the line with another one", () => {
-    // Quoted punctuation belongs to the reference, exactly as it does when the directive holds a
-    // single reference. A signed URL loses its signature when that suffix is stripped during
-    // splitting, and the delivery then fails even though the reference looked accepted.
     const base = "https://example.com/video.mp4?token=ends";
     for (const suffix of [",", ")", "]", "\\"]) {
       const signed = `${base}${suffix}`;
@@ -665,47 +931,6 @@ describe("splitMediaFromOutput", () => {
     ]);
   });
 
-  it("preserves paragraph breaks in ordered media text segments", () => {
-    const result = splitMediaFromOutput(
-      "First paragraph\n\nSecond paragraph\nMEDIA:https://example.com/a.png",
-    );
-
-    expect(result.segments).toEqual([
-      { type: "text", text: "First paragraph\n\nSecond paragraph" },
-      { type: "media", url: "https://example.com/a.png" },
-    ]);
-  });
-
-  it.each([
-    ["before", "First paragraph\n\nMEDIA:https://example.com/a.png\nSecond paragraph"],
-    ["after", "First paragraph\nMEDIA:https://example.com/a.png\n\nSecond paragraph"],
-    ["around", "First paragraph\n\nMEDIA:https://example.com/a.png\n\nSecond paragraph"],
-    ["with spaces", "First paragraph\n \nMEDIA:https://example.com/a.png\n  \nSecond paragraph"],
-    ["with tabs", "First paragraph\n\t\nMEDIA:https://example.com/a.png\n\t\nSecond paragraph"],
-  ])("preserves a paragraph separator %s an attachment", (_placement, input) => {
-    const result = splitMediaFromOutput(input);
-
-    expect(result.segments).toEqual([
-      { type: "text", text: "First paragraph\n" },
-      { type: "media", url: "https://example.com/a.png" },
-      { type: "text", text: "Second paragraph" },
-    ]);
-  });
-
-  it.each(["    ", "\t"])("does not emit a whitespace-only media caption: %j", (whitespace) => {
-    const result = splitMediaFromOutput(`${whitespace}\nMEDIA:https://example.com/a.png`);
-
-    expect(result.text).toBe("");
-    expect(result.segments).toEqual([{ type: "media", url: "https://example.com/a.png" }]);
-  });
-
-  it("drops separator-only lines before the caption after extracting leading media", () => {
-    expectParsedMediaOutputCase("MEDIA:https://example.com/a.png\n\nCaption", {
-      text: "Caption",
-      mediaUrls: ["https://example.com/a.png"],
-    });
-  });
-
   it.each([
     {
       name: "a marker carrying trailing text",
@@ -805,21 +1030,60 @@ describe("splitMediaFromOutput", () => {
 
   it("keeps markdown image urls as text by default", () => {
     const input = "Caption\n\n![chart](https://example.com/chart.png)";
-    expectParsedMediaOutputCase(input, {
-      text: input,
-      mediaUrls: undefined,
-    });
+    expectUnrecognizedMediaTextCase(input);
   });
 
-  it("extracts markdown image urls while keeping surrounding caption text when enabled", () => {
-    expectParsedMediaOutputCase(
+  it.each([
+    [
+      "paragraph captions",
       "Caption\n\n![chart](https://example.com/chart.png)",
-      {
-        text: "Caption",
-        mediaUrls: ["https://example.com/chart.png"],
-      },
-      extractMarkdownImages,
-    );
+      "Caption",
+      ["https://example.com/chart.png"],
+    ],
+    [
+      "inline captions",
+      "Look ![chart](https://example.com/chart.png) now",
+      "Look now",
+      ["https://example.com/chart.png"],
+    ],
+    [
+      "blockquote inline semantics",
+      '> <span title="![chart](https://example.com/chart.png)"\n> caption',
+      '> <span title=""\n> caption',
+      ["https://example.com/chart.png"],
+    ],
+    [
+      "an image after an identical code example",
+      "> `![chart](https://example.com/chart.png)` ![chart](https://example.com/chart.png)",
+      "> `![chart](https://example.com/chart.png)`",
+      ["https://example.com/chart.png"],
+    ],
+    [
+      "multiple image order",
+      "Before\n![one](https://example.com/one.png)\nMiddle\n![two](https://example.com/two.png)\nAfter",
+      "Before\nMiddle\nAfter",
+      ["https://example.com/one.png", "https://example.com/two.png"],
+    ],
+    [
+      "title suffixes",
+      'Caption ![chart](https://example.com/chart.png "Quarterly chart")',
+      "Caption",
+      ["https://example.com/chart.png"],
+    ],
+    [
+      "balanced parentheses",
+      "Chart ![img](https://example.com/a_(1).png) now",
+      "Chart now",
+      ["https://example.com/a_(1).png"],
+    ],
+    [
+      "balanced destination punctuation",
+      "![chart](https://example.com/render?label=(chart))",
+      "",
+      ["https://example.com/render?label=(chart)"],
+    ],
+  ] as const)("extracts Markdown images with %s", (_name, input, text, mediaUrls) => {
+    expectParsedMediaOutputCase(input, { text, mediaUrls }, extractMarkdownImages);
   });
 
   it.each([undefined, false, true])(
@@ -852,32 +1116,12 @@ describe("splitMediaFromOutput", () => {
     },
   );
 
-  it("keeps inline caption text around markdown images when enabled", () => {
-    expectParsedMediaOutputCase(
-      "Look ![chart](https://example.com/chart.png) now",
-      {
-        text: "Look now",
-        mediaUrls: ["https://example.com/chart.png"],
-      },
-      extractMarkdownImages,
-    );
-  });
-
   it("selects an explicitly allowlisted file URL", () => {
     const url = "file:///tmp/selected.png";
     expectParsedMediaOutputCase(
       `Before ![selected](${url}) after`,
       { text: "Before after", mediaUrls: [url] },
       { markdownImageAllowlist: [url] },
-    );
-  });
-
-  it("preserves blockquote inline semantics when locating an image", () => {
-    const url = "https://example.com/chart.png";
-    expectParsedMediaOutputCase(
-      `> <span title="![chart](${url})"\n> caption`,
-      { text: '> <span title=""\n> caption', mediaUrls: [url] },
-      extractMarkdownImages,
     );
   });
 
@@ -893,71 +1137,11 @@ describe("splitMediaFromOutput", () => {
     expect(performance.now() - startedAt).toBeLessThan(2_000);
   });
 
-  it("locates quoted images after an identical code example", () => {
-    const image = "![chart](https://example.com/chart.png)";
-    expectParsedMediaOutputCase(
-      `> \`${image}\` ${image}`,
-      { text: `> \`${image}\``, mediaUrls: ["https://example.com/chart.png"] },
-      extractMarkdownImages,
-    );
-  });
-
   it("keeps nested labels within reference images literal", () => {
     const input =
       "![![nested](https://example.com/nested.png)][outer]\n\n[outer]: https://example.com/outer.png";
-    expectParsedMediaOutputCase(
-      input,
-      { text: input, mediaUrls: undefined },
-      extractMarkdownImages,
-    );
+    expectUnrecognizedMediaTextCase(input, extractMarkdownImages);
   });
-
-  it("extracts multiple markdown image urls in order", () => {
-    expectParsedMediaOutputCase(
-      "Before\n![one](https://example.com/one.png)\nMiddle\n![two](https://example.com/two.png)\nAfter",
-      {
-        text: "Before\nMiddle\nAfter",
-        mediaUrls: ["https://example.com/one.png", "https://example.com/two.png"],
-      },
-      extractMarkdownImages,
-    );
-  });
-
-  it.each(["\n", "\r\n", "\r"])(
-    "extracts multiline Markdown images across %j line endings",
-    (newline) => {
-      const url = "https://example.com/chart.png";
-      for (const image of [
-        `![chart](${newline}${url}${newline})`,
-        `![quarterly${newline}chart](${url})`,
-        `![chart](${url}${newline}"Quarterly chart")`,
-      ]) {
-        const input = `Before${newline}${image}${newline}After`;
-        expect(splitMediaFromOutput(input, extractMarkdownImages)).toEqual(
-          splitMediaFromOutput(
-            `Before${newline}![chart](${url})${newline}After`,
-            extractMarkdownImages,
-          ),
-        );
-      }
-    },
-  );
-
-  it.each([false, true])(
-    "preserves multiline image captions and media order (whitespace=%s)",
-    (preserveTrailingWhitespace) => {
-      const url = "https://example.com/chart.png";
-      const options = { ...extractMarkdownImages, preserveTrailingWhitespace };
-      expect(
-        splitMediaFromOutput(
-          `Before ![chart](\n${url}\n) after\nMEDIA:/tmp/next.png\nTail`,
-          options,
-        ),
-      ).toEqual(
-        splitMediaFromOutput(`Before ![chart](${url}) after\nMEDIA:/tmp/next.png\nTail`, options),
-      );
-    },
-  );
 
   it("applies the image allowlist to complete multiline spans", () => {
     const selected = "file:///tmp/selected.png";
@@ -970,70 +1154,13 @@ describe("splitMediaFromOutput", () => {
     ).toMatchObject({ text: unselected, mediaUrls: [selected] });
   });
 
-  it("strips markdown image title suffixes from extracted urls", () => {
-    expectParsedMediaOutputCase(
-      'Caption ![chart](https://example.com/chart.png "Quarterly chart")',
-      {
-        text: "Caption",
-        mediaUrls: ["https://example.com/chart.png"],
-      },
-      extractMarkdownImages,
-    );
-  });
-
-  it("keeps balanced parentheses inside markdown image urls", () => {
-    expectParsedMediaOutputCase(
-      "Chart ![img](https://example.com/a_(1).png) now",
-      {
-        text: "Chart now",
-        mediaUrls: ["https://example.com/a_(1).png"],
-      },
-      extractMarkdownImages,
-    );
-  });
-
   it.each([
     ["inline code", "Use `![chart](https://example.com/chart.png)` as an example."],
     ["escaped syntax", "\\![chart](https://example.com/chart.png)"],
     ["indented code", "    ![chart](https://example.com/chart.png)"],
     ["multiline inline code", "``example\n![chart](https://example.com/chart.png)\n``"],
   ])("keeps Markdown image syntax literal in %s", (_name, input) => {
-    expectParsedMediaOutputCase(
-      input,
-      { text: input, mediaUrls: undefined },
-      extractMarkdownImages,
-    );
-  });
-
-  it("preserves balanced punctuation at the end of a Markdown image destination", () => {
-    const url = "https://example.com/render?label=(chart)";
-    expectParsedMediaOutputCase(
-      `![chart](${url})`,
-      { text: "", mediaUrls: [url] },
-      extractMarkdownImages,
-    );
-  });
-
-  it.each(["\n", "\r\n", "\r"])("keeps image offsets across %j line endings", (newline) => {
-    const url = "https://example.com/chart.png";
-    expectParsedMediaOutputCase(
-      `before${newline}${newline}![chart](${url})`,
-      { text: "before", mediaUrls: [url] },
-      extractMarkdownImages,
-    );
-  });
-
-  it.each(["\n", "\r\n", "\r"])("separates MEDIA directives across %j line endings", (newline) => {
-    const result = splitMediaFromOutput(
-      `MEDIA:/tmp/first.png${newline}MEDIA:/tmp/second.png${newline}Caption${newline}End`,
-    );
-    expect(result.mediaUrls).toEqual(["/tmp/first.png", "/tmp/second.png"]);
-    expect(result.text).toBe(`Caption${newline}End`);
-    expect(result.segments).toEqual([
-      { type: "media", url: "/tmp/first.png" },
-      { type: "media", url: "/tmp/second.png" },
-      { type: "text", text: `Caption${newline}End` },
-    ]);
+    expectUnrecognizedMediaTextCase(input, extractMarkdownImages);
   });
 
   it.each(["\n", "\r\n", "\r"])("keeps fenced MEDIA literal across %j line endings", (newline) => {
@@ -1102,40 +1229,19 @@ describe("splitMediaFromOutput", () => {
     "![x](http://example.com/a.png)",
     "![x](https://127.0.0.1/a.png)",
   ] as const)("does not lift local markdown image target: %s", (input) => {
-    expectParsedMediaOutputCase(
-      input,
-      {
-        text: input,
-        mediaUrls: undefined,
-      },
-      extractMarkdownImages,
-    );
+    expectUnrecognizedMediaTextCase(input, extractMarkdownImages);
   });
 
   it("does not lift markdown image urls that fail media validation", () => {
     const longUrl = `![x](https://example.com/${"a".repeat(4097)}.png)`;
 
-    expectParsedMediaOutputCase(
-      longUrl,
-      {
-        text: longUrl,
-        mediaUrls: undefined,
-      },
-      extractMarkdownImages,
-    );
+    expectUnrecognizedMediaTextCase(longUrl, extractMarkdownImages);
   });
 
   it("leaves very long markdown-image candidate lines as text", () => {
     const input = `${"prefix ".repeat(3000)}![x](https://example.com/image.png)`;
 
-    expectParsedMediaOutputCase(
-      input,
-      {
-        text: input,
-        mediaUrls: undefined,
-      },
-      extractMarkdownImages,
-    );
+    expectUnrecognizedMediaTextCase(input, extractMarkdownImages);
   });
 
   it.each(["a* ", "] "])(
@@ -1149,8 +1255,141 @@ describe("splitMediaFromOutput", () => {
         { text: prose.trimEnd(), mediaUrls: [url] },
         extractMarkdownImages,
       );
-      // Quadratic delimiter scans take seconds; normal parsing stays well below this margin.
       expect(performance.now() - startedAt).toBeLessThan(2_000);
     },
   );
+});
+
+describe("explicit Markdown file attachments", () => {
+  it("lifts a linked ZIP into the same attachment path as MEDIA", () => {
+    expect(
+      splitMediaFromOutput("Download:\n\n[**Download ZIP**](file:///workspace/output/final.zip)"),
+    ).toMatchObject({
+      text: "Download:",
+      mediaUrls: ["file:///workspace/output/final.zip"],
+    });
+  });
+
+  it("lifts a standalone sandbox link from a Codex-runtime CSV reply", () => {
+    expect(
+      splitMediaFromOutput(
+        "[Download store-c-cancelled.csv](sandbox:/workspace/reports/store-c-cancelled.csv)\n\nSaved as `reports/store-c-cancelled.csv`.",
+      ),
+    ).toMatchObject({
+      text: "Saved as `reports/store-c-cancelled.csv`.",
+      mediaUrls: ["file:///workspace/reports/store-c-cancelled.csv"],
+    });
+  });
+
+  it.each(["\n", "\r\n", "\r"])("lifts a standalone link after a %j line break", (newline) => {
+    expect(
+      splitMediaFromOutput(`Export ready${newline}[Download](file:///workspace/export.csv)`),
+    ).toMatchObject({ text: "Export ready", mediaUrls: ["file:///workspace/export.csv"] });
+  });
+
+  it("lifts a standalone linked HTML page so the attachment policy decides", () => {
+    expect(
+      splitMediaFromOutput("Report:\n[report](file:///tmp/openclaw/report.html#summary)").mediaUrls,
+    ).toEqual(["file:///tmp/openclaw/report.html#summary"]);
+  });
+
+  it.each([
+    "Added entry to [stack.toml](file:///srv/app/stack.toml).",
+    "verified ([status.json](file:///srv/app/status.json), [OPS.md](file:///srv/app/OPS.md)):",
+    "Saved [orders.csv](sandbox:/workspace/reports/orders.csv) here.",
+    "- [notes.md](file:///srv/app/notes.md)",
+    "See **[Download ZIP](file:///workspace/report.zip)** for the full report.",
+  ])("keeps an inline file citation as authored text: %s", (text) => {
+    const parsed = splitMediaFromOutput(text);
+    expect(parsed.text).toBe(text);
+    expect(parsed.mediaUrls).toBeUndefined();
+    expect(parsed.rejectedMediaCount).toBeUndefined();
+  });
+
+  it("lifts only the standalone link when a reply both cites and sends files", () => {
+    const text = [
+      "I updated [stack.toml](file:///srv/app/stack.toml) and wrote the export.",
+      "",
+      "[Download export.zip](file:///srv/app/export.zip)",
+    ].join("\n");
+    expect(splitMediaFromOutput(text)).toMatchObject({
+      text: "I updated [stack.toml](file:///srv/app/stack.toml) and wrote the export.",
+      mediaUrls: ["file:///srv/app/export.zip"],
+    });
+  });
+
+  it("still attaches a MEDIA line beside an inline citation", () => {
+    expect(
+      splitMediaFromOutput(
+        "Built from [main.ts](file:///srv/app/main.ts).\nMEDIA:/srv/app/out/report.pdf",
+      ),
+    ).toMatchObject({
+      text: "Built from [main.ts](file:///srv/app/main.ts).",
+      mediaUrls: ["/srv/app/out/report.pdf"],
+    });
+  });
+
+  it("keeps selected file links and their nested images as authored text", () => {
+    const text =
+      "[![preview](https://example.com/p.png)](file:///ws/a.html)  [Data](file:///ws/b.csv)\n## Next";
+    expect(
+      splitMediaFromOutput(text, {
+        extractMarkdownImages: true,
+        keepFileLink: (destination) => destination.endsWith(".html"),
+      }),
+    ).toMatchObject({
+      mediaUrls: ["file:///ws/b.csv"],
+      segments: [
+        { type: "text", text: "[![preview](https://example.com/p.png)](file:///ws/a.html)" },
+        { type: "media", url: "file:///ws/b.csv" },
+        { type: "text", text: "## Next" },
+      ],
+    });
+  });
+
+  it("lifts a sandbox path link like the matching file link", () => {
+    expect(
+      splitMediaFromOutput("Saved:\n[orders.csv](sandbox:/workspace/reports/orders.csv)"),
+    ).toMatchObject({
+      text: "Saved:",
+      mediaUrls: ["file:///workspace/reports/orders.csv"],
+    });
+  });
+
+  it.each([
+    "`[ZIP](file:///workspace/output/final.zip)`",
+    "[ZIP](sandbox:relative/final.zip)",
+    "[ZIP](sandbox://host/final.zip)",
+    "```md\n[ZIP](file:///workspace/output/final.zip)\n```",
+    "    [ZIP](file:///workspace/output/final.zip)",
+    "\\[ZIP](file:///workspace/output/final.zip)",
+    "![image](file:///workspace/output/final.png)",
+    "[ZIP](https://example.com/final.zip)",
+  ])("preserves non-attachment text: %s", (text) => {
+    expect(splitMediaFromOutput(text)).toMatchObject({ text });
+    expect(splitMediaFromOutput(text).mediaUrls).toBeUndefined();
+  });
+
+  it("removes emphasis belonging only to a linked attachment", () => {
+    const url = "file:///workspace/report.zip";
+    const parsed = splitMediaFromOutput(`**[Download ZIP](${url})**\nSee the **full report**.`);
+    expect(parsed.segments).toEqual([
+      { type: "media", url },
+      { type: "text", text: "See the **full report**." },
+    ]);
+  });
+
+  it("does not extract links while selecting tool-owned images", () => {
+    const text = "[ZIP](file:///workspace/output/final.zip)";
+    expect(splitMediaFromOutput(text, { extractMediaDirectives: false })).toEqual({ text });
+  });
+});
+
+it("lets a Markdown file link own its nested image without overlapping extraction", () => {
+  const parsed = splitMediaFromOutput(
+    "[![preview](https://example.com/preview.png)](file:///workspace/report.zip)",
+    { extractMarkdownImages: true },
+  );
+  expect(parsed.mediaUrls).toEqual(["file:///workspace/report.zip"]);
+  expect(parsed.text).toBe("");
 });

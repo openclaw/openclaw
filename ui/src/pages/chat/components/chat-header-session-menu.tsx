@@ -1,13 +1,12 @@
 import type { JSX } from "@solidjs/web";
-import { createProjection, createSignal, Errored, lazy, Loading, onSettled } from "solid-js";
+import { createSignal, Errored, lazy, Loading, onSettled } from "solid-js";
+import type { SessionBranch } from "../../../api/types.ts";
 import type { UiSettings } from "../../../app/settings.ts";
 import type { BoardWidgetPageMenu } from "../../../components/board/board-widget-cell-options.ts";
-import type {
-  SessionManagementAction,
-  SessionMenuData,
-} from "../../../components/session-menu-actions.ts";
+import type { SessionMenuData } from "../../../components/session-menu-actions.ts";
 import type { CompactSessionMenuView } from "../../../components/session-menu-compact.ts";
 import { EMPTY_SESSION_MENU_DATA } from "../../../components/session-menu-data.ts";
+import { iconButtonClass } from "../../../components/solid/icon-button.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { LazyViewError } from "../../../components/solid/lazy-view-error.tsx";
 import {
@@ -24,28 +23,40 @@ import { listen } from "../../../lib/reactive/listener.ts";
 import { createParkedProjection } from "../../../lib/reactive/parked-projection.ts";
 import type { SessionCreatedActor } from "../../../lib/session-owner.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../../lib/solid-bridge.ts";
-import type { HeaderSessionMenuMobileHost } from "./chat-header-session-menu-mobile.tsx";
+import type {
+  ChatHeaderSessionActionSource,
+  HeaderMenuAction,
+  HeaderMenuActionKind,
+} from "../chat-pane-session-menu-contract.ts";
+import type {
+  HeaderMenuPresentationActions,
+  HeaderSessionMenuMobileHost,
+} from "./chat-header-session-menu-mobile.tsx";
 import type { HeaderMenuSessionAction, HeaderMenuQuickAction } from "./chat-quick-action.tsx";
 import type { ChatSessionSharingProps } from "./chat-session-sharing-shared.tsx";
+import type { ChatSessionVersionsMobileProps } from "./chat-session-versions-mobile.tsx";
 
 registerEnglishCatalog(registerChatSessionEnglish);
 
-const Content = lazy(() => import("./chat-header-session-menu-content.tsx"), {
-  export: "ChatHeaderSessionMenuContent",
-});
+export const HeaderSessionMenuContent = lazy(
+  () => import("./chat-header-session-menu-content.tsx"),
+  {
+    export: "ChatHeaderSessionMenuContent",
+  },
+);
 
-export type HeaderMenuAction =
-  | SessionManagementAction
-  | { kind: "continue-in-terminal" }
-  | { kind: "stop-cloud-worker" }
-  | { kind: "plugin"; id: string };
-export type HeaderMenuActionKind = HeaderMenuAction["kind"];
-export type { HeaderMenuQuickAction, HeaderMenuSessionAction } from "./chat-quick-action.tsx";
-
-export type CompactMenuView = CompactSessionMenuView | "sharing" | "view";
+export type CompactMenuView = CompactSessionMenuView | "sharing" | "view" | "versions";
+export type HeaderMenuVersions = {
+  branches: readonly SessionBranch[];
+  disabledReason: string | null;
+  onSelect: (leafEntryId: string) => void;
+  hidden?: boolean;
+  query?: ChatSessionVersionsMobileProps["query"];
+  onOpenChange?: (open: boolean, close?: () => void) => void;
+  onRetry?: () => void;
+};
 export type HeaderMenuProps = {
   session: SessionMenuData;
-  /** Pane-local actions before a catalog thread has session management metadata. */
   paneTitle?: string;
   worktreePath: string | null;
   onboarding: boolean;
@@ -62,13 +73,15 @@ export type HeaderMenuProps = {
     UiSettings,
     | "chatShowThinking"
     | "chatShowToolCalls"
+    | "chatInlineCommands"
     | "chatPersistCommentary"
     | "chatBubbleSessionKeys"
     | "chatBubbleDisabledSessionKeys"
   >;
   sessionActions: HeaderMenuSessionAction[];
+  readPresentationActions?: () => HeaderMenuPresentationActions;
   viewActions?: HeaderMenuQuickAction[];
-  viewContent?: JSX.Element;
+  versions?: HeaderMenuVersions;
   boardWidgetMenu?: BoardWidgetPageMenu;
   sharing: ChatSessionSharingProps | null;
   groups: readonly string[];
@@ -83,7 +96,8 @@ export type HeaderMenuProps = {
   onOpenCommandPalette: () => void;
   onOpenDetails?: (source: HTMLElement) => void;
   onSettingsChange: (patch: Partial<UiSettings>) => void;
-  onAction: (action: HeaderMenuAction) => void;
+  actionSource?: ChatHeaderSessionActionSource;
+  onAction?: (action: HeaderMenuAction) => void | false;
 };
 
 type HeaderMenuMethods = {
@@ -119,16 +133,17 @@ function ChatHeaderSessionMenuShell(
   const [open, setOpen] = createSignal(false);
   const presented = () => open() || (liveProps.mobilePageOpen ?? false);
   const presentation = createParkedProjection(() => ({ ...liveProps }), presented);
-  const props = createProjection(presentation, null, { key: "id" });
   const controls = createMenuControls();
   let menu: MenuHandle | undefined;
   let handlers: HeaderMenuHandlers | undefined;
   let openingFocus: Element | null | undefined;
   let focusLast = false;
-  const mobile = () => props.mobile === true && Boolean(props.mobileHost) && !props.boardWidgetMenu;
+  const mobile = () =>
+    presentation().mobile === true &&
+    Boolean(presentation().mobileHost) &&
+    !presentation().boardWidgetMenu;
   const focusReady = () => {
     const active = host.ownerDocument.activeElement;
-    // Reopening can remove the focused parked row while the trigger stays connected.
     if (
       menu?.overlay.open &&
       (active === openingFocus ||
@@ -201,8 +216,8 @@ function ChatHeaderSessionMenuShell(
               },
             ])}
           >
-            <Content
-              menuProps={props}
+            <HeaderSessionMenuContent
+              menuProps={presentation()}
               host={host}
               controls={controls}
               presented={presented()}
@@ -227,15 +242,17 @@ function ChatHeaderSessionMenuShell(
       class={[
         "session-menu chat-header-session-menu",
         {
-          "session-menu--compact chat-header-session-menu--compact": props.compact || mobile(),
+          "session-menu--compact chat-header-session-menu--compact":
+            presentation().compact || mobile(),
           "chat-header-session-menu--mobile": mobile(),
-          "chat-header-session-menu--compact-sharing": props.compact && compactView() === "sharing",
+          "chat-header-session-menu--compact-sharing":
+            presentation().compact && compactView() === "sharing",
         },
       ]}
       panelClass="chat-header-session-menu__panel"
       placement="bottom-end"
       label={label()}
-      triggerClass="btn btn--ghost btn--icon chat-icon-btn chat-header-session-menu__trigger"
+      triggerClass={[iconButtonClass({ size: 28 }), "chat-header-session-menu__trigger"]}
       trigger={<Icon name="moreHorizontal" />}
       items={items}
       onSelect={(item, event) => handlers?.select(item, event)}
@@ -246,14 +263,13 @@ function ChatHeaderSessionMenuShell(
       onBeforeShow={() => {
         openingFocus = host.ownerDocument.activeElement;
         setOpen(true);
-        // Refresh parked entries before completing the opening focus handoff.
         onSettled(focusReady);
       }}
       onOpenChange={(isOpen) => {
         setOpen(isOpen);
         handlers?.openChange(isOpen);
         if (isOpen) {
-          props.onOpen();
+          presentation().onOpen();
         } else {
           openingFocus = undefined;
           focusLast = false;
@@ -290,9 +306,10 @@ export const ChatHeaderSessionMenu = defineSolidBridge<HeaderMenuProps, HeaderMe
         default: { chatShowThinking: false, chatShowToolCalls: false },
         attribute: false,
       },
-      viewContent: { default: undefined, attribute: false },
+      versions: { default: undefined, attribute: false },
       viewActions: { default: undefined, attribute: false },
       sessionActions: { default: [], attribute: false },
+      readPresentationActions: { default: undefined, attribute: false },
       boardWidgetMenu: { default: undefined, attribute: false },
       sharing: { default: null, attribute: false },
       groups: { default: [], attribute: false },
@@ -307,7 +324,8 @@ export const ChatHeaderSessionMenu = defineSolidBridge<HeaderMenuProps, HeaderMe
       onOpenCommandPalette: { default: () => {}, attribute: false },
       onOpenDetails: { default: undefined, attribute: false },
       onSettingsChange: { default: () => {}, attribute: false },
-      onAction: { default: () => {}, attribute: false },
+      actionSource: { default: undefined, attribute: false },
+      onAction: { default: undefined, attribute: false },
     },
   },
 );

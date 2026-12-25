@@ -11,7 +11,6 @@ export type SessionActorEntryFacts = Pick<
 > &
   Partial<Pick<SessionActorHotState, "participants" | "members">> & {
     snapshots: "full" | readonly SessionEntrySnapshotField[];
-    /** Only a complete actor transcript snapshot proves archive absence. */
     coldArchiveAbsent?: boolean;
     projection?: Pick<SessionRowDatabaseFacts, "hasBoard" | "activitySummaryWatermark">;
   };
@@ -24,6 +23,7 @@ export type ReplicaCell = {
   entry?: SessionActorEntryFacts;
   transcript?: SessionActorTranscriptReplica;
   transcriptBytes: number;
+  sharedFields?: object[];
   generation?: string;
   handles: number;
   bytes: number;
@@ -31,6 +31,7 @@ export type ReplicaCell = {
 export type ReplicaPool = {
   cells: Map<string, ReplicaCell>;
   cellsBySessionKey: Map<string, Set<ReplicaCell>>;
+  sharedFields: Map<object, { bytes: number; references: number }>;
   snapshots: number;
   bytes: number;
   unsubscribe?: () => void;

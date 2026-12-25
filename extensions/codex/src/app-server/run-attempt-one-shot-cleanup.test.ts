@@ -32,6 +32,7 @@ import {
 } from "./run-attempt-test-harness.js";
 import { testCodexAppServerBindingStore } from "./session-binding.test-helpers.js";
 import {
+  getLeasedSharedCodexAppServerClient,
   retainSharedCodexAppServerClientIfCurrent,
   retireSharedCodexAppServerClientIfCurrent,
 } from "./shared-client.js";
@@ -44,8 +45,6 @@ import {
 import * as processSnapshot from "./transport-process-snapshot.js";
 import { CODEX_APP_SERVER_VERSION } from "./version.js";
 
-// The deliberately retired root cannot report reaping its detached descendants.
-// Observe those foreign PIDs only until the owning test is aborted.
 async function waitForTaskOwnedProcessExit(pid: number, signal: AbortSignal): Promise<void> {
   try {
     while (isPidAlive(pid)) {
@@ -67,7 +66,11 @@ async function stopTaskOwnedProcess(pid: number, signal: AbortSignal): Promise<v
   await waitForTaskOwnedProcessExit(pid, signal);
 }
 
-function runOneShot(client: CodexAppServerClient, abortSignal?: AbortSignal) {
+function runOneShot(
+  client: CodexAppServerClient,
+  abortSignal?: AbortSignal,
+  forceSharedClient = false,
+) {
   vi.spyOn(CodexAppServerClient, "start").mockResolvedValueOnce(client);
   const params = createParams(path.join(tempDir, "session.jsonl"), path.join(tempDir, "workspace"));
   setRuntimeConfigSnapshot(params.config ?? {});
@@ -76,7 +79,10 @@ function runOneShot(client: CodexAppServerClient, abortSignal?: AbortSignal) {
   if (abortSignal) {
     params.abortSignal = abortSignal;
   }
-  return runCodexAppServerAttempt(params, { bindingStore: testCodexAppServerBindingStore });
+  return runCodexAppServerAttempt(params, {
+    bindingStore: testCodexAppServerBindingStore,
+    ...(forceSharedClient ? { clientFactory: getLeasedSharedCodexAppServerClient } : {}),
+  });
 }
 
 setupRunAttemptTestHooks();
@@ -205,7 +211,6 @@ describe("Codex one-shot cleanup receipts", () => {
   it.each(["completed", "cancelled"] as const)(
     "preserves a %s one-shot outcome while native terminal cleanup remains uncertain",
     async (completion) => {
-      // Cold startup must not consume the unrelated attempt deadline in this cleanup fixture.
       vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
       let terminalTerminated = false;
       const results: Record<string, unknown> = responses();
@@ -263,7 +268,7 @@ describe("Codex one-shot cleanup receipts", () => {
       const harness = createInferenceReadyClientHarness();
       const warning = vi.spyOn(embeddedAgentLog, "warn");
       let releasePeer: (() => void) | undefined;
-      const run = runOneShot(harness.client);
+      const run = runOneShot(harness.client, undefined, true);
       try {
         for (const [method, result] of Object.entries(responses())) {
           await replyTo(harness, method, result);
@@ -357,7 +362,7 @@ process.stdin.on("end", () => ${
         stdio: ["pipe", "pipe", "pipe"],
       });
       const exited = once(child, "exit");
-      const client = CodexAppServerClient.fromTransportForTests(child);
+      const client = CodexAppServerClient.fromTransport(child);
       if (shutdown === "unknown") {
         vi.spyOn(processSnapshot, "readCodexAppServerProcessSnapshot").mockRejectedValue(
           new processSnapshot.ProcessInspectionError("unavailable"),
@@ -399,13 +404,13 @@ process.stdin.on("end", () => ${
           await waitForTaskOwnedProcessExit(descendantPid, signal);
         }
         expect(isPidAlive(descendantPid)).toBe(retained);
-        // Confirmed termination is sufficient for host-tool-only turns. Native
-        // commands can have reparented descendants even after a clean root exit.
         if (shutdown === "forced") {
           expect(warning).toHaveBeenCalledWith(
             "Codex app-server required forced shutdown; process cleanup confirmed",
           );
-          expect(warning).not.toHaveBeenCalledWith(expect.stringMatching(/agent cleanup failed:/));
+          expect(warning).not.toHaveBeenCalledWith(
+            expect.stringMatching(/agent cleanup (?:failed|timed out):/),
+          );
         } else {
           expectReleaseWarning(warning);
         }

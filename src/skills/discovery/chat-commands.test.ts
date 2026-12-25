@@ -4,18 +4,26 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createEmptyPluginMetadataSnapshot } from "../../plugins/plugin-metadata-empty.test-support.js";
+import { createFixtureSkillEntry } from "../test-support/test-helpers.js";
 import type { SkillCommandSpec } from "../types.js";
+import {
+  expandExplicitSkillReferences,
+  resolveSkillCommandInvocation,
+} from "./chat-command-invocation.js";
 
 let listSkillCommandsForAgents: typeof import("./chat-commands.js").listSkillCommandsForAgents;
 let listSkillCommandsForWorkspace: typeof import("./chat-commands.js").listSkillCommandsForWorkspace;
-let expandExplicitSkillReferences: typeof import("./chat-commands.js").expandExplicitSkillReferences;
-let resolveSkillCommandInvocation: typeof import("./chat-commands.js").resolveSkillCommandInvocation;
 let lastCommandBuildOptions:
   | { pluginMetadataSnapshot?: unknown; librarySelections?: unknown }
   | undefined;
 
-function makeCommand(name: string, skillName = name, description = "Demo"): SkillCommandSpec {
-  return { name, skillName, description };
+function makeCommand(
+  name: string,
+  skillName = name,
+  description = "Demo",
+  librarySlug?: string,
+): SkillCommandSpec {
+  return { name, skillName, description, ...(librarySlug ? { librarySlug } : {}) };
 }
 
 function expand(
@@ -24,11 +32,6 @@ function expand(
   allSkillCommands?: SkillCommandSpec[],
 ) {
   return expandExplicitSkillReferences({ text, skillCommands, allSkillCommands });
-}
-
-function skillFilter(cfg: OpenClawConfig | undefined, agentId: string | undefined) {
-  const agent = agentId ? cfg?.agents?.entries?.[agentId] : undefined;
-  return agent && Object.hasOwn(agent, "skills") ? agent.skills : cfg?.agents?.defaults?.skills;
 }
 
 function agentConfig(
@@ -43,58 +46,10 @@ const resolveNodeExecEligibilityMock = vi.hoisted(() =>
   vi.fn((_params: { agentId?: string }) => ({ canExec: false })),
 );
 
-async function createWorkspace(parentDir: string, name: string) {
-  const workspace = path.join(parentDir, name);
-  await fs.mkdir(workspace, { recursive: true });
-  return workspace;
-}
-
-function resolveUniqueSkillCommandName(base: string, used: Set<string>): string {
-  let name = base;
-  let suffix = 2;
-  while (used.has(name.toLowerCase())) {
-    name = `${base}_${suffix}`;
-    suffix += 1;
-  }
-  used.add(name.toLowerCase());
-  return name;
-}
-
-function resolveWorkspaceSkills(workspaceDir: string) {
-  const fixtures: Record<string, [string, string][]> = {
-    main: [["demo-skill", "Demo skill"]],
-    research: [
-      ["demo-skill", "Demo skill 2"],
-      ["extra-skill", "Extra skill"],
-    ],
-    "shared-defaults": [
-      ["alpha-skill", "Alpha skill"],
-      ["beta-skill", "Beta skill"],
-      ["hidden-skill", "Hidden skill"],
-    ],
-  };
-  return (fixtures[path.basename(workspaceDir)] ?? []).map(([skillName, description]) => ({
-    skillName,
-    description,
-  }));
-}
-
-function buildWorkspaceSkillCommandSpecs(
-  workspaceDir: string,
-  opts?: Parameters<typeof import("./command-specs.js").buildWorkspaceSkillCommandSpecs>[1],
-) {
-  lastCommandBuildOptions = opts;
-  const used = new Set(Array.from(opts?.reservedNames ?? [], (name) => name.toLowerCase()));
-  const filter = opts?.skillFilter ?? skillFilter(opts?.config, opts?.agentId);
-  const entries = resolveWorkspaceSkills(workspaceDir).filter(
-    (entry) => filter === undefined || filter.includes(entry.skillName),
-  );
-
-  return entries.map((entry) => {
-    const base = entry.skillName.replace(/-/g, "_");
-    const name = resolveUniqueSkillCommandName(base, used);
-    return { name, skillName: entry.skillName, description: entry.description };
-  });
+async function workspace(name: string) {
+  const dir = path.join(tempDirs.make("openclaw-skills-"), name);
+  await fs.mkdir(dir);
+  return dir;
 }
 
 // mock-isolation: Skill discovery uses an empty built-in registry to isolate skill filtering and naming.
@@ -102,9 +57,24 @@ vi.mock("../../auto-reply/commands-registry.data.js", () => ({
   listReservedChatSlashCommandNames: () => new Set<string>(),
 }));
 
-vi.mock("./command-specs.js", () => ({
-  buildWorkspaceSkillCommandSpecs,
-}));
+vi.mock("./command-specs.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./command-specs.js")>();
+  const fixtures: Record<string, string[]> = {
+    main: ["demo-skill"],
+    research: ["demo-skill", "extra-skill"],
+    "shared-defaults": ["alpha-skill", "beta-skill", "hidden-skill"],
+  };
+  return {
+    ...actual,
+    buildWorkspaceSkillCommandSpecs: (dir, opts) => {
+      lastCommandBuildOptions = opts;
+      const entries = (fixtures[path.basename(dir)] ?? []).map((name) =>
+        createFixtureSkillEntry(name),
+      );
+      return actual.buildWorkspaceSkillCommandSpecs(dir, { ...opts, entries });
+    },
+  } satisfies typeof actual;
+});
 
 vi.mock("../runtime/remote.js", () => ({
   getRemoteSkillEligibility: () => ({}),
@@ -120,18 +90,9 @@ vi.mock("../../agents/exec-defaults.legacy.js", () => ({
   resolveNodeExecEligibilityLegacy: resolveNodeExecEligibilityMock,
 }));
 
-// mock-isolation: Command discovery supplies synthetic agent filters independently of runtime agent configuration.
-vi.mock("./agent-filter.js", () => ({
-  resolveEffectiveAgentSkillFilter: skillFilter,
-}));
-
 beforeAll(async () => {
-  ({
-    expandExplicitSkillReferences,
-    listSkillCommandsForAgents,
-    listSkillCommandsForWorkspace,
-    resolveSkillCommandInvocation,
-  } = await import("./chat-commands.js"));
+  ({ listSkillCommandsForAgents, listSkillCommandsForWorkspace } =
+    await import("./chat-commands.js"));
 });
 
 afterAll(() => tempDirs.cleanup());
@@ -148,14 +109,15 @@ describe("skill commands", () => {
       commandBodyNormalized: "/skill demo_skill first line\nsecond line",
       skillCommands: [makeCommand("demo_skill", "demo-skill")],
     });
-    expect(invocation?.command.name).toBe("demo_skill");
-    expect(invocation?.args).toBe("first line\nsecond line");
+    expect(invocation).toMatchObject({
+      command: { name: "demo_skill" },
+      args: "first line\nsecond line",
+    });
   });
   it("treats only odd backslash runs as escaping a reference", () => {
     expect(
       expand(String.raw`Ignore \$demo_skill but resolve \\$demo_skill.`, [
         makeCommand("demo_skill", "demo-skill"),
-        makeCommand("release_notes", "Release Notes", "Release notes"),
       ]).skills.map((command) => command.name),
     ).toEqual(["demo_skill"]);
   });
@@ -169,10 +131,37 @@ describe("skill commands", () => {
       body: "Review this workflow.\n\nFocus on:\nretries",
       skills: [bundleCommand],
     });
-    expect(expand("Keep $workflows_review literal.", [bundleCommand])).toEqual({
-      body: "Keep $workflows_review literal.",
+    const text = "Keep $workflows_review literal.";
+    for (const visible of [[bundleCommand], []]) {
+      expect(expand(text, visible, [bundleCommand])).toEqual({ body: text, skills: [] });
+    }
+    const alias = "/workflows_review_2";
+    const fallback = { ...bundleCommand, name: alias.slice(1) };
+    expect(expand(alias, [bundleCommand], [fallback])).toEqual({
+      body: alias,
       skills: [],
     });
+    expect(
+      expand(alias, [bundleCommand], [{ ...fallback, sourceFilePath: "/other/review.md" }]).error,
+    ).toContain("is not available for this agent");
+  });
+
+  it("expands positional bundle arguments once and preserves the original argument string", () => {
+    const command: SkillCommandSpec = { ...makeCommand("diffdocs"), bundleFormat: "claude" };
+    const promptTemplate = "Compare $ARGUMENTS[0] against $ARGUMENTS[1].";
+    expect(expand("/diffdocs old.md new.md", [{ ...command, promptTemplate }]).body).toBe(
+      "Compare old.md against new.md.",
+    );
+    const args = '"old $1.md" new\\ file.md "" #123';
+    expect(
+      expand(`/skill diffdocs ${args}`, [
+        { ...command, promptTemplate: "$0 / $1 / $2 / $3 / $4\n$ARGUMENTS" },
+      ]).body,
+    ).toBe(`old $1.md / new file.md /  / #123 / $4\n${args}`);
+    const escaped = String.raw`Cost: \$1.00. Path: \\$1. Input: $ARGUMENTS`;
+    expect(expand("/diffdocs old.md new.md", [{ ...command, promptTemplate: escaped }]).body).toBe(
+      String.raw`Cost: $1.00. Path: \\new.md. Input: old.md new.md`,
+    );
   });
 
   it("leaves unknown leading slash commands byte-identical", () => {
@@ -226,11 +215,7 @@ describe("skill commands", () => {
 
   it("rejects a combined reference prefix that exceeds its prompt budget", () => {
     const skillCommands = Array.from({ length: 8 }, (_, index) =>
-      makeCommand(
-        `skill_${index + 1}`,
-        `skill-${index + 1}-${"x".repeat(110)}`,
-        `Skill ${index + 1}`,
-      ),
+      makeCommand(`skill_${index + 1}`, `skill-${index + 1}-${"x".repeat(110)}`),
     );
     const text = skillCommands.map((skill) => `$${skill.name}`).join(" ");
     expect(expand(text, skillCommands)).toEqual({
@@ -241,42 +226,40 @@ describe("skill commands", () => {
     });
   });
   it("deduplicates by skillName across agents, keeping the first registration", async () => {
-    const baseDir = tempDirs.make("openclaw-skills-");
-    const mainWorkspace = await createWorkspace(baseDir, "main");
-    const researchWorkspace = await createWorkspace(baseDir, "research");
-
+    const mainWorkspace = await workspace("main");
+    const researchWorkspace = await workspace("research");
     const commands = listSkillCommandsForAgents({
       cfg: agentConfig({
         main: { workspace: mainWorkspace },
         research: { workspace: researchWorkspace },
       }),
     });
-    const names = commands.map((entry) => entry.name);
-    expect(names).toContain("demo_skill");
-    expect(names).not.toContain("demo_skill_2");
-    expect(names).toContain("extra_skill");
+    expect(commands.map((entry) => entry.name)).toEqual(["demo_skill", "extra_skill"]);
   });
 
   it("skips agents with missing workspaces gracefully", async () => {
-    const baseDir = tempDirs.make("openclaw-skills-missing-");
-    const validWorkspace = await createWorkspace(baseDir, "research");
-    const missingWorkspace = path.join(baseDir, "nonexistent");
-
+    const validWorkspace = await workspace("research");
+    const cfg = agentConfig({
+      valid: { workspace: validWorkspace },
+      broken: { workspace: path.join(validWorkspace, "nonexistent") },
+    });
     const commands = listSkillCommandsForAgents({
-      cfg: agentConfig({
-        valid: { workspace: validWorkspace },
-        broken: { workspace: missingWorkspace },
-      }),
+      cfg,
       agentIds: ["valid", "broken"],
     });
-
-    expect(commands.length).toBeGreaterThan(0);
     expect(commands.map((entry) => entry.skillName)).toContain("demo-skill");
+    resolveNodeExecEligibilityMock.mockClear();
+    expect(
+      listSkillCommandsForAgents({
+        cfg,
+        agentIds: ["broken"],
+        sessionEntry: { skillLibrarySelections: [] },
+      }),
+    ).toEqual([]);
+    expect(resolveNodeExecEligibilityMock).not.toHaveBeenCalled();
   });
   it("inherits defaults while preserving session context and the admitted plugin generation", async () => {
-    const baseDir = tempDirs.make("openclaw-skills-workspace-defaults-");
-    const sharedWorkspace = await createWorkspace(baseDir, "shared-defaults");
-
+    const sharedWorkspace = await workspace("shared-defaults");
     const pluginMetadataSnapshot = createEmptyPluginMetadataSnapshot(sharedWorkspace);
     const librarySelections = [
       { skillId: "library-guide", revision: "revision", name: "guide", ownerProfileId: "profile" },
@@ -307,5 +290,114 @@ describe("skill commands", () => {
         execOverrides: { security: "allowlist" },
       }),
     );
+  });
+
+  it("keeps a named skill distinct from a numbered command with the same folded spelling", () => {
+    const dashboard = makeCommand("dashboard_2", "dashboard");
+    const numbered = makeCommand("dashboard_2_2", "dashboard-2");
+    for (const skillCommands of [
+      [dashboard, numbered],
+      [numbered, dashboard],
+    ]) {
+      expect(
+        resolveSkillCommandInvocation({
+          commandBodyNormalized: "/skill dashboard-2",
+          skillCommands,
+        })?.command,
+      ).toBe(numbered);
+      expect(expand("use $dashboard-2", skillCommands).skills).toEqual([numbered]);
+      expect(
+        resolveSkillCommandInvocation({
+          commandBodyNormalized: "/skill dashboard_2",
+          skillCommands,
+        })?.command,
+      ).toBe(dashboard);
+    }
+  });
+
+  it("prefers a workspace exact name match over a library slug alias carried by an earlier spec", () => {
+    const library = makeCommand("s_guide_abc123", "s_guide_abc123", "Library", "demo-helper");
+    const workspaceSpec = makeCommand("demo-helper", "demo-helper", "Workspace");
+    const invocation = resolveSkillCommandInvocation({
+      commandBodyNormalized: "/skill demo-helper",
+      skillCommands: [library, workspaceSpec],
+    });
+    expect(invocation?.command).toBe(workspaceSpec);
+  });
+
+  it("prefers an exact skillName match on a later spec over a slug match on an earlier spec", () => {
+    const library = makeCommand("s_guide_abc123", "s_guide_abc123", "Library", "demo-helper");
+    const workspaceSpec = makeCommand("workspace_cmd", "demo-helper", "Workspace");
+    const invocation = resolveSkillCommandInvocation({
+      commandBodyNormalized: "/skill demo-helper",
+      skillCommands: [library, workspaceSpec],
+    });
+    expect(invocation?.command).toBe(workspaceSpec);
+  });
+
+  it("resolves an ambiguous slug shared by two specs to neither", () => {
+    const first = makeCommand("s_one_aaaa", "s_one_aaaa", "First", "demo-helper");
+    const second = makeCommand("s_two_bbbb", "s_two_bbbb", "Second", "demo-helper");
+    expect(
+      resolveSkillCommandInvocation({
+        commandBodyNormalized: "/skill demo-helper",
+        skillCommands: [first, second],
+      }),
+    ).toBeNull();
+  });
+
+  it("normalizes the stored slug and the lookup input symmetrically", () => {
+    const command = makeCommand("s_guide_abc123", "s_guide_abc123", "Library", "Demo_Helper");
+    for (const input of ["demo-helper", "Demo_Helper", "demo_helper"]) {
+      expect(
+        resolveSkillCommandInvocation({
+          commandBodyNormalized: `/skill ${input}`,
+          skillCommands: [command],
+        })?.command,
+      ).toBe(command);
+    }
+  });
+
+  it("does not resolve a library slug alias as a direct native command", () => {
+    const library = makeCommand("s_guide_abc123", "s_guide_abc123", "Library", "demo-helper");
+    expect(
+      resolveSkillCommandInvocation({
+        commandBodyNormalized: "/demo-helper run it",
+        skillCommands: [library],
+      }),
+    ).toBeNull();
+  });
+
+  it("resolves a shared slug when the visible list holds exactly one match", () => {
+    const visible = makeCommand("s_one_aaaa", "s_one_aaaa", "Visible", "demo-helper");
+    const hidden = makeCommand("s_two_bbbb", "s_two_bbbb", "Hidden", "demo-helper");
+    const result = expand("$demo-helper run it", [visible], [visible, hidden]);
+    expect(result.skills).toEqual([visible]);
+  });
+
+  it.each(["$demo-helper run it", "/skill demo-helper run it"])(
+    "renders the generated skillName when the only slug match is allowlist-hidden (%s)",
+    (text) => {
+      const hidden = makeCommand("s_guide_abc123", "s_guide_abc123", "Hidden", "demo-helper");
+      const result = expand(text, [], [hidden]);
+      expect(result.error).toContain('Skill "s_guide_abc123" is not available');
+      expect(result.error).not.toContain("demo-helper");
+      expect(result.skills).toEqual([]);
+    },
+  );
+
+  it("resolves a library slug in a $-reference when a bundle command owns the exact name", () => {
+    const bundle = {
+      ...makeCommand("review", "review", "Bundle"),
+      promptTemplate: "Review it.",
+    };
+    const library = makeCommand("s_review_abc123", "s_review_abc123", "Library", "review");
+    const result = expand("$review run it", [bundle, library]);
+    expect(result.skills).toEqual([library]);
+    const invocation = resolveSkillCommandInvocation({
+      commandBodyNormalized: "/skill review run it",
+      skillCommands: [bundle, library],
+    });
+    expect(invocation?.command).toBe(bundle);
   });
 });

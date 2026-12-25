@@ -13,6 +13,7 @@ import { VENICE_BASE_URL, VENICE_MODEL_DISCOVERY_OPTIONS } from "./models.js";
 import { applyVeniceConfig } from "./onboard.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 import { buildStaticVeniceProvider } from "./provider-catalog.js";
+import { resolveModelProfileClasses } from "./provider-policy-api.js";
 import { createVeniceStreamWrapper } from "./stream.js";
 
 const PROVIDER_ID = "venice";
@@ -27,10 +28,6 @@ const XAI_UNSUPPORTED_SCHEMA_KEYWORDS = [
   "minContains",
   "maxContains",
 ] as const;
-
-function isXaiBackedVeniceModel(modelId: string): boolean {
-  return normalizeLowercaseStringOrEmpty(modelId).includes("grok");
-}
 
 export default defineSingleProviderPluginEntry({
   id: PROVIDER_ID,
@@ -54,8 +51,9 @@ export default defineSingleProviderPluginEntry({
       buildProvider: buildStaticVeniceProvider,
       liveModelDiscovery: VENICE_MODEL_DISCOVERY_OPTIONS,
     },
+    resolveModelProfileClasses,
     normalizeResolvedModel: ({ modelId, model }) => {
-      const normalized = isXaiBackedVeniceModel(modelId)
+      const normalized = normalizeLowercaseStringOrEmpty(modelId).includes("grok")
         ? applyModelCompatPatch(model, {
             toolSchemaProfile: "xai",
             unsupportedToolSchemaKeywords: [...XAI_UNSUPPORTED_SCHEMA_KEYWORDS],

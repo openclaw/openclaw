@@ -102,7 +102,6 @@ function authorizeWrite(mode, options) {
         }),
   });
   if (mode === "publish") {
-    // Native builds are admitted by their successful request, not a core publisher.
     const request = JSON.parse(
       command("gh", ["api", `repos/${REPOSITORY}/actions/runs/${options["request-run-id"]}`]),
     );
@@ -140,7 +139,7 @@ function authorizeWrite(mode, options) {
     repository: REPOSITORY,
     workflowRef: options["workflow-ref"],
     workflowFullRef: options["workflow-full-ref"],
-    workflowSha: options["tooling-sha"],
+    workflowSha: mode === "publish" ? options["builder-sha"] : options["tooling-sha"],
     runId: process.env.GITHUB_RUN_ID,
     runAttempt: process.env.GITHUB_RUN_ATTEMPT,
     workflowPath:
@@ -301,7 +300,6 @@ class GitHub {
         "--disable",
         "--fail",
         "--location",
-        // Revalidate cached redirects and bytes after replacing mutable manifests.
         "--header",
         "Cache-Control: no-cache",
         "--silent",
@@ -359,10 +357,8 @@ class GitHub {
       "Invalid asset digest",
     );
     const expected = expectedHash ?? entry.digest?.slice(7);
-    // Only API-confirmed mutable metadata gets a convergence window. Immutable
-    // bundles and uncertain uploads remain fail-fast; these reads never repeat a write.
     const converging = entry.digest != null && limit === METADATA_LIMIT;
-    const delays = converging ? [0, 2, 5, 10] : [0];
+    const delays = converging ? [0, 2, 5, 10, 15, 20, 30, 38] : [0];
     let observed;
     for (const delay of delays) {
       if (delay) {
@@ -429,7 +425,6 @@ class GitHub {
       beforeWrite();
       this.authorize();
     }
-    // No clobber/retry: uncertain replacement must be reconciled from a fresh inventory.
     command(
       "gh",
       ["release", "upload", release.tag_name, "--repo", REPOSITORY, uploadPath],
@@ -570,10 +565,6 @@ function publishedManifest(github, bytes, publicKey) {
     bytes,
     "Canonical bytes differ from the immutable Linux publication",
   );
-  // Core consumes the publisher's verified immutable asset IDs, not a claimed signature field.
-  // GitHub replacement creates a new ID. Check its digest too when the API supplies one.
-  // Linux updater assets are permanent; a non-Linux companion built by the same
-  // workflow may be withdrawn by deleting it, but a present one must still match.
   const names = bundleNames(manifest.version);
   const linuxAssets = new Set([names.appimage, names.deb, names.checksums]);
   for (const entry of proof.assets) {
@@ -650,7 +641,6 @@ function mirror(github, publicKey, target) {
   assert(!latest.draft && !latest.prerelease, "Core latest is not a public regular release");
   const source = github.source(latest.tag_name);
   if (target && (target.tag !== latest.tag_name || target.source !== source)) {
-    // A resume of an older release must never promote or modify it.
     const expected = github.release(target.tag);
     assert.equal(github.source(target.tag), target.source, "Selected core tag moved");
     assert(!expected.draft && !expected.prerelease, "Selected core release is not public");
@@ -785,7 +775,6 @@ function finalizeCore(github, options) {
   const prerelease = parsed.channel !== "stable";
   assert(!prerelease || options.latest === "false", "Prereleases cannot become core latest");
   github.authorize();
-  // gh release view also discovers drafts by their pending tag; REST's tag route does not.
   const discovered = JSON.parse(
     command("gh", [
       "release",
@@ -846,7 +835,6 @@ function finalizeCore(github, options) {
   assert.equal(github.source(options.tag), options["source-sha"], "Selected core tag moved");
   verifyLatest();
   github.authorize();
-  // Address the admitted release ID, never a re-resolved replacement with the same tag.
   command("gh", [
     "api",
     "--method",
@@ -922,7 +910,6 @@ function publishDesktopChannel(github, options, directory, windows = false) {
     channel = github.release(tag);
   }
   assert(!channel.draft && channel.prerelease, "Desktop channel must be public and prerelease");
-  // Existing channels keep their historical tag; an update never retags it.
   const source = github.source(tag);
   if (creating) {
     assert.equal(source, options["source-sha"], "Created desktop channel source mismatch");
@@ -1016,8 +1003,6 @@ function publish(github, options, publicKey) {
   assert.equal(github.source(options.tag), options["source-sha"], "Linux release source mismatch");
   const desktop = options["desktop-test"] === "true";
   const windows = options.windows === "true";
-  // Idempotent native requests can finish channel publication from the exact
-  // public bundles. They do not require or rebuild discarded runner artifacts.
   const retainedInputs = options.assets
     ? null
     : publicInputs(github, release, publicKey, desktop, windows);
@@ -1122,13 +1107,11 @@ function publish(github, options, publicKey) {
       verifySignature(name);
     }
     if (previous) {
-      // Retain the published timestamp/notes and verified signature on identical-bundle replay.
       writeFileSync(metadataPath, previous);
     }
     desktopMetadata.push([metadataName, metadataPath]);
   }
 
-  // Detect every immutable conflict before uploading any missing file.
   for (const entry of inputs) {
     const previous = asset(release, entry.name);
     if (previous) {
@@ -1208,8 +1191,6 @@ function publish(github, options, publicKey) {
       "Channel identity changed on replay",
     );
     assert.deepEqual(retained.linuxPublication.assets, assets, "Bundle identity changed on replay");
-    // Re-signing identical bytes can change the trusted timestamp comment. Verify
-    // and retain the original signature instead of regenerating immutable metadata.
     writeFileSync(
       signaturePath,
       Buffer.from(retained.platforms["linux-x86_64"].signature, "base64"),
@@ -1324,6 +1305,7 @@ function main(args = process.argv.slice(2)) {
         "tag",
         "source-sha",
         "tooling-sha",
+        "builder-sha",
         "workflow-ref",
         "workflow-full-ref",
         "release-publish-run-id",
@@ -1379,6 +1361,7 @@ function main(args = process.argv.slice(2)) {
   if (mode === "publish") {
     assert(
       SHA.test(values["tooling-sha"]) &&
+        SHA.test(values["builder-sha"]) &&
         Boolean(values.assets) === Boolean(values.signature) &&
         ["true", "false"].includes(values["desktop-test"]) &&
         (values.windows === undefined || ["true", "false"].includes(values.windows)),
@@ -1416,9 +1399,6 @@ function main(args = process.argv.slice(2)) {
 }
 
 export function runLinuxAppChannel(args, options = {}) {
-  // The workflow uses the default process boundaries. Tests inject synchronous
-  // command/report adapters so fault-heavy cases do not launch hundreds of
-  // short-lived Node processes.
   const previousCommandOverride = commandOverride;
   const previousReportOverride = reportOverride;
   commandOverride = options.runCommand;

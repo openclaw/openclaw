@@ -1,5 +1,7 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { resolveProviderAuthScope } from "../plugins/provider-auth-scope.js";
+import type { ProviderSyntheticAuthResult } from "../plugins/provider-external-auth.types.js";
 import {
   prepareProviderSyntheticAuthWithPlugin,
   resolveProviderSyntheticAuthWithPlugin,
@@ -21,6 +23,7 @@ import {
   resolveProviderEnvAuthLookupMaps,
 } from "./model-auth-env-vars.js";
 import { resolveEnvApiKey } from "./model-auth-env.js";
+import { runProviderIsolated, runProviderIsolatedSync } from "./provider-failure-isolation.js";
 
 type AgentDiscoveryAuthLookupOptions = {
   config?: OpenClawConfig;
@@ -28,7 +31,6 @@ type AgentDiscoveryAuthLookupOptions = {
   env?: NodeJS.ProcessEnv;
 };
 
-/** Options for discovering credentials without prompting for secret material. */
 export type DiscoverAuthStorageOptions = {
   ambientCredentials?: Readonly<AgentCredentialMap>;
   externalCli?: ExternalCliAuthDiscovery;
@@ -43,7 +45,7 @@ export type DiscoverAuthStorageOptions = {
 type SyntheticAuth =
   | {
       apiKey?: string;
-      nativeAuth?: { runtime: string; mode: "api-key" | "oauth" | "token" };
+      nativeAuth?: ProviderSyntheticAuthResult["nativeAuth"];
     }
   | undefined;
 type AmbientAgentCredentialOptions = AgentDiscoveryAuthLookupOptions & {
@@ -66,7 +68,6 @@ function resolveAmbientCredentialInputs(
     workspaceDir: options.workspaceDir,
     env,
   });
-  // Mirror env-backed provider auth so discovery sees the providers runtime auth can use.
   for (const provider of listProviderEnvAuthLookupKeys({
     envCandidateMap: candidateMap,
     authEvidenceMap,
@@ -92,8 +93,6 @@ function resolveAmbientCredentialInputs(
       .map(normalizeProviderId)
       .filter(Boolean),
   );
-  // CLI-runtime authentication is a separate authority. Aliased provider
-  // credentials must not suppress or replace native account checks.
   for (const provider of authoritativeSyntheticAuthProviderRefs) {
     delete credentials[provider];
   }
@@ -135,6 +134,17 @@ function syntheticAuthParams(options: AgentDiscoveryAuthLookupOptions, provider:
   };
 }
 
+function isPluginOwnedProvider(options: AgentDiscoveryAuthLookupOptions, provider: string) {
+  return (
+    resolveProviderAuthScope({
+      provider,
+      config: options.config,
+      env: options.env,
+      workspaceDir: options.workspaceDir,
+    }) === "plugin"
+  );
+}
+
 function addSyntheticCredential(
   credentials: AgentCredentialMap,
   provider: string,
@@ -150,24 +160,25 @@ function addSyntheticCredential(
   }
 }
 
-/** Reads prepared workspace/config/env credentials independently of agent-local profiles. */
 export function resolveAmbientAgentCredentialsForDiscovery(
   options: AmbientAgentCredentialOptions = {},
 ): AgentCredentialMap {
   const { credentials, providers } = resolveAmbientCredentialInputs(options);
   for (const provider of providers) {
-    addSyntheticCredential(
-      credentials,
-      provider,
-      options.resolveSyntheticAuth
-        ? options.resolveSyntheticAuth(provider)
-        : resolveProviderSyntheticAuthWithPlugin(syntheticAuthParams(options, provider)),
+    const resolved = runProviderIsolatedSync(
+      { providerIds: [provider], stage: "synthetic auth" },
+      () =>
+        isPluginOwnedProvider(options, provider)
+          ? undefined
+          : options.resolveSyntheticAuth
+            ? options.resolveSyntheticAuth(provider)
+            : resolveProviderSyntheticAuthWithPlugin(syntheticAuthParams(options, provider)),
     );
+    addSyntheticCredential(credentials, provider, resolved);
   }
   return credentials;
 }
 
-/** Prepares external availability before publishing a generation's synchronous auth facts. */
 export async function prepareAmbientAgentCredentialsForDiscovery(
   options: Omit<AmbientAgentCredentialOptions, "resolveSyntheticAuth"> & {
     resolveSyntheticAuth?: (provider: string) => Promise<SyntheticAuth>;
@@ -178,13 +189,19 @@ export async function prepareAmbientAgentCredentialsForDiscovery(
   const { credentials, providers } = resolveAmbientCredentialInputs(options);
   for (const provider of providers) {
     options.signal?.throwIfAborted();
-    const resolved = options.resolveSyntheticAuth
-      ? await options.resolveSyntheticAuth(provider)
-      : await prepareProviderSyntheticAuthWithPlugin({
-          ...syntheticAuthParams(options, provider),
-          signal: options.signal,
-          preparationOwner: options.preparationOwner,
-        });
+    const resolved = await runProviderIsolated(
+      { providerIds: [provider], stage: "synthetic auth", signal: options.signal },
+      async () =>
+        isPluginOwnedProvider(options, provider)
+          ? undefined
+          : options.resolveSyntheticAuth
+            ? await options.resolveSyntheticAuth(provider)
+            : await prepareProviderSyntheticAuthWithPlugin({
+                ...syntheticAuthParams(options, provider),
+                signal: options.signal,
+                preparationOwner: options.preparationOwner,
+              }),
+    );
     options.signal?.throwIfAborted();
     addSyntheticCredential(credentials, provider, resolved);
   }
@@ -194,7 +211,11 @@ export async function prepareAmbientAgentCredentialsForDiscovery(
 export async function resolveAgentDiscoveryAuthFacts(
   agentDir: string,
   options?: DiscoverAuthStorageOptions,
-): Promise<{ store: AuthProfileStore; credentials: AgentCredentialMap }> {
+): Promise<{
+  store: AuthProfileStore;
+  credentials: AgentCredentialMap;
+  selectedProfileIds: ReadonlyMap<string, string>;
+}> {
   const storeOptions = {
     allowKeychainPrompt: false,
     ...(options?.config ? { config: options.config } : {}),
@@ -213,7 +234,9 @@ export async function resolveAgentDiscoveryAuthFacts(
           ...storeOptions,
           ...(options?.readOnly === true ? { readOnly: true } : {}),
         });
+  const selectedProfileIds = new Map<string, string>();
   const credentials = resolveAgentCredentialMapFromStore(store, {
+    selectedProfileIds,
     includeSecretRefPlaceholders: options?.readOnly === true,
     config: options?.config,
   });
@@ -229,8 +252,7 @@ export async function resolveAgentDiscoveryAuthFacts(
     if (credentials[provider]) {
       continue;
     }
-    // Ambient auth is a lifecycle-owned fallback. Agent-local profiles remain authoritative.
     credentials[provider] = credential;
   }
-  return { store, credentials };
+  return { store, credentials, selectedProfileIds };
 }

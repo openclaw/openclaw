@@ -22,7 +22,10 @@ export type WebFetchProviderToolDefinition = {
   parameters: TSchema;
   execute: (
     args: Record<string, unknown>,
-    context?: { signal?: AbortSignal },
+    context?: {
+      signal?: AbortSignal;
+      sourceMaxChars?: number;
+    },
   ) => Promise<Record<string, unknown>>;
 };
 
@@ -35,8 +38,8 @@ type WebSearchProviderContext = {
 
 export type WebSearchProviderToolExecutionContext = {
   signal?: AbortSignal;
-  /** Synchronous caller fence; non-HTTP transports must invoke it before each side effect. */
   assertCurrent?: () => void;
+  modelSelection?: { provider: string; model: string; authProfileId?: string };
 };
 
 type WebFetchProviderContext = {
@@ -84,12 +87,9 @@ type WebProviderPluginBase = {
 };
 
 export type WebSearchProviderPlugin = WebProviderPluginBase & {
-  /** Settings subtree relative to this plugin's config; null hides inline settings. Defaults to ["webSearch"]. */
   configPath?: readonly string[] | null;
   onboardingScopes?: readonly "text-inference"[];
-  /** Optional model-provider auth profile id that can satisfy this web provider without a tool-specific API key. */
   authProviderId?: string;
-  /** Optional note shown before credential collection for provider-specific prerequisites. */
   credentialNote?: string;
   runSetup?: (ctx: WebSearchProviderSetupContext) => OpenClawConfig | Promise<OpenClawConfig>;
   resolveRuntimeMetadata?: (

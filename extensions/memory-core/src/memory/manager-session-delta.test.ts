@@ -8,17 +8,14 @@ import {
 
 const { activity } = await vi.hoisted(() => import("./agent-activity.test-support.js"));
 
-const { closeAllMemorySearchManagers, getMemorySearchManager } = await import("./index.js");
+const memoryIndex = await import("./index.js");
 
 describe("memory session delta publication", () => {
-  const fixture = createManagerIndexFixture({
-    getMemorySearchManager,
-    closeAllMemorySearchManagers,
-  });
+  const fixture = createManagerIndexFixture(memoryIndex);
   const { createConfig, getFreshManager, seedSessionTranscript } = fixture;
 
   it("yields an interrupted pass and indexes every pending session after the next quiet period", async () => {
-    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
     onTestFinished(() => {
       vi.useRealTimers();
     });
@@ -78,7 +75,7 @@ describe("memory session delta publication", () => {
   });
 
   it("keeps the published index when a background rebuild is interrupted", async () => {
-    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
     onTestFinished(() => {
       vi.useRealTimers();
     });
@@ -125,14 +122,13 @@ describe("memory session delta publication", () => {
   });
 
   it("settles ten queued turns incrementally with the same search results as a full reindex", async () => {
-    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
     onTestFinished(() => {
       vi.useRealTimers();
     });
     const sessionId = "growing-session";
     const sessionKey = `agent:main:chat:${sessionId}`;
     const sessionPath = `sessions/main/${sessionId}.jsonl`;
-    // Each long turn fills its own chunk, so appends leave earlier chunks unchanged.
     const turn = (index: number) => ({
       role: "user" as const,
       timestamp: Date.now(),
@@ -163,7 +159,6 @@ describe("memory session delta publication", () => {
     const after = readPublishedSessionIndex(database, sessionPath, "turnmarker14");
     expect(after.search).not.toEqual([]);
     const kept = before.filter((row) => after.chunks.some((next) => next.id === row.id));
-    // Only the trailing chunk may change; every earlier row stays untouched.
     expect(kept.length).toBeGreaterThanOrEqual(before.length - 1);
     expect(after.chunks).toEqual(expect.arrayContaining(kept));
     expect(readPublishedSessionIndex(database, sessionPath, "turnmarker1").search).toEqual(

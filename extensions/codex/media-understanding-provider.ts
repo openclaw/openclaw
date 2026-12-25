@@ -1,4 +1,5 @@
 import { validateJsonSchemaValue } from "openclaw/plugin-sdk/json-schema-runtime";
+import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import type {
   ImagesDescriptionRequest,
   ImagesDescriptionResult,
@@ -10,14 +11,12 @@ import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { CodexBoundedTurnOptions } from "./src/app-server/bounded-turn.js";
 import type { CodexUserInput } from "./src/app-server/protocol.js";
 
+const loadBoundedTurn = createLazyRuntimeModule(() => import("./src/app-server/bounded-turn.js"));
+
 const CODEX_MEDIA_PROVIDER_ID = "codex";
 const DEFAULT_CODEX_IMAGE_MODEL = "gpt-6-astra";
 const DEFAULT_CODEX_IMAGE_PROMPT = "Describe the image.";
 
-/**
- * Builds the media-understanding provider that delegates image tasks to an
- * isolated Codex app-server session.
- */
 export function buildCodexMediaUnderstandingProvider(
   options: CodexBoundedTurnOptions = {},
 ): MediaUnderstandingProvider {
@@ -64,7 +63,7 @@ async function runCodexMediaTask(
     }
   }
   req.signal?.throwIfAborted();
-  const { runBoundedCodexAppServerTurn } = await import("./src/app-server/bounded-turn.js");
+  const { runBoundedCodexAppServerTurn } = await loadBoundedTurn();
   req.signal?.throwIfAborted();
   const { text } = await runBoundedCodexAppServerTurn({
     config: req.cfg,

@@ -1,28 +1,21 @@
 import { createSignal, Show, useContext } from "solid-js";
 import { CopyButton } from "../../../components/solid/copy-button.tsx";
 import { Icon, type IconName } from "../../../components/solid/icon.tsx";
-import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
+import { registerChatSessionOptionalEnglish } from "../../../i18n/locales/en-chat-session-optional.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { createScrollStateRef } from "../../../lib/reactive/scroll-state.ts";
 import "../../../styles/chat/session-diff-sync-mobile.css";
 import { ContentPresentation } from "../../../lib/solid/presentation.ts";
 
-registerEnglishCatalog(registerChatSessionEnglish);
+registerEnglishCatalog(registerChatSessionOptionalEnglish);
 
 export type SessionDiffSyncMobileData = {
-  /** Already quoted and assembled by the native diff owner, using this root and branch. */
   command: string;
   root: string;
   branch: string;
 };
 
-export type SessionDiffSyncMobileProps = {
-  /** Null when the native owner cannot offer Sync. Never substitute the selected commit. */
-  data: SessionDiffSyncMobileData | null;
-};
-
-/** Body below the mobile host's Sync title/Back rail; owns no navigation or Git operation. */
-export function SessionDiffSyncMobile(props: SessionDiffSyncMobileProps) {
+export function SessionDiffSyncMobile(props: { data: SessionDiffSyncMobileData | null }) {
   const available = () => {
     const data = props.data;
     return data?.root && data.branch && data.command ? data : null;
@@ -44,7 +37,6 @@ function SyncMetadata(props: { icon: IconName; label: string; copyLabel: string;
 }
 
 function SyncContent(props: { data: SessionDiffSyncMobileData }) {
-  // Sync wrapping is local presentation, independent of saved diff preferences.
   const [wrap, setWrap] = createSignal(false);
   const [scroll, setScroll] = createSignal({ atStart: true, atEnd: true });
   const presented = useContext(ContentPresentation);

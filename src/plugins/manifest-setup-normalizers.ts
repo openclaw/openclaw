@@ -11,7 +11,7 @@ import {
   sanitizeCommandDescriptorDescription,
 } from "../cli/program/command-descriptor-utils.js";
 import { isBlockedObjectKey } from "../infra/prototype-keys.js";
-import type { ChannelAccountKeyPolicy } from "../routing/account-lookup.js";
+import type { ChannelAccountKeyPolicyInput } from "../routing/account-lookup.js";
 import type { JsonSchemaObject } from "../shared/json-schema.types.js";
 import { isRecord } from "../utils.js";
 import {
@@ -50,6 +50,9 @@ export function normalizeManifestActivation(value: unknown): PluginManifestActiv
   if (typeof value.onStartup === "boolean") {
     activation.onStartup = value.onStartup;
   }
+  if (value.agentHarnessesUseProviderId === true) {
+    activation.agentHarnessesUseProviderId = true;
+  }
   for (const key of [
     "onProviders",
     "onAgentHarnesses",
@@ -81,19 +84,27 @@ export function normalizeManifestActivation(value: unknown): PluginManifestActiv
 export function normalizeChannelAccountKeyPolicies(
   value: unknown,
   channels: readonly string[],
-): Record<string, ChannelAccountKeyPolicy> | undefined {
+): Record<string, ChannelAccountKeyPolicyInput> | undefined {
   if (!isRecord(value)) {
     return undefined;
   }
-  const policies: Record<string, ChannelAccountKeyPolicy> = Object.create(null);
+  const policies: Record<string, ChannelAccountKeyPolicyInput> = Object.create(null);
   for (const channel of channels) {
     if (isBlockedObjectKey(channel) || !Object.hasOwn(value, channel)) {
       continue;
     }
     const entry = value[channel];
-    const field = isRecord(entry)
-      ? normalizeOptionalString(entry.canonicalAliasesRequireOwnField)
-      : undefined;
+    if (!isRecord(entry)) {
+      continue;
+    }
+    if (
+      entry.canonicalAliases === "always" &&
+      !Object.hasOwn(entry, "canonicalAliasesRequireOwnField")
+    ) {
+      policies[channel] = { canonicalAliases: "always" };
+      continue;
+    }
+    const field = normalizeOptionalString(entry.canonicalAliasesRequireOwnField);
     if (field && !isBlockedObjectKey(field)) {
       policies[channel] = { canonicalAliasesRequireOwnField: field };
     }
@@ -124,51 +135,6 @@ export function normalizeManifestCliCommands(
   );
 }
 
-function normalizeManifestSetupProviders(
-  value: unknown,
-): PluginManifestSetupProvider[] | undefined {
-  return normalizeManifestObjectList(value, (entry) => {
-    const id = normalizeOptionalString(entry.id) ?? "";
-    if (!id) {
-      return undefined;
-    }
-    return omitUndefinedFields({
-      id,
-      authMethods: normalizeOptionalTrimmedStringList(entry.authMethods),
-      envVars: normalizeOptionalTrimmedStringList(entry.envVars),
-      authEvidence: normalizeManifestSetupProviderAuthEvidence(entry.authEvidence),
-    });
-  });
-}
-
-function normalizeManifestSetupProviderAuthEvidence(
-  value: unknown,
-): PluginManifestSetupProviderAuthEvidence[] | undefined {
-  return normalizeManifestObjectList(value, (entry) => {
-    if (entry.type !== "local-file-with-env") {
-      return undefined;
-    }
-    const credentialMarker = normalizeOptionalString(entry.credentialMarker);
-    if (!credentialMarker) {
-      return undefined;
-    }
-    const fileEnvVar = normalizeOptionalString(entry.fileEnvVar);
-    const fallbackPaths = normalizeOptionalTrimmedStringList(entry.fallbackPaths);
-    if (!fileEnvVar && !fallbackPaths) {
-      return undefined;
-    }
-    return omitUndefinedFields<PluginManifestSetupProviderAuthEvidence>({
-      type: "local-file-with-env",
-      fileEnvVar,
-      fallbackPaths,
-      requiresAnyEnv: normalizeOptionalTrimmedStringList(entry.requiresAnyEnv),
-      requiresAllEnv: normalizeOptionalTrimmedStringList(entry.requiresAllEnv),
-      credentialMarker,
-      source: normalizeOptionalString(entry.source),
-    });
-  });
-}
-
 export function normalizeManifestSetup(value: unknown): PluginManifestSetup | undefined {
   if (!isRecord(value)) {
     return undefined;
@@ -183,7 +149,46 @@ export function normalizeManifestSetup(value: unknown): PluginManifestSetup | un
       })
     : undefined;
   return optionalManifestFields({
-    providers: normalizeManifestSetupProviders(value.providers),
+    providers: normalizeManifestObjectList<PluginManifestSetupProvider>(
+      value.providers,
+      (entry) => {
+        const id = normalizeOptionalString(entry.id) ?? "";
+        if (!id) {
+          return undefined;
+        }
+        return omitUndefinedFields({
+          id,
+          authMethods: normalizeOptionalTrimmedStringList(entry.authMethods),
+          envVars: normalizeOptionalTrimmedStringList(entry.envVars),
+          authEvidence: normalizeManifestObjectList<PluginManifestSetupProviderAuthEvidence>(
+            entry.authEvidence,
+            (rawEvidence) => {
+              if (rawEvidence.type !== "local-file-with-env") {
+                return undefined;
+              }
+              const credentialMarker = normalizeOptionalString(rawEvidence.credentialMarker);
+              if (!credentialMarker) {
+                return undefined;
+              }
+              const fileEnvVar = normalizeOptionalString(rawEvidence.fileEnvVar);
+              const fallbackPaths = normalizeOptionalTrimmedStringList(rawEvidence.fallbackPaths);
+              if (!fileEnvVar && !fallbackPaths) {
+                return undefined;
+              }
+              return omitUndefinedFields<PluginManifestSetupProviderAuthEvidence>({
+                type: "local-file-with-env",
+                fileEnvVar,
+                fallbackPaths,
+                requiresAnyEnv: normalizeOptionalTrimmedStringList(rawEvidence.requiresAnyEnv),
+                requiresAllEnv: normalizeOptionalTrimmedStringList(rawEvidence.requiresAllEnv),
+                credentialMarker,
+                source: normalizeOptionalString(rawEvidence.source),
+              });
+            },
+          ),
+        });
+      },
+    ),
     cliBackends: normalizeOptionalTrimmedStringList(value.cliBackends),
     configMigrations: normalizeOptionalTrimmedStringList(value.configMigrations),
     nativeSessionCatalog: nativeSessionCatalog?.label ? nativeSessionCatalog : undefined,
@@ -239,7 +244,6 @@ export function normalizeManifestDashboard(value: unknown): DashboardManifestRes
     return { ok: false, error: "dashboard must be an object" };
   }
   const groups: Array<{ field: keyof PluginManifestDashboard; entries: unknown[] }> = [];
-  // Validate both containers before entries to retain manifest error precedence.
   for (const field of ["dataBindings", "actionVerbs"] as const) {
     const entries = value[field];
     if (entries !== undefined && !Array.isArray(entries)) {

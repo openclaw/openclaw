@@ -4,6 +4,12 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { validateReleaseManifestAdvisoryJobs } from "../full-release-validation-policy.mjs";
 import { isRecord } from "./record-shared.mjs";
+import type { bindFastTrackPacket } from "./release-fast-track-publication.mts";
+import {
+  authenticateManifestRecovery,
+  type AuthenticatedReleaseEvidence,
+} from "./release-manifest-recovery.mts";
+import { readReleaseManifestWaivers } from "./release-manifest-waivers.mts";
 import { resolveReleasePublishInputs } from "./release-publish-inputs.mjs";
 import { parseReleaseVersion } from "./release-version.mjs";
 
@@ -30,13 +36,17 @@ function scalar(value: unknown): string {
 
 export function evaluateReleasePublishGates(input: {
   manifest: unknown;
+  authenticatedEvidence?: AuthenticatedReleaseEvidence;
   releaseTag: string;
   npmDistTag: string;
   consumer: ReleasePublishConsumer;
   expectedSha?: string;
   expectedReleaseProfile?: string;
+  fastTrack?: ReturnType<typeof bindFastTrackPacket>;
+  readWorkflowSource?: (sha: string, path: string) => string;
 }): ReleasePublishGate[] {
   const { manifest, consumer } = input;
+  const fastTrack = input.fastTrack;
   const gates: ReleasePublishGate[] = [];
   const add = (id: string, pass: boolean, message: string, remediation: string) => {
     gates.push({
@@ -97,6 +107,22 @@ export function evaluateReleasePublishGates(input: {
       );
     }
   }
+  if (fastTrack) {
+    if (
+      fastTrack.request.releaseTag !== input.releaseTag ||
+      fastTrack.request.channel !== input.npmDistTag ||
+      (input.expectedSha && fastTrack.request.candidateSha !== input.expectedSha)
+    ) {
+      throw new Error("Fast-track request does not cover this publication operation.");
+    }
+    gates.push({
+      id: `${consumer}.fast-track`,
+      status: "WARN",
+      message: "validation skipped by approved fast-track",
+      remediation: "Approve this publication through the GitHub Actions npm-release environment.",
+    });
+    return gates;
+  }
   add(
     "rerun-group",
     rerunGroup === "all",
@@ -140,7 +166,12 @@ export function evaluateReleasePublishGates(input: {
       ? "Runtime waiver and known-flaky inputs are no longer accepted."
       : "";
   try {
-    validateReleaseManifestAdvisoryJobs(manifest);
+    validateReleaseManifestAdvisoryJobs(manifest, {
+      authenticatedEvidence: input.authenticatedEvidence,
+      ...(consumer === "stable-closeout"
+        ? { deferWaiverPolicy: true }
+        : { waiverPolicy: readReleaseManifestWaivers(manifest, input.readWorkflowSource) }),
+    });
   } catch (error) {
     selectedLanesError ||= error instanceof Error ? error.message : String(error);
   }
@@ -194,6 +225,9 @@ export function evaluateStableRollbackDrill(input: {
   nowMs: number;
   allowStaleRollbackDrill?: boolean;
 }): ReleasePublishGate[] {
+  const dayMs = 24 * 60 * 60 * 1000;
+  const rollbackDrillMaxAgeMs = 90 * dayMs;
+  const rollbackDrillWarningWindowMs = 14 * dayMs;
   const gates: ReleasePublishGate[] = [
     {
       id: "stable-closeout.rollback-drill-id",
@@ -211,28 +245,35 @@ export function evaluateStableRollbackDrill(input: {
     typeof date === "string" && /^\d{4}-\d{2}-\d{2}$/u.test(date)
       ? new Date(`${date}T00:00:00.000Z`).getTime()
       : Number.NaN;
+  const drillAgeMs = input.nowMs - drillDateMs;
+  let dateWarning = "";
   if (!Number.isFinite(drillDateMs) || new Date(drillDateMs).toISOString().slice(0, 10) !== date) {
     dateError = `rollback drill date is invalid: ${date ?? "<missing>"}.`;
-  } else if (input.nowMs - drillDateMs < 0) {
+  } else if (drillAgeMs < 0) {
     dateError = `rollback drill date is in the future: ${date}.`;
+  } else if (!input.allowStaleRollbackDrill && drillAgeMs > rollbackDrillMaxAgeMs) {
+    dateError = `rollback drill is older than 90 days: ${date}. Run the private rollback drill before stable closeout.`;
   } else if (
     !input.allowStaleRollbackDrill &&
-    input.nowMs - drillDateMs > 90 * 24 * 60 * 60 * 1000
+    rollbackDrillMaxAgeMs - drillAgeMs < rollbackDrillWarningWindowMs
   ) {
-    dateError = `rollback drill is older than 90 days: ${date}. Run the private rollback drill before stable closeout.`;
+    const expiryDate = new Date(drillDateMs + rollbackDrillMaxAgeMs).toISOString().slice(0, 10);
+    dateWarning = `Rollback drill expires on ${expiryDate}; run the private rollback drill before stable closeout.`;
   }
   gates.push({
     id: "stable-closeout.rollback-drill-date",
-    status: dateError ? "FAIL" : "PASS",
+    status: dateError ? "FAIL" : dateWarning ? "WARN" : "PASS",
     message:
-      dateError || "Rollback drill date satisfies the stable closeout freshness requirement.",
+      dateError ||
+      dateWarning ||
+      "Rollback drill date satisfies the stable closeout freshness requirement.",
     remediation:
       "Run the private rollback drill and record its UTC date in RELEASE_ROLLBACK_DRILL_DATE or supply rollback_drill_date to stable closeout.",
   });
   return gates;
 }
 
-function main() {
+async function main() {
   const { values } = parseArgs({
     options: {
       consumer: { type: "string" },
@@ -253,13 +294,25 @@ function main() {
     targetSha: env.EXPECTED_SHA,
     npmDistTag: env.RELEASE_NPM_DIST_TAG,
   });
+  let fastTrack;
+  if (env.FAST_TRACK_REQUEST_JSON) {
+    const { bindFastTrackPacket, fastTrackAdmissionTime } =
+      await import("./release-fast-track-publication.mts");
+    fastTrack = bindFastTrackPacket(
+      env.FAST_TRACK_REQUEST_JSON,
+      manifest,
+      await fastTrackAdmissionTime(env.FAST_TRACK_REQUEST_JSON),
+    );
+  }
   const gates = evaluateReleasePublishGates({
     manifest,
+    authenticatedEvidence: await authenticateManifestRecovery(manifest, values.manifest),
     consumer,
     releaseTag: env.RELEASE_TAG ?? "",
     npmDistTag: env.RELEASE_NPM_DIST_TAG ?? "",
     expectedSha: env.EXPECTED_SHA,
     expectedReleaseProfile: env.EXPECTED_RELEASE_PROFILE,
+    fastTrack,
   });
   for (const gate of gates) {
     if (gate.status === "FAIL") {
@@ -282,7 +335,7 @@ function main() {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
-    main();
+    await main();
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
     console.error("[release-publish-gates] FAILED (exit 1)");

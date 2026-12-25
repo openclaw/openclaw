@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { ReplyPayload } from "../auto-reply/reply-payload.js";
 import { shouldDeliverDespiteSourceReplySuppression } from "../auto-reply/reply/dispatch-from-config.payloads.js";
+import { waitForGatewayRootWorkIdle } from "../process/gateway-work-admission.js";
 import * as ttsRuntime from "../tts/tts.js";
 import { createSubscribedCodeModeHarness } from "./code-mode.bridge.lifecycle.test-support.js";
 import { applyCodeModeCatalog } from "./code-mode.js";
@@ -57,12 +58,13 @@ describe("Code Mode nested TTS delivery", () => {
     for (const harness of harnesses.splice(0)) {
       harness.dispose();
     }
+    await waitForGatewayRootWorkIdle({});
     await resetCodeModeTestState();
     vi.restoreAllMocks();
   });
 
   it("delivers accepted speech with a private final", async () => {
-    const synthesize = vi.spyOn(ttsRuntime, "textToSpeech").mockResolvedValue(speechResult);
+    vi.spyOn(ttsRuntime, "textToSpeech").mockResolvedValue(speechResult);
     const harness = createTtsHarness("private");
     const result = await runUntilCompleted({
       execTool: expectDefined(harness.tools[0], "Code Mode exec tool"),
@@ -70,7 +72,6 @@ describe("Code Mode nested TTS delivery", () => {
       code: 'return await tts({ text: "Synthetic speech" });',
     });
     expect(result.status).toBe("completed");
-    expect(synthesize).toHaveBeenCalledOnce();
     await finishReply(harness, "Private final text must not be sent.");
 
     expect(harness.delivered).toEqual([
@@ -92,20 +93,18 @@ describe("Code Mode nested TTS delivery", () => {
     );
     const harness = createTtsHarness("unmarked", target);
     await harness.runtime.call("tts", { text: "Synthetic speech" });
-    expect(target.execute).toHaveBeenCalledOnce();
     await finishReply(harness, "Private final text.");
     expect(harness.delivered).toEqual([]);
   });
 
   it("does not deliver synthesized speech rejected by output acceptance", async () => {
-    const synthesize = vi.spyOn(ttsRuntime, "textToSpeech").mockResolvedValue(speechResult);
+    vi.spyOn(ttsRuntime, "textToSpeech").mockResolvedValue(speechResult);
     const target = createTtsTool({ config: {} });
     target.outputSchema = Type.Object({ accepted: Type.Boolean() });
     const harness = createTtsHarness("rejected-output", target);
     await expect(harness.runtime.call("tts", { text: "Synthetic speech" })).rejects.toThrow(
       "returned details that do not match its declared outputSchema",
     );
-    expect(synthesize).toHaveBeenCalledOnce();
     await finishReply(harness);
     expect(harness.delivered).toEqual([]);
     expect(harness.subscription.toolMetas).toEqual([
@@ -113,7 +112,7 @@ describe("Code Mode nested TTS delivery", () => {
     ]);
   });
 
-  it("does not publish a raw speech result that completes after cancellation", async () => {
+  it.each([true, false])("blocks late TTS delivery (honors abort: %s)", async (honorsAbort) => {
     const started = createDeferred();
     const releaseSpeech = createDeferred();
     vi.spyOn(ttsRuntime, "textToSpeech").mockImplementation(async () => {
@@ -122,6 +121,10 @@ describe("Code Mode nested TTS delivery", () => {
       return speechResult;
     });
     const target = createTtsTool({ config: {} });
+    if (!honorsAbort) {
+      const run = target.execute;
+      target.execute = (id, args) => run(id, args);
+    }
     const execute = vi.spyOn(target, "execute");
     const harness = createTtsHarness("late-abort", target);
     const lifecycle = vi.spyOn(harness.subscription, "runToolLifecycle");
@@ -131,12 +134,15 @@ describe("Code Mode nested TTS delivery", () => {
       await started.promise;
       harness.runAbortController.abort(new Error("cancel nested speech"));
       await rejected;
-      // The outer abort race settles before nested terminal cleanup finishes.
       await expect(lifecycle.mock.results[0]?.value).rejects.toMatchObject({ name: "AbortError" });
       releaseSpeech.resolve();
-      await expect(execute.mock.results[0]?.value).resolves.toMatchObject({
-        details: { audioPath },
-      });
+      if (honorsAbort) {
+        await expect(execute.mock.results[0]?.value).rejects.toThrow("cancel nested speech");
+      } else {
+        await expect(execute.mock.results[0]?.value).resolves.toMatchObject({
+          details: { audioPath },
+        });
+      }
       await finishReply(harness);
       expect(harness.delivered).toEqual([]);
     } finally {

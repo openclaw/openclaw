@@ -1,9 +1,7 @@
-/**
- * Owner-only access to native Codex threads stored in the user's Codex home.
- */
 import { isDeepStrictEqual } from "node:util";
 import { resolveSessionAgentIdsStrict } from "openclaw/plugin-sdk/agent-scope-runtime";
 import type { AnyAgentTool, PluginRuntime } from "openclaw/plugin-sdk/core";
+import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import { readStringParam } from "openclaw/plugin-sdk/param-readers";
 import type { OpenClawPluginToolContext } from "openclaw/plugin-sdk/plugin-entry";
 import type { captureSessionEntryCurrentCheckAsync } from "openclaw/plugin-sdk/session-binding-runtime";
@@ -21,15 +19,37 @@ import {
   isJsonObject,
   type CodexAppServerRequestMethod,
   type CodexAppServerRequestParams,
+  type CodexAppServerRequestResult,
   type JsonValue,
 } from "./app-server/protocol.js";
+import type { CodexAppServerScopedRequest } from "./app-server/request.js";
 import {
   assertCodexBindingMayBeReplaced,
   sessionBindingIdentity,
 } from "./app-server/session-binding-record.js";
 import type { CodexAppServerBindingStore } from "./app-server/session-binding.js";
 import { assertCodexArchiveDescendantsUnowned } from "./app-server/thread-archive-guard.js";
+import { readCodexThreadForTool } from "./app-server/thread-history.js";
 import type { codexControlRequest, CodexControlRequestOptions } from "./command-rpc.js";
+
+const loadSessionBindingRuntime = createLazyRuntimeModule(
+  () => import("openclaw/plugin-sdk/session-binding-runtime"),
+);
+const loadCommandRpc = createLazyRuntimeModule(() => import("./command-rpc.js"));
+const loadAppServerRequest = createLazyRuntimeModule(() => import("./app-server/request.js"));
+const loadModelSessionRuntime = createLazyRuntimeModule(
+  () => import("openclaw/plugin-sdk/model-session-runtime"),
+);
+const loadBindingConnection = createLazyRuntimeModule(
+  () => import("./app-server/binding-connection.js"),
+);
+const loadConfigRuntime = createLazyRuntimeModule(() => import("./app-server/config-runtime.js"));
+const loadThreadOwnership = createLazyRuntimeModule(
+  () => import("./app-server/thread-ownership.js"),
+);
+const loadAttemptClientCleanup = createLazyRuntimeModule(
+  () => import("./app-server/attempt-client-cleanup.js"),
+);
 
 function threadActionSchema<Action extends string, Properties extends TProperties>(
   action: Action,
@@ -136,7 +156,6 @@ function redactNativeThreadResponse(value: unknown): unknown {
   return redacted;
 }
 
-/** Declares native-home access consistently; execution requires current owner authority. */
 export function createCodexThreadsTool(options: CodexThreadsToolOptions): AnyAgentTool | null {
   const configured = readCodexPluginConfig(options.getPluginConfig());
   if (configured.appServer?.homeScope !== "user" && configured.supervision?.enabled !== true) {
@@ -218,7 +237,7 @@ export function createCodexThreadsTool(options: CodexThreadsToolOptions): AnyAge
       }
       const run = async (archiveThreadId?: string) => {
         const { captureSessionEntryCurrentCheckAsync, composeSessionEntryCommitGuards } =
-          await import("openclaw/plugin-sdk/session-binding-runtime");
+          await loadSessionBindingRuntime();
         prepared =
           sessionKey && agentId
             ? await captureSessionEntryCurrentCheckAsync({
@@ -243,13 +262,12 @@ export function createCodexThreadsTool(options: CodexThreadsToolOptions): AnyAge
                 identity: currentIdentity(archiveSession.sessionId),
               }
             : undefined;
-        const request = options.request ?? (await import("./command-rpc.js")).codexControlRequest;
+        const request = options.request ?? (await loadCommandRpc()).codexControlRequest;
         const { isModelSelectionLocked, ModelSelectionLockedError } =
-          await import("openclaw/plugin-sdk/model-session-runtime");
+          await loadModelSessionRuntime();
         const { codexBindingConnectionSelection, resolveCodexBindingAppServerConnection } =
-          await import("./app-server/binding-connection.js");
-        const { resolveCodexSupervisionAppServerRuntimeOptions } =
-          await import("./app-server/config-runtime.js");
+          await loadBindingConnection();
+        const { resolveCodexSupervisionAppServerRuntimeOptions } = await loadConfigRuntime();
         const requestOptions = async (): Promise<CodexControlRequestOptions> => {
           const base = {
             agentId,
@@ -343,10 +361,44 @@ export function createCodexThreadsTool(options: CodexThreadsToolOptions): AnyAge
               "Codex raw transcript reads are disabled for this codex plugin supervision config.",
             );
           }
-          const response = await scopedRequest(CODEX_CONTROL_METHODS.readThread, {
-            threadId,
-            includeTurns,
-          });
+          if (!includeTurns) {
+            return threadResult(
+              await scopedRequest(CODEX_CONTROL_METHODS.readThread, { threadId, includeTurns }),
+            );
+          }
+          const pinned = await requestOptions();
+          const read = (scope?: CodexAppServerScopedRequest) => {
+            const send = <M extends CodexControlMethod & CodexAppServerRequestMethod>(
+              method: M,
+              requestParams: CodexAppServerRequestParams<M>,
+            ) =>
+              scope
+                ? scope<CodexAppServerRequestResult<M>>({ method, requestParams })
+                : request(admissionPlugin, method, requestParams, pinned);
+            return readCodexThreadForTool(threadId, true, {
+              readThread: (withTurns) =>
+                send(CODEX_CONTROL_METHODS.readThread, { threadId, includeTurns: withTurns }),
+              listTurnPage: (input) => send(CODEX_CONTROL_METHODS.listThreadTurns, input),
+              listItemPage: (input) => send(CODEX_CONTROL_METHODS.listThreadItems, input),
+            });
+          };
+          const response = options.request
+            ? await read()
+            : await (
+                await loadAppServerRequest()
+              ).withCodexAppServerJsonRequest(
+                {
+                  ...pinned,
+                  pluginConfig: admissionPlugin,
+                  timeoutMs: resolveCodexSupervisionAppServerRuntimeOptions({
+                    pluginConfig: admissionPlugin,
+                  }).requestTimeoutMs,
+                  method: CODEX_CONTROL_METHODS.readThread,
+                  requestParams: { threadId, includeTurns: false },
+                },
+                read,
+              );
+          pinned.assertCurrent?.();
           return threadResult(response);
         }
         if (action === "rename") {
@@ -367,15 +419,11 @@ export function createCodexThreadsTool(options: CodexThreadsToolOptions): AnyAge
           const { identity, session: admittedSession } = archiveAdmission;
           const archivedBinding = binding;
           if (archivedBinding?.threadId === threadId) {
-            // Clearing the binding detaches the harness-owned Codex thread. The session lock keeps
-            // both that thread and App Server-selected model routing fixed.
             if (isModelSelectionLocked(admittedSession.entry)) {
               throw new ModelSelectionLockedError();
             }
             assertCodexBindingMayBeReplaced(archivedBinding, "archiving its bound native thread");
           }
-          // App Server status is process-local, and archive is a separate RPC. This read blocks
-          // known active/invalid state; `confirm` owns the remaining cross-client race.
           const assertArchiveThreadIdle = async (targetThreadId: string) => {
             const current = await scopedRequest(CODEX_CONTROL_METHODS.readThread, {
               threadId: targetThreadId,
@@ -430,13 +478,10 @@ export function createCodexThreadsTool(options: CodexThreadsToolOptions): AnyAge
         const {
           retainCodexAppServerBindingSubscription,
           rollbackCodexAppServerBindingSubscription,
-        } = await import("./app-server/thread-ownership.js");
-        const { closeCodexStartupClientBestEffort } =
-          await import("./app-server/attempt-client-cleanup.js");
+        } = await loadThreadOwnership();
+        const { closeCodexStartupClientBestEffort } = await loadAttemptClientCleanup();
         if (attach) {
           assertCodexBindingMayBeReplaced(binding, "attaching a different native fork");
-          // Codex can snapshot an active source as interrupted. Attached forks require a known-safe
-          // local status and the exact source identity before App Server may create that snapshot.
           const current = await request(
             admissionPlugin,
             CODEX_CONTROL_METHODS.readThread,
@@ -493,11 +538,14 @@ export function createCodexThreadsTool(options: CodexThreadsToolOptions): AnyAge
                           ? forkThread.cwd
                           : (options.context.workspaceDir ?? ""),
                       model: typeof value.model === "string" ? value.model : undefined,
+                      reasoningEffort:
+                        typeof value.reasoningEffort === "string" || value.reasoningEffort === null
+                          ? value.reasoningEffort
+                          : undefined,
                       modelProvider:
                         typeof value.modelProvider === "string" ? value.modelProvider : undefined,
                       historyCoveredThrough: new Date().toISOString(),
                     };
-                    // The calling turn keeps its claim; only the next-turn binding moves to this fork.
                     attached = await options.bindingStore.mutate(
                       identity,
                       { kind: "set", binding: nextBinding },
@@ -531,8 +579,6 @@ export function createCodexThreadsTool(options: CodexThreadsToolOptions): AnyAge
         if (params.confirm !== true) {
           throw new Error("confirm=true is required to archive a native Codex thread");
         }
-        // The binding store reserves archive ownership synchronously. Do not let
-        // cold execution imports yield before later mutations are fenced out.
         return options.bindingStore.withThreadArchiveFence(() => run(threadId));
       }
       return run();

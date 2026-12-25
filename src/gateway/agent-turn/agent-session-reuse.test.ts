@@ -43,8 +43,6 @@ function prepare(
     cfg,
     requestedSessionKey: sessionKey,
     request: { message: "continue", idempotencyKey: "reuse-proof" },
-    canUseCronRunContinuation: false,
-    lifecycleGeneration: "reuse-proof",
     respond: () => {
       throw new Error("Unexpected preparation rejection");
     },
@@ -62,7 +60,6 @@ function buildReusePatch(input: Partial<PatchParams>) {
     storePath: "/synthetic/session-reuse.sqlite",
     normalizedSpawned: {},
     requestDeliveryHint: undefined,
-    hasRestoredCronContinuation: false,
     resetPolicy,
     now,
     isSystemGatewayRun: false,
@@ -116,6 +113,14 @@ it.each(["killed", "failed"] as const)(
       const result = await buildReusePatch(patchParams);
       expect(result.isNewSession).toBe(status === "killed");
       expect(result.patch.sessionId).toBe(status === "killed" ? "after-append" : sessionId);
+
+      const followup = await buildReusePatch({
+        ...patchParams,
+        expectedExistingSessionId: sessionId,
+        visibleRequest: false,
+        touchInteraction: false,
+      });
+      expect(followup).toMatchObject({ isNewSession: false, patch: { sessionId } });
     });
   },
 );
@@ -140,7 +145,7 @@ it("backfills the current candidate header while new windows start at the curren
     const candidates: Array<[SessionEntry, SessionEntry, string, number]> = [
       [current, current, scope.sessionId, 42],
       [{ ...current, sessionId: "predecessor" }, current, scope.sessionId, 42],
-      [current, { ...current, lastInteractionAt: 1 }, "replacement", now],
+      [current, { ...current, lastInteractionAt: 1 }, scope.sessionId, now],
     ];
     for (const [initialEntry, candidate, sessionId, sessionStartedAt] of candidates) {
       const result = await buildReusePatch({
@@ -155,13 +160,16 @@ it("backfills the current candidate header while new windows start at the curren
 });
 
 it.each<[Partial<PatchParams>, string, boolean, boolean?]>([
-  [{}, "replacement", true],
+  [{}, "original", true],
   [{ freshEntry: undefined, initialEntry: undefined }, "replacement", true],
   [{ freshEntry }, "original", false],
   [{ expectedExistingSessionId: "original" }, "original", false],
-  [{ hasRestoredCronContinuation: true }, "original", false],
-  [{ freshEntry: failedEntry }, "original", false],
-  [{ freshEntry: failedEntry, visibleRequest: false }, "replacement", true],
+  [{ requestedSessionId: "original" }, "original", true],
+  [{ freshEntry: failedEntry }, "original", true],
+  [{ freshEntry: { ...expiredEntry, status: "killed" } }, "original", true],
+  [{ freshEntry: { ...expiredEntry, status: "timeout" } }, "original", true],
+  [{ freshEntry: { ...freshEntry, status: "killed" } }, "original", false],
+  [{ freshEntry: failedEntry, visibleRequest: false }, "original", true],
   [{ freshEntry: { ...freshEntry, status: "failed" } }, "replacement", true, true],
   [{ ...requested, freshEntry: undefined, initialEntry: undefined }, "requested", true],
 ])(
@@ -181,6 +189,7 @@ it.each<[Partial<PatchParams>, string, boolean, boolean?]>([
         expect(merged.lifecycleRevision).not.toBe("original-revision");
       } else {
         expect(merged.lifecycleRevision).toBe("original-revision");
+        expect(merged.status).toBeUndefined();
       }
     } finally {
       read.mockRestore();
@@ -218,7 +227,7 @@ it("keeps a concurrent replacement after preparing a rotation from the stored ro
       fallbackSessionId: undefined,
     });
     expect(initialPatch.isNewSession).toBe(true);
-    expect(initialPatch.patch.sessionId).not.toBe("original");
+    expect(initialPatch.patch.sessionId).toBe("original");
     const concurrent: SessionEntry = {
       ...freshEntry,
       sessionId: "concurrent",

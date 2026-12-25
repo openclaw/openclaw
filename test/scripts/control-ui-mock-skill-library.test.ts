@@ -9,7 +9,6 @@ import { buildSkillLibraryMock } from "../../ui/src/test-helpers/skill-library-f
 
 function installPreview(window: Window & typeof globalThis, execute: (script: string) => void) {
   window.history.replaceState(null, "", "/?skillLibrary=collaborator");
-  window.structuredClone = structuredClone;
   execute(createControlUiMockGatewayInitScript({ methodResponses: { health: { ok: true } } }));
   execute(skillLibraryMockInitScript());
   return buildSkillLibraryMock()[0].entry;
@@ -24,7 +23,6 @@ it.for(["commands.list", "chat.metadata"])(
     socket.send("catalog", method, { sessionKey: "agent:main:preview" });
     await flushMockTimers();
     expect(socket.frames.find((frame) => frame.id === "catalog")).toMatchObject({
-      id: "catalog",
       ok: true,
       payload: {
         commands: [{ name: selected.name, source: "skill", scope: "both" }],

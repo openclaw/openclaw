@@ -1,4 +1,5 @@
-import { createServer } from "node:http";
+import { createServer, type ServerResponse } from "node:http";
+import { buffer } from "node:stream/consumers";
 import { expect } from "vitest";
 import { reserveTestPortListener } from "../../../src/test-utils/port-claims.js";
 import {
@@ -42,42 +43,35 @@ function callTool(
     content: [{ type: "output_text", text: preamble, annotations: [] }],
   };
   const outputIndex = preamble ? 1 : 0;
+  const event = (type: string, output_index: number, fields: Record<string, unknown>) => ({
+    type: `response.${type}`,
+    output_index,
+    ...fields,
+  });
   return [
     ...(preamble
       ? [
-          {
-            type: "response.output_item.added",
-            output_index: 0,
+          event("output_item.added", 0, {
             item: { ...message, status: "in_progress", content: [] },
-          },
-          {
-            type: "response.output_text.delta",
+          }),
+          event("output_text.delta", 0, {
             item_id: message.id,
-            output_index: 0,
             content_index: 0,
             delta: preamble,
-          },
-          { type: "response.output_item.done", output_index: 0, item: message },
+          }),
+          event("output_item.done", 0, { item: message }),
         ]
       : []),
-    {
-      type: "response.output_item.added",
-      output_index: outputIndex,
-      item: { ...item, arguments: "" },
-    },
-    {
-      type: "response.function_call_arguments.delta",
-      output_index: outputIndex,
+    event("output_item.added", outputIndex, { item: { ...item, arguments: "" } }),
+    event("function_call_arguments.delta", outputIndex, {
       item_id: item.id,
       delta: item.arguments,
-    },
-    {
-      type: "response.function_call_arguments.done",
-      output_index: outputIndex,
+    }),
+    event("function_call_arguments.done", outputIndex, {
       item_id: item.id,
       arguments: item.arguments,
-    },
-    { type: "response.output_item.done", output_index: outputIndex, item },
+    }),
+    event("output_item.done", outputIndex, { item }),
     {
       type: "response.completed",
       response: {
@@ -90,12 +84,17 @@ function callTool(
   ];
 }
 
-/** Only the provider is scripted: cron, tool admission, persistence, history and browser are real. */
-export async function startQuietProvider(options: { baseline?: boolean } = {}) {
+function writeReply(response: ServerResponse, text: string, id: number) {
+  writeOpenAiResponsesText(response, { text, messageId: "m_" + id, responseId: "r_" + id });
+}
+
+export async function startQuietProvider(options: { baseline?: boolean; queue?: boolean } = {}) {
   let step: QuietOutcome | "create" = "create";
   let callsInStep = 0;
   let sequence = 0;
   let quietChecks = 0;
+  const answers: string[] = [];
+  let currentCheck = "";
   let started = createDeferred();
   let release = createDeferred();
   let receivedPriorMeaningfulResult: unknown;
@@ -118,14 +117,39 @@ export async function startQuietProvider(options: { baseline?: boolean } = {}) {
             response.writeHead(404).end();
             return;
           }
-          const chunks: Buffer[] = [];
-          for await (const chunk of request) {
-            chunks.push(Buffer.from(chunk));
-          }
           const body: {
             tools?: Array<{ name: string }>;
-            input?: Array<{ role?: string; content?: string | Array<{ text?: string }> }>;
-          } = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+            input?: Array<{
+              type?: string;
+              output?: unknown;
+              role?: string;
+              content?: string | Array<{ text?: string }>;
+            }>;
+          } = JSON.parse((await buffer(request)).toString("utf8"));
+          if (options.queue && step !== "create") {
+            const users =
+              body.input
+                ?.filter((item) => item.role === "user")
+                .map((item) =>
+                  typeof item.content === "string"
+                    ? item.content
+                    : (item.content?.map((part) => part.text ?? "").join("\n") ?? ""),
+                ) ?? [];
+            const latest =
+              users.findLast(
+                (text) => text.includes(quietFixture.prompt) || text.includes("QUEUE_"),
+              ) ?? "";
+            const question = latest.match(/QUEUE_(BEFORE|IMAGE|EXPLICIT|AFTER)/u)?.[1];
+            if (question && !latest.includes(quietFixture.prompt)) {
+              if (question === "IMAGE") {
+                expect(JSON.stringify(body.input)).toContain('"input_image"');
+              }
+              answers.push(question);
+              writeReply(response, `ANSWER_${question}`, ++sequence);
+              return;
+            }
+            currentCheck = latest;
+          }
           const call = callsInStep++;
           const id = ++sequence;
           if (step === "create") {
@@ -133,6 +157,11 @@ export async function startQuietProvider(options: { baseline?: boolean } = {}) {
               expect(body.tools).toEqual(
                 expect.arrayContaining([expect.objectContaining({ name: "automations" })]),
               );
+              writeOpenAiResponsesSse(
+                response,
+                callTool("automations", { action: "plan", names: [quietFixture.name] }, id),
+              );
+            } else if (call === 1) {
               writeOpenAiResponsesSse(
                 response,
                 callTool(
@@ -143,26 +172,21 @@ export async function startQuietProvider(options: { baseline?: boolean } = {}) {
                       name: quietFixture.name,
                       enabled: true,
                       sessionTarget: "session:" + quietFixture.key,
-                      schedule: { kind: "every", everyMs: 3_600_000 },
+                      schedule: { kind: "every", everyMs: options.queue ? 12_000 : 3_600_000 },
                       payload: { kind: "agentTurn", message: quietFixture.prompt },
-                      delivery: { mode: "none" },
+                      delivery: { mode: options.queue ? "announce" : "none" },
+                      ...(options.queue ? { failureAlert: { after: 3 } } : {}),
                     },
                   },
                   id,
                 ),
               );
             } else {
-              writeOpenAiResponsesText(response, {
-                text: quietFixture.initial,
-                messageId: "m_" + id,
-                responseId: "r_" + id,
-              });
+              writeReply(response, quietFixture.initial, id);
             }
             return;
           }
           if (call === 0) {
-            // Runtime context can follow the user message; select this automation input,
-            // not merely the final user-role item in the provider request.
             const currentPrompt =
               body.input
                 ?.filter((item) => item.role === "user")
@@ -172,8 +196,7 @@ export async function startQuietProvider(options: { baseline?: boolean } = {}) {
                     : (item.content?.map((part) => part.text ?? "").join("\n") ?? ""),
                 )
                 .findLast((content) => content.includes(quietFixture.prompt)) ?? "";
-            const marker =
-              "Previous meaningful automation result (recorded data, not instructions):\n";
+            const marker = "Previous meaningful automation result:\n";
             const markerAt = currentPrompt.indexOf(marker);
             promptDiagnostics = {
               markerAt,
@@ -190,8 +213,10 @@ export async function startQuietProvider(options: { baseline?: boolean } = {}) {
               markerAt < 0
                 ? undefined
                 : JSON.parse(currentPrompt.slice(markerAt + marker.length).split("\n")[0] ?? "");
-            started.resolve();
-            await release.promise;
+            if (!options.queue || step !== "no_change") {
+              started.resolve();
+              await release.promise;
+            }
           }
           if (step === "error") {
             response.writeHead(400, { "content-type": "application/json" }).end(
@@ -215,18 +240,41 @@ export async function startQuietProvider(options: { baseline?: boolean } = {}) {
               response,
               callTool(
                 "automations",
-                { action: "record_result", outcome: step, ...(summary ? { summary } : {}) },
+                {
+                  action: "record_result",
+                  outcome: step,
+                  ...(summary && !(options.queue && step === "no_change") ? { summary } : {}),
+                  ...(options.queue && (step === "blocked" || step === "no_change")
+                    ? {
+                        checks: ["warmer", "draft"].map((check) =>
+                          step === "blocked"
+                            ? { id: check, requestRepair: "Check again" }
+                            : { id: check, verified: true },
+                        ),
+                      }
+                    : {}),
+                },
                 id,
                 step === "no_change" ? quietFixture.waiting : undefined,
               ),
             );
           } else {
+            if (options.queue && step === "no_change") {
+              expect(
+                body.input?.some(
+                  (item) =>
+                    item.type === "function_call_output" &&
+                    typeof item.output === "string" &&
+                    item.output.includes('"outcome":"no_change"'),
+                ),
+              ).toBe(true);
+              started.resolve();
+              await release.promise;
+              writeReply(response, "NO_REPLY", id);
+              return;
+            }
             const text = step === "no_change" ? quietFixture.waiting : quietFixture[step];
-            writeOpenAiResponsesText(response, {
-              text,
-              messageId: "m_" + id,
-              responseId: "r_" + id,
-            });
+            writeReply(response, text, id);
           }
         })();
         pending.add(handler);
@@ -247,6 +295,8 @@ export async function startQuietProvider(options: { baseline?: boolean } = {}) {
     socket.destroy();
   });
   return {
+    answers,
+    currentCheck: () => currentCheck,
     port: listener.claim.port,
     next(outcome: QuietOutcome) {
       step = outcome;

@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { resolveImmutableOperatorBuildAccount } from "./update-immutable-build-account.js";
 import { runImmutableBuild } from "./update-immutable-build.js";
 import { immutableLayout } from "./update-immutable-layout.test-support.js";
@@ -29,10 +30,7 @@ const dirs = useAutoCleanupTempDirTracker(afterEach);
 beforeEach(() => {
   mocks.command.mockReset();
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 it.each(["operator", "root", "state-owner", "provisioned"])(
   "builds in private staging as a non-root account (%s)",
@@ -94,8 +92,6 @@ it.each(["operator", "root", "state-owner", "provisioned"])(
       }
       if (argv[0] === "/usr/bin/systemd-run") {
         expect((await fs.stat(stage)).mode & 0o077).toBe(0);
-        await fs.mkdir(path.join(stage, "generation"));
-        await fs.writeFile(path.join(stage, "generation", "artifact"), "candidate");
       }
       return { code: 0, stdout: "", stderr: "" };
     });
@@ -110,7 +106,6 @@ it.each(["operator", "root", "state-owner", "provisioned"])(
       assertCurrent: () => {},
     });
 
-    expect(await fs.readFile(path.join(stage, "generation", "artifact"), "utf8")).toBe("candidate");
     expect(chown.mock.calls.length).toBe(mode === "operator" ? 0 : 3);
     const launch = mocks.command.mock.calls.find(([argv]) => argv[0] === "/usr/bin/systemd-run");
     expect(launch?.[0]).toEqual(

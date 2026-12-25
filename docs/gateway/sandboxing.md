@@ -6,16 +6,33 @@ read_when: "You want a dedicated explanation of sandboxing or need to tune agent
 status: active
 ---
 
-OpenClaw can run tool execution inside a sandbox backend to limit the damage tools can cause. Sandboxing is off by default and controlled by `agents.defaults.sandbox` (global), `agents.entries.*.sandbox` (per-agent), or a required creator-role sandbox policy. The Gateway process always stays on the host; only tool execution moves into the sandbox when enabled.
+OpenClaw can run an agent's tools in a sandbox, so that a mistake does less damage. Sandboxing
+is off by default. Turn it on for all agents with `agents.defaults.sandbox`, for one agent with
+`agents.entries.*.sandbox`, or for a person's sessions with an
+[operator role](/gateway/operator-scopes#named-operator-roles). The Gateway itself always runs
+on the host.
 
 <Note>
-This is not a perfect security boundary, but it materially limits filesystem and process access when the model does something dumb.
+A sandbox is not a perfect security boundary, but it greatly limits which files and processes a tool can reach.
 </Note>
 
-## Sandboxing pages
+## Minimal enable example
 
-This page is an index. The sandbox reference is documented on twelve
-pages. Open the page that matches what you are configuring.
+```json5
+{
+  agents: {
+    defaults: {
+      sandbox: {
+        mode: "non-main",
+        scope: "session",
+        workspaceAccess: "none",
+      },
+    },
+  },
+}
+```
+
+## Sandboxing pages
 
 | Page                                                                                 | Read it when                                                                       |
 | ------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------- |
@@ -32,11 +49,44 @@ pages. Open the page that matches what you are configuring.
 | [Images and setup](/gateway/sandboxing/images-and-setup)                             | You need to build or customize a sandbox image.                                    |
 | [setupCommand (one-time container setup)](/gateway/sandboxing/setup-command)         | You need to run one-time setup inside a newly created sandbox container.           |
 
+## Tool policy and escape hatches
+
+A tool that your tool policy denies stays denied in the sandbox. `tools.elevated` lets `exec`
+run outside the sandbox. To block `exec` completely, deny it in the tool policy. See
+[Sandbox vs Tool Policy vs Elevated](/gateway/sandbox-vs-tool-policy-vs-elevated).
+
+- `openclaw sandbox list` shows sandboxes with their status, age, and session or agent.
+- `openclaw sandbox explain [--session <key>] [--agent <id>]` shows the settings, workspace, mounts, and tool policy in effect, and the config keys to change.
+- `openclaw sandbox recreate [--all | --session <key> | --agent <id>] [--browser] [--force]` removes sandboxes, so that the next use creates them with the current config.
+
+## Multi-agent overrides
+
+Set `agents.entries.*.sandbox`, `agents.entries.*.tools`, and
+`agents.entries.*.tools.sandbox.tools` to override the defaults for one agent. See
+[Multi-Agent Sandbox & Tools](/tools/multi-agent-sandbox-tools).
+
+### Managed GitHub identity
+
+Managed sessions can publish their own branch from a sandbox with `github_publish`. The
+credentials stay on the Gateway. See [GitHub publication](/gateway/config-tools/github-identity).
+
+To use `git` and `gh` with the agent's GitHub credentials inside the sandbox, set
+`agents.entries.<id>.tools.github.allowInSandbox: true`. This works only with Docker or Podman,
+and not with `scope: "shared"`. The image needs `gh`.
+
+<Warning>
+This lets any code in the sandbox read the GitHub token. `openclaw security audit` warns about every agent that uses it. See [GitHub identity](/gateway/config-tools/github-identity#sandbox-opt-in).
+</Warning>
+
+## Inaccessible generated-skills mountpoint
+
+`Cannot prepare sandbox skills mountpoint` means the Gateway user cannot write to the path in
+the error. An older container may have left `.openclaw/sandbox-skills` owned by root. Fix the
+owner or permissions of that path and its parent directories, then retry.
+
 ## Where each section moved
 
-Every anchor this page used to publish is kept here, so an existing link
-such as `/gateway/sandboxing#images-and-setup` still resolves. Each entry
-points at the page that now holds the content.
+Links to the old single-page version lead to these pages.
 
 - <a id="what-gets-sandboxed" />[What gets sandboxed](/gateway/sandboxing/what-gets-sandboxed#what-gets-sandboxed)
 - <a id="modes%2C-scope%2C-and-backend" /><a id="modes-scope-and-backend" />[Modes, scope, and backend](/gateway/sandboxing/modes-scope-and-backend#modes-scope-and-backend)
@@ -59,66 +109,12 @@ points at the page that now holds the content.
 - <a id="setupcommand-(one-time-container-setup)" /><a id="setupcommand-one-time-container-setup" />[setupCommand (one-time container setup)](/gateway/sandboxing/setup-command#setupcommand-one-time-container-setup)
 - <a id="common-pitfalls" />[Common pitfalls](/gateway/sandboxing/setup-command#common-pitfalls)
 
-## Tool policy and escape hatches
-
-Tool allow/deny policies still apply before sandbox rules. If a tool is denied globally or per-agent, sandboxing doesn't bring it back.
-
-`tools.elevated` is an explicit escape hatch that runs `exec` outside the sandbox (`gateway` by default, or `node` when the exec target is `node`). `/exec` directives only apply for authorized senders and persist per session; to hard-disable `exec`, use tool policy deny (see [Sandbox vs Tool Policy vs Elevated](/gateway/sandbox-vs-tool-policy-vs-elevated)).
-
-Debugging:
-
-- `openclaw sandbox list` shows sandbox containers, status, image match, age, idle time, and associated session/agent.
-- `openclaw sandbox explain [--session <key>] [--agent <id>]` inspects effective sandbox mode, host workspace, runtime workdir, Docker mounts, tool policy, and fix-it config keys. Its `workspaceRoot` field remains the configured sandbox root; `effectiveHostWorkspaceRoot` shows where the active workspace actually lives.
-- `openclaw sandbox recreate [--all | --session <key> | --agent <id>] [--browser] [--force]` removes containers/environments so they get recreated with current config on next use.
-- See [Sandbox vs Tool Policy vs Elevated](/gateway/sandbox-vs-tool-policy-vs-elevated) for the "why is this blocked?" mental model.
-
-## Multi-agent overrides
-
-Each agent can override sandbox + tools: `agents.entries.*.sandbox` and `agents.entries.*.tools` (plus `agents.entries.*.tools.sandbox.tools` for sandbox tool policy). See [Multi-Agent Sandbox & Tools](/tools/multi-agent-sandbox-tools) for precedence.
-
-Core Goal controls (`get_goal`, `create_goal`, and `update_goal`) are included in the default sandbox tool allowlist. They operate on the current session’s OpenClaw Goal; explicit denies and custom allowlists still apply.
-
-### Managed GitHub identity
-
-Publication-eligible managed sessions can use `github_publish` under the default sandbox tool policy to publish their own session branch through the Gateway. Publication credentials stay on the Gateway; the credential opt-in below is unnecessary for this route. Explicit tool denies and restrictive custom allowlists still apply. See [GitHub publication](/gateway/config-tools/github-identity).
-
-Sandboxed execution excludes the agent's managed GitHub identity by default.
-Set `agents.entries.<id>.tools.github.allowInSandbox: true` on that agent's
-managed identity to allow it inside the agent's own Docker or Podman sandbox.
-OpenClaw mounts the selected profile read-only at `/openclaw/github`, sets
-`GH_CONFIG_DIR` to that path, and provides the same managed token and Git author
-as host execution. The container needs `gh` installed for GitHub CLI commands.
-
-This opt-in exposes credentials to code running in the sandbox; read-only
-mounting prevents profile edits, not credential reads. `openclaw security audit`
-emits a warning for every opted-in agent. Effective `scope: "shared"` refuses
-identity injection and logs a warning naming the agent, because that container
-can serve other agents. Role-required sandboxes retain their per-creator
-isolation and support the opt-in. Other sandbox backends reject provisioning
-with the opt-in enabled. See [GitHub identity](/gateway/config-tools/github-identity#sandbox-opt-in).
-
-## Minimal enable example
-
-```json5
-{
-  agents: {
-    defaults: {
-      sandbox: {
-        mode: "non-main",
-        scope: "session",
-        workspaceAccess: "none",
-      },
-    },
-  },
-}
-```
-
 ## Related
 
-- [Multi-Agent Sandbox & Tools](/tools/multi-agent-sandbox-tools) -- per-agent overrides and precedence
-- [OpenShell](/gateway/openshell) -- managed sandbox backend setup, workspace modes, and config reference
 - [Sandbox configuration](/gateway/config-agents/sandbox#agentsdefaultssandbox)
-- [Sandbox vs Tool Policy vs Elevated](/gateway/sandbox-vs-tool-policy-vs-elevated) -- debugging "why is this blocked?"
+- [`openclaw sandbox`](/cli/sandbox)
+- [Sandbox vs Tool Policy vs Elevated](/gateway/sandbox-vs-tool-policy-vs-elevated)
+- [Multi-Agent Sandbox & Tools](/tools/multi-agent-sandbox-tools)
+- [OpenShell](/gateway/openshell)
+- [Cloud Workers](/gateway/cloud-workers): run sessions on temporary cloud machines. Their workspace is not an OS sandbox.
 - [Security](/gateway/security)
-- [`openclaw sandbox`](/cli/sandbox) — manage sandbox runtimes and inspect the effective sandbox policy
-- [Cloud Workers](/gateway/cloud-workers) — dispatching session work to throwaway cloud machines; its managed workspace is not an OS sandbox

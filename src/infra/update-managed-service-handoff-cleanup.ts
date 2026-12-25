@@ -1,19 +1,19 @@
-// Owns cleanup of transient handoff files and released legacy process claims.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import { positiveSecondsToSafeMilliseconds } from "@openclaw/normalization-core/number-coercion";
 import { isRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
+import { ignoreMissingPath } from "./errno.js";
 import type { ManagedHandoffRepairFacts } from "./update-managed-service-handoff-database.js";
 import type { ManagedHandoffLease } from "./update-managed-service-handoff-lease-types.js";
 
 type DiscoveredRepairFacts = ManagedHandoffRepairFacts & {
   windowsUserSid?: string;
   drivers?: ManagedHandoffLease["helper"][];
+  installationRoots?: string[];
 };
 
-/** v1 shipped in 2026.8.2. This proves cleanup eligibility, never v2 authority. */
 export function canCleanupLegacyManagedHandoff(
   payload: string,
   processState: (identity: { pid: number; startIdentity: string }) => "live" | "dead" | "unknown",
@@ -30,57 +30,18 @@ export function canCleanupLegacyManagedHandoff(
     Number.isSafeInteger(Number(value.startIdentity)) &&
     Number(value.startIdentity) >= 0 &&
     String(Number(value.startIdentity)) === value.startIdentity &&
-    // The recorded process may be the updater runner, not the surviving helper.
     processState({ pid: value.pid, startIdentity: value.startIdentity }) === "dead"
   );
 }
 
 export const MANAGED_SERVICE_UPDATE_HANDOFF_TEMP_PREFIX = "openclaw-update-run-handoff-";
-const MANAGED_SERVICE_UPDATE_HANDOFF_STALE_TTL_MS = 24 * 60 * 60_000;
-
-export async function cleanupStaleManagedServiceUpdateHandoffs(params?: {
-  tmpDir?: string;
-  nowMs?: number;
-  ttlMs?: number;
-}): Promise<number> {
-  const tmpDir = params?.tmpDir ?? os.tmpdir();
-  const nowMs = params?.nowMs ?? Date.now();
-  const ttlMs = params?.ttlMs ?? MANAGED_SERVICE_UPDATE_HANDOFF_STALE_TTL_MS;
-  let entries: Array<{ name: string; isDirectory: () => boolean }>;
-  try {
-    entries = await fs.readdir(tmpDir, { withFileTypes: true });
-  } catch {
-    return 0;
-  }
-
-  let removed = 0;
-  for (const entry of entries.toSorted((left, right) => left.name.localeCompare(right.name))) {
-    if (
-      !entry.isDirectory() ||
-      !entry.name.startsWith(MANAGED_SERVICE_UPDATE_HANDOFF_TEMP_PREFIX)
-    ) {
-      continue;
-    }
-    const dir = path.join(tmpDir, entry.name);
-    try {
-      const stats = await fs.stat(dir);
-      if (nowMs - stats.mtimeMs < ttlMs) {
-        continue;
-      }
-      await fs.rm(dir, { recursive: true, force: true });
-      removed += 1;
-    } catch {
-      // Best effort cleanup only.
-    }
-  }
-  return removed;
-}
 
 export async function inspectManagedHandoffRepairFacts(
   previous: ManagedHandoffLease,
   discovered: DiscoveredRepairFacts,
   retained?: ManagedHandoffRepairFacts,
   familyExited = false,
+  processState?: (identity: ManagedHandoffLease["helper"]) => "live" | "dead" | "unknown",
 ): Promise<ManagedHandoffRepairFacts> {
   const facts = {
     runIds: [...new Set([...(retained?.runIds ?? []), ...discovered.runIds])],
@@ -88,16 +49,26 @@ export async function inspectManagedHandoffRepairFacts(
     timeoutMs: Math.max(retained?.timeoutMs ?? 0, discovered.timeoutMs ?? 0) || null,
   };
   const grace = Math.max(45 * 60_000, facts.timeoutMs ?? 0);
-  if (!familyExited && Date.now() - previous.updatedAt < grace) {
+  const ownersExited =
+    processState &&
+    [previous.helper, previous.executor, ...(discovered.drivers ?? [])].every(
+      (owner) => processState(owner) === "dead",
+    );
+  if (!familyExited && !ownersExited && Date.now() - previous.updatedAt < grace) {
     throw new Error(
       `Handoff was last recorded at ${new Date(previous.updatedAt).toISOString()}; its recovery grace ends at ${new Date(previous.updatedAt + grace).toISOString()}. Retry openclaw update repair then.`,
     );
   }
   const { inspectOtherOpenClawProcesses } = await import("./openclaw-process-census.js");
+  const sharedRoots = [...new Set([previous.key, ...(discovered.installationRoots ?? [])])].filter(
+    (key) => !key.includes("/.openclaw-update-child-"),
+  );
   for (const runId of facts.runIds) {
     const census = inspectOtherOpenClawProcesses({
       runId,
       artifactPaths: facts.artifactPaths,
+      sharedRoots,
+      familyDeadline: previous.updatedAt + grace,
       windowsUserSid: discovered.windowsUserSid,
       drivers: [previous.helper, previous.executor, ...(discovered.drivers ?? [])],
       familyExited,
@@ -127,8 +98,22 @@ export async function readManagedHandoffRepairFacts(
   const runIds = new Set<string>(boundRunId ? [boundRunId] : []);
   const artifactPaths = new Set<string>();
   let timeoutMs = 0;
-  const root = await fs.realpath(os.tmpdir());
-  for (const entry of await fs.readdir(root, { withFileTypes: true })) {
+  const roots = new Set([await fs.realpath(os.tmpdir())]);
+  if (process.platform === "darwin") {
+    const { resolveServiceTmpDir } = await import("../daemon/service-tmp-dir.js");
+    const serviceRoot = await fs
+      .realpath(resolveServiceTmpDir(env, "darwin"))
+      .catch(ignoreMissingPath);
+    if (serviceRoot) {
+      roots.add(serviceRoot);
+    }
+  }
+  const entries = await Promise.all(
+    [...roots].map(async (root) =>
+      (await fs.readdir(root, { withFileTypes: true })).map((entry) => ({ root, entry })),
+    ),
+  );
+  for (const { root, entry } of entries.flat()) {
     if (
       !entry.isDirectory() ||
       !entry.name.startsWith(MANAGED_SERVICE_UPDATE_HANDOFF_TEMP_PREFIX)
@@ -196,6 +181,7 @@ export async function readManagedHandoffRepairFacts(
   }));
   for (const run of runs) {
     if (
+      run.runId === lease.owner ||
       recordedUpdateRunDrivers(run).some((driver) =>
         owners.some((owner) => sameUpdateRunDriver(driver, owner)),
       )
@@ -233,7 +219,6 @@ export async function readManagedHandoffRepairFacts(
       outcome === "succeeded" ||
       (original.status === "rolled-back" &&
         isVerifiedUpdateRollback({ recovery: original.verification.recovery ?? undefined }));
-    // Steps can be newer than the merged outcome; a package step alone omits config restoration.
     if (
       outcome === "failed" ||
       rollback.some((step) => step.status === "failed" || step.status === "in_progress") ||
@@ -242,7 +227,6 @@ export async function readManagedHandoffRepairFacts(
       const { loadUpdateRecovery } = await import("./update-run-recovery.js");
       const { isUpdateRecoveryPending } = await import("./update-run-recovery-schema.js");
       const recovery = loadUpdateRecovery(runId, { env });
-      // A settled native receipt supersedes stale history; aborted preparation does not.
       if (!recovery?.terminal || isUpdateRecoveryPending(recovery)) {
         throw new Error(
           `Update ${runId} retains an unverified rollback of its installation or configuration. Keep its artifacts, inspect openclaw update status --json, and complete the recorded restoration before retrying openclaw update repair.`,

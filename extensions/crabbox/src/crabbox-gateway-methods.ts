@@ -12,11 +12,13 @@ import {
   resolveCrabboxWarmImageProfile,
 } from "./crabbox-worker-profile.js";
 import type { CrabboxSnapshotActions } from "./crabbox-worker-snapshot-actions.js";
-import { crabboxWarmImageRecoveryHint } from "./crabbox-worker-warm-image-records.js";
+import {
+  crabboxWarmImageRecoveryHint,
+  isCrabboxWarmImageHeld,
+} from "./crabbox-worker-warm-image-records.js";
 import {
   type CrabboxState,
   CrabboxWarmImageRequestError,
-  isCrabboxWarmImageHeld,
   listCrabboxLegacyWarmLeases,
   listCrabboxWarmImages,
   recoverCrabboxWarmImageCapture,
@@ -82,7 +84,6 @@ function sendError(respond: Request["respond"], error: unknown, invalidRequest =
 function profileStatus(settings: Readonly<Record<string, unknown>>) {
   try {
     const configured = parseCrabboxProfile(settings);
-    // Snapshot status uses secret references without opening the secret store.
     const profile = resolveCrabboxWarmImageProfile(configured);
     const warmImages = profile.warmImage && profile.class ? "on" : "off";
     const reason =

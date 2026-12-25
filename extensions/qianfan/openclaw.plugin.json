@@ -1,11 +1,17 @@
 {
   "id": "qianfan",
   "categories": ["models"],
+  "homepage": "https://intl.cloud.baidu.com/en/product/qianfan",
+  "privacyPolicyUrl": "https://intl.cloud.baidu.com/en/doc/Agreements/s/Plr0fi68q-intl-en",
+  "termsOfServiceUrl": "https://intl.cloud.baidu.com/en/doc/qianfan/s/Cmn5zc5tn",
   "activation": {
     "onStartup": false
   },
   "enabledByDefault": true,
   "providers": ["qianfan"],
+  "providerNames": {
+    "qianfan": "Qianfan"
+  },
   "contracts": { "embeddingProviders": ["qianfan"] },
   "setup": {
     "providers": [

@@ -24,8 +24,6 @@ export type SignalDaemonHandle = {
 
 const SIGNAL_DAEMON_STOP_KILL_TIMEOUT_MS = 1_500;
 
-// The Gateway environment is process-wide, so the dropped-variable notice is too: once per
-// process, not once per account or daemon restart.
 let droppedEnvNoticeEmitted = false;
 
 function warnSignalDaemonDroppedEnvOnce(): void {
@@ -76,8 +74,6 @@ export async function assertSignalDaemonEndpointAvailable(params: {
       extractErrorCode(error) === "EADDRINUSE" ||
       (error instanceof Error && error.name === "PortInUseError");
     if (!isPortCollision) {
-      // The operator-selected signal-cli may have stronger bind permissions than OpenClaw.
-      // Only a confirmed collision is authoritative from this parent-process probe.
       return;
     }
     const endpoint = formatSignalDaemonEndpoint(params.httpHost, params.httpPort);
@@ -127,24 +123,17 @@ export async function waitForSignalDaemonReady(params: {
   });
 }
 
-function isRecoverableSignalCliReceiveException(line: string): boolean {
-  return /\breceive exception:\s+.*\binvalid PreKey message:\s+decryption failed\b/i.test(line);
-}
-
 function classifySignalCliLogLine(line: string): "log" | "error" | null {
   const trimmed = line.trim();
   if (!trimmed) {
     return null;
   }
-  // signal-cli commonly writes routine logs and warnings to stderr; only error-like lines should
-  // update channel failure state. Recoverable receive decrypt failures are noisy but non-fatal.
   if (/\bERROR\b/.test(trimmed)) {
     return "error";
   }
-  if (isRecoverableSignalCliReceiveException(trimmed)) {
+  if (/\breceive exception:\s+.*\binvalid PreKey message:\s+decryption failed\b/i.test(trimmed)) {
     return "log";
   }
-  // Some signal-cli failures are not tagged with ERROR but should still be surfaced loudly.
   if (/\b(FAILED|SEVERE|EXCEPTION)\b/i.test(trimmed)) {
     return "error";
   }
@@ -159,8 +148,6 @@ function bindSignalCliOutput(params: {
   if (!params.stream) {
     return;
   }
-  // Process pipe chunks can split both log lines and UTF-8 code points. Readline owns that
-  // framing so classification sees complete text, including the final unterminated line.
   const lines = createInterface({ input: params.stream });
   lines.on("line", (line) => {
     const kind = classifySignalCliLogLine(line);
@@ -212,7 +199,6 @@ export function spawnSignalDaemon(opts: {
   args.push("--no-receive-stdout");
 
   if (opts.socketPath) {
-    // The socket client explicitly subscribes; automatic subscriptions would duplicate events.
     args.push("--receive-mode", "manual");
   } else if (opts.receiveMode) {
     args.push("--receive-mode", opts.receiveMode);
@@ -228,8 +214,6 @@ export function spawnSignalDaemon(opts: {
   }
 
   warnSignalDaemonDroppedEnvOnce();
-  // The executable is operator-selected or setup-discovered signal-cli.
-  // Runtime message content only flows through the daemon HTTP API, not argv.
   const child = spawn(opts.cliPath, args, {
     env: buildSignalDaemonEnv(),
     stdio: ["ignore", "pipe", "pipe"],
@@ -270,8 +254,6 @@ export function spawnSignalDaemon(opts: {
     });
   });
   child.on("error", (err) => {
-    // ChildProcess also emits "error" when signaling an already-spawned process fails.
-    // Only a missing pid proves there was no daemon whose exit still needs to be observed.
     if (child.pid === undefined) {
       error(`signal-cli spawn error: ${String(err)}`);
       settleExit({ source: "spawn-error", code: null, signal: null });
@@ -306,7 +288,6 @@ export function spawnSignalDaemon(opts: {
         }
       }, SIGNAL_DAEMON_STOP_KILL_TIMEOUT_MS);
       timeout.unref?.();
-      // Wait for actual exit before a replacement can use the port and config lock.
       stopPromise = exitedPromise.then(() => {
         clearTimeout(timeout);
       });

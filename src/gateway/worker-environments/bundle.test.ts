@@ -1,13 +1,18 @@
 import { createHash } from "node:crypto";
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
-import * as tar from "tar";
+import { zstdCompressSync } from "node:zlib";
+import * as tar from "tar/raw";
 import { describe, expect, it, vi } from "vitest";
 import {
   planStandaloneRuntime,
   pruneStandaloneRuntime,
 } from "../../../scripts/lib/bun-standalone-sidecar.mjs";
+import { preparePackagedWorkerBundle } from "../../../scripts/package-worker-bundle.mts";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import * as processExec from "../../process/exec.js";
 import {
   extractWorkerBundleArchive,
   DEFAULT_WORKER_BUNDLE_ARCHIVE_LIMITS,
@@ -34,8 +39,11 @@ type WorkerBundleArtifact = Extract<WorkerInstallationArtifact, { install: "bund
 const ARTIFACTS = {
   "client-credential.worker.mjs": "export const clientCredentials = true;\n",
   "code-mode-node.worker.mjs": "export const codeModeNode = true;\n",
+  "code-mode-quickjs.worker.mjs": "export const codeModeQuickJs = true;\n",
+  "file-log.worker.mjs": "export const fileLog = true;\n",
   "file-tool-planning.worker.mjs": "export const fileToolPlanning = true;\n",
   "file-tool-read.worker.mjs": "export const fileToolRead = true;\n",
+  "fs-safe-copy.worker.mjs": "export const fsSafeCopy = true;\n",
   "fs-safe-darwin-arm64.node": "arm64-native-fixture",
   "fs-safe-darwin-x64.node": "x64-native-fixture",
   "gateway-state-owner-heartbeat.worker.mjs": "export const heartbeat = true;\n",
@@ -44,6 +52,7 @@ const ARTIFACTS = {
   "openclaw-state-read.worker.mjs": "export const stateRead = true;\n",
   "service-child-group-anchor.mjs": "export const anchor = true;\n",
   "service-child-relay.mjs": "export const relay = true;\n",
+  "session-transcript.worker.mjs": "export const transcript = true;\n",
   "sqlite-source-revision.worker.mjs": "export const sqliteSourceRevision = true;\n",
   "sqlite-store.worker.mjs": "export const sqliteStore = true;\n",
   "windows-security-helper.exe": "MZ\0worker-permission-helper",
@@ -74,7 +83,15 @@ function withBundleFixture(
   );
 }
 
-// mock-isolation: keep staging fault injection beside the builder; the worker suite covers isolation.
+vi.mock("tar/raw", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("tar/raw")>()),
+}));
+
+vi.mock("../../process/exec.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../process/exec.js")>()),
+}));
+
+// mock-isolation: keep archive fault injection beside the builder; the worker suite covers isolation.
 vi.mock("./node-bootstrap-artifact-worker.js", () => ({
   prepareNodeArtifactInWorker: async (_kind: "bundle", options: WorkerBundleBuildOptions) => {
     const { prepareWorkerBundle } = await import("./bundle.js");
@@ -127,6 +144,19 @@ async function listTarball(tarballPath: string): Promise<string[]> {
   return entries;
 }
 
+async function extract(tarballPath: string, destination: string) {
+  await fs.mkdir(destination);
+  await tar.extract({ file: tarballPath, cwd: destination });
+  return destination;
+}
+
+async function expectExecutableContents(root: string, name: string, contents: string) {
+  await expect(readText(root, name)).resolves.toBe(contents);
+  if (process.platform !== "win32") {
+    expect((await fs.stat(path.join(root, name))).mode & 0o777).toBe(0o700);
+  }
+}
+
 function bundleArtifact(overrides: Partial<WorkerBundleArtifact> = {}): WorkerBundleArtifact {
   return {
     install: "bundle",
@@ -141,7 +171,7 @@ function bundleArtifact(overrides: Partial<WorkerBundleArtifact> = {}): WorkerBu
 }
 
 describe("worker bundle producer", () => {
-  it("stages many chunks deterministically", async () => {
+  it("packages many chunks deterministically", async () => {
     await withBundleFixture(async ({ root, packageRoot, cacheDir }) => {
       await writeFixture(packageRoot, 'export { value } from "./worker-chunk-0.mjs";', 48);
       const chunk = path.join(packageRoot, "dist/worker/worker-chunk-0.mjs");
@@ -224,6 +254,51 @@ describe("worker bundle producer", () => {
     },
   );
 
+  it("restores npm Zstd storage to portable gzip and verifies the package even on cache hits", async () => {
+    await withTestDir({ prefix: "openclaw-worker-zstd-" }, async (root) => {
+      const packageRoot = path.join(root, "package");
+      const cacheDir = path.join(root, "cache");
+      await writeFixture(packageRoot);
+      const source = await producer(packageRoot, path.join(root, "source-cache")).prepare();
+      const archive = await preparePackagedWorkerBundle(packageRoot, "zstd");
+      expect(path.basename(archive)).toBe(`${source.bundleHash}.tar.zst`);
+      await fs.rm(path.join(packageRoot, "dist/worker"), { recursive: true });
+      const prepare = () => producer(packageRoot, cacheDir).prepare();
+      const reads = vi.spyOn(fsSync, "createReadStream");
+      syncBuiltinESMExports();
+      const counts: number[] = [];
+      async function prepareAndCount() {
+        reads.mockClear();
+        const result = await prepare();
+        counts.push(reads.mock.calls.filter(([file]) => file === archive).length);
+        return result;
+      }
+      try {
+        const restored = await prepareAndCount();
+        expect(restored).toEqual({
+          ...source,
+          tarballPath: path.join(cacheDir, `${source.bundleHash}.tgz`),
+        });
+        expect(await prepareAndCount()).toEqual(restored);
+        await fs.copyFile(archive, restored.tarballPath);
+        expect(await prepareAndCount()).toEqual(restored);
+        expect(counts).toEqual([1, 1, 1]);
+      } finally {
+        reads.mockRestore();
+        syncBuiltinESMExports();
+      }
+      const wrongName = path.join(path.dirname(archive), `${"0".repeat(64)}.tar.zst`);
+      await fs.rename(archive, wrongName);
+      await expect(prepare()).rejects.toThrow(/manifest hash/);
+      await fs.writeFile(wrongName, zstdCompressSync(Buffer.alloc(1024 * 1024)));
+      await expect(prepare()).rejects.toThrow(/decompression ratio limit/);
+      await fs.rename(wrongName, archive);
+      await fs.truncate(archive, 16);
+      await expect(prepare()).rejects.toThrow();
+      expect(await fs.readdir(cacheDir)).toEqual([`${source.bundleHash}.tgz`]);
+    });
+  });
+
   it("hashes and archives only the dedicated deploy artifacts", async () => {
     await withTestDir({ prefix: "openclaw-worker-bundle-" }, async (root) => {
       const packageA = path.join(root, "package-a");
@@ -236,16 +311,12 @@ describe("worker bundle producer", () => {
         path.join(packageA, "dist", "control-ui", "index.html"),
         "<main>UI</main>",
       );
-      await fs.utimes(
-        path.join(packageA, "dist", "worker", "worker.mjs"),
-        new Date(1_000),
-        new Date(1_000),
-      );
-      await fs.utimes(
-        path.join(packageB, "dist", "worker", "worker.mjs"),
-        new Date(9_000),
-        new Date(9_000),
-      );
+      for (const [directory, timestamp] of [
+        [packageA, 1_000],
+        [packageB, 9_000],
+      ] as const) {
+        await fs.utimes(artifactPath(directory), new Date(timestamp), new Date(timestamp));
+      }
 
       const first = await producer(packageA, path.join(root, "cache-a"), {
         openclawVersion: "1.2.3",
@@ -264,18 +335,11 @@ describe("worker bundle producer", () => {
       const receiverPath = workerWorkspaceRsyncReceiverEntryPath(first.bundleHash);
       expect(receiverPath.startsWith(installPrefix)).toBe(true);
       expect(entries).toContain(receiverPath.slice(installPrefix.length));
-      const extractRoot = path.join(root, "extract");
-      await fs.mkdir(extractRoot);
-      await tar.extract({ file: first.tarballPath, cwd: extractRoot });
+      const extractRoot = await extract(first.tarballPath, path.join(root, "extract"));
       for (const [artifactName, expectedContents] of Object.entries(ARTIFACTS).filter(
         ([name]) => !["code-mode-node.worker.mjs", "windows-security-helper.exe"].includes(name),
       )) {
-        await expect(fs.readFile(path.join(extractRoot, artifactName), "utf8")).resolves.toBe(
-          expectedContents,
-        );
-        if (process.platform !== "win32") {
-          expect((await fs.stat(path.join(extractRoot, artifactName))).mode & 0o777).toBe(0o700);
-        }
+        await expectExecutableContents(extractRoot, artifactName, expectedContents);
       }
       await expect(fs.access(path.join(extractRoot, "package.json"))).rejects.toThrow();
       await expect(fs.access(path.join(extractRoot, "node_modules"))).rejects.toThrow();
@@ -320,14 +384,8 @@ describe("worker bundle producer", () => {
       await fs.link(artifactPath(packageRoot), path.join(root, "source-alias.mjs"));
 
       const artifact = await producer(packageRoot, cacheDir).prepare();
-      const extractDir = path.join(root, "extract");
-      await fs.mkdir(extractDir);
-      await tar.extract({ file: artifact.tarballPath, cwd: extractDir });
-
-      await expect(readText(extractDir, "worker.mjs")).resolves.toBe(contents);
-      if (process.platform !== "win32") {
-        expect((await fs.stat(path.join(extractDir, "worker.mjs"))).mode & 0o777).toBe(0o700);
-      }
+      const extractDir = await extract(artifact.tarballPath, path.join(root, "extract"));
+      await expectExecutableContents(extractDir, "worker.mjs", contents);
     });
   });
 
@@ -450,30 +508,6 @@ describe("worker bundle producer", () => {
     },
   );
 
-  it("reclaims recognized crash artifacts but preserves unknown cache entries", async () => {
-    await withBundleFixture(async ({ packageRoot, cacheDir }) => {
-      await writeFixture(packageRoot);
-      const owner = producer(packageRoot, cacheDir);
-      const current = await owner.prepare();
-      const staging = path.join(cacheDir, ".staging-stale");
-      const temporary = path.join(
-        cacheDir,
-        `${"b".repeat(64)}.tgz.123.123e4567-e89b-12d3-a456-426614174000.tmp`,
-      );
-      const unknown = path.join(cacheDir, "keep-me.txt");
-      await fs.mkdir(staging);
-      await fs.writeFile(temporary, "partial");
-      await fs.writeFile(unknown, "operator-owned");
-
-      await owner.prune(() => []);
-
-      await expectMissing(staging);
-      await expectMissing(temporary);
-      await expect(fs.readFile(unknown, "utf8")).resolves.toBe("operator-owned");
-      await expectPresent(current.tarballPath);
-    });
-  });
-
   it.each(["all", "staging", "temporary"] as const)(
     "preserves cleanup candidates when retention cannot be read (%s)",
     async (kind) => {
@@ -481,25 +515,28 @@ describe("worker bundle producer", () => {
         await writeFixture(packageRoot);
         const owner = producer(packageRoot, cacheDir);
         const current = await owner.prepare();
-        const historical = path.join(cacheDir, `${"b".repeat(64)}.tgz`);
-        const staging = path.join(cacheDir, ".staging-stale");
-        const temporary = path.join(
-          cacheDir,
-          `${current.bundleHash}.tgz.123.123e4567-e89b-12d3-a456-426614174000.tmp`,
-        );
-        const candidates =
-          kind === "all"
-            ? [historical, staging, temporary]
-            : [kind === "staging" ? staging : temporary];
-        if (candidates.includes(historical)) {
-          await fs.writeFile(historical, "historical");
-        }
-        if (candidates.includes(staging)) {
-          await fs.mkdir(staging);
-          await fs.writeFile(path.join(staging, "partial"), "staged");
-        }
-        if (candidates.includes(temporary)) {
-          await fs.writeFile(temporary, "partial");
+        const remove = fs.rm;
+        using _ = vi.spyOn(fs, "rm").mockImplementation((target, options) => {
+          if (options?.recursive && path.basename(String(target)).startsWith(".staging-")) {
+            throw new Error("Bulk bundle cleanup entered the Gateway libuv pool");
+          }
+          return remove(target, options);
+        });
+        const unknown = path.join(cacheDir, "keep-me.txt");
+        await fs.writeFile(unknown, "operator-owned");
+        const candidates = [
+          { kind: "historical", name: `${"b".repeat(64)}.tgz`, contents: "historical" },
+          { kind: "staging", name: ".staging-stale/partial", contents: "staged" },
+          {
+            kind: "temporary",
+            name: `${current.bundleHash}.tgz.123.123e4567-e89b-12d3-a456-426614174000.tmp`,
+            contents: "partial",
+          },
+        ].filter((candidate) => kind === "all" || candidate.kind === kind);
+        for (const { name, contents } of candidates) {
+          const file = path.join(cacheDir, name);
+          await fs.mkdir(path.dirname(file), { recursive: true });
+          await fs.writeFile(file, contents);
         }
         const failure = new Error("Retention records are unavailable");
 
@@ -509,18 +546,16 @@ describe("worker bundle producer", () => {
           }),
         ).rejects.toBe(failure);
 
-        for (const candidate of candidates) {
-          const file = candidate === staging ? path.join(staging, "partial") : candidate;
-          const contents =
-            candidate === historical ? "historical" : candidate === staging ? "staged" : "partial";
-          await expect(fs.readFile(file, "utf8")).resolves.toBe(contents);
+        for (const { name, contents } of candidates) {
+          await expect(readText(cacheDir, name)).resolves.toBe(contents);
         }
         await expectPresent(current.tarballPath);
 
         await owner.prune(() => []);
-        for (const removed of candidates) {
-          await expectMissing(removed);
+        for (const { name } of candidates) {
+          await expectMissing(path.join(cacheDir, name.split("/")[0]!));
         }
+        await expect(readText(cacheDir, "keep-me.txt")).resolves.toBe("operator-owned");
         await expectPresent(current.tarballPath);
       });
     },
@@ -591,7 +626,7 @@ describe("worker bundle producer", () => {
     });
   });
 
-  it("archives staged bytes when the source changes during packaging", async () => {
+  it("archives verified bytes when the source changes during packaging", async () => {
     await withBundleFixture(async ({ root, packageRoot, cacheDir }) => {
       const baselineRoot = path.join(root, "baseline");
       const originalContents = "export const value = 'before';\n";
@@ -599,33 +634,24 @@ describe("worker bundle producer", () => {
       await writeFixture(baselineRoot, originalContents);
       await writeFixture(packageRoot, originalContents);
       const baseline = await producer(baselineRoot, path.join(root, "baseline-cache")).prepare();
-      const originalWriteFile = fs.writeFile;
+      const originalCreate = tar.create;
       let sourceMutated = false;
-      const stagingWrite = vi.spyOn(fs, "writeFile").mockImplementation(async (...args) => {
-        await originalWriteFile(...args);
-        const [target] = args;
-        if (
-          typeof target === "string" &&
-          path.basename(target) === "worker.mjs" &&
-          path.dirname(target).startsWith(`${cacheDir}${path.sep}.staging-`)
-        ) {
-          sourceMutated = true;
-          await originalWriteFile(artifactPath(packageRoot), changedContents);
+      using _ = vi.spyOn(tar, "create").mockImplementation(async (options, files) => {
+        const file = options.file;
+        if (!file) {
+          throw new Error("Expected an archive output file");
         }
+        sourceMutated = true;
+        await fs.writeFile(artifactPath(packageRoot), changedContents);
+        return originalCreate({ ...options, file }, files);
       });
 
-      try {
-        const artifact = await producer(packageRoot, cacheDir).prepare();
-        const extractDir = path.join(root, "extract");
-        await fs.mkdir(extractDir);
-        await tar.extract({ file: artifact.tarballPath, cwd: extractDir });
+      const artifact = await producer(packageRoot, cacheDir).prepare();
+      const extractDir = await extract(artifact.tarballPath, path.join(root, "extract"));
 
-        expect(sourceMutated).toBe(true);
-        expect(artifact.bundleHash).toBe(baseline.bundleHash);
-        await expect(readText(extractDir, "worker.mjs")).resolves.toBe(originalContents);
-      } finally {
-        stagingWrite.mockRestore();
-      }
+      expect(sourceMutated).toBe(true);
+      expect(artifact.bundleHash).toBe(baseline.bundleHash);
+      await expect(readText(extractDir, "worker.mjs")).resolves.toBe(originalContents);
     });
   });
 
@@ -685,7 +711,6 @@ describe("worker bundle producer", () => {
         await expect(producer(packageRoot, cacheDir).prepare()).rejects.toThrow(
           "Unsafe worker deploy artifact",
         );
-        // Sibling artifacts stage concurrently; their writes must settle before staging cleanup.
         await expect(fs.readdir(cacheDir)).resolves.toEqual([]);
       });
     }
@@ -693,6 +718,34 @@ describe("worker bundle producer", () => {
 });
 
 describe("worker npm installation artifact", () => {
+  it("preserves verification errors and removes the temporary package directory", async () => {
+    await withTestDir({ prefix: "openclaw-worker-npm-cleanup-" }, async (packageRoot) => {
+      const mkdtemp = fs.mkdtemp;
+      const temporaryRoots: string[] = [];
+      using cleanup = new DisposableStack();
+      cleanup.use(
+        vi.spyOn(fs, "mkdtemp").mockImplementation(async (...args) => {
+          const directory = await mkdtemp(...args);
+          if (args[0].endsWith("openclaw-worker-npm-proof-")) {
+            temporaryRoots.push(directory);
+          }
+          return directory;
+        }),
+      );
+      cleanup.use(
+        vi
+          .spyOn(processExec, "runCommandWithTimeout")
+          .mockRejectedValue(new Error("npm unavailable")),
+      );
+
+      await expect(
+        resolveWorkerNpmInstallationArtifact({ bundle: bundleArtifact(), packageRoot }),
+      ).rejects.toThrow("OpenClaw 1.2.3 is not published; use the worker bundle install");
+      expect(temporaryRoots).toHaveLength(1);
+      await expectMissing(temporaryRoots[0]!);
+    });
+  });
+
   it("uses an exact registry-proven gateway package", async () => {
     await withTestDir({ prefix: "openclaw-worker-npm-release-" }, async (packageRoot) => {
       await writeFixture(packageRoot);

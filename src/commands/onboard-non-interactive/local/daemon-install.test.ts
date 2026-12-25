@@ -1,8 +1,13 @@
-// Non-interactive daemon install tests cover gateway service planning, token resolution, and systemd handling.
-
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { removeProviderAuthProfilesWithLock } from "../../../agents/auth-profiles/profiles.js";
 import type { OpenClawConfig } from "../../../config/config.js";
+import { assertNoOpenClawAgentDatabaseLeasesReadOnly } from "../../../state/openclaw-agent-db-lease-inspection.js";
+import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
+import { withMockedPlatform } from "../../../test-utils/vitest-spies.js";
+import { resolveOnboardingAgentTarget } from "../../onboard-agent-target.js";
+import { createThrowingRuntime } from "../../onboard-non-interactive.test-helpers.js";
+import { finishNonInteractiveLocalSetup } from "../local.js";
 import { installGatewayDaemonNonInteractive } from "./daemon-install.js";
 
 const readDaemonRuntimePinForInstall = vi.hoisted(() =>
@@ -64,6 +69,25 @@ describe("installGatewayDaemonNonInteractive", () => {
       programArguments: ["openclaw", "gateway", "run"],
       workingDirectory: "/tmp",
       environment: {},
+    });
+  });
+
+  it("releases the provider setup database before the service starts Gateway Doctor", async () => {
+    await withOpenClawTestState({ scenario: "empty" }, async (state) => {
+      await removeProviderAuthProfilesWithLock({
+        agentDir: state.agentDir(),
+        provider: "llama-cpp",
+        profileIds: ["llama-cpp:default"],
+      });
+      serviceInstall.mockImplementationOnce(() => assertNoOpenClawAgentDatabaseLeasesReadOnly());
+
+      await installGatewayDaemonNonInteractive({
+        nextConfig: {},
+        opts: { installDaemon: true },
+        runtime: createThrowingRuntime(),
+        port: 18789,
+      });
+      expect(serviceInstall).toHaveBeenCalledOnce();
     });
   });
 
@@ -137,6 +161,72 @@ describe("installGatewayDaemonNonInteractive", () => {
       expect.objectContaining({ runtime: "bun" }),
     );
     expect(runtime.error).not.toHaveBeenCalled();
+  });
+
+  async function jsonInstallFailure() {
+    const runtime = { log: vi.fn(), error: vi.fn(), exit: createThrowingRuntime().exit };
+    await expect(
+      finishNonInteractiveLocalSetup({
+        opts: { installDaemon: true, json: true, skipHealth: true },
+        runtime,
+        mode: "local",
+        nextConfig: {},
+        gatewayResult: {
+          nextConfig: {},
+          port: 18789,
+          bind: "loopback",
+          authMode: "token",
+          tailscaleMode: "off",
+        },
+        authChoice: "skip",
+        finalTarget: resolveOnboardingAgentTarget({}, "main"),
+      }),
+    ).rejects.toThrow("exit:1");
+    expect(runtime.log).toHaveBeenCalledOnce();
+    const result: unknown = JSON.parse(String(runtime.log.mock.calls[0]?.[0]));
+    expect(result).toMatchObject({
+      ok: false,
+      phase: "daemon-install",
+      daemonInstall: { requested: true, installed: false },
+    });
+    return { result, runtime };
+  }
+
+  it("reports a lost systemd session in one JSON result", async () => {
+    isSystemdUserServiceAvailable.mockResolvedValue(false);
+    const { result } = await withMockedPlatform("linux", jsonInstallFailure);
+    expect(result).toMatchObject({ daemonInstall: { skippedReason: "systemd-user-unavailable" } });
+  });
+
+  it("reports the unresolved token and recovery hint before exiting in JSON mode", async () => {
+    resolveGatewayInstallToken.mockResolvedValue({
+      warnings: [],
+      unavailableReason: "unresolved token",
+    });
+    const { result } = await jsonInstallFailure();
+    expect(result).toMatchObject({
+      message: "Gateway install blocked: unresolved token",
+      hints: ["Fix gateway auth config/token input and rerun setup."],
+    });
+    expect(serviceInstall).not.toHaveBeenCalled();
+  });
+
+  it("keeps service output, warnings and install hints off JSON stdout", async () => {
+    resolveGatewayInstallToken.mockResolvedValue({ warnings: ["token warning"] });
+    buildGatewayInstallPlan.mockImplementationOnce(
+      ({ warn }: { warn: (message: string) => void }) => {
+        warn("plan warning");
+        return { programArguments: ["openclaw", "gateway"], environment: {} };
+      },
+    );
+    serviceInstall.mockRejectedValueOnce(new Error("install failed"));
+    const { runtime } = await jsonInstallFailure();
+    expect(serviceInstall).toHaveBeenCalledWith(
+      expect.objectContaining({ stdout: process.stderr }),
+    );
+    for (const message of ["token warning", "plan warning", "hint"]) {
+      expect(runtime.error).toHaveBeenCalledWith(message);
+    }
   });
 
   it("aborts with actionable error when SecretRef is unresolved", async () => {

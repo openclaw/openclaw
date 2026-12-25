@@ -103,9 +103,17 @@ export const validateTalkClientTranscriptParams = createProtocolValidator(
   S.TalkClientTranscriptParamsSchema,
   Checks.isTalkClientTranscriptParams,
 );
+export const validateTalkClientSayParams = createProtocolValidator(
+  S.TalkClientSayParamsSchema,
+  Checks.isTalkClientSayParams,
+);
 export const validateTalkClientSteerParams = createProtocolValidator(
   S.TalkClientSteerParamsSchema,
   Checks.isTalkClientSteerParams,
+);
+export const validateTalkDictationRecoveryParams = createProtocolValidator(
+  S.TalkDictationRecoveryParamsSchema,
+  Checks.isTalkDictationRecoveryParams,
 );
 export const validateTalkSessionCreateParams = createProtocolValidator(
   S.TalkSessionCreateParamsSchema,
@@ -182,6 +190,10 @@ export const validatePluginApprovalResolveParams = createProtocolValidator(
 export const validatePluginsListParams = createProtocolValidator(
   S.PluginsListParamsSchema,
   Checks.isPluginsListParams,
+);
+export const validatePluginsRecipesParams = createProtocolValidator(
+  S.PluginsRecipesParamsSchema,
+  Checks.isPluginsRecipesParams,
 );
 export const validatePluginsInspectParams = createProtocolValidator(
   S.PluginsInspectParamsSchema,

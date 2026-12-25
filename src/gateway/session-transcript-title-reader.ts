@@ -19,7 +19,6 @@ const EMPTY_SESSION_TITLE_FIELDS: SessionTitleFields = {
   lastMessagePreview: null,
 };
 
-/** Read normalized task text through the existing bounded history owner. Command metadata is attempt-local. */
 export async function readSessionTitleFieldsFromTranscriptAsync(
   scope: SessionTranscriptReadScope,
   opts?: { includeInterSession?: boolean; skillCommands?: SkillCommandSpec[] },
@@ -27,7 +26,7 @@ export async function readSessionTitleFieldsFromTranscriptAsync(
   const memory = captureSessionActorTranscriptRead(scope);
   if (memory) {
     return memory.missing
-      ? { ...EMPTY_SESSION_TITLE_FIELDS }
+      ? EMPTY_SESSION_TITLE_FIELDS
       : (
           await memory.read("session.history.title", {
             includeInterSession: opts?.includeInterSession,
@@ -62,7 +61,7 @@ export async function readSessionTitleFieldsFromTranscriptAsync(
   } catch (error) {
     if (isSessionTranscriptProjectionUnavailableError(error)) {
       startSessionTranscriptIndexReconcile({ ...options, preferredSessionId: resolved.sessionId });
-      return { ...EMPTY_SESSION_TITLE_FIELDS };
+      return EMPTY_SESSION_TITLE_FIELDS;
     }
     throw error;
   }

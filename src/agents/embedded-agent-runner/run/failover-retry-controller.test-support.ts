@@ -8,11 +8,13 @@ export function createRetryController({
   runParams = {},
   runtime = {},
   fallbackConfigured = false,
+  retryState,
 }: {
   agentDir?: string;
   runParams?: Partial<RetryRunParams>;
   runtime?: Partial<Input["preparedRuntime"]>;
   fallbackConfigured?: boolean;
+  retryState?: Input["retryState"];
 } = {}) {
   const params: RetryRunParams = {
     runId: "run:retry-test",
@@ -24,7 +26,14 @@ export function createRetryController({
     ...runParams,
   };
   return createEmbeddedRunFailoverRetryController({
-    runInput: { runParams: params, globalLane: "test", agentDir, fallbackConfigured },
+    retryState,
+    runInput: {
+      runParams: params,
+      globalLane: "test",
+      agentDir,
+      fallbackConfigured,
+      startedAtMs: Date.now(),
+    },
     preparedRuntime: {
       provider: "openai",
       modelId: "gpt-5.6-luna",

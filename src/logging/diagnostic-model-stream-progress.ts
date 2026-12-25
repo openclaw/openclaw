@@ -11,17 +11,8 @@ import { markDiagnosticRunProgress } from "./diagnostic-run-activity.js";
 
 const MODEL_CALL_STREAM_PROGRESS_INTERVAL_MS = 30_000;
 
-/** Canonical progress reason for model output observed on a live backend stream. */
 const MODEL_CALL_STREAM_PROGRESS_REASON = "model_call:stream_progress";
 
-export type ModelCallStreamProgressTarget = {
-  runId: string;
-  sessionKey?: string;
-  sessionId?: string;
-};
-
-// Refresh recovery on every chunk, but throttle public events. Owner-bound
-// callbacks also reject late output without refreshing a replacement's clock.
 export function createModelCallStreamProgressReporter({
   recordProgress,
   config,
@@ -29,7 +20,11 @@ export function createModelCallStreamProgressReporter({
 }: {
   recordProgress?: () => boolean;
   config?: OpenClawConfig;
-  target: ModelCallStreamProgressTarget;
+  target: {
+    runId: string;
+    sessionKey?: string;
+    sessionId?: string;
+  };
 }): (callId?: string) => void {
   const fields = {
     runId: target.runId,
@@ -53,7 +48,6 @@ export function createModelCallStreamProgressReporter({
     ) {
       return;
     }
-    // Timeline flags only matter when a public heartbeat can be emitted.
     const timelineEnabled = callId !== undefined && isDiagnosticsTimelineEnabled({ config });
     if (!diagnosticsEnabled && !timelineEnabled) {
       return;

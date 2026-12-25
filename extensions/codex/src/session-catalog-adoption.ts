@@ -1,4 +1,5 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
 import {
@@ -36,6 +37,12 @@ import {
 } from "./session-upstream-marker.js";
 
 const CODEX_SUPERVISION_SESSION_KEY_PREFIX = "harness:codex:supervision:";
+const loadSessionHistoryImport = createLazyRuntimeModule(
+  () => import("./app-server/session-history-import.js"),
+);
+const loadSupervisionHistory = createLazyRuntimeModule(
+  () => import("./app-server/thread-supervision-history.js"),
+);
 type ContinuedCodexSession = {
   sessionKey: string;
   disposition: CodexSessionDisposition;
@@ -65,17 +72,9 @@ export function requireIdleThread(thread: CodexThread, action: "continue" | "arc
   );
 }
 
-function adoptionSessionKey(threadId: string, sourceHomeId?: string): string {
+export function adoptionSessionKey(threadId: string, sourceHomeId?: string): string {
   const source = sourceHomeId ? JSON.stringify([sourceHomeId, threadId]) : threadId;
   return sessionCatalogAdoptedSessionKey(CODEX_SUPERVISION_SESSION_KEY_PREFIX, source);
-}
-
-export function isAdoptionSessionKeyForThread(
-  sessionKey: string,
-  threadId: string,
-  sourceHomeId?: string,
-): boolean {
-  return adoptionSessionKeyRest(sessionKey) === adoptionSessionKey(threadId, sourceHomeId);
 }
 
 type CodexSupervisionMarker = { sourceThreadId: string; sourceHomeId?: string };
@@ -89,7 +88,6 @@ type AdoptionCandidate = {
   identity: ReturnType<typeof sessionBindingIdentity>;
 };
 
-// The snapshot revision retires derived facts; binding authority stays live below.
 const adoptionCandidatesByRevision = new WeakMap<
   object,
   { config?: OpenClawConfig; agentId?: string; candidates: AdoptionCandidate[] }
@@ -231,14 +229,21 @@ async function continueLocalCodexSessionInner(
   }
   await params.control.requireEligibleThread(params.threadId);
   const existing = await findAdoptedSessionEntry(params.api.runtime);
+  const { readCodexSupervisionHistory } = await loadSupervisionHistory();
+  const baseline = ({
+    thread,
+    latestUserMessageCount,
+  }: Awaited<ReturnType<typeof readCodexSupervisionHistory>>) => {
+    const marker = codexUpstreamBaseline(thread, boundCatalogSessionId);
+    return { ...marker, userMessageCount: latestUserMessageCount ?? marker.userMessageCount };
+  };
   if (existing) {
     const boundThreadId = requireBoundThread(existing);
-    const boundThread = await params.control.readThread(boundThreadId, true);
-    if (boundThread.id !== boundThreadId) {
-      throw new Error("Codex app-server returned a different thread than requested");
-    }
-    // Catalog state can race archive/reset. Restore only the same locked generation
-    // under the session-store write lock so a stale Open Chat cannot revive a replacement.
+    const boundThread = await readCodexSupervisionHistory(
+      params.control,
+      boundThreadId,
+      "baseline",
+    );
     const changedError = () =>
       new CatalogParamsError("Codex OpenClaw session changed before it could be opened. Retry.");
     const restored = await params.api.runtime.agent.session.prepareSessionEntryPatch({
@@ -268,17 +273,15 @@ async function continueLocalCodexSessionInner(
         ? {
             upstream: {
               connectionFingerprint,
-              ...codexUpstreamBaseline(boundThread, boundCatalogSessionId),
+              ...baseline(boundThread),
             },
           }
         : {}),
     };
   }
 
-  const sourceThread = await params.control.readThread(params.threadId, true);
-  if (sourceThread.id !== params.threadId) {
-    throw new Error("Codex app-server returned a different thread than requested");
-  }
+  const history = await readCodexSupervisionHistory(params.control, params.threadId, "continue");
+  const { thread: sourceThread } = history;
   if (sourceThread.status?.type !== "notLoaded") {
     requireIdleThread(sourceThread, "continue");
   }
@@ -295,11 +298,18 @@ async function continueLocalCodexSessionInner(
     try {
       const spawnedCwd = sourceThread.cwd?.trim() || undefined;
       const pendingLastTurnId = codexLastTerminalTurnId(sourceThread, boundCatalogSessionId);
+      // An empty boundary tells the first send to reject every nonempty source.
+      // Do not commit that binding while its only turn is still running.
+      if (!pendingLastTurnId && sourceThread.turns?.length) {
+        throw new Error(
+          "Codex history has no terminal turn. Wait for the current turn to finish and retry Continue.",
+        );
+      }
       const marker: CodexSupervisionMarker = {
         sourceThreadId: sourceThread.id,
         ...(params.sourceHomeId ? { sourceHomeId: params.sourceHomeId } : {}),
       };
-      const { createImportedCodexSession } = await import("./app-server/session-history-import.js");
+      const { createImportedCodexSession } = await loadSessionHistoryImport();
       const created = await createImportedCodexSession({
         runtime: params.api.runtime,
         bindingStore: params.bindingStore,
@@ -407,8 +417,6 @@ async function continueLocalCodexSessionInner(
         boundThreadId: sourceThread.id,
       };
     } catch (error) {
-      // Concurrent/retried Continue calls converge on the same trusted marker.
-      // An unrelated entry at the deterministic key is never overwritten.
       const raced = await findAdoptedSessionEntry(runtime);
       if (raced) {
         return raced;
@@ -420,22 +428,18 @@ async function continueLocalCodexSessionInner(
   const boundThreadId = requireBoundThread(adopted);
   const baselineThread =
     boundThreadId === sourceThread.id
-      ? sourceThread
-      : await params.control.readThread(boundThreadId, true);
-  if (baselineThread.id !== boundThreadId) {
-    throw new Error("Codex app-server returned a different thread than requested");
-  }
+      ? history
+      : await readCodexSupervisionHistory(params.control, boundThreadId, "baseline");
   return {
     sessionKey: adopted.key,
     disposition: "forked",
     upstream: {
       connectionFingerprint,
-      ...codexUpstreamBaseline(baselineThread, boundCatalogSessionId),
+      ...baseline(baselineThread),
     },
   };
 }
 
-/** Creates one locked OpenClaw branch whose first harness run forks the Codex source. */
 export async function continueLocalCodexSession(params: ContinueLocalCodexSessionParams): Promise<{
   sessionKey: string;
   disposition: CodexSessionDisposition;
@@ -445,20 +449,17 @@ export async function continueLocalCodexSession(params: ContinueLocalCodexSessio
     params.threadId,
   );
   const operationKey = sessionCatalogAdoptedSourceKey(params.agentId, sourceKey);
-  // Memoization is agent-qualified while the native action lock is source-qualified,
-  // so different agents serialize on one thread without joining one adoption result.
   let operation = continueOperations.get(operationKey);
   if (!operation) {
     const run = async (control: CodexSessionCatalogControl) =>
       await continueLocalCodexSessionInner({ ...params, control });
     operation = catalogSessionActions.enqueue(sourceKey, async () =>
-      params.control.withPinnedConnection(run),
+      params.control.withPinnedConnection(run, { shareRequestTimeout: true }),
     );
     continueOperations.set(operationKey, operation);
   }
   try {
     const { sessionKey, disposition, upstream } = await operation;
-    // The native work is shared, but each request needs its own upstream seed.
     if (upstream) {
       params.onContinued?.(upstream);
     }

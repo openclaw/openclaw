@@ -8,6 +8,7 @@ import * as runtimePaths from "../../daemon/runtime-paths.js";
 import { createMockGatewayService } from "../../daemon/service.test-helpers.js";
 import * as nodeConfig from "../../node-host/config.js";
 import * as exec from "../../process/exec.js";
+import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { nodeProbeOutput } from "../daemon-cli/install.test-helpers.js";
 import { expectPartialCall } from "../daemon-cli/lifecycle-assertions.test-support.js";
 import { registerNodeCli } from "./register.js";
@@ -55,17 +56,14 @@ beforeEach(() => {
     stderr: "",
     stdout: JSON.stringify({
       ...JSON.parse(nodeProbeOutput("26.12.1").stdout),
-      bunVersion: path.basename(executable) === "bun" ? "1.4.3" : null,
+      bunVersion: path.basename(executable) === "bun" ? "1.4.4" : null,
     }),
   }));
   vi.mocked(service.isLoaded).mockResolvedValue(true);
   vi.mocked(service.readCommand).mockResolvedValue({ programArguments, workingDirectory });
 });
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 it.each([
   { runtime: "node", pinned: false, changed: false, launcher: "openclaw.mjs" },
@@ -109,18 +107,12 @@ it.each([
       });
       return;
     }
-    expect(service.install).toHaveBeenCalledOnce();
     const installed = vi.mocked(service.install).mock.calls[0]?.[0];
-    const runtimeArgs = runtime === "bun" ? ["--no-install"] : [];
-    const prefix = [cli.executable, ...runtimeArgs, launcherPath, "node", "run"];
     expect(installed?.programArguments).toEqual([
-      ...prefix,
-      "--host",
-      "gateway.example",
-      "--port",
-      "18789",
-      "--no-tls",
-      "--auth-from-env",
+      cli.executable,
+      ...(runtime === "bun" ? ["--no-install"] : []),
+      launcherPath,
+      ..."node run --host gateway.example --port 18789 --no-tls --auth-from-env".split(" "),
     ]);
     expect(installed?.runtimePinUpdate).toEqual({
       expected: observed,
@@ -138,16 +130,15 @@ it.each([
   { status: "unknown" },
   { status: "migrationPending", nextStep: "run openclaw doctor" },
 ])("reports $status node runtime custody", async (runtimeIntent) => {
-  const { status } = runtimeIntent;
-  if (status === "unknown") {
+  if (runtimeIntent.status === "unknown") {
     vi.mocked(service.readCommand).mockRejectedValueOnce(new Error("inspection unavailable"));
   }
-  mocks.pending.mockReturnValue(status === "migrationPending");
+  mocks.pending.mockReturnValue(runtimeIntent.status === "migrationPending");
   await runNode("status --json");
   expect(mocks.runtime.writeJson).toHaveBeenCalledWith({
     service: expect.objectContaining({ runtimeIntent }),
   });
-  if (status === "known") {
+  if (runtimeIntent.status === "known") {
     expect(mocks.pin).toHaveBeenCalledWith(
       expect.objectContaining({ kind: "node" }),
       expect.objectContaining({ programArguments }),

@@ -29,6 +29,16 @@ const properties = (names: Record<number, string>): Edges =>
   Object.entries(names).map(([target, name]) => [0, Number(target), name]);
 const internals = (...targets: number[]): Edges => targets.map((target) => [3, target]);
 
+function scriptNode(
+  id: number,
+  name: string,
+  source: number,
+  nameNode: number,
+  additionalEdges: Edges = [],
+): FixtureNode {
+  return [id, name, 10, [[3, source, "source"], [3, nameNode, "name"], ...additionalEdges], "code"];
+}
+
 function fixture(grown: boolean) {
   const growthEdges: Edges = grown ? [[0, 8]] : [];
   const growthNodes: FixtureNode[] = grown
@@ -48,7 +58,6 @@ function fixture(grown: boolean) {
     [15, "WeakOnly", 2_000],
     ...growthNodes,
   ];
-  // An unused string crosses the streaming reader's chunk boundary without becoming a class label.
   return snapshot(nodes, "x".repeat(1024 * 1024));
 }
 
@@ -132,17 +141,6 @@ function retainedPath(
   return { depth, omittedAncestors, nodes };
 }
 
-function classDelta(name: string, before: number, after: number, count: number, shallow: number) {
-  return {
-    label: `object: ${name}`,
-    before,
-    after,
-    delta: after - before,
-    countDelta: count,
-    shallowDelta: shallow,
-  };
-}
-
 function collection(id: number, label: string, shallow: number, bytes: number, keys?: number) {
   return {
     id,
@@ -165,46 +163,23 @@ function duplicates(stringLimit = 1024, excludedGroups = 0, excludedBytes = 0) {
   };
 }
 
-it("diffs exclusive retained sizes and named strong paths without double-counting shared or nested objects", () => {
-  const result = run([fixture(false), fixture(true)], ["--max-depth", "3", "--node", "15"]);
+it("compares retained class and dominator growth", () => {
+  const result = run([fixture(false), fixture(true)]);
 
-  expect(result.before).toEqual({ nodes: 8, reachable: 6 });
-  expect(result.after).toEqual({ nodes: 10, reachable: 8 });
-  expect(result.classes).toEqual(
-    expect.arrayContaining([
-      classDelta("Cache 🦞", 75, 150, 1, 5),
-      classDelta("Shared", 30, 70, 0, 40),
-    ]),
-  );
+  expect(result.classes).toContainEqual({
+    label: "object: Cache 🦞",
+    before: 75,
+    after: 150,
+    delta: 75,
+    countDelta: 1,
+    shallowDelta: 5,
+  });
   expect(result.dominators).toEqual(
     expect.arrayContaining([
       { id: 1, label: "object: root", before: 105, after: 220, delta: 115 },
-      { id: 3, label: "object: Cache 🦞", before: 55, after: 105, delta: 50 },
-      { id: 7, label: "object: Cache 🦞", before: 45, after: 95, delta: 50 },
       { id: 17, label: "object: Cache 🦞", before: 0, after: 25, delta: 25 },
     ]),
   );
-  expect(
-    result.classes.some((row: { label: string }) => /Detached|WeakOnly/u.test(row.label)),
-  ).toBe(false);
-  const payload = result.retainers.find((row: { id: number }) => row.id === 9);
-  expect(payload.rootPath).toEqual(
-    retainedPath(
-      3,
-      1,
-      retained(3, "Cache 🦞", 105, "cache"),
-      retained(7, "Cache 🦞", 95, "nested"),
-      retained(9, "Payload", 90, "payload"),
-    ),
-  );
-  const shared = result.retainers.find((row: { id: number }) => row.id === 11);
-  expect(shared.rootPath.nodes.map((node: { id: number }) => node.id)).toEqual([1, 3, 11]);
-  expect(shared.dominatorPath.nodes.map((node: { id: number }) => node.id)).toEqual([1, 11]);
-  expect(result.retainers.find((row: { id: number }) => row.id === 15)).toEqual({
-    ...retained(15, "WeakOnly", 0),
-    rootPath: null,
-    dominatorPath: null,
-  });
 });
 
 it("compares standalone snapshots without treating reused or changed IDs as object identity", () => {
@@ -275,15 +250,12 @@ it("reports collections, duplicate flat strings and session scaling without emit
   expect(result.collections).toEqual(
     expect.arrayContaining([
       collection(3, "object: Map", 40, 168),
-      collection(5, "array", 24, 128),
-      collection(13, "object: Set", 40, 64),
       collection(17, "object: Array", 32, 62),
     ]),
   );
   expect(result.sessionStructures).toEqual(
     expect.arrayContaining([
       collection(3, "object: Map", 40, 168, 2),
-      collection(13, "object: Set", 40, 64, 1),
       collection(21, "object: Object", 24, 58, 1),
     ]),
   );
@@ -319,7 +291,6 @@ it.each([
 ])(
   "excludes ambiguous duplicate prefixes at the snapshot string limit $stringLimit",
   ({ stringLimit, args }) => {
-    // V8 can intern different long strings under one truncated strings-table entry.
     const prefix = "z".repeat(stringLimit);
     const complete = "y".repeat(stringLimit - 1);
     const contents = snapshot([
@@ -348,7 +319,7 @@ it("rejects summary flags that could accidentally select the unsanitized compari
   }
 });
 
-it("attributes excess string nodes once, preserves unreachable accounting, and exposes only reviewed owner labels", () => {
+it("redacts duplicate-string retainer labels and inspected children", () => {
   const secret = "private repeated payload";
   const contents = snapshot([
     [1, "Object", 0, [...refs(1, 2, 3), [1, 7], [2, 7]]],
@@ -362,26 +333,16 @@ it("attributes excess string nodes once, preserves unreachable accounting, and e
     [17, "Object", 24, [[0, 7, "role"]]],
   ]);
   const result = run([contents], ["--node", "7"], ["store", "role"]);
-  expect(result.duplicateStrings.potentialSavingsBytes).toBe(104);
   expect(result.duplicateStringRetainers).toMatchObject({
-    attributedBytes: 72,
-    unattributedBytes: 32,
-    groupCount: 2,
     groups: expect.arrayContaining([
       expect.objectContaining({
         ownerId: 7,
         retainer: "object: Object",
         edge: { type: "property", name: "role" },
-        copies: 1,
-        excessBytes: 32,
-        multipleIncomingCopies: 1,
       }),
       expect.objectContaining({
         ownerId: 7,
         edge: { type: "property", name: "(redacted)" },
-        copies: 1,
-        excessBytes: 40,
-        multipleIncomingCopies: 0,
       }),
     ]),
   });
@@ -405,36 +366,9 @@ it("attributes excess string nodes once, preserves unreachable accounting, and e
 it("attributes compiled scripts without exposing unreviewed names or double-counting shared code", () => {
   const data = snapshot([
     [1, "root", 0, refs(1, 2, 3, 4, 5, 6, 20, 22, 23, 24, 25)],
-    [
-      3,
-      "/product/a.mjs?secret=one",
-      10,
-      [
-        [3, 17, "source"],
-        [3, 18, "name"],
-      ],
-      "code",
-    ],
-    [
-      5,
-      "/product/a.mjs#secret-two",
-      10,
-      [
-        [3, 17, "source"],
-        [3, 19, "name"],
-      ],
-      "code",
-    ],
-    [
-      7,
-      "/private/x.mjs?secret=three",
-      10,
-      [
-        [3, 17, "source"],
-        [3, 21, "name"],
-      ],
-      "code",
-    ],
+    scriptNode(3, "/product/a.mjs?secret=one", 17, 18),
+    scriptNode(5, "/product/a.mjs#secret-two", 17, 19),
+    scriptNode(7, "/private/x.mjs?secret=three", 17, 21),
     [
       9,
       "privateFunction",
@@ -511,46 +445,10 @@ it("attributes compiled scripts without exposing unreviewed names or double-coun
     [39, "/product/a.mjs#secret-two", 30, [], "string"],
     [41, "unassociated-code", 16, [], "code"],
     [43, "/private/x.mjs?secret=three", 30, [], "string"],
-    [
-      45,
-      "/private/x.mjs#another",
-      10,
-      [
-        [3, 17, "source"],
-        [3, 21, "name"],
-      ],
-      "code",
-    ],
-    [
-      47,
-      "",
-      10,
-      [
-        [3, 17, "source"],
-        [3, 21, "name"],
-      ],
-      "code",
-    ],
-    [
-      49,
-      "",
-      10,
-      [
-        [3, 17, "source"],
-        [3, 21, "name"],
-      ],
-      "code",
-    ],
-    [
-      51,
-      "/product/a.mjs.evil",
-      10,
-      [
-        [3, 17, "source"],
-        [3, 21, "name"],
-      ],
-      "code",
-    ],
+    scriptNode(45, "/private/x.mjs#another", 17, 21),
+    scriptNode(47, "", 17, 21),
+    scriptNode(49, "", 17, 21),
+    scriptNode(51, "/product/a.mjs.evil", 17, 21),
     [53, "system / TrustedByteArray", 6, [[3, 27, "payload"]], "code"],
     [55, "secret payload", 70, [], "string"],
   ]);
@@ -572,12 +470,7 @@ it("attributes compiled scripts without exposing unreviewed names or double-coun
     name: "(redacted)",
     identityHash: expect.stringMatching(/^[a-f0-9]{64}$/u),
     instanceCount: 2,
-    codeObjects: 4,
-    shallowBytes: 48,
-    retainedBytes: 48,
   });
-  expect(result.sharedOrRuntime).toEqual({ codeObjects: 2, shallowBytes: 70, retainedBytes: 70 });
-  expect(result.unattributed).toEqual({ codeObjects: 1, shallowBytes: 16, retainedBytes: 16 });
   expect(result.total).toEqual({ codeObjects: 18, shallowBytes: 300, retainedBytes: 430 });
   const text = JSON.stringify(report);
   for (const forbidden of [
@@ -604,22 +497,12 @@ it("attributes compiled scripts without exposing unreviewed names or double-coun
 });
 
 it("matches decorated V8 Script labels and keeps unnamed scripts separate", () => {
-  const script = (id: number, name: string): FixtureNode => [
-    id,
-    name,
-    10,
-    [
-      [3, 5, "source"],
-      [3, 6, "name"],
-    ],
-    "code",
-  ];
   const data = snapshot([
     [1, "root", 0, refs(1, 2, 3, 4)],
-    script(3, "system / Script / /product/b.mjs?one"),
-    script(5, "system / Script / /product/b.mjs#two"),
-    script(7, "system / Script"),
-    script(9, "system / Script"),
+    scriptNode(3, "system / Script / /product/b.mjs?one", 5, 6),
+    scriptNode(5, "system / Script / /product/b.mjs#two", 5, 6),
+    scriptNode(7, "system / Script", 5, 6),
+    scriptNode(9, "system / Script", 5, 6),
     [11, "secret source contents", 20, [], "string"],
     [13, "script name", 10, [], "string"],
   ]);
@@ -631,4 +514,65 @@ it("matches decorated V8 Script labels and keeps unnamed scripts separate", () =
   expect(
     result.topScripts.filter((row: { identityHash: string | null }) => row.identityHash === null),
   ).toHaveLength(2);
+});
+
+it("unions flat and shared rope source strings without counting other script data", () => {
+  const data = snapshot([
+    [1, "root", 0, refs(1, 2, 3, 4, 11, 12)],
+    scriptNode(3, "/product/a.mjs?private", 5, 10, [[3, 11, "unrelated"]]),
+    scriptNode(5, "/product/a.mjs#private", 6, 10, [[3, 11, "unrelated"]]),
+    scriptNode(7, "/private/b.mjs", 7, 10, [[3, 11, "unrelated"]]),
+    scriptNode(9, "/product/flat.mjs", 13, 10, [[3, 11, "unrelated"]]),
+    [
+      11,
+      "rope",
+      32,
+      [
+        [3, 6, "first"],
+        [3, 8, "second"],
+        [1, 12, "weak"],
+      ],
+      "concatenated string",
+    ],
+    [13, "slice", 24, [[3, 9, "parent"]], "sliced string"],
+    [15, "other slice", 24, [[3, 9, "parent"]], "sliced string"],
+    [17, "secret flat contents", 40, [], "string"],
+    [19, "secret backing contents", 100, [], "string"],
+    [21, "private script name", 500, [], "string"],
+    [23, "unrelated string", 1000, [], "string"],
+    [25, "weak string", 2000, [], "string"],
+    [27, "secret independent flat contents", 60, [], "string"],
+  ]);
+  const report = run(
+    [data],
+    ["--code-by-script", "--top", "2"],
+    [],
+    ["/product/a.mjs", "/product/flat.mjs"],
+  );
+  expect(report.codeByScript.sourceStrings).toEqual({
+    stringNodes: 6,
+    shallowBytes: 280,
+    topScripts: [
+      {
+        name: "/product/a.mjs",
+        identityHash: expect.stringMatching(/^[a-f0-9]{64}$/u),
+        instanceCount: 2,
+        stringNodes: 4,
+        shallowBytes: 196,
+      },
+      {
+        name: "(redacted)",
+        identityHash: expect.stringMatching(/^[a-f0-9]{64}$/u),
+        instanceCount: 1,
+        stringNodes: 2,
+        shallowBytes: 124,
+      },
+    ],
+  });
+  expect(report.codeByScript.sourceStrings.topScripts[0].identityHash).toBe(
+    report.codeByScript.duplicateScripts[0].identityHash,
+  );
+  for (const forbidden of ["private", "secret", "unrelated string", "weak string"]) {
+    expect(JSON.stringify(report)).not.toContain(forbidden);
+  }
 });

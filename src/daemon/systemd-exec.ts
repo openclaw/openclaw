@@ -35,7 +35,6 @@ type SystemdExecResult = ExecResult & {
 };
 
 type SystemdStopInspection = { warn: (message: string) => void };
-// Four possible manager routes share this allowance, including native admission.
 const SYSTEMD_STOP_INSPECTION_TIMEOUT_MS = 60_000;
 
 export type SystemdUnitScope = "system" | "user";
@@ -58,8 +57,6 @@ async function execSystemdCommand(
   const result = await execFileUtf8(command, args, {
     beforeEffect,
     env: env ? { ...process.env, ...env } : process.env,
-    // A wedged systemd socket can leave manager commands blocked forever; the timeout
-    // kills the child so status reads fail soft instead of hanging the command.
     ...(timeoutMs && timeoutMs > 0 ? { timeout: timeoutMs, killSignal: "SIGKILL" as const } : {}),
   });
   if (result.code === 0 && result.termination === "exit") {
@@ -82,13 +79,11 @@ export async function execSystemctl(
   return await execSystemdCommand("systemctl", args, env, timeoutMs, beforeEffect);
 }
 
-/** System-manager reads never inherit user-bus routing. */
 export async function execBusctlSystem(args: string[], timeoutMs?: number): Promise<ExecResult> {
   return await execSystemdCommand("busctl", ["--system", ...args], undefined, timeoutMs);
 }
 
 export function readSystemctlDetail(result: { stdout: string; stderr: string }): string {
-  // Unit status can be in stdout while stderr contains a launcher diagnostic.
   return `${result.stderr} ${result.stdout}`.trim();
 }
 
@@ -160,7 +155,7 @@ function isSystemdUnitAlreadyMissingOrInactive(detail: string, unitName: string)
   const escapedUnitName = escapeRegExp(normalizeLowercaseStringOrEmpty(unitName));
   return new RegExp(
     `^(?:failed to (?:disable unit|stop\\s+${escapedUnitName}):\\s*)?` +
-      `(?:unit file\\s+${escapedUnitName}\\s+does not exist|` +
+      `(?:unit(?: file)?\\s+${escapedUnitName}\\s+does not exist|` +
       `unit\\s+${escapedUnitName}(?:\\s+is)?\\s+` +
       `(?:inactive|not\\s+active|not\\s+loaded|not-found|could not be found))[.!]?$`,
     "u",
@@ -208,8 +203,6 @@ async function execSystemdUserCommand(
         stopInspection
           ? getServiceInspectionClock()() + SYSTEMD_STOP_INSPECTION_TIMEOUT_MS
           : deadline,
-        // Stop custody is checked once after routing, immediately before dispatch.
-        // Native probe admission retains its inherited update authority checks.
         stopInspection ? undefined : assertCurrent,
       );
     let transport: Awaited<ReturnType<typeof inspect>>;
@@ -230,7 +223,6 @@ async function execSystemdUserCommand(
         ? env
         : {
             ...env,
-            // systemctl otherwise prefers its private socket over the selected broker.
             XDG_RUNTIME_DIR:
               transport.kind === "private" || command === "busctl"
                 ? transport.runtimeDir
@@ -238,7 +230,11 @@ async function execSystemdUserCommand(
             DBUS_SESSION_BUS_ADDRESS: transport.address,
           };
     runServiceInspectionGuard(assertCurrent);
-    const remaining = deadline === undefined ? undefined : Math.ceil(deadline - now());
+    const remaining = stopInspection
+      ? timeoutMs
+      : deadline === undefined
+        ? undefined
+        : Math.ceil(deadline - now());
     if (remaining !== undefined && remaining <= 0) {
       return {
         code: 1,
@@ -353,7 +349,6 @@ export async function isSystemdUnitActive(
   }
   const args = ["is-active", "--quiet", normalizedUnit];
   const res = scope === "system" ? await execSystemctl(args) : await execSystemctlUser(env, args);
-  // is-active uses 3 for not-active and 4 for missing; query failures exit 1.
   if (res.termination === "exit" && [0, 3, 4].includes(res.code)) {
     return ok(res.code === 0);
   }
@@ -388,13 +383,9 @@ export async function assertSystemdAvailable(
 
 export async function isSystemctlAvailable(env: GatewayServiceEnv): Promise<boolean> {
   const res = await execSystemctl(["--version"], env);
-  // Cleanup uses false to permit file-only removal. An interrupted executable probe
-  // must still attempt disable before removing a potentially loaded unit.
   return res.code === 0 || !isSystemctlMissing(res);
 }
 
-/** Authenticate the existing unique manager owner before loading a bound unit.
- * The caller supplies its deadline- and custody-checked D-Bus query. */
 export async function bindSystemdManagerOwner(
   query: SystemdBusQuery,
   managerUid: number | undefined,

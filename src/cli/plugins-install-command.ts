@@ -1,4 +1,3 @@
-// Owns CLI plugin installation and the shipped local/npm hook-pack fallback.
 import fs from "node:fs";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
@@ -7,6 +6,7 @@ import type {
   PluginsInstallParams,
   PluginsInstallResult,
 } from "../../packages/gateway-protocol/src/schema/plugins.js";
+import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { theme } from "../../packages/terminal-core/src/theme.js";
 import { assertConfigWriteAllowedInCurrentMode, replaceConfigFile } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -24,7 +24,7 @@ import {
   requestDeferredPackageDirInstall,
   resolvePackageDirInstallTransaction,
 } from "../infra/install-package-dir.js";
-import { buildNpmResolutionFields } from "../infra/install-source-utils.js";
+import { buildNpmResolutionFields } from "../infra/npm-registry-spec.js";
 import { CLAWHUB_INSTALL_ERROR_CODE } from "../plugins/clawhub.js";
 import {
   loadConfigForInstall,
@@ -42,7 +42,8 @@ import {
   withPluginLifecycleLease,
 } from "../plugins/plugin-lifecycle-lease.js";
 import { defaultRuntime, type RuntimeEnv } from "../runtime.js";
-import { shortenHomePath } from "../utils.js";
+import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
+import { displayPath } from "../utils.js";
 import { resolveClawHubInstallConfirmation } from "./clawhub-install-confirmation.js";
 import { resolveInstallPolicyWarningAcknowledgementCliOptions } from "./install-policy-warning-acknowledgement.js";
 import { confirmNonClawHubInstall } from "./non-clawhub-install-acknowledgement.js";
@@ -61,13 +62,12 @@ import { runWithLocalPluginState } from "./plugins-local-state.js";
 const DEPRECATED_DANGEROUS_FORCE_UNSAFE_INSTALL_WARNING =
   "--dangerously-force-unsafe-install is deprecated and no longer affects plugin installs because built-in install-time dangerous-code scanning has been removed. Configure security.installPolicy for operator-owned install decisions.";
 
-/** Validate intent and select the runtime owner before either process acquires its lease. */
 export async function runPluginInstallCommand(params: RunPluginInstallCommandParams) {
   assertConfigWriteAllowedInCurrentMode();
   const runtime = params.runtime ?? defaultRuntime;
   const preflight = await resolvePluginInstallPreflight(params);
   if (!preflight.ok) {
-    runtime.error(preflight.error);
+    runtime.error(terminalText`${preflight.error}`);
     return runtime.exit(1);
   }
   const { raw, opts, sourcePlan } = preflight;
@@ -92,14 +92,11 @@ export async function runPluginInstallCommand(params: RunPluginInstallCommandPar
   let result: Awaited<ReturnType<typeof installPluginWithHookFallback>>;
   try {
     const snapshot = await loadConfigForInstall(preflight.request).catch((error: unknown) => {
-      // The shipped hook-only path may still be writable when plugin config is blocked.
       if (error instanceof PluginInstallConfigError && error.blockedSnapshot) {
         return error.blockedSnapshot;
       }
       throw error;
     });
-    // An enclosing lifecycle lease or in-process authority guard cannot cross
-    // the Gateway RPC boundary.
     const gateway =
       params.applyRuntime || params.beforePersistentApply || hasPluginLifecycleLease()
         ? null
@@ -111,7 +108,7 @@ export async function runPluginInstallCommand(params: RunPluginInstallCommandPar
       mode: preflight.installMode,
     };
     if (sourcePlan?.warning) {
-      runtime.log(theme.warn(sourcePlan.warning));
+      runtime.log(theme.warn(terminalText`${sourcePlan.warning}`));
     }
     result = await installPluginWithHookFallback({
       request: { ...request, ...(opts.enable === false ? { enable: false } : {}) },
@@ -171,8 +168,6 @@ export async function runPluginInstallCommand(params: RunPluginInstallCommandPar
               ) {
                 throw new PluginInstallPersistedError(saved.pluginId, error);
               }
-              // Only an explicit install-owner refusal permits hook fallback. A lost reply
-              // or runtime-apply failure can follow a committed plugin mutation.
               if (isRecord(details) && details.pluginInstallRejected === true) {
                 const source = details.pluginInstallSource;
                 const installSource: ManagedPluginLifecycleError["installSource"] =
@@ -211,6 +206,7 @@ export async function runPluginInstallCommand(params: RunPluginInstallCommandPar
             runWithLocalPluginState("install", (assertCurrent) =>
               installManagedPlugin({
                 ...installParams,
+                clawhubInstallSource: "openclaw-cli",
                 beforePersistentApply: () => {
                   assertCurrent();
                   installParams.beforePersistentApply?.();
@@ -235,7 +231,7 @@ export async function runPluginInstallCommand(params: RunPluginInstallCommandPar
       },
     });
   } catch (error) {
-    runtime.error(formatErrorMessage(error));
+    runtime.error(terminalText`${formatErrorMessage(error)}`);
     return runtime.exit(1);
   }
   if (!result.ok) {
@@ -243,7 +239,7 @@ export async function runPluginInstallCommand(params: RunPluginInstallCommandPar
       result.code !== CLAWHUB_INSTALL_ERROR_CODE.CLAWHUB_DOWNLOAD_BLOCKED ||
       !result.warning?.trim()
     ) {
-      runtime.error(result.error);
+      runtime.error(terminalText`${result.error}`);
     }
     return runtime.exit(1);
   }
@@ -282,8 +278,8 @@ async function attemptHookInstall(
       config: params.snapshot.config,
       mode: source.mode,
       logger: {
-        info: (message: string) => runtime.log(message),
-        warn: (message: string) => runtime.log(theme.warn(message)),
+        info: (message: string) => runtime.log(terminalText`${message}`),
+        warn: (message: string) => runtime.log(theme.warn(terminalText`${message}`)),
       },
       ...options,
     },
@@ -329,7 +325,6 @@ async function installHookPackLocal(
   expectedPackageKind: "hook-only" | undefined,
   assertCurrent: () => void,
 ): Promise<InstallResult> {
-  // Online plugin rejection can precede this fallback; acquire and reread only for the hook write.
   return await withPluginLifecycleLease({ signal: params.signal }, async (lease) => {
     const request = resolvePluginInstallRequestContext({
       rawSpec: source.source === "local" ? source.path : source.spec,
@@ -344,8 +339,6 @@ async function installHookPackLocal(
         error instanceof PluginInstallConfigError &&
         error.blockedSnapshot
       ) {
-        // A verified hook artifact uses the fresh hook preflight even when
-        // its official package identity independently blocks plugin writes.
         return error.blockedSnapshot;
       }
       throw error;
@@ -401,7 +394,7 @@ async function installHookPackLocal(
     if (source.source === "npm" && source.pin) {
       pinMessages.push(
         resolvedSpec
-          ? `Pinned npm install record to ${resolvedSpec}.`
+          ? terminalText`Pinned npm install record to ${resolvedSpec}.`
           : theme.warn("Could not resolve exact npm version for --pin; storing original npm spec."),
       );
     }
@@ -470,15 +463,14 @@ async function installHookPackLocal(
       await transaction.commit();
       runtime.log(
         linked
-          ? `Linked hook pack path: ${shortenHomePath(source.path)}`
-          : `Installed hook pack: ${result.hookPackId}`,
+          ? `Linked hook pack path: ${displayPath(source.path)}`
+          : terminalText`Installed hook pack: ${result.hookPackId}`,
       );
       runtime.log(
         "Hook install/link config can activate immediately in hybrid mode; code-only updates and reload mode off need a Gateway restart.",
       );
       return next;
     });
-    // Output failures must not strand a payload whose config has not committed.
     for (const message of pinMessages) {
       runtime.log(message);
     }
@@ -492,15 +484,14 @@ async function installInspectedHookPack(
 ): Promise<InstallResult | undefined> {
   const probe = await attemptHookInstall(source, params, { inspection: "package-kind" });
   if (!probe.ok) {
-    // A package without hook manifest entries is a confirmed negative. Any other
-    // failure leaves the artifact unidentified, so its reason must stay visible
-    // beside the original rejection the caller still returns.
     if (
       probe.code !== HOOK_INSTALL_ERROR_CODE.MISSING_OPENCLAW_HOOKS &&
       probe.code !== HOOK_INSTALL_ERROR_CODE.EMPTY_OPENCLAW_HOOKS
     ) {
       (params.runtime ?? defaultRuntime).log(
-        theme.warn(`Hook-pack fallback skipped: package inspection failed: ${probe.error}`),
+        theme.warn(
+          terminalText`Hook-pack fallback skipped: package inspection failed: ${probe.error}`,
+        ),
       );
     }
     return undefined;
@@ -515,7 +506,6 @@ async function installInspectedHookPack(
   return await installHookPack(pinned, params, "hook-only");
 }
 
-/** Every source uses the same plugin executor; hook fallback needs an eligible artifact. */
 async function installPluginWithHookFallback(params: InstallParams): Promise<InstallResult> {
   const { request, snapshot, install: execute = installManagedPlugin, ...options } = params;
   const compatible = request.source === "local" || request.source === "npm" ? request : undefined;
@@ -538,8 +528,6 @@ async function installPluginWithHookFallback(params: InstallParams): Promise<Ins
     const runtime = params.runtime ?? defaultRuntime;
     const logWarning = options.logger?.warn ?? createPluginInstallLogger(runtime).warn;
     const warnings = new Set<string>();
-    // Local installs stream warnings that also appear in the final result;
-    // Gateway installs only return them. Both routes share one terminal sink.
     const warn = (message: string) => {
       if (!warnings.has(message)) {
         warnings.add(message);
@@ -557,12 +545,12 @@ async function installPluginWithHookFallback(params: InstallParams): Promise<Ins
       }
       runtime.log(
         installRequest.source === "local" && installRequest.link
-          ? `Linked plugin path: ${shortenHomePath(installRequest.path)}`
-          : `Installed plugin: ${result.plugin.id}`,
+          ? `Linked plugin path: ${displayPath(installRequest.path)}`
+          : terminalText`Installed plugin: ${result.plugin.id}`,
       );
       runtime.log(
         result.application
-          ? `Applied in Gateway generation ${result.application.generation}.`
+          ? terminalText`Applied in Gateway generation ${result.application.generation}.`
           : "Saved for the next Gateway start.",
       );
       return { ok: true };
@@ -584,8 +572,6 @@ async function installPluginWithHookFallback(params: InstallParams): Promise<Ins
     return result;
   }
   const selectedSource = result.installSource;
-  // Only the install owner knows which declared artifact failed. A ClawHub
-  // rejection must never probe an npm namesake or the catalog's display id.
   const hookSource: HookCompatibleSource | undefined =
     request.source === "official" &&
     (result.code === PLUGIN_INSTALL_ERROR_CODE.MISSING_OPENCLAW_EXTENSIONS ||
@@ -604,7 +590,9 @@ async function installPluginWithHookFallback(params: InstallParams): Promise<Ins
   }
   if (
     !hookSource ||
+    getAsyncWorkSignal()?.aborted ||
     [
+      PLUGIN_INSTALL_ERROR_CODE.INVALID_INSTALL_TARGET,
       PLUGIN_INSTALL_ERROR_CODE.SECURITY_SCAN_BLOCKED,
       PLUGIN_INSTALL_ERROR_CODE.SECURITY_SCAN_FAILED,
       PLUGIN_INSTALL_ERROR_CODE.RELEASE_COHORT_UNAVAILABLE,

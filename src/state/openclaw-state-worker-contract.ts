@@ -2,7 +2,6 @@ import type { SandboxRegistryCleanupOperations } from "../agents/sandbox/registr
 import type { reserveWorktreeCapacityInWorker } from "../agents/worktrees/capacity.worker.js";
 import type { recoverPendingWorktreesInWorker } from "../agents/worktrees/registry-run-end.worker.js";
 import type { WorktreeTemplateWorkerOperations } from "../agents/worktrees/template-registry.worker.js";
-import type { ClawAddStateWorkerOperations } from "../claws/add-state-worker-contract.js";
 import type { CronStateWorkerOperations } from "../cron/store/worker-contract.js";
 import type { RestartLifecycleWorkerOperations } from "../infra/restart-lifecycle.worker.js";
 import type {
@@ -15,24 +14,22 @@ import type { UpdateRunWorkerOperations } from "../infra/update-run-mutation.typ
 import type { PluginStateWriteOperations } from "../plugin-state/plugin-state-worker-contract.js";
 import type { CaptureWorkerOperations } from "../proxy-capture/store.worker-contract.js";
 import type { SkillUploadWorkerOperations } from "../skills/lifecycle/upload-store.worker-contract.js";
+import type { TemplateAddStateWorkerOperations } from "../templates/add-state-worker-contract.js";
 import type { GitHubPublicationSourceOperations } from "./github-publication-source-contract.js";
-import type {
-  OpenClawAgentDatabaseWorkerLeaseReceipt,
-  releaseExitedOpenClawAgentDatabaseLeaseInDatabase,
-} from "./openclaw-agent-db-lease.js";
+import type { releaseExitedOpenClawAgentDatabaseLeaseInDatabase } from "./openclaw-agent-db-lease-rows.js";
+import type { OpenClawAgentDatabaseWorkerLeaseReceipt } from "./openclaw-agent-db-lease.js";
 import type { OpenClawStateLeaseLifecycleOperations } from "./openclaw-state-lease-context.js";
 import type { StateSchemaPublicationBlocker } from "./openclaw-state-schema-publication.js";
 import type { RegisteredStateWorkerOperations } from "./openclaw-state-worker-registry.js";
 
-/** Commands share one physical shared-state actor; bindings belong to commands, not open input. */
 export type OpenClawStateWorkerOperations = Omit<
   RegisteredStateWorkerOperations,
-  keyof SandboxRegistryCleanupOperations
+  "sandboxRegistry.finishRemoval"
 > &
   GitHubPublicationSourceOperations &
   RestartLifecycleWorkerOperations &
   WorktreeTemplateWorkerOperations &
-  ClawAddStateWorkerOperations &
+  TemplateAddStateWorkerOperations &
   UpdateRunWorkerOperations &
   CaptureWorkerOperations &
   PluginStateWriteOperations &
@@ -53,7 +50,6 @@ export type OpenClawStateWorkerOperations = Omit<
     };
   };
 
-/** Retiring owners dispatch only exact, physically bound cleanup receipts. */
 export type OpenClawStateWorkerCleanupOperations = Pick<
   OpenClawStateLeaseLifecycleOperations,
   "stateLease.release"
@@ -72,7 +68,6 @@ export type OpenClawStateWorkerBackend = SqliteWorkerPreparedBackend<
   OpenClawStateWorkerOperations & OpenClawStateWorkerCleanupOperations
 >;
 
-/** Host-only admission options; never serialized with a worker command. */
 export type OpenClawStateWorkerOperationOptions = {
   existingOnly?: boolean;
   signal?: AbortSignal;

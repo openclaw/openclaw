@@ -162,7 +162,14 @@ describe("Feishu plugin adapters", () => {
     const account = feishuPlugin.config.resolveAccount(cfg, "default");
     expect(
       await feishuPlugin.security?.collectWarnings?.({ cfg, accountId: "default", account }),
-    ).toMatchObject([{ checkId: "channels.feishu.groups.open", severity: "warn" }]);
+    ).toMatchObject([
+      {
+        checkId: "channels.feishu.groups.open",
+        severity: "warn",
+        detail:
+          'Feishu[default] groups: groupPolicy="open" permits groups outside groupAllowFrom; mention and sender policies still apply. Set groupPolicy="allowlist" and groupAllowFrom for this Feishu account to restrict groups.',
+      },
+    ]);
   });
   it("probes the selected account credentials", async () => {
     const localCfg = config({
@@ -290,10 +297,10 @@ const stickerCfg = config({
   actions: { sticker: true },
   stickerSets: {
     bot_work: {
-      file_work: ["Thumbs Up", "赞👍", "thumbs up again"],
+      file_work: ["Thumbs Up", "赞👍", "thumbs up again", "Müller wave"],
       file_wave: ["Wave.*", "你好👋"],
     },
-    bot_other: { file_other: ["赞👍"] },
+    bot_other: { file_other: ["赞👍", "Mu\u0308ller wave"] },
   },
   accounts: {
     work: { appId: "bot_work", appSecret: "secret_work" },
@@ -355,9 +362,9 @@ describe("Feishu stickers", () => {
     await expect(search({ query: "赞" }, accountId, localCfg)).rejects.toThrow("stickerSets");
   });
   it.each([
-    ["work", " thUMbs ", "file_work", "Thumbs Up"],
+    ["work", " mU\u0308LLER ", "file_work", "Müller wave"],
     ["renamed", "赞", "file_work", "赞👍"],
-    ["other", "赞", "file_other", "赞👍"],
+    ["other", "MÜLLER", "file_other", "Mu\u0308ller wave"],
   ])("searches the catalog owned by %s for %s", async (accountId, query, fileId, keyword) => {
     expect(details(await search({ query }, accountId))).toEqual({
       stickers: [{ fileId, keyword }],
@@ -602,7 +609,6 @@ describe("Feishu cards and delivery", () => {
           },
         });
         expect(sent.mediaAccess).toBe(mediaAccess);
-        expect(sent.mediaAccess).not.toBe(forgedMediaAccess);
       } else {
         expect(sent).toMatchObject({ to: "chat:oc_group_1", text: sixTables });
       }
@@ -829,6 +835,42 @@ const sendAttachment = (
   );
 
 describe("Feishu attachment intent", () => {
+  const thread = { to: "chat:oc_group_1", messageId: "om_parent", caption: "Fallback caption" };
+  it.each([
+    { params: {}, expected: thread.caption },
+    { params: { message: "   " }, expected: thread.caption },
+    { params: { message: "Primary reply" }, expected: "Primary reply" },
+    { params: { text: "Explicit text", message: "Primary reply" }, expected: "Explicit text" },
+  ])("selects thread attachment text for %j", async ({ params, expected }) => {
+    feishuOutboundSendMediaMock.mockResolvedValueOnce({ channel: "feishu", ...receipt });
+    await run("thread-reply", { ...thread, media: "/tmp/media.png", ...params });
+    expect(args(feishuOutboundSendMediaMock)).toMatchObject({
+      text: expected,
+      mediaUrl: "/tmp/media.png",
+      threadId: "om_parent",
+    });
+  });
+
+  it("rejects a thread caption without media", async () => {
+    await expect(run("thread-reply", thread)).rejects.toThrow(
+      "Feishu thread-reply requires text/message, media, or card.",
+    );
+  });
+
+  it("does not fall back to raw caption on send when message is empty", async () => {
+    feishuOutboundSendMediaMock.mockResolvedValueOnce({ channel: "feishu", ...receipt });
+    await run("send", {
+      to: "chat:oc_group_1",
+      media: "/tmp/media.png",
+      message: "",
+      caption: '[tool:read] {"path":"sample.txt"}',
+    });
+    expect(args(feishuOutboundSendMediaMock)).toMatchObject({
+      text: "",
+      mediaUrl: "/tmp/media.png",
+    });
+  });
+
   it.each([
     { action: "thread-reply", params: { media: "/tmp/media.png" } },
     { action: "send", params: { media_urls: "/tmp/media.png" } },
@@ -909,7 +951,6 @@ describe("Feishu attachment intent", () => {
         : { threadId: "om_parent" }),
     });
     expect(args(sender).mediaAccess).toBe(mediaAccess);
-    expect(args(sender).mediaAccess).not.toBe(forgedMediaAccess);
     expect(details(result).messageId).toBe("om_sent");
   });
 });
@@ -1292,42 +1333,45 @@ describe("Feishu reactions", () => {
     });
   });
 });
-
 describe("Feishu topic routing", () => {
-  it.each(["implicit", "explicit"] as const)(
-    "preserves prepared %s reply semantics",
-    async (source) => {
-      textDelivery();
-      await run(
-        "send",
-        { to: "chat:oc_group_1", text: "reply", replyTo: "om_inbound" },
-        {
-          ...topicContext,
-          sessionKey: "feishu:group:oc_group_1:topic:om_inbound:sender:ou_user",
-          reply:
-            source === "explicit"
-              ? { source, replyToId: "om_inbound" }
-              : { source, replyToId: "om_inbound", mode: "all" },
-        },
-      );
-      expect(feishuOutboundSendTextMock).toHaveBeenCalledExactlyOnceWith({
-        ...actionContext,
-        to: "chat:oc_group_1",
-        text: "reply",
-        mediaLocalRoots: undefined,
-        ...(source === "implicit" ? { threadId: "om_inbound" } : { replyToId: "om_inbound" }),
-      });
-    },
-  );
+  it.each(["implicit", "explicit"] as const)("routes %s replies", async (source) => {
+    const id = "855a9b56-ced7-4627-b9ca-454c30a91f9d";
+    const threading = feishuPlugin.threading!;
+    const context = { To: "oc_group_1", CurrentMessageId: id, MessageThreadId: "om_inbound" };
+    const toolContext = threading.buildToolContext!({ cfg, context });
+    expect(toolContext).toHaveProperty("currentMessageId", undefined);
+    expect(
+      threading.resolveReplyTransport!({ cfg, replyToId: id, threadId: "om_inbound" }),
+    ).toEqual({ replyToId: null, threadId: "om_inbound" });
+    textDelivery();
+    await run(
+      "send",
+      { to: "chat:oc_group_1", text: "reply", replyTo: "om_inbound" },
+      {
+        ...topicContext,
+        toolContext,
+        sessionKey: "feishu:group:oc_group_1:topic:om_inbound:sender:ou_user",
+        reply:
+          source === "explicit"
+            ? { source, replyToId: "om_inbound" }
+            : { source, replyToId: "om_inbound", mode: "all" },
+      },
+    );
+    expect(feishuOutboundSendTextMock).toHaveBeenCalledOnce();
+    expect(args(feishuOutboundSendTextMock).to).toBe("chat:oc_group_1");
+    expect(args(feishuOutboundSendTextMock).threadId).toBe(
+      source === "implicit" ? "om_inbound" : undefined,
+    );
+    expect(args(feishuOutboundSendTextMock).replyToId).toBe(
+      source === "explicit" ? "om_inbound" : undefined,
+    );
+  });
   it.each([
     { name: "destination changes", params: { to: "chat:oc_other" }, context: topicContext },
     { name: "top-level requested", params: { topLevel: true }, context: topicContext },
     { name: "inheritance suppressed", params: { threadId: null }, context: topicContext },
     { name: "account changes", context: { ...topicContext, requesterAccountId: "other" } },
-    {
-      name: "session has no topic",
-      context: { ...topicContext, sessionKey: "feishu:group:oc_group_1" },
-    },
+    { name: "no topic", context: { ...topicContext, sessionKey: "feishu:group:oc_group_1" } },
     { name: "inbound context is absent", context: { ...topicContext, toolContext: {} } },
   ] satisfies Array<{ name: string; params?: Record<string, unknown>; context: Context }>)(
     "does not inherit a source topic when $name",
@@ -1335,13 +1379,10 @@ describe("Feishu topic routing", () => {
       textDelivery();
       const target = { to: "chat:oc_group_1", ...params };
       await run("send", { ...target, text: "hello" }, context);
-      expect(feishuOutboundSendTextMock).toHaveBeenCalledExactlyOnceWith({
-        ...actionContext,
-        to: target.to,
-        text: "hello",
-        mediaLocalRoots: undefined,
-        replyToId: undefined,
-      });
+      expect(feishuOutboundSendTextMock).toHaveBeenCalledOnce();
+      expect(args(feishuOutboundSendTextMock).to).toBe(target.to);
+      expect(args(feishuOutboundSendTextMock).replyToId).toBeUndefined();
+      expect(args(feishuOutboundSendTextMock).threadId).toBeUndefined();
     },
   );
   it("requires a thread-reply anchor", async () => {
@@ -1353,5 +1394,3 @@ describe("Feishu topic routing", () => {
     await expect(run("search", {})).rejects.toThrow('Unsupported Feishu action: "search"');
   });
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

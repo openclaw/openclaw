@@ -1,6 +1,5 @@
 import path from "node:path";
 import { expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { waitForSessionTranscriptProjection } from "../../config/sessions/session-transcript-reconcile.js";
@@ -11,6 +10,7 @@ import {
   createCodeModeSessionStoreAccess,
   disposeCodeModeSessionStore,
 } from "../code-mode-session-store.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import type { ToolSearchCatalogRef } from "../tool-search-types.js";
 import { sessionScope } from "./session-manager-fixtures.test-support.js";
 import { SessionManager } from "./session-manager.js";
@@ -53,6 +53,10 @@ it.each(["durable", "incognito"])(
         owner.current = undefined;
         disposeCodeModeSessionStore(owner);
       };
+      const expectValue = (binding: ReturnType<typeof bind>, key: string, value: unknown) =>
+        expect(binding.cell().load(key)).resolves.toMatchObject({ value });
+      const expectMissing = (binding: ReturnType<typeof bind>, key: string) =>
+        expect(binding.cell().load(key)).resolves.toEqual({ networkContent: false });
       let restoreRead = () => {};
       try {
         const manager = await SessionManager.openAsync(scope, dir);
@@ -73,45 +77,35 @@ it.each(["durable", "incognito"])(
         const reopen = vi.spyOn(SessionManager, "openAsync");
         restoreRead = () => reopen.mockRestore();
         const resumed = bind(selected);
-        const entered = createDeferred();
-        const release = createDeferred();
+        const gate = createEnteredGate();
         let waitForAdmission = true;
         bindCodeModeSessionStore(resumed.owner, selected, async (operation) => {
           if (waitForAdmission) {
             waitForAdmission = false;
-            entered.resolve();
-            await release.promise;
+            await gate.hold();
           }
           return operation();
         });
         const read = resumed.cell().load("old");
         try {
-          await awaitGateBeforeSettlement(
-            entered.promise,
-            read,
-            "read missed transcript admission",
-          );
+          await gate.waitForEntry(read, "read missed transcript admission");
           await selected.appendMessageAsync(makeUserMessage("Already queued turn", 10));
         } finally {
-          release.resolve();
+          gate.release();
         }
         await expect(read).resolves.toEqual({ value: { retained: true }, networkContent: true });
         const next = resumed.cell();
         await next.save("current", "visible", false);
         await next.commit();
-        await expect(resumed.cell().load("current")).resolves.toMatchObject({ value: "visible" });
-        await expect(resumed.cell().load("old")).resolves.toMatchObject({
-          value: { retained: true },
-        });
+        await expectValue(resumed, "current", "visible");
+        await expectValue(resumed, "old", { retained: true });
         expect(reopen).not.toHaveBeenCalled();
         close(resumed.owner);
 
         await selected.branchAsync(old);
         const branched = bind(selected);
-        await expect(branched.cell().load("old")).resolves.toMatchObject({
-          value: { retained: true },
-        });
-        await expect(branched.cell().load("current")).resolves.toEqual({ networkContent: false });
+        await expectValue(branched, "old", { retained: true });
+        await expectMissing(branched, "current");
         const branchCell = branched.cell();
         await branchCell.save("branch", "selected", false);
         await branchCell.commit();
@@ -124,11 +118,9 @@ it.each(["durable", "incognito"])(
         const compacted = bind(
           await SessionManager.openAsync(scope, dir, { maxEvents: 2, maxBytes: 4096 }),
         );
-        await expect(compacted.cell().load("old")).resolves.toMatchObject({
-          value: { retained: true },
-        });
-        await expect(compacted.cell().load("branch")).resolves.toMatchObject({ value: "selected" });
-        await expect(compacted.cell().load("current")).resolves.toEqual({ networkContent: false });
+        await expectValue(compacted, "old", { retained: true });
+        await expectValue(compacted, "branch", "selected");
+        await expectMissing(compacted, "current");
         close(compacted.owner);
 
         const retired = bind(selected);

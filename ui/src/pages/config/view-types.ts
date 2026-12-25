@@ -1,11 +1,11 @@
 import type { JSX } from "@solidjs/web";
 import type { WebPushSnapshot } from "../../app/web-push.ts";
+import type { ConfigFormProps } from "../../components/config-form.shared.ts";
 import type { createConfigPage } from "./config-page-state.ts";
 import type { SettingsMediaDeviceState } from "./view-state.ts";
 import type { TabIconViewProps } from "./view-tab-icon.tsx";
 
 type ConfigPageProps = ReturnType<ReturnType<typeof createConfigPage>["configProps"]>;
-// Async presenters retain their owners' admitted completions.
 type ConfigData = {
   [Key in keyof ConfigPageProps]: Key extends
     | "onSave"
@@ -33,7 +33,8 @@ type ConfigViewOptions = Partial<
     ConfigData,
     | "schemaRead"
     | "onRetrySchema"
-    | "appearanceDisplayReady"
+    | "configReadAccess"
+    | "appearanceDataRequested"
     | "onAppearanceDataNeeded"
     | "mutationAllowed"
     | "openFileAllowed"
@@ -73,6 +74,8 @@ type ConfigViewOptions = Partial<
     | "nativeNotifications"
     | "onNativeNotificationsRequestPermission"
     | "onNativeNotificationsSendTest"
+    | "notificationAgents"
+    | "onNotificationAgentsLoad"
     | "onWebPushSubscribe"
     | "onWebPushUnsubscribe"
     | "onWebPushTest"
@@ -83,6 +86,7 @@ type ConfigViewOptions = Partial<
     | "openLinksInControlUiBrowser"
   >
 > & {
+  secretFields: ConfigPageProps["secretFields"] | undefined;
   textScale: number;
   hiddenSessionCatalogIds: ReadonlySet<string>;
   hiddenSessionCatalogLabels: {
@@ -100,11 +104,13 @@ type ConfigViewOptions = Partial<
   webPush?: WebPushSnapshot;
   includeSections?: readonly string[];
   excludeSections?: readonly string[];
-  /** Embedded schema editors can provide their own section chrome. */
   embeddedEditor?: boolean;
+  sectionTitle?: string;
+  progressive?: boolean;
   sectionPrelude?: JSX.Element;
   renderSection?: (editor: JSX.Element) => JSX.Element;
-  settingsLayout?: "tabs" | "accordion";
+  settingsLayout?: "tabs" | "accordion" | "stack";
+  curatedSections?: ConfigFormProps["curatedSections"];
 };
 
 export type ConfigProps = Omit<ConfigData, keyof ConfigViewOptions | keyof TabIconViewProps> &

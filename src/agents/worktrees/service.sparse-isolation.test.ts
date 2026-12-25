@@ -13,7 +13,6 @@ const read = (target: string, file: string) => fs.readFile(path.join(target, fil
 const readFiles = (files: string[]) => Promise.all(files.map((file) => fs.readFile(file)));
 
 async function gitMetadata(target: string) {
-  // Resolve fresh metadata in one process: sparse setup changes Git path routing.
   const [commit, commonDir, indexPath, headPath] = (
     await git(
       target,
@@ -42,8 +41,6 @@ it("preserves isolated source and guarded fallback across sparse checkout change
   const backend = createCopyWorktreeBackend();
   vi.mocked(detectWorktreeFilesystemBackend).mockReset().mockResolvedValue(backend);
   const service = new ManagedWorktreeService({ env, getConfig: () => ({}) });
-  // Sparse isolation must not depend on Btrfs checkout timing selection.
-  vi.spyOn(performance, "now").mockReturnValue(0);
   await fs.mkdir(path.join(repo, ".openclaw/worktree-profiles"), { recursive: true });
   await fs.mkdir(path.join(repo, "selected"), { recursive: true });
   await fs.mkdir(path.join(repo, "excluded"), { recursive: true });

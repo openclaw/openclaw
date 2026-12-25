@@ -39,9 +39,26 @@ import {
   ensureAuthProfileStoreWithoutExternalProfiles,
   saveAuthProfileStore,
 } from "./store-runtime.js";
+import { withAuthProfileStoreAgentDir } from "./store.js";
 import type { AuthProfileStore, OAuthCredential } from "./types.js";
 
 const { testing: externalAuthTesting } = await import("./external-auth.test-support.js");
+
+const gatewayOwner = vi.hoisted(() => ({
+  pid: undefined as number | undefined,
+  stateDir: undefined as string | undefined,
+}));
+// mock-isolation: The owning Gateway is another process; this test process cannot hold its lock.
+vi.mock("../../infra/gateway-lock.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../infra/gateway-lock.js")>();
+  return {
+    ...actual,
+    readActiveGatewayLockIdentity: async ({ env }: { env: NodeJS.ProcessEnv }) =>
+      gatewayOwner.pid && env.OPENCLAW_STATE_DIR === gatewayOwner.stateDir
+        ? { pid: gatewayOwner.pid, port: 18789, createdAt: "" }
+        : undefined,
+  };
+});
 
 function oauth(access: string, refresh: string, overrides: Partial<OAuthCredential> = {}) {
   return createCredential({ access, refresh, ...overrides });
@@ -148,19 +165,13 @@ afterEach(async () => {
 describe("createOAuthManager", () => {
   it("serializes personal refreshes without CLI bootstrap or shared copies", async () => {
     const provider = "xai";
-    const metadata = {
-      tokenEndpoint: "https://auth.x.ai/oauth2/token",
-      deviceAuthorizationEndpoint: "https://auth.x.ai/oauth2/device/authorize",
-      issuer: "https://auth.x.ai",
-      authFlow: "device-code",
-    };
     await withOAuthAgentDirs("oauth-manager-personal-", async ({ mainAgentDir, agentDir }) => {
       const cfg = {
         models: { providers: { [provider]: { auth: "oauth", baseUrl: "", models: [] } } },
       } satisfies OpenClawConfig;
-      const credential = expired({ provider, ...metadata, accountId: "acct-personal" });
+      const credential = expired({ provider, accountId: "acct-personal" });
       const { authProfileId: profileId } = connect(credential);
-      const refreshed = rotated({ provider, accountId: "acct-personal", ...metadata });
+      const refreshed = rotated({ provider, accountId: "acct-personal" });
       const refreshCredential = vi.fn(async () => refreshed);
       const readBootstrapCredential = vi
         .spyOn(externalCliSync, "readExternalCliBootstrapCredential")
@@ -305,6 +316,30 @@ describe("createOAuthManager", () => {
   });
 
   it.each([false, true])(
+    "reuses a saved credential on forced refresh only if its access changed (changed=%s)",
+    async (changed) => {
+      await withOAuthAgentDirs("oauth-manager-reuse-", async ({ mainAgentDir }) => {
+        const profileId = "openai:default";
+        const accountId = "test-account";
+        const attempted = rotated({ accountId });
+        const saved = rotated({ accountId, access: changed ? "saved-access" : attempted.access });
+        const refreshed = rotated({ accountId, access: "fresh-access", refresh: "fresh-refresh" });
+        const refreshCredential = vi.fn(async () => refreshed);
+        const manager = createTestManager({ refreshCredential });
+        saveCredential(profileId, saved, mainAgentDir);
+        const result = await manager.resolveOAuthAccess({
+          profileId,
+          credential: attempted,
+          store: { version: 1, profiles: { [profileId]: attempted } },
+          forceRefresh: true,
+        });
+        expect(result?.apiKey).toBe(changed ? saved.access : refreshed.access);
+        expect(refreshCredential).toHaveBeenCalledTimes(changed ? 0 : 1);
+      });
+    },
+  );
+
+  it.each([false, true])(
     "refreshes adopted external OAuth and redacts failures (reject=%s)",
     async (reject) => {
       await withOAuthAgentDirs("oauth-manager-refresh-", async ({ agentDir }) => {
@@ -406,7 +441,6 @@ describe("createOAuthManager", () => {
         let readsBeforeFailure = 0;
         const manager = createTestManager({
           refreshCredential: vi.fn(async () => {
-            // Arm faults after the real owner has persisted its pending refresh fence.
             readsBeforeFailure = readStore.mock.calls.length;
             readStore.mockRejectedValueOnce(ownerReadError).mockRejectedValue(recoveryReadError);
             updateStore.mockRejectedValue(ownerCleanupError);
@@ -611,7 +645,6 @@ describe("Copilot tenant boundaries", () => {
       await withOAuthAgentDirs("oauth-manager-copilot-", async ({ agentDir }) => {
         const failure = mode !== "refresh";
         const sameTenant = mode === "recover";
-        // Post-claim recovery requires positive identity; ordinary refresh does not.
         const identity = failure ? { accountId: "shared-account-fixture" } : {};
         const local = {
           ...credential("acme.ghe.com", "child-fixture", Date.now() - 60_000),
@@ -674,4 +707,44 @@ describe("Copilot tenant boundaries", () => {
       });
     },
   );
+});
+
+describe("credentials owned by a running Gateway", () => {
+  afterEach(() => {
+    gatewayOwner.pid = undefined;
+  });
+
+  it.each([
+    ["uses a still-valid sign-in without refreshing it", 60_000, false],
+    ["refuses to refresh an expired sign-in before any write", -60_000, false],
+    ["refuses for the retained credential scope of a redirected run", -60_000, true],
+  ])("%s", async (_name, expiresInMs, redirected) => {
+    await withOAuthAgentDirs("oauth-manager-gateway-owned-", async ({ mainAgentDir }) => {
+      const profileId = "openai:oauth";
+      const credential = oauth("current-access", "current-refresh", {
+        expires: Date.now() + expiresInMs,
+      });
+      saveCredential(profileId, credential, mainAgentDir);
+      const refreshCredential = vi.fn(async () => rotated());
+      gatewayOwner.pid = process.pid + 1;
+      gatewayOwner.stateDir = process.env.OPENCLAW_STATE_DIR;
+      const manager = createTestManager({ refreshCredential });
+
+      const result = redirected
+        ? withEnvAsync({ OPENCLAW_STATE_DIR: path.join(mainAgentDir, "exec-state") }, () =>
+            withAuthProfileStoreAgentDir(mainAgentDir, gatewayOwner.stateDir!, () =>
+              resolve(manager, profileId, credential, mainAgentDir),
+            ),
+          )
+        : resolve(manager, profileId, credential, mainAgentDir);
+
+      await (expiresInMs > 0
+        ? expect(result).resolves.toMatchObject({ apiKey: "current-access" })
+        : expect(result).rejects.toThrow(
+            `The openai sign-in "openai:oauth" needs a refresh, but the Gateway (pid ${process.pid + 1}, port 18789) owns the shared credentials and only it may refresh them. No credential was changed.`,
+          ));
+      expect(refreshCredential).not.toHaveBeenCalled();
+      expect(readStored(mainAgentDir).profiles[profileId]).toEqual(credential);
+    });
+  });
 });

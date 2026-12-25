@@ -35,15 +35,13 @@ export function flushMockTimers(): Promise<void> {
 export const mockGatewayTest = it.extend<{ gatewayPage: MockGatewayPage }>({
   gatewayPage: async ({ task }, use) => {
     const dom = new JSDOM("", { url: "http://mock-control-ui/", runScripts: "outside-only" });
-    // Bun exposes a VM Window proxy that jsdom does not register as an EventTarget.
-    // The global-call receiver uses this private realm's admitted Window instead.
+    dom.window.structuredClone = structuredClone;
     dom.window.addEventListener = dom.window.addEventListener.bind(undefined);
     const responses: ResponseFrame[] = [];
     try {
       await use({
         window: dom.window as unknown as Window & typeof globalThis,
         execute: (script) => {
-          // outside-only supplies the private realm's eval; never use the host's eval.
           dom.window.eval(`${script}\n//# sourceURL=mock-gateway:${encodeURIComponent(task.name)}`);
         },
         connect: (url = "ws://mock-gateway") => {
@@ -53,7 +51,6 @@ export const mockGatewayTest = it.extend<{ gatewayPage: MockGatewayPage }>({
             const frame = JSON.parse(String(event.data)) as GatewayFrame;
             frames.push(frame);
             if (frame.type === "res") {
-              // Record arrivals across sockets here; concatenating socket logs loses ordering.
               responses.push(frame);
             }
           });
@@ -77,8 +74,6 @@ export const mockGatewayTest = it.extend<{ gatewayPage: MockGatewayPage }>({
         close: () => dom.window.close(),
       });
     } finally {
-      // The serialized script owns page globals, listeners and queued work.
-      // Close its realm even on assertion failure; never install it in Vitest's shared window.
       dom.window.close();
     }
   },

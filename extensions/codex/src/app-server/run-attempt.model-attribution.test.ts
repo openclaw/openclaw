@@ -30,8 +30,11 @@ import type { CodexPluginConfig } from "./config.js";
 import { resolveCodexSupervisionAppServerRuntimeOptions } from "./config.js";
 import { buildCodexAppServerConnectionFingerprint } from "./plugin-app-cache-key.js";
 import {
+  createParams,
+  createStartedThreadHarness,
   createTestParams,
   getMockRuntimeIdentity,
+  runCodexAppServerAttempt,
   setupRunAttemptTestHooks,
   tempDir,
   threadStartResult,
@@ -46,7 +49,7 @@ import {
 } from "./session-binding.js";
 import { createCodexRuntimeTestBindingStateStore } from "./session-binding.sqlite.test-helpers.js";
 import { attachSqliteSessionTarget } from "./sqlite-session.test-helpers.js";
-import { createRequestClientHarness } from "./test-support.js";
+import { createRequestClientHarness, isCodexTurnContextHandoff } from "./test-support.js";
 import { codexDynamicToolsFingerprint } from "./thread-fingerprints.js";
 
 setupRunAttemptTestHooks();
@@ -66,10 +69,8 @@ const modelEvent = (model: string) => ({
 });
 
 it("attributes completed models and refreshes their selection on warm reuse", async () => {
-  // Protocol events own completion; host load must not spend the attempt watchdog.
   vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
   const params = createTestParams();
-  // Supervision replaces the helper model; this fixture supplies no host tools.
   params.hostCapabilities = Object.freeze({
     ...params.hostCapabilities,
     createToolSurfaceAsync: async () => [],
@@ -143,10 +144,10 @@ it("attributes completed models and refreshes their selection on warm reuse", as
       ),
     },
   });
-  let nativeModel = "ready-native-model";
+  let nativeModel = "gpt-5.5";
   const readyThread = {
     ...threadStartResult("native-thread", { cwd: params.workspaceDir }),
-    model: "ready-native-model",
+    model: "gpt-5.5",
     modelProvider: "openai",
   };
   let turnStarted = createDeferred<void>();
@@ -166,7 +167,7 @@ it("attributes completed models and refreshes their selection on warm reuse", as
         method: "thread/status/changed",
         params: { threadId: "native-thread", status: { type: "notLoaded" } },
       });
-      return readyThread;
+      return { ...readyThread, model: nativeModel };
     },
     "turn/start": () => {
       turnStarted.resolve();
@@ -227,7 +228,7 @@ it("attributes completed models and refreshes their selection on warm reuse", as
   };
   const modelEvents = () =>
     events.filter((event) => event.stream === "lifecycle" && event.data.phase === "model");
-  const readyModelEvent = modelEvent("ready-native-model");
+  const readyModelEvent = modelEvent("gpt-5.5");
   const reroutedModelEvent = modelEvent("rerouted-model");
   const runAttempt = registered.runAttempt.bind(registered);
   const run = runInHarnessToolAuthorityForTest(params, "codex", runAttempt);
@@ -246,7 +247,7 @@ it("attributes completed models and refreshes their selection on warm reuse", as
     ]) {
       transport.send({
         method: "model/rerouted",
-        params: { threadId, turnId, fromModel: "ready-native-model", toModel, reason: "other" },
+        params: { threadId, turnId, fromModel: "gpt-5.5", toModel, reason: "other" },
       });
     }
     await beforeResult(modelPublished.promise, run, "rerouted model attribution");
@@ -254,7 +255,7 @@ it("attributes completed models and refreshes their selection on warm reuse", as
     expect(events.filter((event) => event.stream === "fallback")).toEqual([
       {
         stream: "fallback",
-        data: { fromModel: "ready-native-model", toModel: "rerouted-model", reason: "other" },
+        data: { fromModel: "gpt-5.5", toModel: "rerouted-model", reason: "other" },
       },
     ]);
     sendTurn("completed", [{ type: "agentMessage", id: "answer", text: "Native answer." }]);
@@ -262,13 +263,30 @@ it("attributes completed models and refreshes their selection on warm reuse", as
     expect(result).toEqual(
       expect.objectContaining({
         terminal: { kind: "ok" },
-        runtimeModelSelection: { provider: "openai", model: "ready-native-model" },
+        runtimeModelSelection: { provider: "openai", model: "gpt-5.5" },
+        systemPromptReport: expect.objectContaining({
+          provider: "openai",
+          model: "gpt-5.5",
+          modelProfile: expect.objectContaining({
+            status: "resolved",
+            profileId: "openclaw/openai-gpt-5",
+            selectionSource: "class",
+          }),
+        }),
         assistantTexts: ["Native answer."],
+        currentAttemptAssistant: expect.objectContaining({
+          provider: "openai",
+          model: "gpt-5.5",
+          responseModel: "rerouted-model",
+        }),
       }),
     );
     expect(
       events.filter((event) => event.stream === "lifecycle").map((event) => event.data.phase),
     ).toEqual(["start", "model", "model", "end"]);
+    expect(requests.find(({ method }) => method === "thread/resume")?.params).toMatchObject({
+      baseInstructions: expect.stringContaining("<execution_policy>"),
+    });
     for (const method of ["thread/resume", "turn/start"]) {
       const matching = requests.filter((request) => request.method === method);
       expect(matching).toHaveLength(1);
@@ -292,6 +310,15 @@ it("attributes completed models and refreshes their selection on warm reuse", as
         terminal: { kind: "ok" },
         assistantTexts: ["Second native answer."],
         runtimeModelSelection: { provider: "openai", model: nativeModel },
+        systemPromptReport: expect.objectContaining({
+          provider: "openai",
+          model: nativeModel,
+          modelProfile: expect.objectContaining({
+            status: "resolved",
+            profileId: "openclaw/base",
+            selectionSource: "baseline",
+          }),
+        }),
         currentAttemptAssistant: expect.objectContaining({
           provider: "openai",
           model: nativeModel,
@@ -301,13 +328,50 @@ it("attributes completed models and refreshes their selection on warm reuse", as
     expect(bindingStore.read(sessionBindingIdentity(params))).toMatchObject({
       model: nativeModel,
     });
-    expect(requests.filter(({ method }) => method === "thread/resume")).toHaveLength(1);
-    expect(requests.filter(({ method }) => method === "thread/unsubscribe")).toHaveLength(0);
-    expect(requests.filter(({ method }) => method === "thread/inject_items")).toHaveLength(1);
+    const resumes = requests.filter(({ method }) => method === "thread/resume");
+    expect(resumes).toHaveLength(2);
+    expect(resumes[1]!.params).toMatchObject({
+      baseInstructions: expect.not.stringContaining("<execution_policy>"),
+    });
+    expect(
+      requests.filter(
+        ({ method, params: requestParams }) =>
+          method === "thread/inject_items" && !isCodexTurnContextHandoff(requestParams),
+      ),
+    ).toHaveLength(1);
+    const secondProfile = structuredClone(second.systemPromptReport?.modelProfile);
+    for (const interrupted of [false, true]) {
+      modelPublished = createDeferred<void>();
+      next = runInHarnessToolAuthorityForTest(
+        { ...params, runId: interrupted ? "native-warm-interrupted" : "native-warm-completed" },
+        "codex",
+        runAttempt,
+      );
+      await beforeResult(modelPublished.promise, next, "warm turn admission");
+      expect(requests.filter(({ method }) => method === "thread/resume")).toHaveLength(2);
+      expect(requests.some(({ method }) => method === "thread/start")).toBe(false);
+      if (interrupted) {
+        abort.abort("interrupted after native admission");
+      } else {
+        sendTurn("completed", [{ type: "agentMessage", id: "warm-answer", text: "Warm answer." }]);
+      }
+      const warm = await next;
+      expect(warm).toMatchObject({ terminal: { kind: interrupted ? "aborted" : "ok" } });
+      expect(warm.runtimeModelSelection).toEqual({ provider: "openai", model: nativeModel });
+      expect(warm.systemPromptReport).toMatchObject({
+        provider: "openai",
+        model: nativeModel,
+        modelProfile: secondProfile,
+      });
+      expect(second.systemPromptReport?.modelProfile).toEqual(secondProfile);
+    }
+    expect(requests.filter(({ method }) => method === "turn/start")).toHaveLength(4);
+    expect(requests.filter(({ method }) => method === "turn/interrupt")).toEqual([
+      { method: "turn/interrupt", params: { threadId: "native-thread", turnId: "turn-1" } },
+    ]);
   } finally {
     abort.abort("test cleanup");
     try {
-      // Restoring clocks first discards the pending relay-replacement listener-close timer.
       await vi.runOnlyPendingTimersAsync();
     } finally {
       vi.useRealTimers();
@@ -317,3 +381,69 @@ it("attributes completed models and refreshes their selection on warm reuse", as
     }
   }
 });
+
+it.each([false, true])(
+  "reports fresh native admission only after its response (interrupted before admission: %s)",
+  async (interrupted) => {
+    const params = createParams(path.join(tempDir, "session.jsonl"), tempDir, {
+      provider: "openai",
+    });
+    const abort = new AbortController();
+    params.abortSignal = abort.signal;
+    const onAgentEvent = vi.fn();
+    params.onAgentEvent = onAgentEvent;
+    const startRequested = createDeferred<void>();
+    const admission = createDeferred<ReturnType<typeof threadStartResult>>();
+    const harness = createStartedThreadHarness(
+      async (method) => {
+        if (method === "thread/start") {
+          startRequested.resolve();
+          return await admission.promise;
+        }
+        return undefined;
+      },
+      { persistedThreads: [] },
+    );
+    const run = runCodexAppServerAttempt(params);
+    const settled = Promise.allSettled([run]);
+    try {
+      await beforeResult(startRequested.promise, run, "thread/start");
+      if (interrupted) {
+        abort.abort("interrupted before native admission");
+        const [outcome] = await settled;
+        expect(outcome).toMatchObject({
+          status: "rejected",
+          reason: { code: "CODEX_APP_SERVER_STARTUP_CANCELLED", reason: "aborted" },
+        });
+        expect(outcome).not.toHaveProperty("value");
+        expect(harness.requests.some(({ method }) => method === "turn/start")).toBe(false);
+        expect(
+          onAgentEvent.mock.calls.some(
+            ([event]) => event.stream === "lifecycle" && event.data.phase === "model",
+          ),
+        ).toBe(false);
+      } else {
+        admission.resolve(threadStartResult());
+        await run.waitForTurnAccepted();
+        await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+        const result = await run;
+        expect(result.terminal).toEqual({ kind: "ok" });
+        expect(result.systemPromptReport).toMatchObject({
+          provider: "openai",
+          model: "gpt-5.4-codex",
+          modelProfile: {
+            status: "resolved",
+            profileId: "openclaw/openai-gpt-5",
+            selectionSource: "class",
+          },
+        });
+        expect(harness.requests.filter(({ method }) => method === "thread/start")).toHaveLength(1);
+        expect(harness.requests.some(({ method }) => method === "thread/resume")).toBe(false);
+      }
+    } finally {
+      abort.abort("test cleanup");
+      harness.close();
+      await settled;
+    }
+  },
+);

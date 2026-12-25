@@ -1,5 +1,6 @@
 /* @vitest-environment jsdom */
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { SessionCatalog } from "../../../packages/gateway-protocol/src/index.ts";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { ApplicationGatewaySnapshot } from "../app/context.ts";
 import {
@@ -14,19 +15,32 @@ import {
 } from "../test-helpers/gateway-client.ts";
 import "../test-helpers/app-sidebar-suite.ts";
 import { settleLitElement } from "../test-helpers/lit-settle.ts";
+import {
+  refreshSessionCatalogsLive,
+  SessionCatalogLiveState,
+} from "./app-sidebar-session-catalog-live.ts";
 import "./app-sidebar.tsx";
 import { loadMoreSessionCatalog } from "./session-data-catalog.ts";
+import type { SessionCatalogDataOwner } from "./session-data-catalog.ts";
 
 beforeEach(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] }));
 afterEach(() => vi.useRealTimers());
 
-function fresh(ids: string[], nextCursor?: string) {
-  const page = catalogPage(
+function catalogFixture(ids: string[], nextCursor?: string) {
+  return catalogPage(
     ids.map((threadId) => ({ threadId, name: threadId })),
     nextCursor,
   );
-  page.catalogs[0]!.requiresFreshList = true;
-  return page;
+}
+
+function fresh(ids: string[], nextCursor?: string) {
+  const result = catalogFixture(ids, nextCursor);
+  result.catalogs[0]!.requiresFreshList = true;
+  return result;
+}
+
+function expectRows(owner: SessionCatalogDataOwner, ids: string[]) {
+  expect(owner.sessionCatalogs[0]?.hosts[0]?.sessions.map((row) => row.threadId)).toEqual(ids);
 }
 
 function freshHosts(
@@ -89,9 +103,7 @@ it("withdraws fresh rows and rejects a superseded refresh and its progressive pu
     progressId: oldProgress,
     catalog: fresh(["revoked"]).catalogs[0],
   });
-  expect(owner.sessionCatalogs[0]?.hosts[0]?.sessions.map((row) => row.threadId)).toEqual([
-    "current",
-  ]);
+  expectRows(owner, ["current"]);
 });
 
 it("reauthorizes the expanded window before Load More and withdraws it on failure", async () => {
@@ -113,10 +125,7 @@ it("reauthorizes the expanded window before Load More and withdraws it on failur
   expect(owner.sessionCatalogs[0]?.hosts[0]?.sessions).toEqual([]);
   deep.resolve(fresh(["new-deep"]));
   await more;
-  expect(owner.sessionCatalogs[0]?.hosts[0]?.sessions.map((row) => row.threadId)).toEqual([
-    "new-head",
-    "new-deep",
-  ]);
+  expectRows(owner, ["new-head", "new-deep"]);
   await owner.refreshSessionCatalogs();
   expect(owner.sessionCatalogs[0]?.hosts[0]).toMatchObject({
     sessions: [],
@@ -131,10 +140,7 @@ it("reauthorizes the expanded window before Load More and withdraws it on failur
   expect(retry?.textContent?.trim()).toBe("Retry");
   retry!.click();
   await vi.advanceTimersByTimeAsync(0);
-  expect(owner.sessionCatalogs[0]?.hosts[0]?.sessions.map((row) => row.threadId)).toEqual([
-    "retry-head",
-    "retry-deep",
-  ]);
+  expectRows(owner, ["retry-head", "retry-deep"]);
   expect(request).toHaveBeenCalledTimes(6);
   expect(owner.sessionCatalogs[0]?.hosts[0]?.nextCursor).toBe("still-more");
 });
@@ -158,10 +164,62 @@ it("replays an expanded window when a fresh host arrives after the aggregate res
     catalog: fresh(["new-head"], "next").catalogs[0],
   });
   await vi.advanceTimersByTimeAsync(0);
-  expect(owner.sessionCatalogs[0]?.hosts[0]?.sessions.map((row) => row.threadId)).toEqual([
-    "new-head",
-    "new-deep",
-  ]);
+  expectRows(owner, ["new-head", "new-deep"]);
+});
+
+it("matches the first observed fresh host with linear ID reads even without expanded pages", async () => {
+  const entries = Array.from({ length: 32 }, (_, index) => ({
+    id: `host-${index}`,
+    rows: [`row-${index}`],
+  }));
+  const observed = freshHosts(
+    ...entries,
+    { id: "host-0", rows: ["second"] },
+    { id: "withdrawn", rows: [] },
+    { id: "withdrawn", rows: ["stale"] },
+  ).catalogs;
+  const hosts = observed[0]!.hosts;
+  let reads = 0;
+  for (const host of hosts) {
+    const id = host.hostId;
+    Object.defineProperty(host, "hostId", {
+      get() {
+        reads += 1;
+        return id;
+      },
+    });
+  }
+  const root = freshHosts(...entries.toReversed());
+  const request = createGatewayRequestMock().mockResolvedValueOnce(root);
+  const client = createTestGatewayClient(request);
+  let result: SessionCatalog[] = [];
+  await refreshSessionCatalogsLive({
+    live: new SessionCatalogLiveState(),
+    client,
+    agentId: "main",
+    generation: 1,
+    currentGeneration: () => 1,
+    currentClient: () => client,
+    catalogs: () => observed,
+    pageDepths: new Map(),
+    connected: () => false,
+    withdrawPrevious: vi.fn(),
+    applyFinal: (catalogs) => {
+      result = catalogs;
+    },
+    continueRefresh: async () => {},
+    applyError: (error) => {
+      throw error;
+    },
+    refresh: async () => {},
+  });
+  // Allow the merge, page replay and reconciliation passes, but not a scan per host.
+  expect(reads).toBeLessThanOrEqual(8 * hosts.length);
+  expect(request).toHaveBeenCalledTimes(1);
+  const finalHosts = result[0]!.hosts;
+  expect(finalHosts.map((host) => host.hostId)).toEqual(entries.toReversed().map(({ id }) => id));
+  expect(finalHosts[0]).toBe(root.catalogs[0]!.hosts[0]);
+  expect(finalHosts.at(-1)).toBe(hosts[entries.length]);
 });
 
 it("keeps a progressive host published while a sibling expanded page is still pending", async () => {
@@ -204,25 +262,53 @@ it("keeps a progressive host published while a sibling expanded page is still pe
   ]);
 });
 
-it("rejects an ordinary hidden-page reply after a new root reuses its cursor", async () => {
-  const page = createDeferred<ReturnType<typeof catalogPage>>();
+it("reads discovery IDs once and requests selected cursors in catalog order", async () => {
+  const page = freshHosts(
+    { id: "a", rows: ["first"], cursor: "a-next" },
+    { id: "b", rows: [], cursor: "b-next" },
+    { id: "c", rows: [], cursor: "c-next" },
+    { id: "d", rows: [] },
+  );
+  delete page.catalogs[0]!.requiresFreshList;
   const request = createGatewayRequestMock()
-    .mockResolvedValueOnce(catalogPage([{ threadId: "first", name: "First" }]))
-    .mockResolvedValueOnce(catalogPage([], "same-cursor"))
-    .mockReturnValueOnce(page.promise)
-    .mockResolvedValueOnce(
-      catalogPage([{ threadId: "replacement", name: "Replacement" }], "same-cursor"),
-    );
+    .mockResolvedValueOnce(page)
+    .mockResolvedValueOnce({ catalogs: [] });
+  const { owner } = await mountTab(request);
+  await loadMoreSessionCatalog(owner, "codex", [], true);
+  expect(request).toHaveBeenCalledTimes(1);
+
+  let reads = 0;
+  const selected = new Proxy(["c", "c", "B", "d", "a"], {
+    get(target, key, receiver) {
+      if (typeof key === "string" && /^\d+$/.test(key)) {
+        reads += 1;
+      }
+      return Reflect.get(target, key, receiver);
+    },
+  });
+  await loadMoreSessionCatalog(owner, "codex", selected, true);
+  expect(reads).toBeLessThanOrEqual(selected.length);
+  expect(request.mock.calls[1]?.[1]).toMatchObject({
+    hostIds: ["a", "c"],
+    cursors: { a: "a-next", c: "c-next" },
+  });
+});
+
+it("rejects an ordinary hidden-page reply after a new root reuses its cursor", async () => {
+  const pendingPage = createDeferred<ReturnType<typeof catalogPage>>();
+  const request = createGatewayRequestMock()
+    .mockResolvedValueOnce(catalogFixture(["first"]))
+    .mockResolvedValueOnce(catalogFixture([], "same-cursor"))
+    .mockReturnValueOnce(pendingPage.promise)
+    .mockResolvedValueOnce(catalogFixture(["replacement"], "same-cursor"));
   const { owner } = await mountTab(request);
   const previous = owner.refreshSessionCatalogs();
   await vi.advanceTimersByTimeAsync(0);
   expect(request).toHaveBeenCalledTimes(3);
   await owner.refreshSessionCatalogs();
-  page.resolve(catalogPage([{ threadId: "obsolete-page", name: "Obsolete" }]));
+  pendingPage.resolve(catalogFixture(["obsolete-page"]));
   await previous;
-  expect(owner.sessionCatalogs[0]?.hosts[0]?.sessions.map((row) => row.threadId)).toEqual([
-    "replacement",
-  ]);
+  expectRows(owner, ["replacement"]);
   expect(owner.sessionCatalogs[0]?.hosts[0]?.nextCursor).toBe("same-cursor");
   expect(owner.loadingMoreSessionCatalogIds.size).toBe(0);
 });

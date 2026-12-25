@@ -2,6 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from "vit
 import { PAIRING_SETUP_BOOTSTRAP_PROFILE } from "../shared/device-bootstrap-profile.js";
 import { createSuiteTempRootTracker } from "../test-helpers/temp-dir.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
+import { overbroadBootstrapProfile } from "./device-bootstrap-profile.test-support.js";
 import { issueDeviceBootstrapToken, verifyDeviceBootstrapToken } from "./device-bootstrap.js";
 import { approveBootstrapDevicePairing, approveDevicePairing } from "./device-pairing-approval.js";
 import {
@@ -36,24 +37,18 @@ import {
 } from "./device-pairing.js";
 import { loadApnsRegistration, registerApnsRegistration } from "./push-apns.js";
 
-function requestPairing(
-  request: Partial<Parameters<typeof requestDevicePairing>[0]>,
-  stateDir = baseDir,
-) {
-  return requestPairingInStateDir(request, stateDir);
+function requestPairing(request: Partial<Parameters<typeof requestDevicePairing>[0]>) {
+  return requestPairingInStateDir(request, baseDir);
 }
 
 function requestBootstrap(patch: Partial<Parameters<typeof requestDevicePairing>[0]> = {}) {
-  return requestPairing(
-    { role: "node", roles: ["node"], scopes: [], silent: true, ...patch },
-    baseDir,
-  );
+  return requestPairing({ role: "node", roles: ["node"], scopes: [], silent: true, ...patch });
 }
 
 type RotateDeviceTokenResult = Awaited<ReturnType<typeof rotateDeviceToken>>;
 
 function requestOperator(scopes: string[]) {
-  return requestPairing({ role: "operator", scopes }, baseDir);
+  return requestPairing({ role: "operator", scopes });
 }
 
 const nodeIdentity = { deviceId: "node-1", publicKey: "public-key-node-1", role: "node" };
@@ -68,7 +63,7 @@ async function pairDevice(
   scopes: string[],
   identity: Partial<Parameters<typeof requestDevicePairing>[0]> = {},
 ) {
-  const { request } = await requestPairing({ role: "operator", scopes, ...identity }, baseDir);
+  const { request } = await requestPairing({ role: "operator", scopes, ...identity });
   await approveRequest(request, scopes);
 }
 
@@ -142,8 +137,6 @@ async function setOperatorScopes(baseDir: string, scopes: string[]) {
   });
 }
 
-// Tampers with a persisted pending request through the store layer; the domain
-// module has no API for rewriting pending timestamps.
 function mutatePendingRequest(
   baseDir: string,
   requestId: string,
@@ -176,14 +169,12 @@ describe("device pairing tokens", () => {
   });
 
   test("re-requests keep one pending request alive past the pending TTL without churning requestIds", async () => {
-    // Keepalive extends the TTL without changing approval ordering or request identity.
     const request = () => requestOperator(["operator.read"]);
     const first = await request();
     expect(first.created).toBe(true);
     const refreshed = await request();
     expect(refreshed.created).toBe(false);
 
-    // Simulate hours of aging since creation while retries kept the keepalive fresh.
     const createdTs = Date.now() - 60 * 60 * 1000;
     mutatePendingRequest(baseDir, first.request.requestId, (pending) => {
       expect(pending.refreshedAtMs).toBeGreaterThanOrEqual(pending.ts);
@@ -194,7 +185,6 @@ describe("device pairing tokens", () => {
     expect(third.created).toBe(false);
     expect(third.request.requestId).toBe(first.request.requestId);
     expect(third.request.ts).toBe(createdTs);
-    // The keepalive is store-internal; it must not leak into protocol payloads.
     expect("refreshedAtMs" in third.request).toBe(false);
 
     mutatePendingRequest(baseDir, first.request.requestId, (pending) => {
@@ -582,6 +572,24 @@ describe("device pairing tokens", () => {
     await expect(verify(rotated.token, "new-generation")).resolves.toEqual({ ok: true, issuer });
   });
 
+  test("replaces an outdated personal token that did not come from a trusted proxy", async () => {
+    await pairDevice(["operator.read"], browserIdentity);
+    const signIn = (generation: string) =>
+      ensureDeviceToken({
+        deviceId: "browser-device-1",
+        role: "operator",
+        scopes: ["operator.read"],
+        person: {
+          profileId: "person-1",
+          deviceScopes: ["operator.read"],
+          authPolicy: { generation, grantGeneration: "", authMethod: "tailscale" },
+        },
+      });
+    const issued = requireValue(await signIn("old"), "personal token");
+    const replaced = requireValue(await signIn("new"), "replacement token");
+    expect(replaced.token).not.toBe(issued.token);
+  });
+
   test("keeps ambiguous legacy device tokens valid across shared gateway auth rotation", async () => {
     const token = await setupOperatorToken(["operator.read"]);
     const params = { deviceId: "device-1", role: "operator", scopes: ["operator.read"] };
@@ -677,18 +685,7 @@ describe("device pairing tokens", () => {
       scopes: ["node.exec", "operator.approvals", "operator.read", "operator.write"],
     });
 
-    await approveBootstrap(request, {
-      roles: ["node", "operator"],
-      scopes: [
-        "node.exec",
-        "operator.admin",
-        "operator.approvals",
-        "operator.pairing",
-        "operator.read",
-        "operator.talk.secrets",
-        "operator.write",
-      ],
-    });
+    await approveBootstrap(request, overbroadBootstrapProfile());
 
     const paired = await getPairedDevice("device-1", baseDir);
     const granted = ["operator.approvals", "operator.read", "operator.write"];

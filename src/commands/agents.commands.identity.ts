@@ -1,6 +1,10 @@
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { expectDefined } from "@openclaw/normalization-core";
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import {
+  normalizeOptionalString,
+  readNonBlankString,
+} from "@openclaw/normalization-core/string-coerce";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import {
   listAgentIds,
@@ -13,8 +17,8 @@ import {
   loadAgentIdentityFromWorkspaceAsync,
 } from "../agents/identity-file.js";
 import { DEFAULT_IDENTITY_FILENAME } from "../agents/workspace.js";
-import { formatCliCommand } from "../cli/command-format.js";
-import { throwExpectedCliError } from "../cli/failure-output.js";
+import { formatCliCommand, formatRecoveryCommand } from "../cli/command-format.js";
+import { throwExpectedCliError } from "../cli/expected-cli-error.js";
 import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import { replaceConfigFile } from "../config/config.js";
 import { applyImplicitAgentRosterDefaults } from "../config/implicit-agent-roster.js";
@@ -22,13 +26,14 @@ import { logConfigUpdated } from "../config/logging.js";
 import type { IdentityConfig } from "../config/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
-import { normalizeAgentId, normalizeAgentIdStrict } from "../routing/session-key.js";
+import { expandHomePrefix, resolveFilesystemPath } from "../infra/home-dir.js";
+import { normalizeAgentId, normalizeAgentIdSelectorStrict } from "../routing/session-key.js";
 import { defaultRuntime as runtime, writeRuntimeJson } from "../runtime.js";
-import { resolveUserPath, shortenHomePath } from "../utils.js";
+import { shortenHomePath } from "../utils.js";
 import { applyAgentConfig, listAgentEntries } from "./agents.config.js";
 import { requireValidConfigForWrite } from "./config-validation.js";
 
-const normalizeWorkspacePath = (input: string) => path.resolve(resolveUserPath(input));
+const normalizeWorkspacePath = (input: string) => resolveFilesystemPath(expandHomePrefix(input));
 
 export async function agentsSetIdentityCommand(opts: {
   agent?: string;
@@ -55,13 +60,20 @@ export async function agentsSetIdentityCommand(opts: {
   const avatarRaw = normalizeOptionalString(opts.avatar);
   const hasExplicitIdentity = Boolean(nameRaw || emojiRaw || themeRaw || avatarRaw);
 
-  const identityFileRaw = normalizeOptionalString(opts.identityFile);
-  const workspaceRaw = normalizeOptionalString(opts.workspace);
+  const identityFileRaw = readNonBlankString(opts.identityFile);
+  const workspaceRaw = readNonBlankString(opts.workspace);
+  if (opts.identityFile !== undefined && !identityFileRaw) {
+    throwExpectedCliError("--identity-file must not be blank");
+  }
+  if (opts.workspace !== undefined && !workspaceRaw) {
+    throwExpectedCliError("--workspace must not be blank");
+  }
   const wantsIdentityFile = Boolean(opts.fromIdentity || identityFileRaw || !hasExplicitIdentity);
-  const normalizedAgent = opts.agent === undefined ? null : normalizeAgentIdStrict(opts.agent);
+  const normalizedAgent =
+    opts.agent === undefined ? null : normalizeAgentIdSelectorStrict(opts.agent);
   if (normalizedAgent && !normalizedAgent.ok) {
     throwExpectedCliError(
-      `Agent "${opts.agent}" not found. Create it with \`openclaw agents add\`.`,
+      `Agent "${opts.agent}" not found. Create it with \`${formatRecoveryCommand("openclaw agents add")}\`.`,
     );
   }
   let agentId = normalizedAgent?.value;
@@ -110,7 +122,7 @@ export async function agentsSetIdentityCommand(opts: {
   const resolvedAgentIds = listAgentIds(cfg).map((id) => normalizeAgentId(id));
   if (!resolvedAgentIds.includes(resolvedAgentId)) {
     throwExpectedCliError(
-      `Agent "${resolvedAgentId}" not found. Create it with \`openclaw agents add\`.`,
+      `Agent "${resolvedAgentId}" not found. Create it with \`${formatRecoveryCommand("openclaw agents add")}\`.`,
     );
   }
   let identityFromFile: AgentIdentityFile | null = null;
@@ -146,12 +158,14 @@ export async function agentsSetIdentityCommand(opts: {
     agentId: resolvedAgentId,
     identity: incomingIdentity,
   });
-  const committed = await replaceConfigFile({
-    ...writeSnapshot,
-    sourceConfig: nextConfig,
-    // Replacing an avatar can intentionally shrink the configuration.
-    writeOptions: { ...writeSnapshot.writeOptions, allowConfigSizeDrop: true },
-  });
+  const unchanged = isDeepStrictEqual(nextConfig, writeSnapshot.snapshot.sourceConfig);
+  const committed = unchanged
+    ? { nextConfig }
+    : await replaceConfigFile({
+        ...writeSnapshot,
+        sourceConfig: nextConfig,
+        writeOptions: { ...writeSnapshot.writeOptions, allowConfigSizeDrop: true },
+      });
 
   const committedEntry = expectDefined(
     listAgentEntries(committed.nextConfig).find(
@@ -180,7 +194,9 @@ export async function agentsSetIdentityCommand(opts: {
     return;
   }
 
-  logConfigUpdated(runtime);
+  if (!unchanged) {
+    logConfigUpdated(runtime);
+  }
   runtime.log(`Agent: ${sanitizeTerminalText(resolvedAgentId)}`);
   for (const [field, label] of [
     ["name", "Name"],

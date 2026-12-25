@@ -7,7 +7,11 @@ import type {
   DevicePairSetupStatusResult,
 } from "../../../packages/gateway-protocol/src/index.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
+import { t } from "../i18n/index.ts";
+import { registerDevicesEnglish } from "../i18n/locales/en-devices.ts";
 import { formatUiError } from "./format-error.ts";
+
+registerDevicesEnglish();
 
 type GatewayRequestClient = Pick<GatewayBrowserClient, "request">;
 
@@ -18,8 +22,6 @@ export type DevicePairSetup = DevicePairSetupCodeResult & {
 export type DevicePairJoinSetup = DevicePairSetup &
   Required<Pick<DevicePairSetupCodeResult, "command" | "serviceCommand" | "installedCommand">>;
 export type DevicePairSetupAccess = "full" | "limited" | "node";
-// Only the fields the modal actually shows. The event also carries deviceId and
-// ts; validating what is never rendered would just be shipped dead weight.
 type DevicePairSetupCompletion = Pick<DevicePairSetupCompletedEvent, "setupId" | "access"> & {
   deviceName?: string;
 };
@@ -30,7 +32,7 @@ export type DevicePairSetupLifecycle = { access: DevicePairSetupAccess } & (
   | { phase: "loading" }
   | { phase: "waiting"; setup: DevicePairSetup }
   | { phase: "reconciling"; setupId: string }
-  | { phase: "error"; source: "create"; message: string }
+  | { phase: "error"; source: "create"; error: unknown }
   | { phase: "error"; source: "status"; setupId: string; message: string }
   | { phase: "success"; deviceName?: string }
   | { phase: "delivery-uncertain" }
@@ -87,7 +89,6 @@ export function readDevicePairSetupSnapshot(state: DevicePairSetupOverlayState) 
   };
 }
 
-// A refresh owns the lifecycle only while its token is current; replacement or close retires it.
 function stopDevicePairSetupCountdown(state: DevicePairSetupState) {
   if (state.devicePairSetupCountdownTimer) {
     clearInterval(state.devicePairSetupCountdownTimer);
@@ -146,7 +147,7 @@ async function readGatewaySetupCompletion(
 ): Promise<DevicePairSetupCompletionLookup> {
   const client = state.client;
   if (!client || !state.connected) {
-    return { status: "unavailable", message: "Gateway unavailable" };
+    return { status: "unavailable", message: t("devices.pairing.gatewayUnavailable") };
   }
   try {
     const result = await client.request<DevicePairSetupStatusResult>("device.pair.setupStatus", {
@@ -159,12 +160,12 @@ async function readGatewaySetupCompletion(
       const outcome = parseDevicePairSetupDeliveryUncertain(result.deliveryUncertain);
       return outcome?.setupId === setupId
         ? { status: "delivery-uncertain", outcome }
-        : { status: "unavailable", message: "Invalid setup status response" };
+        : { status: "unavailable", message: t("devices.pairing.invalidStatus") };
     }
     const completion = parseDevicePairSetupCompletion(result.completion);
     return completion?.setupId === setupId
       ? { status: "found", completion }
-      : { status: "unavailable", message: "Invalid setup status response" };
+      : { status: "unavailable", message: t("devices.pairing.invalidStatus") };
   } catch (err) {
     return { status: "unavailable", message: formatUiError(err) };
   }
@@ -205,20 +206,14 @@ function applyDevicePairSetupCompletionLookup(
 
 async function expireDevicePairSetup(state: DevicePairSetupState, setupId: string) {
   const active = state.devicePairSetupLifecycle;
-  // A retired timer must never clear the replacement's timer or expire it.
   if (active.phase !== "waiting" || active.setup.setupId !== setupId) {
     return;
   }
   clearDevicePairSetupExpiry(state);
   stopDevicePairSetupCountdown(state);
   const access = active.access;
-  // Retire bearer presentation before the status round-trip. Correlation remains
-  // so a delayed event or response can still settle this exact setup.
   state.devicePairSetupLifecycle = { phase: "reconciling", access, setupId };
   state.onDevicePairSetupChange();
-  // The completion broadcast is best-effort, so a redeemed credential can reach
-  // its expiry with the event never delivered. Reconcile the gateway's recorded
-  // outcome first or a successful pairing is presented as expired.
   const completion = await readGatewaySetupCompletion(state, setupId);
   applyDevicePairSetupCompletionLookup(state, setupId, access, completion);
 }
@@ -226,7 +221,6 @@ async function expireDevicePairSetup(state: DevicePairSetupState, setupId: strin
 function scheduleDevicePairSetupExpiry(state: DevicePairSetupState, setup: DevicePairSetup) {
   clearDevicePairSetupExpiry(state);
   const expire = () => {
-    // Re-check wall time and setup identity so clock shifts or a retired timer cannot expire a replacement.
     const remainingMs = setup.expiresAtMs - Date.now();
     if (remainingMs > 0) {
       state.devicePairSetupExpiryTimer = setTimeout(expire, remainingMs);
@@ -343,9 +337,7 @@ export async function refreshDevicePairSetup(state: DevicePairSetupState) {
       return;
     }
     if (!hasDevicePairSetupLifecycle(result)) {
-      throw new Error(
-        "Gateway does not provide pairing lifecycle metadata. Update the Gateway and try again.",
-      );
+      throw new Error(t("devices.pairing.lifecycleUnavailable"));
     }
     const resolvedAccess =
       result.access === "full" || result.access === "limited" || result.access === "node"
@@ -359,12 +351,7 @@ export async function refreshDevicePairSetup(state: DevicePairSetupState) {
       state.client === client &&
       state.devicePairSetupOpen
     ) {
-      state.devicePairSetupLifecycle = {
-        phase: "error",
-        source: "create",
-        access,
-        message: formatUiError(err),
-      };
+      state.devicePairSetupLifecycle = { phase: "error", source: "create", access, error: err };
     }
   } finally {
     if (devicePairSetupRequests.get(state) === requestToken) {

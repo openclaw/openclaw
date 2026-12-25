@@ -21,6 +21,7 @@ import {
   waitForSessionTranscriptIndexReconcile,
   waitForSessionTranscriptIndexReconcilesInStateDir,
 } from "./session-transcript-reconcile.js";
+import { holdReconcileAck } from "./session-transcript-reconcile.test-support.js";
 import { messageEvent } from "./transcript-message.test-support.js";
 
 vi.mock("node:worker_threads", async () =>
@@ -143,7 +144,6 @@ it("publishes a cold compressed multi-chunk branch without host data SQL", async
   expect(fixtures.row(db, "SELECT count(*) AS count FROM session_transcript_fts_rows")).toEqual({
     count: 521,
   });
-  // Check both directions: content alone can hide missing identities or stale FTS rows.
   fixtures.expectRows(
     db,
     `SELECT m.id FROM session_transcript_fts_rows m
@@ -298,7 +298,7 @@ it("refuses a retired scheduled owner and permits an explicit fresh repair", asy
 
 it("keeps a successor request separate from a retired scheduled owner", async () => {
   const { options, scope } = await fixture();
-  const { paused, release } = fixtures.holdReconcileAck(observer, "plan-finish");
+  const { paused, release } = holdReconcileAck(observer, "plan-finish");
   startSessionTranscriptIndexReconcile(options);
   try {
     await paused;

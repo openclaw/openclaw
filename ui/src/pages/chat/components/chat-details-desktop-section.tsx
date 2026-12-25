@@ -1,12 +1,13 @@
 import type { JSX } from "@solidjs/web";
 import { createSignal, onSettled, Show } from "solid-js";
+import { animateDetailsSection } from "../../../components/details-section-motion.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { createLayoutMeasurement } from "../../../lib/reactive/layout-measurement.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
+import { ReportDesktopDetailsContent } from "./chat-details-content-presence.ts";
 import type { ChatDetailsDesktopSectionId } from "./chat-details-types.ts";
 import "../../../styles/chat/details-desktop.css";
 
-/** First data arrival shares one entrance and focus/reduced-motion cleanup owner. */
 export function animateDetailsDesktopEntrance(shell: HTMLElement) {
   const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
   const height = shell.getBoundingClientRect().height;
@@ -37,19 +38,6 @@ export function animateDetailsDesktopEntrance(shell: HTMLElement) {
   };
 }
 
-export type ChatDetailsDesktopSectionProps = {
-  section: ChatDetailsDesktopSectionId;
-  title: string;
-  expanded: boolean;
-  presented: boolean;
-  animateContentResize?: boolean;
-  onExpandedChange: (expanded: boolean) => void;
-  onRevealMotionChange?: (active: boolean) => void;
-  metadata?: JSX.Element;
-  children: JSX.Element;
-};
-
-/** Shared desktop reveal; callers retain disclosure choice and native content/chrome. */
 export function createDetailsDesktopReveal(
   read: () => readonly [expanded: boolean, presented: boolean, animateContentResize?: boolean],
   onMotionChange?: (active: boolean) => void,
@@ -60,7 +48,6 @@ export function createDetailsDesktopReveal(
   let animation: Animation | undefined;
   let keyboard = false;
   let destination: number | undefined;
-  // Layout callbacks consume the prepared snapshot without evaluating lazy JSX props.
   let presentation:
     | readonly [expanded: boolean, presented: boolean, animateContentResize?: boolean]
     | undefined;
@@ -69,11 +56,13 @@ export function createDetailsDesktopReveal(
     animation = undefined;
     onMotionChange?.(false);
     disclosure.open = presentation?.[0] ?? false;
-    // Keep new content clipped to the last measured size until its resize is scheduled.
-    const retainHeight = presentation?.[0] && presentation?.[1] && presentation?.[2];
+    const retainHeight =
+      presentation?.[0] && presentation?.[1] && (presentation?.[2] || destination === 0);
     const height = retainHeight ? destination : undefined;
     body.style.height = height === undefined ? "" : `${height}px`;
     body.style.overflow = retainHeight ? "hidden" : "";
+    body.style.opacity = presentation?.[0] ? "1" : "0";
+    body.style.marginTop = presentation?.[0] ? "2px" : "0px";
   };
   createLayoutMeasurement(
     read,
@@ -84,8 +73,8 @@ export function createDetailsDesktopReveal(
       const previous = presentation;
       presentation = current;
       const [expanded, presented, animateContentResize] = current;
-      const resizingContent = animateContentResize && expanded && presented;
-      // Restore presentation and keyboard access before the next paint.
+      const resizingContent =
+        expanded && presented && (animateContentResize || destination === 0 || Boolean(animation));
       if (!previous || presented !== previous[1] || !presented || keyboard) {
         keyboard = false;
         if (resizingContent) {
@@ -96,18 +85,22 @@ export function createDetailsDesktopReveal(
         }
         return finish;
       }
-      if (expanded === previous[0] && !resizingContent && !(animation && expanded)) {
+      if (expanded === previous[0] && !resizingContent) {
         return undefined;
       }
-      // Closed details still reports its hidden body's intrinsic height.
-      // Read visible in-flight geometry only while the native disclosure is open.
-      const from = disclosure.open ? body.getBoundingClientRect().height : 0;
-      // Native details must expose its content before measuring the opening destination.
+      const from = disclosure.open
+        ? !animation && expanded === previous[0]
+          ? (destination ?? body.getBoundingClientRect().height)
+          : body.getBoundingClientRect().height
+        : 0;
+      const style = getComputedStyle(body);
+      const fromOpacity = disclosure.open ? style.opacity : "0";
+      const fromMargin = disclosure.open ? style.marginTop : "0px";
       if (expanded) {
         disclosure.open = true;
       }
       const to = expanded ? content.getBoundingClientRect().height : 0;
-      if (resizingContent && expanded === previous[0] && to === destination) {
+      if (expanded === previous[0] && to === destination) {
         return undefined;
       }
       destination = to;
@@ -117,17 +110,18 @@ export function createDetailsDesktopReveal(
       }
       return () => {
         animation?.cancel();
-        // Keep the closing body paintable until its height settles. It is already inert.
         disclosure.open = true;
         body.style.height = `${to}px`;
         body.style.overflow = "hidden";
+        body.style.opacity = expanded ? "1" : "0";
+        body.style.marginTop = expanded ? "2px" : "0px";
         onMotionChange?.(true);
-        const revealAnimation = body.animate(
-          reduced
-            ? [{ opacity: expanded ? 0 : 1 }, { opacity: expanded ? 1 : 0 }]
-            : [{ height: `${from}px` }, { height: `${to}px` }],
-          { duration: reduced ? 100 : 300, easing: "cubic-bezier(0.4, 0, 0.2, 1)" },
-        );
+        const revealAnimation = animateDetailsSection(body, {
+          from: { height: from, opacity: fromOpacity, marginTop: fromMargin },
+          height: to,
+          expanded,
+          reduced,
+        });
         animation = revealAnimation;
         revealAnimation.onfinish = () => {
           if (animation === revealAnimation) {
@@ -167,9 +161,17 @@ export function createDetailsDesktopReveal(
   };
 }
 
-/** Desktop section chrome; the caller owns the choice and the leaf owns its data. */
-export function ChatDetailsDesktopSection(props: ChatDetailsDesktopSectionProps) {
-  // Closed sections need only their heading; retain content after its first reveal.
+export function ChatDetailsDesktopSection(props: {
+  section: ChatDetailsDesktopSectionId;
+  title: string;
+  expanded: boolean;
+  presented: boolean;
+  animateContentResize?: boolean;
+  onExpandedChange: (expanded: boolean) => void;
+  onRevealMotionChange?: (active: boolean) => void;
+  metadata?: JSX.Element;
+  children: JSX.Element;
+}) {
   const [contentMounted] = createSignal((previous = false) => previous || props.expanded);
   const reveal = createDetailsDesktopReveal(
     () => [props.expanded, props.presented, props.animateContentResize],
@@ -193,6 +195,7 @@ export function ChatDetailsDesktopSection(props: ChatDetailsDesktopSectionProps)
           }
         }}
       >
+        <ReportDesktopDetailsContent />
         <span class="chat-details-desktop-section__title">{props.title}</span>
         <Icon name="chevronDown" />
         <span class="chat-details-desktop-section__metadata">{props.metadata}</span>

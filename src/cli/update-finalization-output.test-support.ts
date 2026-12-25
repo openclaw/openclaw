@@ -1,19 +1,16 @@
-// Keep CLI/output/lifecycle owners real; filesystem, plugins, and Doctor are synthetic.
 import fs from "node:fs/promises";
-import { createRequire, registerHooks } from "node:module";
+import nodeModule, { createRequire } from "node:module";
 import path from "node:path";
 import { mock } from "node:test";
 import { pathToFileURL } from "node:url";
 import { SQLITE_READONLY_CHILD_ARG } from "../infra/runtime-process-entrypoints.js";
+import { writeFixtureJson } from "./cli-fixtures.test-support.js";
 import { finalizationFixtureClockUrl as fixtureClockUrl } from "./update-finalization-clock.test-support.js";
 
 await import(fixtureClockUrl);
 const require = createRequire(import.meta.url);
 const root = process.env.HOME!;
-await fs.writeFile(
-  path.join(root, "package.json"),
-  JSON.stringify({ name: "openclaw", version: "2026.9.4" }),
-);
+await writeFixtureJson(path.join(root, "package.json"), { name: "openclaw", version: "2026.9.4" });
 const [runtimeProcessEntrypointsJson, scenario, ...args] = process.argv.slice(2);
 const borrowed = scenario?.startsWith("borrowed-");
 const repairDeadline = scenario?.startsWith("repair-deadline");
@@ -42,7 +39,6 @@ const sourceUrl = (relative: string) =>
     import.meta.url,
   ).href;
 const doctorDeadline = scenario === "doctor-hang" || scenario === "doctor-progress";
-// Keep native/HTTP observations and their full budgets; only recovery polling advances time.
 const recoveryClockUrl = `data:text/javascript,${encodeURIComponent(`
 export * from ${JSON.stringify(sourceUrl("../utils.ts"))};
 const realMonotonicNow = performance.now.bind(performance);
@@ -58,8 +54,6 @@ export async function sleep(ms, signal) {
   signal?.throwIfAborted();
 }
 `)}`;
-// Exhaust the recovery budget in its first interval, so real reads cannot race
-// a nearly spent fake deadline. HTTP probe sleeps must keep their own increments.
 const recoveryIntervalClockUrl = `data:text/javascript,${encodeURIComponent(`
 import { sleep as advance } from ${JSON.stringify(recoveryClockUrl)};
 export const sleep = (ms, signal) => advance(ms + 3_600_000, signal);
@@ -165,7 +159,6 @@ const original = (relative: string) => JSON.stringify(`${sourceUrl(relative)}?fi
 function override(relative: string, source: string) {
   return stub(relative, `export * from ${original(relative)};\n${source}`);
 }
-// Synthetic services must not borrow the operator's shared lifecycle lock directory.
 override(
   "../infra/tmp-openclaw-dir.ts",
   `
@@ -175,7 +168,6 @@ export const resolvePreferredOpenClawTmpDir = (options = {}) => resolveOriginal(
   tmpdir: () => ${JSON.stringify(root)},
 });`,
 );
-// Compiled import.meta.url may name a shared chunk; workers need explicit entrypoints.
 for (const [relative, source] of Object.entries({
   "../infra/runtime-process-entrypoints.ts": `export const runtimeProcessEntrypoints = ${runtimeProcessEntrypointsJson};
 export const SQLITE_READONLY_CHILD_ARG = ${JSON.stringify(SQLITE_READONLY_CHILD_ARG)};`,
@@ -189,6 +181,10 @@ export const SQLITE_READONLY_CHILD_ARG = ${JSON.stringify(SQLITE_READONLY_CHILD_
   "./update-cli/update-command-config.ts": `
 import { readConfigFileSnapshot } from ${JSON.stringify(sourceUrl("../config/config.ts"))};
 export const readUpdateConfigFileSnapshot = readConfigFileSnapshot;
+export const readUpdateChannelConfig = async () => {
+  const configSnapshot = await readConfigFileSnapshot();
+  return { configSnapshot, storedChannel: configSnapshot.config.update.channel };
+};
 export const capturePreUpdateSourceConfig = ({sourceConfig, parsed}) => ({ sourceConfig, authoredConfig: parsed });
 export const readPostCorePreUpdateSourceConfig = async () => {
   ${scenario === "phase-hang" ? "await new Promise(resolve => setTimeout(resolve, 1_200));" : ""}
@@ -205,7 +201,6 @@ export const preparePostCorePluginConfig = async () => ({
 })) {
   stub(relative, source);
 }
-// Replace snapshot creation only; keep real readers available to Doctor imports.
 override(
   "./update-cli/update-command-config-snapshot.ts",
   scenario === "phase-hang"
@@ -221,6 +216,15 @@ export const createUpdateConfigSnapshot = async () => { advanceFinalizationFixtu
       : "export const createUpdateConfigSnapshot = async () => {};",
 );
 override(
+  "../infra/openclaw-root.ts",
+  `import { resolveOpenClawPackageRoot as resolveRoot } from ${original("../infra/openclaw-root.ts")};
+export const resolveOpenClawPackageRoot = (options) => resolveRoot(
+  options.moduleUrl === ${JSON.stringify(sourceUrl("./update-cli/shared.ts"))}
+    ? { ...options, moduleUrl: ${JSON.stringify(pathToFileURL(installedEntry).href)} }
+    : options,
+);`,
+);
+override(
   "../daemon/gateway-entrypoint.ts",
   `export const resolveGatewayInstallEntrypoint = async () => ${JSON.stringify(installedEntry)};`,
 );
@@ -234,8 +238,6 @@ const blockedPhase = repairDeadline
         ? "completionCache"
         : undefined;
 if (blockedPhase) {
-  // Doctor needs time for native admission; its output markers advance the deadline.
-  // Keep real phase ownership and the short budget for other blocked phases.
   stub(
     "./update-cli/update-finalization-lifecycle.ts",
     `import { once } from 'node:events';
@@ -258,10 +260,10 @@ export class UpdateFinalizationLifecycle extends RealLifecycle {
       },
     });
   }`
-      : doctorDeadline || scenario === "borrowed-phase"
+      : repairDeadline || doctorDeadline || scenario === "borrowed-phase"
         ? `async run(phase, operation, outcome, custody) {
-    if (phase !== 'doctor' && !(phase === 'configSnapshot' && ${scenario === "borrowed-phase"})) return super.run(phase, operation, outcome, custody);
-    startFinalizationFixtureClock();
+    if (phase !== ${JSON.stringify(repairDeadline ? "plugins" : "doctor")} && !(phase === 'configSnapshot' && ${scenario === "borrowed-phase"})) return super.run(phase, operation, outcome, custody);
+    startFinalizationFixtureClock(${repairDeadline});
     try { return await super.run(phase, operation, outcome, custody); }
     finally { restoreFinalizationFixtureClock(); }
   }`
@@ -275,6 +277,7 @@ if (doctorDeadline || scenario === "borrowed-phase") {
     "./update-cli/update-finalization-output.ts",
     `
 import { captureUpdateFinalizationDoctorOutput as capture } from ${original("./update-cli/update-finalization-output.ts")};
+export * from ${original("./update-cli/update-finalization-output.ts")};
 import { advanceFinalizationFixtureClock, restoreFinalizationFixtureClock } from ${JSON.stringify(fixtureClockUrl)};
 export function captureUpdateFinalizationDoctorOutput(phase) {
   const append = capture(phase);
@@ -310,8 +313,6 @@ export async function select() {
   );
 }
 if (scenario === "doctor-error") {
-  // Model a loaded runner's next port read without a real delay. Recovery must
-  // exhaust this fixture's polling budget in the interval, before another read.
   override(
     "../infra/ports-inspect.ts",
     `
@@ -323,9 +324,6 @@ export async function inspectPortUsage(port, options) {
   return usage;
 }`,
   );
-  // The timeout-report case owns an uninspectable service, not the host's manager.
-  // Admit that fixture identity while leaving recovery inspection, HTTP probes,
-  // polling, and failure recording real; no service mutation is permitted.
   override("../config/paths.ts", "export const isDefaultInstallIdentity = () => true;");
   override(
     "../daemon/service.ts",
@@ -357,7 +355,7 @@ if (repairDeadline) {
         : "ready",
   );
 }
-registerHooks({
+nodeModule.registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier.startsWith(".") || specifier.startsWith("file:")) {
       const resolved = new URL(specifier, context.parentURL).href;
@@ -418,8 +416,6 @@ const run = () =>
             stdio: ["pipe", "ignore", "ignore"],
           },
         );
-        // The fixture owns this child, not the completed update operation. Release
-        // it only after the parent has observed the real stall diagnostic.
         process.stdin.once("end", () => child.stdin.end());
         process.stdin.resume();
         await runCliDisposer(

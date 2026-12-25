@@ -4,14 +4,13 @@ import { en } from "./en.ts";
 const enChatProviderReview = {
   chat: {
     providerReview: {
-      pausedTitle: "Chat paused as a precaution",
-      stoppedTitle: "Chat stopped as a precaution",
-      pausedBody:
-        "The provider could not confirm the agent was interpreting your instructions correctly. Review its findings before deciding to continue.",
+      pausedTitle: "Session paused as a precaution",
+      stoppedTitle: "Session stopped as a precaution",
+      pausedBody: en.chat.providerReview.pausedBody,
       stoppedBody:
-        "The provider stopped this chat without reviewable findings. This conversation remains stopped; no continuation is available.",
+        "The provider stopped this session without reviewable findings. It can’t continue.",
       stoppedWithFindingsBody:
-        "The provider stopped this conversation. Review its findings before starting further work.",
+        "The provider stopped this session. Review its findings before starting more work.",
       review: "Review findings",
       findings: "Provider findings",
       continuationTitle: "Continuation message",
@@ -21,17 +20,17 @@ const enChatProviderReview = {
       waiting: "Continuation requested. Waiting for the provider to accept it.",
       checkStatus: "Check continuation status",
       checkingStatus: "Checking continuation status…",
-      refreshFailed:
-        "Continuation was requested, but its status could not be refreshed. Check again to see whether it was accepted.",
-      noContinuation: "Continuation is not available for this conversation. It remains stopped.",
-      continuationFailed: "Continuation was not accepted. This conversation remains paused.",
+      refreshFailed: "Couldn’t check whether continuation was accepted. Check again.",
+      noContinuation: "This session can’t continue. It remains stopped.",
+      continuationFailed: "Couldn’t continue this session. Try again.",
+      continuationFailedWithReason: "Couldn’t continue this session.",
+      resetChat: "Reset chat",
       queueHelp:
         "Queued messages stay held. Review and retry each message separately after continuation is accepted.",
       queueStopped: "Queued messages remain held.",
       queueHoldFailed:
-        "Could not save the queued-message review hold. Free browser storage and try again. No continuation was sent.",
-      queuedInputHeld:
-        "Held when the provider paused this conversation. Review the findings, then retry this message separately if it is still needed.",
+        "Couldn’t pause queued messages. Free browser storage and retry. No continuation was sent.",
+      queuedInputHeld: en.chat.providerReview.queuedInputHeld,
     },
   },
 } satisfies TranslationMap;

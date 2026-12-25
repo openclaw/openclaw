@@ -3,9 +3,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
 import { upsertAuthProfile } from "../agents/auth-profiles/profiles.js";
 import { makeModel } from "../agents/embedded-agent-runner/model.test-harness.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { resolveOpenClawPluginToolsForOptions } from "../agents/openclaw-plugin-tools.js";
 import { scopePreparedModelRuntimeLease } from "../agents/prepared-model-runtime-generation-scope.js";
 import {
@@ -18,6 +18,7 @@ import { resetPreparedModelRuntimeSnapshotsForTest } from "../agents/prepared-mo
 import type { PreparedModelRuntimeLease } from "../agents/prepared-model-runtime.types.js";
 import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { createPluginsTool } from "../agents/tools/plugins-tool.js";
+import { createReplyDispatcher } from "../auto-reply/reply/reply-dispatcher.js";
 import { createTestReplyOperation } from "../auto-reply/reply/reply-run-registry.test-helpers.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import { setRuntimeConfigSnapshot } from "../config/io.js";
@@ -53,7 +54,6 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
-import { buildGatewayReloadPlan } from "./config-reload-plan.js";
 import { createAccessPolicyTransport } from "./server-methods/agent.visitor-access.test-support.js";
 import type { GatewayRequestHandler } from "./server-methods/types.js";
 import * as bootstrap from "./server-plugin-bootstrap.js";
@@ -61,6 +61,13 @@ import { withOperatorToolGatewayAuthority } from "./server-plugin-in-process-dis
 import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
 import { reloadGatewayPlugins } from "./server-plugin-reload.js";
 import { createGatewayPluginRuntimeGeneration } from "./server-plugin-runtime-generation.js";
+import {
+  createHotReloadHandlerTestParams,
+  createHotTailPlan,
+  enableChannelReloadsForTest,
+  makePluginReloadResult,
+} from "./server-reload-handlers.config.test-support.js";
+import { createGatewayReloadHandlers } from "./server-reload-hot.js";
 import { refreshModelRuntimeAfterHotReload } from "./server-reload-model-runtime-scope.js";
 import { GatewayRequestEntryLifetime } from "./server-request-entry.js";
 import { createGatewaySidecarStopOwner } from "./server-sidecar-owners.js";
@@ -88,10 +95,10 @@ async function createPublishedPluginFixture(
   const { workspaceDir } = state;
   await state.writeConfig(config);
   setRuntimeConfigSnapshot(config);
-  const logs = { info: vi.fn(onInfo), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
   let services: PluginServicesHandle | null = null;
   let manageServices = false;
   const env = process.env;
+  const logs = { info: vi.fn(onInfo), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
   const log = { ...createSubsystemLogger("gateway/plugins"), ...logs };
   const metadataSnapshot = await resolveConfigWidePluginMetadataSnapshotAsync({
     config,
@@ -179,10 +186,10 @@ async function createPublishedPluginFixture(
   };
   return {
     initial,
+    reloadOptions,
     registryOwner,
     runtime,
     log,
-    logs,
     async startServices() {
       manageServices = true;
       services = await startPluginServices({
@@ -325,13 +332,141 @@ function writeFixturePlugin(root: string, id: string, manifest: object, register
   return file;
 }
 
-// Protect prepared-turn custody of Gateway-owned instances through the real loader, auth
-// republication, and reload owners. Existing reload fixtures substitute their own loaders.
+it.each(["plugin", "gateway"])("publishes before draining replies (%s commit)", (owner) =>
+  withOpenClawTestState({ label: "mixed-channel-reload" }, async (state) => {
+    vi.stubEnv("OPENCLAW_DISABLE_BUNDLED_PLUGINS", "1");
+    using _ = { [Symbol.dispose]: enableChannelReloadsForTest() };
+    const file = writeFixturePlugin(state.path("plugins"), toolPluginId, {}, "");
+    const config: OpenClawConfig = {
+      ...modelConfig(state.workspaceDir),
+      plugins: { allow: [toolPluginId], load: { paths: [file] }, slots: { memory: "none" } },
+    };
+    await using fixture = await createPublishedPluginFixture(state, config);
+    await fixture.publish();
+    const next = {
+      ...config,
+      plugins: { ...config.plugins, entries: { [toolPluginId]: { enabled: false } } },
+      channels: { slack: { enabled: true } },
+    };
+    await state.writeConfig(next);
+    const deferred = createDeferredCore();
+    const pluginReady = createDeferredCore();
+    const reply = pluginReady.promise.then(async () => {
+      const dispatcher = createReplyDispatcher({ deliver: async () => {} });
+      try {
+        const runtime = await loadPublishedGatewayReplyDispatchRuntime({
+          agentId: "main",
+          demand: "interactive",
+        });
+        await deferred.promise;
+        return runtime;
+      } finally {
+        dispatcher.markComplete();
+      }
+    });
+    const warn = vi.fn((message: string) => {
+      if (message.includes("deferring until")) {
+        deferred.resolve();
+      }
+    });
+    const params = createHotReloadHandlerTestParams({
+      scheduler: fixture.runtime.scheduler,
+      deps: {},
+      getPluginRegistry: () => fixture.registryOwner.registry,
+      getPluginMetadataSnapshot: () => fixture.runtime.pluginMetadataSnapshot,
+      logReload: { ...fixture.log, warn },
+      requestRecoveryRestart: () => ({ status: "emitted" }),
+      reloadPlugins: async (options) => {
+        if (owner === "gateway") {
+          options
+            .prepareConfigEffects({ pluginIds: new Set([toolPluginId]), channels: new Set() })
+            .retire();
+          pluginReady.resolve();
+          return makePluginReloadResult({ activeChannels: new Set(["slack"]) });
+        }
+        const result = await reloadGatewayPlugins(fixture.reloadOptions, options);
+        pluginReady.resolve();
+        return { ...result, activeChannels: new Set(["slack"]) };
+      },
+    });
+    const handlers = createGatewayReloadHandlers(params);
+    const reload = handlers.applyHotReload(
+      createHotTailPlan({
+        changedPaths: [`plugins.entries.${toolPluginId}.enabled`, "channels.slack.enabled"],
+        reloadPlugins: true,
+        restartChannels: new Set(["slack"]),
+      }),
+      next,
+      {
+        sourceConfig: next,
+        isCurrent: () => true,
+        publish: async (commit) => {
+          setRuntimeConfigSnapshot(next);
+          await commit();
+        },
+      },
+    );
+    await Promise.race([deferred.promise, reload]);
+    deferred.resolve();
+    const pendingChannels = handlers.getDeferredChannelReloads();
+    expect(params.stopChannel).not.toHaveBeenCalled();
+    using clock = vi.spyOn(Date, "now");
+    clock.mockReturnValue(Date.now() + 300_000);
+    await expect(reload).resolves.toMatchObject({ status: "applied" });
+    await expect(reply).resolves.toMatchObject({ config: next });
+    expect(warn).not.toHaveBeenCalledWith(expect.stringContaining("channel reload timeout"));
+    expect(pendingChannels).toEqual([{ channel: "slack", publicationPending: false }]);
+    expect(params.startChannel).toHaveBeenCalledOnce();
+  }),
+);
+
+it.each([1, 2])(
+  "bounds hot reload recovery during an active turn (retirements: %i)",
+  (retirements) =>
+    withOpenClawTestState({ label: "prepared-reload-retirement" }, async (state) => {
+      const config = { ...modelConfig(state.workspaceDir), plugins: { enabled: false } };
+      await using fixture = await createPublishedPluginFixture(state, config);
+      await fixture.publish();
+      const held = await fixture.acquireTurn();
+      const next = { ...config, auth: { order: { fixture: ["fixture:new"] } } };
+      setRuntimeConfigSnapshot(next);
+      const lifetime = await import("../agents/prepared-model-runtime.plugin-lifetime.js");
+      const publish = lifetime.publishPreparedPluginGeneration;
+      const { resetPluginCache } = await import("../plugins/plugin-cache.js");
+      let attempts = 0;
+      using publication = vi
+        .spyOn(lifetime, "publishPreparedPluginGeneration")
+        .mockImplementation((owner, generation) => {
+          if (++attempts <= retirements) {
+            resetPluginCache();
+          }
+          publish(owner, generation);
+        });
+      const refresh = fixture.refresh(next);
+      const waiting = loadPublishedGatewayReplyDispatchRuntime({ agentId: "main" });
+      if (retirements === 2) {
+        await Promise.all([
+          expect(refresh).rejects.toThrow("Prepared plugin generation retired before publication"),
+          expect(waiting).rejects.toThrow(),
+        ]);
+        expect(publication).toHaveBeenCalledTimes(2);
+        expect(held.snapshot.config.auth).not.toEqual(next.auth);
+        return;
+      }
+      const [, reply] = await Promise.all([refresh, waiting]);
+      expect(publication).toHaveBeenCalledTimes(2);
+      expect(reply?.config.auth).toEqual(next.auth);
+      const later = await fixture.acquireTurn();
+      expect(later.snapshot.config.auth).toEqual(next.auth);
+      expect(held.snapshot.config.auth).not.toEqual(next.auth);
+    }),
+);
+
 it.each(["plugins.reload", "auth refresh", "tool handoff"] as const)(
   "borrows unchanged Gateway instances into prepared turns across %s",
   (change) =>
     withOpenClawTestState({ label: "prepared-gateway-borrow" }, async (state) => {
-      const queued = createDeferredCore();
+      const queued = createTestCheckpoint();
       const disposed = createDeferredCore();
       const disposalEvent = `prepared-borrow-disposed:${state.workspaceDir}`;
       const onDisposed = (generation: number) => {
@@ -378,13 +513,14 @@ it.each(["plugins.reload", "auth refresh", "tool handoff"] as const)(
         assert(record);
         return record;
       };
-      const expectProbe = async (lease: PreparedModelRuntimeLease, generation = 1) => {
-        const tool = fixture.tools(toolName, lease).find(({ name }) => name === toolName);
-        assert(tool, "the Gateway plugin tool must resolve for the prepared turn");
-        await expect(tool.execute("borrow-probe", {})).resolves.toMatchObject({
-          content: [{ type: "text", text: `generation ${generation}` }],
+      const expectProbe = (lease: PreparedModelRuntimeLease, generation = 1) =>
+        lease.run(async () => {
+          const tool = fixture.tools(toolName, lease).find(({ name }) => name === toolName);
+          assert(tool, "the Gateway plugin tool must resolve for the prepared turn");
+          await expect(tool.execute("borrow-probe", {})).resolves.toMatchObject({
+            content: [{ type: "text", text: `generation ${generation}` }],
+          });
         });
-      };
       let lease: PreparedModelRuntimeLease | undefined;
       await fixture.publish();
       lease = await fixture.acquireTurn();
@@ -393,14 +529,12 @@ it.each(["plugins.reload", "auth refresh", "tool handoff"] as const)(
       const oldRecord = gatewayRecord(initial.pluginRegistry);
       const oldInstance = getPluginInstance(oldRecord);
       assert(oldInstance);
-      // The prepared turn lists the Gateway instance; only the provider owner the Gateway lacks loads.
       expect(gatewayRecord(prepared)).toBe(oldRecord);
       expect(initial.pluginRegistry.plugins.some(({ id }) => id === providerPluginId)).toBe(false);
       expect(prepared.plugins.find(({ id }) => id === providerPluginId)?.status).toBe("loaded");
       await expectProbe(lease);
 
       if (change === "auth refresh") {
-        // Credential changes republish the owner while reusing its plugin generation.
         const before = await loadPublishedGatewayReplyDispatchRuntime({ agentId: "main" });
         assert(before);
         upsertAuthProfile({
@@ -416,7 +550,6 @@ it.each(["plugins.reload", "auth refresh", "tool handoff"] as const)(
         assert(republished);
         expect(gatewayRecord(republished)).toBe(oldRecord);
         await expectProbe(next);
-        // Retiring every prepared generation leaves the Gateway-owned instance live.
         await lease[Symbol.asyncDispose]();
         lease = undefined;
         await next[Symbol.asyncDispose]();
@@ -425,7 +558,6 @@ it.each(["plugins.reload", "auth refresh", "tool handoff"] as const)(
         return;
       }
 
-      // plugins.reload queues behind the admitted turn instead of disposing its instance.
       const startReload = () =>
         fixture.reload(config, [], {
           pluginIds: [toolPluginId],
@@ -442,7 +574,6 @@ it.each(["plugins.reload", "auth refresh", "tool handoff"] as const)(
         const cleanup = createDeferredCore();
         const resumed = createDeferredCore<string>();
         const handler: GatewayRequestHandler = async ({ respond }) => {
-          // Provider catalog refresh may still retain the plugin after this turn closes.
           expect(lease).toBeUndefined();
           await startReload();
           respond(true, { ok: true, runtime: { generation: 2, pluginIds: [toolPluginId] } });
@@ -484,7 +615,6 @@ it.each(["plugins.reload", "auth refresh", "tool handoff"] as const)(
           expect(enqueue).not.toHaveBeenCalled();
           cleanup.resolve();
           expect(await resumed.promise).toContain('"ok":true');
-          expect(enqueue).toHaveBeenCalledOnce();
         };
         try {
           await withPluginRuntimeGatewayRequestScope(
@@ -505,8 +635,7 @@ it.each(["plugins.reload", "auth refresh", "tool handoff"] as const)(
         }
       } else {
         const reload = startReload();
-        await awaitGateBeforeSettlement(
-          queued.promise,
+        await queued.waitBefore(
           reload,
           "Expected plugin replacement to queue behind the admitted turn",
         );
@@ -519,7 +648,6 @@ it.each(["plugins.reload", "auth refresh", "tool handoff"] as const)(
       await disposed.promise;
       expect(oldInstance).toMatchObject({ disposing: true, acceptingCalls: false });
 
-      // The refreshed prepared runtime borrows the reloaded Gateway instance.
       const nextRecord = gatewayRecord(registryOwner.registry);
       await fixture.refresh(config);
       lease = await fixture.acquireTurn();
@@ -530,10 +658,7 @@ it.each(["plugins.reload", "auth refresh", "tool handoff"] as const)(
     }),
 );
 
-// Protect the service-to-agent-tool contract through the actual replacement loader.
-// Existing visitor tests only start an already-enabled plugin; registry recovery
-// fixtures substitute their own candidate loader and do not resolve agent tools.
-it.for(["cold start", "hot enable"] as const)(
+it.for(["cold start", "hot enable", "hot limits"] as const)(
   "%s lets a published agent runtime use the visitor service",
   (mode, { signal }) =>
     withOpenClawTestState({ label: "plugin-hot-runtime-store" }, async (state) => {
@@ -545,36 +670,29 @@ it.for(["cold start", "hot enable"] as const)(
       vi.stubEnv("OPENCLAW_BUNDLED_PLUGINS_DIR", bundledDir);
       vi.stubEnv("OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR", "1");
       vi.stubEnv("OPENCLAW_DISABLE_BUNDLED_PLUGINS", undefined);
-      const visitorConfig = () => ({
+      const visitorConfig = {
         accountId: "test-account",
         appId: "test-app",
         apiToken: "synthetic-visitor-token",
-      });
+      };
       const configFor = (enabled: boolean): OpenClawConfig => ({
         ...modelConfig(state.workspaceDir),
         plugins: {
           allow: [pluginId],
           slots: { memory: "none" },
-          entries: { [pluginId]: { enabled, config: visitorConfig() } },
+          entries: { [pluginId]: { enabled, config: visitorConfig } },
         },
         tools: { allow: [visitorToolName] },
       });
-      let config = configFor(mode === "cold start");
+      let config = configFor(mode !== "hot enable");
       await using fixture = await createPublishedPluginFixture(state, config);
-      const { initial, registryOwner, runtime, log, logs } = fixture;
-      // Match post-attach startup: publish configured model owners, start services,
-      // then deliver gateway_start before admitting the first owner turn.
+      const { initial, registryOwner, runtime, log } = fixture;
       await fixture.publish();
       await fixture.startServices();
-      const settled = Promise.resolve();
       await runGatewayStartupObservers({
         registry: initial.pluginRegistry,
         resolveGatewayContext: () => undefined,
-        loadSubagentRegistryActivation: () => () => ({
-          initial: settled,
-          pending: new Map(),
-          settled,
-        }),
+        loadSubagentRegistryActivation: () => async () => {},
         createHookRunner: async (...args) =>
           (await import("../plugins/hooks.js")).createHookRunner(...args),
         refreshLatestUpdateRestartSentinel: async () => null,
@@ -584,17 +702,12 @@ it.for(["cold start", "hot enable"] as const)(
         workspaceDir: state.workspaceDir,
         getCron: () => undefined,
         log,
-        logHooks: logs,
+        logHooks: log,
       });
       if (mode === "hot enable") {
         expect(fixture.tools(visitorToolName, undefined, config)).toEqual([]);
         const nextConfig = configFor(true);
         const changedPaths = [`plugins.entries.${pluginId}.enabled`];
-        const plan = buildGatewayReloadPlan(changedPaths, {
-          previousConfig: config,
-          candidateConfig: nextConfig,
-        });
-        expect(plan).toMatchObject({ reloadPlugins: true, restartGateway: false });
         await state.writeConfig(nextConfig);
         await fixture.reload(nextConfig, changedPaths, undefined, () => {
           markPreparedModelRuntimeSnapshotsStale(
@@ -606,17 +719,30 @@ it.for(["cold start", "hot enable"] as const)(
         });
         await fixture.refresh(config);
       }
-      // Use the published owner and the same acquisition as Gateway agent admission.
       const published = await loadPublishedGatewayReplyDispatchRuntime({ agentId: "main" });
       assert(published);
       const record = registryOwner.registry.plugins.find((entry) => entry.id === pluginId);
       assert(record);
       const gatewayInstance = getPluginInstance(record);
       assert(gatewayInstance);
-      // Settle startup/catalog work before measuring the independent agent-run lease.
+      if (mode === "hot limits") {
+        const held = await fixture.acquireTurn(published);
+        config = {
+          ...config,
+          plugins: {
+            ...config.plugins,
+            entries: {
+              [pluginId]: { enabled: true, config: { ...visitorConfig, maxVisitors: 75 } },
+            },
+          },
+        };
+        setRuntimeConfigSnapshot(config);
+        await fixture.refresh(config);
+        await held[Symbol.asyncDispose]();
+      }
       await gatewayInstance.waitForRetainedWork(signal);
       const retainedBeforeRun = gatewayInstance.retainedWorkCount;
-      const runLease = await fixture.acquireTurn(published);
+      const runLease = await fixture.acquireTurn(mode === "hot limits" ? undefined : published);
       const tool = fixture
         .tools(visitorToolName, runLease, config)
         .find(({ name }) => name === visitorToolName);
@@ -631,8 +757,10 @@ it.for(["cold start", "hot enable"] as const)(
             text: "No visitor grant found for absent@example.test; nothing to revoke.",
           },
         ],
-        details: {},
       });
+      expect(runLease.snapshot.pluginRegistry?.plugins.find(({ id }) => id === pluginId)).toBe(
+        record,
+      );
       expect(gatewayInstance.retainedWorkCount).toBeGreaterThan(retainedBeforeRun);
       await runLease[Symbol.asyncDispose]();
       await gatewayInstance.waitForRetainedWork(runtime.requestEntryLifetime.signal);

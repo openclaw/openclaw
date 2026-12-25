@@ -1,13 +1,16 @@
-// Coverage for deciding when embedded run results should trigger model fallback.
 import { describe, expect, it } from "vitest";
 import { setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import { buildKnownAgentRunFailureReplyPayload } from "../../auto-reply/reply/agent-runner-failure-reply.js";
 import { FailoverError } from "../failover-error.js";
-import { GENERIC_EXTERNAL_RUN_FAILURE_TEXT } from "../failover/user-copy.js";
+import { appendFailoverErrorDetail } from "../failover/assistant-request-failure-copy.js";
+import { LEGACY_EXTERNAL_RUN_FAILURE_TEXT } from "../failover/user-copy.js";
 import { runWithModelFallback } from "../model-fallback-runner.js";
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
 import { resolveEmbeddedCyberFailoverConfig } from "./embedded-cyber-failover.js";
-import { classifyEmbeddedAgentRunResultForModelFallback } from "./result-fallback-classifier.js";
+import {
+  classifyEmbeddedAgentRunResultForModelFallback,
+  classifyEmbeddedRunnerResultForModelFallback,
+} from "./result-fallback-classifier.js";
 import { buildPayloads } from "./run/payloads.test-helpers.js";
 
 const supplementalSpeechPayload = {
@@ -21,6 +24,14 @@ function classifyErrorPayload(provider: string, model: string, text: string) {
     model,
     result: { payloads: [{ isError: true, text }], meta: { durationMs: 42 } },
   });
+}
+
+function classifyResult(
+  provider: string,
+  model: string,
+  result: Parameters<typeof classifyEmbeddedAgentRunResultForModelFallback>[0]["result"],
+) {
+  return classifyEmbeddedAgentRunResultForModelFallback({ provider, model, result });
 }
 
 describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
@@ -67,12 +78,43 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
       expect(payload?.text).toContain(
         billing ? "billing" : "on the final model after 9 automatic retries",
       );
-      expect(payload?.text).not.toContain("221ms");
+      expect(payload?.text?.split("\n\nError details: ")[1]).toBe(
+        "rate limit exceeded. Please try again in 221ms.",
+      );
       if (billing) {
         expect(payload?.text).not.toContain("automatic retries");
       }
     },
   );
+
+  it("keeps the requested model's reason when its fallback times out", async () => {
+    const failure: unknown = await runWithModelFallback({
+      cfg: undefined,
+      provider: "external",
+      model: "primary",
+      fallbacksOverride: ["external/fallback"],
+      skipAuthProfileRuntime: true,
+      run: async (provider, model) => ({
+        payloads: buildPayloads({
+          provider,
+          lastAssistant: makeAssistantMessageFixture({
+            provider,
+            model,
+            errorMessage:
+              model === "primary"
+                ? '502 {"error":{"message":"Upstream gateway failed"}}'
+                : "Request timed out.",
+          }),
+        }),
+        meta: { durationMs: 1 },
+      }),
+      classifyResult: classifyEmbeddedAgentRunResultForModelFallback,
+    }).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(FailoverError);
+    expect(appendFailoverErrorDetail("⚠️ Failed.", failure)).toBe(
+      "⚠️ Failed.\n\nError details: Upstream gateway failed",
+    );
+  });
 
   it("defaults embedded cyber failover to automatic same-model retry", () => {
     expect(resolveEmbeddedCyberFailoverConfig(undefined)).toEqual({
@@ -174,8 +216,6 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
   );
 
   it("does not fallback when sessions_spawn accepted a child session", () => {
-    // Accepted child sessions mean the turn made progress even if the parent did
-    // not emit a normal assistant reply.
     expect(
       classifyEmbeddedAgentRunResultForModelFallback({
         provider: "mock-openai",
@@ -193,59 +233,85 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
     ).toBeNull();
   });
 
-  it("classifies provider business-denial error payloads as fallback-worthy", () => {
-    const result = classifyErrorPayload(
-      "zai",
-      "glm-5.1",
-      '{"success":false,"code":"CE-011","message":"当前ak因违规请求被禁止访问该模型"}',
-    );
-
-    expect(result).toEqual({
+  it.each([
+    {
+      name: "classifies provider business-denial error payloads as fallback-worthy",
+      provider: "zai",
+      model: "glm-5.1",
+      rawError: '{"success":false,"code":"CE-011","message":"当前ak因违规请求被禁止访问该模型"}',
+      reason: "auth",
       message:
         'zai/glm-5.1 ended with a provider error: {"success":false,"code":"CE-011","message":"当前ak因违规请求被禁止访问该模型"}',
+    },
+    {
+      name: "classifies Google invalid-key result payloads before fallback settlement",
+      provider: "google",
+      model: "gemini-3.1-pro-preview",
+      rawError:
+        "Google Generative AI API error (400): API key not valid. Please pass a valid API key. [code=INVALID_ARGUMENT]",
       reason: "auth",
-      code: "embedded_error_payload",
-      rawError: '{"success":false,"code":"CE-011","message":"当前ak因违规请求被禁止访问该模型"}',
-    });
-  });
-
-  it("classifies Google invalid-key result payloads before fallback settlement", () => {
-    const rawError =
-      "Google Generative AI API error (400): API key not valid. Please pass a valid API key. [code=INVALID_ARGUMENT]";
-
-    const result = classifyErrorPayload("google", "gemini-3.1-pro-preview", rawError);
-
-    expect(result).toEqual({
-      message: `google/gemini-3.1-pro-preview ended with a provider error: ${rawError}`,
-      reason: "auth",
-      code: "embedded_error_payload",
-      rawError,
-    });
-  });
-
-  it("classifies structured provider upstream_error payloads as fallback-worthy", () => {
-    const rawError =
-      '{"error":{"message":"Upstream request failed","type":"upstream_error","param":"","code":null}}';
-
-    const result = classifyErrorPayload("openai-compatible", "primary-model", rawError);
-
-    expect(result).toEqual({
-      message: `openai-compatible/primary-model ended with a provider error: ${rawError}`,
+      message:
+        "google/gemini-3.1-pro-preview ended with a provider error: Google Generative AI API error (400): API key not valid. Please pass a valid API key. [code=INVALID_ARGUMENT]",
+    },
+    {
+      name: "classifies structured provider upstream_error payloads as fallback-worthy",
+      provider: "openai-compatible",
+      model: "primary-model",
+      rawError:
+        '{"error":{"message":"Upstream request failed","type":"upstream_error","param":"","code":null}}',
       reason: "server_error",
-      code: "embedded_error_payload",
-      rawError,
-    });
-  });
-
-  it("classifies structured provider overloaded_error payloads as fallback-worthy", () => {
-    const rawError =
-      '{"error":{"message":"Provider overloaded","type":"overloaded_error","param":"","code":null}}';
-
-    const result = classifyErrorPayload("openai-compatible", "primary-model", rawError);
-
-    expect(result).toEqual({
-      message: `openai-compatible/primary-model ended with a provider error: ${rawError}`,
+      message:
+        'openai-compatible/primary-model ended with a provider error: {"error":{"message":"Upstream request failed","type":"upstream_error","param":"","code":null}}',
+    },
+    {
+      name: "classifies structured provider overloaded_error payloads as fallback-worthy",
+      provider: "openai-compatible",
+      model: "primary-model",
+      rawError:
+        '{"error":{"message":"Provider overloaded","type":"overloaded_error","param":"","code":null}}',
       reason: "overloaded",
+      message:
+        'openai-compatible/primary-model ended with a provider error: {"error":{"message":"Provider overloaded","type":"overloaded_error","param":"","code":null}}',
+    },
+    {
+      name: "classifies Codex subscription usage-limit payloads as rate-limit fallback",
+      provider: "openai",
+      model: "gpt-5.5",
+      rawError:
+        "You've reached your Codex subscription usage limit. Next reset in 32 minutes, Jun 20 at 3:44 PM EDT. Wait until the reset time, use another Codex account if available, or switch to another configured model/provider.",
+      reason: "rate_limit",
+      message:
+        "openai/gpt-5.5 ended with a provider error: You've reached your Codex subscription usage limit. Next reset in 32 minutes, Jun 20 at 3:44 PM EDT. Wait until the reset time, use another Codex account if available, or switch to another configured model/provider.",
+    },
+    {
+      name: "keeps model memory failures eligible for a different model",
+      provider: "ollama",
+      model: "qwen3:8b",
+      rawError: "500 model requires more system memory (10.2 GiB) than is available (5.1 GiB)",
+      reason: "route_unavailable",
+      message:
+        "ollama/qwen3:8b ended with a provider error: 500 model requires more system memory (10.2 GiB) than is available (5.1 GiB)",
+    },
+    {
+      name: "treats a provider 500 error payload as a fallback-eligible server_error",
+      provider: "custom",
+      model: "llama-3.1",
+      rawError: "HTTP 500: internal server error",
+      reason: "server_error",
+      message: "custom/llama-3.1 ended with a provider error: HTTP 500: internal server error",
+    },
+    {
+      name: "classifies generic 'LLM request failed.' payloads as timeout fallback (#138531)",
+      provider: "custom",
+      model: "llama-3.1",
+      rawError: "LLM request failed.",
+      reason: "timeout",
+      message: "custom/llama-3.1 ended with a provider error: LLM request failed.",
+    },
+  ])("$name", ({ provider, model, rawError, reason, message }) => {
+    expect(classifyErrorPayload(provider, model, rawError)).toEqual({
+      message,
+      reason,
       code: "embedded_error_payload",
       rawError,
     });
@@ -265,7 +331,7 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
     },
     {
       name: "a generic external runner failure",
-      createPayloads: () => [{ text: GENERIC_EXTERNAL_RUN_FAILURE_TEXT }],
+      createPayloads: () => [{ text: LEGACY_EXTERNAL_RUN_FAILURE_TEXT }],
       code: "generic_external_run_failure",
       reason: "format",
     },
@@ -346,48 +412,20 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
         code,
       });
       if (code === "generic_external_run_failure") {
-        expect(result.attempts[0]?.error).toBe(GENERIC_EXTERNAL_RUN_FAILURE_TEXT);
+        expect(result.attempts[0]?.error).toBe(LEGACY_EXTERNAL_RUN_FAILURE_TEXT);
       }
     },
   );
 
-  it("classifies Codex subscription usage-limit payloads as rate-limit fallback", () => {
-    const errorText =
-      "You've reached your Codex subscription usage limit. " +
-      "Next reset in 32 minutes, Jun 20 at 3:44 PM EDT. " +
-      "Wait until the reset time, use another Codex account if available, " +
-      "or switch to another configured model/provider.";
-
-    const result = classifyErrorPayload("openai", "gpt-5.5", errorText);
-
-    expect(result).toEqual({
-      message: "openai/gpt-5.5 ended with a provider error: " + errorText,
-      reason: "rate_limit",
-      code: "embedded_error_payload",
-      rawError: errorText,
-    });
-  });
-
-  it("does not classify normal visible assistant output as fallback-worthy", () => {
-    const result = classifyEmbeddedAgentRunResultForModelFallback({
-      provider: "claude-cli",
-      model: "claude-sonnet-4-6",
-      result: {
-        payloads: [{ text: "Here is the requested answer." }],
-        meta: {
-          durationMs: 42,
-        },
-      },
-    });
-
-    expect(result).toBeNull();
-  });
-
   it.each([
+    {
+      name: "only the ordinary short sentence",
+      payload: { text: "OpenClaw couldn’t finish this reply." },
+    },
     {
       name: "non-text visible content",
       payload: {
-        text: GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
+        text: LEGACY_EXTERNAL_RUN_FAILURE_TEXT,
         mediaUrl: "https://example.com/failure-screenshot.png",
         channelData: { delivered: true },
       },
@@ -395,7 +433,7 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
     {
       name: "interactive content",
       payload: {
-        text: GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
+        text: LEGACY_EXTERNAL_RUN_FAILURE_TEXT,
         interactive: { type: "button", label: "Retry" },
       },
     },
@@ -411,37 +449,27 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
 
   it("does not retry generic external runner failure text after committed delivery", () => {
     expect(
-      classifyEmbeddedAgentRunResultForModelFallback({
-        provider: "external",
-        model: "primary",
-        result: {
-          payloads: [{ text: GENERIC_EXTERNAL_RUN_FAILURE_TEXT }],
-          messagingToolSentTexts: ["already delivered"],
-          meta: { durationMs: 42 },
-        },
+      classifyResult("external", "primary", {
+        payloads: [{ text: LEGACY_EXTERNAL_RUN_FAILURE_TEXT }],
+        messagingToolSentTexts: ["already delivered"],
+        meta: { durationMs: 42 },
       }),
     ).toBeNull();
   });
 
   it("preserves hook blocks with generic external runner failure text", () => {
     expect(
-      classifyEmbeddedAgentRunResultForModelFallback({
-        provider: "external",
-        model: "primary",
-        result: {
-          payloads: [{ text: GENERIC_EXTERNAL_RUN_FAILURE_TEXT }],
-          meta: {
-            durationMs: 42,
-            error: { kind: "hook_block", message: GENERIC_EXTERNAL_RUN_FAILURE_TEXT },
-          },
+      classifyResult("external", "primary", {
+        payloads: [{ text: LEGACY_EXTERNAL_RUN_FAILURE_TEXT }],
+        meta: {
+          durationMs: 42,
+          error: { kind: "hook_block", message: LEGACY_EXTERNAL_RUN_FAILURE_TEXT },
         },
       }),
     ).toBeNull();
   });
 
   it("preserves hook block results with auth-like error payload text", () => {
-    // Hook policy blocks are intentional local decisions, not provider failures
-    // that should rotate models.
     const result = classifyEmbeddedAgentRunResultForModelFallback({
       provider: "custom",
       model: "gpt-5.5",
@@ -465,69 +493,17 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
     expect(result).toBeNull();
   });
 
-  it("does not fallback on deliberate silent terminal replies after payload filtering", () => {
-    const result = classifyEmbeddedAgentRunResultForModelFallback({
-      provider: "openai",
-      model: "gpt-5.5",
-      result: {
-        payloads: [],
-        meta: {
-          durationMs: 42,
-          terminalReply: { disposition: "silent" },
-          finalAssistantRawText: "NO_REPLY",
-          finalAssistantVisibleText: "NO_REPLY",
-        },
-      },
-    });
-
-    expect(result).toBeNull();
-  });
-
-  it("does not retry unclassified non-GPT error payloads", () => {
-    const result = classifyErrorPayload(
-      "custom",
-      "llama-3.1",
+  it.each([
+    [
+      "does not retry unclassified non-GPT error payloads",
       "the model produced an application-level error",
-    );
-
-    expect(result).toBeNull();
-  });
-
-  it("treats a provider 500 error payload as a fallback-eligible server_error", () => {
-    // An untyped 500 is a provider-side failure, not a timing one. #143649 already
-    // made `timeout` payloads fallback-eligible, so this payload reached the chain
-    // before, but labelled `timeout`; it now carries `server_error`, which is also
-    // an allowlisted ProviderErrorPayloadFailoverReason.
-    const result = classifyErrorPayload("custom", "llama-3.1", "HTTP 500: internal server error");
-
-    expect(result).toEqual({
-      message: "custom/llama-3.1 ended with a provider error: HTTP 500: internal server error",
-      reason: "server_error",
-      code: "embedded_error_payload",
-      rawError: "HTTP 500: internal server error",
-    });
-  });
-
-  it("classifies generic 'LLM request failed.' payloads as timeout fallback (#138531)", () => {
-    const rawError = "LLM request failed.";
-    const result = classifyErrorPayload("custom", "llama-3.1", rawError);
-
-    expect(result).toEqual({
-      message: `custom/llama-3.1 ended with a provider error: ${rawError}`,
-      reason: "timeout",
-      code: "embedded_error_payload",
-      rawError,
-    });
-  });
-
-  it("does not retry non-business transport error payloads", () => {
-    const result = classifyErrorPayload(
-      "custom",
-      "llama-3.1",
+    ],
+    [
+      "does not retry non-business transport error payloads",
       "connection closed before a response arrived",
-    );
-
-    expect(result).toBeNull();
+    ],
+  ])("%s", (_name, text) => {
+    expect(classifyErrorPayload("custom", "llama-3.1", text)).toBeNull();
   });
 
   it("keeps tool-authored incomplete summaries fallback-eligible", () => {
@@ -573,8 +549,14 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
 
   it.each([
     {
-      label: "a yielded empty result records potential side effects",
-      meta: { replayInvalid: true, yielded: true, stopReason: "end_turn" },
+      label: "normal visible assistant output",
+      payloads: [{ text: "Here is the requested answer." }],
+      meta: {},
+    },
+    {
+      label: "a yielded reasoning-only result retains its continuation",
+      payloads: [{ isReasoning: true, text: "Checking the result" }],
+      meta: { yielded: true },
     },
     {
       label: "an exact terminal tool batch intentionally completes the turn",
@@ -587,12 +569,21 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
         terminalReplyExpectation: "optional" as const,
       },
     },
-  ])("does not fallback after $label", ({ meta }) => {
+    {
+      label: "a deliberate silent terminal reply after payload filtering",
+      payloads: [],
+      meta: {
+        terminalReply: { disposition: "silent" },
+        finalAssistantRawText: "NO_REPLY",
+        finalAssistantVisibleText: "NO_REPLY",
+      },
+    },
+  ])("does not fallback after $label", ({ meta, payloads }) => {
     const result = classifyEmbeddedAgentRunResultForModelFallback({
       provider: "openai",
       model: "gpt-5.5",
       result: {
-        payloads: [],
+        payloads,
         meta: { durationMs: 42, ...meta },
       },
     });
@@ -620,70 +611,38 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
     },
   );
 
+  function classifyCompletion(payloads: unknown[]) {
+    return classifyResult("zai", "glm-5.2", { payloads, meta: { durationMs: 42 } });
+  }
+
+  function emptyCompletion(name: string, payloads: unknown[]) {
+    return { name, payloads, code: "empty_result", suffix: "without a visible assistant reply" };
+  }
+
   it.each([
-    {
-      name: "empty",
-      payloads: [],
-      code: "empty_result",
-      suffix: "without a visible assistant reply",
-    },
-    {
-      name: "whitespace-only",
-      payloads: [{ text: "   " }],
-      code: "empty_result",
-      suffix: "without a visible assistant reply",
-    },
+    emptyCompletion("empty", []),
+    emptyCompletion("whitespace-only", [{ text: "   " }]),
     {
       name: "reasoning-only",
       payloads: [{ isReasoning: true, text: "thinking about the answer" }],
       code: "reasoning_only_result",
       suffix: "with reasoning only",
     },
-    {
-      name: "mixed reasoning-plus-blank",
-      payloads: [{ isReasoning: true, text: "thinking about the answer" }, { text: "   " }],
-      code: "empty_result",
-      suffix: "without a visible assistant reply",
-    },
-    {
-      name: "commentary-only",
-      payloads: [{ isCommentary: true, text: "progress only" }],
-      code: "empty_result",
-      suffix: "without a visible assistant reply",
-    },
-    {
-      name: "compaction-notice-only",
-      payloads: [{ isCompactionNotice: true, text: "Compacting context" }],
-      code: "empty_result",
-      suffix: "without a visible assistant reply",
-    },
-    {
-      name: "fallback-notice-only",
-      payloads: [{ isFallbackNotice: true, text: "Switching providers" }],
-      code: "empty_result",
-      suffix: "without a visible assistant reply",
-    },
-    {
-      name: "explicitly hidden",
-      payloads: [{ visible: false, text: "internal" }],
-      code: "empty_result",
-      suffix: "without a visible assistant reply",
-    },
-    {
-      name: "blank error",
-      payloads: [{ isError: true, text: " " }],
-      code: "empty_result",
-      suffix: "without a visible assistant reply",
-    },
+    emptyCompletion("mixed reasoning-plus-blank", [
+      { isReasoning: true, text: "thinking about the answer" },
+      { text: "   " },
+    ]),
+    emptyCompletion("commentary-only", [{ isCommentary: true, text: "progress only" }]),
+    emptyCompletion("compaction-notice-only", [
+      { isCompactionNotice: true, text: "Compacting context" },
+    ]),
+    emptyCompletion("fallback-notice-only", [
+      { isFallbackNotice: true, text: "Switching providers" },
+    ]),
+    emptyCompletion("explicitly hidden", [{ visible: false, text: "internal" }]),
+    emptyCompletion("blank error", [{ isError: true, text: " " }]),
   ])("classifies $name non-GPT completions as fallback-worthy", ({ payloads, code, suffix }) => {
-    const result = classifyEmbeddedAgentRunResultForModelFallback({
-      provider: "zai",
-      model: "glm-5.2",
-      result: {
-        payloads,
-        meta: { durationMs: 42 },
-      },
-    });
+    const result = classifyCompletion(payloads);
 
     expect(result).toEqual({
       message: `zai/glm-5.2 ended ${suffix}`,
@@ -709,14 +668,7 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
       payloads: [{ isError: true, mediaUrl: "https://example.test/error.png" }],
     },
   ])("keeps $name completions successful", ({ payloads }) => {
-    const result = classifyEmbeddedAgentRunResultForModelFallback({
-      provider: "zai",
-      model: "glm-5.2",
-      result: {
-        payloads,
-        meta: { durationMs: 42 },
-      },
-    });
+    const result = classifyCompletion(payloads);
 
     expect(result).toBeNull();
   });
@@ -764,5 +716,113 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
     });
 
     expect(result).toBeNull();
+  });
+
+  it("sends partial visible text from a fallback-safe incomplete turn to the next model", () => {
+    const text = "⚠️ The model wrote a tool call as text. Please try again.";
+    const result = classifyResult("custom", "relay", {
+      payloads: [{ isError: true, text }],
+      meta: {
+        durationMs: 42,
+        replayInvalid: true,
+        finalAssistantVisibleText: "Working on it",
+        terminalReply: { disposition: "visible", text },
+        error: { kind: "incomplete_turn", message: text, fallbackSafe: true },
+      },
+    });
+
+    expect(result).toMatchObject({
+      reason: "format",
+      code: "incomplete_result",
+      preserveResultOnExhaustion: true,
+    });
+  });
+});
+
+describe("classifyEmbeddedRunnerResultForModelFallback", () => {
+  const safetyRefusalResult = (
+    refusal: { provider?: string; category?: string },
+    overrides: { harness?: string; replayInvalid?: boolean } = {},
+  ) => ({
+    payloads: [{ isError: true, text: "The provider refused this request." }],
+    meta: {
+      durationMs: 1,
+      ...(overrides.replayInvalid ? { replayInvalid: true } : {}),
+      agentMeta: {
+        sessionId: "session-refusal",
+        provider: "claude-proxy",
+        model: "claude-opus",
+        agentHarnessId: overrides.harness ?? "openclaw",
+        providerRefusal: refusal,
+      },
+      error: { kind: "incomplete_turn" as const, message: "provider refusal", fallbackSafe: false },
+    },
+  });
+  const classify = (
+    classifier: typeof classifyEmbeddedAgentRunResultForModelFallback,
+    result: ReturnType<typeof safetyRefusalResult>,
+  ) => classifier({ provider: "claude-proxy", model: "claude-opus", result });
+
+  it.each([
+    { label: "a bio", refusal: { provider: "claude-proxy", category: "bio" } },
+    { label: "a cyber", refusal: { provider: "claude-proxy", category: "cyber" } },
+    { label: "an uncategorized", refusal: { provider: "claude-proxy" } },
+  ])("sends $label replay-safe safety refusal to the next model", ({ refusal }) => {
+    expect(
+      classify(classifyEmbeddedRunnerResultForModelFallback, safetyRefusalResult(refusal)),
+    ).toMatchObject({
+      reason: "unknown",
+      code: "PROVIDER_REFUSAL",
+      preserveResultOnExhaustion: true,
+    });
+  });
+
+  it("sends a refusal after settled tools to the next model despite delivered progress", () => {
+    const refused = safetyRefusalResult({ category: "bio" }, { replayInvalid: true });
+    const result = {
+      ...refused,
+      messagingToolSentTexts: ["Still working on it."],
+      meta: { ...refused.meta, providerRefusalHandoff: true as const },
+    };
+    const params = {
+      provider: "claude-proxy",
+      model: "claude-opus",
+      hasDirectlySentBlockReply: true,
+      hasBlockReplyPipelineOutput: true,
+    };
+    expect(classifyEmbeddedRunnerResultForModelFallback({ ...params, result })).toMatchObject({
+      code: "PROVIDER_REFUSAL",
+      preserveResultOnExhaustion: true,
+    });
+    expect(
+      classifyEmbeddedRunnerResultForModelFallback({
+        ...params,
+        result: { ...result, meta: { ...result.meta, aborted: true } },
+      }),
+    ).toBeNull();
+  });
+
+  it("leaves the exported harness classifier's terminal refusal contract unchanged", () => {
+    expect(
+      classify(
+        classifyEmbeddedAgentRunResultForModelFallback,
+        safetyRefusalResult({ provider: "claude-proxy", category: "bio" }),
+      ),
+    ).toBeNull();
+  });
+
+  it.each([
+    { label: "misalignment", category: "misalignment" },
+    { label: "reasoning_extraction", category: "reasoning_extraction" },
+    { label: "a model-authored refusal", category: "refusal" },
+    { label: "another harness", category: "bio", harness: "codex" },
+    { label: "replay-unsafe work", category: "bio", replayInvalid: true },
+  ])("keeps $label out of safety refusal failover", ({ category, ...overrides }) => {
+    expect(
+      classify(
+        classifyEmbeddedRunnerResultForModelFallback,
+        safetyRefusalResult({ provider: "claude-proxy", category }, overrides),
+      ),
+    ).toBeNull();
   });
 });

@@ -60,7 +60,6 @@ async function settleReplayWrites(pending: Promise<boolean>[]): Promise<boolean>
   try {
     return (await Promise.all(pending)).some(Boolean);
   } catch (error) {
-    // Callers may begin rollback or shutdown as soon as the aggregate rejects.
     await Promise.allSettled(pending);
     throw error;
   }
@@ -113,7 +112,7 @@ export function createChannelReplayGuardWithDedupe<TEvent>(
     keys: [string, ...string[]],
     dedupeOptions?: PersistentDedupeCheckOptions,
   ): ChannelReplayClaimHandle => {
-    const ownedKeys = Object.freeze([...keys]) as readonly [string, ...string[]];
+    const ownedKeys = Object.freeze(keys);
     let settlement:
       | { kind: "claimed" }
       | { kind: "committing"; pending: Promise<boolean> }
@@ -237,7 +236,6 @@ export function createChannelReplayGuardWithDedupe<TEvent>(
     },
     forget: async (event, options) => {
       const dedupeOptions = resolveOptions(event, options);
-      // Active handles alone own settlement; forget only removes committed rows.
       const keys = resolveKeys(event).filter(
         (key) => !activeKeys.has(resolveOwnerKey(key, dedupeOptions)),
       );

@@ -7,6 +7,7 @@ import {
   type SessionTranscriptContextVersion,
   type SessionTranscriptContextProjectionSource,
 } from "openclaw/plugin-sdk/codex-session-transcript-runtime";
+import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import type {
   SessionTranscriptTargetParams,
   TranscriptTurnAdmission,
@@ -18,6 +19,12 @@ import {
   type CodexHistoryReadResult,
 } from "./history-rejection.js";
 import { sanitizeCodexHistoryImagePayloads } from "./image-payload-sanitizer.js";
+
+const loadAgentSessions = createLazyRuntimeModule(async () => {
+  const { buildSessionContext, migrateSessionEntries, parseSessionEntries } =
+    await import("openclaw/plugin-sdk/agent-sessions");
+  return { buildSessionContext, migrateSessionEntries, parseSessionEntries };
+});
 
 export type ResolvedCodexHistoryTarget =
   | { kind: "empty" }
@@ -36,7 +43,6 @@ export function consumeCodexHistory<T>(
   read: (messages: Iterable<AgentMessage>) => T,
   imageLabel = "codex mirrored history",
 ): T {
-  // Foreign or absent headers are empty history; malformed session headers are read failures.
   if (!isRecord(header) || header.type !== "session") {
     return read([]);
   }
@@ -55,7 +61,6 @@ export function consumeCodexHistory<T>(
   );
 }
 
-/** Keeps native evidence and its synchronous consumer inside the same readonly snapshot. */
 export async function readCodexNativeHistory<T>(
   target: ResolvedCodexHistoryTarget,
   sessionId: string,
@@ -73,7 +78,6 @@ export async function readCodexNativeHistory<T>(
       onSnapshot?.(version);
       return { status: "ok", value: consumeCodexHistory(messages, header, sessionId, read) };
     } catch (error) {
-      // Consumer errors cannot impersonate a missing file or cross the worker as raw text.
       return { status: "rejected", reason: codexHistoryRejectionReason(error) };
     }
   };
@@ -84,9 +88,8 @@ export async function readCodexNativeHistory<T>(
     if (target.kind === "sqlite") {
       return readCodexSessionContext(target.target, consume, admission, physicalSource);
     }
-    // The legacy file codec is needed only for explicit file imports, never native SQLite reads.
     const { buildSessionContext, migrateSessionEntries, parseSessionEntries } =
-      await import("openclaw/plugin-sdk/agent-sessions");
+      await loadAgentSessions();
     const entries = parseSessionEntries(await fs.readFile(target.sessionFile, "utf-8"));
     return consume(
       (function* () {

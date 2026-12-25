@@ -2,7 +2,11 @@ import { getAiTransportHost } from "@openclaw/ai";
 import { createAzureOpenAIResponsesTransportStreamFn } from "@openclaw/ai/transports";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { createAssistantOutput } from "../../packages/ai/src/transports/assistant-output.js";
-import { logResponsesFailedNoDetails } from "../../packages/ai/src/transports/openai-responses-debug.js";
+import {
+  observeResponsesTransportFailure,
+  ResponsesStreamFailure,
+} from "../../packages/ai/src/transports/openai-responses-debug.js";
+import { restoreTimersMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import {
   resolveAzureOpenAIApiVersion,
   makeResponsesModel,
@@ -49,11 +53,7 @@ const itemEvent = (phase: "added" | "done", item: object, output_index?: number)
   output_index,
 });
 
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreTimersMocksAndEnvs);
 
 describe("openai transport stream", () => {
   it("fails Azure Responses streams when headers arrive but no first event follows", async () => {
@@ -100,10 +100,9 @@ describe("openai transport stream", () => {
       },
     };
 
-    const observation = testing.normalizeResponsesFailedEvent(
-      event,
-      createAzureResponsesModel(),
-    ).observation;
+    const model = createAzureResponsesModel();
+    const failure = testing.normalizeResponsesFailedEvent(event, model);
+    const observation = failure.observation;
     assert(observation);
 
     expect(observation).toMatchObject({
@@ -116,12 +115,17 @@ describe("openai transport stream", () => {
     expect(observation.requestIdHashes).toHaveLength(6);
     expect(observation.requestIdHashes.join(",")).toContain("sha256:");
     const logWarn = vi.spyOn(getAiTransportHost(), "logWarn").mockImplementation(() => {});
-    logResponsesFailedNoDetails(observation);
+    observeResponsesTransportFailure({
+      error: new ResponsesStreamFailure(failure, event.response),
+      model,
+      output: createResponsesAssistantOutput(model),
+    });
     expect(logWarn).toHaveBeenCalledOnce();
     expect(logWarn.mock.calls[0]?.[1]).toContain("responseId=resp_failed_123");
     expect(logWarn.mock.calls[0]?.[1]).toContain("requestIds=");
     for (const secret of secrets) {
       expect(JSON.stringify(observation)).not.toContain(secret);
+      expect(JSON.stringify(logWarn.mock.calls)).not.toContain(secret);
     }
   });
 
@@ -133,7 +137,6 @@ describe("openai transport stream", () => {
       baseUrl: "https://proxy.example.com/v1",
     });
     const replayMetadata = testing.buildOpenAIResponsesReasoningReplayMetadata(model, {
-      authProfileId: "openai:oauth",
       sessionId: "session-123",
     });
     const reasoning = {

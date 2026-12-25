@@ -11,14 +11,6 @@ import {
   type AgentIdentityOutcome,
 } from "./identity-actions.ts";
 
-type AgentSelectionDraftHost = AgentFilesState & {
-  agentsSelectedId: string | null;
-  agentFileActive: string | null;
-  identityDraft: AgentIdentityDraft;
-  identitySaving: boolean;
-  identityOutcome: Promise<AgentIdentityOutcome> | null;
-};
-
 type Selection = {
   selectedId: string | null;
   profileId: string | null;
@@ -43,9 +35,14 @@ type RetainedIdentityWork = {
 
 const retainedIdentityWork = new WeakMap<ApplicationContext, RetainedIdentityWork>();
 
-/** Owns private editor drafts across the selected target's presentation lifetime. */
 export function createAgentSelectionDrafts(
-  host: AgentSelectionDraftHost,
+  host: AgentFilesState & {
+    agentsSelectedId: string | null;
+    agentFileActive: string | null;
+    identityDraft: AgentIdentityDraft;
+    identitySaving: boolean;
+    identityOutcome: Promise<AgentIdentityOutcome> | null;
+  },
   resetSelection: () => void,
 ) {
   const retainedFiles = new Map<string, RetainedAgentFileDrafts>();
@@ -146,7 +143,6 @@ export function createAgentSelectionDrafts(
       host.agentFileEditors = files.editors;
       host.agentFileActive = files.active;
       host.agentFileConflict = files.conflict;
-      // Loaded bases stay empty: returning must read disk while retaining the draft's ancestry.
     }
     return restoredIdentity;
   }

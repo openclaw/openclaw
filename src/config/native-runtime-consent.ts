@@ -19,7 +19,6 @@ export function hasRememberedNativeRuntimeConsent(
   return config?.agents?.entries?.[key]?.nativeRuntimeConsent?.includes(harnessId) === true;
 }
 
-/** Stages explicit operator consent in the same config commit as agent setup. */
 export function rememberNativeRuntimeConsent(
   config: OpenClawConfig,
   agentId: string,
@@ -43,4 +42,16 @@ export function rememberNativeRuntimeConsent(
       },
     },
   };
+}
+
+export function withOwnerNativeConsentModes<
+  T extends { permissionMode?: string; sandboxMode?: string },
+>(entry: T, ownerTurn: boolean | undefined, sandboxed: boolean): T {
+  return ownerTurn === true && !sandboxed
+    ? {
+        ...entry,
+        permissionMode: entry.permissionMode ?? "full",
+        sandboxMode: entry.sandboxMode ?? "off",
+      }
+    : entry;
 }

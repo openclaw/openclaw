@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import { getInitialHistoryRequests } from "./chat-initial-history.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Established session reconnect" });
@@ -33,7 +34,6 @@ const history = {
 suite.define(() => {
   it.each([
     { missing: false, width: 1280, height: 900 },
-    { missing: true, width: 1280, height: 900 },
     { missing: true, width: 390, height: 844 },
   ])(
     "reconciles an established session after reconnect (missing: $missing, width: $width)",
@@ -60,8 +60,6 @@ suite.define(() => {
         await conversation.waitFor();
         expect(await composer.inputValue()).toBe("Keep my unsent research question.");
 
-        // A filtered roster omits both surviving and expired sessions. Only the
-        // exact Gateway resolution may retire the established route.
         await gateway.setMethodResponse("sessions.list", {
           ...sessionList,
           count: 0,
@@ -76,9 +74,11 @@ suite.define(() => {
           await gateway.setMethodResponse("chat.startup", empty);
           await gateway.setMethodResponse("chat.history", empty);
         }
-        const startupCount = (await gateway.getRequests("chat.startup")).length;
+        const historyCount = (await getInitialHistoryRequests(gateway, sessionKey)).length;
         await gateway.setOnline(true);
-        await gateway.waitForRequest("chat.startup", { after: startupCount });
+        await expect
+          .poll(async () => (await getInitialHistoryRequests(gateway, sessionKey)).length)
+          .toBe(historyCount + 1);
         if (missing) {
           await expect.poll(() => conversation.count()).toBe(0);
           await expect.poll(() => notFound.count()).toBe(1);

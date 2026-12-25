@@ -1,8 +1,10 @@
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
-import { CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT } from "../../../src/gateway/control-ui-contract.js";
-import { SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD } from "../lib/session-pull-requests.ts";
-import { CHAT_TRANSCRIPT_END_THRESHOLD_PX } from "../pages/chat/scroll.ts";
+import {
+  CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT,
+  SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
+} from "../../../src/gateway/control-ui-contract.js";
+import { CHAT_TRANSCRIPT_END_THRESHOLD_PX } from "../pages/chat/components/chat-transcript-scroll-events.ts";
 import {
   closeChatDetails,
   openChatDetails,
@@ -32,10 +34,11 @@ type DockGeometry = Awaited<ReturnType<typeof dockGeometry>>;
 async function dockGeometry(page: Page) {
   return page.locator(".chat-pane-cache__pane--active").evaluate((pane) => {
     const thread = pane.querySelector<HTMLElement>(".chat-thread");
+    const inner = pane.querySelector<HTMLElement>(".chat-thread-inner");
     const rows = pane.querySelectorAll<HTMLElement>(".chat-virtual-row");
     const row = rows.item(rows.length - 1);
     const dock = pane.querySelector<HTMLElement>(".chat-footer");
-    if (!thread || !row || !dock) {
+    if (!thread || !inner || !row || !dock) {
       throw new Error("Expected a transcript row and composer dock");
     }
     return {
@@ -43,7 +46,7 @@ async function dockGeometry(page: Page) {
       overhang: Math.round(row.getBoundingClientRect().bottom - dock.getBoundingClientRect().top),
       rowKey: row.getAttribute("data-virtual-row-key"),
       rowHeight: row.offsetHeight,
-      scrollHeight: thread.scrollHeight,
+      tailGap: inner.getBoundingClientRect().bottom - row.getBoundingClientRect().bottom,
       latestVisible:
         pane.querySelector(".chat-scroll-to-bottom")?.getAttribute("data-visible") ?? null,
     };
@@ -153,8 +156,6 @@ suite.define(() => {
       await closeChatDetails(page);
     }
 
-    // A late media/markdown layout can grow the mounted reply in the same
-    // task as the final wheel event, before ResizeObserver publishes its size.
     await page.locator(".chat-thread").evaluate((thread) => {
       thread.dispatchEvent(new WheelEvent("wheel", { deltaY: 120 }));
       const reply = thread.querySelector(".chat-virtual-row:last-child .chat-text")!;
@@ -226,7 +227,6 @@ suite.define(() => {
     report.afterManualOpen = await dockGeometry(page);
     expectDockClear(report);
     if (mobile) {
-      // The sheet owns dismissal; Latest must not reopen it after keyboard close.
       await page
         .locator(".chat-mobile-host__header")
         .getByRole("button", { name: "Close", exact: true })
@@ -240,7 +240,6 @@ suite.define(() => {
       return;
     }
 
-    // Interrupt an active Latest return with an explicit keyboard close.
     const thread = page.locator(".chat-thread");
     await thread.press("Home");
     await waitForChatScrollIdle(page);
@@ -304,7 +303,17 @@ suite.define(() => {
     });
     const report: Record<string, DockGeometry> = {};
     await page.goto(`${suite.server.baseUrl}chat`);
+    const thread = page.locator(".chat-pane-cache__pane--active .chat-thread");
+    await thread.locator(".chat-virtual-row").last().waitFor();
+    const tailHeight = await thread
+      .locator(".chat-virtual-row:not([data-prepared-row])")
+      .last()
+      .evaluate((element) => element.getBoundingClientRect().height);
+    await thread.hover();
+    await page.mouse.wheel(0, -tailHeight);
     await page.getByText("Stream history 29").waitFor({ timeout: 10_000 });
+    await page.getByRole("button", { name: "Scroll to latest", exact: true }).click();
+    await waitForChatScrollIdle(page);
     const watchedKey = await waitForWatchedSessionKey(gateway);
     await publishPr(gateway, watchedKey);
     await openDetailsPullRequests(page);
@@ -322,7 +331,7 @@ suite.define(() => {
       const after = (report[stage] = await dockGeometry(page));
       expect(after.rowKey).toBe(rowKey);
       expect(after.rowHeight).toBeGreaterThan(before.rowHeight);
-      expect(after.scrollHeight - before.scrollHeight).toBe(after.rowHeight - before.rowHeight);
+      expect(Math.abs(after.tailGap)).toBeLessThanOrEqual(1);
       return after;
     };
     let sequence = 0;
@@ -345,7 +354,7 @@ suite.define(() => {
         itemId: `dock-progress-${step}`,
         progressText: text,
       });
-      await expectGrowth(`preamble${step}`, before, `Commentary stage ${step}.`);
+      const preamble = await expectGrowth(`preamble${step}`, before, `Commentary stage ${step}.`);
       await emitAgent("tool", {
         phase: "start",
         name: "exec",
@@ -375,10 +384,13 @@ suite.define(() => {
           content: [{ type: "text", text: "Check complete." }],
         }),
       );
-      const after = await expectGrowth(`commentary${step}`, before, `Commentary stage ${step}.`);
+      await runRow
+        .getByRole("button")
+        .filter({ hasText: `Ran echo check-${step}` })
+        .waitFor();
+      const after = await expectGrowth(`commentary${step}`, preamble, `Commentary stage ${step}.`);
       expect(after.latestVisible).toBe("false");
     }
-    // Completed items are checkpointed before the terminal clears transient activity.
     const activeSession = { key: "agent:main:main", activeRunIds: [runId], hasActiveRun: true };
     await gateway.setMethodResponse("chat.history", {
       messages: runHistory,

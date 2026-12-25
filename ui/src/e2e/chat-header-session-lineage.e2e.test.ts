@@ -18,6 +18,8 @@ const sessionKey = "agent:main:dashboard:header-lineage";
 suite.define(() => {
   it.each([
     ["ordinary worktree", {}, true],
+    ["archived child", { archived: true, parentSessionId: "home-generation" }, false],
+    ["archived moved child", { archived: true, sidebarParentKey: homeKey }, false],
     ["explicit child", { parentSessionId: "home-generation" }, false],
     ["spawned child", { spawnedBy: homeKey, spawnDepth: 1 }, false],
     ["fork", { forkSource: { sessionKey: homeKey, sessionId: "home-generation" } }, false],
@@ -66,12 +68,15 @@ suite.define(() => {
           await page.getByText("Retained conversation.", { exact: true }).waitFor();
         };
         const expectPatch = async (field: "sidebarRoot" | "category", value: boolean | string) => {
-          expect(
-            (await waitForPatch(gateway, (params) => params[field] === value)).params,
-          ).toMatchObject({
+          const { params } = await waitForPatch(gateway, (patch) => patch[field] === value);
+          if (field === "category") {
+            expect(params).not.toHaveProperty("sidebarRoot");
+          }
+          expect(params).toMatchObject({
             key: sessionKey,
             expectedSessionId: session.sessionId,
             [field]: value,
+            ...(session.archived ? { expectedArchived: true } : {}),
           });
         };
         await parent.waitFor();
@@ -99,9 +104,14 @@ suite.define(() => {
           if (after) {
             await actions.click();
           }
+          const match = { entries: { "ui.railShortcuts": after ? [] : shortcuts } };
+          const preferenceWrites = (await gateway.getRequests("users.prefs.set", match)).length;
           await menu.getByText(name, { exact: true }).click();
-          expect((await gateway.waitForRequest("users.prefs.set", { after })).params).toEqual({
-            entries: { "ui.railShortcuts": after ? [] : shortcuts },
+          expect(
+            (await gateway.waitForRequest("users.prefs.set", { match, after: preferenceWrites }))
+              .params,
+          ).toEqual({
+            ...match,
             expectedEntries: { "ui.railShortcuts": after ? shortcuts : [] },
           });
           await pin.waitFor({ state: after ? "detached" : "visible" });

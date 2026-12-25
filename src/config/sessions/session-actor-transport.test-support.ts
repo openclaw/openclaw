@@ -44,7 +44,6 @@ type Fault = {
   disclosureRevoked?: boolean;
 };
 
-/** Real transaction kernels and native receipts with publication and transport faults. */
 function createFixture() {
   const fixture = createSessionCompoundWorkerFixture();
   const { database } = fixture;
@@ -52,6 +51,7 @@ function createFixture() {
   const target = sessionActorFileTarget(database, fixture.scope.sessionKey);
   const options = { agentId: "main", path: database.path };
   const commands: string[] = [];
+  const emptyReducerCommands: string[] = [];
   const admissions: SqliteWorkerAdmissionRequest[] = [];
   const fault: Fault = { reply: "normal" };
   let epoch = 0;
@@ -82,7 +82,10 @@ function createFixture() {
         options,
         open: () => database,
         admit: (stage, publication, transferList) => admit(stage, publication, transferList),
-        writeTransaction: (_label, _owner, write) => {
+        writeTransaction: (_label, _owner, write, _diagnostics, singleStatement) => {
+          if (!singleStatement) {
+            admit("transaction");
+          }
           const result = runOpenClawAgentWriteTransaction((db) => {
             const value = write(db);
             if (fault.transactionError) {
@@ -113,6 +116,9 @@ function createFixture() {
           let admittedOutcomeDataFrames = 0;
           let interruptedOutcomeTransferFrame = false;
           commands.push(command.type);
+          if ("reducers" in command.input && command.input.reducers?.length === 0) {
+            emptyReducerCommands.push(command.type);
+          }
           if (fault.beforeAdmissionError) {
             throw fault.beforeAdmissionError;
           }
@@ -136,7 +142,6 @@ function createFixture() {
                 return;
               }
               postMessage(message, transferList);
-              // Native admission blocks synchronously; its host runs on this fixture's isolate.
               admission.service();
             });
           const native: SqliteWorkerOperationContext = { port: admission.port };
@@ -201,7 +206,7 @@ function createFixture() {
           } finally {
             void completion.promise.then(() => {
               wire.mockRestore();
-              admission.finish();
+              return admission.finish();
             });
           }
         }
@@ -225,8 +230,9 @@ function createFixture() {
       actor,
       admissions,
       commands,
+      emptyReducerCommands,
       fault,
-      seedTransferEntry: () => seedSessionActorOutcomeTransferEntry(fixture),
+      seedTransferEntry: (bytes?: number) => seedSessionActorOutcomeTransferEntry(fixture, bytes),
       readEntry: fixture.read,
       retireGeneration(this: void) {
         epoch += 1;

@@ -29,7 +29,10 @@ const coreEntrySpecs: readonly (readonly [
     async (program) => (await import("./register.configure.js")).registerConfigureCommand(program),
   ],
   [["config"], async (program) => (await import("../config-cli.js")).registerConfigCli(program)],
-  [["claws"], async (program) => (await import("../claws-cli.js")).registerClawsCli(program)],
+  [
+    ["templates"],
+    async (program) => (await import("../templates-cli.js")).registerTemplatesCli(program),
+  ],
   [
     ["backup"],
     async (program) => (await import("./register.backup.js")).registerBackupCommand(program),
@@ -86,7 +89,6 @@ const coreEntrySpecs: readonly (readonly [
 ];
 
 function resolveCoreCommandGroups(ctx: ProgramContext): CommandGroupEntry[] {
-  // Core registration order differs from descriptor order (audit precedes maintenance).
   const descriptors = getCoreCliCommandDescriptors();
   return coreEntrySpecs.flatMap(([names, register]) => {
     const placeholders = descriptors.filter((descriptor) => names.includes(descriptor.name));
@@ -98,7 +100,6 @@ function resolveCoreCommandGroups(ctx: ProgramContext): CommandGroupEntry[] {
 
 export function getCoreCliCompletionGroups(ctx: ProgramContext): CommandGroupEntry[] {
   const entries = resolveCoreCommandGroups(ctx);
-  // Keep separated visits: an intervening group affects Commander's final output order.
   return getCoreCliCommandNamesCore()
     .map((name) => findCommandGroupEntry(entries, name))
     .filter(

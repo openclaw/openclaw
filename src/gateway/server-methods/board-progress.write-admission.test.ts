@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/io.js";
 import {
   replaceSessionEntrySync,
@@ -10,7 +11,6 @@ import {
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as admission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
-import { createDeferredCore } from "../../shared/deferred.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
 import {
   closeOpenClawAgentDatabaseByPathAsync,
@@ -18,6 +18,7 @@ import {
   openOpenClawAgentDatabase,
 } from "../../state/openclaw-agent-db.js";
 import { runOpenClawAgentWorkerWrite } from "../../state/openclaw-agent-write-admission.js";
+import { prepareUserProfileRoleAuthority } from "../../state/user-channel-identity-operations.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { boardStore } from "../board-store.js";
 import { progressCardStore } from "../progress-card-store.js";
@@ -50,6 +51,8 @@ it.each([
   ...variants("abort", ["board.update", "board.widget.grant", "progressCard.put"]),
   ...variants("route", ["board.widget.put", "progressCard.put"]),
   ...variants("lifecycle", ["progressCard.put"]),
+  ...variants("narrow-allow", ["board.update", "board.widget.put"]),
+  ...variants("narrow-replaced", ["board.update", "board.widget.put"]),
 ])("queues registered $method behind a native reservation ($change)", ({ method, change }) =>
   withOpenClawTestState(stateOptions, async () => {
     const cold = change === "abort";
@@ -58,10 +61,13 @@ it.each([
       agents: { ownership: "explicit", entries: { main: {}, work: {} } },
     };
     cfg.gateway!.roles!.definitions!.view!.scopes = [...scopes];
+    cfg.gateway!.roles!.definitions!.none!.scopes = [];
     setRuntimeConfigSnapshot(cfg, cfg);
     const target = { sessionKey: "global", agentId: "work" };
     const client = { ...roleClient("view", "admission-owner"), connId: "admission-owner" };
-    client.connect.scopes = [...scopes];
+    client.connect.scopes = change.startsWith("narrow-")
+      ? ["operator.sessions.write"]
+      : [...scopes];
     const entry = {
       ...profileSessionEntry("admission-session", 1, client.authenticatedUserProfile!.profileId),
       lifecycleRevision: "before",
@@ -82,7 +88,6 @@ it.each([
         : undefined;
     const previousWidget = previous?.widgets[0];
     const database = openOpenClawAgentDatabase({ agentId: target.agentId });
-    // Only progress cards remain optional; their first-use DDL shares write admission.
     if (method === "progressCard.put") {
       database.db.exec("DROP TABLE session_progress_cards;");
     }
@@ -118,8 +123,7 @@ it.each([
             ? widget
             : { markdown: "admitted" }),
     };
-    const entered = createDeferredCore();
-    const release = createDeferredCore();
+    const gate = createEnteredGate();
     const controller = new AbortController();
     const retiredError = new Error("request owner retired");
     const abortError = new Error("request closed");
@@ -162,6 +166,12 @@ it.each([
       expect(databaseState()).toEqual(previousState);
       expect(board.broadcast).not.toHaveBeenCalled();
     };
+    const caller = await prepareUserProfileRoleAuthority(
+      client.authenticatedUserProfile!.profileId,
+    );
+    if (!caller) {
+      throw new Error("expected prepared operator authority");
+    }
     const request = handleGatewayRequest({
       req: { type: "req", id: "admission", method, params },
       client,
@@ -171,15 +181,12 @@ it.each([
       extraHandlers: {
         ...handlers,
         [method]: async (invocation) => {
-          // Authorization may read through the same writer queue before handler entry.
           const { mutationRequest: pendingMutation } = await runOpenClawAgentWorkerWrite(
             database,
             async () => {
               const mutationRequest = Promise.resolve(handler(invocation));
-              // Observe early failure while reserved; the await below still propagates it.
               void mutationRequest.catch(() => {});
-              entered.resolve();
-              await release.promise;
+              await gate.hold();
               return { mutationRequest };
             },
           );
@@ -187,6 +194,7 @@ it.each([
         },
       },
       signal: controller.signal,
+      hasCurrentClientAuthority: () => caller.isCurrent(),
       sessionMutationCommitGuard:
         change === "allow-worker"
           ? undefined
@@ -199,7 +207,7 @@ it.each([
       requestFailure = { error };
     });
     try {
-      await Promise.race([entered.promise, request]);
+      await Promise.race([gate.entered, request]);
       expect(mutation).toHaveBeenCalledOnce();
       expectUnchanged();
       expect(respond).not.toHaveBeenCalled();
@@ -215,9 +223,18 @@ it.each([
           { ...target, storePath: database.path },
           { ...entry, lifecycleRevision: "after", updatedAt: 2 },
         );
+      } else if (change === "narrow-replaced") {
+        replaceSessionEntrySync(
+          { ...target, storePath: database.path },
+          {
+            ...entry,
+            sessionId: "replacement-session",
+            updatedAt: 2,
+          },
+        );
       }
     } finally {
-      release.resolve();
+      gate.release();
       await request;
       mutation.mockRestore();
       grants.mockRestore();
@@ -236,7 +253,7 @@ it.each([
       expect(stages).toEqual(expect.arrayContaining(["transaction", "commit"]));
       expect(grantReads).toEqual([]);
     }
-    if (change !== "allow" && change !== "allow-worker") {
+    if (change !== "allow" && change !== "allow-worker" && change !== "narrow-allow") {
       expect(respond.mock.calls.some(([ok]) => ok)).toBe(false);
       expectUnchanged();
       expect(fs.existsSync(replacementPath)).toBe(false);

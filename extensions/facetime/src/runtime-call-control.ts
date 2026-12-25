@@ -198,8 +198,6 @@ export function createFaceTimeCallControl(params: {
             }
           }
         }
-        // Action replies cover connected helpers only. Closure also requires
-        // every retained carrier peer, including one that has disconnected.
         try {
           const inspect = async () =>
             await call.runCarrierCommand({
@@ -244,8 +242,7 @@ export function createFaceTimeCallControl(params: {
       call.carrierHangupRetryTimer = setTimeout(() => {
         call.carrierHangupRetryTimer = undefined;
         void attemptCarrierHangup(call, reason);
-      }, 1_000);
-      call.carrierHangupRetryTimer.unref?.();
+      }, 1_000).unref();
     }
     return false;
   };

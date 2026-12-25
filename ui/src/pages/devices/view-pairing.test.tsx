@@ -1,7 +1,10 @@
 /* @vitest-environment jsdom */
-import { createComponent, createSignal, flush } from "solid-js";
+import { fireEvent } from "@solidjs/testing-library";
+import { createSignal, flush } from "solid-js";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { setConfigSnapshot } from "../../lib/config/config-state-model.ts";
+import { createRuntimeConfigCapability } from "../../lib/config/runtime-config-capability.ts";
 import {
   closeDevicePairSetup,
   createDevicePairSetupState,
@@ -12,150 +15,169 @@ import {
 import { createWaitingNodePairSetup } from "../../test-helpers/devices-fixtures.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
+import { createApplicationGateway } from "../../test-helpers/solid-application-context.tsx";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
-import { DevicePairSetup } from "./view-pairing.tsx";
+import { clientFor, gatewaySnapshot } from "./devices-page.test-support.tsx";
+import { DevicePairSetup, type DevicePairSetupProps } from "./view-pairing.tsx";
 
-function renderPairing(lifecycle: DevicePairSetupLifecycle, nowMs = 0) {
-  return mountSolid(() =>
-    createComponent(DevicePairSetup, {
-      open: true,
-      lifecycle,
-      nowMs,
-      pendingCount: 0,
-      onRefresh: vi.fn(async () => {}),
-      onAccessChange: vi.fn(),
-      onClose: vi.fn(),
-      onManageDevices: vi.fn(),
-      onGetApps: vi.fn(),
-    }),
-  ).container;
+function Pairing(props: Partial<DevicePairSetupProps> & Pick<DevicePairSetupProps, "lifecycle">) {
+  return (
+    <DevicePairSetup
+      open={true}
+      nowMs={0}
+      pendingCount={0}
+      onRefresh={vi.fn(async () => {})}
+      onAccessChange={vi.fn()}
+      onClose={vi.fn()}
+      onManageDevices={vi.fn()}
+      onGetApps={vi.fn()}
+      {...props}
+    />
+  );
 }
 
-function renderOwnedPairing(
-  request: Parameters<typeof createTestGatewayClient>[0],
-  lifecycle: DevicePairSetupLifecycle = { phase: "selection", access: "full" },
-) {
-  const state = createDevicePairSetupState({
-    client: createTestGatewayClient(request),
-    connected: true,
+function loopbackRefusal() {
+  return Object.assign(new Error("Gateway is only bound to loopback."), {
+    details: { code: "DEVICE_PAIR_GATEWAY_LOOPBACK_ONLY" },
   });
-  state.devicePairSetupOpen = true;
-  state.devicePairSetupLifecycle = lifecycle;
-  let publish = () => {};
-  const operations: Promise<void>[] = [];
-  const mounted = mountSolid(() => {
-    const [snapshot, setSnapshot] = createSignal(readDevicePairSetupSnapshot(state));
-    publish = () => setSnapshot(readDevicePairSetupSnapshot(state));
-    state.onDevicePairSetupChange = publish;
-    return (
-      <DevicePairSetup
-        open={snapshot().devicePairSetupOpen}
-        lifecycle={snapshot().devicePairSetupLifecycle}
-        nowMs={0}
-        pendingCount={0}
-        onRefresh={async () => {
-          const operation = refreshDevicePairSetup(state);
-          operations.push(operation);
-          publish();
-          await operation;
-          publish();
-        }}
-        onAccessChange={vi.fn()}
-        onClose={() => {
-          closeDevicePairSetup(state);
-          publish();
-        }}
-        onManageDevices={vi.fn()}
-        onGetApps={vi.fn()}
-      />
-    );
-  });
-  onTestFinished(() => closeDevicePairSetup(state));
-  return { ...mounted, state, publish, operations };
 }
+
+type PairingView = ReturnType<typeof mountSolid>;
+const expectEnabled = (view: PairingView) =>
+  expect(view.getByRole("button", { name: "Create setup code" }).hasAttribute("disabled")).toBe(
+    false,
+  );
 
 describe("device pairing dialog", () => {
-  it("shows status Retry pending and retires it on close before a late completion", async () => {
+  it("keeps SSH details after verification fails", async () => {
+    const snapshot = gatewaySnapshot(
+      clientFor().client,
+      true,
+      ["config.patch"],
+      ["operator.admin"],
+    );
+    const gateway = createApplicationGateway(snapshot);
+    const config = createRuntimeConfigCapability(gateway.gateway);
+    onTestFinished(() => config.dispose());
+    const verification = createDeferred<boolean>();
+    vi.spyOn(config, "patchFromSnapshot").mockReturnValue(verification.promise);
+    const view = mountSolid(() => (
+      <Pairing lifecycle={{ phase: "selection", access: "full" }} sshConfig={config} />
+    ));
+    view.getByRole("radio", { name: "Use SSH" }).click();
+    flush();
+    const fields = [
+      [view.getByRole("textbox", { name: "Machine name" }), "Lab"],
+      [view.getByRole("textbox", { name: "Host name or IP address" }), "lab.example.com"],
+      [view.getByRole("spinbutton", { name: "Port" }), "2222"],
+      [view.getByRole("textbox", { name: "SSH username" }), "operator"],
+    ] as const;
+    for (const [field, value] of fields) {
+      fireEvent.input(field, { target: { value } });
+    }
+    flush();
+    const pair = view.getByRole("radio", { name: "Pair a device" });
+    pair.click();
+    flush();
+    expect(view.queryByRole("textbox", { name: "Machine name" })).toBeNull();
+    view.getByRole("radio", { name: "Use SSH" }).click();
+    flush();
+    expect(view.getByRole("textbox", { name: "Machine name" })).toHaveProperty("value", "Lab");
+    const save = view.getByRole("button", { name: "Verify and save" });
+    expect(save).toHaveProperty("disabled", true);
+    setConfigSnapshot(config.state, { valid: true, config: {} });
+    gateway.publish(snapshot);
+    await waitForSolid(() => expect(save).toHaveProperty("disabled", false));
+    save.click();
+    flush();
+    expect(pair).toHaveProperty("disabled", true);
+    verification.reject(new Error("SSH check failed"));
+    await waitForSolid(() => expect(view.getByRole("alert")).toBeTruthy());
+    expect(pair).toHaveProperty("disabled", false);
+    for (const [field, value] of fields) {
+      expect(field).toHaveProperty("value", value);
+    }
+  });
+
+  it("checks the existing setup status and retires the pending read on close", async () => {
     const status = createDeferred<{
       completion: { setupId: string; access: "full"; deviceName: string };
     }>();
-    const request = vi.fn<Parameters<typeof createTestGatewayClient>[0]>(() => status.promise);
-    const view = renderOwnedPairing(request, {
+    const request = vi.fn(() => status.promise);
+    const state = createDevicePairSetupState({
+      client: createTestGatewayClient(request),
+      connected: true,
+    });
+    state.devicePairSetupOpen = true;
+    state.devicePairSetupLifecycle = {
       phase: "error",
       source: "status",
       access: "full",
       setupId: "old-setup",
       message: "Offline",
+    };
+    let publish = () => {};
+    let operation: Promise<void> | undefined;
+    const onRefresh = async () => {
+      operation = refreshDevicePairSetup(state);
+      publish();
+      await operation;
+      publish();
+    };
+    const view = mountSolid(() => {
+      const [snapshot, setSnapshot] = createSignal(readDevicePairSetupSnapshot(state));
+      publish = () => setSnapshot(readDevicePairSetupSnapshot(state));
+      state.onDevicePairSetupChange = publish;
+      return (
+        <Pairing
+          open={snapshot().devicePairSetupOpen}
+          lifecycle={snapshot().devicePairSetupLifecycle}
+          onRefresh={onRefresh}
+          onClose={() => {
+            closeDevicePairSetup(state);
+            publish();
+          }}
+        />
+      );
     });
-    view.getByRole("button", { name: "Reload" }).click();
+    onTestFinished(() => closeDevicePairSetup(state));
+    view.getByRole("button", { name: "Check connection status" }).click();
+    expect(request).toHaveBeenCalledExactlyOnceWith("device.pair.setupStatus", {
+      setupId: "old-setup",
+    });
     await waitForSolid(() => {
       expect(view.container.querySelector(".device-pair-setup__loading")).not.toBeNull();
       expect(view.queryByRole("alert")).toBeNull();
     });
-    expect(request).toHaveBeenCalledOnce();
-    expect(request.mock.calls[0]).toEqual(["device.pair.setupStatus", { setupId: "old-setup" }]);
 
     view.getByRole("button", { name: "Dismiss" }).click();
     await waitForSolid(() => expect(view.container.querySelector(".device-pair-setup")).toBeNull());
-    view.state.devicePairSetupOpen = true;
-    view.publish();
-    await waitForSolid(() =>
-      expect(view.getByRole("button", { name: "Create setup code" }).hasAttribute("disabled")).toBe(
-        false,
-      ),
-    );
+    state.devicePairSetupOpen = true;
+    publish();
+    await waitForSolid(() => expectEnabled(view));
     status.resolve({
       completion: { setupId: "old-setup", access: "full", deviceName: "Retired phone" },
     });
-    await Promise.all(view.operations);
+    await operation;
     await waitForSolid(() => {
-      expect(view.getByRole("button", { name: "Create setup code" }).hasAttribute("disabled")).toBe(
-        false,
-      );
+      expectEnabled(view);
       expect(view.queryByText("Retired phone")).toBeNull();
     });
-  });
-
-  it("keeps create failures visible and allows a successful retry", async () => {
-    const first = createDeferred<never>();
-    const second = createDeferred<unknown>();
-    const request = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
-    const view = renderOwnedPairing(request);
-    view.getByRole("button", { name: "Create setup code" }).click();
-    await waitForSolid(() =>
-      expect(view.container.querySelector(".device-pair-setup__loading")).not.toBeNull(),
-    );
-    first.reject(new Error("Synthetic create failure"));
-    await waitForSolid(() =>
-      expect(view.getByRole("alert").textContent).toContain("Synthetic create failure"),
-    );
-    view.getByRole("button", { name: "Reload" }).click();
-    await waitForSolid(() =>
-      expect(view.container.querySelector(".device-pair-setup__loading")).not.toBeNull(),
-    );
-    second.resolve({
-      setupId: "new-setup",
-      setupCode: "SYNTHETIC",
-      expiresAtMs: Date.now() + 60000,
-      gatewayUrl: "wss://gateway.example.test",
-      auth: "token",
-      urlSource: "test",
-    });
-    await waitForSolid(() =>
-      expect(view.getByRole("button", { name: "New code" }).hasAttribute("disabled")).toBe(false),
-    );
-    expect(request).toHaveBeenCalledTimes(2);
-    expect(view.queryByRole("alert")).toBeNull();
   });
 
   it.each([
     { lifecycle: { phase: "selection", access: "full" }, choices: true, selectable: true },
     {
-      lifecycle: { phase: "error", source: "create", access: "full", message: "Try again" },
+      lifecycle: {
+        phase: "error",
+        source: "create",
+        access: "full",
+        error: new Error("Try again"),
+      },
       choices: true,
       selectable: true,
     },
-    { lifecycle: { phase: "expired", access: "full" }, choices: true, selectable: false },
+    { lifecycle: { phase: "expired", access: "full" }, choices: false, selectable: false },
     {
       lifecycle: {
         phase: "error",
@@ -176,7 +198,7 @@ describe("device pairing dialog", () => {
   ] satisfies { lifecycle: DevicePairSetupLifecycle; choices: boolean; selectable: boolean }[])(
     "keeps access choices within the $lifecycle.phase lifecycle",
     ({ lifecycle, choices, selectable }) => {
-      const container = renderPairing(lifecycle);
+      const { container } = mountSolid(() => <Pairing lifecycle={lifecycle} />);
       const fieldset = container.querySelector("fieldset");
       expect(Boolean(fieldset)).toBe(choices);
       if (fieldset) {
@@ -195,47 +217,87 @@ describe("device pairing dialog", () => {
       href: "https://docs.openclaw.ai/gateway/pairing#one-paste-node-pairing",
     },
   ])("links $access setup help to the matching workflow", ({ access, href }) => {
-    const container = renderPairing({ phase: "selection", access });
+    const { container } = mountSolid(() => <Pairing lifecycle={{ phase: "selection", access }} />);
 
     expect(container.textContent).toContain(
-      "Device capabilities plus complete Gateway controls, including settings and upgrades.",
+      "Use device tools and manage all settings and updates.",
     );
-    expect(container.textContent).toContain("Connect a computer as a command and capability host.");
-    expect(container.querySelector<HTMLAnchorElement>(".device-pair-setup__footer a")?.href).toBe(
-      href,
+    expect(container.textContent).toContain(
+      "Let agents run commands and use tools on this device.",
     );
+    expect(container.querySelector<HTMLAnchorElement>(".device-pair-setup__help")?.href).toBe(href);
   });
 
-  it("renders the node one-paste command and quiet expiry countdown", () => {
-    const container = renderPairing(createWaitingNodePairSetup(), 10_000);
+  it("offers the apps without scan instructions when only a pairing code is available", () => {
+    const selection = mountSolid(() => (
+      <Pairing lifecycle={{ phase: "selection", access: "full" }} />
+    ));
+    expect(selection.queryByRole("button", { name: "Get the apps" })).toBeNull();
 
-    expect(container.querySelectorAll('input[name="device-pair-access"]')).toHaveLength(3);
+    const onGetApps = vi.fn();
+    const lifecycle = {
+      ...createWaitingNodePairSetup(),
+      access: "full",
+    } as unknown as DevicePairSetupLifecycle;
+    const waiting = mountSolid(() => (
+      <Pairing lifecycle={lifecycle} nowMs={10_000} onGetApps={onGetApps} />
+    ));
+    const getApps = waiting.getByRole("button", { name: "Get the apps" });
+    expect(getApps.closest(".device-pair-setup__waiting")?.textContent).toBe("Get the apps");
+    getApps.click();
+    expect(onGetApps).toHaveBeenCalledTimes(1);
+  });
+
+  it("moves the accent to Review once a device request is waiting", () => {
+    let setPendingCount!: (count: number) => void;
+    const lifecycle = {
+      ...createWaitingNodePairSetup(),
+      access: "full",
+    } as unknown as DevicePairSetupLifecycle;
+    const view = mountSolid(() => {
+      const [pendingCount, setCount] = createSignal(0);
+      setPendingCount = setCount;
+      return <Pairing lifecycle={lifecycle} nowMs={10_000} pendingCount={pendingCount()} />;
+    });
+    const copy = () => view.getByRole("button", { name: "Copy setup code" });
+
+    expect(copy().classList.contains("primary")).toBe(true);
+    expect(view.queryByRole("button", { name: "Review" })).toBeNull();
+    view.getByRole("button", { name: "Manage devices" });
+
+    setPendingCount(1);
+    flush();
+
+    expect(copy().classList.contains("primary")).toBe(false);
+    expect(view.getByRole("button", { name: "Review" }).classList.contains("primary")).toBe(true);
+    expect(view.queryByRole("button", { name: "Manage devices" })).toBeNull();
+  });
+
+  it("renders node setup instructions and announces arriving device requests", () => {
+    let setPendingCount!: (count: number) => void;
+    const view = mountSolid(() => {
+      const [pendingCount, setCount] = createSignal(0);
+      setPendingCount = setCount;
+      return (
+        <Pairing
+          lifecycle={createWaitingNodePairSetup()}
+          nowMs={10_000}
+          pendingCount={pendingCount()}
+        />
+      );
+    });
+
+    const { container } = view;
+    expect(container.querySelectorAll('input[name="device-pair-access"]')).toHaveLength(0);
     expect(container.querySelector(".device-pair-setup__command code")?.textContent).toBe(
       'openclaw node run --pair "oc-pair://AbC_123"',
     );
     expect(container.querySelector('[role="timer"]')?.textContent?.trim()).toBe(
       "This setup link expires in 1:00.",
     );
-  });
-
-  it("announces device requests that arrive while the setup code is shown", () => {
-    const [pendingCount, setPendingCount] = createSignal(0);
-    const view = mountSolid(() =>
-      createComponent(DevicePairSetup, {
-        open: true,
-        lifecycle: createWaitingNodePairSetup(),
-        nowMs: 10_000,
-        get pendingCount() {
-          return pendingCount();
-        },
-        onRefresh: vi.fn(async () => {}),
-        onAccessChange: vi.fn(),
-        onClose: vi.fn(),
-        onManageDevices: vi.fn(),
-        onGetApps: vi.fn(),
-      }),
+    expect(container.querySelector<HTMLAnchorElement>(".device-pair-setup__help")?.href).toBe(
+      "https://docs.openclaw.ai/gateway/pairing#one-paste-node-pairing",
     );
-
     const waiting = "Run the command on the device, then review its pairing request here.";
     const status = view.getByRole("status");
     expect(status.textContent).toBe("");
@@ -255,4 +317,58 @@ describe("device pairing dialog", () => {
     expect(status.textContent).toBe("");
     view.getByText(waiting);
   });
+
+  it("announces only the secure access title after phone setup fails on a loopback-only Gateway", async () => {
+    const view = mountSolid(() => {
+      const [lifecycle, setLifecycle] = createSignal<DevicePairSetupLifecycle>({
+        phase: "selection",
+        access: "full",
+      });
+      return (
+        <Pairing
+          lifecycle={lifecycle()}
+          onRefresh={() => {
+            setLifecycle({
+              phase: "error",
+              source: "create",
+              access: "full",
+              error: loopbackRefusal(),
+            });
+            return Promise.resolve();
+          }}
+        />
+      );
+    });
+    const announcement = view.container.querySelector('[aria-live="polite"]');
+    expect(announcement?.textContent).toBe("");
+
+    view.getByRole("button", { name: "Create setup code" }).click();
+    await waitForSolid(() => {
+      const title = view.getByText("Set up secure access");
+      expect(title.closest('[aria-live="polite"]')).toBe(announcement);
+      expect(announcement?.textContent).toBe("Set up secure access");
+      expect(
+        view.getByText(
+          "After the Dashboard reconnects, reopen Connect a device and choose Create setup code.",
+        ),
+      ).toBeTruthy();
+      expect(view.queryByRole("alert")).toBeNull();
+      expect(view.getByRole("button", { name: /Retry/ })).toBeTruthy();
+    });
+  });
+
+  it.each([
+    { access: "node", error: loopbackRefusal() },
+    { access: "full", error: new Error("No auth") },
+  ] as const)(
+    "keeps the existing error for $access setup with $error.message",
+    ({ access, error }) => {
+      const view = mountSolid(() => (
+        <Pairing lifecycle={{ phase: "error", source: "create", access, error }} />
+      ));
+      expect(view.getByRole("alert").textContent).toContain(error.message);
+      expect(view.queryByText("Set up secure access")).toBeNull();
+      expect(view.getByRole("button", { name: "Create setup code" })).toBeTruthy();
+    },
+  );
 });

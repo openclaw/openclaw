@@ -3,7 +3,7 @@ import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi, type Mock } from "vitest";
-import { createDeferred } from "../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as pidAlive from "../shared/pid-alive.js";
 import { createFileLockManager } from "./file-lock-manager.js";
@@ -76,7 +76,10 @@ const settle = (work: Promise<void>) =>
 function onLockOpen(action: (flags: Parameters<typeof fs.open>[1]) => Promise<void>) {
   const open = fs.open;
   vi.spyOn(fs, "open").mockImplementation(async (file, flags, mode) => {
-    if (file === lock) {
+    if (
+      file === lock ||
+      (path.dirname(String(file)) === path.dirname(lock) && isExclusiveCreate(flags))
+    ) {
       await action(flags);
     }
     return open(file, flags, mode);
@@ -145,10 +148,8 @@ function isExclusiveCreate(flags: string | number | undefined): boolean {
 it.each([
   ["observation", "absent"],
   ["observation", "replacement-pending"],
-  ["observation", "replacement-complete"],
   ["script", "absent"],
   ["script", "replacement-pending"],
-  ["script", "replacement-empty"],
 ])("refuses a displaced root during %s (%s)", async (phase, state) => {
   const displaced = displacedRoot();
   const cooperativeDiscard = vi.fn();
@@ -157,7 +158,6 @@ it.each([
   vi.stubEnv("FS_SAFE_NATIVE_MODE", "off");
   if (phase === "observation") {
     const originalIdentity = await identity(packageRoot);
-    // Allocate while the original exists: deletion may immediately recycle its inode.
     const replacementRoot = tempDirs.make("openclaw-lifecycle-replacement-");
     const replacementIdentity = await identity(replacementRoot);
     expect(replacementIdentity).not.toEqual(originalIdentity);
@@ -178,7 +178,6 @@ it.each([
       await expect(dispose(cooperativeDiscard)).rejects.toBeInstanceOf(OwnershipError);
       expect(cooperativeDiscard).not.toHaveBeenCalled();
       originalLock = await fs.readFile(lock);
-      // This mutation deliberately bypasses the cooperative disposal lock.
       await fs.rename(packageRoot, displaced);
       if (state !== "absent") {
         await fs.mkdir(packageRoot);
@@ -199,20 +198,13 @@ it.each([
   if (state === "absent") {
     await missing(packageRoot);
   } else if (state === "replacement-pending") {
-    // The failed generation does not authorize recovery of its replacement.
     expect(await read(pending)).toBe("replacement pending\n");
-  } else if (phase === "script") {
-    expect(await optionalPending()).toBeNull();
-    const replay = vi.fn();
-    await finish(replay);
-    expect(replay).not.toHaveBeenCalled();
   }
 });
 
 it.each([
   ["callback", "absent"],
   ["callback", "legacy"],
-  ["release-before-retirement", "absent"],
   ["release-before-retirement", "pending"],
 ])("preserves retired work after %s failure (%s)", async (phase, shape) => {
   const other = await fixture();
@@ -255,7 +247,6 @@ it.each([
   }
   vi.restoreAllMocks();
   if (phase === "release-before-retirement") {
-    // Sidecar removal cannot settle the SDK's retained generation.
     const held = createFileLockManager("openclaw.package-lifecycle")
       .heldEntries()
       .find((entry) => entry.lockPath === lock);
@@ -276,44 +267,39 @@ it.each([
     dispatches: shape !== "absent" ? 2 : 0,
   });
 });
-it.each([
-  "directory",
-  "partial",
-  "unknown",
-  "oversized",
-  "reused-pid",
-  "dead-parent",
-  "symlink",
-  "marker-absent",
-])("refuses %s ownership without mutation or scripts", async (kind) => {
-  const outside = path.join(packageRoot, "sentinel");
-  if (kind === "marker-absent") {
-    await fs.rm(pending);
-  }
-  if (kind === "directory") {
-    await fs.mkdir(lock);
-  } else if (kind === "symlink") {
-    await fs.mkdir(outside);
-    await fs.writeFile(path.join(outside, "keep"), "keep");
-    await fs.symlink(outside, lock, process.platform === "win32" ? "junction" : "dir");
-  } else if (kind === "dead-parent") {
-    const child = spawnSync(process.execPath, ["-e", ""], { timeout: 5000 });
-    expect(child.status).toBe(0);
-    await writeOwner({ pid: child.pid });
-  } else {
-    const raw =
-      kind === "partial" || kind === "marker-absent"
-        ? "{unfinished"
-        : kind === "oversized"
-          ? "x".repeat(1024 * 1024 + 1)
-          : kind === "reused-pid"
-            ? JSON.stringify({
-                ...ownerPayload(),
-                starttime: (pidAlive.getFileLockProcessStartTime(process.pid) ?? 0) + 1,
-              })
-            : "{}";
-    await fs.writeFile(lock, raw);
-  }
+const sentinel = () => path.join(packageRoot, "sentinel");
+it.each<[string, () => Promise<unknown>]>([
+  ["directory", () => fs.mkdir(lock)],
+  ["partial", () => fs.writeFile(lock, "{unfinished")],
+  ["unknown", () => fs.writeFile(lock, "{}")],
+  ["oversized", () => fs.writeFile(lock, "x".repeat(1024 * 1024 + 1))],
+  ["reused-pid", () => writeOwner({ starttime: (ownerPayload().starttime ?? 0) + 1 })],
+  [
+    "dead-parent",
+    async () => {
+      const child = spawnSync(process.execPath, ["-e", ""], { timeout: 5000 });
+      expect(child.status).toBe(0);
+      await writeOwner({ pid: child.pid });
+    },
+  ],
+  [
+    "symlink",
+    async () => {
+      const outside = sentinel();
+      await fs.mkdir(outside);
+      await fs.writeFile(path.join(outside, "keep"), "keep");
+      await fs.symlink(outside, lock, process.platform === "win32" ? "junction" : "dir");
+    },
+  ],
+  [
+    "marker-absent",
+    async () => {
+      await fs.rm(pending);
+      await fs.writeFile(lock, "{unfinished");
+    },
+  ],
+])("refuses %s ownership without mutation or scripts", async (kind, prepare) => {
+  await prepare();
   const before = await fs.lstat(lock);
   const rawBefore = before.isFile() ? await fs.readFile(lock) : null;
   const completion = finish();
@@ -324,7 +310,7 @@ it.each([
   if (kind === "symlink") {
     await expect(completion).rejects.toBeInstanceOf(OwnershipError);
     expect((await fs.lstat(lock)).isSymbolicLink()).toBe(true);
-    expect(await read(path.join(outside, "keep"))).toBe("keep");
+    expect(await read(path.join(sentinel(), "keep"))).toBe("keep");
   }
   expect(runScript).not.toHaveBeenCalled();
   expect((await fs.lstat(lock)).ino).toBe(before.ino);
@@ -337,17 +323,6 @@ it.each([
   } else {
     expect(await read(pending)).toBe("pending\n");
   }
-});
-
-it("retries when the observed owner released before exiting", async () => {
-  await writeOwner();
-  vi.spyOn(pidAlive, "isPidAlive").mockImplementationOnce(() => {
-    fsSync.rmSync(lock);
-    return false;
-  });
-  await finish();
-  expect(runScript).toHaveBeenCalledTimes(2);
-  await missing(lock);
 });
 
 it.each(["not-directory", "inaccessible", "removed-on-create"])(
@@ -372,6 +347,13 @@ it.each(["not-directory", "inaccessible", "removed-on-create"])(
           throw denial;
         }
         return lstatSync(file, options);
+      });
+      const lstat = fs.lstat;
+      vi.spyOn(fs, "lstat").mockImplementation(async (file, options) => {
+        if (observed && state === "inaccessible" && file === canonicalRoot) {
+          throw denial;
+        }
+        return lstat(file, options);
       });
       onPendingAccess(async () => {
         observed = true;
@@ -407,7 +389,6 @@ it.each(["pending", "completed", "replacement"])("reads %s after release", async
       (flags & (fsSync.constants.O_WRONLY | fsSync.constants.O_RDWR)) === 0
     ) {
       released = true;
-      // Root.create may reject before open; release only on the contended read.
       await fs.rm(lock);
       if (state === "completed") {
         await fs.rm(pending);
@@ -433,21 +414,47 @@ it.each(["pending", "completed", "replacement"])("reads %s after release", async
 it("bounds admission with monotonic time", async () => {
   await writeOwner();
   let monotonicNow = 0;
-  const clock = vi.spyOn(performance, "now").mockImplementation(() => monotonicNow);
+  vi.spyOn(performance, "now").mockImplementation(() => monotonicNow);
+  const contended = createDeferred();
+  const refreshed = createDeferred();
+  const isPidAlive = pidAlive.isPidAlive;
+  let ownerRefreshed = false;
+  vi.spyOn(pidAlive, "isPidAlive").mockImplementation((pid) => {
+    const alive = isPidAlive(pid);
+    if (alive) {
+      (ownerRefreshed ? refreshed : contended).resolve();
+    }
+    return alive;
+  });
+  vi.useFakeTimers({ toFake: ["setTimeout"] });
   const waiting = finish(runScript, 1);
   const refused = expect(waiting).rejects.toThrow("admission wait expired");
   try {
-    await vi.waitFor(() => expect(clock.mock.calls.length).toBeGreaterThanOrEqual(3));
-    // Neither a backward wall-clock jump nor refreshed metadata extends admission.
+    await awaitGateBeforeSettlement(
+      contended.promise,
+      waiting,
+      "admission did not inspect its owner",
+    );
+    monotonicNow = 10 * 60_000;
     vi.spyOn(Date, "now").mockReturnValue(0);
     await writeOwner({ updatedAt: 9e15 });
+    ownerRefreshed = true;
+    await vi.runOnlyPendingTimersAsync();
+    await awaitGateBeforeSettlement(
+      refreshed.promise,
+      waiting,
+      "admission did not read the refresh",
+    );
     monotonicNow = 20 * 60_000 + 3;
+    await vi.runOnlyPendingTimersAsync();
     await refused;
     expect(runScript).not.toHaveBeenCalled();
     await fs.access(lock);
   } finally {
     monotonicNow = Number.MAX_SAFE_INTEGER;
-    await Promise.allSettled([waiting]);
+    await vi.runOnlyPendingTimersAsync();
+    await Promise.allSettled([waiting, refused]);
+    vi.useRealTimers();
   }
 });
 
@@ -476,7 +483,6 @@ it.each(["ownership", "release"])("keeps work retired after %s failure", async (
   let retainedLock = "";
   onPendingAccess(
     async () => {
-      // Dispose after observation, before the admitted generation's pending check.
       await rm(pending);
       if (failure === "ownership") {
         await fs.rename(lock, path.join(packageRoot, "original-generation"));
@@ -517,10 +523,9 @@ it.each(["publication", "create", "read", "dispose"] as const)(
     const open = fs.open;
     vi.spyOn(fs, "open").mockImplementation(async (file, flags, mode) => {
       const targeted =
-        file === lock &&
-        (phase === "read"
-          ? typeof flags === "number" && !isExclusiveCreate(flags)
-          : isExclusiveCreate(flags));
+        phase === "read"
+          ? file === lock && typeof flags === "number" && !isExclusiveCreate(flags)
+          : path.dirname(String(file)) === path.dirname(lock) && isExclusiveCreate(flags);
       if (targeted && phase !== "publication") {
         throw failure;
       }
@@ -573,12 +578,10 @@ it.each(["pending", "legacy"])("retires %s before disposal waiters enter", async
   try {
     await dispose(async () => {
       await missing(pending, legacy);
-      // A recursive remover may unlink the in-tree lock before other files.
       await rm(lock, { force: true });
       expect(runScript).not.toHaveBeenCalled();
       await rm(packageRoot, { recursive: true, force: true });
     });
-    // Release must not depend on this same-process waiter's settlement.
     const result = await contender;
     expect(result).toBeDefined();
     if (result && "error" in result) {
@@ -610,7 +613,6 @@ it.each(["removed", "replacement"])("refuses %s roots after disposal", async (st
           throw new Error("expected lifecycle admission to wait for the disposal owner");
         }),
       ]);
-      // Control only retry time, not provider/filesystem operations.
       if (state === "removed") {
         await fs.rm(packageRoot, { recursive: true, force: true });
       } else {

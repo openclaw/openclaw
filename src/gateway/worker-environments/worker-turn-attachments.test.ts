@@ -2,8 +2,13 @@ import * as fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { MediaFact } from "../../media/media-facts.js";
 import { saveMediaBuffer } from "../../media/store.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
+import {
+  buildPersistedUserTurnMessage,
+  createUserTurnTranscriptRecorder,
+} from "../../sessions/user-turn-transcript.js";
 import type { WorkerWorkspaceCommand } from "./tunnel-contract.js";
 import { prepareWorkerTurnAttachments } from "./worker-turn-attachments.js";
 
@@ -34,15 +39,67 @@ describe("cloud attachment transfer confinement", () => {
     });
   const prepare = (
     runWorkspaceCommand = execute,
-    overrides: Partial<Parameters<typeof prepareWorkerTurnAttachments>[0]> = {},
+    media: NonNullable<Parameters<typeof prepareWorkerTurnAttachments>[0]["turn"]["media"]> = [
+      { path: originalPath, contentType: "application/pdf" },
+    ],
+    assertCurrent = () => {},
   ) =>
     prepareWorkerTurnAttachments({
-      turn: { timeoutMs: 5_000, media: [{ path: originalPath, contentType: "application/pdf" }] },
+      turn: { timeoutMs: 5_000, media },
       remoteWorkspaceDir: remote,
       tunnel: { runWorkspaceCommand },
-      assertCurrent: () => {},
-      ...overrides,
+      assertCurrent,
     });
+
+  it("keeps native recordings out of current and persisted worker transfers", async () => {
+    const runWorkspaceCommand = vi.fn();
+    const clip: MediaFact = { path: originalPath, contentType: "audio/wav", nativeAudio: true };
+    await expect(prepare(runWorkspaceCommand, [clip])).rejects.toThrow(/recording.*Gateway/i);
+    const message = buildPersistedUserTurnMessage({ text: "Listen", media: [clip] });
+    await expect(
+      prepareWorkerTurnAttachments({
+        turn: {
+          timeoutMs: 5000,
+          userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
+            message,
+            target: () => undefined,
+          }),
+        },
+        remoteWorkspaceDir: remote,
+        tunnel: { runWorkspaceCommand },
+        assertCurrent: () => {},
+      }),
+    ).rejects.toThrow(/recording.*Gateway/i);
+    expect(runWorkspaceCommand).not.toHaveBeenCalled();
+  });
+
+  it("stages a recovered WAV upload that was originally queued as native audio", async () => {
+    const wav = Buffer.from(
+      "UklGRigAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQQAAAABAAIA",
+      "base64",
+    );
+    const { id } = await saveMediaBuffer(wav, "audio/wav", "inbound");
+    const file = { url: `media://inbound/${id}`, contentType: "audio/wav", fileName: "clip.wav" };
+    const message = buildPersistedUserTurnMessage({
+      text: "Listen",
+      media: [{ ...file, nativeAudio: true, audioUpload: true }],
+    });
+    await prepareWorkerTurnAttachments({
+      turn: {
+        timeoutMs: 5_000,
+        media: [file],
+        userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
+          message,
+          target: () => undefined,
+        }),
+      },
+      remoteWorkspaceDir: remote,
+      tunnel: { runWorkspaceCommand: execute },
+      assertCurrent: () => {},
+    });
+    const [directory] = await fs.readdir(remote);
+    expect(await fs.readFile(path.join(remote, directory!, "1-clip.wav"))).toEqual(wav);
+  });
 
   it("removes incomplete files after a checksum failure without changing other workspace files", async () => {
     await fs.writeFile(path.join(remote, "keep.txt"), "remote edits");
@@ -86,12 +143,10 @@ describe("cloud attachment transfer confinement", () => {
       return result;
     });
     await expect(
-      prepare(runWorkspaceCommand, {
-        assertCurrent: () => {
-          if (!current) {
-            throw new Error("lost claim");
-          }
-        },
+      prepare(runWorkspaceCommand, undefined, () => {
+        if (!current) {
+          throw new Error("lost claim");
+        }
       }),
     ).rejects.toThrow("lost claim");
     expect(runWorkspaceCommand).toHaveBeenCalledOnce();
@@ -103,38 +158,26 @@ describe("cloud attachment transfer confinement", () => {
     const privatePath = path.join(root, "private.txt");
     await fs.writeFile(privatePath, "not an admitted attachment");
     const runWorkspaceCommand = vi.fn();
-    await expect(
-      prepare(runWorkspaceCommand, {
-        turn: { timeoutMs: 5_000, media: [{ [field]: privatePath }] },
-      }),
-    ).rejects.toThrow("attach the file again");
+    await expect(prepare(runWorkspaceCommand, [{ [field]: privatePath }])).rejects.toThrow(
+      "attach the file again",
+    );
     expect(runWorkspaceCommand).not.toHaveBeenCalled();
   });
 
-  it("uses a managed original URL when the runtime path was already staged on the Gateway", async () => {
-    const note = await prepare(undefined, {
-      turn: {
-        timeoutMs: 5_000,
-        media: [
-          {
-            path: path.join(root, "gateway-copy.pdf"),
-            url: originalPath,
-            fileName: "original.pdf",
-          },
-        ],
-      },
-    });
-    const [directory] = await fs.readdir(remote);
-    expect(note).toContain(directory);
-    expect(await fs.readFile(path.join(remote, directory!, "1-original.pdf"))).toEqual(bytes);
-  });
-
-  it("bounds transfer commands by the monotonic turn budget when the wall clock rewinds", async () => {
+  it("stages the managed original URL with a monotonic integer transfer budget", async () => {
     vi.spyOn(performance, "now").mockReturnValueOnce(500).mockReturnValue(500.25);
     vi.spyOn(Date, "now").mockReturnValueOnce(500).mockReturnValue(-89_500);
     const runWorkspaceCommand = vi.fn(execute);
-    await prepare(runWorkspaceCommand);
-    // Integral budget: the node protocol rejects fractional timeoutMs.
+    const note = await prepare(runWorkspaceCommand, [
+      {
+        path: path.join(root, "gateway-copy.pdf"),
+        url: originalPath,
+        fileName: "original.pdf",
+      },
+    ]);
+    const [directory] = await fs.readdir(remote);
+    expect(note).toContain(directory);
+    expect(await fs.readFile(path.join(remote, directory!, "1-original.pdf"))).toEqual(bytes);
     expect(runWorkspaceCommand.mock.calls.map(([command]) => command.timeoutMs)).toEqual([
       4999, 4999,
     ]);

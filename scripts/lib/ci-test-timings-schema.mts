@@ -1,5 +1,30 @@
 import { createHash } from "node:crypto";
 
+export const CI_TIMING_PROFILES = ["blacksmith", "github", "boat"] as const;
+export type CiTimingProfile = (typeof CI_TIMING_PROFILES)[number];
+
+export function ciTimingRunnerProfile(labels: readonly string[]): CiTimingProfile | undefined {
+  if (labels.includes("boat-xlarge")) {
+    return labels.every((label) => ["boat-xlarge", "self-hosted", "Linux", "X64"].includes(label))
+      ? "boat"
+      : undefined;
+  }
+  const blacksmith = new Set(
+    labels.filter((label) => /^blacksmith-\d+vcpu-ubuntu-2404$/u.test(label)),
+  );
+  if (blacksmith.size > 0) {
+    return blacksmith.size === 1 &&
+      labels.every(
+        (label) => blacksmith.has(label) || ["self-hosted", "Linux", "X64"].includes(label),
+      )
+      ? "blacksmith"
+      : undefined;
+  }
+  return labels.length > 0 && labels.every((label) => label === "ubuntu-24.04")
+    ? "github"
+    : undefined;
+}
+
 export type RuntimePlacementTiming = {
   configs: string[];
   env: Record<string, string>;
@@ -48,8 +73,6 @@ export function createNativeSoloTimingKey(group: unknown): string | undefined {
   ) {
     return undefined;
   }
-  // Shard ordinals and selector generations change when siblings are added;
-  // this profile describes only the exact solo workload and allocation.
   const identity = JSON.stringify({
     configs: group.configs,
     includePatterns: group.includePatterns,
@@ -59,21 +82,16 @@ export function createNativeSoloTimingKey(group: unknown): string | undefined {
 }
 
 export type CiTestTimings = {
-  compactGroupSeconds: { blacksmith: Record<string, number>; github: Record<string, number> };
-  runtimePlacementTimings: {
-    blacksmith: RuntimePlacementTiming[];
-    github: RuntimePlacementTiming[];
-  };
+  compactGroupSeconds: Record<CiTimingProfile, Record<string, number>>;
+  runtimePlacementTimings: Record<CiTimingProfile, RuntimePlacementTiming[]>;
   repoE2eFileSeconds: Record<string, number>;
   source: string;
-  toolingFileSeconds: { blacksmith: Record<string, number>; github: Record<string, number> };
+  toolingFileSeconds: Record<CiTimingProfile, Record<string, number>>;
   uiE2e: { fileSeconds: Record<string, number>; perFileOverheadSeconds: number };
   updatedAt: string;
   version: 1;
 };
 
-// PR preflight imports this closure before installing dependencies; even
-// workspace coercion helpers are unavailable to its bare Node process.
 function isRecord(value: unknown): value is Record<string, unknown> {
   return (
     value !== null &&
@@ -112,7 +130,6 @@ function isNonemptyStrings(value: unknown): value is string[] {
 export function isRuntimePlacementIncludePatterns(value: unknown): value is string[] {
   return (
     isNonemptyStrings(value) &&
-    // Match explicit test-target syntax without importing the test-project planner.
     value.every(
       (file) => /\.(?:test|spec)\.[cm]?[jt]sx?$/u.test(file) && !/[*?[\]{}]|[@+!]\(/u.test(file),
     ) &&
@@ -178,7 +195,6 @@ function isCiTestTimings(value: unknown): value is CiTestTimings {
     typeof updatedAt === "string" &&
     /^\d{4}-\d{2}-\d{2}$/u.test(updatedAt) &&
     Number.isFinite(Date.parse(updatedAt)) &&
-    // Date parsing normalizes impossible days; round-trip to reject them.
     new Date(updatedAt).toISOString().slice(0, 10) === updatedAt &&
     isRecord(uiE2e) &&
     hasExactKeys(uiE2e, ["fileSeconds", "perFileOverheadSeconds"]) &&
@@ -189,17 +205,16 @@ function isCiTestTimings(value: unknown): value is CiTestTimings {
     isSecondsMap(uiE2e.fileSeconds) &&
     isSecondsMap(repoE2eFileSeconds) &&
     isRecord(toolingFileSeconds) &&
-    hasExactKeys(toolingFileSeconds, ["blacksmith", "github"]) &&
-    isSecondsMap(toolingFileSeconds.blacksmith) &&
-    isSecondsMap(toolingFileSeconds.github) &&
+    hasExactKeys(toolingFileSeconds, [...CI_TIMING_PROFILES]) &&
+    CI_TIMING_PROFILES.every((profile) => isSecondsMap(toolingFileSeconds[profile])) &&
     isRecord(compactGroupSeconds) &&
-    hasExactKeys(compactGroupSeconds, ["blacksmith", "github"]) &&
-    isSecondsMap(compactGroupSeconds.blacksmith) &&
-    isSecondsMap(compactGroupSeconds.github) &&
+    hasExactKeys(compactGroupSeconds, [...CI_TIMING_PROFILES]) &&
+    CI_TIMING_PROFILES.every((profile) => isSecondsMap(compactGroupSeconds[profile])) &&
     isRecord(runtimePlacementTimings) &&
-    hasExactKeys(runtimePlacementTimings, ["blacksmith", "github"]) &&
-    isRuntimePlacementTimings(runtimePlacementTimings.blacksmith) &&
-    isRuntimePlacementTimings(runtimePlacementTimings.github)
+    hasExactKeys(runtimePlacementTimings, [...CI_TIMING_PROFILES]) &&
+    CI_TIMING_PROFILES.every((profile) =>
+      isRuntimePlacementTimings(runtimePlacementTimings[profile]),
+    )
   );
 }
 

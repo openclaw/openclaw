@@ -8,7 +8,7 @@ import {
 } from "openclaw/plugin-sdk/number-runtime";
 import { captureRuntimeConfigAsyncReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { defaultRuntime } from "openclaw/plugin-sdk/runtime-env";
-import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { shortenHomePath } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { SnapshotResult } from "../browser/client.js";
 import { writeExternalFileWithinOutputRoot } from "../browser/output-files.js";
@@ -48,6 +48,42 @@ function parseBrowserChoiceOption<const T extends string>(
   throw new Error(`Invalid ${label}: expected ${choices.join(" or ")}`);
 }
 
+type PendingDialogSummary = { id: string; type?: string; message?: string };
+
+function readPendingDialogs(browserState: unknown): PendingDialogSummary[] {
+  const dialogs = isRecord(browserState) ? browserState.dialogs : undefined;
+  const pending = isRecord(dialogs) ? dialogs.pending : undefined;
+  if (!Array.isArray(pending)) {
+    return [];
+  }
+  return pending.flatMap((entry) => {
+    if (!isRecord(entry) || typeof entry.id !== "string") {
+      return [];
+    }
+    return [
+      {
+        id: entry.id,
+        type: typeof entry.type === "string" ? entry.type : undefined,
+        message: typeof entry.message === "string" ? entry.message : undefined,
+      },
+    ];
+  });
+}
+
+function describeDialogBlockedSnapshot(result: SnapshotResult, profile?: string): string {
+  const profileFlag = profile ? ` --browser-profile=${profile}` : "";
+  const lines = [`Snapshot not captured: a pending dialog blocks tab ${result.targetId}.`];
+  for (const dialog of readPendingDialogs(result.browserState)) {
+    const kind = dialog.type ? ` (${dialog.type})` : "";
+    const message = dialog.message ? `: ${JSON.stringify(dialog.message)}` : "";
+    lines.push(`Dialog ${dialog.id}${kind}${message}`);
+    lines.push(
+      `Dismiss it with: openclaw browser dialog${profileFlag} --dismiss --dialog-id ${dialog.id} --target-id ${result.targetId}`,
+    );
+  }
+  return lines.join("\n");
+}
+
 function resolveBrowserInspectTimeout(
   command: Command,
   parent: BrowserParentOpts,
@@ -85,6 +121,7 @@ export function registerBrowserInspectCommands(
     .action(async (targetId: string | undefined, opts, cmd) => {
       const parent = parentOpts(cmd);
       const profile = parent?.browserProfile;
+      const errorPolicy = parent?.json ? "runtime" : "inline";
       const type = parseBrowserChoiceOption(opts.type, "--type", ["png", "jpeg"]);
       await runBrowserCliCommand(async () => {
         const request = resolveBrowserInspectTimeout(cmd, parent, opts.timeout);
@@ -107,7 +144,7 @@ export function registerBrowserInspectCommands(
           return;
         }
         defaultRuntime.log(shortenHomePath(result.path));
-      }, "inline");
+      }, errorPolicy);
     });
 
   browser
@@ -115,7 +152,7 @@ export function registerBrowserInspectCommands(
     .description("Capture a snapshot (default: ai; aria is the accessibility tree)")
     .option("--format <aria|ai>", "Snapshot format (default: ai)", "ai")
     .option("--target-id <id>", BROWSER_TAB_REFERENCE_HELP)
-    .option("--limit <n>", "Max nodes (default: 500/800)")
+    .option("--limit <n>", "Max nodes to return (aria default: 500)")
     .option("--mode <efficient>", "Snapshot preset (efficient)")
     .option("--efficient", "Use the efficient snapshot preset", false)
     .option("--interactive", "Role snapshot: interactive elements only", false)
@@ -130,6 +167,7 @@ export function registerBrowserInspectCommands(
     .action(async (opts, cmd: Command) => {
       const parent = parentOpts(cmd);
       const profile = parent?.browserProfile;
+      const errorPolicy = parent?.json ? "runtime" : "inline";
       const format = parseBrowserChoiceOption(opts.format, "--format", ["aria", "ai"]);
       const explicitMode =
         opts.mode === undefined
@@ -169,6 +207,10 @@ export function registerBrowserInspectCommands(
           query,
         });
         const imagePath = result.format === "ai" ? result.imagePath : undefined;
+
+        if (result.blockedByDialog && (opts.out || !parent?.json)) {
+          throw new Error(describeDialogBlockedSnapshot(result, normalizeOptionalString(profile)));
+        }
 
         if (opts.out) {
           const payload =
@@ -213,6 +255,6 @@ export function registerBrowserInspectCommands(
         if (imagePath) {
           defaultRuntime.log(shortenHomePath(imagePath));
         }
-      }, "inline");
+      }, errorPolicy);
     });
 }

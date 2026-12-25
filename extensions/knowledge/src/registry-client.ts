@@ -1,40 +1,47 @@
-import { Worker } from "node:worker_threads";
+import type { Worker } from "node:worker_threads";
 import {
+  createCpuTrackedWorker,
   createPluginRuntimeProcessEntrypoint,
   resolveRuntimeWorkerUrl,
 } from "openclaw/plugin-sdk/process-runtime";
+import { getResourceProfile } from "openclaw/plugin-sdk/resource-profile";
 import { pluginFilesLocation } from "./plugin-files.js";
 import type { RegistryOperations, RegistryRequest, RegistryResponse } from "./registry-host.js";
+import { KnowledgeRestartError } from "./restart-error.js";
 import { sdkUrls } from "./storage-client.js";
 import type { RegistrySnapshot } from "./store-registry.js";
 
+const stopped = () =>
+  new KnowledgeRestartError(
+    "registry-stopped",
+    "Knowledge store registry stopped; retry the original request.",
+  );
 type Pending = { resolve(value: unknown): void; reject(error: unknown): void };
 const registryEntrypoint = createPluginRuntimeProcessEntrypoint(
   "knowledgeRegistry",
   import.meta.url,
 );
-/** Registry failure that needs operator recovery, not a retry. */
 export class RegistryUnavailable extends Error {}
 
-/** Main-thread handle to the registry worker. It installs each published
- * snapshot so store resolution can read registry facts synchronously. */
 export class RegistryClient {
   private worker?: Worker;
+  private idleTimer?: NodeJS.Timeout;
+  private closing?: Promise<void>;
   private readonly pending = new Map<number, Pending>();
   private nextId = 0;
-  /** Latest published registry facts; undefined until the first load. */
+  private disposed = false;
   current?: RegistrySnapshot;
-  /** Set when the registry cannot be opened; every store is then unavailable. */
   failure?: RegistryUnavailable;
-  /** `stateRoot` resolves on first use: plugin registration may run where the
-   * host runtime is unavailable (CLI metadata), so construction must not ask. */
   constructor(private readonly stateRoot: () => string) {}
 
-  /** Call a registry operation. Operations that return a snapshot publish it. */
   async call<Op extends keyof RegistryOperations>(
     op: Op,
     ...args: Parameters<RegistryOperations[Op]>
   ): Promise<ReturnType<RegistryOperations[Op]>> {
+    clearTimeout(this.idleTimer);
+    if (this.closing) {
+      await this.closing;
+    }
     const worker = this.start(),
       id = ++this.nextId;
     const value = await new Promise<unknown>((resolve, reject) => {
@@ -49,7 +56,6 @@ export class RegistryClient {
     // SAFETY: the registry worker answers each operation with that operation's return value.
     return value as ReturnType<RegistryOperations[Op]>;
   }
-  /** Load (or reload) published facts. */
   async load(): Promise<RegistrySnapshot> {
     try {
       this.failure = undefined;
@@ -61,17 +67,30 @@ export class RegistryClient {
       throw e;
     }
   }
-  close() {
+  close(): Promise<void> {
+    clearTimeout(this.idleTimer);
     const worker = this.worker;
     this.worker = undefined;
-    this.fail(new Error("Knowledge store registry stopped; retry the original request."));
-    void worker?.terminate();
+    this.fail(stopped());
+    if (worker) {
+      this.closing = worker.terminate().then(() => {
+        this.closing = undefined;
+      });
+    }
+    return this.closing ?? Promise.resolve();
+  }
+  dispose() {
+    this.disposed = true;
+    return this.close();
   }
   private start(): Worker {
     if (this.worker) {
       return this.worker;
     }
-    const worker = new Worker(resolveRuntimeWorkerUrl(registryEntrypoint), {
+    if (this.disposed) {
+      throw stopped();
+    }
+    const worker = createCpuTrackedWorker(resolveRuntimeWorkerUrl(registryEntrypoint), {
       workerData: { sdk: sdkUrls(), files: pluginFilesLocation(), stateRoot: this.stateRoot() },
     });
     worker.unref();
@@ -83,6 +102,13 @@ export class RegistryClient {
       this.pending.delete(message.id);
       if (!this.pending.size) {
         worker.unref();
+        if (getResourceProfile() === "lean") {
+          this.idleTimer = setTimeout(() => {
+            if (this.worker === worker && !this.pending.size) {
+              void this.close().catch(() => {});
+            }
+          }, 60_000).unref();
+        }
       }
       if (message.ok) {
         call.resolve(message.value);

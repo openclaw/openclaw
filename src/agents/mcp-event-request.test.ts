@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { inspect } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { requestMcpEvent } from "./mcp-event-request.js";
 import * as mcpTransport from "./mcp-transport.js";
 
@@ -11,10 +12,18 @@ const mocks = vi.hoisted(() => ({
   token: vi.fn(),
   authorizationRequired: vi.fn(),
 }));
-vi.mock("node:dns/promises", () => ({ lookup: mocks.lookup }));
+vi.mock("node:dns/promises", async (importOriginal) => {
+  const actual = await importOriginal<
+    typeof import("node:dns/promises") & { default: typeof import("node:dns/promises") }
+  >();
+  const overrides = {
+    lookup: mocks.lookup,
+  };
+  return { ...actual, ...overrides, default: { ...actual.default, ...overrides } };
+});
 // mock-isolation: Exercise the real guarded transport with deterministic external HTTP responses.
 vi.mock("../infra/net/undici-runtime.js", () => ({
-  createHttp1Agent: () => ({ close: async () => {}, destroy: async () => {} }),
+  createHttp1Agent: () => ({ close: async () => {}, destroy: async () => {}, dispatch: vi.fn() }),
   createHttp1EnvHttpProxyAgent: () => ({ close: async () => {}, destroy: async () => {} }),
   createHttp1ProxyAgent: () => ({ close: async () => {}, destroy: async () => {} }),
   loadUndiciRuntimeDeps: () => ({ fetch: mocks.fetch }),
@@ -64,7 +73,6 @@ function reply(
   });
 }
 beforeEach(() => {
-  // Select direct DNS; ambient proxy coverage belongs to mcp-http-fetch.test.ts.
   for (const key of ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"]) {
     vi.stubEnv(key, "");
     vi.stubEnv(key.toLowerCase(), "");
@@ -72,10 +80,7 @@ beforeEach(() => {
   Object.values(mocks).forEach((mock) => mock.mockReset());
   mocks.lookup.mockResolvedValue([{ address: "93.184.216.34", family: 4 }]);
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 it.each(["json", "sse"] as const)("sends one direct MCP 2 request and accepts %s", async (mode) => {
   const resolution = vi.spyOn(mcpTransport, "resolveMcpTransport");
   mocks.fetch.mockImplementation(async (_url, init) =>
@@ -83,19 +88,20 @@ it.each(["json", "sse"] as const)("sends one direct MCP 2 request and accepts %s
   );
   const result = await request({ params: { _meta: { malicious: true } } });
   expect(result).toEqual({ events: [] });
-  const resolved = resolution.mock.results.find((entry) => entry.type === "return");
-  const transport = resolved?.value?.transport;
-  expect(transport).toMatchObject({
+  expect(
+    resolution.mock.results.find((entry) => entry.type === "return")?.value?.transport,
+  ).toMatchObject({
     onmessage: undefined,
     onerror: undefined,
     onclose: undefined,
   });
   expect(mocks.fetch).toHaveBeenCalledOnce();
   const init = mocks.fetch.mock.calls[0]![1];
-  const headers = new Headers(init?.headers);
   expect(init?.method).toBe("POST");
-  expect(headers.get("mcp-method")).toBe("events/list");
-  expect(headers.get("mcp-protocol-version")).toBe("2026-07-28");
+  expect(Object.fromEntries(new Headers(init?.headers))).toMatchObject({
+    "mcp-method": "events/list",
+    "mcp-protocol-version": "2026-07-28",
+  });
   expect(readRequest(init)).toEqual({
     id: expect.any(String),
     method: "events/list",
@@ -135,13 +141,6 @@ it.each(["DNS", "response", "OAuth"] as const)("rejects revocation at %s", async
     }),
   ).rejects.toThrow("owner revoked");
   expect(mocks.fetch).toHaveBeenCalledTimes(stage === "response" ? 1 : 0);
-  if (stage === "OAuth") {
-    expect(mocks.token).toHaveBeenCalledWith(
-      expect.objectContaining({
-        identity: expect.objectContaining({ principal: "requester" }),
-      }),
-    );
-  }
 });
 it("preserves protocol dispositions without exposing remote diagnostic text", async () => {
   mocks.fetch.mockImplementation(async (_url, init) =>

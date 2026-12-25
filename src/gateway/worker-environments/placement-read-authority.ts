@@ -18,7 +18,6 @@ export function affectsPlacementObservation(change: ClaimChange, sessionId?: str
   if (sessionId !== undefined) {
     return change.sessionId === sessionId;
   }
-  // Turn, ACK, result, and journal bookkeeping leave preservation ownership unchanged.
   return change.kind === "claim"
     ? !change.localOnly && (!change.inventoryUnchanged || change.indeterminate === true)
     : change.indeterminate === true;
@@ -58,12 +57,11 @@ export function retainSessionPlacementRead(
         change.nativeSettlement ? [change.nativeSettlement] : [],
       );
       if (pending.some((change) => change.indeterminate) || settlements.length !== pending.length) {
-        throw new Error(`Session ${sessionId} placement authority changed`);
+        throw new Error(`Session ${sessionId} placement changed. Retry.`);
       }
       if (settlements.length === 0) {
         return undefined;
       }
-      // Join the existing native owner; callers must release synchronous readers first.
       return Promise.all(settlements).then((outcomes) => {
         assertUsable();
         for (const outcome of outcomes) {
@@ -76,14 +74,13 @@ export function retainSessionPlacementRead(
     current(this: void) {
       assertUsable();
       const published = owner.placements.get(sessionId);
-      // Result, ACK, and journal writes leave this read's execution target unchanged.
       if (
         !published ||
         [...owner.pending].some(
           (change) => change.kind === "claim" && change.sessionId === sessionId,
         )
       ) {
-        throw new Error(`Session ${sessionId} placement authority changed`);
+        throw new Error(`Session ${sessionId} placement changed. Retry.`);
       }
       return freezeJsonSnapshot(published.placement);
     },
@@ -106,7 +103,6 @@ export function retainProjection(
   const retained = owner.projections.get(sessionId);
   owner.projections.delete(sessionId);
   const placement = projection.projection.placements.get(sessionId);
-  // Environment lifecycle has its own owner. Keep its changing facts on direct reads.
   if (
     (placement && placement.state !== "local") ||
     projection.projection.environments.size ||
@@ -117,19 +113,16 @@ export function retainProjection(
     return;
   }
   if (retained !== projection) {
-    // Internal readers borrow owner facts; public adapters copy only their selected values.
     freezeTrustedJsonSnapshot(placement);
     Object.freeze(projection.projection);
     Object.freeze(projection);
   }
   owner.projections.set(sessionId, projection);
-  // Cold sessions can always rehydrate; residency is independent of durable ownership.
   if (owner.projections.size > 256) {
     owner.projections.delete(owner.projections.keys().next().value!);
   }
 }
 
-/** Local claim writes change only placement; the owner retains the other projection facts. */
 export function projectCachedLocalPlacementTurnClaim(
   owner: PlacementAuthorityOwner | undefined,
   placement: WorkerSessionPlacementRecord,
@@ -151,7 +144,6 @@ export function projectCachedLocalPlacementTurnClaim(
   };
 }
 
-/** The authority owner retains exact reads until one of its writers publishes a change. */
 export async function readCachedPlacementProjection(
   captured: PlacementReadObservation,
   sessionId: string,
@@ -162,7 +154,6 @@ export async function readCachedPlacementProjection(
     const signal = getAsyncWorkSignal();
     signal?.throwIfAborted();
     assertUsable();
-    // Snapshot reads must not wait for a delayed receipt from an earlier write.
     const value = hasPendingPublication(owner, sessionId)
       ? await read()
       : (owner.projections.get(sessionId) ?? (await read()));
@@ -190,43 +181,56 @@ export async function prepareCachedPlacementPreservationRead(
   try {
     signal?.throwIfAborted();
     assertUsable();
-    const baseline = owner.preservation ?? (await read());
+    const baseline =
+      owner.preservation ??
+      new Map(
+        freezeJsonSnapshot(await read()).map((placement) => [placement.sessionId, placement]),
+      );
     signal?.throwIfAborted();
     assertUsable();
     if (!observation.revoked && !hasPendingPublication(owner)) {
-      owner.preservation = freezeJsonSnapshot(baseline);
+      owner.preservation = baseline;
     }
-    return {
-      get placements() {
-        assertUsable();
-        const placements = new Map(baseline.map((placement) => [placement.sessionId, placement]));
-        // Replica reads cannot publish beyond the owner's sequence at capture.
-        if (owner.sequence >= sequence) {
-          for (const [sessionId, published] of owner.placements) {
-            if (published.sequence < sequence) {
-              continue;
-            }
-            const placement = published.placement;
-            if (placement && placement.state !== "local" && placement.state !== "reclaimed") {
-              placements.set(sessionId, placement);
-            } else {
-              placements.delete(sessionId);
-            }
+    function* placements() {
+      assertUsable();
+      for (const [sessionId, original] of baseline) {
+        const published = owner.placements.get(sessionId);
+        const placement =
+          published && published.sequence >= sequence ? published.placement : original;
+        if (placement && placement.state !== "local" && placement.state !== "reclaimed") {
+          yield placement;
+        }
+      }
+      if (observation.revoked) {
+        for (const [sessionId, published] of owner.placements) {
+          const placement = published.placement;
+          if (
+            published.sequence >= sequence &&
+            !baseline.has(sessionId) &&
+            placement &&
+            placement.state !== "local" &&
+            placement.state !== "reclaimed"
+          ) {
+            yield placement;
           }
         }
-        // Pending postimages can add protection, but cannot withdraw committed protection.
-        const pending = Array.from(owner.pending).flatMap((change) => {
-          const placement =
-            change.kind === "claim"
-              ? change.workspacePlacement
-              : change.kind === "workspace-result"
-                ? change.facts?.placement
-                : undefined;
-          return placement && placement.state !== "local" && placement.state !== "reclaimed"
-            ? [placement]
-            : [];
-        });
-        return structuredClone([...placements.values(), ...pending]);
+      }
+      for (const change of owner.pending) {
+        const placement =
+          change.kind === "claim"
+            ? change.workspacePlacement
+            : change.kind === "workspace-result"
+              ? change.facts?.placement
+              : undefined;
+        if (placement && placement.state !== "local" && placement.state !== "reclaimed") {
+          yield placement;
+        }
+      }
+    }
+    return {
+      get placements(): Iterable<WorkerSessionPlacementRecord> {
+        assertUsable();
+        return placements();
       },
       assertCurrent: assertUsable,
       release: authority.release,
@@ -237,7 +241,6 @@ export async function prepareCachedPlacementPreservationRead(
   }
 }
 
-/** Recovery work stays live; empty inventories sleep until a placement writer commits. */
 export async function readCachedPlacementRecoveryCandidates(
   captured: PlacementReadObservation,
   read: () => Promise<WorkerPlacementRecoveryCandidate[]>,
@@ -247,7 +250,6 @@ export async function readCachedPlacementRecoveryCandidates(
     const signal = getAsyncWorkSignal();
     signal?.throwIfAborted();
     assertUsable();
-    // Candidate discovery is a snapshot; each recovery effect acquires its exact owner.
     const candidates =
       owner.recoveryCandidatesEmpty && !hasPendingPublication(owner) ? [] : await read();
     signal?.throwIfAborted();

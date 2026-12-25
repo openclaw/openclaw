@@ -31,7 +31,6 @@ function sameFileState(left: Awaited<ReturnType<FileHandle["stat"]>>, right: typ
   );
 }
 
-// Membership is fresh at capture time: earlier inventories can outlive an ignore/index change.
 async function readProvisionedMembership(worktreePath: string, paths: readonly string[]) {
   const ignoredUntracked = new Set<string>();
   const currentTracked = new Set<string>();
@@ -55,7 +54,6 @@ async function readProvisionedMembership(worktreePath: string, paths: readonly s
   return { ignoredUntracked, currentTracked, trackedAtHead };
 }
 
-/** Stores provisioned bytes outside Git so ignored credentials never enter its object database. */
 export async function snapshotProvisionedFiles(
   worktreePath: string,
   provisionedPaths: readonly string[] | undefined,

@@ -3,7 +3,6 @@ import {
   executeSqliteQueryTakeFirstSync,
 } from "../../infra/kysely-sync.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
-import { SessionWorkStartInvalidatedError } from "./lifecycle.js";
 import { readSessionEntryInstanceId } from "./session-accessor.sqlite-entry-identity.js";
 import {
   SessionReactionLimitError,
@@ -14,6 +13,7 @@ import type {
   SessionReactionWrite,
   SetSessionReactionParams,
 } from "./session-reaction-store.types.js";
+import { SessionWorkStartInvalidatedError } from "./work-start-error.js";
 
 export function setSessionReactionInDatabase(
   database: OpenClawAgentDatabase,
@@ -83,9 +83,6 @@ export function setSessionReactionInDatabase(
     ) {
       throw new SessionReactionLimitError();
     }
-    // The caller looked the message up asynchronously; a transcript rewrite can
-    // have deleted it since. The quota read carries its current existence;
-    // quota rejection still takes precedence over a missing message.
     if (!quota?.message_exists) {
       throw new SessionReactionMessageMissingError();
     }
@@ -108,7 +105,6 @@ export function setSessionReactionInDatabase(
       throw new Error("Reaction insert did not return its stored row");
     }
     rows.push(inserted);
-    // Match SQLite BINARY text ordering, including supplementary Unicode characters.
     rows.sort(
       (left, right) =>
         left.created_at - right.created_at ||

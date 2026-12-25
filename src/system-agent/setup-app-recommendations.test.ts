@@ -151,6 +151,39 @@ it("gathers, dedupes, and sorts candidates with their ClawHub publisher ids", as
   expect(result.matches[0]?.candidate.id).toBe("@demo-owner/notes-tools");
 });
 
+it("rejects substrings when the official catalog has a whole-word match, but keeps renamed apps", async () => {
+  const result = await matched({
+    labels: ["Linear", "LINE Desktop", "Slack2"],
+    channels: [officialEntry("line", true), officialEntry("slack", true)],
+    plugins: [officialEntry("linear")],
+    searchSkills: async () => [],
+    matches: [
+      match("slack", "renamed app", "Slack2"),
+      match("line", "substring overlap", "Linear"),
+      match("linear", "project integration", "Linear"),
+      match("line", "messaging integration", "LINE Desktop"),
+    ],
+  });
+  expect(result.groups.find((group) => group.app.label === "Linear")?.candidates).toEqual([
+    expect.objectContaining({ id: "linear" }),
+  ]);
+  expect(result.matches.map(({ appLabel, candidateId }) => [appLabel, candidateId])).toEqual([
+    ["LINE Desktop", "line"],
+    ["Linear", "linear"],
+    ["Slack2", "slack"],
+  ]);
+});
+
+it("keeps renamed apps when another catalog entry shares an incidental word", async () => {
+  const result = await matched({
+    labels: ["Slack2 Personal"],
+    realCatalog: true,
+    searchSkills: async () => [],
+    matches: [match("slack", "renamed app", "Slack2 Personal")],
+  });
+  expect(result.matches.map(({ candidateId }) => candidateId)).toEqual(["slack"]);
+});
+
 it("degrades one failed ClawHub search without aborting other apps", async () => {
   const searchSkills = vi.fn(async ({ query }: { query: string }) => {
     if (query === "Broken") {
@@ -167,8 +200,6 @@ it("degrades one failed ClawHub search without aborting other apps", async () =>
   expect(result.groups.find((group) => group.app.label === "Working")?.candidates).toHaveLength(1);
 });
 it("produces channel candidates from the real package-shaped catalogs", async () => {
-  // Regression: real catalog entries carry no top-level id; keying by it
-  // used to collapse the whole catalog and drop every official candidate.
   const result = await matched({
     labels: ["Discord", "WhatsApp"],
     realCatalog: true,
@@ -196,7 +227,6 @@ it("tolerates fenced JSON with extra keys and long reasons", async () => {
   });
   expect(result.matches[0]?.candidateId).toBe("@demo-owner/notes-tools");
   expect(result.matches[0]?.reason).toBe(`${"a".repeat(118)}…`);
-  expect(result.matches[0]?.reason.length).toBeLessThanOrEqual(120);
 });
 
 it.each([

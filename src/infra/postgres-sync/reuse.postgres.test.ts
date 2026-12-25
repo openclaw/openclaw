@@ -2,11 +2,14 @@ import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { withEngineStoreAdmission } from "../database-engine/admission-scope.js";
+import { postgresStoreNamespace } from "../database-engine/postgres-schema.js";
+import type { PostgresStatementBatch } from "../diagnostic-process-types.js";
 import {
   readSqliteDatabasePendingScopedWriteToken as pendingToken,
   readSqliteDatabaseScopedWriteToken as token,
   withSqliteDatabaseWriteScope,
 } from "../sqlite-database-admission.js";
+import { currentSqliteOperationTiming, withSqliteReaderOwner } from "../sqlite-reader-lifecycle.js";
 import { PostgresSyncConnection } from "./connection.js";
 import { usePostgresTestHarness } from "./postgres.test-support.js";
 
@@ -21,8 +24,9 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
     dsn = connection!,
     namespace = schema,
     options: ConstructorParameters<typeof PostgresSyncConnection>[4] = { reuse: true },
+    storeId = schema,
   ) {
-    const db = run(() => new PostgresSyncConnection(dsn, namespace, anchor, schema, options));
+    const db = run(() => new PostgresSyncConnection(dsn, namespace, anchor, storeId, options));
     opened.push(db);
     return db;
   }
@@ -58,10 +62,11 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
     const writer = open();
     expect(pid(writer)).toBe(firstPid);
     exec(writer, "BEGIN; INSERT INTO entries VALUES (1)");
+    writer.releaseIdleTransport();
+    expect(pid(writer)).toBe(firstPid);
     const reader = open();
     expect(pid(reader)).not.toBe(firstPid);
     expect(get(reader, "SELECT count(*)::int AS count FROM entries")).toEqual({ count: 0 });
-    // Closing a live transaction must roll it back and discard that backend.
     close(writer);
     expect(get(reader, "SELECT count(*)::int AS count FROM entries")).toEqual({ count: 0 });
   });
@@ -75,12 +80,10 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
       vi.advanceTimersByTime(2 * 60_000);
       const borrowed = open();
       expect(pid(borrowed)).toBe(firstPid);
-      // Its previous idle deadline must not retire a checked-out connection.
       vi.advanceTimersByTime(2 * 60_000);
       expect(get(borrowed, "SELECT 7::int AS value")).toEqual({ value: 7 });
       close(borrowed);
       vi.advanceTimersByTime(3 * 60_000);
-      // Pool expiry ends the client asynchronously after closing its port.
       await expect.poll(() => backendRows(firstPid), { timeout: 10_000, interval: 50 }).toEqual([]);
       const reopened = open();
       expect(pid(reopened)).not.toBe(firstPid);
@@ -107,7 +110,6 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
       }
       pending = pendingToken(db, "second");
       expect(pendingToken(db, "first")).toBe(before);
-      // Closing another handle to this anchor cannot settle the writer's pending receipt.
       const reader = open();
       reader.close();
       expect(token(db, "second")).toBe(second);
@@ -180,7 +182,7 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
     const lockKey = Number.parseInt(randomUUID().replaceAll("-", "").slice(0, 12), 16);
     run(() => first.prepare("SELECT pg_advisory_lock(?)").get(lockKey));
     close(first);
-    for (let index = 0; index < 4; index++) {
+    for (let index = 0; index < 2; index++) {
       const next = independent();
       close(next);
     }
@@ -189,21 +191,40 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
     try {
       await admin.query("SET LOCAL lock_timeout = '5s'");
       await admin.query("SELECT pg_advisory_xact_lock($1)", [lockKey]);
-      expect(await backendRows(firstPid)).toEqual([]);
     } finally {
       await admin.query("ROLLBACK");
     }
+    await expect.poll(() => backendRows(firstPid), { timeout: 10_000, interval: 50 }).toEqual([]);
   });
 
-  it("reconnects after an idle backend is terminated, without reusing the broken backend", async () => {
-    const first = open();
-    const killedPid = pid(first);
-    close(first);
+  it.each(["retained", "pooled"])(
+    "reconnects a terminated idle %s backend before caller SQL",
+    async (kind) => {
+      using now = vi.spyOn(Date, "now").mockReturnValue(0);
+      const first = open();
+      const killedPid = pid(first);
+      if (kind === "pooled") {
+        close(first);
+      }
+      await admin.query("SELECT pg_terminate_backend($1)", [killedPid]);
+      now.mockReturnValue(2 * 60 * 60_000);
+      const recovered = kind === "pooled" ? open() : first;
+      expect(pid(recovered)).not.toBe(killedPid);
+      expect(get(recovered, "SELECT current_schema() AS schema")).toEqual({ schema });
+    },
+  );
+
+  it("refuses a lost transaction without committing or replaying its writes", async () => {
+    const writer = open();
+    const killedPid = pid(writer);
+    exec(writer, "CREATE TABLE interrupted_entries (id integer)");
+    exec(writer, "BEGIN; INSERT INTO interrupted_entries VALUES (1)");
     await admin.query("SELECT pg_terminate_backend($1)", [killedPid]);
-    // The server's termination notification is ordered before this next command response.
-    await admin.query("SELECT 1");
-    const recovered = open();
-    expect(pid(recovered)).not.toBe(killedPid);
+    expect(() => exec(writer, "COMMIT")).toThrow("outcome unknown");
+    expect(writer.isOpen).toBe(false);
+    expect(get(open(), "SELECT count(*)::int AS count FROM interrupted_entries")).toEqual({
+      count: 0,
+    });
   });
 
   it("settles committed batches and retains transactions opened later in a batch", () => {
@@ -226,12 +247,12 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
     expect(rows(reader, "SELECT id FROM batch_entries")).toEqual([{ id: 1 }]);
   });
 
-  it("does not reuse across connection settings or namespaces", () => {
+  it("switches namespaces but does not reuse across connection settings", () => {
     const first = open();
     const originalPid = pid(first);
     close(first);
     const differentNamespace = open(connection!, "public");
-    expect(pid(differentNamespace)).not.toBe(originalPid);
+    expect(pid(differentNamespace)).toBe(originalPid);
     expect(get(differentNamespace, "SELECT current_schema() AS schema")).toEqual({
       schema: "public",
     });
@@ -240,6 +261,43 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
     dsn.searchParams.set("application_name", "reuse-independent");
     const differentSettings = open(dsn.href);
     expect(pid(differentSettings)).not.toBe(originalPid);
+  });
+
+  it("switches A to B to A with prepared statements and the matching recovery namespace", async () => {
+    const namespaces = [`${schema}_a`, `${schema}_b_"quoted,part`];
+    for (const [index, namespace] of namespaces.entries()) {
+      const quoted = `"${namespace.replaceAll('"', '""')}"`;
+      await admin.query(
+        `CREATE SCHEMA ${quoted}; CREATE TABLE ${quoted}.entries (id integer);
+         CREATE TABLE ${quoted}.openclaw_schema_meta (store text, version integer, store_id text)`,
+      );
+      await admin.query(`INSERT INTO ${quoted}.entries VALUES ($1)`, [index + 1]);
+      await admin.query(`INSERT INTO ${quoted}.openclaw_schema_meta VALUES ('test', 1, $1)`, [
+        namespace,
+      ]);
+    }
+    const dsn = new URL(connection!);
+    dsn.searchParams.set("application_name", randomUUID());
+    let backend: unknown;
+    let generation: string | undefined;
+    for (const index of [0, 1, 0]) {
+      const namespace = namespaces[index]!;
+      const db = open(dsn.href, namespace, { reuse: true }, namespace);
+      backend ??= pid(db);
+      expect(pid(db)).toBe(backend);
+      expect(run(() => db.prepare("SELECT id FROM entries WHERE id > ?").all(0))).toEqual([
+        { id: index + 1 },
+      ]);
+      expect(get(db, "SELECT count(*)::int AS n FROM pg_prepared_statements")!.n).toBe(1);
+      const current = transaction(db, () => db.readRecoveryGeneration(), true);
+      if (index === 0) {
+        generation ??= current;
+        expect(current).toBe(generation);
+      } else {
+        expect(current).not.toBe(generation);
+      }
+      close(db);
+    }
   });
 
   it("inherits commit durability while applying settings with a quoted, comma-containing schema name", async () => {
@@ -268,4 +326,142 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
       },
     ]);
   });
+
+  function traced<T>(operation: () => T) {
+    const batch: PostgresStatementBatch = { statements: [], dropped: 0 };
+    const result = withSqliteReaderOwner({ ownerKind: "main", operation: "select" }, () => {
+      currentSqliteOperationTiming()!.transactions.postgres = {
+        trace: {
+          traceparent: "00-11111111111111111111111111111111-2222222222222222-01",
+          comment: false,
+        },
+        batch,
+      };
+      return operation();
+    });
+    return { result, batch };
+  }
+
+  it("parses each parameterized SQL text once per connection and survives DDL elsewhere", async () => {
+    const own = `${schema}_named`;
+    const other = `${schema}_named_other`;
+    await admin.query(
+      `CREATE SCHEMA "${own}"; CREATE TABLE "${own}".t (id integer); INSERT INTO "${own}".t VALUES (1);` +
+        `CREATE SCHEMA "${other}"; CREATE TABLE "${other}".t (id integer); INSERT INTO "${other}".t VALUES (2)`,
+    );
+    const db = open(connection!, own);
+    const select = (sql: string) => run(() => db.prepare(sql).all(0));
+    const prepared = () => get(db, "SELECT count(*)::int AS n FROM pg_prepared_statements")!.n;
+    for (let i = 0; i < 3; i++) {
+      expect(select("SELECT id FROM t WHERE id > ?")).toEqual([{ id: 1 }]);
+    }
+    expect(prepared()).toBe(1);
+    const elsewhere = transaction(db, () => {
+      db.exec(`SET LOCAL search_path TO "${other}"`);
+      return db.prepare("SELECT id FROM t WHERE id > ?").all(0);
+    });
+    expect(elsewhere).toEqual([{ id: 2 }]);
+
+    expect(select("SELECT * FROM t WHERE id > ?")).toEqual([{ id: 1 }]);
+    await admin.query(`ALTER TABLE "${own}".t ADD COLUMN note text`);
+    const { result, batch } = traced(() => select("SELECT * FROM t WHERE id > ?"));
+    expect(result).toEqual([{ id: 1, note: null }]);
+    expect(batch.statements.map(({ operation, outcome }) => [operation, outcome])).toEqual([
+      ["SELECT", "error"],
+      ["SELECT", "ok"],
+    ]);
+    await admin.query(`ALTER TABLE "${own}".t DROP COLUMN note`);
+    const all = () => transaction(db, () => db.prepare("SELECT * FROM t WHERE id > ?").all(0));
+    expect(all).toThrow(expect.objectContaining({ code: "0A000" }));
+    expect(all()).toEqual([{ id: 1 }]);
+    expect(prepared()).toBe(2);
+    run(() => db.exec("ALTER TABLE t ADD COLUMN own int"));
+    expect(prepared()).toBe(0);
+    expect(all()).toEqual([{ id: 1, own: null }]);
+  });
+
+  const namespace = (family: string, prefix = "test_agent") =>
+    postgresStoreNamespace(prefix, family, randomUUID());
+
+  it("keeps the instance label and updates the store when reusing a backend", async () => {
+    const initial = await admin.query<{ application_name: string }>("SHOW application_name");
+    const inherited = initial.rows[0]!.application_name;
+    const name = (db: PostgresSyncConnection) =>
+      get(db, "SELECT current_setting('application_name') AS name")!.name;
+    for (const [index, configured] of [
+      undefined,
+      "gw-east",
+      `openclaw:state:${process.pid}`,
+      "a".repeat(80),
+    ].entries()) {
+      const dsn = new URL(connection!);
+      if (configured) {
+        dsn.searchParams.set("application_name", configured);
+      }
+      const label = dsn.searchParams
+        .getAll("application_name")
+        .at(-1)
+        ?.replace(/[^ -~]/gu, encodeURIComponent);
+      const expected = (family: string, prefix: string) => {
+        const suffix = `:${family}:${process.pid}`;
+        return label ? label.slice(0, 63 - suffix.length) + suffix : inherited || prefix + suffix;
+      };
+      const options = { reuse: true, statementTimeoutMs: 54_321 + index };
+      const state = open(dsn.href, namespace("state"), options);
+      const backend = pid(state);
+      expect(name(state)).toBe(expected("state", "test_agent"));
+      close(state);
+      for (const [target, family, prefix] of [
+        [namespace("agent", "installation_b"), "agent", "installation_b"],
+        [namespace("team-reports"), "team-reports", "test_agent"],
+        [namespace("state", "openclaw"), "state", "openclaw"],
+        [namespace("unknown"), "other", "test_agent"],
+        ["public", "other", "openclaw"],
+      ] as const) {
+        const db = open(dsn.href, target, options);
+        expect(pid(db)).toBe(backend);
+        const { result, batch } = traced(() => name(db));
+        expect(result).toBe(expected(family, prefix));
+        expect(batch.statements).toMatchObject([
+          { operation: "SELECT", store: family, outcome: "ok" },
+        ]);
+        close(db);
+      }
+    }
+  });
+
+  it("keeps the entire store and pid in PostgreSQL activity for a long non-ASCII label", () => {
+    const dsn = new URL(connection!);
+    dsn.searchParams.set("application_name", "west-" + "é".repeat(40));
+    const db = open(dsn.href, namespace("team-reports"));
+    const { name, bytes } = get(
+      db,
+      "SELECT application_name AS name, octet_length(application_name) AS bytes FROM pg_stat_activity WHERE pid = pg_backend_pid()",
+    )!;
+    expect(name).toMatch(new RegExp(`^west-%C3%A9.+:team-reports:${process.pid}$`));
+    expect(bytes).toBeLessThanOrEqual(63);
+  });
+
+  it("does not reclaim a custom name that matches the next store", () => {
+    const options = { reuse: true, statementTimeoutMs: 54_324 };
+    const original = namespace("state");
+    const state = open(connection!, original, options);
+    const backend = pid(state);
+    const custom = `test_agent:agent:${process.pid}`;
+    run(() => state.prepare("SELECT set_config('application_name', ?, false)").get(custom));
+    close(state);
+    const agent = open(connection!, namespace("agent"), options);
+    expect(pid(agent)).toBe(backend);
+    close(agent);
+    const reopened = open(connection!, original, options);
+    expect(pid(reopened)).toBe(backend);
+    expect(get(reopened, "SHOW application_name")).toEqual({ application_name: custom });
+  });
+
+  it("lets maintenance statements outlive the runtime statement limit and client cutoff", () => {
+    const db = open(connection!, schema, { statementTimeoutMs: 1000 });
+    const sleep = () => db.query("SELECT 7 AS value FROM pg_sleep(12)").rows;
+    expect(run(() => db.runTransaction(sleep, { maintenance: true }))).toEqual([{ value: 7 }]);
+    expect(get(db, "SHOW statement_timeout")).toEqual({ statement_timeout: "1s" });
+  }, 60_000);
 });

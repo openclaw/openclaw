@@ -1,17 +1,15 @@
-import { Marked } from "marked";
+import { Marked, type Token } from "marked";
 
 const escapeHtml = (text: string) =>
   text.replace(
     /[&<>"']/g,
     (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]!,
   );
-export const wikiHref = (target: string) => `#wiki=${encodeURIComponent(target)}`;
-/** One parser for navigation and rendering: code, escapes, HTML and images are not links. */
+const wikiHref = (target: string) => `#wiki=${encodeURIComponent(target)}`;
 export const markdown = new Marked({
   gfm: true,
   async: false,
   renderer: {
-    // Comment tokens are metadata, while other raw HTML remains inert visible text.
     html: ({ text }) => (/^\s*<!--/.test(text) ? "" : escapeHtml(text)),
     image: ({ text }) => escapeHtml(text),
   },
@@ -37,17 +35,11 @@ export const markdown = new Marked({
     },
   ],
 });
-// Link extraction parses Markdown; reuse a body's parse across scans, which
-// copy records. Bounded, oldest first, so edits cannot grow it without limit.
-const extracted = new Map<string, string[]>();
-const EXTRACTED_MAX = 20_000;
-// JavaScriptCore (Bun, Safari) caps regexp backtracking memory and reports an
-// over-cap match as no match, without an error. marked's paragraph rule exceeds
-// that cap after about 49,000 lines in one block. marked then lexes the rest line
-// by line and reruns every block rule each time, so a large record takes hours.
-// Breaking long runs of non-blank lines keeps every block under the cap. Only
-// blocks already thousands of lines long are split, and their links stay the
-// same. A multi-line link label that crosses a break is the accepted loss.
+const extracted = new WeakMap<LinkRecord["metadata"], { body: string; hrefs: string[] }>();
+const extractionOwner = Symbol("knowledge.linkExtractionOwner");
+export function carryLinkExtraction(source: LinkRecord, projection: LinkRecord) {
+  projection[extractionOwner] = source[extractionOwner] ?? source.metadata;
+}
 const LEX_RUN_MAX_LINES = 10_000;
 function boundBlockRuns(body: string): string {
   const parts: string[] = [];
@@ -67,23 +59,21 @@ function boundBlockRuns(body: string): string {
   }
   return parts.length ? parts.join("") + body.slice(kept) : body;
 }
-export function extractLinks(body: string): string[] {
-  // Generated backlinks must not recursively create their own backlinks.
+const BACKLINKS_START = /^\s*<!--\s*(?:knowledge:)?backlinks:start\s*-->\s*$/i;
+const BACKLINKS_END = /^\s*<!--\s*(?:knowledge:)?backlinks:end\s*-->\s*$/i;
+function extractLinks(body: string): string[] {
+  if (!body.includes("[")) {
+    return [];
+  }
   const tokens = markdown.lexer(boundBlockRuns(body)).filter(
     (() => {
       let generated = false;
       return (token: { type: string; raw: string }) => {
-        if (
-          token.type === "html" &&
-          /^\s*<!--\s*(?:knowledge:)?backlinks:start\s*-->\s*$/i.test(token.raw)
-        ) {
+        if (token.type === "html" && BACKLINKS_START.test(token.raw)) {
           generated = true;
           return false;
         }
-        if (
-          token.type === "html" &&
-          /^\s*<!--\s*(?:knowledge:)?backlinks:end\s*-->\s*$/i.test(token.raw)
-        ) {
+        if (token.type === "html" && BACKLINKS_END.test(token.raw)) {
           generated = false;
           return false;
         }
@@ -93,6 +83,9 @@ export function extractLinks(body: string): string[] {
   );
   const links = new Set<string>();
   void markdown.walkTokens(tokens, (token) => {
+    if (token.type === "image") {
+      token.tokens = [];
+    }
     if (token.type === "wikilink") {
       links.add(wikiHref(token.target));
     }
@@ -101,6 +94,74 @@ export function extractLinks(body: string): string[] {
     }
   });
   return [...links];
+}
+export type LinkSpan = {
+  href: string;
+  raw: string;
+  label: string;
+  start: number;
+  verbatim: boolean;
+  inline: boolean;
+};
+export function linkSpans(body: string): LinkSpan[] {
+  const spans: LinkSpan[] = [];
+  let at = 0;
+  const locate = (raw: string) => {
+    const line = raw.split("\n", 1)[0]!,
+      found = body.indexOf(line, at),
+      start = found === -1 ? at : found,
+      verbatim = found !== -1 && body.startsWith(raw, start);
+    at = start + (verbatim ? raw.length : line.length);
+    return { start, verbatim };
+  };
+  const visit = (tokens: readonly Token[]) => {
+    for (const token of tokens) {
+      if (token.type === "link") {
+        const inline = token.raw.startsWith(`[${token.text}](`) && token.raw.endsWith(")");
+        spans.push({
+          href: token.href,
+          raw: token.raw,
+          label: token.text,
+          inline,
+          ...locate(token.raw),
+        });
+      } else if (token.type === "wikilink") {
+        spans.push({
+          href: wikiHref(String(token.target)),
+          raw: token.raw,
+          label: String(token.label),
+          inline: false,
+          ...locate(token.raw),
+        });
+      } else if (token.type === "list") {
+        visit(token.items);
+      } else if (token.type === "table") {
+        for (const cell of [...token.header, ...token.rows.flat()]) {
+          visit(cell.tokens);
+        }
+      } else if ("tokens" in token && token.tokens && token.type !== "image") {
+        visit(token.tokens);
+      } else {
+        locate(token.raw);
+      }
+    }
+  };
+  let generated = false;
+  for (const token of markdown.lexer(boundBlockRuns(body))) {
+    if (token.type === "html" && BACKLINKS_START.test(token.raw)) {
+      generated = true;
+    } else if (token.type === "html" && BACKLINKS_END.test(token.raw)) {
+      generated = false;
+      locate(token.raw);
+      continue;
+    }
+    if (generated) {
+      locate(token.raw);
+    } else {
+      visit([token]);
+    }
+  }
+  return spans;
 }
 export type LinkResolution = {
   href: string;
@@ -113,8 +174,8 @@ type LinkRecord = {
   path: string;
   body: string;
   metadata: { aliases?: string[] };
+  [extractionOwner]?: LinkRecord["metadata"];
 };
-// Backslash or any C0 control character.
 const UNSAFE_TARGET_CHARACTER = new RegExp(String.raw`[\\\u0000-\u001f]`);
 const normalize = (s: string) => s.normalize("NFKC").toLowerCase();
 function cleanPath(value: string): string | undefined {
@@ -136,8 +197,6 @@ type LinkIndex = {
   byId: Map<string, Set<LinkRecord>>;
   byName: Map<string, Set<LinkRecord>>;
 };
-// Normalized lookup tables for one candidate list, built once instead of
-// normalizing every candidate for every link.
 const indexes = new WeakMap<LinkRecord[], LinkIndex>();
 function linkIndex(records: LinkRecord[]): LinkIndex {
   let index = indexes.get(records);
@@ -166,75 +225,87 @@ function linkIndex(records: LinkRecord[]): LinkIndex {
   indexes.set(records, index);
   return index;
 }
-/** Input records must already be authorized and lifecycle-filtered. Never guess ambiguous names.
- * `canonical` maps a merged page among `records` to the page it was merged into; a name matching
- * both counts once, and a link whose final page is not among `records` is missing. */
+function resolveHref(
+  href: string,
+  parent: string,
+  index: LinkIndex,
+  canonical?: (id: string) => string,
+  hasRetainedClaim?: (id: string) => boolean,
+): LinkResolution | undefined {
+  const wiki = href.startsWith("#wiki=");
+  if (!wiki && (/^(?:[a-z][a-z0-9+.-]*:|\/|#)/i.test(href) || !/\.md(?:#.*)?$/i.test(href))) {
+    return undefined;
+  }
+  let target: string;
+  try {
+    target = wiki
+      ? decodeURIComponent(href.slice(6)).split("#")[0]!
+      : decodeURIComponent(href.split("#")[0]!);
+  } catch {
+    target = "";
+  }
+  if (
+    !target ||
+    UNSAFE_TARGET_CHARACTER.test(target) ||
+    /^(?:[a-z][a-z0-9+.-]*:|\/)/i.test(target)
+  ) {
+    return { href, status: "missing" };
+  }
+  const bare = target.replace(/\.md$/i, "");
+  const paths =
+    wiki && !target.startsWith(".")
+      ? [cleanPath(target), cleanPath(`${parent}/${target}`)]
+      : [cleanPath(`${parent}/${target}`)];
+  let matches = new Set<LinkRecord>();
+  for (const p of paths) {
+    if (p) {
+      for (const r of index.byPath.get(normalize(p.replace(/\.md$/i, ""))) ?? []) {
+        matches.add(r);
+      }
+    }
+  }
+  if (!matches.size) {
+    matches = new Set(index.byId.get(bare.split("/").at(-1)!) ?? []);
+  }
+  if (!matches.size && wiki && !target.includes("/")) {
+    matches = new Set(index.byName.get(normalize(bare)) ?? []);
+  }
+  const ids = new Set(
+    [...matches]
+      .map((r) => (canonical ? canonical(r.id) : r.id))
+      .filter((id) => !canonical || (index.byId.has(id) && canonical(id) === id)),
+  );
+  if (wiki && !ids.size && hasRetainedClaim?.(target)) {
+    ids.add(target);
+  }
+  const [only] = ids;
+  return {
+    href,
+    status: ids.size === 1 ? "resolved" : ids.size ? "ambiguous" : "missing",
+    ...(ids.size === 1 ? { id: only } : {}),
+  };
+}
 export function resolveLinks(
   record: LinkRecord,
   records: LinkRecord[],
   canonical?: (id: string) => string,
+  hasRetainedClaim?: (id: string) => boolean,
 ): LinkResolution[] {
-  const results: LinkResolution[] = [],
-    index = linkIndex(records);
-  let hrefs = extracted.get(record.body);
-  if (!hrefs) {
-    hrefs = extractLinks(record.body);
-    if (extracted.size >= EXTRACTED_MAX) {
-      extracted.delete(extracted.keys().next().value!);
-    }
-    extracted.set(record.body, hrefs);
+  const index = linkIndex(records),
+    parent = record.path.split("/").slice(0, -1).join("/");
+  const owner = record[extractionOwner] ?? record.metadata;
+  let parsed = extracted.get(owner);
+  if (!parsed || parsed.body !== record.body) {
+    parsed = { body: record.body, hrefs: extractLinks(record.body) };
+    extracted.set(owner, parsed);
   }
-  for (const href of hrefs) {
-    const wiki = href.startsWith("#wiki=");
-    if (!wiki && (/^(?:[a-z][a-z0-9+.-]*:|\/|#)/i.test(href) || !/\.md(?:#.*)?$/i.test(href))) {
-      continue;
-    }
-    let target: string;
-    try {
-      target = decodeURIComponent(wiki ? href.slice(6) : href).split("#")[0]!;
-    } catch {
-      target = "";
-    }
-    if (
-      !target ||
-      UNSAFE_TARGET_CHARACTER.test(target) ||
-      /^(?:[a-z][a-z0-9+.-]*:|\/)/i.test(target)
-    ) {
-      results.push({ href, status: "missing" });
-      continue;
-    }
-    const bare = target.replace(/\.md$/i, ""),
-      parent = record.path.split("/").slice(0, -1).join("/");
-    const paths =
-      wiki && !target.startsWith(".")
-        ? [cleanPath(target), cleanPath(`${parent}/${target}`)]
-        : [cleanPath(`${parent}/${target}`)];
-    let matches = new Set<LinkRecord>();
-    for (const p of paths) {
-      if (p) {
-        for (const r of index.byPath.get(normalize(p.replace(/\.md$/i, ""))) ?? []) {
-          matches.add(r);
-        }
-      }
-    }
-    // Old UUID paths survive renames. IDs remain authoritative, not inferred from filenames.
-    if (!matches.size) {
-      matches = new Set(index.byId.get(bare.split("/").at(-1)!) ?? []);
-    }
-    if (!matches.size && wiki && !target.includes("/")) {
-      matches = new Set(index.byName.get(normalize(bare)) ?? []);
-    }
-    const ids = new Set(
-      [...matches]
-        .map((r) => (canonical ? canonical(r.id) : r.id))
-        .filter((id) => !canonical || (index.byId.has(id) && canonical(id) === id)),
-    );
-    const [only] = ids;
-    results.push({
-      href,
-      status: ids.size === 1 ? "resolved" : ids.size ? "ambiguous" : "missing",
-      ...(ids.size === 1 ? { id: only } : {}),
-    });
-  }
-  return results;
+  return parsed.hrefs.flatMap(
+    (href) => resolveHref(href, parent, index, canonical, hasRetainedClaim) ?? [],
+  );
 }
+export const resolveLinkHref = (
+  href: string,
+  from: string,
+  records: LinkRecord[],
+  canonical?: (id: string) => string,
+) => resolveHref(href, from.split("/").slice(0, -1).join("/"), linkIndex(records), canonical);

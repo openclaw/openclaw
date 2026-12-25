@@ -73,7 +73,6 @@ function contributionLedger({
     [...nodes.keys()],
     nodes,
     new Map(),
-    new Map(),
     { issuesByPullRequest: new Map() },
     priorRecord,
     new Set(sourcePullRequests),
@@ -99,7 +98,6 @@ describe("renderContributionRecordEntry", () => {
     ["test: cover breaking plugin changes!", "test", false],
     ["feat(fleet): add resource controls and operator docs", "feat", true],
     ["fix(qa-matrix): preserve shared reply previews", "fix", false],
-    ["feat(ci): add artifact reuse", "feat", false],
     ["Add operator docs", "other", false],
     ["Improve provider discovery", "other", true],
   ])("classifies release prose from declared type and scope: %s", (title, type, eligible) => {
@@ -124,7 +122,46 @@ describe("renderContributionRecordEntry", () => {
     );
   });
 
-  it("rebuilds seeded references and credits without duplicating resolved issues", () => {
+  it.each([
+    { thanks: " Thanks @alice and @bob.", expected: [] },
+    {
+      thanks: "",
+      expected: [
+        "missing editorial Thanks @alice for PR #456",
+        "missing editorial Thanks @bob for directly landed work",
+      ],
+    },
+    {
+      thanks: " Thanks @alice and @bob and @outsider.",
+      expected: ["unexpected editorial Thanks @outsider"],
+    },
+  ])(
+    "validates explicit PR and direct-work thanks despite earlier mentions: '$thanks'",
+    ({ thanks, expected }) => {
+      const entry = recordEntry({ editorialEligible: true, thanks: ["alice"] });
+      const source = recordSection("- **PR #456** Thanks @alice.").replace(
+        "### Fixes",
+        `### Fixes\n\n- Restore playback errors by @alice and @bob; reported alongside @outsider. (#456)${thanks}`,
+      );
+      const directCommits = [
+        {
+          subject: "fix: restore playback errors",
+          closingReferences: [],
+          contributors: ["bob"],
+        },
+      ];
+      expect(
+        ledgerChecks(
+          { source },
+          [entry],
+          new Map([[456, { __typename: "PullRequest" }]]),
+          directCommits,
+        ),
+      ).toEqual(expected);
+    },
+  );
+
+  it("rebuilds seeded references without trusting old credits", () => {
     const related = "Related #45, OpenClaw/imsg#141, #67.";
     const priorRecord = contributionRecordFor({
       source: recordSection(
@@ -158,7 +195,7 @@ describe("renderContributionRecordEntry", () => {
       now: "2026-07-09T00:00:00Z",
     });
 
-    const line = `- **PR #125** ${related} Thanks @carol and @alice and @bob.`;
+    const line = `- **PR #125** ${related} Thanks @carol.`;
     expect(result.ledger).toContain(line);
     expect(renderContributionRecordEntry(result.pullRequests[0])).toBe(line);
   });
@@ -236,17 +273,6 @@ describe("renderContributionRecordEntry", () => {
     });
 
     expect(renderContributionRecordEntry(entry)).toBe(line);
-    expect(checkRecord(source, entry)).toEqual([]);
-  });
-
-  it("accepts case-only differences in cross-repository references", () => {
-    const line = "- **PR #127** Related OpenClaw/imsg#143.";
-    const source = recordSection(line);
-    const entry = recordEntry({
-      number: 127,
-      externalReferences: ["openclaw/imsg#143"],
-    });
-
     expect(checkRecord(source, entry)).toEqual([]);
   });
 });

@@ -1,4 +1,3 @@
-// Collects configured model, generation, voice, and memory provider ownership.
 import { listModelRefsFromConfigValue } from "@openclaw/model-catalog-core/configured-model-refs";
 import {
   buildModelCatalogMergeKey,
@@ -32,6 +31,13 @@ export function collectConfiguredWebSearchProviderIds(config: OpenClawConfig): R
   }
   const providerId = normalizeOptionalLowercaseString(search.provider);
   return providerId ? new Set([providerId]) : new Set();
+}
+
+export function isWebSearchProviderAutoSelected(config: OpenClawConfig): boolean {
+  return (
+    config.tools?.web?.search?.enabled !== false &&
+    collectConfiguredWebSearchProviderIds(config).size === 0
+  );
 }
 
 function collectModelProviderIds(value: unknown): ReadonlySet<string> {
@@ -151,7 +157,6 @@ function configuredModelProviderNeedsRuntimePlugin(params: {
   providerId: string;
   modelId: string;
 }): boolean {
-  // A model API hint cannot replace the runtime registration of a selected CLI backend.
   if (params.manifestModelProviders.cliBackendIds.has(params.providerId)) {
     return true;
   }
@@ -208,8 +213,6 @@ export function collectConfiguredVoiceProviderIds(
   };
 }
 
-// Explicit memory provider startup pulls plugin-owned providers into Gateway
-// boot. Missing/"auto" stays lazy, and "none" disables provider-backed embeddings.
 const MEMORY_EMBEDDING_PROVIDER_STARTUP_SKIP_IDS: ReadonlySet<string> = new Set(["auto", "none"]);
 
 function normalizeExplicitMemoryEmbeddingProviderId(value: unknown): string | undefined {
@@ -229,26 +232,12 @@ function readMemorySearchEnabled(
 type MemoryEmbeddingStartupProviderSource = "provider" | "fallback";
 
 type ConfiguredMemoryEmbeddingStartupProviderOwner = {
-  /** Raw memory-search provider id as configured (normalized). */
   configuredId: string;
-  /**
-   * Adapter ids a plugin can own for this provider: the configured id plus its
-   * `models.providers.<id>.api` owner when a custom provider maps to one.
-   */
   ownerIds: ReadonlySet<string>;
   agentIds: Set<string>;
   source: MemoryEmbeddingStartupProviderSource;
 };
 
-/**
- * Resolve a configured memory embedding provider id to the adapter id(s) a
- * plugin manifest contract or runtime registry can own. Mirrors runtime
- * `getConfiguredMemoryEmbeddingProvider`: the raw id maps to a direct adapter,
- * and a custom `models.providers.<id>` entry additionally maps to its `api`
- * owner adapter (`provider: "ollama-5080"` with `api: "ollama"` -> "ollama").
- * Both candidates are returned so matching covers the direct adapter and the
- * API owner without the runtime adapter registry.
- */
 function resolveMemoryEmbeddingProviderOwnerIds(
   providerId: string,
   config: OpenClawConfig,
@@ -302,12 +291,6 @@ function resolveEffectiveMemoryEmbeddingProviderEntries(
   return entries;
 }
 
-/**
- * Collect explicit memory embedding provider owners required by startup. The
- * resolver mirrors runtime memory-search inheritance for enablement, primary
- * provider, and fallback provider, then maps custom `models.providers` ids to
- * their API-owner adapter ids.
- */
 export function collectConfiguredMemoryEmbeddingStartupProviderOwners(
   config: OpenClawConfig,
 ): ConfiguredMemoryEmbeddingStartupProviderOwner[] {
@@ -365,13 +348,6 @@ export function collectConfiguredMemoryEmbeddingProviderIds(
   return ids;
 }
 
-/**
- * Report configured memory embedding providers that no loaded plugin can serve.
- * A provider is unregistered only when none of its resolved adapter ids (the
- * configured id and its `models.providers.<id>.api` owner) was registered, so
- * custom providers warn when their API-owner plugin is missing but stay quiet
- * once that plugin loads.
- */
 export function collectUnregisteredConfiguredMemoryEmbeddingProviders(params: {
   config: OpenClawConfig;
   registeredProviderIds: ReadonlySet<string>;
@@ -395,9 +371,6 @@ export function collectUnregisteredConfiguredMemoryEmbeddingProviders(params: {
     );
 }
 
-// Registered embedding provider ids the loaded runtime can actually serve: the live
-// registry's embedding providers plus the global/core embedding registry. Shared by
-// gateway boot and `/status plugins` so both agree on what counts as registered.
 export function collectRegisteredEmbeddingProviderIds(
   registry: Partial<Pick<PluginRegistry, "embeddingProviders">>,
 ): Set<string> {

@@ -1,15 +1,22 @@
+import { startGatewayProbe } from "../api/gateway-browser-socket.ts";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import { listen } from "../lib/reactive/listener.ts";
-import type { ApplicationGatewayPhase } from "./gateway.ts";
+import type { ApplicationGatewaySnapshot } from "./gateway.ts";
+import { refreshControlUiServiceWorker } from "./sw-refresh.ts";
 
-/** Revalidates process-backed browser state after Safari resumes a suspended tab. */
 export function startGatewayPageActivation(
   gateway: {
-    readonly snapshot: {
-      readonly client: Pick<GatewayBrowserClient, "needsWakeReconnect"> | null;
-      readonly phase: ApplicationGatewayPhase;
+    readonly snapshot: Pick<
+      ApplicationGatewaySnapshot,
+      "phase" | "restartPending" | "suspensionPhase" | "lastErrorCode" | "reconnectAt"
+    > & {
+      readonly client: Pick<
+        GatewayBrowserClient,
+        "needsWakeReconnect" | "needsReachabilityReconnect" | "checkInboundSilence" | "gatewayUrl"
+      > | null;
     };
     connect: () => void;
+    subscribe: (listener: () => void) => () => void;
   },
   documentTarget: Document,
   windowTarget: Window,
@@ -17,13 +24,98 @@ export function startGatewayPageActivation(
   let disposed = false;
   let queued = false;
   let forceRecovery = false;
-  let wasHidden = documentTarget.visibilityState === "hidden";
+  let refreshWorker = false;
+  const visible = () => documentTarget.visibilityState === "visible";
+  let wasVisible = visible();
+  let probeTimer: ReturnType<typeof setTimeout> | undefined;
+  let probe: ReturnType<typeof startGatewayProbe> | null = null;
+  let failedProbes = 0;
+  let owner: typeof gateway.snapshot.client = null;
+  let reconnectAt: number | undefined;
+  let openingProtected = false;
 
-  const schedule = (force: boolean) => {
-    if (documentTarget.visibilityState === "hidden") {
+  const recoveryAllowed = (poll = false) => {
+    const { phase, restartPending, suspensionPhase, lastErrorCode } = gateway.snapshot;
+    if (
+      disposed ||
+      !visible() ||
+      restartPending ||
+      (suspensionPhase && suspensionPhase !== "accepting")
+    ) {
+      return false;
+    }
+    if (phase !== "connecting" && phase !== "reconnecting") {
+      return !poll && phase === "connected";
+    }
+    return (
+      !poll ||
+      (!openingProtected &&
+        owner !== null &&
+        (lastErrorCode !== "GATEWAY_BUSY" || failedProbes > 0))
+    );
+  };
+  const clearProbe = () => {
+    clearTimeout(probeTimer);
+    probeTimer = undefined;
+    probe?.abort();
+    probe = null;
+  };
+  const probeDelay = () =>
+    failedProbes < 8
+      ? 750 + Math.random() * 250
+      : (failedProbes === 8 ? 2_000 : 4_000) + Math.random() * 1_000;
+  const syncProbe = (delayMs = probeDelay()) => {
+    const { client, phase, reconnectAt: nextRetry } = gateway.snapshot;
+    const reset = owner !== client || phase === "connected";
+    if (reset) {
+      failedProbes = 0;
+    }
+    if (reset || reconnectAt !== nextRetry) {
+      owner = client;
+      reconnectAt = nextRetry;
+      openingProtected = false;
+      clearProbe();
+    }
+    if (!recoveryAllowed(true)) {
+      clearProbe();
+    } else if (probeTimer === undefined && !probe) {
+      probeTimer = setTimeout(() => void checkReachability(), delayMs);
+    }
+  };
+  const checkReachability = async () => {
+    probeTimer = undefined;
+    const client = owner;
+    const checkedAtMs = Date.now();
+    if (recoveryAllowed(true) && client?.needsReachabilityReconnect) {
+      const check = startGatewayProbe(client.gatewayUrl, 1_500);
+      probe = check;
+      const reachable = (await check.result) === "live";
+      if (probe !== check) {
+        return;
+      }
+      probe = null;
+      if (
+        client === gateway.snapshot.client &&
+        recoveryAllowed(true) &&
+        client.needsReachabilityReconnect
+      ) {
+        if (reachable && (failedProbes > 0 || reconnectAt === undefined)) {
+          gateway.connect();
+          openingProtected = true;
+        } else if (!reachable) {
+          failedProbes = Math.min(9, failedProbes + 1);
+        }
+      }
+    }
+    syncProbe(Math.max(0, probeDelay() - (Date.now() - checkedAtMs)));
+  };
+
+  const schedule = (force: boolean, refreshesWorker = true) => {
+    if (!visible()) {
       return;
     }
     forceRecovery ||= force;
+    refreshWorker ||= refreshesWorker;
     if (queued) {
       return;
     }
@@ -32,33 +124,36 @@ export function startGatewayPageActivation(
       queued = false;
       const forceQueuedRecovery = forceRecovery;
       forceRecovery = false;
-      if (disposed || documentTarget.visibilityState === "hidden") {
+      const refreshQueuedWorker = refreshWorker;
+      refreshWorker = false;
+      if (disposed || !visible()) {
         return;
       }
-      const { client, phase } = gateway.snapshot;
-      if (
-        client &&
-        !["stopped", "offline", "reload-required"].includes(phase) &&
-        (forceQueuedRecovery || client.needsWakeReconnect)
-      ) {
-        // Replacing the client retires Safari's ghost socket synchronously. A
-        // socket close would depend on the suspended transport firing `close`.
-        gateway.connect();
+      const { client } = gateway.snapshot;
+      failedProbes = Math.min(failedProbes, 1);
+      clearTimeout(probeTimer);
+      probeTimer = undefined;
+      if (client && recoveryAllowed()) {
+        if (forceQueuedRecovery || (client.needsWakeReconnect && reconnectAt === undefined)) {
+          gateway.connect();
+        } else {
+          client.checkInboundSilence(true);
+        }
       }
-      void import("./sw-refresh.runtime.ts")
-        .then(({ refreshControlUiServiceWorker }) => refreshControlUiServiceWorker())
-        .catch((error: unknown) => {
-          console.warn("OpenClaw service worker refresh failed after page activation.", error);
-        });
+      syncProbe(0);
+      if (!refreshQueuedWorker) {
+        return;
+      }
+      void refreshControlUiServiceWorker().catch((error: unknown) => {
+        console.warn("OpenClaw service worker refresh failed after page activation.", error);
+      });
     });
   };
   const onVisibilityChange = () => {
-    if (documentTarget.visibilityState === "hidden") {
-      wasHidden = true;
-      return;
-    }
-    if (wasHidden) {
-      wasHidden = false;
+    syncProbe();
+    const previous = wasVisible;
+    wasVisible = visible();
+    if (!previous && wasVisible) {
       schedule(false);
     }
   };
@@ -67,15 +162,17 @@ export function startGatewayPageActivation(
       schedule(true);
     }
   };
-  const onOnline = () => schedule(false);
-
   const stops = [
     listen(documentTarget, "visibilitychange", onVisibilityChange),
     listen(windowTarget, "pageshow", onPageShow),
-    listen(windowTarget, "online", onOnline),
+    listen(windowTarget, "online", () => schedule(false)),
+    listen(windowTarget, "focus", () => schedule(false, false)),
+    gateway.subscribe(() => syncProbe()),
   ];
+  syncProbe();
   return () => {
     disposed = true;
+    clearProbe();
     stops.forEach((stop) => stop());
   };
 }

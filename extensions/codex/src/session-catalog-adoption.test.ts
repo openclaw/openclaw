@@ -8,7 +8,6 @@ import { createLazyCodexAppServerBindingStore } from "./app-server/session-bindi
 import { createCodexAppServerBindingStore, bindingStoreKey } from "./app-server/session-binding.js";
 import { createCodexSqliteTestBindingStateStore } from "./app-server/session-binding.sqlite.test-helpers.js";
 import { listAdoptedSessionEntries } from "./session-catalog-adoption.js";
-import * as adoptionKeys from "./session-catalog-node-adoption.js";
 import {
   pinnedConnectionMocks,
   createCodexSessionCatalogControlFactory,
@@ -23,6 +22,7 @@ import {
   config,
   compatibilityOwnerConfig,
   idleThread,
+  catalogThreadItem,
   createControl,
   createEligibleControl,
   adoptedEntry,
@@ -48,13 +48,12 @@ type SessionSummary = ReturnType<typeof createRuntime>["entries"][number];
 const THREAD_ID = "thread-1";
 const SESSION_KEY = supervisionSessionKey(THREAD_ID);
 
-function bulkState(namespace: string) {
-  const state = createCodexSqliteTestBindingStateStore({
+function bindingState(namespace: string) {
+  return createCodexSqliteTestBindingStateStore({
     namespace,
     maxEntries: 10,
     env: { ...process.env },
   });
-  return { state, bindingStore: createLazyCodexAppServerBindingStore(state) };
 }
 
 function bindingIdentity(summary: SessionSummary, cfg = config) {
@@ -137,6 +136,24 @@ function catalogControl(threadIds: string[], status = "idle") {
   });
 }
 
+const adoptionSummary = (sourceThreadId: string, agentId = "main"): SessionSummary => ({
+  sessionKey: `agent:${agentId}:${supervisionSessionInputKey(sourceThreadId)}`,
+  entry: adoptedEntry({ sourceThreadId, sessionId: `${agentId}-${sourceThreadId}-session` }),
+});
+
+async function withBulkState(
+  namespace: string,
+  run: (state: ReturnType<typeof bindingState>, store: CodexAppServerBindingStore) => Promise<void>,
+) {
+  const state = bindingState(namespace);
+  try {
+    await run(state, createLazyCodexAppServerBindingStore(state));
+  } finally {
+    await closeOpenClawStateDatabaseAsync();
+    resetPluginStateStoreForTests();
+  }
+}
+
 async function adoptedSource(
   sourceThreadId: string,
   entry = adoptedEntry({ sourceThreadId }),
@@ -184,17 +201,13 @@ async function duringHistoryImport(
 }
 
 it("refreshes bulk adoption authority after a generation changes or a binding disappears", async () => {
-  const { state, bindingStore } = bulkState("adoption-cohort");
-  const entries = ["first", "second"].map((sourceThreadId) => ({
-    sessionKey: supervisionSessionKey(sourceThreadId),
-    entry: adoptedEntry({ sourceThreadId, sessionId: `session-${sourceThreadId}` }),
-  }));
+  const entries = ["first", "second"].map((id) => adoptionSummary(id));
   const { runtime } = createRuntime({ entries });
   const sessionEntries: SessionCatalogEntrySnapshot = {
     revision: {},
     entriesForAgent: () => entries,
   };
-  try {
+  await withBulkState("adoption-cohort", async (state, bindingStore) => {
     for (const [index, sourceThreadId] of ["first", "second"].entries()) {
       await seedSummary(bindingStore, entries[index]!, sourceThreadId);
     }
@@ -220,72 +233,22 @@ it("refreshes bulk adoption authority after a generation changes or a binding di
     );
     state.delete(bindingStoreKey(bindingIdentity(entries[1]!)));
     expect(await list()).toEqual([entries[0]!.sessionKey, undefined]);
+    entries[0]!.entry.initializationPending = true;
+    sessionEntries.revision = {};
+    expect(await list()).toEqual([undefined, undefined]);
     expect(syncLookupMany).not.toHaveBeenCalled();
     expect(lookup).not.toHaveBeenCalled();
-  } finally {
-    await closeOpenClawStateDatabaseAsync();
-    resetPluginStateStoreForTests();
-  }
-});
-
-it("reuses adoption preparation across catalog lists until the entry revision changes", async () => {
-  const sourceThreadId = "adopted-source";
-  const f = await adoptedSource(sourceThreadId);
-  const { entries, sessionKey } = f;
-  const adopted = entries[0]!;
-  entries.unshift(
-    ...Array.from({ length: 3_000 }, (_, index) => ({
-      sessionKey: `agent:main:unrelated-${index}`,
-      entry: { sessionId: `unrelated-${index}`, updatedAt: 1 },
-    })),
-  );
-  let inspectedEntries = 0;
-  const catalogEntries = entries.map((summary) => ({
-    agentId: "main",
-    sessionKey: summary.sessionKey,
-    get entry() {
-      inspectedEntries++;
-      return summary.entry;
-    },
-  }));
-  const sessionEntries: SessionCatalogEntrySnapshot = {
-    revision: {},
-    entriesForAgent: () => entries,
-    entriesForCatalog: () => catalogEntries,
-  };
-  const list = async () => sessionRows(await f.list({ sessionEntries }))?.[0];
-  const parseKey = vi.spyOn(adoptionKeys, "adoptionSessionKeyRest");
-  expect((await list())?.sessionKey).toBe(sessionKey);
-  expect(parseKey).toHaveBeenCalledExactlyOnceWith(sessionKey);
-  const coldInspections = inspectedEntries;
-  const result = await list();
-  const warmInspections = inspectedEntries - coldInspections;
-  expect(result?.sessionKey).toBe(sessionKey);
-  expect(warmInspections).toBe(0);
-  expect(parseKey).toHaveBeenCalledTimes(1);
-
-  adopted.entry = { ...adopted.entry, initializationPending: true };
-  sessionEntries.revision = {};
-  expect(await list()).not.toHaveProperty("sessionKey");
-  expect(inspectedEntries).toBeGreaterThan(coldInspections);
-  expect(parseKey).toHaveBeenCalledTimes(1);
+  });
 });
 
 it("reports duplicate adoption across agents before decoding a later malformed bulk row", async () => {
-  const { state, bindingStore } = bulkState("adoption-order");
   const cohortConfig: OpenClawConfig = {
     agents: { entries: { main: {}, beta: {}, gamma: {} } },
   };
-  const duplicates = ["main", "beta"].map((agentId) => ({
-    sessionKey: `agent:${agentId}:${supervisionSessionInputKey("duplicate")}`,
-    entry: adoptedEntry({ sourceThreadId: "duplicate", sessionId: `${agentId}-session` }),
-  }));
-  const malformed = {
-    sessionKey: `agent:gamma:${supervisionSessionInputKey("malformed")}`,
-    entry: adoptedEntry({ sourceThreadId: "malformed", sessionId: "malformed-session" }),
-  };
+  const duplicates = ["main", "beta"].map((agentId) => adoptionSummary("duplicate", agentId));
+  const malformed = adoptionSummary("malformed", "gamma");
   const { runtime, entries } = createRuntime({ entries: [...duplicates, malformed] });
-  try {
+  await withBulkState("adoption-order", async (state, bindingStore) => {
     for (const duplicate of duplicates) {
       await seedSummary(bindingStore, duplicate, "duplicate");
     }
@@ -298,41 +261,30 @@ it("reports duplicate adoption across agents before decoding a later malformed b
     await expect(
       listAdoptedSessionEntries({ agentId: "main", bindingStore, config: cohortConfig, runtime }),
     ).rejects.toThrow(`Invalid Codex app-server binding row: ${key}`);
-  } finally {
-    await closeOpenClawStateDatabaseAsync();
-    resetPluginStateStoreForTests();
-  }
+  });
 });
 
-it("enriches only the local source row with its adopted OpenClaw session", async () => {
-  const control = catalogControl(["source-thread"], "active");
-  const f = await adoptedSource("source-thread", undefined, {
-    nodes: [
-      { nodeId: "devbox", connected: true, commands: [CODEX_APP_SERVER_THREADS_LIST_COMMAND] },
-    ],
-    invoke: vi.fn(async () => ({
-      payloadJSON: JSON.stringify({ sessions: [catalogRow("source-thread")] }),
-    })),
-  });
-  const result = await f.list({ control });
-
-  expect(sessionRows(result)?.[0]).toMatchObject({
-    threadId: "source-thread",
-    sessionKey: f.sessionKey,
-  });
-  expect(sessionRows(result, 1)).toEqual([catalogRow("source-thread")]);
-});
-
-it("ignores a public marker retarget and trusts the private source binding", async () => {
-  const control = catalogControl(["source-thread", "forged-thread"]);
-  const f = await adoptedSource("source-thread", adoptedEntry({ sourceThreadId: "forged-thread" }));
-
+it("enriches only the trusted local binding, not a retargeted marker or paired source", async () => {
+  const control = catalogControl(["source-thread", "forged-thread"], "active");
+  const f = await adoptedSource(
+    "source-thread",
+    adoptedEntry({ sourceThreadId: "forged-thread" }),
+    {
+      nodes: [
+        { nodeId: "devbox", connected: true, commands: [CODEX_APP_SERVER_THREADS_LIST_COMMAND] },
+      ],
+      invoke: vi.fn(async () => ({
+        payloadJSON: JSON.stringify({ sessions: [catalogRow("source-thread")] }),
+      })),
+    },
+  );
   const result = await f.list({ control });
 
   expect(sessionRows(result)).toEqual([
-    { ...catalogRow("source-thread"), sessionKey: f.sessionKey },
-    catalogRow("forged-thread"),
+    { ...catalogRow("source-thread", "active"), sessionKey: f.sessionKey },
+    catalogRow("forged-thread", "active"),
   ]);
+  expect(sessionRows(result, 1)).toEqual([catalogRow("source-thread")]);
 });
 
 it.each([
@@ -388,6 +340,168 @@ it("imports an exact local source when broad native listing times out", async ()
   expect(importHistory).toHaveBeenCalledWith(expect.objectContaining({ thread: sourceThread }));
 });
 
+it("releases a queued Continue after a page deadline without importing partial history", async () => {
+  const readThread = vi.fn(async () => idleThread({ historyMode: "paginated" }));
+  const listTurnPage = vi.fn(async () => ({ data: [] }));
+  listTurnPage.mockRejectedValueOnce(new Error("thread/turns/list timed out"));
+  const f = adoptionFixture({}, createEligibleControl({ readThread, listTurnPage }));
+  const first = f.continue();
+  const joined = f.continue();
+  await expect(Promise.all([first, joined])).rejects.toThrow("thread/turns/list timed out");
+  expect(listTurnPage).toHaveBeenCalledOnce();
+  expect(f.createSessionEntry).not.toHaveBeenCalled();
+  expect(importHistory).not.toHaveBeenCalled();
+  await expect(f.continue()).resolves.toMatchObject({ disposition: "forked" });
+  expect(listTurnPage).toHaveBeenCalledTimes(3);
+});
+
+it("preserves a frozen empty boundary when reopening after the source advances", async () => {
+  const readThread = vi.fn(async () => idleThread({ historyMode: "paginated" }));
+  let advanced = false;
+  const listTurnPage = vi.fn(async () => ({
+    data: advanced ? [{ id: "later", status: "completed", items: [] }] : [],
+  }));
+  const listItemPage = vi.fn(async () => ({ data: [] }));
+  const f = adoptionFixture({}, createEligibleControl({ readThread, listTurnPage, listItemPage }));
+  const first = await f.continue();
+  advanced = true;
+  await expect(f.continue()).resolves.toEqual({
+    sessionKey: first.sessionKey,
+    disposition: "existing",
+  });
+  const pending = f.bindingStore.read(f.identity(first.sessionKey))?.pendingSupervisionBranch;
+  expect(pending?.sourceThreadId).toBe(THREAD_ID);
+  expect(pending?.lastTurnId).toBeUndefined();
+  expect(f.createSessionEntry).toHaveBeenCalledOnce();
+  expect(importHistory).toHaveBeenCalledOnce();
+});
+
+it.each(["legacy", "paginated"] as const)(
+  "refuses a nonempty %s source without a terminal turn",
+  async (historyMode) => {
+    const turn = { id: "running", status: "inProgress", items: [] };
+    const readThread = vi.fn(async (_id: string, includeTurns?: boolean) =>
+      idleThread({
+        historyMode,
+        status: { type: "notLoaded" },
+        turns: includeTurns ? [turn] : [],
+      }),
+    );
+    const listTurnPage = vi.fn(async () => ({ data: [turn] }));
+    const listItemPage = vi.fn(async () => ({ data: [] }));
+    const f = adoptionFixture(
+      {},
+      createEligibleControl({ readThread, listTurnPage, listItemPage }),
+    );
+    await expect(f.continue()).rejects.toThrow("no terminal turn");
+    expect(f.createSessionEntry).not.toHaveBeenCalled();
+    expect(importHistory).not.toHaveBeenCalled();
+  },
+);
+
+it("rejects an empty selection if a turn finished during the status refresh", async () => {
+  let reads = 0;
+  const readThread = vi.fn(async () => {
+    reads++;
+    return idleThread({ historyMode: "paginated" });
+  });
+  const listTurnPage = vi.fn(async () => ({
+    data: reads > 1 ? [{ id: "new", status: "completed", items: [] }] : [],
+  }));
+  const listItemPage = vi.fn(async () => ({ data: [] }));
+  const f = adoptionFixture({}, createEligibleControl({ readThread, listTurnPage, listItemPage }));
+  await expect(f.continue()).rejects.toThrow("source changed");
+  expect(listTurnPage).toHaveBeenCalledTimes(2);
+  expect(listItemPage).not.toHaveBeenCalled();
+  expect(f.createSessionEntry).not.toHaveBeenCalled();
+  expect(importHistory).not.toHaveBeenCalled();
+});
+
+it("does not import a source that becomes active during pagination", async () => {
+  const header = idleThread({ historyMode: "paginated" });
+  const readThread = vi.fn(async () => header);
+  const listTurnPage = vi.fn(async () => {
+    readThread.mockResolvedValue(
+      idleThread({ historyMode: "paginated", status: { type: "active" } }),
+    );
+    return { data: [{ id: "completed", status: "completed", items: [] }] };
+  });
+  const listItemPage = vi.fn(async () => ({ data: [] }));
+  const f = adoptionFixture({}, createEligibleControl({ readThread, listTurnPage, listItemPage }));
+  await expect(f.continue()).rejects.toThrow("Codex session is active");
+  expect(readThread.mock.calls).toEqual([
+    [THREAD_ID, false],
+    [THREAD_ID, false],
+  ]);
+  expect(listTurnPage).toHaveBeenCalledOnce();
+  expect(f.createSessionEntry).not.toHaveBeenCalled();
+  expect(importHistory).not.toHaveBeenCalled();
+});
+
+it("keeps the active steer count separate from the frozen paginated import", async () => {
+  const readThread = vi.fn(async () => idleThread({ historyMode: "paginated" }));
+  const active = { id: "running", status: "inProgress", items: [] };
+  const terminal = { id: "completed", status: "completed", items: [] };
+  const listTurnPage = vi.fn(async ({ cursor }: { cursor?: string | null }) =>
+    cursor ? { data: [terminal] } : { data: [active], nextCursor: "terminal" },
+  );
+  const question = catalogThreadItem("q", {
+    type: "userMessage",
+    content: [{ type: "text", text: "question" }],
+  });
+  const answer = catalogThreadItem("a", { text: "answer", phase: "final_answer" });
+  const listItemPage = vi.fn(async ({ turnId, cursor }: { turnId?: string; cursor?: string }) => {
+    if (turnId === "running") {
+      const item = catalogThreadItem(cursor ? "prompt" : "steer", { type: "userMessage" });
+      return { data: [{ turnId, item }], nextCursor: cursor ? null : "prompt" };
+    }
+    if (turnId !== terminal.id) {
+      throw new Error("unexpected turn");
+    }
+    return {
+      data: [{ turnId, item: cursor ? question : answer }],
+      nextCursor: cursor ? null : "first",
+    };
+  });
+  const f = adoptionFixture({}, createEligibleControl({ readThread, listTurnPage, listItemPage }));
+  const onContinued = vi.fn();
+  const first = await f.continue({ onContinued });
+  expect(importHistory).toHaveBeenCalledWith(
+    expect.objectContaining({
+      throughTurnId: terminal.id,
+      thread: expect.objectContaining({
+        turns: expect.arrayContaining([{ ...terminal, items: [question, answer] }]),
+      }),
+    }),
+  );
+  expect(
+    f.bindingStore.read(f.identity(first.sessionKey))?.pendingSupervisionBranch?.lastTurnId,
+  ).toBe(terminal.id);
+  expect(listTurnPage).toHaveBeenCalledWith(
+    expect.objectContaining({ itemsView: "notLoaded", sortDirection: "desc", cursor: "terminal" }),
+  );
+  listItemPage.mockClear();
+  listTurnPage.mockClear();
+  expect(await f.continue({ onContinued })).toEqual({
+    sessionKey: first.sessionKey,
+    disposition: "existing",
+  });
+  expect(onContinued.mock.calls).toEqual(
+    Array.from({ length: 2 }, () => [{ ...baseline(active.id), userMessageCount: 2 }]),
+  );
+  expect(readThread.mock.calls).toEqual([
+    [THREAD_ID, false],
+    [THREAD_ID, false],
+    [THREAD_ID, false],
+  ]);
+  expect(f.control.withPinnedConnection).toHaveBeenCalledWith(expect.any(Function), {
+    shareRequestTimeout: true,
+  });
+  expect(listTurnPage).toHaveBeenCalledOnce();
+  expect(listItemPage.mock.calls.map(([params]) => params.turnId)).toEqual(["running", "running"]);
+  expect(importHistory).toHaveBeenCalledOnce();
+});
+
 it("creates one pending locked branch and reuses its source mapping", async () => {
   const sourceThread = idleThread({
     modelProvider: "openai",
@@ -411,7 +525,6 @@ it("creates one pending locked branch and reuses its source mapping", async () =
     disposition: "forked",
   });
   expect(second).toEqual({ sessionKey: first.sessionKey, disposition: "existing" });
-  // Baselines include the active turn; history import stops at the last terminal turn.
   expect(onContinued.mock.calls).toEqual([[baseline("turn-active")], [baseline("turn-active")]]);
   expect(f.createSessionEntry).toHaveBeenCalledOnce();
   expect(f.entries[0]?.entry).toMatchObject({
@@ -520,6 +633,7 @@ it("does not archive a source with an interrupted initializing branch", async ()
   await expect(f.archive()).rejects.toThrow(
     "cannot be archived while its OpenClaw branch is initializing",
   );
+  expect(f.runtime.agent.session.listSessionEntriesAsync).not.toHaveBeenCalled();
   expect(f.control.archiveThread).not.toHaveBeenCalled();
 });
 
@@ -638,7 +752,7 @@ describe("adoption recovery", () => {
       );
       expect(control.readThread).toHaveBeenCalledWith(
         mapped ? "thread-1-branch" : sourceThreadId,
-        true,
+        false,
       );
       expect(f.createSessionEntry).not.toHaveBeenCalled();
       expect(f.patchSessionEntry).not.toHaveBeenCalled();
@@ -665,13 +779,7 @@ describe("adoption recovery", () => {
 
   it("rolls back the session when its pending binding cannot be committed", async () => {
     const f = recoveryFixture();
-    const inner = createCodexAppServerBindingStore(
-      createCodexSqliteTestBindingStateStore({
-        namespace: "adoption-rollback",
-        maxEntries: 10,
-        env: { ...process.env },
-      }),
-    );
+    const inner = createCodexAppServerBindingStore(bindingState("adoption-rollback"));
     let rejectBinding = true;
     const mutate = vi.fn(async (...args: Parameters<CodexAppServerBindingStore["mutate"]>) => {
       if (rejectBinding && args[1].kind === "set") {

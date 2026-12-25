@@ -1,24 +1,15 @@
-// First-run onboarding welcome: state findings, propose setup, wait for "yes".
 import type { SystemAgentChatQuestion } from "../../packages/gateway-protocol/src/index.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isSecretRef, normalizeSecretInputString } from "../config/types.secrets.js";
 import { resolveUserPath, shortenHomePath } from "../utils.js";
 import { createSetupTranslator, resolveWizardLocale } from "../wizard/i18n/index.js";
 import type { SystemAgentChatEngine } from "./chat-engine.js";
-import { formatSystemAgentOnboardingWelcome } from "./overview.js";
 
-/**
- * The basic bootstrap is conversational: the welcome message carries the plan
- * and the engine holds it as the pending proposal, so a bare "yes" applies it.
- * This path starts only after a live inference turn. Already-configured
- * installs get the channels/handoff guide instead.
- */
 export async function buildOnboardingWelcome(params: {
   engine: SystemAgentChatEngine;
   workspace?: string;
   agentName?: string;
   locale?: string;
-  /** Only the local terminal can finish the machine-owned Gateway installation. */
   localRecovery?: true;
 }) {
   const translate = createSetupTranslator({
@@ -26,20 +17,13 @@ export async function buildOnboardingWelcome(params: {
     locale: params.locale === undefined ? undefined : resolveWizardLocale(params.locale),
   });
   const overview = await params.engine.loadOverview();
-  /**
-   * "Configured" must match the app onboarding gate (wizard metadata or gateway
-   * auth), not just a model: a model-only config would otherwise get the
-   * ready-guide welcome while the gate stays locked, stranding the page.
-   */
   let authoredConfig: OpenClawConfig | undefined;
   if (overview.config.exists && overview.config.valid) {
     try {
       const { readConfigFileSnapshot } = await import("../config/config.js");
       const snapshot = await readConfigFileSnapshot();
       authoredConfig = snapshot.sourceConfig ?? snapshot.config ?? {};
-    } catch {
-      // An unreadable config must keep onboarding available.
-    }
+    } catch {}
   }
   const auth = authoredConfig?.gateway?.auth;
   const hasAuthMode = normalizeSecretInputString(auth?.mode) !== undefined;
@@ -75,13 +59,9 @@ export async function buildOnboardingWelcome(params: {
     setupModel &&
     (!requestedWorkspace || requestedWorkspace === authoredWorkspace)
   ) {
+    const { formatSystemAgentOnboardingWelcome } = await import("./overview.js");
     const welcome = formatSystemAgentOnboardingWelcome(overview, translate);
     params.engine.noteAssistantMessage(welcome);
-    /**
-     * Card-client questions for the two welcome variants. Replies are texts the
-     * engine already understands; the prose welcome always stands alone for
-     * text-only clients (macOS app, TUI).
-     */
     const question: SystemAgentChatQuestion = {
       id: "onboarding-next-step",
       header: translate("nextStep"),
@@ -108,11 +88,11 @@ export async function buildOnboardingWelcome(params: {
     );
   }
 
-  const { DEFAULT_WORKSPACE } = await import("../commands/onboard-helpers.js");
-  // A durable receipt owns recovery even after partial config writes; using its
-  // workspace prevents the fallback chat from resuming a different installation.
   const workspace = resolveUserPath(
-    pendingSetup?.workspace || requestedWorkspace || authoredWorkspace || DEFAULT_WORKSPACE,
+    pendingSetup?.workspace ||
+      requestedWorkspace ||
+      authoredWorkspace ||
+      (await import("../commands/onboard-helpers.js")).DEFAULT_WORKSPACE,
   );
 
   params.engine.propose({

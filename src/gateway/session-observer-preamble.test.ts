@@ -40,14 +40,17 @@ function fixture(
 ) {
   const session = state(headline);
   const publish = vi.fn();
+  const persist = vi.fn();
   const publisher = createSessionObserverPreamblePublisher({
     isCurrent: () => true,
     preparePublication,
-    publish,
+    broadcast: publish,
+    persist,
   });
   onTestFinished(() => publisher.dispose());
   return {
     session,
+    persist,
     publish,
     publisher,
     send: (progressText: string, target = session, ts = Date.now()) =>
@@ -107,26 +110,20 @@ it.each(["restored", "richer", "revived"] as const)(
       mode === "restored" ? "Checking files" : "Earlier headline",
     );
     await send("Checking files");
-    let target = session;
-    if (mode === "revived") {
-      target = state("Reviewing the implementation");
-      target.lastPreambleHeadline = session.lastPreambleHeadline;
-    } else {
-      if (mode === "richer") {
-        publisher.clear(session);
-      }
-      if (!session.previousDigest) {
-        throw new Error("expected previous digest");
-      }
-      session.previousDigest = {
-        ...session.previousDigest,
+    const target = mode === "revived" ? state("Reviewing the implementation") : session;
+    target.lastCompletedPreamble = session.lastCompletedPreamble;
+    if (mode === "richer") {
+      publisher.clear(session);
+    }
+    if (mode !== "revived") {
+      Object.assign(session.previousDigest!, {
         revision: 2,
         headline: "Reviewing the implementation",
         updatedAt: 2_000,
-      };
+      });
     }
     await send("Checking files", target, mode === "revived" ? 2_000 : 2_001);
-    expect(target.lastPreambleHeadline).toBe("Checking files");
+    expect(target.lastCompletedPreamble?.headline).toBe("Checking files");
     expect(publish).toHaveBeenCalledTimes(mode === "restored" ? 0 : 1);
   },
 );
@@ -139,11 +136,62 @@ it("replays a queued preamble after dormant-state revival", async () => {
   const dormant = createDormantSessionObserverRun(original);
   publisher.clear(original);
 
-  expect(dormant.lastPreambleHeadline).toBe("Published headline");
+  expect(dormant.lastCompletedPreamble?.headline).toBe("Published headline");
   const revived = state("Published headline");
-  revived.lastPreambleHeadline = dormant.lastPreambleHeadline;
+  revived.lastCompletedPreamble = dormant.lastCompletedPreamble;
   await send("Queued headline", revived);
 
   expect(publish).toHaveBeenCalledTimes(2);
   expect(revived.previousDigest?.headline).toBe("Queued headline");
+});
+
+it("saves an unfinished live headline once when a model digest intervenes", async () => {
+  const { session, publisher, persist } = fixture("Previous work");
+  const send = (phase: string, itemId = "first", progressText = "Checking files") =>
+    publisher.handle(session, {
+      runId: session.runId,
+      seq: 1,
+      stream: "item",
+      ts: Date.now(),
+      data: { kind: "preamble", phase, itemId, progressText },
+    });
+  await send("update");
+  publisher.clear(session);
+  session.previousDigest = state("Reviewing the implementation").previousDigest;
+  await send("end");
+  await send("end");
+  expect(persist).toHaveBeenCalledTimes(1);
+  expect(persist).toHaveBeenCalledWith(
+    session,
+    expect.objectContaining({ headline: "Checking files" }),
+  );
+  publisher.clear(session);
+  session.previousDigest = state("Checking another task").previousDigest;
+  await send("end");
+  expect(persist).toHaveBeenCalledTimes(1);
+  await send("update", "second", "Checking");
+  await send("end", "second");
+  expect(persist).toHaveBeenCalledTimes(2);
+  expect(session.previousDigest?.headline).toBe("Checking files");
+});
+
+it("finishes a second ID-less stream with the same text without replaying its end", async () => {
+  const { session, publisher, persist, publish } = fixture("Previous work");
+  const send = (phase: string, progressText: string) =>
+    publisher.handle(session, {
+      runId: session.runId,
+      seq: 1,
+      stream: "item",
+      ts: Date.now(),
+      data: { kind: "preamble", phase, progressText },
+    });
+  await send("end", "OK");
+  await vi.advanceTimersByTimeAsync(2_000);
+  await send("update", "O");
+  expect(session.previousDigest?.headline).toBe("O");
+  await send("end", "OK");
+  await send("end", "OK");
+  expect(session.previousDigest?.headline).toBe("OK");
+  expect(publish).toHaveBeenCalledTimes(3);
+  expect(persist).toHaveBeenCalledTimes(2);
 });

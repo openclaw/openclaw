@@ -1,0 +1,152 @@
+name: Boat release runner
+description: Recover, provision, or remove one workflow-owned Boat runner.
+
+inputs:
+  operation:
+    description: recover, provision, or cleanup
+    required: true
+  role:
+    description: decision, drain, or nightly
+    required: true
+  api-key:
+    description: Foundation Boat API key
+    required: true
+  boat-org:
+    description: Boat billing organization
+    required: true
+  runner-group:
+    description: GitHub organization runner group
+    required: false
+  app-id:
+    description: Dedicated Boat runner GitHub App ID
+    required: true
+  app-private-key:
+    description: Dedicated Boat runner GitHub App private key
+    required: true
+  runner-token:
+    description: Scoped organization runner token from this job's recovery step
+    required: false
+  vm:
+    description: VM receipt from this workflow's provisioning job
+    required: false
+  runner:
+    description: Actions receipt from this workflow's provisioning job
+    required: false
+  runner-attempt:
+    description: Workflow attempt that provisioned the runner being removed
+    required: false
+
+outputs:
+  token:
+    description: Scoped organization runner token for reuse within this job
+    value: ${{ inputs.runner-token || steps.token.outputs.token }}
+  vm:
+    description: Public VM identity for cleanup
+    value: ${{ steps.provision.outputs.vm }}
+  runner:
+    description: Public Actions registration identity for cleanup
+    value: ${{ steps.register.outputs.runner }}
+  label:
+    description: Unique runner label for this workflow attempt and role
+    value: ${{ steps.register.outputs.label }}
+
+runs:
+  using: composite
+  steps:
+    - name: Create organization runner token
+      id: token
+      if: inputs.runner-token == ''
+      continue-on-error: ${{ inputs.operation == 'cleanup' }}
+      uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3
+      with:
+        app-id: ${{ inputs.app-id }}
+        private-key: ${{ inputs.app-private-key }}
+        owner: ${{ github.repository_owner }}
+        permission-organization-self-hosted-runners: write
+
+    - name: Recover earlier Boat allocations
+      if: inputs.operation == 'recover'
+      shell: bash
+      env:
+        BOAT_API_KEY: ${{ inputs.api-key }}
+        BOAT_ORG: ${{ inputs.boat-org }}
+        BOAT_RUNNER_ROLE: ${{ inputs.role }}
+        BOAT_WORKFLOW_TOKEN: ${{ github.token }}
+        BOAT_RUNNER_GROUP: ${{ inputs.runner-group }}
+        GH_TOKEN: ${{ inputs.runner-token || steps.token.outputs.token }}
+      run: node scripts/boat-release-runner.mjs recover "$BOAT_RUNNER_ROLE"
+
+    - name: Provision Boat VM
+      id: provision
+      if: inputs.operation == 'provision'
+      shell: bash
+      env:
+        BOAT_API_KEY: ${{ inputs.api-key }}
+        BOAT_ORG: ${{ inputs.boat-org }}
+        BOAT_RUNNER_GROUP: ${{ inputs.runner-group }}
+        BOAT_RUNNER_ROLE: ${{ inputs.role }}
+      run: node scripts/boat-release-runner.mjs provision "$BOAT_RUNNER_ROLE"
+
+    - name: Save Boat VM cleanup receipt
+      id: vm_receipt
+      if: always() && inputs.operation == 'provision' && steps.provision.outputs.vm != ''
+      shell: bash
+      env:
+        BOAT_API_KEY: ${{ inputs.api-key }}
+        BOAT_VM_RECEIPT: ${{ steps.provision.outputs.vm }}
+        BOAT_RUNNER_ROLE: ${{ inputs.role }}
+      run: node scripts/boat-release-runner.mjs seal-vm "$BOAT_RUNNER_ROLE"
+
+    - name: Upload Boat VM cleanup receipt
+      if: always() && steps.vm_receipt.outcome == 'success'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ format('boat-release-{0}-{1}-{2}-vm', github.run_id, github.run_attempt, inputs.role) }}
+        path: ${{ format('{0}/boat-{1}-vm.json', runner.temp, inputs.role) }}
+        if-no-files-found: error
+        retention-days: 30
+
+    - name: Register ephemeral runner
+      id: register
+      if: inputs.operation == 'provision'
+      shell: bash
+      env:
+        BOAT_API_KEY: ${{ inputs.api-key }}
+        BOAT_ORG: ${{ inputs.boat-org }}
+        BOAT_RUNNER_ROLE: ${{ inputs.role }}
+        BOAT_RUNNER_GROUP: ${{ inputs.runner-group }}
+        BOAT_VM_RECEIPT: ${{ steps.provision.outputs.vm }}
+        GH_TOKEN: ${{ inputs.runner-token || steps.token.outputs.token }}
+      run: node scripts/boat-release-runner.mjs register "$BOAT_RUNNER_ROLE"
+
+    - name: Save Actions runner cleanup receipt
+      id: runner_receipt
+      if: always() && inputs.operation == 'provision' && steps.register.outputs.runner != ''
+      shell: bash
+      env:
+        BOAT_API_KEY: ${{ inputs.api-key }}
+        BOAT_RUNNER_RECEIPT: ${{ steps.register.outputs.runner }}
+        BOAT_RUNNER_ROLE: ${{ inputs.role }}
+      run: node scripts/boat-release-runner.mjs seal-runner "$BOAT_RUNNER_ROLE"
+
+    - name: Upload Actions runner cleanup receipt
+      if: always() && steps.runner_receipt.outcome == 'success'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ format('boat-release-{0}-{1}-{2}-runner', github.run_id, github.run_attempt, inputs.role) }}
+        path: ${{ format('{0}/boat-{1}-runner.json', runner.temp, inputs.role) }}
+        if-no-files-found: error
+        retention-days: 30
+
+    - name: Remove runner and Boat VM
+      if: always() && inputs.operation == 'cleanup'
+      shell: bash
+      env:
+        BOAT_API_KEY: ${{ inputs.api-key }}
+        BOAT_ORG: ${{ inputs.boat-org }}
+        BOAT_RUNNER_ROLE: ${{ inputs.role }}
+        BOAT_VM_RECEIPT: ${{ inputs.vm }}
+        BOAT_RUNNER_RECEIPT: ${{ inputs.runner }}
+        BOAT_RUNNER_ATTEMPT: ${{ inputs.runner-attempt }}
+        GH_TOKEN: ${{ inputs.runner-token || steps.token.outputs.token }}
+      run: node scripts/boat-release-runner.mjs cleanup "$BOAT_RUNNER_ROLE"

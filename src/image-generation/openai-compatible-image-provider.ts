@@ -16,25 +16,19 @@ import {
   isProviderApiKeyConfigured,
   isProviderApiKeyConfiguredAsync,
 } from "../plugins/provider-auth-availability.js";
+import type { ImageGenerationSourceImage } from "./asset-types.js";
 import {
   parseOpenAiCompatibleImageResponse,
   resolveInlineImageJsonResponseMaxBytes,
 } from "./image-assets.js";
 import { inlineOpenAiCompatibleImageUrls } from "./openai-compatible-image-urls.js";
-import type {
-  ImageGenerationProvider,
-  ImageGenerationProviderCapabilities,
-  ImageGenerationRequest,
-  ImageGenerationResult,
-  ImageGenerationSourceImage,
-} from "./types.js";
+import type { ImageGenerationProvider, ImageGenerationRequest } from "./provider-types.js";
+import type { ImageGenerationProviderCapabilities, ImageGenerationResult } from "./types.js";
 
-// Match the guarded HTTP default, including when no request timeout is supplied.
 const DEFAULT_IMAGE_OPERATION_TIMEOUT_MS = 60_000;
 
 type ModelProviderConfig = NonNullable<NonNullable<OpenClawConfig["models"]>["providers"]>[string];
 
-/** OpenAI-compatible image endpoint mode. */
 export type OpenAiCompatibleImageRequestMode = "generate" | "edit";
 
 export type OpenAiCompatibleImageProviderRequestParams = {
@@ -95,7 +89,6 @@ export type OpenAiCompatibleImageProviderOptions = {
   };
 };
 
-/** Creates an image-generation provider backed by OpenAI-style image endpoints. */
 export function createOpenAiCompatibleImageGenerationProvider(
   options: OpenAiCompatibleImageProviderOptions,
 ): ImageGenerationProvider {
@@ -117,8 +110,6 @@ export function createOpenAiCompatibleImageGenerationProvider(
     capabilities: options.capabilities,
     async generateImage(req): Promise<ImageGenerationResult> {
       const inputImages = req.inputImages ?? [];
-      // Reference images switch the request to edit mode; providers can still
-      // disable edits or cap reference count through capabilities.
       const mode: OpenAiCompatibleImageRequestMode = inputImages.length > 0 ? "edit" : "generate";
       const operation = `${options.label} image ${mode === "edit" ? "edit" : "generation"}`;
       const maxInputImages = options.capabilities.edit.maxInputImages;
@@ -202,8 +193,6 @@ export function createOpenAiCompatibleImageGenerationProvider(
           deadline,
           defaultTimeoutMs: timeoutMs ?? DEFAULT_IMAGE_OPERATION_TIMEOUT_MS,
         });
-      // Multipart requests must let FormData set its own boundary header, while
-      // JSON requests need an explicit content type after configured headers.
       const requestOptions = {
         url: `${baseUrl.replace(/\/+$/u, "")}/images/${mode === "edit" ? "edits" : "generations"}`,
         headers: new Headers(headers),
@@ -237,8 +226,6 @@ export function createOpenAiCompatibleImageGenerationProvider(
           maxBytes: resolveInlineImageJsonResponseMaxBytes(maxImages, maxBytes),
           timeoutMs: remainingTimeoutMs,
         });
-        // Backends behind a compatible endpoint (for example dall-e-3 through
-        // LiteLLM) may answer with data[].url instead of b64_json.
         const inlinePayload = await inlineOpenAiCompatibleImageUrls(payload, {
           providerId: options.id,
           label: options.label,
@@ -248,7 +235,6 @@ export function createOpenAiCompatibleImageGenerationProvider(
           maxBytes,
           timeoutMs: remainingTimeoutMs,
           signal: req.signal,
-          // A loopback API endpoint does not authorize arbitrary private image hosts.
           allowPrivateNetwork: configuredRequest?.allowPrivateNetwork,
           ssrfPolicy: req.ssrfPolicy,
           dispatcherPolicy,

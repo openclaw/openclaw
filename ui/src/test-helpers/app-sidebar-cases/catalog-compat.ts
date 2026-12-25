@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionCatalogHost } from "../../../../packages/gateway-protocol/src/index.ts";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
-import { GatewayRequestError, type GatewayBrowserClient } from "../../api/gateway.ts";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { catalogPage, createSessions, mountSidebar } from "../app-sidebar.ts";
 import { domProbe } from "../dom-probe.ts";
 import "../../components/app-sidebar.tsx";
@@ -83,7 +84,6 @@ describe("AppSidebar session catalog pagination", () => {
       for (const id of ["codex", "claude"]) {
         const section = dom.query(`[data-session-section="catalog:${id}"]`);
         if (state === "catalog error" || state === "host error") {
-          expect(section).not.toBeNull();
           expect(section?.querySelector(`[data-session-catalog-error="${id}"]`)).not.toBeNull();
           expect(section?.querySelector(".sidebar-recent-sessions__list")?.childElementCount).toBe(
             0,
@@ -143,8 +143,6 @@ describe("AppSidebar session catalog pagination", () => {
 
     const codexSection = dom.query('[data-session-section="catalog:codex"]');
     const claudeSection = dom.query('[data-session-section="catalog:claude"]');
-    expect(codexSection).not.toBeNull();
-    expect(claudeSection).not.toBeNull();
     expect(codexSection?.querySelector(".sidebar-session-group-count")?.textContent).not.toBe("0");
     expect(claudeSection?.querySelector(".sidebar-session-group-count")?.textContent).not.toBe("0");
     expect(

@@ -10,7 +10,11 @@ import type { SessionEntry } from "../../config/sessions.js";
 import { resolveAgentMainSessionKey } from "../../config/sessions/main-session.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
-import { resolveWorkerPlacementCapabilities } from "../worker-environments/placement-capabilities.js";
+import { resolveDevicePlacementRuntimeSwitchError } from "../worker-environments/device-placement-eligibility.js";
+import {
+  resolveWorkerPlacementCapabilities,
+  resolveWorkerPlacementRuntimeChangeError,
+} from "../worker-environments/placement-capabilities.js";
 import { prepareWorkerPlacementSessionRuntime } from "../worker-environments/placement-session-runtime-preparation.js";
 import {
   type readSessionWorkerPlacementAsync,
@@ -21,9 +25,10 @@ import type { GatewayRequestContext, RespondFn } from "./types.js";
 
 export { sessionLog } from "../session-log.js";
 
-/** Prepare placement and inherited model facts; commit validation consumes their current owners. */
 export async function prepareSessionWorkerPlacementPatchValidation(
-  params: Parameters<typeof resolveSessionWorkerPlacementPatchError>[0],
+  params: Parameters<typeof resolveSessionWorkerPlacementPatchError>[0] & {
+    previousEntry?: SessionEntry;
+  },
 ) {
   const validatesRuntime =
     params.validateModelRuntime &&
@@ -48,15 +53,47 @@ export async function prepareSessionWorkerPlacementPatchValidation(
             sessionKey: params.sessionKey,
           })
         : undefined;
+    const nextRuntimeId = runtime && entry ? runtime(params.cfg, entry) : undefined;
+    const previousEntry = params.previousEntry;
+    const attachedEnvironmentId =
+      currentPlacement?.state === "active" ? currentPlacement.environmentId : undefined;
+    const previousRuntime =
+      nextRuntimeId && previousEntry && attachedEnvironmentId
+        ? await prepareWorkerPlacementSessionRuntime({
+            cfg: params.cfg,
+            entry: previousEntry,
+            agentId: params.agentId,
+            sessionKey: params.sessionKey,
+          })
+        : undefined;
+    const deviceSwitchError =
+      nextRuntimeId && previousRuntime && previousEntry && attachedEnvironmentId
+        ? await resolveDevicePlacementRuntimeSwitchError({
+            environment: params.context.workerEnvironmentService?.get(attachedEnvironmentId),
+            environmentService: params.context.workerEnvironmentService,
+            previousRuntimeId: previousRuntime(params.cfg, previousEntry),
+            runtimeId: nextRuntimeId,
+            requirement: resolveWorkerPlacementCapabilities(nextRuntimeId).devicePlacement,
+            config: params.cfg,
+            sessionLabel: `Session ${params.key}`,
+          })
+        : undefined;
     return {
-      validate: () =>
-        resolveSessionWorkerPlacementPatchError(params, {
-          placement: placement?.current(),
-          readRuntime:
-            runtime && entry
-              ? () => resolveWorkerPlacementCapabilities(runtime(params.cfg, entry))
-              : undefined,
-        }),
+      validate: () => {
+        if (runtime && entry && nextRuntimeId && runtime(params.cfg, entry) !== nextRuntimeId) {
+          return `Session ${params.key} runtime changed during validation; retry.`;
+        }
+        return (
+          deviceSwitchError ??
+          resolveSessionWorkerPlacementPatchError(params, {
+            placement: placement?.current(),
+            readRuntime:
+              runtime && entry
+                ? () => resolveWorkerPlacementCapabilities(runtime(params.cfg, entry))
+                : undefined,
+          })
+        );
+      },
       release: () => {
         placement?.release();
       },
@@ -117,13 +154,15 @@ function resolveSessionWorkerPlacementPatchError(
   if (!runtime) {
     throw new Error("Session worker placement runtime validation was not prepared");
   }
-  const { executionMode } = runtime;
-  if (executionMode === placement.executionMode) {
-    return undefined;
-  }
-  return executionMode
-    ? `Session ${params.key} cannot change cloud placement execution mode while placement is ${placement.state}.`
-    : `Session ${params.key} cannot select a runtime without cloud placement support while cloud worker placement is ${placement.state}.`;
+  return resolveWorkerPlacementRuntimeChangeError(
+    placement,
+    runtime,
+    `Session ${params.key}`,
+    params.entry?.deviceFolder !== undefined,
+    placement.state === "active" && placement.environmentId
+      ? params.context.workerEnvironmentService?.get(placement.environmentId)
+      : undefined,
+  );
 }
 
 export function requireSessionKey(key: unknown, respond: RespondFn): string | null {

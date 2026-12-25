@@ -3,10 +3,9 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { withEnvAsync } from "../test-utils/env.js";
-import { createAdmittedRunOperatorAuthority } from "./admitted-run-context.js";
+import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
-import { FailoverError, recordModelFallbackStop } from "./failover-error.js";
-import * as modelAuth from "./model-auth.js";
+import { FailoverError } from "./failover-error.js";
 import { createModelRuntimeChoiceOwnerFixture } from "./model-runtime-choice.test-support.js";
 import { prepareOperatorModelPolicy } from "./operator-model-policy.js";
 import { bindPreparedModelRuntimeAuth } from "./prepared-model-runtime-auth.js";
@@ -77,6 +76,24 @@ function prepared(runtimeId?: string): UtilityCompletionRuntimeParams {
   };
 }
 
+function runtimeLease(
+  snapshot: ReturnType<typeof createModelRuntimeChoiceOwnerFixture>,
+  release = async () => {},
+) {
+  return {
+    snapshot,
+    pluginGeneration: {
+      remoteCatalog: null,
+      pluginMetadataSnapshot: snapshot.metadataSnapshot,
+      inlineProviderModels: [],
+      configuredCatalogEntries: [],
+      pluginRegistry: snapshot.pluginRegistry,
+    },
+    run: <T>(run: () => T): T => run(),
+    [Symbol.asyncDispose]: release,
+  };
+}
+
 it.each(["missing", "api", "fallback", "native", "cooldown"] as const)(
   "preflights utility credentials from the published Gateway facts: %s",
   async (credential) => {
@@ -107,36 +124,19 @@ it.each(["missing", "api", "fallback", "native", "cooldown"] as const)(
       metadataSnapshot: params.metadataSnapshot,
       modelCatalog: params.snapshot,
     });
-    const store: AuthProfileStore = {
-      version: 1,
-      profiles:
-        credential === "cooldown"
-          ? {
-              "anthropic:default": {
-                type: "api_key",
-                provider: "anthropic",
-                key: "synthetic-key",
-              },
-            }
-          : {},
-      ...(credential === "cooldown"
-        ? { usageStats: { "anthropic:default": { cooldownUntil: Date.now() + 60_000 } } }
-        : {}),
-    };
+    const store: AuthProfileStore = { version: 1, profiles: {} };
+    if (credential === "cooldown") {
+      store.profiles["anthropic:default"] = {
+        type: "api_key",
+        provider: "anthropic",
+        key: "synthetic-key",
+      };
+      store.usageStats = { "anthropic:default": { cooldownUntil: Date.now() + 60_000 } };
+    }
     bindPreparedModelRuntimeAuth(snapshot, { store });
     const release = vi.fn(async () => {});
     using acquire = vi.spyOn(preparedRuntime, "acquirePreparedModelRuntimeSnapshot");
-    acquire.mockResolvedValue({
-      snapshot,
-      pluginGeneration: {
-        remoteCatalog: null,
-        pluginMetadataSnapshot: snapshot.metadataSnapshot,
-        inlineProviderModels: [],
-        configuredCatalogEntries: [],
-        pluginRegistry: snapshot.pluginRegistry,
-      },
-      [Symbol.asyncDispose]: release,
-    });
+    acquire.mockResolvedValue(runtimeLease(snapshot, release));
     await withEnvAsync(
       { ANTHROPIC_API_KEY: undefined, ANTHROPIC_OAUTH_TOKEN: undefined },
       async () => {
@@ -192,17 +192,7 @@ it("keeps utility auth available when the catalog contains another provider's tr
           modelCatalog: { entries, routeVariants: entries },
         });
         bindPreparedModelRuntimeAuth(snapshot, { store: { version: 1, profiles: {} } });
-        acquire.mockResolvedValue({
-          snapshot,
-          pluginGeneration: {
-            remoteCatalog: null,
-            pluginMetadataSnapshot: snapshot.metadataSnapshot,
-            inlineProviderModels: [],
-            configuredCatalogEntries: [],
-            pluginRegistry: snapshot.pluginRegistry,
-          },
-          [Symbol.asyncDispose]: async () => {},
-        });
+        acquire.mockResolvedValue(runtimeLease(snapshot));
         expect(await hasAvailableUtilityCompletionAuth(model)).toBe(true);
       }
     },
@@ -252,41 +242,6 @@ it.each(["missing credentials", "retired owner"])("omits a route with %s", async
   );
 });
 
-it.each([false, true])(
-  "keeps the primary runtime regardless of prepared API credentials (%s)",
-  async (hasApiCredential) => {
-    const params = prepared();
-    params.cfg.models = undefined;
-    params.cfg.agents!.defaults!.utilityModel = undefined;
-    params.cfg.agents!.defaults!.models = {
-      "anthropic/claude-opus-4-6": { agentRuntime: { id: "claude-cli" } },
-    };
-    const plugin = params.metadataSnapshot.plugins[0];
-    if (!plugin) {
-      throw new Error("Expected the Anthropic metadata fixture.");
-    }
-    plugin.modelCatalog = {
-      providers: {
-        anthropic: {
-          defaultUtilityModel: "claude-haiku-4-5",
-          models: [{ id: "claude-haiku-4-5" }, { id: "claude-opus-4-6" }],
-        },
-      },
-    };
-    if (hasApiCredential) {
-      params.preparedAuthStore.profiles["anthropic:test"] = {
-        type: "api_key",
-        provider: "anthropic",
-        key: "synthetic-prepared-key",
-      };
-    }
-    using credentialLookup = vi.spyOn(modelAuth, "hasAvailableAuthForProvider");
-    const runtime = await resolveUtilityCompletionRuntimeForAgent(params);
-    expect(runtime).toEqual({ id: "claude-cli", kind: "cli", label: "Claude CLI" });
-    expect(credentialLookup).not.toHaveBeenCalled();
-  },
-);
-
 const complete = vi.fn();
 const cfg = config({
   model: { primary: "main/large", fallbacks: ["main/expensive"] },
@@ -300,7 +255,7 @@ const answer = {
   owner: { kind: "harness", id: "openclaw" },
 };
 type Request = Parameters<typeof runUtilityCompletion>[0];
-const request = async (overrides: Partial<Request> = {}): Promise<Request> => ({
+const request = async (overrides: Partial<Request>): Promise<Request> => ({
   ...(await prepareUtilityCompletionForAgent({
     cfg,
     agentId: "main",
@@ -313,32 +268,40 @@ const request = async (overrides: Partial<Request> = {}): Promise<Request> => ({
 });
 const run = async (overrides: Partial<Request> = {}) =>
   runUtilityCompletion(await request(overrides), complete);
-const failThenAnswer = (reason: "timeout" | "rate_limit" = "timeout") => {
+const failThenAnswer = (reason: "timeout" | "rate_limit" | "model_not_found" = "timeout") => {
   complete
-    .mockRejectedValueOnce(new FailoverError("Provider unavailable", { reason }))
+    .mockRejectedValueOnce(
+      reason === "model_not_found"
+        ? Object.assign(new Error("Codex app-server model not found: small"), {
+            code: "model_not_found",
+          })
+        : new FailoverError("Provider unavailable", { reason }),
+    )
     .mockResolvedValue(answer);
 };
 beforeEach(() => {
   complete.mockReset();
 });
 
-it("resolves fallback aliases and keeps credentials and main-model fallbacks independent", async () => {
-  failThenAnswer();
-  await expect(run()).resolves.toEqual(answer);
-  expect(
-    complete.mock.calls.map(([call]) => [call.provider, call.model, call.authProfileId]),
-  ).toEqual([
-    ["local", "small", "local:utility"],
-    ["other", "backup", undefined],
-  ]);
-});
+it.each(["timeout", "model_not_found"] as const)(
+  "recovers from %s with independent utility fallbacks and credentials",
+  async (reason) => {
+    failThenAnswer(reason);
+    await expect(run()).resolves.toEqual(answer);
+    expect(
+      complete.mock.calls.map(([call]) => [call.provider, call.model, call.authProfileId]),
+    ).toEqual([
+      ["local", "small", "local:utility"],
+      ["other", "backup", undefined],
+    ]);
+  },
+);
 
 it("preserves operator model restrictions for utility fallbacks", async () => {
   failThenAnswer("rate_limit");
-  const authority = createAdmittedRunOperatorAuthority({
+  const authority = createTestOperatorAuthority({
     profileId: "fixture",
     scopes: ["operator.write"],
-    assertCurrent() {},
     modelPolicy: prepareOperatorModelPolicy({
       cfg,
       policy: { allow: ["local/*", "other/*"], deny: ["other/backup"] },
@@ -366,13 +329,36 @@ it("reads current fallbacks when reusing a prepared primary and retains its cred
   ]);
 });
 
-it("does not replay a terminal provider failure", async () => {
-  const error = new Error("Terminal provider failure");
-  recordModelFallbackStop(error);
-  complete.mockRejectedValue(error);
-  await expect(run()).rejects.toBe(error);
-  expect(complete).toHaveBeenCalledOnce();
-});
+it.each(["denied", "failed"] as const)(
+  "uses the configured fallback account rather than the session account after a %s primary",
+  async (primary) => {
+    const configWithPin = config({
+      ...cfg.agents?.defaults,
+      utilityModel: { fallbacks: ["local/backup@billing"] },
+    });
+    const operatorAuthority = createTestOperatorAuthority({
+      profileId: "fixture",
+      scopes: ["operator.write"],
+      modelPolicy: prepareOperatorModelPolicy({
+        cfg: configWithPin,
+        policy: { allow: primary === "denied" ? ["local/backup"] : ["local/*"] },
+        manifestPlugins: [],
+      }),
+    });
+    if (primary === "failed") {
+      failThenAnswer();
+    } else {
+      complete.mockResolvedValue(answer);
+    }
+    await run({ config: configWithPin, authProfileId: "session", operatorAuthority });
+    expect(
+      complete.mock.calls.map(([call]) => [call.provider, call.model, call.authProfileId]),
+    ).toEqual([
+      ...(primary === "failed" ? [["local", "small", "session"]] : []),
+      ["local", "backup", "billing"],
+    ]);
+  },
+);
 
 it("honors cancellation before another utility candidate", async () => {
   const controller = new AbortController();
@@ -382,4 +368,28 @@ it("honors cancellation before another utility candidate", async () => {
   });
   await expect(run({ abortSignal: controller.signal })).rejects.toThrow();
   expect(complete).toHaveBeenCalledOnce();
+});
+
+it("stops utility fallbacks when the caller's currency guard cancels the attempt", async () => {
+  const cancelled = Object.assign(new Error("Activity recap lifecycle or utility model changed"), {
+    name: "AbortError",
+  });
+  complete.mockImplementation(async (call) => {
+    call.assertCurrent?.();
+    return answer;
+  });
+  const caller = new AbortController();
+  const assertCurrent = () => {
+    throw cancelled;
+  };
+  await expect(run({ abortSignal: caller.signal, assertCurrent })).rejects.toBe(cancelled);
+  expect(complete.mock.calls.map(([call]) => `${call.provider}/${call.model}`)).toEqual([
+    "local/small",
+  ]);
+});
+
+it("keeps utility fallbacks for model failures while the caller is current", async () => {
+  failThenAnswer();
+  await expect(run({ assertCurrent: () => undefined })).resolves.toEqual(answer);
+  expect(complete).toHaveBeenCalledTimes(2);
 });

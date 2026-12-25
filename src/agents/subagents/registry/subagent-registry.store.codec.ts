@@ -1,10 +1,15 @@
 import { safeParseJson } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { decodeGatewayOperatorRecoverySource } from "../../../gateway/operator-run-recovery-source.codec.js";
 import type { SessionStateNotice } from "../../../sessions/session-state-events.kernel.js";
 import { normalizeDeliveryContext } from "../../../utils/delivery-context.shared.js";
-import { normalizeSubagentRunState } from "./subagent-delivery-state.js";
-import type { SubagentRunSqliteRow } from "./subagent-registry.store.row.js";
+import {
+  normalizeSubagentRunState,
+  shouldPreserveSubagentForMaintenance,
+} from "./subagent-delivery-state.js";
+import type {
+  SubagentRunSqliteRow,
+  SubagentRunSqliteWriteRow,
+} from "./subagent-registry.store.row.js";
 import type {
   SubagentRegistryWrite,
   SubagentRegistryWriteReceipt,
@@ -40,8 +45,7 @@ export function isCanonicalSubagentRunRecord(value: unknown): value is Canonical
   );
 }
 
-/** Rehydrates one sqlite row into the normalized subagent run record shape. */
-export function rowToSubagentRunRecord(row: SubagentRunSqliteRow): SubagentRunRecord | null {
+export function rowToSubagentRunRecord(row: SubagentRunSqliteWriteRow): SubagentRunRecord | null {
   const stored = row.payload_json ? safeParseJson(row.payload_json) : undefined;
   const payload =
     isRecord(stored) &&
@@ -52,23 +56,17 @@ export function rowToSubagentRunRecord(row: SubagentRunSqliteRow): SubagentRunRe
   if (!isCanonicalSubagentRunRecord(payload)) {
     return null;
   }
-  // Writers commit indexed columns with this complete payload atomically;
-  // rehydrating both created competing state.
   payload.runId = row.run_id;
   payload.childSessionKey = row.child_session_key;
   payload.requesterSessionKey = row.requester_session_key;
   payload.requesterStorePath = row.requester_store_path ?? undefined;
   payload.controllerStorePath = row.controller_store_path ?? undefined;
-  if (payload.operatorRecoverySource !== undefined) {
-    try {
-      payload.operatorRecoverySource = decodeGatewayOperatorRecoverySource(
-        payload.operatorRecoverySource,
-      );
-    } catch {
-      // Preserve the interrupted result; unavailable evidence cannot authorize a continuation.
-      delete payload.operatorRecoverySource;
-    }
-  }
+  Reflect.deleteProperty(payload, "operatorRecoverySource");
+  Reflect.deleteProperty(payload, "queuedLaunch");
+  Reflect.deleteProperty(payload.execution, "restartRecovery");
+  Reflect.deleteProperty(payload.execution, "interruptionReason");
+  Reflect.deleteProperty(payload.execution, "interruptedAt");
+  Reflect.deleteProperty(payload, "terminalOwner");
   const controllerSessionKey = row.controller_session_key?.trim();
   if (controllerSessionKey) {
     payload.controllerSessionKey = controllerSessionKey;
@@ -88,12 +86,10 @@ export function rowToSubagentRunRecord(row: SubagentRunSqliteRow): SubagentRunRe
   return record;
 }
 
-/** Canonically serializes a run before an outer transaction acquires the write lock. */
 export function bindSubagentRunRecord(entry: SubagentRunRecord): SubagentRunSqliteRow {
   if (!isCanonicalSubagentRunRecord(entry)) {
     throw new Error("subagent run is missing canonical nested state");
   }
-  // Normalization writes only these containers; the live postimage stays separate.
   const normalized = normalizeSubagentRunState({ ...entry, completion: { ...entry.completion } });
   return {
     run_id: normalized.runId,
@@ -102,10 +98,8 @@ export function bindSubagentRunRecord(entry: SubagentRunRecord): SubagentRunSqli
     requester_session_key: normalized.requesterSessionKey,
     requester_store_path: normalized.requesterStorePath ?? null,
     controller_store_path: normalized.controllerStorePath ?? null,
+    maintenance_protected: shouldPreserveSubagentForMaintenance(normalized) ? 1 : 0,
     created_at: normalized.createdAt,
-    // Released readers require root execution/completion/delivery state. Hiding
-    // the whole private record also excludes it from legacy mixed/nested summaries.
-    // Downgrades may discard these rows, but cannot reinterpret them as public.
     payload_json: JSON.stringify(
       normalized.completionTarget === "parent" ? { parentCompletion: normalized } : normalized,
     ),

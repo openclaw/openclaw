@@ -11,6 +11,57 @@ import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { flush } from "../../test-helpers/solid-settle.ts";
 import { createUpdateRunFixture } from "../../test-helpers/update-run.ts";
 import { UpdatesPage } from "./updates-page.tsx";
+import { createUpdatesViewProps } from "./updates.test-support.ts";
+
+function mountUpdates(request: RequestFn, version: string, overrides: { nowMs?: number } = {}) {
+  const harness = updateRunHarness(request);
+  harness.update({
+    hello: {
+      ...harness.gateway.snapshot.hello!,
+      server: { version },
+      features: { methods: ["update.run", "update.status"] },
+    },
+  });
+  const overlays = createApplicationOverlays(harness.gateway);
+  const context = {
+    gateway: harness.gateway,
+    overlays,
+    config: { current: { serverVersion: "1.0.0" }, subscribe: () => () => undefined },
+    nativeDeviceSettings: null,
+  } as unknown as ApplicationContext;
+  const mounted = mountSolid(() =>
+    createComponent(UpdatesPage, {
+      ...createUpdatesViewProps({ configObject: {} }),
+      context,
+      ...overrides,
+      onCheckStatus: () => overlays.refreshUpdateStatus(),
+    }),
+  );
+  return { harness, mounted, overlays };
+}
+
+it("uses the connected Gateway version to keep a previous failure read-only", async () => {
+  const run = createUpdateRunFixture({
+    phase: "finished",
+    status: "failed",
+    reason: "global-install-failed",
+    verification: { serviceRunning: true, runningVersion: "1.0.0" },
+    finishedAtMs: Date.now(),
+  });
+  const { mounted, overlays } = mountUpdates(
+    async (method) => (method === "update.status" ? { lastRun: run } : {}),
+    "2.0.0",
+  );
+  try {
+    await overlays.refreshUpdateStatus();
+    flush();
+    expect(mounted.container.textContent).toContain("Last update run failed");
+    expect(mounted.queryByRole("button", { name: "Retry update" })).toBeNull();
+  } finally {
+    mounted.unmount();
+    overlays.dispose();
+  }
+});
 
 it.each(["loading", "open"] as const)(
   "retires a Gateway update confirmation when its target changes while %s",
@@ -30,45 +81,12 @@ it.each(["loading", "open"] as const)(
       );
     const requestA = request();
     const requestB = request();
-    const harness = updateRunHarness(requestA);
-    harness.update({
-      hello: {
-        ...harness.gateway.snapshot.hello!,
-        features: { methods: ["update.run", "update.status"] },
-      },
-    });
-    const overlays = createApplicationOverlays(harness.gateway);
-    const context = {
-      gateway: harness.gateway,
-      overlays,
-      config: {
-        current: { serverVersion: "1.0.0" },
-        subscribe: () => () => undefined,
-      },
-      nativeDeviceSettings: null,
-    } as unknown as ApplicationContext;
-    const mounted = mountSolid(() =>
-      createComponent(UpdatesPage, {
-        context,
-        configObject: {},
-        configBusy: false,
-        updateBusy: false,
-        statusRead: null,
-        onCheckStatus: () => overlays.refreshUpdateStatus(),
-        captureCommandPresentation: () => ({
-          retired: new Promise<void>(() => {}),
-          isCurrent: () => true,
-        }),
-      }),
-    );
-    const updateButton = () => {
-      const button = mounted.getByRole<HTMLButtonElement>("button", { name: "Update Gateway…" });
-      expect(button).toMatchObject({ disabled: false });
-      return button;
-    };
+    const { harness, mounted, overlays } = mountUpdates(requestA, "1.0.0", { nowMs: undefined });
+    const updateButton = () =>
+      mounted.getByRole<HTMLButtonElement>("button", { name: "Update and restart" });
     const confirmButton = () =>
       document.body.querySelector<HTMLButtonElement>(
-        "openclaw-modal-dialog .exec-approval-actions .btn.danger",
+        "openclaw-modal-dialog openclaw-modal-actions .btn.danger",
       );
     const updateCalls = (calls: typeof requestA.mock.calls) =>
       calls.filter(([method]) => method === "update.run");
@@ -78,8 +96,8 @@ it.each(["loading", "open"] as const)(
       updateButton().click();
       if (stage === "open") {
         await dialog.waitFor(() => expect(confirmButton()).not.toBeNull());
+        expect(updateButton().disabled).toBe(true);
       }
-      // No await in the loading case: retire A before the lazy import can resume.
       harness.gateway.connection.gatewayUrl = "ws://other-gateway.test";
       harness.update({ client: client(requestB) });
       await vi.dynamicImportSettled();

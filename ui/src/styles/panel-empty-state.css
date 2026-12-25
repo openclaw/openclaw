@@ -33,7 +33,7 @@ openclaw-panel-empty-state {
     width: 32px;
     height: 32px;
     margin-bottom: 18px;
-    color: var(--muted);
+    color: var(--icon-decorative, var(--muted));
 
     stroke-width: 1.5px;
   }
@@ -65,7 +65,6 @@ openclaw-panel-empty-state {
   }
 }
 
-/* Session content starts below its controls; each present group owns one gap. */
 openclaw-panel-empty-state:has(> .empty-state[data-presentation]) {
   flex-direction: column;
   overflow: auto;

@@ -1,10 +1,18 @@
+import { writeFile } from "node:fs/promises";
+import path from "node:path";
 import { expect, it } from "vitest";
+import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import {
   controlUiBundledGatewayUrl,
   installMockGateway,
   waitForControlUiRoute,
 } from "../test-helpers/control-ui-e2e.ts";
-import { expectAttribute, expectCount, styles } from "./activity-assertions.test-support.ts";
+import {
+  expectAttribute,
+  expectCount,
+  expectText,
+  styles,
+} from "./activity-assertions.test-support.ts";
 import { chatSessionListResponse } from "./chat-flow.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import { readThemedPopupPaint } from "./popup-theme.test-support.ts";
@@ -17,14 +25,96 @@ const identity = { type: "profile" as const, id: "profile-alice" };
 const alice = { id: identity.id, identity, label: "Alice Chen" };
 
 suite.define(() => {
-  it("keeps activity filters, attribution and inspector links usable in desktop and mobile layouts", () =>
+  it("scrolls the session feed from both page margins without moving the desktop filters", () =>
+    suite.withPage(
+      { locale: "en-US", colorScheme: "light", viewport: { height: 900, width: 1600 } },
+      async ({ page }) => {
+        const now = Date.now();
+        const sessions = Array.from({ length: 40 }, (_, index) => ({
+          key: `agent:main:activity-scroll-${index}`,
+          kind: "direct",
+          label: `Review session ${String(index + 1).padStart(2, "0")}`,
+          updatedAt: now - index * 60_000,
+          createdActor: { type: "human" as const, ...alice },
+          activitySummary: {
+            state: "current",
+            text: "Reviewed the proposed changes and recorded the remaining follow-up work.",
+            updatedAt: now,
+          },
+        }));
+        await installMockGateway(page, {
+          sessionKey: "agent:main:activity-scroll-0",
+          methodResponses: { "sessions.list": chatSessionListResponse(sessions) },
+        });
+        await page.goto(`${suite.server.baseUrl}activity`);
+        await expectCount(page.locator("[data-activity-session]")).toBe(sessions.length);
+        const firstRow = page.locator("[data-activity-session]").first();
+        const toolbar = page.locator(".activity-feed__toolbar");
+        const main = page.locator("main.content");
+
+        for (const width of [1600, 820, 390]) {
+          await page.setViewportSize({ width, height: 900 });
+          await firstRow.hover();
+          const bounds = await main.evaluate((element) => {
+            const rect = element.getBoundingClientRect();
+            return {
+              left: rect.left + Number.parseFloat(getComputedStyle(element).borderLeftWidth),
+              right: rect.right,
+            };
+          });
+          const toolbarTop = (await toolbar.boundingBox())!.y;
+          for (const [side, x] of [
+            ["left", bounds.left + 8],
+            ["right", bounds.right - 8],
+            ["center", (bounds.left + bounds.right) / 2],
+          ] as const) {
+            const rowTop = (await firstRow.boundingBox())!.y;
+            await page.mouse.move(x, 650);
+            await page.mouse.wheel(0, 300);
+            try {
+              await expect
+                .poll(async () => (await firstRow.boundingBox())!.y)
+                .toBeLessThan(rowTop - 100);
+            } finally {
+              if (
+                process.env.OPENCLAW_CAPTURE_UI_PROOF === "1" &&
+                width === 1600 &&
+                side === "left"
+              ) {
+                const frame = await takeControlUiScreenshotFrame(page, main, [toolbar], {
+                  animations: "disabled",
+                });
+                await writeFile(
+                  path.join(suite.artifactDir, "activity-margin-scroll.png"),
+                  frame.png,
+                );
+              }
+            }
+            if (width > 768) {
+              expect((await toolbar.boundingBox())!.y).toBe(toolbarTop);
+            }
+            await page.mouse.wheel(0, -300);
+            await expect
+              .poll(async () => (await firstRow.boundingBox())!.y, {
+                message: `Return to the starting row position at ${width}px from the ${side}`,
+              })
+              .toBe(rowTop);
+          }
+          expect(
+            await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+          ).toBe(true);
+        }
+      },
+    ));
+
+  it("keeps activity filters usable and running indicators aligned on desktop and mobile", () =>
     suite.withPage(
       { locale: "en-US", serviceWorkers: "block", viewport: { height: 900, width: 1280 } },
       async ({ page }) => {
         const now = new Date();
         now.setHours(12, 0, 0, 0);
         const key = "agent:main:release";
-        const sessions = ["release", "automation-one", "automation-two"].map((name, index) =>
+        const sessions = ["release", "report-planning", "calendar-review"].map((name, index) =>
           Object.assign(
             {
               key: `agent:main:${name}`,
@@ -35,7 +125,7 @@ suite.define(() => {
               createdActor: { type: "human" as const, ...alice },
             },
             index
-              ? { hasAutomation: true, createdVia: "cron" }
+              ? { hasAutomation: true }
               : {
                   hasActiveRun: true,
                   activeRunIds: ["mock run:a/b"],
@@ -105,8 +195,8 @@ suite.define(() => {
         const left = (selector: string) =>
           activity.locator(selector).evaluate((element) => element.getBoundingClientRect().left);
         expect(
-          Math.abs((await left(".page-subtitle")) - (await left(".activity-mode-tabs"))),
-        ).toBeLessThanOrEqual(8);
+          Math.abs((await left(".page-title")) - (await left(".activity-feed__search"))),
+        ).toBeLessThanOrEqual(1);
         const people = activity.locator(".activity-feed__people-trigger");
         await people.click();
         const paint = await readThemedPopupPaint(
@@ -116,62 +206,183 @@ suite.define(() => {
         expect(paint.actual).toEqual(paint.expected);
         await page.keyboard.press("Escape");
         const feed = activity.locator(".activity-feed");
-        const group = feed.locator("[data-activity-automation-group]");
-        await group.waitFor();
+        const rows = feed.locator("[data-activity-session]");
+        await expectCount(rows).toBe(3);
         const liveRow = feed.locator(`[data-activity-session="${key}"]`);
-        const inspect = liveRow.locator("xpath=following-sibling::a");
+        const expectAlignedStatus = async () => {
+          const status = liveRow.locator(".activity-feed__session-end");
+          await status.locator(".session-row__spinner").waitFor();
+          const inset = await status.evaluate((element) => {
+            const row = element.closest("[data-activity-session]")!;
+            return row.getBoundingClientRect().right - element.getBoundingClientRect().right;
+          });
+          expect(Math.abs(inset)).toBeLessThanOrEqual(1);
+          expect(await feed.locator('a[href*="view=run"]').count()).toBe(0);
+        };
+        await expectAlignedStatus();
         await liveRow.hover();
-        await expect
-          .poll(() => inspect.evaluate((element) => getComputedStyle(element).opacity))
-          .toBe("1");
-        await inspect.focus();
-        await expect
-          .poll(() => inspect.evaluate((element) => document.activeElement === element))
-          .toBe(true);
-        expect(await inspect.getAttribute("href")).toBe(
-          "/activity?view=run&run=mock%20run%3Aa%2Fb",
-        );
+        await expectAlignedStatus();
+        await liveRow.locator(".activity-feed__session-title").focus();
+        await expectAlignedStatus();
         await page.locator('[data-navigation-view="online"]').click();
-        await page.locator(`[data-online-user-id="${alice.id}"]`).click();
+        await page
+          .locator(`[data-online-user-id="${alice.id}"]`)
+          .getByText(alice.label, { exact: true })
+          .click();
         await waitForControlUiRoute(page, {
           pathname: `/activity/${alice.id}`,
           routeId: "activity",
         });
+        await expectAlignedStatus();
+        await activity.locator(".activity-profile__presence-trigger").click();
         const attribution = activity.locator(".activity-feed__device-attribution");
         await expectCount(attribution.locator("svg")).toBe(1);
         await expect.poll(async () => (await attribution.boundingBox())?.width).toBe(16);
-        await activity.locator(".activity-feed__people-clear").click();
+        await page.keyboard.press("Escape");
+        await activity.locator(".activity-profile__crumb a").click();
         await waitForControlUiRoute(page, { pathname: "/activity", routeId: "activity" });
-        await group.waitFor();
+        await expectCount(rows).toBe(3);
         await page.setViewportSize({ height: 844, width: 390 });
-        const time = activity.locator(".activity-feed__time-filter");
-        const buttonTops = await time
-          .locator(".settings-segmented__btn")
-          .evaluateAll((buttons) =>
-            buttons.map((button) => Math.round(button.getBoundingClientRect().top)),
-          );
-        expect(new Set(buttonTops)).toHaveLength(1);
         await expect
           .poll(async () => {
-            const [timeBox, peopleBox] = await Promise.all([
-              time.boundingBox(),
-              activity.locator(".activity-feed__people-control").boundingBox(),
+            // The search takes the phone row; the person choice and period share the next one.
+            const [periodBox, peopleBox] = await Promise.all([
+              activity.locator(".activity-feed__period-trigger").boundingBox(),
+              activity.locator(".activity-feed__people-trigger").boundingBox(),
             ]);
-            return timeBox && peopleBox
-              ? Math.abs(timeBox.y - peopleBox.y)
+            return periodBox && peopleBox
+              ? Math.abs(periodBox.y + periodBox.height / 2 - (peopleBox.y + peopleBox.height / 2))
               : Number.POSITIVE_INFINITY;
           })
           .toBeLessThan(2);
-        const tops = await group
-          .locator(":scope > *")
-          .evaluateAll((children) =>
-            children.map((child) => Math.round(child.getBoundingClientRect().top)),
-          );
-        expect(Math.max(...tops) - Math.min(...tops)).toBeLessThan(3);
+        expect(await liveRow.locator(".session-owner-chip").getAttribute("aria-label")).toContain(
+          "Alice Chen",
+        );
+        await expectAlignedStatus();
+        // Choosing a person opens their profile, which leaves through its own back link.
+        await people.click();
+        await page.locator(`[data-activity-person="${alice.id}"]`).click();
+        await waitForControlUiRoute(page, {
+          pathname: `/activity/${alice.id}`,
+          routeId: "activity",
+        });
+        await activity.locator(`[data-activity-identity="${alice.id}"]`).waitFor();
+        await expectAlignedStatus();
+        expect(await people.count()).toBe(0);
+        await activity.locator(".activity-profile__crumb a").click();
+        await waitForControlUiRoute(page, { pathname: "/activity", routeId: "activity" });
+        await expectCount(rows).toBe(3);
         expect(await styles(feed, ["background-color", "border-top-width"])).toEqual([
           "rgba(0, 0, 0, 0)",
           "0px",
         ]);
+      },
+    ));
+
+  it("aligns phone activity and its people filter without exposing unnamed identities", () =>
+    suite.withPage(
+      { locale: "en-US", serviceWorkers: "block", viewport: { height: 844, width: 390 } },
+      async ({ page }) => {
+        const rawId = "147591189530201337";
+        const now = Date.now();
+        const row = (name: string, age: number, actor: object, activitySummary: object) => ({
+          key: `agent:main:${name}`,
+          kind: "direct",
+          label: name,
+          displayName: name,
+          agentId: "main",
+          updatedAt: now - age,
+          createdActor: actor,
+          hasActiveRun: true,
+          activeRunIds: [`run-${name}`],
+          activitySummary,
+          observerDigest: {
+            headline: "Checking a fictional mock step",
+            health: "healthy",
+            revision: 1,
+            runId: `run-${name}`,
+            updatedAt: now - age,
+          },
+        });
+        const recap =
+          "Reconciled the fictional timeline and listed the two remaining mock decisions that still need an answer before this handoff can close for the day.";
+        const listing = {
+          ...chatSessionListResponse([
+            row(
+              "unresolved",
+              60_000,
+              { type: "human", id: rawId },
+              {
+                state: "current",
+                canEnsure: true,
+                text: recap,
+                updatedAt: now,
+              },
+            ),
+            row(
+              "named",
+              120_000,
+              { type: "human", ...alice },
+              {
+                state: "updating",
+                canEnsure: true,
+              },
+            ),
+          ]),
+          people: [
+            { ...alice, sessionCount: 1 },
+            { identity: { type: "profile" as const, id: rawId }, sessionCount: 1 },
+          ],
+          peopleSessionCount: 2,
+        };
+        await installMockGateway(page, {
+          sessionKey: "agent:main:named",
+          methodResponses: {
+            "sessions.list": {
+              cases: [
+                {
+                  match: { involvingProfileId: rawId },
+                  response: { ...listing, involvingProfileId: rawId },
+                },
+                { response: listing },
+              ],
+            },
+          },
+        });
+        await page.goto(`${suite.server.baseUrl}activity`);
+        await waitForControlUiRoute(page, { pathname: "/activity", routeId: "activity" });
+        const activity = page.locator("openclaw-activity-page");
+        await activity.locator(".activity-feed__sessions").waitFor();
+        const pageEdge = (await activity.locator(".page-title").boundingBox())!.x;
+        for (const selector of [".activity-feed__search", ".activity-feed__sessions"]) {
+          expect(
+            Math.abs((await activity.locator(selector).first().boundingBox())!.x - pageEdge),
+          ).toBeLessThanOrEqual(1);
+        }
+        expect(await activity.getByRole("tab").count()).toBe(0);
+        const rowLink = (name: string) =>
+          activity.locator(`[data-activity-session="agent:main:${name}"]`);
+        const meta = (name: string) => rowLink(name).locator(".activity-feed__session-meta");
+        await rowLink("unresolved").waitFor();
+
+        expect(await meta("unresolved").textContent()).not.toContain(rawId);
+        expect(await rowLink("unresolved").locator(".session-owner-chip").count()).toBe(0);
+        await expectCount(rowLink("unresolved").locator(".session-row__end")).toBe(1);
+        expect(
+          await rowLink("named").locator(".session-owner-chip").getAttribute("aria-label"),
+        ).toContain("Alice Chen");
+        await expectCount(rowLink("unresolved").locator(".activity-feed__unknown-avatar")).toBe(1);
+        await expectCount(rowLink("unresolved").locator(".viewer-avatar__initials")).toBe(0);
+
+        await activity.locator(".activity-feed__people-trigger").click();
+        const labelEdges = await activity
+          .locator(".activity-feed__people-name")
+          .evaluateAll((labels) => labels.map((label) => label.getBoundingClientRect().left));
+        expect(new Set(labelEdges).size).toBe(1);
+        await page.locator(`[data-activity-unresolved] [data-activity-person="${rawId}"]`).click();
+        await expectText(
+          activity.locator(`[data-activity-identity="${rawId}"] .activity-profile__name`),
+        ).toBe("Person");
       },
     ));
 });

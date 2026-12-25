@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../test/helpers/promise.js";
+import {
+  cacheChatSessionSnapshot,
+  createChatWidgetLayout,
+  type ChatMessageCache,
+} from "../pages/chat/session-message-cache.ts";
 import { createMcpBridgeFixture } from "../test-helpers/mcp-app-view-bridge.ts";
 import { waitForSolid } from "../test-helpers/solid-settle.ts";
 import { mountView } from "./mcp-app-view.test-support.ts";
@@ -8,11 +13,28 @@ const bridgeMocks = vi.hoisted(() => ({
   instances: [] as Array<Record<string, unknown>>,
   transports: [] as Array<Record<string, unknown>>,
   appModes: undefined as string[] | undefined,
+  earlyHeight: undefined as number | undefined,
+  resultHeight: undefined as number | undefined,
 }));
 vi.mock("@modelcontextprotocol/ext-apps/app-bridge", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@modelcontextprotocol/ext-apps/app-bridge")>();
   const { createMcpAppBridgeMocks } = await import("./mcp-app-view-mocks.test-support.ts");
-  return { ...actual, ...createMcpAppBridgeMocks(bridgeMocks) };
+  const mocks = createMcpAppBridgeMocks(bridgeMocks);
+  class AppBridge extends mocks.AppBridge {
+    override sendToolResult = vi.fn(async () => {
+      if (bridgeMocks.resultHeight !== undefined) {
+        this.onsizechange?.({ height: bridgeMocks.resultHeight });
+      }
+      return undefined;
+    });
+    override async connect() {
+      await super.connect();
+      if (bridgeMocks.earlyHeight !== undefined) {
+        this.onsizechange?.({ height: bridgeMocks.earlyHeight });
+      }
+    }
+  }
+  return { ...actual, ...mocks, AppBridge };
 });
 const mountBridge = createMcpBridgeFixture(bridgeMocks);
 type BridgeFixture = Awaited<ReturnType<typeof mountBridge>>;
@@ -51,6 +73,52 @@ function stubAppResizeObservers() {
 }
 
 describe("mcp-app-view localization", () => {
+  it.each([707, undefined])(
+    "holds the reserved height until result delivery (new height: %s)",
+    async (resultHeight) => {
+      const cache: ChatMessageCache = new Map();
+      const host = { assistantAgentId: "main" };
+      const target = { sessionKey: "agent:main:main" };
+      const row = 'row:v1:768:gutter:revision-1:"widget-row"';
+      cacheChatSessionSnapshot(cache, host, target, {
+        messages: [],
+        pagination: { hasMore: false },
+        sessionId: "session-1",
+        widgetHeights: { [row]: 700, "mcp:view-reservation": 600 },
+      });
+      const layout = createChatWidgetLayout()(cache, host, target);
+      const reports: unknown[] = [];
+      bridgeMocks.earlyHeight = 81;
+      bridgeMocks.resultHeight = resultHeight;
+      try {
+        const { frame, unmount } = await mountBridge(
+          "view-reservation",
+          true,
+          true,
+          {},
+          {
+            onHeightChange: (height, settled) => {
+              const applied = layout.write("mcp:view-reservation", height, "widget-row", settled);
+              reports.push([height, settled, applied, layout.read(row)]);
+              return applied;
+            },
+          },
+        );
+        expect(reports).toEqual([]);
+        expect(frame.style.height).toBe("600px");
+        expect(layout.read(row)).toBe(700);
+        const finalHeight = resultHeight ?? 160;
+        await expect.poll(() => frame.style.height).toBe(`${finalHeight}px`);
+        expect(reports).toEqual([[finalHeight, true, finalHeight, undefined]]);
+        expect(layout.read(row)).toBeUndefined();
+        unmount();
+      } finally {
+        bridgeMocks.earlyHeight = undefined;
+        bridgeMocks.resultHeight = undefined;
+      }
+    },
+  );
+
   it("pushes live theme and container changes and cleans up their observers", async () => {
     const observers = stubAppResizeObservers();
     const resize = () => observers[0]!.deliver();
@@ -103,7 +171,7 @@ describe("mcp-app-view localization", () => {
     bridge.onsizechange?.({ height: 900 });
     expect(frame.style.height).toBe("900px");
     expect(view.querySelector<HTMLElement>(".mount")?.style.minHeight).toBe("900px");
-    expect(onHeightChange).toHaveBeenLastCalledWith(900);
+    expect(onHeightChange).toHaveBeenLastCalledWith(900, true);
     bridge.onsizechange?.({ height: Number.NaN });
     expect(frame.style.height).toBe("900px");
     expect(onHeightChange).toHaveBeenCalledTimes(1);
@@ -157,6 +225,7 @@ describe("mcp-app-view localization", () => {
         new MessageEvent("message", {
           data: { method: "ui/notifications/sandbox-proxy-ready" },
           source: secondFrame.contentWindow,
+          origin: new URL(secondFrame.src).origin,
         }),
       );
       await waitForSolid(() => {

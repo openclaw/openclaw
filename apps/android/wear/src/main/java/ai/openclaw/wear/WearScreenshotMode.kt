@@ -36,6 +36,7 @@ internal object WearScreenshotFixture {
   val snapshot =
     WearConversationSnapshot(
       gatewayState = WearGatewayState.CONNECTED,
+      activeAgentId = "main",
       agents =
         listOf(
           WearAgent(
@@ -59,10 +60,9 @@ internal object WearScreenshotFixture {
         ),
       models =
         listOf(
-          WearModelSummary(
+          WearModel(
             ref = "openai/gpt-5.2",
             name = "GPT-5.2",
-            selected = true,
           ),
         ),
       modelControlsSupported = true,
@@ -100,7 +100,7 @@ internal fun OpenClawWearScreenshotApp(scene: WearScreenshotScene) {
         realtimeCapturing = false,
         realtimePlaying = false,
         realtimeMouthLevel = 0f,
-        realtimePlaybackFailed = false,
+        realtimePlaybackFailure = null,
         realtimeThinkingOverride = false,
         actionBusy = false,
         inputEnabled = true,

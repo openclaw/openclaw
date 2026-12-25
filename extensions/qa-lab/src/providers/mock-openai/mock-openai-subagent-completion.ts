@@ -3,7 +3,9 @@ import {
   extractAllRequestTexts,
   extractLastUserText,
   extractLastMatchingUserTurn,
+  extractToolOutputCallId,
   isMockSubagentSettledWake,
+  isResponsesToolCallOutput,
   parseToolOutputJson,
   resolveMockSubagentTurn,
   splitMockConversationContext,
@@ -13,28 +15,53 @@ function normalizeChildResult(result: string) {
   return result === "Child result: (no output)" || result === "(no output)" ? "" : result;
 }
 
+export function resolveMockSettledReply(caseName: string) {
+  switch (caseName) {
+    case "visible":
+    case "silent":
+    case "fallback":
+    case "restart":
+      return "";
+    default:
+      return "Completion processed.";
+  }
+}
+
 export function readMockSubagentCompletion(
   input: ResponsesInputItem[],
   label: "qa-sidecar" | "qa-fork-context",
 ) {
   const currentTurn = extractLastMatchingUserTurn(input);
-  const { current } = splitMockConversationContext(currentTurn?.text ?? "");
+  const { current, history } = splitMockConversationContext(currentTurn?.text ?? "");
   const currentInput = [
     current,
     extractAllRequestTexts(input.slice(currentTurn ? currentTurn.index + 1 : input.length), {}),
   ].join("\n");
+  const priorItems = input.slice(0, currentTurn?.index ?? 0);
+  const activeTurnItems = priorItems.slice(
+    priorItems.findLastIndex((item) => item.role === "user") + 1,
+  );
+  const latestFunctionCall = activeTurnItems.findLast((item) => item.type === "function_call");
+  const hasYieldedHandoff =
+    latestFunctionCall?.name === "sessions_yield" &&
+    activeTurnItems.some(
+      (item) =>
+        isResponsesToolCallOutput(item) &&
+        extractToolOutputCallId([item]) === latestFunctionCall.call_id &&
+        typeof item.output === "string" &&
+        parseToolOutputJson(item.output)?.status === "yielded",
+    );
   const settled = new RegExp(
     `(?:^|\\n)\\d+\\. Child task[^\\n]*\\n<prompt-data>\\n${label}\\n<\\/prompt-data>\\nstatus: ([^\\n]+)\\nChild result[^\\n]*\\n<prompt-data>\\n([\\s\\S]*?)\\n<\\/prompt-data>`,
   ).exec(current);
   if (
     settled &&
     isMockSubagentSettledWake(current) &&
-    currentInput.includes("sourceTool=subagent_settle")
+    (currentInput.includes("sourceTool=subagent_settle") ||
+      (history === "" && currentTurn?.text === current && hasYieldedHandoff))
   ) {
     return { ok: settled[1] === "ok", result: normalizeChildResult(settled[2] ?? "") };
   }
-  // The current protected event owns completion; earlier quoted results cannot
-  // complete a new user turn. The input owner also decodes v4 runtime carriers.
   const turn = resolveMockSubagentTurn(input);
   if (
     turn?.kind !== "completion" ||
@@ -48,7 +75,6 @@ export function readMockSubagentCompletion(
     return { ok: false, result: "Malformed child completion" };
   }
   const body = match[2] ?? "";
-  // Protected v3 events wrap child data; v4 carriers quote the raw data variant.
   const result =
     /^Child result[^\n]*\n<prompt-data>\n([\s\S]*?)\n<\/prompt-data>/.exec(body)?.[1] ?? body;
   return {
@@ -108,8 +134,6 @@ export function resolveMockSubagentHandoff(params: {
       },
     };
   }
-  // A spawn receipt acknowledges admission, not completion. Yield until the
-  // owner delivers the protected child result or the all-settled wake.
   return params.canYield
     ? {
         tool: "sessions_yield",

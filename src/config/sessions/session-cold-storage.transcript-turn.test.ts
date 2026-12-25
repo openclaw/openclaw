@@ -1,12 +1,9 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import {
   withSessionTranscriptWriteLock,
@@ -196,19 +193,30 @@ describe("selected transcript turn cold restoration", () => {
     "keeps the archive cold when the captured revision changes %s",
     async (timing) => {
       const fixture = await createFixture();
+      const navigationRows = () =>
+        fixture
+          .database()
+          .prepare("SELECT * FROM transcript_events WHERE session_id = ? ORDER BY seq")
+          .all(historicalId);
+      const before = navigationRows();
+      expect(before).not.toHaveLength(0);
       let admitted = false;
       let commitRequested = false;
       if (timing === "at worker admission") {
         interceptRestoration((params) => ({
           ...params,
-          withWriteAdmission: (run, diagnostics) =>
-            params.withWriteAdmission((refusal) => {
-              if (!refusal) {
-                admitted = true;
-                fixture.replaceRevision();
-              }
-              return run(refusal);
-            }, diagnostics),
+          withWriteAdmission: (run, diagnostics, operation) =>
+            params.withWriteAdmission(
+              (refusal) => {
+                if (!refusal) {
+                  admitted = true;
+                  fixture.replaceRevision();
+                }
+                return run(refusal);
+              },
+              diagnostics,
+              operation,
+            ),
           onCommitRequest: () => {
             commitRequested = true;
             params.onCommitRequest();
@@ -227,12 +235,7 @@ describe("selected transcript turn cold restoration", () => {
       expect(commitRequested).toBe(false);
       expect(fixture.prepareMessage).not.toHaveBeenCalled();
       expect(fixture.cold()).toEqual(fixture.descriptor);
-      expect(
-        fixture
-          .database()
-          .prepare("SELECT seq FROM transcript_events WHERE session_id = ?")
-          .all(historicalId),
-      ).toEqual([]);
+      expect(navigationRows()).toEqual(before);
     },
   );
 
@@ -291,14 +294,14 @@ describe("selected transcript turn cold restoration", () => {
           .prepare("SELECT * FROM transcript_events ORDER BY session_id, seq")
           .all();
       const before = rawRows();
-      const requested = createDeferred();
+      const requested = createTestCheckpoint();
       const resume = createDeferred();
       interceptRestoration((params) => ({
         ...params,
-        withWriteAdmission: async (run, diagnostics) => {
+        withWriteAdmission: async (run, diagnostics, operation) => {
           requested.resolve();
           await resume.promise;
-          return params.withWriteAdmission(run, diagnostics);
+          return params.withWriteAdmission(run, diagnostics, operation);
         },
       }));
       const callback = vi.fn(async (locked: { readEvents: () => Promise<unknown[]> }) =>
@@ -312,12 +315,9 @@ describe("selected transcript turn cold restoration", () => {
             : withSessionTranscriptWriteLock(scope, callback),
       );
       try {
-        await withinTest(
-          awaitGateBeforeSettlement(
-            requested.promise,
-            pending,
-            "History access settled before cold restoration admission",
-          ),
+        await requested.waitBefore(
+          pending,
+          "History access settled before cold restoration admission",
           signal,
         );
         expect(assertion.prepareSessionSource).toHaveBeenCalled();

@@ -135,7 +135,6 @@ describe("CronService interval/cron jobs fire on time", () => {
       expect(await cron.run("minute-cron", "force")).toEqual({ ok: true, ran: true });
     }
 
-    // "every" cadence is 2m; verify it stays due at the 6-minute boundary.
     clock.setTime(nowMs + 6 * 60_000);
     expect(await cron.run("loaded-every", "due")).toEqual({ ok: true, ran: true });
 

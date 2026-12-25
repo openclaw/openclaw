@@ -1,20 +1,14 @@
+import type { EmbeddingProviderCreateOptions } from "../../../../src/plugins/embedding-provider-types.js";
 import {
   resolveEmbeddingEndpointUrl,
   resolveRemoteEmbeddingBearerClient,
   type RemoteEmbeddingProviderId,
 } from "./embeddings-remote-client.js";
 import { fetchRemoteEmbeddingVectors } from "./embeddings-remote-fetch.js";
-import type {
-  EmbeddingProvider,
-  EmbeddingProviderCallOptions,
-  EmbeddingProviderOptions,
-} from "./embeddings.types.js";
+import type { EmbeddingProvider, EmbeddingProviderCallOptions } from "./embeddings.types.js";
 import type { SsrFPolicy } from "./openclaw-runtime-network.js";
 import type { RemoteEmbeddingRequestAuth } from "./remote-http.js";
 
-// Remote embedding provider factory for OpenAI-compatible embeddings APIs.
-
-/** HTTP client details required by a remote embedding provider. */
 export type RemoteEmbeddingClient = {
   baseUrl: string;
   headers: Record<string, string>;
@@ -24,17 +18,13 @@ export type RemoteEmbeddingClient = {
   model: string;
 };
 
-/** Create an EmbeddingProvider backed by a remote embeddings endpoint. */
 export function createRemoteEmbeddingProvider(params: {
   id: string;
   client: RemoteEmbeddingClient;
   errorPrefix: string;
   maxInputTokens?: number;
-  /** Provider-documented cap on input items per embeddings request. */
   maxInputsPerRequest?: number;
-  /** Keep query arrays in one request when the provider has no query/document wire distinction. */
   batchQueryInputs?: boolean;
-  /** Additional payload fields; model and input remain owned by the shared request path. */
   buildRequestFields?: (kind: "query" | "document") => Record<string, unknown>;
 }): EmbeddingProvider {
   const { client } = params;
@@ -86,11 +76,10 @@ export function createRemoteEmbeddingProvider(params: {
   };
 }
 
-/** Resolve a normalized remote embedding client from provider config and model options. */
 export async function resolveRemoteEmbeddingClient(params: {
   provider: RemoteEmbeddingProviderId;
   capability?: string;
-  options: EmbeddingProviderOptions;
+  options: EmbeddingProviderCreateOptions;
   defaultBaseUrl: string;
   normalizeModel: (model: string) => string;
 }): Promise<RemoteEmbeddingClient> {

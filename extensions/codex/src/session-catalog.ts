@@ -1,5 +1,6 @@
 import { resolveSessionAgentIdsStrict } from "openclaw/plugin-sdk/agent-scope-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import type {
   OpenClawPluginApi,
   OpenClawPluginNodeInvokePolicy,
@@ -8,7 +9,9 @@ import type {
   SessionCatalogHost,
   SessionCatalogProvider,
 } from "openclaw/plugin-sdk/session-catalog";
+import { sanitizeTerminalText } from "openclaw/plugin-sdk/terminal-safe-text";
 import { readCodexPluginConfig } from "./app-server/config-parsing.js";
+import { isCodexAppServerProxyLaunch } from "./app-server/launch-args.js";
 import type { CodexAppServerBindingStore } from "./app-server/session-binding.js";
 import { resolveCodexCatalogCreateSession } from "./session-catalog-create.js";
 import {
@@ -21,6 +24,7 @@ import {
   runCatalogListInline,
 } from "./session-catalog-list-operation.js";
 import { readCodexSessionTranscript } from "./session-catalog-listing.js";
+import { projectCodexCatalogNativeThread } from "./session-catalog-native-projection.js";
 import { CodexCatalogNodeSnapshots } from "./session-catalog-node-snapshot.js";
 import {
   CatalogParamsError,
@@ -31,6 +35,7 @@ import {
   DEFAULT_TRANSCRIPT_PAGE_LIMIT,
   isInteractiveThreadSource,
   readGatewayParams,
+  toCatalogSession,
 } from "./session-catalog-parsing.js";
 import {
   CODEX_TERMINAL_RESUME_COMMAND,
@@ -50,9 +55,14 @@ import {
   type CodexUpstreamBaseline,
 } from "./session-upstream-marker.js";
 
+const loadNodeContinue = createLazyRuntimeModule(
+  () => import("./session-catalog-node-continue.js"),
+);
+const loadCatalogAdoption = createLazyRuntimeModule(() => import("./session-catalog-adoption.js"));
+const loadCatalogArchive = createLazyRuntimeModule(() => import("./session-catalog-archive.js"));
+
 export { createCodexSessionCatalogControl } from "./session-catalog-control.js";
 export { createCodexSessionCatalogNodeHostCommands } from "./session-catalog-listing.js";
-/** Allows read-only catalog and transcript commands on supported paired-node platforms. */
 export function createCodexSessionCatalogNodeInvokePolicies(): OpenClawPluginNodeInvokePolicy[] {
   return [
     {
@@ -141,6 +151,15 @@ function withCatalogListScope(
   };
 }
 
+function permitsLocalCatalogExport(home: CodexCatalogHome) {
+  return Boolean(
+    home.localSessionsRoot &&
+    home.appServer.start.transport === "stdio" &&
+    home.appServer.start.commandSource === "managed" &&
+    !isCodexAppServerProxyLaunch(home.appServer.start.args),
+  );
+}
+
 function catalogHostMapper(
   localTerminalAvailable: boolean,
   localHomes: readonly CodexCatalogHome[],
@@ -149,11 +168,10 @@ function catalogHostMapper(
   return (host: CodexSessionCatalogHost): SessionCatalogHost => {
     const finishTiming = startCodexCatalogListTiming("mappingMs");
     try {
+      const home = localHomes.find((candidate) => candidate.hostId === host.hostId);
       const localSourceAvailable =
-        localTerminalAvailable &&
-        localHomes.some(
-          (home) => home.hostId === host.hostId && home.appServer.start.transport === "stdio",
-        );
+        localTerminalAvailable && home?.appServer.start.transport === "stdio";
+      const exportHomeId = home && permitsLocalCatalogExport(home) ? home.sourceHomeId : undefined;
       const local = isLocalCodexCatalogHost(host.hostId);
       return {
         hostId: host.hostId,
@@ -171,6 +189,16 @@ function catalogHostMapper(
           const name = session.name ?? session.fallbackName;
           return {
             threadId: session.threadId,
+            ...(exportHomeId && exportHomeId === session.sourceHomeId
+              ? {
+                  exportPolicy: {
+                    origin: "native-local" as const,
+                    automatic: true,
+                  },
+                }
+              : host.kind === "node" || home?.appServer.connectionClass === "remote"
+                ? { exportPolicy: { origin: "federated" as const, automatic: false } }
+                : {}),
             ...(session.sourceHomeId ? { sourceHomeId: session.sourceHomeId } : {}),
             ...(name ? { name } : {}),
             ...(session.cwd ? { cwd: session.cwd } : {}),
@@ -184,7 +212,6 @@ function catalogHostMapper(
             ...(session.gitBranch ? { gitBranch: session.gitBranch } : {}),
             archived: session.archived,
             ...(session.sessionKey ? { sessionKey: session.sessionKey } : {}),
-            // Local adoption opens a supervised binding, which the runtime refuses unless enabled.
             canContinue:
               (local ? supervisionEnabled : host.canContinueCodex === true) && continuable,
             canArchive: local && continuable,
@@ -273,7 +300,6 @@ export function registerCodexSessionCatalog(params: {
       const mapHost = catalogHostMapper(
         resolveLocalCodexTerminalExecutable() !== undefined,
         localHomes,
-        // Local homes exist only after this config generation parsed; node-only lists skip it.
         localHomes.length > 0 && supervisionEnabled(),
       );
       const operation = createCodexSessionCatalogListOperation({
@@ -304,13 +330,53 @@ export function registerCodexSessionCatalog(params: {
     id: "codex",
     label: "Codex",
     supportsProcessHomeIsolation: true,
+    automaticExportHosts: async ({ agentId, allowProcessHomeFallback }) =>
+      (await catalogHomes(agentId, allowProcessHomeFallback))
+        .filter(permitsLocalCatalogExport)
+        .map((home) => home.hostId),
     resolveCreateSession: ({ agentId }) =>
       resolveCodexCatalogCreateSession(
         params.api.runtime.modelConfig,
         params.getRuntimeConfig() ?? (params.api.config as OpenClawConfig),
         agentId,
       ),
-    list: (query) => runCatalogListInline(createListOperation(query)),
+    list: async ({ exportSource, ...query }) => {
+      if (!exportSource) {
+        return runCatalogListInline(createListOperation(query));
+      }
+      const { control, source } = await bindLocalRequest({
+        ...exportSource,
+        agentId: query.agentId,
+        allowProcessHomeFallback: query.allowProcessHomeFallback,
+      });
+      if (
+        !exportSource.sourceHomeId ||
+        !permitsLocalCatalogExport(source) ||
+        !query.hostIds?.includes(source.hostId)
+      ) {
+        return [];
+      }
+      source.assertCurrent();
+      query.signal?.throwIfAborted();
+      const thread = await control.requireEligibleThread(exportSource.threadId);
+      source.assertCurrent();
+      query.signal?.throwIfAborted();
+      const prepared = projectCodexCatalogNativeThread(thread, sanitizeTerminalText);
+      const session = toCatalogSession(prepared, prepared.preview);
+      if (!session || session.threadId !== exportSource.threadId) {
+        return [];
+      }
+      const mapHost = catalogHostMapper(false, [source], false);
+      return [
+        mapHost({
+          hostId: source.hostId,
+          label: source.label,
+          kind: "gateway",
+          connected: true,
+          sessions: [{ ...session, sourceHomeId: source.sourceHomeId }],
+        }),
+      ];
+    },
     createListOperation,
     read: async (request) => {
       const { agentId, source, control } = await bindRequest(request);
@@ -333,7 +399,7 @@ export function registerCodexSessionCatalog(params: {
       }
       if (request.hostId.startsWith("node:")) {
         const agentId = resolveRequestAgentId(request.agentId);
-        const { continueNodeCodexSession } = await import("./session-catalog-node-continue.js");
+        const { continueNodeCodexSession } = await loadNodeContinue();
         return await continueNodeCodexSession({
           agentId,
           api: params.api,
@@ -355,7 +421,7 @@ export function registerCodexSessionCatalog(params: {
         );
       }
       let upstreamBaseline: (CodexUpstreamBaseline & { connectionFingerprint: string }) | undefined;
-      const { continueLocalCodexSession } = await import("./session-catalog-adoption.js");
+      const { continueLocalCodexSession } = await loadCatalogAdoption();
       const continued = await continueLocalCodexSession({
         agentId,
         api: params.api,
@@ -401,7 +467,7 @@ export function registerCodexSessionCatalog(params: {
       }
       const { agentId, source, control } = await bindLocalRequest(request);
       source.assertCurrent();
-      const { archiveLocalCodexSession } = await import("./session-catalog-archive.js");
+      const { archiveLocalCodexSession } = await loadCatalogArchive();
       await archiveLocalCodexSession({
         agentId,
         bindingStore: params.bindingStore,

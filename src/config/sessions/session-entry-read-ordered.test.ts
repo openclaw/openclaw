@@ -1,18 +1,31 @@
-import { expect } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import fs from "node:fs";
+import { serialize } from "node:v8";
+import { expect, vi } from "vitest";
+import { createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate, createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import {
   openOpenClawAgentDatabase,
   resolveOpenClawAgentSqlitePath,
 } from "../../state/openclaw-agent-db.js";
+import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import {
   runOpenClawAgentWorkerWrite,
   runOpenClawAgentWriteAdmission,
 } from "../../state/openclaw-agent-write-admission.js";
+import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
+import { fenceUserProfileMutationAuthority } from "../../state/user-profile-events.js";
+import { prepareCurrentUserProfileIdentity } from "../../state/user-profile-reads.js";
+import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { resolveInternalSessionEffectsIdentity } from "./internal-session-key.js";
 import { writeSessionEntry } from "./session-accessor.sqlite-entry-store.js";
-import { patchSessionEntryCore, replaceSessionEntrySync } from "./session-accessor.sqlite-entry.js";
+import {
+  patchSessionEntryCore,
+  replaceSessionEntry,
+  replaceSessionEntrySync,
+} from "./session-accessor.sqlite-entry.js";
 import { recordSessionParticipant } from "./session-accessor.sqlite-participants.native.js";
 import { withSessionEntryWorker } from "./session-accessor.sqlite-replacement-worker.js";
+import { memorySessionActorOwners } from "./session-actor-memory-owner.js";
 import { entryFixture, test } from "./session-entry-fixture.test-support.js";
 import { readRetainedSessionEntryFacts } from "./session-entry-read-facts.js";
 import {
@@ -21,12 +34,153 @@ import {
   withSessionEntriesFromStoresInWorker,
   withSessionStoreReaderInWorker,
 } from "./session-entry-read-runtime.js";
+import type { PreparedSessionEntryWorkerRead } from "./session-entry-read-runtime.types.js";
 import {
   addSessionMemberInWorker,
   recordSessionParticipantInWorker,
   removeSessionMemberInWorker,
 } from "./session-sharing-store.async.js";
 import { addSessionMember, removeSessionMember } from "./session-sharing-store.native.js";
+
+test.for(["empty", "empty-ordered", "memory", "mixed", "ordered"] as const)(
+  "retains the captured preparation through %s cohort consumption",
+  async (kind, { store }) => {
+    store.replace();
+    const memoryScope = {
+      agentId: "private",
+      env: store.env,
+      storePath: resolveIncognitoOpenClawAgentSqlitePath({ agentId: "private", env: store.env }),
+      sessionKey: "agent:private:secret",
+    };
+    const memoryInput = { ...memoryScope, sessionKeys: [memoryScope.sessionKey] };
+    if (kind === "memory" || kind === "mixed") {
+      await replaceSessionEntry(memoryScope, {
+        sessionId: "secret",
+        updatedAt: 1,
+        incognito: true,
+      });
+    }
+    const inputs = kind.startsWith("empty")
+      ? []
+      : kind === "memory"
+        ? [memoryInput]
+        : kind === "mixed"
+          ? [store.input, memoryInput]
+          : [store.input];
+    const enteredGate = createEnteredGate();
+    const prepareConsume = vi.fn(enteredGate.wait);
+    const consume = vi.fn((reads: readonly PreparedSessionEntryWorkerRead[]) => {
+      reads.forEach((read) => read.assertCurrent());
+      return reads.flatMap((read) => read.result.entries).length;
+    });
+    const options = { ordered: kind !== "empty", prepareConsume };
+    const reading = withSessionEntriesFromStoresInWorker(inputs, consume, options);
+    options.prepareConsume = vi.fn(async () => {
+      throw new Error("Changed preparation ran");
+    });
+    try {
+      await enteredGate.waitForEntry(reading, "Preparation did not begin");
+      expect(consume).not.toHaveBeenCalled();
+      enteredGate.release();
+      expect(await reading).toBe(inputs.length);
+      expect(prepareConsume).toHaveBeenCalledTimes(1);
+      expect(options.prepareConsume).not.toHaveBeenCalled();
+      expect(fs.existsSync(memoryScope.storePath)).toBe(false);
+    } finally {
+      enteredGate.release();
+      await reading.catch(() => {});
+      memorySessionActorOwners.closeDatabase({ ...memoryScope, path: memoryScope.storePath });
+    }
+  },
+);
+
+test("does not yield an empty cohort when preparation is absent", async () => {
+  let consumed = false;
+  const reading = withSessionEntriesFromStoresInWorker([], () => {
+    consumed = true;
+  });
+  expect(consumed).toBe(true);
+  await reading;
+});
+
+test.for(["reject", "abort", "native-write"] as const)(
+  "releases ordered custody without consumption after preparation %s",
+  async (failure, { store }) => {
+    store.replace();
+    const entered = createTestCheckpoint();
+    const release = createDeferred();
+    const controller = new AbortController();
+    const consume = vi.fn();
+    const reading = withSessionEntriesFromStoresInWorker([store.input], consume, {
+      ordered: true,
+      signal: controller.signal,
+      prepareConsume: async () => {
+        entered.resolve();
+        await release.promise;
+        if (failure === "reject") {
+          throw new Error("Preparation failed");
+        }
+      },
+    });
+    const refused = expect(reading).rejects.toThrow();
+    let writer: Promise<unknown> | undefined;
+    try {
+      await entered.waitBefore(reading, "Preparation did not begin");
+      const next = vi.fn();
+      writer = runOpenClawAgentWriteAdmission(store.options, next);
+      expect(next).not.toHaveBeenCalled();
+      if (failure === "abort") {
+        controller.abort(new Error("Caller cancelled"));
+      } else if (failure === "native-write") {
+        store.replace({ category: "Private" });
+      }
+      release.resolve();
+      await refused;
+      await writer;
+      expect(consume).not.toHaveBeenCalled();
+      expect(next).toHaveBeenCalledTimes(1);
+    } finally {
+      release.resolve();
+      await Promise.allSettled([reading, ...(writer ? [writer] : [])]);
+    }
+  },
+);
+
+test("settles pending profile identity preparation while agent custody stays held", async ({
+  store,
+}) => {
+  store.replace();
+  const options = { env: store.env };
+  const profile = ensureProfileForEmail("person@example.test", options);
+  const context = captureOpenClawStateWorkerContext(options);
+  const mutation = fenceUserProfileMutationAuthority(context.admission, {
+    profiles: [profile.id],
+    identities: [profile.id],
+    channels: [],
+  });
+  const entered = createTestCheckpoint();
+  let identity: Awaited<ReturnType<typeof prepareCurrentUserProfileIdentity>> | undefined;
+  const consume = vi.fn(() => identity?.assertCurrent());
+  const reading = withSessionEntriesFromStoresInWorker([store.input], consume, {
+    ordered: true,
+    prepareConsume: async () => {
+      entered.resolve();
+      identity = await prepareCurrentUserProfileIdentity(profile.id, options);
+    },
+  });
+  try {
+    await entered.waitBefore(reading, "Preparation did not begin");
+    expect(consume).not.toHaveBeenCalled();
+    mutation.settle(true);
+    await reading;
+    expect(identity?.profile?.profileId).toBe(profile.id);
+    expect(consume).toHaveBeenCalledTimes(1);
+  } finally {
+    mutation.settle(true);
+    await reading.catch(() => {});
+  }
+});
+
 test("returns immutable exact reads and hides internal entries from lists", async ({ store }) => {
   store.replace();
   const other = entryFixture(store.env, "other", "other");
@@ -82,9 +236,9 @@ test("refreshes cached sharing, lifecycle and runtime targets on replacement", a
   const warm = await read("sharing");
   expect(warm.entries[0]?.entry.sessionId).toBe("original");
   expect(warm.entries[0]?.entry).not.toHaveProperty("skillsSnapshot");
+  expect(warm.sharing?.members).toEqual([{ sessionKey, identityIds: ["reader"] }]);
   expect(warm.sharing).toMatchObject({
     databaseIdentity: expect.stringMatching(/^file:/u),
-    members: [{ sessionKey, identityIds: ["reader"] }],
     placeholders: [],
   });
 
@@ -134,9 +288,9 @@ test("orders patch receipts before reads and preserves full snapshots", async ({
   const skillsSnapshot = { prompt: "saved session instructions", skills: [] };
   store.replace({ sessionId: "same-session", label: "before", skillsSnapshot });
   expect((await entry())?.label).toBe("before");
-  const entered = createDeferred();
+  const entered = createTestCheckpoint();
   const ready = createDeferred();
-  const prepared = createDeferred();
+  const prepared = createTestCheckpoint();
   const order: string[] = [];
   const patch = patchSessionEntryCore(
     scope,
@@ -156,7 +310,7 @@ test("orders patch receipts before reads and preserves full snapshots", async ({
   void patch.catch(() => {});
   let read: Promise<void> | undefined;
   try {
-    await awaitGateBeforeSettlement(entered.promise, patch, "Patch preparation did not begin");
+    await entered.waitBefore(patch, "Patch preparation did not begin");
     read = withSessionEntriesFromStoresInWorker(
       [input],
       ([preparedEntry]) => {
@@ -167,7 +321,7 @@ test("orders patch receipts before reads and preserves full snapshots", async ({
       { ordered: true, prepareSource: () => prepared.resolve() },
     );
     void read.catch(() => {});
-    await awaitGateBeforeSettlement(prepared.promise, read, "Read source was not prepared");
+    await prepared.waitBefore(read, "Read source was not prepared");
     expect(order).toEqual([]);
     ready.resolve();
     await Promise.all([patch, read]);
@@ -281,7 +435,7 @@ test("refreshes cached entry, participant and membership writes", async ({ store
 test("retains the foreground FIFO through a nested ordered read", async ({ store }) => {
   const { database, sessionKey, options, input } = store;
   writeSessionEntry(database, sessionKey, { sessionId: "original", updatedAt: 1 });
-  const entered = createDeferred();
+  const entered = createTestCheckpoint();
   const ready = createDeferred();
   const order: string[] = [];
   const outer = runOpenClawAgentWriteAdmission(options, async () => {
@@ -298,7 +452,7 @@ test("retains the foreground FIFO through a nested ordered read", async ({ store
     );
     expect(order).toEqual(["read"]);
   });
-  await awaitGateBeforeSettlement(entered.promise, outer, "Foreground admission did not begin");
+  await entered.waitBefore(outer, "Foreground admission did not begin");
   const following = runOpenClawAgentWriteAdmission(options, () => {
     order.push("writer");
   });
@@ -311,7 +465,6 @@ test("reads through the active writer around its queued mutation", async ({ stor
   const { scope, sessionKey, options, read: readExact } = store;
   const skillsSnapshot = { prompt: "retained instructions", skills: [] };
   store.replace({ sessionId: "writer-read", label: "before", skillsSnapshot });
-  // A warm postimage must not overtake work already submitted to this writer.
   await readExact();
   await withSessionEntryWorker(
     options,
@@ -348,11 +501,61 @@ test("reads through the active writer around its queued mutation", async ({ stor
   );
 });
 
+test("writer entry replies omit unused sharing facts while plain readers retain them", async ({
+  store,
+}) => {
+  const { scope, options, sessionKey } = store;
+  store.replace({ skillsSnapshot: { prompt: "saved instructions", skills: [] } });
+  recordSessionParticipant(scope, {
+    identity: { type: "agent", id: "contributor" },
+    promptedAt: 20,
+  });
+  const read = () =>
+    withSessionEntryWorker(
+      options,
+      undefined,
+      () => {},
+      (execution, source) =>
+        execution.runExisting(source, (worker) =>
+          worker.execute({
+            type: "session.entry.readResult",
+            input: {
+              kind: "session-entry-read",
+              database: options,
+              scope: { ...scope, databaseAgentId: options.agentId },
+            },
+          }),
+        ),
+    );
+  const before = await read();
+  for (let index = 0; index < 16; index++) {
+    addSessionMember(scope, { identityId: `member-${index}`, addedBy: "owner", addedAt: 10 });
+  }
+  const after = await read();
+  expect(after?.entry).toMatchObject({
+    sessionId: "original",
+    skillsSnapshot: { prompt: "saved instructions", skills: [] },
+    participants: [{ identity: { type: "agent", id: "contributor" } }],
+  });
+  expect(after?.source).toEqual(before?.source);
+  expect(serialize(after).byteLength).toBe(serialize(before).byteLength);
+  await withSessionStoreReaderInWorker(scope, async ({ reader }) => {
+    const plain = await reader.readEntryResult({
+      scope: { ...scope, databaseAgentId: options.agentId },
+    });
+    expect(plain.ok && plain.value).toEqual(after?.entry);
+    expect(plain.facts?.members?.[sessionKey]).toHaveLength(16);
+    expect(plain.facts?.participantRecords?.[sessionKey]).toMatchObject([
+      { identity: { type: "agent", id: "contributor" }, contributionCount: 1 },
+    ]);
+  });
+});
+
 test("rejects an ordered read inside an active worker reservation", async ({ store }) => {
   const { database, sessionKey, options, input } = store;
   writeSessionEntry(database, sessionKey, { sessionId: "reserved", updatedAt: 1 });
   let consumed = false;
-  const prepared = createDeferred();
+  const prepared = createTestCheckpoint();
   const { pending } = await runOpenClawAgentWorkerWrite(options, async () => {
     const read = withSessionEntriesFromStoresInWorker(
       [input],
@@ -362,7 +565,7 @@ test("rejects an ordered read inside an active worker reservation", async ({ sto
       { ordered: true, prepareSource: () => prepared.resolve() },
     );
     void read.catch(() => {});
-    await awaitGateBeforeSettlement(prepared.promise, read, "Reader source was not prepared");
+    await prepared.waitBefore(read, "Reader source was not prepared");
     return { pending: read };
   });
   await expect(pending).rejects.toThrow("cannot reenter an active SQLite writer admission");
@@ -393,7 +596,7 @@ test("captures the physical source after its queued creation", async ({ state: {
   const sessionKey = "agent:cold-source:admitted-source";
   const writerEntered = createDeferred();
   const create = createDeferred();
-  const readEntered = createDeferred();
+  const readEntered = createTestCheckpoint();
   let capturedIdentity: { key: string; birthtime?: string } | undefined;
   const writer = runOpenClawAgentWriteAdmission(database, async () => {
     writerEntered.resolve();
@@ -415,7 +618,7 @@ test("captures the physical source after its queued creation", async ({ state: {
     },
   );
   try {
-    await awaitGateBeforeSettlement(readEntered.promise, read, "Cold read bypassed admission");
+    await readEntered.waitBefore(read, "Cold read bypassed admission");
     create.resolve();
     const [result] = await Promise.all([read, writer]);
     expect(result.entries[0]?.entry.sessionId).toBe("admitted-source");

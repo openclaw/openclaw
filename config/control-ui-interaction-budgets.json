@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "pairs": 5,
+  "repetitionsPerRun": 4,
+  "warmupRuns": 1,
+  "maxAutomaticReruns": 1,
+  "regression": {
+    "relativeRatio": 0.15,
+    "minDeltaMs": 10
+  },
+  "absoluteCeilingP95Ms": 100,
+  "absoluteCeilingBlocking": false,
+  "interactions": {
+    "CORE-SESSION-SWITCH": { "maxP95Ms": 100 },
+    "CORE-SEND": { "maxP95Ms": 100 },
+    "CORE-PALETTE-OPEN": { "maxP95Ms": 100 },
+    "CORE-SETTINGS-OPEN": { "maxP95Ms": 100 }
+  }
+}

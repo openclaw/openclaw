@@ -1,6 +1,7 @@
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { collectTextContentBlocks } from "../agents/content-blocks.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
 import { makeAgentAssistantMessage } from "../agents/test-helpers/agent-message-fixtures.js";
 import {
@@ -25,17 +26,7 @@ const QUESTION = "Calendar tomorrow?";
 function readMessageTexts(scope: Parameters<typeof loadEvents>[0]): string[] {
   return loadEvents(scope).flatMap((event) => {
     const content = (event as { message?: { content?: unknown } } | null)?.message?.content;
-    if (typeof content === "string") {
-      return [content];
-    }
-    if (!Array.isArray(content)) {
-      return [];
-    }
-    return content.flatMap((block) =>
-      block && typeof block === "object" && "text" in block
-        ? [String((block as { text: unknown }).text)]
-        : [],
-    );
+    return typeof content === "string" ? [content] : collectTextContentBlocks(content);
   });
 }
 
@@ -72,7 +63,6 @@ afterEach(async () => {
   envSnapshot.restore();
 });
 
-// openclaw#150204 family: the live call keeps transcribing while the consult runs.
 it("keeps the voice transcript from failing an in-flight agent consult", async () => {
   const { appendConsultReply, scope, sessionKey, storePath } =
     await prepareConsultTurn("voice-consult-relay");
@@ -95,7 +85,6 @@ it("keeps the voice transcript from failing an in-flight agent consult", async (
   expect(messages).toEqual(["earlier question", QUESTION, QUESTION, "Checking.", CONSULT_REPLY]);
 });
 
-// The exemption keys on the marker the voice writer stamps, not on the kind alone.
 it.each([
   ["no-channel", { kind: "realtime_voice" }],
   ["foreign-channel", { kind: "realtime_voice", sourceChannel: "discord" }],
@@ -110,7 +99,7 @@ it.each([
       now: 3,
     });
 
-    expect(() => appendConsultReply()).toThrow("SQLite transcript changed while preparing rewrite");
+    expect(() => appendConsultReply()).toThrow("Transcript changed while preparing rewrite");
     expect(readMessageTexts(scope)).not.toContain(CONSULT_REPLY);
   },
 );

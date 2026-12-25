@@ -1,4 +1,5 @@
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
+import type { CDPSession } from "playwright";
 import {
   prepareColdLoadTraceEvent,
   summarizeCpuProfile,
@@ -19,13 +20,16 @@ const scriptEvents = new Set([
   "v8.execute",
 ]);
 const styleEvents = new Set(["UpdateLayoutTree", "RecalculateStyles"]);
-const taskEvents = new Set(["RunTask", "ThreadControllerImpl::RunTask"]);
+const taskEvents = new Set([
+  "RunTask",
+  "ThreadControllerImpl::RunTask",
+  "BlinkScheduler_PerformMicrotaskCheckpoint",
+]);
 
 function union(intervals: readonly Interval[]): Interval[] {
   const result: Interval[] = [];
   for (const interval of intervals.toSorted((left, right) => left.start - right.start)) {
     const previous = result.at(-1);
-    // Adjacent tasks remain separate; nested/overlapping slices count only once.
     if (previous && interval.start < previous.end) {
       previous.end = Math.max(previous.end, interval.end);
     } else {
@@ -46,10 +50,25 @@ export type InteractionStyleSheet = {
   startColumn: number;
 };
 
-/** Chromium emits one aggregate per style pass, in microseconds, on blink.debug.
- * Source: third_party/blink/renderer/core/css/element_rule_collector.cc,
- * ElementRuleCollector::DumpAndClearRulesPerfMap (SelectorStats).
- */
+export async function collectInteractionStyleSheets(
+  cdp: CDPSession,
+  styleSheets: Map<string, InteractionStyleSheet>,
+) {
+  cdp.on(
+    "CSS.styleSheetAdded",
+    ({ header }: { header: InteractionStyleSheet & { styleSheetId: string } }) =>
+      styleSheets.set(header.styleSheetId, {
+        sourceURL: header.sourceURL,
+        origin: header.origin,
+        title: header.title,
+        startLine: header.startLine,
+        startColumn: header.startColumn,
+      }),
+  );
+  await cdp.send("DOM.enable");
+  await cdp.send("CSS.enable");
+}
+
 export function summarizeInteractionSelectors(
   rawEvents: readonly unknown[],
   interval: { startUs: number; endUs: number; rendererPid: number; rendererTid: number },
@@ -80,7 +99,6 @@ export function summarizeInteractionSelectors(
       continue;
     }
     const stats = asRecord(asRecord(raw)?.args)?.selector_stats;
-    // Chromium can emit payload-free SelectorStats slices when no rules were collected.
     if (stats === undefined) {
       continue;
     }
@@ -131,14 +149,12 @@ export function summarizeInteractionSelectors(
   }
   return {
     stylePasses,
-    // Snapshots are indivisible: attribute a style pass to its emitted event timestamp.
     selectors: [...selectors.values()].toSorted(
       (left, right) => right.elapsedUs - left.elapsedUs || right.matchAttempts - left.matchAttempts,
     ),
   };
 }
 
-/** Warm actions are bounded by unique performance marks, never navigation timing. */
 export function summarizeInteractionTrace(
   rawEvents: readonly unknown[],
   marks: { start: string; end: string },
@@ -214,7 +230,6 @@ export function summarizeInteractionTrace(
     }
   }
   const taskIntervals = union(tasks);
-  // Threshold and durations describe only work inside the requested interval.
   const longTasks = taskIntervals.filter((task) => task.end - task.start >= 50_000);
   return {
     startUs: start.ts,
@@ -243,7 +258,6 @@ export function summarizeInteractionTrace(
   };
 }
 
-/** CDP CPU profile timestamps and trace marks share the monotonic microsecond clock. */
 export function clipInteractionCpuProfile(
   profile: ColdLoadCpuProfile & { startTime: number; endTime: number },
   startUs: number,
@@ -282,7 +296,6 @@ export function clipInteractionCpuProfile(
   const timeDeltas: number[] = [];
   let previousTimestamp = profile.startTime;
   for (const sample of timedSamples) {
-    // Match summarizeCpuProfile: each sample owns the interval preceding its timestamp.
     const delta = Math.min(endTime, sample.timestamp) - Math.max(startTime, previousTimestamp);
     previousTimestamp = sample.timestamp;
     if (delta > 0) {
@@ -296,7 +309,6 @@ export function clipInteractionCpuProfile(
   return { ...profile, startTime, endTime, samples, timeDeltas };
 }
 
-/** Attribute each task once per sample to its nearest source-mapped application caller. */
 export function summarizeLongTaskCpuProfiles(
   profile: ColdLoadCpuProfile & { startTime: number; endTime: number },
   intervals: readonly MainThreadTaskInterval[],

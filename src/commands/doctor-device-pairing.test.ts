@@ -1,11 +1,13 @@
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { clearDeviceAuthToken, loadDeviceAuthToken } from "../infra/device-auth-store.js";
 import {
-  seedDeviceAuthToken,
-  readDeviceAuthTokenForTest,
-} from "../infra/device-auth-store.test-support.js";
+  clearDeviceAuthToken,
+  loadDeviceAuthToken,
+  storeDeviceAuthToken as seedDeviceAuthToken,
+  loadDeviceAuthToken as readDeviceAuthTokenForTest,
+} from "../infra/device-auth-store.js";
 import {
   loadOrCreateDeviceIdentity,
   publicKeyRawBase64UrlFromPem,
@@ -26,6 +28,7 @@ import { closeOpenClawStateDatabaseByPathAsync } from "../state/openclaw-state-d
 import { withEnvAsync } from "../test-utils/env.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { withTempDir } from "../test-utils/temp-dir.js";
+import { expectText } from "../test-utils/text-assertions.js";
 
 const callGatewayMock = vi.hoisted(() => vi.fn());
 
@@ -79,6 +82,7 @@ function pairedDevice(overrides: Partial<GatewayPairedDevice> = {}) {
 }
 
 describe("collectDevicePairingHealthFindings", () => {
+  const unreadablePath = path.join(os.homedir(), ".openclaw", "client", "credentials.sqlite");
   let collectDevicePairingHealthFindings: typeof import("./doctor-device-pairing.js").collectDevicePairingHealthFindings;
   const collect = (mode: "local" | "remote", healthOk = false) =>
     collectDevicePairingHealthFindings({ cfg: { gateway: { mode } }, healthOk });
@@ -209,7 +213,7 @@ describe("collectDevicePairingHealthFindings", () => {
         legacyDeviceAuthContents,
       );
       const auth = { env: state.env, deviceId: "synthetic-device", role: "operator" };
-      const readToken = () => readDeviceAuthTokenForTest(auth)?.token;
+      const readToken = async () => (await readDeviceAuthTokenForTest(auth))?.token;
       const migrate = () =>
         migrateLegacyDeviceAuth({
           detected: detectLegacyDeviceAuth({
@@ -220,32 +224,30 @@ describe("collectDevicePairingHealthFindings", () => {
           env: state.env,
         });
       expect((await migrate()).warnings).toEqual([]);
-      expect(readToken()).toBe(expectedToken);
+      expect(await readToken()).toBe(expectedToken);
       await expect(loadDeviceAuthToken(auth)).resolves.toMatchObject({ token: expectedToken });
       const findings = await collect("remote");
       expect(findings).toEqual([]);
       expect(await fs.readFile(sourcePath, "utf8")).toBe(legacyDeviceAuthContents);
-      expect(readToken()).toBe(expectedToken);
+      expect(await readToken()).toBe(expectedToken);
       expect(await clearDeviceAuthToken(auth)).toBe(true);
       expect((await migrate()).changes).toEqual([]);
-      expect(readToken()).toBeUndefined();
+      expect(await readToken()).toBeUndefined();
       expect(await fs.readFile(sourcePath, "utf8")).toBe(legacyDeviceAuthContents);
     });
   });
 
   it("warns when the local cached device token predates the gateway rotation", async () => {
     await withApprovedOperatorPairing(async ({ identity }) => {
-      const now = vi.spyOn(Date, "now").mockReturnValue(1);
-      try {
-        seedDeviceAuthToken({
-          deviceId: identity.deviceId,
-          role: "operator",
-          token: "stale-local-token",
-          scopes: ["operator.read"],
-        });
-      } finally {
-        now.mockRestore();
-      }
+      const now = vi.spyOn(Date, "now").mockReturnValueOnce(1);
+      const stored = seedDeviceAuthToken({
+        deviceId: identity.deviceId,
+        role: "operator",
+        token: "stale-local-token",
+        scopes: ["operator.read"],
+      });
+      now.mockRestore();
+      await stored;
 
       const rotated = await rotateDeviceToken({
         deviceId: identity.deviceId,
@@ -257,24 +259,58 @@ describe("collectDevicePairingHealthFindings", () => {
 
       expect(findings).toHaveLength(1);
       const message = findings.map((finding) => finding.message).join("\n");
-      expect(message).toContain("stale device-token pattern");
-      expect(message).toContain("openclaw devices rotate");
+      expectText(message, ["stale device-token pattern", "openclaw devices rotate"]);
     });
   });
 
-  it("preserves pairing diagnostics when the token inventory read rejects", async () => {
-    await withApprovedOperatorPairing(async () => {
-      const inventory = vi
-        .spyOn(await import("../infra/device-auth-store.js"), "loadDeviceAuthTokens")
-        .mockRejectedValueOnce(new Error("synthetic inventory failure"));
-      try {
-        await expect(collect("local")).resolves.toEqual([]);
-        expect(inventory).toHaveBeenCalledOnce();
-      } finally {
-        inventory.mockRestore();
-      }
-    });
-  });
+  it.each([
+    {
+      name: "device identity",
+      profile: "default",
+      stub: async () =>
+        vi
+          .spyOn(
+            await import("../infra/device-identity-async.js"),
+            "loadDeviceIdentityIfPresentAsync",
+          )
+          .mockRejectedValueOnce(new Error("synthetic identity failure")),
+      message: "Could not read the local device identity",
+    },
+    {
+      name: "token inventory",
+      profile: "work",
+      stub: async () =>
+        vi
+          .spyOn(await import("../infra/device-auth-store.js"), "loadDeviceAuthTokens")
+          .mockRejectedValueOnce(
+            new Error(`EACCES: permission denied, realpath '${unreadablePath}'`),
+          ),
+      message: `Could not read the local device auth token inventory, so local device token scopes were not checked: EACCES: permission denied, realpath '${path.join("~", ".openclaw", "client", "credentials.sqlite")}'`,
+    },
+  ] as const)(
+    "reports an unreadable local $name instead of a clean device check",
+    async ({ stub, message, profile }) => {
+      await withApprovedOperatorPairing(async () => {
+        await withEnvAsync({ OPENCLAW_PROFILE: profile }, async () => {
+          using rejected = await stub();
+
+          const findings = await collect("local");
+          expect(findings).toEqual([
+            expect.objectContaining({
+              severity: "warning",
+              category: "fix-now",
+              path: "identity.device-auth",
+              requirement: "local-device-auth-unreadable",
+              message: expect.stringContaining(message),
+              fixHint: `Keep the client credential store and correct the reported access or corruption error, then rerun openclaw --profile ${profile} doctor and inspect the device with openclaw --profile ${profile} devices list.`,
+            }),
+          ]);
+          expect(findings[0]?.message).not.toContain(unreadablePath);
+          expect(rejected).toHaveBeenCalledOnce();
+        });
+      });
+    },
+  );
 
   it.each([
     { role: "node", tokenScopes: ["operator.read"], recoveryOption: " --no-scopes" },
@@ -302,7 +338,7 @@ describe("collectDevicePairingHealthFindings", () => {
 
   it("does not suggest rotating local auth for a role that is no longer approved", async () => {
     await withApprovedOperatorPairing(async ({ identity }) => {
-      seedDeviceAuthToken({
+      await seedDeviceAuthToken({
         deviceId: identity.deviceId,
         role: "node",
         token: "stale-node-token",
@@ -317,6 +353,38 @@ describe("collectDevicePairingHealthFindings", () => {
       expect(message).toContain("role is no longer approved");
       expect(message).toContain("remove the stale cached node auth entry");
       expect(message).not.toContain("--role node");
+    });
+  });
+
+  it.each([
+    { cached: ["operator.read"], gateway: ["operator.admin"], findings: ["local-scopes-mismatch"] },
+    { cached: ["operator.admin"], gateway: ["operator.read"], findings: ["local-scopes-mismatch"] },
+    {
+      cached: ["operator.admin"],
+      gateway: ["operator.admin", "operator.approvals"],
+      findings: [],
+    },
+  ])("compares cached scopes $cached with $gateway by access", async (testCase) => {
+    await withApprovedOperatorPairing(async ({ identity: { deviceId } }) => {
+      await seedDeviceAuthToken({
+        deviceId,
+        role: "operator",
+        token: "synthetic-token",
+        scopes: testCase.cached,
+      });
+      callGatewayMock.mockResolvedValue({
+        pending: [],
+        paired: [
+          pairedDevice({
+            deviceId,
+            scopes: testCase.gateway,
+            tokens: [{ role: "operator", scopes: testCase.gateway, createdAtMs: 1 }],
+          }),
+        ],
+      });
+
+      const findings = await collect("remote", true);
+      expect(findings.map(({ requirement }) => requirement)).toEqual(testCase.findings);
     });
   });
 
@@ -338,46 +406,62 @@ describe("collectDevicePairingHealthFindings", () => {
       expect.objectContaining({ method: "device.pair.list", sharedStateMode: "read-only" }),
     );
     expect(findings).toHaveLength(1);
-    expect(message).toContain("req-gateway-1");
-    expect(message).toContain("bad\\nname");
-    expect(message).not.toContain("\u001b");
-    expect(message).not.toContain("control-ui\tclient");
+    expectText(message, ["req-gateway-1", "bad\\nname"], ["\u001b", "control-ui\tclient"]);
   });
 
-  it("quotes untrusted device pairing fields in suggested commands", async () => {
-    callGatewayMock.mockResolvedValue({
-      pending: [
-        pendingDevice({
-          deviceId: "device; echo pwn",
-          publicKey: "pending-pubkey",
-          scopes: ["operator.read"],
-          isRepair: true,
+  it.each([
+    [undefined, "openclaw"],
+    ["work", "openclaw --profile work"],
+    ["default", "openclaw --profile default"],
+  ])("quotes device recovery arguments on the selected profile (%s)", async (profile, cli) => {
+    await withEnvAsync({ OPENCLAW_PROFILE: profile }, async () => {
+      callGatewayMock.mockResolvedValue({
+        pending: [
+          pendingDevice({
+            deviceId: "device; echo pwn",
+            requestId: "request with spaces",
+            publicKey: "pending-pubkey",
+            scopes: ["operator.read"],
+            isRepair: true,
+          }),
+        ],
+        paired: [
+          pairedDevice({
+            deviceId: "device; echo pwn",
+            publicKey: "paired-pubkey",
+            role: "operator; touch /tmp/pwn",
+            roles: ["operator", "operator; touch /tmp/pwn"],
+            scopes: [],
+            approvedScopes: [],
+          }),
+        ],
+      });
+
+      const findings = await collect("remote", true);
+
+      const message = findings.map((finding) => finding.message).join("\n");
+      expect(message).toContain(`${cli} devices remove 'device; echo pwn'`);
+      expect(message).toContain(
+        `${cli} devices rotate --device 'device; echo pwn' --role 'operator; touch /tmp/pwn'`,
+      );
+      expect(findings).toContainEqual(
+        expect.objectContaining({
+          requirement: "public-key-repair",
+          fixHint: expect.stringContaining(`${cli} devices approve 'request with spaces'`),
         }),
-      ],
-      paired: [
-        pairedDevice({
-          deviceId: "device; echo pwn",
-          publicKey: "paired-pubkey",
-          role: "operator; touch /tmp/pwn",
-          roles: ["operator; touch /tmp/pwn"],
-          scopes: [],
-          approvedScopes: [],
+      );
+      expect(findings).toContainEqual(
+        expect.objectContaining({
+          requirement: "missing-operator-scope-baseline",
+          fixHint: `Run ${cli} devices list to inspect the device, reconnect it to request the intended scopes, then approve only the scopes you recognize.`,
         }),
-      ],
+      );
     });
-
-    const findings = await collect("remote", true);
-
-    const message = findings.map((finding) => finding.message).join("\n");
-    expect(message).toContain("openclaw devices remove 'device; echo pwn'");
-    expect(message).toContain(
-      "openclaw devices rotate --device 'device; echo pwn' --role 'operator; touch /tmp/pwn'",
-    );
   });
 
   it("does not duplicate missing-token warnings when local cache exists for an approved role", async () => {
     await withApprovedOperatorPairing(async ({ identity }) => {
-      seedDeviceAuthToken({
+      await seedDeviceAuthToken({
         deviceId: identity.deviceId,
         role: "operator",
         token: "stale-local-token",

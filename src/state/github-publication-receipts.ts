@@ -59,7 +59,6 @@ const publication = createKeyedStateDomainPublication<Row>({
   installFailureMessage: "GitHub publication fact installation failed",
 });
 
-/** Exact owner writes only: arbitrary raw SQL remains outside this coverage. */
 export const githubPublicationReceipts = {
   stageRow: stageGitHubPublicationRow,
   subscribeFacts: (listener: (change: StateDomainChange<Row>, deletionPending: boolean) => void) =>
@@ -79,6 +78,7 @@ type LifecycleOwner = {
   pending: Set<string>;
   uncertain: boolean;
   pendingDeletion?: boolean;
+  maintenanceKeys?: Promise<string[]>;
 };
 const owners = resolveGlobalMap<string, LifecycleOwner>(
   Symbol.for("openclaw.githubPublicationLifecycleAuthority"),
@@ -99,9 +99,10 @@ githubPublicationReceipts.subscribeFacts((change, deletionPending) => {
     return;
   }
   const owner = ownerFor(identity);
+  if (change.kind === "unknown" || change.kind === "committed") {
+    delete owner.maintenanceKeys;
+  }
   if (change.kind === "pending") {
-    // Bindings are immutable: inserts and status writes cannot revoke an existing one.
-    // Only deletion must deny use before its tombstone arrives. Unknown outcomes still fence below.
     if (deletionPending) {
       owner.pending.add(change.operationId);
     }
@@ -116,7 +117,6 @@ githubPublicationReceipts.subscribeFacts((change, deletionPending) => {
         owner.cells.delete(key);
       } else if ("lifecycle_revision" in fact.value) {
         const existing = owner.cells.get(key);
-        // Bindings are immutable. Reinsert never revives an already retained binding.
         const cell: LifecycleCell = existing && !existing.loaded ? existing : { loaded: false };
         cell.value = {
           lifecycle_revision: fact.value.lifecycle_revision,
@@ -138,7 +138,30 @@ registerOpenClawStateDatabaseLifecycleListener((event) => {
   }
 });
 
-/** Capture before the cold read; this module observes pending even before the first reader. */
+export async function prepareGitHubPublicationMaintenanceRead(
+  admission: OpenClawStateWorkerContext["admission"],
+  read: () => Promise<string[]>,
+) {
+  const identity = admission.identity.key;
+  const owner = ownerFor(identity);
+  const pending = (owner.maintenanceKeys ??= read());
+  try {
+    const sessionKeys = await pending;
+    return {
+      sessionKeys,
+      isCurrent: () =>
+        admission.isCurrent() &&
+        owners.get(identity) === owner &&
+        owner.maintenanceKeys === pending,
+    };
+  } catch (error) {
+    if (owner.maintenanceKeys === pending) {
+      delete owner.maintenanceKeys;
+    }
+    throw error;
+  }
+}
+
 export function captureGitHubPublicationLifecycle(
   context: OpenClawStateReadContext,
   input: { publicationKind: "shared" | "personal"; requestId: string },
@@ -157,7 +180,7 @@ export function captureGitHubPublicationLifecycle(
     if (
       owners.get(identity) !== owner ||
       owner.cells.get(key) !== retained ||
-      owner.pending.size ||
+      (input.publicationKind === "personal" && owner.pending.size > 0) ||
       owner.uncertain
     ) {
       throw new Error(
@@ -172,7 +195,6 @@ export function captureGitHubPublicationLifecycle(
     readCurrent,
     observe(value: GitHubPublicationSessionLifecycle | undefined) {
       readCurrent();
-      // A committed postimage takes precedence over a cold read dispatched before it.
       if (!retained.loaded) {
         retained.value = value;
         retained.loaded = true;
@@ -186,7 +208,6 @@ export function deferGitHubPublicationDeletionReceipt(
   tombstones: ReadonlyMap<string, { kind: "absent" }>,
 ): void {
   const receipt = publication.receipt(sqlPublicationAnchor(db), tombstones);
-  // Historical cleanup is unbounded; receipt transport must not prevent its durable deletion.
   deferSqliteWorkerCommitReceipt(
     sqlPublicationAnchor(db),
     serialize(receipt).byteLength <= SQLITE_WORKER_MAX_MESSAGE_BYTES
@@ -196,7 +217,6 @@ export function deferGitHubPublicationDeletionReceipt(
   );
 }
 
-/** Capture the same authority rows as native writes, including their lifecycle sidecars. */
 export function captureGitHubPublicationWorkerReceipt<T extends object>(
   db: EngineConnection,
   write: () => T,
@@ -223,7 +243,6 @@ function stageGitHubPublicationRow<Kind extends keyof Rows>(
   ]);
 }
 
-/** The deletion worker sends tombstones, including lifecycle rows, before its ordinary reply. */
 export function withGitHubPublicationDeletionReceipt(
   createAdmission: SqliteWorkerAdmissionFactory,
   context: OpenClawStateWorkerContext,
@@ -231,7 +250,6 @@ export function withGitHubPublicationDeletionReceipt(
   return withGitHubPublicationReceipt(createAdmission, context, false);
 }
 
-/** Register before presentation observers so every reply sees installed authority facts. */
 export function withGitHubPublicationWorkerReceipt(
   createAdmission: SqliteWorkerAdmissionFactory,
   context: OpenClawStateWorkerContext,
@@ -247,26 +265,29 @@ function withGitHubPublicationReceipt(
   publish?: (facts: unknown) => void,
 ): SqliteWorkerAdmissionFactory {
   return (operation) => {
-    const owner = createAdmission(operation);
     let pending: ReturnType<typeof publication.begin>;
     const lifecycleOwner = ownerFor(context.admission.identity.key);
     const previousDeletion = lifecycleOwner.pendingDeletion;
     try {
-      // Pending listeners run synchronously; source preparation only loses authority on deletion.
       lifecycleOwner.pendingDeletion = !mutation;
       pending = publication.begin(
         {
           identity: context.admission.identity.key,
           assertCurrent: context.assertPublicationCurrent ?? context.admission.assertCurrent,
         },
-        // Deletion owns personal/repository tombstones, never shared or replacement rows.
         mutation ? undefined : (key, fact) => isPublicationFact(key, fact, false),
       );
-    } catch (error) {
-      owner.admission.finish();
-      throw error;
     } finally {
       lifecycleOwner.pendingDeletion = previousDeletion;
+    }
+    let owner: ReturnType<SqliteWorkerAdmissionFactory>;
+    try {
+      owner = createAdmission(operation);
+    } catch (error) {
+      try {
+        pending.finish(true, true);
+      } catch {}
+      throw error;
     }
     observeSqliteWorkerAdmissionFinish(owner.admission, () => {
       if (owner.admission.settlement) {

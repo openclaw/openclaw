@@ -1,6 +1,7 @@
 import { normalizeE164 } from "openclaw/plugin-sdk/account-resolution";
 import { formatNormalizedAllowFromEntries } from "openclaw/plugin-sdk/allow-from";
 import { uniqueStrings } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { normalizeWhatsAppIngressPhone } from "./phone-identity.js";
 
 const WHATSAPP_USER_JID_RE = /^(\d+)(?::\d+)?@s\.whatsapp\.net$/i;
 const WHATSAPP_LEGACY_USER_JID_RE = /^(\d+)@c\.us$/i;
@@ -95,6 +96,21 @@ export function normalizeWhatsAppAllowFromEntry(entry: string): string | null {
     return null;
   }
   return normalized.startsWith("+") ? normalized.slice(1) : normalized;
+}
+
+export function resolveWhatsAppPhoneTarget(value: string): string | undefined {
+  const target = stripWhatsAppTargetPrefixes(value);
+  const phone =
+    target.match(WHATSAPP_USER_JID_RE)?.[1] ??
+    target.match(WHATSAPP_LEGACY_USER_JID_RE)?.[1] ??
+    (/^\+?[\d .()-]+$/.test(target) ? target : undefined);
+  return phone && normalizeE164(phone);
+}
+
+export function resolveWhatsAppCommandOwnerKey(value: string): string | undefined {
+  const phone = resolveWhatsAppPhoneTarget(value);
+  const normalized = phone && normalizeWhatsAppIngressPhone(phone);
+  return normalized ? `phone:${normalized}` : undefined;
 }
 
 export function looksLikeWhatsAppTargetId(raw: string): boolean {

@@ -23,15 +23,6 @@ export type AgentHarnessQuestionGatewayCall = (
   extra?: { signal?: AbortSignal },
 ) => Promise<unknown>;
 
-type QuestionDispatchAuthority =
-  | { kind: "unscoped" }
-  | {
-      kind: "source-bound";
-      /** @deprecated For preparation, await assertCurrentAsync; keep the final effect assertion. Sync preparation is supported through 2026-12-31. Removal in the first January 2027 stable release. */
-      assertCurrent: () => void;
-      assertCurrentAsync?: () => Promise<void>;
-    };
-
 export class QuestionDispatchRefusedError extends Error {
   override name = "QuestionDispatchRefusedError";
 }
@@ -53,10 +44,8 @@ export async function prepareQuestionDispatchAuthority(authority: QuestionInputA
   }
 }
 
-/** No input was submitted; the inherited name preserves legacy runtime refusal propagation. */
 export class QuestionDispatchUnsupportedError extends QuestionDispatchRefusedError {}
 
-/** A core input was refused after question and source preparation. */
 export class PreparedQuestionAnswerRefusedError extends Error {
   override name = "PreparedQuestionAnswerRefusedError";
 
@@ -86,7 +75,6 @@ export function buildAgentQuestionAnswers(parsed: AgentHarnessUserInputAnswers):
   };
 }
 
-/** A failed transport cannot release possibly committed input for another route. */
 export class QuestionAnswerUnconfirmedError extends Error {
   override name = "QuestionAnswerUnconfirmedError";
 
@@ -98,7 +86,6 @@ export class QuestionAnswerUnconfirmedError extends Error {
   }
 }
 
-/** Custom transports opt into enforcing authority after preparation, immediately before I/O. */
 export type AgentQuestionDispatcher = {
   version: 2;
   call: (request: {
@@ -106,11 +93,17 @@ export type AgentQuestionDispatcher = {
     options: { timeoutMs?: number };
     params?: unknown;
     signal?: AbortSignal;
-    authority: QuestionDispatchAuthority;
+    authority:
+      | { kind: "unscoped" }
+      | {
+          kind: "source-bound";
+          /** @deprecated For preparation, await assertCurrentAsync; keep the final effect assertion. Sync preparation is supported through 2026-12-31. Removal in the first January 2027 stable release. */
+          assertCurrent: () => void;
+          assertCurrentAsync?: () => Promise<void>;
+        };
   }) => Promise<unknown>;
 };
 
-/** The effect starts inside the reader's synchronous consumer, before its authority expires. */
 export async function withQuestionDispatchAuthority<T>(
   authority: { assertCurrent: () => void } | undefined,
   consume: () => T,
@@ -184,14 +177,12 @@ export function resolveAgentQuestionGatewayCall(
       embeddedBroker = getEmbeddedQuestionBroker();
     }
     if (embeddedBroker) {
-      // Cancellation/readback stay with the original owner during backend shutdown.
       await extra?.dispatchAuthority?.prepareCurrent?.();
       extra?.signal?.throwIfAborted();
       return withQuestionDispatchAuthority(extra?.dispatchAuthority, () =>
         embeddedBroker!.call(method, params, extra),
       );
     }
-    // Keep tool/runtime dependencies out of question registration and SDK imports.
     const { callGatewayTool } = await import("./gateway-question-dispatch.runtime.js");
     return callGatewayTool(method, options, params, extra);
   };

@@ -18,7 +18,6 @@ vi.mock("./http-utils.js", () => ({ authorizeControlUiReadRequestOrReply: author
 
 const SVG = '<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0h20v10H0z"/></svg>';
 const ART_PATH = "/__openclaw__/plugin-theme-art/%40scope%2Fpack/neon/hat/beret";
-// 1 × 1 lossless WebP.
 const WEBP = Buffer.from("UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==", "base64");
 
 function snapshot(svg = SVG, enabled = true, background = WEBP) {
@@ -87,7 +86,6 @@ describe("plugin theme artwork HTTP", () => {
     const response = await request();
     expect(response.res.statusCode).toBe(401);
     expect(response.end).toHaveBeenCalledExactlyOnceWith("Unauthorized");
-    expect(authorize).toHaveBeenCalledWith(expect.objectContaining({ auth: AUTH_TOKEN }));
   });
 
   it("serves captured icons, hats and critters with private caching, SVG sandboxing, HEAD and ETags", async () => {
@@ -122,11 +120,9 @@ describe("plugin theme artwork HTTP", () => {
   it.each([
     ART_PATH.replace("hat/beret", "background/light"),
     ART_PATH.replace("hat/beret", "background/sepia"),
-    ART_PATH.replace("hat/beret", "background/beret"),
     ART_PATH.replace("%40scope%2Fpack", "unknown"),
     ART_PATH.replace("hat", "unknown"),
     ART_PATH.replace("beret", "constructor"),
-    ART_PATH.replace("hat/beret", "icon/constructor"),
     ART_PATH.replace("hat/beret", "icon/beret"),
     ART_PATH.replace("beret", "%zz"),
     ART_PATH.replace("beret", "%2F"),

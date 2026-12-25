@@ -80,6 +80,59 @@ it.each([
   }
 });
 
+it.each(["", 'event: receive\ndata: {"envelope":{}}\n\n'])(
+  "reports a cleanly closed HTTP event stream as a lost connection (%j)",
+  async (body) => {
+    const abort = new AbortController();
+    const runtime = createRuntimeSpies();
+    const statusSink = vi.fn<SignalStatusSink>((patch) => {
+      if (patch.lifecycle === "recovering") {
+        abort.abort();
+      }
+    });
+    await runSignalSseLoop({
+      baseUrl: await sse(body),
+      abortSignal: abort.signal,
+      runtime,
+      onEvent: vi.fn(),
+      statusSink,
+    });
+
+    expect(statusSink).toHaveBeenLastCalledWith({
+      lifecycle: "recovering",
+      connected: false,
+      lastError: expect.stringContaining("Signal daemon closed the event stream"),
+    });
+    expect(runtime.log).toHaveBeenCalledWith(expect.stringContaining("Signal connection lost"));
+  },
+);
+
+it("keeps an idle HTTP stream quiet through intentional shutdown", async () => {
+  const abort = new AbortController();
+  const runtime = createRuntimeSpies();
+  const statusSink = vi.fn<SignalStatusSink>((patch) => {
+    if (patch.lifecycle === "ready") {
+      abort.abort();
+    }
+  });
+  const baseUrl = await withSignalServer((_request, response) => {
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    response.flushHeaders();
+  });
+  await runSignalSseLoop({
+    baseUrl,
+    abortSignal: abort.signal,
+    runtime,
+    onEvent: vi.fn(),
+    statusSink,
+  });
+
+  expect(statusSink).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ lifecycle: "ready", connected: true }),
+  );
+  expect(runtime.log).not.toHaveBeenCalledWith(expect.stringContaining("connection lost"));
+});
+
 describe("signalRpcRequest", () => {
   it.each([false, true])(
     "prepares the HTTP handoff and rechecks its caller after waiting (revoked=%s)",
@@ -202,7 +255,6 @@ describe("streamSignalEvents", () => {
     [25, "Error", "Signal SSE connection timed out after 25ms"],
     [0, "AbortError", "Signal SSE aborted"],
   ] as const)("bounds a headerless stream with timeout %s", async (timeoutMs, name, message) => {
-    // signal-cli can leave the request open before its first keepalive flush.
     const baseUrl = await withSignalServer(() => {});
     const controller = new AbortController();
     const timer = timeoutMs === 0 ? setTimeout(() => controller.abort(), 25) : undefined;
@@ -212,8 +264,16 @@ describe("streamSignalEvents", () => {
     ).rejects.toMatchObject({ name, message });
   });
 
-  it("rejects oversized SSE line buffers by byte size", async () => {
-    await expect(stream(await sse(`data: ${"🙂".repeat(262_145)}`))).rejects.toThrow(
+  it("delivers coalesced SSE events larger than the line limit in total", async () => {
+    const payloads = ["x".repeat(1_048_570), "second"];
+    const baseUrl = await sse(payloads.map((data) => `event: receive\ndata: ${data}\n\n`).join(""));
+    const received: (string | undefined)[] = [];
+    await stream(baseUrl, { onEvent: ({ data }) => received.push(data) });
+    expect(received).toEqual(payloads);
+  });
+
+  it.each(["", "\n"])("rejects oversized SSE lines ending in %j", async (ending) => {
+    await expect(stream(await sse(`data: ${"🙂".repeat(262_145)}${ending}`))).rejects.toThrow(
       "Signal SSE buffer exceeded size limit",
     );
   });

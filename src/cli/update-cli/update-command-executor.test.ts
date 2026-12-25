@@ -23,6 +23,7 @@ import { isChildProcessTreeAlive } from "../../process/child-process-tree.js";
 import { runUtf8CommandWithTimeout, type CommandOptions } from "../../process/exec.js";
 import * as pidAlive from "../../shared/pid-alive.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
+import { writeFixtureJsonSync } from "../cli-fixtures.test-support.js";
 import { updateExecutorNativeEntrypoints } from "./update-command-executor-native-runtime.test-support.js";
 import { registerExecutorRootOwnershipTests } from "./update-command-executor-roots.test-support.js";
 import {
@@ -45,7 +46,6 @@ beforeEach(() => {
   ({ root, control: temporary } = fixture());
 });
 
-// The installed parent prepares the database before a sealed actor can acquire a lease.
 function prepareStagedLeaseFixture() {
   const databasePath = path.join(temporary, "managed-update-handoffs.sqlite");
   const existingIdentity = createManagedHandoffLeaseDatabase(databasePath)(true, () =>
@@ -169,10 +169,7 @@ describe("live update executor", () => {
       const runId = randomUUID();
       const owner = randomUUID();
       const metadata = path.join(root, "handoff.json");
-      fs.writeFileSync(
-        metadata,
-        JSON.stringify({ version: 1, meta: { runId, handoffId: owner, root } }),
-      );
+      writeFixtureJsonSync(metadata, { version: 1, meta: { runId, handoffId: owner, root } });
       vi.stubEnv("OPENCLAW_UPDATE_RUN_HANDOFF", "1");
       vi.stubEnv(CONTROL_PLANE_UPDATE_SENTINEL_META_ENV, metadata);
       const child = spawn(
@@ -222,17 +219,14 @@ describe("live update executor", () => {
           fs.mkdirSync(unrelatedRoot);
         }
         const childMetadata = path.join(root, "child-handoff.json");
-        fs.writeFileSync(
-          childMetadata,
-          JSON.stringify({
-            version: 1,
-            meta: {
-              runId,
-              handoffId: owner,
-              root: childMetadataRoot === "unrelated" ? unrelatedRoot : candidateRoot,
-            },
-          }),
-        );
+        writeFixtureJsonSync(childMetadata, {
+          version: 1,
+          meta: {
+            runId,
+            handoffId: owner,
+            root: childMetadataRoot === "unrelated" ? unrelatedRoot : candidateRoot,
+          },
+        });
         await withUpdateCommandExecutor(runId, async (executor) => {
           const fence = await executor.enter(root, { serviceRoot, preflight: true });
           expect(captureUpdateCommandExecutorAuthority(fence).installKey).toBe(root);
@@ -424,7 +418,6 @@ describe("candidate executor delegation", () => {
       const databasePath = path.join(temporary, "managed-update-handoffs.sqlite");
       {
         using db = new DatabaseSync(databasePath);
-        // Reproduce the rows already bound by the parent before releasing private stdin.
         const update = db.prepare(
           "UPDATE managed_update_handoffs SET payload_json = ? WHERE install_root = ?",
         );
@@ -608,7 +601,6 @@ describe("candidate executor delegation", () => {
             beforeInput,
             timeoutMs: 15_000,
             killProcessTree: true,
-            // Match production candidate transport: join source-loader helpers too.
             requireProcessTreeExtinction: true,
             onOutputChunk: (chunk) => {
               if (chunk.toString().includes("admitted")) {
@@ -648,8 +640,6 @@ describe("candidate executor delegation", () => {
       });
       if (revoked) {
         await expect(work).rejects.toThrow(/ownership|release/);
-        // The current receiver also retains the original recovery owner after
-        // activation: changing either owner must refuse the child effect.
         expect(fs.existsSync(output)).toBe(false);
         expect(createManagedHandoffLeaseStore().read(revokedRoot)).toMatchObject({
           kind: "current",
@@ -819,7 +809,6 @@ describe("candidate executor delegation", () => {
         await expect(recover()).rejects.toThrow("Another update executor");
       } finally {
         process.kill(pid, "SIGTERM");
-        // A Linux zombie retains the original group until it is reaped.
         await vi.waitFor(
           () => expect(isChildProcessTreeAlive(candidate.lease.executor)).toBe(false),
           { timeout: 2_000, interval: 25 },

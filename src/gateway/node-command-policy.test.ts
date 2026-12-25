@@ -1,6 +1,3 @@
-/**
- * Node command policy regression tests.
- */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   GATEWAY_CLIENT_IDS,
@@ -11,9 +8,8 @@ import { NODE_WORKER_PRIVATE_COMMANDS } from "../infra/node-commands.js";
 import { createPluginRecord } from "../plugins/loader-records.js";
 import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
-import { createPluginRegistry } from "../plugins/registry.js";
+import { createTestPluginRegistry } from "../plugins/registry-runtime.test-helpers.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
-import type { PluginRuntime } from "../plugins/runtime/types.js";
 import { NODE_DESKTOP_STREAM_COMMAND } from "../shared/node-desktop-stream.js";
 import {
   isForegroundRestrictedPluginNodeCommand,
@@ -22,6 +18,7 @@ import {
   normalizeDeclaredNodeCommands,
   resolveNodeCommandAllowlist,
   resolveNodePairingCommandAllowlist,
+  resolveSshNodeCommands,
   resolveRequiredNodeCommandAuthority,
 } from "./node-command-policy.js";
 import {
@@ -50,8 +47,16 @@ describe("gateway/node-command-policy", () => {
       },
     });
     setActivePluginRegistry(registry);
-    return registry;
   }
+
+  it("limits SSH nodes to commands and respects the Gateway deny list", () => {
+    expect(resolveSshNodeCommands({})).toEqual(["system.run"]);
+    expect(
+      resolveSshNodeCommands({
+        gateway: { nodes: { commands: { allow: ["system.run"], deny: ["system.run"] } } },
+      }),
+    ).toEqual([]);
+  });
 
   it("allows paired desktop streaming without a persistent allow and keeps deny-wins", () => {
     const node = {
@@ -289,11 +294,7 @@ describe("gateway/node-command-policy", () => {
   });
 
   it("preserves registered node command order, opt-in policy, and registry replacement", () => {
-    const builder = createPluginRegistry({
-      logger: { info() {}, warn() {}, error() {}, debug() {} },
-      runtime: {} as PluginRuntime,
-      activateGlobalSideEffects: false,
-    });
+    const builder = createTestPluginRegistry();
     const record = createPluginRecord({
       id: "remote",
       source: "/plugins/remote/index.ts",
@@ -411,7 +412,6 @@ describe("gateway/node-command-policy", () => {
       "remote.echo",
       "remote.dangerous",
     ]);
-    // Republishing the same registry also creates a new policy generation.
     builder.registry.nodeInvokePolicies.length = 0;
     setActivePluginRegistry(builder.registry);
     expect(resolveNodeCommandAllowlist({}, node).has("remote.policy")).toBe(false);
@@ -596,14 +596,10 @@ describe("gateway/node-command-policy", () => {
       deviceFamily: "Windows",
       commands: ["screen.record"],
     });
-    // Dangerous commands outside PLATFORM_DEFAULTS stay out of pairing too.
     expect(windowsPairing.has("screen.record")).toBe(false);
   });
 
   it("scopes a plugin dangerous flag to plugin surfaces, not core platform defaults", () => {
-    // A bundled computer-use provider plugin registers computer.act as dangerous
-    // so it needs a registered invoke policy. That flag must not revoke the core
-    // desktop platform default, whose grant is node enablement plus pairing.
     const registry = createEmptyPluginRegistry();
     for (const command of ["computer.act", "cua.driver.reset"]) {
       registry.nodeHostCommands.push({

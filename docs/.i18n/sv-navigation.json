@@ -464,6 +464,12 @@
               ]
             },
             {
+              "group": "Beslutsmodeller",
+              "pages": [
+                "sv/providers/liquid-ai"
+              ]
+            },
+            {
               "group": "Tal och ljud",
               "pages": [
                 "sv/providers/azure-speech"
@@ -509,12 +515,6 @@
         {
           "group": "macOS-kompanjonapp",
           "pages": [
-            {
-              "group": "Konfiguration",
-              "pages": [
-                "sv/platforms/mac/dev-setup"
-              ]
-            },
             {
               "group": "Körmiljö",
               "pages": [
@@ -730,7 +730,8 @@
                 {
                   "group": "Uppdatering",
                   "pages": [
-                    "sv/cli/update/status-and-history"
+                    "sv/cli/update/repair-and-recovery",
+                    "sv/cli/update/how-updates-run"
                   ]
                 }
               ]
@@ -822,24 +823,6 @@
           ]
         },
         {
-          "group": "Referens för Codex körmiljö",
-          "pages": [
-            "sv/plugins/codex-harness-reference",
-            {
-              "group": "Referens för Codex harness",
-              "pages": [
-                "sv/plugins/codex-harness-reference/supervision"
-              ]
-            },
-            {
-              "group": "Körmiljö för Codex harness",
-              "pages": [
-                "sv/plugins/codex-harness-runtime/recovery"
-              ]
-            }
-          ]
-        },
-        {
           "group": "Pluginreferens",
           "pages": [
             "sv/plugins/plugin-inventory"
@@ -920,7 +903,6 @@
         {
           "group": "Teknisk referens",
           "pages": [
-            "sv/agent-runtime-architecture",
             {
               "group": "Fördjupning i sessionshantering",
               "pages": [
@@ -944,13 +926,7 @@
         {
           "group": "Projekt och bidrag",
           "pages": [
-            "sv/reference/credits",
-            {
-              "group": "Underhållsskript",
-              "pages": [
-                "sv/reference/scripts/pr-preparation"
-              ]
-            }
+            "sv/reference/credits"
           ]
         }
       ]
@@ -962,18 +938,6 @@
           "group": "Versionsinformation",
           "pages": [
             "sv/releases/index"
-          ]
-        },
-        {
-          "group": "Utgivningsprocess",
-          "pages": [
-            "sv/reference/RELEASING",
-            {
-              "group": "Fullständig utgåvevalidering",
-              "pages": [
-                "sv/reference/full-release-validation/dispatch"
-              ]
-            }
           ]
         }
       ]
@@ -990,47 +954,10 @@
         {
           "group": "Testning och CI",
           "pages": [
-            "sv/reference/test",
-            {
-              "group": "Tester",
-              "pages": [
-                "sv/reference/test/local"
-              ]
-            },
-            {
-              "group": "CI",
-              "pages": [
-                "sv/ci/pipeline",
-                {
-                  "group": "Omfattning och routning",
-                  "pages": [
-                    "sv/ci/scope-and-routing/selection"
-                  ]
-                },
-                {
-                  "group": "Utgåvevalidering",
-                  "pages": [
-                    "sv/ci/release-validation/full-release-validation"
-                  ]
-                }
-              ]
-            },
             {
               "group": "QA-verktyg",
               "pages": [
                 "sv/concepts/qa-e2e-automation/command-surface"
-              ]
-            },
-            {
-              "group": "Testguide",
-              "pages": [
-                "sv/help/testing/suites"
-              ]
-            },
-            {
-              "group": "Guide för livetester",
-              "pages": [
-                "sv/help/testing-live/quick-smokes"
               ]
             }
           ]

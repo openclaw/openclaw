@@ -6,6 +6,7 @@ import {
   cronRunLogEntryToDetail,
   cronRunRecordToRunLogEntry,
   cronRunRecordToTriggerEval,
+  cronRunStorageStatus,
   parseCronRunLogEntryObject,
   parseCronRunDetailJson,
 } from "./run-history-detail.js";
@@ -14,12 +15,26 @@ import type { CronRunRecord } from "./store/run-history.types.js";
 const BASE = { ts: 100, jobId: "history-job", action: "finished" } as const;
 
 it.each([
+  "cron: isolated agent setup timed out before runner start",
+  "cron: isolated agent run stalled before execution start",
+  "cron: agent setup timed out before runner start",
+  "cron: agent run stalled before execution start",
+])("retains timeout status in run history for %s", (error) => {
+  expect(cronRunStorageStatus({ status: "error", error })).toBe("timed_out");
+  expect(cronRunStorageStatus({ status: "error", error: `${error} (last phase: workspace)` })).toBe(
+    "timed_out",
+  );
+  expect(cronRunStorageStatus({ status: "error", error: `${error}-unrelated` })).toBe("failed");
+});
+
+it.each([
   { outcome: "no_change" },
   { outcome: "blocked", summary: "Awaiting the requested approval." },
 ] as const)("round-trips structured $outcome through event and persisted history", (result) => {
   const entry = cronRunLogEntryFromEvent(
     { jobId: BASE.jobId, action: "finished", status: "ok", result },
     100,
+    undefined,
   );
   expect(entry.result).toEqual(result);
   expect(cronRunRecordToRunLogEntry(recordFromEntry(entry))?.result).toEqual(result);
@@ -83,24 +98,22 @@ it("allowlists legacy wire fields and retains row fallbacks", () => {
 });
 
 it.each([
-  ["error", undefined, undefined, "failed"],
-  ["ok", undefined, "delivered", "succeeded"],
-  ["ok", true, undefined, "succeeded"],
-  ["ok", undefined, "not-requested", "succeeded"],
-  ["ok", undefined, "not-delivered", "unknown"],
-] as const)(
-  "derives legacy %s/%s/%s completion as %s",
-  (status, delivered, deliveryStatus, expected) => {
-    expect(
-      parse({
-        status,
-        completionStatus: "partial",
-        ...(delivered === undefined ? {} : { delivered }),
-        ...(deliveryStatus === undefined ? {} : { deliveryStatus }),
-      })?.completionStatus,
-    ).toBe(expected);
-  },
-);
+  ["ok", "delivered", "succeeded"],
+  ["ok", "not-delivered", "unknown"],
+] as const)("derives legacy %s/%s completion as %s", (status, deliveryStatus, expected) => {
+  expect(parse({ status, completionStatus: "partial", deliveryStatus })?.completionStatus).toBe(
+    expected,
+  );
+});
+
+it("keeps a failed condition check's unfired trigger through persisted history", () => {
+  const entry = cronRunLogEntryFromEvent(
+    { jobId: BASE.jobId, action: "finished", status: "error", error: "boom", triggerFired: false },
+    100,
+    undefined,
+  );
+  expect(cronRunRecordToRunLogEntry(recordFromEntry(entry))?.triggerFired).toBe(false);
+});
 
 it("keeps quiet-trigger recovery detail out of run history", () => {
   const record = recordFromEntry({ ...BASE, status: "ok" });
@@ -144,7 +157,7 @@ it.each([
   },
 );
 
-it("authors failure reasons on write and trusts stored values on read", () => {
+it("preserves prepared failure reasons through history storage", () => {
   const entry = cronRunLogEntryFromEvent(
     {
       jobId: BASE.jobId,
@@ -154,6 +167,7 @@ it("authors failure reasons on write and trusts stored values on read", () => {
       provider: "anthropic",
     },
     1,
+    "overloaded",
   );
   expect(entry.errorReason).toBe("overloaded");
   expect(parseCronRunLogEntryObject(entry)?.errorReason).toBe("overloaded");

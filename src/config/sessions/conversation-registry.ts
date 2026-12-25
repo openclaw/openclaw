@@ -1,7 +1,10 @@
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { err, ok } from "@openclaw/normalization-core/result";
 import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
 import { createSqliteWorkerOperationAdmission } from "../../infra/sqlite-worker-operation-admission.js";
+import { normalizeConversationPeerId } from "../../routing/conversation-ref.js";
+import { isSubagentSessionKey } from "../../sessions/session-key-utils.js";
 import {
   withOpenClawAgentDatabaseReadOnly,
   type OpenClawAgentReadOnlyDatabase,
@@ -10,14 +13,17 @@ import { getOpenClawAgentDatabaseIfOpen } from "../../state/openclaw-agent-db.js
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import type { AgentDatabaseRequestExecutionSource } from "../../state/openclaw-agent-execution-admission-contract.js";
 import type { AgentDatabaseOperations } from "../../state/openclaw-agent-execution-contract.js";
-import { captureOpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution.js";
+import { captureOpenClawAgentDatabaseExecutionAsync } from "../../state/openclaw-agent-execution.js";
 import { runOpenClawAgentWorkerWrite } from "../../state/openclaw-agent-write-admission.js";
 import { captureOpenClawStateReadWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { resolveStateDir } from "../state-dir.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
 import { retainConversationBindingFacts } from "./conversation-binding-facts.js";
 import type { ConversationIdentity } from "./conversation-identity.js";
-import { normalizeStoredConversationRef } from "./conversation-record-policy.js";
+import {
+  isUnobservedDirectParticipant,
+  normalizeStoredConversationRef,
+} from "./conversation-record-policy.js";
 import type { ConversationReadQuery, ConversationRecord } from "./conversation-registry.types.js";
 import { resolveSessionStorePathCore } from "./paths.js";
 import { withConversationPublication } from "./session-accessor.sqlite-conversation-publication.js";
@@ -29,6 +35,7 @@ import { captureSessionActorStorageOwner } from "./session-actor-storage-binding
 import { readSessionActorStorageResult } from "./session-actor-storage-result.js";
 import { withSessionStoreReaderInWorker } from "./session-entry-read-runtime.js";
 import { retainSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
+import { canonicalTelegramGeneralTopicAddress } from "./telegram-general-topic-identity.js";
 import { captureSessionTranscriptStorageEnvironment } from "./transcript-target-binding.js";
 
 const conversationAuthority = { assertCurrent() {}, authorize() {} };
@@ -37,7 +44,6 @@ export type { ConversationRecord } from "./conversation-registry.types.js";
 
 export type ConversationRegistryScope = {
   agentId: string;
-  /** Physical schema owner captured with an exact store locator. */
   databaseAgentId?: string;
   env?: NodeJS.ProcessEnv;
   storePath?: string;
@@ -144,7 +150,6 @@ function readConversationsAsync(
   );
 }
 
-/** Capture once; final effects consume the conversation writer's published current bindings. */
 export async function captureConversationBindingFacts(
   scope: ConversationRegistryScope,
   conversationRefs: readonly string[],
@@ -262,8 +267,6 @@ function selectConversationRows(
   const readRows = (database: OpenClawAgentReadOnlyDatabase): ConversationRecord[] =>
     selectConversationRowsFromDatabase(database, options);
   const held = getOpenClawAgentDatabaseIfOpen(databaseOptions);
-  // Commit guards must see the owning transaction's rows without opening a
-  // separate connection that would hide uncommitted conversation changes.
   if (held?.db.isTransaction) {
     return readRows(held);
   }
@@ -271,7 +274,6 @@ function selectConversationRows(
   return read.found ? read.value : [];
 }
 
-/** Catalogs routable addresses in the existing agent writer without creating sessions. */
 export async function registerConversationAddresses(
   scope: ConversationRegistryScope,
   identities: readonly ConversationIdentity[],
@@ -363,15 +365,22 @@ export async function registerConversationAddresses(
       });
     },
   };
-  const execution = captureOpenClawAgentDatabaseExecution(options);
+  const captured = captureOpenClawAgentDatabaseExecutionAsync(options).then(
+    (execution) => ok(execution),
+    (error: unknown) => err<never, unknown>(error),
+  );
   try {
     return await runOpenClawAgentWorkerWrite(options, async () => {
+      const acquired = await captured;
+      if (!acquired.ok) {
+        throw acquired.error;
+      }
+      const execution = acquired.value;
       const eligible = selectCurrent();
       input.identities = input.identities.filter((_, index) => eligible[index]);
       if (input.identities.length === 0) {
         return undefined;
       }
-      // Reuse the acknowledged native generation; the write still refreshes under BEGIN.
       if (!execution.capturePreparedGenerationClaim()) {
         await execution.prepare(source);
       }
@@ -379,7 +388,6 @@ export async function registerConversationAddresses(
         {
           ...source,
           createAdmission(binding) {
-            // Preparation commits schema facts before a catalogue generation can be claimed.
             return withConversationPublication(
               source.createAdmission(binding),
               () => binding.assertCurrent(),
@@ -401,11 +409,13 @@ export async function registerConversationAddresses(
       );
     });
   } finally {
-    await execution.release();
+    const acquired = await captured;
+    if (acquired.ok) {
+      await acquired.value.release();
+    }
   }
 }
 
-/** Initiate under the writer grant; settle network work after releasing its transaction and FIFO. */
 export async function withConversationAuthority<T>(
   scope: ConversationRegistryScope,
   query: AgentDatabaseOperations["conversation.authority"]["input"],
@@ -441,11 +451,19 @@ export async function withConversationAuthority<T>(
     return await select(facts)();
   }
   const { options } = pinConversationDatabaseScope(scope);
-  const execution = captureOpenClawAgentDatabaseExecution(options);
+  const captured = captureOpenClawAgentDatabaseExecutionAsync(options).then(
+    (execution) => ok(execution),
+    (error: unknown) => err<never, unknown>(error),
+  );
   let consumed: Promise<{ ok: true; value: T } | { ok: false; error: unknown }> | undefined;
   try {
     try {
       await runOpenClawAgentWorkerWrite(options, async () => {
+        const acquired = await captured;
+        if (!acquired.ok) {
+          throw acquired.error;
+        }
+        const execution = acquired.value;
         const settled = await execution.runExisting(
           {
             assertCurrent() {},
@@ -492,7 +510,10 @@ export async function withConversationAuthority<T>(
         }
       });
     } finally {
-      await execution.release();
+      const acquired = await captured;
+      if (acquired.ok) {
+        await acquired.value.release();
+      }
     }
   } catch (cause) {
     if (!consumed) {
@@ -516,7 +537,6 @@ export async function withConversationAuthority<T>(
   return outcome.value;
 }
 
-/** Lists stable external addresses for one agent, newest activity first. */
 export function listConversations(
   scope: ConversationRegistryScope,
   options: { channel?: string; limit?: number } = {},
@@ -531,7 +551,6 @@ export async function readConversation(
   return (await readConversationsAsync(scope, { conversationRef, limit: 1 }))[0];
 }
 
-/** Reads only an authoritative association on an address's current session window. */
 export function resolveCurrentConversationSession(
   scope: ConversationRegistryScope,
   conversationRef: string,
@@ -548,7 +567,6 @@ export function resolveCurrentConversationSession(
     : undefined;
 }
 
-/** Reads an address's current binding through the existing session reader worker. */
 export async function resolveCurrentConversationSessionAsync(
   scope: ConversationRegistryScope,
   conversationRef: string,
@@ -563,7 +581,72 @@ export async function resolveCurrentConversationSessionAsync(
     : undefined;
 }
 
-/** Reads only the primary address bound to this exact current session window. */
+export async function resolveCurrentConversationByDelivery(
+  scope: ConversationRegistryScope,
+  address: { channel: string; accountId: string; target: string; threadId?: string },
+): Promise<
+  | { conversation?: ConversationRecord; ambiguous?: false }
+  | { ambiguous: true; primaryToConfirm?: ConversationRecord }
+> {
+  const canonical = canonicalTelegramGeneralTopicAddress({
+    channel: address.channel,
+    kind: "group",
+    peerId: normalizeConversationPeerId(address.channel, address.target),
+    deliveryTarget: address.target,
+    threadId: address.threadId,
+  });
+  const conversations = await readConversationsAsync(scope, {
+    channel: address.channel,
+    deliveryAddress: {
+      accountId: address.accountId,
+      targets:
+        canonical && canonical.deliveryTarget !== address.target
+          ? [address.target, canonical.deliveryTarget]
+          : [address.target],
+      threadId: address.threadId,
+    },
+    currentBindingOnly: true,
+  });
+  const conversation = conversations[0];
+  if (
+    conversations.some(
+      (candidate) =>
+        candidate.sessionKey !== conversation?.sessionKey ||
+        candidate.sessionId !== conversation?.sessionId ||
+        candidate.conversationRef !== conversation?.conversationRef,
+    )
+  ) {
+    const observedDm = conversations.find(
+      (row) =>
+        row.kind === "direct" &&
+        row.threadId === undefined &&
+        row.routeContext?.peerId === row.peerId &&
+        !isSubagentSessionKey(row.sessionKey),
+    );
+    if (
+      observedDm &&
+      conversations.every(
+        (row) =>
+          row === observedDm ||
+          (row.conversationRef === observedDm.conversationRef &&
+            !row.routeContextObserved &&
+            isSubagentSessionKey(row.sessionKey)),
+      )
+    ) {
+      return { conversation: observedDm };
+    }
+    const primary = conversations.find((row) => row.role === "primary" && row.kind !== "direct");
+    if (
+      primary &&
+      conversations.every((row) => row === primary || isUnobservedDirectParticipant(row))
+    ) {
+      return { ambiguous: true, primaryToConfirm: primary };
+    }
+    return { ambiguous: true };
+  }
+  return { conversation };
+}
+
 export async function resolveCurrentSessionPrimaryConversation(
   scope: ConversationRegistryScope & { sessionId: string; sessionKey: string },
 ): Promise<ConversationRecord | undefined> {

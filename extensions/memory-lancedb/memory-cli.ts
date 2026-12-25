@@ -8,8 +8,8 @@ import {
   MEMORY_QUERY_COLUMNS,
   type MemoryQueryColumn,
   type MemoryQueryFilter,
-  type MemoryDB,
-} from "./lancedb-store.js";
+} from "./lancedb-schema.js";
+import type { MemoryDB } from "./lancedb-store.js";
 import { normalizeRecallQuery, projectMemorySearchResult } from "./memory-policy.js";
 import type { MemoryStatsSource } from "./memory-stats.js";
 
@@ -223,7 +223,6 @@ export function registerMemoryCli(
             });
             rows = rows.slice(0, limit);
           }
-          // Arrow rows are schema-backed proxies; project output without mutating them.
           defaultRuntime.writeJson(
             rows.map((row) =>
               Object.fromEntries(outputColumns.map((column) => [column, row[column]])),

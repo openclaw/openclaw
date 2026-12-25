@@ -1,4 +1,3 @@
-// Run on an approved benchmark host with --expose-gc --import ./scripts/tsx.mjs.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -15,10 +14,10 @@ import {
 import { setImmediate as immediate, setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { writeHeapSnapshot } from "node:v8";
+import { measureRecords } from "./metric-store-record-measure.test-support.js";
 import {
-  MAX_PROMETHEUS_FAMILY_SERIES,
-  PROMETHEUS_FAMILY_RESERVES,
-  SHARED_PROMETHEUS_SERIES,
+  MAX_PROMETHEUS_SERIES,
+  PROMETHEUS_FAMILY_LIMITS,
   type PrometheusMetricName,
 } from "./prometheus-family-budget.js";
 import {
@@ -33,6 +32,7 @@ const { values } = parseArgs({
     "pool-churn": { type: "boolean", default: false },
     "heap-snapshot": { type: "string" },
     iterations: { type: "string", default: "100000" },
+    "record-only": { type: "boolean", default: false },
     "render-only": { type: "boolean", default: false },
     http: { type: "boolean", default: false },
     "http-only": { type: "boolean", default: false },
@@ -47,7 +47,7 @@ const { values } = parseArgs({
   },
 });
 assert(values.output, "--output is required");
-assert(globalThis.gc, "Run with --expose-gc");
+assert(values["record-only"] || globalThis.gc, "Run with --expose-gc");
 function integerOption(value: string, name: string, min: number, max: number) {
   const parsed = Number(value);
   assert(
@@ -56,38 +56,29 @@ function integerOption(value: string, name: string, min: number, max: number) {
   );
   return parsed;
 }
-const iterations = integerOption(values.iterations, "--iterations", 1000, 10000000);
-const renderSamples = integerOption(values["render-samples"], "--render-samples", 200, 100000);
-const allocationRenders = integerOption(
-  values["allocation-renders"],
-  "--allocation-renders",
-  1,
-  100000,
-);
-const phaseMs = integerOption(values["phase-ms"], "--phase-ms", 1000, 3600000);
-const updatesPerRender = integerOption(
-  values["updates-per-render"],
-  "--updates-per-render",
-  0,
-  16384,
-);
+function numericOption(name: keyof typeof values, min: number, max: number) {
+  return integerOption(String(values[name]), `--${name}`, min, max);
+}
+const iterations = numericOption("iterations", 1000, 10000000);
+const renderSamples = numericOption("render-samples", 200, 100000);
+const allocationRenders = numericOption("allocation-renders", 1, 100000);
+const phaseMs = numericOption("phase-ms", 1000, 3600000);
+const updatesPerRender = numericOption("updates-per-render", 0, 16384);
 assert(!updatesPerRender || values.shape, "--updates-per-render requires --shape");
 const withHttp = values.http || values["http-only"];
-const httpPort = values["http-port"]
-  ? integerOption(values["http-port"], "--http-port", 40000, 65535)
-  : undefined;
+const httpPort = values["http-port"] ? numericOption("http-port", 40000, 65535) : undefined;
 assert(!values["heap-snapshot"] || !withHttp, "Heap snapshots are a separate retention-only pass");
 assert(!withHttp || httpPort, "--http-port is required with --http or --http-only");
 const startAt = values["start-at"] ? Number(values["start-at"]) : Date.now() + 30000;
 assert(Number.isSafeInteger(startAt), "--start-at must be an epoch millisecond integer");
-const capacity =
-  Object.values(PROMETHEUS_FAMILY_RESERVES).reduce((sum, reserve) => sum + reserve, 0) +
-  SHARED_PROMETHEUS_SERIES;
+const capacity = MAX_PROMETHEUS_SERIES;
 const results: Record<string, unknown> = {};
 let phaseIndex = 0;
 const session = new Session();
-session.connect();
-await session.post("HeapProfiler.enable");
+if (!values["record-only"]) {
+  session.connect();
+  await session.post("HeapProfiler.enable");
+}
 
 async function phaseStart(name: string) {
   const remaining = startAt + phaseIndex++ * phaseMs - Date.now();
@@ -126,10 +117,10 @@ function memoryDelta(after: NodeJS.MemoryUsage, before: NodeJS.MemoryUsage) {
   };
 }
 
-async function measure(
+async function measure<T>(
   name: string,
   operations: number,
-  run: () => void | Promise<void>,
+  run: () => T | Promise<T>,
   profiled = true,
 ) {
   await phaseStart(name);
@@ -138,7 +129,6 @@ async function measure(
   let started = Infinity;
   let ended = Infinity;
   const observer = new PerformanceObserver((list) => {
-    // The observer subscribes only to Node's GC entries, which carry kind in detail.
     for (const entry of list.getEntries() as PerformanceNodeEntry[]) {
       if (entry.startTime < started || entry.startTime >= ended) {
         continue;
@@ -161,13 +151,12 @@ async function measure(
       includeObjectsCollectedByMinorGC: true,
     });
   }
-  // These markers delimit only measured work in an optional --trace-gc-nvp log.
   console.error(JSON.stringify({ benchmarkPhase: name, event: "start", profiled, operations }));
   const cpu = process.cpuUsage();
   const eventLoop = monitorEventLoopDelay({ resolution: 1 });
   eventLoop.enable();
   started = performance.now();
-  await run();
+  const result = await run();
   ended = performance.now();
   const used = process.cpuUsage(cpu);
   eventLoop.disable();
@@ -212,17 +201,18 @@ async function measure(
       p99Eligible: eventLoop.count >= 1000,
     },
   };
+  return result;
 }
 
 type Shape = {
   histograms: { name: PrometheusMetricName; labelSets: number; finiteBuckets: number[] }[];
   scalars: { name: PrometheusMetricName; labelSets: number; type: "counter" | "gauge" }[];
 };
+function shapeObject(value: unknown, message: string): asserts value is Record<string, unknown> {
+  assert(value && typeof value === "object", message);
+}
 function parseShape(raw: unknown): Shape {
-  assert(
-    raw && typeof raw === "object" && "histograms" in raw && "scalars" in raw,
-    "Invalid shape",
-  );
+  shapeObject(raw, "Invalid shape");
   assert(
     Array.isArray(raw.histograms) && Array.isArray(raw.scalars),
     "Shape must contain histogram and scalar arrays",
@@ -230,12 +220,9 @@ function parseShape(raw: unknown): Shape {
   let total = 0;
   const names = new Set<string>();
   const series = (row: unknown) => {
+    shapeObject(row, "Invalid series shape");
     assert(
-      row && typeof row === "object" && "name" in row && "labelSets" in row,
-      "Invalid series shape",
-    );
-    assert(
-      typeof row.name === "string" && Object.hasOwn(PROMETHEUS_FAMILY_RESERVES, row.name),
+      typeof row.name === "string" && Object.hasOwn(PROMETHEUS_FAMILY_LIMITS, row.name),
       "Unknown metric name",
     );
     assert(!names.has(row.name), `Duplicate family ${row.name}`);
@@ -246,18 +233,15 @@ function parseShape(raw: unknown): Shape {
       String(row.labelSets),
       "labelSets",
       1,
-      Math.max(MAX_PROMETHEUS_FAMILY_SERIES, PROMETHEUS_FAMILY_RESERVES[name]),
+      PROMETHEUS_FAMILY_LIMITS[name],
     );
     total += labelSets;
-    return { name, labelSets };
+    return { name, labelSets, finiteBuckets: row.finiteBuckets, type: row.type };
   };
   const histograms: Shape["histograms"] = raw.histograms.map((row: unknown) => {
-    const common = series(row);
-    assert(
-      row && typeof row === "object" && "finiteBuckets" in row && Array.isArray(row.finiteBuckets),
-      "Invalid histogram bounds",
-    );
-    const finiteBuckets = row.finiteBuckets.map((bound: unknown) => {
+    const { name, labelSets, finiteBuckets: bounds } = series(row);
+    assert(Array.isArray(bounds), "Invalid histogram bounds");
+    const finiteBuckets = bounds.map((bound: unknown) => {
       assert(
         typeof bound === "number" && Number.isFinite(bound),
         "Histogram bounds must be finite",
@@ -270,24 +254,17 @@ function parseShape(raw: unknown): Shape {
         finiteBuckets.every((bound, index) => index === 0 || bound > finiteBuckets[index - 1]!),
       "Histogram bounds must be sorted and unique",
     );
-    return { ...common, finiteBuckets };
+    return { name, labelSets, finiteBuckets };
   });
   const scalars: Shape["scalars"] = raw.scalars.map((row: unknown) => {
-    const common = series(row);
-    assert(
-      row &&
-        typeof row === "object" &&
-        "type" in row &&
-        (row.type === "counter" || row.type === "gauge"),
-      "Invalid scalar type",
-    );
-    return { ...common, type: row.type };
+    const { name, labelSets, type } = series(row);
+    assert(type === "counter" || type === "gauge", "Invalid scalar type");
+    return { name, labelSets, type };
   });
   assert(total <= capacity, "Shape exceeds store capacity");
   return { histograms, scalars };
 }
 
-// Dead traffic between new series exposes long-lived views pinning unrelated pool slabs.
 const churnPool = () => values["pool-churn"] && Buffer.from("x".repeat(8192));
 
 function populateShape(store: PrometheusMetricStore, shape: Shape) {
@@ -322,9 +299,13 @@ function populateShape(store: PrometheusMetricStore, shape: Shape) {
   };
 }
 
-function shapeUpdater(store: PrometheusMetricStore, shape: Shape | undefined) {
+function shapeUpdater(
+  store: PrometheusMetricStore,
+  shape: Shape | undefined,
+  count = updatesPerRender,
+) {
   const updates: ((round: number) => void)[] = [];
-  if (shape && updatesPerRender) {
+  if (shape && count) {
     for (const { name, labelSets, finiteBuckets } of shape.histograms) {
       for (let index = 0; index < labelSets; index++) {
         const labels = { kind: `kind-${index % 8}`, worker_slot: String(index) };
@@ -339,19 +320,18 @@ function shapeUpdater(store: PrometheusMetricStore, shape: Shape | undefined) {
         updates.push((round) => store[type](name, "Synthetic scalar", labels, round + 1));
       }
     }
-    assert(updatesPerRender <= updates.length, "Cannot update more series than the shape contains");
+    assert(count <= updates.length, "Cannot update more series than the shape contains");
   }
   let cursor = 0;
   return () => {
-    for (let index = 0; index < updatesPerRender; index++) {
+    for (let index = 0; index < count; index++) {
       updates[cursor % updates.length]!(cursor++);
     }
   };
 }
 
 function populateCapacity(store: PrometheusMetricStore) {
-  const families = Object.keys(PROMETHEUS_FAMILY_RESERVES) as PrometheusMetricName[];
-  const maxReserve = Math.max(...Object.values(PROMETHEUS_FAMILY_RESERVES));
+  const families = Object.keys(PROMETHEUS_FAMILY_LIMITS) as PrometheusMetricName[];
   const rpcDurationBuckets = [
     0.005, 0.01, 0.0125, 0.015, 0.02, 0.025, 0.03, 0.04, 0.05, 0.06, 0.08, 0.1, 0.125, 0.15, 0.2,
     0.25, 0.3, 0.4, 0.5, 0.6, 0.8, 1, 1.25, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10, 12.5, 15, 20, 25, 30,
@@ -373,15 +353,10 @@ function populateCapacity(store: PrometheusMetricStore) {
   let series = 0;
   let scalarSeries = 0;
   let histogramSeries = 0;
-  // Populate every reserve before using shared capacity, up to the loaded budget.
   for (let pass = 0; series < capacity; pass++) {
     for (const [familyIndex, name] of families.entries()) {
-      const reserve = PROMETHEUS_FAMILY_RESERVES[name];
-      const label = pass < maxReserve ? pass : reserve + pass - maxReserve;
-      if (
-        (pass < maxReserve && pass >= reserve) ||
-        label >= Math.max(MAX_PROMETHEUS_FAMILY_SERIES, reserve)
-      ) {
+      const label = pass;
+      if (label >= PROMETHEUS_FAMILY_LIMITS[name]) {
         continue;
       }
       if (series === capacity) {
@@ -439,7 +414,6 @@ async function measureHttp(
   update: () => void,
 ) {
   let served = 0;
-  // Mirror the authorized GET response path; service tests cover routing and authorization.
   const server = createServer((_req, res) => {
     update();
     const body: Scrape = store.render();
@@ -458,13 +432,11 @@ async function measureHttp(
         }
       });
     } else {
-      // The baseline string response has no completion closure retaining its body.
       res.end(body);
     }
   });
   server.listen(port, "127.0.0.1");
   await once(server, "listening");
-  // A child process keeps client CPU and heap allocation out of server measurements.
   const client = spawn(
     process.execPath,
     [
@@ -519,7 +491,9 @@ async function measureHttp(
     const reply = receive();
     client.send(count);
     const result = await reply;
-    assert(!result.error, result.error);
+    if (result.error) {
+      throw new Error(result.error);
+    }
     assert.equal(result.durations.length, count);
     if (expectedBytes) {
       assert.equal(result.totalBytes, count * expectedBytes);
@@ -533,17 +507,8 @@ async function measureHttp(
       ["prometheus.http", renderSamples, false],
       ["prometheus.http-allocation", allocationRenders, true],
     ] as const) {
-      let reply: Reply | undefined;
       const previousServed = served;
-      await measure(
-        name,
-        count,
-        async () => {
-          reply = await request(count);
-        },
-        profiled,
-      );
-      assert(reply);
+      const reply = await measure(name, count, () => request(count), profiled);
       assert.equal(served - previousServed, count);
       results[`${name}.client`] = {
         receivedBytes: reply.totalBytes,
@@ -561,6 +526,25 @@ async function measureHttp(
       });
     }
   }
+}
+
+if (values["record-only"]) {
+  const shapePath = values.shape ?? new URL("../benchmarks/render-shape.json", import.meta.url);
+  const shape = parseShape(JSON.parse(await readFile(shapePath, "utf8")));
+  const store = createPrometheusMetricStore();
+  const fixture = populateShape(store, shape);
+  await measureRecords({
+    output: values.output,
+    iterations,
+    renderSamples,
+    store,
+    fixture,
+    update: shapeUpdater(store, shape, 1),
+    updateAll: shapeUpdater(store, shape, fixture.histogramSeries + fixture.scalarSeries),
+    scrapeInfo,
+    releaseScrape,
+  });
+  process.exit(0);
 }
 
 try {
@@ -615,12 +599,10 @@ try {
     ? parseShape(JSON.parse(await readFile(values.shape, "utf8")))
     : undefined;
   const retainedStore = createPrometheusMetricStore();
-  // Keep synthetic event input outside the measured store-retention delta.
   const update = shapeUpdater(retainedStore, shape);
   const emptyMemory = await retainedMemory();
   const fixture = shape ? populateShape(retainedStore, shape) : populateCapacity(retainedStore);
   const populatedMemory = await retainedMemory();
-  // Full-byte verification and file writes are deliberately outside measured phases.
   const fullScrape = scrapeInfo(retainedStore.render());
   assert(
     !retainedStore.render().includes("openclaw_prometheus_series_dropped_total"),

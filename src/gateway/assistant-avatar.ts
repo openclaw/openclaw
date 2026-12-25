@@ -1,4 +1,5 @@
 import {
+  localAgentAvatarDataUrl,
   prepareLocalAgentAvatarFile,
   type PreparedLocalAgentAvatarFile,
 } from "../agents/identity-avatar-file.js";
@@ -15,7 +16,6 @@ import {
   looksLikeAvatarPath,
 } from "../shared/avatar-policy.js";
 import {
-  gatewayAvatarFileDataUrl,
   prepareGatewayAvatarDataUrl,
   prepareGatewayAvatarFile,
   type GatewayAvatarImageSource,
@@ -76,7 +76,6 @@ function resolveSameOriginAvatarUrl(
   return matchControlUiResourceUrl("agentAvatar", source, basePath) ? source : undefined;
 }
 
-/** Prepare a selected source; the file owner retains descriptor custody in its worker. */
 export async function prepareGatewayAssistantAvatar(params: {
   cfg: OpenClawConfig;
   identity: GatewayAssistantIdentity;
@@ -119,11 +118,9 @@ export async function prepareGatewayAssistantAvatar(params: {
   };
 }
 
-/** Resolve one selected identity avatar and its matching public metadata. */
 export async function resolveGatewayAssistantAvatar(params: {
   cfg: OpenClawConfig;
   identity: GatewayAssistantIdentity;
-  /** Browser clients use authenticated images; native/CLI RPC retains inline avatars. */
   httpBasePath?: string;
 }): Promise<{ avatar: string; resolution: AgentAvatarResolution | null }> {
   const { cfg, identity } = params;
@@ -155,7 +152,7 @@ export async function resolveGatewayAssistantAvatar(params: {
     return { avatar: source, resolution: prepared.resolution };
   }
 
-  const dataUrl = gatewayAvatarFileDataUrl(prepared.file);
+  const dataUrl = localAgentAvatarDataUrl(prepared.file);
   if (!dataUrl) {
     return {
       avatar: identity.emoji ?? DEFAULT_ASSISTANT_IDENTITY.avatar,

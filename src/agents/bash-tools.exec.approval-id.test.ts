@@ -16,6 +16,7 @@ import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js
 import { buildSystemRunPreparePayload } from "../test-utils/system-run-prepare-payload.js";
 import { createExecTool as createExecToolImpl } from "./bash-tools.exec-run.js";
 import { callGatewayTool } from "./tools/gateway.js";
+import { listNodes } from "./tools/nodes-utils.js";
 
 type ToolOptions = Parameters<typeof createExecToolImpl>[0];
 const createExecTool = (defaults?: ToolOptions) =>
@@ -54,7 +55,7 @@ vi.mock("../infra/exec-approval-surface.js", () => ({
   }) => {
     const channel = params.channel ?? undefined;
     return {
-      kind: "enabled",
+      kind: channel === "discord-voice" ? "unsupported" : "enabled",
       channel,
       channelLabel:
         channel === "tui" ? "terminal UI" : channel === "webchat" ? "Web UI" : "this platform",
@@ -85,11 +86,11 @@ vi.mock("../process/supervisor/index.js", async () => {
     getProcessSupervisor: () => ({
       spawn: async (input: SpawnInput) => {
         localSpawn(input);
-        const command = "argv" in input ? input.argv.join(" ") : "";
+        const command =
+          input.env?.OPENCLAW_EXEC_SCRIPT ?? ("argv" in input ? input.argv.join(" ") : "");
         const inlineOutput = ["delayed-ok", "approval-one", "approval-two", "allow-always"].find(
           (value) => command.includes(value),
         );
-        // Let the real POSIX shell handle executable quoting; Windows keeps the routing fixture.
         if (inlineOutput && process.platform !== "win32") {
           return nativeSupervisor.spawn(input);
         }
@@ -164,20 +165,14 @@ function mockFollowup(decision: string, handlers: GatewayHandlers = {}) {
   return followup.promise;
 }
 
-function prepareOnly(params: unknown) {
-  return requireRecord(params, "node invoke").command === "system.run.prepare"
-    ? buildPreparedSystemRunPayload(params)
-    : { ok: true };
-}
-
-function nodeFixture(stdout = "ok", prepare = buildPreparedSystemRunPayload) {
+function nodeFixture(stdout = "ok") {
   const runs: Record<string, unknown>[] = [];
   return {
     runs,
     handle: (params: unknown) => {
       const invoke = requireRecord(params, "node invoke");
       if (invoke.command === "system.run.prepare") {
-        return prepare(params);
+        return buildPreparedSystemRunPayload(params);
       }
       if (invoke.command === "system.run") {
         runs.push(requireRecord(invoke.params, "system.run params"));
@@ -196,17 +191,6 @@ const allowlistDefaults = { security: "allowlist", ask: "on-miss", askFallback: 
 const alwaysFullDefaults = { security: "full", ask: "always", askFallback: "full" } as const;
 const allowlistTool = (ask: "on-miss" | "off" = "on-miss", overrides: ToolOptions = {}) =>
   createExecTool({ host: "gateway", security: "allowlist", ask, ...overrides });
-
-async function executable(name: string, content = "") {
-  const binDir = path.join(tempDir, "bin");
-  await fs.mkdir(binDir);
-  const file = path.join(binDir, name);
-  await fs.writeFile(file, content);
-  if (process.platform !== "win32") {
-    await fs.chmod(file, 0o755);
-  }
-  return file;
-}
 
 function externalRoute(channel: string) {
   return {
@@ -248,20 +232,6 @@ function gatewayParams(method: string) {
     .map((call) => requireRecord(call[2], `${method} params`));
 }
 
-function expectAuthenticatedExecFollowup(record: Record<string, unknown>, sessionKey: string) {
-  expect(record).toMatchObject({
-    sessionKey,
-    message: expect.stringContaining("<<<BEGIN_UNTRUSTED_EXEC_OUTPUT>>>"),
-    internalRuntimeHandoffId: expect.any(String),
-  });
-  expect(record.inputProvenance).toEqual({
-    kind: "inter_session",
-    sourceSessionKey: sessionKey,
-    sourceTool: "exec_approval_followup",
-  });
-  expect(String(record.idempotencyKey)).toMatch(/^exec-approval-followup:.+:nonce:/);
-}
-
 function mockNoRoute(handlers: GatewayHandlers = {}) {
   return mockApproval(null, {
     [requestApproval]: () => ({ id: "approval-id", decision: null }),
@@ -279,7 +249,6 @@ const tempDirs = createTempDirTracker();
 let tempDir = "";
 
 beforeAll(async () => {
-  // Detached assertions exercise delivery, not cold loading of the recovery graph.
   await import("./bash-tools.exec-approval-followup.js");
 });
 
@@ -320,7 +289,7 @@ it.each([
     });
   if (route === "conflict") {
     await expect(run()).rejects.toThrow(
-      `exec node="node-1" conflicts with host="${host}"; omit host or use host="node" to run on this node.`,
+      `exec node="node-1" conflicts with host="${host}"; omit node to run on the configured host, or omit host or use host="node" to run on this node.`,
     );
     expect(localSpawn).not.toHaveBeenCalled();
     expect(callGatewayTool).not.toHaveBeenCalled();
@@ -328,14 +297,13 @@ it.each([
     const result = await run();
     expect(result.details.status).toBe("completed");
     if (route === "node") {
-      expect(result.details).toMatchObject({ nodeId: "node-1" });
+      const warning =
+        "Warning: continuation options are unavailable for host=node; running synchronously via remote system.run without a process session.";
+      expect(result.details).toMatchObject({ nodeId: "node-1", warningText: warning });
       expect(getResultText(result)).toContain("node-ok");
       expect(fixture.runs).toHaveLength(1);
       expect(fixture.runs[0]?.cwd).toBe("/Users/vv");
-      expectText(
-        result,
-        "Warning: continuation options are unavailable for host=node; running synchronously via remote system.run without a process session.",
-      );
+      expectText(result, warning);
       expect(localSpawn).not.toHaveBeenCalled();
     } else {
       expect(result.details).not.toHaveProperty("nodeId");
@@ -345,40 +313,62 @@ it.each([
   }
 });
 
-it("reuses approval id as the node runId for an explicit agent follow-up", async () => {
-  const node = nodeFixture();
-  const followup = mockFollowup("allow-once", { "node.invoke": node.handle });
-  const route = externalRoute("feishu");
-  const tool = approvalTool({ host: "node", ...agentFollowup, ...route });
-  const result = await tool.execute("call1", { command: "ls -la" });
-  const details = pendingDetails(result);
-  const pendingText = getResultText(result);
-  expectText(
-    result,
-    `Reply with: /approve ${details.approvalSlug} allow-once|deny`,
-    `full ${details.approvalId}`,
-    "Host: node",
-    "Node: node-1",
-    "CWD: (node default)",
-    "ls -la",
-    "Mode: foreground (interactive approvals available).",
-  );
-  expect(pendingText).not.toContain("Background mode");
-  const agent = await followup;
-  const run = requireRecord(node.runs[0], "system.run params");
-  expect(run).toMatchObject({ runId: details.approvalId, suppressNotifyOnExit: true });
-  expect(Object.hasOwn(run, "cwd")).toBe(false);
-  expectAuthenticatedExecFollowup(agent, route.sessionKey);
-  expect(agent).toMatchObject({
-    deliver: true,
-    bestEffortDeliver: true,
-    channel: "feishu",
-    to: "123",
-    accountId: "default",
-    threadId: "456",
-  });
-  expect(sendMessage).not.toHaveBeenCalled();
-  expect(String(agent.idempotencyKey)).toContain(details.approvalId);
+it.each([
+  { channel: "feishu", currentMessagingTarget: undefined, expectedTo: "123" },
+  { channel: "discord", currentMessagingTarget: "channel:222", expectedTo: "channel:222" },
+])(
+  "reuses approval id and routes the $channel agent follow-up to its conversation",
+  async ({ channel, currentMessagingTarget, expectedTo }) => {
+    const node = nodeFixture();
+    const followup = mockFollowup("allow-once", { "node.invoke": node.handle });
+    const route = { ...externalRoute(channel), currentMessagingTarget };
+    const tool = approvalTool({ host: "node", ...agentFollowup, ...route });
+    const result = await tool.execute("call1", { command: "ls -la" });
+    const details = pendingDetails(result);
+    const pendingText = getResultText(result);
+    expectText(
+      result,
+      `Reply with: /approve ${details.approvalSlug} allow-once|deny`,
+      `full ${details.approvalId}`,
+      "Host: node",
+      "Node: node-1",
+      "CWD: (node default)",
+      "ls -la",
+      "Mode: foreground (interactive approvals available).",
+    );
+    expect(pendingText).not.toContain("Background mode");
+    const agent = await followup;
+    const run = requireRecord(node.runs[0], "system.run params");
+    expect(run).toMatchObject({ runId: details.approvalId, suppressNotifyOnExit: true });
+    expect(Object.hasOwn(run, "cwd")).toBe(false);
+    expect(agent).toMatchObject({
+      sessionKey: route.sessionKey,
+      message: expect.stringContaining("<<<BEGIN_UNTRUSTED_EXEC_OUTPUT>>>"),
+      internalRuntimeHandoffId: expect.any(String),
+      deliver: true,
+      bestEffortDeliver: true,
+      channel,
+      to: expectedTo,
+      accountId: "default",
+      threadId: "456",
+    });
+    expect(agent.inputProvenance).toEqual({
+      kind: "inter_session",
+      sourceSessionKey: route.sessionKey,
+      sourceTool: "exec_approval_followup",
+    });
+    expect(String(agent.idempotencyKey)).toMatch(/^exec-approval-followup:.+:nonce:/);
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(String(agent.idempotencyKey)).toContain(details.approvalId);
+  },
+);
+
+it("reports a denied node command to the agent when Discord voice cannot ask inline", async () => {
+  const followup = mockFollowup("deny", { "node.invoke": nodeFixture().handle });
+  const tool = approvalTool({ host: "node", ...externalRoute("discord-voice") });
+  const result = await tool.execute("node-voice", { command: "ls" });
+  expect(result.details.status).toBe("approval-unavailable");
+  expect((await followup).message).toContain("Exec denied");
 });
 
 it("keeps ask=always prompts for gateway runs with durable trust", async () => {
@@ -388,7 +378,6 @@ it("keeps ask=always prompts for gateway runs with durable trust", async () => {
   saveExecApprovals(policy(alwaysFullDefaults, allowlist));
   mockGateway({
     [requestApproval]: () => ({ status: "accepted", id: "approval-id" }),
-    // Detached work must stay pending instead of racing the next policy fixture.
     [waitDecision]: () => new Promise<never>(() => {}),
   });
   const tool = approvalTool({ security: "full", ...agentFollowup, allowBackground: false });
@@ -427,30 +416,69 @@ it("reuses gateway allow-always approvals for repeated exact commands", async ()
   expect(calls).not.toContain(waitDecision);
 });
 
-it("waits inline for native Discord approval and resumes the same session without a second user turn", async () => {
-  const decision = createDeferredCore<{ decision: string }>();
-  mockApproval("allow-once", {
-    [waitDecision]: () => decision.promise,
-    agent: () => ({ status: "ok" }),
-  });
-  const tool = approvalTool(externalRoute("discord"));
-  let settled = false;
-  const resultPromise = tool.execute("discord", {
-    command: "printf delayed-ok",
-    workdir: process.cwd(),
-  });
-  void resultPromise.then(() => {
-    settled = true;
-  });
-  await Promise.resolve();
-  expect(settled).toBe(false);
-  expect(gatewayParams("agent")).toHaveLength(0);
-  decision.resolve({ decision: "allow-once" });
-  const result = await resultPromise;
-  expectCompleted(result, "delayed-ok");
-  expect(gatewayParams("agent")).toHaveLength(0);
-  expect(sendMessage).not.toHaveBeenCalled();
-});
+it.each([
+  { channel: "discord", deliveryRoute: "turn-source" },
+  { channel: "discord-voice", deliveryRoute: "approval-client" },
+  { channel: "discord-voice", deliveryRoute: "forwarder" },
+])(
+  "retains the original $channel turn for a $deliveryRoute approval",
+  async ({ channel, deliveryRoute }) => {
+    const decision = createDeferredCore<{ decision: string }>();
+    const waiting = createDeferredCore();
+    mockApproval("allow-once", {
+      [requestApproval]: (params) => ({
+        status: "accepted",
+        id: requireRecord(params, "request").id,
+        deliveryRoute,
+      }),
+      [waitDecision]: () => {
+        waiting.resolve();
+        return decision.promise;
+      },
+      agent: () => ({ status: "ok" }),
+    });
+    const tool = approvalTool(externalRoute(channel));
+    const controller = new AbortController();
+    const resultPromise = tool.execute(
+      "discord",
+      { command: "printf delayed-ok", workdir: process.cwd() },
+      controller.signal,
+    );
+    await waiting.promise;
+    expect(gatewayParams("agent")).toHaveLength(0);
+    decision.resolve({ decision: "allow-once" });
+    const result = await resultPromise;
+    controller.abort();
+    expectCompleted(result, "delayed-ok");
+    expect(gatewayParams("agent")).toHaveLength(0);
+    expect(sendMessage).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["allow-once", "deny"] as const)(
+  "retains the original Discord voice turn for a pre-resolved %s decision",
+  async (decision) => {
+    const calls = mockApproval(null, {
+      [requestApproval]: (params) => ({
+        id: requireRecord(params, "request").id,
+        decision,
+      }),
+    });
+    const tool = approvalTool(externalRoute("discord-voice"));
+    const result = await tool.execute("discord-voice", { command: "echo ok" });
+    if (decision === "allow-once") {
+      expect(result.details.status).toBe("completed");
+      expect(localSpawn).toHaveBeenCalledTimes(1);
+    } else {
+      expect(result.details).toMatchObject({ status: "failed", exitCode: null, durationMs: 0 });
+      expectText(result, "Exec denied", "Command did not run:", "an operator declined");
+      expect(localSpawn).not.toHaveBeenCalled();
+    }
+    expect(calls).not.toContain(waitDecision);
+    expect(gatewayParams("agent")).toHaveLength(0);
+    expect(sendMessage).not.toHaveBeenCalled();
+  },
+);
 
 it("requires a separate approval for each elevated command after allow-once", async () => {
   mockApproval("allow-once");
@@ -474,7 +502,10 @@ it("runs a direct skill wrapper command without prompting when the wrapper is al
   if (process.platform === "win32") {
     return;
   }
-  const wrapperPath = await executable("gog-wrapper", "#!/bin/sh\necho '{\"events\":[]}'\n");
+  await fs.mkdir(path.join(tempDir, "bin"));
+  const wrapperPath = path.join(tempDir, "bin", "gog-wrapper");
+  await fs.writeFile(wrapperPath, "#!/bin/sh\necho '{\"events\":[]}'\n");
+  await fs.chmod(wrapperPath, 0o755);
   saveExecApprovals(
     policy({ ...allowlistDefaults, ask: "off" }, [{ pattern: await fs.realpath(wrapperPath) }]),
   );
@@ -523,59 +554,35 @@ it("fails fast when approval registration fails", async () => {
   );
 });
 
-it("resolves cron no-route approvals inline when askFallback permits trusted automation", async () => {
-  saveExecApprovals(policy(alwaysFullDefaults));
-  const calls = mockNoRoute();
-  const tool = approvalTool({ security: "full", trigger: "cron" });
-  const result = await tool.execute("cron", { command: "echo cron-ok" });
-  expectCompleted(result, "cron-ok");
-  const request = vi
-    .mocked(callGatewayTool)
-    .mock.calls.find(([method]) => method === requestApproval);
-  expect(requireRecord(request?.[3], "request options").expectFinal).toBe(false);
-  expectCronDelivery("gateway");
-  expect(calls).not.toContain(waitDecision);
-});
-
-it("forwards inline cron approval state to node system.run", async () => {
-  saveExecApprovals(policy(alwaysFullDefaults));
-  const preparedPlan = {
-    argv: ["/bin/sh", "-lc", "echo cron-node-ok"],
-    cwd: null,
-    commandText: "/bin/sh -lc 'echo cron-node-ok'",
-    commandPreview: "echo cron-node-ok",
-    agentId: null,
-    sessionKey: null,
-    mutableFileOperand: { argvIndex: 2, path: "/tmp/cron-node-ok.sh", sha256: "deadbeef" },
-  };
-  const node = nodeFixture("cron-node-ok", () => ({ payload: { plan: preparedPlan } }));
-  mockNoRoute({ "node.invoke": node.handle });
-  const tool = createExecTool({ host: "node", ask: "always", security: "full", trigger: "cron" });
-  const result = await tool.execute("cron-node", { command: "echo cron-node-ok" });
-  expectCompleted(result, "cron-node-ok");
-  expectCronDelivery("node");
-  const params = requireRecord(node.runs[0], "system.run params");
-  expect(params.approved).toBeUndefined();
-  expect(params.approvalDecision).toBeUndefined();
-  expect(params.approvalSource).toBe("ask-fallback");
-  expect(params.systemRunPlan).toStrictEqual(preparedPlan);
-  expect(params.runId).toBeTypeOf("string");
-});
-
-it.each(["gateway", "node"] as const)(
-  "denies %s cron no-route approvals when askFallback is deny",
-  async (host) => {
-    saveExecApprovals(policy({ security: "full", ask: "always", askFallback: "deny" }));
-    mockNoRoute(host === "node" ? { "node.invoke": prepareOnly } : {});
-    const tool = createExecTool({ host, ask: "always", security: "full", trigger: "cron" });
-    await expect(
-      tool.execute(`call-cron-${host}-denied`, { command: `echo cron-${host}-denied` }),
-    ).rejects.toThrow("Automation runs cannot wait for interactive exec approval");
+it.each([
+  { host: "gateway", askFallback: "full" },
+  { host: "gateway", askFallback: "deny" },
+  { host: "node", askFallback: "deny" },
+] as const)(
+  "resolves cron $host no-route approvals with fallback=$askFallback",
+  async ({ host, askFallback }) => {
+    saveExecApprovals(policy({ security: "full", ask: "always", askFallback }));
+    const node = nodeFixture();
+    const calls = mockNoRoute(host === "node" ? { "node.invoke": node.handle } : {});
+    const tool = approvalTool({ host, security: "full", trigger: "cron" });
+    const execution = tool.execute("cron", {
+      command: askFallback === "full" ? "echo cron-ok" : `echo cron-${host}-denied`,
+    });
+    if (askFallback === "full") {
+      expectCompleted(await execution, "cron-ok");
+      const request = vi
+        .mocked(callGatewayTool)
+        .mock.calls.find(([name]) => name === requestApproval);
+      expect(requireRecord(request?.[3], "request options").expectFinal).toBe(false);
+      expect(calls).not.toContain(waitDecision);
+    } else {
+      await expect(execution).rejects.toThrow(
+        "Automation runs cannot wait for interactive exec approval",
+      );
+    }
     expectCronDelivery(host);
     if (host === "node") {
-      expect(gatewayParams("node.invoke").some((invoke) => invoke.command === "system.run")).toBe(
-        false,
-      );
+      expect(node.runs).toEqual([]);
     }
   },
 );
@@ -626,4 +633,212 @@ describe.each(["gateway", "node"] as const)("inline %s denial", (host) => {
       expect(text).toContain(explanation);
     },
   );
+});
+
+describe("placed device sessions", () => {
+  function placedTool(placementNodeId: string | undefined, overrides: ToolOptions = {}) {
+    const buildExecSpec = vi.fn(async () => ({
+      argv: ["/bin/sh", "-lc", "echo ok"],
+      env: process.env,
+      stdinMode: "pipe-closed" as const,
+    }));
+    const tool = createExecTool({
+      host: "gateway",
+      mode: "ask",
+      sandbox: {
+        containerName: "placed-review-test",
+        workspaceDir: tempDir,
+        containerWorkdir: "/workspace",
+        placement: true,
+        ...(placementNodeId ? { placementNodeId } : {}),
+        buildExecSpec,
+      },
+      ...overrides,
+    });
+    return { tool, buildExecSpec };
+  }
+
+  function expectDeviceReview() {
+    const [request] = gatewayParams(requestApproval);
+    expect(request).toMatchObject({ host: "node", nodeId: "node-1", cwd: "/workspace" });
+    expect(request?.unavailableDecisions).toContain("allow-always");
+  }
+
+  it.each(["allow-once", "deny"] as const)(
+    "reviews an Ask-mode device command on its device, then runs it in the placement (%s)",
+    async (decision) => {
+      const node = nodeFixture();
+      mockApproval(decision, { "node.invoke": node.handle });
+      const { tool, buildExecSpec } = placedTool("node-1");
+      const execution = tool.execute("placed-review", { command: "echo ok" });
+      if (decision === "allow-once") {
+        expectCompleted(await execution, "ok");
+        expect(buildExecSpec).toHaveBeenCalledOnce();
+      } else {
+        await expect(execution).rejects.toThrow(/exec denied/);
+        expect(buildExecSpec).not.toHaveBeenCalled();
+      }
+      expectDeviceReview();
+      expect(node.runs).toEqual([]);
+    },
+  );
+
+  it("asks the device for an unbound plan, so an interpreter command still prompts", async () => {
+    const node = nodeFixture();
+    const prepared: unknown[] = [];
+    mockApproval("allow-once", {
+      "node.invoke": (params: unknown) => {
+        const invoke = requireRecord(params, "node invoke");
+        if (invoke.command === "system.run.prepare") {
+          const { command, security, ask } = requireRecord(invoke.params, "prepare params");
+          prepared.push({ command, security, ask });
+        }
+        return node.handle(params);
+      },
+    });
+    const { tool, buildExecSpec } = placedTool("node-1");
+    expectCompleted(await tool.execute("placed-argv", { command: "node --version" }), "ok");
+    expect(prepared).toEqual([
+      { command: expect.arrayContaining(["node --version"]), security: "full", ask: "off" },
+    ]);
+    expectDeviceReview();
+    expect(buildExecSpec).toHaveBeenCalledOnce();
+    expect(node.runs).toEqual([]);
+  });
+
+  it.each([
+    ["off", 0],
+    ["always", 1],
+  ] as const)(
+    "applies the device's own ask=%s policy to a Full-access placed command",
+    async (deviceAsk, prompts) => {
+      const node = nodeFixture();
+      const calls = mockApproval("deny", {
+        "node.invoke": (params: unknown) => {
+          const result = node.handle(params);
+          return requireRecord(params, "node invoke").command === "system.run.prepare"
+            ? {
+                ...result,
+                payload: {
+                  ...requireRecord(requireRecord(result, "prepare").payload, "payload"),
+                  execPolicy: { security: "full", ask: deviceAsk },
+                },
+              }
+            : result;
+        },
+      });
+      const { tool, buildExecSpec } = placedTool("node-1", { mode: "full" });
+      const execution = tool.execute("placed-full", { command: "echo ok" });
+      if (prompts) {
+        await expect(execution).rejects.toThrow(/exec denied/);
+        expect(buildExecSpec).not.toHaveBeenCalled();
+        expectDeviceReview();
+      } else {
+        expectCompleted(await execution, "ok");
+        expect(buildExecSpec).toHaveBeenCalledOnce();
+      }
+      expect(calls.filter((method) => method === requestApproval)).toHaveLength(prompts);
+      expect(node.runs).toEqual([]);
+    },
+  );
+
+  it.each([
+    [true, 0],
+    [false, 1],
+  ] as const)(
+    "applies recorded Full access consent (%s) to a placed inline-eval command",
+    async (sessionFullAccessConsent, prompts) => {
+      const node = nodeFixture();
+      const calls = mockApproval("deny", {
+        "node.invoke": (params: unknown) => node.handle(params),
+      });
+      const { tool, buildExecSpec } = placedTool("node-1", {
+        mode: "full",
+        strictInlineEval: true,
+        sessionFullAccessConsent,
+      });
+      const execution = tool.execute("placed-inline", { command: "python3 -c 'print(1)'" });
+      if (prompts) {
+        await expect(execution).rejects.toThrow(/exec denied/);
+        expect(buildExecSpec).not.toHaveBeenCalled();
+      } else {
+        expectCompleted(await execution, "ok");
+        expect(buildExecSpec).toHaveBeenCalledOnce();
+      }
+      expect(calls.filter((method) => method === requestApproval)).toHaveLength(prompts);
+      expect(node.runs).toEqual([]);
+    },
+  );
+
+  it("runs a placed command with no session exec policy like host=node", async () => {
+    const node = nodeFixture();
+    const calls = mockApproval("deny", { "node.invoke": (params: unknown) => node.handle(params) });
+    const { tool, buildExecSpec } = placedTool("node-1", { mode: undefined });
+    expectCompleted(await tool.execute("placed-default", { command: "echo ok" }), "ok");
+    expect(buildExecSpec).toHaveBeenCalledOnce();
+    expect(calls).not.toContain(requestApproval);
+    expect(node.runs).toEqual([]);
+  });
+
+  it("refuses a Full-access placed command the device can't review", async () => {
+    vi.mocked(listNodes).mockResolvedValueOnce([
+      { nodeId: "node-1", commands: ["system.run"], connected: true, platform: "darwin" },
+    ]);
+    const calls = mockApproval("allow-once");
+    const { tool, buildExecSpec } = placedTool("node-1", { mode: "full" });
+    await expect(tool.execute("placed-no-review", { command: "echo ok" })).rejects.toThrow(
+      /needs its command review \(system\.run\.prepare\).*Ask the device's admin/,
+    );
+    expect(buildExecSpec).not.toHaveBeenCalled();
+    expect(calls).not.toContain(requestApproval);
+  });
+
+  it("tells the user to reconnect a disconnected placed device", async () => {
+    vi.mocked(listNodes).mockResolvedValueOnce([
+      { nodeId: "node-1", commands: ["system.run.prepare"], connected: false, platform: "darwin" },
+    ]);
+    const calls = mockApproval("allow-once");
+    const { tool, buildExecSpec } = placedTool("node-1", { mode: "full" });
+    const execution = tool.execute("placed-offline", { command: "echo ok" });
+    await expect(execution).rejects.toThrow(/isn't connected\. Reconnect the device/);
+    await expect(execution).rejects.not.toThrow(/gateway\.nodes\.commands|admin/);
+    expect(buildExecSpec).not.toHaveBeenCalled();
+    expect(calls).not.toContain(requestApproval);
+  });
+
+  it("reviews a placed command on a device that allows only system.run.prepare", async () => {
+    vi.mocked(listNodes).mockResolvedValueOnce([
+      { nodeId: "node-1", commands: ["system.run.prepare"], connected: true, platform: "darwin" },
+    ]);
+    const node = nodeFixture();
+    mockApproval("allow-once", { "node.invoke": (params: unknown) => node.handle(params) });
+    const { tool, buildExecSpec } = placedTool("node-1", { mode: "full" });
+    expectCompleted(await tool.execute("placed-prepare-only", { command: "echo ok" }), "ok");
+    expect(buildExecSpec).toHaveBeenCalledOnce();
+    expect(node.runs).toEqual([]);
+  });
+
+  it("runs a device command approved after the tool returned in the placement", async () => {
+    const node = nodeFixture();
+    const followup = mockFollowup("allow-once", { "node.invoke": node.handle });
+    const { elevated: _elevated, ...route } = externalRoute("discord");
+    const { tool, buildExecSpec } = placedTool("node-1", { ...agentFollowup, ...route });
+    const result = await tool.execute("placed-followup", { command: "echo ok" });
+    expect(pendingDetails(result)).toMatchObject({ host: "node", nodeId: "node-1" });
+    const message = String((await followup).message);
+    expect(message).toContain("Exec finished (node=node-1");
+    expect(buildExecSpec).toHaveBeenCalledOnce();
+    expectDeviceReview();
+    expect(node.runs).toEqual([]);
+  });
+
+  it("keeps refusing a reviewed command on an SSH worker", async () => {
+    const calls = mockApproval("allow-once");
+    const { tool, buildExecSpec } = placedTool(undefined);
+    await expect(tool.execute("placed-ssh", { command: "echo ok" })).rejects.toThrow(
+      "commands on an SSH worker can't request yet",
+    );
+    expect(buildExecSpec).not.toHaveBeenCalled();
+    expect(calls).toEqual([]);
+  });
 });

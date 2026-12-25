@@ -1,12 +1,9 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import path from "node:path";
-import { afterEach, expect, it } from "vitest";
-import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import {
-  clearRuntimeConfigSnapshot,
-  setRuntimeConfigSnapshot,
-} from "../../config/runtime-snapshot.js";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { expect, it } from "vitest";
+import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
   appendSessionTranscriptReport,
   appendTranscriptMessage,
@@ -14,12 +11,12 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import { readTranscriptDisplayDelta } from "../../config/sessions/session-accessor.sqlite-history-events.test-support.js";
 import { replaceTranscriptEvents } from "../../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
-import {
-  closeOpenClawAgentDatabasesAsync,
-  closeOpenClawAgentDatabasesForTest,
-} from "../../state/openclaw-agent-db.js";
+import { recordGatewaySessionRunFailure } from "../../sessions/session-run-error.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { chatHistoryActivityBytes } from "../chat-history-budget.js";
 import { buildGatewaySessionSnapshot } from "../session-event-payload.js";
+import { projectSessionMessagePayload } from "../session-transcript-message.js";
+import { readSessionMessagesAsync } from "../session-transcript-readers.js";
 import { readChatHistoryDelta } from "./chat-history-delta.js";
 import { readChatHistoryPage } from "./chat-history-pages.js";
 import { appendInjectedAssistantMessageToTranscript } from "./chat-transcript-inject.js";
@@ -91,21 +88,19 @@ const processDetails = (
   exitCode,
   exitReason,
 });
-const unknownRead = { toolCallId: "read-1", phase: "end", summary: "Outcome unknown" };
+const unknownRead = { toolCallId: "read-1", phase: "end", unpairedCall: true };
 function expectUnknownRead(entries: Awaited<ReturnType<typeof readTail>>["activity"]) {
   expect(entries).toMatchObject([activity("stored-call", unknownRead)]);
   expect(entries?.[0]?.items[0]).not.toHaveProperty("status");
 }
 
-const tempDirs = createTempDirTracker();
-afterEach(async () => {
-  for (const directory of tempDirs.dirs) {
-    await closeOpenClawAgentDatabasesAsync(directory);
-    closeOpenClawAgentDatabasesForTest(directory);
-  }
-  clearRuntimeConfigSnapshot();
-  tempDirs.cleanup();
-});
+let storePath: string;
+it.aroundEach((runTest) =>
+  withOpenClawTestState({ layout: "state-only", label: "chat-history-delta" }, async (state) => {
+    storePath = path.join(state.sessionsDir(), "sessions.json");
+    await runTest();
+  }),
+);
 const maxBytes = 1_000_000;
 const sessionKey = "agent:main:delta-budget";
 const sessionId = "delta-budget-session";
@@ -120,10 +115,7 @@ async function createTranscript() {
     agentId: "main",
     sessionKey,
     sessionId,
-    storePath: path.join(
-      tempDirs.make("openclaw-delta-budget-"),
-      "agents/main/sessions/sessions.json",
-    ),
+    storePath,
   };
   await replaceSessionEntry(scope, { sessionId, updatedAt: 42 });
   await replaceTranscriptEvents(scope, [{ type: "session", version: 3, id: sessionId }]);
@@ -132,8 +124,6 @@ async function createTranscript() {
   return { scope, cursor: head.cursor };
 }
 
-// Fixed block count keeps serialization overhead stable while every text block
-// fits the 8k preview cap. This suite exercises the independent wire-byte budget.
 function budgetContent(content: string) {
   const chunkSize = Math.ceil(Math.max(0, content.length - 64) / 127);
   return [
@@ -145,7 +135,11 @@ function budgetContent(content: string) {
   ];
 }
 
-async function readContents(contents: string[], requestedMaxBytes?: number) {
+async function readContents(
+  contents: string[],
+  requestedMaxBytes?: number,
+  omitSessionSnapshot = false,
+) {
   const byteLimit = Math.min(requestedMaxBytes ?? maxBytes, maxBytes);
   const { scope, cursor } = await createTranscript();
   for (const [index, content] of contents.entries()) {
@@ -179,6 +173,7 @@ async function readContents(contents: string[], requestedMaxBytes?: number) {
     agentId: "main",
     cursor,
     maxBytes: requestedMaxBytes,
+    omitSessionSnapshot,
     scope,
     sessionKey,
     sessionSnapshot: {
@@ -240,7 +235,7 @@ it.each([false, true])("keeps placeholders until a real result arrives (%s)", as
     const running = { status: "running", sessionId: "job", aggregated: "working" };
     await appendMessage(scope, processResult("poll", running, false, "working"), "actual");
   }
-  const items = resolved ? [] : [{ status: "failed" }];
+  const items = resolved ? [] : [{ unpairedCall: true }];
   expect(await readDelta(scope, cursor)).toMatchObject({
     activity: [
       activity("call", ...items),
@@ -266,7 +261,7 @@ it.each([true, false])("preserves reused call IDs (explicit run ownership: %s)",
     await appendMessage(scope, { ...result, ...ownership }, `${runId}-result`);
   }
   const delta = await readDelta(scope, cursor);
-  const unknownOutcome = { phase: "end", summary: "Outcome unknown" };
+  const unknownOutcome = { phase: "end", unpairedCall: true };
   expect(delta).toMatchObject({
     activity: [
       activity("failed-run-call", scoped ? { status: "failed" } : unknownOutcome),
@@ -379,6 +374,24 @@ it.each([
     expect(serialized).not.toContain("PRIVATE_UPSTREAM");
   },
 );
+it.each(["short", "large"] as const)(
+  "accounts for compact %s message bytes without dropping content",
+  async (size) => {
+    const content = size === "large" ? '漢字 "\\\n'.repeat(4_000) : "short";
+    const result = await readContents([content, "tail"], undefined, true);
+    assert(result.kind === "delta");
+    const bytes = Buffer.byteLength(JSON.stringify(result.messages), "utf8");
+    expect(result.messagesBytes).toBe(bytes);
+    expect(result.messages).toHaveLength(2);
+    expect(result.messages[0]).not.toHaveProperty("session");
+    expect(JSON.stringify(result.messages)).toContain(
+      JSON.stringify(content.slice(0, 20)).slice(1, -1),
+    );
+    expect(await readContents([content, "tail"], bytes + result.activityBytes - 1, true)).toEqual({
+      kind: "reset",
+    });
+  },
+);
 const assistant = {
   role: "assistant",
   provider: "openai",
@@ -426,19 +439,180 @@ function readTail(scope: TranscriptScope, offset?: number, max = 20) {
   });
 }
 
-async function reconcile(
-  scope: TranscriptScope,
-  cursor: string,
-  expectedIds: readonly string[],
-  rawCursor = cursor,
-) {
-  const saved = readTranscriptDisplayDelta(scope, { cursor: rawCursor });
-  expect(await readResponse(scope, cursor)).toEqual({ kind: "reset" });
+it.each([
+  ["OpenClaw couldn't check your sign-in.", "MCP_AUTHORIZATION_UNAVAILABLE"],
+  ["Another sign-in is still in progress.", "refresh_contention"],
+  ["Check this setup, then retry.", undefined],
+] as const)("projects terminal recovery for %s", async (title, code) => {
+  const { scope, cursor } = await createTranscript();
+  const description = "Wait a moment, then try again.";
+  const content = code ? title + " " + description : title;
+  const cause = { provider: "openai" };
+  const presentation = code ? { title, description, recoveries: ["retry"] } : { title };
+  await appendMessage(scope, { role: "user", content: "Please help." }, "question");
+  for (const oldShape of ["pre-pr", "published"] as const) {
+    const report = {
+      customType: "run-failed-before-reply",
+      content,
+      display: true,
+      excludeFromContext: true,
+      details: {
+        runId: oldShape,
+        error: "PRIVATE_DIAGNOSTIC",
+        summaryAsTitle: true,
+        cause,
+        ...(oldShape === "published" ? { presentation: { title: content } } : {}),
+      },
+    };
+    await expect(
+      appendSessionTranscriptReport(scope, {
+        kind: "custom",
+        customTypes: [report.customType],
+        selectReport: () => report,
+      }),
+    ).resolves.toMatchObject({ ok: true });
+    const { payload } = projectSessionMessagePayload({
+      sessionKey,
+      message: { role: "custom", ...report },
+      historyDelta: true,
+    });
+    expect(payload?.message).toHaveProperty("openclawRunError", {
+      runId: oldShape,
+      summary: content,
+      summaryAsTitle: true,
+      cause,
+      presentation,
+    });
+  }
+  if (code) {
+    await recordGatewaySessionRunFailure({
+      target: scope,
+      runId: "current",
+      error: "PRIVATE_DIAGNOSTIC",
+      errorObservation: { provider: "openai", providerErrorCode: code, failoverReason: "auth" },
+    });
+  }
   const page = await readTail(scope);
-  expect(page.messages).toMatchObject(historyIds(...expectedIds));
-  expect(readTranscriptDisplayDelta(scope, { cursor: rawCursor })).toEqual(saved);
-  return page;
-}
+  const delta = await readDelta(scope, cursor);
+  const runIds = code ? ["pre-pr", "published", "current"] : ["pre-pr", "published"];
+  const expected = runIds.map((runId) => ({
+    openclawRunError: { runId, summary: content, summaryAsTitle: true, cause, presentation },
+  }));
+  expect(page.messages.slice(1)).toMatchObject(expected);
+  expect(delta.messages.slice(1).map((envelope) => envelope.message)).toMatchObject(expected);
+  expect(JSON.stringify(page.messages)).not.toContain("PRIVATE_DIAGNOSTIC");
+});
+
+it("preserves typed recovery without replacing the title of older rewritten receipts", async () => {
+  const { scope, cursor } = await createTranscript();
+  const title = "Please try this request again later.";
+  await appendMessage(scope, { role: "user", content: "Review the notes." }, "question");
+  const expected = [];
+  for (const [failoverReason, recoveries] of [
+    ["server_error", ["retry"]],
+    ["model_not_found", ["choose_model"]],
+    ["auth", ["open_models"]],
+    ["tls_certificate", []],
+  ] as const) {
+    for (const hasTitle of [false, true]) {
+      const runId = failoverReason + String(hasTitle);
+      const cause = { provider: "openai", failoverReason };
+      await expect(
+        appendSessionTranscriptReport(scope, {
+          kind: "custom",
+          customTypes: ["run-failed-before-reply"],
+          selectReport: () => ({
+            customType: "run-failed-before-reply",
+            content: title,
+            display: true,
+            excludeFromContext: true,
+            details: {
+              runId,
+              cause,
+              summaryAsTitle: true,
+              error: "PRIVATE_DIAGNOSTIC",
+              ...(hasTitle ? { presentation: { title } } : {}),
+            },
+          }),
+        }),
+      ).resolves.toMatchObject({ ok: true });
+      expected.push({
+        runId,
+        summary: title,
+        summaryAsTitle: true,
+        cause,
+        presentation: { title, recoveries },
+      });
+    }
+  }
+  const page = await readTail(scope);
+  const delta = await readDelta(scope, cursor);
+  expect(
+    page.messages.slice(1).map((message) => asOptionalRecord(message)?.openclawRunError),
+  ).toEqual(expected);
+  expect(
+    delta.messages.slice(1).map((entry) => asOptionalRecord(entry.message)?.openclawRunError),
+  ).toEqual(expected);
+  expect(JSON.stringify(page.messages)).not.toContain("PRIVATE_DIAGNOSTIC");
+  expect(JSON.stringify(delta.messages)).not.toContain("PRIVATE_DIAGNOSTIC");
+});
+
+it("projects saved-login guidance without a provider cause from old and new terminal receipts", async () => {
+  const { scope, cursor } = await createTranscript();
+  const title = "This saved login isn't available.";
+  const description =
+    "Choose another login under Models in the OpenClaw app or run `openclaw configure`.";
+  const summary = `${title} ${description}`;
+  await appendMessage(scope, { role: "user", content: "Check the example project." }, "question");
+  await expect(
+    appendSessionTranscriptReport(scope, {
+      kind: "custom",
+      customTypes: ["run-failed-before-reply"],
+      selectReport: () => ({
+        customType: "run-failed-before-reply",
+        content: summary,
+        display: true,
+        excludeFromContext: true,
+        details: { runId: "legacy", error: "PRIVATE_LOGIN_DIAGNOSTIC" },
+      }),
+    }),
+  ).resolves.toMatchObject({ ok: true });
+  await recordGatewaySessionRunFailure({
+    target: scope,
+    runId: "current",
+    error: "PRIVATE_LOGIN_DIAGNOSTIC",
+    notice: summary,
+  });
+  const expected = ["legacy", "current"].map((runId) => ({
+    runId,
+    summary,
+    presentation: { title, description },
+  }));
+  const raw = await readSessionMessagesAsync(scope, { mode: "full", reason: "recovery receipts" });
+  const receipts = raw.flatMap((message) => {
+    const receipt = asOptionalRecord(message);
+    return receipt?.customType === "run-failed-before-reply" ? [receipt] : [];
+  });
+  expect(receipts).toHaveLength(2);
+  expect(receipts[0]?.details).not.toHaveProperty("presentation");
+  expect(receipts[1]?.details).toHaveProperty("presentation", { title, description });
+  const live = receipts.map(
+    (message) =>
+      projectSessionMessagePayload({ sessionKey, message, historyDelta: true }).payload?.message,
+  );
+  const page = await readTail(scope);
+  const delta = await readDelta(scope, cursor);
+  for (const messages of [
+    live,
+    page.messages.slice(1),
+    delta.messages.slice(1).map((row) => row.message),
+  ]) {
+    expect(messages.map((message) => asOptionalRecord(message)?.openclawRunError)).toEqual(
+      expected,
+    );
+    expect(JSON.stringify(messages)).not.toContain("PRIVATE_LOGIN_DIAGNOSTIC");
+  }
+});
 
 it("delivers committed failure notices once across cursor refresh", async () => {
   const { scope } = await createTranscript();
@@ -508,8 +682,17 @@ it.each([false, true])("reconciles keyed commentary (tool=%s)", async (withTool)
   };
   await appendMessage(scope, savedMessage, "commentary-and-tool");
 
-  // A saved cursor must not accept a partial envelope and permanently skip commentary.
   expect(await readResponse(scope, cursor)).toEqual({ kind: "reset" });
+  expect(
+    await readChatHistoryDelta({
+      agentId: "main",
+      cursor,
+      scope,
+      sessionKey,
+      sessionSnapshot,
+      omitSessionSnapshot: true,
+    }),
+  ).toEqual({ kind: "reset" });
   const refreshed = await readTail(scope);
   expect(refreshed.messages).toMatchObject([
     {
@@ -560,57 +743,74 @@ it("enriches reply previews on refresh, then resumes the cursor", async () => {
   assert(page.deltaCursor, "Reply page must resume incremental history");
   expect(await readDelta(scope, page.deltaCursor)).toMatchObject({ messages: [] });
 });
-it.each([true, false])("reconciles mirrors (cursor before answer: %s)", async (beforeAnswer) => {
-  const { scope, cursor } = await createTranscript();
-  const answer = {
+it("restores hidden activity when delivery arrives after a silent snapshot", async () => {
+  const { scope } = await createTranscript();
+  const run = { __openclaw: { runId: "check" } };
+  await appendMessage(scope, { ...processCall("poll"), ...run, stopReason: "toolUse" }, "call");
+  await appendMessage(scope, {
+    ...run,
     role: "assistant",
-    content: [
-      { type: "thinking", thinking: "Check the opening hours." },
-      { type: "text", text: mirrorText },
-    ],
+    content: "NO_REPLY",
+    stopReason: "stop",
+  });
+  const silent = await readTail(scope);
+  assert(silent.deltaCursor);
+  expect(silent.messages[0]).toHaveProperty("__openclaw.silentTurnActivity", true);
+  const delivery = {
+    ...textMessage("assistant", mirrorText),
+    ...run,
+    provider: "openclaw",
+    model: "delivery-mirror",
   };
-  await appendMessage(scope, answer, "answer-1");
-  const firstAnswer = await readDelta(scope, cursor);
-  await appendMessage(scope, mirror("answer-1"), "mirror-1");
-  const refreshed = await reconcile(
-    scope,
-    beforeAnswer ? cursor : firstAnswer.deltaCursor,
-    ["answer-1"],
-    cursor,
-  );
-  assert(refreshed.deltaCursor, "Reconciled mirrors must resume incremental history");
-
-  await appendMessage(scope, answer, "answer-2");
-  await appendMessage(scope, mirror("answer-2"), "mirror-2");
-  expect(await readResponse(scope, refreshed.deltaCursor)).toEqual({ kind: "reset" });
-  const reconciled = await readTail(scope);
-  expect(reconciled.messages).toMatchObject(historyIds("answer-1", "answer-2"));
-  expect(reconciled.deltaCursor).toEqual(expect.any(String));
+  await appendMessage(scope, delivery, "delivered");
+  expect(await readResponse(scope, silent.deltaCursor)).toEqual({ kind: "reset" });
+  const live = projectSessionMessagePayload({ sessionKey, message: delivery });
+  expect(live.requiresHistoryReset).toBe(true);
+  const refreshed = await readTail(scope);
+  expect(refreshed.messages).toMatchObject(historyIds("call", "delivered"));
+  expect(refreshed.messages[0]).not.toHaveProperty("__openclaw.silentTurnActivity");
 });
+
 it.each([
-  ["legacy identity", true, false, ["source"]],
-  ["fieldless history", false, false, ["source", "mirror"]],
-  ["media reply", false, true, ["source", "mirror"]],
+  ["before answer", true, false, false, true, ["source"]],
+  ["after answer", false, false, false, true, ["source"]],
+  ["legacy identity", true, true, false, false, ["source"]],
+  ["fieldless history", true, false, false, false, ["source", "mirror"]],
+  ["media reply", true, false, true, true, ["source", "mirror"]],
 ] as const)(
-  "preserves %s through full reconciliation",
-  async (_name, legacyIdentity, media, expectedIds) => {
+  "reconciles mirrors: %s",
+  async (_name, beforeAnswer, legacyIdentity, media, linked, expectedIds) => {
     const { scope, cursor } = await createTranscript();
-    await appendMessage(
-      scope,
-      {
-        role: "assistant",
-        content: [
-          { type: "text", text: mirrorText },
-          ...(media
-            ? [{ type: "image", source: { type: "url", url: "https://example.test/chart.png" } }]
-            : []),
-        ],
-        ...(legacyIdentity ? { __openclaw: { mirrorIdentity: "legacy-answer" } } : {}),
-      },
-      "source",
-    );
-    await appendMessage(scope, mirror(media ? "source" : undefined), "mirror");
-    await reconcile(scope, cursor, expectedIds);
+    const answer = {
+      role: "assistant",
+      content: [
+        ...(linked && !media ? [{ type: "thinking", thinking: "Check the opening hours." }] : []),
+        { type: "text", text: mirrorText },
+        ...(media
+          ? [{ type: "image", source: { type: "url", url: "https://example.test/chart.png" } }]
+          : []),
+      ],
+      ...(legacyIdentity ? { __openclaw: { mirrorIdentity: "legacy-answer" } } : {}),
+    };
+    await appendMessage(scope, answer, "source");
+    const firstAnswer = linked && !media ? await readDelta(scope, cursor) : undefined;
+    await appendMessage(scope, mirror(linked ? "source" : undefined), "mirror");
+    const saved = readTranscriptDisplayDelta(scope, { cursor });
+    expect(await readResponse(scope, beforeAnswer ? cursor : firstAnswer!.deltaCursor)).toEqual({
+      kind: "reset",
+    });
+    const refreshed = await readTail(scope);
+    expect(refreshed.messages).toMatchObject(historyIds(...expectedIds));
+    expect(readTranscriptDisplayDelta(scope, { cursor })).toEqual(saved);
+    if (linked && !media) {
+      assert(refreshed.deltaCursor, "Reconciled mirrors must resume incremental history");
+      await appendMessage(scope, answer, "answer-2");
+      await appendMessage(scope, mirror("answer-2"), "mirror-2");
+      expect(await readResponse(scope, refreshed.deltaCursor)).toEqual({ kind: "reset" });
+      const reconciled = await readTail(scope);
+      expect(reconciled.messages).toMatchObject(historyIds("source", "answer-2"));
+      expect(reconciled.deltaCursor).toEqual(expect.any(String));
+    }
   },
 );
 it.each([undefined, 0])("keeps recovery refreshes authoritative (offset=%s)", async (offset) => {

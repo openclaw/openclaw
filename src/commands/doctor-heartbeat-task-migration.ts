@@ -1,4 +1,3 @@
-/** Doctor-owned migration from heartbeat scratch `tasks:` blocks into cron jobs. */
 import { isDeepStrictEqual } from "node:util";
 import { note } from "../../packages/terminal-core/src/note.js";
 import { listAgentIds, tryResolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
@@ -12,23 +11,23 @@ import {
 } from "../cron/proactive-job-receipt.js";
 import type { CronJobScratchState } from "../cron/scratch-contract.js";
 import { resolveCronJobsStorePathFromConfig } from "../cron/store.js";
-import { cronStoreKey } from "../cron/store/key.js";
+import { resolveCronStoreKeyInDatabase } from "../cron/store/paths.js";
 import {
   loadedCronStoreFromRows,
   loadCronRows,
   upsertCronJobRow,
   projectCronJobThroughStorageCodec,
 } from "../cron/store/row-codec.js";
-import {
-  loadCronRuntimeAuthorities,
-  replaceCronRuntimeAuthorityRows,
-} from "../cron/store/runtime-authority-store.js";
+import { loadCronRuntimeAuthorities } from "../cron/store/runtime-authority-store.js";
+import { replaceCronRuntimeAuthorityRows } from "../cron/store/save.kernel.js";
+import { CronStoreSelectionRequiredError } from "../cron/store/selection-error.js";
 import type { HealthFinding } from "../flows/health-checks.js";
 import { formatErrorMessage as errorMessage } from "../infra/errors.js";
 import {
   openOpenClawStateDatabase,
   runOpenClawStateWriteTransaction,
 } from "../state/openclaw-state-db.js";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { shortenHomePath } from "../utils.js";
 import { ensureHeartbeatMonitorJobs } from "./doctor-heartbeat-cadence-migration.js";
 import { resolveLegacyHeartbeatConfig } from "./doctor-heartbeat-legacy.js";
@@ -44,6 +43,8 @@ import {
   type MigrationCommitResult,
 } from "./doctor-heartbeat-task-migration.kernel.js";
 import { readLegacyHeartbeatScratch } from "./doctor-heartbeat-task-scratch.js";
+import { decideDoctorPendingFromLiveStores } from "./doctor-live-store-pending.js";
+import type { DoctorMaintenancePending } from "./doctor-maintenance-pending.js";
 import { noteDoctorMigrationResult } from "./doctor-migration-notes.js";
 import {
   analyzeLegacyHeartbeatTasks,
@@ -60,7 +61,6 @@ function resolveHeartbeatTaskMigrationAgents(cfg: OpenClawConfig) {
   }));
 }
 
-/** Reports task blocks still owned by heartbeat scratch without changing them. */
 export async function collectHeartbeatTaskMigrationFindings(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv = process.env,
@@ -74,14 +74,15 @@ export async function collectHeartbeatTaskMigrationFindings(
   const findings: HealthFinding[] = [];
   for (const agent of resolveHeartbeatTaskMigrationAgents(cfg)) {
     const finding = { ...MIGRATION_FINDING_DEFAULTS, path: storePath, target: agent.agentId };
-    let monitor: ReturnType<typeof readLegacyHeartbeatScratch>;
+    let monitor: Awaited<ReturnType<typeof readLegacyHeartbeatScratch>>;
     try {
-      monitor = readLegacyHeartbeatScratch(storePath, agent.agentId, { env });
+      monitor = await readLegacyHeartbeatScratch(storePath, agent.agentId, { env });
     } catch (error) {
+      const deferred = error instanceof CronStoreSelectionRequiredError;
       findings.push({
         ...finding,
-        requirement: "heartbeat-task-migration-blocked",
-        severity: "error",
+        requirement: deferred ? "heartbeat-migration-deferred" : "heartbeat-task-migration-blocked",
+        severity: deferred ? "warning" : "error",
         message: `Agent "${agent.agentId}" heartbeat scratch cannot be inspected: ${errorMessage(error)}`,
       });
       continue;
@@ -113,7 +114,6 @@ export async function collectHeartbeatTaskMigrationFindings(
   return findings;
 }
 
-/** Converts rows from earlier Doctors even when their source scratch block is already gone. */
 export async function migrateStoredHeartbeatTaskJobs(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv = process.env,
@@ -122,9 +122,10 @@ export async function migrateStoredHeartbeatTaskJobs(
   const monitors = await ensureHeartbeatMonitorJobs(cfg, storePath, env);
   return runOpenClawStateWriteTransaction(
     ({ db }) => {
-      const rows = loadCronRows(db, cronStoreKey(storePath));
+      const storeKey = resolveCronStoreKeyInDatabase(db, storePath, env);
+      const rows = loadCronRows(db, storeKey);
       const jobs = loadedCronStoreFromRows(rows).store.jobs;
-      loadCronRuntimeAuthorities({ db, storeKey: cronStoreKey(storePath), jobs });
+      loadCronRuntimeAuthorities({ db, storeKey, jobs });
       let converted = 0;
       for (const job of jobs) {
         if (!isHeartbeatTaskCronJob(job)) {
@@ -154,7 +155,7 @@ export async function migrateStoredHeartbeatTaskJobs(
             `Legacy task ${job.id} has no unambiguous monitor owner; preserve its input and resolve the owner before rerunning Doctor.`,
           );
         }
-        const receipt = readDefaultProactiveJobReceiptInDatabase(db, storePath, monitorAgentId);
+        const receipt = readDefaultProactiveJobReceiptInDatabase(db, storeKey, monitorAgentId);
         if (receipt?.phase !== "pending" || receipt.jobId !== monitor.id) {
           throw new Error(`Heartbeat task ${job.id} no longer has a pending cutover owner`);
         }
@@ -166,17 +167,17 @@ export async function migrateStoredHeartbeatTaskJobs(
         const convertedJob = convertStoredHeartbeatTask(job, monitor, Date.now());
         upsertCronJobRow(
           db,
-          cronStoreKey(storePath),
+          storeKey,
           convertedJob,
           rows.find((row) => row.job_id === job.id)!.sort_order,
           { preserveRuntimeState: true },
         );
         replaceCronRuntimeAuthorityRows({
           db,
-          storeKey: cronStoreKey(storePath),
+          storeKey,
           jobs: [convertedJob],
         });
-        recordConvertedProactiveJobInDatabase(db, storePath, monitorAgentId, convertedJob.id);
+        recordConvertedProactiveJobInDatabase(db, storeKey, monitorAgentId, convertedJob.id);
         converted += 1;
       }
       return converted;
@@ -190,7 +191,8 @@ async function loadCronPlanningSnapshot(
   storePath: string,
   env: NodeJS.ProcessEnv,
 ): Promise<CronPlanningSnapshot> {
-  return loadHeartbeatTaskPlanningSnapshot(openOpenClawStateDatabase({ env }).db, storePath);
+  const { db } = openOpenClawStateDatabase({ env });
+  return loadHeartbeatTaskPlanningSnapshot(db, resolveCronStoreKeyInDatabase(db, storePath, env));
 }
 
 async function clearLegacyTaskTimestamps(params: {
@@ -235,29 +237,31 @@ async function clearLegacyTaskTimestamps(params: {
   );
 }
 
-/** Converts valid scratch tasks and removes their source block in one SQLite transaction. */
-export async function maybeMigrateHeartbeatTasksToCron(params: {
-  cfg: OpenClawConfig;
-  shouldRepair: boolean;
-  env?: NodeJS.ProcessEnv;
-  nowMs?: number;
-}): Promise<HeartbeatTaskMigrationResult> {
-  const env = params.env ?? process.env;
-  const nowMs = params.nowMs ?? Date.now();
-  const storePath = resolveCronJobsStorePathFromConfig(params.cfg, env);
-  const changes: string[] = [];
+type HeartbeatTaskMigrationCandidate = {
+  agent: ReturnType<typeof resolveHeartbeatTaskMigrationAgents>[number];
+  document: ReturnType<typeof analyzeLegacyHeartbeatTasks>;
+  jobId: string;
+  scratch: NonNullable<CronJobScratchState["scratch"]>;
+};
+
+async function collectHeartbeatTaskMigrationCandidates(
+  cfg: OpenClawConfig,
+  storePath: string,
+  env: NodeJS.ProcessEnv,
+): Promise<{
+  candidates: HeartbeatTaskMigrationCandidate[];
+  warnings: string[];
+  inspectionFailed: boolean;
+}> {
+  const candidates: HeartbeatTaskMigrationCandidate[] = [];
   const warnings: string[] = [];
-  const candidates: Array<{
-    agent: ReturnType<typeof resolveHeartbeatTaskMigrationAgents>[number];
-    document: ReturnType<typeof analyzeLegacyHeartbeatTasks>;
-    jobId: string;
-    scratch: NonNullable<CronJobScratchState["scratch"]>;
-  }> = [];
-  for (const agent of resolveHeartbeatTaskMigrationAgents(params.cfg)) {
-    let monitor: ReturnType<typeof readLegacyHeartbeatScratch>;
+  let inspectionFailed = false;
+  for (const agent of resolveHeartbeatTaskMigrationAgents(cfg)) {
+    let monitor: Awaited<ReturnType<typeof readLegacyHeartbeatScratch>>;
     try {
-      monitor = readLegacyHeartbeatScratch(storePath, agent.agentId, { env });
+      monitor = await readLegacyHeartbeatScratch(storePath, agent.agentId, { env });
     } catch (error) {
+      inspectionFailed = true;
       warnings.push(
         `Agent "${agent.agentId}" heartbeat scratch could not be inspected: ${errorMessage(error)}.`,
       );
@@ -271,7 +275,6 @@ export async function maybeMigrateHeartbeatTasksToCron(params: {
     if (!document.hasTasksBlock) {
       continue;
     }
-    const tasks = document.tasks;
     try {
       validateHeartbeatTasks(document);
     } catch (error) {
@@ -280,19 +283,53 @@ export async function maybeMigrateHeartbeatTasksToCron(params: {
       );
       continue;
     }
-    if (!params.shouldRepair) {
+    candidates.push({ agent, document, jobId: monitor.jobId, scratch });
+  }
+  return { candidates, warnings, inspectionFailed };
+}
+
+export async function checkHeartbeatTaskMigrationPending(params: {
+  cfg: OpenClawConfig;
+  shouldRepair: boolean;
+  env?: NodeJS.ProcessEnv;
+}): Promise<DoctorMaintenancePending> {
+  if (!params.shouldRepair) {
+    return "none";
+  }
+  const env = params.env ?? process.env;
+  return decideDoctorPendingFromLiveStores([resolveOpenClawStateSqlitePath(env)], async () => {
+    const { candidates, inspectionFailed } = await collectHeartbeatTaskMigrationCandidates(
+      params.cfg,
+      resolveCronJobsStorePathFromConfig(params.cfg, env),
+      env,
+    );
+    return candidates.length > 0 ? "work" : inspectionFailed ? "undecidable" : "none";
+  });
+}
+
+export async function maybeMigrateHeartbeatTasksToCron(params: {
+  cfg: OpenClawConfig;
+  shouldRepair: boolean;
+  env?: NodeJS.ProcessEnv;
+  nowMs?: number;
+}): Promise<HeartbeatTaskMigrationResult> {
+  const env = params.env ?? process.env;
+  const nowMs = params.nowMs ?? Date.now();
+  const storePath = resolveCronJobsStorePathFromConfig(params.cfg, env);
+  const changes: string[] = [];
+  const { candidates, warnings } = await collectHeartbeatTaskMigrationCandidates(
+    params.cfg,
+    storePath,
+    env,
+  );
+  if (!params.shouldRepair) {
+    for (const { agent, document } of candidates) {
+      const tasks = document.tasks;
       note(
         `${tasks.length} task${tasks.length === 1 ? "" : "s"} in ${shortenHomePath(storePath)} will become independently scheduled cron jobs for agent "${agent.agentId}".`,
         "Heartbeat task migration preview",
       );
-      continue;
     }
-    candidates.push({
-      agent,
-      document,
-      jobId: monitor.jobId,
-      scratch,
-    });
   }
 
   if (!params.shouldRepair || candidates.length === 0) {
@@ -302,8 +339,6 @@ export async function maybeMigrateHeartbeatTasksToCron(params: {
 
   let snapshot: CronPlanningSnapshot;
   try {
-    // The scratch revisions above are pinned before this async planning read.
-    // Concurrent doctors can therefore plan R together and serialize at commit.
     snapshot = await loadCronPlanningSnapshot(storePath, env);
   } catch (error) {
     const warning = `Could not inspect cron jobs for heartbeat task migration: ${errorMessage(error)}`;
@@ -313,7 +348,7 @@ export async function maybeMigrateHeartbeatTasksToCron(params: {
 
   for (const candidate of candidates) {
     const { agent, document, jobId, scratch } = candidate;
-    const session = resolveLegacyHeartbeatSession(
+    const session = await resolveLegacyHeartbeatSession(
       params.cfg,
       agent.agentId,
       agent.heartbeat,
@@ -344,7 +379,7 @@ export async function maybeMigrateHeartbeatTasksToCron(params: {
         ({ db }) =>
           commitHeartbeatTaskMigrationInDatabase({
             db,
-            storePath,
+            storePath: resolveCronStoreKeyInDatabase(db, storePath, env),
             defaultAgentId: tryResolveAmbientOwnerAgentId(params.cfg),
             nowMs,
             plan,
@@ -381,9 +416,6 @@ export async function maybeMigrateHeartbeatTasksToCron(params: {
     );
 
     try {
-      // Session task timestamps live in the per-agent database, so they cannot
-      // join the state-DB commit. They are advisory once cron owns scheduling;
-      // this idempotent cleanup may safely be retried or skipped after a crash.
       await clearLegacyTaskTimestamps({
         agentId: agent.agentId,
         storePath: session.storePath,

@@ -4,6 +4,7 @@ import {
   loadSessionEntryReadOnly,
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
+import * as updateStatusState from "../../infra/update-status-state.js";
 import {
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
@@ -13,13 +14,15 @@ import { createMockPluginRegistry } from "../../plugins/hooks.test-fixtures.js";
 import { enqueuePluginNextTurnInjection } from "../../plugins/host-hook-state.js";
 import { clearActivePluginRegistry, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { createPluginRecord } from "../../plugins/status.test-helpers.js";
-import type { PersistedUserTurnMessage } from "../../sessions/user-turn-transcript.types.js";
+import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import * as bashProcessDurable from "../bash-process-durable.js";
 import { forgetPromptBuildDrainCacheForRun } from "../plugin-turn-context.js";
+import { withAgentPromptProjects } from "../prompt-projects.js";
 import { awaitAgentHarnessAgentEndHook } from "./lifecycle-hook-helpers.js";
 import { resolveAgentHarnessBeforePromptBuildResult as buildBase } from "./prompt-compaction-hook-helpers.js";
 
-function buildPrompt(overrides: Partial<Parameters<typeof buildBase>[0]> = {}) {
+function buildPrompt(overrides: Partial<Parameters<typeof buildBase>[0]>) {
   return buildBase({
     prompt: "hello",
     developerInstructions: "base",
@@ -75,7 +78,6 @@ describe("resolveAgentHarnessBeforePromptBuildResult", () => {
         });
       const first = await build();
       expect(first.prompt.match(/queued workflow context/g)).toHaveLength(1);
-      // A failed attempt ends before its retry; the retry must still see the drained note.
       await awaitAgentHarnessAgentEndHook({
         event: { runId: "harness-injection-run", messages: [], success: false },
         ctx: { runId: "harness-injection-run", sessionKey, agentId: "main" },
@@ -183,6 +185,44 @@ describe("resolveAgentHarnessBeforePromptBuildResult", () => {
     expect(retained[0]).not.toBe(retained[1]);
     expect(messages[0]!.content[0]!.arguments.nested.value).toBe("original");
   });
+  it("re-runs authorized enrichment for each fallback candidate of one turn", async () => {
+    const eligibleModels = new Set(["primary", "fallback"]);
+    const seen: unknown[] = [];
+    installHooks(
+      promptHook(
+        (event, ctx) => {
+          const { modelId } = ctx as PluginHookAgentContext;
+          seen.push([modelId, (event as { continuity?: unknown }).continuity]);
+          return eligibleModels.has(modelId ?? "")
+            ? { prependContext: `private recall for ${modelId}` }
+            : undefined;
+        },
+        { requiresToolAuthority: true },
+      ),
+    );
+    const build = (modelId: string, state: "resumed" | "invalidated") =>
+      buildPrompt({
+        ctx: { sessionKey: "agent:main:main", sessionId: "session-1", modelId },
+        toolAuthority: toolAuthority(),
+        continuity: { state, history: "none" },
+      });
+    const prompts = await withAgentPromptProjects(async () => {
+      const primary = (await build("primary", "resumed")).prompt;
+      const fallback = (await build("fallback", "invalidated")).prompt;
+      eligibleModels.clear();
+      return [primary, fallback, (await build("fallback", "invalidated")).prompt];
+    });
+    expect(prompts).toEqual([
+      "private recall for primary\n\nhello",
+      "private recall for fallback\n\nhello",
+      "hello",
+    ]);
+    expect(seen).toEqual([
+      ["primary", { state: "resumed", history: "none" }],
+      ["fallback", { state: "invalidated", history: "none" }],
+      ["fallback", { state: "invalidated", history: "none" }],
+    ]);
+  });
   it("preserves registration chaining while isolating prepare and authorized dispatches", async () => {
     const messages = [{ role: "user", content: [{ type: "text", text: "original" }] }];
     const calls: string[] = [];
@@ -231,6 +271,7 @@ describe("resolveAgentHarnessBeforePromptBuildResult", () => {
     });
     expect(calls).toEqual(["prepare", "first", "second", "build", "authorized"]);
     expect(result.prompt).toBe("prepare\n\nfirst\n\nsecond\n\nauthorized\n\nhello");
+    expect(result).not.toHaveProperty("systemPromptReplaced");
     expect(messages[0]!.content[0]!.text).toBe("original");
   });
   it("classifies restrictive globs before building system instructions", async () => {
@@ -253,6 +294,7 @@ describe("resolveAgentHarnessBeforePromptBuildResult", () => {
     expect(build).toHaveBeenCalledWith({ toolsAllow, hasToolRestrictions: true });
     expect(result).toMatchObject({
       toolsAllow,
+      systemPromptReplaced: true,
       threadDeveloperInstructions: "hook replacement",
       turnDeveloperInstructions:
         "---\n\nOpenClaw plugin-injected system context. This block is not workspace file content.\n\nbefore replacement\n\n---\n\n---\n\nOpenClaw plugin-injected system context. This block is not workspace file content.\n\nafter replacement\n\n---",
@@ -260,5 +302,75 @@ describe("resolveAgentHarnessBeforePromptBuildResult", () => {
         "---\n\nOpenClaw plugin-injected system context. This block is not workspace file content.\n\nbefore replacement\n\n---\n\nhook replacement\n\n---\n\nOpenClaw plugin-injected system context. This block is not workspace file content.\n\nafter replacement\n\n---",
     });
     expect(result.developerInstructions).not.toContain("policy-filtered base");
+  });
+
+  it("injects the pending-update exec hint for eligible harnesses without changing cached instructions", async () => {
+    const now = Date.now();
+    const needle = "A Gateway update restart is pending.";
+    const scheduleSpy = vi.spyOn(updateStatusState, "getUpdateSchedule");
+    const durableSpy = vi
+      .spyOn(bashProcessDurable, "canStartDurableExecProcess")
+      .mockResolvedValue(true);
+    const active = {
+      channel: "stable",
+      autoEnabled: true,
+      campaign: {
+        id: "camp-h",
+        state: "countdown",
+        announcedAtMs: now - 1_000,
+        applyAtMs: now + 60_000,
+        forceAtMs: now + 900_000,
+        updatedAtMs: now,
+      },
+    } satisfies NonNullable<ReturnType<typeof updateStatusState.getUpdateSchedule>>;
+    const ctx = { agentId: "main", sessionKey: "agent:main:main", config: {} };
+    const toolNames = () => ["exec", "process"];
+    try {
+      scheduleSpy.mockReturnValue(active);
+
+      const inline = await buildPrompt({
+        developerInstructions: "cached",
+        ctx,
+        execContext: { toolNames },
+      });
+      expect(inline.developerInstructions).toBe("cached");
+      expect(inline.prompt.startsWith("hello")).toBe(true);
+      expect(inline.prompt).toContain("OpenClaw runtime context:");
+      expect(inline.prompt).toContain(needle);
+      expect(inline.prompt).toContain("non-PTY `exec` work");
+      expect(inline.promptInputRange).toEqual({ start: 0, end: 5 });
+
+      expect(
+        (await buildPrompt({ ctx, toolAuthority: toolAuthority(() => ["exec", "process"]) }))
+          .prompt,
+      ).toBe("hello");
+
+      expect(
+        (await buildPrompt({ ctx: { ...ctx, sandboxed: true }, execContext: { toolNames } }))
+          .prompt,
+      ).toBe("hello");
+      expect(
+        (
+          await buildPrompt({
+            ctx: { ...ctx, sandboxed: true },
+            execContext: {
+              toolNames,
+              bashElevated: { enabled: true, allowed: true, defaultLevel: "on" },
+            },
+          })
+        ).prompt,
+      ).toContain(needle);
+      expect(
+        (
+          await buildPrompt({
+            ctx,
+            execContext: { toolNames, execOverrides: { host: "node" } },
+          })
+        ).prompt,
+      ).toBe("hello");
+    } finally {
+      scheduleSpy.mockRestore();
+      durableSpy.mockRestore();
+    }
   });
 });

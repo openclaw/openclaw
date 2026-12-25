@@ -7,6 +7,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
 import * as sqliteScope from "../config/sessions/session-accessor.sqlite-scope.js";
+import { readSharedClockMs } from "../config/sessions/session-history-read-spans.js";
 import type {
   SessionHistoryWorkerRequest,
   SessionHistoryWorkerResult,
@@ -21,6 +22,18 @@ import { SessionTranscriptProjectionUnavailableError } from "../config/sessions/
 import * as reconcile from "../config/sessions/session-transcript-reconcile.js";
 import type { SessionTranscriptHistoryWorkerInput } from "../config/sessions/session-transcript-worker.types.js";
 import { normalizeStoreSessionKey } from "../config/sessions/store-entry.js";
+import {
+  registerDiagnosticExporterListener,
+  waitForDiagnosticEventsDrained,
+  type DiagnosticEventPayload,
+  type DiagnosticExporterPrivateData,
+} from "../infra/diagnostic-events.js";
+import { markTrustedOtelDiagnosticListener } from "../infra/diagnostic-otel-listener-provenance.js";
+import {
+  createDiagnosticTraceContext,
+  runWithDiagnosticTraceContext,
+} from "../infra/diagnostic-trace-context.js";
+import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-trace-propagation.js";
 import { DEFAULT_WORKER_PENDING_TASKS } from "../infra/worker-task-capacity.js";
 import * as stateContext from "../state/openclaw-state-worker-context.js";
 import * as storeSources from "./session-utils-store-sources.js";
@@ -54,6 +67,7 @@ vi.mock("../config/sessions/session-cold-storage-read.js", () => ({
 }));
 
 type RpcRequest = Extract<SessionHistoryWorkerRequest, { kind: "rpc" }>;
+type HttpRequest = Extract<SessionHistoryWorkerRequest, { kind: "http" }>;
 const queued: Array<{
   prepare: () => SessionTranscriptHistoryWorkerInput;
   result: ReturnType<typeof createDeferred<SessionHistoryWorkerResult>>;
@@ -222,12 +236,15 @@ function historyTarget() {
   };
 }
 
-function deltaRequest(
-  limits: Extract<SessionHistoryWorkerRequest, { kind: "delta" }>["params"]["limits"] = {},
-): Extract<SessionHistoryWorkerRequest, { kind: "delta" }> {
+function httpRequest(overrides: Partial<HttpRequest["params"]> = {}): HttpRequest {
   return {
-    kind: "delta",
-    params: { target: { ...historyTarget(), sessionEntry: request().params.entry }, limits },
+    kind: "http",
+    params: {
+      target: { ...historyTarget(), sessionEntry: request().params.entry },
+      limit: 10,
+      maxChars: 8000,
+      ...overrides,
+    },
   };
 }
 
@@ -292,24 +309,20 @@ it.each([false, true])(
   },
 );
 
-it.each(["rpc", "http", "delta", "inline-visibility"] as const)(
-  "retains auxiliary registry refusal for %s lineage projection",
-  async (kind) => {
+it.each([
+  request(),
+  httpRequest({ target: historyTarget() }),
+  { kind: "delta", params: { target: historyTarget(), limits: {} } },
+  {
+    kind: "inline-visibility",
+    params: { target: historyTarget(), lookup: { kind: "run", runId: "run", messageSeq: 1 } },
+  },
+] satisfies SessionHistoryWorkerRequest[])(
+  "retains auxiliary registry refusal for $kind lineage projection",
+  async (input) => {
     const failure = new Error("Auxiliary registry changed during discovery");
     vi.spyOn(storeSources, "prepareGatewaySessionStoreReadSourcesAsync").mockRejectedValue(failure);
-    const target = historyTarget();
-    const pending =
-      kind === "rpc"
-        ? readSessionHistoryPageInWorker(request())
-        : kind === "http"
-          ? readSessionHistoryPageInWorker({ kind, params: { target, maxChars: 8000, limit: 10 } })
-          : kind === "inline-visibility"
-            ? readSessionHistoryPageInWorker({
-                kind,
-                params: { target, lookup: { kind: "run", runId: "run", messageSeq: 1 } },
-              })
-            : readSessionHistoryPageInWorker({ kind, params: { target, limits: {} } });
-    await expect(pending).rejects.toBe(failure);
+    await expect(readSessionHistoryPageInWorker(input)).rejects.toBe(failure);
     expect(runWorker).not.toHaveBeenCalled();
   },
 );
@@ -328,22 +341,18 @@ it.each(["rpc", "http"] as const)(
       });
       return kind === "rpc"
         ? rpc
-        : {
-            kind: "http",
-            params: {
-              target: {
-                ...historyTarget(),
-                sessionEntry: rpc.params.entry,
-                env: {
-                  OPENCLAW_STATE_DIR: "/tmp/http-history-captured-state",
-                  ...(includeUnrelatedEnv ? { UNRELATED_SECRET: "synthetic" } : {}),
-                },
+        : httpRequest({
+            target: {
+              ...historyTarget(),
+              sessionEntry: rpc.params.entry,
+              env: {
+                OPENCLAW_STATE_DIR: "/tmp/http-history-captured-state",
+                ...(includeUnrelatedEnv ? { UNRELATED_SECRET: "synthetic" } : {}),
               },
-              limit: 20,
-              maxChars: 8000,
-              cursor: "7",
             },
-          };
+            limit: 20,
+            cursor: "7",
+          });
     };
     const supplied = makeRequest(true);
     const expected = makeRequest();
@@ -418,12 +427,7 @@ it.each(["rpc", "http"] as const)(
     expect.soft(dispatched).toHaveLength(1);
     for (const { input, bytes } of dispatched) {
       expect.soft(input.request).toEqual(expected);
-      expect.soft(input.target.transcript).toMatchObject({
-        agentId: "main",
-        sessionId: "history-worker",
-        sessionKey: "agent:main:history-worker",
-        storePath: "/tmp/history-worker-fixture/sessions.json",
-      });
+      expect.soft(input.target.transcript).toMatchObject(historyTarget());
       expect.soft(bytes).toBe(JSON.stringify(input).length * 2);
     }
   },
@@ -539,46 +543,49 @@ it.each([false, true])(
   async (failed) => {
     const capture = stateContext.captureOpenClawStateWorkerContext;
     const assertions: Array<ReturnType<typeof vi.fn>> = [];
-    const context = vi
-      .spyOn(stateContext, "captureOpenClawStateWorkerContext")
-      .mockImplementation((...args) => {
-        const bound = capture(...args);
-        const assertCurrent = vi.fn(bound.admission.assertCurrent);
-        assertions.push(assertCurrent);
-        return { ...bound, admission: { ...bound.admission, assertCurrent } };
-      });
-    try {
-      const input = deltaRequest({ maxEvents: 200, maxBytes: 1_000_000 });
-      const first = readSessionHistoryPageInWorker(input);
-      const second = readSessionHistoryPageInWorker(input);
-      await waitForReaderAdmission(2);
-      expect(queued).toHaveLength(1);
-      const partial: SessionHistoryDelta = {
-        delta: { kind: "missing" },
-        subagentCoordination: { sessions: [["source", false]], runMessages: [] },
-      };
-      queued[0]!.prepare();
-      if (failed) {
-        queued[0]!.result.reject(new SessionHistoryDeltaPreparationError(partial));
-      } else {
-        queued[0]!.result.resolve({ kind: "delta", ...partial });
-      }
-      const [a, b] = await Promise.all([first, second]);
-      a.subagentCoordination.sessions[0]![1] = true;
-      expect(b.subagentCoordination.sessions[0]![1]).toBe(false);
-      assertions[0]!.mockImplementation(() => {
-        throw new Error("original source revoked");
-      });
-      expect(a.assertCurrent).toThrow("original source revoked");
-      expect(b.assertCurrent).not.toThrow();
-    } finally {
-      context.mockRestore();
+    vi.spyOn(stateContext, "captureOpenClawStateWorkerContext").mockImplementation((...args) => {
+      const bound = capture(...args);
+      const assertCurrent = vi.fn(bound.admission.assertCurrent);
+      assertions.push(assertCurrent);
+      return { ...bound, admission: { ...bound.admission, assertCurrent } };
+    });
+    const input = {
+      kind: "delta",
+      params: {
+        target: { ...historyTarget(), sessionEntry: request().params.entry },
+        limits: { maxEvents: 200, maxBytes: 1_000_000 },
+      },
+    } satisfies SessionHistoryWorkerRequest;
+    const first = readSessionHistoryPageInWorker(input);
+    const second = readSessionHistoryPageInWorker(input);
+    await waitForReaderAdmission(2);
+    expect(queued).toHaveLength(1);
+    const partial: SessionHistoryDelta = {
+      delta: { kind: "missing" },
+      subagentCoordination: { sessions: [["source", false]], runMessages: [] },
+    };
+    queued[0]!.prepare();
+    if (failed) {
+      queued[0]!.result.reject(new SessionHistoryDeltaPreparationError(partial));
+    } else {
+      queued[0]!.result.resolve({ kind: "delta", ...partial });
     }
+    const [a, b] = await Promise.all([first, second]);
+    a.subagentCoordination.sessions[0]![1] = true;
+    expect(b.subagentCoordination.sessions[0]![1]).toBe(false);
+    assertions[0]!.mockImplementation(() => {
+      throw new Error("original source revoked");
+    });
+    expect(a.assertCurrent).toThrow("original source revoked");
+    expect(b.assertCurrent).not.toThrow();
   },
 );
 
 it("does not recover partial delta facts when worker retirement fails", async () => {
-  const pending = readSessionHistoryPageInWorker(deltaRequest());
+  const pending = readSessionHistoryPageInWorker({
+    kind: "delta",
+    params: { target: { ...historyTarget(), sessionEntry: request().params.entry }, limits: {} },
+  });
   const failure = sessionHistoryCleanupError(
     new SessionHistoryDeltaPreparationError({
       delta: { kind: "missing" },
@@ -631,37 +638,26 @@ it("shares queued equivalent pages but starts a fresh read after dispatch", asyn
   ]);
 });
 
-it.each(["rpc limit", "rpc store", "rpc deflate", "http cursor"] as const)(
+it.each([
+  ["rpc limit", request(), request({ max: 2 })],
+  [
+    "rpc store",
+    request(),
+    request({ storePath: "/tmp/another-history-worker-fixture/sessions.json" }),
+  ],
+  ["rpc deflate", request(), request({ deflateResponse: true })],
+  ["http cursor", httpRequest(), httpRequest({ cursor: "7" })],
+] satisfies [string, SessionHistoryWorkerRequest, SessionHistoryWorkerRequest][])(
   "keeps distinct %s selectors separate in coalescing and byte admission",
-  async (selector) => {
-    const makeRequest = (different: boolean): SessionHistoryWorkerRequest =>
-      selector === "http cursor"
-        ? {
-            kind: "http",
-            params: {
-              target: { ...historyTarget(), sessionEntry: request().params.entry },
-              limit: 10,
-              maxChars: 8000,
-              cursor: different ? "7" : undefined,
-            },
-          }
-        : request(
-            different
-              ? selector === "rpc limit"
-                ? { max: 2 }
-                : selector === "rpc deflate"
-                  ? { deflateResponse: true }
-                  : { storePath: "/tmp/another-history-worker-fixture/sessions.json" }
-              : {},
-          );
-    const first = readSessionHistoryPageInWorker(makeRequest(false));
-    const second = readSessionHistoryPageInWorker(makeRequest(true));
+  async (_, initial, changed) => {
+    const first = readSessionHistoryPageInWorker(initial);
+    const second = readSessionHistoryPageInWorker(changed);
     await waitForReaderAdmission(2);
     expect(queued).toHaveLength(2);
     for (const [index, job] of queued.entries()) {
       const input = job.prepare();
       expect(runWorker.mock.calls[index]![1]).toBe(JSON.stringify(input).length * 2);
-      job.result.resolve(selector === "http cursor" ? httpPage() : page("selected page"));
+      job.result.resolve(initial.kind === "http" ? httpPage() : page("selected page"));
     }
     await Promise.all([first, second]);
   },
@@ -709,7 +705,6 @@ it.each([
     queued[0]!.prepare();
     const cancelled = new Error("caller closed");
     controller.abort(cancelled);
-    // The cancelled callback remains retained by the shared promise until its job settles.
     await expect(readSessionHistoryPageInWorker(request())).rejects.toMatchObject({
       code: "overloaded",
     });
@@ -719,16 +714,19 @@ it.each([
     try {
       const reply = page("shared result");
       const bytes = new TextEncoder().encode(JSON.stringify(reply.page.messages));
+      const activity = new TextEncoder().encode('[{"messageId":"tool","items":[]}]');
       const deflated = new Uint8Array([0, 0, 255, 255]);
       if (encoded) {
         reply.page.messages = [];
         reply.page.encodedResponse = {
           messages: bytes,
+          activity,
           messagesBytes: bytes.byteLength,
           responseHistoryBytes: 1024,
-          omission: { omittedCount: 1, normalizedBytes: 2048 },
+          omission: { omittedCount: 1 },
         };
         reply.page.encodedMessagesDeflate = deflated;
+        reply.page.messageModelIndex = { byteLength: bytes.byteLength, rowCount: 1, ranges: [] };
       }
       queued[0]!.result.resolve(reply);
       const results = await settled;
@@ -743,10 +741,13 @@ it.each([
           result.status === "fulfilled" ? [result.value] : [],
         );
         for (const result of pages) {
-          // A coalesced page transfers its immutable wire buffer only once.
           expect(result.encodedResponse?.messages).toBe(bytes);
+          expect(result.encodedResponse?.activity).toBe(activity);
           expect(result.encodedMessagesDeflate).toBe(deflated);
+          expect(result.messageModelIndex).toEqual(reply.page.messageModelIndex);
         }
+        pages[0]!.messageModelIndex!.ranges.push(1, 2);
+        expect(pages[1]!.messageModelIndex!.ranges).toEqual([]);
         pages[0]!.encodedResponse!.omission!.omittedCount = 9;
         expect(pages[1]!.encodedResponse!.omission!.omittedCount).toBe(1);
       }
@@ -773,3 +774,129 @@ it.each([
     }
   },
 );
+
+it("gives joined readers their own waits and marks a read the worker never answered", async () => {
+  const phases: Array<[string, unknown, number]> = [];
+  const batches: Array<{ traceparent: string; failed?: true }> = [];
+  const unregister = registerDiagnosticTracePropagationBridge({
+    resolveTraceContext: (trace) => trace,
+  });
+  const stop = registerDiagnosticExporterListener(
+    markTrustedOtelDiagnosticListener(
+      (event: DiagnosticEventPayload, _metadata, data: DiagnosticExporterPrivateData) => {
+        if (event.type === "diagnostic.phase.completed") {
+          if (data.postgres) {
+            batches.push(data.postgres);
+          }
+          phases.push([event.name, event.details?.outcome, event.durationMs ?? -1]);
+        }
+      },
+    ),
+    { include: ["diagnostic.phase.completed"] },
+  );
+  const read = () =>
+    runWithDiagnosticTraceContext(createDiagnosticTraceContext(), () =>
+      readSessionHistoryPageInWorker(request()),
+    );
+  try {
+    const joined = [read(), read()];
+    await waitForReaderAdmission(2);
+    expect(queued).toHaveLength(1);
+    const dispatched = queued[0]!.prepare();
+    expect(dispatched).toMatchObject({
+      timed: true,
+      postgresTrace: { traceparent: expect.any(String) },
+    });
+    const startedAt = readSharedClockMs();
+    runWorker.mock.calls[0]![2]({
+      startedAt,
+      endedAt: readSharedClockMs(),
+      postgres: {
+        statements: [
+          {
+            operation: "SELECT",
+            store: "agent",
+            startedAt: Date.now(),
+            durationMs: 1,
+            outcome: "ok",
+          },
+        ],
+        dropped: 0,
+      },
+    });
+    queued[0]!.result.resolve(page("joined"));
+    await Promise.all(joined);
+    await waitForDiagnosticEventsDrained();
+    expect(batches.map((batch) => batch.traceparent)).toEqual([
+      dispatched.postgresTrace?.traceparent,
+    ]);
+    expect(batches[0]?.failed).toBeUndefined();
+    expect(phases.map(([name]) => name).toSorted()).toEqual([
+      "session.history.read",
+      "session.history.read",
+      "session.history.wait_after",
+      "session.history.wait_after",
+      "session.history.wait_before",
+      "session.history.wait_before",
+    ]);
+    expect(phases.every(([, outcome, durationMs]) => outcome === "ok" && durationMs >= 0)).toBe(
+      true,
+    );
+
+    phases.length = 0;
+    const untraced = readSessionHistoryPageInWorker(request());
+    const late = read();
+    await waitForReaderAdmission(4);
+    expect(queued).toHaveLength(2);
+    // The first reader isn't traced, so the joining one has to turn the timestamps on.
+    expect(queued[1]!.prepare()).toMatchObject({ timed: true });
+    const lateStartedAt = readSharedClockMs();
+    runWorker.mock.calls[1]![2]({ startedAt: lateStartedAt, endedAt: readSharedClockMs() });
+    queued[1]!.result.resolve(page("late"));
+    expect(await untraced).toEqual(await late);
+    await waitForDiagnosticEventsDrained();
+    expect(phases).toHaveLength(3);
+    expect(phases.every(([, outcome, durationMs]) => outcome === "ok" && durationMs >= 0)).toBe(
+      true,
+    );
+
+    phases.length = 0;
+    const refused = expect(read()).rejects.toThrow("worker task timed out");
+    await waitForReaderAdmission(5);
+    queued[2]!.result.reject(new Error("worker task timed out"));
+    await refused;
+    await waitForDiagnosticEventsDrained();
+    expect(phases).toEqual([["session.history.wait_before", "unanswered", expect.any(Number)]]);
+
+    const failed = expect(read()).rejects.toThrow("connection failed");
+    await waitForReaderAdmission(6);
+    const cold = queued[3]!.prepare();
+    runWorker.mock.calls[3]![2]({
+      startedAt: readSharedClockMs(),
+      endedAt: readSharedClockMs(),
+      postgres: { statements: [], dropped: 0 },
+    });
+    queued[3]!.result.reject(new Error("connection failed"));
+    await failed;
+    await waitForDiagnosticEventsDrained();
+    expect(batches[1]).toEqual({
+      traceparent: cold.postgresTrace?.traceparent,
+      statements: [],
+      dropped: 0,
+      failed: true,
+    });
+  } finally {
+    unregister();
+    stop();
+  }
+});
+
+it("takes no worker timestamps when nothing listens for traces", async () => {
+  const read = runWithDiagnosticTraceContext(createDiagnosticTraceContext(), () =>
+    readSessionHistoryPageInWorker(request()),
+  );
+  await waitForReaderAdmission(1);
+  expect(queued[0]!.prepare()).not.toHaveProperty("timed");
+  queued[0]!.result.resolve(page("unobserved"));
+  await read;
+});

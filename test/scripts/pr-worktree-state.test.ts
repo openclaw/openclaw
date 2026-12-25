@@ -19,6 +19,7 @@ import { restoreDoctorMigrationBackup } from "../../src/commands/doctor-migratio
 import { CLIENT_CREDENTIAL_LEGACY_TABLES_SQL } from "../../src/infra/client-credential-schema.js";
 import { generateStoredDeviceIdentity } from "../../src/infra/device-identity-material.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "../../src/state/openclaw-state-db-contract.js";
+import { withLegacyTemplateStateSchema } from "../../src/state/openclaw-state-db-schema-v36-template-names.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "../../src/state/openclaw-state-schema.js";
 import { requireNodeTool } from "../helpers/node-toolchain.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
@@ -40,7 +41,6 @@ function extractUnclassifiedWrapper() {
   const source = tempDirs.make("openclaw-pr-anchor-");
   copyPrWrapperSources(source);
   linkPrWrapperDependencies(source);
-  // A forked preflight child missing from the extracted closure leaves the store unclassified.
   rmSync(join(source, "src/state/openclaw-agent-schema-inspection.worker.ts"));
   return source;
 }
@@ -55,7 +55,7 @@ describePosix("repository-owned PR provisioning state", () => {
     );
     const stateDir = join(f.canonical, ".local", "pr-state");
     const databasePath = join(stateDir, "state", "openclaw.sqlite");
-    mkdirSync(join(stateDir, "state"), { recursive: true });
+    mkdirSync(join(stateDir, "state"), { recursive: true, mode: 0o700 });
     const identity = generateStoredDeviceIdentity();
     const identityRow = {
       identity_key: "primary",
@@ -67,7 +67,7 @@ describePosix("repository-owned PR provisioning state", () => {
     };
     {
       using database = new DatabaseSync(databasePath);
-      database.exec(OPENCLAW_STATE_SCHEMA_SQL);
+      database.exec(withLegacyTemplateStateSchema(OPENCLAW_STATE_SCHEMA_SQL));
       database.exec(`PRAGMA user_version=${version}`);
       database
         .prepare("INSERT INTO schema_meta VALUES ('primary','global',?,NULL,NULL,1,1)")
@@ -148,7 +148,6 @@ describePosix("repository-owned PR provisioning state", () => {
     "isolates $mode state from HOME (operator override=$override)",
     ({ mode, override }) => {
       const f = createProvisionOwnerFixture(tempDirs.make("openclaw-pr-state-"), mode);
-      // On supported filesystems, this also exercises the template registry writer.
       writeFileSync(f.env.OPENCLAW_CONFIG_PATH!, "{}\n");
       const operator = join(f.root, "operator-state");
       if (override) {
@@ -158,7 +157,6 @@ describePosix("repository-owned PR provisioning state", () => {
       } else {
         delete f.env.OPENCLAW_CONFIG_PATH;
       }
-      // The native entrypoints carry explicit argv binding, not NODE_OPTIONS.
       if (override) {
         f.env.NODE_OPTIONS = "--no-warnings";
       } else {
@@ -187,7 +185,6 @@ describePosix("repository-owned PR provisioning state", () => {
       const preload = fileURLToPath(f.isolation.binding.nodeOption.slice("--import=".length));
       if (fault === "stripped") {
         const quote = (value: string) => `'${value.replace(/'/gu, `'\\''`)}'`;
-        // Keep the observer but remove this child's resolver; a parent witness cannot qualify it.
         writeFileSync(
           join(f.isolation.bin, "node"),
           `#!/bin/sh\nexec ${quote(requireNodeTool("node"))} ${quote(f.isolation.nodeArgs[1]!)} "$@"\n`,

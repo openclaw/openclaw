@@ -8,6 +8,7 @@ import {
   sqliteStringSet,
 } from "../../infra/kysely-sync.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
+import { readSqliteDatabaseWriteRevision } from "../../infra/sqlite-database-admission.js";
 import { isIncognitoSessionKey, normalizeAgentId } from "../../routing/session-key.js";
 import {
   CONTENT_VERSION_KEY,
@@ -29,17 +30,18 @@ import type {
   AcpSessionRow,
 } from "./session-meta-read.types.js";
 
-/** Admission validates the marker before publishing metadata from the same statement. */
 export function prepareAcpSessionMetadataRead(
   command: Extract<AcpSessionReadCommand, { type: "acpSessions.metadata" }>,
 ) {
-  const keys = [...new Set(command.entries.flatMap((entry) => entry.keys))].slice(0, 500);
+  const keys = [...new Set(command.entries.flatMap((entry) => entry.keys))];
   let firstCohort: AcpSessionRow[] | undefined;
+  let firstCohortWriteRevision: number | undefined;
   let failed: { error: unknown } | undefined;
   return {
     readContentVersionRow(this: void, db: EngineConnection) {
       try {
         const database = getNodeSqliteKysely<Pick<DB, "acp_sessions" | "config_machine_state">>(db);
+        firstCohortWriteRevision = readSqliteDatabaseWriteRevision(db, { requireSettled: true });
         const rows = executeSqliteQuerySync(
           db,
           database
@@ -48,7 +50,7 @@ export function prepareAcpSessionMetadataRead(
               join.on("marker.state_key", "=", CONTENT_VERSION_KEY),
             )
             .leftJoin("acp_sessions", (join) =>
-              join.on("acp_sessions.session_key", "in", sqliteStringSet(keys)),
+              join.on("acp_sessions.session_key", "in", sqliteStringSet(keys.slice(0, 500))),
             )
             .selectAll("acp_sessions")
             .select([
@@ -61,7 +63,6 @@ export function prepareAcpSessionMetadataRead(
             if (row.session_key === null) {
               return [];
             }
-            // A missing LEFT JOIN row makes all ACP fields nullable together.
             return [
               {
                 ...row,
@@ -85,8 +86,6 @@ export function prepareAcpSessionMetadataRead(
           ? { value_json: marker.content_version }
           : undefined;
       } catch (error) {
-        // A newer or malformed marker must keep its actionable refusal even if
-        // that version's ACP payload cannot be read by this build.
         failed = { error };
         return readStateSchemaContentVersionRow(db);
       }
@@ -95,7 +94,7 @@ export function prepareAcpSessionMetadataRead(
       if (failed) {
         throw failed.error;
       }
-      return readAcpSessionCommand(db, command, firstCohort);
+      return readAcpSessionMetadata(db, command, keys, firstCohort, firstCohortWriteRevision);
     },
   };
 }
@@ -128,7 +127,6 @@ function selectAcpResumeSessions(
   return rows
     .flatMap((row) => {
       const key = parseAcpDatabaseSessionKey(row.session_key);
-      // Point readers accept aliases; orphan metadata must not reattach through that coercion.
       return key?.agentId === agentId &&
         key.storeSessionKey === resolveSqliteSessionKey(key.storeSessionKey, agentId) &&
         !isInternalSessionEffectsKey(key.storeSessionKey) &&
@@ -150,7 +148,6 @@ function selectAcpResumeSessions(
 export function readAcpSessionCommand(
   db: EngineConnection,
   command: AcpSessionReadCommand,
-  firstCohort?: readonly AcpSessionRow[],
 ): AcpSessionReadResult {
   if (command.type === "acpSessions.list") {
     return { type: command.type, rows: selectAcpSessionRows(db) };
@@ -159,19 +156,35 @@ export function readAcpSessionCommand(
     return { type: command.type, rows: selectAcpResumeSessions(db, command) };
   }
   const cohortKeys = [...new Set(command.entries.flatMap((entry) => entry.keys))];
-  const rows = new Map(
-    [...selectAcpSessionRowsByKeys(db, cohortKeys, firstCohort)].map((row) => [
-      row.session_key,
-      row,
-    ]),
-  );
+  return readAcpSessionMetadata(db, command, cohortKeys);
+}
+
+function readAcpSessionMetadata(
+  db: EngineConnection,
+  command: Extract<AcpSessionReadCommand, { type: "acpSessions.metadata" }>,
+  cohortKeys: readonly string[],
+  firstCohort?: readonly AcpSessionRow[],
+  firstCohortWriteRevision?: number,
+): Extract<AcpSessionReadResult, { type: "acpSessions.metadata" }> {
+  const rows = new Map<string, AcpSessionRow>();
+  for (const row of selectAcpSessionRowsByKeys(
+    db,
+    cohortKeys,
+    firstCohort,
+    firstCohortWriteRevision,
+  )) {
+    rows.set(row.session_key, row);
+  }
   return {
     type: command.type,
-    rows: command.entries.map(
-      ({ keys, entry }) =>
-        keys
-          .map((key) => rows.get(key))
-          .find((row) => row && acpSessionRowMatchesEntry(row, entry)) ?? null,
-    ),
+    rows: command.entries.map(({ keys, entry }) => {
+      for (const key of keys) {
+        const row = rows.get(key);
+        if (row && acpSessionRowMatchesEntry(row, entry)) {
+          return row;
+        }
+      }
+      return null;
+    }),
   };
 }

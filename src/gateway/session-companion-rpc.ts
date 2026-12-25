@@ -6,18 +6,28 @@ import {
   validateSessionsCompanionResetParams,
   validateSessionsCompanionStateParams,
 } from "../../packages/gateway-protocol/src/index.js";
-import { assertOperatorModelAllowed } from "../agents/admitted-run-context.js";
+import { DEFAULT_PROVIDER } from "../agents/defaults.js";
+import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
+import { resolveDefaultModelForAgent } from "../agents/model-selection-config.js";
+import { resolveAllowedModelRefCore } from "../agents/model-selection-resolve.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
+import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
+import { selectBySessionId } from "../config/sessions/session-entry-view.js";
 import {
   releaseSessionSourceAuthorities,
   type SessionSourceAssertion,
   type PreparedSessionSourceAuthority,
 } from "../config/sessions/session-source-authority.js";
-import { captureGatewayOperatorRunAuthority } from "./operator-run-authority.js";
+import { operatorScopeSatisfied } from "../shared/operator-scope-compat.js";
+import { isNamedOperatorRoleEnforcementEnabled } from "./operator-role-enforcement.js";
+import {
+  resolveOperatorRolePolicy,
+  resolveGatewayOperatorRoleActor,
+} from "./operator-role-policy.js";
+import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
 import type { GatewayRequestHandlers } from "./server-methods/types.js";
 import { defineValidatedGatewayHandler } from "./server-methods/validation.js";
 import { SessionCompanionAskError } from "./session-companion-errors.js";
-import { resolveSessionCompanionAskSelection } from "./session-companion-policy.js";
 import { SessionMutationAuthorizationChangedError } from "./session-mutation-authorization-error.js";
 import { captureSessionSharingMemoryFacts } from "./session-sharing-incognito.js";
 import {
@@ -33,6 +43,7 @@ import {
 } from "./session-sharing-read.js";
 import { prepareSessionSharingSource } from "./session-sharing-source.js";
 import { resolveRequestedSessionStoreTarget } from "./session-store-key.js";
+import { resolveGatewayModelSupportsImages } from "./session-utils-model.js";
 import { captureGatewayClientUploadCommitGuard } from "./upload-policy.js";
 
 function resolveCompanionTarget(
@@ -58,11 +69,21 @@ function resolveCompanionTarget(
   };
 }
 
+function resolveSessionCompanionOwnerId(
+  client: Parameters<GatewayRequestHandlers[string]>[0]["client"],
+): string {
+  const actor = resolveGatewayOperatorRoleActor(client);
+  const profileId =
+    client?.authenticatedUserProfile?.profileId ??
+    (actor?.kind === "operator" ? actor.profileId : undefined);
+  return profileId ? `profile:${profileId}` : "shared";
+}
+
 function companionTargetIsVisible(
   client: Parameters<GatewayRequestHandlers[string]>[0]["client"],
   context: Parameters<GatewayRequestHandlers[string]>[0]["context"],
   prepared: {
-    target: Pick<SessionSharingTarget, "storeKey" | "entry"> | null;
+    target: SessionSharingTarget | null;
     membership: ReadonlySet<string>;
     profiles?: PreparedSessionSharingProfiles;
   },
@@ -73,7 +94,10 @@ function companionTargetIsVisible(
   const cfg = context.getRuntimeConfig();
   const sharingTarget = prepared.target;
   if (!sharingTarget) {
-    return cfg.gateway?.roles === undefined;
+    return !(
+      isNamedOperatorRoleEnforcementEnabled(cfg) ||
+      resolveOperatorRolePolicy(client, cfg) !== undefined
+    );
   }
   const sharing = prepareProjectedSessionSharing({
     client,
@@ -81,7 +105,35 @@ function companionTargetIsVisible(
     profiles: prepared.profiles,
     isMember: (_target, id) => prepared.membership.has(id),
   });
-  return sharing.entryFilter?.(sharingTarget.storeKey, sharingTarget.entry) !== false;
+  return sharing.canReadTarget(sharingTarget);
+}
+
+/**
+ * Side chat runs read-only tools only for a client who could run the session's main chat itself.
+ * Viewers and invited participants get conversation-only answers. Decided once, when the ask starts.
+ */
+function companionAllowsTools(
+  client: Parameters<GatewayRequestHandlers[string]>[0]["client"],
+  context: Parameters<GatewayRequestHandlers[string]>[0]["context"],
+  prepared: {
+    target: SessionSharingTarget | null;
+    membership: ReadonlySet<string>;
+    profiles?: PreparedSessionSharingProfiles;
+  },
+): boolean {
+  if (!operatorScopeSatisfied("operator.write", client?.connect.scopes ?? [])) {
+    return false;
+  }
+  if (!prepared.target) {
+    return true;
+  }
+  const access = prepareProjectedSessionSharing({
+    client,
+    cfg: context.getRuntimeConfig(),
+    profiles: prepared.profiles,
+    isMember: (_target, id) => prepared.membership.has(id),
+  }).accessForTarget(prepared.target);
+  return access.canMutate && !access.invitedAccessCeiling;
 }
 
 export const sessionCompanionHandlers: GatewayRequestHandlers = {
@@ -112,19 +164,35 @@ export const sessionCompanionHandlers: GatewayRequestHandlers = {
         return;
       }
       const sourceCfg = context.getRuntimeConfig();
-      const resolvedSelection = await resolveSessionCompanionAskSelection({
-        cfg: sourceCfg,
-        agentId: target.agentId,
-        model,
-        thinkingLevel: params.thinkingLevel,
-        fastMode: params.fastMode,
-        loadModelCatalog: () => context.loadGatewayModelCatalog({ agentId: target.agentId }),
-      });
-      if (!resolvedSelection.ok) {
-        respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, resolvedSelection.error));
-        return;
-      }
-      const selection = resolvedSelection.selection;
+      // Resolved inside the registered ask so Stop and the deadline cover a slow catalog load.
+      const resolveModel =
+        model === undefined
+          ? undefined
+          : async () => {
+              const { model: raw, profile } = splitTrailingAuthProfile(model.trim());
+              if (profile) {
+                throw new SessionCompanionAskError(
+                  "model-unavailable",
+                  "Side chat cannot pin a model account.",
+                );
+              }
+              const fallback = resolveDefaultModelForAgent({
+                cfg: sourceCfg,
+                agentId: target.agentId,
+              });
+              const resolved = resolveAllowedModelRefCore({
+                cfg: sourceCfg,
+                agentId: target.agentId,
+                catalog: await context.loadGatewayModelCatalog({ agentId: target.agentId }),
+                defaultProvider: fallback?.provider ?? DEFAULT_PROVIDER,
+                defaultModel: fallback,
+                raw,
+              });
+              if ("error" in resolved) {
+                throw new SessionCompanionAskError("model-unavailable", resolved.error);
+              }
+              return { provider: resolved.ref.provider, model: resolved.ref.model };
+            };
       const sourceTargetScope = {
         agentId: target.agentId,
         sessionKey: target.sessionKey,
@@ -156,7 +224,7 @@ export const sessionCompanionHandlers: GatewayRequestHandlers = {
       );
       let releaseSharing: (() => void) | undefined;
       let capturedOperator:
-        | Awaited<ReturnType<typeof captureGatewayOperatorRunAuthority>>
+        | Awaited<ReturnType<typeof prepareGatewayOperatorRunAuthority>>
         | undefined;
       let retainedSource: PreparedSessionSourceAuthority | undefined;
       try {
@@ -179,6 +247,10 @@ export const sessionCompanionHandlers: GatewayRequestHandlers = {
           respond(false, undefined, hiddenSessionNotFound(target.sessionKey));
           return;
         }
+        const readOnlyViewer = !companionAllowsTools(client, context, {
+          ...initialSharingFacts,
+          profiles,
+        });
         const originalAttachments = attachments?.length ? structuredClone(attachments) : undefined;
         const assertInputCurrent = captureGatewayClientUploadCommitGuard({
           method: "sessions.companion.ask",
@@ -258,7 +330,7 @@ export const sessionCompanionHandlers: GatewayRequestHandlers = {
           retainedSource = await assertSourceCurrent.prepareSessionSource?.();
           retainedSource?.assertCurrent();
         }
-        capturedOperator = await captureGatewayOperatorRunAuthority({
+        capturedOperator = await prepareGatewayOperatorRunAuthority({
           client,
           context,
           hasCurrentClientAuthority,
@@ -266,41 +338,42 @@ export const sessionCompanionHandlers: GatewayRequestHandlers = {
         });
         assertSourceCurrent();
         assertInputCurrent?.();
-        if (selection?.model && capturedOperator) {
-          // A chosen model is refused, never swapped for the role's permitted default.
-          try {
-            assertOperatorModelAllowed(capturedOperator.authority, selection.model);
-          } catch (error) {
-            if (error instanceof SessionMutationAuthorizationChangedError) {
-              throw error;
-            }
-            respond(
-              false,
-              undefined,
-              errorShape(
-                ErrorCodes.FORBIDDEN,
-                error instanceof Error ? error.message : "Side chat cannot use this model.",
-              ),
-            );
-            return;
-          }
-        }
         const result = await companion.ask({
           sessionKey: target.sessionKey,
           agentId: target.agentId,
+          storePath: sourceTarget.storePath,
+          // Sharing reads omit execution facts (runtime pin, harness, thinking, auth source).
+          readEntry: () =>
+            readSessionEntryReadOnlyInWorker({
+              agentId: target.agentId,
+              sessionKey: target.sessionKey,
+              storePath: sourceTarget.storePath,
+            }).then((execution) =>
+              selectBySessionId(execution, initialSharingTarget?.entry?.sessionId),
+            ),
           question,
+          ...(params.askId ? { askId: params.askId } : {}),
           ...(selectionContext ? { selectionContext } : {}),
           ...(originalAttachments ? { attachments: originalAttachments } : {}),
-          ...(selection ? { selection } : {}),
+          ...(resolveModel ? { resolveModel } : {}),
+          ownerId: resolveSessionCompanionOwnerId(client),
           connId,
           assertSourceCurrent,
           ...(assertInputCurrent ? { assertInputCurrent } : {}),
           ...(capturedOperator ? { operatorAuthority: capturedOperator.authority } : {}),
+          readOnlyViewer,
+          modelSupportsImages: (ref) =>
+            resolveGatewayModelSupportsImages({
+              loadGatewayModelCatalog: context.loadGatewayModelCatalog,
+              loadGatewayModelCatalogSnapshot: context.loadGatewayModelCatalogSnapshot,
+              agentId: target.agentId,
+              provider: ref.provider,
+              model: ref.model,
+            }),
           ...(signal ? { signal } : {}),
         });
         retainedSource?.assertCurrent();
         assertSourceCurrent();
-        capturedOperator?.authority.assertCurrent();
         respond(true, result);
       } catch (error) {
         if (error instanceof SessionMutationAuthorizationChangedError) {
@@ -331,7 +404,8 @@ export const sessionCompanionHandlers: GatewayRequestHandlers = {
                   retryable:
                     error.reason === "rate-limited" ||
                     error.reason === "context-unavailable" ||
-                    error.reason === "timeout",
+                    error.reason === "timeout" ||
+                    error.reason === "stopped",
                   ...(error.retryAfterMs ? { retryAfterMs: error.retryAfterMs } : {}),
                 },
           ),
@@ -364,9 +438,10 @@ export const sessionCompanionHandlers: GatewayRequestHandlers = {
         allowMissing: true,
       });
       try {
+        const current = facts.readCurrent(context.getRuntimeConfig());
         if (
           !companionTargetIsVisible(client, context, {
-            ...facts.readCurrent(context.getRuntimeConfig()),
+            ...current,
             profiles,
           })
         ) {
@@ -375,7 +450,12 @@ export const sessionCompanionHandlers: GatewayRequestHandlers = {
         }
         respond(
           true,
-          target.companion.state({ agentId: target.agentId, sessionKey: target.sessionKey }),
+          target.companion.state({
+            agentId: target.agentId,
+            entry: current.target?.entry,
+            sessionKey: target.sessionKey,
+            ownerId: resolveSessionCompanionOwnerId(client),
+          }),
         );
       } finally {
         facts.release();
@@ -385,17 +465,27 @@ export const sessionCompanionHandlers: GatewayRequestHandlers = {
   "sessions.companion.reset": defineValidatedGatewayHandler(
     "sessions.companion.reset",
     validateSessionsCompanionResetParams,
-    ({ params, respond, context }) => {
+    ({ params, respond, client, context }) => {
       const { sessionKey, agentId } = params;
       const target = resolveCompanionTarget({ sessionKey, agentId }, context);
       if (!target.ok) {
         respond(false, undefined, target.error);
         return;
       }
-      target.companion.reset({
+      const reset = target.companion.reset({
         agentId: target.agentId,
         sessionKey: target.sessionKey,
+        ownerId: resolveSessionCompanionOwnerId(client),
+        ...(params.cancelAskId ? { cancelAskId: params.cancelAskId } : {}),
       });
+      if (params.cancelAskId && !reset) {
+        respond(
+          false,
+          undefined,
+          errorShape(ErrorCodes.UNAVAILABLE, "This side chat question is not running."),
+        );
+        return;
+      }
       respond(true, { ok: true });
     },
   ),

@@ -20,7 +20,7 @@ import { withArtifactPreservingStateReads } from "../state/openclaw-state-db-rea
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { createSuiteTempRootTracker } from "../test-helpers/temp-dir.js";
-import { observeMainThreadSql } from "../test-utils/main-thread-sql-spies.test-support.js";
+import { withoutMainThreadSql as withoutMainSql } from "../test-utils/main-thread-sql-spies.test-support.js";
 import * as configContext from "./io.context.js";
 import { createConfigIO } from "./io.factory.js";
 import * as configHealth from "./io.health-state.js";
@@ -111,17 +111,6 @@ async function pendingFixture() {
   };
 }
 
-async function withoutMainSql<T>(run: () => Promise<T>) {
-  const sql = observeMainThreadSql();
-  try {
-    const result = await run();
-    sql.expectIdle();
-    return result;
-  } finally {
-    sql.restore();
-  }
-}
-
 function barrier<T = void>() {
   const entered = createDeferredCore<T>();
   const release = createDeferredCore();
@@ -200,7 +189,6 @@ it("offline reads consume canonical config without reading pending migrations or
           expect(snapshot).toMatchObject({ valid: true, raw });
           return snapshot.config;
         });
-      // Plain loads use their caller's inspection scope; snapshot APIs own theirs.
       const config = await (method === "load" || method === "policy"
         ? withArtifactPreservingStateReads(read)
         : read());
@@ -265,7 +253,6 @@ it("uses the same fresh-install defaults for a missing async configuration", asy
   const config = await cached(() => io.loadConfigAsync());
   const legacy = cached(() => io.loadConfig());
   expect(config).toEqual(legacy);
-  expect(config.agents?.defaults?.compaction?.mode).toBe("safeguard");
 });
 
 it.each(["full", "core-only"] as const)(

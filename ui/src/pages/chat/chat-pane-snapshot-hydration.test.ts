@@ -7,15 +7,17 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { loadSettings } from "../../app/settings.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
+import {
+  createInitializationContext,
+  createGatewayBrowserClientFixture,
+} from "./chat-application-context.test-support.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { chatHistoryRequests } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { ChatPaneRuntime } from "./chat-pane-render.ts";
 import {
-  createInitializationContext,
   createPaneTestHost,
   getPaneTestRuntime,
-  createGatewayBrowserClientFixture,
   nativeHistoryMessage,
   type TestChatPane,
 } from "./chat-pane.test-support.ts";
@@ -37,6 +39,7 @@ import {
 import { clearStoredChatSnapshots } from "./session-snapshot-invalidation.ts";
 import { resolveChatSnapshotKey } from "./session-snapshot-key.ts";
 import { SessionSnapshotStore } from "./session-snapshot-store.ts";
+import { writeSnapshotFixture } from "./session-snapshot.test-support.ts";
 import { buildInitialChatSubmission } from "./user-message-content.ts";
 import "./chat-pane.tsx";
 
@@ -109,7 +112,8 @@ describe("stored chat snapshot hydration", () => {
     messages: ReturnType<typeof nativeHistoryMessage>[],
   ) {
     const writer = new SessionSnapshotStore();
-    writer.write(
+    writeSnapshotFixture(
+      writer,
       resolveChatSnapshotKey(
         { settings: loadSettings(), client: { offlineRecoveryScope: "test-recovery-scope" } },
         { sessionKey: targetSessionKey },
@@ -123,37 +127,74 @@ describe("stored chat snapshot hydration", () => {
     await writer.flush();
   }
 
-  it("holds ready cached rows until connect dispatch and adopts them once", async () => {
-    const connect = createDeferred<boolean>();
-    const client = createGatewayBrowserClientFixture();
-    Object.defineProperty(client, "connectSent", { get: () => connect.promise });
-    const pane = createMountedPane("agent:main:connecting", new Map(), client);
-    pane.context.gateway.snapshot.phase = "connecting";
+  it.each([
+    { phase: "connecting", socketBlocked: false },
+    { phase: "connected", socketBlocked: false },
+    { phase: "connecting", socketBlocked: true },
+  ] as const)(
+    "adopts stored history without waiting for connection or paint ($phase, blocked=$socketBlocked)",
+    async ({ phase, socketBlocked }) => {
+      const client = createGatewayBrowserClientFixture();
+      if (socketBlocked) {
+        Object.defineProperty(client, "connectSent", { get: () => new Promise(() => {}) });
+      }
+      const pane = createMountedPane("agent:main:first-paint", new Map(), client);
+      pane.context.gateway.snapshot.phase = phase;
+      const snapshot = {
+        messages: [nativeHistoryMessage(1, "cached first paint")],
+        sessionId: "saved-session",
+        pagination: { hasMore: false as const },
+      };
+      const read = createDeferred<typeof snapshot>();
+      const store = new SessionSnapshotStore();
+      vi.spyOn(store, "read").mockReturnValue(read.promise);
+      pane.sessionSnapshotStore = store;
+      try {
+        const state = startPane(pane);
+        read.resolve(snapshot);
+        await chatHistoryRequests(state).initialSnapshotHydration?.promise;
+        expect(state.chatMessages).toEqual(snapshot.messages);
+        if (socketBlocked) {
+          expect(state.connected).toBe(false);
+        }
+      } finally {
+        pane.disconnectedCallback();
+        store.disconnect();
+      }
+    },
+  );
+
+  it.each([
+    { next: "agent:main:main:thread:$ab", accepts: false },
+    { next: "AGENT:MAIN:MAIN:THREAD:$Ab", accepts: true },
+  ])("fences a held opaque Matrix snapshot for $next", async ({ next, accepts }) => {
+    const originalKey = "agent:main:main:thread:$Ab";
     const snapshot = {
-      messages: [nativeHistoryMessage(1, "saved transcript")],
-      sessionId: "saved-session",
+      messages: [nativeHistoryMessage(1, "Original thread reply")],
+      sessionId: "original-session",
       pagination: { hasMore: false as const },
-      deltaCursor: "saved-cursor",
     };
-    pane.sessionSnapshotStore = { read: async () => snapshot } as never;
+    const read = createDeferred<typeof snapshot>();
+    const store = new SessionSnapshotStore();
+    vi.spyOn(store, "read").mockReturnValue(read.promise);
+    const pane = createMountedPane(originalKey, new Map());
+    pane.sessionSnapshotStore = store;
+    let pending: Promise<void> | undefined;
     try {
       const state = startPane(pane);
-      const hydration = expectDefined(
+      pending = expectDefined(
         chatHistoryRequests(state).initialSnapshotHydration,
-        "pending snapshot hydration",
-      );
-      await Promise.resolve();
-      expect(state.chatMessages).toEqual([]);
-      expect(hydration.adoptReadySnapshot).toBeTypeOf("function");
-      connect.resolve(true);
-      // The subscription reads its cursor synchronously after this adoption.
-      hydration.adoptReadySnapshot?.();
-      expect(state.chatMessages).toEqual(snapshot.messages);
-      expect(hydration.adoptReadySnapshot).toBeUndefined();
-      await hydration.promise;
-      expect(state.chatMessages).toEqual(snapshot.messages);
+        "held snapshot hydration",
+      ).promise;
+      state.sessionKey = next;
+      read.resolve(snapshot);
+      await pending;
+      expect(state.chatMessages).toEqual(accepts ? snapshot.messages : []);
     } finally {
+      read.resolve(snapshot);
+      await pending;
       pane.disconnectedCallback();
+      store.disconnect();
     }
   });
 
@@ -216,7 +257,6 @@ describe("stored chat snapshot hydration", () => {
       };
       const first = mount();
       try {
-        // A stale network response commits the still-visible local prompt to cache.
         await loadChatHistory(first.state);
         const cached = readChatSessionSnapshot(sharedMessages, first.state, {
           sessionKey: targetSessionKey,
@@ -268,7 +308,6 @@ describe("stored chat snapshot hydration", () => {
             "remounted initial image",
           ),
         );
-        // jsdom has no decoder; deliver the loaded-preview boundary before custody.
         Object.defineProperty(displayed, "naturalWidth", { value: 1 });
         displayed.dispatchEvent(new Event("load"));
         const expectRenderedInput = (text: string, author: string | undefined) => {
@@ -279,7 +318,11 @@ describe("stored chat snapshot hydration", () => {
           expect(container.querySelector('[aria-busy="true"]')).toBeNull();
           expect(container.textContent).toContain(text);
           const sender = container.querySelector(".chat-sender-name");
-          expect(sender?.textContent?.trim()).toBe(author ?? "Message");
+          if (author === undefined) {
+            expect(sender).toBeNull();
+          } else {
+            expect(sender?.textContent?.trim()).toBe(author);
+          }
         };
         expectRenderedInput("Keep the attributed initial image", "Local Author");
         const metadata = {
@@ -384,6 +427,7 @@ describe("stored chat snapshot hydration", () => {
   );
 
   it("merges stored history with an admitted prompt when hydration resolves late", async () => {
+    vi.useFakeTimers();
     const targetSessionKey = "agent:main:first-turn-retry";
     const client = {
       addEventListener: vi.fn(() => vi.fn()),
@@ -395,6 +439,7 @@ describe("stored chat snapshot hydration", () => {
     context.gateway.snapshot.client = client;
     let deliverStoredSnapshot: ((snapshot: unknown) => void) | undefined;
     pane.sessionSnapshotStore = {
+      readReady: () => undefined,
       read: () =>
         new Promise((resolve) => {
           deliverStoredSnapshot = resolve;
@@ -425,8 +470,9 @@ describe("stored chat snapshot hydration", () => {
         pagination: storedPagination,
         sessionId: "stored-session",
       });
-      await Promise.resolve();
-      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      vi.advanceTimersToNextFrame();
+      await vi.advanceTimersByTimeAsync(1);
       expect(deliverStoredSnapshot).toBeDefined();
       expect(attachedState?.chatMessages).toEqual([
         storedMessage,
@@ -453,6 +499,7 @@ describe("stored chat snapshot hydration", () => {
       });
     } finally {
       pane.disconnectedCallback();
+      vi.useRealTimers();
     }
   });
 });

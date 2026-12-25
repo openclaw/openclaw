@@ -1,14 +1,16 @@
-/** Tests plugin-provided secret provider integration presets and resolution. */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as cliInvocation from "../../cli-invocation.mjs";
 import type { PluginCandidate } from "../plugins/discovery.js";
 import {
   loadPluginManifestRegistryCore,
   type PluginManifestRegistry,
 } from "../plugins/manifest-registry.js";
 import type { PluginOrigin } from "../plugins/plugin-origin.types.js";
+import { vaultSecretProviderIntegrations } from "./plugin-secret-provider.test-support.js";
 import {
   listSecretProviderIntegrationPresets,
   resolveSecretProviderIntegrationConfig,
@@ -195,14 +197,10 @@ describe("secret provider integration presets", () => {
     });
     writePluginManifest(longPluginRootDir, {
       id: longPluginId,
-      secretProviderIntegrations: {
-        vault: {
-          providerAlias: "short-plugin-alias",
-          source: "exec",
-          command: "${node}",
-          args: ["./resolve.mjs"],
-        },
-      },
+      secretProviderIntegrations: vaultSecretProviderIntegrations(
+        "./resolve.mjs",
+        "short-plugin-alias",
+      ),
     });
 
     const registry = loadPluginManifestRegistryCore({
@@ -222,7 +220,6 @@ describe("secret provider integration presets", () => {
       fs.mkdirSync(path.join(rootDir, "bin"));
       writePluginManifest(rootDir, {
         id: `${origin}-secrets`,
-        ...(origin === "bundled" ? { enabledByDefault: true } : {}),
         secretProviderIntegrations: {
           vault: {
             providerAlias: "vault",
@@ -244,14 +241,7 @@ describe("secret provider integration presets", () => {
       const rootDir = makeTempDir();
       writePluginManifest(rootDir, {
         id: `${origin}-secrets`,
-        secretProviderIntegrations: {
-          vault: {
-            providerAlias: "vault",
-            source: "exec",
-            command: "${node}",
-            args: ["./resolve.mjs"],
-          },
-        },
+        secretProviderIntegrations: vaultSecretProviderIntegrations("./resolve.mjs", "vault"),
       });
 
       const registry = loadTestRegistry(rootDir, `${origin}-secrets`, origin);
@@ -260,7 +250,10 @@ describe("secret provider integration presets", () => {
     },
   );
 
-  it("resolves a node-based plugin preset with plugin trusted dirs", async () => {
+  it.each([false, true])("runs a trusted disk resolver (standalone: %s)", async (standalone) => {
+    if (standalone) {
+      vi.stubGlobal("__openclawStandaloneRootUrl", "file:///runtime/");
+    }
     const rootDir = makeTempDir();
     const resolverPath = path.join(rootDir, "bin", "resolve.mjs");
     makeSecureDir(path.dirname(resolverPath));
@@ -272,6 +265,7 @@ describe("secret provider integration presets", () => {
         "process.stdin.on('data', (chunk) => { input += chunk; });",
         "process.stdin.on('end', () => {",
         "  const request = JSON.parse(input);",
+        `  if (process.env.BUN_BE_BUN !== ${standalone ? "'1'" : "undefined"}) process.exit(2);`,
         "  const values = Object.fromEntries(request.ids.map((id) => [id, `value:${id}`]));",
         "  process.stdout.write(JSON.stringify({ protocolVersion: 1, values }));",
         "});",
@@ -325,20 +319,54 @@ describe("secret provider integration presets", () => {
     });
   });
 
+  it("loads the packaged Windows native redirect in a bundled resolver", async () => {
+    const root = fs.realpathSync(makeTempDir());
+    const appRoot = path.join(root, "app");
+    const stagedRoot = path.join(root, "staged");
+    const plugin = path.join(appRoot, "dist", "extensions", "vault");
+    const preload = path.join(root, "node", "native-redirect.mjs");
+    fs.mkdirSync(plugin, { recursive: true, mode: 0o700 });
+    makeSecureDir(path.dirname(preload));
+    writeSecureFile(
+      preload,
+      'globalThis.redirect = [process.env.OPENCLAW_NATIVE_APP_ROOT, process.env.OPENCLAW_NATIVE_STAGED_ROOT].join("|");',
+    );
+    writeSecureFile(
+      path.join(plugin, "resolve.mjs"),
+      'process.stdin.resume(); console.log(JSON.stringify({ protocolVersion: 1, values: { key: globalThis.redirect ?? "missing" } }));',
+    );
+    writePluginManifest(plugin, {
+      id: "vault",
+      enabledByDefault: true,
+      secretProviderIntegrations: vaultSecretProviderIntegrations("./resolve.mjs", "vault"),
+    });
+    using startup = vi.spyOn(cliInvocation, "getWindowsNativeRedirectStartup");
+    startup.mockReturnValue({
+      appRoot,
+      stagedRoot,
+      execArgv: ["--import", pathToFileURL(preload).href],
+    });
+    const vault = pluginIntegrationProviderConfig("vault", "vault");
+    await withSecureTestNodeExecPath(async () => {
+      await expect(
+        resolveSecretRefString(
+          { source: "exec", provider: "vault", id: "key" },
+          {
+            config: { secrets: { providers: { vault } } },
+            manifestRegistry: loadTestRegistry(plugin, "vault", "bundled"),
+          },
+        ),
+      ).resolves.toBe(`${appRoot}|${stagedRoot}`);
+    });
+  });
+
   it("fails closed when a plugin-managed provider is disabled", async () => {
     const rootDir = makeTempDir();
     const resolverPath = path.join(rootDir, "resolve.mjs");
     fs.writeFileSync(resolverPath, "process.stdin.resume();\n", "utf8");
     writePluginManifest(rootDir, {
       id: "revoked-secrets",
-      secretProviderIntegrations: {
-        vault: {
-          providerAlias: "vault",
-          source: "exec",
-          command: "${node}",
-          args: ["./resolve.mjs"],
-        },
-      },
+      secretProviderIntegrations: vaultSecretProviderIntegrations("./resolve.mjs", "vault"),
     });
     const config = {
       plugins: {
@@ -438,14 +466,7 @@ describe("secret provider integration presets", () => {
       );
       writePluginManifest(rootDir, {
         id: "symlink-secrets",
-        secretProviderIntegrations: {
-          vault: {
-            providerAlias: "vault",
-            source: "exec",
-            command: "${node}",
-            args: ["./bin/resolve.mjs"],
-          },
-        },
+        secretProviderIntegrations: vaultSecretProviderIntegrations("./bin/resolve.mjs", "vault"),
       });
 
       const registry = loadTestRegistry(rootDir, "symlink-secrets");
@@ -464,14 +485,7 @@ describe("secret provider integration presets", () => {
     writeSecureFile(path.join(realRoot, "bin", "resolve.mjs"), "process.stdin.resume();\n");
     writePluginManifest(realRoot, {
       id: "linked-root-secrets",
-      secretProviderIntegrations: {
-        vault: {
-          providerAlias: "vault",
-          source: "exec",
-          command: "${node}",
-          args: ["./bin/resolve.mjs"],
-        },
-      },
+      secretProviderIntegrations: vaultSecretProviderIntegrations("./bin/resolve.mjs", "vault"),
     });
 
     const registry = loadTestRegistry(linkedRoot, "linked-root-secrets");
@@ -590,14 +604,7 @@ describe("secret provider integration presets", () => {
       try {
         writePluginManifest(rootDir, {
           id: "writable-parent-secrets",
-          secretProviderIntegrations: {
-            vault: {
-              providerAlias: "vault",
-              source: "exec",
-              command: "${node}",
-              args: ["./bin/resolve.mjs"],
-            },
-          },
+          secretProviderIntegrations: vaultSecretProviderIntegrations("./bin/resolve.mjs", "vault"),
         });
 
         const registry = loadTestRegistry(rootDir, "writable-parent-secrets");

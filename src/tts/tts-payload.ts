@@ -1,7 +1,9 @@
+import { AgentHarnessModelRequestPolicyError } from "../agents/harness/errors.js";
 import {
   getReplyPayloadMetadata,
   markReplyPayloadAsTtsSupplement,
   type ReplyPayload,
+  setReplyPayloadMetadata,
 } from "../auto-reply/reply-payload.js";
 import { getChannelPlugin } from "../channels/plugins/registry.js";
 import { selectLiveRuntimeConfig } from "../config/runtime-snapshot.js";
@@ -13,7 +15,6 @@ import { truncateUtf16Safe } from "../utils.js";
 import { normalizeMessageChannel } from "../utils/message-channel-core.js";
 import { parseTtsDirectives, resolveTtsDirectiveFacts } from "./directives.js";
 import { canonicalizeSpeechProviderId, getSpeechProvider } from "./provider-registry.js";
-import type { SpeechVoiceOption } from "./provider-types.js";
 import { assertSpeechRuntimeAvailable, isSpeechRuntimeAvailable } from "./runtime-availability.js";
 import { isCodeHeavySpeechText, normalizeSpeechText } from "./speech-text.js";
 import { summarizeText } from "./tts-core.js";
@@ -23,12 +24,10 @@ import {
   resolveSpeechProviderTimeoutMs,
   resolveTtsProviderAsync,
 } from "./tts-provider-resolution.js";
-import type { TtsStatusEntry } from "./tts-runtime-types.js";
+import type { SpeechVoiceOption, TtsStatusEntry } from "./tts-runtime-types.js";
 import {
-  getTtsMaxLength,
-  isSummarizationEnabled,
   resolveTtsConfig,
-  resolveTtsSettingsSnapshot,
+  resolveTtsSettingsSnapshotAsync,
   type ResolvedTtsConfig,
 } from "./tts-settings.js";
 import { textToSpeechCore, type TtsAudioPersistence } from "./tts-synthesis.js";
@@ -84,7 +83,6 @@ function hasLegacyFinalMediaDirective(text: string): boolean {
   return /(?:^|\n)\s*MEDIA\s*:/i.test(text);
 }
 
-// Channel-owned content checks distinguish visible blocks from transport-only metadata.
 function applyExplicitSpeechVisibleFallback(
   payload: ReplyPayload,
   channel?: string,
@@ -121,7 +119,13 @@ export async function maybeApplyTtsToPayloadCore(
     return params.payload;
   }
   const cfg = selectLiveRuntimeConfig(params.cfg);
-  const { autoMode, config, prefsPath } = resolveTtsSettingsSnapshot({
+  const {
+    autoMode,
+    config,
+    prefsPath,
+    maxLength: preferredMaxLength,
+    summarize,
+  } = await resolveTtsSettingsSnapshotAsync({
     cfg,
     preparedTtsPreferences: params.preparedTtsPreferences ?? (await prepareTtsPreferences()),
     sessionAuto: params.ttsAuto,
@@ -143,12 +147,13 @@ export async function maybeApplyTtsToPayloadCore(
     providerConfigs: config.providerConfigs,
     preferredProviderId: activeProvider,
   };
-  const directives = ttsMetadata?.tts
-    ? {
-        cleanedText: text,
-        ...resolveTtsDirectiveFacts(ttsMetadata.tts, config.modelOverrides, directiveOptions),
-      }
-    : parseTtsDirectives(text, config.modelOverrides, directiveOptions);
+  const directives =
+    ttsMetadata?.tts || ttsMetadata?.ttsDirectivesParsed
+      ? {
+          cleanedText: text,
+          ...resolveTtsDirectiveFacts(ttsMetadata.tts, config.modelOverrides, directiveOptions),
+        }
+      : parseTtsDirectives(text, config.modelOverrides, directiveOptions);
   if (directives.warnings.length > 0) {
     logVerbose(`TTS: ignored ${directives.warnings.length} directive override(s)`);
   }
@@ -187,19 +192,16 @@ export async function maybeApplyTtsToPayloadCore(
     return nextPayload;
   }
 
-  // Synthesis rejects text over config.maxTextLength, so never prepare more than that.
-  const maxLength = Math.min(getTtsMaxLength(prefsPath), config.maxTextLength);
+  const maxLength = Math.min(preferredMaxLength, config.maxTextLength);
   let textForAudio = ttsText;
   let wasSummarized = false;
 
   if (!explicitTtsText && isCodeHeavySpeechText(textForAudio)) {
-    // The visible reply already carries code-heavy detail. Skip noisy voice-note audio instead of
-    // telling channel users to look at a screen they may not have.
     return nextPayload;
   }
 
   if (textForAudio.length > maxLength) {
-    if (!isSummarizationEnabled(prefsPath)) {
+    if (!summarize) {
       logVerbose(
         `TTS: truncating long text (${textForAudio.length} > ${maxLength}), summarization disabled.`,
       );
@@ -222,7 +224,18 @@ export async function maybeApplyTtsToPayloadCore(
           );
           textForAudio = `${truncateUtf16Safe(textForAudio, config.maxTextLength - 3)}...`;
         }
-      } catch {
+      } catch (error) {
+        if (error instanceof AgentHarnessModelRequestPolicyError) {
+          logVerbose("TTS: a policy blocked this text; skipping audio.");
+          const fallback = applyExplicitSpeechVisibleFallback(
+            nextPayload,
+            params.channel,
+            explicitTtsText,
+          );
+          return fallback === nextPayload
+            ? nextPayload
+            : setReplyPayloadMetadata(fallback, { ttsTextFallback: true });
+        }
         logVerbose("TTS: summarization failed, truncating instead.");
         textForAudio = `${truncateUtf16Safe(textForAudio, maxLength - 3)}...`;
       }

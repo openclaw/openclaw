@@ -7,7 +7,6 @@ export type SessionPullRequestReadCredential = {
   assertCurrent: () => void;
 };
 
-/** Shared I/O survives one reader's retirement while each reader owns its delivery. */
 export function createGitHubReadGroup() {
   const readers = new Set<() => void>();
   const abort = new AbortController();
@@ -46,9 +45,7 @@ export function createGitHubReadGroup() {
         release();
         try {
           assertCurrent();
-        } catch {
-          // The assertion aborts shared transport when no admitted reader remains.
-        }
+        } catch {}
       };
       signal?.addEventListener("abort", onAbort, { once: true });
       return release;
@@ -56,7 +53,6 @@ export function createGitHubReadGroup() {
   };
 }
 
-/** Session reads pin the admitted host, endpoint and credential across every auxiliary request. */
 export function prepareSessionPullRequestGitHubRead(
   host: string,
   assertAccess: () => void,
@@ -111,19 +107,14 @@ export function prepareSessionPullRequestGitHubRead(
         sourceSignals.length > 1 ? AbortSignal.any(sourceSignals) : sourceSignals[0];
       const readJson = async (token: string | undefined) => {
         recordSessionPrDiagnostic("github-fetch-started");
-        const response = await gitHubPublicApi.fetchGitHubApi(
-          url,
-          fetchRequest,
-          token,
+        const { value } = await gitHubPublicApi.fetchGitHubJsonPage(url, fetchRequest, token, {
           beforeRedirect,
           identity,
-          undefined,
-          requestSignal,
-          undefined,
-          selected.apiBaseUrl,
-        );
+          signal: requestSignal,
+          apiBaseUrl: selected.apiBaseUrl,
+          maxBytes,
+        });
         recordSessionPrDiagnostic("github-fetch-returned");
-        const value = await gitHubPublicApi.readGitHubJsonResponse(response, maxBytes);
         recordSessionPrDiagnostic("github-json-returned");
         return value;
       };

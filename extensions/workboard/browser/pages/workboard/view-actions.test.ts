@@ -2,11 +2,13 @@ import "../../test/dom.setup.ts";
 import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import { expectDefined } from "@openclaw/normalization-core";
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
+import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
-import { setWorkboardCards } from "../../lib/workboard/card-state.ts";
-import { resetWorkboardConnectionState } from "../../lib/workboard/runtime.ts";
+import { replaceCard, setWorkboardCards } from "../../lib/workboard/card-state.ts";
+import { notifyWorkboard, resetWorkboardConnectionState } from "../../lib/workboard/runtime.ts";
 import { createWorkboardCard } from "../../lib/workboard/test/index-helpers.ts";
 import { workboardTestHost } from "../../test/host.setup.ts";
+import { afterWorkboardUpdate } from "../../test/settle.ts";
 import { waitForFast } from "../../test/wait-for.ts";
 import {
   type SelectPicker,
@@ -14,9 +16,107 @@ import {
   buttonByLabel,
   buttonByText,
   requireButton,
+  openCardMenu,
 } from "./view.test-support.ts";
 
 describe("WorkboardView", () => {
+  it.each([0x51de, 0xa611, 0x29c5, 0x8f3d, 0xd502, 0xef78])(
+    "keeps overlapping archive and restore previews independent (seed %i)",
+    async (seed) => {
+      let random = seed;
+      const draw = (bound: number) => {
+        random = (Math.imul(random, 1664525) + 1013904223) >>> 0;
+        return Math.floor((random / 0x100000000) * bound);
+      };
+      const count = 4 + draw(4);
+      const archiveIndex = draw(count);
+      const restoreIndex = (archiveIndex + 1 + draw(count - 1)) % count;
+      const restoreFirst = draw(2) === 0;
+      const initiallyVisible = Array.from(
+        { length: count },
+        (_, index) => index === archiveIndex || (index !== restoreIndex && draw(2) === 0),
+      );
+      const cards = initiallyVisible.map((active, index) =>
+        createWorkboardCard({
+          id: `card-${index}`,
+          position: (index + 1) * 1000,
+          updatedAt: 2,
+          metadata: active ? undefined : { archivedAt: 2 },
+        }),
+      );
+      const archive = {
+        index: archiveIndex,
+        card: expectDefined(cards[archiveIndex], "active target"),
+        active: false,
+        label: "Archive card",
+      };
+      const restore = {
+        index: restoreIndex,
+        card: expectDefined(cards[restoreIndex], "archived target"),
+        active: true,
+        label: "Restore from archive",
+      };
+      const [first, second] = restoreFirst ? [restore, archive] : [archive, restore];
+      const firstReceipt = createDeferred<unknown>();
+      const secondReceipt = createDeferred<unknown>();
+      const request = vi
+        .fn()
+        .mockReturnValueOnce(firstReceipt.promise)
+        .mockReturnValueOnce(secondReceipt.promise);
+      const { state, container, renderView } = createWorkboardView({
+        canWrite: true,
+        client: { request },
+      });
+      state.cards = cards;
+      state.statuses = ["todo"];
+      state.showArchived = true;
+      renderView();
+
+      for (const { card, label } of [first, second]) {
+        const row = expectDefined(container.querySelector(`[data-card-id="${card.id}"]`), label);
+        requireButton(openCardMenu(row), label).click();
+        flush();
+      }
+      expect(request).toHaveBeenCalledTimes(2);
+      expectDefined(
+        container.querySelector<HTMLInputElement>('input[role="switch"]'),
+        "Show archived",
+      ).click();
+
+      const visible = initiallyVisible.with(first.index, first.active);
+      const expectRows = (expected: boolean[], phase: string) => {
+        flush();
+        const actual = Array.from(
+          container.querySelectorAll<HTMLElement>("[data-card-id]"),
+          (row) => row.dataset.cardId,
+        );
+        expect(actual, phase).toEqual(
+          cards.filter((_, index) => expected[index]).map(({ id }) => id),
+        );
+      };
+      expectRows(visible.with(second.index, second.active), "both writes pending");
+
+      vi.useFakeTimers();
+      try {
+        secondReceipt.reject(new Error("Card change rejected"));
+        await afterWorkboardUpdate(() =>
+          expectRows(visible, "newer write rejected, earlier write still pending"),
+        );
+
+        const archivedAt = first.active ? undefined : 3;
+        firstReceipt.resolve({
+          card: { ...first.card, updatedAt: 3, metadata: archivedAt ? { archivedAt } : undefined },
+        });
+        await afterWorkboardUpdate(() => expectRows(visible, "earlier write acknowledged"));
+        expect(state.cards.find(({ id }) => id === first.card.id)?.metadata?.archivedAt).toBe(
+          archivedAt,
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it.each(["board", "list"] as const)(
     "returns focus to a visible selected card in the same %s view when clearing selection",
     (viewMode) => {
@@ -49,9 +149,39 @@ describe("WorkboardView", () => {
     },
   );
 
-  it("retries only pending bulk edits after the second card fails", async () => {
+  it("opens bulk edit without rereading the selected IDs for every card", () => {
+    let idReads = 0;
+    class CountedArray<T> extends Array<T> {
+      override map<U>(fn: (value: T, index: number, array: T[]) => U, thisArg?: unknown): U[] {
+        return new Proxy(super.map(fn, thisArg), {
+          get(target, key, receiver) {
+            const value: unknown = Reflect.get(target, key, receiver);
+            if (typeof value === "string" && value.startsWith("task-")) {
+              idReads++;
+            }
+            return value;
+          },
+        });
+      }
+    }
+    const { state, container, renderView } = createWorkboardView({ canWrite: true });
+    const cards = Array.from({ length: 50 }, (_, i) => createWorkboardCard({ id: `task-${i}` }));
+    const selected = cards.filter((_, i) => i % 5 === 0);
+    state.cards = new CountedArray(...cards);
+    state.selectedCardIds = new Set(selected.map((card) => card.id));
+    renderView();
+    idReads = 0;
+    requireButton(container, "Edit properties").click();
+    expect(idReads).toBeGreaterThan(0);
+    expect(idReads).toBeLessThanOrEqual(selected.length * 2);
+    expect(state.bulkDialog?.observedCards).toEqual(selected);
+  });
+
+  it("edits in board order and retries pending cards at their fresh revision", async () => {
     const first = createWorkboardCard({ id: "first", agentId: "writer" });
     const second = createWorkboardCard({ id: "second", agentId: "writer", position: 2000 });
+    const newer = { ...second, updatedAt: second.updatedAt + 10 };
+    const unselected = createWorkboardCard({ id: "unselected", agentId: "main", position: 1500 });
     const request = vi
       .fn()
       .mockResolvedValueOnce({
@@ -59,7 +189,7 @@ describe("WorkboardView", () => {
       })
       .mockRejectedValueOnce(new Error("Second card update rejected"))
       .mockResolvedValueOnce({
-        card: { ...second, agentId: "main", updatedAt: second.updatedAt + 1 },
+        card: { ...newer, agentId: "main", updatedAt: newer.updatedAt + 1 },
       });
     const { state, container, renderView } = createWorkboardView({
       client: { request },
@@ -67,10 +197,12 @@ describe("WorkboardView", () => {
       canWrite: true,
       agentsList: { defaultId: "main", agents: [{ id: "main" }, { id: "writer" }] },
     });
-    state.cards = [first, second];
-    state.selectedCardIds = new Set([first.id, second.id]);
+    state.cards = [first, unselected, second];
+    state.selectedCardIds = new Set([second.id, first.id]);
     renderView();
     requireButton(container, "Edit properties").click();
+    expect(state.bulkDialog?.observedCards).toEqual([first, second]);
+    setWorkboardCards(state, [first, unselected, newer]);
     renderView();
     const picker = expectDefined(
       container.querySelector<SelectPicker>(".workboard-bulk-dialog [data-test-select-picker]"),
@@ -86,18 +218,14 @@ describe("WorkboardView", () => {
     expect(state.cards.find((card) => card.id === second.id)?.agentId).toBe("writer");
     expect(state.selectedCardIds).toEqual(new Set([second.id]));
     expect(state.bulkDialog?.cardIds).toEqual([second.id]);
+    expect(state.bulkDialog?.observedCards).toEqual([newer]);
     expect(state.bulkResult).toEqual({ completed: 1, total: 2 });
     renderView();
-    await waitForFast(() => {
-      const errorToast = container.querySelector("openclaw-workboard-toast:not([hidden])");
-      expect(errorToast?.querySelector('[role="alert"]')?.textContent).toContain(
-        "Applied to 1 of 2 cards. Second card update rejected",
-      );
-    });
+    expect(state.error).toContain("Applied to 1 of 2 cards. Second card update rejected");
     requireButton(container, "Apply changes").click();
     await vi.waitFor(() => expect(state.bulkSaving).toBe(false));
     expect(request.mock.calls).toEqual(
-      [first, second, second].map((card) => [
+      [first, second, newer].map((card) => [
         "workboard.cards.update",
         { id: card.id, expectedUpdatedAt: card.updatedAt, patch: { agentId: "main" } },
       ]),
@@ -326,7 +454,6 @@ describe("WorkboardView", () => {
         }
       }
       await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(1));
-      // Refresh while processing the first card must not replace the observed revision.
       setWorkboardCards(state, [first, newer]);
       pending.resolve(
         action === "delete"
@@ -386,6 +513,128 @@ describe("WorkboardView", () => {
     expect(container.querySelector(".workboard-column--drop-target")).toBeNull();
   });
 
+  it("previews a dense drop but keeps only confirmed placements after a conflict", async () => {
+    const moving = createWorkboardCard({ id: "moving", status: "backlog" });
+    const peer = createWorkboardCard({ id: "peer", position: 0 });
+    const firstReceipt = createDeferred<unknown>();
+    const secondReceipt = createDeferred<unknown>();
+    const request = vi
+      .fn()
+      .mockReturnValueOnce(firstReceipt.promise)
+      .mockReturnValueOnce(secondReceipt.promise);
+    const { state, container, renderView } = createWorkboardView({
+      canWrite: true,
+      client: { request },
+    });
+    state.cards = [peer, moving];
+    state.draggedCardId = moving.id;
+    renderView();
+    const rows = (status: string) =>
+      Array.from(
+        container.querySelectorAll<HTMLElement>(`.workboard-column--${status} [data-card-id]`),
+        (row) => row.dataset.cardId,
+      );
+    const target = expectDefined(
+      container.querySelector<HTMLElement>('[data-card-id="peer"]'),
+      "peer",
+    );
+    target.dispatchEvent(new MouseEvent("drop", { bubbles: true, cancelable: true, clientY: -1 }));
+    await waitForFast(() => expect(rows("todo")).toEqual([moving.id, peer.id]));
+    expect(rows("backlog")).toEqual([]);
+    expect(state.cards).toEqual([peer, moving]);
+    expect(request).toHaveBeenCalledTimes(1);
+    const shifted = { ...peer, position: 1999, updatedAt: 2 };
+    firstReceipt.resolve({ card: shifted });
+    await waitForFast(() => expect(request).toHaveBeenCalledTimes(2));
+    const newer = { ...moving, title: "Already moved elsewhere", status: "review", updatedAt: 3 };
+    secondReceipt.reject(
+      new GatewayProtocolRequestError({
+        code: "workboard_conflict",
+        message: "Card changed. Review and retry.",
+        details: { type: "workboard_card_conflict", card: newer },
+      }),
+    );
+    await waitForFast(() => expect(rows("todo")).toEqual([peer.id]));
+    expect(rows("review")).toEqual([moving.id]);
+    expect(state.cards).toEqual([newer, shifted]);
+    expect(state.error).toContain("Card changed. Review and retry.");
+    expect(state.busyCardIds.size).toBe(0);
+  });
+
+  it("places variable-height card drops without measuring unrelated rows", async () => {
+    const request = vi.fn().mockResolvedValue({
+      card: createWorkboardCard({ id: "dragged", position: 1500 }),
+    });
+    const { state, container, renderView } = createWorkboardView({
+      canWrite: true,
+      client: { request },
+    });
+    state.viewMode = "board";
+    state.cards = ["first", "second", "dragged", "last"].map((id, index) =>
+      createWorkboardCard({ id, position: (index + 1) * 1000 }),
+    );
+    state.draggedCardId = "dragged";
+    renderView();
+    const column = expectDefined(container.querySelector(".workboard-column--todo"), "todo column");
+    const row = (id: string) =>
+      expectDefined(
+        column.querySelector<HTMLElement>(`.workboard-column__item[data-card-id="${id}"]`),
+        id,
+      );
+    const measurements = [
+      { id: "first", top: 0, height: 40 },
+      { id: "second", top: 52, height: 120 },
+      { id: "dragged", top: 184, height: 80 },
+      { id: "last", top: 276, height: 60 },
+    ].map(({ id, top, height }) =>
+      vi.spyOn(row(id), "getBoundingClientRect").mockReturnValue(new DOMRect(0, top, 240, height)),
+    );
+    const secondTitle = expectDefined(row("second").querySelector("h3"), "second title");
+    const hover = (target: Element, clientY: number, beforeId: string | null, reads: number) => {
+      measurements.forEach((measurement) => measurement.mockClear());
+      target.dispatchEvent(
+        new MouseEvent("dragover", { bubbles: true, cancelable: true, clientY }),
+      );
+      expect(state.dragBeforeCardId).toBe(beforeId);
+      expect(
+        measurements.reduce((count, measurement) => count + measurement.mock.calls.length, 0),
+      ).toBeLessThanOrEqual(reads);
+      renderView();
+      const marker = column.querySelector(
+        ".workboard-column__item--drop-before, .workboard-column__item--drop-after",
+      );
+      expect(marker?.getAttribute("data-card-id")).toBe(beforeId ?? "last");
+    };
+    hover(secondTitle, 111, "second", 1);
+    hover(secondTitle, 112, "last", 1);
+    hover(
+      expectDefined(column.querySelector(".workboard-column__cards"), "cards"),
+      45,
+      "second",
+      2,
+    );
+    hover(expectDefined(row("dragged").querySelector("h3"), "dragged title"), 190, "last", 0);
+    hover(row("first"), 19, "first", 1);
+    hover(row("last"), 306, null, 1);
+    measurements.forEach((measurement) => measurement.mockClear());
+    secondTitle.dispatchEvent(
+      new MouseEvent("drop", { bubbles: true, cancelable: true, clientY: 111 }),
+    );
+    expect(
+      measurements.reduce((count, measurement) => count + measurement.mock.calls.length, 0),
+    ).toBeLessThanOrEqual(1);
+    await waitForFast(() => {
+      expect(request).toHaveBeenCalledWith("workboard.cards.move", {
+        id: "dragged",
+        expectedUpdatedAt: 1,
+        status: "todo",
+        position: 1500,
+      });
+      expect(state.cards.find((card) => card.id === "dragged")?.position).toBe(1500);
+    });
+    expect(state.draggedCardId).toBeNull();
+  });
+
   it.each(["readiness", "permission"] as const)("hides card mutations without %s", (reason) => {
     const { host, state, container, renderView } = createWorkboardView(
       reason === "permission" ? { canWrite: false } : {},
@@ -402,7 +651,7 @@ describe("WorkboardView", () => {
       expect(buttonByText(container, "New card")).toBeNull();
       state.mutationReadiness = "ready";
       renderView();
-      expect(buttonByLabel(container, "Edit card")).not.toBeNull();
+      expect(buttonByLabel(openCardMenu(container), "Edit card")).not.toBeNull();
       expect(buttonByText(container, "New card")).not.toBeNull();
     } else {
       expect(buttonByLabel(container, "Delete card")).toBeNull();
@@ -449,13 +698,20 @@ describe("WorkboardView", () => {
     renderView();
     expect(state.selectedCardIds).toEqual(new Set(["first", "second"]));
     expect(second.getAttribute("aria-pressed")).toBe("true");
-    expectDefined(
-      second.querySelector<HTMLButtonElement>(".workboard-card__menu-trigger"),
-      ".workboard-card__menu-trigger",
-    ).click();
+    expect(second.querySelector(".workboard-card__action-menu-panel")).toBeNull();
+    const panel = openCardMenu(second);
+    const firstAction = requireButton(panel, "Edit card");
     expect(state.selectedCardIds).toEqual(new Set(["first", "second"]));
     expect(state.detailCardId).toBeNull();
-    requireButton(second, "Edit card").click();
+    panel.dispatchEvent(
+      Object.assign(new Event("beforetoggle"), { oldState: "open", newState: "closed" }),
+    );
+    flush();
+    expect(requireButton(panel, "Edit card")).toBe(firstAction);
+    expect(openCardMenu(first)).toBe(panel);
+    expect(openCardMenu(second)).toBe(panel);
+    expect(requireButton(panel, "Edit card")).toBe(firstAction);
+    firstAction.click();
     renderView();
     expect(state.draftOpen).toBe(true);
     expect(state.editingCardId).toBe("second");
@@ -482,13 +738,14 @@ describe("WorkboardView", () => {
     const childCard = [...container.querySelectorAll<HTMLElement>(".workboard-card")].find((card) =>
       card.textContent?.includes("Ship game shell"),
     );
-    const start = childCard?.querySelector<HTMLButtonElement>(".workboard-card__start");
-    expect(childCard?.textContent).toContain("1 blocked");
+    const menu = openCardMenu(expectDefined(childCard, "dependent card"));
+    const start = menu.querySelector<HTMLButtonElement>(".workboard-card__start");
+    expect(childCard?.querySelector(".workboard-card__alert")?.textContent?.trim()).toBe(
+      "Waiting for Finish art pass",
+    );
     expect(start?.disabled).toBe(false);
     expect(start?.getAttribute("aria-label")).toBe("Run default agent");
-    childCard
-      ?.querySelector<HTMLButtonElement>('button[aria-label="View details"]')
-      ?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    requireButton(menu, "View details").click();
     renderView();
     const detail = container.querySelector(".workboard-detail");
     expect(detail?.textContent).toContain("Dependencies");
@@ -508,6 +765,60 @@ describe("WorkboardView", () => {
     expect(detailRunButtons.every((button) => button.disabled)).toBe(false);
     expect(detailOpenButtons.length).toBeGreaterThan(0);
     expect(detailOpenButtons.every((button) => button.disabled)).toBe(false);
+  });
+
+  it("refreshes retained child dependencies when parents or window completeness change", () => {
+    const { host, state, container, renderView } = createWorkboardView();
+    const parent = createWorkboardCard({ id: "parent", title: "Parent draft" });
+    const child = createWorkboardCard({
+      id: "child",
+      title: "Dependent child",
+      position: 2000,
+      metadata: {
+        links: [{ id: "parent-link", type: "parent", targetCardId: "parent", createdAt: 1 }],
+      },
+    });
+    setWorkboardCards(state, [parent, child]);
+    renderView();
+    const childRow = expectDefined(
+      container.querySelector<HTMLElement>('[data-card-id="child"] .workboard-card'),
+      "dependent card",
+    );
+    expect(childRow.textContent).toContain("Waiting for Parent draft");
+    childRow.click();
+    renderView();
+    const dependencies = expectDefined(
+      container.querySelector(".workboard-detail__dependencies"),
+      "dependency details",
+    );
+    expect(dependencies.textContent).toContain("Parent draft");
+    expect(dependencies.textContent).toContain("Todo");
+    replaceCard(state, { ...parent, title: "Parent complete", status: "done", updatedAt: 2 });
+    notifyWorkboard(host);
+    flush();
+    expect(state.cards.find((card) => card.id === "child")).toBe(child);
+    expect(container.querySelector('[data-card-id="child"] .workboard-card')).toBe(childRow);
+    expect(childRow.querySelector(".workboard-card__alert")).toBeNull();
+    expect(dependencies.textContent).toContain("Parent complete");
+    expect(dependencies.textContent).toContain("Done");
+    expect(dependencies.querySelector("li")?.classList.contains("is-done")).toBe(true);
+
+    setWorkboardCards(state, [child]);
+    state.nextCursor = { id: child.id, position: child.position, createdAt: child.createdAt };
+    notifyWorkboard(host);
+    flush();
+    expect(dependencies.textContent).toContain("Not loaded");
+    expect(dependencies.querySelector(".is-blocked")).toBeNull();
+    expect(childRow.querySelector(".workboard-card__alert")).toBeNull();
+    const partialCards = state.cards;
+    state.nextCursor = null;
+    notifyWorkboard(host);
+    flush();
+    expect(state.cards).toBe(partialCards);
+    expect(container.querySelector('[data-card-id="child"] .workboard-card')).toBe(childRow);
+    expect(dependencies.textContent).toContain("Missing");
+    expect(dependencies.querySelectorAll(".is-blocked")).toHaveLength(1);
+    expect(childRow.textContent).toContain("1 blocked");
   });
 
   it.each(["non-admin", "ACP"] as const)(
@@ -534,16 +845,15 @@ describe("WorkboardView", () => {
       ];
       if (restriction === "non-admin") {
         renderView();
+        const menu = openCardMenu(container);
         const startButtons = [
-          ...container.querySelectorAll<HTMLButtonElement>(".workboard-card__start"),
+          ...menu.querySelectorAll<HTMLButtonElement>(".workboard-card__start"),
         ];
         expect(startButtons.map((button) => button.textContent?.trim())).toEqual(["Start"]);
         expect(startButtons.map((button) => button.getAttribute("aria-label"))).toEqual([
           "Run default agent",
         ]);
-        container
-          .querySelector<HTMLButtonElement>('button[aria-label="View details"]')
-          ?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+        requireButton(menu, "View details").click();
       } else {
         state.detailCardId = "card-1";
       }
@@ -623,7 +933,9 @@ describe("WorkboardView", () => {
         .querySelector(".workboard-column--running")
         ?.dispatchEvent(new Event("drop", { bubbles: true, cancelable: true }));
     } else {
-      const moveSelect = container.querySelector<HTMLSelectElement>(".workboard-card__move-select");
+      const moveSelect = openCardMenu(container).querySelector<HTMLSelectElement>(
+        ".workboard-card__move-select",
+      );
       expect(moveSelect).not.toBeNull();
       if (route === "select" || route === "busy") {
         if (route === "busy") {
@@ -649,6 +961,7 @@ describe("WorkboardView", () => {
     } else {
       expect(request).toHaveBeenCalledWith("workboard.cards.move", {
         id: movingCard.id,
+        ...(route === "drop" ? { expectedUpdatedAt: movingCard.updatedAt } : {}),
         status,
         position,
       });

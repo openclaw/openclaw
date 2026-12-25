@@ -1,43 +1,25 @@
-import { expect, it, vi } from "vitest";
-import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
+import { expect, it } from "vitest";
 import { resolveCronJobConfigRevision } from "./config-revision.js";
+import { cronTestDeps, cronTestJob } from "./service.fixture-builders.test-support.js";
 import { CronService } from "./service.js";
-import {
-  createCronStoreHarness,
-  createNoopLogger,
-  installCronTestHooks,
-  writeCronStoreSnapshot,
-} from "./service.test-harness.js";
-import type { CronJob } from "./types.js";
+import { setupCronServiceSuite, writeCronStoreSnapshot } from "./service.test-harness.js";
 
-const logger = createNoopLogger();
-const { makeStorePath } = createCronStoreHarness();
-installCronTestHooks({ logger });
+const { logger, makeStorePath } = setupCronServiceSuite();
 
 it("preserves a job edited after its removal revision was reviewed", async () => {
-  const store = await makeStorePath();
-  const job: CronJob = {
+  const { storePath } = await makeStorePath();
+  const job = cronTestJob({
     id: "claw-schedule",
-    name: "Claw schedule",
-    enabled: true,
+    name: "Template schedule",
     createdAtMs: 1,
     updatedAtMs: 1,
     schedule: { kind: "cron", expr: "0 9 * * *", tz: "UTC" },
-    sessionTarget: "isolated",
     wakeMode: "now",
     payload: { kind: "agentTurn", message: "Daily report" },
     delivery: { mode: "none" },
-    state: {},
-  };
-  await writeCronStoreSnapshot({ storePath: store.storePath, jobs: [job] });
-  const cron = new CronService({
-    scheduler: createTestGatewayScheduler(),
-    storePath: store.storePath,
-    cronEnabled: true,
-    log: logger,
-    enqueueSystemEvent: vi.fn(),
-    runIsolatedAgentJob: vi.fn(async () => ({ status: "ok" as const })),
   });
+  await writeCronStoreSnapshot({ storePath, jobs: [job] });
+  const cron = new CronService(cronTestDeps({ storePath, log: logger, nowMs: undefined }));
   try {
     const reviewedRevision = resolveCronJobConfigRevision(job);
     const edited = await cron.update(job.id, { name: "Operator schedule" });

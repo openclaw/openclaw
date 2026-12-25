@@ -48,41 +48,36 @@ async function prepare(lane: "ordinary" | "queued", context: FinalizeReplyAgentR
 }
 
 describe.each(["ordinary", "queued"] as const)("%s automation final delivery", (lane) => {
-  it("keeps no_change quiet without losing an already committed source reply", async () => {
+  it.each([false, true])("keeps no_change quiet (committed source reply=%s)", async (committed) => {
     const { context, failMock } = createContext();
     const delivered = { text: "Already sent.", sourceReplyFinal: true };
-    context.execution.result.sourceReplyDeliveryState = "delivered";
-    context.execution.result.messagingToolSourceReplyPayloads = [delivered];
+    if (committed) {
+      context.execution.result.sourceReplyDeliveryState = "delivered";
+      context.execution.result.messagingToolSourceReplyPayloads = [delivered];
+    }
     context.execution.result.payloads = [
       { text: "Unsent explanation." },
       { text: "Reasoning", isReasoning: true },
       { mediaUrl: "https://example.invalid/unsent.png" },
     ];
-    context.opts = { reasoningPayloadsEnabled: true };
+    const onAgentRunTerminalOutcome = vi.fn();
+    context.opts = { reasoningPayloadsEnabled: true, onAgentRunTerminalOutcome };
 
     expect(await prepare(lane, context)).toEqual([]);
-    expect(context.execution.result.sourceReplyDeliveryState).toBe("delivered");
-    expect(context.execution.result.messagingToolSourceReplyPayloads).toEqual([delivered]);
+    if (committed) {
+      expect(context.execution.result.sourceReplyDeliveryState).toBe("delivered");
+      expect(context.execution.result.messagingToolSourceReplyPayloads).toEqual([delivered]);
+    }
     expect(failMock).not.toHaveBeenCalled();
-  });
-
-  it("does not invent a missing reply for a completed no_change", async () => {
-    const { context, failMock } = createContext();
-    context.execution.result.payloads = [{ text: "No updates." }];
-    context.opts = { onAgentRunTerminalOutcome: vi.fn() };
-
-    expect(await prepare(lane, context)).toEqual([]);
-    expect(failMock).not.toHaveBeenCalled();
-    expect(context.opts.onAgentRunTerminalOutcome).not.toHaveBeenCalled();
+    expect(onAgentRunTerminalOutcome).not.toHaveBeenCalled();
   });
 
   it("keeps a terminal failure visible after record_result no_change", async () => {
     const { context } = createContext();
-    context.execution = {
-      ...context.execution,
-      status: "failed",
-      terminalFailurePayload: markAgentRunFailureReplyPayload({ text: "Terminal failure" }),
-    };
+    context.execution.status = "failed";
+    context.execution.terminalFailurePayload = markAgentRunFailureReplyPayload({
+      text: "Terminal failure",
+    });
     context.execution.result.payloads = [{ text: "Hidden reasoning", isReasoning: true }];
 
     expect(await prepare(lane, context)).toMatchObject([
@@ -117,9 +112,35 @@ describe.each(["ordinary", "queued"] as const)("%s automation final delivery", (
       { text: "Reasoning", isReasoning: true },
       ...(row.final ? [{ text: row.final }] : []),
     ];
-    // The automation opt-in, not an unrelated foreground display preference, owns this lane.
     context.opts = { reasoningPayloadsEnabled: !row.includeReasoning };
 
     expect((await prepare(lane, context)).map((payload) => payload.text)).toEqual(row.expected);
   });
+});
+
+it("posts an exec wake as a top-level final while retaining an explicit Talk quote", async () => {
+  const { context } = createContext();
+  context.execution.automation = undefined;
+  context.followupRun.originatingChannel = "nextcloud-talk";
+  context.followupRun.run.messageProvider = "nextcloud-talk";
+  context.replyToChannel = "nextcloud-talk";
+  context.replyToMode = "all";
+  context.sessionCtx = {
+    Provider: "nextcloud-talk",
+    Surface: "nextcloud-talk",
+    InternalTurnSource: "event",
+    InputProvenance: { kind: "internal_system", sourceTool: "exec" },
+    MessageSid: "42ab1234-2222-4333-8444-555555555555",
+  };
+  context.execution.result.payloads = [
+    { text: "The build passed." },
+    { text: "[[reply_to:321]] An explicit follow-up." },
+  ];
+
+  const payloads = await prepare("ordinary", context);
+
+  expect(payloads.map(({ text, replyToId }) => ({ text, replyToId }))).toEqual([
+    { text: "The build passed.", replyToId: undefined },
+    { text: "An explicit follow-up.", replyToId: "321" },
+  ]);
 });

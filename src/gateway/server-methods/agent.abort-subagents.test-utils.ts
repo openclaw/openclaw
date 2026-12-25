@@ -5,8 +5,11 @@ import {
   registerSubagentRun,
   resetSubagentRegistryForTests,
 } from "../../agents/subagents/registry/subagent-registry.test-helpers.js";
-import { enqueueSwarmRun, releaseSwarmRun } from "../../agents/subagents/swarm/swarm-scheduler.js";
-import { observeSwarmSchedulerWork } from "../../agents/subagents/swarm/swarm-scheduler.lifecycle.test-support.js";
+import { releaseSwarmRun } from "../../agents/subagents/swarm/swarm-scheduler.js";
+import {
+  enqueueSwarmRun,
+  observeSwarmSchedulerWork,
+} from "../../agents/subagents/swarm/swarm-scheduler.lifecycle.test-support.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import { createReplyOperation } from "../../sessions/session-controller.js";
@@ -19,6 +22,7 @@ import {
   expectRecordFields,
   mockCallArg,
   invokeAgent,
+  mainAgentParams,
   prime,
 } from "./agent.test-harness.js";
 import {
@@ -87,15 +91,7 @@ export function registerAgentAbortSubagentTests() {
       const unrelatedChildSessionKey = "agent:main:subagent:owned-by-other-turn";
       let childOperation: ReturnType<typeof createReplyOperation> | undefined;
       try {
-        await invokeAgent(
-          {
-            message: "hi",
-            agentId: "main",
-            sessionKey: "agent:main:main",
-            idempotencyKey: runId,
-          },
-          { context, reqId: runId, client },
-        );
+        await invokeAgent(mainAgentParams("hi", runId), { context, reqId: runId, client });
         const parentSource = rpcSourceTesting.get(runId);
         expect(parentSource).toBeDefined();
         parentSettlement = Promise.all([
@@ -152,7 +148,6 @@ export function registerAgentAbortSubagentTests() {
               if (!releaseOnParent) {
                 expect(releaseSwarmRun(ownedChildSessionKey)).toBe(true);
               }
-              // A cooperative producer settles after accepting cancellation.
               void Promise.resolve().then(() => childOperation?.complete());
             },
           });

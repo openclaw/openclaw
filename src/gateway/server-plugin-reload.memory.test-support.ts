@@ -32,10 +32,8 @@ import { resolveRelativeBundledPluginPublicModuleId } from "../test-utils/bundle
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import type { createPluginReloadRecoveryFixture } from "./server-plugin-reload.recovery.test-support.js";
 
-const { createMemoryRuntime, configureMemoryCoreDreamingState } = await vi.importActual<{
-  configureMemoryCoreDreamingState: (
-    open: OpenClawPluginApi["runtime"]["state"]["openKeyedStore"],
-  ) => void;
+const { createMemoryRuntime, configureMemoryCoreState } = await vi.importActual<{
+  configureMemoryCoreState: (open: OpenClawPluginApi["runtime"]["state"]["openKeyedStore"]) => void;
   createMemoryRuntime: (host: {
     runInBackgroundContext: <T>(run: () => T) => T;
   }) => MemoryPluginRuntime;
@@ -138,8 +136,6 @@ export async function verifyGatewayMemoryReplacement(
     await old.manager.probeEmbeddingAvailability();
     expect(created).toEqual([1]);
     reloading = fixture.reload().catch((error: unknown) => error);
-    // The pre-fix Gateway can finish without entering memory cleanup; race that
-    // outcome so its missing owner produces an assertion rather than a deadlock.
     await Promise.race([
       entered.promise,
       reloading.then(() => expect(close).toHaveBeenCalledOnce()),
@@ -308,7 +304,7 @@ export async function verifyGatewayMemoryWatcherRestart(
           runInBackgroundContext: api.lifecycle.runInBackgroundContext,
         });
         getPluginInstance(record)!.run(() =>
-          configureMemoryCoreDreamingState((options) => api.runtime.state.openKeyedStore(options)),
+          configureMemoryCoreState((options) => api.runtime.state.openKeyedStore(options)),
         );
         api.registerMemoryCapability({ runtime });
         api.registerService({
@@ -466,4 +462,42 @@ export async function verifyGatewayMemoryWatcherRestart(
     releaseWorkspace();
     await state.cleanup();
   }
+}
+
+export async function verifyUnchangedMemoryServiceSurvivesReload(
+  createRecoveryFixture: (
+    options: Parameters<typeof createPluginReloadRecoveryFixture>[1],
+  ) => ReturnType<typeof createPluginReloadRecoveryFixture>,
+) {
+  const config: OpenClawConfig = {
+    plugins: { allow: ["first", "sibling"], slots: { memory: "sibling" } },
+  };
+  const release = createDeferredCore();
+  const fixture = await createRecoveryFixture({
+    config,
+    abortOnCandidateStart: false,
+    register(api, owner, record) {
+      if (owner !== "sibling") {
+        return;
+      }
+      record.kind = "memory";
+      record.memorySlotSelected = true;
+      api.registerMemoryCapability({
+        providerRuntime: { open: async () => ({ provider: null }) },
+      });
+    },
+  });
+  const runtime = fixture.previousRegistry.memoryCapabilities[0]?.capability.providerRuntime;
+  assert(runtime);
+  const inFlight = release.promise.then(() => fixture.siblingStop.mock.calls.length);
+  await expect(fixture.reload(config, ["first"])).resolves.toMatchObject({
+    runtime: { pluginIds: ["first"] },
+  });
+  release.resolve();
+  await expect(inFlight, "Unchanged memory service was stopped").resolves.toBe(0);
+  expect(fixture.registryOwner.registry.memoryCapabilities[0]?.capability.providerRuntime).toBe(
+    runtime,
+  );
+  expect(fixture.firstStop).toHaveBeenCalledOnce();
+  expect(fixture.siblingStart).toHaveBeenCalledOnce();
 }

@@ -14,10 +14,12 @@ import {
   SUBAGENT_ENDED_REASON_KILLED,
 } from "./subagent-lifecycle-events.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
-import { updateSubagentRunFixture as updateFixtureRun } from "./subagent-registry-result-refresh.test-support.js";
 import { observeRootWork } from "./subagent-registry.browser-cleanup.test-support.js";
 import type { createSubagentRegistryMockState } from "./subagent-registry.mock-state.test-support.js";
-import { makeKilledRun } from "./subagent-registry.run-fixtures.test-support.js";
+import {
+  makeKilledRun,
+  updateSubagentRunFixture as updateFixtureRun,
+} from "./subagent-registry.run-fixtures.test-support.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { resolveSubagentSessionStatus } from "./subagent-session-metrics.js";
 
@@ -51,6 +53,7 @@ export function registerCancellationReconciliationTests({
     | "captureSubagentCompletionReply"
     | "runSubagentAnnounceFlow"
     | "getAgentRunContext"
+    | "hasLiveAgentRunContext"
     | "runSubagentEnded"
     | "onSubagentEnded"
     | "removeInternalSessionEffectsSession"
@@ -128,6 +131,7 @@ export function registerCancellationReconciliationTests({
             timeoutMs: 10_000,
             assertDispatchCurrent: expect.any(Function),
             prepareDispatchCurrent: expect.any(Function),
+            onDispatch: expect.any(Function),
           });
         }
       });
@@ -162,7 +166,6 @@ export function registerCancellationReconciliationTests({
       captureEntered.resolve();
       return finishCapture.promise;
     });
-    // Leave producer metadata absent so reconciliation must await transcript capture.
     await mod.addSubagentRunForTests(
       makeKilledRun(killedAt, {
         ...child,
@@ -186,7 +189,6 @@ export function registerCancellationReconciliationTests({
       await sweep;
     } finally {
       finishCapture.resolve("late provider result");
-      // Sweep completion hands retirement to detached requester-settle work.
       await settleRootWork();
     }
 
@@ -279,6 +281,7 @@ export function registerCancellationReconciliationTests({
         mocks.getAgentRunContext.mockImplementation((id: string) =>
           id === newRunId ? ({} as never) : undefined,
         );
+        mocks.hasLiveAgentRunContext.mockImplementation((id) => id === newRunId);
         mockEndedHooks();
       }
       let attachmentsRootDir: string | undefined;

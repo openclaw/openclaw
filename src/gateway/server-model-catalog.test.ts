@@ -1,4 +1,5 @@
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { buildAuthHealthSummary } from "../agents/auth-health.js";
 import type { ModelCatalogSnapshot } from "../agents/model-catalog.types.js";
 import { preparePublishedModelCatalogOwnerIdentity } from "../agents/prepared-model-catalog-owner.js";
 import type { PublishedModelCatalogOwnerCandidate } from "../agents/prepared-model-catalog.types.js";
@@ -10,13 +11,18 @@ import {
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import * as currentPluginMetadata from "../plugins/current-plugin-metadata-state.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
+import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import type { GatewayClient } from "./server-methods/types.js";
 import {
   loadDeferredCatalog,
   registerGatewayModelCatalogPrivateAccess,
 } from "./server-model-catalog-auth.js";
-import { createPreparedGatewayModelCatalog } from "./server-model-catalog-view.js";
+import {
+  createPreparedGatewayModelCatalog,
+  readPreparedGatewayModelCatalogMetadata,
+  readPreparedGatewaySessionRowPolicy,
+} from "./server-model-catalog-view.js";
 import {
   loadGatewayModelCatalogSnapshot,
   loadPreparedGatewayModelCatalogSnapshot,
@@ -91,6 +97,43 @@ function rowFacts(
 }
 
 describe("gateway prepared model catalog", () => {
+  it("omits row comparison work for display reads while retaining eager projection snapshots", () => {
+    let reads = 0;
+    let contextTokens = 8_192;
+    const entry = {
+      provider: "fixture",
+      id: "model",
+      name: "Model",
+      get contextTokens() {
+        reads++;
+        return contextTokens;
+      },
+    };
+    const input = {
+      entries: [entry],
+      routeVariants: [entry],
+      pluginRegistry: createEmptyPluginRegistry(),
+      metadataSnapshot: createPluginMetadataSnapshotFixture(),
+    };
+    const display = createPreparedGatewayModelCatalog({
+      ...input,
+      includeSessionRowPolicy: false,
+    });
+    expect(reads).toBe(0);
+    expect(display.entries).toBe(input.entries);
+    expect(display.routeVariants).toBe(input.routeVariants);
+    expect(display.pluginRegistry).toBe(input.pluginRegistry);
+    expect(readPreparedGatewayModelCatalogMetadata(display)).toBe(input.metadataSnapshot);
+    expect(readPreparedGatewaySessionRowPolicy(display)).toBeUndefined();
+
+    const projection = createPreparedGatewayModelCatalog(input);
+    contextTokens = 16_384;
+    expect(readPreparedGatewaySessionRowPolicy(projection)).toMatchObject({
+      entries: [{ data: { contextTokens: 8_192 } }],
+      routeVariants: [{ data: { contextTokens: 8_192 } }],
+    });
+  });
+
   it("keeps a prepared metadata miss separate from the current runtime generation", async () => {
     const currentMetadata = createPluginMetadataSnapshotFixture({
       plugins: [
@@ -233,6 +276,50 @@ describe("gateway prepared model catalog", () => {
     );
   });
 
+  it("classifies renewal using the captured provider without loading another generation", async () => {
+    const expires = Date.now() + 60_000;
+    const registry = createEmptyPluginRegistry();
+    registry.providers.push({
+      pluginId: "renewal-fixture",
+      source: "test",
+      provider: {
+        id: "renewal-fixture",
+        label: "Renewal fixture",
+        auth: [],
+        isOAuthRefreshConfigured: (profile) => profile.tokenEndpoint !== undefined,
+      },
+    });
+    const credential = {
+      type: "oauth" as const,
+      provider: "renewal-fixture",
+      access: "fixture-access",
+      refresh: "fixture-refresh",
+      expires,
+    };
+    const candidate = {
+      ...ownerSnapshot(),
+      pluginRegistry: registry,
+      authStore: {
+        version: 1 as const,
+        profiles: {
+          legacy: credential,
+          renewable: { ...credential, tokenEndpoint: "https://fixture.invalid/token" },
+        },
+      },
+    };
+    const prepared = await loadPreparedGatewayModelCatalogSnapshot(
+      catalogLoaders(candidate).params,
+    );
+    const health = buildAuthHealthSummary({
+      store: prepared.authStore,
+      oauthRefreshConfigured: prepared.oauthRefreshConfigured,
+    });
+    expect(health.profiles).toEqual([
+      expect.objectContaining({ profileId: "legacy", status: "expiring", expiresAt: expires }),
+      expect.objectContaining({ profileId: "renewable", status: "ok" }),
+    ]);
+  });
+
   it.each([
     { agentId: "worker", agentDir, workspaceDir },
     { readOnly: false, refreshFullCatalog: true },
@@ -247,7 +334,13 @@ describe("gateway prepared model catalog", () => {
       config: candidate.config,
       workspaceDir,
     });
-    for (const key of ["authStore", "metadataSnapshot", "pluginRegistry", "isCurrent"]) {
+    for (const key of [
+      "authStore",
+      "oauthRefreshConfigured",
+      "metadataSnapshot",
+      "pluginRegistry",
+      "isCurrent",
+    ]) {
       expect(projected).not.toHaveProperty(key);
     }
     expect(params.loadPublishedPreparedModelCatalogOwnerSnapshot).toHaveBeenCalledWith({

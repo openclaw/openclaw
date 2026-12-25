@@ -21,7 +21,10 @@ import {
   resolveIMessageCatchupCursorKey,
   type IMessageCatchupCursor,
 } from "../state-contract.js";
-import { installIMessageStateRuntimeForTest } from "../test-support/runtime.js";
+import {
+  importIMessageLegacyPluginStateForTest,
+  installIMessageStateRuntimeForTest,
+} from "../test-support/runtime.js";
 import { resolveIMessageRecoveryCursorDbIdentity } from "./recovery-cursor.js";
 
 const { createClient, probe } = vi.hoisted(() => ({
@@ -170,14 +173,16 @@ describe("registered iMessage account startup", () => {
       seedChatDb();
       const state = getIMessageRuntime().state;
       if (kind === "current") {
-        state
-          .openSyncKeyedStore<{ lastRowid: number }>({
-            namespace: "imessage.recovery-cursor",
-            maxEntries: 64,
-          })
-          .register(`default\u0000${resolveIMessageRecoveryCursorDbIdentity({ dbPath })}`, {
-            lastRowid: 4990,
-          });
+        importIMessageLegacyPluginStateForTest(
+          { namespace: "imessage.recovery-cursor", maxEntries: 64 },
+          [
+            {
+              key: `default\u0000${resolveIMessageRecoveryCursorDbIdentity({ dbPath })}`,
+              value: { lastRowid: 4990 },
+              createdAt: Date.now(),
+            },
+          ],
+        );
       } else {
         catchupStore().register(resolveIMessageCatchupCursorKey("default"), {
           lastSeenMs: Date.now(),
@@ -266,7 +271,6 @@ describe("registered iMessage account startup", () => {
       text: "missed during downtime",
       created_at: new Date(backlogStartMs + (index + 1) * 1_000).toISOString(),
     }));
-    // Disabled DMs complete ingress admission without unrelated agent turns.
     const cursorStore = catchupStore();
     const cursorKey = resolveIMessageCatchupCursorKey("default");
     cursorStore.register(cursorKey, {
@@ -294,7 +298,6 @@ describe("registered iMessage account startup", () => {
             if (typeof limit !== "number" || typeof start !== "string") {
               throw new Error("history request must carry its limit and lower date bound");
             }
-            // Match the external bridge: filter by date, then select newest first.
             return {
               messages: rows
                 .filter(

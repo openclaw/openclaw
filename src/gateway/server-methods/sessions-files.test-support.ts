@@ -6,13 +6,32 @@ import path from "node:path";
 import { afterAll, expect, vi } from "vitest";
 import { reserveTestPortListener } from "../../test-utils/port-claims.js";
 import { handleArtifactDownloadHttpRequest } from "../artifact-downloads.js";
+import { createSandboxHostHttpRequestHandler } from "../mcp-app-sandbox-http.js";
 import type {
   GatewayClient,
   GatewayRequestHandlerOptions,
   GatewayRequestHandlers,
 } from "./types.js";
+import * as workspaceFiles from "./workspace-files.js";
 
-type SessionFilesOperation = "list" | "get" | "download" | "assets" | "set" | "reveal";
+export function allowFileNameSearchToFinish() {
+  const createBudget = workspaceFiles.createWorkspaceFileSearchBudget;
+  return vi.spyOn(workspaceFiles, "createWorkspaceFileSearchBudget").mockImplementation(() => ({
+    ...createBudget(),
+    deadline: performance.timeOrigin + performance.now() + 60_000,
+  }));
+}
+
+type SessionFilesOperation =
+  | "list"
+  | "get"
+  | "stat"
+  | "download"
+  | "assets"
+  | "preview"
+  | "preview.release"
+  | "set"
+  | "reveal";
 type SessionFilesMethod = `sessions.files.${SessionFilesOperation}`;
 
 type ResponderCall = { ok: boolean; payload?: unknown; error?: unknown };
@@ -31,7 +50,10 @@ export function createSessionFilesHandlerInvoker(handlers: GatewayRequestHandler
     options: Partial<
       Pick<
         GatewayRequestHandlerOptions,
-        "client" | "withSessionTurnAuthority" | "sessionMutationAuthorization"
+        | "client"
+        | "withSessionTurnAuthority"
+        | "sessionMutationAuthorization"
+        | "sessionMutationCommitGuard"
       >
     > = {},
   ) => {
@@ -130,10 +152,16 @@ export async function openSessionFileDownload(
     offsets: [0],
     createListener: () =>
       createServer((req, res) => {
-        void handleArtifactDownloadHttpRequest(req, res, {
-          clients: downloadClients,
-          basePath: "",
-        });
+        void (async () => {
+          if (
+            !(await handleArtifactDownloadHttpRequest(req, res, {
+              clients: downloadClients,
+              basePath: "",
+            }))
+          ) {
+            await createSandboxHostHttpRequestHandler({ clients: downloadClients })(req, res);
+          }
+        })();
       }),
   });
   const { claim } = await downloadServer;

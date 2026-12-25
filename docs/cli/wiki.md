@@ -8,14 +8,13 @@ title: "Wiki"
 
 # `openclaw wiki`
 
-Inspect and maintain the `memory-wiki` vault. Provided by the bundled optional `memory-wiki` plugin. Enable it before first use:
+Inspect and maintain the `memory-wiki` vault. Enable the bundled plugin first:
 
 ```bash
 openclaw plugins enable memory-wiki
-openclaw gateway restart
 ```
 
-Related: [Memory Wiki plugin](/plugins/memory-wiki), [Memory Overview](/concepts/memory), [CLI: memory](/cli/memory)
+See the [Memory Wiki plugin](/plugins/memory-wiki) for concepts and configuration.
 
 ## Common commands
 
@@ -24,180 +23,113 @@ openclaw wiki status
 openclaw wiki doctor
 openclaw wiki init
 openclaw wiki ingest ./notes/alpha.md
-openclaw wiki okf import ./knowledge-catalog/okf/bundles/ga4
 openclaw wiki compile
 openclaw wiki lint
 openclaw wiki search "alpha"
-openclaw wiki search "who should I ask about Teams?" --mode route-question
 openclaw wiki get entity.alpha --from 1 --lines 80
-
-openclaw wiki apply synthesis "Alpha Summary" \
-  --body "Short synthesis body" \
-  --source-id source.alpha
-
-openclaw wiki apply metadata entity.alpha \
-  --source-id source.alpha \
-  --status review \
-  --question "Still active?"
-
-openclaw wiki bridge import
-openclaw wiki unsafe-local import
-openclaw wiki chatgpt import --export ./chatgpt-export --dry-run
-openclaw wiki chatgpt rollback <run-id>
-
-openclaw wiki obsidian status
-openclaw wiki obsidian search "alpha"
-openclaw wiki obsidian open syntheses/alpha-summary.md
-openclaw wiki obsidian command workspace:quick-switcher
-openclaw wiki obsidian daily
 ```
+
+- Use `wiki search` and `wiki get` when you need to know which page a fact came
+  from. For broad recall, use `openclaw memory search`.
+- Use `wiki apply` instead of editing generated sections by hand.
+- Run `wiki lint` after larger changes, and before you trust contradictory or
+  low-confidence content.
 
 ## Agent selection
 
-When `plugins.entries.memory-wiki.config.vault.scope` is `agent`, select the
-vault with the command's `--agent <id>` option:
+When `plugins.entries.memory-wiki.config.vault.scope` is `agent`, each agent has its
+own vault. Choose one with `--agent <id>`; the default is the default agent:
 
 ```bash
 openclaw wiki status --agent support
-openclaw wiki search "refund policy" --agent support
 openclaw wiki ingest ./campaign-notes.md --agent marketing
 ```
 
-When `--agent` is omitted, CLI operations use the configured default agent,
-matching other agent-scoped CLI families. Pass the flag to select a different
-agent. Unknown agent ids fail before the vault operation starts. If no default
-can be resolved, the error tells you to pass `--agent <id>` or configure an
-agent. The option does not change the selected path when `vault.scope` is
-`global`.
-
-Gateway clients remain explicit: pass `agentId` on vault-backed `wiki.*`
-requests in an agent-scoped multi-agent setup. A missing or unknown id is an
-error. Agent turns, wiki tools, memory corpus supplements, and compiled prompt
-digests already carry the active runtime agent context.
+The option has no effect when the scope is `global`. Gateway clients must pass
+`agentId` on `wiki.*` requests when several agents have their own vaults.
 
 ## Commands
 
 ### `wiki status`
 
-Show vault mode and scope, resolved agent, health, and Obsidian CLI availability. Use this first to check whether the intended vault is initialized, bridge mode is healthy, or Obsidian integration is available.
-
-When bridge mode is active and configured to read memory artifacts, this command queries the running Gateway so it sees the same active memory plugin context as agent/runtime memory.
+Show the vault mode, scope, agent, and health, and whether the Obsidian CLI is
+available. In bridge mode, `status` and `doctor` ask the running Gateway.
 
 ### `wiki doctor`
 
-Run wiki health checks and report actionable fixes. Exits non-zero when unhealthy.
+Report problems and how to fix them. Exits non-zero when unhealthy. Typical issues:
 
-When bridge mode is active and configured to read memory artifacts, this command queries the running Gateway before building the report. Disabled bridge imports and bridge configs that do not read memory artifacts stay local/offline.
-
-Typical issues:
-
-- bridge mode enabled without public memory artifacts
+- bridge mode without public memory artifacts
 - invalid or missing vault layout
-- missing external Obsidian CLI when Obsidian mode is expected
+- missing Obsidian CLI when Obsidian mode expects it
 
 ### `wiki init`
 
-Create the wiki vault layout and starter pages, including top-level indexes and cache directories.
+Create the vault layout and starter pages.
 
 ### `wiki ingest <path>`
 
-Import a local markdown or text file into the wiki `sources/` folder as a source page. `<path>` must be a local file path; there is no URL ingest today. Rejects binary files.
+Import a local Markdown or text file as a source page, then recompile the vault.
+URLs and binary files are not supported. `--title <title>` overrides the title,
+which otherwise comes from the file name.
 
-Source files must be valid UTF-8. Malformed input is rejected without replacing an existing source page. Save the source as valid UTF-8 and retry the ingest.
-
-`wiki ingest`, bridge/unsafe-local sync, and ChatGPT imports also reject existing source pages with malformed UTF-8 instead of rewriting their human notes. Save the affected page as valid UTF-8 and retry.
-
-Imported source pages carry provenance frontmatter (`sourceType: local-file`, `sourcePath`, `ingestedAt`). Ingest always recompiles the vault afterward.
-
-Concurrent `wiki ingest` and Gateway bridge imports targeting the same vault wait
-for each other's source writes and compilation to finish. Ingest waits up to five
-minutes for a busy vault before reporting a lock timeout.
-
-Flags: `--title <title>` overrides the source title (default: derived from the filename).
+If a file is rejected as not valid UTF-8, save it as UTF-8 and retry. Ingest waits up
+to five minutes when the vault is busy.
 
 ### `wiki okf import <path>`
 
-Import an unpacked Open Knowledge Format bundle into wiki concept pages.
-
-The importer reads every non-reserved `.md` concept document in the OKF directory tree, requires a non-empty `type` field, and treats unknown OKF `type` values as generic concepts. Reserved OKF `index.md` and `log.md` files are not imported as concepts.
-
-OKF documents, including the bundle's `index.md`, must contain valid UTF-8.
-Malformed concept documents are skipped with an `unreadable-entry` warning;
-other valid concepts still import. Any import warning also prevents stale-page
-pruning, so a damaged source cannot remove its previously imported concept.
-An unreadable root `index.md` stops the import before concept pages are changed,
-because that file determines the bundle identity. Convert the affected source
-to UTF-8 and retry the import.
-
-Imported pages are flattened under `concepts/` so existing wiki compile, search, get, digest, and dashboard flows see them immediately. The original OKF concept ID, `type`, `resource`, `tags`, timestamp, source path, and full frontmatter are preserved in the page frontmatter. Internal OKF markdown links are rewritten to the generated wiki pages; broken or external links are left unchanged. Import always recompiles the vault afterward.
-
-Examples:
+Import an unpacked Open Knowledge Format (OKF) bundle as pages under `concepts/`,
+then recompile the vault.
 
 ```bash
 openclaw wiki okf import ./bundles/ga4
-openclaw wiki okf import ./bundles/ga4 --json
 openclaw wiki search "BigQuery Table" --mode source-evidence --json
-openclaw wiki get <path-from-json-result>
 ```
+
+Each concept file needs a non-empty `type` field. `index.md` and `log.md` are not
+imported. A damaged concept file is skipped with a warning; an unreadable root
+`index.md` stops the import. After any warning, outdated pages are not removed. Fix
+the file and import again.
 
 ### `wiki compile`
 
-Rebuild indexes, related blocks, dashboards, and the compiled query/prompt snapshot. The snapshot is persisted in OpenClaw's shared SQLite plugin state and kept in memory for synchronous prompt projection; it does not create cache files in the vault.
-
-If `render.createDashboards` is enabled, compile also refreshes report pages.
+Rebuild indexes, related blocks, and the compiled digest. With
+`render.createDashboards`, it also refreshes report pages. Run it after bulk
+changes.
 
 ### `wiki lint`
 
-Lint the vault and write a report covering:
+Check the vault and write a report covering:
 
-- structural issues (broken links, missing/duplicate ids, missing page type or title, invalid frontmatter)
-- provenance gaps (missing source ids, missing import provenance)
-- contradictions (flagged contradictions, conflicting claims)
-- open questions
-- low-confidence pages and claims
-- stale pages and claims
-
-Run this after meaningful wiki updates.
+- broken links, missing or duplicate IDs, and invalid frontmatter
+- missing sources
+- contradictions and open questions
+- low-confidence or stale pages and claims
 
 ### `wiki search <query>`
-
-Search wiki content. Behavior depends on config:
-
-- `search.backend`: `shared` or `local`
-- `search.corpus`: `wiki`, `memory`, or `all`
-- `--mode`: `auto`, `find-person`, `route-question`, `source-evidence`, or `raw-claim`
-
-Use `wiki search` for wiki-specific ranking and provenance. For one broad shared recall pass, prefer `openclaw memory search` when the active memory plugin exposes shared search.
-
-Search modes:
-
-- `find-person`: aliases, handles, socials, primary IDs, and person pages
-- `route-question`: ask-for/best-used-for hints and relationship context
-- `source-evidence`: source pages and structured evidence fields
-- `raw-claim`: structured claim text with claim/evidence metadata
-
-Examples:
 
 ```bash
 openclaw wiki search "bgroux" --mode find-person
 openclaw wiki search "who knows Teams rollout?" --mode route-question
-openclaw wiki search "maintainer-whois" --mode source-evidence
 openclaw wiki search "strong route Teams" --mode raw-claim --json
 ```
 
-Text output includes `Claim:` and `Evidence:` lines when a result matches a structured claim. JSON output additionally exposes `matchedClaimId`, `matchedClaimStatus`, `matchedClaimConfidence`, `evidenceKinds`, and `evidenceSourceIds` for agent-side drilldown.
+| `--mode`          | Searches                                       |
+| ----------------- | ---------------------------------------------- |
+| `auto`            | Default                                        |
+| `find-person`     | Names, aliases, handles, IDs, and person pages |
+| `route-question`  | Who to ask, and relationships                  |
+| `source-evidence` | Source pages and evidence fields               |
+| `raw-claim`       | Claim text                                     |
+
+`search.backend` (`shared` or `local`) and `search.corpus` (`wiki`, `memory`, or
+`all`) also affect results. When a result matches a claim, JSON includes
+`matchedClaimId`, `matchedClaimStatus`, `matchedClaimConfidence`, `evidenceKinds`,
+and `evidenceSourceIds`.
 
 ### `wiki get <lookup>`
 
-Read a wiki page by id or relative path. Compiled claim IDs are resolved first.
-After vault activation, an existing, visible Markdown path reads only
-the requested page. A fresh CLI process still validates the compiled snapshot
-against the vault; missing indexes or snapshots can trigger automatic compilation.
-Missing or invalid candidates, extensionless paths, basenames, and page IDs
-retain their existing lookup fallbacks and may scan the vault.
-
-Wiki-page reads support large files and hard links. Reads refuse paths that
-escape the vault or pass through a symbolic link inside it.
+Read a page by ID or relative path. `--from <line>` and `--lines <n>` select a part.
 
 ```bash
 openclaw wiki get entity.alpha
@@ -206,35 +138,54 @@ openclaw wiki get syntheses/alpha-summary.md --from 1 --lines 80
 
 ### `wiki apply`
 
-Apply narrow mutations without freeform page surgery:
+Change a page without breaking its generated sections:
 
-- `apply synthesis <title>`: create or refresh a synthesis page with a managed summary body
-- `apply metadata <lookup>`: update metadata on an existing page
+```bash
+openclaw wiki apply synthesis "Alpha Summary" \
+  --body "Short synthesis body" \
+  --source-id source.alpha
 
-Both accept `--source-id`, `--contradiction`, `--question` (each repeatable), `--confidence <n>` (0-1), and `--status <status>`. `apply metadata` also accepts `--clear-confidence` to remove a stored confidence value. This is the supported way to evolve wiki pages so managed generated blocks stay intact.
+openclaw wiki apply metadata entity.alpha \
+  --source-id source.alpha \
+  --status review \
+  --question "Still active?"
+```
 
-For `apply synthesis`, pass the summary with `--body <text>` or `--body-file <path>`.
-Body files must be regular files containing nonempty UTF-8 text. Symlinks to
-regular files are supported. FIFOs and other special files, blank files, and
-invalid UTF-8 are rejected before changing the existing synthesis page.
+`apply synthesis <title>` creates or refreshes a summary page.
+`apply metadata <lookup>` updates an existing page.
+
+| Flag                                           | Description                                                                 |
+| ---------------------------------------------- | --------------------------------------------------------------------------- |
+| `--source-id`, `--contradiction`, `--question` | Repeatable lists.                                                           |
+| `--confidence <n>`                             | 0 to 1.                                                                     |
+| `--status <status>`                            | New synthesis pages default to `active`. Omit it to keep the current value. |
+| `--body <text>`, `--body-file <path>`          | Synthesis text. The file must be non-empty UTF-8 text.                      |
+| `--clear-confidence`                           | Remove the stored confidence (`apply metadata` only).                       |
+
+<Warning>
+With `apply metadata`, each list you pass replaces the whole stored list. Read the
+page first and repeat the flag for every value you want to keep.
+</Warning>
+
+To empty a list, use the `wiki_apply` agent tool with an empty array.
 
 ### `wiki bridge import`
 
-Import public memory artifacts from the active memory plugin into bridge-backed source pages. Use this in `bridge` mode to pull the latest exported memory artifacts into the wiki vault.
-
-For active bridge artifact reads, the CLI routes the import through Gateway RPC so it uses the runtime memory plugin context. If bridge imports are disabled or artifact reads are off, the command keeps the local/offline zero-import behavior. Index refresh after import is gated by `ingest.autoCompile`.
+In `bridge` mode, import the memory artifacts that the active memory plugin
+publishes. With `ingest.autoCompile`, the vault is recompiled afterwards.
 
 ### `wiki unsafe-local import`
 
-Import from explicitly configured local paths (`unsafeLocal.paths`) in `unsafe-local` mode. Intentionally experimental and same-machine only. Index refresh after import is gated by `ingest.autoCompile`.
+In `unsafe-local` mode, import from the paths in `unsafeLocal.paths`. Experimental,
+and for the same machine only.
 
 ### `wiki chatgpt import`
 
-Import a ChatGPT export into draft wiki source pages.
+Import a ChatGPT export as draft source pages:
 
 ```bash
+openclaw wiki chatgpt import --export ./chatgpt-export --dry-run
 openclaw wiki chatgpt import --export ./chatgpt-export
-openclaw wiki chatgpt import --export ./conversations.json --dry-run
 ```
 
 | Flag              | Default    | Description                                                   |
@@ -242,58 +193,35 @@ openclaw wiki chatgpt import --export ./conversations.json --dry-run
 | `--export <path>` | (required) | ChatGPT export directory or `conversations.json` path.        |
 | `--dry-run`       | `false`    | Preview created/updated/skipped counts without writing pages. |
 
-A non-dry-run import that changes any page records an import run id, printed in the summary, needed for rollback.
+The summary prints an import run ID. Keep it for a rollback.
 
-Malformed UTF-8 exports are rejected before the vault is initialized or imported
-pages are changed. If the error names an invalid export, download a fresh ChatGPT
-export and retry the import.
-
-Export files and existing source pages must resolve to regular files. Named pipes
-and other special files are rejected without waiting for data. Replace the affected
-path with a regular file and retry.
-
-Re-imports preserve handwritten Notes, including literal marker examples inside a complete Notes block. If a Notes marker is missing, restore it before retrying; the import leaves the affected page unchanged.
+Importing again keeps your handwritten Notes. If a page's Notes marker is missing,
+that page is not changed; restore the marker and retry. If the export is not valid,
+download a fresh one from ChatGPT.
 
 ### `wiki chatgpt rollback <run-id>`
 
-Roll back a previously applied ChatGPT import run, removing pages it created and restoring pages it overwrote. Pages changed after import are moved under the run's `.openclaw-wiki/import-runs/<run-id>/recovered/` directory instead of being deleted. Recovery paths remain in the command result on retries and later `alreadyRolledBack` responses. Interrupted runs remain `rolling_back` while target recovery or derived-artifact compilation is incomplete. A persisted process-restart fence separates those phases: after it, retries rebuild indexes and compiled caches without rewriting source pages or moving later pathname writes. A later normal compile may refresh machine-managed Related blocks. This covers in-process failure and process restart after ordinary filesystem calls return, not kernel or host power-loss ordering.
+Undo an import run. Pages it created are removed and pages it overwrote are
+restored. Pages you changed since then are moved to
+`.openclaw-wiki/import-runs/<run-id>/recovered/`. If a rollback is interrupted, run
+it again.
 
 ### `wiki obsidian ...`
 
-Obsidian helper commands for vaults running in Obsidian-friendly mode: `status`, `search`, `open`, `command`, `daily`. These require the official `obsidian` CLI on `PATH` when `obsidian.useOfficialCli` is enabled.
+```bash
+openclaw wiki obsidian status
+openclaw wiki obsidian search "alpha"
+openclaw wiki obsidian open syntheses/alpha-summary.md
+openclaw wiki obsidian command workspace:quick-switcher
+openclaw wiki obsidian daily
+```
 
-Configuration validation rejects `obsidian.useOfficialCli: true` when
-`vault.scope` is `agent` because `obsidian.vaultName` is one global setting,
-not a per-agent mapping. Obsidian-friendly Markdown rendering remains
-available.
-
-## Practical usage guidance
-
-- Use `wiki search` + `wiki get` when provenance and page identity matter.
-- Use `wiki apply` instead of hand-editing managed generated sections.
-- Use `wiki lint` before trusting contradictory or low-confidence content.
-- Use `wiki compile` after bulk imports or source changes when you want fresh dashboards and compiled digests immediately.
-- Use `wiki okf import` when a data catalog, documentation export, or agent enrichment pipeline already emits OKF markdown bundles.
-- Use `wiki bridge import` when bridge mode depends on newly exported memory artifacts.
-
-## Configuration tie-ins
-
-`openclaw wiki` behavior is shaped by:
-
-- `plugins.entries.memory-wiki.config.vaultMode`
-- `plugins.entries.memory-wiki.config.vault.scope`
-- `plugins.entries.memory-wiki.config.vault.path`
-- `plugins.entries.memory-wiki.config.search.backend`
-- `plugins.entries.memory-wiki.config.search.corpus`
-- `plugins.entries.memory-wiki.config.bridge.*`
-- `plugins.entries.memory-wiki.config.obsidian.*`
-- `plugins.entries.memory-wiki.config.ingest.autoCompile`
-- `plugins.entries.memory-wiki.config.render.*`
-- `plugins.entries.memory-wiki.config.context.includeCompiledDigestPrompt`
-
-See [Memory Wiki plugin](/plugins/memory-wiki) for the full config model.
+These need the official `obsidian` CLI on `PATH` when `obsidian.useOfficialCli` is
+enabled. That setting cannot be used with `vault.scope: "agent"`.
 
 ## Related
 
 - [CLI reference](/cli)
 - [Memory wiki](/plugins/memory-wiki)
+- [Memory overview](/concepts/memory)
+- [CLI: memory](/cli/memory)

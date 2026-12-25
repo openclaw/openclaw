@@ -1,5 +1,3 @@
-import type { TSchema } from "typebox";
-import { Value } from "typebox/value";
 import { describe, expect, it } from "vitest";
 import {
   SessionsCreateResultSchema as CreateResult,
@@ -17,16 +15,19 @@ import {
   validateWorktreesRestoreParams as restore,
   validateWorktreesRetireSnapshotParams as retireSnapshot,
 } from "../index.js";
+import { accepts, rejects } from "./schema.test-support.js";
 
-function check(schema: TSchema, expected: boolean, value: unknown) {
-  expect(Value.Check(schema, value)).toBe(expected);
-}
 const gcResult = { removed: [], orphansDeleted: 0, snapshotsPruned: 0 };
 
 describe("managed worktree protocol schemas", () => {
   it("accepts the additive worktree method payloads", () => {
     expect(createWorktree({ repoRoot: "/repo", name: "task-one", baseRef: "main" })).toBe(true);
     expect(remove({ id: "id", force: true })).toBe(true);
+    expect(remove({ id: "id", ifLossless: true, ownerCleanup: { terminalBefore: 1 } })).toBe(true);
+    accepts(RemoveResult, {
+      removed: false,
+      cleanup: { outcome: "retained-busy", at: 3, reason: "owner active" },
+    });
     expect(gc({})).toBe(true);
     expect(createSession({ agentId: "main", worktree: true })).toBe(true);
     expect(createSession({ agentId: "main", catalogId: "claude" })).toBe(true);
@@ -38,7 +39,7 @@ describe("managed worktree protocol schemas", () => {
     expect(createSession({ agentId: "main", incognito: true })).toBe(true);
     expect(createSession({ agentId: "main", incognito: "true" })).toBe(false);
     expect(createSession({ agentId: "main", thinkingLevel: "" })).toBe(false);
-    check(CreateResult, true, {
+    accepts(CreateResult, {
       ok: true,
       key: "agent:main:dashboard:test",
       runStarted: false,
@@ -59,6 +60,8 @@ describe("managed worktree protocol schemas", () => {
     };
     expect(remove({ ...owned, exactState })).toBe(true);
     expect(restore({ ...owned, recoverExactState: exactState })).toBe(true);
+    expect(restore({ id: "id", sessionKey: "agent:main:main" })).toBe(true);
+    expect(restore({ id: "id", sessionKey: "" })).toBe(false);
     expect(remove({ id: "id", exactState: { ...exactState, head: "main" } })).toBe(false);
     expect(recoverRemoval({ ...owned, snapshot: "a".repeat(64) })).toBe(true);
     const recovery = {
@@ -80,29 +83,34 @@ describe("managed worktree protocol schemas", () => {
         expectedRetainedSourceOid: "b".repeat(40),
       }),
     ).toBe(true);
-    check(RemoveResult, true, {
+    accepts(RemoveResult, {
       removed: true,
       recoveryPath: "/state/worktrees/.openclaw-retiring-id",
       recoveryRetainedUntil: 10,
       cleanup: { outcome: "removed-lossless", at: 3 },
     });
-    check(GcResult, true, {
+  });
+
+  it("accepts partial GC receipts with protection and pack-maintenance progress", () => {
+    const receipt = {
       ...gcResult,
       removed: ["removed"],
       orphansRetired: 1,
       retiredCheckoutPaths: ["/retired"],
+      retiredCheckoutBacklog: {
+        directories: 6,
+        directoriesComplete: true,
+        bytes: 2048,
+        bytesComplete: false,
+      },
       outcome: "partial",
       issues: [{ id: "retained", stage: "snapshots", outcome: "failed", reason: "unavailable" }],
       issueCount: 1,
+      failedCount: 1,
+      failuresByStage: { snapshots: 1 },
       protectedCount: 1,
       protectionReasons: { "branch-moved": 1 },
       limitsSatisfied: null,
-    });
-  });
-
-  it("accepts pack-maintenance progress and failures in GC receipts", () => {
-    const receipt = {
-      ...gcResult,
       jobId: "gc-job",
       state: "running",
       packsRemoved: 1023,
@@ -113,11 +121,14 @@ describe("managed worktree protocol schemas", () => {
         packsAfter: 7777,
       },
     };
-    check(GcResult, true, receipt);
-    check(GcResult, true, {
+    accepts(GcResult, receipt);
+    rejects(GcResult, { ...receipt, failuresByStage: { snapshots: -1 } });
+    rejects(GcResult, { ...receipt, failuresByStage: { unknown: 1 } });
+    accepts(GcResult, {
       ...receipt,
       state: "completed",
       outcome: "partial",
+      failuresByStage: { "git-maintenance": 1 },
       gitMaintenance: { repoRoot: "/repo", stage: "suspended" },
       issues: [{ stage: "git-maintenance", outcome: "failed", reason: "pack checksum mismatch" }],
     });
@@ -128,7 +139,7 @@ describe("managed worktree protocol schemas", () => {
     expect(listBranches({ repoRoot: "/repo", includeRepositoryStatus: true })).toBe(true);
     expect(listBranches({ repoRoot: "/repo", includeRepositoryStatus: false })).toBe(true);
     expect(listBranches({})).toBe(false);
-    check(BranchesResult, true, {
+    accepts(BranchesResult, {
       branches: [
         { name: "main", kind: "local" },
         { name: "feature", kind: "remote" },
@@ -138,10 +149,10 @@ describe("managed worktree protocol schemas", () => {
       repositoryStatus: "git",
       branchesUnavailable: true,
     });
-    check(BranchesResult, true, { branches: [], repositoryStatus: "not_git" });
-    check(BranchesResult, true, { branches: [], repositoryStatus: "unavailable" });
-    check(BranchesResult, false, { branches: [], repositoryStatus: "unknown" });
-    check(RemoveResult, true, { removed: true, snapshotError: "snapshot failed: nested gitlink" });
+    accepts(BranchesResult, { branches: [], repositoryStatus: "not_git" });
+    accepts(BranchesResult, { branches: [], repositoryStatus: "unavailable" });
+    rejects(BranchesResult, { branches: [], repositoryStatus: "unknown" });
+    accepts(RemoveResult, { removed: true, snapshotError: "snapshot failed: nested gitlink" });
   });
 
   it("accepts Gateway and node directory-listing targets", () => {

@@ -1,17 +1,10 @@
-import fs from "node:fs";
-import path from "node:path";
-import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { expect, it, vi } from "vitest";
 import {
   snapshotSourceFamily,
   writeUnreadableNewerStateSchema,
 } from "../../state/openclaw-database-preflight.test-support.js";
-import {
-  closeOpenClawStateDatabaseAsync,
-  openOpenClawStateDatabase,
-} from "../../state/openclaw-state-db.js";
-import { acquireTestPortBlock, type TestPortClaim } from "../../test-utils/port-claims.js";
 import { updateStatusCommand } from "./status.js";
+import { useUpdateStatusStateFixture } from "./status.state-fixture.test-support.js";
 
 const runtime = vi.hoisted(() => ({
   log: vi.fn(),
@@ -45,36 +38,14 @@ vi.mock("../../daemon/service.js", async (importOriginal) => ({
   resolveGatewayService: () => ({ readCommand: async () => null }),
 }));
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-let gatewayPort: TestPortClaim;
-beforeAll(async () => {
-  gatewayPort = await acquireTestPortBlock({ offsets: [0] });
-});
-afterAll(async () => {
-  await gatewayPort?.release();
-});
-afterEach(async () => {
-  await closeOpenClawStateDatabaseAsync();
-  vi.clearAllMocks();
-  vi.unstubAllEnvs();
+const createStateDatabase = useUpdateStatusStateFixture({
+  prefix: "openclaw-update-status-readonly-",
 });
 
 it.each([true, false])(
-  "keeps newer-schema bytes, mtimes, and sidecars unchanged through the real Gateway probe (JSON: %s)",
+  "keeps newer-schema bytes, mtimes, and sidecars unchanged during update inspection (JSON: %s)",
   async (json) => {
-    const stateDir = tempDirs.make("openclaw-update-status-readonly-");
-    const configPath = path.join(stateDir, "openclaw.json");
-    vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
-    vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
-    fs.writeFileSync(
-      configPath,
-      JSON.stringify({
-        gateway: { mode: "local", auth: { mode: "none" }, port: gatewayPort.port },
-        plugins: { enabled: false },
-      }),
-    );
-    const databasePath = openOpenClawStateDatabase().path;
-    await closeOpenClawStateDatabaseAsync();
+    const databasePath = await createStateDatabase();
     writeUnreadableNewerStateSchema(databasePath);
     const before = snapshotSourceFamily(databasePath);
 

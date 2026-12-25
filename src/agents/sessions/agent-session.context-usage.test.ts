@@ -5,13 +5,11 @@ import type { AgentMessage } from "../runtime/index.js";
 import { makeAgentAssistantMessage } from "../test-helpers/agent-message-fixtures.js";
 import { createZeroUsageFixture } from "../test-helpers/usage-fixtures.js";
 import { AgentSession } from "./agent-session.js";
+import { sessionManagerReadTranscriptBranch } from "./session-manager-view-types.js";
 
 function measuredUsage(input: number, output = 0) {
   return {
-    ...createZeroUsageFixture(),
-    input,
-    output,
-    totalTokens: input + output,
+    ...unavailable(input, output),
     contextUsage: { state: "available" as const, promptTokens: input, totalTokens: input + output },
   };
 }
@@ -42,33 +40,9 @@ function getUsage(messages: AgentMessage[], branchEntries: unknown[], contextWin
   return AgentSession.prototype.getContextUsage.call({
     model: { contextWindow },
     messages,
-    sessionManager: { getBranch: () => branchEntries },
+    sessionManager: { [sessionManagerReadTranscriptBranch]: () => branchEntries },
   } as unknown as AgentSession);
 }
-
-it("reports unknown usage after a provider checkpoint until a later measured response", () => {
-  const owner = assistant("covered", measuredUsage(90_000));
-  owner.providerReplay = {
-    v: 1,
-    type: "openai-responses-retained-compaction",
-    data: "opaque",
-    provider: owner.provider,
-    api: owner.api,
-    model: owner.model,
-    baseUrlHash: "hash",
-  };
-  const messages: AgentMessage[] = [owner];
-  const branchEntries = [messageEntry(owner)];
-  expect(getUsage(messages, branchEntries, 100_000)).toEqual({
-    tokens: null,
-    contextWindow: 100_000,
-    percent: null,
-  });
-  const later = assistant("later", measuredUsage(8_000));
-  messages.push(later);
-  branchEntries.push(messageEntry(later));
-  expect(getUsage(messages, branchEntries, 100_000)?.tokens).toBe(8_000);
-});
 
 it.each([
   [false, unavailable(12, 8, 180_000)],

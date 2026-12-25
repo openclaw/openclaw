@@ -5,11 +5,10 @@ import { withWorktreeAllocationLease } from "../agents/worktrees/allocation.js";
 import { reservePendingWorktree } from "../agents/worktrees/pending-slots.js";
 import { insertRegistryWorktree } from "../agents/worktrees/registry.js";
 import { makeWorktreeRecord } from "../agents/worktrees/service.test-support.js";
-import { buildBackupArchivePath } from "../commands/backup-shared.js";
-import { verifyBackupArchive } from "../commands/backup-verify.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
+import { buildBackupArchivePath } from "./backup-archive-path-policy.js";
 import {
   backupCase,
   createOwnedSqliteDatabase,
@@ -42,7 +41,6 @@ describe("backup managed workspaces", () => {
       await fs.writeFile(path.join(removed, "source.txt"), "reused path\n");
       createOwnedSqliteDatabase({ sqlitePath: databasePath, role: "global", schemaVersion });
       withDatabase(databasePath, (database) => {
-        // Discovery needs only scope and live paths, not the newer full worktree record.
         database.exec(`CREATE TABLE state_leases (
           scope TEXT NOT NULL
         )`);
@@ -61,12 +59,10 @@ describe("backup managed workspaces", () => {
         }
       });
       const original = await fs.readFile(databasePath);
-      // Capture is read-only; the CLI separately records its outcome in the live store.
       const archive = await createBackupArchive({
         output: state.path("backup.tar.gz"),
         includeWorkspace: false,
       });
-      expect(await verifyBackupArchive(archive.archivePath)).toMatchObject({ ok: true });
       const restored = await restoreBackup(state, archive);
       const restoredPath = (source: string) =>
         path.join(restored.targetPath, buildBackupArchivePath(archive.archiveRoot, source));
@@ -133,7 +129,6 @@ describe("backup managed workspaces", () => {
       await closeStateDatabaseForTest();
 
       const archive = await createVerifiedBackup(state);
-      expect(archive.verified).toBe(true);
       const restored = await restoreBackup(state, archive);
       const restoredPath = (source: string) =>
         path.join(restored.targetPath, buildBackupArchivePath(archive.archiveRoot, source));

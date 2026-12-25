@@ -1,6 +1,14 @@
 import { AsyncResource, type AsyncLocalStorage } from "node:async_hooks";
 
-/** Enter once; the resource restores the caller's frame without copying it again. */
+function enterAsyncStore<T, R>(
+  this: Pick<AsyncLocalStorage<T>, "enterWith">,
+  value: T,
+  run: () => R,
+): R {
+  this.enterWith(value);
+  return run();
+}
+
 export function runWithAsyncStore<T, R>(
   storage: Pick<AsyncLocalStorage<T>, "getStore" | "enterWith">,
   value: T,
@@ -9,8 +17,10 @@ export function runWithAsyncStore<T, R>(
   if (storage.getStore() === value) {
     return run();
   }
-  return new AsyncResource("OpenClawAsyncStore").runInAsyncScope(() => {
-    storage.enterWith(value);
-    return run();
-  });
+  return new AsyncResource("OpenClawAsyncStore").runInAsyncScope(
+    enterAsyncStore<T, R>,
+    storage,
+    value,
+    run,
+  );
 }

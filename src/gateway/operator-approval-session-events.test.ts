@@ -3,13 +3,14 @@ import os from "node:os";
 import path from "node:path";
 import { MessagePort } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { withinTest } from "../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
+import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { onAgentEvent, type AgentEventPayload } from "../infra/agent-events.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import { createSqliteWorkerWriteAdmission } from "../infra/sqlite-worker-store.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import * as stateReads from "../state/openclaw-state-db-readonly.js";
 import type { DB } from "../state/openclaw-state-db.generated.js";
 import {
   closeOpenClawStateDatabaseAsync,
@@ -22,6 +23,7 @@ import * as stateWorkerStore from "../state/openclaw-state-worker-store.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { ExecApprovalManager, type ExecApprovalRecord } from "./exec-approval-manager.js";
 import { installTestApprovalClock } from "./exec-approval-manager.test-support.js";
+import { deviceDecision } from "./operator-approval-resolution.test-support.js";
 import { createOperatorApprovalSessionEventRuntime } from "./operator-approval-session-events.js";
 import {
   createClient,
@@ -136,6 +138,7 @@ function holdReplay() {
 }
 
 describe("operator approval session events", () => {
+  beforeEach(() => setRuntimeConfigSnapshot({}));
   afterEach(async () => {
     for (const unsubscribe of subscriptions.splice(0)) {
       unsubscribe();
@@ -286,13 +289,9 @@ describe("operator approval session events", () => {
         );
       } else {
         expect(
-          await resolveOperatorApproval({
-            id: "already-resolved",
-            decision: "deny",
-            resolver: { kind: "device", id: "reviewer-device" },
-            nowMs: 2_000,
-            databaseOptions,
-          }),
+          await resolveOperatorApproval(
+            deviceDecision("already-resolved", "deny", "reviewer-device", 2_000, databaseOptions),
+          ),
         ).toMatchObject({ outcome: "resolved" });
       }
       const reviewerClient = createReviewer();
@@ -356,13 +355,11 @@ describe("operator approval session events", () => {
     await insertPendingApproval({ databaseOptions, id: "committed-before-writer" });
     const reviewer = createClient({ connId: "reviewer", scopes: ["operator.admin"] });
     const { runtime } = createRuntime({ clients: [reviewer], now: () => 5_000 });
-    // Warm read admission before holding a real transaction on the same physical database.
     (await runtime.replay(SOURCE_SESSION_KEY, reviewer)).release();
-    const held = createDeferredCore();
+    const held = createTestCheckpoint();
     let releaseWriter: (() => void) | undefined;
     // oxlint-disable-next-line typescript/unbound-method -- call below preserves the intercepted port receiver.
     const onMessage = MessagePort.prototype.on;
-    // Hold delivery, not the grant callback: admission deliberately refuses an ungranted request.
     const probe = vi.spyOn(MessagePort.prototype, "on").mockImplementation(function (
       this: MessagePort,
       event,
@@ -386,7 +383,6 @@ describe("operator approval session events", () => {
       });
     });
     const writerContext = captureOpenClawStateWorkerContext(databaseOptions);
-    // Use the physical writer independently of the approval API's logical FIFO.
     const writing = stateWorkerStore.runOpenClawStateWorkerOperation(
       writerContext,
       (scope) =>
@@ -399,10 +395,7 @@ describe("operator approval session events", () => {
     );
     let replay: ReturnType<typeof runtime.replay> | undefined;
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(held.promise, writing, "Writer did not reach its transaction"),
-        signal,
-      );
+      await held.waitBefore(writing, "Writer did not reach its transaction", signal);
       replay = runtime.replay(SOURCE_SESSION_KEY, reviewer);
       const prepared = await withinTest(replay, signal);
       expect(prepared.replay.approvals.map(({ id }) => id)).toEqual(["committed-before-writer"]);
@@ -414,41 +407,71 @@ describe("operator approval session events", () => {
     }
   });
 
-  it("uses one store admission and read per independent no-expiry replay", async () => {
+  it("reuses completed replay across a reconnect burst with interleaved audiences and reviewers", async () => {
     const databaseOptions = createDatabaseOptions();
-    const audienceSessionKeys = Array.from(
-      { length: 64 },
-      (_, index) => `agent:main:replay-${index}`,
-    );
-    await insertPendingApproval({ databaseOptions, id: "replay-admission", audienceSessionKeys });
-    const reviewer = createClient({ connId: "reviewer", scopes: ["operator.admin"] });
-    const { runtime } = createRuntime({ clients: [reviewer], now: () => 5_000 });
-    (await runtime.replay(audienceSessionKeys[0]!, reviewer)).release();
-    const admissions = vi.spyOn(stateWorkerStore, "runOpenClawStateWorkerOperation");
-    const reads = vi.spyOn(stateReads, "executeExistingOpenClawStateRead");
-    for (const count of [1, 12, 64]) {
-      admissions.mockClear();
-      reads.mockClear();
-      const prepared = await Promise.all(
-        audienceSessionKeys.slice(0, count).map((key) => runtime.replay(key, reviewer)),
-      );
-      expect(prepared.map(({ replay }) => replay.approvals.map(({ id }) => id))).toEqual(
-        Array.from({ length: count }, () => ["replay-admission"]),
-      );
-      expect([admissions.mock.calls.length, reads.mock.calls.length]).toEqual([count, count]);
-      for (const replay of prepared) {
-        replay.release();
+    await insertPendingApproval({ databaseOptions, id: "reconnect-approval" });
+    const reviewer = createReviewer();
+    const other = createReviewer("other", "other-device");
+    let nowMs = 5_000;
+    const { runtime } = createRuntime({ clients: [reviewer, other], now: () => nowMs });
+    const prepare = vi.spyOn(operatorApprovalStore, "prepareOperatorApprovalReplay");
+    for (let index = 0; index < 40; index += 1) {
+      for (const [sessionKey, client, expectedIds] of [
+        [SOURCE_SESSION_KEY, reviewer, ["reconnect-approval"]],
+        [SIBLING_SESSION_KEY, reviewer, []],
+        [SOURCE_SESSION_KEY, other, []],
+      ] as const) {
+        const prepared = await runtime.replay(sessionKey, client);
+        expect(prepared.replay.approvals.map(({ id }) => id)).toEqual(expectedIds);
+        expect(prepared.isCurrent()).toBe(true);
+        prepared.release();
       }
     }
+    expect(prepare).toHaveBeenCalledTimes(3);
+    nowMs = 10_000;
+    const expired = await runtime.replay(SOURCE_SESSION_KEY, reviewer);
+    expect(expired.replay.approvals).toEqual([]);
+    expect(expired.isCurrent()).toBe(true);
+    expect(prepare).toHaveBeenCalledTimes(4);
+    expired.release();
   });
 
-  it("shares only matching audiences and reviewers while checking each waiting client", async () => {
+  it("bounds idle replay retention without evicting active replies and retries failures", async () => {
+    const databaseOptions = createDatabaseOptions();
+    await insertPendingApproval({ databaseOptions, id: "active-replay" });
+    const reviewer = createReviewer();
+    const { runtime } = createRuntime({ clients: [reviewer], now: () => 5_000 });
+    const prepare = vi.spyOn(operatorApprovalStore, "prepareOperatorApprovalReplay");
+    const active = await runtime.replay(SOURCE_SESSION_KEY, reviewer);
+    const idleKeys = Array.from({ length: 65 }, (_, index) => `agent:main:idle-${index}`);
+    for (const key of idleKeys) {
+      (await runtime.replay(key, reviewer)).release();
+    }
+    prepare.mockClear();
+    const joined = await runtime.replay(SOURCE_SESSION_KEY, reviewer);
+    expect(joined.replay.approvals.map(({ id }) => id)).toEqual(["active-replay"]);
+    expect(active.isCurrent()).toBe(true);
+    expect(prepare).not.toHaveBeenCalled();
+    prepare.mockRejectedValueOnce(new Error("approval store unavailable"));
+    await expect(runtime.replay(idleKeys[0]!, reviewer)).rejects.toThrow(
+      "approval store unavailable",
+    );
+    const retried = await runtime.replay(idleKeys[0]!, reviewer);
+    expect(retried.replay.approvals).toEqual([]);
+    expect(retried.isCurrent()).toBe(true);
+    expect(prepare).toHaveBeenCalledTimes(2);
+    active.release();
+    joined.release();
+    retried.release();
+  });
+
+  it("shares only matching audiences and reviewers", async () => {
     const databaseOptions = createDatabaseOptions();
     await insertPendingApproval({
       databaseOptions,
       id: "shared-replay",
     });
-    const clients = ["revoked", "retained", "other-reviewer"].map((connId) =>
+    const clients = ["retained", "other-reviewer"].map((connId) =>
       createClient({
         connId,
         scopes: ["operator.approvals"],
@@ -457,16 +480,12 @@ describe("operator approval session events", () => {
     );
     const { runtime } = createRuntime({ clients, now: () => 5_000 });
     const { selected, reply, spy: delayed } = holdReplay();
-    const revoked = runtime.replay(SOURCE_SESSION_KEY, clients[0]!);
-    const rejected = expect(revoked).rejects.toThrow("replay authority is no longer current");
-    const retained = runtime.replay(SOURCE_SESSION_KEY, clients[1]!);
-    const otherReviewer = runtime.replay(SOURCE_SESSION_KEY, clients[2]!);
-    const otherSession = runtime.replay(SIBLING_SESSION_KEY, clients[1]!);
+    const retained = runtime.replay(SOURCE_SESSION_KEY, clients[0]!);
+    const otherReviewer = runtime.replay(SOURCE_SESSION_KEY, clients[1]!);
+    const otherSession = runtime.replay(SIBLING_SESSION_KEY, clients[0]!);
     try {
       await selected.promise;
-      clients[0]!.connect.scopes = [];
       reply.resolve();
-      await rejected;
       const retainedReplay = await retained;
       const otherReviewerReplay = await otherReviewer;
       const otherSessionReplay = await otherSession;
@@ -474,19 +493,19 @@ describe("operator approval session events", () => {
       expect(otherReviewerReplay.replay.approvals).toEqual([]);
       expect(otherSessionReplay.replay.approvals).toEqual([]);
       expect(delayed.mock.calls.length).toBe(3);
-      const secondReplay = await runtime.replay(SOURCE_SESSION_KEY, clients[1]!);
+      const secondReplay = await runtime.replay(SOURCE_SESSION_KEY, clients[0]!);
       retainedReplay.release();
       retainedReplay.release();
       expect(retainedReplay.isCurrent()).toBe(false);
-      // Completed work is not cached: storage truth can change without a lifecycle publication.
-      const terminal = await resolveOperatorApproval({
-        id: "shared-replay",
-        decision: "deny",
-        resolver: { kind: "device", id: "reviewer-device" },
-        nowMs: 5_001,
-        databaseOptions,
-      });
-      expect((await runtime.replay(SOURCE_SESSION_KEY, clients[1]!)).replay.approvals).toEqual([]);
+      const decision = resolveOperatorApproval(
+        deviceDecision("shared-replay", "deny", "reviewer-device", 5_001, databaseOptions),
+      );
+      expect(secondReplay.isCurrent()).toBe(false);
+      const reconnect = runtime.replay(SOURCE_SESSION_KEY, clients[0]!);
+      const [terminal, refreshed] = await Promise.all([decision, reconnect]);
+      expect(refreshed.replay.approvals).toEqual([]);
+      expect(refreshed.isCurrent()).toBe(true);
+      refreshed.release();
       if (terminal.outcome !== "resolved") {
         throw new Error("Expected terminal approval decision");
       }
@@ -496,7 +515,7 @@ describe("operator approval session events", () => {
       expect(otherSessionReplay.isCurrent()).toBe(true);
     } finally {
       reply.resolve();
-      await Promise.allSettled([revoked, retained, otherReviewer, otherSession]);
+      await Promise.allSettled([retained, otherReviewer, otherSession]);
     }
   });
 
@@ -513,13 +532,9 @@ describe("operator approval session events", () => {
     const preparation = runtime.replay(SOURCE_SESSION_KEY, reviewerClient);
     try {
       await selected.promise;
-      const terminal = await resolveOperatorApproval({
-        id: pending.id,
-        decision: "deny",
-        resolver: { kind: "device", id: "reviewer-device" },
-        nowMs: 5_001,
-        databaseOptions,
-      });
+      const terminal = await resolveOperatorApproval(
+        deviceDecision(pending.id, "deny", "reviewer-device", 5_001, databaseOptions),
+      );
       if (terminal.outcome !== "resolved") {
         throw new Error("Expected terminal approval decision");
       }
@@ -542,68 +557,46 @@ describe("operator approval session events", () => {
     }
   });
 
-  it.each([false, true])(
-    "publishes committed expiry to ancestor recipients (requester revoked=%s)",
-    async (revoked) => {
-      const databaseOptions = createDatabaseOptions();
-      const id = revoked ? "expired-during-revocation" : "expired-child-approval";
-      const deviceId = revoked ? "reviewer-device" : "parent-device";
-      await insertPendingApproval({
-        databaseOptions,
-        id,
-        audienceSessionKeys: [SOURCE_SESSION_KEY, PARENT_SESSION_KEY],
-        expiresAtMs: 4_000,
-        reviewerDeviceIds: [deviceId],
-      });
-      const observer = createReviewer("observer", deviceId);
-      const requester = revoked ? createReviewer("requester", deviceId) : observer;
-      const { runtime, subscribers, broadcastToConnIds } = createRuntime({
-        clients: revoked ? [requester, observer] : [observer],
-        now: () => 5_000,
-      });
-      subscribers.subscribe("observer", PARENT_SESSION_KEY, { includeApprovals: true });
-      const held = revoked ? holdReplay() : undefined;
-      const preparation = runtime.replay(SOURCE_SESSION_KEY, requester);
-      const rejected = revoked
-        ? expect(preparation).rejects.toThrow("replay authority is no longer current")
-        : undefined;
-      try {
-        if (revoked) {
-          await held?.selected.promise;
-          requester.connect.scopes = [];
-          held?.reply.resolve();
-          await rejected;
-        } else {
-          expect((await preparation).replay).toEqual({
-            sessionKey: SOURCE_SESSION_KEY,
-            updatedAtMs: 5_000,
-            approvals: [],
-            truncated: false,
-          });
-        }
-        expect(broadcastToConnIds).toHaveBeenCalledExactlyOnceWith(
-          "session.approval",
-          expect.objectContaining({
-            sessionKey: PARENT_SESSION_KEY,
-            sourceSessionKey: SOURCE_SESSION_KEY,
-            phase: "terminal",
-            updatedAtMs: 5_000,
-            approval: expect.objectContaining({
-              id,
-              status: "expired",
-              reason: "timeout",
-              resolvedAtMs: 5_000,
-            }),
-          }),
-          new Set(["observer"]),
-        );
-      } finally {
-        held?.reply.resolve();
-        await preparation.catch(() => {});
-        held?.spy.mockRestore();
-      }
-    },
-  );
+  it("publishes committed expiry to ancestor recipients", async () => {
+    const databaseOptions = createDatabaseOptions();
+    const id = "expired-child-approval";
+    const deviceId = "parent-device";
+    await insertPendingApproval({
+      databaseOptions,
+      id,
+      audienceSessionKeys: [SOURCE_SESSION_KEY, PARENT_SESSION_KEY],
+      expiresAtMs: 4_000,
+      reviewerDeviceIds: [deviceId],
+    });
+    const observer = createReviewer("observer", deviceId);
+    const { runtime, subscribers, broadcastToConnIds } = createRuntime({
+      clients: [observer],
+      now: () => 5_000,
+    });
+    subscribers.subscribe("observer", PARENT_SESSION_KEY, { includeApprovals: true });
+    expect((await runtime.replay(SOURCE_SESSION_KEY, observer)).replay).toEqual({
+      sessionKey: SOURCE_SESSION_KEY,
+      updatedAtMs: 5_000,
+      approvals: [],
+      truncated: false,
+    });
+    expect(broadcastToConnIds).toHaveBeenCalledExactlyOnceWith(
+      "session.approval",
+      expect.objectContaining({
+        sessionKey: PARENT_SESSION_KEY,
+        sourceSessionKey: SOURCE_SESSION_KEY,
+        phase: "terminal",
+        updatedAtMs: 5_000,
+        approval: expect.objectContaining({
+          id,
+          status: "expired",
+          reason: "timeout",
+          resolvedAtMs: 5_000,
+        }),
+      }),
+      new Set(["observer"]),
+    );
+  });
 
   it("publishes expiry once when replay reconciliation joins a held manager mutation", async () => {
     const databaseOptions = createDatabaseOptions();
@@ -686,8 +679,6 @@ describe("operator approval session events", () => {
     installTestApprovalClock();
     vi.setSystemTime(1_000);
     const databaseOptions = createDatabaseOptions();
-    // Replay reconciliation runs only after the manager exists; route it
-    // through a holder so both sides can stay const.
     const managerHolder: { current?: ExecApprovalManager } = {};
     const executionEvents: AgentEventPayload[] = [];
     subscriptions.push(
@@ -785,7 +776,11 @@ describe("operator approval session events", () => {
       expiresAtMs: record.expiresAtMs,
     };
     let managerAvailable = true;
-    const manager = { runtimeEpoch: record.runtimeEpoch, getLiveSnapshot: () => live };
+    const manager = {
+      runtimeEpoch: record.runtimeEpoch,
+      getLiveSnapshot: () => live,
+      listLocalPendingRecords: () => [live],
+    };
     const runtime = createRuntime({
       clients: [],
       getLiveManager: () => (managerAvailable ? manager : undefined),

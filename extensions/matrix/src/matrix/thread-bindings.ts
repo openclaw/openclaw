@@ -2,8 +2,12 @@ import path from "node:path";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import { resolveOptionalIntegerOption } from "openclaw/plugin-sdk/number-runtime";
+import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
 import { hasSqliteWorkerOutcomeUnknown } from "openclaw/plugin-sdk/sqlite-runtime";
-import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  asOptionalObjectRecord,
+  normalizeOptionalString,
+} from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   registerSessionBindingAdapterV2,
   resolveThreadBindingLifecycle,
@@ -39,11 +43,12 @@ const THREAD_BINDINGS_SWEEP_INTERVAL_MS = 60_000;
 const TOUCH_PERSIST_DELAY_MS = 30_000;
 
 function createThreadBindingStore(params: {
+  runtime: PluginRuntime;
   env?: NodeJS.ProcessEnv;
   stateDir?: string;
   assertCurrent?: () => void;
 }) {
-  return getMatrixRuntime().state.openKeyedStoreV2<MatrixThreadBindingRecord>(
+  return params.runtime.state.openKeyedStoreV2<MatrixThreadBindingRecord>(
     {
       namespace: THREAD_BINDINGS_NAMESPACE,
       maxEntries: THREAD_BINDINGS_MAX_ENTRIES,
@@ -87,7 +92,10 @@ function normalizeBindingRecord(
     accountId,
     conversationId,
     ...(parentConversationId ? { parentConversationId } : {}),
-    targetKind: record.targetKind === "subagent" ? "subagent" : "acp",
+    targetKind:
+      record.targetKind === "subagent" || record.targetKind === "session"
+        ? record.targetKind
+        : "acp",
     targetSessionKey,
     agentId: normalizeOptionalString(record.agentId) || undefined,
     label: normalizeOptionalString(record.label) || undefined,
@@ -96,10 +104,12 @@ function normalizeBindingRecord(
     lastActivityAt: Math.max(lastActivityAt, boundAt),
     idleTimeoutMs: resolveOptionalIntegerOption(record.idleTimeoutMs, { min: 0 }),
     maxAgeMs: resolveOptionalIntegerOption(record.maxAgeMs, { min: 0 }),
+    metadata: asOptionalObjectRecord(record.metadata),
   };
 }
 
 async function loadBindingsFromPluginState(params: {
+  runtime: PluginRuntime;
   accountId: string;
   assertCurrent?: () => void;
   env?: NodeJS.ProcessEnv;
@@ -122,6 +132,7 @@ function toPluginJsonValue<T>(value: T): T {
 }
 
 async function persistBindingsSnapshot(params: {
+  runtime: PluginRuntime;
   accountId: string;
   bindings: MatrixThreadBindingRecord[];
   assertCurrent?: () => void;
@@ -136,7 +147,6 @@ async function persistBindingsSnapshot(params: {
       await store.delete(entry.key);
     }
   }
-  // The persistence queue captures these records after earlier touches have settled.
   for (const record of params.bindings) {
     const key = buildThreadBindingStoreKey(record);
     await store.register(key, toPluginJsonValue(record));
@@ -178,7 +188,9 @@ export async function createMatrixThreadBindingManager(params: {
     }
     await existingEntry.manager.stop();
   }
+  const runtime = getMatrixRuntime();
   const loaded = await loadBindingsFromPluginState({
+    runtime,
     accountId: params.accountId,
     env: params.env,
     stateDir: sqliteStateDir,
@@ -219,6 +231,7 @@ export async function createMatrixThreadBindingManager(params: {
   ) => {
     try {
       const committed = await persistBindingsSnapshot({
+        runtime,
         accountId: params.accountId,
         bindings,
         env: params.env,
@@ -236,8 +249,8 @@ export async function createMatrixThreadBindingManager(params: {
         );
       }
       try {
-        // Individual snapshot writes can commit before a later write fails or loses authority.
         const committed = await loadBindingsFromPluginState({
+          runtime,
           accountId: params.accountId,
           env: params.env,
           stateDir: sqliteStateDir,
@@ -463,8 +476,8 @@ export async function createMatrixThreadBindingManager(params: {
             throw new Error("Matrix thread binding changed while recording activity");
           }
         };
-        // This queue owns every binding write; foreign writers are unsupported.
         const store = createThreadBindingStore({
+          runtime,
           env: params.env,
           stateDir: sqliteStateDir,
           assertCurrent,
@@ -563,7 +576,6 @@ export async function createMatrixThreadBindingManager(params: {
       stopPromise = (async () => {
         try {
           await persistQueue;
-          // Accepted touches may request a flush while the queue drains during stop.
           if (touchPersistPending) {
             touchPersistPending = false;
             await enqueuePersist();

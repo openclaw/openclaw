@@ -50,13 +50,14 @@ export function formatGoalStatusLabel(status: SessionGoal["status"]): string {
   return GOAL_STATUS_LABELS[status];
 }
 
-export function formatGoalSummary(goal: SessionGoal): string {
+export function formatGoalSummary(
+  goal: SessionGoal,
+  status = formatGoalStatusLabel(goal.status),
+): string {
   const usage = formatGoalUsage(goal);
-  const status = formatGoalStatusLabel(goal.status);
   return usage ? `${status} (${usage})` : status;
 }
 
-/** Wall-clock time spent on the goal; frozen at the status timestamp once not active. */
 export function goalElapsedMs(goal: SessionGoal, now: number): number {
   const stoppedAt =
     goal.status === "active" ? now : (goal[GOAL_STOP_TIMESTAMPS[goal.status]] ?? goal.updatedAt);
@@ -69,16 +70,20 @@ export function formatGoalElapsed(elapsedMs: number): string {
     return `${totalSeconds}s`;
   }
   const totalMinutes = Math.floor(totalSeconds / 60);
-  const seconds = String(totalSeconds % 60).padStart(2, "0");
   if (totalMinutes < 60) {
-    return `${totalMinutes}m ${seconds}s`;
+    return `${totalMinutes}m`;
   }
   const hours = Math.floor(totalMinutes / 60);
-  const minutes = String(totalMinutes % 60).padStart(2, "0");
-  return `${hours}h ${minutes}m ${seconds}s`;
+  const minutes = totalMinutes % 60;
+  if (hours < 24) {
+    return minutes === 0 ? `${hours}h` : `${hours}h ${minutes}m`;
+  }
+  const days = Math.floor(hours / 24);
+  const period = days >= 7 ? `${Math.floor(days / 7)}wk ${days % 7}d` : `${days}d`;
+  return `${period} ${hours % 24}h ${minutes}m`;
 }
 
-export function formatGoalDetail(goal: SessionGoal): string {
+export function formatGoalDetail(goal: SessionGoal, status?: string): string {
   const note = goal.lastStatusNote ? ` - ${goal.lastStatusNote}` : "";
-  return `${formatGoalSummary(goal)}: ${goal.objective}${note}`;
+  return `${formatGoalSummary(goal, status)}: ${goal.objective}${note}`;
 }

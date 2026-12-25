@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import fsSync, { existsSync, readFileSync, writeSync } from "node:fs";
+import { existsSync, readFileSync, writeSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { clearTimeout as clearRealTimeout, setTimeout as realTimeout } from "node:timers";
@@ -14,14 +14,15 @@ import { inspectLinuxProcessGroup, isQaPosixProcessGroupAlive } from "./posix-pr
 import { runQaCli } from "./qa-cli-process.js";
 import { createTempDirHarness } from "./temp-dir.test-helper.js";
 
-// Intercept the named ESM export consumed by the bootstrap owners; the default
-// fs object remains native so unrelated fixture writes still reach the filesystem.
 vi.mock("node:fs", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("node:fs")>();
-  return { ...actual, writeSync: vi.fn(actual.writeSync) };
+  const actual = await importOriginal<
+    typeof import("node:fs") & { default: typeof import("node:fs") }
+  >();
+  const overrides = { writeSync: vi.fn(actual.writeSync) };
+  return { ...actual, ...overrides, default: { ...actual.default, ...overrides } };
 });
+const nativeFs = await vi.importActual<typeof import("node:fs")>("node:fs");
 
-// RPC is outside these process-lifetime tests. HTTP readiness and all processes stay real.
 vi.mock("./gateway-rpc-client.js", () => ({
   startQaGatewayRpcClient: async () => ({ request: async () => ({}), stop: async () => {} }),
 }));
@@ -42,8 +43,6 @@ type FixtureRecord = {
   profile?: string | null;
 };
 
-// The fixture never contacts a provider or stores auth. Its independent failsafes
-// and the parent watchdog also bound cleanup when the production owner is broken.
 const fixtureSource = String.raw`
 import fs from "node:fs";
 import http from "node:http";
@@ -206,7 +205,7 @@ afterEach(async () => {
 
 function captureBootstrapBoundaries(failSink = false) {
   const messages: Array<{ command: string; event: string; [key: string]: unknown }> = [];
-  const write = fsSync.writeSync;
+  const write = nativeFs.writeSync;
   vi.mocked(writeSync).mockImplementation((...args) => {
     const line = args[1];
     if (args[0] === 2 && typeof line === "string" && line.startsWith("[qa-bootstrap] ")) {
@@ -216,7 +215,7 @@ function captureBootstrapBoundaries(failSink = false) {
       }
       return Buffer.byteLength(line);
     }
-    return Reflect.apply(write, fsSync, args);
+    return Reflect.apply(write, nativeFs, args);
   });
   return messages;
 }
@@ -235,7 +234,6 @@ async function fixture(phase: string, mode: string) {
           .map((line) => JSON.parse(line))
       : [];
   const pidAlive = (pid: number) => {
-    // Inspect independently of the production group probe, excluding zombie orphans.
     const state = spawnSync("/bin/ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" });
     if (state.error) {
       throw state.error;
@@ -280,7 +278,6 @@ async function fixture(phase: string, mode: string) {
   const watchdog = realTimeout(killFixtures, 20_000);
   cleanups.push(async () => {
     try {
-      // Close admission first, then independently kill children even if stop hangs.
       const stopping = owner.stop();
       killFixtures();
       await bounded(Promise.all([...pending, stopping]));
@@ -342,7 +339,6 @@ async function progressingRepair(bootstrapPhase?: "repair") {
   const f = await fixture("repair", "progress");
   const lifetime = ownLifetime();
   const registration = vi.spyOn(lifetime, "register");
-  // Registration happens synchronously during runCli; inspect its child after starting.
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const command = f.runCli(lifetime, ["update", "repair"], { bootstrapPhase });
   await f.ready();
@@ -688,4 +684,97 @@ describe.skipIf(process.platform === "win32")("packaged QA bootstrap lifetime", 
     f.assertStopped();
     expect(existsSync(ready!.tempRoot!)).toBe(false);
   });
+});
+
+it.each([
+  {
+    file: "hook-agent-account-routing",
+    shared: true,
+    load: () => import("./hook-agent-account-routing.e2e.test.js"),
+  },
+  {
+    file: "managed-gateway-service-lifecycle",
+    shared: false,
+    load: () => import("./managed-gateway-service-lifecycle.e2e.test.js"),
+  },
+])("registers cleanup before $file startup settles", async ({ shared, load }) => {
+  const starts: Array<() => Promise<void>> = [];
+  const teardownHooks: Array<() => Promise<void>> = [];
+  const cleaned: string[] = [];
+  const entered = createDeferred<void>();
+  const startup = createDeferred<never>();
+  let pending: Promise<void> | undefined;
+  try {
+    // mock-isolation: Hold startup without launching another Gateway or touching real state.
+    vi.doMock("./gateway-child.js", () => ({
+      createQaGatewayChild: () => ({
+        start: () => {
+          entered.resolve();
+          return startup.promise;
+        },
+        stop: async () => {
+          cleaned.push("gateway");
+          return { errors: [] };
+        },
+      }),
+    }));
+    // mock-isolation: Track provider disposal without opening a network listener.
+    vi.doMock("./providers/server-runtime.js", () => ({
+      startQaProviderServer: async () => ({
+        baseUrl: "http://127.0.0.1:1",
+        stop: async () => {
+          cleaned.push("provider");
+        },
+      }),
+    }));
+    // mock-isolation: Track lab disposal without creating a workspace or server.
+    vi.doMock("./lab-server.js", () => ({
+      startQaLabServer: async () => ({
+        state: {},
+        listenUrl: "http://127.0.0.1:1",
+        stop: async () => {
+          cleaned.push("lab");
+        },
+      }),
+    }));
+    // mock-isolation: The pending-start proof never delivers a channel message.
+    vi.doMock("./qa-channel-transport.js", () => ({ createQaChannelTransport: () => ({}) }));
+    vi.doMock("vitest", () => ({
+      describe: (_name: string, body: () => void) => body(),
+      beforeAll: (body: () => Promise<void>) => starts.push(body),
+      afterAll: (body: () => Promise<void>) => teardownHooks.push(body),
+      afterEach: (body: () => Promise<void>) => teardownHooks.push(body),
+      it: (_name: string, _options: unknown, body: () => Promise<void>) => {
+        if (!shared) {
+          starts.push(body);
+        }
+      },
+      expect,
+      vi,
+    }));
+    await load();
+    pending = starts[0]!();
+    await bounded(
+      Promise.race([
+        entered.promise,
+        pending.then(() => {
+          throw new Error("fixture completed before Gateway startup");
+        }),
+      ]),
+    );
+    expect(cleaned).toEqual([]);
+    for (const cleanup of teardownHooks) {
+      await cleanup();
+    }
+    expect(cleaned).toEqual(shared ? ["gateway", "provider", "lab"] : ["gateway", "provider"]);
+  } finally {
+    startup.reject(new Error("synthetic pending-start release"));
+    await Promise.allSettled([startup.promise, pending]);
+    vi.doUnmock("vitest");
+    vi.doUnmock("./gateway-child.js");
+    vi.doUnmock("./providers/server-runtime.js");
+    vi.doUnmock("./lab-server.js");
+    vi.doUnmock("./qa-channel-transport.js");
+    vi.resetModules();
+  }
 });

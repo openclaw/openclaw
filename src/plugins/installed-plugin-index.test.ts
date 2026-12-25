@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { hermeticEnv } from "../commands/doctor-plugin-registry.test-support.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { recordPluginCandidateInstallOwner } from "./candidate-install-owner.js";
 import type { PluginCandidate } from "./discovery.js";
@@ -14,20 +15,12 @@ import {
 } from "./installed-plugin-index.js";
 import type { PluginManifestRecord } from "./manifest-registry.js";
 import { createPluginCache, withPluginCache } from "./plugin-cache.js";
-import { cleanupTrackedTempDirs, makeTrackedTempDir } from "./test-helpers/fs-fixtures.js";
+import { usePluginTempDir } from "./test-helpers/fs-fixtures.js";
 import { seedInstalledPluginIndex } from "./test-helpers/installed-plugin-index.js";
 
 vi.unmock("../version.js");
 
-const tempDirs: string[] = [];
-
-afterEach(() => {
-  cleanupTrackedTempDirs(tempDirs);
-});
-
-function makeTempDir() {
-  return makeTrackedTempDir("openclaw-installed-plugin-index", tempDirs);
-}
+const makeTempDir = usePluginTempDir(afterEach, "openclaw-installed-plugin-index");
 
 function writePluginManifest(rootDir: string, manifest: Record<string, unknown>) {
   fs.writeFileSync(
@@ -37,7 +30,7 @@ function writePluginManifest(rootDir: string, manifest: Record<string, unknown>)
   );
 }
 
-function writePackageJson(rootDir: string, version = "1.2.3", name = "@vendor/demo-plugin") {
+function writePackageJson(rootDir: string, version: string, name = "@vendor/demo-plugin") {
   fs.writeFileSync(path.join(rootDir, "package.json"), JSON.stringify({ name, version }), "utf-8");
 }
 
@@ -51,20 +44,11 @@ function expectSha256(value: unknown) {
   expect(value).toMatch(/^[a-f0-9]{64}$/u);
 }
 
-function writeManifestlessClaudeBundle(rootDir: string, entries: readonly string[] = ["skills"]) {
+function writeManifestlessClaudeBundle(rootDir: string, entries: readonly string[]) {
   for (const entry of entries) {
     fs.mkdirSync(path.join(rootDir, entry), { recursive: true });
     fs.writeFileSync(path.join(rootDir, entry, "README.md"), `# ${entry}\n`, "utf-8");
   }
-}
-
-function hermeticEnv(overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
-  return {
-    OPENCLAW_BUNDLED_PLUGINS_DIR: undefined,
-    OPENCLAW_VERSION: "2026.4.25",
-    VITEST: "true",
-    ...overrides,
-  };
 }
 
 function loadInstalledPluginIndex(params: Parameters<typeof loadIndex>[0]) {

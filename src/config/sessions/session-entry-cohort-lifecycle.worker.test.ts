@@ -1,10 +1,15 @@
 import { AsyncResource } from "node:async_hooks";
 import { afterAll, beforeAll, expect, it, onTestFinished, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/promise.js";
+import { withinTest } from "../../../test/helpers/promise.js";
 import {
   emptySqliteCounts,
   observeParentSqlite,
 } from "../../../test/helpers/sqlite-parent-observer.js";
+import {
+  createEnteredGate,
+  createTestCheckpoint,
+  waitForGate,
+} from "../../agents/entered-gate.test-support.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import {
@@ -34,6 +39,7 @@ import {
   readSessionEntryReadOnlyInWorker as readOnlyEntry,
 } from "./session-entry-read-runtime.js";
 import { addSessionMember } from "./session-sharing-store.native.js";
+import { promptReport } from "./system-prompt-report.test-support.js";
 
 let state: OpenClawTestState;
 const noop = () => {};
@@ -71,14 +77,14 @@ async function admitCohort(scope: SessionAccessScope) {
 }
 
 async function startGatedRead(scope: SessionAccessScope, assertCurrent = noop) {
-  const entered = createDeferredCore();
+  const entered = createTestCheckpoint();
   const release = createDeferredCore();
   let armed = false;
-  const capture = executionOwner.captureOpenClawAgentDatabaseExecution;
+  const capture = executionOwner.captureOpenClawAgentDatabaseExecutionAsync;
   const intercept = vi
-    .spyOn(executionOwner, "captureOpenClawAgentDatabaseExecution")
-    .mockImplementation((...args) => {
-      const execution = capture(...args);
+    .spyOn(executionOwner, "captureOpenClawAgentDatabaseExecutionAsync")
+    .mockImplementation(async (...args) => {
+      const execution = await capture(...args);
       const runExisting = execution.runExisting.bind(execution);
       execution.runExisting = (source, operation, options) =>
         runExisting(
@@ -114,7 +120,7 @@ async function startGatedRead(scope: SessionAccessScope, assertCurrent = noop) {
     await Promise.allSettled([reading]);
   });
   void reading.catch(noop);
-  await awaitGateBeforeSettlement(entered.promise, reading, "Cohort settled before its reply gate");
+  await entered.waitBefore(reading, "Cohort settled before its reply gate");
   return { ...admitted, gate: { release }, reading, consume };
 }
 
@@ -129,21 +135,17 @@ it.for(["warm", "cold"] as const)(
         .run(JSON.stringify(entry), scope.sessionKey);
     }
     const outside = AsyncResource.bind(<T>(run: () => T) => run());
-    const entered = createDeferredCore();
-    const release = createDeferredCore();
+    const enteredGate = createEnteredGate();
     const writer = holdWriter(
       { agentId: database.agentId, path: database.path, env: scope.env },
-      async () => {
-        entered.resolve();
-        await release.promise;
-      },
+      enteredGate.wait,
     );
     let reads: Promise<unknown> | undefined = undefined;
     onTestFinished(async () => {
-      release.resolve();
+      enteredGate.release();
       await Promise.allSettled([writer, reads]);
     });
-    await withinTest(entered.promise, signal);
+    await withinTest(enteredGate.entered, signal);
     reads = outside(() =>
       Promise.all([
         readEntry(scope, noop, undefined, undefined, reader),
@@ -151,17 +153,54 @@ it.for(["warm", "cold"] as const)(
       ]),
     );
     expect(
-      await withinTest(
-        awaitGateBeforeSettlement(reads, writer, "Writer released before admitted data read"),
-        signal,
-      ),
+      await waitForGate(reads, writer, "Writer released before admitted data read", signal),
     ).toMatchObject([entry, entry]);
-    release.resolve();
+    enteredGate.release();
     await writer;
     seed(scope, { ...entry, label: "committed update" });
     await expect(readOnlyEntry(scope, noop, reader)).resolves.toMatchObject({
       label: "committed update",
     });
+  },
+);
+
+it.each(["standalone", "admitted"] as const)(
+  "keeps requested snapshots separate across cold and retained %s entry reads",
+  async (route) => {
+    const { scope, entry, database } = fixture(`projected-${route}`);
+    const snapshots = {
+      skillsSnapshot: { prompt: "Saved instructions", skills: [] },
+      systemPromptReport: promptReport(1, 1, 0),
+      sessionDiffBaseline: {
+        version: 1 as const,
+        sessionId: entry.sessionId,
+        root: "/synthetic",
+        files: [],
+      },
+    };
+    seed(scope, { ...entry, ...snapshots });
+    const reader = route === "admitted" ? (await admitCohort(scope)).reader : undefined;
+    database.db
+      .prepare("UPDATE session_nodes SET entry_json = entry_json WHERE session_key = ?")
+      .run(scope.sessionKey);
+    const read = (projection?: "full" | "list" | readonly ["skillsSnapshot"]) =>
+      readEntry({ ...scope, projection }, noop, undefined, undefined, reader);
+    for (const projection of ["list", ["skillsSnapshot"], "full", "list"] as const) {
+      const selected = await read(projection);
+      expect(selected).toMatchObject(entry);
+      for (const field of [
+        "skillsSnapshot",
+        "systemPromptReport",
+        "sessionDiffBaseline",
+      ] as const) {
+        expect(selected?.[field]).toEqual(
+          projection === "full" || (typeof projection !== "string" && field === "skillsSnapshot")
+            ? snapshots[field]
+            : undefined,
+        );
+      }
+    }
+    await expect(read()).resolves.toMatchObject({ ...entry, ...snapshots });
   },
 );
 
@@ -210,7 +249,6 @@ it("refreshes admitted cohorts after a known write and a foreign membership comm
       ]);
     }),
   );
-  // Completing the writer before releasing the external wait proves no FIFO is held between phases.
   await patchTarget(readTarget, () => ({ label: "known write" }), { skipMaintenance: true });
   peer.prepare("DELETE FROM session_members WHERE session_key = ?").run(scope.sessionKey);
   peer
@@ -264,7 +302,6 @@ it.each(["native mutation", "caller revocation"] as const)(
       }
     });
     const mutate = () => {
-      // Native SDK writes bypass FIFO and sessionChanges publication.
       database.db
         .prepare(
           "UPDATE session_members SET added_at = added_at + 1 WHERE session_key = ? AND identity_id = 'native-member'",
@@ -300,7 +337,7 @@ it.each(["native mutation", "caller revocation"] as const)(
 
 async function startQueuedRead(scope: SessionAccessScope, signal: AbortSignal) {
   const { claim, reader } = await admitCohort(scope);
-  const entered = createDeferredCore();
+  const entered = createTestCheckpoint();
   const release = createDeferredCore();
   const consume = vi.fn();
   let writer: Promise<void> | undefined = undefined;
@@ -314,10 +351,7 @@ async function startQueuedRead(scope: SessionAccessScope, signal: AbortSignal) {
     entered.resolve();
     await release.promise;
   });
-  await withinTest(
-    awaitGateBeforeSettlement(entered.promise, writer, "Host FIFO blocker did not enter"),
-    signal,
-  );
+  await entered.waitBefore(writer, "Host FIFO blocker did not enter", signal);
   reading = reader.withRead(requestFor(scope), noop, consume);
   return { claim, reader, gate: { release }, reading, consume, writer };
 }
@@ -349,7 +383,6 @@ it.for([
     });
     try {
       if (phase === "queue") {
-        // Queued cancellation must settle while the unrelated writer still holds FIFO.
         await expect(withinTest(reading, signal)).rejects.toThrow(revoked);
       }
       await expect(reader.withRead(requestFor(scope), noop, consume)).rejects.toThrow(revoked);
@@ -396,7 +429,6 @@ it("refuses malformed folded candidate state while retaining the healthy request
   } finally {
     foreign.close();
   }
-  // The selected row is unchanged; this phase must still refuse its corrupted folded guard.
   await expect(read()).rejects.toMatchObject({ code: "SESSION_CANONICAL_KEY_MIGRATION_REQUIRED" });
   await expect(Promise.resolve().then(() => loadSessionEntry(scope))).rejects.toMatchObject({
     code: "SESSION_CANONICAL_KEY_MIGRATION_REQUIRED",

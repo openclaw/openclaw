@@ -26,7 +26,6 @@ beforeEach(() => {
   acquire.mockReset().mockImplementation(actual.acquireFileLock);
   callback.mockReset();
   root = fs.realpathSync(fixture.createTempDir("openclaw-lock-cancel-"));
-  // Keep checkout discovery from selecting an ancestor of the temporary fixture.
   fs.mkdirSync(path.join(root, ".git"));
   ownerPath = path.join(resolveDistArtifactLockPath(root), "owner.json");
   controller = new AbortController();
@@ -37,6 +36,46 @@ afterEach(async () => {
   await fixture.cleanup();
 });
 const readOwner = () => fs.readFileSync(ownerPath, "utf8");
+
+it("waits for an empty ownership record being published before acquiring", async () => {
+  fs.mkdirSync(path.dirname(ownerPath), { recursive: true });
+  fs.writeFileSync(ownerPath, "");
+  acquire.mockImplementation(async (...args) => {
+    try {
+      return await actual.acquireFileLock(...args);
+    } catch (error) {
+      fs.unlinkSync(ownerPath);
+      acquire.mockImplementation(actual.acquireFileLock);
+      throw error;
+    }
+  });
+  await withDistArtifactOwnership(root, callback, controller.signal);
+  expect(callback).toHaveBeenCalledOnce();
+  expect(fs.existsSync(ownerPath)).toBe(false);
+});
+
+it.for([false, true])(
+  "retains an empty abandoned ownership record (unjoined=%s)",
+  async (unjoined) => {
+    fs.mkdirSync(path.dirname(ownerPath), { recursive: true });
+    fs.writeFileSync(ownerPath, "");
+    if (unjoined) {
+      fs.writeFileSync(
+        path.join(path.dirname(ownerPath), "unjoined"),
+        "Unverified child cleanup.\n",
+      );
+    } else {
+      fs.utimesSync(ownerPath, new Date(0), new Date(0));
+    }
+    await expect(
+      withDistArtifactOwnership(root, callback, controller.signal),
+    ).rejects.toMatchObject({
+      cause: { code: "file_lock_stale" },
+    });
+    expect(callback).not.toHaveBeenCalled();
+    expect(readOwner()).toBe("");
+  },
+);
 
 it("cancels an already contended same-process waiter without disturbing the owner", async () => {
   const enteredOwner = createDeferred();
@@ -52,7 +91,6 @@ it("cancels an already contended same-process waiter without disturbing the owne
     try {
       return await actual.acquireFileLock(...args);
     } catch (error) {
-      // Observe a real completed contention attempt, not merely waiter startup.
       attempted.resolve();
       throw error;
     }

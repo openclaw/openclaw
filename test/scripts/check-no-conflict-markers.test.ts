@@ -23,7 +23,6 @@ function createRepository(files: Record<string, string | Buffer>): string {
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
     fs.writeFileSync(filePath, content);
   }
-  // The scanner reads indexed worktree files, so no commit or author setup is needed.
   git(rootDir, "add", "--", ...Object.keys(files));
   return rootDir;
 }
@@ -53,7 +52,6 @@ it("ignores clean text, inline or indented markers, and binary marker bytes", ()
       "src/clean.ts": "const x = 1;\n",
       "docs/examples.md":
         "Example:\n  <<<<<<< HEAD\nconst text = '======= not a conflict';\n========",
-      // An actual marker prefix followed by NUL must still be excluded by git grep -I.
       "assets/image.png": Buffer.from("<<<<<<< HEAD\n\0"),
     }),
   ).toEqual([]);
@@ -71,17 +69,23 @@ it("disables configured git grep colors before parsing records", () => {
 
 it("detects markers in a file larger than the previous scan byte limit without reading it whole", () => {
   const largeFile = "generated/large.txt";
-  // 10 MiB of filler keeps the marker beyond the old buffered scan limit.
   const filler = ("a".repeat(10240) + "\n").repeat(1024);
   expect(scan({ [largeFile]: filler + conflict })).toEqual([
     { filePath: largeFile, lines: [1025, 1027, 1029] },
   ]);
 });
 
-it("main reports tracked violations with paths relative to cwd", () => {
+it.each([false, true])("main reports tracked violations through a symlink: %s", (symlink) => {
   const rootDir = createRepository({ "src/conflict.ts": conflict });
   const scriptPath = path.resolve(__dirname, "../../scripts/check-no-conflict-markers.mjs");
-  const result = spawnSync(process.execPath, [scriptPath], { cwd: rootDir, encoding: "utf8" });
+  const alias = path.join(rootDir, "script-alias");
+  fs.symlinkSync(path.dirname(scriptPath), alias, "junction");
+  const entry = symlink ? path.join(alias, path.basename(scriptPath)) : scriptPath;
+  const result = spawnSync(process.execPath, [entry], {
+    cwd: rootDir,
+    encoding: "utf8",
+    timeout: 10_000,
+  });
   expect(result.error).toBeUndefined();
   expect(result.status).toBe(1);
   expect(result.stderr).toContain("Found unresolved merge conflict markers:");

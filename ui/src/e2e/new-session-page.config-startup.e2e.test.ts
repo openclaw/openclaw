@@ -33,7 +33,6 @@ suite.define(() => {
       });
       await page.goto(`${suite.server.baseUrl}new?agent=main`);
       await gateway.waitForRequest("config.get");
-      // Hold the next request so an accidental render-driven retry cannot hide behind success.
       await gateway.deferNext("config.get");
       await gateway.rejectDeferred("config.get", {
         code: "UNAVAILABLE",
@@ -46,7 +45,7 @@ suite.define(() => {
       await composer.getByRole("button", { name: "Add attachment" }).click();
       const menu = composer.locator(".agent-chat__capability-menu");
       const search = menu.getByRole("menuitemcheckbox", { name: "Web search" });
-      const github = menu.getByRole("menuitemcheckbox", { name: /^github/ });
+      const github = menu.getByRole("switch", { name: "github", exact: true });
       await expect.poll(() => search.isVisible()).toBe(true);
       expect(await gateway.getRequests("config.get")).toHaveLength(1);
       expect(await tooltipTitleText(search)).toContain(loadError);

@@ -14,10 +14,12 @@ import {
   normalizeOptionalString as trimToUndefined,
   normalizeLowercaseStringOrEmpty,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { MICROSOFT_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
 
-const DEFAULT_EDGE_VOICE = "en-US-MichelleNeural";
-const DEFAULT_EDGE_LANG = "en-US";
-const DEFAULT_EDGE_OUTPUT_FORMAT = "audio-24khz-48kbitrate-mono-mp3";
+const EDGE_OUTPUT_FORMATS = {
+  mp3: "audio-24khz-48kbitrate-mono-mp3",
+  opus: "ogg-24khz-16bit-mono-opus",
+} as const;
 const DEFAULT_MICROSOFT_VOICE_LIST_TIMEOUT_MS = 30_000;
 
 function inferEdgeExtension(outputFormat: string): string {
@@ -46,9 +48,11 @@ function normalizeMicrosoftProviderConfig(rawConfig: Record<string, unknown>) {
 function readMicrosoftProviderConfig(config: SpeechProviderConfig) {
   return {
     enabled: asBoolean(config.enabled) ?? true,
-    voice: trimToUndefined(config.voice) ?? DEFAULT_EDGE_VOICE,
-    lang: trimToUndefined(config.lang) ?? DEFAULT_EDGE_LANG,
-    outputFormat: trimToUndefined(config.outputFormat) ?? DEFAULT_EDGE_OUTPUT_FORMAT,
+    voice: trimToUndefined(config.voice) ?? MICROSOFT_SPEECH_DEFAULTS.voice,
+    lang: trimToUndefined(config.lang) ?? MICROSOFT_SPEECH_DEFAULTS.language,
+    outputFormat:
+      trimToUndefined(config.outputFormat) ??
+      EDGE_OUTPUT_FORMATS[MICROSOFT_SPEECH_DEFAULTS.outputFormat],
     pitch: trimToUndefined(config.pitch),
     rate: trimToUndefined(config.rate),
     volume: trimToUndefined(config.volume),
@@ -89,7 +93,7 @@ const DEFAULT_CHINESE_EDGE_LANG = "zh-CN";
 
 export function buildMicrosoftSpeechProvider(): SpeechProviderPlugin {
   const isConfigured: NonNullable<SpeechProviderPlugin["isConfigured"]> = ({ providerConfig }) =>
-    readMicrosoftProviderConfig(providerConfig).enabled;
+    asBoolean(providerConfig.enabled) ?? true;
   return {
     id: "microsoft",
     label: "Microsoft",
@@ -154,7 +158,6 @@ export function buildMicrosoftSpeechProvider(): SpeechProviderPlugin {
       });
       try {
         if (!proxyCaptureSdk.isDebugProxyGlobalFetchPatchInstalled()) {
-          // Finalization retains capture failures; observe the Promise returned by the SDK view.
           void proxyCaptureSdk
             .captureHttpExchangeAsync({
               url,
@@ -198,86 +201,88 @@ export function buildMicrosoftSpeechProvider(): SpeechProviderPlugin {
         await release();
       }
     },
-    // Retained for synchronous SDK consumers through 2026-12-31.
     isConfigured,
     isConfiguredAsync: async (ctx) => isConfigured(ctx),
     synthesize: async (req) => {
       const config = readMicrosoftProviderConfig(req.providerConfig);
       const { isVoiceMessageCompatibleAudio } = await import("openclaw/plugin-sdk/media-runtime");
-      const { tempWorkspace, resolvePreferredOpenClawTmpDir } =
+      const { withTempWorkspace, resolvePreferredOpenClawTmpDir } =
         await import("openclaw/plugin-sdk/temp-path");
-      const temp = await tempWorkspace({
-        rootDir: resolvePreferredOpenClawTmpDir(),
-        prefix: "tts-microsoft-",
-      });
-      const tempDir = temp.dir;
-      const overrideVoice = trimToUndefined(req.providerOverrides?.voice);
-      let voice = overrideVoice ?? config.voice;
-      let lang = config.lang;
-      const outputFormat =
-        trimToUndefined(req.providerOverrides?.outputFormat) ?? config.outputFormat;
-      const fallbackOutputFormat =
-        outputFormat !== DEFAULT_EDGE_OUTPUT_FORMAT ? DEFAULT_EDGE_OUTPUT_FORMAT : undefined;
+      return await withTempWorkspace(
+        {
+          rootDir: resolvePreferredOpenClawTmpDir(),
+          prefix: "tts-microsoft-",
+        },
+        async ({ dir: tempDir }) => {
+          const overrideVoice = trimToUndefined(req.providerOverrides?.voice);
+          let voice = overrideVoice ?? config.voice;
+          let lang = config.lang;
+          const outputFormat =
+            trimToUndefined(req.providerOverrides?.outputFormat) ?? config.outputFormat;
 
-      if (!overrideVoice && voice === DEFAULT_EDGE_VOICE && isCjkDominant(req.text)) {
-        voice = DEFAULT_CHINESE_EDGE_VOICE;
-        lang = DEFAULT_CHINESE_EDGE_LANG;
-      }
-
-      try {
-        const runEdge = async (format: string) => {
-          const fileExtension = inferEdgeExtension(format);
-          const outputPath = path.join(tempDir, `speech${fileExtension}`);
-          if (req.text.trim().length === 0) {
-            throw new Error("Microsoft TTS text cannot be empty");
+          if (
+            !overrideVoice &&
+            voice === MICROSOFT_SPEECH_DEFAULTS.voice &&
+            isCjkDominant(req.text)
+          ) {
+            voice = DEFAULT_CHINESE_EDGE_VOICE;
+            lang = DEFAULT_CHINESE_EDGE_LANG;
           }
-          const { writeExternalFileWithinRoot } =
-            await import("openclaw/plugin-sdk/security-runtime");
-          const tts = new (await import("node-edge-tts")).EdgeTTS({
-            voice,
-            lang,
-            outputFormat: format,
-            saveSubtitles: config.saveSubtitles,
-            proxy: config.proxy,
-            rate: config.rate,
-            pitch: config.pitch,
-            volume: config.volume,
-            timeout: config.timeoutMs ?? req.timeoutMs,
-          });
-          for (let attempt = 0; attempt < 2; attempt += 1) {
-            let outputSize = 0;
-            await writeExternalFileWithinRoot({
-              rootDir: path.dirname(outputPath),
-              path: path.basename(outputPath),
-              write: async (tempPath) => {
-                writeFileSync(tempPath, "");
-                await tts.ttsPromise(req.text, tempPath);
-                outputSize = statSync(tempPath).size;
-              },
-            });
-            if (outputSize > 0) {
-              return {
-                audioBuffer: readFileSync(outputPath),
-                outputFormat: format,
-                fileExtension,
-                voiceCompatible: isVoiceMessageCompatibleAudio({ fileName: outputPath }),
-              };
+
+          const runEdge = async (format: string) => {
+            const fileExtension = inferEdgeExtension(format);
+            const outputPath = path.join(tempDir, `speech${fileExtension}`);
+            if (req.text.trim().length === 0) {
+              throw new Error("Microsoft TTS text cannot be empty");
             }
-          }
-          throw new Error("Edge TTS produced empty audio file after retry");
-        };
+            const { writeExternalFileWithinRoot } =
+              await import("openclaw/plugin-sdk/security-runtime");
+            const tts = new (await import("node-edge-tts")).EdgeTTS({
+              voice,
+              lang,
+              outputFormat: format,
+              saveSubtitles: config.saveSubtitles,
+              proxy: config.proxy,
+              rate: config.rate,
+              pitch: config.pitch,
+              volume: config.volume,
+              timeout: config.timeoutMs ?? req.timeoutMs,
+            });
+            for (let attempt = 0; attempt < 2; attempt += 1) {
+              let outputSize = 0;
+              await writeExternalFileWithinRoot({
+                rootDir: path.dirname(outputPath),
+                path: path.basename(outputPath),
+                write: async (tempPath) => {
+                  writeFileSync(tempPath, "");
+                  await tts.ttsPromise(req.text, tempPath);
+                  outputSize = statSync(tempPath).size;
+                },
+              });
+              if (outputSize > 0) {
+                return {
+                  audioBuffer: readFileSync(outputPath),
+                  outputFormat: format,
+                  fileExtension,
+                  voiceCompatible: isVoiceMessageCompatibleAudio({ fileName: outputPath }),
+                };
+              }
+            }
+            throw new Error("Edge TTS produced empty audio file after retry");
+          };
 
-        try {
-          return await runEdge(outputFormat);
-        } catch (error) {
-          if (!fallbackOutputFormat) {
-            throw error;
+          try {
+            return await runEdge(outputFormat);
+          } catch (error) {
+            // The documented Microsoft recovery format stays MP3 even when
+            // the synthesis profile selects a different first attempt.
+            if (outputFormat === EDGE_OUTPUT_FORMATS.mp3) {
+              throw error;
+            }
+            return await runEdge(EDGE_OUTPUT_FORMATS.mp3);
           }
-          return await runEdge(fallbackOutputFormat);
-        }
-      } finally {
-        await temp.cleanup();
-      }
+        },
+      );
     },
   };
 }

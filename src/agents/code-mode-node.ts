@@ -5,6 +5,7 @@ import { formatErrorMessage } from "../infra/errors.js";
 import type { GatewayScheduledJob, GatewaySchedulerScope } from "../infra/gateway-scheduler.js";
 import { runBestEffortCleanup } from "../infra/non-fatal-cleanup.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
+import { resolveRuntimeWorkerThreadExecArgv } from "../infra/runtime-worker-url.js";
 import type { WorkerRetirementReason } from "../infra/worker-cpu.js";
 import {
   WorkerTaskError,
@@ -75,37 +76,53 @@ function prepareInput(input: NodeInput) {
   };
 }
 const retiringPools = new Set<NodePool>();
-const idlePools = new Map<NodePool, GatewayScheduledJob[]>();
+const idlePools = new Map<NodePool, { job: GatewayScheduledJob; expired: boolean }>();
 const poolLifetimes = new WeakMap<LegacyPluginSdkResourceHost, NodePoolLifetime>();
 let nextPoolId = 0;
-const MAX_IDLE_POOLS = 4;
+const MAX_IDLE_POOLS = 8;
 const memoryPressure = channel("openclaw.memory.critical");
 const gcStorm = channel("openclaw.code-mode.gc-storm");
 let nextGcStormRetirementAt = 0;
 
 function removeIdlePool(owner: NodePool): void {
-  for (const job of idlePools.get(owner) ?? []) {
-    job.cancel();
-  }
+  idlePools.get(owner)?.job.cancel();
   idlePools.delete(owner);
   if (!idlePools.size) {
     memoryPressure.unsubscribe(retireIdlePools);
   }
 }
 
-function retireIdlePool(owner: NodePool): void {
+function newestIdlePool(
+  lifetime: NodePoolLifetime | undefined,
+  url: string,
+  memoryLimitBytes: number,
+): NodePool | undefined {
+  let warm: NodePool | undefined;
+  for (const owner of idlePools.keys()) {
+    if (
+      owner.memoryLimitBytes === memoryLimitBytes &&
+      owner.lifetime === lifetime &&
+      owner.url === url &&
+      !owner.tasks.isClosed
+    ) {
+      warm = owner;
+    }
+  }
+  return warm;
+}
+
+function retireIdlePool(owner: NodePool, reason: WorkerRetirementReason = "memory_pressure"): void {
   if (!idlePools.has(owner)) {
     return;
   }
   void runBestEffortCleanup({
-    cleanup: () => closePool(owner, "memory_pressure"),
+    cleanup: () => closePool(owner, reason),
     onError: (error) =>
       process.emitWarning(`Code Mode worker retirement failed: ${formatErrorMessage(error)}`),
   });
 }
 
 function retireIdlePools(): void {
-  // Suspended continuations also have idle task slots, but only completed cells are warm.
   for (const owner of idlePools.keys()) {
     retireIdlePool(owner);
   }
@@ -114,7 +131,6 @@ function retireIdlePools(): void {
 async function closePool(owner: NodePool, reason: WorkerRetirementReason): Promise<void> {
   removeIdlePool(owner);
   gcStorm.unsubscribe(owner.onGcStorm);
-  // Native slots retain custody until exit; keep their owner through pending or failed cleanup.
   retiringPools.add(owner);
   await owner.tasks.close(undefined, owner.draining ? "gc-storm" : reason);
   retiringPools.delete(owner);
@@ -176,16 +192,10 @@ async function takePool(memoryLimitBytes: number, signal: AbortSignal): Promise<
     }
     await Promise.all([...retiring].map((owner) => closePool(owner, "rotation")));
   }
-  for (const owner of idlePools.keys()) {
-    if (
-      owner.memoryLimitBytes === memoryLimitBytes &&
-      owner.lifetime === lifetime &&
-      owner.url === workerUrl.href &&
-      !owner.tasks.isClosed
-    ) {
-      removeIdlePool(owner);
-      return owner;
-    }
+  const warm = newestIdlePool(lifetime, workerUrl.href, memoryLimitBytes);
+  if (warm) {
+    removeIdlePool(warm);
+    return warm;
   }
   const owner: NodePool = {
     id: `code-mode-node:${++nextPoolId}`,
@@ -196,10 +206,8 @@ async function takePool(memoryLimitBytes: number, signal: AbortSignal): Promise<
       if (workerId !== owner.id || owner.draining || performance.now() < nextGcStormRetirementAt) {
         return;
       }
-      // Admit at most one draining worker per minute; later detector windows retry the rest.
       nextGcStormRetirementAt = performance.now() + 60_000;
       owner.draining = true;
-      // Only the lifecycle owner knows whether an idle task slot holds a continuation.
       retireIdlePool(owner);
     },
     tasks: new WorkerTaskPool({
@@ -212,9 +220,12 @@ async function takePool(memoryLimitBytes: number, signal: AbortSignal): Promise<
         retiringPools.add(owner);
       },
       workerOptions: {
+        execArgv: [
+          ...resolveRuntimeWorkerThreadExecArgv(workerUrl),
+          ...(process.versions.bun ? [] : ["--experimental-vm-modules"]),
+        ],
         env: {},
         resourceLimits: {
-          // V8 heap limits exclude ArrayBuffer/native allocations and are not an RSS boundary.
           maxOldGenerationSizeMb: Math.max(1, Math.floor(memoryLimitBytes / (1024 * 1024)) - 4),
           maxYoungGenerationSizeMb: 4,
         },
@@ -244,26 +255,30 @@ async function releasePool(owner: NodePool): Promise<void> {
     await closePool(owner, "eviction");
     return;
   }
-  idlePools.set(
-    owner,
-    // Warm-worker retirement belongs to the host, never the completed turn's transcript context.
-    runInDetachedAsyncContext(() => [
-      lifetime.scheduler.schedule({
-        id: `code-mode-worker-idle:${++nextPoolId}`,
-        delayMs: 5 * 60_000,
-        run: () => closePool(owner, "idle-expiry"),
-      }),
+  const previous = newestIdlePool(lifetime, owner.url, owner.memoryLimitBytes);
+  idlePools.set(owner, {
+    expired: false,
+    job: runInDetachedAsyncContext(() =>
       lifetime.scheduler.schedule({
         id: `code-mode-worker-surplus:${++nextPoolId}`,
-        delayMs: 30_000,
-        // Keep one warm isolate through gaps without retaining the completed burst.
-        run: () =>
-          idlePools.keys().next().value === owner ? undefined : closePool(owner, "idle-expiry"),
+        delayMs: 3 * 60_000,
+        run: () => {
+          const idle = idlePools.get(owner);
+          if (idle) {
+            idle.expired = true;
+          }
+          return newestIdlePool(lifetime, owner.url, owner.memoryLimitBytes) === owner
+            ? undefined
+            : closePool(owner, "idle-expiry");
+        },
       }),
-    ]),
-  );
+    ),
+  });
   if (idlePools.size === 1) {
     memoryPressure.subscribe(retireIdlePools);
+  }
+  if (previous && idlePools.get(previous)?.expired) {
+    runInDetachedAsyncContext(() => retireIdlePool(previous, "idle-expiry"));
   }
 }
 
@@ -286,7 +301,6 @@ function continuation(pool: NodePool): CodeModeExecutorContinuation {
   let closing: Promise<void> | undefined;
   return {
     executor: "node",
-    // There is no serialized VM image; report the configured heap as a diagnostic estimate.
     retainedBytes: pool.memoryLimitBytes,
     resume(input, options) {
       if (state !== "owned") {
@@ -388,7 +402,6 @@ async function run(
             value as CodeModeWorkerBoundary,
             { ...context, maxTimeoutMs: admittedTimeoutMs },
           );
-          // Delivery is synchronous; the Worker is parked until this exchange gets its reply.
           progress.resetOutput();
           const { onConsumed, ...command } = await response;
           return {
@@ -478,7 +491,6 @@ export const nodeCodeModeExecutor: CodeModeExecutor = {
     try {
       pool = await racePromiseWithAbortSignal(acquisition, signal);
     } catch (error) {
-      // The waiter can end before native retirement; a late pool must never execute its source.
       void runBestEffortCleanup({
         cleanup: () =>
           acquisition.then(

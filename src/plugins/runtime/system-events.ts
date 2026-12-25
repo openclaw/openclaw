@@ -1,11 +1,10 @@
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
-import { getRuntimeConfig } from "../../config/io.js";
+import { readRuntimeConfig } from "../../config/runtime-snapshot.js";
 import { canonicalizeMainSessionAlias } from "../../config/sessions/main-session.js";
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
 import * as events from "../../infra/system-events.js";
 import { normalizeAgentIdStrict, parseAgentSessionKey } from "../../routing/session-key.js";
 
-/** Published SDK aliases resolve here; the process queues retain only qualified identities. */
 function resolveSystemEventSessionKey(sessionKey: string, agentId?: string): string {
   const explicitOwner = agentId === undefined ? undefined : normalizeAgentIdStrict(agentId);
   if (explicitOwner && !explicitOwner.ok) {
@@ -15,7 +14,7 @@ function resolveSystemEventSessionKey(sessionKey: string, agentId?: string): str
   if (parseAgentSessionKey(sessionKey)) {
     return resolveSystemEventQueueKey(sessionKey, normalizedAgentId);
   }
-  const cfg = getRuntimeConfig();
+  const cfg = readRuntimeConfig();
   const owner = resolveSessionAgentId({ config: cfg, sessionKey, agentId: normalizedAgentId });
   return resolveSystemEventQueueKey(
     canonicalizeMainSessionAlias({ cfg, agentId: owner, sessionKey }),
@@ -23,28 +22,40 @@ function resolveSystemEventSessionKey(sessionKey: string, agentId?: string): str
   );
 }
 
+type SdkSystemEventOptions = Omit<Parameters<typeof events.enqueueSystemEvent>[1], "dedupeText">;
+type SdkSystemEventEntryOptions = Omit<
+  Parameters<typeof events.enqueueSystemEventEntry>[1],
+  "dedupeText"
+>;
+
+function withoutDedupeText<T extends object>(options: T): T {
+  const rest = { ...options };
+  Reflect.deleteProperty(rest, "dedupeText");
+  return rest;
+}
+
 export const enqueueSystemEventFromSdk = (
   text: string,
-  { agentId, ...options }: Parameters<typeof events.enqueueSystemEvent>[1] & { agentId?: string },
+  { agentId, ...options }: SdkSystemEventOptions & { agentId?: string },
 ) =>
   events.enqueueSystemEvent(text, {
-    ...options,
+    ...withoutDedupeText(options),
     sessionKey: resolveSystemEventSessionKey(options.sessionKey, agentId),
   });
 
 export const enqueueSystemEventEntryFromSdk = (
   text: string,
-  options: Parameters<typeof events.enqueueSystemEventEntry>[1],
+  options: SdkSystemEventEntryOptions,
 ): ReturnType<typeof events.enqueueSystemEventEntry> =>
   events.enqueueSystemEventEntry(text, {
-    ...options,
+    ...withoutDedupeText(options),
     sessionKey: resolveSystemEventSessionKey(options.sessionKey),
   });
 
 export function enqueueRoutedSystemEvent(
   text: string,
   route: { agentId: string; sessionKey: string },
-  options: Omit<Parameters<typeof events.enqueueSystemEvent>[1], "sessionKey"> = {},
+  options: Omit<SdkSystemEventOptions, "sessionKey"> = {},
 ): boolean {
   if (!route.agentId.trim()) {
     throw new Error("routed system events require route.agentId");

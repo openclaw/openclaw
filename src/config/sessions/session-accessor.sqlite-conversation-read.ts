@@ -7,6 +7,7 @@ import {
 import type { DB as OpenClawAgentKyselyDatabase } from "../../state/openclaw-agent-db.generated.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import {
+  isBindableConversationAddress,
   normalizeStoredConversationRef,
   selectUniqueConversationRows,
   type MappedConversationRow,
@@ -29,8 +30,6 @@ export function selectConversationRowsFromDatabase(
     .selectFrom("conversations as c")
     .leftJoin("session_conversations as sc", "sc.conversation_id", "c.conversation_id")
     .leftJoin("session_windows as s", "s.session_id", "sc.session_id")
-    // Historical windows retain address activity, while session_nodes owns
-    // the current session binding after reset/rebind.
     .leftJoin("session_nodes as sn", "sn.session_key", "s.session_key")
     .select([
       "c.conversation_id",
@@ -59,7 +58,15 @@ export function selectConversationRowsFromDatabase(
   if (channel) {
     query = query.where("c.channel", "=", channel);
   }
-  // A supplied reference must validate; an empty one fails instead of widening the lookup.
+  if (options.deliveryAddress) {
+    query = query
+      .where("c.account_id", "=", options.deliveryAddress.accountId)
+      .where("c.delivery_target", "in", options.deliveryAddress.targets)
+      .where("s.chat_type", "is not", null);
+    query = options.deliveryAddress.threadId
+      ? query.where("c.thread_id", "=", options.deliveryAddress.threadId)
+      : query.where("c.thread_id", "is", null);
+  }
   if (options.conversationRef !== undefined) {
     query = query.where(
       "c.conversation_id",
@@ -80,8 +87,6 @@ export function selectConversationRowsFromDatabase(
       .where("s.session_id", "=", options.currentSession.sessionId);
   }
   if (options.primarySession) {
-    // The window's primary pointer, not address recency, owns this route.
-    // Require its current node so reset/deleted sessions cannot lend old facts.
     query = query
       .where("s.session_id", "=", options.primarySession.sessionId)
       .where("s.session_key", "=", options.primarySession.sessionKey)
@@ -91,8 +96,6 @@ export function selectConversationRowsFromDatabase(
       .where("sc.role", "=", "primary");
   }
   if (options.currentBindingOnly) {
-    // Native controls need the current owner, not an address's historical activity.
-    // Related rows refresh when a session moves to another conversation.
     query = query
       .whereRef("s.session_id", "=", "sn.current_session_id")
       .where("sn.entry_valid", "=", 1)
@@ -113,7 +116,7 @@ export function selectConversationRowsFromDatabase(
       .orderBy("sn.updated_at", "desc"),
   ).rows;
   const mapConversationRow = (row: (typeof rows)[number]): MappedConversationRow | null => {
-    if (row.kind !== "direct" && row.kind !== "group" && row.kind !== "channel") {
+    if (!isBindableConversationAddress(row)) {
       return null;
     }
     const role =
@@ -146,8 +149,6 @@ export function selectConversationRowsFromDatabase(
         ...(row.native_channel_id ? { nativeChannelId: row.native_channel_id } : {}),
         ...(row.native_direct_user_id ? { nativeDirectUserId: row.native_direct_user_id } : {}),
         ...(row.label ? { label: row.label } : {}),
-        // Only the current session_nodes row can bind an address. The joined
-        // window row may be historical after reset, rebind, or deletion.
         ...(role && hasCurrentBinding && row.current_session_id && row.current_session_key
           ? {
               sessionId: row.current_session_id,
@@ -163,6 +164,12 @@ export function selectConversationRowsFromDatabase(
       },
     };
   };
+  if (options.deliveryAddress) {
+    return rows.flatMap((row) => {
+      const mapped = mapConversationRow(row);
+      return mapped?.associationIsCurrent ? [mapped.record] : [];
+    });
+  }
   return selectUniqueConversationRows(rows, {
     conversationRef: (row) => row.conversation_id,
     map: mapConversationRow,

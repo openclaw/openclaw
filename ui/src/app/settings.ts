@@ -1,12 +1,14 @@
 import { gatewayCredentialScope, gatewayOriginScope } from "@openclaw/gateway-client/browser";
-import { safeParseJson } from "@openclaw/normalization-core";
 import { normalizeAgentId } from "@openclaw/normalization-core/agent-id";
+import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeUniqueTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
-import { normalizeTabIconPreference } from "../../../packages/gateway-protocol/src/schema/ui-appearance-preferences.ts";
+import {
+  normalizeTabIconPreference,
+  UI_PREFERENCE_DEFAULTS,
+} from "../../../packages/gateway-protocol/src/schema/ui-appearance-preferences.ts";
 import { CONTROL_UI_TOKEN_SESSION_KEY_PREFIX } from "../../../src/shared/control-ui-storage.js";
-import { DEFAULT_SIDEBAR_ENTRIES, normalizeSidebarEntries } from "../app-navigation.ts";
 import { configuredUiDevGateway } from "../dev-gateway.ts";
 import { isSupportedLocale } from "../i18n/index.ts";
 import { normalizeBoardSessionViews } from "../lib/board/settings.ts";
@@ -17,6 +19,7 @@ import {
   normalizeSidebarSessionLayouts,
 } from "../pages/chat/sidebar-layout-persistence.ts";
 import { normalizeChatSplitLayout } from "../pages/chat/split-layout-persistence.ts";
+import { DEFAULT_SIDEBAR_ENTRIES, normalizeSidebarEntries } from "../sidebar-entries.ts";
 import { resolveControlUiPaths } from "./browser.ts";
 import { parseImportedCustomTheme } from "./custom-theme.ts";
 import { isRemoteControlUiIngress } from "./remote-ingress.ts";
@@ -33,6 +36,8 @@ import {
   normalizeChatMessageMaxWidth,
   normalizeChatSendShortcut,
   normalizeChatWorkspaceDock,
+  normalizeDashboardsDisplay,
+  normalizeSessionFilesDisplay,
   normalizeTextScale,
   UI_APPEARANCE_DEFAULTS,
   type UiPreferences,
@@ -41,7 +46,6 @@ import {
 import { normalizeTerminalFontFamily } from "./terminal-font.ts";
 import { parseThemeSelection } from "./theme.ts";
 import { normalizeTypefaceOverride } from "./typography.ts";
-import { normalizeLocalUserIdentity, type LocalUserIdentity } from "./user-identity.ts";
 
 export {
   normalizeCatalogOpenTarget,
@@ -60,14 +64,15 @@ export type {
   UiSettings,
 } from "./settings-contract.ts";
 
-// The existing gateway-scoped browser record; profile snapshots contain references only.
 type ScopedSessionSelection = {
   sessionKey: string;
   lastActiveSessionKey: string;
   selectedAgentId?: string;
 };
 
-type ProfileNavigation = { railShortcuts: string[] };
+type ProfileNavigation = {
+  railShortcuts?: string[];
+};
 type PersistedUiSettings = Omit<
   UiSettings,
   | "token"
@@ -82,20 +87,20 @@ type PersistedUiSettings = Omit<
     token?: never;
     sessionsByGateway?: Record<string, ScopedSessionSelection>;
     navigationByProfile?: Record<string, Partial<ProfileNavigation> & Record<string, unknown>>;
-    // Retired sidebar order is preserved as opaque data, never used as rail shortcuts.
     sidebarEntries?: unknown;
     sidebarPinnedRoutes?: unknown;
+    personalSessionGroups?: unknown;
   };
 
 type PersistedSettingsSource = {
   gatewayUrl: string;
-  parsed: PersistedUiSettings;
+  parsed: Partial<PersistedUiSettings>;
   available: boolean;
 };
 
 type SettingsStorageFallback = {
   key: string;
-  record: PersistedUiSettings;
+  record: Partial<PersistedUiSettings> & { gatewayUrl: string };
   pendingNavigation: Record<string, ProfileNavigation> | null;
 };
 
@@ -105,7 +110,6 @@ export const NAV_WIDTH_MIN = 240;
 export const NAV_WIDTH_MAX = 400;
 const NAV_WIDTH_DEFAULT = 258;
 const CURRENT_GATEWAY_SELECTION_KEY_PREFIX = "openclaw.control.currentGateway.v1:";
-const LOCAL_USER_IDENTITY_KEY = "openclaw.control.user.v1";
 const LEGACY_TOKEN_SESSION_KEY = "openclaw.control.token.v1";
 const MAX_SCOPED_SESSION_ENTRIES = 10;
 
@@ -138,18 +142,11 @@ function deriveDefaultGatewayUrl(): { pageUrl: string; effectiveUrl: string } {
   if (isRemoteControlUiIngress() || globalThis.OPENCLAW_UI_DEV_SERVER !== true) {
     return { pageUrl, effectiveUrl: pageUrl };
   }
-  // location.hostname already carries brackets for IPv6 literals; wrapping
-  // again would produce an undialable ws://[[::1]]:port default.
   const hostname = location.hostname;
   const host = hostname.includes(":") && !hostname.startsWith("[") ? `[${hostname}]` : hostname;
   return { pageUrl, effectiveUrl: `${proto}://${host}:18789` };
 }
 
-/**
- * Standalone documents are owned by the Gateway that served their URL. Do not
- * let the full app's persisted remote selection retarget a security decision.
- * Native auth and explicit URL overrides are applied after this default.
- */
 export function resolvePageGatewaySettings(settings: UiSettings): UiSettings {
   const { effectiveUrl } = deriveDefaultGatewayUrl();
   if (gatewayOriginScope(settings.gatewayUrl) === gatewayOriginScope(effectiveUrl)) {
@@ -174,12 +171,12 @@ export function readSettingsForGateway(
 ): PersistedSettingsSource | null {
   const key = settingsKeyForGateway(targetUrl);
   const cached = settingsFallback?.key === key ? settingsFallback : null;
-  let scoped: PersistedUiSettings | null | undefined;
+  let scoped: Partial<PersistedUiSettings> | undefined;
   try {
     if (!storage && cached) {
       return { gatewayUrl: targetUrl, parsed: cached.record, available: false };
     }
-    scoped = safeParseJson(storage?.getItem(key) ?? "") as PersistedUiSettings | null | undefined;
+    scoped = asOptionalRecord(safeParseJson(storage?.getItem(key) ?? ""));
   } catch (error) {
     if (!cached) {
       throw error;
@@ -188,13 +185,21 @@ export function readSettingsForGateway(
   }
   const storedUrl = normalizeOptionalString(scoped?.gatewayUrl);
   if (storedUrl && gatewayOriginScope(storedUrl) !== gatewayOriginScope(targetUrl)) {
-    scoped = null;
+    scoped = undefined;
   }
   if (cached?.pendingNavigation) {
     scoped = {
       ...scoped,
       ...cached.record,
-      navigationByProfile: { ...scoped?.navigationByProfile, ...cached.pendingNavigation },
+      navigationByProfile: {
+        ...scoped?.navigationByProfile,
+        ...Object.fromEntries(
+          Object.entries(cached.pendingNavigation).map(([id, pending]) => [
+            id,
+            { ...scoped?.navigationByProfile?.[id], ...pending },
+          ]),
+        ),
+      },
     };
   }
   if (!scoped) {
@@ -215,7 +220,7 @@ export function readSettingsForGateway(
 }
 
 export function profileNavigation(
-  parsed: PersistedUiSettings | undefined,
+  parsed: Partial<PersistedUiSettings> | undefined,
   profileId: string,
 ): ProfileNavigation | null {
   const entry = asOptionalRecord(parsed?.navigationByProfile?.[profileId]);
@@ -229,7 +234,7 @@ function tokenSessionKeyForGateway(gatewayUrl: string): string {
 
 function resolveScopedSessionSelection(
   gatewayUrl: string,
-  parsed: PersistedUiSettings,
+  parsed: Partial<PersistedUiSettings>,
   fallback: ScopedSessionSelection,
 ): ScopedSessionSelection {
   const scoped = parsed.sessionsByGateway?.[gatewayOriginScope(gatewayUrl)];
@@ -284,7 +289,6 @@ export function resolveGatewayCredentialsForUrlEdit(
   const sameCredentialScope =
     gatewayCredentialScope(currentGatewayUrl) === gatewayCredentialScope(nextGatewayUrl);
   return {
-    // Gateway tokens stay session-scoped across endpoint edits.
     token: sameTokenScope ? credentials.token : loadSessionToken(nextGatewayUrl),
     password: sameCredentialScope ? credentials.password : "",
   };
@@ -304,19 +308,14 @@ export function persistSessionToken(gatewayUrl: string, token: string) {
       return;
     }
     storage.removeItem(key);
-  } catch {
-    // best-effort
-  }
+  } catch {}
 }
 
-// Fresh storage always wins unless a write failed. Only locally dirty profile snapshots
-// are replayed over recovery reads, so saving one profile cannot revert a sibling's edits.
 let settingsFallback: SettingsStorageFallback | null = null;
 
 type LivePreferenceOwner = { gatewayUrl: () => string; refresh: () => void };
 let livePreferenceOwner: LivePreferenceOwner | null = null;
 
-/** Bind local writes to the mounted runtime, never its credentials. */
 export function bindUiPreferences(owner: LivePreferenceOwner): () => void {
   livePreferenceOwner = owner;
   const stopIdentity = subscribeBackgroundPreferenceIdentity(() => {
@@ -332,7 +331,6 @@ export function bindUiPreferences(owner: LivePreferenceOwner): () => void {
   };
 }
 
-// Another tab's persisted selector never retargets a mounted runtime's reads.
 export function loadSettings(gatewayUrl = livePreferenceOwner?.gatewayUrl()): UiSettings {
   const preferences = loadUiPreferences(gatewayUrl);
   return { ...preferences, token: loadSessionToken(preferences.gatewayUrl) };
@@ -355,13 +353,16 @@ export function loadUiPreferences(
     lastActiveSessionKey: "main",
     theme: UI_APPEARANCE_DEFAULTS.theme,
     themeMode: UI_APPEARANCE_DEFAULTS.themeMode,
-    chatShowThinking: true,
-    chatShowToolCalls: true,
-    chatPersistCommentary: true,
+    chatShowThinking: UI_PREFERENCE_DEFAULTS.chatShowThinking,
+    chatShowToolCalls: UI_PREFERENCE_DEFAULTS.chatShowToolCalls,
+    chatPersistCommentary: UI_PREFERENCE_DEFAULTS.chatPersistCommentary,
     chatShowTaskProgress: UI_APPEARANCE_DEFAULTS.chatShowTaskProgress,
     chatCollapseTaskProgress: UI_APPEARANCE_DEFAULTS.chatCollapseTaskProgress,
     chatSendShortcut: UI_APPEARANCE_DEFAULTS.chatSendShortcut,
     catalogOpenTarget: UI_APPEARANCE_DEFAULTS.catalogOpenTarget,
+    talkChimeStart: true,
+    talkChimeEnd: true,
+    talkChimeReply: true,
     navCollapsed: false,
     navWidth: NAV_WIDTH_DEFAULT,
     sidebarAgentsMode: "chip",
@@ -369,7 +370,6 @@ export function loadUiPreferences(
     sidebarLiveActivity: UI_APPEARANCE_DEFAULTS.sidebarLiveActivity,
     showAdvancedSettings: false,
     pinnedAgentIds: [],
-    composerHoldToRecord: UI_APPEARANCE_DEFAULTS.composerHoldToRecord,
   };
 
   try {
@@ -419,6 +419,7 @@ export function loadUiPreferences(
       terminalFontFamily: normalizeTerminalFontFamily(parsed.terminalFontFamily),
       chatShowThinking: booleanSetting("chatShowThinking"),
       chatShowToolCalls: booleanSetting("chatShowToolCalls"),
+      chatInlineCommands: booleanSetting("chatInlineCommands"),
       chatPersistCommentary: booleanSetting("chatPersistCommentary"),
       chatShowTaskProgress: booleanSetting("chatShowTaskProgress"),
       chatCollapseTaskProgress: booleanSetting("chatCollapseTaskProgress"),
@@ -431,12 +432,17 @@ export function loadUiPreferences(
       catalogOpenTarget: normalizeCatalogOpenTarget(parsed.catalogOpenTarget),
       realtimeTalkInputDeviceId: normalizeOptionalString(parsed.realtimeTalkInputDeviceId),
       realtimeTalkVideoDeviceId: normalizeOptionalString(parsed.realtimeTalkVideoDeviceId),
-      composerHoldToRecord: booleanSetting("composerHoldToRecord"),
+      talkChimeStart: parsed.talkChimeStart !== false,
+      talkChimeEnd: parsed.talkChimeEnd !== false,
+      talkChimeReply: parsed.talkChimeReply !== false,
       talkCameraAutoEnable:
         typeof parsed.talkCameraAutoEnable === "boolean" ? parsed.talkCameraAutoEnable : undefined,
       chatSplitLayout: normalizeChatSplitLayout(parsed.chatSplitLayout),
       chatWorkspaceDock: normalizeChatWorkspaceDock(parsed.chatWorkspaceDock),
       boardSessionViews: normalizeBoardSessionViews(parsed.boardSessionViews),
+      dashboardsDisplay: normalizeDashboardsDisplay(parsed.dashboardsDisplay),
+      activityProfileUsageCollapsed: parsed.activityProfileUsageCollapsed === true || undefined,
+      sessionFilesDisplay: normalizeSessionFilesDisplay(parsed.sessionFilesDisplay),
       sidebarSessionLayouts: normalizeSidebarSessionLayouts(parsed.sidebarSessionLayouts),
       sidebarSessionActivePanels: normalizeSidebarSessionActivePanels(
         parsed.sidebarSessionActivePanels,
@@ -466,7 +472,11 @@ export function loadUiPreferences(
       ...(parsed.lobsterPetSounds === true ? { lobsterPetSounds: true } : {}),
       ...(parsed.sessionDeleteConfirm === false ? { sessionDeleteConfirm: false } : {}),
       ...(parsed.chatModelChangeConfirm === false ? { chatModelChangeConfirm: false } : {}),
+      dismissedReadOnlyConfigNotice: normalizeOptionalString(parsed.dismissedReadOnlyConfigNotice),
       ...(parsed.openLinksInControlUiBrowser === true ? { openLinksInControlUiBrowser: true } : {}),
+      ...(typeof parsed.openGitHubLinksExternally === "boolean"
+        ? { openGitHubLinksExternally: parsed.openGitHubLinksExternally }
+        : {}),
       ...(parsed.openLinksExternally === true ? { openLinksExternally: true } : {}),
     };
     return settings;
@@ -475,9 +485,6 @@ export function loadUiPreferences(
   }
 }
 
-// Single change seam over the one write channel every settings mutation uses;
-// the server-prefs sync (app/server-prefs.ts) listens here to write synced
-// prefs through to config ui.prefs without each call site knowing about it.
 type SettingsChangeListener = (previous: UiSettings, next: UiSettings) => void;
 let settingsChangeListener: SettingsChangeListener | null = null;
 
@@ -493,28 +500,18 @@ export function patchSettings(
   const next = { ...previous, ...patch };
   saveSettings(next, {
     selectGateway: options.selectGateway ?? patch.gatewayUrl !== undefined,
-    writeNavigation: Object.hasOwn(patch, "sidebarEntries"),
+    writeShortcuts: Object.hasOwn(patch, "sidebarEntries"),
   });
   settingsChangeListener?.(previous, next);
   return next;
 }
 
-export function loadLocalUserIdentity(): LocalUserIdentity {
-  const storage = getSafeLocalStorage();
-  try {
-    const raw = storage?.getItem(LOCAL_USER_IDENTITY_KEY);
-    if (!raw) {
-      return normalizeLocalUserIdentity();
-    }
-    return normalizeLocalUserIdentity(JSON.parse(raw) as Partial<LocalUserIdentity>);
-  } catch {
-    return normalizeLocalUserIdentity();
-  }
-}
-
 export function saveSettings(
   next: UiSettings,
-  options: { selectGateway?: boolean; writeNavigation?: boolean } = {},
+  options: {
+    selectGateway?: boolean;
+    writeShortcuts?: boolean;
+  } = {},
 ) {
   const storage = getSafeLocalStorage();
   const scope = gatewayOriginScope(next.gatewayUrl);
@@ -535,16 +532,18 @@ export function saveSettings(
     available = false;
   }
   const profileId = resolveProfileAppearanceProfileId(next.gatewayUrl);
-  const authoredNavigation = options.writeNavigation !== false;
-  const navigation = { railShortcuts: next.sidebarEntries };
+  const writesShortcuts = options.writeShortcuts !== false;
   const pendingNavigation = {
     ...(settingsFallback?.key === scopedKey ? settingsFallback.pendingNavigation : null),
-    ...(profileId &&
-    authoredNavigation &&
-    JSON.stringify(navigation) !== JSON.stringify(profileNavigation(source?.parsed, profileId))
-      ? { [profileId]: { ...source?.parsed.navigationByProfile?.[profileId], ...navigation } }
-      : {}),
   };
+  if (
+    profileId &&
+    writesShortcuts &&
+    JSON.stringify(next.sidebarEntries) !==
+      JSON.stringify(profileNavigation(source?.parsed, profileId)?.railShortcuts)
+  ) {
+    pendingNavigation[profileId] = { railShortcuts: next.sidebarEntries };
+  }
   const sessionsByGateway = Object.fromEntries(
     [
       ...Object.entries(existingSessionsByGateway).filter(([key]) => key !== scope),
@@ -571,6 +570,7 @@ export function saveSettings(
     terminalFontFamily: normalizeTerminalFontFamily(next.terminalFontFamily),
     chatShowThinking: next.chatShowThinking,
     chatShowToolCalls: next.chatShowToolCalls,
+    chatInlineCommands: next.chatInlineCommands === true ? true : undefined,
     chatPersistCommentary: next.chatPersistCommentary ?? true,
     chatShowTaskProgress: next.chatShowTaskProgress === false ? false : undefined,
     chatCollapseTaskProgress: next.chatCollapseTaskProgress === true ? true : undefined,
@@ -583,15 +583,19 @@ export function saveSettings(
     catalogOpenTarget: next.catalogOpenTarget === "terminal" ? "terminal" : undefined,
     realtimeTalkInputDeviceId: normalizeOptionalString(next.realtimeTalkInputDeviceId),
     realtimeTalkVideoDeviceId: normalizeOptionalString(next.realtimeTalkVideoDeviceId),
-    composerHoldToRecord: next.composerHoldToRecord === false ? false : undefined,
+    talkChimeStart: next.talkChimeStart,
+    talkChimeEnd: next.talkChimeEnd,
+    talkChimeReply: next.talkChimeReply,
     talkCameraAutoEnable: next.talkCameraAutoEnable,
     chatSplitLayout: next.chatSplitLayout || undefined,
-    // Right dock is the default; only the opt-in bottom dock persists.
     chatWorkspaceDock: next.chatWorkspaceDock === "bottom" ? "bottom" : undefined,
     boardSessionViews:
       next.boardSessionViews && Object.keys(next.boardSessionViews).length > 0
         ? next.boardSessionViews
         : undefined,
+    dashboardsDisplay: normalizeDashboardsDisplay(next.dashboardsDisplay),
+    activityProfileUsageCollapsed: next.activityProfileUsageCollapsed === true || undefined,
+    sessionFilesDisplay: normalizeSessionFilesDisplay(next.sessionFilesDisplay),
     sidebarSessionLayouts:
       next.sidebarSessionLayouts && Object.keys(next.sidebarSessionLayouts).length > 0
         ? next.sidebarSessionLayouts
@@ -600,14 +604,15 @@ export function saveSettings(
       next.sidebarSessionActivePanels && Object.keys(next.sidebarSessionActivePanels).length > 0
         ? next.sidebarSessionActivePanels
         : undefined,
-    navWidth: next.navWidth, // Persist size, not visibility: shared localStorage leaks across tabs.
+    navWidth: next.navWidth,
     sidebarAgentsMode: next.sidebarAgentsMode === "roster" ? "roster" : "chip",
     sidebarPreTeamScope: normalizeSidebarPreTeamScope(next.sidebarPreTeamScope),
     sidebarCollapsedAgentIds: next.sidebarCollapsedAgentIds?.length
       ? normalizeUniqueTrimmedStringList(next.sidebarCollapsedAgentIds)
       : undefined,
     railShortcuts:
-      !profileId && authoredNavigation ? next.sidebarEntries : source?.parsed.railShortcuts,
+      !profileId && writesShortcuts ? next.sidebarEntries : source?.parsed.railShortcuts,
+    personalSessionGroups: source?.parsed.personalSessionGroups,
     sidebarEntries: source?.parsed.sidebarEntries,
     sidebarPinnedRoutes: source?.parsed.sidebarPinnedRoutes,
     navigationByProfile: {
@@ -622,22 +627,19 @@ export function saveSettings(
     sidebarLiveActivity: next.sidebarLiveActivity === false ? false : undefined,
     chatMessageMaxWidth: normalizeChatMessageMaxWidth(next.chatMessageMaxWidth),
     showAdvancedSettings: next.showAdvancedSettings === true ? true : undefined,
-    // Empty pin list is the default; only real pins persist.
     pinnedAgentIds: next.pinnedAgentIds?.length ? next.pinnedAgentIds : undefined,
     sidebarRecentlyCreatedAgentId: normalizeOptionalString(next.sidebarRecentlyCreatedAgentId),
     textScale: next.textScale !== undefined ? normalizeTextScale(next.textScale) : undefined,
     customTheme: next.customTheme || undefined,
     sessionsByGateway,
     locale: next.locale || undefined,
-    // Visits default on; only an explicit opt-out persists. Sounds default
-    // off; only an explicit opt-in persists.
     lobsterPetVisits: next.lobsterPetVisits === false ? false : undefined,
     lobsterPetSounds: next.lobsterPetSounds === true ? true : undefined,
-    // Only the opted-out value is persisted; absence means the safe default.
     sessionDeleteConfirm: next.sessionDeleteConfirm === false ? false : undefined,
     chatModelChangeConfirm: next.chatModelChangeConfirm === false ? false : undefined,
-    // External links keep host behavior unless the operator explicitly opts in.
+    dismissedReadOnlyConfigNotice: normalizeOptionalString(next.dismissedReadOnlyConfigNotice),
     openLinksInControlUiBrowser: next.openLinksInControlUiBrowser === true ? true : undefined,
+    openGitHubLinksExternally: next.openGitHubLinksExternally,
     openLinksExternally: next.openLinksExternally === true ? true : undefined,
   };
   saveBackgroundPreference(next.gatewayUrl, next.background);
@@ -654,11 +656,7 @@ export function saveSettings(
       storage.removeItem(LEGACY_SETTINGS_KEY);
       settingsFallback.pendingNavigation = null;
     }
-  } catch {
-    // best-effort — quota exceeded or security restrictions should not
-    // prevent in-memory settings and visual updates from being applied;
-    // settingsFallback keeps this tab consistent until storage recovers
-  }
+  } catch {}
   const owner = livePreferenceOwner;
   if (owner && gatewayOriginScope(owner.gatewayUrl()) === scope) {
     owner.refresh();

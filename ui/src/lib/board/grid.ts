@@ -52,7 +52,6 @@ function canonicalItems(
 }
 
 function fits(occupied: readonly number[], x: number, y: number, w: number, h: number): boolean {
-  // The fixed 12-column grid fits in one occupancy mask per row.
   const columns = ((1 << w) - 1) << x;
   for (let row = y; row < y + h; row += 1) {
     if ((occupied[row] ?? 0) & columns) {
@@ -76,10 +75,6 @@ function placeFirstFit(occupied: number[], item: BoardGridItem): BoardGridRect {
   }
 }
 
-/**
- * Places canonical-order items at the first available row-major cell. Earlier
- * items therefore keep priority while every later item is gravity-tight.
- */
 export function layout(
   items: readonly BoardGridItem[],
   maxItemHeight = BOARD_GRID_MAX_HEIGHT,
@@ -88,6 +83,14 @@ export function layout(
 }
 
 function layoutCanonicalItems(items: readonly BoardGridItem[]): BoardGridRect[] {
+  if (items.every((item) => item.w === BOARD_GRID_COLUMNS)) {
+    let y = 0;
+    return items.map((item) => {
+      const rect = { name: item.name, x: 0, y, w: item.w, h: item.h };
+      y += item.h;
+      return rect;
+    });
+  }
   const occupied: number[] = [];
   return items.map((item) => placeFirstFit(occupied, item));
 }
@@ -98,17 +101,13 @@ function contains(rect: BoardGridRect, cell: BoardGridCell): boolean {
   );
 }
 
-/**
- * Reorders against a named current rectangle or the fallback grid cell.
- * Resolve targets before removing the moving item so responsive card stacking
- * and successive previews keep the same logical target through pointerup.
- */
 export function previewDrag(
   items: readonly BoardGridItem[],
   name: string,
   target: BoardGridCell & { name: string | undefined },
+  maxItemHeight = BOARD_GRID_MAX_HEIGHT,
 ): BoardGridItem[] {
-  const canonical = canonicalItems(items);
+  const canonical = canonicalItems(items, maxItemHeight);
   const movingIndex = canonical.findIndex((item) => item.name === name);
   if (movingIndex < 0) {
     return canonical;
@@ -147,8 +146,9 @@ export function resize(
   name: string,
   w: number,
   h: number,
+  maxItemHeight = BOARD_GRID_MAX_HEIGHT,
 ): BoardGridItem[] {
-  return canonicalItems(items).map((item) =>
+  return canonicalItems(items, maxItemHeight).map((item) =>
     item.name === name
       ? {
           name: item.name,
@@ -160,7 +160,6 @@ export function resize(
   );
 }
 
-/** Arrow-key fallback: left/up move earlier; right/down move later. */
 export function nudge(
   items: readonly BoardGridItem[],
   name: string,
@@ -179,22 +178,15 @@ export function nudge(
   return canonical.map(withOrder);
 }
 
-// Keep this numeric inset aligned with the app-level --widget-frame-inset token.
 const BOARD_WIDGET_FRAME_INSET = 12;
-// board.css keeps a 1px border even when frameless. Reserve both edges so
-// viewport-sized content does not lose 2px on every resize report.
 const BOARD_WIDGET_BORDER_PX = 1;
 const BOARD_WIDGET_AUTO_MIN_ROWS = 2;
 const BOARD_WIDGET_AUTO_MAX_ROWS = 20;
-// Mirrors the 38px header grid row in board.css: coarse-pointer layouts keep
-// the bar in flow, so auto height must reserve it or content clips by one bar.
 const BOARD_WIDGET_TOUCH_BAR_PX = 38;
 
 export const FINE_POINTER_QUERY = "(hover: hover) and (pointer: fine)";
 
 export function boardChromeRowPx(): number {
-  // jsdom lacks matchMedia; missing capability data defaults to the overlay
-  // (fine-pointer) layout where the bar reserves no row space.
   return typeof window.matchMedia === "function" && !window.matchMedia(FINE_POINTER_QUERY).matches
     ? BOARD_WIDGET_TOUCH_BAR_PX
     : 0;
@@ -205,9 +197,6 @@ function autoBoardWidgetHeightPx(
   contentHeightPx: number | undefined,
   chromeRowPx: number,
 ): number | undefined {
-  // Absent heightMode means auto BY DESIGN, including widgets pinned before
-  // the contract existed: retroactive content-fitting is the product goal, and
-  // one menu click re-pins. Only an explicit "fixed" preserves stored height.
   if (
     widget.contentKind !== "html" ||
     widget.heightMode === "fixed" ||
@@ -242,12 +231,6 @@ export function effectiveBoardWidgetRows(
   return Math.min(maxAutoRows, minimumRows);
 }
 
-/**
- * Exact card height for auto-sized HTML widgets. The grid cell stays quantized
- * to rows (`effectiveBoardWidgetRows`), but the card hugs its content so the
- * ceil-to-row slack lands outside the card as background spacing instead of
- * dead space inside it. Undefined means "fill the cell" (fixed/non-HTML).
- */
 export function exactBoardWidgetHeightPx(
   widget: BoardWidgetSizingInput,
   contentHeightPx: number | undefined,
@@ -258,13 +241,10 @@ export function exactBoardWidgetHeightPx(
   if (requiredHeight === undefined) {
     return undefined;
   }
-  // Never exceed the quantized cell. The normal editable board retains its row
-  // cap; shell-free documents can raise it so the document owns vertical scroll.
   const rows = effectiveBoardWidgetRows(widget, contentHeightPx, chromeRowPx, maxAutoRows);
   return Math.min(requiredHeight, rows * BOARD_GRID_ROW_HEIGHT + (rows - 1) * BOARD_GRID_GAP);
 }
 
-/** Structural sizing inputs so pure grid math stays free of view-type imports. */
 type BoardWidgetSizingInput = {
   contentKind: string;
   heightMode?: "auto" | "fixed";

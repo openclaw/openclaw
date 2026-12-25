@@ -2,7 +2,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { build } from "vite";
+import { build, type Plugin } from "vite";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.ts";
 import { controlUiBootPreloadsPlugin } from "../../config/control-ui-boot-preloads.ts";
@@ -24,6 +24,47 @@ function routePreloads(html: string, route: "chat" | "new"): string[] {
   return [...template![1]!.matchAll(/href="\.\/([^"]+)"/gu)].map((match) => match[1]!);
 }
 
+async function buildFixture(
+  root: string,
+  outDir: string,
+  sources: Record<string, string>,
+  aliases: Record<string, string>,
+  plugins: Plugin[] = [],
+  codeSplitting = controlUiCodeSplitting,
+) {
+  const result = await build({
+    configFile: false,
+    root,
+    publicDir: false,
+    logLevel: "silent",
+    plugins: [
+      {
+        name: "preload-build-fixture",
+        enforce: "pre",
+        resolveId: (source) => (Object.hasOwn(aliases, source) ? aliases[source] : null),
+        load: (id) => (Object.hasOwn(sources, id) ? sources[id] : null),
+      },
+      ...plugins,
+      controlUiBootPreloadsPlugin(),
+    ],
+    build: {
+      outDir,
+      minify: false,
+      target: "esnext",
+      modulePreload: false,
+      rolldownOptions: { output: { strictExecutionOrder: true, codeSplitting } },
+    },
+  });
+  if (Array.isArray(result) || !("output" in result)) {
+    throw new Error("Expected one Control UI fixture bundle");
+  }
+  return {
+    outDir,
+    chunks: result.output.filter((output) => output.type === "chunk"),
+    html: await fs.readFile(path.join(outDir, "index.html"), "utf8"),
+  };
+}
+
 it.each([false, true])(
   "keeps desktop lazy and prioritizes route dependencies: %s",
   async (hasComposer) => {
@@ -34,26 +75,30 @@ it.each([false, true])(
     const sidebar = modulePath("../components/app-sidebar.tsx");
     const outbox = modulePath("../lib/chat/outbox-store-projection.ts");
     const chat = modulePath("../pages/chat/route-loader.ts");
+    const newSession = modulePath("../pages/new-session/new-session-page-entry.ts");
     const composer = modulePath("../pages/chat/components/chat-composer.tsx");
     const composerInteraction = modulePath("../pages/chat/components/chat-composer-slash-menu.tsx");
-    // Real manifest entry IDs and payloads above the production group's minimum size.
     const sidebarValue = "sidebar-value-".repeat(12_000);
     const outboxValue = "outbox-value-".repeat(12_000);
     const chatValue = "chat-value-".repeat(50_000);
     const sources: Record<string, string> = {
-      [sidebar]: `globalThis.desktopBuildFixture.events.push("sidebar"); export const value = ${JSON.stringify(sidebarValue)};`,
+      [sidebar]: `import pluginStyle from ${JSON.stringify(local("plugin.css?url"))}; globalThis.desktopBuildFixture.pluginStyle = pluginStyle; globalThis.desktopBuildFixture.events.push("sidebar"); export const value = ${JSON.stringify(sidebarValue)};`,
       [outbox]: `globalThis.desktopBuildFixture.events.push("outbox"); export const value = ${JSON.stringify(outboxValue)};`,
       [chat]: `${hasComposer ? 'import "fixture:composer";' : ""} globalThis.desktopBuildFixture.events.push("chat"); export const value = ${JSON.stringify(chatValue)};`,
       [composer]: 'globalThis.desktopBuildFixture.events.push("composer");',
       [composerInteraction]: 'globalThis.desktopBuildFixture.events.push("composer-interaction");',
+      [newSession]:
+        'import "fixture:composer-interaction"; globalThis.desktopBuildFixture.events.push("new");',
     };
     const files = {
       "package.json": '{"type":"module"}',
+      "plugin.css": ".plugin-view { color: red; }",
       "index.html":
         '<html><head></head><body><script type="module" src="./main.js"></script></body></html>',
       "main.js": `globalThis.desktopBuildFixture.loadSidebar = () => import("fixture:sidebar");
        globalThis.desktopBuildFixture.loadOutbox = () => import("fixture:outbox");
        globalThis.desktopBuildFixture.loadChat = () => import("fixture:chat");
+       globalThis.desktopBuildFixture.loadNew = () => import("fixture:new");
        globalThis.desktopBuildFixture.loadComposerInteraction = () => import("fixture:composer-interaction");
        globalThis.desktopBuildFixture.loadDesktop = () => import("@novnc/novnc");`,
       "desktop.js": `globalThis.desktopBuildFixture.events.push("desktop");
@@ -69,70 +114,31 @@ it.each([false, true])(
       "fixture:sidebar": sidebar,
       "fixture:outbox": outbox,
       "fixture:chat": chat,
+      "fixture:new": newSession,
       "fixture:composer": composer,
       "fixture:composer-interaction": composerInteraction,
     };
-    const buildFixture = async (isolated: boolean) => {
-      const outDir = local(isolated ? "isolated" : "original");
-      const result = await build({
-        configFile: false,
-        root,
-        publicDir: false,
-        logLevel: "silent",
-        plugins: [
-          {
-            name: "desktop-build-fixture",
-            enforce: "pre",
-            resolveId: (source) => (Object.hasOwn(aliases, source) ? aliases[source] : null),
-            load: (id) => (Object.hasOwn(sources, id) ? sources[id] : null),
-          },
-          ...(isolated ? [controlUiIsolatedDesktopRuntimePlugin()] : []),
-          controlUiBootPreloadsPlugin(),
-        ],
-        build: {
-          outDir,
-          minify: false,
-          target: "esnext",
-          modulePreload: false,
-          rolldownOptions: {
-            output: {
-              strictExecutionOrder: true,
-              codeSplitting: controlUiCodeSplitting,
-            },
-          },
-        },
-      });
-      if (Array.isArray(result) || !("output" in result)) {
-        throw new Error("Expected one Control UI fixture bundle");
-      }
-      return {
-        outDir,
-        chunks: result.output.filter((output) => output.type === "chunk"),
-        html: await fs.readFile(path.join(outDir, "index.html"), "utf8"),
-      };
-    };
-
-    const original = await buildFixture(false);
-    const isolated = await buildFixture(true);
+    const original = await buildFixture(root, local("original"), sources, aliases);
+    const isolated = await buildFixture(root, local("isolated"), sources, aliases, [
+      controlUiIsolatedDesktopRuntimePlugin(),
+    ]);
     const shared = isolated.chunks.find(
       (chunk) => sidebar in chunk.modules && outbox in chunk.modules,
     );
-    expect(shared).toBeDefined();
     const chatChunk = isolated.chunks.find((chunk) => chat in chunk.modules);
-    expect(chatChunk).toBeDefined();
+    const newChunk = isolated.chunks.find((chunk) => newSession in chunk.modules);
     const interactionChunk = isolated.chunks.find((chunk) => composerInteraction in chunk.modules);
-    expect(interactionChunk).toBeDefined();
     for (const route of ["chat", "new"] as const) {
       const before = routePreloads(original.html, route);
       const after = routePreloads(isolated.html, route);
       expect(after).toEqual(
         expect.arrayContaining(
           route === "chat"
-            ? [shared!.fileName, chatChunk!.fileName, interactionChunk!.fileName]
-            : [shared!.fileName, interactionChunk!.fileName],
+            ? [shared!.fileName, chatChunk!.fileName]
+            : [shared!.fileName, newChunk!.fileName, interactionChunk!.fileName],
         ),
       );
-      expect(after).toHaveLength(route === "chat" ? 3 : 2);
+      expect(after).toHaveLength(route === "chat" ? 2 : 3);
       expect(before.length).toBeGreaterThan(after.length);
       const routeHints = new RegExp(
         `<template data-openclaw-route-preloads="${route}">([\\s\\S]*?)</template>`,
@@ -142,17 +148,18 @@ it.each([false, true])(
       expect(hints.find((hint) => hint.includes(shared!.fileName))).not.toContain(
         'fetchpriority="low"',
       );
-      expect(hints.find((hint) => hint.includes(interactionChunk!.fileName))).toContain(
-        'fetchpriority="low"',
-      );
-      if (route === "chat") {
+      const interactionHint = hints.find((hint) => hint.includes(interactionChunk!.fileName));
+      if (route === "new") {
+        expect(interactionHint).toContain('rel="modulepreload"');
+        expect(interactionHint).not.toContain('fetchpriority="low"');
+      } else {
+        expect(interactionHint).toBeUndefined();
         const chatHint = hints.find((hint) => hint.includes(chatChunk!.fileName));
         expect(chatHint).toBeDefined();
         expect(chatHint).not.toContain('fetchpriority="low"');
       }
     }
     const desktopChunk = isolated.chunks.find((chunk) => chunk.exports.includes("default"));
-    expect(desktopChunk).toBeDefined();
     expect(isolated.html).not.toContain(desktopChunk!.fileName);
 
     const entered = Promise.withResolvers<void>();
@@ -168,11 +175,11 @@ it.each([false, true])(
       loadSidebar: notLoaded<{ value: string }>,
       loadOutbox: notLoaded<{ value: string }>,
       loadChat: notLoaded<{ value: string }>,
+      loadNew: notLoaded<void>,
       loadDesktop: notLoaded<{ default: { codec: string } }>,
     };
     vi.stubGlobal("desktopBuildFixture", fixture);
     const entry = isolated.chunks.find((chunk) => chunk.isEntry);
-    expect(entry).toBeDefined();
     await import(
       /* @vite-ignore */ pathToFileURL(path.join(isolated.outDir, entry!.fileName)).href
     );
@@ -198,6 +205,8 @@ it.each([false, true])(
       codec.resolve("h264");
     }
     expect((await loadingDesktop).default.codec).toBe("h264");
+    await fixture.loadNew();
+    expect(fixture.events).toEqual([...chatEvents, "desktop", "composer-interaction", "new"]);
   },
 );
 
@@ -211,10 +220,8 @@ it("prioritizes signing and route dependencies over unevaluated interaction hint
   const entries = {
     online: modulePath("../components/app-sidebar-online.tsx"),
     catalog: modulePath("../components/mcp-app-catalog-view.tsx"),
-    resources: modulePath("../components/mcp-app-resources-view.tsx"),
-    context: modulePath("../components/solid/mcp-app-context-strip-view.tsx"),
     placement: modulePath("./session-placement-startup.runtime.ts"),
-    creator: modulePath("../pages/claws/creator-review-view.tsx"),
+    creator: modulePath("../pages/templates/creator-review-view.tsx"),
     signer: modulePath("../lib/nodes/device-signing.runtime.ts"),
     chat: modulePath("../pages/chat/route-entry.ts"),
   };
@@ -255,41 +262,16 @@ it("prioritizes signing and route dependencies over unevaluated interaction hint
       .join("\n"),
   );
   const outDir = local("dist");
-  const result = await build({
-    configFile: false,
+  const { chunks, html } = await buildFixture(
     root,
-    publicDir: false,
-    logLevel: "silent",
-    plugins: [
-      {
-        name: "renderer-preload-fixture",
-        enforce: "pre",
-        resolveId: (source) => aliases[source] ?? null,
-        load: (id) => sources[id] ?? null,
-      },
-      controlUiBootPreloadsPlugin(),
-    ],
-    build: {
-      outDir,
-      minify: false,
-      target: "esnext",
-      modulePreload: false,
-      rolldownOptions: {
-        output: {
-          strictExecutionOrder: true,
-          // Exercise hints independently of the previous measured boot grouping.
-          codeSplitting: createControlUiCodeSplitting({ includeBootGroups: false }),
-        },
-      },
-    },
-  });
-  if (Array.isArray(result) || !("output" in result)) {
-    throw new Error("Expected one Control UI renderer fixture bundle");
-  }
-  const chunks = result.output.filter((output) => output.type === "chunk");
+    outDir,
+    sources,
+    aliases,
+    [],
+    createControlUiCodeSplitting({ includeBootGroups: false }),
+  );
   const chunkFor = (id: string) => {
     const chunk = chunks.find((output) => id in output.modules);
-    expect(chunk).toBeDefined();
     return chunk!;
   };
   const commonChunks = [entries.online, commonDependency].map((id) => chunkFor(id).fileName);
@@ -298,7 +280,6 @@ it("prioritizes signing and route dependencies over unevaluated interaction hint
   const placementChunks = [entries.placement, placementDependency].map(
     (id) => chunkFor(id).fileName,
   );
-  const html = await fs.readFile(local("dist/index.html"), "utf8");
   const chatPreloads = routePreloads(html, "chat");
   expect(chatPreloads.toSorted()).toEqual(
     [...new Set([signerChunk, chatChunk, ...commonChunks])].toSorted(),
@@ -313,6 +294,9 @@ it("prioritizes signing and route dependencies over unevaluated interaction hint
   const links = [...html.matchAll(/<link[^>]+>/gu)].map((match) => match[0]);
   const linkFor = (file: string) => links.find((link) => link.includes(`href="./${file}"`));
   expect(linkFor(chunkFor(entries.online).fileName)).toContain('fetchpriority="low"');
+  expect(linkFor(chunkFor(entries.online).fileName)).toContain('rel="preload" as="script"');
+  expect(linkFor(chunkFor(entries.online).fileName)).toContain("crossorigin");
+  expect(linkFor(chatChunk)).toContain('rel="modulepreload"');
   expect(linkFor(chunkFor(commonDependency).fileName)).not.toContain("fetchpriority");
   expect(linkFor(signerChunk)).not.toContain("fetchpriority");
   expect(html).not.toContain(chunkFor(signingFallback).fileName);
@@ -320,9 +304,7 @@ it("prioritizes signing and route dependencies over unevaluated interaction hint
     signerChunk,
   );
   expect(html).not.toContain(chunkFor(entries.creator).fileName);
-  for (const entry of [entries.catalog, entries.resources, entries.context]) {
-    expect(html).not.toContain(chunkFor(entry).fileName);
-  }
+  expect(html).not.toContain(chunkFor(entries.catalog).fileName);
 
   const fixture: {
     events: string[];
@@ -330,11 +312,60 @@ it("prioritizes signing and route dependencies over unevaluated interaction hint
   } = { events: [], load: {} };
   vi.stubGlobal("preloadBuildFixture", fixture);
   const entry = chunks.find((chunk) => chunk.isEntry);
-  expect(entry).toBeDefined();
   await import(/* @vite-ignore */ pathToFileURL(path.join(outDir, entry!.fileName)).href);
   expect(fixture.events).toEqual([]);
   expect((await fixture.load.online!()).value).toBe("common");
   expect(fixture.events).toEqual(["common", "online"]);
   expect((await fixture.load.placement!()).value).toBe("placement");
   expect(fixture.events).toEqual(["common", "online", "placement-dependency", "placement"]);
+});
+
+it("keeps shared text helpers out of the chat presentation chunk", async () => {
+  const root = tempDirs.make("control-ui-shared-text-helpers-");
+  const local = (name: string) => path.join(root, name);
+  const modulePath = (name: string) => fileURLToPath(new URL(name, import.meta.url));
+  const fileKind = modulePath("../components/file-kind.ts");
+  const labels = modulePath("../lib/shortest-suffix-labels.ts");
+  const textDirection = modulePath("../lib/text-direction.ts");
+  const catalog = modulePath("../pages/plugins/plugin-icon-owner.ts");
+  const chat = modulePath("../pages/chat/components/chat-thread-view.tsx");
+  const sources = {
+    [catalog]:
+      'import { shortestFileLabels } from "fixture:file-kind"; import { detectTextDirection } from "fixture:text-direction"; export const labels = shortestFileLabels(["/catalog/item.md"]); export const direction = detectTextDirection("catalog");',
+    [chat]:
+      'import { shortestFileLabels } from "fixture:file-kind"; import { detectTextDirection } from "fixture:text-direction"; export const labels = shortestFileLabels(["/chat/item.md"]); export const direction = detectTextDirection("chat");',
+  };
+  await fs.writeFile(local("package.json"), '{"type":"module"}');
+  await fs.writeFile(
+    local("index.html"),
+    '<html><head></head><body><script type="module" src="./main.js"></script></body></html>',
+  );
+  await fs.writeFile(
+    local("main.js"),
+    'globalThis.loadCatalog = () => import("fixture:catalog"); globalThis.loadChat = () => import("fixture:chat");',
+  );
+  const { chunks } = await buildFixture(root, local("dist"), sources, {
+    "fixture:file-kind": fileKind,
+    "fixture:text-direction": textDirection,
+    "fixture:catalog": catalog,
+    "fixture:chat": chat,
+  });
+  const chunkFor = (id: string) => {
+    const chunk = chunks.find((entry) => id in entry.modules);
+    if (!chunk) {
+      throw new Error(`Missing fixture chunk for ${id}`);
+    }
+    return chunk;
+  };
+  expect(chunkFor(labels).fileName).toBe(chunkFor(fileKind).fileName);
+  const dependencies = new Set<string>();
+  const pending = [chunkFor(catalog).fileName];
+  for (let file = pending.pop(); file !== undefined; file = pending.pop()) {
+    if (dependencies.has(file)) {
+      continue;
+    }
+    dependencies.add(file);
+    pending.push(...(chunks.find((chunk) => chunk.fileName === file)?.imports ?? []));
+  }
+  expect(dependencies.has(chunkFor(chat).fileName)).toBe(false);
 });

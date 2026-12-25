@@ -1,27 +1,34 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import { readConfigMachineStateAsync } from "../state/config-machine-state-async.js";
-import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
+import {
+  captureOpenClawStateReadContext,
+  captureOpenClawStateWorkerContext,
+} from "../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
 import {
   executeOpenClawStateWorker,
   runOpenClawStateWorkerOperation,
 } from "../state/openclaw-state-worker-store.js";
+import { normalizeWebPushDevicePreferences } from "./push-web-preferences.js";
 import { boundWebPushSubscriptionsAdmission } from "./push-web-store.cache.js";
 import {
   WEB_PUSH_VAPID_STATE_KEY,
   WebPushSubscriptionBindingError,
+  type BoundWebPushSubscription,
   type VapidKeyPair,
   type WebPushMutationGuard,
 } from "./push-web-store.records.js";
 import {
+  readWebPushEventBindings,
   runWebPushStoreMutation,
   useWebPushStoreSnapshot,
   type WebPushSnapshotAction,
 } from "./push-web-store.scope.js";
 import type { WebPushWorkerOperations } from "./push-web-store.worker-contract.js";
-import { getOrLoadSqliteDatabaseAdmissionForPath } from "./sqlite-database-admission.js";
+import { peekSqliteDatabaseAdmissionForPath } from "./sqlite-database-admission.js";
 import { createSqliteWorkerOperationAdmission } from "./sqlite-worker-operation-admission.js";
+export type { WebPushEventBindings } from "./push-web-store.scope.js";
 export {
   WebPushSubscriptionBindingError,
   hashWebPushEndpoint,
@@ -137,18 +144,15 @@ export function withBoundWebPushSubscriptions<T>(
   );
 }
 
-export function withWebPushSubscriptions<T>(
-  stateDir: string | undefined,
-  prepare: (
-    subscriptions: WebPushWorkerOperations["webPush.listWebPushSubscriptions"]["output"],
-  ) => WebPushSnapshotAction<T> | undefined,
+export function getWebPushEventBindings(
+  mayNotify: (subscription: BoundWebPushSubscription) => boolean,
 ) {
-  const captured = context(stateDir);
-  return useWebPushStoreSnapshot(
-    captured,
-    undefined,
-    () => executeWebPushCommand("webPush.listWebPushSubscriptions", undefined, captured),
-    prepare,
+  return readWebPushEventBindings(
+    captureOpenClawStateReadContext().admission,
+    context,
+    (captured) =>
+      executeWebPushCommand("webPush.listBoundWebPushSubscriptions", undefined, captured),
+    mayNotify,
   );
 }
 
@@ -158,29 +162,33 @@ export function setWebPushSubscriptionPreferences(
     guard?: WebPushMutationGuard;
   },
 ) {
-  const { stateDir, guard, ...input } = params;
+  const { stateDir, guard, ...request } = params;
+  const input = { ...request, preferences: structuredClone(request.preferences) };
   const captured = context(stateDir);
-  return runWebPushStoreMutation(captured, input, () =>
-    executeWorkerWebPushMutation(
-      "webPush.setWebPushSubscriptionPreferences",
-      input,
-      captured,
-      guard,
-    ),
+  return runWebPushStoreMutation(
+    captured,
+    input,
+    input.endpoint,
+    () =>
+      executeWorkerWebPushMutation(
+        "webPush.setWebPushSubscriptionPreferences",
+        input,
+        captured,
+        guard,
+      ),
+    (previous, changed) =>
+      previous && changed
+        ? { ...previous, devicePreferences: normalizeWebPushDevicePreferences(input.preferences) }
+        : previous,
   );
-}
-
-export function listWebPushSubscriptions(stateDir?: string) {
-  return executeWebPushCommand("webPush.listWebPushSubscriptions", undefined, stateDir);
 }
 
 export function hasBoundWebPushSubscriptions(stateDir?: string) {
   const captured = context(stateDir);
   captured.admission.assertCurrent();
-  const admitted = getOrLoadSqliteDatabaseAdmissionForPath(
+  const admitted = peekSqliteDatabaseAdmissionForPath(
     captured.admission.databasePath,
     boundWebPushSubscriptionsAdmission,
-    () => undefined,
   );
   return admitted === undefined
     ? executeWebPushCommand("webPush.hasBoundWebPushSubscriptions", undefined, captured)
@@ -235,20 +243,37 @@ export async function upsertWebPushSubscription(
     guard?: WebPushMutationGuard;
   },
 ) {
-  const { stateDir, guard, ...input } = params;
+  const { stateDir, guard, binding, keys, ...request } = params;
+  const input = { ...request, binding: binding && { ...binding }, keys: { ...keys } };
   const captured = context(stateDir);
-  return runWebPushStoreMutation(captured, input, async () => {
-    const result = await executeWorkerWebPushMutation(
-      "webPush.upsertWebPushSubscription",
-      input,
-      captured,
-      guard,
-    );
-    if (result.bindingError !== undefined) {
-      throw new WebPushSubscriptionBindingError(result.bindingError);
-    }
-    return result.subscription;
-  });
+  const result = await runWebPushStoreMutation(
+    captured,
+    input,
+    input.endpoint,
+    () => executeWorkerWebPushMutation("webPush.upsertWebPushSubscription", input, captured, guard),
+    (previous, stored, complete) => {
+      const owner = input.binding;
+      if (stored.bindingError !== undefined) {
+        return previous;
+      }
+      if (!owner || !stored.subscription || (!previous && !complete)) {
+        return undefined;
+      }
+      const sameOwner =
+        owner.deviceId === previous?.deviceId && owner.userProfileId === previous.userProfileId;
+      return {
+        ...stored.subscription,
+        ...owner,
+        devicePreferences: sameOwner
+          ? previous.devicePreferences
+          : normalizeWebPushDevicePreferences(undefined),
+      };
+    },
+  );
+  if (result.bindingError !== undefined) {
+    throw new WebPushSubscriptionBindingError(result.bindingError);
+  }
+  return result.subscription;
 }
 
 export function deleteBoundWebPushSubscription(
@@ -259,8 +284,18 @@ export function deleteBoundWebPushSubscription(
 ) {
   const { stateDir, guard, ...input } = params;
   const captured = context(stateDir);
-  return runWebPushStoreMutation(captured, input, () =>
-    executeWorkerWebPushMutation("webPush.deleteBoundWebPushSubscription", input, captured, guard),
+  return runWebPushStoreMutation(
+    captured,
+    input,
+    input.endpoint,
+    () =>
+      executeWorkerWebPushMutation(
+        "webPush.deleteBoundWebPushSubscription",
+        input,
+        captured,
+        guard,
+      ),
+    (previous, deleted) => (deleted ? undefined : previous),
   );
 }
 
@@ -271,8 +306,12 @@ export function deleteWebPushSubscriptionIfCurrent(
 ) {
   const { stateDir, ...input } = params;
   const captured = context(stateDir);
-  return runWebPushStoreMutation(captured, input, () =>
-    executeWebPushCommand("webPush.deleteWebPushSubscriptionIfCurrent", input, captured),
+  return runWebPushStoreMutation(
+    captured,
+    input,
+    input.subscription.endpoint,
+    () => executeWebPushCommand("webPush.deleteWebPushSubscriptionIfCurrent", input, captured),
+    (previous, deleted) => (deleted ? undefined : previous),
   );
 }
 

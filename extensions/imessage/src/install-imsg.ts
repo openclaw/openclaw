@@ -1,13 +1,19 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isPathStrictlyInside } from "openclaw/plugin-sdk/file-access-runtime";
+import { redactToolPayloadText } from "openclaw/plugin-sdk/logging-core";
 import { runPluginCommandWithTimeout } from "openclaw/plugin-sdk/run-command";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import { resolveBrewExecutable } from "openclaw/plugin-sdk/setup-tools";
-import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
+import { sliceUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { IMESSAGE_INSTALL_COMMAND } from "./setup-core.js";
 
 const IMESSAGE_BREW_FORMULA = "steipete/tap/imsg";
+
+function brewErrorTail(stderr: string): string {
+  const text = redactToolPayloadText(stderr).trim();
+  return text.length > 200 ? `...${sliceUtf16Safe(text, -200)}` : text;
+}
 
 async function resolveBrewManagedIMessageCliPath(
   brewExe: string,
@@ -49,8 +55,6 @@ async function resolveBrewManagedIMessageCliPath(
       fs.realpath(resolvedCliPath),
       fs.realpath(path.join(cellar.stdout.trim(), "imsg")),
     ]);
-    // An installed receipt alone does not own a shadowing PATH wrapper. Only
-    // upgrade when the executable itself resolves into this formula's Cellar rack.
     return isPathStrictlyInside(realFormulaPath, realCliPath) ? resolvedCliPath : null;
   } catch {
     return null;
@@ -77,11 +81,7 @@ async function resolveBrewIMessageCliPath(brewExe: string): Promise<string | nul
 export async function installIMessageCli(
   runtime: RuntimeEnv,
   opts?: { upgrade?: boolean; cliPath?: string },
-): Promise<{
-  ok: boolean;
-  cliPath?: string;
-  error?: string;
-}> {
+) {
   if (process.platform !== "darwin") {
     return {
       ok: false,
@@ -116,7 +116,7 @@ export async function installIMessageCli(
     if (result.code !== 0) {
       return {
         ok: false,
-        error: `brew ${command.join(" ")} failed (exit ${result.code}): ${truncateUtf16Safe(result.stderr.trim(), 200)}`,
+        error: `brew ${command.join(" ")} failed (exit ${result.code}): ${brewErrorTail(result.stderr)}`,
       };
     }
   }

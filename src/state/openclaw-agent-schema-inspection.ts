@@ -6,13 +6,11 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { clearNodeSqliteKyselyCacheForDatabase } from "../infra/kysely-sync.js";
 import { openNodeSqliteDatabase, resolveImmutableSqliteFileUri } from "../infra/node-sqlite.js";
 import { setSqliteBusyTimeout } from "../infra/sqlite-busy-timeout.js";
+import { isSqliteCorruptionError } from "../infra/sqlite-error-diagnostics.js";
 import { assertSqliteIntegrity } from "../infra/sqlite-integrity.js";
-import {
-  readSqliteSchemaHeader,
-  readSqliteWriterAppVersion,
-} from "../infra/sqlite-schema-header.js";
+import { readSqliteSchemaHeader } from "../infra/sqlite-schema-header.js";
 import { readMainTableList } from "../infra/sqlite-strict.js";
-import { readSqliteUserVersion } from "../infra/sqlite-user-version.js";
+import { readSqliteUserVersion, readSqliteWriterAppVersion } from "../infra/sqlite-user-version.js";
 import { configureSqliteReadOnlyPragmas } from "../infra/sqlite-wal.js";
 import { isValidAgentId } from "../routing/session-key.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "./openclaw-agent-db-contract.js";
@@ -28,7 +26,6 @@ import {
 } from "./openclaw-agent-db-schema-helpers.js";
 import type { OpenClawAgentSchemaPreflightResult } from "./openclaw-database-preflight.types.js";
 import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "./openclaw-state-db-contract.js";
-import { resolveSchemaMigrationIntegrityCheck } from "./schema-migration-backup-scope.js";
 
 export type AgentSchemaInspectionInput = {
   pathname: string;
@@ -38,14 +35,16 @@ export type AgentSchemaInspectionInput = {
   verifyCurrentSchemaShape?: boolean;
   inspectOwnership?: boolean;
   requireStartupMigrationReadiness?: boolean;
-  deferRuntimeIntegrity?: boolean;
-  startupIntegrityVerification?: { verifiedAt: number };
+  allowClosedWal?: boolean;
+  snapshotAfterClosedWalFailure?: boolean;
+  preserveSourceArtifacts?: boolean;
   inspectEmptyStore?: boolean;
 };
 
 export type AgentSchemaInspection = {
   version: number;
-  integrityGateOutcome?: "cached" | "healthy";
+  minReader?: number;
+  readReady?: true;
   preparationPending?: true;
   writerAppVersion?: string;
   reason?: string;
@@ -54,7 +53,6 @@ export type AgentSchemaInspection = {
   emptyStore?: boolean;
 };
 
-/** Only schema/default index metadata may survive a turn-less first run. */
 function isEmptyAgentStore(
   database: DatabaseSync,
   input: AgentSchemaInspectionInput,
@@ -72,7 +70,6 @@ function isEmptyAgentStore(
   ) {
     return false;
   }
-  assertSqliteIntegrity(database, input.pathname);
   assertOpenClawAgentSchemaContains(
     database,
     input.pathname,
@@ -112,25 +109,25 @@ function isEmptyAgentStore(
   return true;
 }
 
-/** All facts belong to the caller's single read transaction or private snapshot. */
 export function inspectAgentDatabaseSchema(
   database: DatabaseSync,
   input: AgentSchemaInspectionInput,
 ): AgentSchemaInspection {
   if (!input.verifyCurrentSchemaShape && !input.requireStartupMigrationReadiness) {
     try {
-      const { userVersion, ...header } = readSqliteSchemaHeader(
+      const { userVersion, agentSchemaMeta, ...header } = readSqliteSchemaHeader(
         database,
-        input.inspectOwnership ? input.supportedVersion : undefined,
+        input.supportedVersion,
       );
       return {
         version: userVersion,
         ...header,
+        ...(input.inspectOwnership ? { agentSchemaMeta } : {}),
         ...(input.inspectEmptyStore
           ? {
               emptyStore:
                 userVersion <= input.supportedVersion &&
-                isEmptyAgentStore(database, input, userVersion, header.agentSchemaMeta),
+                isEmptyAgentStore(database, input, userVersion, agentSchemaMeta),
             }
           : {}),
       };
@@ -141,39 +138,25 @@ export function inspectAgentDatabaseSchema(
   const version = readSqliteUserVersion(database);
   const inspection: AgentSchemaInspection = { version };
   let checkingShape = false;
+  let migrationPending = true;
   try {
-    if (version > input.supportedVersion) {
+    const metadata = readExistingAgentSchemaMeta(database);
+    const minReader = metadata?.minReader ?? Math.max(metadata?.schemaVersion ?? 0, version);
+    if (minReader !== version) {
+      inspection.minReader = minReader;
+    }
+    if (minReader > input.supportedVersion) {
       const writerAppVersion = readSqliteWriterAppVersion(database);
-      return { version, ...(writerAppVersion ? { writerAppVersion } : {}) };
+      return { ...inspection, ...(writerAppVersion ? { writerAppVersion } : {}) };
     }
     if (input.inspectOwnership) {
-      // Preserve ownership even when shape validation fails: the parent must
-      // apply its existing isolation decision before reporting schema defects.
-      inspection.agentSchemaMeta = readExistingAgentSchemaMeta(database);
+      inspection.agentSchemaMeta = metadata;
     }
     if (input.requireStartupMigrationReadiness) {
-      const migrationPending =
-        version !== input.supportedVersion ||
-        hasPendingCurrentVersionAgentDatabaseMigration(database);
-      if (input.startupIntegrityVerification !== undefined && !migrationPending) {
-        inspection.integrityGateOutcome = "cached";
-      } else if (input.deferRuntimeIntegrity && !migrationPending) {
-        // The pending Gateway owner claims the live lease and validates before writes.
-        inspection.preparationPending = true;
-      } else {
-        assertSqliteIntegrity(
-          database,
-          input.pathname,
-          version < input.supportedVersion
-            ? resolveSchemaMigrationIntegrityCheck({
-                kind: "agent",
-                foundVersion: version,
-                supportedVersion: input.supportedVersion,
-              })
-            : undefined,
-        );
-        inspection.integrityGateOutcome = "healthy";
-      }
+      migrationPending =
+        version < input.supportedVersion ||
+        (version === input.supportedVersion &&
+          hasPendingCurrentVersionAgentDatabaseMigration(database));
       if (migrationPending && version === input.supportedVersion) {
         inspection.preparationPending = true;
       }
@@ -197,6 +180,8 @@ export function inspectAgentDatabaseSchema(
       });
       if (needsIndexRepair) {
         inspection.preparationPending = true;
+      } else if (!migrationPending && version >= input.supportedVersion) {
+        inspection.readReady = true;
       }
     }
     return inspection;
@@ -208,17 +193,16 @@ export function inspectAgentDatabaseSchema(
         ...(checkingShape ? { reason: formatErrorMessage(error) } : {}),
       };
     }
-    // Preserve the observed version even when shape validation fails, so Doctor
-    // can still report a pending migration alongside the unreadable shape.
-    return { ...inspection, reason: formatErrorMessage(error) };
+    return {
+      ...inspection,
+      ...(isSqliteCorruptionError(error) ? { failure: toStringifiedError(error) } : {}),
+      reason: formatErrorMessage(error),
+    };
   } finally {
     clearNodeSqliteKyselyCacheForDatabase(database);
   }
 }
 
-/** Validate one consolidated agent copy using this release's exact maintenance reader.
- * This never discovers, registers, migrates, or opens an ordinary runtime store.
- */
 export async function preflightOpenClawAgentDatabasePath(
   databasePath: string,
   agentId: string,
@@ -236,8 +220,6 @@ export async function preflightOpenClawAgentDatabasePath(
   let foundVersion: number | null = null;
   let status: "indeterminate" | "incompatible" = "indeterminate";
   try {
-    // The maintenance owner normalizes IDs. An explicit proof must never fall
-    // back to main or silently bless a different, normalized input identity.
     if (!isValidAgentId(agentId) || agentId !== agentId.trim().toLowerCase()) {
       throw new Error("Agent preflight requires an explicit canonical agent ID.");
     }
@@ -257,8 +239,6 @@ export async function preflightOpenClawAgentDatabasePath(
     foundVersion = readSqliteUserVersion(database);
     status = "incompatible";
     assertOpenClawAgentDatabaseForMaintenance(database, { agentId, pathname: resolvedPath });
-    // Maintenance-compatible storage can still require a retired-schema repair
-    // before runtime admission. A read-only proof must never bless that repair.
     assertOpenClawAgentCurrentRuntimeSchema(database, { agentId, pathname: resolvedPath });
     return { ...base, foundVersion, status: "exact" as const };
   } catch (error) {

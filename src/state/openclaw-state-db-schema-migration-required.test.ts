@@ -12,6 +12,7 @@ import {
 import { removePreparedWorkerOwnershipColumns } from "./openclaw-state-schema-v17.test-support.js";
 import {
   addPreCutoverClientCredentialTablesForTest,
+  restorePreTemplateStateIdentifiersForTest,
   withStateMigrationBackupForTest,
 } from "./openclaw-state-schema.test-support.js";
 
@@ -32,7 +33,7 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-function seedRun(db: EngineConnection, version = "2026.9.2", id = runId) {
+function seedRun(db: EngineConnection, version: string, id: string) {
   db.prepare(`
     INSERT INTO update_runs (
       run_id, created_at_ms, updated_at_ms, trigger, phase, status,
@@ -50,6 +51,7 @@ function createV15Database(version: string | null = "2026.9.2") {
   closeOpenClawStateDatabaseForTest();
   const db = new DatabaseSync(databasePath);
   try {
+    restorePreTemplateStateIdentifiersForTest(db);
     addPreCutoverClientCredentialTablesForTest(db);
     removePreparedWorkerOwnershipColumns(db);
     db.exec(`

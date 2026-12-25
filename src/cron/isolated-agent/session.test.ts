@@ -138,12 +138,14 @@ it.each([
         updatedAt: NOW_MS,
         usageFamilyKey: sourceSessionKey,
         usageFamilySessionIds: ["source-first", "source-last"],
+        communication: { send: "never", receive: "ask" },
       },
       targetEntry: existingTarget
         ? {
             sessionId: "target-last",
             updatedAt: NOW_MS,
             usageFamilySessionIds: ["target-first", "target-last"],
+            communication: { send: "ask", receive: "never" },
           }
         : undefined,
     });
@@ -152,6 +154,9 @@ it.each([
       existingTarget ? ["target-first", "target-last", result.sessionEntry.sessionId] : undefined,
     );
     expect(result.sessionEntry.createdActor).toBeUndefined();
+    expect(result.sessionEntry.communication).toEqual(
+      existingTarget ? { send: "ask", receive: "never" } : undefined,
+    );
     expect(result.lifecycleRevision).not.toBe("source-revision");
   },
 );
@@ -160,6 +165,14 @@ it.each([true, false])("resets routing and runtime handles (forced=$0)", (forceN
   const preferences = {
     pinnedAt: NOW_MS - 500,
     sidebarRoot: true,
+    label: "Scheduled check",
+    displayName: "My scheduled check",
+    category: "Automations",
+    icon: "🤖",
+    color: "purple",
+    boardFace: "dashboard" as const,
+    boardPresentation: "expanded" as const,
+    communication: { send: "never", receive: "ask" } as const,
     modelOverride: "claude-sonnet-4-6",
     providerOverride: "anthropic",
     modelOverrideSource: "user" as const,
@@ -205,22 +218,17 @@ it.each([true, false])("resets routing and runtime handles (forced=$0)", (forceN
           }),
     },
   });
-  expect(result).toMatchObject({
-    isNewSession: true,
-    systemSent: false,
-    previousSessionId: forceNew ? "old-session" : undefined,
-  });
+  expect(result).toMatchObject({ isNewSession: true, systemSent: false });
+  expect(result.previousSessionId).toBe(forceNew ? "old-session" : undefined);
   expect(result.lifecycleRevision).not.toBe("old-revision");
   expectObjectFields(result.sessionEntry, { agentHarnessId: undefined, delivery: undefined });
-  expect(result.sessionEntry).not.toHaveProperty("channel");
-  expect(result.sessionEntry).not.toHaveProperty("origin");
+  const gone = ["channel", "origin", "sessionFile", ...Object.keys(forceNew ? boundContext : {})];
+  for (const field of gone) {
+    expect(result.sessionEntry).not.toHaveProperty(field);
+  }
   if (forceNew) {
     expect(result.sessionEntry.sessionId).not.toBe("old-session");
     expect(result.sessionEntry).toMatchObject(preferences);
-    expect(result.sessionEntry.sessionFile).toBeUndefined();
-    for (const field of Object.keys(boundContext)) {
-      expect(result.sessionEntry).not.toHaveProperty(field);
-    }
   } else {
     expect(result.sessionEntry).toMatchObject({
       sessionId: "old-session",
@@ -229,7 +237,6 @@ it.each([true, false])("resets routing and runtime handles (forced=$0)", (forceN
       compactionCount: 0,
     });
     expect(result.sessionEntry.claudeCliSessionId).toBeUndefined();
-    expect(result.sessionEntry).not.toHaveProperty("sessionFile");
     expect(result.resetBoundaryPending).toMatchObject({ reason: "cron-stale" });
   }
 });
@@ -245,10 +252,8 @@ it("keeps a provider-owned CLI session with the default reset policy", () => {
       cliSessionBindings: { "claude-cli": { sessionId: "cli-conversation-xyz" } },
     },
   });
-  expect(result).toMatchObject({
-    isNewSession: false,
-    sessionEntry: { sessionId: "old-session-id" },
-  });
+  expect(result.isNewSession).toBe(false);
+  expect(result.sessionEntry.sessionId).toBe("old-session-id");
   expect(getCliSessionBinding(result.sessionEntry, "claude-cli")).toEqual({
     sessionId: "cli-conversation-xyz",
   });
@@ -281,5 +286,27 @@ it.each([
     const result = resolveWithStoredEntry({ forceNew: true, entry });
     expect(result.isNewSession).toBe(true);
     expectObjectFields(result.sessionEntry, expected);
+  },
+);
+
+it.each([true, false])(
+  "carries model and account selection during rollover (source=%s)",
+  (source) => {
+    const selection = {
+      modelOverride: "gpt-4.1",
+      providerOverride: "openai",
+      modelOverrideSource: "user" as const,
+      agentRuntimeOverride: "codex",
+      authProfileOverride: "work-profile",
+      authProfileOverrideSource: "user" as const,
+    };
+    const result = resolveWithStoredEntry({
+      sessionKey: "agent:main:cron:job-1",
+      ...(source ? { sourceSessionKey: "agent:main:dashboard:parent" } : {}),
+      forceNew: true,
+      entry: { thinkingLevel: "high", ...selection },
+    });
+    expect(result.sessionEntry.thinkingLevel).toBe("high");
+    expect(result.sessionEntry).toMatchObject(selection);
   },
 );

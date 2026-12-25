@@ -1,6 +1,6 @@
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { expect, it } from "vitest";
+import { afterEach, expect, it } from "vitest";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -10,62 +10,83 @@ import {
   appendSessionTranscriptMessageByIdentity,
   readSessionTranscriptEvents,
 } from "../plugin-sdk/session-transcript-runtime.js";
-import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
-import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { aggregateSessionTranscriptUsage } from "./session-transcript-derived-readers.js";
 
-const zeroUsage = {
-  input: 0,
-  output: 0,
-  totalTokens: 0,
-  contextUsage: { state: "available" as const, promptTokens: 0, totalTokens: 0 },
+const zeroAssistant = {
+  role: "assistant",
+  provider: "ollama",
+  model: "llama3.2",
+  usage: {
+    input: 0,
+    output: 0,
+    totalTokens: 0,
+    contextUsage: { state: "available" as const, promptTokens: 0, totalTokens: 0 },
+  },
 };
+afterEach(clearRuntimeConfigSnapshot);
 
-it.each(["sqlite", "artifact"] as const)(
-  "retains authoritative zero usage from %s transcripts",
-  (source) => {
+it.each([
+  ["sqlite", true, true],
+  ["artifact", true, true],
+  ["artifact", false, true],
+  ["artifact", false, false],
+] as const)(
+  "retains measured zero context from %s transcripts (billing=%s, context=%s)",
+  (source, reported, measured) => {
+    const usageReport = reported ? { state: "available" } : undefined;
     const snapshot = aggregateSessionTranscriptUsage(
       [
         {
-          role: "assistant",
-          provider: "ollama",
-          model: "llama3.2",
-          usage: { ...zeroUsage, usageReport: { state: "available" } },
+          ...zeroAssistant,
+          usage: {
+            ...zeroAssistant.usage,
+            usageReport,
+            contextUsage: measured ? zeroAssistant.usage.contextUsage : undefined,
+          },
         },
       ],
       source,
     );
-    expect(snapshot).toMatchObject({
-      inputTokens: 0,
-      outputTokens: 0,
-      totalTokens: 0,
-      totalTokensFresh: true,
-      usageReport: { state: "available" },
-    });
+    expect(snapshot).toMatchObject({ inputTokens: 0, outputTokens: 0 });
+    expect(snapshot?.totalTokens).toBe(measured ? 0 : undefined);
+    expect(snapshot?.totalTokensFresh).toBe(measured ? true : undefined);
+    expect(snapshot?.usageReport).toEqual(usageReport);
   },
 );
 
-it("does not promote legacy artifact zero counters to a fresh context measurement", () => {
-  const snapshot = aggregateSessionTranscriptUsage(
-    [{ role: "assistant", provider: "ollama", model: "llama3.2", usage: zeroUsage }],
-    "artifact",
-  );
-  expect(snapshot?.totalTokens).toBeUndefined();
-  expect(snapshot?.totalTokensFresh).toBeUndefined();
-});
+it.each(["sqlite", "artifact"] as const)(
+  "preserves unmeasured input across %s transcript rows",
+  (source) => {
+    const samples = [
+      { input: 100, cacheRead: 0 },
+      { input: 1000 },
+      {
+        input: 200,
+        cacheRead: 900,
+        cacheTelemetry: { state: "unavailable" },
+        cacheUnmeasuredInput: 200,
+      },
+    ];
+    const usage = aggregateSessionTranscriptUsage(
+      samples.map((sample) => ({ role: "assistant", usage: sample })),
+      source,
+    );
+    expect(usage).toMatchObject({ inputTokens: 1300, cacheRead: 900, cacheUnmeasuredInput: 1200 });
+  },
+);
 
 it.each([321, 0, undefined])(
   "reads persisted compaction context %s without changing cumulative billing",
-  async (tokensAfter) => {
-    const state = await createOpenClawTestState({ prefix: "compaction-usage-", applyEnv: false });
-    const scope = {
-      agentId: "main",
-      sessionId: "compaction-session",
-      sessionKey: "agent:main:compaction",
-      storePath: path.join(state.root, "sessions.json"),
-    };
-    setRuntimeConfigSnapshot({});
-    try {
+  (tokensAfter) =>
+    withOpenClawTestState({ prefix: "compaction-usage-", applyEnv: false }, async (state) => {
+      const scope = {
+        agentId: "main",
+        sessionId: "compaction-session",
+        sessionKey: "agent:main:compaction",
+        storePath: path.join(state.root, "sessions.json"),
+      };
+      setRuntimeConfigSnapshot({});
       await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 10 });
       const append = (eventId: string, message: Record<string, unknown>) =>
         appendSessionTranscriptMessageByIdentity({ ...scope, eventId, message });
@@ -107,13 +128,33 @@ it.each([321, 0, undefined])(
       expect(await snapshot()).toMatchObject({
         inputTokens: 1400,
         outputTokens: 20,
-        totalTokens: 400,
+        totalTokens: 410,
         totalTokensFresh: true,
       });
-    } finally {
-      closeOpenClawAgentDatabasesForTest();
-      await state.cleanup();
-      clearRuntimeConfigSnapshot();
+    }),
+);
+
+it.each(["sqlite", "artifact"] as const)(
+  "omits a %s transcript cost when any turn has no known price",
+  (source) => {
+    const turn = (cost: Record<string, unknown>) => ({
+      role: "assistant",
+      provider: "fixture",
+      model: "fixture",
+      usage: { input: 10, output: 2, cost },
+    });
+    const priced = turn({ total: 0.25 });
+    const free = turn({ total: 0 });
+    for (const marker of [{ status: "partial" }, { status: "unavailable" }]) {
+      const snapshot = aggregateSessionTranscriptUsage(
+        [turn({ total: 0.1, ...marker }), priced],
+        source,
+      );
+      expect(snapshot).toMatchObject({ inputTokens: 20, costPartial: true });
+      expect(snapshot).not.toHaveProperty("costUsd");
     }
+    const complete = aggregateSessionTranscriptUsage([priced, free], source);
+    expect(complete?.costUsd).toBe(0.25);
+    expect(complete).not.toHaveProperty("costPartial");
   },
 );

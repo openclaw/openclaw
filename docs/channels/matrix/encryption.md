@@ -8,30 +8,45 @@ title: "Matrix encryption and verification"
 sidebarTitle: "Encryption"
 ---
 
-Enable end-to-end encryption for a Matrix account, verify the gateway device, and repair crypto state when it drifts.
-
 ## Encryption and verification
 
-In encrypted (E2EE) rooms, outbound image events use `thumbnail_file` so image previews are encrypted alongside the full attachment; unencrypted rooms use plain `thumbnail_url`. No configuration is needed - the plugin detects E2EE state automatically.
+All `openclaw matrix` commands accept `--verbose` (full diagnostics), `--json`, and `--account <id>`.
 
-All `openclaw matrix` commands accept `--verbose` (full diagnostics), `--json` (machine-readable output), and `--account <id>` (multi-account setups). Output is concise by default.
+`verify status`, `verify bootstrap`, and `verify device` work while the local Gateway runs. For other `openclaw matrix` commands, stop the local Gateway first and start it again afterward. If one of the three fails against an older Gateway, update the Gateway.
 
-`verify status`, `verify bootstrap`, and `verify device` use the running local
-Gateway's account and crypto owner. Other commands on this page require stopping
-the local Gateway through its service owner first, then restarting it afterward.
-Account preparation and shutdown can persist crypto data, so offline commands
-retain exclusive ownership through that cleanup. Unsupported Gateway versions
-and failed routed requests never fall back to local writes.
+### Before you upgrade
 
-For a managed installation, use the normal [`openclaw update` flow](/install/updating). The updater stops and restarts the managed Gateway and updates the official npm Matrix plugin with OpenClaw. If separate Gateway or CLI installations share the account state, stop their older processes and upgrade those installations before resuming concurrent use. An older process does not honor the crypto-store owner lock.
+Use the normal [`openclaw update` flow](/install/updating). It restarts the managed Gateway and updates the official npm Matrix plugin.
 
-The first upgrade still depends on the installed version completing its final save. The new version cannot recover keys that an older process failed to persist or retroactively detect that failure. Keys received after that process's last successful snapshot may be lost.
+If several Gateway or CLI installations share the same account state, stop all of them and upgrade each one before you start any again.
 
-Once the upgraded version owns the account, a failed final save or abnormal process exit makes OpenClaw refuse another crypto owner. A small `.owner.poisoned` guard stays on disk after clean shutdown and must match a seal in the canonical SQLite snapshot. The seal is written after the final crypto snapshot and sync cursor; losing that final publication also blocks reuse. Guard presence alone does not mean the account is blocked. Missing or malformed guards for sealed snapshots require recovery.
+<Warning>
+If the old version did not save its encryption state when it stopped, keys received since its last save can be lost. The new version cannot recover or detect this.
+</Warning>
 
-Run `openclaw matrix doctor inspect` to list blocked account stores; `openclaw doctor` also reports them but `--fix` never clears this refusal. Preserve a copy of the state directory for investigation. Once **all** Gateway and CLI processes are stopped, inspect the canonical SQLite snapshot and any backup. If you accept that keys received after the last successful snapshot may be lost, run `openclaw matrix doctor recover --account <id> --accept-snapshot-rollback`, then restart the Gateway. Recovery requires exactly one blocked store for that account, an exclusive owner lock, and a SQLite snapshot that passes complete IndexedDB replay in isolation. It publishes a new guard and seal; it does not prove the snapshot contains the failed owner's latest keys. If the snapshot is absent/invalid or the account has multiple blocked stores, recovery refuses; seek storage-owner assistance. Do not delete `.owner.poisoned` manually. If Rust initialization fails, custody remains held until the process exits because backend teardown cannot be confirmed.
+### Recover a blocked account
 
-An invalid canonical SQLite snapshot also stops startup and prevents snapshot replacement, even without a blocked-owner marker. Missing metadata with leftover chunks, malformed metadata or payloads, missing chunks, and checksum failures are errors, not a new account. Preserve the account state and backups, stop all processes using it, and restore a valid backup or seek storage-owner assistance. Doctor recovery does not repair corrupt snapshots. Startup also replays the complete candidate snapshot in isolation before replacing retained account databases; invalid keys, schemas, or index constraints refuse startup without changing those databases.
+If OpenClaw could not save encryption state, for example after a crash, it refuses to open that Matrix account again.
+
+1. Stop **all** Gateway and CLI processes.
+2. List blocked accounts:
+
+   ```bash
+   openclaw matrix doctor inspect
+   ```
+
+3. Copy the state directory somewhere safe.
+4. Recover the account. Keys received after the last successful save may be lost:
+
+   ```bash
+   openclaw matrix doctor recover --account <id> --accept-snapshot-rollback
+   ```
+
+5. Finish pending migrations with `openclaw update repair` or `openclaw doctor --fix`, then start the Gateway.
+
+`openclaw doctor --fix` alone reports a blocked account but does not unblock it. Recovery also refuses when the saved state is missing or invalid, or when the account has several blocked stores. In those cases, or if Matrix reports a corrupt crypto snapshot at startup, stop all processes and restore a valid backup.
+
+Do not delete `.owner.poisoned` files. They also exist after a clean shutdown, so finding one does not mean the account is blocked.
 
 ### Enable encryption
 
@@ -42,8 +57,8 @@ printf '%s\n' "$MATRIX_RECOVERY_KEY" | openclaw matrix encryption setup --recove
 
 Bootstraps secret storage and cross-signing, creates a room-key backup if needed, then prints status and next steps. Useful flags:
 
-- `--recovery-key-stdin` reads a recovery key from stdin without exposing it in process arguments; `--recovery-key <key>` remains available for compatibility
-- `--force-reset-cross-signing` discard the current cross-signing identity and create a new one (intentional use only)
+- `--recovery-key-stdin` reads the recovery key from stdin. `--recovery-key <key>` also works but exposes the key in process arguments.
+- `--force-reset-cross-signing` discards the current cross-signing identity and creates a new one. Use it only on purpose.
 
 For a new account, enable E2EE at creation time:
 
@@ -54,9 +69,7 @@ openclaw matrix account add \
   --enable-e2ee
 ```
 
-`--encryption` is an alias for `--enable-e2ee`. Both setup commands finish their Matrix client operations before saving the enabled config; restart the Gateway after the command completes. If bootstrap fails, the encryption setting is still saved; use the reported diagnostics and next steps to finish verification.
-
-Setup preserves unrelated configuration changes made while it runs. If the selected account changes, setup leaves that newer configuration intact and asks you to review it and rerun the command.
+`--encryption` is an alias for `--enable-e2ee`. Restart the Gateway after either command. If verification setup fails, the encryption setting is still saved; follow the printed next steps.
 
 Manual config equivalent:
 
@@ -81,17 +94,17 @@ openclaw matrix verify status
 openclaw matrix verify status --include-recovery-key --json
 ```
 
-With `--include-recovery-key`, text output confirms when a raw recovery key is available and directs you to add `--json`. Text output never prints the key itself; keep JSON output containing a recovery key private.
+The second command prints your recovery key, so keep its output private. Without `--json`, the key is never printed.
 
 `verify status` reports three independent trust signals (`--verbose` shows all of them):
 
 - `Locally trusted`: trusted by this client only
-- `Cross-signing verified`: the SDK reports verification via cross-signing
+- `Cross-signing verified`: verified through cross-signing
 - `Signed by owner`: signed by your own self-signing key (diagnostic only)
 
 `Verified by owner` is `yes` only when `Cross-signing verified` is `yes`; local trust or an owner signature alone is not enough.
 
-`--allow-degraded-local-state` returns best-effort diagnostics without preparing the Matrix account first; useful for offline or partially-configured checks.
+`--allow-degraded-local-state` returns partial diagnostics for offline or partly configured accounts.
 
 ### Verify this device with a recovery key
 
@@ -123,16 +136,9 @@ The literal-key form `openclaw matrix verify device "<recovery-key>"` also works
 openclaw matrix verify bootstrap
 ```
 
-The repair/setup command for encrypted accounts. In order, it:
+This sets up or repairs secret storage, cross-signing, this device's signature, and the room-key backup. It reuses an existing recovery key when possible. If the saved key cannot be read, it stops; fix the reported storage error and retry.
 
-- bootstraps secret storage, reusing an existing recovery key when possible
-- bootstraps cross-signing and uploads missing public keys
-- marks and cross-signs the current device
-- creates a server-side room-key backup if one does not already exist
-
-If the local recovery key cannot be read, bootstrap stops rather than treating the key as missing and replacing secret storage. Fix the reported storage error and retry.
-
-If the homeserver requires UIA to upload cross-signing keys, OpenClaw tries no-auth first, then `m.login.dummy`, then `m.login.password` (requires `channels.matrix.password`).
+Some homeservers require a password to upload cross-signing keys. Set `channels.matrix.password` for them.
 
 Useful flags:
 
@@ -148,7 +154,7 @@ printf '%s\n' "$MATRIX_RECOVERY_KEY" | openclaw matrix verify backup restore --r
 
 `backup status` shows whether a server-side backup exists and whether this device can decrypt it. `backup restore` imports backed-up room keys into the local crypto store; omit `--recovery-key-stdin` if the recovery key is already on disk.
 
-OpenClaw reads prior edits to notify only newly mentioned recipients. If an edit reports that its history is not fully decrypted, restore the missing room keys with `backup restore`, then retry the edit. If those keys are unavailable, send a new message.
+If editing a message fails because its history is not fully decrypted, run `backup restore` and retry the edit. If the keys are unavailable, send a new message.
 
 To replace a broken backup with a fresh baseline (accepts losing unrecoverable old history; can also recreate secret storage if the current backup secret is unloadable):
 
@@ -173,7 +179,7 @@ openclaw matrix verify request --user-id @ops:example.org --device-id ABCDEF
 
 Sends a verification request from this account. `--own-user` requests self-verification (accept the prompt in another Matrix client of the same user); `--user-id`/`--device-id`/`--room-id` target someone else. `--own-user` cannot combine with the other targeting flags.
 
-For lower-level lifecycle handling - typically while shadowing inbound requests from another client - these commands act on a specific request `<id>` (printed by `verify list` and `verify request`):
+To handle one request step by step, use its `<id>` from `verify list` or `verify request`:
 
 | Command                                    | Purpose                                                             |
 | ------------------------------------------ | ------------------------------------------------------------------- |
@@ -184,28 +190,24 @@ For lower-level lifecycle handling - typically while shadowing inbound requests 
 | `openclaw matrix verify mismatch-sas <id>` | Reject the SAS when the emoji or decimals do not match              |
 | `openclaw matrix verify cancel <id>`       | Cancel; takes optional `--reason <text>` and `--code <matrix-code>` |
 
-`accept`, `start`, `sas`, `confirm-sas`, `mismatch-sas`, and `cancel` all accept `--user-id` and `--room-id` as DM follow-up hints when the verification is anchored to a specific direct-message room.
+All of these accept `--user-id` and `--room-id` for a verification that runs in a direct-message room.
 
 ### Multi-account notes
 
-Without `--account <id>`, Matrix CLI commands use the implicit default account. With multiple named accounts and no `channels.matrix.defaultAccount`, commands refuse to guess and ask you to choose. When E2EE is disabled or unavailable for a named account, errors point at that account's config key, for example `channels.matrix.accounts.assistant.encryption`.
+Without `--account <id>`, commands use the default account. With several named accounts, set `channels.matrix.defaultAccount` or pass `--account`.
 
 <AccordionGroup>
   <Accordion title="Startup behavior">
-    With `encryption: true`, `startupVerification` defaults to `"if-unverified"`. On startup an unverified device requests self-verification in another Matrix client, skipping duplicates and applying a cooldown (24 hours by default). Tune with `startupVerificationCooldownHours` or disable with `startupVerification: "off"`.
+    With `encryption: true`, an unverified device asks another of your Matrix clients to verify it at startup, at most once every 24 hours. Change the interval with `startupVerificationCooldownHours`, or turn it off with `startupVerification: "off"`.
 
-    Startup also runs a conservative crypto bootstrap pass reusing the current secret storage and cross-signing identity. If bootstrap state is broken, OpenClaw attempts a guarded repair even without `channels.matrix.password`; if the homeserver requires password UIA, startup logs a warning and stays non-fatal. Already-owner-signed devices are preserved.
-
-    See [Matrix migration](/channels/matrix-migration) for the full upgrade flow.
+    Startup also tries to repair broken cross-signing. If the homeserver needs a password for that, it logs a warning and continues.
 
   </Accordion>
 
   <Accordion title="Verification notices">
-    Matrix posts verification lifecycle notices into the strict DM verification room as `m.notice` messages: request, ready (with "Verify by emoji" guidance), start/completion, and SAS (emoji/decimal) details when available.
+    OpenClaw posts verification progress and the emoji or decimal codes in the DM with that user. The agent does not see these notices.
 
-    Incoming requests from another Matrix client are tracked and auto-accepted. For self-verification, OpenClaw starts the SAS flow automatically and confirms its own side once emoji verification is available - you still need to compare and confirm "They match" in your Matrix client.
-
-    Verification system notices are not forwarded to the agent chat pipeline.
+    Requests from your other Matrix clients are accepted automatically. For self-verification, OpenClaw confirms its side; you must still compare the emoji and confirm "They match" in your client.
 
   </Accordion>
 
@@ -245,11 +247,11 @@ openclaw matrix devices prune-stale
   </Accordion>
 
   <Accordion title="Crypto store">
-    Matrix E2EE uses the official `matrix-js-sdk` Rust crypto path with `fake-indexeddb` as the IndexedDB shim. Crypto state persists in the account's `state/openclaw.sqlite` database with restrictive file permissions. The pre-July `crypto-idb-snapshot.json` import is retired; see [Matrix migration](/channels/matrix-migration#retired-pre-july-state-files) for recovery guidance.
+    Encryption state, including the recovery key, is stored under `~/.openclaw/matrix/accounts/<account>/<homeserver>__<user>/<token-hash>/`. Include it in backups. It is reused when the access token changes.
 
-    Encrypted runtime state lives under `~/.openclaw/matrix/accounts/<account>/<homeserver>__<user>/<token-hash>/` and includes the sync store, crypto store, recovery key, IDB snapshot, thread bindings, and startup verification state. When the token changes but the account identity stays the same, OpenClaw reuses the best existing root so prior state remains visible.
+    If OpenClaw logs `matrix: multiple populated token-hash storage roots detected`, confirm that Matrix works, then move the old folders into an `_archive/` directory. Do not delete them immediately.
 
-    A single older token-hash root can be a normal token-rotation continuity path. If OpenClaw logs `matrix: multiple populated token-hash storage roots detected`, inspect the account directory and archive stale sibling roots only after confirming the selected active root is healthy. Prefer moving stale roots into an `_archive/` directory over deleting them immediately.
+    For older `crypto-idb-snapshot.json` files, see [Matrix migration](/channels/matrix-migration#retired-pre-july-state-files).
 
   </Accordion>
 </AccordionGroup>

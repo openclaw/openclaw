@@ -1,4 +1,3 @@
-// Resolves stored model pins and their fallback probes against the current turn.
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   hasLegacyAutoFallbackWithoutOrigin,
@@ -7,16 +6,15 @@ import {
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { resolveStoredModelOverrideAsync } from "../../sessions/stored-model-overrides.js";
 
-/** Keep stored-pin selection and primary probing under the same turn-local precedence. */
 export async function resolveReplyStoredModelSelection(params: {
   sessionEntry: SessionEntry;
   sessionStore: Record<string, SessionEntry>;
   sessionKey: string;
   parentSessionKey?: string;
   defaultProvider: string;
-  defaultModel: string;
+  defaultModel: string | undefined;
   primaryProvider: string;
-  primaryModel: string;
+  primaryModel: string | undefined;
   sessionModelSelectionLocked: boolean;
   hasResolvedTurnModelOverride: boolean;
 }) {

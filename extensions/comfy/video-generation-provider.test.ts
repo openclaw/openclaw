@@ -1,9 +1,12 @@
 import { expectExplicitVideoGenerationCapabilities } from "openclaw/plugin-sdk/provider-test-contracts";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { oversizedJsonResponse } from "openclaw/plugin-sdk/test-fixtures";
+import { generateVideo as generateRuntimeVideo } from "openclaw/plugin-sdk/video-generation-runtime";
+import { beforeEach, expect, it, vi } from "vitest";
 import {
   buildComfyConfig,
   fetchGuardJson,
   fetchGuardResponse,
+  parseComfyJsonBody,
   registerComfyProviders,
 } from "./test-helpers.js";
 
@@ -20,25 +23,17 @@ const comfyProviders = registerComfyProviders();
 
 const videoOutput = (filename = "generated.mp4") => ({ filename, subfolder: "", type: "output" });
 
-function mockLocalVideoResponses(
+function generateLocalVideo(
   outputs: Record<string, unknown>,
-  download?: { body: string; contentType: string },
+  download: ReturnType<typeof fetchGuardResponse>,
 ) {
   fetchWithSsrFGuardMock
     .mockResolvedValueOnce(fetchGuardJson({ prompt_id: "local-video" }))
-    .mockResolvedValueOnce(fetchGuardJson({ "local-video": { outputs } }));
-
-  if (download) {
-    fetchWithSsrFGuardMock.mockResolvedValueOnce(
-      fetchGuardResponse(Buffer.from(download.body), download.contentType),
-    );
-  }
-}
-
-function generateLocalVideo() {
-  return comfyProviders.video.generateVideo({
-    provider: "comfy",
-    model: "workflow",
+    .mockResolvedValueOnce(fetchGuardJson({ "local-video": { outputs } }))
+    .mockResolvedValueOnce(download);
+  const request = {
+    modelOverride: "comfy/workflow",
+    durationSeconds: 10,
     prompt: "animate a lobster",
     cfg: buildComfyConfig({
       video: {
@@ -46,105 +41,119 @@ function generateLocalVideo() {
         promptNodeId: "6",
       },
     }),
+  };
+  return generateRuntimeVideo(request, {
+    getProvider: () => comfyProviders.video,
+    listProviders: () => [comfyProviders.video],
   });
 }
 
-describe("comfy video-generation provider", () => {
-  beforeEach(() => {
-    fetchWithSsrFGuardMock.mockReset();
-    vi.clearAllMocks();
-  });
+beforeEach(() => {
+  fetchWithSsrFGuardMock.mockReset();
+});
 
-  afterEach(() => {
-    fetchWithSsrFGuardMock.mockReset();
-    vi.restoreAllMocks();
-  });
+it("declares explicit mode capabilities", () => {
+  expectExplicitVideoGenerationCapabilities(comfyProviders.video);
+});
 
-  it("declares explicit mode capabilities", () => {
-    expectExplicitVideoGenerationCapabilities(comfyProviders.video);
-  });
-
-  it("returns only MP4 video entries from mixed images buckets", async () => {
-    mockLocalVideoResponses(
-      { "2": { images: [videoOutput("generated.png")] }, "4": { images: [videoOutput()] } },
-      { body: "mp4-data", contentType: "video/mp4" },
-    );
-
-    const result = await generateLocalVideo();
-
-    expect(fetchWithSsrFGuardMock.mock.calls[2]?.[0]).toMatchObject({
-      url: "http://127.0.0.1:8188/view?filename=generated.mp4&subfolder=&type=output",
-    });
-    expect(result.videos).toEqual([
-      expect.objectContaining({
-        buffer: Buffer.from("mp4-data"),
-        mimeType: "video/mp4",
-        fileName: "generated.mp4",
-        metadata: { nodeId: "4", promptId: "local-video" },
-      }),
-    ]);
-    expect(result.metadata?.outputNodeIds).toEqual(["4"]);
-    expect(fetchWithSsrFGuardMock).toHaveBeenCalledTimes(3);
-  });
-
-  it("accepts uppercase WEBM names from the images bucket", async () => {
-    mockLocalVideoResponses(
-      { "9": { images: [{ name: "generated.WEBM", subfolder: "", type: "output" }] } },
-      { body: "webm-data", contentType: "video/webm" },
-    );
-
-    const result = await generateLocalVideo();
-
-    expect(fetchWithSsrFGuardMock.mock.calls[2]?.[0]).toMatchObject({
-      url: "http://127.0.0.1:8188/view?filename=generated.WEBM&subfolder=&type=output",
-    });
-    expect(result.videos[0]).toMatchObject({
-      buffer: Buffer.from("webm-data"),
-      mimeType: "video/webm",
-      fileName: "generated.WEBM",
-    });
-  });
-
-  it.each([
-    { name: "HTML", contentType: "text/html; charset=utf-8", body: "<html>sign in</html>" },
-    { name: "empty video", contentType: "video/mp4", body: "" },
-  ])(
-    "rejects a successful $name output download as generated video",
-    async ({ contentType, body }) => {
-      mockLocalVideoResponses({ "9": { gifs: [videoOutput()] } }, { body, contentType });
-
-      await expect(generateLocalVideo()).rejects.toThrow(
-        "Comfy video output download: malformed video response",
-      );
-    },
+it.each([
+  ["filename", "generated.mp4", "video/mp4"],
+  ["name", "generated.WEBM", "video/webm"],
+])("returns %s=%s video entries from mixed images buckets", async (key, fileName, mimeType) => {
+  const result = await generateLocalVideo(
+    { "2": { images: [videoOutput("generated.png")] }, "4": { images: [{ [key]: fileName }] } },
+    fetchGuardResponse("video-data", mimeType),
   );
 
-  it("releases a rejected video output download without draining its body", async () => {
-    let canceled = false;
-    let bytesPulled = 0;
-    const neverEndingJson = new Response(
-      new ReadableStream<Uint8Array>({
-        pull(controller) {
-          bytesPulled += 1;
-          controller.enqueue(new Uint8Array(1024));
-        },
-        cancel() {
-          canceled = true;
-        },
+  expect(result.videos).toEqual([
+    expect.objectContaining({
+      buffer: Buffer.from("video-data"),
+      mimeType,
+      fileName,
+      metadata: { nodeId: "4", promptId: "local-video" },
+    }),
+  ]);
+  expect(result.ignoredOverrides).toEqual([{ key: "durationSeconds", value: 10 }]);
+  expect(result.metadata?.outputNodeIds).toEqual(["4"]);
+  expect(fetchWithSsrFGuardMock).toHaveBeenCalledTimes(3);
+});
+
+it.each(["first_frame", "last_frame"])(
+  "runs the workflow instead of a fallback for a %s image",
+  async (role) => {
+    fetchWithSsrFGuardMock
+      .mockResolvedValueOnce(fetchGuardJson({ name: "upload.png" }))
+      .mockResolvedValueOnce(fetchGuardJson({ prompt_id: "local-video" }))
+      .mockResolvedValueOnce(
+        fetchGuardJson({ "local-video": { outputs: { "9": { gifs: [videoOutput()] } } } }),
+      )
+      .mockResolvedValueOnce(fetchGuardResponse("video-data", "video/mp4"));
+    const fallback = {
+      ...comfyProviders.video,
+      id: "paid",
+      capabilities: { imageToVideo: { enabled: true, maxInputImages: 1 } },
+      generateVideo: async () => ({
+        videos: [{ url: "https://example.com/paid.mp4", mimeType: "video/mp4" }],
       }),
-      { status: 200, headers: { "content-type": "application/json" } },
-    );
-    const release = vi.fn(async () => {});
-    mockLocalVideoResponses({ "9": { gifs: [videoOutput()] } });
-    fetchWithSsrFGuardMock.mockResolvedValueOnce({ response: neverEndingJson, release });
+    };
+    const providers = [comfyProviders.video, fallback];
 
-    await expect(generateLocalVideo()).rejects.toThrow(
-      "Comfy video output download: malformed video response",
+    const result = await generateRuntimeVideo(
+      {
+        cfg: {
+          agents: {
+            defaults: {
+              mediaModels: { video: { primary: "comfy/workflow", fallbacks: ["paid/video"] } },
+            },
+          },
+          ...buildComfyConfig({
+            video: {
+              workflow: {
+                "6": { inputs: { text: "" } },
+                "7": { inputs: { image: "" } },
+                "9": { inputs: {} },
+              },
+              promptNodeId: "6",
+              inputImageNodeId: "7",
+            },
+          }),
+        },
+        prompt: "animate this",
+        inputImages: [{ buffer: Buffer.from("source"), mimeType: "image/png", role }],
+      },
+      {
+        getProvider: (id) => providers.find((provider) => provider.id === id),
+        listProviders: () => providers,
+      },
     );
 
-    expect(canceled).toBe(true);
-    // The stream never ends, so draining it would have surfaced the byte-cap error instead.
-    expect(bytesPulled).toBeLessThanOrEqual(1);
-    expect(release).toHaveBeenCalledOnce();
-  });
+    expect(result.provider).toBe("comfy");
+    expect(parseComfyJsonBody(fetchWithSsrFGuardMock, 2)).toMatchObject({
+      prompt: { "7": { inputs: { image: "upload.png" } } },
+    });
+  },
+);
+
+it.each([
+  ["text/html; charset=utf-8", "<html>sign in</html>"],
+  ["video/mp4", ""],
+])("rejects malformed video output (%s)", async (contentType, body) => {
+  await expect(
+    generateLocalVideo({ "9": { gifs: [videoOutput()] } }, fetchGuardResponse(body, contentType)),
+  ).rejects.toThrow("Comfy video output download: malformed video response");
+});
+
+it("releases a rejected video output download without draining its body", async () => {
+  const streamed = oversizedJsonResponse({ chunkCount: 32, chunkSize: 1024 * 1024 });
+  const release = vi.fn(async () => {});
+  await expect(
+    generateLocalVideo(
+      { "9": { gifs: [videoOutput()] } },
+      { response: streamed.response, release },
+    ),
+  ).rejects.toThrow("Comfy video output download: malformed video response");
+
+  expect(streamed.wasCanceled()).toBe(true);
+  expect(streamed.getReadCount()).toBeLessThanOrEqual(1);
+  expect(release).toHaveBeenCalledOnce();
 });

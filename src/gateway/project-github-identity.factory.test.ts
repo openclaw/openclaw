@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveGitHubToolIdentityStatus } from "../agents/github-tool-identity.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { createFactoryGitHubReadClaim } from "./factory-github-proof.test-support.js";
 import { prepareGatewayProjectGitHubIdentity } from "./project-github-identity.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
 import { coreGatewayHandlers } from "./server-methods/core-handlers.js";
@@ -10,7 +11,6 @@ import type { GatewayClient } from "./server-methods/types.js";
 import { gatewayConnect, gatewayProfile } from "./server/client-fixtures.test-support.js";
 
 const catalog = vi.hoisted(() => ({ emails: ["github:engineering.ghe.com:42"] }));
-// Resident catalog facts replace storage only; all admission decisions remain production code.
 vi.mock("../state/user-profile-list.js", async (original) => ({
   ...(await original<typeof import("../state/user-profile-list.js")>()),
   captureResidentUserProfileAccess: () => ({
@@ -27,17 +27,7 @@ const apiBaseUrl = `https://api.${host}`;
 const admissionPath = "/__factory__/github/repository-admission";
 const admissionRequest = `GET ${admissionPath}`;
 const issueUrl = `${apiBaseUrl}/repos/example/project/issues/1`;
-const claim = {
-  purpose: "session-item-read" as const,
-  binding: {
-    kind: "session" as const,
-    agentId: "main",
-    sessionKey: "agent:main:room",
-    sessionId: "session-1",
-    lifecycleRevision: "revision-1",
-    requestDigest: "synthetic-item-digest",
-  },
-};
+const claim = createFactoryGitHubReadClaim("synthetic-item-digest");
 const permissions = { contents: "read" as const, metadata: "read" as const };
 function client(): GatewayClient {
   return {
@@ -332,7 +322,7 @@ describe("Factory project read admission composition", () => {
   it("rejects a handshake from another Enterprise host even when the account ID matches", async () => {
     const caller = client();
     caller.authenticatedUserId = "github:previous.ghe.com:42";
-    await expect(prepare(caller)).rejects.toThrow("caller authority changed");
+    await expect(prepare(caller)).rejects.toThrow("caller connection or identity changed");
     expect(requests).toEqual([]);
   });
 

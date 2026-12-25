@@ -1,10 +1,12 @@
 import type {
   SessionCatalog,
   SessionCatalogHost,
+  SessionCatalogProfileRelation,
   SessionCatalogSession,
   SessionsCatalogListResult,
 } from "../../../packages/gateway-protocol/src/index.ts";
-import { GatewayRequestError, type GatewayBrowserClient } from "../api/gateway.ts";
+import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
+import type { GatewayBrowserClient } from "../api/gateway.ts";
 import { t } from "../i18n/index.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import { buildCatalogSessionKey } from "../lib/sessions/catalog-key.ts";
@@ -35,11 +37,11 @@ export function excludeSessionCatalogRows(
   }));
 }
 
-function repeatedCatalogCursorError(): NonNullable<SessionCatalog["error"]> {
+export function repeatedCatalogCursorError(): NonNullable<SessionCatalog["error"]> {
   return { code: "PAGINATION_FAILED", message: t("chat.sidebar.catalogPaginationFailed") };
 }
 
-function missingCatalogPageError(): NonNullable<SessionCatalog["error"]> {
+export function missingCatalogPageError(): NonNullable<SessionCatalog["error"]> {
   return { code: "PAGINATION_FAILED", message: t("chat.sidebar.catalogPageMissingHost") };
 }
 
@@ -50,17 +52,34 @@ export function sessionCatalogRequestError(error: unknown): NonNullable<SessionC
   };
 }
 
-function mergeCatalogSessionRows(
+function createCatalogPageAppender(first: readonly SessionCatalogSession[]) {
+  const sessions = first.slice();
+  const earlierIds = new Set<string>();
+  let indexedRows = 0;
+  return (page: readonly SessionCatalogSession[]) => {
+    for (; indexedRows < sessions.length; indexedRows += 1) {
+      earlierIds.add(sessions[indexedRows]!.threadId);
+    }
+    for (const session of page) {
+      if (!earlierIds.has(session.threadId)) {
+        sessions.push(session);
+      }
+    }
+    return sessions;
+  };
+}
+
+export function mergeCatalogSessionRows(
   first: readonly SessionCatalogSession[],
   second: readonly SessionCatalogSession[],
 ): SessionCatalogSession[] {
-  const seen = new Set(first.map((session) => session.threadId));
-  return [...first, ...second.filter((session) => !seen.has(session.threadId))];
+  return createCatalogPageAppender(first)(second);
 }
 
 export function sessionCatalogPageFailed(host: Pick<SessionCatalogHost, "error">): boolean {
-  // A discovery frontier is a successful partial page, including its rows and exhausted cursor.
-  return host.error !== undefined && host.error.code !== "DISCOVERY_TRUNCATED";
+  return (
+    host.error !== undefined && !["DISCOVERY_TRUNCATED", "FILTER_PARTIAL"].includes(host.error.code)
+  );
 }
 
 export function preserveExpandedCatalogHost(
@@ -85,91 +104,12 @@ export function preserveExpandedCatalogHost(
   };
 }
 
-export function mergeSessionCatalogPage(params: {
-  current: SessionCatalog;
-  page: SessionCatalog | undefined;
-  cursors: Readonly<Record<string, string>>;
-  previousCursors?: ReadonlyMap<string, ReadonlySet<string>>;
-}): { catalog: SessionCatalog; advancedHostIds: string[]; repeatedHostIds: string[] } {
-  const page = params.page ?? {
-    ...params.current,
-    pending: undefined,
-    hosts: [],
-    error: missingCatalogPageError(),
-  };
-  const pageHosts = new Map(page.hosts.map((host) => [host.hostId, host]));
-  const advancedHostIds: string[] = [];
-  const repeatedHostIds: string[] = [];
-  const hosts = params.current.hosts.map((host) => {
-    const requestedCursor = params.cursors[host.hostId];
-    const pageHost = pageHosts.get(host.hostId);
-    if (requestedCursor === undefined || host.nextCursor !== requestedCursor) {
-      return host;
-    }
-    if (sessionCatalogPageFailed(page)) {
-      if (page.pending) {
-        return { ...host, pending: true };
-      }
-      const { pending: _pending, ...settledHost } = host;
-      return settledHost;
-    }
-    if (!pageHost) {
-      if (page.pending) {
-        return { ...host, pending: true };
-      }
-      const { pending: _pending, ...settledHost } = host;
-      return { ...settledHost, error: missingCatalogPageError() };
-    }
-    if (pageHost.pending || sessionCatalogPageFailed(pageHost)) {
-      return preserveExpandedCatalogHost(pageHost, host);
-    }
-    const { nextCursor, sessions, ...pageHostDetails } = pageHost;
-    const repeatedCursor =
-      nextCursor === requestedCursor ||
-      (nextCursor !== undefined && params.previousCursors?.get(host.hostId)?.has(nextCursor));
-    if (repeatedCursor) {
-      repeatedHostIds.push(host.hostId);
-    } else {
-      advancedHostIds.push(host.hostId);
-    }
-    const {
-      nextCursor: _currentCursor,
-      error: _currentError,
-      pending: _pending,
-      ...currentHost
-    } = host;
-    return {
-      ...currentHost,
-      ...pageHostDetails,
-      sessions: mergeCatalogSessionRows(host.sessions, sessions),
-      ...(nextCursor ? { nextCursor } : {}),
-      ...(repeatedCursor ? { error: repeatedCatalogCursorError() } : {}),
-    };
-  });
-  const {
-    hosts: _currentHosts,
-    error: currentError,
-    pending: _currentPending,
-    ...currentDetails
-  } = params.current;
-  const { hosts: _pageHosts, error: pageError, ...pageDetails } = page;
-  return {
-    catalog: {
-      ...currentDetails,
-      ...pageDetails,
-      hosts,
-      ...(pageError || (page.pending && currentError) ? { error: pageError ?? currentError } : {}),
-    },
-    advancedHostIds,
-    repeatedHostIds,
-  };
-}
-
 export async function refetchExpandedSessionCatalogPages(params: {
   catalogs: SessionCatalog[];
   previousCatalogs: readonly SessionCatalog[];
   client: GatewayBrowserClient;
   agentId: string;
+  profileRelation?: SessionCatalogProfileRelation;
   pageDepths: ReadonlyMap<string, number>;
   isCurrent: () => boolean;
   canRequestPage: () => boolean;
@@ -182,8 +122,6 @@ export async function refetchExpandedSessionCatalogPages(params: {
         previousCatalog?.hosts.map((host) => [host.hostId, host]) ?? [],
       );
       const catalogError = sessionCatalogPageFailed(catalog) ? catalog.error : undefined;
-      // Both native catalogs use this marker when paired-node enumeration fails.
-      // It cannot withdraw nodes, but successfully read local hosts remain authoritative.
       const nodeInventoryError = catalog.hosts.find(
         (host) =>
           host.kind === "node" &&
@@ -224,6 +162,7 @@ export async function refetchExpandedSessionCatalogPages(params: {
             return host;
           }
           let sessions = host.sessions;
+          let appendPage: ReturnType<typeof createCatalogPageAppender> | undefined;
           let nextCursor = host.nextCursor;
           let pageError = host.error;
           const preserveOnError = (error: NonNullable<SessionCatalog["error"]>) =>
@@ -234,7 +173,6 @@ export async function refetchExpandedSessionCatalogPages(params: {
             );
           const requestedCursors = new Set<string>();
           for (let loadedPages = 0; loadedPages < pageDepth && nextCursor; loadedPages += 1) {
-            // Pausing automatic replay must retain the full visible window, not its partial prefix.
             if (!params.canRequestPage()) {
               return preserveExpandedCatalogHost(
                 catalog.requiresFreshList ? { ...host, pending: true } : host,
@@ -249,6 +187,9 @@ export async function refetchExpandedSessionCatalogPages(params: {
                 "sessions.catalog.list",
                 {
                   agentId: params.agentId,
+                  ...(params.profileRelation && catalog.capabilities.profileRelation
+                    ? { profileRelation: params.profileRelation }
+                    : {}),
                   catalogId: catalog.id,
                   hostIds: [host.hostId],
                   cursors: { [host.hostId]: nextCursor },
@@ -282,7 +223,8 @@ export async function refetchExpandedSessionCatalogPages(params: {
                 catalog.requiresFreshList,
               );
             }
-            sessions = mergeCatalogSessionRows(sessions, pageHost.sessions);
+            appendPage ??= createCatalogPageAppender(host.sessions);
+            sessions = appendPage(pageHost.sessions);
             nextCursor = pageHost.nextCursor;
             pageError = pageHost.error ?? page?.error;
             if (nextCursor && requestedCursors.has(nextCursor)) {

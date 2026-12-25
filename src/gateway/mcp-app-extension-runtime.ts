@@ -1,8 +1,9 @@
+import type { McpCatalogTool } from "../agents/agent-bundle-mcp-catalog.types.js";
 import { acquireSessionMcpRuntime } from "../agents/agent-bundle-mcp-manager-api.js";
 import { releaseSessionMcpRuntime } from "../agents/agent-bundle-mcp-manager-cleanup.js";
 import { buildBundleMcpToolsFromCatalog } from "../agents/agent-bundle-mcp-materialize.js";
 import { loadSessionMcpConfig } from "../agents/agent-bundle-mcp-runtime-config.js";
-import type { McpCatalogTool, SessionMcpRuntimeLease } from "../agents/agent-bundle-mcp-types.js";
+import type { SessionMcpRuntimeLease } from "../agents/agent-bundle-mcp-types.js";
 import { resolveAgentDir, resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import { getRegisteredAgentHarness } from "../agents/harness/registry.js";
 import type { prepareAgentHarnessSessionRuntime } from "../agents/harness/session-preparation.js";
@@ -10,21 +11,25 @@ import {
   requiresMcpCodexToolApproval,
   resolveProjectedMcpCodexToolApprovalMode,
 } from "../agents/mcp-codex-tool-approval.js";
-import { isMcpToolAllowed, normalizeMcpToolFilter } from "../agents/mcp-tool-filter.js";
+import {
+  createMcpToolFilter,
+  mcpCatalogToolFilterScope,
+  normalizeMcpToolFilter,
+} from "../agents/mcp-tool-filter.js";
 import type { McpAppPrepareToolCall } from "../agents/mcp-ui-resource.js";
+import { NO_MODEL_CONFIGURED_MESSAGE } from "../agents/model-selection-config.js";
 import { resolveSandboxRuntimeStatus } from "../agents/sandbox/runtime-status.js";
 import { resolveEffectiveAgentRuntime } from "../agents/thinking-runtime.js";
 import { getGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-state.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { resolveMcpAppRequesterId } from "./mcp-app-host-files.js";
 import { requestMcpAppToolApproval } from "./mcp-app-tool-approval.js";
-import { captureGatewayOperatorRunAuthority } from "./operator-run-authority.js";
+import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
 import type { GatewayRequestHandlerOptions } from "./server-methods/types.js";
 import { resolveSessionResourceToolPolicy } from "./session-resource-tool-policy.js";
 import { getSessionRowProjection } from "./session-row-projection-access.js";
 import { resolveSessionSelectedModelRefAsync } from "./session-utils-model-selection.js";
 
-/** A request borrows the current owner; it never substitutes a different native transport. */
 export async function prepareMcpAppExtensionRuntime(options: GatewayRequestHandlerOptions) {
   const access = options.sessionAccessAuthority;
   const projection = getSessionRowProjection(options.context);
@@ -42,8 +47,6 @@ export async function prepareMcpAppExtensionRuntime(options: GatewayRequestHandl
   if (cfg.mcp?.apps?.enabled !== true) {
     throw new Error("MCP Apps are disabled");
   }
-  // An open App keeps its selected transport until reopened. Model-selection
-  // changes need not revoke it; credentials and isolation remain live boundaries.
   const selectedModel = await resolveSessionSelectedModelRefAsync({
     cfg,
     agentId,
@@ -55,6 +58,9 @@ export async function prepareMcpAppExtensionRuntime(options: GatewayRequestHandl
     manifestPlugins: getGatewayPluginMetadataSnapshot() ?? [],
     assertCurrent: access.assertCurrent,
   });
+  if (!selectedModel) {
+    throw new Error(NO_MODEL_CONFIGURED_MESSAGE);
+  }
   const harnessId = resolveEffectiveAgentRuntime({
     cfg,
     provider: selectedModel.provider,
@@ -103,12 +109,17 @@ export async function prepareMcpAppExtensionRuntime(options: GatewayRequestHandl
     const preparationOwner: {
       access?: ReturnType<typeof access.retain>;
       setup?: Awaited<ReturnType<typeof prepareAgentHarnessSessionRuntime>>;
-      source?: Awaited<ReturnType<typeof captureGatewayOperatorRunAuthority>>;
+      source?: Awaited<ReturnType<typeof prepareGatewayOperatorRunAuthority>>;
     } = {};
     let preparing:
       | Promise<import("../agents/harness/types.js").AgentHarnessSessionPreparationV1>
       | undefined;
+    let preparationClosed = false;
+    const preparationLifetime = new AbortController();
     const prepareSession = () => {
+      if (preparationClosed) {
+        throw new Error("MCP App session preparation is closed");
+      }
       preparing ??= (async () => {
         const isolation = resolveSandboxRuntimeStatus({
           cfg,
@@ -126,16 +137,18 @@ export async function prepareMcpAppExtensionRuntime(options: GatewayRequestHandl
         }
         const retained = access.retain();
         preparationOwner.access = retained;
-        const signal = options.signal
-          ? AbortSignal.any([retained.signal, options.signal])
-          : retained.signal;
+        const signal = AbortSignal.any([
+          preparationLifetime.signal,
+          retained.signal,
+          ...(options.signal ? [options.signal] : []),
+        ]);
         const assertPreparationCurrent = () => {
           current();
           retained.assertCurrent();
           signal.throwIfAborted();
         };
         assertPreparationCurrent();
-        const source = await captureGatewayOperatorRunAuthority({
+        const source = await prepareGatewayOperatorRunAuthority({
           client: options.client,
           context: options.context,
           hasCurrentClientAuthority: options.hasCurrentClientAuthority,
@@ -191,7 +204,18 @@ export async function prepareMcpAppExtensionRuntime(options: GatewayRequestHandl
         assertPreparationCurrent();
         return setup.preparation;
       })();
+      void preparing.catch(() => {});
       return preparing;
+    };
+    const failures: unknown[] = [];
+    const settle = async (operation: () => unknown) => {
+      try {
+        await operation();
+      } catch (error) {
+        if (!failures.includes(error)) {
+          failures.push(error);
+        }
+      }
     };
     try {
       lease = await harness.acquireMcpAppRuntime({
@@ -206,16 +230,25 @@ export async function prepareMcpAppExtensionRuntime(options: GatewayRequestHandl
         appRequester: requesterId ? { kind: "gateway-profile", profileId: requesterId } : undefined,
         prepareSession,
       });
+    } catch (error) {
+      failures.push(error);
     } finally {
-      try {
-        preparationOwner.setup?.dispose();
-      } finally {
-        try {
-          preparationOwner.source?.release();
-        } finally {
-          preparationOwner.access?.release();
-        }
+      preparationClosed = true;
+      preparationLifetime.abort(new Error("MCP App session preparation is closed"));
+      await settle(() => preparing);
+      await settle(() => preparationOwner.setup?.dispose());
+      await settle(() => preparationOwner.source?.release());
+      await settle(() => preparationOwner.access?.release());
+    }
+    if (failures.length > 0) {
+      if (lease) {
+        const acquired = lease;
+        await settle(() => releaseSessionMcpRuntime(acquired));
+        await settle(() => acquired.runtime.joinCleanup?.());
       }
+      throw failures.length === 1
+        ? failures[0]
+        : new AggregateError(failures, "MCP App runtime preparation failed");
     }
   } else {
     lease = await acquireSessionMcpRuntime({
@@ -250,11 +283,11 @@ export async function prepareMcpAppExtensionRuntime(options: GatewayRequestHandl
     };
     current();
     const projected = buildBundleMcpToolsFromCatalog({ catalog, includeAppOnlyInventory: true });
-    const names = new Map(
+    const projectedTools = new Map(
       projected.flatMap((tool) => {
         const mcp = getPluginToolMeta(tool)?.mcp;
         return mcp?.operation === "tool"
-          ? [[JSON.stringify([mcp.serverName, mcp.toolName]), tool.name] as const]
+          ? [[JSON.stringify([mcp.serverName, mcp.toolName]), tool] as const]
           : [];
       }),
     );
@@ -272,13 +305,16 @@ export async function prepareMcpAppExtensionRuntime(options: GatewayRequestHandl
         (!rawServer &&
           !(runtime.assertOwnerCurrent && catalog.servers[tool.serverName]?.pluginId)) ||
         (rawServer &&
-          !isMcpToolAllowed(normalizeMcpToolFilter(rawServer.toolFilter), tool.toolName))
+          !createMcpToolFilter(
+            normalizeMcpToolFilter(rawServer.toolFilter),
+            mcpCatalogToolFilterScope(catalog, tool.serverName),
+          )(tool.toolName))
       ) {
         throw new Error("MCP App tool is denied by server policy");
       }
-      const name = names.get(JSON.stringify([tool.serverName, tool.toolName]));
+      const projectedTool = projectedTools.get(JSON.stringify([tool.serverName, tool.toolName]));
       if (
-        !name ||
+        !projectedTool ||
         live.entry.toolOverrides?.mcpServers?.[tool.serverName] === false ||
         live.entry.toolOverrides?.mcpToolsDeny?.[tool.serverName]?.includes(tool.toolName)
       ) {
@@ -289,7 +325,8 @@ export async function prepareMcpAppExtensionRuntime(options: GatewayRequestHandl
         client: options.client,
         current: live,
         readPreparedSessionEntry: (source) => projection.sharingTarget(source)?.entry,
-        toolName: name,
+        toolName: projectedTool.name,
+        toolMeta: getPluginToolMeta(projectedTool),
         assertNativeRuntimeCurrent: runtime.assertOwnerCurrent,
       });
       return (
@@ -398,6 +435,23 @@ export async function prepareMcpAppExtensionRuntime(options: GatewayRequestHandl
       options,
       runtime,
       catalog: { ...catalog, tools },
+      async canSignInToPlugin(serverName: string) {
+        if (harnessId !== "codex" || !Object.hasOwn(loaded.pluginIdsByServer ?? {}, serverName)) {
+          return false;
+        }
+        const server = loaded.mcpServers[serverName];
+        const [{ resolveOperatorMcpOAuthConfig }, { codexMcpServerAllowsAgent }] =
+          await Promise.all([
+            import("../plugins/mcp-auth-status.js"),
+            import("../agents/codex-mcp-config.js"),
+          ]);
+        current();
+        return Boolean(
+          server &&
+          codexMcpServerAllowsAgent(server, agentId) &&
+          resolveOperatorMcpOAuthConfig(serverName, server),
+        );
+      },
       agentId,
       sessionKey,
       sessionId,

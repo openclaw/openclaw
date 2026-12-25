@@ -4,16 +4,9 @@ import { formatByteSize, resolveIntegerOption } from "@openclaw/normalization-co
 import { LruCache } from "../infra/lru-cache.js";
 import type { ImageContent } from "../llm/types.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import {
-  buildImageResizeSideGrid,
-  getImageMetadata,
-  IMAGE_REDUCE_QUALITY_STEPS,
-  isImageProcessorUnavailableError,
-  MAX_IMAGE_INPUT_PIXELS,
-  readImageMetadataFromHeader,
-  resizeToJpeg,
-  type ImageMetadata,
-} from "../media/media-services.js";
+import { readImageMetadataFromHeader } from "../media/image-header-metadata.js";
+import * as imageOps from "../media/image-ops.js";
+import { MAX_IMAGE_DOWNSCALE_SOURCE_PIXELS } from "../media/image-processor-config.js";
 import { isTextContentBlock } from "./content-blocks.js";
 import {
   DEFAULT_IMAGE_MAX_BYTES,
@@ -25,25 +18,58 @@ import type { AgentToolResult } from "./runtime/index.js";
 type ToolContentBlock = AgentToolResult<unknown>["content"][number];
 type ImageContentBlock = Extract<ToolContentBlock, { type: "image" }>;
 
+export type ImageOmissionReason =
+  | "invalid image payload"
+  | "image size limit exceeded"
+  | "image processing failed";
+
 type ToolImageSanitizationOptions = ImageSanitizationLimits & {
   verifyDecodability?: boolean;
+  onOmission?: (reason: ImageOmissionReason) => void;
 };
 
-// Anthropic Messages API rejects oversized images; sanitize here so replayed
-// tool outputs do not break later turns or silent channel replies.
-// Hard cap on decoded input bytes before Buffer.from/resizer allocation. A
-// conservative limit well below demonstrated OOM thresholds, leaving headroom
-// for canonicalization, decode, and image-processing allocations while still
-// permitting legitimate tool-output images.
-const MAX_IMAGE_INPUT_BYTES = 10 * 1024 * 1024;
+export const MAX_IMAGE_INPUT_BYTES = 10 * 1024 * 1024;
 const log = createSubsystemLogger("agents/tool-images");
-// Replay re-sanitizes persisted images every attempt without rewriting them. A decoded
-// outcome depends only on the bytes and limits, so content-addressed entries never go
-// stale; byte-bounded LRU eviction is their only lifecycle. `null` means verified as-is.
 const verifiedImageOutcomes = new LruCache<string | null>(4096, {
   maxBytes: 16 * 1024 * 1024,
   sizeOf: (replacement) => 128 + (replacement?.length ?? 0),
 });
+
+type PreparedImage = {
+  data: string;
+  mimeType: string;
+  canonicalData?: string;
+  omission?: { reason: ImageOmissionReason; message: string };
+  digest?: string;
+};
+const preparedImages = new WeakMap<ImageContentBlock, PreparedImage>();
+
+function prepareImage(block: ImageContentBlock): PreparedImage {
+  const cached = preparedImages.get(block);
+  if (cached?.data === block.data && cached.mimeType === block.mimeType) {
+    return cached;
+  }
+  const prepared: PreparedImage = { data: block.data, mimeType: block.mimeType };
+  if (estimateBase64DecodedBytes(block.data) > MAX_IMAGE_INPUT_BYTES) {
+    prepared.omission = {
+      reason: "image size limit exceeded",
+      message: `omitted image payload: image exceeds input size limit (${formatBytesShort(MAX_IMAGE_INPUT_BYTES)})`,
+    };
+  } else {
+    const data = block.data.trim();
+    const canonicalData = data ? canonicalizeBase64(data) : undefined;
+    if (!canonicalData) {
+      prepared.omission = {
+        reason: "invalid image payload",
+        message: data ? "omitted image payload: invalid base64" : "omitted empty image payload",
+      };
+    } else if (canonicalData !== block.data) {
+      prepared.canonicalData = canonicalData;
+    }
+  }
+  preparedImages.set(block, prepared);
+  return prepared;
+}
 
 function isImageTypeBlock(block: unknown): block is Record<string, unknown> & { type: "image" } {
   return (
@@ -52,10 +78,9 @@ function isImageTypeBlock(block: unknown): block is Record<string, unknown> & { 
 }
 
 function isImageBlock(block: unknown): block is ImageContentBlock {
-  if (!isImageTypeBlock(block)) {
-    return false;
-  }
-  return typeof block.data === "string" && typeof block.mimeType === "string";
+  return (
+    isImageTypeBlock(block) && typeof block.data === "string" && typeof block.mimeType === "string"
+  );
 }
 
 function inferMimeTypeFromBase64(base64: string): string | undefined {
@@ -73,9 +98,10 @@ function inferMimeTypeFromBase64(base64: string): string | undefined {
 
 function imageWithinLimits(
   buffer: Buffer,
-  metadata: ImageMetadata | null,
+  metadata: imageOps.ImageMetadata | null,
   maxDimensionPx: number,
   maxBytes: number,
+  maxInputPixels: number,
 ): boolean {
   return (
     metadata !== null &&
@@ -84,7 +110,7 @@ function imageWithinLimits(
     buffer.byteLength <= maxBytes &&
     metadata.width <= maxDimensionPx &&
     metadata.height <= maxDimensionPx &&
-    metadata.width * metadata.height <= MAX_IMAGE_INPUT_PIXELS
+    metadata.width * metadata.height <= maxInputPixels
   );
 }
 
@@ -140,11 +166,10 @@ function inferImageFileName(params: {
 
 async function verifyImageDecodability(buffer: Buffer): Promise<boolean> {
   try {
-    // Rastermill probes only headers; discard a tiny encode to verify full decodability.
-    await resizeToJpeg({ buffer, maxSide: 1, quality: 1, withoutEnlargement: true });
+    await imageOps.resizeToJpeg({ buffer, maxSide: 1, quality: 1, withoutEnlargement: true });
     return true;
   } catch (err) {
-    if (!isImageProcessorUnavailableError(err)) {
+    if (!imageOps.isImageProcessorUnavailableError(err)) {
       throw err;
     }
     return false;
@@ -161,49 +186,35 @@ export async function sanitizeContentBlocksImages(
   });
   const maxBytes = resolveIntegerOption(opts.maxBytes, DEFAULT_IMAGE_MAX_BYTES, { min: 1 });
   const out: ToolContentBlock[] = [];
-  const omit = (reason: string) => out.push({ type: "text", text: `[${label}] ${reason}` });
+  const omit = (reason: ImageOmissionReason, message: string) => {
+    out.push({ type: "text", text: `[${label}] ${message}` });
+    opts.onOmission?.(reason);
+  };
   for (const block of blocks) {
     if (!isImageBlock(block)) {
       if (isImageTypeBlock(block)) {
-        omit("omitted image payload: missing data or mimeType");
+        omit("invalid image payload", "omitted image payload: missing data or mimeType");
         continue;
       }
       out.push(block);
       continue;
     }
 
-    // Estimate decoded bytes on the raw payload before trim/canonicalize/decode
-    // so pathological multi-GB base64 cannot force a transient large allocation.
-    // maxBytes is the post-decode resize target; MAX_IMAGE_INPUT_BYTES is a
-    // conservative pre-decode ceiling (10 MiB) far below the 25MP/100MB
-    // processing headroom, so legitimate tool images still decode and resize.
-    if (estimateBase64DecodedBytes(block.data) > MAX_IMAGE_INPUT_BYTES) {
-      omit(
-        `omitted image payload: image exceeds input size limit (${formatBytesShort(MAX_IMAGE_INPUT_BYTES)})`,
-      );
+    const prepared = prepareImage(block);
+    if (prepared.omission) {
+      omit(prepared.omission.reason, prepared.omission.message);
       continue;
     }
-
-    const data = block.data.trim();
-    if (!data) {
-      omit("omitted empty image payload");
-      continue;
-    }
-    const canonicalData = canonicalizeBase64(data);
-    if (!canonicalData) {
-      omit("omitted image payload: invalid base64");
-      continue;
-    }
-
+    const canonicalData = prepared.canonicalData ?? prepared.data;
+    let failureReason: ImageOmissionReason = "image processing failed";
     try {
       const inferredMimeType = inferMimeTypeFromBase64(canonicalData);
       const mimeType = inferredMimeType ?? block.mimeType;
       const fileName = inferImageFileName({ block, label });
       const verifyDecodability = opts.verifyDecodability;
       const resized = await (async (): Promise<{ base64: string; mimeType: string }> => {
-        // Only callers sanitizing persisted bytes verify them, and only those bytes repeat.
         const cacheKey = verifyDecodability
-          ? `${createHash("sha256").update(canonicalData).digest("base64url")}:${maxDimensionPx}:${maxBytes}`
+          ? `${(prepared.digest ??= createHash("sha256").update(canonicalData).digest("base64url"))}:${maxDimensionPx}:${maxBytes}`
           : undefined;
         const cached = cacheKey === undefined ? undefined : verifiedImageOutcomes.get(cacheKey);
         if (cached !== undefined) {
@@ -212,12 +223,13 @@ export async function sanitizeContentBlocksImages(
             : { base64: cached, mimeType: "image/jpeg" };
         }
         const buf = Buffer.from(canonicalData, "base64");
-        const meta = readImageMetadataFromHeader(buf) ?? (await getImageMetadata(buf));
+        const meta = readImageMetadataFromHeader(buf) ?? (await imageOps.getImageMetadata(buf));
         const overBytes = buf.byteLength > maxBytes;
         const overDimensions =
           meta !== null && (meta.width > maxDimensionPx || meta.height > maxDimensionPx);
-        if (imageWithinLimits(buf, meta, maxDimensionPx, maxBytes)) {
-          // An unavailable backend passes images through unverified; never record that.
+        if (
+          imageWithinLimits(buf, meta, maxDimensionPx, maxBytes, imageOps.MAX_IMAGE_INPUT_PIXELS)
+        ) {
           if (cacheKey !== undefined && (await verifyImageDecodability(buf))) {
             verifiedImageOutcomes.set(cacheKey, null);
           }
@@ -229,7 +241,7 @@ export async function sanitizeContentBlocksImages(
 
         const maxDim = meta ? Math.max(meta.width, meta.height) : maxDimensionPx;
         const sideStart = maxDim > 0 ? Math.min(maxDimensionPx, maxDim) : maxDimensionPx;
-        const sideGrid = buildImageResizeSideGrid(maxDimensionPx, sideStart);
+        const sideGrid = imageOps.buildImageResizeSideGrid(maxDimensionPx, sideStart);
 
         const sourcePixels = meta ? `${meta.width}x${meta.height}px` : "unknown";
         const sourceWithFile = fileName ? `${fileName} ${sourcePixels}` : sourcePixels;
@@ -243,12 +255,13 @@ export async function sanitizeContentBlocksImages(
         };
         let smallestSize: number | undefined;
         for (const side of sideGrid) {
-          for (const quality of IMAGE_REDUCE_QUALITY_STEPS) {
-            const candidateBuffer = await resizeToJpeg({
+          for (const quality of imageOps.IMAGE_REDUCE_QUALITY_STEPS) {
+            const candidateBuffer = await imageOps.resizeToJpeg({
               buffer: buf,
               maxSide: side,
               quality,
               withoutEnlargement: true,
+              maxInputPixels: MAX_IMAGE_DOWNSCALE_SOURCE_PIXELS,
             });
             if (smallestSize === undefined || candidateBuffer.byteLength < smallestSize) {
               smallestSize = candidateBuffer.byteLength;
@@ -299,17 +312,25 @@ export async function sanitizeContentBlocksImages(
             triggerOverDimensions: overDimensions,
           },
         );
+        failureReason = "image size limit exceeded";
         throw new Error(
           `Image could not be reduced below ${formatBytesShort(maxBytes)} (got ${formatBytesShort(bestSize)})`,
         );
       })();
-      out.push({
-        ...block,
-        data: resized.base64,
-        mimeType: resized.mimeType,
-      });
+      const sanitized =
+        resized.base64 === block.data && resized.mimeType === block.mimeType
+          ? block
+          : { ...block, data: resized.base64, mimeType: resized.mimeType };
+      if (resized.base64 === canonicalData) {
+        preparedImages.set(sanitized, {
+          data: resized.base64,
+          mimeType: resized.mimeType,
+          digest: prepared.digest,
+        });
+      }
+      out.push(sanitized);
     } catch (err) {
-      omit(`omitted image payload: ${String(err)}`);
+      omit(failureReason, `omitted image payload: ${String(err)}`);
     }
   }
 

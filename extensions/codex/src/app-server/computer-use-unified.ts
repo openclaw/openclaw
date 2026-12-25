@@ -1,4 +1,3 @@
-/** Materializes the desktop-owned unified MCP template for an isolated Computer Use home. */
 import { constants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -20,7 +19,6 @@ export type CodexUnifiedComputerUseRuntime = {
   mcp: Record<string, unknown>;
 };
 
-/** The selected desktop distribution owns both the plugin and its executable dependencies. */
 export async function resolveCodexUnifiedComputerUseRuntime(
   candidate: MacOSDesktopCodexAppPathCandidate,
   codexHome: string,
@@ -110,7 +108,6 @@ export async function resolveCodexUnifiedComputerUseRuntime(
           args: [launcher],
           enabled: true,
           env_vars: [],
-          // Do not import the desktop user's cache, browser sessions, or environment overrides.
           env: {
             CODEX_HOME: codexHome,
             CUA_REPL_NODE_REPL_PATH: nodeRepl,
@@ -132,7 +129,6 @@ export async function publishCodexUnifiedComputerUsePlugin(
   target: string,
   runtime: CodexUnifiedComputerUseRuntime,
 ): Promise<void> {
-  // The signed desktop template can be read-only; the managed home owns its generated copy.
   const templatePath = path.join(runtime.pluginRoot, ".mcp.json");
   await fs.cp(runtime.pluginRoot, target, {
     recursive: true,
@@ -155,7 +151,6 @@ export async function codexUnifiedComputerUsePluginMatches(
   );
 }
 
-/** Preserve custom identities and legacy desktops; the legacy default follows its replacement. */
 export async function resolveManagedCodexComputerUseConfig(
   config: ResolvedCodexComputerUseConfig,
   marketplacePath: string | undefined,
@@ -192,12 +187,10 @@ export async function resolveManagedCodexComputerUseConfig(
   return { ...config, pluginName: UNIFIED_COMPUTER_USE_PLUGIN, mcpServerName: UNIFIED_SERVER };
 }
 
-/** A native plugin disable veto must survive an automatic identity replacement. */
 export function isLegacyCodexComputerUsePluginDisabled(config: unknown): boolean {
   return readLegacyComputerUsePlugin(config)?.enabled === false;
 }
 
-/** Renaming a server must not discard an operator's legacy server or tool restrictions. */
 export function hasLegacyCodexComputerUseMcpPolicy(config: unknown): boolean {
   if (!isRecord(config)) {
     return false;
@@ -223,7 +216,6 @@ async function readObject(file: string): Promise<Record<string, unknown> | undef
   }
 }
 
-/** Publish the cache from the same prepared source that native plugin/install consumes. */
 export async function reconcileManagedCodexComputerUseCache(params: {
   codexHome: string;
   config: ResolvedCodexComputerUseConfig;
@@ -235,8 +227,6 @@ export async function reconcileManagedCodexComputerUseCache(params: {
   forceRefresh?: boolean;
   previousCacheBinding?: string;
 }): Promise<string | undefined> {
-  // Startup has no effective native policy snapshot. Readiness reconciles the
-  // replacement cache only after checking the disable and tool-policy vetoes.
   const config = params.config;
   params.assertCurrent();
   const bundledMarketplacePath = params.managedMarketplacePath ?? params.bundledMarketplacePath;
