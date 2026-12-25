@@ -403,29 +403,96 @@ export function createSessionTranscriptActiveContextReader(
         ? /* kysely-allow-raw: CASE fences native decoding of escapes JSONB rejects. */ sql<T>`CASE WHEN ${dependencyNative} THEN ${value} END`
         : value;
     };
-    const dependencyCandidates = Array.from(
-      iterateSqliteQuerySync(
-        projection.database.db,
-        db
-          .with(
+    const allEventsIndexed =
+      !projection.hasUnindexedPrefix &&
+      Boolean(
+        executeSqliteQueryTakeFirstSync(
+          projection.database.db,
+          db.selectNoFrom((eb) => [
+            eb(
+              eb
+                .selectFrom("transcript_events")
+                .select((inner) => inner.fn.countAll<number>().as("count"))
+                .where("session_id", "=", projection.resolved.sessionId),
+              "=",
+              eb
+                .selectFrom("transcript_event_identities")
+                .select((inner) => inner.fn.countAll<number>().as("count"))
+                .where("session_id", "=", projection.resolved.sessionId),
+            ).as("all_indexed"),
+          ]),
+        )?.all_indexed,
+      );
+    const dependencyRows = activeMetadata
+      .select((eb) => [
+        "active.context_eligible",
+        /* kysely-allow-raw: covered facts never read payload navigation; legacy rows retain the exact guarded projection. */
+        sql<string>`CASE WHEN facts.seq IS NOT NULL THEN facts.dependency_navigation_json ELSE ${eb
+          .selectFrom("transcript_events as event")
+          .select(
+            transcriptEventDependencyNavigationSql(
+              projection.database.db,
+              eb.ref("active.context_eligible"),
+            ).as("navigation_json"),
+          )
+          .whereRef("event.session_id", "=", "active.session_id")
+          .whereRef("event.seq", "=", "active.event_seq")} END`.as("navigation_json"),
+      ])
+      .where("active.session_id", "=", projection.resolved.sessionId);
+    const dependencyQuery = (
+      allEventsIndexed
+        ? db
+            .with(
+              (cte) => cte("candidate_seqs").materialized(),
+              (qb) =>
+                qb
+                  .selectFrom(
+                    qb
+                      .selectFrom("session_transcript_active_events as active")
+                      .select("active.event_seq as seq")
+                      .where("active.session_id", "=", projection.resolved.sessionId)
+                      .where("active.context_eligible", "=", 0)
+                      .$if(fence !== undefined, (query) =>
+                        query.where("active.event_seq", "<", fence!.beforeRawSeq),
+                      )
+                      .unionAll(
+                        qb
+                          .selectFrom("transcript_event_identities as identity")
+                          .select("identity.seq as seq")
+                          .where("identity.session_id", "=", projection.resolved.sessionId)
+                          .where("identity.event_type", "in", ["custom", "reset", "branch_summary"])
+                          .$if(fence !== undefined, (query) =>
+                            query.where("identity.seq", "<", fence!.beforeRawSeq),
+                          ),
+                      )
+                      .unionAll(
+                        qb
+                          .selectFrom("transcript_event_identities as identity")
+                          .select("identity.seq as seq")
+                          .where("identity.session_id", "=", projection.resolved.sessionId)
+                          .where("identity.event_type", "is", null)
+                          .$if(fence !== undefined, (query) =>
+                            query.where("identity.seq", "<", fence!.beforeRawSeq),
+                          ),
+                      )
+                      .as("raw_candidates"),
+                  )
+                  .select("raw_candidates.seq")
+                  .distinct(),
+            )
+            .with(
+              (cte) => cte("dependency").materialized(),
+              (qb) =>
+                dependencyRows.where(
+                  "active.event_seq",
+                  "in",
+                  qb.selectFrom("candidate_seqs").select("seq"),
+                ),
+            )
+        : db.with(
             (cte) => cte("dependency").materialized(),
             () =>
-              activeMetadata
-                .select((eb) => [
-                  "active.context_eligible",
-                  /* kysely-allow-raw: covered facts never read payload navigation; legacy rows retain the exact guarded projection. */
-                  sql<string>`CASE WHEN facts.seq IS NOT NULL THEN facts.dependency_navigation_json ELSE ${eb
-                    .selectFrom("transcript_events as event")
-                    .select(
-                      transcriptEventDependencyNavigationSql(
-                        projection.database.db,
-                        eb.ref("active.context_eligible"),
-                      ).as("navigation_json"),
-                    )
-                    .whereRef("event.session_id", "=", "active.session_id")
-                    .whereRef("event.seq", "=", "active.event_seq")} END`.as("navigation_json"),
-                ])
-                .where("active.session_id", "=", projection.resolved.sessionId)
+              dependencyRows
                 .where((eb) =>
                   eb.or([
                     eb("active.context_eligible", "=", 0),
@@ -444,37 +511,39 @@ export function createSessionTranscriptActiveContextReader(
                   query.where("active.event_seq", "<", fence!.beforeRawSeq),
                 ),
           )
-          .selectFrom("dependency")
-          .select(["event_seq", "navigation_json", "serialized_bytes"])
-          .where((eb) =>
-            eb.or([
-              ...(postgres ? [eb.not(dependencyNative)] : []),
-              eb.and([
-                eb("context_eligible", "=", 0),
-                eb(
-                  dependencyField<string | number>("$.message.excludeFromContext"),
-                  "=",
-                  jsonPathValue<string | number>(
-                    projection.database.db,
-                    sql.lit('{"value":true}'),
-                    sql.lit("$.value"),
-                  ),
-                ),
-                eb(dependencyField("$.type"), "=", "message"),
-                eb(dependencyField("$.message.role"), "=", "assistant"),
-                eb(dependencyField("$.message.provider"), "=", "openclaw"),
-                eb(dependencyField("$.message.model"), "=", "automation-result"),
-                eb(dependencyField("$.message.openclawModelPlacement"), "=", "pending"),
-              ]),
-              eb.and([
-                eb(dependencyField("$.type"), "=", "custom"),
-                eb(dependencyField("$.customType"), "=", BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE),
-              ]),
-              eb(dependencyField("$.type"), "in", ["reset", "branch_summary"]),
-            ]),
-          )
-          .orderBy("active_position", "asc"),
-      ),
+    )
+      .selectFrom("dependency")
+      .select(["event_seq", "navigation_json", "serialized_bytes"])
+      .where((eb) =>
+        eb.or([
+          ...(postgres ? [eb.not(dependencyNative)] : []),
+          eb.and([
+            eb("context_eligible", "=", 0),
+            eb(
+              dependencyField<string | number>("$.message.excludeFromContext"),
+              "=",
+              jsonPathValue<string | number>(
+                projection.database.db,
+                sql.lit('{"value":true}'),
+                sql.lit("$.value"),
+              ),
+            ),
+            eb(dependencyField("$.type"), "=", "message"),
+            eb(dependencyField("$.message.role"), "=", "assistant"),
+            eb(dependencyField("$.message.provider"), "=", "openclaw"),
+            eb(dependencyField("$.message.model"), "=", "automation-result"),
+            eb(dependencyField("$.message.openclawModelPlacement"), "=", "pending"),
+          ]),
+          eb.and([
+            eb(dependencyField("$.type"), "=", "custom"),
+            eb(dependencyField("$.customType"), "=", BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE),
+          ]),
+          eb(dependencyField("$.type"), "in", ["reset", "branch_summary"]),
+        ]),
+      )
+      .orderBy("active_position", "asc");
+    const dependencyCandidates = Array.from(
+      iterateSqliteQuerySync(projection.database.db, dependencyQuery),
       (row) => ({
         seq: row.event_seq,
         serialized_bytes: row.serialized_bytes,

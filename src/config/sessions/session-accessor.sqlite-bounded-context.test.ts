@@ -243,7 +243,7 @@ it("reports slow hydration scan shape without formatting fast reads or draining 
     (sql) =>
       sql.startsWith('select "active"."event_seq", "active"."active_position"')
         ? "metadata"
-        : sql.startsWith('with "dependency"')
+        : sql.includes('"dependency" as materialized')
           ? "dependency"
           : null,
   );
