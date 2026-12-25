@@ -12,7 +12,11 @@ import {
   stopChatRealtimeTalk,
   type ChatRealtimeState,
 } from "./chat-realtime.ts";
-import { useRealtimeTalkMicrophoneFixture } from "./talk/input.test-support.ts";
+import {
+  audioFixture,
+  stubMedia,
+  useRealtimeTalkMicrophoneFixture,
+} from "./talk/input.test-support.ts";
 import { RealtimeTalkSession } from "./talk/session.ts";
 import type { RealtimeTalkTransport, RealtimeTalkTransportContext } from "./talk/shared.ts";
 
@@ -184,13 +188,14 @@ describe("browser voice handoff history", () => {
   });
 
   it("starts audio with the system default when device discovery cannot load", async () => {
+    const getUserMedia = stubMedia(audioFixture().stream);
     // mock-isolation: A failed module download leaves no discovery exports to spy on.
     vi.doMock(import("./talk/device-discovery.ts"), () => {
       throw new TypeError("Failed to fetch dynamically imported module");
     });
     try {
       await f.state.toggleRealtimeTalk();
-      expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalledWith({
+      expect(getUserMedia).toHaveBeenCalledWith({
         audio: expect.not.objectContaining({ deviceId: expect.anything() }),
       });
       expectDefined(transports.contexts[0], "audio transport").callbacks.onStatus?.("listening");
