@@ -150,6 +150,100 @@ it("keeps connection guidance when the deadline fires before the browser page at
   expect(innerText).not.toHaveBeenCalled();
 });
 
+it("uses the abort-backed extraction deadline as the single locator timer", async () => {
+  vi.useFakeTimers();
+  const innerText = vi.fn(async (opts?: { timeout?: number; signal?: AbortSignal }) => {
+    await new Promise<void>((_resolve, reject) => {
+      opts?.signal?.addEventListener(
+        "abort",
+        () => reject(new DOMException(String(opts.signal?.reason ?? "aborted"), "AbortError")),
+        { once: true },
+      );
+    });
+    return "unreachable";
+  });
+  installTextPage({}, { innerText });
+  const pending = readText({ ...target, selector: "#absent" });
+  const assertion = expect(pending).rejects.toThrow(/timed out after 20000ms/);
+  try {
+    await vi.advanceTimersByTimeAsync(DEFAULT_BROWSER_SNAPSHOT_TIMEOUT_MS);
+    await assertion;
+  } finally {
+    await pending.catch(() => {});
+    vi.useRealTimers();
+  }
+  expect(innerText).toHaveBeenCalledWith(expect.objectContaining({ timeout: 0 }));
+});
+
+function stallingCdpPage(frameTree: (call: number) => Promise<unknown>) {
+  let calls = 0;
+  const session = {
+    send: vi.fn(async () => await frameTree(++calls)),
+    detach: vi.fn(async () => {}),
+  };
+  return {
+    context: () => ({ newCDPSession: async () => session }),
+    locator: () => ({ first: () => ({ innerText: async () => "Read text" }) }),
+  };
+}
+
+it("reports a stalled document check without selector advice", async () => {
+  vi.useFakeTimers();
+  const frameTree = heldAction<unknown>();
+  harness.setPwToolsCoreCurrentPage(stallingCdpPage(frameTree.run));
+  const pending = readText({
+    ...target,
+    selector: "#total",
+    assertCurrentUrlAllowed: async () => {},
+  });
+  const assertion = expect(pending).rejects.toMatchObject({
+    name: "BrowserActionError",
+    message: expect.stringContaining("while checking the current page document"),
+  });
+  try {
+    await frameTree.started;
+    await vi.advanceTimersByTimeAsync(DEFAULT_BROWSER_SNAPSHOT_TIMEOUT_MS);
+    await assertion;
+  } finally {
+    frameTree.resolve(null);
+    await pending.catch(() => {});
+    vi.useRealTimers();
+  }
+  await expect(pending).rejects.not.toThrow(/try a different selector/);
+});
+
+it("reports a stalled final document check after extraction without selector advice", async () => {
+  vi.useFakeTimers();
+  const finalRead = heldAction<unknown>();
+  const identity = {
+    frameTree: {
+      frame: { id: "F1", loaderId: "L1", url: "https://example.com" },
+    },
+  };
+  harness.setPwToolsCoreCurrentPage(
+    stallingCdpPage(async (call) => (call === 1 ? identity : await finalRead.run())),
+  );
+  const pending = readText({
+    ...target,
+    selector: "#total",
+    assertCurrentUrlAllowed: async () => {},
+  });
+  const assertion = expect(pending).rejects.toMatchObject({
+    name: "BrowserActionError",
+    message: expect.stringContaining("while checking the current page document"),
+  });
+  try {
+    await finalRead.started;
+    await vi.advanceTimersByTimeAsync(DEFAULT_BROWSER_SNAPSHOT_TIMEOUT_MS);
+    await assertion;
+  } finally {
+    finalRead.resolve(identity);
+    await pending.catch(() => {});
+    vi.useRealTimers();
+  }
+  await expect(pending).rejects.not.toThrow(/try a different selector/);
+});
+
 it("maps a deadline-aborted selector read to a structured operation failure", async () => {
   vi.useFakeTimers();
   installTextPage(

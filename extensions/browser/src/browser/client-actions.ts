@@ -243,8 +243,6 @@ export async function browserPageText(
       ...buildQuery({ targetId: opts.targetId, selector: opts.selector }),
       maxChars: opts.maxChars,
     },
-    // Let the 20s Playwright extraction report its own error before the client watchdog fires.
-    // Add startup + proxy slack (5s) on top of the extraction + local transport slack (5s).
     resolveBrowserOperationRequestTimeoutMs(DEFAULT_BROWSER_SNAPSHOT_TIMEOUT_MS) +
       BROWSER_ACTION_TRANSPORT_SLACK_MS,
   );

@@ -33,16 +33,15 @@ export async function getPageTextViaPlaywright(
     DEFAULT_AI_SNAPSHOT_MAX_CHARS,
   );
   const timeout = DEFAULT_BROWSER_SNAPSHOT_TIMEOUT_MS;
-  const deadline = performance.now() + timeout;
   const controller = new AbortController();
   const signal = opts.signal
     ? AbortSignal.any([opts.signal, controller.signal])
     : controller.signal;
-  let pageResolved = false;
+  let phase: "attach" | "document" | "extract" = "attach";
   const read = async () => {
     signal.throwIfAborted();
     const page = await getPageForTargetId(opts);
-    pageResolved = true;
+    phase = "document";
     return await withPageDocumentRead(
       page,
       { ...opts, signal },
@@ -52,33 +51,35 @@ export async function getPageTextViaPlaywright(
           frame: page.mainFrame(),
           signal,
           run: async (assertCurrent) => {
-            let effectiveSelector = opts.selector ?? "body";
-            let locator = page.locator(effectiveSelector).first();
-            if (!opts.selector) {
-              for (const selector of ["article", "main"]) {
-                const candidate = page.locator(selector).first();
-                const count = await candidate.count();
-                signal.throwIfAborted();
-                if (count) {
-                  effectiveSelector = selector;
-                  locator = candidate;
-                  break;
+            phase = "extract";
+            try {
+              let effectiveSelector = opts.selector ?? "body";
+              let locator = page.locator(effectiveSelector).first();
+              if (!opts.selector) {
+                for (const selector of ["article", "main"]) {
+                  const candidate = page.locator(selector).first();
+                  const count = await candidate.count();
+                  signal.throwIfAborted();
+                  if (count) {
+                    effectiveSelector = selector;
+                    locator = candidate;
+                    break;
+                  }
                 }
               }
-            }
-            try {
-              // oxlint-disable-next-line unicorn/prefer-dom-node-text-content -- This action reads rendered text, not hidden DOM text.
-              const text = await locator.innerText({
-                timeout: Math.max(1, deadline - performance.now()),
-                signal,
-              });
-              assertCurrent();
-              return text;
-            } catch (err) {
-              if (opts.signal?.aborted || err instanceof BrowserError) {
-                throw err;
+              try {
+                // oxlint-disable-next-line unicorn/prefer-dom-node-text-content -- This action reads rendered text, not hidden DOM text.
+                const text = await locator.innerText({ timeout: 0, signal });
+                assertCurrent();
+                return text;
+              } catch (err) {
+                if (opts.signal?.aborted || err instanceof BrowserError) {
+                  throw err;
+                }
+                throw toAIFriendlyError(err, effectiveSelector);
               }
-              throw toAIFriendlyError(err, effectiveSelector);
+            } finally {
+              phase = "document";
             }
           },
         }),
@@ -86,12 +87,18 @@ export async function getPageTextViaPlaywright(
   };
   const text = await withTimeout(awaitActionWithAbort(read(), signal), timeout, {
     createError: () => {
-      const error = pageResolved
-        ? new BrowserActionError(
-            `Page text extraction timed out after ${timeout}ms. ` +
-              `Run a new snapshot to see current page elements, or try a different selector.`,
-          )
-        : new Error(`Page text extraction timed out after ${timeout}ms`);
+      const error =
+        phase === "extract"
+          ? new BrowserActionError(
+              `Page text extraction timed out after ${timeout}ms. ` +
+                `Run a new snapshot to see current page elements, or try a different selector.`,
+            )
+          : phase === "document"
+            ? new BrowserActionError(
+                `Page text extraction timed out after ${timeout}ms while checking the current page document. ` +
+                  `The tab did not answer; retry the read or take a new snapshot.`,
+              )
+            : new Error(`Page text extraction timed out after ${timeout}ms`);
       controller.abort(error);
       return error;
     },
