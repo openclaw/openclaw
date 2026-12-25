@@ -30,8 +30,8 @@ export type UpdateRunPatch = Partial<
 export type UpdateRunPhasePatch = UpdateRunPatch & { step?: UpdateRunStep };
 
 /**
- * `settlePluginConvergence` is never stored: a completed plugins step carrying it settles an owed
- * plugin-convergence step. Steps with reload targets carry it only after the serving Gateway
+ * `settlePluginConvergence` is never stored: a plugins step carrying it settles an owed
+ * plugin-convergence step, even when a plugin then failed to load. Steps with reload targets carry it only after the serving Gateway
  * confirmed loading every target (gateway-trial.ts).
  */
 export type UpdateRunStepInput = UpdateRunStep & {

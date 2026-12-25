@@ -81,7 +81,7 @@ export function applyUpdateRunStep(
   { reason, settlePluginConvergence, ...step }: UpdateRunStepInput,
 ): void {
   const settle = () => {
-    if (settlePluginConvergence && step.step === "plugins" && step.status === "completed") {
+    if (settlePluginConvergence && step.step === "plugins") {
       upsertStep(record, { ...updateOwedStepRow("plugin-convergence"), detail: "" });
     }
   };
@@ -104,7 +104,12 @@ export function applyUpdateRunStep(
     ].some((name) => step.step === name || step.step.startsWith(`${name}:`))
   ) {
     upsertStep(record, step);
-    if (step.step === "plugins" && step.status === "failed" && updateRunOwesSteps(record)) {
+    if (
+      step.step === "plugins" &&
+      step.status === "failed" &&
+      !settlePluginConvergence &&
+      updateRunOwesSteps(record)
+    ) {
       const cause = [step.detail?.trim().split("\n").at(-1), step.failureFacts?.[0]?.message];
       upsertStep(
         record,

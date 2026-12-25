@@ -153,7 +153,8 @@ export function schedulePluginMaintenance(observer: { pluginMaintenanceRunning?:
       if (
         lastRun?.after &&
         ([undefined, "pending", "in_progress"].includes(pluginStep?.status) ||
-          (pluginStep?.status === "failed" && step.settlePluginConvergence)) &&
+          (pluginStep?.status === "failed" &&
+            (step.settlePluginConvergence || step.status === "failed"))) &&
         (!lastRun.after.buildId || lastRun.after.buildId === resolveRuntimeServiceBuildId())
       ) {
         await recordUpdateRunStepAsync(lastRun.runId, { failureFacts: [], detail: "", ...step });
@@ -210,6 +211,16 @@ async function settleRunFromTrial(trial: Trial | null, prefix = resolvePrefix())
       await writeTrial(trial, prefix);
     }
     await retireDeadUpdateLock(await readUpdateLock(prefix), prefix);
+    const notLoaded = listFailedPluginIds();
+    if (trial.outcome.status === "succeeded" && notLoaded.length > 0) {
+      await recordUpdateRunStepAsync(trial.runId, {
+        step: "plugins",
+        status: "failed",
+        endedAtMs: Date.now(),
+        failureFacts: [createPluginMaintenanceRetry("load", notLoaded).fact],
+        detail: `Plugins not loaded: ${notLoaded.join(", ")}.`,
+      });
+    }
     const finished = await settleTrialHistory(trial, {
       runningVersion: VERSION,
       ...(buildId ? { runningBuildId: buildId } : {}),

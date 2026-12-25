@@ -82,7 +82,12 @@ export function createPluginMaintenanceRetry(
   const named = ids.length > 0 && safeIds.length === ids.length;
   let message = "";
   if (action === "load") {
-    message = `Run \`${formatCliCommand("openclaw plugins doctor")}\` to see why. After fixing it, restart the Gateway.`;
+    const doctor = `Run \`${formatCliCommand("openclaw plugins doctor")}\` to see why`;
+    const next = "After fixing it, restart the Gateway.";
+    message = named ? `${doctor} ${ids.join(", ")} didn't load. ${next}` : "";
+    if (!message || message.length > 200) {
+      message = `${doctor}. ${next}`;
+    }
   } else if (action === "reload") {
     const command = formatCliCommand(`openclaw plugins reload ${ids.join(" ")}`);
     message = named ? `Run \`${command}\` to retry activation.` : "";

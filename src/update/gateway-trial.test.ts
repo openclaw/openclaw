@@ -49,7 +49,7 @@ import type * as UpdateInstallStatus from "../infra/update-install-status.js";
 import { recordUpdateRunOwedStep } from "../infra/update-run-ledger.js";
 import { UPDATE_RUN_TEXT_LIMIT } from "../infra/update-run-limits.js";
 import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
-import { selectUpdateOwedSteps } from "../infra/update-run-owed-step.js";
+import { owesAutomaticPluginRetry, selectUpdateOwedSteps } from "../infra/update-run-owed-step.js";
 import {
   getUpdateRunAsync,
   getUpdateRunStatusAsync,
@@ -657,10 +657,11 @@ it.each([
     );
     expect(summary).toContain(`⚠️ OpenClaw updated to ${VERSION}.`);
     expect(summary).toContain(
-      "Run `openclaw plugins doctor` to see why. After fixing it, restart the Gateway.",
+      "Run `openclaw plugins doctor` to see why my-plugin didn't load. After fixing it, restart the Gateway.",
     );
     expect(summary).not.toContain("openclaw plugins reload");
-    expect(selectUpdateOwedSteps([updated!])).toHaveLength(1);
+    expect(selectUpdateOwedSteps([updated!])).toEqual([]);
+    expect(owesAutomaticPluginRetry([updated!], VERSION)).toBe(false);
 
     vi.mocked(runCommandWithTimeout).mockResolvedValueOnce({
       stdout: JSON.stringify(
@@ -678,7 +679,15 @@ it.each([
     });
     await bootReady();
     await Promise.all(backgroundWork);
-    expect((await getUpdateRunAsync(run.runId))!.steps).toEqual(updated!.steps);
+    const unfinished = await getUpdateRunAsync(run.runId);
+    expect(JSON.stringify(unfinished!.steps)).toContain("reloading-plugin");
+    expect(owesAutomaticPluginRetry([unfinished!], VERSION)).toBe(true);
+
+    await bootReady();
+    await Promise.all(backgroundWork);
+    const finishedUpdates = await getUpdateRunAsync(run.runId);
+    expect(renderUpdateRunSummary(finishedUpdates!)).toContain("my-plugin didn't load");
+    expect(owesAutomaticPluginRetry([finishedUpdates!], VERSION)).toBe(false);
 
     vi.mocked(runCommandWithTimeout).mockResolvedValueOnce({
       stdout: JSON.stringify(
@@ -698,7 +707,12 @@ it.each([
     });
     await bootReady();
     await Promise.all(backgroundWork);
-    expect((await getUpdateRunAsync(run.runId))!.steps).toEqual(updated!.steps);
+    const blocked = await getUpdateRunAsync(run.runId);
+    expect(JSON.stringify(blocked!.steps)).toContain("blocked-plugin");
+    expect(owesAutomaticPluginRetry([blocked!], VERSION)).toBe(true);
+
+    await bootReady();
+    await Promise.all(backgroundWork);
 
     registry.plugins[0]!.status = "loaded";
     vi.mocked(runCommandWithTimeout).mockResolvedValueOnce({
@@ -719,7 +733,7 @@ it.each([
     await bootReady();
     await Promise.all(backgroundWork);
     expect(renderUpdateRunSummary((await getUpdateRunAsync(run.runId))!)).toContain(
-      "Run `openclaw plugins doctor` to see why.",
+      "Run `openclaw plugins doctor` to see why my-plugin didn't load.",
     );
 
     const current = await writes.createUpdateRunAsync({ trigger: "cli" });
@@ -747,6 +761,67 @@ it.each([
     expect(summary).not.toContain("my-plugin");
   }
 });
+
+it.each([true, false])(
+  "names an unloaded plugin as the update finishes and retries only unfinished updates (settled=%s)",
+  async (settled) => {
+    await useState("openclaw-trial-plugin-unloaded-");
+    openOpenClawStateDatabase({ env: process.env });
+    const run = await writes.createUpdateRunAsync({ trigger: "cli" });
+    const registry = createEmptyPluginRegistry();
+    registry.plugins.push(
+      createPluginRecord({ id: "my-plugin", status: "error", activated: true, enabled: true }),
+    );
+    setActivePluginRegistry(registry, "unloaded", "default");
+    onTestFinished(resetPluginRuntimeStateForTest);
+    const command = Promise.withResolvers<SpawnResult>();
+    vi.mocked(runCommandWithTimeout).mockImplementationOnce(() => command.promise);
+    await writeTrial({
+      v: 2,
+      runId: run.runId,
+      phase: "committed",
+      target: "releases/new/openclaw",
+      previous: "releases/old/openclaw",
+      version: VERSION,
+      attempts: 1,
+      createdAt: Date.now(),
+      outcome: { status: "succeeded", at: Date.now() },
+    });
+
+    await bootReady();
+    const finished = await getUpdateRunAsync(run.runId);
+    command.resolve({
+      stdout: JSON.stringify(
+        createPostCorePluginUpdateResult(
+          settled
+            ? { status: "ok" }
+            : {
+                status: "warning",
+                npm: {
+                  changed: false,
+                  outcomes: [
+                    { pluginId: "late-plugin", status: "error", message: "Registry unavailable." },
+                  ],
+                },
+              },
+        ),
+      ),
+      stderr: "",
+      code: 0,
+      signal: null,
+      killed: false,
+      termination: "exit",
+    });
+    await Promise.all(backgroundWork);
+
+    expect(finished).toMatchObject({ status: "succeeded" });
+    expect(renderUpdateRunSummary(finished!)).toContain("my-plugin didn't load");
+    expect(owesAutomaticPluginRetry([finished!], VERSION)).toBe(false);
+    const maintained = await getUpdateRunAsync(run.runId);
+    expect(renderUpdateRunSummary(maintained!)).toContain(settled ? "my-plugin" : "late-plugin");
+    expect(owesAutomaticPluginRetry([maintained!], VERSION)).toBe(!settled);
+  },
+);
 
 it("lets a launcher child exit naturally while its IPC peer remains connected", async ({
   signal,
