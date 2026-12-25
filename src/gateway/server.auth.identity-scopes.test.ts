@@ -31,7 +31,11 @@ import {
 } from "../infra/device-identity.js";
 import { approveDevicePairing } from "../infra/device-pairing-approval.js";
 import { deviceAuthTokenForWire } from "../infra/device-pairing-token-utils.js";
-import { ensureDeviceToken, rotateDeviceToken } from "../infra/device-pairing-tokens.js";
+import {
+  ensureDeviceToken,
+  revokeDeviceToken,
+  rotateDeviceToken,
+} from "../infra/device-pairing-tokens.js";
 import {
   getPairedDevice,
   listDevicePairing,
@@ -61,6 +65,7 @@ import { restoreGatewayOperatorSource } from "./operator-run-recovery.js";
 import type { OperatorScope } from "./operator-scopes.js";
 import type { GatewayRequestHandler } from "./server-methods/types.js";
 import type { GatewayServer } from "./server-public.js";
+import { SharedGatewaySessionGenerationState } from "./server-shared-auth-generation.js";
 import {
   connectReq,
   BROWSER_ORIGIN,
@@ -1079,6 +1084,61 @@ test.each(["ambient", "stored", "legacy-token"] as const)(
     });
   },
 );
+
+test("keeps a personal sign-in when the same browser signs in with the shared token", async () => {
+  await configureTailscale();
+  const login = "two-tabs@example.test";
+  testTailscaleWhois.value = { login, name: "Two Tabs" };
+  const identityPath = deviceIdentityPath("shared-beside-personal");
+  const { deviceId } = loadOrCreateDeviceIdentity({ path: identityPath });
+  const options = { deviceIdentityPath: identityPath, scopes: UPGRADE_SCOPES };
+  await withIdentityServer(async ({ tailscale }) => {
+    const person = await tailscale(login, options);
+    const personalToken = responseAuth(person.connected)?.deviceToken;
+    expect(personalToken).toMatch(/^person\./);
+
+    const shared = await tailscale(login, { ...options, prePairDevice: false, token: "secret" });
+    await expectProfile(shared.ws, GATEWAY_OWNER_PROFILE_ID);
+    expect(responseAuth(shared.connected)).not.toHaveProperty("deviceToken");
+    const replay = await tailscale(login, {
+      ...options,
+      prePairDevice: false,
+      deviceToken: personalToken,
+    });
+    expect(responseAuth(replay.connected)?.deviceToken).toBe(personalToken);
+    expect((await rpcReq(person.ws, "status")).ok).toBe(true);
+
+    const added = await rpcReq<{ id: string }>(shared.ws, "cron.add", {
+      name: "Garden check",
+      schedule: { kind: "every", everyMs: 3_600_000 },
+      sessionTarget: "isolated",
+      wakeMode: "now",
+      payload: { kind: "agentTurn", message: "Check the garden." },
+      delivery: { mode: "none" },
+    });
+    expect(added, JSON.stringify(added.error)).toMatchObject({ ok: true });
+    const { jobs } = await loadCronJobsStore(await resolveCronJobsStorePathAsync());
+    const snapshot = expectDefined(
+      jobs.find((job) => job.id === added.payload?.id)?.operatorSource?.source.snapshot,
+      "saved shared-token sign-in",
+    );
+    const restore = () =>
+      restoreGatewayOperatorSource({
+        snapshot,
+        context: {
+          getRuntimeConfig,
+          sharedGatewaySessionGenerationState: new SharedGatewaySessionGenerationState({
+            current: snapshot.sharedGeneration,
+            required: null,
+          }),
+        },
+        assertCurrent() {},
+      });
+    (await restore()).release();
+    expect(await revokeDeviceToken({ deviceId, role: "operator" })).toMatchObject({ ok: true });
+    await expect(restore()).rejects.toThrow("The sign-in it was started with is no longer valid");
+  });
+});
 
 test("saves an automation from a browser paired with a one-time link over Tailscale", async () => {
   await configureTailscale();

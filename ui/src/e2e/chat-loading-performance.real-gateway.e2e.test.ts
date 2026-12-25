@@ -618,8 +618,8 @@ suite.define(() => {
         const gatewayScope = gatewayCredentialScope(currentOwner.gatewayUrl);
         const originScope = gatewayOriginScope(currentOwner.gatewayUrl);
         const bootRecord: unknown = JSON.parse(
-          warmState.storage.local.find(
-            ([key]) => key === `openclaw.control.bootRecord.v1:${gatewayScope}`,
+          warmState.storage.local.find(([key]) =>
+            key.startsWith(`openclaw.control.bootRecord.v1:${gatewayScope}`),
           )?.[1] ?? "null",
         );
         const savedSettings: unknown = JSON.parse(

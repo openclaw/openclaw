@@ -1241,7 +1241,7 @@ try {
               if (!values["cold-only"]) {
                 await page.waitForFunction(
                   (storageKey) => localStorage.getItem(storageKey) !== null,
-                  `openclaw.control.bootRecord.v1:${gatewayCredentialScope(url.replace("http", "ws"))}`,
+                  `openclaw.control.bootRecord.v1:${gatewayCredentialScope(url.replace("http", "ws"))}#token`,
                   { timeout: 60000 },
                 );
                 await measure("warm-boot", () => page.reload(), bootRoute);

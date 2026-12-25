@@ -299,7 +299,7 @@ describe("warm admission ownership", () => {
       const saved = bootRecord(scope);
       persistBootRecord(saved);
       window.dispatchEvent(new Event("pagehide"));
-      const key = "openclaw.control.bootRecord.v1:" + scope;
+      const key = `openclaw.control.bootRecord.v1:${scope}#token`;
       const bytes = localStorage.getItem(key);
       try {
         gateway.connect(overrides);
@@ -335,7 +335,7 @@ describe("warm admission ownership", () => {
     (transition) => {
       const settings = { ...loadSettings(), token: "test-token" };
       const scope = gatewayCredentialScope(settings.gatewayUrl);
-      const key = "openclaw.control.bootRecord.v1:" + scope;
+      const key = `openclaw.control.bootRecord.v1:${scope}#token`;
       const legacy = bootRecord(scope, { recoveryScope: undefined });
       for (const published of ["legacy", "live", "peer"] as const) {
         localStorage.setItem(key, JSON.stringify(legacy));

@@ -747,7 +747,6 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
       );
       const tokenlessIdentityCurrent =
         !principal &&
-        (source?.authMethod === "trusted-proxy" || source?.authMethod === "tailscale") &&
         paired &&
         paired.deviceId === device.deviceId &&
         device.key === publicKey &&

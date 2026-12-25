@@ -24,7 +24,7 @@ import { createGatewayStoreTestStore } from "./gateway-store.test-support.ts";
 
 const credential = () => "test-token";
 const recordScope = "https://gateway.example";
-const recordKey = `openclaw.control.bootRecord.v1:${recordScope}`;
+const recordKey = `openclaw.control.bootRecord.v1:${recordScope}#token`;
 const record = (overrides: Partial<BootRecord> = {}) =>
   makeBootRecord(recordScope, {
     groups: [{ name: "Work", position: 0 }],
@@ -340,6 +340,38 @@ describe("Control UI boot record", () => {
         const stored = localStorage.getItem(key);
         expect(stored && JSON.parse(stored)).toEqual(retires ? null : saved);
       }
+    },
+  );
+
+  it.each(["token", "tailscale"])(
+    "keeps a %s tab connected beside the other sign-in until the browser is forgotten",
+    async (method) => {
+      const { gateway, current, scope, key: ordinaryKey, rejected } = createConnection();
+      const tokenKey = `${ordinaryKey}#token`;
+      const [ownKey, peerKey] =
+        method === "token" ? [tokenKey, ordinaryKey] : [ordinaryKey, tokenKey];
+      const own = accountRecord(scope);
+      const peer = accountRecord(scope, "account-b");
+      gateway.connect();
+      current().testOptions.onHello?.({
+        type: "hello-ok",
+        protocol: 1,
+        auth: { role: "operator", scopes: [], method, recoveryScope: "account-a" },
+      });
+      disposers.push(subscribeWarmBootConnection(gateway, null, rejected));
+      await write({ ...own, authMethod: method });
+      localStorage.setItem(peerKey, JSON.stringify(peer));
+
+      storageChange(peerKey, null, peer);
+      storageChange(peerKey, peer, null);
+      expect(gateway.snapshot.phase).toBe("connected");
+      expect(rejected).not.toHaveBeenCalled();
+
+      clearBootRecords(scope);
+      expect(localStorage.getItem(peerKey)).toBeNull();
+      expect(localStorage.getItem(ownKey)).toBeNull();
+      storageChange(ownKey, own, null);
+      expect(gateway.snapshot.phase).toBe("stopped");
     },
   );
 

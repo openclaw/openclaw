@@ -822,7 +822,7 @@ async function runWorker() {
       const tokenStorageKey = `${CONTROL_UI_TOKEN_SESSION_KEY_PREFIX}${gatewayOriginScope(gatewayUrl.href)}`;
       const bootRecordStorageKey =
         values.auth === "token"
-          ? `openclaw.control.bootRecord.v1:${gatewayCredentialScope(gatewayUrl.href)}`
+          ? `openclaw.control.bootRecord.v1:${gatewayCredentialScope(gatewayUrl.href)}#token`
           : undefined;
       const seed = createHash("sha256").update("openclaw-wire-benchmark-synthetic-device").digest();
       const privateKey = createPrivateKey({
