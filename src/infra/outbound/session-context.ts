@@ -11,13 +11,15 @@ export type OutboundSessionContext = {
   conversationType?: SilentReplyConversationType;
   conversationKind?: "direct" | "group" | "channel";
   agentId?: string;
-  historyOwnerOnly?: true;
   requesterAccountId?: string;
   requesterSenderId?: string;
   requesterSenderName?: string;
   requesterSenderUsername?: string;
   requesterSenderE164?: string;
 };
+
+/** Core-only: names the history owner of a send that no session produced. Not in the plugin SDK. */
+export type HistoryOwnerSessionContext = OutboundSessionContext & { historyOwnerOnly: true };
 
 export function buildOutboundSessionContext(params: {
   cfg: OpenClawConfig;

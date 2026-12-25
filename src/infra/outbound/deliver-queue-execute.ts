@@ -107,7 +107,7 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
   if (
     hasMessageSentHooks &&
     params.session?.agentId &&
-    !params.session.historyOwnerOnly &&
+    !("historyOwnerOnly" in params.session) &&
     !sessionKeyForInternalHooks
   ) {
     log.warn(

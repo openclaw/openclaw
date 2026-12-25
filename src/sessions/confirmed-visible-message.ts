@@ -94,7 +94,7 @@ export async function commitConfirmedVisibleMessage(
   if (producerKey === destinationKey) {
     return { ok: true };
   }
-  if (!belongsToAgent(params, destination, agentId)) {
+  if (!(await belongsToAgent(params, destination, agentId))) {
     return skipped("Conversation context skipped: the destination belongs to a different agent.");
   }
   if (!hasRecordablePayload(params.payload)) {
@@ -290,22 +290,43 @@ function deliveryAddressKey(
   });
 }
 
-function belongsToAgent(
+async function belongsToAgent(
   params: ConfirmedVisibleMessageParams,
   destination: ConfirmedDestination,
   agentId: string,
-): boolean {
-  return (
-    normalizeAgentId(
-      resolveAgentRoute({
-        cfg: params.config,
+): Promise<boolean> {
+  const { peer } = destination;
+  const bound = resolveAgentRoute({
+    cfg: params.config,
+    channel: params.channel,
+    defaultAgentId: agentId,
+    accountId: params.accountId,
+    peer,
+  });
+  if (normalizeAgentId(bound.agentId) === normalizeAgentId(agentId)) {
+    return true;
+  }
+  if (!peer) {
+    return false;
+  }
+  // Bindings do not show every assignment. A channel can give one thread its own agent.
+  const { resolveConversationRouteEligibilitiesForAgent } =
+    await import("../gateway/conversation-route-ownership.js");
+  const [eligibility] = await resolveConversationRouteEligibilitiesForAgent({
+    config: params.config,
+    agentId,
+    conversations: [
+      {
         channel: params.channel,
-        defaultAgentId: agentId,
-        accountId: params.accountId,
-        peer: destination.peer,
-      }).agentId,
-    ) === normalizeAgentId(agentId)
-  );
+        accountId: normalizeAccountId(params.accountId),
+        kind: peer.kind,
+        peerId: peer.id,
+        target: params.to,
+        ...(params.threadId == null ? {} : { threadId: String(params.threadId) }),
+      },
+    ],
+  });
+  return eligibility === "eligible";
 }
 
 function hasRecordablePayload(payload: ReplyPayload): boolean {

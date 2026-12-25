@@ -7,7 +7,11 @@ import { loadTranscriptEvents, replaceSessionEntry } from "../config/sessions/se
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { installDeliveryQueueTmpDirHooks } from "../infra/outbound/delivery-queue.test-helpers.js";
 import { createEmptyPluginRegistry } from "../plugins/registry.js";
-import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
+import {
+  getActivePluginRegistry,
+  resetPluginRuntimeStateForTest,
+  setActivePluginRegistry,
+} from "../plugins/runtime.js";
 import { createOutboundTestPlugin, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { sendTranscriptEcho } from "./echo-transcript.js";
 
@@ -87,25 +91,42 @@ describe("Telegram transcript echo durable ownership", () => {
     expect(sendText).toHaveBeenCalledOnce();
   });
 
-  it("records the echo once, under the agent that received the voice note", async () => {
+  it.each([
+    { name: "a peer binding", threadId: undefined },
+    { name: "the channel's own thread assignment", threadId: 77 },
+  ])("records the echo once under the receiving agent chosen by $name", async ({ threadId }) => {
     const storePath = path.join(fixtures.tmpDir(), "agents", "{agentId}", "sessions.json");
-    const sessionKey = "agent:beta:telegram:account-fixture:direct:123";
+    const thread = threadId === undefined ? "" : `:thread:123:${threadId}`;
+    const sessionKey = `agent:beta:telegram:account-fixture:direct:123${thread}`;
     const cfg: OpenClawConfig = {
       session: { store: storePath, dmScope: "per-account-channel-peer" },
       agents: { ownership: "explicit", entries: { alpha: {}, beta: {} } },
       bindings: [
         { agentId: "alpha", match: { channel: "telegram", accountId: "account-fixture" } },
-        {
-          agentId: "beta",
-          match: {
-            channel: "telegram",
-            accountId: "account-fixture",
-            peer: { kind: "direct", id: "123" },
-          },
-        },
+        ...(threadId === undefined
+          ? [
+              {
+                agentId: "beta",
+                match: {
+                  channel: "telegram",
+                  accountId: "account-fixture",
+                  peer: { kind: "direct", id: "123" },
+                },
+              },
+            ]
+          : []),
       ],
     };
-    const ctx = { OriginatingTo: "telegram:123", MessageThreadId: undefined };
+    const plugin = getActivePluginRegistry()!.channels[0]!.plugin;
+    plugin.messaging = {
+      ...plugin.messaging,
+      prepareConversationRouteOwnersAsync: async (inputs) =>
+        inputs.map(() => ({ conversation }) => ({
+          kind: "agent" as const,
+          agentId: conversation.threadId === "77" ? "beta" : "alpha",
+        })),
+    };
+    const ctx = { OriginatingTo: "telegram:123", MessageThreadId: threadId };
     const agentStore = resolveSessionStorePathCore(storePath, { agentId: "beta" });
     await replaceSessionEntry(
       { agentId: "beta", sessionKey, storePath: agentStore },
@@ -115,11 +136,17 @@ describe("Telegram transcript echo durable ownership", () => {
         chatType: "direct",
         delivery: {
           kind: "external",
-          context: { channel: "telegram", to: "telegram:123", accountId: "account-fixture" },
+          context: {
+            channel: "telegram",
+            to: "telegram:123",
+            accountId: "account-fixture",
+            threadId,
+          },
           route: {
             channel: "telegram",
             accountId: "account-fixture",
             target: { to: "telegram:123" },
+            ...(threadId === undefined ? {} : { thread: { id: threadId } }),
           },
           origin: { provider: "telegram", to: "telegram:123", accountId: "account-fixture" },
         },

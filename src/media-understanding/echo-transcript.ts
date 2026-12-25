@@ -3,6 +3,7 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import type { MsgContext } from "../auto-reply/templating.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { logVerbose, shouldLogVerbose } from "../globals.js";
+import type { HistoryOwnerSessionContext } from "../infra/outbound/session-context.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { isAcpSessionKey } from "../sessions/session-key-utils.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
@@ -77,6 +78,9 @@ export async function sendTranscriptEcho(params: {
   const agentId = isAcpSessionKey(ctx.SessionKey)
     ? undefined
     : parseAgentSessionKey(ctx.SessionKey)?.agentId;
+  const session: HistoryOwnerSessionContext | undefined = agentId
+    ? { agentId, historyOwnerOnly: true }
+    : undefined;
 
   try {
     const { sendDurableMessageBatchCore } = await loadMessageRuntime();
@@ -87,7 +91,7 @@ export async function sendTranscriptEcho(params: {
       accountId: ctx.AccountId ?? undefined,
       threadId: ctx.MessageThreadId ?? undefined,
       payloads: [{ text }],
-      ...(agentId ? { session: { agentId, historyOwnerOnly: true as const } } : {}),
+      ...(session ? { session } : {}),
       bestEffort: !deliveryIntentId,
       durability: deliveryIntentId ? "required" : "best_effort",
       ...(deliveryIntentId
