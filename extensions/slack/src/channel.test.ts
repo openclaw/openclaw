@@ -363,6 +363,27 @@ describe("slackPlugin status", () => {
     },
   );
 
+  it.each(["D0123456789", "channel:D0123456789"])(
+    "keeps the DM receipt destination for an announcement to %s",
+    async (target) => {
+      mocks.conversationInfo.mockResolvedValueOnce({
+        channel: { id: "D0123456789", is_im: true, user: "U0123456789" },
+      });
+      const cfg = slackConfig({ botToken: "xoxb-test" });
+      const resolved = await route({ cfg, target });
+      expect(resolved).toMatchObject({
+        to: "D0123456789",
+        peer: { kind: "direct", id: "U0123456789" },
+        chatType: "direct",
+      });
+      mocks.sendMessage.mockResolvedValueOnce({ messageId: "msg-1", channelId: "D0123456789" });
+      const result = await outbound.sendText!({ cfg, to: resolved!.to, text: "Reminder" });
+      expect(callArg(mocks.sendMessage)).toBe("D0123456789");
+      expect(result.target).toEqual({ kind: "channel", id: resolved!.to });
+      expect(mocks.conversationOpen).not.toHaveBeenCalled();
+    },
+  );
+
   it.each([
     {
       target: "d0aewsdhaqh",
@@ -372,7 +393,7 @@ describe("slackPlugin status", () => {
         baseSessionKey: "agent:main:slack:direct:u09g2dj0275",
         chatType: "direct",
         from: "slack:U09G2DJ0275",
-        to: "user:U09G2DJ0275",
+        to: "D0AEWSDHAQH",
         threadId: "1778110574.653649",
         recipientSessionExact: true,
         peer: { kind: "direct", id: "U09G2DJ0275" },
