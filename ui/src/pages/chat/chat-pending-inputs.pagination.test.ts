@@ -29,6 +29,7 @@ import {
   getChatPendingInputs,
   loadChatPendingInputs,
   loadOwnCancelledInputs,
+  mutateChatPendingInput,
   readChatInputRunIds,
 } from "./chat-pending-inputs.ts";
 import { retireDeliveredQueuedUserTurn } from "./chat-send-support.ts";
@@ -700,6 +701,103 @@ describe("server-owned pending input pagination", () => {
     expect(host.chatMessage).toBe("Draft");
     expect(host.request.mock.calls.every(([method]) => method === "chat.history")).toBe(true);
   });
+
+  it("revalidates an unflagged queued Latest row after a cancellation", async () => {
+    const history = createDeferred<unknown>();
+    const first = { ...queuedInput("first", 22), queued: undefined };
+    const cancelled = { ...first, state: "cancelled" as const };
+    const earlier = { items: [input], total: 21, queuedCount: 0 };
+    const latest = { items: [first], total: 1, queuedCount: 0 };
+    const updated = { items: [cancelled], total: 1, queuedCount: 0 };
+    let latestReads = 0;
+    const params: { limit: number; pendingBefore?: number; inputRunIds?: string[] }[] = [];
+    const host = makeHost((query: (typeof params)[number]) => {
+      params.push(query);
+      if (query.limit !== 20) {
+        return history.promise;
+      }
+      return {
+        sessionId,
+        pendingInputs:
+          query.pendingBefore === 21 ? earlier : ++latestReads === 1 ? latest : updated,
+      };
+    });
+    applyChatPendingInputs(host, earlier);
+    await loadChatPendingInputs(host, 21);
+    const loading = loadChatHistory(host, { deferBranches: true });
+    expect(params.at(-1)?.inputRunIds).toBeUndefined();
+    await loadChatPendingInputs(host);
+    expectPage(host, latest);
+    expect(getChatPendingInputs(host)?.queuedInputs).toEqual([]);
+    history.resolve({ sessionId, messages: [], pendingInputs: updated });
+    await loading;
+    await vi.dynamicImportSettled();
+    expect(latestReads).toBe(2);
+    expectPage(host, updated);
+    expect(host.request.mock.calls.every(([method]) => method === "chat.history")).toBe(true);
+  });
+
+  it.each([
+    ["history-first", false],
+    ["history-first", true],
+    ["steer-refresh-first", false],
+    ["steer-refresh-first", true],
+  ] as const)(
+    "preserves a newer steer refresh against older history (%s, consumed=%s)",
+    async (order, consumed) => {
+      const history = createDeferred<unknown>();
+      const refresh = createDeferred<unknown>();
+      const first = queuedInput("first", 1);
+      const later = queuedInput("later", 2);
+      const cancelled = { ...first, state: "cancelled" as const, queued: undefined };
+      const initial = { items: [first], total: 1, queuedCount: 1 };
+      const newer = { items: [cancelled, later], total: 2, queuedCount: 1 };
+      const host = makeChatHost({
+        sessionKey,
+        currentSessionId: sessionId,
+        requestHandlers: {
+          "chat.history": (query: { limit: number }) =>
+            query.limit === 20 ? refresh.promise : history.promise,
+          "chat.steerNow": {},
+        },
+      });
+      applyChatPendingInputs(host, initial);
+      const loading = loadChatHistory(host, { deferBranches: true });
+      const steering = mutateChatPendingInput(host, { kind: "steer", runId: "first" });
+      await vi.dynamicImportSettled();
+      expect(host.request.mock.calls.map(([method]) => method)).toEqual([
+        "chat.history",
+        "chat.steerNow",
+        "chat.history",
+      ]);
+      const oldResult = {
+        sessionId,
+        messages: [],
+        pendingInputs: initial,
+        ...(consumed
+          ? { inputReceipts: [{ runId: "first", state: "consumed", consumedByEventId: "saved" }] }
+          : {}),
+      };
+      const newResult = { sessionId, pendingInputs: newer };
+      if (order === "history-first") {
+        history.resolve(oldResult);
+        await loading;
+        refresh.resolve(newResult);
+        await steering;
+      } else {
+        refresh.resolve(newResult);
+        await steering;
+        history.resolve(oldResult);
+        await loading;
+      }
+      await vi.dynamicImportSettled();
+      expectPage(host, newer);
+      expect(getChatPendingInputs(host)?.queuedInputs.map((item) => item.runId)).toEqual(["later"]);
+      expect(getChatPendingInputs(host)?.queuedCount).toBe(1);
+      expect(host.request.mock.calls.some(([method]) => method === "chat.send")).toBe(false);
+      expect(host.request).toHaveBeenCalledTimes(3);
+    },
+  );
 
   it.each(["connection", "owner", "own-only"] as const)(
     "does not refresh a selected cursor outside the original page owner (%s)",

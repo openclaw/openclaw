@@ -122,7 +122,10 @@ function confirmsCompletedTurn(
 
 function captureInputs(state: ChatHistoryHost) {
   const view = getChatPendingInputs(state);
-  const owned = () => view === getChatPendingInputs(state);
+  const request = view?.request;
+  const owned = () =>
+    view === getChatPendingInputs(state) &&
+    (view?.request?.kind !== "refresh" || view.request === request);
   const snapshot = () => {
     const queued = view?.queuedInputs;
     const page = view?.page;
@@ -142,29 +145,29 @@ function captureInputs(state: ChatHistoryHost) {
         : undefined;
       return {
         receipts,
-        apply(refreshSelected = false, refreshLatest = false) {
+        apply(commit?: "foreground" | "recovered") {
           if (!owned() || view?.ownOnly) {
             return;
           }
           const page = issued?.() ? result.pendingInputs : undefined;
           const items = page?.items.filter((input) => input.queued);
+          const pending = (key: "id" | "runId", value: string) =>
+            view?.page.items.some((item) => item.state === "queued" && item[key] === value) ||
+            (view?.before === undefined && view?.queuedInputs.some((item) => item[key] === value));
           if (
+            commit &&
             view &&
-            ((refreshSelected && view.before !== undefined) ||
-              (refreshLatest &&
-                view.before === undefined &&
-                (result.pendingInputs?.items.some(
-                  (row) =>
-                    row.state === "cancelled" &&
-                    view.queuedInputs.some((item) => item.id === row.id),
-                ) ||
-                  result.inputReceipts?.some(
-                    (receipt) =>
-                      receipt.state === "pending" &&
-                      receipt.cancelled &&
-                      ids.includes(receipt.runId) &&
-                      view.queuedInputs.some((item) => item.runId === receipt.runId),
-                  ))))
+            ((commit === "foreground" && view.before !== undefined) ||
+              result.pendingInputs?.items.some(
+                (row) => row.state === "cancelled" && pending("id", row.id),
+              ) ||
+              result.inputReceipts?.some(
+                (receipt) =>
+                  receipt.state === "pending" &&
+                  receipt.cancelled &&
+                  ids.includes(receipt.runId) &&
+                  pending("runId", receipt.runId),
+              ))
           ) {
             void requestPendingInputPage(state, view.before, "refresh");
           }
@@ -587,7 +590,7 @@ export async function hydrateChatHistory(
       state.chatQueueModeOverride = response.sessionInfo?.queueMode;
       state.chatEffectiveQueueMode = response.sessionInfo?.effectiveQueueMode;
       if (partial) {
-        return partial.apply(!recovered, true);
+        return partial.apply(recovered ? "recovered" : "foreground");
       }
       applyChatPendingInputs(state, response.pendingInputs, {
         queriedRunIds: inputRunIds,
