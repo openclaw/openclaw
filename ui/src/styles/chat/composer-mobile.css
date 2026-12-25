@@ -253,12 +253,20 @@
   .chat-split-container .chat-main {
     min-width: 0;
   }
-  .agent-chat__input.agent-chat__input--chat {
+  .agent-chat__composer-shell:not([data-composer-resting="true"]) .agent-chat__input--chat {
     .agent-chat__composer-footer {
       flex-wrap: wrap;
+      padding-inline: 2px;
     }
-    .agent-chat__composer-controls {
-      max-width: 36px;
+    .agent-chat__composer-controls,
+    .chat-composer-model-control,
+    .chat-controls__model-settings {
+      display: contents;
+    }
+    .chat-controls__model-picker,
+    .chat-controls__effort-picker {
+      order: 3;
+      flex: 0 0 44px;
     }
     .agent-chat__composer-actions {
       margin-inline-start: auto;
