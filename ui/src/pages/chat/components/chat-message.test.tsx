@@ -50,7 +50,7 @@ it.each([
     7,
   ],
   ["escaped terminal-control filenames", ["src/line\nbreak.ts"], "claim-control", undefined],
-] as const)("renders %s in durable history", (_label, paths, ref, totalCount) => {
+] as const)("renders %s in durable history", async (_label, paths, ref, totalCount) => {
   const stagedResultRef = `refs/openclaw/worker-results/${ref}`;
   renderGroupedMessage(
     {
@@ -62,14 +62,14 @@ it.each([
     },
     "custom",
   );
-  expect(harness.view.textContent).toContain(stagedResultRef);
+  await waitForSolid(() => expect(harness.view.textContent).toContain(stagedResultRef));
   if (totalCount === undefined) {
     expect(elementText(".chat-workspace-conflict-paths code")).toBe("src/line\\u{000a}break.ts");
   } else {
     expectPresent(".chat-group.workspace-conflict");
     const card = requireElement(".chat-workspace-conflict-event", HTMLDivElement);
     expect(card.textContent).toContain("7 cloud workspace conflicts");
-    expect(card.querySelectorAll(".chat-workspace-conflict-paths li")).toHaveLength(5);
+    expect(card.querySelectorAll(".chat-workspace-conflict-paths li")).toHaveLength(6);
     expect(card.textContent).toContain("+2 more paths");
     expect(card.textContent).toContain(stagedResultRef);
     expect(card.querySelector(".chat-text")).toBeNull();

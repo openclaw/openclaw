@@ -35,6 +35,7 @@ import {
 } from "../plugins/runtime/gateway-request-scope.js";
 import {
   getGatewayRestartDrainSignal,
+  tryBeginGatewayIndependentRootWorkAdmission,
   waitForGatewayRestartFenceSettlement,
 } from "../process/gateway-work-admission.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
@@ -148,6 +149,12 @@ async function isShuttingDown(gateway: AbortSignal): Promise<boolean> {
 async function wakeUntilEmpty(waiting: Waiting[], gateway: AbortSignal, onEnd: () => void) {
   let delayMs = SETTLE_MS;
   while (waiting.length > 0) {
+    // The Gateway is not idle while a turn is about to start. A later retry must not keep it busy.
+    using work = new DisposableStack();
+    if (delayMs === SETTLE_MS) {
+      const admission = tryBeginGatewayIndependentRootWorkAdmission("session:wake");
+      work.defer(() => admission?.release());
+    }
     // A shutdown ends the sleep early; the next line sees it.
     await sleepWithAbort(delayMs, gateway, { ref: delayMs === SETTLE_MS }).catch(() => {});
     const stopping = await isShuttingDown(gateway);
@@ -157,7 +164,7 @@ async function wakeUntilEmpty(waiting: Waiting[], gateway: AbortSignal, onEnd: (
     }
     try {
       head.taken = true;
-      await wakeOnce(waiting, head, gateway);
+      await wakeOnce(waiting, head, gateway, () => work.dispose());
       delayMs = SETTLE_MS;
     } catch (error) {
       for (const item of waiting) {
@@ -180,7 +187,12 @@ async function wakeUntilEmpty(waiting: Waiting[], gateway: AbortSignal, onEnd: (
 }
 
 /** Returns when the head result is read or withheld. Throws when it should stay owed. */
-async function wakeOnce(waiting: Waiting[], head: Waiting, gateway: AbortSignal): Promise<void> {
+async function wakeOnce(
+  waiting: Waiting[],
+  head: Waiting,
+  gateway: AbortSignal,
+  onHandedOver: () => void,
+): Promise<void> {
   const admissions: Admission[] = [];
   try {
     if (!(await refresh(waiting, head))) {
@@ -193,7 +205,10 @@ async function wakeOnce(waiting: Waiting[], head: Waiting, gateway: AbortSignal)
     if (isStopped(head)) {
       return await end(waiting, head, "user-stop");
     }
-    const outcome = await runTurn(head, target);
+    const turn = runTurn(head, target);
+    // From here on the turn counts as work itself.
+    onHandedOver();
+    const outcome = await turn;
     const unread = (await isShuttingDown(gateway)) ? undefined : await readPendingOwed(head.owed);
     if (!unread) {
       return finish(waiting, head, outcome.status === "completed");
