@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { projectProviderError } from "../../../packages/ai/src/utils/provider-error.js";
 import { appendAudienceFailureDetail } from "../../auto-reply/reply/agent-runner-failure-audience.js";
 import { decodePostgresError } from "../../infra/postgres-sync/protocol.js";
+import { formatProviderRejectionMarkdown } from "../../shared/provider-rejection-text.js";
 import { OVERRIDE_CODES } from "../../shared/provider-run-failure-shape.js";
 import {
   formatAssistantErrorText,
@@ -953,6 +954,76 @@ describe("renderAssistantRequestFailureCopy", () => {
       }
     },
   );
+
+  it.each([
+    ["service_tier", outputHeadline],
+    ["service_tier", cacheHeadline],
+    ["service_tier", '"bge-m3" does not support chat'],
+    ["service_tier", "Invalid session transcript entry"],
+    ["reasoning.max_tokens", outputHeadline],
+    ["reasoning.summary", outputHeadline + " for summary."],
+  ] as const)(
+    "quotes a validation error without prescribing a different setting (%s, %s)",
+    (param, message) => {
+      const body = JSON.stringify({
+        error: { type: "invalid_request_error", param, message },
+        trace: "PRIVATE_TRACE",
+      });
+      const error = Object.assign(new Error("Param Incorrect: " + body), { status: 400 });
+      const projection = projectProviderError(error);
+      const assistant = makeAssistant(projection);
+      const saved = structuredClone(assistant);
+      for (const reply of [
+        ...copies(assistant),
+        ...copies(saved),
+        resolveReplyFailoverFacts(error, projection.errorMessage).requestFailureText,
+      ]) {
+        expect(reply).toBe(formatProviderRejectionMarkdown(message));
+      }
+      const hidden = renderRecordedAssistantFailureCopy(saved, { includeRawFormatDetails: false });
+      expect(hidden).toBeTruthy();
+      expect(hidden).not.toMatch(
+        /PRIVATE_TRACE|LLM request rejected:|Lower its reply limit|is an embedding model|doctor --fix|Start a new conversation/,
+      );
+    },
+  );
+
+  it.each([
+    ["max_tokens", outputHeadline, "Lower its reply limit"],
+    ["cache_control", cacheHeadline, "Start a new conversation"],
+    ["messages.0.content.1.cache_control", cacheHeadline, "Start a new conversation"],
+    ["model", '"bge-m3" does not support chat', "is an embedding model"],
+  ] as const)("keeps recovery for a matching %s field", (param, message, remedy) => {
+    const errorBody = JSON.stringify({ error: { type: "invalid_request_error", param, message } });
+    for (const reply of copies(makeAssistant({ errorMessage: "422 Param Incorrect", errorBody }))) {
+      expect(reply).toContain(remedy);
+    }
+  });
+
+  it("uses a complete error before a clipped trace only to rule out unrelated advice", () => {
+    const trace = "PRIVATE_TRACE" + "x".repeat(600);
+    const error = { param: "service_tier", message: outputHeadline };
+    for (const [body, expected] of [
+      [{ error, trace }, false],
+      [{ error: { ...error, param: "max_tokens" }, trace }, true],
+      [{ error: { ...error, message: "Another request." }, trace }, true],
+      [{ error: { message: outputHeadline }, trace }, true],
+      [{ error: null, metadata: error, trace }, true],
+      [{ error: { ...error, trace } }, true],
+    ] as const) {
+      const saved = structuredClone(
+        makeAssistant(projectProviderError({ status: 400, message: outputHeadline, body })),
+      );
+      expect(saved.errorBody).toContain("[truncated]");
+      for (const text of [
+        ...copies(saved),
+        renderRecordedAssistantFailureCopy(saved, { includeRawFormatDetails: false }),
+      ]) {
+        expect(text?.includes("Lower its reply limit")).toBe(expected);
+        expect(text).not.toContain("PRIVATE_TRACE");
+      }
+    }
+  });
 
   it("does not prescribe a different setting from the text of a wrapped service tier error", () => {
     const param = "service_tier";

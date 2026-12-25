@@ -1,4 +1,5 @@
 import { isIP } from "node:net";
+import { extractBalancedJsonPrefix } from "@openclaw/normalization-core";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asPositiveSafeInteger } from "@openclaw/normalization-core/number-coercion";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
@@ -500,10 +501,25 @@ export function appendFailoverErrorDetail(text: string, error: unknown, shared =
   return appendProviderErrorDetail(text, raw, selected.reason, selected.code, shared);
 }
 
+// A saved preview may end inside a trace after a complete error. Only
+// its matching field can veto a headline remedy. Never quote a fragment
+// or use it for retry selection.
+function readClippedHeadlineField(body: string, headline: string) {
+  const prefix = /^\{\s*"error"\s*:\s*/u.exec(body);
+  if (!prefix || !body.endsWith("... [truncated]")) {
+    return undefined;
+  }
+  const value = extractBalancedJsonPrefix(body.slice(prefix[0].length));
+  const error = value?.startIndex === 0 && safeParseJsonRecord(value.json);
+  return error && error.message === headline
+    ? normalizeLowercaseStringOrEmpty(error.param)
+    : undefined;
+}
+
 // These diagnoses are fully specified by the headline. A clipped diagnostic
 // cannot establish the final cache or reasoning failure behind a proxy.
 function renderHeadlineRecovery(candidate: string, field?: string): string | undefined {
-  // Transcript repair concerns local history. A quoted provider field
+  // Transcript repair concerns local history. A rejected provider field
   // cannot establish a fault in the local store.
   if (!field && isSessionTranscriptValidationErrorMessage(candidate)) {
     return "OpenClaw couldn't read this conversation's history. Ask the Gateway operator to try `openclaw doctor --fix`. If it still fails, preserve the history and contact support with the Gateway logs.";
@@ -523,17 +539,21 @@ function renderHeadlineRecovery(candidate: string, field?: string): string | und
 export function renderFormatErrorCopy(
   raw: string,
   options?: FailureCopyOptions,
-  quotedField?: string,
+  rejectedParam?: string,
 ): string {
   const candidate = readProviderErrorMessage(raw);
-  // An explanation may mention a different parameter. Only prescribe
-  // recovery for the field the provider actually rejected.
-  const field = quotedField?.split(".").at(-1)?.toLowerCase();
+  // Match the rejected parameter even when the prose names another one.
+  // A nested reasoning.max_tokens budget is distinct from the reply cap.
+  const field = rejectedParam?.toLowerCase();
   const recovery = renderHeadlineRecovery(candidate, field);
   if (recovery) {
     return recovery;
   }
-  if ((!field || field === "cache_control") && PROVIDER_CACHE_CONTROL_LIMIT_RE.test(candidate)) {
+  // Cache controls can belong to individual content blocks.
+  if (
+    (!field || /(?:^|\.)cache_control$/u.test(field)) &&
+    PROVIDER_CACHE_CONTROL_LIMIT_RE.test(candidate)
+  ) {
     return "The AI service couldn't accept this conversation. Start a new conversation with /new, or choose another model in the OpenClaw app.";
   }
   if (!candidate || /^[{<]/u.test(candidate)) {
@@ -577,19 +597,19 @@ function renderThinkingFailureCopy(
   options?: FormatFailureOptions,
 ) {
   const rejection = failure.thinking;
+  const field = failure.rejection?.param;
   if (rejection?.kind === "summary") {
     if (
       options?.includeRawFormatDetails !== false &&
       rejection.explanation &&
       rejection.explanation === readProviderErrorMessage(failure.message)
     ) {
-      return renderFormatErrorCopy(failure.message, options);
+      return renderFormatErrorCopy(failure.message, options, field);
     }
     return "The AI service rejected the reasoning summary setting. Use /model list to find another model, then try again.";
   }
   // Saved and thrown errors can carry just the headline of a summary failure.
   // Only the live assistant historically offered a hint from wording alone.
-  const field = failure.rejection?.param;
   if (
     rejection?.kind === "effort" &&
     rejection.requiresReasoning &&
@@ -644,7 +664,11 @@ export function renderAssistantFormatFailureCopy(
   }
   if (failure.kind === "incomplete") {
     if (failure.canUseHeadline) {
-      const headlineCopy = renderHeadlineRecovery(failure.headline ?? raw);
+      const headline = failure.headline ?? raw;
+      const headlineCopy = renderHeadlineRecovery(
+        headline,
+        readClippedHeadlineField(body, headline),
+      );
       if (headlineCopy) {
         return headlineCopy;
       }
@@ -680,7 +704,7 @@ export function renderAssistantFormatFailureCopy(
   const copy = renderFormatErrorCopy(
     detail ?? raw,
     visible ? options : { includeRawFormatDetails: false },
-    failure.explanation ? selected?.param : undefined,
+    selected?.param,
   );
   return copy === PROVIDER_SCHEMA_REJECTION_USER_TEXT ? undefined : copy;
 }
