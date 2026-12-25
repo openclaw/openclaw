@@ -316,15 +316,56 @@ describe("usesCodexDirectToolEndpoint", () => {
       }),
     ).resolves.toBe(false);
   });
-  it("keeps the default without an opt-in or an available endpoint snapshot", async () => {
+  it.each([
+    { config: { model_catalog_json: "/managed/models.json" }, direct: true },
+    { config: { openai_base_url: "" }, direct: true },
+    { config: { features: { respect_system_proxy: true } }, direct: true },
+    { config: {}, env: { CODEX_CA_CERTIFICATE: "/managed/ca.pem" }, direct: true },
+    { config: { code_mode: { heartbeat_interval_s: 30 } }, direct: false },
+  ])("checks catalog overrides (%j)", async ({ config: override, env, direct }) => {
+    const rpc = vi.fn().mockResolvedValue({ config: override, origins: {} });
+    await expect(
+      usesCodexDirectToolEndpoint({
+        endpoints: undefined,
+        requireBundledCatalogFor: { start: { ...appServer.start, env }, client },
+        modelProvider: "openai",
+        cwd: "/fixture",
+        request: rpc,
+      }),
+    ).resolves.toBe(direct);
+  });
+  it("keeps a warm client direct after removing its custom catalog", async () => {
+    const harness = createClientHarness();
+    try {
+      const snapshots = [{ model_catalog_json: "/managed/models.json" }, {}];
+      for (const [index, snapshot] of snapshots.entries()) {
+        const pending = harness.client.request("config/read", {});
+        const { id } = JSON.parse(await harness.waitForWrite(index));
+        harness.send({ id, result: { config: snapshot, origins: {} } });
+        await pending;
+      }
+      await expect(
+        usesCodexDirectToolEndpoint({
+          endpoints: undefined,
+          requireBundledCatalogFor: { start: appServer.start, client: harness.client },
+          modelProvider: "openai",
+          cwd: "/fixture",
+          request: vi.fn().mockRejectedValue(new Error("config/read timed out")),
+        }),
+      ).resolves.toBe(true);
+    } finally {
+      await harness.client.closeAndWait();
+    }
+  });
+  it("distinguishes no direct endpoint from an unavailable endpoint snapshot", async () => {
     const rpc = vi.fn().mockRejectedValue(new Error("offline"));
     const params = { cwd: "/fixture", modelProvider: "strict", request: rpc };
     await expect(usesCodexDirectToolEndpoint({ ...params, endpoints: undefined })).resolves.toBe(
       false,
     );
     expect(rpc).not.toHaveBeenCalled();
-    await expect(usesCodexDirectToolEndpoint({ ...params, endpoints: [strict] })).resolves.toBe(
-      false,
-    );
+    await expect(
+      usesCodexDirectToolEndpoint({ ...params, endpoints: [strict] }),
+    ).resolves.toBeUndefined();
   });
 });

@@ -55,7 +55,6 @@ import {
   invalidateCodexComputerFrame,
   type CodexComputerContextEpoch,
 } from "./computer-context.js";
-import type { CodexDynamicToolsLoading } from "./config.js";
 import { createCodexAutomationsToolsAllowResolver } from "./dynamic-tool-automations-allowlist.js";
 import {
   finalizeCodexToolAvailability,
@@ -75,6 +74,7 @@ import {
   type CodexDynamicToolHookContextBase,
   projectCodexExecutableDynamicToolSurface,
 } from "./dynamic-tool-executable-projection.js";
+import type { CodexDynamicToolPlacement } from "./dynamic-tool-profile.js";
 import {
   createFailedDynamicToolResponse,
   failedToolResult,
@@ -147,7 +147,7 @@ export type CodexDynamicToolBridge = {
   };
 };
 
-export function createCodexDynamicToolBridge(params: {
+type CodexDynamicToolBridgeParams = {
   tools: AnyAgentTool[];
   registeredTools?: readonly CodexToolDescriptor[];
   registeredSpecs?: readonly CodexDynamicToolSpec[];
@@ -157,12 +157,12 @@ export function createCodexDynamicToolBridge(params: {
   assertCurrentAsync?: () => Promise<void>;
   computerContextEpoch?: CodexComputerContextEpoch;
   hookContext?: CodexDynamicToolHookContext;
-  loading?: CodexDynamicToolsLoading;
+  loading?: CodexDynamicToolPlacement;
   functionToolsOnly?: boolean;
   directToolNames?: Iterable<string>;
-}): CodexDynamicToolBridge {
-  const toolResultHookContext = toToolResultHookContext(params.hookContext);
-  const { presentSkillResult, resultBound } = createCodexToolResultPresentation(params.hookContext);
+};
+
+export function projectCodexBridgeTools(params: CodexDynamicToolBridgeParams) {
   const availableProjection = projectCodexExecutableDynamicToolSurface(
     params.tools,
     params.hookContext,
@@ -224,6 +224,32 @@ export function createCodexDynamicToolBridge(params: {
     registeredToolCount: registeredSpecTools.length,
     hookContext: params.hookContext,
   });
+  return {
+    availableTools,
+    inheritedSpecs,
+    pluginLocalMediaTrustByToolName,
+    quarantinedTools,
+    registeredSpecTools,
+    registeredToolNames,
+    toolMap,
+  };
+}
+
+export function createCodexDynamicToolBridge(
+  params: CodexDynamicToolBridgeParams,
+  projection = projectCodexBridgeTools(params),
+): CodexDynamicToolBridge {
+  const {
+    availableTools,
+    inheritedSpecs,
+    pluginLocalMediaTrustByToolName,
+    quarantinedTools,
+    registeredSpecTools,
+    registeredToolNames,
+    toolMap,
+  } = projection;
+  const toolResultHookContext = toToolResultHookContext(params.hookContext);
+  const { presentSkillResult, resultBound } = createCodexToolResultPresentation(params.hookContext);
   const telemetry: CodexDynamicToolBridge["telemetry"] = {
     didSendViaMessagingTool: false,
     didDeliverSourceReplyViaMessageTool: false,
@@ -252,11 +278,12 @@ export function createCodexDynamicToolBridge(params: {
   };
   const executionBoundaries = createAgentHarnessToolExecutionBoundaryRegistry();
   const directToolNames = params.directToolNames;
+  const loading = params.loading ?? "searchable";
   const specs =
     inheritedSpecs ??
     createCodexDynamicToolSpecs({
       entries: registeredSpecTools,
-      loading: params.loading ?? "searchable",
+      loading,
       directToolNames,
       functionToolsOnly: params.functionToolsOnly,
     });
@@ -285,7 +312,7 @@ export function createCodexDynamicToolBridge(params: {
         })
       : createCodexDynamicToolSpecs({
           entries: availableTools,
-          loading: params.loading ?? "searchable",
+          loading,
           directToolNames,
           functionToolsOnly: params.functionToolsOnly,
         }),

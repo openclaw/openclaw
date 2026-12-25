@@ -15,6 +15,7 @@ import type {
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 
 export { pinExecToolTarget, retargetProcessFollowUp };
+export { exceedsDirectMcpSchemaBudget } from "../agents/tool-search-selection.js";
 export { classifyAgentToolSource } from "../plugins/tool-metadata.js";
 export { resolveBootstrapFilesForPreparation } from "../agents/bootstrap-files.js";
 export { loadCodexBundleMcpApprovalConfig } from "../agents/codex-mcp-config.js";

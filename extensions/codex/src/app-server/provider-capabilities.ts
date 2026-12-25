@@ -1,12 +1,25 @@
 import type { EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { runUtf8CommandWithTimeout } from "openclaw/plugin-sdk/process-runtime";
 import type { CodexPreparedInferenceAuthKind } from "./auth-types.js";
 import type { CodexAppServerClient } from "./client.js";
-import type { CodexAppServerRuntimeOptions } from "./config.js";
+import {
+  type CodexAppServerRuntimeOptions,
+  resolveCodexAppServerStartOptionsForAgent,
+} from "./config.js";
+import { supportsInferenceEnvironment } from "./inference-environment.js";
 import { readProviderBaseUrl, readProviderField } from "./inference-provider-config.js";
-import type {
-  CodexConfigReadResponse,
-  CodexConfigRequirementsReadResponse,
-  CodexGetAccountResponse,
+import { isCodexAppServerProxyLaunch } from "./launch-args.js";
+import {
+  INSTALLED_CODEX_PROBE_TIMEOUT_MS,
+  resolveManagedCodexAppServerStartOptions,
+  resolveManagedCodexNativeCommand,
+} from "./managed-binary.js";
+import { resolveManagedFallbackStartOptions } from "./managed-fallback.js";
+import {
+  isJsonObject,
+  type CodexConfigReadResponse,
+  type CodexConfigRequirementsReadResponse,
+  type CodexGetAccountResponse,
 } from "./protocol.js";
 import type { CodexAppServerScopedRequest } from "./request.js";
 import { CODEX_RESPONSES_OAUTH_PROVIDER } from "./responses-oauth.js";
@@ -19,7 +32,75 @@ import {
   type CodexAppServerClientOptions,
   type CodexAppServerClientFactory,
 } from "./shared-client.js";
+import { resolveCodexAppServerSpawnEnv } from "./transport-stdio.js";
 import type { CodexNativeWebSearchSupport } from "./web-search.js";
+
+export async function supportsCodexCodeModeDiscovery(params: {
+  appServer: CodexAppServerRuntimeOptions;
+  agentDir: string;
+  model: string;
+  signal: AbortSignal;
+}): Promise<boolean | undefined> {
+  const { start, connectionClass } = params.appServer;
+  if (
+    connectionClass === "remote" ||
+    start.transport !== "stdio" ||
+    start.commandSource !== "managed" ||
+    start.homeScope === "user" ||
+    isCodexAppServerProxyLaunch(start.args)
+  ) {
+    return false;
+  }
+  try {
+    const resolved = await resolveManagedCodexAppServerStartOptions(
+      resolveCodexAppServerStartOptionsForAgent({ startOptions: start, agentDir: params.agentDir }),
+    );
+    let confirmed = true;
+    for (const candidate of resolveManagedFallbackStartOptions(resolved)) {
+      const command = resolveManagedCodexNativeCommand(candidate.command);
+      if (!command) {
+        return false;
+      }
+      const supported = await supportsBundledDiscovery(command, params.model, params.signal).catch(
+        () => {
+          params.signal.throwIfAborted();
+          return undefined;
+        },
+      );
+      if (supported === false) {
+        return false;
+      }
+      confirmed &&= supported === true;
+    }
+    return confirmed || undefined;
+  } catch {
+    params.signal.throwIfAborted();
+    return undefined;
+  }
+}
+
+async function supportsBundledDiscovery(command: string, model: string, signal: AbortSignal) {
+  const result = await runUtf8CommandWithTimeout([command, "debug", "models", "--bundled"], {
+    timeoutMs: INSTALLED_CODEX_PROBE_TIMEOUT_MS,
+    signal,
+    killProcessTree: true,
+  });
+  if (result.code !== 0 || result.outputLimitExceeded) {
+    return undefined;
+  }
+  const catalog: unknown = JSON.parse(result.stdout);
+  return (
+    isJsonObject(catalog) &&
+    Array.isArray(catalog.models) &&
+    catalog.models.some(
+      (entry) =>
+        isJsonObject(entry) &&
+        entry.slug === model &&
+        entry.tool_mode === "code_mode_only" &&
+        entry.supports_search_tool === true,
+    )
+  );
+}
 
 function resolveOverriddenProviderWebSearchSupport(
   modelProviderOverride: string | undefined,
@@ -120,19 +201,47 @@ export async function resolveCodexProviderWebSearchSupport(params: {
 
 export async function usesCodexDirectToolEndpoint(params: {
   endpoints: readonly string[] | undefined;
+  requireBundledCatalogFor?: {
+    start: CodexAppServerRuntimeOptions["start"];
+    client: CodexAppServerClient;
+  };
   modelProvider: string | undefined;
   preparedAuthKind?: CodexPreparedInferenceAuthKind;
   cwd: string;
   request: CodexAppServerScopedRequest;
-}): Promise<boolean> {
-  if (!params.endpoints?.length || params.preparedAuthKind === "host-oauth") {
+}): Promise<boolean | undefined> {
+  if (
+    (!params.endpoints?.length && !params.requireBundledCatalogFor) ||
+    params.preparedAuthKind === "host-oauth"
+  ) {
     return false;
+  }
+  const catalog = params.requireBundledCatalogFor;
+  if (catalog?.client.hasObservedCustomModelCatalog) {
+    return true;
   }
   try {
     const { config, origins } = await params.request<CodexConfigReadResponse>({
       method: "config/read",
       requestParams: { cwd: params.cwd, includeLayers: false },
     });
+    const features = isJsonObject(config.features) ? config.features : undefined;
+    if (
+      catalog &&
+      (config.model_catalog_json != null ||
+        config.openai_base_url === "" ||
+        (config.openai_base_url == null &&
+          features?.api_key_model_discovery !== false &&
+          (features?.respect_system_proxy === true ||
+            !supportsInferenceEnvironment(resolveCodexAppServerSpawnEnv(catalog.start)))) ||
+        (config.model_provider != null && config.model_provider !== "openai") ||
+        (isJsonObject(config.model_providers) && config.model_providers.openai != null))
+    ) {
+      return true;
+    }
+    if (!params.endpoints?.length) {
+      return false;
+    }
     let provider = config.model_provider ?? "openai";
     if (params.modelProvider && params.modelProvider !== provider) {
       const { requirements } = await params.request<CodexConfigRequirementsReadResponse>({
@@ -182,6 +291,6 @@ export async function usesCodexDirectToolEndpoint(params: {
     ) {
       throw error;
     }
-    return false;
+    return undefined;
   }
 }
