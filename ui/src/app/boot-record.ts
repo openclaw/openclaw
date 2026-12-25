@@ -7,7 +7,6 @@ import type { SessionGroupSettings } from "../lib/sessions/custom-groups.ts";
 import { getSafeLocalStorage } from "../local-storage.ts";
 
 const BOOT_RECORD_PREFIX = "openclaw.control.bootRecord.v1:";
-const TOKEN_SIGN_IN_SUFFIX = "#token";
 const BOOT_RECORD_MAX_BYTES = 64 * 1024;
 const BOOT_RECORD_MAX_AGE = 30 * 24 * 60 * 60 * 1000;
 type BootRecordChange = {
@@ -22,13 +21,12 @@ export function selectBootRecordSignIn(authMethod: string | undefined): void {
   tabUsesToken = authMethod === undefined ? undefined : authMethod === "token";
 }
 
-function bootRecordKey(scope: string | undefined, authMethod?: string): string {
-  return BOOT_RECORD_PREFIX + scope + (authMethod === "token" ? TOKEN_SIGN_IN_SUFFIX : "");
-}
+const bootRecordKey = (scope: string | undefined, token?: boolean) =>
+  BOOT_RECORD_PREFIX + scope + (token ? "#token" : "");
 
 const bootRecordKeys = (scope: string | undefined) => [
   bootRecordKey(scope),
-  bootRecordKey(scope, "token"),
+  bootRecordKey(scope, true),
 ];
 
 const retirementListeners = new Set<(change: BootRecordChange) => void>();
@@ -162,14 +160,12 @@ export function readBootRecord(
   credentialForMethod: (method: string) => string | null | undefined,
 ): BootRecord | null {
   const storage = getSafeLocalStorage();
-  let key = bootRecordKey(scope);
+  let key = bootRecordKey(scope, true);
   try {
-    let json = storage?.getItem(bootRecordKey(scope, "token"));
-    if (json != null && credentialForMethod("token")) {
-      key = bootRecordKey(scope, "token");
-    } else {
-      json = storage?.getItem(key);
+    if (storage?.getItem(key) == null || !credentialForMethod("token")) {
+      key = bootRecordKey(scope);
     }
+    const json = storage?.getItem(key);
     if (json == null) {
       return null;
     }
@@ -304,7 +300,7 @@ function flushBootRecord(): void {
     return;
   }
   const storage = getSafeLocalStorage();
-  const key = bootRecordKey(record.scope, record.authMethod);
+  const key = bootRecordKey(record.scope, record.authMethod === "token");
   try {
     const agents = {
       ...record.agents,
@@ -324,11 +320,10 @@ function flushBootRecord(): void {
       storage.setItem(key, json);
       const ordinaryKey = bootRecordKey(record.scope);
       const earlier =
-        record.authMethod === "token"
-          ? parseBootRecord(storage.getItem(ordinaryKey), record.scope)
-          : null;
+        key !== ordinaryKey && parseBootRecord(storage.getItem(ordinaryKey), record.scope);
       if (
-        earlier?.authMethod === "token" &&
+        earlier &&
+        earlier.authMethod === "token" &&
         !sameBootRecordOwner(bootRecordOwner(earlier), bootRecordOwner(record))
       ) {
         storage.removeItem(ordinaryKey);
@@ -356,22 +351,17 @@ if (
     if (event.key !== null && !event.key.startsWith(BOOT_RECORD_PREFIX)) {
       return;
     }
-    const token = event.key?.endsWith(TOKEN_SIGN_IN_SUFFIX);
-    const scope = event.key?.slice(
-      BOOT_RECORD_PREFIX.length,
-      token ? -TOKEN_SIGN_IN_SUFFIX.length : undefined,
-    );
+    const token = event.key?.endsWith("#token");
+    const scope = event.key?.slice(BOOT_RECORD_PREFIX.length).replace(/#token$/, "");
     const previous = parseBootRecord(event.oldValue, scope);
-    const ownRecordReplaced =
-      previous &&
-      (!tabUsesToken ||
-        (previous.authMethod === "token" &&
-          !getSafeLocalStorage()?.getItem(bootRecordKey(scope, "token"))));
+    const ownRecordSaved =
+      tabUsesToken && getSafeLocalStorage()?.getItem(bootRecordKey(scope, true));
     if (
-      event.newValue !== null &&
       tabUsesToken !== undefined &&
       token !== tabUsesToken &&
-      !ownRecordReplaced
+      (event.newValue === null
+        ? ownRecordSaved && previous && Date.now() - previous.savedAt > BOOT_RECORD_MAX_AGE
+        : !previous || (tabUsesToken && (previous.authMethod !== "token" || ownRecordSaved)))
     ) {
       return;
     }

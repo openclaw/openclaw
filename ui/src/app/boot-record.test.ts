@@ -385,9 +385,10 @@ describe("Control UI boot record", () => {
     { name: "forgotten by a saved-token tab", peer: "device-token", stops: true },
     { name: "forgotten by a shared-token tab", savedToken: true, stops: true },
     { name: "replaced by a shared-token tab", savedToken: true, next: "account-b", stops: true },
+    { name: "an expired copy cleared after this tab saved its own", saved: true, expired: true },
   ])(
     "follows its account's record under the other sign-in when it is $name",
-    async ({ savedToken, peer = "token", next, saved, stops }) => {
+    async ({ savedToken, peer = "token", next, saved, expired, stops = false }) => {
       const { gateway, current, scope, key, rejected } = createConnection();
       const method = savedToken ? "device-token" : "token";
       const tokenKey = `${key}#token`;
@@ -406,11 +407,8 @@ describe("Control UI boot record", () => {
         persistBootRecord(own);
       }
 
-      storageChange(
-        peerKey,
-        { ...own, authMethod: peer },
-        next ? accountRecord(scope, next) : null,
-      );
+      const earlier = { ...own, authMethod: peer, ...(expired && { savedAt: 0 }) };
+      storageChange(peerKey, earlier, next ? accountRecord(scope, next) : null);
       window.dispatchEvent(new Event("pagehide"));
       expect(gateway.snapshot.phase).toBe(stops ? "stopped" : "connected");
       expect(rejected).toHaveBeenCalledTimes(stops ? 1 : 0);
