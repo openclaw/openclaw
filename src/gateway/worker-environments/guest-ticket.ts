@@ -30,7 +30,6 @@ export type GuestWorkerLimits = {
 
 export type GuestTicketCommand =
   | { kind: "submit"; job: GuestWorkerJob; queueSeconds: number }
-  | { kind: "sweep" }
   | { kind: "grant"; operationId: string; limits: GuestWorkerLimits }
   | { kind: "cancel"; job: GuestWorkerJob }
   | { kind: "settle"; receipt: GuestWorkerReceipt };

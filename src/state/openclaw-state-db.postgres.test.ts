@@ -326,7 +326,7 @@ describe.skipIf(!connection)("PostgreSQL shared-state owner", () => {
       await store.guestTicket({ kind: "grant", operationId: job.operationId, limits }, admit);
       await store.close();
       store = await openStore();
-      expect(await store.guestTicket({ kind: "sweep" }, admit)).toMatchObject([
+      expect((await store.sweepGuestTickets(undefined, admit)).active).toMatchObject([
         { operationId: job.operationId, heldSeconds: 30, outcome: null },
       ]);
       const receipt = {
@@ -346,6 +346,25 @@ describe.skipIf(!connection)("PostgreSQL shared-state owner", () => {
       ).toEqual([
         { operation_id: job.operationId, held_seconds: 0, charged_seconds: 12, receipt_id: "done" },
       ]);
+      const waiting = Array.from({ length: 130 }, (_, index) => ({
+        ...job,
+        operationId: "1000:wait-" + index,
+        principalId: "waiter-" + index,
+      }));
+      for (const waiter of waiting) {
+        await store.guestTicket({ kind: "submit", job: waiter, queueSeconds: 60 }, admit);
+      }
+      const first = await store.sweepGuestTickets(undefined, admit);
+      const second = await store.sweepGuestTickets(first.nextBefore, admit);
+      expect(first.nextBefore).toBeDefined();
+      expect(second.nextBefore).toBeUndefined();
+      const ids = (tickets: readonly { operationId: string }[]) =>
+        tickets.map((t) => t.operationId);
+      expect(ids(first.head)).toEqual(ids(waiting.slice(0, 64)));
+      expect(ids(second.head)).toEqual(ids(first.head));
+      expect(ids([...first.backlog, ...second.backlog])).toEqual(
+        ids(waiting.slice(64).toReversed()),
+      );
     } finally {
       await store?.close();
       await closeOpenClawStateDatabaseAsync();

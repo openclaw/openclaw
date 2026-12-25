@@ -175,8 +175,11 @@ Desktops and app previews attached to a conversation stop when you reset or dele
 
 Only a configured internal guest runner uses `worker_guest_tickets`. This
 first-use table grants no access. One outstanding ticket per person reserves
-runtime on its UTC grant day, not while waiting. Unconfirmed launches hold
-capacity across restarts and session deletion until reconciled. The queue prunes
+runtime on its UTC grant day, not while waiting. Retries and cancellations must
+match the original session ID, lifecycle revision, and canonical chat address.
+The table stores only their combined digest. Older address-only tickets can
+still reconcile or expire, but cannot be rebound to a session.
+Unconfirmed launches hold capacity across restarts and session deletion until reconciled. The queue prunes
 settled tickets after seven days. Drain before downgrade: older builds ignore
 these holds.
 

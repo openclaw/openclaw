@@ -562,6 +562,13 @@ async function createWorkerEnvironmentStoreOwner(options: {
     requestPreparedDestroy({ assertCurrent, ...input }: Input<"requestPreparedDestroy">) {
       return mutate("workerEnvironments.requestPreparedDestroy", { input }, assertCurrent);
     },
+    sweepGuestTickets(beforeSequence: number | undefined, assertCurrent: () => void) {
+      return mutate(
+        "workerEnvironments.sweepGuestTickets",
+        { input: { beforeSequence } },
+        assertCurrent,
+      );
+    },
     guestTicket(
       input: Operations["workerEnvironments.guestTicket"]["input"]["input"],
       assertCurrent: () => void,

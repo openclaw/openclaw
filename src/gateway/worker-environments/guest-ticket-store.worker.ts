@@ -53,19 +53,70 @@ function ticket(row: Row): GuestWorkerTicket {
   };
 }
 
-export function applyGuestTicketCommand(
-  db: EngineConnection,
-  now: number,
-  command: GuestTicketCommand,
-): GuestWorkerTicket[] {
+function ticketQuery(db: EngineConnection) {
   if (isPostgresSqlConnection(db)) {
     ensureStatePostgresFragment(db, table);
   } else {
     ensureSchema(db);
   }
-  const query = getNodeSqliteKysely<{
+  return getNodeSqliteKysely<{
     worker_guest_tickets: Row & { sequence: Generated<number> };
   }>(db);
+}
+
+function expireWaiting(db: EngineConnection, query: ReturnType<typeof ticketQuery>, now: number) {
+  executeSqliteQuerySync(
+    db,
+    query
+      .updateTable(table)
+      .set({ outcome: "expired", settled_at_ms: now })
+      .where("granted_at_ms", "is", null)
+      .where("settled_at_ms", "is", null)
+      .where("expires_at_ms", "<=", now),
+  );
+}
+
+export function sweepGuestTickets(db: EngineConnection, now: number, beforeSequence?: number) {
+  const query = ticketQuery(db);
+  expireWaiting(db, query, now);
+  const stale = query
+    .selectFrom(table)
+    .select("sequence")
+    .where("settled_at_ms", "<=", now - retentionMs)
+    .orderBy("settled_at_ms")
+    .limit(256);
+  executeSqliteQuerySync(db, query.deleteFrom(table).where("sequence", "in", stale));
+
+  const live = query.selectFrom(table).where("settled_at_ms", "is", null);
+  const waiting = live.where("granted_at_ms", "is", null).selectAll();
+  const pageSize = 64;
+  const head = executeSqliteQuerySync(db, waiting.orderBy("sequence").limit(pageSize)).rows;
+  const boundary = head.at(pageSize - 1);
+  let backlog: typeof head = [];
+  if (boundary) {
+    let page = waiting.where("sequence", ">", boundary.sequence);
+    if (beforeSequence !== undefined) {
+      page = page.where("sequence", "<", beforeSequence);
+    }
+    backlog = executeSqliteQuerySync(db, page.orderBy("sequence", "desc").limit(pageSize)).rows;
+  }
+  return {
+    active: executeSqliteQuerySync(
+      db,
+      live.where("granted_at_ms", "is not", null).selectAll(),
+    ).rows.map(ticket),
+    head: head.map(ticket),
+    backlog: backlog.map(ticket),
+    nextBefore: backlog.at(pageSize - 1)?.sequence,
+  };
+}
+
+export function applyGuestTicketCommand(
+  db: EngineConnection,
+  now: number,
+  command: GuestTicketCommand,
+): GuestWorkerTicket[] {
+  const query = ticketQuery(db);
   const live = query.selectFrom(table).where("settled_at_ms", "is", null);
   const active = live.where("granted_at_ms", "is not", null);
   const waiting = live.where("granted_at_ms", "is", null).orderBy("sequence");
@@ -80,29 +131,8 @@ export function applyGuestTicketCommand(
       query.updateTable(table).set(patch).where("operation_id", "=", id).returningAll(),
     ).rows.map(ticket);
 
-  if (command.kind === "sweep" || command.kind === "submit") {
-    executeSqliteQuerySync(
-      db,
-      query
-        .updateTable(table)
-        .set({ outcome: "expired", settled_at_ms: now })
-        .where("granted_at_ms", "is", null)
-        .where("settled_at_ms", "is", null)
-        .where("expires_at_ms", "<=", now),
-    );
-  }
-  if (command.kind === "sweep") {
-    const stale = query
-      .selectFrom(table)
-      .select("sequence")
-      .where("settled_at_ms", "<=", now - retentionMs)
-      .orderBy("settled_at_ms")
-      .limit(256);
-    executeSqliteQuerySync(db, query.deleteFrom(table).where("sequence", "in", stale));
-    return [
-      ...executeSqliteQuerySync(db, active.selectAll()).rows,
-      ...executeSqliteQuerySync(db, waiting.selectAll().limit(64)).rows,
-    ].map(ticket);
+  if (command.kind === "submit") {
+    expireWaiting(db, query, now);
   }
   if (command.kind === "submit" || command.kind === "cancel") {
     const { job } = command;

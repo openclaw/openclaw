@@ -16,6 +16,8 @@ function job(index: number, principal = index): GuestWorkerRequest {
   return {
     operationId: testState.nowMs + ":job-" + index,
     principalId: "person-" + principal,
+    sessionId: "session-id-" + index,
+    lifecycleRevision: "revision-1",
     chat: chatRef({ agentId: "agent", storePath: "/state/agent", sessionKey: "session-" + index }),
     intentDigest: "a".repeat(64),
   };
@@ -48,6 +50,96 @@ describe("guest worker queue", () => {
   setupWorkerEnvironmentServiceSuite();
   it("leaves ordinary worker profiles outside guest admission", () => {
     expect(createService(createProvider()).guestQueue).toBeUndefined();
+  });
+  it("binds independent tickets to each distinct session incarnation", async () => {
+    const { queue } = setup();
+    const original = job(1);
+    const bindings = new Set<string>();
+    for (const [index, incarnation] of [
+      { sessionId: "original", lifecycleRevision: "one" },
+      { sessionId: "recreated", lifecycleRevision: "one" },
+      { sessionId: "original", lifecycleRevision: "two" },
+      { sessionId: "original", lifecycleRevision: undefined },
+    ].entries()) {
+      const request = { ...original, ...incarnation, operationId: job(index).operationId };
+      bindings.add((await queue.submit(request))!.chatDigest);
+      await queue.cancel(request);
+    }
+    expect(bindings.size).toBe(4);
+  });
+  it("covers the waiting backlog in bounded sweeps and preserves FIFO across pages", async () => {
+    const seen = new Set<string>();
+    const revoked = new Set<string>();
+    const completed = new Set<string>();
+    const { queue, launch } = setup({
+      isCurrent: (ticket) => {
+        seen.add(ticket.operationId);
+        return !revoked.has(ticket.operationId);
+      },
+      reconcile: async (ticket) =>
+        completed.has(ticket.operationId) ? receipt(ticket, 12) : undefined,
+    });
+    const active = [job(1), job(2)];
+    for (const request of active) {
+      await queue.submit(request);
+    }
+    await queue.reconcile();
+    const waiters = Array.from({ length: 130 }, (_, n) => job(n + 3));
+    for (const waiter of waiters) {
+      await queue.submit(waiter);
+    }
+    const inspected = new Set<string>();
+    for (let pass = 0; pass < 3; pass++) {
+      seen.clear();
+      await queue.reconcile();
+      const visited = waiters.filter((waiter) => seen.has(waiter.operationId));
+      expect(visited.length).toBeLessThan(waiters.length);
+      for (const waiter of visited) {
+        inspected.add(waiter.operationId);
+      }
+    }
+    expect(inspected.size).toBe(waiters.length);
+    const [head] = waiters;
+    const [before, retired, after] = waiters.slice(64, 67);
+    revoked.add(retired!.operationId);
+    for (let pass = 0; pass < 3; pass++) {
+      await queue.reconcile();
+    }
+    revoked.clear();
+    expect(await queue.submit(retired!)).toMatchObject({
+      grantedAtMs: null,
+      outcome: "cancelled",
+      chargedSeconds: 0,
+      heldSeconds: 0,
+    });
+    expect(launch).toHaveBeenCalledTimes(2);
+    for (const waiter of waiters.slice(1, 64)) {
+      await queue.cancel(waiter);
+    }
+    for (const request of active) {
+      completed.add(request.operationId);
+    }
+    await queue.reconcile();
+    const launched = () => launch.mock.calls.map(([ticket]) => ticket.operationId);
+    expect(launched()).toEqual([
+      ...active.map((request) => request.operationId),
+      head!.operationId,
+      before!.operationId,
+    ]);
+    completed.add(head!.operationId);
+    await queue.reconcile();
+    await queue.reconcile();
+    expect(launched()).toEqual([
+      ...active.map((request) => request.operationId),
+      head!.operationId,
+      before!.operationId,
+      after!.operationId,
+    ]);
+    expect(await queue.submit(head!)).toMatchObject({
+      outcome: "destroyed",
+      chargedSeconds: 12,
+      heldSeconds: 0,
+    });
   });
   it("carries the grant admission through provider dispatch", async () => {
     const isCurrent = vi.fn(() => true);
@@ -121,6 +213,15 @@ describe("guest worker queue", () => {
       const foreign = { ...first, chat: chatRef({ ...first.chat, ...changed }) };
       await expect(queue.submit(foreign)).rejects.toThrow(/another request/);
       await expect(queue.cancel(foreign)).rejects.toThrow(/another request/);
+    }
+    for (const incarnation of [
+      { sessionId: first.sessionId + "-new" },
+      { lifecycleRevision: "revision-2" },
+      { lifecycleRevision: undefined },
+    ]) {
+      const different = { ...first, ...incarnation };
+      await expect(queue.submit(different)).rejects.toThrow(/another request/);
+      await expect(queue.cancel(different)).rejects.toThrow(/another request/);
     }
     await expect(queue.submit({ ...first, intentDigest: "b".repeat(64) })).rejects.toThrow(
       /another request/,

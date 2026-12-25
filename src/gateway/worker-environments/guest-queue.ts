@@ -2,6 +2,7 @@ import { sha256StableValue } from "@openclaw/normalization-core/node-crypto";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { throwCollectedErrors } from "../../infra/error-graph-internal.js";
 import type { ChatRef } from "../../sessions/chat-ref.js";
+import type { GatewaySessionAccessAuthority } from "../session-access-authority.js";
 import type {
   GuestWorkerJob,
   GuestWorkerLimits,
@@ -12,12 +13,17 @@ import type { WorkerEnvironmentStore } from "./store.js";
 
 class GuestWorkerAccessRevokedError extends Error {}
 
-export type GuestWorkerRequest = Omit<GuestWorkerJob, "chatDigest"> & { chat: ChatRef };
+export type GuestWorkerRequest = Omit<GuestWorkerJob, "chatDigest"> &
+  Pick<GatewaySessionAccessAuthority["target"], "sessionId" | "lifecycleRevision"> & {
+    chat: ChatRef;
+  };
 
 function bindJob({
   operationId,
   principalId,
   chat,
+  sessionId,
+  lifecycleRevision,
   intentDigest,
 }: GuestWorkerRequest): GuestWorkerJob {
   if (
@@ -26,11 +32,20 @@ function bindJob({
     !chat.agentId.trim() ||
     !chat.storePath.trim() ||
     !chat.sessionKey.trim() ||
+    !sessionId?.trim() ||
     !/^[a-f0-9]{64}$/.test(intentDigest)
   ) {
     throw new Error("Invalid guest worker identity or intent");
   }
-  return { operationId, principalId, intentDigest, chatDigest: sha256StableValue(chat).digest };
+  const { agentId, storePath, sessionKey } = chat;
+  const chatDigest = sha256StableValue({
+    agentId,
+    storePath,
+    sessionKey,
+    sessionId,
+    lifecycleRevision: lifecycleRevision ?? null,
+  }).digest;
+  return { operationId, principalId, intentDigest, chatDigest };
 }
 
 export type GuestWorkerRoute = {
@@ -168,6 +183,7 @@ export function createGuestWorkerQueue({
       }
     }
   }
+  let beforeSequence: number | undefined;
   let pass: Promise<void> | undefined;
   async function drain() {
     const errors: unknown[] = [];
@@ -176,10 +192,16 @@ export function createGuestWorkerQueue({
       errors.push(error);
     };
     try {
-      const tickets = await store.guestTicket({ kind: "sweep" }, active).finally(() => {
-        pass = undefined;
-      });
-      let waiting = tickets.filter((ticket) => ticket.grantedAtMs === null);
+      const sweep = await store
+        .sweepGuestTickets(beforeSequence, active)
+        .then((page) => {
+          beforeSequence = page.nextBefore;
+          return page;
+        })
+        .finally(() => {
+          pass = undefined;
+        });
+      let waiting = sweep.head;
       const fillSlots = async () => {
         const remaining: GuestWorkerTicket[] = [];
         let canGrant = true;
@@ -215,11 +237,20 @@ export function createGuestWorkerQueue({
       };
       let admissions = fillSlots().catch(collect);
       const check = async (ticket: GuestWorkerTicket) => {
-        if (ticket.grantedAtMs !== null && (await inspect(ticket, collect))) {
+        if (await inspect(ticket, collect)) {
           admissions = admissions.then(fillSlots).catch(collect);
         }
       };
-      await Promise.all(tickets.map((ticket) => check(ticket).catch(collect)));
+      const inspectWaiter = async (ticket: GuestWorkerTicket) => {
+        active();
+        if (!route.isCurrent(ticket)) {
+          await cancel(ticket);
+        }
+      };
+      await Promise.all([
+        ...sweep.active.map((ticket) => check(ticket).catch(collect)),
+        ...sweep.backlog.map((ticket) => inspectWaiter(ticket).catch(collect)),
+      ]);
       await admissions;
     } finally {
       await Promise.all(launches);
