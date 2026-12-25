@@ -8,7 +8,10 @@ import {
 import { buildPreparedCliRunContext } from "../cli-runner.test-helpers.js";
 import { isProgressSend } from "../embedded-agent-helpers/messaging-dedupe.js";
 import { resolveOpenClawPluginToolInputs } from "../openclaw-tools.plugin-context.js";
+import { resolveCliAssistantRows } from "./assistant-rows.js";
+import { buildCliRunResult } from "./cli-run-settlement.js";
 import { createCliToolTracking } from "./execute-tool-tracking.js";
+import { prepareCliRunTerminalReply } from "./terminal-reply.js";
 
 type Tracking = ReturnType<typeof createCliToolTracking>;
 
@@ -285,13 +288,12 @@ describe("CLI scheduler add evidence", () => {
 });
 
 describe("CLI message send evidence", () => {
-  it("keeps the original request open after a final reply to a steered input", async () => {
+  function startSteeredTurn() {
     const context = buildPreparedCliRunContext();
     context.params.messageChannel = "webchat";
     const tracking = createCliToolTracking(context);
     const interrupt = vi.fn(async () => {});
     tracking.registerTurnInterrupt({ interrupt });
-    tracking.onInputSubmitted();
 
     const send = (text: string, final?: boolean) => {
       const name = "mcp__openclaw__message";
@@ -320,6 +322,23 @@ describe("CLI message send evidence", () => {
         },
       });
     };
+    return { context, tracking, send, interrupt };
+  }
+
+  it("ends the turn after the only user answer despite a system update", async () => {
+    const { tracking, send, interrupt } = startSteeredTurn();
+    tracking.onInputSubmitted();
+    send("Only answer", true);
+    await tracking.waitForTurnInterrupt();
+    expect(interrupt).toHaveBeenCalledWith("source_reply");
+    expect(
+      tracking.withExecutionEvidence({ text: "Private closing" }).terminalSourceReplyDelivered,
+    ).toBe(true);
+  });
+
+  it("keeps the original request open after a final reply to a steered input", async () => {
+    const { context, tracking, send, interrupt } = startSteeredTurn();
+    tracking.onInputSubmitted({ getPersistedMessage: () => undefined } as never);
     send("Progress", false);
     send("Steered answer");
     await tracking.waitForTurnInterrupt();
@@ -328,6 +347,30 @@ describe("CLI message send evidence", () => {
     expect(output.text).toBe("Original answer");
     expect(output.terminalSourceReplyDelivered).toBeUndefined();
     expect(output.messagingToolSentTexts).toContain("Steered answer");
+
+    const preparedReply = prepareCliRunTerminalReply(context, output);
+    const result = buildCliRunResult({
+      context,
+      output,
+      preparedReply,
+      usedHistoryPrompt: false,
+      userTurnHandled: true,
+      sessionBindingDisabled: false,
+      preparedContextAgentMeta: {},
+    });
+    expect(result.payloads?.map((payload) => payload.text)).toEqual([
+      "Progress",
+      "Steered answer",
+      "Original answer",
+    ]);
+    expect(
+      resolveCliAssistantRows({
+        output,
+        nativeReplies: [],
+        finalMessageText: preparedReply.nativeFinalText,
+        sourceReplyWasDelivered: preparedReply.sourceReplyMirror.delivered,
+      }).text,
+    ).toBe("Original answer");
 
     send("Original answer", true);
     await tracking.waitForTurnInterrupt();

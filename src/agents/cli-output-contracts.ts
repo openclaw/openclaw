@@ -95,6 +95,7 @@ export type CliOutput = {
   didDeliverSourceReplyViaMessageTool?: boolean;
   sourceReplyDelivered?: true;
   terminalSourceReplyDelivered?: true;
+  pendingUserReply?: true;
   sourceReplyCheckpoint?: { mirrorKey: string; resultId: string };
   messagingToolSentTexts?: string[];
   messagingToolSentMediaUrls?: string[];

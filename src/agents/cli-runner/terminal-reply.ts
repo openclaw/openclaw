@@ -92,6 +92,15 @@ export function prepareCliRunTerminalReply(context: PreparedCliRunContext, outpu
   ) {
     sourceReplyMirror = { payloads: [], delivered: false };
   }
+  if (
+    output.pendingUserReply &&
+    completedFinalSource &&
+    context.params.sourceReplyDeliveryMode !== "message_tool_only" &&
+    prepared.terminalReply.disposition === "visible" &&
+    !sourceReplyMirror.payloads.some((payload) => payload.text?.trim() === prepared.text.trim())
+  ) {
+    sourceReplyMirror = { payloads: sourceReplyMirror.payloads, delivered: false };
+  }
   if (sourceReplyMirror.visibleText !== undefined) {
     const text = sourceReplyMirror.visibleText;
     return {

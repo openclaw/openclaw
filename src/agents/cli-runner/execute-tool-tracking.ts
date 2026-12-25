@@ -63,11 +63,8 @@ type CliLoopbackCall = Deadline.CliLoopbackCall;
 
 export function createCliToolTracking(context: PreparedCliRunContext) {
   const { mcpClientGrantCapture } = context.preparedBackend;
-  const turnInputs = [
-    context.params.promptOrigin === "host" || context.params.trigger === "memory"
-      ? undefined
-      : context.params.userTurnTranscriptRecorder,
-  ];
+  const hostInput = context.params.promptOrigin === "host" || context.params.trigger === "memory";
+  const turnInputs = [hostInput ? undefined : context.params.userTurnTranscriptRecorder];
   let gatewayCaptureKey: string | undefined;
   let bindStartup: ReturnType<typeof captureCliMcpStartup>;
   let yieldAcknowledgment: string | undefined;
@@ -79,7 +76,7 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
   let didSendViaMessagingTool = false;
   let didDeliverSourceReplyViaMessageTool = false;
   let sourceReplyDelivered: true | undefined;
-  let unansweredInputs = turnInputs.length;
+  let unansweredInputs = hostInput ? 0 : 1;
   let terminalSourceReply: CliTerminalSourceReply | undefined;
   let latestStartedTool: CliLoopbackCall | string | undefined;
   const observeToolResult = (
@@ -678,8 +675,10 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
       recorder?: PreparedCliRunContext["params"]["userTurnTranscriptRecorder"],
     ) => {
       turnInputs.push(recorder);
-      unansweredInputs++;
-      terminalSourceReply = undefined;
+      if (recorder) {
+        unansweredInputs++;
+        terminalSourceReply = undefined;
+      }
       yieldTurnEnd.beginInput();
     },
     shouldSuppressAssistantOutput,
@@ -711,6 +710,9 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
           : {}),
         ...(yieldTurnEnd.yielded() ? { yielded: true as const } : {}),
         ...(yieldAcknowledgment ? { yieldAcknowledgment } : {}),
+        ...(unansweredInputs > 0 && didDeliverSourceReplyViaMessageTool
+          ? { pendingUserReply: true as const }
+          : {}),
         ...projectCliMessagingDeliveryEvidence(current),
         ...turnInterrupt.sourceReplyEvidence(terminalSourceReply, output.resumeCheckpointId),
         ...(current.toolMediaUrls.length > 0 ? { toolMediaUrls: current.toolMediaUrls } : {}),

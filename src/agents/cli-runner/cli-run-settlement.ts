@@ -552,8 +552,8 @@ export function buildCliRunResult(params: {
   ) {
     textParts = textParts.with(textParts.length - 1, preparedReply.finalMessageText);
   }
-  const payloads =
-    sourceReplyMirror.payloads.length > 0
+  const replyPayloads =
+    sourceReplyMirror.delivered && sourceReplyMirror.payloads.length > 0
       ? sourceReplyMirror.payloads
       : shouldSuppressCliAutomaticFinal(output, runParams, sourceReplyMirror.delivered)
         ? undefined
@@ -575,6 +575,10 @@ export function buildCliRunResult(params: {
                   : { text: partText },
             )
           : undefined;
+  const payloads =
+    !sourceReplyMirror.delivered && sourceReplyMirror.payloads.length
+      ? [...sourceReplyMirror.payloads, ...(replyPayloads ?? [])]
+      : replyPayloads;
   const payloadsWithToolMedia = mergeAttemptToolMediaPayloads({
     payloads,
     toolMediaUrls: output.toolMediaUrls,
