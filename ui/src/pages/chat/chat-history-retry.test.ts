@@ -3160,6 +3160,10 @@ describe("shared chat history transient recovery", () => {
     "queue arrived",
     "hidden",
     "manual retry",
+    "manual retry omitted",
+    "manual retry then queue",
+    "manual retry then hide",
+    "manual retry during lookup",
     "admin",
     "unadvertised",
   ] as const)("restores only missing own inputs after history times out (%s)", async (kind) => {
@@ -3288,12 +3292,29 @@ describe("shared chat history transient recovery", () => {
       applyChatPendingInputs(state, page);
     } else if (kind === "hidden") {
       retireChatHistoryRead(state);
-    } else if (kind === "manual retry") {
-      const retry = loadChatHistory(state, { deferBranches: true });
+    }
+    const manual = kind.startsWith("manual retry");
+    const manualRead = manual ? loadChatHistory(state, { deferBranches: true }) : undefined;
+    const retryResponse = async () => {
       socket.emitMessage(
-        gatewaySuccessFrame(history()[2].id, { sessionId: "s", messages: [], pendingInputs: page }),
+        gatewaySuccessFrame(history()[2].id, {
+          sessionId: "s",
+          messages: [{ role: "assistant", content: "Manual answer" }],
+          ...(kind === "manual retry" ? { pendingInputs: page } : {}),
+        }),
       );
-      await retry;
+      await manualRead;
+      expect(state.chatMessages).toMatchObject([{ content: "Manual answer" }]);
+      expect(ownReads()).toHaveLength(1);
+    };
+    if (manual && kind !== "manual retry during lookup") {
+      await retryResponse();
+      if (kind === "manual retry then queue") {
+        applyChatPendingInputs(state, page);
+      }
+      if (kind === "manual retry then hide") {
+        retireChatHistoryRead(state, true);
+      }
     }
     const revoked = {
       id: first.id,
@@ -3311,6 +3332,9 @@ describe("shared chat history transient recovery", () => {
       }),
     );
     await vi.advanceTimersByTimeAsync(0);
+    if (kind === "manual retry during lookup") {
+      await retryResponse();
+    }
     if (navigation) {
       socket.emitMessage(
         gatewaySuccessFrame(history()[2].id, { sessionId: "s", pendingInputs: page }),
@@ -3325,11 +3349,15 @@ describe("shared chat history transient recovery", () => {
       });
     }
     const view = getChatPendingInputs(state);
-    if (queued || navigation || kind === "manual retry") {
+    if (queued || navigation || kind === "manual retry" || kind === "manual retry then queue") {
       expect(view?.page).toEqual(page);
       expect(view?.queuedInputs.map((item) => item.runId)).toEqual(["later"]);
       expect(view?.ownOnly).toBeUndefined();
-    } else if (kind === "hidden" || kind === "different session") {
+    } else if (
+      kind === "hidden" ||
+      kind === "different session" ||
+      kind === "manual retry then hide"
+    ) {
       expect(state.currentSessionId).toBe("s");
       expect(view?.ownOnly).toBeUndefined();
       expect(view?.page.items).toEqual([]);
@@ -3339,7 +3367,7 @@ describe("shared chat history transient recovery", () => {
       expect(view?.queuedInputs).toEqual([]);
     }
     expect(getChatHistoryLoadState(state).phase).toBe(
-      live ? "idle" : kind === "manual retry" ? "committed" : "failed",
+      live ? "idle" : manual ? "committed" : "failed",
     );
     if (kind === "retry without page" || kind === "retry with page") {
       const retry = loadChatHistory(state, { deferBranches: true });
