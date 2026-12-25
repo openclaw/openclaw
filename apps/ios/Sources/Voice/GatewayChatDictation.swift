@@ -21,23 +21,47 @@ final class GatewayChatDictation {
     private var activated = false
     private var meter = Meter()
     var level: Double {
-        self.meter.level
+        self.meter.level(at: ProcessInfo.processInfo.systemUptime)
     }
 
     struct Meter {
-        private(set) var level = 0.0
+        private var floor = 0.0008
+        private var previousRMS = 0.0
+        private var lastUpdate: TimeInterval?
+        private var peaks: [(time: TimeInterval, level: Double)] = []
         private var stopped = false
 
-        mutating func update(rms: Float) {
-            guard !self.stopped else { return }
-            let target = rms.isFinite ? TalkAudioLevel.normalized(rms: Double(rms)) : 0
-            self.level = max(target, self.level * 0.65)
-            if self.level < 0.001 { self.level = 0 }
+        func level(at time: TimeInterval) -> Double {
+            // Bridge one 11 Hz history slot, then release even if callbacks pause.
+            self.peaks.reduce(0.0) { result, peak in
+                max(result, peak.level * exp(-max(0, time - peak.time - 0.11) / 0.08))
+            }
+        }
+
+        mutating func update(rms: Float, at time: TimeInterval) {
+            guard !self.stopped, rms.isFinite, rms >= 0 else { return }
+            let sample = Double(rms)
+            // Track quiet gaps immediately, but let sustained room noise raise the floor slowly.
+            if let lastUpdate {
+                guard time >= lastUpdate else { return }
+                self.floor += (self.previousRMS - self.floor) * (1 - exp(-(time - lastUpdate) / 0.6))
+            }
+            self.floor = min(self.floor, sample)
+            self.previousRMS = sample
+            lastUpdate = time
+
+            // Compress only the display signal above the room noise and renderer threshold.
+            let excess = sample - max(0.00025, self.floor * 1.35)
+            guard excess > 0 else { return }
+            let target = min(1, 0.12 + 0.19 * log10(1 + excess / 0.00015))
+            // Keep quieter successors until the preceding peak has faded below the dots.
+            self.peaks.removeAll { time - $0.time > 0.3 || $0.level <= target }
+            self.peaks.append((time, target))
         }
 
         mutating func stop() {
             self.stopped = true
-            self.level = 0
+            self.peaks.removeAll()
         }
     }
 
@@ -145,7 +169,8 @@ final class GatewayChatDictation {
             targetSampleRate: Double(ChatDictationRelay.AudioEncoder.captureRate),
             onAudio: { [weak self, continuation = self.frames.continuation] frame in
                 continuation.yield(frame)
-                Task { @MainActor [weak self, rms = frame.rms] in self?.meter.update(rms: rms) }
+                let time = ProcessInfo.processInfo.systemUptime
+                Task { @MainActor [weak self, rms = frame.rms] in self?.meter.update(rms: rms, at: time) }
             },
             onFailure: { [weak self] _ in self?.fail(.unavailable) })
         self.phase = .listening

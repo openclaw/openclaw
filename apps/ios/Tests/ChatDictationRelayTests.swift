@@ -108,24 +108,87 @@ struct ChatDictationRelayTests {
         func height(_ level: Double) -> CGFloat {
             ChatDictationWaveformRenderer.barHeight(level: level, serial: 0)
         }
-        meter.update(rms: 0.001)
-        #expect(height(meter.level) == height(0))
-        meter.update(rms: 0.01)
-        #expect(height(meter.level) > height(0))
-        let quiet = meter.level
-        meter.update(rms: 0.06)
-        let loud = meter.level
+        meter.update(rms: 0.001, at: 0)
+        #expect(height(meter.level(at: 0)) == height(0))
+        meter.update(rms: 0.01, at: 0.04)
+        #expect(height(meter.level(at: 0.04)) > height(0))
+        let quiet = meter.level(at: 0.04)
+        meter.update(rms: 0.06, at: 0.08)
+        let loud = meter.level(at: 0.08)
         #expect(loud > quiet)
-        meter.update(rms: 0)
-        #expect(meter.level > 0 && meter.level < loud)
-        for _ in 0..<6 {
-            meter.update(rms: 0)
+        meter.update(rms: 0, at: 0.2)
+        #expect(meter.level(at: 0.2) > 0 && meter.level(at: 0.2) < loud)
+        for index in 1...6 {
+            meter.update(rms: 0, at: 0.2 + Double(index) * 0.04)
         }
-        #expect(height(meter.level) == height(0))
-        meter.update(rms: 0.1)
+        #expect(height(meter.level(at: 0.44)) == height(0))
+        meter.update(rms: 0.1, at: 0.5)
         meter.stop()
-        meter.update(rms: 0.1)
-        #expect(meter.level == 0)
+        meter.update(rms: 0.1, at: 0.54)
+        #expect(meter.level(at: 0.54) == 0)
+    }
+
+    @Test @MainActor func `gateway peaks survive between history ticks across buffer rates`() {
+        for interval in [0.01, 0.04] {
+            var meter = GatewayChatDictation.Meter()
+            let history = ChatDictationLevelHistory()
+            let start = Date(timeIntervalSinceReferenceDate: 0)
+            _ = history.advance(to: start, level: 0, isRecording: true)
+            var heights: [CGFloat] = []
+            for (index, rms) in [Float(0.002), 0.005, 0.0012, 0, 0, 0].enumerated() {
+                let time = Double(index) / 11 + 0.005
+                meter.update(rms: rms, at: time)
+                for offset in stride(from: interval, through: 0.08, by: interval) {
+                    meter.update(rms: 0.0002, at: time + offset)
+                }
+                let tick = time + 0.088
+                let frame = history.advance(
+                    to: start.addingTimeInterval(tick),
+                    level: meter.level(at: tick),
+                    isRecording: true)
+                heights = frame.levels.enumerated().map {
+                    ChatDictationWaveformRenderer.barHeight(level: $0.element, serial: $0.offset)
+                }
+            }
+            #expect(heights.count == 6)
+            #expect(heights.prefix(3).allSatisfy { $0 > 5 && $0 < 14 })
+            #expect(heights[1] > heights[0])
+            #expect(heights.suffix(2).allSatisfy { $0 == ChatDictationFooterMetrics.barWidth })
+        }
+    }
+
+    @Test @MainActor func `gateway meter settles on room noise and resets between captures`() {
+        var meter = GatewayChatDictation.Meter()
+        for index in 0...50 {
+            meter.update(rms: 0.003, at: Double(index) * 0.04)
+        }
+        #expect(ChatDictationWaveformRenderer.barHeight(level: meter.level(at: 2), serial: 0)
+            == ChatDictationFooterMetrics.barWidth)
+        meter.stop()
+        meter.update(rms: 0.1, at: 2.01)
+        #expect(meter.level(at: 2.01) == 0)
+        meter = GatewayChatDictation.Meter()
+        #expect(meter.level(at: 0) == 0)
+        meter.update(rms: 0.0001, at: 0)
+        meter.update(rms: 0.0008, at: 0.04)
+        #expect(ChatDictationWaveformRenderer.barHeight(level: meter.level(at: 0.14), serial: 0) > 5)
+        #expect(meter.level(at: 0.5) < 0.12)
+    }
+
+    @Test @MainActor func `gateway speech has dynamic headroom above a quiet room`() {
+        for rms: Float in [0, 0.002, 0.005, 0.01] {
+            var meter = GatewayChatDictation.Meter()
+            meter.update(rms: 0.0002, at: 0)
+            meter.update(rms: rms, at: 0.04)
+            let old = TalkAudioLevel.normalized(rms: Double(rms))
+            let before = ChatDictationWaveformRenderer.barHeight(level: old, serial: 0)
+            let after = ChatDictationWaveformRenderer.barHeight(level: meter.level(at: 0.1), serial: 0)
+            if rms == 0 {
+                #expect(after == before && after == ChatDictationFooterMetrics.barWidth)
+            } else {
+                #expect(after > before + 5 && after < ChatDictationFooterMetrics.barMaxHeight)
+            }
+        }
     }
 
     @Test @MainActor func `gateway draft or send is decided once after final text`() {
