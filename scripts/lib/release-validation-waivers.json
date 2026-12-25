@@ -1193,6 +1193,35 @@
       "childRole": "productPerformance",
       "jobName": "Kova mock provider performance",
       "reason": "Kova resource overruns accepted with raw measurements retained."
+    },
+    {
+      "targetVersion": "2026.11.35",
+      "childRole": "normalCi",
+      "jobName": "checks-fast-contracts-plugins-a",
+      "reason": "Kimi catalog contract omitted the expected thinking profile on the split plugin shard."
+    },
+    {
+      "targetVersion": "2026.11.35",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-1 (bun)",
+      "reason": "Bun live-completion helper reported an unexpected abort classification count."
+    },
+    {
+      "targetVersion": "2026.11.35",
+      "childRole": "pluginPrereleaseCandidate",
+      "jobName": "plugin-prerelease-docker-suite / Docker E2E targeted lanes (bundled-plugin-install-uninstall-18--bundled-plugin-install-uninstall-19)",
+      "reason": "Pinned pnpm archive download returned HTTP 502 before bundled plugin tests."
+    },
+    {
+      "targetVersion": "2026.11.35",
+      "childRole": "pluginPrereleaseCandidate",
+      "jobName": "plugin-prerelease-suite",
+      "reason": "Plugin prerelease aggregate reflects the failed pnpm setup."
+    },
+    {
+      "targetVersion": "2026.11.35",
+      "childRole": "productPerformance",
+      "reason": "Performance exception for the frozen Kova run; its original results remain recorded separately from the current QA Lab profile."
     }
   ]
 }
