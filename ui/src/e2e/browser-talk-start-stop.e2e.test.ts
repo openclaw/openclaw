@@ -587,10 +587,12 @@ suite.define(() => {
       // Idle Talk inherits Stop's slot but stays briefly unavailable, so a
       // second click at the same coordinates cannot start a voice session.
       expect(await talk.isEnabled()).toBe(false);
+      await captureComposerProof(suite, page, "stop-talk-guard-disabled.png");
       await page.mouse.click(x, y);
       expect(await gateway.getRequests("talk.client.create")).toHaveLength(0);
 
       await expect.poll(() => talk.isEnabled()).toBe(true);
+      await captureComposerProof(suite, page, "stop-talk-guard-enabled.png");
       await page.mouse.click(x, y);
       await gateway.waitForRequest("talk.client.create");
     });
