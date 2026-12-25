@@ -4,6 +4,10 @@ import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
 import { hasPostgresCatalogColumn } from "../infra/database-engine/postgres-catalog.js";
 import { loadStatePortDescriptor } from "../infra/database-engine/state-port-descriptor.js";
+import {
+  createScopedMigrationSnapshot,
+  restoreScopedMigrationSnapshot,
+} from "../infra/sqlite-migration-scoped-snapshot.js";
 import { useStateDatabaseTempDirs } from "../test-utils/state-database-temp-dirs.js";
 import {
   migrateBoundedStateSchema,
@@ -15,6 +19,7 @@ import { closeOpenClawStateDatabaseAsync, openOpenClawStateDatabase } from "./op
 import { resolveOpenClawStateSqlitePath } from "./openclaw-state-db.paths.js";
 import { getOpenClawStatePredecessorSchema } from "./openclaw-state-schema-runtime.js";
 import { withStateMigrationBackupForTest } from "./openclaw-state-schema.test-support.js";
+import { resolveSchemaMigrationBackupTables } from "./schema-migration-backup-scope.js";
 import { SCHEMA_MIGRATION_BACKUP_TABLES } from "./schema-migration-backup-tables.js";
 import { assertSqliteMigrationScopePreserved } from "./sqlite-migration-scope.test-support.js";
 
@@ -100,6 +105,43 @@ it("upgrades v41 without rewriting approval, repository, or placement rows", asy
       .all(),
   ).toEqual([{ name: "idx_state_leases_expiry" }]);
   expectRows(db, fixture, 43);
+});
+
+it("restores meeting indexes without resurrecting a released lease", async () => {
+  const { pathname, options } = legacy();
+  const backupPath = pathname + ".scoped.bak";
+  const tables = resolveSchemaMigrationBackupTables({
+    kind: "state",
+    foundVersion: 41,
+    supportedVersion: 43,
+  });
+  await createScopedMigrationSnapshot({
+    sourcePath: pathname,
+    targetPath: backupPath,
+    tables: tables!,
+    beforePublish() {},
+  });
+  const index = "SELECT name FROM sqlite_schema WHERE name = 'idx_meeting_transcript_sessions_id'";
+  try {
+    await withStateMigrationBackupForTest(options, () => openOpenClawStateDatabase(options));
+  } finally {
+    await closeOpenClawStateDatabaseAsync();
+  }
+  {
+    using upgraded = new DatabaseSync(pathname);
+    expect(upgraded.prepare(index).get()).toBeUndefined();
+    expect(
+      upgraded
+        .prepare("DELETE FROM state_leases WHERE scope = 'fixture' AND owner = 'fixture-owner'")
+        .run().changes,
+    ).toBe(1);
+  }
+  restoreScopedMigrationSnapshot({ sourcePath: pathname, backupPath, assertCurrent() {} });
+  using restored = new DatabaseSync(pathname, { readOnly: true });
+  expect(restored.prepare(index).get()).toBeDefined();
+  expect(
+    restored.prepare("SELECT owner FROM state_leases WHERE scope = 'fixture'").get(),
+  ).toBeUndefined();
 });
 
 it("rolls back the v42 column and all version markers on commit refusal", async () => {
