@@ -655,6 +655,81 @@ describe("configured channel owner's saved work after a restart", () => {
       expect(wakes.map((wake) => wake.text)).toEqual([text("exec:first")]);
     }));
 
+  it("checks permission for four chats at a time after a restart, not while turns run", ({
+    signal,
+  }) =>
+    withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+      const { exec, source } = await ownerFixture(stateDir);
+      for (let index = 0; index < 5; index++) {
+        const target = {
+          ...exec.target,
+          sessionKey: `agent:main:waiting-${index}`,
+          sessionId: `waiting-${index}`,
+        };
+        await replaceSessionEntry(target, {
+          ...exec.entry,
+          sessionId: target.sessionId,
+          updatedAt: Date.now(),
+          lifecycleRevision: `waiting-lifecycle-${index}`,
+        });
+        await owe({
+          id: `exec:${index}`,
+          to: chatRef(target),
+          kind: "exec",
+          text: `Exit ${index}`,
+          originFacts: { operatorSource: source },
+        });
+      }
+      rotateAgentEventLifecycleGeneration();
+      using _recovered = vi
+        .spyOn(bootLifecycle, "completeGatewayAgentRestartRecovery")
+        .mockResolvedValue();
+      const checked = Promise.withResolvers<void>();
+      const finished = Promise.withResolvers<void>();
+      const capture = execNotify.captureOwedRequesterTarget;
+      using checks = vi
+        .spyOn(execNotify, "captureOwedRequesterTarget")
+        .mockImplementation(async (...args) => {
+          await checked.promise;
+          return capture(...args);
+        });
+      using turns = vi.spyOn(handoff, "enqueueSessionEventForHost").mockImplementation(() => ({
+        id: "running-turn",
+        cancel: () => false,
+        accepted: Promise.resolve({ ok: true }),
+        settled: finished.promise.then(() => ({
+          status: "cancelled" as const,
+          executionStarted: false,
+          delivered: false,
+        })),
+      }));
+      using waiting = vi.spyOn(wakeOwner, "wakeForOwed");
+      try {
+        await resumeMarkedSessions({
+          context: {
+            ...exec.context,
+            agentDatabaseStartup: createAgentDatabaseStartupObservation(new Map(), signal),
+            restartResumeWindows: { main: [{ startedAt: 100, endedAt: 200 }] },
+          },
+          signal,
+          log: exec.context.logGateway,
+        });
+        await vi.waitFor(() => expect(checks).toHaveBeenCalledTimes(4), { timeout: 10_000 });
+        // Every chat's settle time is over by now, so only the limit holds the fifth one back.
+        await new Promise((resolve) => {
+          setTimeout(resolve, 500);
+        });
+        expect(checks).toHaveBeenCalledTimes(4);
+        checked.resolve();
+        // All five turns run at once: a running turn holds no permit.
+        await vi.waitFor(() => expect(turns).toHaveBeenCalledTimes(5), { timeout: 10_000 });
+      } finally {
+        checked.resolve();
+        finished.resolve();
+      }
+      await Promise.all(waiting.mock.results.map(({ value }) => value.settled));
+    }));
+
   it("lets Stop end a result that waits for its turn after a restart", () =>
     withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
       const { exec, source, oweExec } = await ownerFixture(stateDir);

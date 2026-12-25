@@ -72,7 +72,9 @@ type OwedWakeReceipt = {
 
 /** One producer's claim on a waiting result. Folded results carry the claims of all their parts. */
 type Part = { withdrawn: boolean; settled: Deferred<boolean> };
-type Waiting = OwedWake & {
+type Waiting = Omit<OwedWake, "admit"> & {
+  /** The checks of every folded part. Each attempt runs them all, so a retry never gains rights. */
+  admits: ReadonlySet<OwedWake["admit"]>;
   /**
    * After a restart the run that started the command is gone. This lets Stop find its result.
    * The turn only gets its stop signal: a turn without owners knows its result was recovered.
@@ -118,8 +120,10 @@ export function wakeForOwed(wake: OwedWake): OwedWakeReceipt {
           sessionId: wake.sessionId,
           runId,
         });
+    const { admit, ...rest } = wake;
     waiting.push({
-      ...wake,
+      ...rest,
+      admits: new Set([admit]),
       standIn,
       parts: [part],
       // Stop saves its decision at once; the loop may be asleep and only tidies up afterwards.
@@ -182,7 +186,10 @@ async function wakeOnce(waiting: Waiting[], head: Waiting, gateway: AbortSignal)
     if (!(await refresh(waiting, head))) {
       return;
     }
-    const target = await gather(waiting, head, admissions);
+    const target = await gather(waiting, head, admissions, gateway);
+    if (!target) {
+      return;
+    }
     if (isStopped(head)) {
       return await end(waiting, head, "user-stop");
     }
@@ -231,15 +238,51 @@ async function refresh(waiting: Waiting[], item: Waiting): Promise<boolean> {
   return true;
 }
 
-/** Checks permission, then folds the results that may share this turn into the first one. */
-async function gather(waiting: Waiting[], head: Waiting, admissions: Admission[]) {
-  const admit = async (item: Waiting) => {
-    const admission = await item.admit();
-    admissions.push(admission);
-    return admission.target;
+/** One target with only the rights that every part has. */
+function combine(targets: readonly SessionEventTarget[]): SessionEventTarget {
+  const [only, ...rest] = targets;
+  if (only && rest.length === 0) {
+    return only;
+  }
+  const target = combineSessionEventTargetsForHost(targets);
+  bindGatewayContextResolver(target, getSharedGatewayContextResolver(targets));
+  return target;
+}
+
+/**
+ * Checks permission, then folds the results that may share this turn into the first one.
+ * Returns nothing when the result was withheld.
+ */
+async function gather(
+  waiting: Waiting[],
+  head: Waiting,
+  admissions: Admission[],
+  gateway: AbortSignal,
+): Promise<SessionEventTarget | undefined> {
+  const ask = async (admits: Iterable<OwedWake["admit"]>) => {
+    const targets: SessionEventTarget[] = [];
+    for (const admit of admits) {
+      const admission = await admit();
+      admissions.push(admission);
+      targets.push(admission.target);
+    }
+    return targets;
   };
-  let target = await admit(head);
-  const targets = [target];
+  const admits = new Set(head.admits);
+  let targets = await ask(admits);
+  let target: SessionEventTarget;
+  try {
+    target = combine(targets);
+  } catch (error) {
+    const cause = resolvePendingInputEndCause(undefined, error);
+    if (gateway.aborted || cause === undefined) {
+      throw error;
+    }
+    // The saved row holds all the parts and cannot be split again, so asking again cannot help.
+    log.warn(`result ${head.owed.id} cannot be delivered (${formatErrorMessage(error)})`);
+    await end(waiting, head, cause);
+    return undefined;
+  }
   const others: Waiting[] = [];
   let text = head.owed.text;
   for (const item of waiting.filter((candidate) => candidate !== head)) {
@@ -252,11 +295,12 @@ async function gather(waiting: Waiting[], head: Waiting, admissions: Admission[]
     if (text.length + 1 + item.owed.text.length > MAX_TURN_CHARS) {
       break;
     }
-    if (item.admit !== head.admit) {
+    const unchecked = [...item.admits].filter((admit) => !admits.has(admit));
+    if (unchecked.length > 0) {
       try {
-        const next = await admit(item);
-        target = combineSessionEventTargetsForHost([...targets, next]);
-        targets.push(next);
+        const next = [...targets, ...(await ask(unchecked))];
+        target = combine(next);
+        targets = next;
       } catch {
         // It gets its own turn, which reports what is wrong with it.
         break;
@@ -265,6 +309,7 @@ async function gather(waiting: Waiting[], head: Waiting, admissions: Admission[]
     if (isStopped(item)) {
       continue;
     }
+    unchecked.forEach((admit) => admits.add(admit));
     item.taken = true;
     text = `${text}\n${item.owed.text}`;
     others.push(item);
@@ -275,12 +320,12 @@ async function gather(waiting: Waiting[], head: Waiting, admissions: Admission[]
       others.map((item) => item.owed),
     );
     head.owed = { ...head.owed, text };
+    head.admits = admits;
     for (const item of others) {
       head.parts.push(...item.parts);
       item.releaseRequest();
       waiting.splice(waiting.indexOf(item), 1);
     }
-    bindGatewayContextResolver(target, getSharedGatewayContextResolver(targets));
   }
   return target;
 }

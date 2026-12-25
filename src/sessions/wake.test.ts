@@ -13,10 +13,15 @@ import {
   type ExecRequestOwner,
 } from "../infra/exec-request-context.js";
 import {
+  GatewayOperatorAccessUnavailableError,
   SessionAccessRefusedError,
   WorkTurnedOffError,
 } from "../infra/operator-authority-error.js";
 import { SystemEventQueueFullError } from "../infra/system-events.js";
+import {
+  bindGatewayContextResolver,
+  getGatewayContextResolver,
+} from "../plugins/runtime/gateway-request-scope.js";
 import * as gatewayWork from "../process/gateway-work-admission.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { readAgentDeletionJournalStatusInWorker } from "../state/agent-deletion-journal.read.js";
@@ -103,13 +108,20 @@ function readsRow(_text: string, options: SessionEventOptions) {
   return turn({ status: "completed" });
 }
 
+const notStarted = () =>
+  turn({ status: "failed", executionStarted: false, error: "provider unavailable" });
+const queueFull = () => {
+  throw new SystemEventQueueFullError();
+};
+
 function owed(
   id: string,
   options: {
-    admit?: () => Promise<{ target: SessionEventTarget }>;
+    admit?: () => Promise<{ target: SessionEventTarget; release?: () => void }>;
     requester?: string;
     request?: ExecRequestOwner;
     sourceRunId?: string;
+    mcpTask?: boolean;
   } = {},
 ) {
   rows.set(id, id);
@@ -119,7 +131,7 @@ function owed(
       to: chatRef({ agentId: "main", sessionKey, storePath }),
       kind: "exec",
       text: id,
-      originFacts: { sourceRunId: options.sourceRunId },
+      originFacts: { sourceRunId: options.sourceRunId, mcpTask: options.mcpTask },
     },
     requester: options.requester ?? "owner",
     options: options.request && withExecRequestOwners({}, [options.request]),
@@ -160,6 +172,14 @@ test("a result stays owed through any number of failed wakes", async () => {
   await vi.advanceTimersByTimeAsync(31_000);
   expect(turns()).toEqual(["a", "a", "a", "a", "a"]);
   expect(withheld).toEqual([]);
+  await expect(result.settled).resolves.toBe(true);
+});
+
+test("a saved result that cannot be read right now is tried again", async () => {
+  vi.mocked(owedStore.readPendingOwed).mockRejectedValueOnce(new Error("read interrupted"));
+  const result = owed("a");
+  await vi.advanceTimersByTimeAsync(3_000);
+  expect(turns()).toEqual(["a"]);
   await expect(result.settled).resolves.toBe(true);
 });
 
@@ -379,11 +399,177 @@ test("results with the same permission share one check", async () => {
   expect(admit).toHaveBeenCalledTimes(1);
 });
 
-test("results for different session windows get their own turns", async () => {
-  owed("a");
-  owed("b", { admit: async () => ({ target: { ...target, sessionId: "replacement" } }) });
+test.each([{ sessionId: "replacement" }, { lifecycleRevision: "second" }])(
+  "results for different session windows get their own turns: %o",
+  async (other) => {
+    owed("a");
+    owed("b", { admit: async () => ({ target: { ...target, ...other } }) });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(turns()).toEqual(["a", "b"]);
+  },
+);
+
+test("a finished MCP job gets its own turn beside finished commands", async () => {
+  owed("command");
+  owed("job", { mcpTask: true });
   await vi.advanceTimersByTimeAsync(2_000);
-  expect(turns()).toEqual(["a", "b"]);
+  expect(mocks.enqueue.mock.calls.map(([text, options]) => [text, options.mcpTask])).toEqual([
+    ["command", undefined],
+    ["job", true],
+  ]);
+});
+
+test("a late result joins the one that is still waiting", async () => {
+  mocks.enqueue.mockImplementationOnce(notStarted);
+  owed("a");
+  await vi.advanceTimersByTimeAsync(1_500);
+  owed("b");
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(turns()).toEqual(["a", "a\nb"]);
+});
+
+test("a result whose row is gone does not hold up the others", async () => {
+  const [gone] = [owed("a"), owed("b"), owed("c")];
+  rows.delete("a");
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(turns()).toEqual(["b\nc"]);
+  await expect(gone.settled).resolves.toBe(false);
+});
+
+const allows = (...toolsAllow: string[]) => ({ target: { ...target, toolsAllow } });
+const toolsPerTurn = () =>
+  mocks.enqueue.mock.calls.map(([, options]) => options.expectedTarget.toolsAllow);
+
+test.each([
+  ["refused", notStarted],
+  ["queue full", queueFull],
+])("a shared result keeps the narrowest rights when it is tried again: %s", async (_, failure) => {
+  mocks.enqueue.mockImplementationOnce(failure);
+  const gateway = {} as never;
+  const [first, second] = [allows("read", "write"), allows("read")];
+  const resolveSecond = vi.fn(() => gateway);
+  bindGatewayContextResolver(first.target, () => gateway);
+  bindGatewayContextResolver(second.target, resolveSecond);
+  owed("a", { admit: async () => first });
+  owed("b", { admit: async () => second });
+  await vi.advanceTimersByTimeAsync(1_000);
+  resolveSecond.mockClear();
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(turns()).toEqual(["a\nb", "a\nb"]);
+  expect(toolsPerTurn()).toEqual([["read"], ["read"]]);
+  getGatewayContextResolver(mocks.enqueue.mock.calls[1]![1].expectedTarget)?.();
+  expect(resolveSecond).toHaveBeenCalled();
+});
+
+test("every part of a shared result is checked again, once, on every attempt", async () => {
+  mocks.enqueue.mockImplementationOnce(notStarted).mockImplementationOnce(queueFull);
+  const first = vi.fn(async () => allows("read", "write", "exec"));
+  const second = vi
+    .fn(async () => allows("read"))
+    .mockResolvedValueOnce(allows("read", "write", "exec"))
+    .mockResolvedValueOnce(allows("read", "write"));
+  owed("a", { admit: first });
+  owed("b", { admit: second });
+  owed("c", { admit: second });
+  owed("d", { admit: async () => allows("read", "exec", "write") });
+  await vi.advanceTimersByTimeAsync(7_000);
+  expect(turns()).toEqual(["a\nb\nc\nd", "a\nb\nc\nd", "a\nb\nc\nd"]);
+  expect(toolsPerTurn()).toEqual([["read", "write", "exec"], ["read", "write"], ["read"]]);
+  expect(first).toHaveBeenCalledTimes(3);
+  expect(second).toHaveBeenCalledTimes(3);
+});
+
+test.each([
+  {
+    name: "access ended",
+    again: async () => {
+      throw new OperatorRefusalError("access-ended");
+    },
+    cause: "revoked",
+  },
+  {
+    name: "its destination changed",
+    again: async () => ({ target: { ...target, sessionId: "replacement" } }),
+    cause: "failed",
+  },
+])("a shared result ends when one part can never start again: $name", async ({ again, cause }) => {
+  mocks.enqueue.mockImplementationOnce(notStarted);
+  const release = vi.fn();
+  const results = [
+    owed("a", { admit: async () => ({ target, release }) }),
+    owed("b", { admit: vi.fn(again).mockResolvedValueOnce({ target }) }),
+  ];
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(turns()).toEqual(["a\nb"]);
+  expect(withheld).toEqual([["a", cause]]);
+  // The first part's permission is given back even though the second part's check failed.
+  expect(release).toHaveBeenCalledTimes(2);
+  await expect(Promise.all(results.map((result) => result.settled))).resolves.toEqual([
+    false,
+    false,
+  ]);
+});
+
+test("a shared result waits while one part cannot be checked for now", async () => {
+  mocks.enqueue.mockImplementationOnce(notStarted);
+  owed("a");
+  const unavailable = new GatewayOperatorAccessUnavailableError();
+  const admit = vi
+    .fn(async () => allows("read"))
+    .mockResolvedValueOnce(allows("read"))
+    .mockRejectedValueOnce(unavailable);
+  owed("b", { admit });
+  await vi.advanceTimersByTimeAsync(7_000);
+  expect(turns()).toEqual(["a\nb", "a\nb"]);
+  expect(toolsPerTurn()).toEqual([["read"], ["read"]]);
+  expect(withheld).toEqual([]);
+});
+
+test.each([false, true])(
+  "reading one part of a shared result that is tried again keeps the other, readBoth=%s",
+  async (readBoth) => {
+    mocks.enqueue.mockImplementationOnce(notStarted);
+    const [first, second] = [owed("a"), owed("b")];
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(first.withdraw()).toBe(false);
+    if (readBoth) {
+      expect(second.withdraw()).toBe(true);
+    }
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(turns()).toEqual(readBoth ? ["a\nb"] : ["a\nb", "a\nb"]);
+    expect(withheld).toEqual(readBoth ? [["a", "user-stop"]] : []);
+    await expect(second.settled).resolves.toBe(!readBoth);
+  },
+);
+
+test("reading one part while the shared turn runs does not stop that turn", async () => {
+  const running = createDeferredCore<SessionEventOutcome>();
+  const cancel = vi.fn(() => true);
+  mocks.enqueue.mockImplementationOnce((text: string, options: SessionEventOptions) => ({
+    ...readsRow(text, options),
+    cancel,
+    settled: running.promise,
+  }));
+  const [first, second] = [owed("a"), owed("b")];
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(first.withdraw()).toBe(false);
+  expect(cancel).not.toHaveBeenCalled();
+  running.resolve({ status: "completed", executionStarted: true, delivered: true });
+  await expect(second.settled).resolves.toBe(true);
+});
+
+test("a result read while combining fails is withheld and the other still arrives", async () => {
+  const saved = createDeferredCore();
+  vi.mocked(owedStore.fold).mockReturnValueOnce(saved.promise);
+  owed("a");
+  const second = owed("b");
+  await vi.advanceTimersByTimeAsync(1_000);
+  second.withdraw();
+  saved.reject(new Error("storage refused"));
+  await vi.advanceTimersByTimeAsync(3_000);
+  expect(turns()).toEqual(["a"]);
+  expect(withheld).toEqual([["b", "user-stop"]]);
+  await expect(second.settled).resolves.toBe(false);
 });
 
 test("a restart leaves every result for the next start", async () => {
