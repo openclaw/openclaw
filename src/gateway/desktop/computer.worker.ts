@@ -105,7 +105,13 @@ async function runComputerHost(): Promise<void> {
       startup = (async () => {
         const { selectStandaloneProcessDatabaseEngine } =
           await import("../../commands/config-preflight-snapshot.js");
-        await selectStandaloneProcessDatabaseEngine();
+        try {
+          await selectStandaloneProcessDatabaseEngine();
+        } catch {
+          throw new Error(
+            "COMPUTER_DRIVER_UNAVAILABLE: The desktop helper could not load the configured database. Check that this Gateway profile can resolve its database settings outside the Gateway process, then retry.",
+          );
+        }
         let config = await captureRuntimeConfigAsyncReader()();
         if (checkOnly) {
           const { enablePluginInConfig } = await import("../../plugins/enable.js");
