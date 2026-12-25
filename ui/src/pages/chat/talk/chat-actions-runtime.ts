@@ -8,7 +8,11 @@ import type { ChatRealtimeState, stopChatRealtimeTalk } from "../chat-realtime.t
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
 import { RealtimeTalkSelectedMicrophoneError } from "./capture.ts";
 import type { TalkChimePreferences } from "./chimes.ts";
-import { orderRealtimeTalkConversation, updateRealtimeTalkConversation } from "./conversation.ts";
+import {
+  bindRealtimeTalkDelivery,
+  orderRealtimeTalkConversation,
+  updateRealtimeTalkConversation,
+} from "./conversation.ts";
 import { discoverRealtimeTalkCameras } from "./device-discovery.ts";
 import { RealtimeTalkSession } from "./session.ts";
 import type { SplitTalkOptions } from "./split.ts";
@@ -319,6 +323,15 @@ export async function startChatRealtimeSession(
                   }),
               afterMessageId: latestSavedMessageId(state.chatMessages),
             },
+          ),
+        });
+      }),
+      onTranscriptDelivery: forCurrentSession((itemId, delivery) => {
+        state.realtimeTalk.update({
+          realtimeTalkConversationState: bindRealtimeTalkDelivery(
+            state.realtimeTalk.snapshot.realtimeTalkConversationState,
+            itemId,
+            delivery,
           ),
         });
       }),

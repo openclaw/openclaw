@@ -54,6 +54,28 @@ function findConsultReply(
   return liveAnswerRunId === delivery.runId ? { id: undefined, hasSpeech: false } : undefined;
 }
 
+// A short readback can finish before the Gateway reports which answer it read.
+// Bind the already displayed caption without sending the transcript a second time.
+export function bindRealtimeTalkDelivery(
+  state: RealtimeTalkConversationState,
+  itemId: string,
+  delivery: RealtimeTalkConsultDelivery,
+): RealtimeTalkConversationState {
+  const index = state.entries.findLastIndex((entry) => entry.pendingDelegationItemId === itemId);
+  if (index < 0) {
+    return state;
+  }
+  return {
+    ...state,
+    entries: state.entries.with(index, {
+      ...state.entries[index]!,
+      pendingDelegationItemId: undefined,
+      findConsultReply: (messages, liveAnswerRunId) =>
+        findConsultReply(messages, delivery, liveAnswerRunId),
+    }),
+  };
+}
+
 type RealtimeTalkTranscriptUpdate = RealtimeTalkTranscript & {
   nowMs?: number;
   afterMessageId?: string | null;
@@ -102,6 +124,9 @@ export function updateRealtimeTalkConversation(
     ...entries[entryIndex]!,
     ...(update.transcriptId ? { transcriptId: update.transcriptId } : {}),
     // A verified readback can reach the browser before the matching saved row.
+    ...(update.delegationItemId && !delivery
+      ? { pendingDelegationItemId: update.delegationItemId }
+      : {}),
     ...(delivery
       ? {
           findConsultReply: (messages, liveAnswerRunId) =>

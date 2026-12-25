@@ -10,7 +10,6 @@ import {
 } from "../../../../../src/talk/voice-transcript.js";
 import type { GatewayBrowserClient } from "../../../api/gateway.ts";
 import type {
-  RealtimeTalkConsultDelivery,
   RealtimeTalkTranscript,
   RealtimeTalkTranscriptItem,
   RealtimeTalkTranscriptOrder,
@@ -23,7 +22,7 @@ type ReservedTranscript = {
   settled: boolean;
   written?: boolean;
   text?: string;
-  consultDelivery?: RealtimeTalkConsultDelivery;
+  delegationItemId?: string;
 };
 
 const MAX_TRANSCRIPT_ITEM_IDENTITIES = 1_024;
@@ -43,7 +42,7 @@ export class ClientVoiceTranscriptQueue {
       entryId: string,
       role: "user" | "assistant",
       text: string,
-      consultDelivery?: RealtimeTalkConsultDelivery,
+      delegationItemId?: string,
     ) => Promise<void>,
     private readonly onFailure: (error: unknown) => void,
   ) {}
@@ -89,7 +88,7 @@ export class ClientVoiceTranscriptQueue {
         return undefined;
       }
       if (entry.final) {
-        reservation.consultDelivery = entry.consultDelivery;
+        reservation.delegationItemId = entry.delegationItemId;
         this.settle(reservation, normalizeVoiceTranscriptText(entry.text) || undefined);
       }
       return {
@@ -105,7 +104,7 @@ export class ClientVoiceTranscriptQueue {
       if (text) {
         const entryId = String(++this.sequence);
         this.enqueue(
-          () => this.write(entryId, entry.role, text, entry.consultDelivery),
+          () => this.write(entryId, entry.role, text, entry.delegationItemId),
           text.length,
         );
         return { ...entry, transcriptId: voiceTranscriptEventId(this.voiceSessionId, entryId) };
@@ -187,7 +186,7 @@ export class ClientVoiceTranscriptQueue {
       next.text = undefined;
       if (text && next.role !== null) {
         try {
-          await this.write(String(next.order), next.role, text, next.consultDelivery);
+          await this.write(String(next.order), next.role, text, next.delegationItemId);
         } catch (error) {
           failure ??= { error };
           this.onFailure(error);

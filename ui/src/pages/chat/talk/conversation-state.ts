@@ -7,6 +7,7 @@ export type RealtimeTalkConversationEntry = {
   isStreaming: boolean;
   order?: number;
   transcriptId?: string;
+  pendingDelegationItemId?: string;
   findConsultReply?: (
     messages: readonly unknown[],
     liveAnswerRunId?: string,
@@ -38,6 +39,11 @@ export function continueRealtimeTalkConversation(
   return {
     ...createRealtimeTalkConversationState(),
     nextEntryId: state.nextEntryId,
-    entries: state.entries.map((entry, order) => ({ ...entry, order, isStreaming: false })),
+    entries: state.entries.map((entry, order) => ({
+      ...entry,
+      pendingDelegationItemId: undefined,
+      order,
+      isStreaming: false,
+    })),
   };
 }
