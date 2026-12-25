@@ -251,6 +251,32 @@ describe("maybeWakeRequesterAfterAllChildrenSettled", () => {
     expect(result).toContain("worker-hydrated child findings");
   });
 
+  it("tells read results apart and keeps every one in a long list", async () => {
+    const { buildRequesterSettleWakeMessage } =
+      await import("./subagent-announce.requester-settle-message.js");
+    const message = (children: Child[]) =>
+      buildRequesterSettleWakeMessage({
+        children: children.map((child) => ({ ...child, delivery: { status: "delivered" } })),
+        requireVisibleReply: false,
+        requesterOrigin: undefined,
+      });
+    const few = message([
+      makeSettledChild({ runId: "run-a", taskName: "lookup", task: "Find the green crate" }),
+      makeSettledChild({ runId: "run-b", taskName: "lookup", task: "Find the\namber crate" }),
+      makeSettledChild({ runId: "run-c", task: "Find the violet crate" }),
+    ]);
+    expect(few).toContain(
+      "- run-a: lookup: Find the green crate\n- run-b: lookup: Find the amber crate\n- run-c: Find the violet crate\n",
+    );
+
+    const runIds = Array.from({ length: 200 }, (_, index) => `run-${index}-`);
+    const many = message(
+      runIds.map((runId) => makeSettledChild({ runId, task: "x".repeat(10_000) })),
+    );
+    expect(runIds.filter((runId) => !many.includes(runId))).toEqual([]);
+    expect(many.length).toBeLessThan(10_000);
+  });
+
   it.each([
     [false, true],
     [true, false],
