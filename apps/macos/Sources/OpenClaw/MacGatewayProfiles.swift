@@ -15,6 +15,8 @@ enum MacGatewayProfileError: LocalizedError, Equatable {
     case invalidURL
     case insecureRemoteURL
     case profileNotFound
+    case signInRequired(RemoteGatewayAuthIssue)
+    case connectionFailed(String)
     case unsupportedRegistryVersion(Int)
     case keychain(OSStatus)
 
@@ -24,6 +26,20 @@ enum MacGatewayProfileError: LocalizedError, Equatable {
             "Enter a Gateway hostname or an HTTPS, ws://, or wss:// URL."
         case .insecureRemoteURL:
             "Public Gateway hosts require wss://. Use ws:// only on loopback, a trusted private network, or Tailnet."
+        case .signInRequired(.tokenRequired):
+            "This Gateway requires sign-in. Enter the details from the other computer."
+        case .signInRequired(.tokenMismatch):
+            "Those sign-in details didn’t work. Check them and try again."
+        case .signInRequired(.passwordRequired):
+            "Check your Gateway password and try again."
+        case .signInRequired(.pairingRequired):
+            "Approve this Mac on the other computer, then try again."
+        case .signInRequired(.gatewayTokenNotConfigured):
+            "Finish setting up sign-in on the other computer, then try again."
+        case .signInRequired(.setupCodeExpired):
+            "This setup code has expired. Get a new code and try again."
+        case let .connectionFailed(reason):
+            reason
         case .profileNotFound:
             "That Gateway profile no longer exists."
         case let .unsupportedRegistryVersion(version):
@@ -76,6 +92,7 @@ actor MacGatewayProfileStore {
         let id: UUID
         let profileID: String
         let url: URL
+        let verifyConnection: Bool
         fileprivate let liveness = LockIsolated(true)
 
         var isCurrent: Bool {
@@ -180,7 +197,7 @@ actor MacGatewayProfileStore {
         return migrated
     }
 
-    func beginBrowserSignIn(url: URL) throws -> BrowserSignInAttempt {
+    func beginBrowserSignIn(url: URL, verifyConnection: Bool = false) throws -> BrowserSignInAttempt {
         // Cancelled callers must not migrate state or revoke another sign-in.
         try Task.checkCancellation()
         let url = try Self.canonicalURL(url)
@@ -188,7 +205,7 @@ actor MacGatewayProfileStore {
         // Finish legacy import before capturing ownership; a late callback may
         // replace only this attempt, never a subsequently edited or forgotten profile.
         _ = try self.loadRegistryMigratingLegacyPrimary()
-        return self.makeBrowserSignInAttempt(url: url)
+        return self.makeBrowserSignInAttempt(url: url, verifyConnection: verifyConnection)
     }
 
     func beginAutomaticBrowserRenewal(
@@ -206,11 +223,12 @@ actor MacGatewayProfileStore {
                   inUse: inUse,
                   alreadySigningIn: self.browserSignInAttempts[profileID]?.isCurrent == true)
         else { return nil }
-        return (stored.profile, self.makeBrowserSignInAttempt(url: stored.profile.url))
+        return (stored.profile, self.makeBrowserSignInAttempt(url: stored.profile.url, verifyConnection: false))
     }
 
-    private func makeBrowserSignInAttempt(url: URL) -> BrowserSignInAttempt {
-        let attempt = BrowserSignInAttempt(id: UUID(), profileID: Self.profileID(url: url), url: url)
+    private func makeBrowserSignInAttempt(url: URL, verifyConnection: Bool) -> BrowserSignInAttempt {
+        let attempt = BrowserSignInAttempt(
+            id: UUID(), profileID: Self.profileID(url: url), url: url, verifyConnection: verifyConnection)
         if let previous = self.browserSignInAttempts[attempt.profileID] {
             previous.revoke()
             self.finishCommit(previous.id)
@@ -260,6 +278,24 @@ actor MacGatewayProfileStore {
         renewingOnly: Bool = false) async throws -> MacGatewayProfile
     {
         try self.requireCurrentAttempt(attempt)
+        let profile = try Self.makeProfile(name: name, url: attempt.url)
+        let candidate = credentials.map { StoredProfile(profile: profile, credentials: $0) }
+        if attempt.verifyConnection, let candidate {
+            let connection = GatewayConnection(
+                endpointProvider: {
+                    guard attempt.isCurrent else { throw GatewayBrowserSessionError.superseded }
+                    return try Self.endpoint(for: candidate)
+                },
+                supportsSharedEndpointRecovery: false)
+            let result = await RemoteGatewayProbe.probeGateway(connection: connection)
+            await connection.shutdown()
+            try self.requireCurrentAttempt(attempt)
+            switch result {
+            case .ready: break
+            case let .authIssue(issue): throw MacGatewayProfileError.signInRequired(issue)
+            case let .failed(reason): throw MacGatewayProfileError.connectionFailed(reason)
+            }
+        }
         let isCurrent: @Sendable () -> Bool = { attempt.isCurrent && !Task.isCancelled }
         let old = try self.loadRegistry().profiles.first { $0.profile.id == attempt.profileID }
         let oldStoreID = old.map { Self.chatStoreID(profileID: $0.profile.id, credentials: $0.credentials) }
@@ -319,10 +355,9 @@ actor MacGatewayProfileStore {
                       deviceId: identity.deviceId, gatewayID: attempt.profileID)
             else { throw GatewayBrowserSessionError.credentialRetirementFailed }
         }
-        let profile = try Self.makeProfile(name: name, url: attempt.url)
         var registry = try self.loadRegistry()
         registry.profiles.removeAll { $0.profile.id == profile.id }
-        if let credentials { registry.profiles.append(StoredProfile(profile: profile, credentials: credentials)) }
+        if let candidate { registry.profiles.append(candidate) }
         try self.saveRegistry(registry)
         // Once saved, cancellation must publish the new credentials or use normal
         // document recovery. A later attempt inherits any unfinished transition.
@@ -538,7 +573,10 @@ actor MacGatewayProfileStore {
             // suspends. It must not reacquire the credentials being retired.
             throw GatewayBrowserSessionError.superseded
         }
-        let stored = try self.storedProfile(profileID: profileID)
+        return try Self.endpoint(for: self.storedProfile(profileID: profileID))
+    }
+
+    private static func endpoint(for stored: StoredProfile) throws -> GatewayConnection.EndpointSnapshot {
         let url = try Self.canonicalURL(stored.profile.url)
         let browserSession = stored.credentials.browserSession
         try browserSession?.validate(for: url)

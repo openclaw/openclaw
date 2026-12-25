@@ -245,6 +245,27 @@ struct GatewayConnectionBrowserSessionTests {
 @Suite(.serialized, .gatewayTLSStoreIsolated, .testWaitLimit)
 struct MacGatewayBrowserSessionStoreTests {
     @Test @MainActor
+    func refusedConnectionPreservesSavedSignIn() async throws {
+        try await self.withIsolatedStore { store in
+            let server = try await DashboardHTTPFixture.start()
+            defer { server.stop() }
+            let url = server.websocketURL()
+            let profile = try await store.saveConnection(
+                name: "Saved", token: "original", password: nil, attempt: store.beginBrowserSignIn(url: url))
+            await #expect(throws: MacGatewayProfileError.self) {
+                try await GatewayBrowserSignInCoordinator.connect(
+                    name: "Replacement",
+                    address: url.absoluteString,
+                    token: "replacement",
+                    password: "",
+                    progress: GatewayBrowserSignInProgress())
+            }
+            #expect(try await store.endpoint(profileID: profile.id).config.token == "original")
+            try await store.remove(profileID: profile.id)
+        }
+    }
+
+    @Test @MainActor
     func `cancelled admission leaves an existing sign in current`() async throws {
         try await self.withIsolatedStore { store in
             let url = try #require(URL(string: "wss://cancelled-admission-\(UUID().uuidString).example.test/"))

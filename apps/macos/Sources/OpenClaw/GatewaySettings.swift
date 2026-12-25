@@ -228,6 +228,7 @@ struct GatewayProfileEditor: View {
     @State private var url: String
     @State private var token = ""
     @State private var password = ""
+    @State private var showSignIn = false
     @State private var isSaving = false
     @State private var errorMessage: String?
     @State private var connectionTask: Task<Void, Never>?
@@ -277,7 +278,7 @@ struct GatewayProfileEditor: View {
             .gridColumnAlignment(.leading)
             .disabled(self.isSaving)
 
-            DisclosureGroup("Token or password") {
+            DisclosureGroup("Token or password", isExpanded: self.$showSignIn) {
                 Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 14, verticalSpacing: 12) {
                     GridRow {
                         Text("Token")
@@ -349,6 +350,11 @@ struct GatewayProfileEditor: View {
         } catch is CancellationError {
             return
         } catch {
+            if case let MacGatewayProfileError.signInRequired(issue) = error,
+               issue == .tokenRequired || issue == .tokenMismatch || issue == .passwordRequired
+            {
+                self.showSignIn = true
+            }
             self.errorMessage = error.localizedDescription
         }
     }
