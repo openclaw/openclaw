@@ -91,7 +91,7 @@ internal fun PreparedChatHistory.projectToolActivity(
     }
     val entry = tools[index]
     val tool = entry.activity
-    val hasDurableResult = tools.any { it.identity == key && it.activity.result != null }
+    val hasDurableResult = key in group.settledToolKeys
     tools[index] =
       entry.copy(
         activity =
@@ -110,7 +110,7 @@ internal fun PreparedChatHistory.projectToolActivity(
               },
           ),
       )
-    groups[group.disclosureKey] = group.copy(tools = tools, liveTools = group.liveTools + (key to if (key in group.settledToolKeys) call.copy(isComplete = true) else call))
+    groups[group.disclosureKey] = group.copy(tools = tools, liveTools = group.liveTools + (key to if (hasDurableResult) call.copy(isComplete = true) else call))
   }
   groups.replaceAll { _, group ->
     val byStart = group.tools.filter { it.identity in group.liveTools }.sortedBy { group.liveTools.getValue(it.identity).startedAtMs }

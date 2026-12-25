@@ -22,7 +22,7 @@ class ChatUnifiedToolActivityTest {
   private fun result(
     id: String,
     run: String = "run",
-    output: String = "output",
+    output: String? = "output",
   ): ChatMessage = ChatMessage("result-$run-$id", "toolresult", listOf(ChatMessageContent(type = "toolResult", toolActivity = ChatToolActivity(id, id, null, output, false))), 3, runId = run)
 
   private fun timeline(
@@ -445,6 +445,7 @@ class ChatUnifiedToolActivityTest {
         isComplete = true,
         result = "tool-guard: refused",
       )
+
     fun projected(messages: List<ChatMessage>) =
       timeline(messages, listOf(failed))
         .items
@@ -460,9 +461,11 @@ class ChatUnifiedToolActivityTest {
     assertTrue(liveTool.hasFailedOutcome)
     assertEquals("tool-guard: refused", completedToolResultPresentation(liveTool).output)
 
-    val durableTool = projected(listOf(user, result("exec", output = "durable output")))
-    assertEquals("durable output", durableTool.result)
-    assertFalse(durableTool.hasFailedOutcome)
-    assertEquals("openclaw workboard add", completedCommandText(durableTool))
+    for (output in listOf("durable output", null)) {
+      val durableTool = projected(listOf(user, result("exec", output = output)))
+      assertEquals(output, durableTool.result)
+      assertFalse(durableTool.hasFailedOutcome)
+      assertEquals("openclaw workboard add", completedCommandText(durableTool))
+    }
   }
 }

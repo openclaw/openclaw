@@ -1114,9 +1114,19 @@ class ChatControllerStreamReplayTest {
         controller.handleGatewayEvent("sessions.changed", """{"session":{"key":"${owner.sessionKey}","agentId":"main","activeRunIds":["remote"],"hasActiveRun":true}}""")
         val start = """{"sessionKey":"${owner.sessionKey}","agentId":"main","runId":"remote","stream":"tool","data":{"phase":"start","name":"exec","toolCallId":"shared"}}"""
         controller.handleGatewayEvent("session.tool", start)
-        assertEquals(setOf("local", "remote"), controller.pendingToolCalls.value.map { it.runId }.toSet())
+        assertEquals(
+          setOf("local", "remote"),
+          controller.pendingToolCalls.value
+            .map { it.runId }
+            .toSet(),
+        )
         terminal("local", "lifecycle-end")
-        assertEquals("remote", controller.pendingToolCalls.value.single().runId)
+        assertEquals(
+          "remote",
+          controller.pendingToolCalls.value
+            .single()
+            .runId,
+        )
         controller.handleGatewayEvent("sessions.changed", """{"session":{"key":"${owner.sessionKey}","agentId":"main","activeRunIds":[],"hasActiveRun":false}}""")
         controller.handleGatewayEvent("session.tool", start)
         assertTrue(controller.toolActivities.value.isEmpty())
