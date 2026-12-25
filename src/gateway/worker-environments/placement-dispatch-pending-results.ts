@@ -406,7 +406,7 @@ export async function recoverPendingWorkspaceResults(
               pending.workspaceAcceptedAtMs === null &&
               deps.runnerAvailability.read(active)?.status === "offline"
             ) {
-              throw new Error(
+              throw new WorkerTunnelOwnerDisconnectedError(
                 "The device is disconnected. Reconnect it to save this chat's files, or choose Continue on Gateway.",
               );
             }
