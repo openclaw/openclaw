@@ -1023,6 +1023,14 @@ it
         await markRetiring(client, old.schema);
         await fs.rm(directory, { recursive: true });
       }
+      const readMarker = async () =>
+        (
+          await client.query<{ note: string }>(
+            "SELECT obj_description(to_regnamespace($1), 'pg_namespace') AS note",
+            [old.schema],
+          )
+        ).rows[0]!.note;
+      const initialMarker = await readMarker();
       const run = () => withDoctorRetention({ maxAgeDays: 1 }, capture);
       const rename = fs.rename;
       const late = afterRename
@@ -1035,6 +1043,7 @@ it
         : undefined;
       const saved = await run().finally(() => late?.mockRestore());
       expect(await schemaExists(client, old.schema)).toBe(true);
+      expect(await readMarker()).toBe(initialMarker);
       if (statistics) {
         expect(
           (
@@ -1059,6 +1068,13 @@ it
       expect(saved.changes).toEqual([
         expect.stringContaining("Saved pre-migration PostgreSQL backup"),
       ]);
+      if (phase === "staged") {
+        await fs.rename(directory, old.directory);
+        const kept = await withDoctorRetention({}, capture);
+        expect(kept.cleanupWarnings).toEqual([]);
+        expect((await verifyMatchedPostgresBackup(old.directory, "exact")).schema).toBe(old.schema);
+        await fs.rename(old.directory, directory);
+      }
       await client.query(`DROP ${statistics ? "STATISTICS" : "VIEW"} ${dependent}`);
       const retry = await run();
       expect(retry.cleanupWarnings).toEqual([]);

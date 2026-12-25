@@ -693,7 +693,9 @@ export async function pruneOrphanedPostgresCaptures(
               },
             });
             await commit(automatic, async () => {
+              await assertCaptureHasNoExternalDependents(client, schema);
               await assertRetirementEntries(retired, true);
+              await assertCurrent();
               await client.query(
                 `COMMENT ON SCHEMA "${schema}" IS ${client.escapeLiteral(retirementNote)}`,
               );
