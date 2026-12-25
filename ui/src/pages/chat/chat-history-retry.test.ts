@@ -2917,6 +2917,9 @@ describe("shared chat history transient recovery", () => {
     "disconnect",
     "history",
     "history without page",
+    "answer first",
+    "answer first then queue",
+    "answer first then hide",
     "denial",
     "new queue",
     "live",
@@ -2961,18 +2964,25 @@ describe("shared chat history transient recovery", () => {
       const { first, later } = queuedPair();
       const page = { items: [later], total: 1, queuedCount: 1 };
       const revoked = { ...first, state: "cancelled", queued: undefined, endCause: "revoked" };
-      socket.emitMessage(
-        gatewaySuccessFrame(lookups()[0].id, {
-          sessionId: "s",
-          pendingInputs: { items: [revoked], total: 1 },
-        }),
-      );
-      await vi.advanceTimersByTimeAsync(0);
-      expect(client.connected).toBe(true);
-      expect(getChatPendingInputs(state)?.page.items).toMatchObject([
-        { id: "first", state: "cancelled", endCause: "revoked" },
-      ]);
-      const recovered = kind === "history" || kind === "history without page";
+      const delayed = kind.startsWith("answer first");
+      const deliverOwn = async () => {
+        socket.emitMessage(
+          gatewaySuccessFrame(lookups()[0].id, {
+            sessionId: "s",
+            pendingInputs: { items: [revoked], total: 1 },
+          }),
+        );
+        await vi.advanceTimersByTimeAsync(0);
+      };
+      if (!delayed) {
+        await deliverOwn();
+        expect(client.connected).toBe(true);
+        expect(getChatPendingInputs(state)?.page.items).toMatchObject([
+          { id: "first", state: "cancelled", endCause: "revoked" },
+        ]);
+      }
+      const omitted = kind === "history without page" || delayed;
+      const recovered = kind === "history" || omitted;
       const live = kind.startsWith("live");
       if (kind === "new queue") {
         applyChatPendingInputs(state, page);
@@ -3014,7 +3024,7 @@ describe("shared chat history transient recovery", () => {
                     __openclaw: { id: "saved", seq: 1, runId: "run" },
                   },
                 ],
-                ...(kind === "history without page" ? {} : { pendingInputs: page }),
+                ...(omitted ? {} : { pendingInputs: page }),
               })
             : {
                 type: "res",
@@ -3039,13 +3049,30 @@ describe("shared chat history transient recovery", () => {
         await vi.advanceTimersByTimeAsync(5_000);
         expect(state.chatMessages).toMatchObject([{ content: "Live answer" }]);
       }
+      if (delayed) {
+        expect(state.chatMessages).toMatchObject([{ content: "Finished" }]);
+        expect(getChatHistoryLoadState(state).phase).toBe("committed");
+        if (kind === "answer first then queue") {
+          applyChatPendingInputs(state, page);
+        } else if (kind === "answer first then hide") {
+          retireChatHistoryRead(state, true);
+        }
+        await deliverOwn();
+      }
       const view = getChatPendingInputs(state);
-      if (paging) {
+      if (kind === "answer first then hide") {
+        expect(view?.page.items).toEqual([]);
+      } else if (paging) {
         expect(view?.before).toBe(21);
         expect(view?.page.items.map((item) => item.id)).toEqual(["earlier"]);
       } else if (kind === "live newer page") {
         expect(view?.queuedInputs.map((item) => item.id)).toEqual(["newer"]);
-      } else if (kind === "history" || kind === "new queue" || kind === "live") {
+      } else if (
+        kind === "history" ||
+        kind === "new queue" ||
+        kind === "live" ||
+        kind === "answer first then queue"
+      ) {
         expect(view?.queuedInputs.map((item) => item.id)).toEqual(["later"]);
         expect(view?.ownOnly).toBeUndefined();
       } else {

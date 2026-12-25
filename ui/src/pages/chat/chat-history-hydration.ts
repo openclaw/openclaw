@@ -247,6 +247,7 @@ export type RecoveredChatHistory = {
   response: ObservedChatHistoryResponse;
   inputRunIds: string[];
   inputSnapshot?: ReturnType<typeof captureInputs>;
+  resumeOwnLookup?: (ownsLookup: () => boolean) => Promise<void>;
   turn?: ReturnType<typeof captureChatHistoryRun>;
   beforeReset?: ReturnType<typeof getChatSessionProjection>;
   beforeCursorRead?: ReturnType<typeof getChatSessionProjection>;
@@ -287,6 +288,7 @@ export async function hydrateChatHistory(
       (!client.offlineRecoveryRetired && client.recoveryScope === recoveryScope)) &&
     acceptsHistoryResult(state, ownership);
   const isCurrent = () => !read.signal.aborted && ownsTarget();
+  const resumedLookup = recovered?.resumeOwnLookup?.(isCurrent);
   const readRuns = () => readRunProjections(state, sessionKey, requestAgentId);
   const atRead = getChatSessionProjection(
     state,
@@ -589,7 +591,10 @@ export async function hydrateChatHistory(
       inputSnapshot.view.revision > dispatchedAt &&
       !inputSnapshot.canReplaceFallback(response.pendingInputs) &&
       !inputSnapshot.issued();
-    if (previousSessionId === nextSessionId && (!inputSnapshot.current() || newerInputs)) {
+    if (
+      previousSessionId === nextSessionId &&
+      (!inputSnapshot.current() || newerInputs || (resumedLookup && !response.pendingInputs))
+    ) {
       const { preparePartialInputs } =
         loadPendingInputRuntime.peek() ?? (await loadPendingInputRuntime());
       if (!isCurrent() || (state.currentSessionId ?? null) !== previousSessionId) {
@@ -833,7 +838,9 @@ export async function hydrateChatHistory(
     return undefined;
   } finally {
     switchTiming?.cancel();
-    if (!continuation) {
+    if (resumedLookup) {
+      void resumedLookup.finally(release);
+    } else if (!continuation) {
       release();
     }
     if (ownsHistoryRequest(state, ownership)) {
@@ -903,6 +910,18 @@ export async function hydrateChatHistory(
     }
     const ownsResult = () => requests.historyLoad === waiting && Boolean(ownsTurn());
     if (timedOutTurn && retainedHistory) {
+      let ownsLookup = ownsResult;
+      const role = getAcceptedChatHistorySession(state)?.sharingRole;
+      const invited = role === "member" || role === "viewer";
+      const lookup = invited
+        ? restoreMissingOwnInputs(
+            state,
+            () => ownsLookup(),
+            (revision) => {
+              inputSnapshot = captureInputs(state, revision);
+            },
+          )
+        : undefined;
       const settledHistory = retainedHistory.then(
         async (result) => {
           if (!ownsResult() || !result.observation) {
@@ -976,6 +995,13 @@ export async function hydrateChatHistory(
             response: { ...result, observation: result.observation },
             inputRunIds,
             inputSnapshot,
+            resumeOwnLookup:
+              lookup && page && !page.pendingInputs
+                ? (ownsRecoveredHistory) => {
+                    ownsLookup = ownsRecoveredHistory;
+                    return lookup;
+                  }
+                : undefined,
             turn,
             beforeReset,
             beforeCursorRead,
@@ -983,13 +1009,6 @@ export async function hydrateChatHistory(
         },
         (error: unknown) => (isChatHistoryDenied(error) && ownsResult() ? fail(error) : undefined),
       );
-      const role = getAcceptedChatHistorySession(state)?.sharingRole;
-      const invited = role === "member" || role === "viewer";
-      const lookup = invited
-        ? restoreMissingOwnInputs(state, ownsResult, (revision) => {
-            inputSnapshot = captureInputs(state, revision);
-          })
-        : undefined;
       continuation = settledHistory
         .then(
           () => lookup ?? (ownsResult() ? restoreMissingOwnInputs(state, ownsResult) : undefined),
