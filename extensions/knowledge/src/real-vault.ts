@@ -1,10 +1,9 @@
 import { lstat, realpath } from "node:fs/promises";
 import path from "node:path";
-import { Check } from "typebox/value";
 import type { VaultAccess } from "./access.js";
 import { readText } from "./files.js";
 import type { ScanDirectories } from "./scan-primitives.js";
-import { Manifest, checkpointKey } from "./store-manifest.js";
+import { checkpointKey, isStoreManifest, type Manifest } from "./store-manifest.js";
 import { SampleVault, type ScanCache } from "./vault.js";
 
 export type StoreConfig = {
@@ -51,11 +50,7 @@ export class RealVault {
         throw unavailable();
       }
       const value: unknown = JSON.parse(await readText(rootPath, "vault.json"));
-      if (
-        !Check(Manifest, value) ||
-        value.vaultId !== this.config.vaultId ||
-        (value.generation === 0 && value.publicationId !== this.config.publicationId)
-      ) {
+      if (!isStoreManifest(value, this.config)) {
         throw unavailable();
       }
       return {

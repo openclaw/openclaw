@@ -1,4 +1,5 @@
 import { lstat } from "node:fs/promises";
+import { setTimeout } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
@@ -79,6 +80,9 @@ export async function openPrivatePartition(
   return { ...opened, access: { ...opened.access, signal } };
 }
 
+const READ_ATTEMPTS = 4;
+const READ_RETRY_MS = 40;
+
 class StoreIndexError extends Error {
   constructor(
     readonly vaultId: string,
@@ -92,23 +96,29 @@ export async function readMemoryIndex(
   stores: Stores,
   ctx: HookContext,
   asOf: number,
+  attempts: (vaultId: string) => number = () => READ_ATTEMPTS,
 ): Promise<{ vaultId: string; text: string } | undefined> {
   const opened = await openPrivatePartition(stores, ctx);
   if (!opened) {
     return undefined;
   }
   const { runtime, access } = opened;
-  let text: string;
-  try {
-    text = await racePromiseWithAbortSignal(
-      stores.registry.call("recentIndex", runtime.vaultId, asOf),
-      access.signal,
-      (aborted) => aborted.reason,
-    );
-  } catch (error) {
-    access.assertCurrent();
-    access.signal?.throwIfAborted();
-    throw new StoreIndexError(runtime.vaultId, error);
+  let text: string | undefined;
+  for (let attempt = 1; text === undefined; attempt++) {
+    try {
+      text = await racePromiseWithAbortSignal(
+        stores.registry.call("recentIndex", runtime.vaultId, runtime.config.writesEnabled, asOf),
+        access.signal,
+        (aborted) => aborted.reason,
+      );
+    } catch (error) {
+      access.assertCurrent();
+      access.signal?.throwIfAborted();
+      if (attempt >= attempts(runtime.vaultId)) {
+        throw new StoreIndexError(runtime.vaultId, error);
+      }
+      await setTimeout(READ_RETRY_MS, undefined, { signal: access.signal });
+    }
   }
   access.assertCurrent();
   return { vaultId: runtime.vaultId, text };
@@ -222,6 +232,7 @@ export function registerMemoryIndexHook(api: OpenClawPluginApi, stores: Stores):
           stores,
           ctx,
           memoryIndexCutoff(event.messages, Date.now()),
+          (vaultId) => (blockedStores.has(vaultId) ? 1 : READ_ATTEMPTS),
         );
         if (!index) {
           return undefined;

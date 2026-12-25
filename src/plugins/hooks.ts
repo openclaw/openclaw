@@ -85,8 +85,6 @@ import {
 } from "./plugin-instance-scope.js";
 import {
   formatKnowledgeHookTiming,
-  KNOWLEDGE_INDEX_MIN_MS,
-  KNOWLEDGE_INDEX_REGISTRATION_ID,
   PROJECT_MEMORY_BUDGET_MS,
   ProjectMemoryBudget,
 } from "./project-memory-budget.js";
@@ -526,7 +524,7 @@ export function createHookRunner(
         registration = undefined;
         assertActive();
         const budget = current.pluginId === "knowledge" ? policy.projectMemoryBudget : undefined;
-        if (budget?.exhausted && current.registrationId !== KNOWLEDGE_INDEX_REGISTRATION_ID) {
+        if (budget?.exhausted(current.registrationId)) {
           logger?.debug?.(
             `[hooks] ${hookName} handler from ${current.pluginId} skipped: project memory budget exhausted (${PROJECT_MEMORY_BUDGET_MS}ms)`,
           );
@@ -570,16 +568,12 @@ export function createHookRunner(
             outcome = budget
               ? await budget.run(async (remainingMs, startedAt) => {
                   memoryStartedAt = startedAt;
-                  const availableMs =
-                    current.registrationId === KNOWLEDGE_INDEX_REGISTRATION_ID
-                      ? Math.max(remainingMs, KNOWLEDGE_INDEX_MIN_MS)
-                      : remainingMs;
                   const timeoutMs = Math.min(
-                    availableMs,
-                    clampPositiveTimerTimeoutMs(current.timeoutMs) ?? availableMs,
+                    remainingMs,
+                    clampPositiveTimerTimeoutMs(current.timeoutMs) ?? remainingMs,
                   );
                   return await withHookTimeout(invoke(), timeoutMs);
-                })
+                }, current.registrationId)
               : await awaitHook(current, invoke(), modifyingHookTimeoutMsByHook[hookName]);
           } finally {
             invocation?.abort(new Error("prompt hook invocation is no longer active"));

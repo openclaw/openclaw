@@ -1,10 +1,10 @@
 import type { SourceIdentity } from "./ingestion-contract.js";
 import type { LoadedRecord, Scope } from "./model.js";
-import { CorrectInput, WithdrawInput, type Receipt } from "./mutation-contract.js";
+import type { CorrectInput, Receipt, WithdrawInput } from "./mutation-contract.js";
 import type { FileChange } from "./publication-files.js";
 import type { PlannedItem } from "./remember.js";
 import type { ActivityOrigin } from "./session-activity.js";
-import { Manifest } from "./store-manifest.js";
+import type { Manifest } from "./store-manifest.js";
 import type { SampleVault } from "./vault.js";
 export const canonical = (x: unknown): string =>
   JSON.stringify(x, (_, v) =>

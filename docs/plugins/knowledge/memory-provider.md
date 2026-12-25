@@ -79,13 +79,15 @@ saved recently. No setting controls it.
   expired records, and records whose file or evidence changed or is missing, are
   left out. One check reads at most 4 MB of evidence; records beyond that are
   left out too, but search still finds them.
+- It lists only records that the search index has confirmed as valid and unique. A
+  store that was never searched has no index until its first Knowledge search.
 - A title that reads like an instruction or contains markup is shown as its
   record ID.
 - It refreshes after a new session or compaction. Records saved during a session
   appear after the next refresh. Files edited outside Knowledge appear after the
   next Knowledge search or read.
-- If a store cannot be read, its chats run without the index and the Gateway logs
-  one warning for that store.
+- If a store cannot be read, for example while an interrupted save needs review, its
+  chats run without the index and the Gateway logs one warning for that store.
 - Conversations without a grant and sandboxed sessions get no index. Granting or
   revoking read access takes effect on the next turn.
 

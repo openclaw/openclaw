@@ -1,19 +1,17 @@
 import { lstatSync } from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import {
-  openNodeSqliteDatabase,
-  runSqliteReadSnapshotSync,
-} from "openclaw/plugin-sdk/sqlite-worker-runtime";
-import { Check } from "typebox/value";
+import { runSqliteReadSnapshotSync, tableExists } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { annotationEvidence } from "./annotations.js";
 import { EvidenceInspector } from "./evidence-files.js";
+import { SqliteIdentityStore } from "./identity-store.js";
 import { EXCLUDED_PAGE_TYPES, renderRecentIndex } from "./memory-index.js";
 import { MAX_MERGE_HOPS, referenceIds, type LoadedRecord } from "./model.js";
 import { PublicationFiles } from "./publication-files.js";
 import { parseRecord } from "./record-parse.js";
 import { readSourceDescriptor } from "./source-records.js";
-import { Manifest } from "./store-manifest.js";
+import { keywordTables } from "./storage-tables.js";
+import { assertPublishedReadable, assertStoreIdentity } from "./store-admission.js";
 import type { StoreRow } from "./store-registry.js";
 import { activeNow } from "./temporal.js";
 
@@ -26,22 +24,10 @@ const BUSY_TIMEOUT_MS = 500;
 const SCOPE = { visibility: "private" } as const;
 const SCOPE_KEY = "private";
 
-type RecentStore = Pick<StoreRow, "vaultId" | "publicationId" | "root" | "statePath">;
-
-function assertStoreAvailable(files: PublicationFiles, db: DatabaseSync, store: RecentStore) {
-  const manifest: unknown = JSON.parse(files.read("vault.json") ?? "null");
-  if (
-    !Check(Manifest, manifest) ||
-    manifest.vaultId !== store.vaultId ||
-    (manifest.generation === 0 && manifest.publicationId !== store.publicationId)
-  ) {
-    throw new Error("the store identity does not match its files");
-  }
-  const unsettled = db.prepare("SELECT state FROM mutations WHERE state!='published'").all();
-  if (unsettled.some((row) => row.state === "conflict")) {
-    throw new Error("a conflicted publication needs recovery review");
-  }
-}
+type RecentStore = Pick<StoreRow, "vaultId" | "publicationId" | "root" | "statePath"> & {
+  writesEnabled: boolean;
+};
+type HistoryRow = { sequence: number; id: string; at: string };
 
 function sequenceAt(db: DatabaseSync, at: string): number {
   const nearest = db.prepare(
@@ -62,6 +48,16 @@ function sequenceAt(db: DatabaseSync, at: string): number {
   return low;
 }
 
+function rowsBeforeCutoff(db: DatabaseSync, at: string): HistoryRow[] {
+  // SAFETY: the history columns are declared NOT NULL with these types.
+  const rows = db
+    .prepare(
+      "SELECT sequence,id,at FROM history WHERE scope=? AND sequence<=? ORDER BY sequence DESC LIMIT ?",
+    )
+    .all(SCOPE_KEY, sequenceAt(db, at), HISTORY_ROWS) as HistoryRow[];
+  return rows.slice(rows.findLastIndex((row) => row.at > at) + 1);
+}
+
 class RecentRecords {
   private readonly checked = new Map<string, LoadedRecord | undefined>();
   private readonly evidence: EvidenceInspector;
@@ -75,16 +71,19 @@ class RecentRecords {
     private readonly files: PublicationFiles,
     private readonly binding: string,
     private readonly upper: number,
+    private readonly at: string,
   ) {
     this.scopedRoot = path.join(files.root, SCOPE_KEY);
     this.evidence = new EvidenceInspector(this.scopedRoot);
     this.current = db.prepare(
-      `SELECT path,raw FROM observations o WHERE scope=? AND id=? AND hash!=''
+      `SELECT path,raw,
+         EXISTS (SELECT 1 FROM ${keywordTables(binding).recordRows} k WHERE k.id=o.id AND k.hash=o.hash) AS confirmed
+       FROM observations o WHERE scope=? AND id=? AND hash!=''
        AND NOT EXISTS (SELECT 1 FROM keyword_withdrawals_v1 w WHERE w.binding=? AND w.id=o.id)
        AND NOT EXISTS (SELECT 1 FROM lifecycle_guards_v1 g WHERE g.binding=? AND g.id=o.id)`,
     );
     this.published = db.prepare(
-      "SELECT path,raw FROM history WHERE scope=? AND id=? AND sequence<=? AND hash!='' ORDER BY sequence DESC LIMIT 1",
+      "SELECT path,raw FROM history WHERE scope=? AND id=? AND sequence<=? AND at<=? ORDER BY sequence DESC LIMIT 1",
     );
   }
   get exhausted() {
@@ -95,6 +94,23 @@ class RecentRecords {
       readSourceDescriptor(this.scopedRoot, descriptor),
     );
   }
+  private hasEvidence(record: LoadedRecord): boolean {
+    for (const evidence of [
+      ...(record.metadata.evidence ?? []),
+      ...annotationEvidence(record.metadata),
+    ]) {
+      if (!this.sizes.has(evidence.path)) {
+        const size = lstatSync(path.join(this.scopedRoot, evidence.path)).size;
+        if (this.evidenceBytes + size > MAX_EVIDENCE_BYTES) {
+          return false;
+        }
+        this.evidenceBytes += size;
+        this.sizes.set(evidence.path, size);
+      }
+      this.evidence.inspect(evidence);
+    }
+    return true;
+  }
   private verify(id: string): LoadedRecord | undefined {
     const row = this.current.get(SCOPE_KEY, id, this.binding, this.binding);
     if (!row) {
@@ -103,28 +119,13 @@ class RecentRecords {
     const file = String(row.path),
       raw = String(row.raw);
     try {
-      if (this.files.read(`${SCOPE_KEY}/${file}`) !== raw) {
-        return undefined;
-      }
       const record = this.parse(file, raw);
-      if (!record || record.metadata.record_class === "fixture") {
-        return undefined;
-      }
-      for (const evidence of [
-        ...(record.metadata.evidence ?? []),
-        ...annotationEvidence(record.metadata),
-      ]) {
-        if (!this.sizes.has(evidence.path)) {
-          const size = lstatSync(path.join(this.scopedRoot, evidence.path)).size;
-          if (this.evidenceBytes + size > MAX_EVIDENCE_BYTES) {
-            return undefined;
-          }
-          this.evidenceBytes += size;
-          this.sizes.set(evidence.path, size);
-        }
-        this.evidence.inspect(evidence);
-      }
-      return record;
+      return record &&
+        (row.confirmed || record.lifecycle === "merged") &&
+        this.files.read(`${SCOPE_KEY}/${file}`) === raw &&
+        this.hasEvidence(record)
+        ? record
+        : undefined;
     } catch {
       return undefined;
     }
@@ -140,82 +141,83 @@ class RecentRecords {
     for (let hops = 0; record?.lifecycle === "merged" && hops < MAX_MERGE_HOPS; hops++) {
       record = this.load(record.metadata.merged_into!);
     }
-    return record && activeNow(record.metadata) ? record : undefined;
+    return record && usable(record) ? record : undefined;
   }
-  eligible(id: string): LoadedRecord | undefined {
-    const record = this.load(id);
-    if (!record || !activeNow(record.metadata)) {
-      return undefined;
-    }
+  private supported(record: LoadedRecord): boolean {
     const reachable = new Set([record]);
     for (const { metadata } of reachable) {
       for (const reference of referenceIds(metadata)) {
         const target = this.resolve(reference);
         if (!target) {
-          return undefined;
+          return false;
         }
         reachable.add(target);
       }
     }
-    return record;
+    return true;
   }
-  label(record: LoadedRecord): LoadedRecord | undefined {
-    const row = this.published.get(SCOPE_KEY, record.id, this.upper);
+  entry(id: string): { record: LoadedRecord; label: LoadedRecord } | undefined {
+    const record = this.load(id);
+    if (!record || !listable(record) || !this.supported(record)) {
+      return undefined;
+    }
+    const row = this.published.get(SCOPE_KEY, id, this.upper, this.at);
     if (!row || row.raw === record.raw) {
-      return row && record;
+      return row && { record, label: record };
     }
     try {
-      return this.parse(String(row.path), String(row.raw));
+      const label = this.parse(String(row.path), String(row.raw));
+      return label &&
+        label.kind === record.kind &&
+        listable(label) &&
+        this.hasEvidence(label) &&
+        this.supported(label)
+        ? { record, label }
+        : undefined;
     } catch {
       return undefined;
     }
   }
 }
 
+const usable = ({ metadata }: LoadedRecord) =>
+  metadata.record_class !== "fixture" && activeNow(metadata);
+const listable = (record: LoadedRecord) =>
+  usable(record) &&
+  (record.kind === "claim" ||
+    (record.kind === "page" &&
+      Boolean(record.metadata.type) &&
+      !EXCLUDED_PAGE_TYPES.has(record.type)));
+
 function collectRecent(db: DatabaseSync, files: PublicationFiles, vaultId: string, at: string) {
-  const upper = sequenceAt(db, at);
-  const records = new RecentRecords(db, files, `${vaultId}:${SCOPE_KEY}`, upper);
   const pages = new Map<string, LoadedRecord>(),
     claims = new Map<string, LoadedRecord>();
-  const addPage = (id: string) => {
-    if (pages.size >= MAX_PAGES || pages.has(id)) {
-      return;
-    }
-    const record = records.eligible(id);
-    const label = record && records.label(record);
-    if (record?.kind === "page" && label && !EXCLUDED_PAGE_TYPES.has(record.type)) {
-      pages.set(id, label);
-    }
-  };
-  const rows = db
-    .prepare(
-      "SELECT id,path,revision FROM history WHERE scope=? AND sequence<=? ORDER BY sequence DESC LIMIT ?",
-    )
-    .iterate(SCOPE_KEY, upper, HISTORY_ROWS);
-  for (const row of rows) {
-    if ((pages.size >= MAX_PAGES && claims.size >= MAX_CLAIMS) || records.exhausted) {
-      break;
-    }
-    const id = String(row.id),
-      file = String(row.path);
-    if (file.startsWith("claims/")) {
-      if (row.revision !== 1 || claims.size >= MAX_CLAIMS || claims.has(id)) {
-        continue;
+  const binding = `${vaultId}:${SCOPE_KEY}`;
+  const rows = rowsBeforeCutoff(db, at);
+  if (rows.length && tableExists(db, keywordTables(binding).recordRows)) {
+    const records = new RecentRecords(db, files, binding, rows[0]!.sequence, at);
+    const add = (id: string) => {
+      const found = pages.has(id) || claims.has(id) ? undefined : records.entry(id);
+      const [list, max] =
+        found?.record.kind === "claim" ? [claims, MAX_CLAIMS] : [pages, MAX_PAGES];
+      if (!found || list.size >= max) {
+        return;
       }
-      const claim = records.eligible(id);
-      const label = claim && records.label(claim);
-      if (claim?.kind !== "claim" || !label) {
-        continue;
-      }
-      claims.set(id, label);
-      for (const entity of claim.metadata.entities ?? []) {
+      list.set(id, found.label);
+      for (const entity of found.record.kind === "claim"
+        ? (found.record.metadata.entities ?? [])
+        : []) {
         const page = records.resolve(entity);
         if (page) {
-          addPage(page.id);
+          add(page.id);
         }
       }
-    } else if (!file.startsWith("relationships/") && !file.startsWith("sources/")) {
-      addPage(id);
+    };
+    for (const id of new Set(rows.map((row) => row.id))) {
+      if ((pages.size >= MAX_PAGES && claims.size >= MAX_CLAIMS) || records.exhausted) {
+        break;
+      }
+      add(id);
     }
   }
   return { pages: [...pages.values()], claims: [...claims.values()] };
@@ -224,14 +226,16 @@ function collectRecent(db: DatabaseSync, files: PublicationFiles, vaultId: strin
 export function readRecentIndex(store: RecentStore, asOf: number): string {
   const at = new Date(asOf).toISOString();
   const files = new PublicationFiles(store.root);
-  const db = openNodeSqliteDatabase(store.statePath, { readOnly: true, timeout: BUSY_TIMEOUT_MS });
-  try {
-    return runSqliteReadSnapshotSync(db, () => {
-      assertStoreAvailable(files, db, store);
+  const state = new SqliteIdentityStore(store.statePath, {
+    readOnly: true,
+    busyTimeoutMs: BUSY_TIMEOUT_MS,
+  });
+  return state.withDatabase((db) =>
+    runSqliteReadSnapshotSync(db, () => {
+      assertStoreIdentity(db, files, store);
+      assertPublishedReadable(db, store);
       const { pages, claims } = collectRecent(db, files, store.vaultId, at);
       return renderRecentIndex(pages, claims, at);
-    });
-  } finally {
-    db.close();
-  }
+    }),
+  );
 }

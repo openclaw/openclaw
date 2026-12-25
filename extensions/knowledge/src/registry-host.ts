@@ -16,18 +16,23 @@ export type RegistryOperations = {
       | "maintenance"
       | "grant"
   ]: StoreRegistry[K];
-} & { recentIndex(vaultId: string, asOf: number): string };
+} & { recentIndex(vaultId: string, writesEnabled: boolean, asOf: number): string };
 export type RegistryRequest = { id: number; op: keyof RegistryOperations; args: unknown[] };
 export type RegistryResponse =
   | { id: number; ok: true; value: unknown }
   | { id: number; ok: false; message: string; recovery: boolean };
 
-function recentIndex(this: StoreRegistry, vaultId: string, asOf: number): string {
+function recentIndex(
+  this: StoreRegistry,
+  vaultId: string,
+  writesEnabled: boolean,
+  asOf: number,
+): string {
   const store = this.store(vaultId);
   if (!store) {
     throw new Error("the store is not registered");
   }
-  return readRecentIndex(store, asOf);
+  return readRecentIndex({ ...store, writesEnabled }, asOf);
 }
 
 export function serveRegistry(port: MessagePort, stateRoot: string) {
