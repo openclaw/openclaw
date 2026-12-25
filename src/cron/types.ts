@@ -206,9 +206,8 @@ export type CronRunOutcome = {
 };
 
 export type CronParentUnavailable = {
-  reason: "removed" | "archived" | "worktree-missing";
+  reason: "removed" | "archived";
   parentSessionKey: string;
-  worktreePath?: string;
 };
 
 export type CronRunDeliveryResult = {
@@ -400,6 +399,9 @@ export type CronToolsAllowProvenance =
     ));
 
 export type CronStoredJob = Omit<CronJob, "streamExecutionHost" | "payloadSource"> & {
+  openClawIdSuspension?: import("../gateway/openclaw-id/schedule-lineage.js").ScheduleLineage & {
+    wasEnabled: boolean;
+  };
   requiresOperatorSource?: true;
   pluginCommand?: PluginCommandSchedule;
   operatorSource?: {

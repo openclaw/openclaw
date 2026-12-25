@@ -55,6 +55,7 @@ export class RealtimeAudioPacer {
 
   constructor(
     private readonly params: {
+      getOutputAudioTargetMs?: () => number | undefined;
       onBackpressure?: () => void;
       onPlaybackReset?: () => void;
       onAudioSent?: (audio: Buffer) => void;
@@ -67,13 +68,26 @@ export class RealtimeAudioPacer {
     if (this.closed || muLaw.length === 0) {
       return;
     }
+    const targetMs = this.params.getOutputAudioTargetMs?.();
+    const carrierLeadMs =
+      targetMs === undefined ? 0 : Math.max(0, (this.streamClockMs ?? 0) - performance.now());
     for (let offset = 0; offset < muLaw.length; offset += TELEPHONY_CHUNK_BYTES) {
-      const chunk = Buffer.from(muLaw.subarray(offset, offset + TELEPHONY_CHUNK_BYTES));
+      const frame = muLaw.subarray(offset, offset + TELEPHONY_CHUNK_BYTES);
+      const durationMs = frame.length / 8;
+      // Both mu-law zero encodings are digital silence. Leave quiet speech and its
+      // carrier marks intact even when a burst exceeds the provider's target.
+      if (
+        targetMs !== undefined &&
+        carrierLeadMs + this.queuedAudioBytes / 8 + durationMs > targetMs &&
+        frame.every((value) => value === 0xff || value === 0x7f)
+      ) {
+        continue;
+      }
+      const chunk = Buffer.from(frame);
       if (this.queuedAudioBytes + chunk.length > DEFAULT_MAX_QUEUED_AUDIO_BYTES) {
         this.failBackpressure();
         return;
       }
-      const durationMs = chunk.length / 8;
       const segment = this.extendPlaybackSegment(metadata?.itemId, durationMs);
       if (!segment) {
         this.failBackpressure();
@@ -259,7 +273,14 @@ export class RealtimeAudioPacer {
       return;
     }
     const now = performance.now();
-    this.streamClockMs ??= now;
+    const continuous = this.params.getOutputAudioTargetMs?.() !== undefined;
+    if (continuous) {
+      // The carrier may still be playing after the local queue empties. Restarting
+      // every small packet at "now" sends the entire burst ahead of the caller.
+      this.streamClockMs = Math.max(this.streamClockMs ?? now, now);
+    } else {
+      this.streamClockMs ??= now;
+    }
 
     while (this.queueHead < this.queue.length && this.streamClockMs < now + LEAD_MS) {
       const item = this.takeNextItem();
@@ -277,7 +298,9 @@ export class RealtimeAudioPacer {
     }
 
     if (this.queueHead === this.queue.length) {
-      this.streamClockMs = null;
+      if (!continuous) {
+        this.streamClockMs = null;
+      }
       return;
     }
     const delayMs = Math.max(1, this.streamClockMs - LEAD_MS - performance.now());

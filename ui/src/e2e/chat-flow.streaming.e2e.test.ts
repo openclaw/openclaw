@@ -23,6 +23,7 @@ import {
   waitForRequests,
   waitForChatScrollIdle,
 } from "./chat-flow.test-support.ts";
+import { expectTranscriptFailure } from "./chat-presentation.test-support.ts";
 import { waitForCommittedState } from "./settle.test-support.ts";
 
 const suite = createChatFlowE2eSuite();
@@ -106,7 +107,10 @@ suite.define(() => {
         Date.now(),
       ),
     );
-    await page.locator('[data-message-id^="tool:assistant:footer-read"]').waitFor();
+    const toolSummary = group.locator(".chat-tool-msg-summary");
+    await browserExpect(toolSummary).toHaveCount(1);
+    await browserExpect(toolSummary.getByText("Reading", { exact: true })).toBeVisible();
+    await browserExpect(toolSummary.getByText("README.md", { exact: true })).toBeVisible();
     await page.locator(".chat-working-indicator").waitFor({ state: "visible" });
     const touch = mobile ? await context.newCDPSession(page) : null;
     if (touch) {
@@ -219,12 +223,18 @@ suite.define(() => {
           Date.now(),
         ),
       );
-      const alert = page.locator(".chat-error");
-      await alert.waitFor();
+      const [title, details] = gatewayErrorText.split("\n");
+      const alert = await expectTranscriptFailure(page, title!);
+      await alert.getByText(details!, { exact: true }).waitFor();
       await page.getByRole("button", { name: "Stop", exact: true }).waitFor({ state: "hidden" });
       await expectRequestCountStable(gateway, "chat.history", historyReads);
       await captureUiProof(suite, page, `chat-early-error-${label}`, "feedback-before-history.png");
-      expect(await alert.locator(".app-toast__message").textContent()).toBe(gatewayErrorText);
+      expect(
+        [
+          await alert.getByText(title!, { exact: true }).textContent(),
+          await alert.locator(".chat-run-failure__details").textContent(),
+        ].join("\n"),
+      ).toBe(gatewayErrorText);
       expect(
         await alert.locator("details, [aria-expanded], .lazy-view-error__detail").count(),
       ).toBe(0);
@@ -234,21 +244,16 @@ suite.define(() => {
       ]);
       expect(alertBox).not.toBeNull();
       expect(composerBox).not.toBeNull();
-      expect(
-        Math.abs(alertBox!.x + alertBox!.width / 2 - composerBox!.x - composerBox!.width / 2),
-      ).toBeLessThan(1);
-      expect(alertBox!.width).toBeLessThanOrEqual(composerBox!.width);
+      expect(alertBox!.x).toBeGreaterThanOrEqual(0);
+      expect(alertBox!.x + alertBox!.width).toBeLessThanOrEqual(viewport.width + 1);
+      expect(alertBox!.y + alertBox!.height).toBeLessThanOrEqual(composerBox!.y + 1);
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
         viewport.width,
       );
       expect(await chatTranscript(page).getByText(partialText, { exact: true }).count()).toBe(1);
       expect(await chatTranscript(page).getByText(`Error: ${gatewayErrorText}`).count()).toBe(0);
-      expect(await alert.getByRole("button", { name: "Dismiss error" }).count()).toBe(1);
+      expect(await alert.getByRole("button", { name: "Dismiss error" }).count()).toBe(0);
       expect(await alert.getByRole("button", { name: "Retry", exact: true }).count()).toBe(0);
-      if (label === "mobile") {
-        await alert.getByRole("button", { name: "Dismiss error" }).click();
-        await alert.waitFor({ state: "detached" });
-      }
       await gateway.emitGatewayEvent(
         "chat",
         chatEvent(runId, "main", "error", {
@@ -257,7 +262,8 @@ suite.define(() => {
         }),
       );
       await gateway.waitForRequest("chat.history", { after: historyReads });
-      expect(await alert.count()).toBe(label === "mobile" ? 0 : 1);
+      await expectTranscriptFailure(page, title!);
+      expect(await alert.locator(".chat-run-failure__details").textContent()).toBe(details);
       await expectRequestCountStable(gateway, "chat.send", 1);
       await sendMessage(page, "retry after error");
       await waitForRequests(gateway, "chat.send", 2);
@@ -484,8 +490,14 @@ suite.define(() => {
         Date.now() - 10_000,
       ),
     );
-    const toolBubble = page.locator('[data-message-id^="tool:assistant:call-read"]');
-    await toolBubble.waitFor({ timeout: 10_000 });
+    const turn = transcript.locator(".chat-group.assistant").filter({
+      has: page.locator(".chat-bubble.streaming"),
+    });
+    const toolBubble = turn.locator(".chat-bubble").filter({
+      has: page.locator(".chat-tool-msg-summary"),
+    });
+    const toolSummary = toolBubble.locator(".chat-tool-msg-summary");
+    await toolSummary.getByText("Read", { exact: true }).waitFor({ timeout: 10_000 });
 
     const nextStream = "\n\n```ts\nconst answer = 42;";
     await gateway.emitGatewayEvent(
@@ -505,6 +517,10 @@ suite.define(() => {
     );
     expect(await toolBubble.count()).toBe(1);
     expect(await transcript.getByText("I will inspect the file.").count()).toBe(1);
+    await toolSummary.click();
+    const result = toolBubble.getByText("file contents", { exact: true });
+    await browserExpect(result).toBeVisible();
+    await browserExpect(result).toHaveCount(1);
 
     await gateway.emitChatFinal({ runId, text: `${initialStream}${nextStream}\n\`\`\`\n\nDone.` });
     const finalReply = transcript.locator(".chat-bubble", {

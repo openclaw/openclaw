@@ -323,6 +323,7 @@ beforeEach(() => {
 afterEach(() => {
   restoreStdin?.();
   restoreStdin = null;
+  vi.unstubAllEnvs();
 });
 
 function loginCommand(
@@ -571,6 +572,8 @@ it.each([
       throw new Error("refresh rejected");
     });
 
+    vi.stubEnv("OPENCLAW_PROFILE", undefined);
+    vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
     await expect(loginFlow()).resolves.toMatchObject({ authRefresh: outcome });
 
     expect(mocks.persistProviderAuthProfilesAfterLogin).toHaveBeenCalledOnce();

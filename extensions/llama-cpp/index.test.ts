@@ -7,8 +7,10 @@ import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import { createAssistantMessageEventStream, type Model } from "openclaw/plugin-sdk/llm";
 import type {
   OpenClawPluginApi,
+  OpenClawPluginService,
   ProviderWrapStreamFnContext,
 } from "openclaw/plugin-sdk/plugin-entry";
+import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { createCapturedPluginRegistration } from "openclaw/plugin-sdk/plugin-test-runtime";
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import {
@@ -17,6 +19,7 @@ import {
 } from "openclaw/plugin-sdk/provider-transport-runtime";
 import { useAutoCleanupTempDirTracker, withServer } from "openclaw/plugin-sdk/test-env";
 import { makeAgentAssistantMessage } from "openclaw/plugin-sdk/test-fixtures";
+import { withMockedPlatform } from "openclaw/plugin-sdk/test-node-mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -29,6 +32,7 @@ const mocks = vi.hoisted(() => ({
   inspectRuntime: vi.fn(),
   genericCreate: vi.fn(),
   detectHardware: vi.fn(),
+  startDirectIoProbe: vi.fn(),
 }));
 
 vi.mock("./src/hardware.js", async (importOriginal) => ({
@@ -58,6 +62,10 @@ vi.mock("./src/managed-server-inspection.js", async (importOriginal) => ({
 vi.mock("./src/external-server/discovery.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./src/external-server/discovery.js")>()),
   discoverLlamaServer: mocks.discoverServer,
+}));
+vi.mock("./src/direct-io-default.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./src/direct-io-default.js")>()),
+  startDirectIoProbe: mocks.startDirectIoProbe,
 }));
 
 import llamaCppPlugin from "./index.js";
@@ -110,6 +118,21 @@ it.each([
   const provider = registerTextProvider();
   expect(provider.classifyFailoverReason?.({ errorMessage })).toBeUndefined();
   expect(provider.formatUserFacingError?.({ errorMessage })).toBeUndefined();
+});
+
+it("starts the load mode probe with the signal that ends with its Gateway service", async () => {
+  const services: OpenClawPluginService[] = [];
+  llamaCppPlugin.register(
+    createTestPluginApi({ registerService: (service) => services.push(service as never) }),
+  );
+  const probe = services.find(({ id }) => id === "llama-cpp-load-mode-probe");
+  const { signal } = new AbortController();
+  await withMockedPlatform("linux", () =>
+    probe?.start({ config: fixture.config, scheduler: { signal } } as never),
+  );
+  await vi.waitFor(() =>
+    expect(mocks.startDirectIoProbe).toHaveBeenCalledWith(fixture.providerConfig, signal),
+  );
 });
 
 function createFixture() {

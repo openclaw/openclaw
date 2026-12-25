@@ -346,7 +346,7 @@ describe("Where chip", () => {
           headlessReconnectCommand: "openclaw node restart",
         },
       ],
-      /openclaw update.*openclaw node restart/i,
+      /stop its node, run openclaw update, then start the node again/i,
     ],
   ])("disables automatic selection with actionable remediation for %j", async (issues, reason) => {
     const container = await renderPicker(false, undefined, {

@@ -17,6 +17,7 @@ import { setUserProfileRole } from "../../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { createTestApprovalManager } from "../exec-approval-manager.test-support.js";
+import { gatewayWithRole } from "../operator-role.test-support.js";
 import { gatewayProfile } from "../server/client-fixtures.test-support.js";
 import {
   bindApprovalHandlers,
@@ -112,14 +113,11 @@ describe("approval authority boundaries", () => {
       setUserProfileRole(profile.id, "guest", databaseOptions);
       using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog(databaseOptions)).release };
       const cfg: OpenClawConfig = {
-        gateway: {
-          roles: {
-            default: "guest",
-            definitions: {
-              guest: { sessions: { others: "none" }, agents: "*", scopes: ["operator.approvals"] },
-            },
-          },
-        },
+        gateway: gatewayWithRole("guest", {
+          sessions: { others: "none" },
+          agents: "*",
+          scopes: ["operator.approvals"],
+        }),
       };
       setRuntimeConfigSnapshot(cfg);
       const ownerKey = "agent:main:approval-owned";

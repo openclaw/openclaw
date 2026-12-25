@@ -110,6 +110,7 @@ final class StatusMenuRenderer: NSObject {
     private let approvalQueue: ExecApprovalQueueStore
     private var testNotificationPending = false
     var isSleeping = false
+    private var openClawIDIssue: MacOpenClawIDConnectionIssue?
     var onInstallUpdate: (@MainActor () -> Void)?
 
     init(
@@ -212,6 +213,14 @@ final class StatusMenuRenderer: NSObject {
             item.isEnabled = false
         case let .action(action):
             self.configureAction(item, action: action)
+        case let .openClawID(issue):
+            self.openClawIDIssue = issue
+            self.configureNative(
+                item,
+                title: issue.label(issue.action),
+                symbol: "person.crop.circle.badge.exclamationmark",
+                action: #selector(self.performOpenClawID(_:)))
+            item.keyEquivalent = ""
         case let .summary(summary):
             switch summary {
             case .automations: StatusMenuSummaries.shared.configureAutomations(item)
@@ -318,6 +327,11 @@ final class StatusMenuRenderer: NSObject {
         item.target = self
         item.action = action
         item.isEnabled = true
+    }
+
+    @objc private func performOpenClawID(_: NSMenuItem) {
+        guard let issue = self.openClawIDIssue else { return }
+        MacOpenClawIDIssueActions.perform(issue.action)
     }
 
     @objc private func performAction(_ sender: NSMenuItem) {

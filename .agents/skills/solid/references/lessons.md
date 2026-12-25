@@ -81,12 +81,12 @@ The [rc.17 and rc.18 changelogs](https://github.com/solidjs/solid/tree/225014bf8
 - **Chunk fixtures target emitted implementations.** A `.ts` re-export facade may disappear from source maps after a TSX port. Lazy-load fault injection must resolve the emitted implementation.
 - **Mock every exercised RPC with its real result shape.** An empty `{}` is not a valid Meetings summary and can send the retained view into its error state. Hold generation until the scenario supplies its typed result; don't add production guards for invalid test responses.
 - **Runner failures:** follow [discovery and runners](testing.md#discovery-and-runners) for WebKit mid-run dependency reloads (including apparent `@solidjs/signals` import failures), scoped TSX transforms protecting Gateway database workers, one Solid graph per worker, and `.test.tsx` discovery.
-- **Type checks:** follow [bindings and types](components.md#bindings-and-types) for `@solidjs/web` augmentation.
+- **Type checks:** follow [bindings and types](components.md#bindings-and-types) for `@solidjs/web` augmentation and the assertion-safety ratchet.
 - **Parity:** pin rendering for same-SHA comparisons and name nondeterministic shots rather than tolerating them globally.
 
 ## Process
 
 - **Keep ports reviewable.** Split shared foundations from the changes that adopt them.
 - **Review port complexity.** Check expanded JSX and remove wrappers and defensive branches that have no distinct behavior.
-- **Attribute, don't stop.** Read PR CI failure classification before attribution. Matching-signature pre-existing: record + continue under landing rule. Job-name-only: compare failed tests with main run. New/unknown: investigate; `pnpm test:ci-failed <pr>` selects failed local proof, never whole merge-base suite.
+- **Attribute, don't stop.** Read PR CI failure classification before attribution. Matching-signature pre-existing: record + continue under landing rule. Job-name-only: compare failed tests with main run. New/unknown: investigate; follow [CI failure handling](../../openclaw-testing/SKILL.md#ci-failures) for targeted reruns.
 - **Startup bytes vary by machine.** Compare the merge base and the head on the same host before blaming a change.

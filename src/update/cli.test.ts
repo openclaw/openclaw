@@ -3,7 +3,6 @@ import { once } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { validateUpdateRunParams } from "../../packages/gateway-protocol/src/index.js";
 import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-capabilities.js";
 import * as terminal from "../cli/terminal-interactivity.js";
 import type * as UpdateCliShared from "../cli/update-cli/shared.js";
@@ -12,7 +11,6 @@ import type * as ConfigMutate from "../config/mutate.js";
 import { GatewayCredentialsRequiredError } from "../gateway/call-device-auth.js";
 import type { CallGatewayOptions } from "../gateway/call-options.js";
 import * as openclawRoot from "../infra/openclaw-root.js";
-import * as installStatus from "../infra/update-install-status.js";
 import * as updateRunReader from "../infra/update-run-reader.js";
 import type { UpdateRunRecord } from "../infra/update-run-record.js";
 import { createUpdateRunRecordFixture } from "../infra/update-run-record.test-support.js";
@@ -222,29 +220,25 @@ it("prepares a pinned commit locally from main without a tracking branch", async
   expect(prepared).toEqual([expect.objectContaining({ sha })]);
 });
 
-it("sends a pinned commit and the --timeout budget that the Gateway protocol accepts", async () => {
+it("prepares a dev-channel pinned commit locally so channel persistence waits for consent", async () => {
   const sha = "a".repeat(40);
-  const discovery = vi.spyOn(installStatus, "resolveStartupInstallStatus");
-  await expect(
-    runReleaseUpdateCli({
-      json: true,
-      restart: true,
-      runningRoot: root,
+  await runReleaseUpdateCli({
+    json: true,
+    restart: true,
+    runningRoot: root,
+    channel: "dev",
+    sha,
+    timeoutMs: 5_000,
+  });
+  expect(sent).toEqual([]);
+  expect(mutateConfig).not.toHaveBeenCalled();
+  expect(prepared).toEqual([
+    expect.objectContaining({
       sha,
-      timeoutMs: 5_000,
+      requestedChannel: "dev",
+      gitPin: { ref: sha, yes: undefined, json: true, previousChannel: undefined },
     }),
-  ).rejects.toThrow("refused for the test");
-  expect(discovery).toHaveBeenCalledOnce();
-  expect(sent).toEqual([
-    {
-      target: { kind: "git", upstreamRef: "origin/main", upstreamSha: sha },
-      timeoutMs: expect.any(Number),
-    },
   ]);
-  const { timeoutMs } = sent[0] as { timeoutMs: number };
-  expect(timeoutMs).toBeGreaterThan(0);
-  expect(timeoutMs).toBeLessThanOrEqual(5_000);
-  expect(validateUpdateRunParams(sent[0])).toBe(true);
 });
 
 it("retires shared-state custody before dispatching an update to the Gateway", async () => {
@@ -1004,6 +998,7 @@ it("keeps a global package inside a Git prefix on the package update path", asyn
 it("refuses --no-restart from another checkout before preparation or creating a trial", async () => {
   const installed = path.join(home.home, "installation-a");
   await fs.mkdir(installed);
+  await fs.writeFile(path.join(installed, "package.json"), '{"name":"openclaw"}');
   await runCommandWithTimeout(["git", "init", installed], { timeoutMs: 10_000 });
   await fs.mkdir(resolvePrefix(), { recursive: true });
   await switchLink(installed);
@@ -1029,20 +1024,21 @@ it("lets an accessible Gateway take over an opaque first-conversion owner", asyn
   expect(prepared).toEqual([]);
 });
 
-it.each([{ restart: false }, { restart: true, tag: "beta" }])(
-  "refuses opaque foreground ownership when RPC cannot carry the update: %j",
-  async (opts) => {
-    vi.spyOn(installationIdentity, "checkUpdateInstallationSlot").mockRejectedValueOnce(
-      new installationIdentity.UnverifiedForegroundUpdateOwnerError(123),
-    );
-    await expect(runReleaseUpdateCli({ json: true, runningRoot: root, ...opts })).rejects.toThrow(
-      "operator access",
-    );
-    expect(sent).toEqual([]);
-    expect(prepared).toEqual([]);
-    expect(createRun).not.toHaveBeenCalled();
-  },
-);
+it.each([
+  { restart: false },
+  { restart: true, tag: "beta" },
+  { restart: true, sha: "a".repeat(40) },
+])("refuses opaque foreground ownership when RPC cannot carry the update: %j", async (opts) => {
+  vi.spyOn(installationIdentity, "checkUpdateInstallationSlot").mockRejectedValueOnce(
+    new installationIdentity.UnverifiedForegroundUpdateOwnerError(123),
+  );
+  await expect(runReleaseUpdateCli({ json: true, runningRoot: root, ...opts })).rejects.toThrow(
+    "operator access",
+  );
+  expect(sent).toEqual([]);
+  expect(prepared).toEqual([]);
+  expect(createRun).not.toHaveBeenCalled();
+});
 
 it("restarts the local Gateway after preparing an explicit package tag and follows its outcome", async () => {
   install.kind = "package";
@@ -1345,7 +1341,7 @@ it("waits for activation of an old pending trial instead of expiring its prepara
   expect(readTrial).toHaveBeenCalledTimes(2);
 });
 
-it("logs deduplicated preparation progress before a tagged update finishes preparing", async () => {
+it("logs phases once and deduplicates preparation progress across the restart", async () => {
   install.kind = "package";
   const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
   const json = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
@@ -1354,7 +1350,7 @@ it("logs deduplicated preparation progress before a tagged update finishes prepa
   vi.spyOn(updateRunReader, "getUpdateRunAsync").mockResolvedValueOnce(
     createUpdateRunRecordFixture("run-cli", {
       ...localRun,
-      steps: [{ step: "prepare:install", status: "completed" }],
+      steps: [{ step: "activating", status: "in_progress" }],
       after: { version: VERSION },
     }),
   );
@@ -1366,12 +1362,15 @@ it("logs deduplicated preparation progress before a tagged update finishes prepa
       params.onProgress?.(
         createUpdateRunRecordFixture(params.runId, { status: "running", phase, steps }),
       );
+    emit("requested", [{ step: "requested", status: "in_progress" }]);
     emit("staging");
+    emit("staging", [{ step: "staging", status: "in_progress" }]);
     emit("staging", [{ step: "prepare:install", status: "in_progress" }]);
     emit("staging", [{ step: "prepare:install", status: "completed" }]);
     emit("staging", [{ step: "notice:ack", status: "completed" }]);
-    emit("validating", [{ step: "prepare:install", status: "completed" }]);
-    emit("activating", [{ step: "prepare:install", status: "completed" }]);
+    emit("validating", [{ step: "validating", status: "in_progress" }]);
+    emit("validating", [{ step: "candidate-release-check", status: "completed" }]);
+    emit("activating", [{ step: "activating", status: "in_progress" }]);
     loggedDuringPrepare.push(...log.mock.calls.map(([message]) => String(message)));
     return { status: "pending" };
   });
@@ -1380,7 +1379,7 @@ it("logs deduplicated preparation progress before a tagged update finishes prepa
       run: {
         status: "running",
         phase: "activating",
-        steps: [{ step: "prepare:install", status: "completed" }],
+        steps: [{ step: "activating", status: "in_progress" }],
       },
     }),
     () => ({
@@ -1398,14 +1397,16 @@ it("logs deduplicated preparation progress before a tagged update finishes prepa
 
   expect(loggedDuringPrepare).toEqual([
     `Update run: ${observedRunId}`,
-    "staging: staging",
+    "requested",
+    "staging",
     "staging: prepare:install",
     "staging",
-    "validating: prepare:install",
-    "activating: prepare:install",
+    "validating",
+    "validating: candidate-release-check",
+    "activating",
   ]);
   const allLogged = log.mock.calls.map(([message]) => String(message));
-  expect(allLogged.filter((line) => line === "activating: prepare:install")).toHaveLength(1);
+  expect(allLogged.filter((line) => line === "activating")).toHaveLength(1);
   expect(json).not.toHaveBeenCalled();
 });
 

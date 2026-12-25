@@ -64,7 +64,8 @@ extension DashboardWindowController {
         }
         if let payload = message.body as? [String: Any],
            let type = payload["type"] as? String,
-           type == "openclaw-id-sign-in" || type == "openclaw-id-sign-in-again" || type == "close-recovery"
+           type == "openclaw-id-sign-in" || type == "openclaw-id-sign-in-again" ||
+           type == "openclaw-id-action" || type == "close-recovery"
         {
             guard self.isShowingFailurePage, self.signedOut == nil,
                   message.frameInfo.request.url?.absoluteString == "about:blank",
@@ -72,6 +73,10 @@ extension DashboardWindowController {
             switch type {
             case "openclaw-id-sign-in": MacOpenClawIDSignInPresenter.shared.present()
             case "openclaw-id-sign-in-again": self.signInToOpenClawIDAgain()
+            case "openclaw-id-action":
+                guard let action = (payload["action"] as? String)
+                    .flatMap(MacOpenClawIDConnectionIssue.Action.init(rawValue:)) else { return }
+                MacOpenClawIDIssueActions.perform(action, over: self.window)
             default: self.window?.close()
             }
             return

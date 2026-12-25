@@ -18,6 +18,7 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 import {
   createGitHubReadIdentity,
   clearNativeGitHubTokenCache,
@@ -50,27 +51,23 @@ afterEach(() => {
 });
 
 function pausedAuthority() {
-  const entered = createDeferredCore();
-  const release = createDeferredCore();
+  const enteredGate = createEnteredGate();
   return {
-    wait: async () => {
-      entered.resolve();
-      await release.promise;
-    },
+    wait: enteredGate.wait,
     async reject(pending: Promise<unknown>, reason: string, revoke: () => void) {
       const outcome = pending.then(
         () => "delivered",
         () => "refused",
       );
       try {
-        expect(await Promise.race([entered.promise.then(() => "checking"), outcome])).toBe(
+        expect(await Promise.race([enteredGate.entered.then(() => "checking"), outcome])).toBe(
           "checking",
         );
         revoke();
-        release.resolve();
+        enteredGate.release();
         await expect(pending).rejects.toThrow(reason);
       } finally {
-        release.resolve();
+        enteredGate.release();
         await outcome;
       }
     },
@@ -244,6 +241,62 @@ describe("native GitHub identity absence", () => {
       ["gh", "auth", "token", "--hostname", "a.ghe.example.test"],
       ["gh", "auth", "token", "--hostname", "b.ghe.example.test"],
     ]);
+  });
+
+  it("caches deterministic absent native tokens per scope until hosts.yml changes and does not cache timeouts", async () => {
+    const configDirA = tempDirs.make("github-native-absent-cache-a-");
+    const configDirB = tempDirs.make("github-native-absent-cache-b-");
+    const envA = {
+      GH_CONFIG_DIR: configDirA,
+      GH_TOKEN: undefined,
+      GITHUB_TOKEN: undefined,
+      GH_ENTERPRISE_TOKEN: undefined,
+      GITHUB_ENTERPRISE_TOKEN: undefined,
+    };
+    const envB = {
+      GH_CONFIG_DIR: configDirB,
+      GH_TOKEN: undefined,
+      GITHUB_TOKEN: undefined,
+      GH_ENTERPRISE_TOKEN: undefined,
+      GITHUB_ENTERPRISE_TOKEN: undefined,
+    };
+    run.mockResolvedValueOnce(commandResult("", 1)).mockResolvedValueOnce(commandResult("", 1));
+    await expect(readCachedNativeGitHubToken(envA)).resolves.toBeUndefined();
+    await expect(readCachedNativeGitHubToken(envB)).resolves.toBeUndefined();
+    // Interleaved repeat reads hit each scope's cached absence with zero extra spawns.
+    await expect(readCachedNativeGitHubToken(envA)).resolves.toBeUndefined();
+    await expect(readCachedNativeGitHubToken(envB)).resolves.toBeUndefined();
+    expect(run).toHaveBeenCalledTimes(2);
+
+    // Writing hosts.yml in configDirA invalidates only envA while envB stays cached.
+    await fs.writeFile(path.join(configDirA, "hosts.yml"), "github.com:\n  user: synthetic\n");
+    run.mockResolvedValueOnce(commandResult("synthetic-logged-in-token"));
+    await expect(readCachedNativeGitHubToken(envA)).resolves.toBe("synthetic-logged-in-token");
+    await expect(readCachedNativeGitHubToken(envB)).resolves.toBeUndefined();
+    expect(run).toHaveBeenCalledTimes(3);
+
+    // Nonzero exits when hosts.yml is present (e.g. transient keyring failure) are not cached.
+    clearNativeGitHubTokenCache();
+    run.mockResolvedValueOnce(commandResult("", 1));
+    await expect(readCachedNativeGitHubToken(envA)).resolves.toBeUndefined();
+    run.mockResolvedValueOnce(commandResult("synthetic-keyring-recovered-token"));
+    await expect(readCachedNativeGitHubToken(envA)).resolves.toBe(
+      "synthetic-keyring-recovered-token",
+    );
+    expect(run).toHaveBeenCalledTimes(5);
+
+    // Transient timeouts are not cached as absent.
+    clearNativeGitHubTokenCache();
+    await fs.rm(path.join(configDirA, "hosts.yml"));
+    run.mockResolvedValueOnce({
+      ...commandResult("", 1),
+      code: null,
+      termination: "timeout" as const,
+    });
+    await expect(readCachedNativeGitHubToken(envA)).resolves.toBeUndefined();
+    run.mockResolvedValueOnce(commandResult("synthetic-recovered-token"));
+    await expect(readCachedNativeGitHubToken(envA)).resolves.toBe("synthetic-recovered-token");
+    expect(run).toHaveBeenCalledTimes(7);
   });
 
   it("rejects an ambient Enterprise token bound to another host", async () => {

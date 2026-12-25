@@ -23,42 +23,28 @@ and config; Kilo-specific values are below. Create an API key at
 | Base URL        | `https://api.kilo.ai/api/gateway/` |
 | Default model   | `kilocode/kilo-auto/balanced`      |
 
-Onboarding preserves your model entries and leaves catalog rows to discovery.
-With `models.mode: "replace"`, it also writes the built-in catalog because that
-mode skips discovery.
+With `models.mode: "replace"`, onboarding writes the built-in catalog to your
+config, because that mode skips discovery.
 
 ## Models
 
-The default `kilocode/kilo-auto/balanced` is Kilo Gateway's balanced
-smart-routing tier. Kilo Gateway decides which upstream model serves each
-request. Its static catalog entry is `Auto Balanced`,
-`input: ["text", "image"]`, `reasoning: true`, `contextWindow: 1000000`,
-`maxTokens: 65536`.
+`kilocode/kilo-auto/balanced` is Kilo Gateway's balanced smart-routing tier. Kilo
+Gateway decides which upstream model serves each request.
 
-At startup OpenClaw queries `GET https://api.kilo.ai/api/gateway/models` and
-combines a nonempty list with the static entry. Any gateway model is
-addressable as `kilocode/<upstream-id>` (for example
-`kilocode/anthropic/claude-sonnet-4`, `kilocode/openai/gpt-5.5`). Run
-`/models kilocode` to see the discovered list.
+At startup OpenClaw lists the models from Kilo Gateway. Use any of them as
+`kilocode/<upstream-id>`, for example `kilocode/anthropic/claude-sonnet-4` or
+`kilocode/openai/gpt-5.5`. Run `/models kilocode` to see the list.
 
-If discovery fails, OpenClaw reports an unavailable catalog refresh. It does
-not substitute static rows or turn an empty response into
-`kilocode/kilo-auto/balanced`. Check that your key is valid and your Kilo
-account has the models enabled.
+If the list is unavailable, check that your key is valid and your Kilo account
+has the models enabled.
 
 ## Request behavior
 
-- Kilo Gateway is OpenRouter-compatible, so OpenClaw uses the proxy-style
-  request path: no `store`, no OpenAI reasoning-effort payload.
-- Gemini-backed refs stay on the proxy-Gemini path: OpenClaw sanitizes Gemini
-  thought signatures but does not enable native Gemini replay validation or
-  bootstrap rewrites.
-- Requests send an `X-KILOCODE-FEATURE` header (default `openclaw`; override
-  with the `KILOCODE_FEATURE` env var) and normalize reasoning effort for
-  models that support it.
+Requests send an `X-KILOCODE-FEATURE` header (default `openclaw`). Override it
+with the `KILOCODE_FEATURE` env var.
 
 <Warning>
-`kilocode/kilo-auto/balanced` and `x-ai/*` refs skip reasoning-effort
-injection. Use a concrete model ref such as `kilocode/anthropic/claude-sonnet-4`
-if you need reasoning support.
+`kilocode/kilo-auto/balanced` and `x-ai/*` refs do not receive your reasoning
+effort. Use a concrete model ref such as `kilocode/anthropic/claude-sonnet-4`
+if you need reasoning control.
 </Warning>

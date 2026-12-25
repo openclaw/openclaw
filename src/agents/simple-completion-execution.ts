@@ -24,12 +24,15 @@ import {
 import { getModelTransportContext } from "../llm/model-transport-context.js";
 import { completeSimple } from "../llm/stream.js";
 import type { AssistantMessage, Model, SimpleStreamOptions } from "../llm/types.js";
+import { isInsideModelRequestPolicy } from "../plugins/hook-model.js";
+import { ensureGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import {
   assertProviderAuthAuthority,
   attachProviderAuthAuthority,
   getProviderAuthAuthority,
 } from "../plugins/provider-auth-authority.js";
 import type { ResolvedProviderAuth } from "./model-auth.js";
+import type { StreamFn } from "./runtime/index.js";
 
 function disableConfiguredThinking(payload: unknown): void {
   if (!isRecord(payload)) {
@@ -64,6 +67,7 @@ type PreparedCompletionParams = {
   auth: ResolvedProviderAuth;
   context: Parameters<typeof completeSimple>[1];
   cfg?: OpenClawConfig;
+  agentId?: string;
   options?: SimpleCompletionModelOptions;
 };
 
@@ -127,16 +131,22 @@ async function completePreparedModel(params: PreparedCompletionParams): Promise<
   if (strictReasoningTags) {
     reasoningTagTextPolicy.markStrict(completionOptions);
   }
+  let complete = (...[model, context, requestOptions]: Parameters<StreamFn>) =>
+    completeSimple(model, context, requestOptions, params.assertCurrent);
+  if (ensureGlobalHookRunner().hasHooks("before_model_request") && !isInsideModelRequestPolicy()) {
+    const { gateBackgroundCompletion } =
+      await import("./embedded-agent-runner/model-request-hook.js");
+    complete = gateBackgroundCompletion(complete, {
+      agentId: params.agentId,
+      modelProviderId: params.model.provider,
+      modelId: params.model.id,
+    });
+  }
   if (
     !isDiagnosticsTimelineEnabled({ config: params.cfg }) &&
     (!areDiagnosticsEnabledForProcess() || !hasInternalDiagnosticEventListeners())
   ) {
-    return await completeSimple(
-      completionModel,
-      params.context,
-      completionOptions,
-      params.assertCurrent,
-    );
+    return await complete(completionModel, params.context, completionOptions);
   }
   const [{ createModelLifecycle }, { createModelObserver }] = await Promise.all([
     import("./embedded-agent-runner/run/attempt.model-diagnostic-lifecycle.js"),
@@ -173,12 +183,7 @@ async function completePreparedModel(params: PreparedCompletionParams): Promise<
       reasoningTagTextPolicy.markStrict(lifecycle.propagatedOptions);
     }
     const result = await lifecycle.runInTransportContext(() =>
-      completeSimple(
-        completionModel,
-        params.context,
-        lifecycle.propagatedOptions,
-        params.assertCurrent,
-      ),
+      complete(completionModel, params.context, lifecycle.propagatedOptions),
     );
     lifecycle.observer.observeFinalResult(lifecycle.eventBase, lifecycle.startedAt, result);
     lifecycle.emitCompleted();

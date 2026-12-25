@@ -110,6 +110,11 @@ function estimateFileSeconds(moduleId: string): number {
   return seconds + perFileOverheadSeconds;
 }
 
+const FRV_UI_OVERFLOW = new Set([
+  "ui/src/e2e/chat-widget-sandbox.real-gateway.e2e.test.ts",
+  "ui/src/e2e/required-human-action.real-gateway.e2e.test.ts",
+]);
+
 export class UiE2eSequencer extends BaseSequencer {
   override async sort(files: TestSpecification[]): Promise<TestSpecification[]> {
     // eslint-disable-next-line unicorn/no-array-sort -- BaseSequencer.sort is Vitest's ordering API.
@@ -137,6 +142,13 @@ export class UiE2eSequencer extends BaseSequencer {
 
   override async shard(files: TestSpecification[]): Promise<TestSpecification[]> {
     const shard = this.ctx.config.shard!;
+    const overflow = process.env.OPENCLAW_FRV_UI_E2E_OVERFLOW === "1";
+    const isOverflow = (file: TestSpecification) =>
+      file.project.config.sequence.groupOrder === 1 &&
+      FRV_UI_OVERFLOW.has(relative(repoRoot, file.moduleId).replaceAll("\\", "/"));
+    if (overflow && shard.index === 5 && shard.count === 5) {
+      return files.filter(isOverflow);
+    }
     const webkitFiles = new Set(
       (process.env.OPENCLAW_UI_E2E_WEBKIT_FILES ?? "")
         .split("\n")
@@ -155,7 +167,7 @@ export class UiE2eSequencer extends BaseSequencer {
       }
     }
     const groupWebkit = webkitWeight <= totalWeight / shard.count;
-    return selectWeightedShard(
+    const stock = selectWeightedShard(
       files,
       shard,
       (file) => weights.get(file)!,
@@ -168,6 +180,7 @@ export class UiE2eSequencer extends BaseSequencer {
         return groupWebkit && webkitFiles.has(file.moduleId) ? "webkit" : undefined;
       },
     );
+    return overflow && shard.count === 4 ? stock.filter((file) => !isOverflow(file)) : stock;
   }
 }
 

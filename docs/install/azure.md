@@ -7,21 +7,14 @@ read_when:
 title: "Azure"
 ---
 
-Set up an Azure Linux VM with the Azure CLI, apply Network Security Group (NSG) hardening, configure Azure Bastion for SSH access, and install OpenClaw.
+Run the Gateway on an Azure Linux VM with no public IP. SSH is allowed only through Azure Bastion.
 
-## What you will do
-
-- Create Azure networking (VNet, subnets, NSG) and compute resources with the Azure CLI
-- Apply NSG rules so VM SSH is allowed only from Azure Bastion
-- Use Azure Bastion for SSH access (no public IP on the VM)
-- Install OpenClaw with the installer script
-- Verify the gateway
+<a id="what-you-will-do" />
 
 ## What you need
 
 - An Azure subscription with permission to create compute and network resources
 - Azure CLI installed (see [Azure CLI install steps](https://learn.microsoft.com/cli/azure/install-azure-cli))
-- An SSH key pair (this guide covers generating one if needed)
 - About 20-30 minutes
 
 ## Configure deployment
@@ -154,8 +147,6 @@ Set up an Azure Linux VM with the Azure CLI, apply Network Security Group (NSG) 
       --destination-port-ranges 22
     ```
 
-    Rules evaluate by priority, lowest number first: Bastion traffic is allowed at 100, then all other SSH is blocked at 110 and 120.
-
   </Step>
 
   <Step title="Create the virtual network and subnets">
@@ -200,8 +191,6 @@ Set up an Azure Linux VM with the Azure CLI, apply Network Security Group (NSG) 
       --nsg ""
     ```
 
-    `--public-ip-address ""` prevents a public IP from being assigned. `--nsg ""` skips a per-NIC NSG since the subnet-level NSG already handles security.
-
     To pin a specific Ubuntu image version instead of `latest`, list available versions first:
 
     ```bash
@@ -213,7 +202,7 @@ Set up an Azure Linux VM with the Azure CLI, apply Network Security Group (NSG) 
   </Step>
 
   <Step title="Create Azure Bastion">
-    Azure Bastion gives managed SSH access without exposing a public IP on the VM. The Standard SKU with tunneling enabled is required for CLI-based `az network bastion ssh`.
+    The Standard SKU with tunneling enabled is required for CLI-based `az network bastion ssh`.
 
     ```bash
     az network public-ip create \
@@ -276,7 +265,7 @@ Set up an Azure Linux VM with the Azure CLI, apply Network Security Group (NSG) 
 
 ## Cost considerations
 
-Approximate monthly costs (verify current pricing in the Azure Pricing Calculator, since rates vary by region and change over time):
+Approximate monthly costs (check the Azure Pricing Calculator; rates vary by region):
 
 - Azure Bastion Standard SKU: roughly $140/month
 - VM (`Standard_B2as_v2`): roughly $55/month

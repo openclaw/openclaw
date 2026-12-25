@@ -13,7 +13,7 @@ Select proof using the canonical
 Use the commands below for the suite you need:
 
 - Focused test: `pnpm test <file> --maxWorkers=1`
-- Failed PR CI tests: `pnpm test:ci-failed <pr>`; execute the selection with `--run`
+- Failed PR CI tests: `pnpm test:ci-failed <pr>` to classify failures
 - Watch loop: `pnpm test:watch`
 - Full suite: `pnpm test`; higher worker cap: `pnpm test:max`
 - Informational coverage: `pnpm test:coverage`
@@ -21,15 +21,43 @@ Use the commands below for the suite you need:
 - Docker QA site: `pnpm qa:lab:up`
 - Linux VM QA: `pnpm openclaw qa suite --runner multipass --scenario channel-chat-baseline`
 
+Forward native Vitest listing after the selected project and `--`. For example,
+`pnpm test test/vitest/vitest.unit-fast-isolated.config.ts -- list --filesOnly`
+lists that project's files without running its tests. The wrapper consumes the
+separator after the selected targets; a further `--` is preserved as Vitest's
+end-of-options marker.
+Paths before the separator select project scope; native filename filters after
+`list` narrow that scope without adding projects.
+These positional `list` commands do not update the execution durations used for shard scheduling.
+An empty changed selection produces `[]` for a JSON file or test inventory.
+With `--changed HEAD -- list <filter>`, the filter narrows the changed-file
+inventory; forwarded paths do not select additional projects.
+Use the project wrapper for discovery. The CI shard executor rejects `list` so
+inventory requests cannot change a test job into a partial or non-executing run.
+
+Plain-text `list --filesOnly` supports multiple projects. Native `--project`
+filters require one selected config; select that config before listing, because
+Vitest rejects a config with no matching project. For JSON output, run
+one command per project with distinct filenames: the wrapper forwards the same
+`--json` option to every selected config and rejects shared destinations before
+execution. Ordinary test-run JSON aggregation is unchanged. Relative destinations
+use the CLI `--root` or current directory for this check; use absolute paths when
+configs set different roots. JSON stdout, including `list --listTags=json`,
+requires one project invocation so the output remains one JSON value. These
+listing guarantees apply to the positional `list` command, not standalone
+`--listTags` discovery.
+Keep inventory files outside explicit coverage report directories.
+
+After updating Vitest, run `pnpm test:cli-options:gen`; use
+`pnpm test:cli-options:check` to verify the metadata without writing files. The
+tooling tests also verify that its definitions match the installed version while
+dependency bootstrap remains independent of Vitest.
+
 The QA site requires Docker and source (the npm tarball omits QA Lab); the VM
 runner requires Multipass. See [QA runners](qa-runners.md).
 
-PR CI owns broad proof. After CI fails, run `pnpm test:ci-failed <pr>` and read
-the pre-existing/new/unknown classification. Fix new failures and investigate
-unknown ones, then use `pnpm test:ci-failed <pr> --run` until the selected tests
-pass locally and push once. Do not run the full local suite or use
-`gh run rerun` to chase green. Pre-existing failures follow the
-[failure-table landing rule](https://github.com/openclaw/openclaw/blob/main/.agents/skills/openclaw-pr-maintainer/references/landing.md#red-main-and-inherited-failures).
+PR CI owns broad proof. Follow [CI failure handling](../../../.agents/skills/openclaw-testing/SKILL.md#ci-failures)
+for permitted hosts, targeted reruns and pre-existing failures.
 See [failed CI test selection](https://github.com/openclaw/openclaw/blob/main/contributing/reference/scripts/pr-tooling.md#rerun-failed-ci-tests)
 for targets, classification, and command options.
 
@@ -189,7 +217,7 @@ Native dependency policy:
     - Non-watch root-project runs, such as `node scripts/run-vitest.mjs run src/config`, prepare any built runtime required by their selected tests before starting them.
     - `pnpm test:changed` expands changed git paths into cheap scoped lanes by default: direct test edits, sibling `*.test.ts` files, explicit source mappings, and local import-graph dependents. Config/setup/package edits do not broad-run tests unless you explicitly use `OPENCLAW_TEST_CHANGED_BROAD=1 pnpm test:changed`.
     - `pnpm check:changed` is an optional smart local check for narrow work; PR CI owns the broad gate. It classifies the diff into core, core tests, extensions, extension tests, apps, docs, release metadata, live Docker tooling, and tooling, then runs the matching typecheck, lint, and guard commands. Selected paths also schedule targeted Vitest owner tests via `pnpm test:serial`; use `pnpm test:changed` or explicit `pnpm test <target>` for additional test proof matching the touched contract. Release metadata-only version bumps run targeted version/config/root-dependency checks, with a guard that rejects package changes outside the top-level version field.
-    - In the default Git diff mode against `HEAD`, comment/whitespace-only TypeScript edits skip their typecheck lanes and core graph boundary check when tokens and line-break boundaries match the merge base. Files with TypeScript/JSX directives, triple-slash comments, parse errors, or path lifecycle changes retain typechecking, as do JavaScript files. Lint, formatting, guards, and tests keep the full changed-path scope. Staged, explicit-path, and non-`HEAD` comparisons retain normal typecheck selection; `--dry-run` reports any skipped paths.
+    - In the default Git diff mode against `HEAD`, comment/whitespace-only TypeScript edits skip their typecheck lanes and core graph boundary check when tokens and line-break boundaries match the merge base. Files with TypeScript/JSX directives, triple-slash comments, parse errors, or path lifecycle changes retain typechecking, as do JavaScript files. Lint, formatting, ratchets, guards, and tests keep the full changed-path scope. Staged, explicit-path, and non-`HEAD` comparisons retain normal typecheck selection; `--dry-run` reports any skipped paths.
     - Changed core test checks run the shards that own changed test roots before their other selected consumers. Both groups keep their canonical order, and CI stripe membership stays unchanged. Source-only changes keep the normal order. The boundary inventory is reused for selection and ordering.
     - Live Docker ACP harness edits run focused checks: shell syntax for the live Docker auth scripts and a live Docker scheduler dry-run. `package.json` changes are included only when the diff is limited to `scripts["test:docker:live-*"]`; dependency, export, version, and other package-surface edits still use the broader guards.
     - Import-light unit tests from agents, commands, plugins, auto-reply helpers, `plugin-sdk`, and similar pure utility areas route through the `unit-fast` lane, which skips `test/setup-openclaw-runtime.ts`; stateful/runtime-heavy files stay on the existing lanes.

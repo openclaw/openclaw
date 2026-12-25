@@ -81,8 +81,7 @@ const productionBuilder = vi.hoisted(() => ({
   current: undefined as typeof buildEmbeddedRunExecutionParams | undefined,
 }));
 
-export const GENERIC_RUN_FAILURE_TEXT =
-  "⚠️ OpenClaw couldn't finish this request. Check the conversation before trying again. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.";
+export const GENERIC_RUN_FAILURE_TEXT = "OpenClaw couldn’t finish this reply.";
 export function makeTestModel(id: string, contextTokens: number) {
   return createModelFixture(id, id, {
     contextWindow: contextTokens,

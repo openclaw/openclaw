@@ -2,6 +2,8 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/health";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { collectPolicyEvidence } from "../policy-state.js";
 import {
+  expectFindingsToEqual,
+  expectNoMatchingFinding,
   expectFindingsToInclude,
   cfgWithPolicy,
   createSharedSandboxRequirements,
@@ -520,20 +522,21 @@ describe("registerPolicyDoctorChecks", () => {
 
     const result = await runPolicyDoctorLint(ctx(await writePolicyFixture(policy), cfg));
 
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    expectFindingsToEqual(
+      result.findings,
+      {
         checkId: "policy/network-private-access-enabled",
         severity: "error",
         ocPath: "oc://openclaw.config/browser/ssrfPolicy/dangerouslyAllowPrivateNetwork",
         requirement: "oc://policy.jsonc/network/privateNetwork/allow",
-      }),
-      expect.objectContaining({
+      },
+      {
         checkId: "policy/network-private-access-enabled",
         severity: "error",
         ocPath: "oc://openclaw.config/tools/web/fetch/ssrfPolicy/allowIpv6UniqueLocalRange",
         requirement: "oc://policy.jsonc/network/privateNetwork/allow",
-      }),
-    ]);
+      },
+    );
   });
 
   it("reports secret provider conformance findings without leaking secret values", async () => {
@@ -782,14 +785,12 @@ describe("registerPolicyDoctorChecks", () => {
 
     const result = await runGlobalPolicyDoctorFixture(cfg, policy);
 
-    expect(result.findings).toEqual([
-      expect.objectContaining({
-        checkId: "policy/secrets-unmanaged-provider",
-        severity: "error",
-        ocPath: "oc://openclaw.config/models/providers/openai/apiKey",
-        requirement: "oc://policy.jsonc/secrets/requireManagedProviders",
-      }),
-    ]);
+    expectFindingsToEqual(result.findings, {
+      checkId: "policy/secrets-unmanaged-provider",
+      severity: "error",
+      ocPath: "oc://openclaw.config/models/providers/openai/apiKey",
+      requirement: "oc://policy.jsonc/secrets/requireManagedProviders",
+    });
   });
 
   it("does not treat raw MCP env values as SecretRefs", async () => {
@@ -894,14 +895,10 @@ describe("registerPolicyDoctorChecks", () => {
         requirement: "oc://policy.jsonc/agents/workspace/denyTools",
       },
     );
-    expect(result.findings).not.toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          checkId: "policy/agents-tool-not-denied",
-          ocPath: "oc://openclaw.config/agents/entries/reviewer/tools/deny",
-        }),
-      ]),
-    );
+    expectNoMatchingFinding(result.findings, {
+      checkId: "policy/agents-tool-not-denied",
+      ocPath: "oc://openclaw.config/agents/entries/reviewer/tools/deny",
+    });
   });
 
   it("accepts sandbox-scoped tool denies for read-only agent workspace policy", async () => {
@@ -982,14 +979,12 @@ describe("registerPolicyDoctorChecks", () => {
 
     const result = await runGlobalPolicyDoctorFixture(cfg, policy);
 
-    expect(result.findings).toEqual([
-      expect.objectContaining({
-        checkId: "policy/agents-tool-not-denied",
-        message: "agent 'locked' does not deny required tool 'exec'.",
-        ocPath: "oc://openclaw.config/agents/entries/locked/tools/deny",
-        requirement: "oc://policy.jsonc/agents/workspace/denyTools",
-      }),
-    ]);
+    expectFindingsToEqual(result.findings, {
+      checkId: "policy/agents-tool-not-denied",
+      message: "agent 'locked' does not deny required tool 'exec'.",
+      ocPath: "oc://openclaw.config/agents/entries/locked/tools/deny",
+      requirement: "oc://policy.jsonc/agents/workspace/denyTools",
+    });
   });
 
   it("accepts read-only agent workspace policy with group denies", async () => {
@@ -1062,14 +1057,12 @@ describe("registerPolicyDoctorChecks", () => {
 
     const result = await runGlobalPolicyDoctorFixture(cfg, policy);
 
-    expect(result.findings).toEqual([
-      expect.objectContaining({
-        checkId: "policy/agents-workspace-access-denied",
-        message: "agents.defaults sandbox mode 'off' is not allowed by policy.",
-        ocPath: "oc://openclaw.config/agents/defaults/sandbox/mode",
-        requirement: "oc://policy.jsonc/agents/workspace/allowedAccess",
-      }),
-    ]);
+    expectFindingsToEqual(result.findings, {
+      checkId: "policy/agents-workspace-access-denied",
+      message: "agents.defaults sandbox mode 'off' is not allowed by policy.",
+      ocPath: "oc://openclaw.config/agents/defaults/sandbox/mode",
+      requirement: "oc://policy.jsonc/agents/workspace/allowedAccess",
+    });
   });
 
   it("reports global and agent-scoped workspace claims independently", async () => {
@@ -1108,13 +1101,9 @@ describe("registerPolicyDoctorChecks", () => {
         requirement: "oc://policy.jsonc/scopes/sebby/agents/workspace/allowedAccess",
       },
     );
-    expect(result.findings).not.toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          ocPath: "oc://openclaw.config/agents/entries/buddy/sandbox/workspaceAccess",
-        }),
-      ]),
-    );
+    expectNoMatchingFinding(result.findings, {
+      ocPath: "oc://openclaw.config/agents/entries/buddy/sandbox/workspaceAccess",
+    });
   });
 
   it("allows purpose-named agent scopes to target multiple agents", async () => {
@@ -1186,12 +1175,10 @@ describe("registerPolicyDoctorChecks", () => {
 
     const result = await runGlobalPolicyDoctorFixture(cfgWithPolicy(), policy);
 
-    expect(result.findings).toEqual([
-      expect.objectContaining({
-        checkId: "policy/policy-jsonc-invalid",
-        target: "oc://policy.jsonc/scopes/strict-exec/tools/exec/allowHosts",
-      }),
-    ]);
+    expectFindingsToEqual(result.findings, {
+      checkId: "policy/policy-jsonc-invalid",
+      target: "oc://policy.jsonc/scopes/strict-exec/tools/exec/allowHosts",
+    });
   });
 
   it("does not apply agent-scoped workspace claims to other agents", async () => {
@@ -1293,13 +1280,9 @@ describe("registerPolicyDoctorChecks", () => {
         requirement: "oc://policy.jsonc/scopes/release-lockdown/tools/exec/allowHosts",
       },
     );
-    expect(result.findings).not.toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          ocPath: "oc://openclaw.config/agents/entries/support/sandbox/workspaceAccess",
-        }),
-      ]),
-    );
+    expectNoMatchingFinding(result.findings, {
+      ocPath: "oc://openclaw.config/agents/entries/support/sandbox/workspaceAccess",
+    });
   });
 
   it("reports sandbox posture denied by policy", async () => {
@@ -1378,13 +1361,9 @@ describe("registerPolicyDoctorChecks", () => {
 
     const result = await runPolicyChecksFixture(policy, cfg);
 
-    expect(result.findings).not.toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          checkId: "policy/sandbox-container-mount-mode-required",
-        }),
-      ]),
-    );
+    expectNoMatchingFinding(result.findings, {
+      checkId: "policy/sandbox-container-mount-mode-required",
+    });
   });
 
   it("applies sandbox bind policy to browser-specific binds", async () => {
@@ -1467,10 +1446,8 @@ describe("registerPolicyDoctorChecks", () => {
 
     const result = await runPolicyChecksFixture(policy, cfg);
 
-    expect(result.findings).not.toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ checkId: "policy/sandbox-container-mount-mode-required" }),
-      ]),
-    );
+    expectNoMatchingFinding(result.findings, {
+      checkId: "policy/sandbox-container-mount-mode-required",
+    });
   });
 });

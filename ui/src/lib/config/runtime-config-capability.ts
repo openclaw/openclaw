@@ -1,5 +1,7 @@
+import { createDeferredCore } from "../../../../src/shared/deferred.js";
 import { registerListener } from "../../../../src/shared/listeners.js";
 import type { ConfigSnapshot } from "../../api/types.ts";
+import { pendingReconnectReply } from "../../app/connection-bootstrap.ts";
 import { hasOperatorReadAccess } from "../../app/operator-access.ts";
 import { t } from "../../i18n/index.ts";
 import { formatUiError } from "../format-error.ts";
@@ -27,7 +29,7 @@ export type RuntimeConfigCapability = Omit<
   OptionalRuntimeConfigCapabilityKey | "snapshotOwner" | "ensureSchemaLoaded"
 > &
   Partial<Pick<RuntimeConfigEditor, OptionalRuntimeConfigCapabilityKey>> & {
-    ensureDisplayLoaded: () => Promise<void>;
+    ensureDisplayLoaded: (options?: { background?: boolean }) => Promise<void>;
     refreshDisplay: (options?: { background?: boolean }) => Promise<void>;
     ensureSchemaLoaded: () => Promise<void>;
   };
@@ -37,6 +39,7 @@ export function createRuntimeConfigCapability(
   bootstrap?: {
     current: () => Record<string, unknown> | null;
     subscribe: (listener: () => void) => () => void;
+    scheduleBackground?: (task: () => Promise<void>) => Promise<void>;
   },
 ): RuntimeConfigCapability {
   const state = createInitialConfigState(gateway.snapshot, bootstrap?.current);
@@ -49,6 +52,14 @@ export function createRuntimeConfigCapability(
   let stopEditor: (() => void) | undefined;
   let updateEditorConnection: ((snapshot: RuntimeConfigGateway["snapshot"]) => void) | undefined;
   let displayRead: Promise<boolean> | null = null;
+  let queuedDisplayRead: {
+    client: RuntimeConfigState["client"];
+    epoch: number;
+    force: boolean;
+    invalidatedAt?: { read: ReturnType<typeof currentConfigRead> };
+    isCurrent?: () => boolean;
+    promise: Promise<void>;
+  } | null = null;
   const publish = () => {
     if (!disposed) {
       for (const listener of listeners) {
@@ -78,7 +89,8 @@ export function createRuntimeConfigCapability(
       state.connected &&
       state.configNeedsApply &&
       state.configSnapshot?.appliedConfigHash !== undefined,
-    refresh: (isCurrent) => displayRead ?? runDisplayRead({ background: true }, isCurrent),
+    refresh: (isCurrent) =>
+      displayRead ?? scheduleDisplayRead({ force: true, background: true, isCurrent }),
   });
   async function runDisplayRead(
     options: { background?: boolean } = {},
@@ -103,7 +115,142 @@ export function createRuntimeConfigCapability(
       }
     }
   }
-  async function ensureDisplayLoaded(): Promise<void> {
+  function scheduleDisplayRead(options: {
+    force?: boolean;
+    background?: boolean;
+    invalidated?: boolean;
+    isCurrent?: () => boolean;
+  }): Promise<void> {
+    const client = state.client;
+    const epoch = currentConfigConnectionEpoch(state);
+    if (queuedDisplayRead?.client === client && queuedDisplayRead.epoch === epoch) {
+      queuedDisplayRead.force ||= options.force === true;
+      if (options.invalidated) {
+        queuedDisplayRead.invalidatedAt = { read: currentConfigRead(state) };
+      }
+      const previous = queuedDisplayRead.isCurrent;
+      const current = options.isCurrent;
+      queuedDisplayRead.isCurrent = previous && current ? () => previous() || current() : undefined;
+      return queuedDisplayRead.promise;
+    }
+    const completion = createDeferredCore();
+    const initialRead = currentConfigRead(state);
+    const queued = {
+      client,
+      epoch,
+      force: options.force === true,
+      invalidatedAt: options.invalidated ? { read: initialRead } : undefined,
+      isCurrent: options.isCurrent,
+      promise: completion.promise,
+    };
+    queuedDisplayRead = queued;
+    const isCurrent = () =>
+      !disposed &&
+      client !== null &&
+      state.connected &&
+      state.client === client &&
+      currentConfigConnectionEpoch(state) === epoch &&
+      canRead &&
+      hasOperatorReadAccess(client.auth) &&
+      queued.isCurrent?.() !== false;
+    const run = async () => {
+      if (queuedDisplayRead === queued) {
+        queuedDisplayRead = null;
+      }
+      const activating = !editor && activation;
+      if (activating) {
+        await activating;
+      }
+      if (!isCurrent()) {
+        return;
+      }
+      const currentRead = currentConfigRead(state);
+      const supersededRead = queued.invalidatedAt ? queued.invalidatedAt.read : initialRead;
+      if (currentRead !== supersededRead) {
+        if (currentRead) {
+          void currentRead.settled.then((result) => {
+            if (
+              !result.ok &&
+              !result.denied &&
+              isCurrent() &&
+              currentConfigRead(state) === currentRead &&
+              (queued.force || (!state.configSnapshot && !state.bootstrapConfig))
+            ) {
+              void scheduleDisplayRead({
+                force: true,
+                background: true,
+                isCurrent: queued.isCurrent,
+              }).catch((error: unknown) => {
+                if (isCurrent()) {
+                  state.lastError = formatUiError(error);
+                  publish();
+                }
+              });
+            }
+          });
+        }
+        return;
+      }
+      if (queued.invalidatedAt) {
+        const result = await currentRead?.settled;
+        if (
+          !isCurrent() ||
+          currentConfigRead(state) !== currentRead ||
+          (result && !result.ok && result.denied)
+        ) {
+          return;
+        }
+      }
+      if ((activating || queued.invalidatedAt) && client && pendingReconnectReply(client)) {
+        completion.resolve(
+          scheduleDisplayRead({
+            force: queued.force,
+            background: options.background,
+            isCurrent: queued.isCurrent,
+          }),
+        );
+        return;
+      }
+      if (!queued.force && (state.configSnapshot || state.bootstrapConfig)) {
+        return;
+      }
+      if (editor) {
+        if (queued.force) {
+          await editor.refresh({ background: options.background });
+        } else {
+          await editor.ensureLoaded();
+        }
+      } else if (queued.force || canEnsureConfigRead(state)) {
+        await runDisplayRead({ background: options.background }, queued.isCurrent);
+      }
+    };
+    try {
+      const scheduled = bootstrap?.scheduleBackground?.(run) ?? run();
+      void scheduled.then(completion.resolve, completion.reject).finally(() => {
+        if (queuedDisplayRead === queued) {
+          queuedDisplayRead = null;
+        }
+      });
+    } catch (error) {
+      if (queuedDisplayRead === queued) {
+        queuedDisplayRead = null;
+      }
+      completion.reject(error);
+    }
+    return completion.promise;
+  }
+  async function ensureDisplayLoaded(options?: { background?: boolean }): Promise<void> {
+    if (options?.background) {
+      if (
+        !state.configSnapshot &&
+        !state.bootstrapConfig &&
+        (displayRead || canEnsureConfigRead(state))
+      ) {
+        await (displayRead ?? scheduleDisplayRead({}));
+      }
+      displayRefresh.reconcile();
+      return;
+    }
     if (editor) {
       return editor.ensureLoaded();
     }
@@ -113,6 +260,15 @@ export function createRuntimeConfigCapability(
     displayRefresh.reconcile();
   }
   async function refreshDisplay(options?: { background?: boolean }): Promise<void> {
+    if (options?.background) {
+      displayRefresh.cancel();
+      try {
+        await scheduleDisplayRead({ force: true, background: true, invalidated: true });
+      } finally {
+        displayRefresh.reconcile();
+      }
+      return;
+    }
     if (editor) {
       return editor.refresh(options);
     }
@@ -164,9 +320,27 @@ export function createRuntimeConfigCapability(
       state.client &&
       !accessLost &&
       ((connectionChanged && (hadDisplaySnapshot || !state.bootstrapConfig)) ||
-        (pluginsChanged && state.configSnapshot))
+        (pluginsChanged && (state.configSnapshot || queuedDisplayRead || displayRead)))
     ) {
-      void refreshDisplay();
+      displayRefresh.cancel();
+      const client = state.client;
+      const epoch = currentConfigConnectionEpoch(state);
+      void scheduleDisplayRead({
+        force: hadDisplaySnapshot || pluginsChanged,
+        invalidated: pluginsChanged,
+      })
+        .catch((error: unknown) => {
+          if (
+            !disposed &&
+            state.client === client &&
+            state.connected &&
+            currentConfigConnectionEpoch(state) === epoch
+          ) {
+            state.lastError = formatUiError(error);
+            publish();
+          }
+        })
+        .finally(() => displayRefresh.reconcile());
     }
     publish();
   });

@@ -16,7 +16,7 @@ import {
 } from "./crabbox-worker-profile.js";
 import {
   crabboxWarmImageRecoveryHint,
-  CRABBOX_WARM_IMAGE_WAIT_HINT,
+  crabboxWarmImageWaitHint,
   WARM_IMAGE_MAX_ENTRIES,
   crabboxWarmImageHoldingLeaseIds,
   type WarmProfileRecord,
@@ -343,7 +343,7 @@ export function registerCrabboxWorkerProviderDoctorChecks(
                   : `Warm-image capture ${image.capture.selector}${display} is in progress.`,
               fixHint: uncertain
                 ? crabboxWarmImageRecoveryHint(image.capture.selector, image.capture.checkpointIds)
-                : CRABBOX_WARM_IMAGE_WAIT_HINT,
+                : crabboxWarmImageWaitHint(image.capture, image.allocations),
             });
           }
           if (image.retirement) {

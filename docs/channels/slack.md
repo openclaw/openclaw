@@ -1,11 +1,11 @@
 ---
-summary: "Slack setup and runtime behavior (Socket Mode, HTTP Request URLs, and relay mode)"
+summary: "Slack overview: where to find setup, transports, access control, and message behavior"
 read_when:
   - Setting up Slack or debugging Slack socket, HTTP, or relay mode
 title: "Slack"
 ---
 
-Slack support covers DMs and channels via Slack app integrations. Default transport is Socket Mode. HTTP Request URLs are also supported. Relay mode is for managed deployments where a trusted router owns Slack ingress.
+OpenClaw connects to Slack DMs and channels through a Slack app. Socket Mode is the default transport. HTTP Request URLs also work, and relay mode suits managed deployments where a trusted router receives Slack events.
 
 <CardGroup cols={3}>
   <Card title="Pairing" icon="link" href="/channels/pairing">
@@ -24,10 +24,30 @@ Slack support covers DMs and channels via Slack app integrations. Default transp
 - [Slack setup](/channels/slack/setup) — install the plugin, create the Slack app, and configure tokens.
 - [Slack transports](/channels/slack/transports) — Socket Mode, HTTP Request URLs, and relay mode compared.
 - [Slack Enterprise Grid](/channels/slack/enterprise-grid) — org-wide installs across a Grid organization.
-- [Slack manifest and scopes](/channels/slack/manifest-and-scopes) — the base app manifest, OAuth scopes, and optional settings.
+- [Slack manifest and scopes](/channels/slack/manifest-and-scopes) — what each OAuth scope is for, and optional manifest settings.
 - [Slack access control](/channels/slack/access-control) — DM policy, channel allowlists, mention gating, and action gates.
 - [Slack message behavior](/channels/slack/messaging) — ack reactions, streaming previews, slash commands, session keys, reply threading, Agent View DMs, media and attachments, native charts and tables, approval buttons, system events, and presence polling.
 - [Slack troubleshooting](/channels/troubleshooting-teams-slack-telegram#slack) — silent channels, ignored DMs, and dead transports.
+
+## Interaction permissions
+
+The [sender's tool policy](/gateway/config-tools/tool-policy#tools.toolsbysender)
+applies to whoever uses a button, shortcut, or modal, even in a shared session or
+on someone else's message.
+
+In a Slack channel, a `toolsBySender` rule such as `channel:slack:U12345678`
+takes precedence over `id:U12345678`, name and wildcard rules, and the channel's
+default `tools` policy.
+
+| Symptom                                                                            | What to do                                           |
+| ---------------------------------------------------------------------------------- | ---------------------------------------------------- |
+| OpenClaw reports missing profile access                                            | Add `users:read` to the Slack app and reauthorize it |
+| Request stopped during a Slack outage                                              | Try again once Slack can load your profile           |
+| Buttons, shortcuts, or modals do not start [ACP](/tools/acp-agents/bindings) turns | Send the request as a Slack message                  |
+| The button is gone                                                                 | Send the request as a message                        |
+
+A checkmark on a button means OpenClaw accepted the request, not that the agent
+finished it. Access is checked again before the turn starts.
 
 ## Huddles
 
@@ -38,8 +58,6 @@ or read their audio.
 
 ## Where each section moved
 
-Every section heading from the previous single-page version keeps its anchor here, so an existing link such as `/channels/slack#text-streaming` still resolves. Each entry points at the page that now holds the content.
-
 - <a id="choosing-a-transport" />[Choosing a transport](/channels/slack/transports#choosing-a-transport)
 - <a id="relay-mode" />[Relay mode](/channels/slack/transports#relay-mode)
 - <a id="enterprise-grid-org-wide-installs" />[Enterprise Grid org-wide installs](/channels/slack/enterprise-grid#enterprise-grid-org-wide-installs)
@@ -47,23 +65,23 @@ Every section heading from the previous single-page version keeps its anchor her
 - <a id="http-request-urls" />[HTTP Request URLs](/channels/slack/enterprise-grid#http-request-urls)
 - <a id="install" />[Install](/channels/slack/setup#install)
 - <a id="quick-setup" />[Quick setup](/channels/slack/setup#quick-setup)
-- <a id="user-identity-(post-as-a-real-person)" />[User identity (post as a real person)](</channels/slack/setup#user-identity-(post-as-a-real-person)>)
+- <a id="user-identity-(post-as-a-real-person)" /><a id="user-identity-post-as-a-real-person" />[User identity (post as a real person)](/channels/slack/setup#user-identity-post-as-a-real-person)
 - <a id="socket-mode-transport-tuning" />[Socket Mode transport tuning](/channels/slack/transports#socket-mode-transport-tuning)
 - <a id="manifest-and-scope-checklist" />[Manifest and scope checklist](/channels/slack/manifest-and-scopes#manifest-and-scope-checklist)
 - <a id="additional-manifest-settings" />[Additional manifest settings](/channels/slack/manifest-and-scopes#additional-manifest-settings)
 - <a id="token-model" />[Token model](/channels/slack/setup#token-model)
 - <a id="actions-and-gates" />[Actions and gates](/channels/slack/access-control#actions-and-gates)
 - <a id="access-control-and-routing" />[Access control and routing](/channels/slack/access-control#access-control-and-routing)
-- <a id="group-dms-(mpdms)-and-bots" />[Group DMs (MPDMs) and bots](</channels/slack/access-control#group-dms-(mpdms)-and-bots>)
-- <a id="threading%2C-sessions%2C-and-reply-tags" />[Threading, sessions, and reply tags](/channels/slack/messaging#threading%2C-sessions%2C-and-reply-tags)
+- <a id="group-dms-(mpdms)-and-bots" /><a id="group-dms-mpdms-and-bots" />[Group DMs (MPDMs) and bots](/channels/slack/access-control#group-dms-mpdms-and-bots)
+- <a id="threading%2C-sessions%2C-and-reply-tags" /><a id="threading-sessions-and-reply-tags" />[Threading, sessions, and reply tags](/channels/slack/messaging#threading-sessions-and-reply-tags)
 - <a id="agent-view-dms" />[Agent View DMs](/channels/slack/messaging#agent-view-dms)
 - <a id="ack-reactions" />[Ack reactions](/channels/slack/messaging#ack-reactions)
-- <a id="emoji-(ackreaction)" />[Emoji (ackReaction)](</channels/slack/messaging#emoji-(ackreaction)>)
-- <a id="scope-(messages.ackreactionscope)" />[Scope (messages.ackReactionScope)](</channels/slack/messaging#scope-(messages.ackreactionscope)>)
+- <a id="emoji-(ackreaction)" /><a id="emoji-ackreaction" />[Emoji (ackReaction)](/channels/slack/messaging#emoji-ackreaction)
+- <a id="scope-(messages.ackreactionscope)" /><a id="scope-messages-ackreactionscope" />[Scope (messages.ackReactionScope)](/channels/slack/messaging#scope-messages-ackreactionscope)
 - <a id="text-streaming" />[Text streaming](/channels/slack/messaging#text-streaming)
 - <a id="typing-reaction-fallback" />[Typing reaction fallback](/channels/slack/messaging#typing-reaction-fallback)
 - <a id="voice-input" />[Voice input](/channels/slack/messaging#voice-input)
-- <a id="media%2C-chunking%2C-and-delivery" />[Media, chunking, and delivery](/channels/slack/messaging#media%2C-chunking%2C-and-delivery)
+- <a id="media%2C-chunking%2C-and-delivery" /><a id="media-chunking-and-delivery" />[Media, chunking, and delivery](/channels/slack/messaging#media-chunking-and-delivery)
 - <a id="commands-and-slash-behavior" />[Commands and slash behavior](/channels/slack/messaging#commands-and-slash-behavior)
 - <a id="native-charts" />[Native charts](/channels/slack/messaging#native-charts)
 - <a id="native-tables" />[Native tables](/channels/slack/messaging#native-tables)
@@ -77,16 +95,9 @@ Every section heading from the previous single-page version keeps its anchor her
 - <a id="inbound-pipeline" />[Inbound pipeline](/channels/slack/messaging#inbound-pipeline)
 - <a id="thread-root-attachment-inheritance" />[Thread-root attachment inheritance](/channels/slack/messaging#thread-root-attachment-inheritance)
 - <a id="multi-attachment-handling" />[Multi-attachment handling](/channels/slack/messaging#multi-attachment-handling)
-- <a id="size%2C-download%2C-and-model-limits" />[Size, download, and model limits](/channels/slack/messaging#size%2C-download%2C-and-model-limits)
+- <a id="size%2C-download%2C-and-model-limits" /><a id="size-download-and-model-limits" />[Size, download, and model limits](/channels/slack/messaging#size-download-and-model-limits)
 - <a id="known-limits" />[Known limits](/channels/slack/messaging#known-limits)
 - <a id="related-documentation" />[Related documentation](/channels/slack/messaging#related-documentation)
-- <a id="user-identity-post-as-a-real-person" />[User identity (post as a real person)](/channels/slack/setup#user-identity-post-as-a-real-person)
-- <a id="group-dms-mpdms-and-bots" />[Group DMs (MPDMs) and bots](/channels/slack/access-control#group-dms-mpdms-and-bots)
-- <a id="threading-sessions-and-reply-tags" />[Threading, sessions, and reply tags](/channels/slack/messaging#threading-sessions-and-reply-tags)
-- <a id="emoji-ackreaction" />[Emoji (ackReaction)](/channels/slack/messaging#emoji-ackreaction)
-- <a id="scope-messages-ackreactionscope" />[Scope (messages.ackReactionScope)](/channels/slack/messaging#scope-messages-ackreactionscope)
-- <a id="media-chunking-and-delivery" />[Media, chunking, and delivery](/channels/slack/messaging#media-chunking-and-delivery)
-- <a id="size-download-and-model-limits" />[Size, download, and model limits](/channels/slack/messaging#size-download-and-model-limits)
 - <a id="socket-mode-default" />[Socket Mode (default)](/channels/slack/setup#socket-mode-default)
 - <a id="create-a-new-slack-app" />[Create a new Slack app](/channels/slack/setup#create-a-new-slack-app)
 - <a id="configure-openclaw" />[Configure OpenClaw](/channels/slack/setup#configure-openclaw)
@@ -121,13 +132,13 @@ Primary reference: [Configuration reference - Slack](/gateway/config-channels#sl
 
 - mode/auth: `postAs`, `mode`, `botToken`, `appToken`, `userToken`, `signingSecret`, `webhookPath`, `accounts.*`
 - DM access: `dm.enabled`, `dmPolicy`, `allowFrom` (legacy: `dm.policy`, `dm.allowFrom`), `dm.groupEnabled`, `dm.groupChannels`
-- compatibility toggle: `dangerouslyAllowNameMatching` (break-glass, keep off unless needed)
+- name matching: `dangerouslyAllowNameMatching` (keep off unless needed)
 - channel access: `groupPolicy`, `channels.*`, `channels.*.users`, `channels.*.requireMention`, `requireMentionInBotThreads` (also per account/channel), `implicitMentions.*`
 - group introductions: `joinIntro`, `accounts.*.joinIntro` (default: `true`)
 - threading/history: `replyToMode`, `replyToModeByChatType`, `thread.*`, `historyLimit`, `dmHistoryLimit`, `dms.*.historyLimit`
 - presence wakes: `presenceEvents.mode`, `presenceEvents.prompt`, `channels.*.presenceEvents.*` (`off|auto|on`, default `off`)
 - delivery: `textChunkLimit`, `streaming.chunkMode`, `mediaMaxMb`, `streaming`, `streaming.nativeTransport`, `streaming.preview.toolProgress`
-- unfurls: `unfurlLinks` (default: `false`), `unfurlMedia` for `chat.postMessage` link/media preview control. Set `unfurlLinks: true` to opt back into link previews
+- unfurls: `unfurlLinks` (default: `false`), `unfurlMedia` control link and media previews
 - ops/features: `configWrites`, `commands.native`, `slashCommand.*`, `actions.*`, `userToken`, `userTokenReadOnly`
 
 </Accordion>

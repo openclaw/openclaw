@@ -14,6 +14,10 @@ retains its historical profiles and timing keys: 4/8/16/32 profiles select
 Windows, ARM, hosted routing, coverage, and concurrency remain unchanged.
 See [runner allocation evidence](ci/routing-costs.md#blacksmith-physical-allocation).
 
+Baseline ratchets request the 16-GB Blacksmith 4-vCPU tier when routed to
+Blacksmith. The ratchet job exhausted the 8-GB tier; Boat and hosted
+routes keep their existing allocation. See [ratchet capacity evidence](ci/routing-costs.md#ratchet-admission-and-node-tests).
+
 Windows whole-file packing isolates the measured worker-deployment bottleneck
 within the existing five-row cap. Its current estimate and the passing source
 runs are recorded in [CI capacity](ci/capacity.md).
@@ -355,7 +359,7 @@ schema/migration diffs, with no new runner or matrix row.
 
 Full `main` CI and cache warming are [hourly by default](ci/scheduled-workflows.md#hourly-main-ci); `OPENCLAW_CI_ON_PUSH=true` restores their existing per-push admission. CodeQL, Workflow Sanity, and CI's `security-fast` keep their existing main-push scopes. On every main push, `security-fast` also runs the direct-stop cleanup process contract and production lint-suppression inventory on both Node and pinned Bun, independently of changed paths. These two regressions reuse its dependency setup and collect all four results before failing; hourly main CI retains their existing owners. Docs-only `main` pushes still skip the CI workflow and push-triggered cache warming. The cache warmer publishes dependencies independently of long builds and maintains a bounded hosted seed in hybrid mode. Every admitted upstream `main` run exercises one published-driver × candidate Docker upgrade; ordinary manual/release validation adds the other five Docker seed lanes. QA Smoke, real-Gateway browser checks, and named process proofs retain their selected `main` coverage and manual/release validation. Pull requests and exact-head PR fallback dispatches run static correctness gates, owner-bounded tests, transitive import consumers, protected regressions, and a six-file runtime smoke set. Node rows target at most 150 estimated test seconds. Single files and indivisible standard groups can exceed that target; setup, builds, and queues are separate from test time. Node shards selecting sandbox container E2E cases prepare the Docker sandbox image when the runner does not already have it. Missing or unbounded runtime selection fails preflight instead of falling back to every test. Windows, browser, Docker, QA Smoke, packaging, contract, and extension families opt in through their existing owners; individual built-process proofs have independent owner flags. Full static fallback does not widen them. The [PR-exempt integration tier](ci/scope-and-routing/node-test-lanes.md) retains measured slow tests in hourly `main` and Full Release Validation, with PR opt-in when their tests or subjects change. The existing Plugin Prerelease workflow owns complete extension runtime coverage hourly and in Full Release Validation; normal CI selects affected extension owners on PRs. Windows retains its complete inventory across five measured file shards on hourly main and ordinary manual/release validation; Windows-owner PRs retain that complete inventory.
 
-Hourly iOS retains `ios-build (tests)` with Rust, voice, native Access, and focused lifecycle coverage. Successful current iOS builds run SwiftLint and SwiftFormat once through their required Xcode prebuild phases; a standalone fallback retains both checks after failed or skipped builds and for historical or frozen targets. Debug builds select their simulator before compiling, overlap its boot and SimSlim preparation with compilation, and join preparation before either focused simulator test group. Preparation failures or a timed-out join fail the job with its log; test selection and build settings stay unchanged. Current smoke builds prepare testing products once with `build-for-testing`; the voice cleanup and lifecycle groups separately reuse those products with `test-without-building`. Historical targets and other phases retain their existing build actions. Managed attachment UI/export, Watch operation, and Watch delivery UI suites retain every assertion in full manual/release validation. Main-tier simulator builds use the native architecture without indexing or verbose test diagnostics; logs and xcresult bundles remain available. A coalesced scheduled iOS cancellation can leave `openclaw/ci-gate` green with a notice delegating iOS proof to a later scheduled job; it does not validate the canceled revision, and the workflow can still be canceled. Genuine failures remain red. Screenshot capture runs for its own changed inputs and full manual/release validation. See [scope selection](ci/scope-and-routing/selection.md) and [capacity](ci/capacity.md#owner-path-and-release-coverage) for the coverage trade-off.
+Hourly iOS retains `ios-build (tests)` with Rust, voice, native Access, and focused lifecycle coverage. Successful current iOS builds run SwiftLint and SwiftFormat once through their required Xcode prebuild phases; a standalone fallback retains both checks after failed or skipped builds and for historical or frozen targets. Debug builds select their simulator before compiling, then boot it with SimSlim applied after compilation finishes. Either focused simulator test group runs only after that step succeeds. A failed or timed-out boot fails the job; test selection and build settings stay unchanged. Current smoke builds prepare testing products once with `build-for-testing`; the voice cleanup and lifecycle groups separately reuse those products with `test-without-building`. Historical targets and other phases retain their existing build actions. Managed attachment UI/export, Watch operation, and Watch delivery UI suites retain every assertion in full manual/release validation. Main-tier simulator builds use the native architecture without indexing or verbose test diagnostics; logs and xcresult bundles remain available. A coalesced scheduled iOS cancellation can leave `openclaw/ci-gate` green with a notice delegating iOS proof to a later scheduled job; it does not validate the canceled revision, and the workflow can still be canceled. Genuine failures remain red. Screenshot capture runs for its own changed inputs and full manual/release validation. See [scope selection](ci/scope-and-routing/selection.md) and [capacity](ci/capacity.md#owner-path-and-release-coverage) for the coverage trade-off.
 
 iOS Store Release reuses its locked Fastlane gems through `ruby/setup-ruby`'s
 Bundler cache for trusted `main` upload jobs. The action keys gems by runner
@@ -582,7 +586,7 @@ or failure. Package installation itself runs without a download deadline.
 
 The WebKit project requires every selected assertion to pass, with no expected-failure exceptions. Shared fixtures wait for usable overlay content, inspect native adopted stylesheets, and establish keyboard traversal independently of Safari's pointer-focus behavior.
 
-Linux repository checks and native grep tests reuse an existing `rg` or download the checksum-pinned ripgrep 15.2.0 release directly into the runner's temporary directory. Setup does not use apt, sudo, package-index refreshes, or package-manager locks. The small archive download has bounded retries and transfer timeouts; unsupported architectures and checksum failures fail the job.
+Linux baseline ratchets and native grep tests reuse an existing `rg` or download the checksum-pinned ripgrep 15.2.0 release directly into the runner's temporary directory. Setup does not use apt, sudo, package-index refreshes, or package-manager locks. The small archive download has bounded retries and transfer timeouts; unsupported architectures and checksum failures fail the job.
 
 Browser extension CI launches the installed, patched Chrome MCP dependency directly, on Node and on the pinned Bun fork.
 
@@ -780,15 +784,15 @@ The complete [startup corpus](ci/pipeline.md) uses eight state test files so exi
 
 | Page                                                             | Read it when                                                                                                        |
 | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| [CI pipeline jobs](ci/pipeline.md)                               | The job table, job ordering and failure reporting, and Control UI assets.                                           |
+| [CI pipeline jobs](ci/pipeline.md)                               | The job table, job ordering and failure reporting, and Control UI size budgets.                                     |
 | [Watch a CI run](ci/watching-runs.md)                            | Wait on one pull request head, recover a stuck run, and pass the evidence gate.                                     |
 | [CI checkout ownership](ci/checkout.md)                          | Shared checkout anchors, fetch retry budgets, and trusted action policy.                                            |
 | [CI scope and routing](ci/scope-and-routing.md)                  | Why a job did or did not run: changed-scope detection and manual dispatch.                                          |
-| [CI runner classes](ci/runners.md)                               | Trust-based runner routing, preflight and repository check admission, Blacksmith classes, and runner backend modes. |
+| [CI runner classes](ci/runners.md)                               | Trust-based runner routing, preflight and ratchet admission, Blacksmith classes, and runner backend modes.          |
 | [CI capacity and shard weights](ci/capacity.md)                  | Runner registration, bounded PR concurrency, and measured shard packing.                                            |
 | [Release validation workflows](ci/release-validation.md)         | Full Release Validation, live and E2E shards, Package Acceptance, install smoke, Docker E2E, and Plugin Prerelease. |
 | [Scheduled and maintenance workflows](ci/scheduled-workflows.md) | OpenClaw Performance, QA Lab, CodeQL, the maintenance jobs, and ClawSweeper activity forwarding.                    |
-| [Local checks and Testbox](ci/local-proof.md)                    | Reproduce a lane locally, run repository checks, and collect Crabbox or Testbox proof.                              |
+| [Local checks and Testbox](ci/local-proof.md)                    | Reproduce a lane locally, run baseline ratchets, and collect Crabbox or Testbox proof.                              |
 
 ## Where each section moved
 
@@ -796,7 +800,7 @@ Every section heading from the previous single-page version keeps its anchor her
 
 - <a id="pipeline-overview" />[Pipeline overview](ci/pipeline.md#pipeline-overview)
 - <a id="fail-fast-order" />[Job ordering and failure reporting](ci/pipeline.md#fail-fast-order)
-- <a id="control-ui-size-budgets" />[Control UI assets](ci/pipeline.md#control-ui-assets)
+- <a id="control-ui-size-budgets" />[Control UI size budgets](ci/pipeline.md#control-ui-size-budgets)
 - <a id="watching-pull-request-ci" />[Watching pull request CI](ci/watching-runs.md#watching-pull-request-ci)
 - <a id="recover-an-existing-pr-run-first" />[Recover an existing PR run first](ci/watching-runs.md#recover-an-existing-pr-run-first)
 - <a id="pr-context-and-evidence" />[PR context and evidence](ci/watching-runs.md#pr-context-and-evidence)
@@ -810,7 +814,7 @@ Every section heading from the previous single-page version keeps its anchor her
 - <a id="blacksmith-runner-capacity" />[Blacksmith runner capacity](ci/runners.md#blacksmith-runner-capacity)
 - <a id="runner-backend-modes" />[Runner backend modes](ci/runners.md#runner-backend-modes)
 - <a id="runner-registration-budget" />[Runner registration budget](ci/capacity.md#runner-registration-budget)
-- <a id="surface-ratchets" />[Repository checks](ci/local-proof.md#repository-checks)
+- <a id="surface-ratchets" />[Surface ratchets](ci/local-proof.md#surface-ratchets)
 - <a id="local-equivalents" />[Local equivalents](ci/local-proof.md#local-equivalents)
 - <a id="openclaw-performance" />[OpenClaw Performance](ci/scheduled-workflows.md#openclaw-performance)
 - <a id="vitest-paired-benchmark" />[Vitest paired benchmark](ci/scheduled-workflows.md#vitest-paired-benchmark)
@@ -838,7 +842,7 @@ Every section heading from the previous single-page version keeps its anchor her
 - <a id="docs-agent" />[Docs Agent](ci/scheduled-workflows.md#docs-agent)
 - <a id="duplicate-prs-after-merge" />[Duplicate PRs After Merge](ci/scheduled-workflows.md#duplicate-prs-after-merge)
 - <a id="local-check-gates-and-changed-routing" />[Local check gates and changed routing](ci/local-proof.md#local-check-gates-and-changed-routing)
-- <a id="config-baseline-count-ratchet" />[Config schema hash](ci/local-proof.md#config-schema-hash)
+- <a id="config-baseline-count-ratchet" />[Config baseline count ratchet](ci/local-proof.md#config-baseline-count-ratchet)
 - <a id="testbox-validation" />[Testbox validation](ci/local-proof.md#testbox-validation)
 
 ## Related
@@ -852,9 +856,8 @@ Every section heading from the previous single-page version keeps its anchor her
 Ordinary PR iOS smoke keeps app and test-bundle compilation while selecting its two simulator groups by source owner. With neither group selected, simulator preparation is skipped. `OPENCLAW_CI_IOS_SIMULATOR_FULL=true` restores full PR execution; [selection and routing](ci/scope-and-routing/selection.md) documents the owners and full hourly/release coverage.
 
 Selected iOS lanes install and verify the pinned simulator helper before compiling
-the app. A failed download stops the job before compilation. Simulator boot and
-preparation still run alongside the build, with the same checks required before
-tests start.
+the app. A failed download stops the job before compilation. The simulator
+boots after the build, and tests start only after its preparation succeeds.
 
 Android's existing `android-access-native` emulator rows retain their packaged
 Access-crypto proof and exercise Gateway WebSocket and widget HTTPS clients on

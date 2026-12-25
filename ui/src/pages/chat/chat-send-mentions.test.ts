@@ -80,7 +80,7 @@ it("retains replacement recipients during history loading", async () => {
   expect(host.chatMentions).toEqual([recipient("profile-second")]);
 });
 
-it("keeps a newer draft and its recipient when a send finishes during prompt recall", async () => {
+it("keeps the draft and recipient through confirmation and queuing a recalled prompt", async () => {
   const requested = createDeferred();
   const response = createDeferred<{ status: string }>();
   const host = makeChatHost({
@@ -108,6 +108,13 @@ it("keeps a newer draft and its recipient when a send finishes during prompt rec
   }
   expect(chatDraftForPersistence(host).chatMessage).toBe(draft);
   expect(handleChatInputHistoryKey(host, { ...caret, key: "ArrowDown" })).toBe(true);
+  expect(host.chatMessage).toBe(draft);
+  expect(host.chatMentions).toEqual(mentions);
+
+  await handleChatInputHistoryKey(host, { ...caret, key: "ArrowUp" });
+  await handleSendChat(host, undefined, { followUpMode: "queue" });
+  expect(host.chatQueue).toMatchObject([{ text: "Check the totals." }]);
+  expect(host.chatQueue[0]?.mentions ?? []).toEqual([]);
   expect(host.chatMessage).toBe(draft);
   expect(host.chatMentions).toEqual(mentions);
 });

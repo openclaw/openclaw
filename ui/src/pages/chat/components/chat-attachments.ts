@@ -100,6 +100,9 @@ export function chatAttachmentFromDataUrl(
 export function appendChatAttachmentFiles(
   candidates: readonly File[],
   props: ChatAttachmentControlsProps,
+  options?: Pick<ChatAttachment, "recordedAudio" | "recordingRevision"> & {
+    onSettled?: (attachment?: ChatAttachment) => void;
+  },
 ): number {
   if (!props.onAttachmentsChange || candidates.length === 0 || props.readSignal?.aborted) {
     return 0;
@@ -138,11 +141,12 @@ export function appendChatAttachmentFiles(
     },
     props.attachmentLimits,
     stagedBytes,
+    options,
   );
   entries.forEach((entry, index) => {
     const file = files[index];
     if (file) {
-      readChatAttachmentFile(file, entry, reads, props);
+      readChatAttachmentFile(file, entry, reads, props, options?.onSettled);
     }
   });
   return files.length;
@@ -224,6 +228,7 @@ export function handleChatAttachmentPaste(
       options.imagesOnly ||
       !text ||
       text.length <= LARGE_PASTE_TEXT_THRESHOLD ||
+      (field && selected > 0 && field.selectionEnd < field.value.length) ||
       (props.getDraft?.() ?? props.draft ?? "").length <= selected
     ) {
       recoverDroppedTextPaste(e, text ?? "");
