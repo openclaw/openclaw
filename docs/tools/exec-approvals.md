@@ -492,7 +492,8 @@ grant in its native config; remove that separately.
 
 When an automation (cron job) on the Gateway needs approval, the request goes to the Control UI, the macOS, iOS, and Android
 apps, and API clients with the `approvals` or `exec-approvals` capability. It does not go to the TUI or chat channels. If
-no reviewer is connected, the request is denied, and the run error explains what to do. Automations on nodes cannot ask.
+no reviewer is connected, the request is denied, and the run error explains what to do. If the job
+reaches its time limit while an exec request is still waiting, the run error says so. Automations on nodes cannot ask.
 
 **Always allow** on such a request creates a standing grant for that automation and that exact command. Later runs do not ask
 again.

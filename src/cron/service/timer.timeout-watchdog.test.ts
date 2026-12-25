@@ -5,6 +5,7 @@ import {
   setupCronRegressionFixtures,
 } from "../../../test/helpers/cron/service-regression-fixtures.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { emitAgentEvent } from "../../infra/agent-events.js";
 import { AsyncWorkScope, trackAsyncWork } from "../../shared/async-work-scope.js";
 import {
   clearCronJobActive,
@@ -428,6 +429,47 @@ it("keeps timed-out cron runs from being overwritten by late cancellation", asyn
     runner.result.resolve(done);
     releaseCleanup.resolve();
     await drain(timer, runner.result.promise, releaseCleanup.promise);
+    resetActiveCronTaskRunsForTests();
+  }
+});
+
+it.each([
+  { approval: "unanswered", phases: ["waiting-approval"], waiting: true },
+  { approval: "answered", phases: ["waiting-approval", "approval-resolved"], waiting: false },
+])("records whether a timed-out run was waiting for approval ($approval)", async (scenario) => {
+  const job = agentJob(`approval-${scenario.approval}`, 1);
+  const runner = pendingRunner(({ onExecutionStarted }) => {
+    onExecutionStarted?.({ ...attribution(job.id), runId: "approval-run" });
+    for (const phase of scenario.phases) {
+      emitAgentEvent({
+        runId: "approval-run",
+        sessionId: "session-after-compaction",
+        stream: "lifecycle",
+        data: { phase, approvalId: "approval" },
+      });
+    }
+  });
+  const { state, advance } = await fixture(job, { runIsolatedAgentJob: runner.run });
+  const timer = onTimer(state);
+  try {
+    await runner.started.promise;
+    await advance(1_010);
+    await timer;
+    await settleRunner(state, job, runner);
+    const timeout = "cron: job execution timed out (last phase: tool-execution-started)";
+    expect(readCronRunRecordsForTests(job.id)).toMatchObject([
+      {
+        status: "timed_out",
+        error: scenario.waiting
+          ? `${timeout} — it was waiting for an approval. Answer the request when the automation runs again.`
+          : timeout,
+      },
+    ]);
+    expect(requireJob(state, job.id).state.lastErrorReason).toBe("timeout");
+  } finally {
+    stop(state);
+    runner.result.resolve(done);
+    await drain(timer, runner.result.promise);
     resetActiveCronTaskRunsForTests();
   }
 });
