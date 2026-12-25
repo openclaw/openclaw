@@ -1,11 +1,7 @@
-import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
 import { createWizardPrompter } from "../../../test/helpers/wizard-prompter.js";
 import { getRuntimeConfigWriteApplication } from "../../config/runtime-write-application.js";
 import type { OpenClawConfig } from "../../config/types.js";
-import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
-import { wizardHandlers } from "../../gateway/server-methods/wizard.js";
-import { createWizardSessionTracker } from "../../gateway/server-wizard-sessions.js";
 import { createNonExitingRuntime } from "../../runtime.js";
 import { createTestConfigSnapshot } from "../test-runtime-config-helpers.js";
 import { runChannelsAddWizardFlow } from "./add-wizard.js";
@@ -64,7 +60,7 @@ it.each([
   { name: "a Gateway client", clientHosted: true },
   { name: "the terminal", clientHosted: false },
 ])("routes a targeted channel to the setup agent from $name", async ({ clientHosted }) => {
-  const config: OpenClawConfig = { gateway: { mode: "remote" } };
+  const config: OpenClawConfig = {};
   const prompter = createWizardPrompter(
     { confirm: vi.fn(async () => true) },
     { selectValues: ["helper"] },
@@ -91,7 +87,7 @@ it.each([
   }
 });
 
-it("reports a hosted WhatsApp account after the Gateway applies the saved config", async () => {
+it("does not release WhatsApp linking before the Gateway applies its saved account", async () => {
   const persisted = Promise.withResolvers<void>();
   let apply: (() => void) | undefined;
   hoisted.observeWrite.mockImplementationOnce((writeOptions) => {
@@ -99,39 +95,25 @@ it("reports a hosted WhatsApp account after the Gateway applies the saved config
     apply = () => claim?.settle("applied");
     persisted.resolve();
   });
-  const channelWizardRunner: GatewayRequestContext["channelWizardRunner"] = (opts, wizardRuntime) =>
-    runChannelsAddWizardFlow({
-      ...opts,
-      writeSnapshot: { snapshot: createTestConfigSnapshot({}), writeOptions: {} },
-      agentId: "helper",
-      runtime: wizardRuntime,
-      prompter: createWizardPrompter(),
-      initialChannel: "whatsapp",
-      deferDeviceLinkToClient: true,
-    });
-  const context = { ...createWizardSessionTracker(), channelWizardRunner } as GatewayRequestContext;
-  const mark = vi.fn(() => true);
-  context.markChannelRemoval = mark;
-  const flow = expectDefined(
-    wizardHandlers["wizard.start"],
-    "wizard.start",
-  )({
-    req: { type: "req", id: "start", method: "wizard.start" },
-    params: { flow: "channels", channel: "whatsapp" },
-    context,
-    client: null,
-    respond: vi.fn(),
-    isWebchatConnect: () => false,
+  const onConfigured = vi.fn();
+  const flow = runChannelsAddWizardFlow({
+    writeSnapshot: { snapshot: createTestConfigSnapshot({}), writeOptions: {} },
+    agentId: "helper",
+    runtime,
+    prompter: createWizardPrompter(),
+    initialChannel: "whatsapp",
+    deferDeviceLinkToClient: true,
+    onConfigured,
   });
   await persisted.promise;
   await new Promise<void>((resolve) => {
     setImmediate(resolve);
   });
   try {
-    expect(mark).not.toHaveBeenCalled();
+    expect(onConfigured).not.toHaveBeenCalled();
   } finally {
     apply?.();
     await flow;
   }
-  expect(mark).toHaveBeenCalledWith("whatsapp", "default", "readded");
+  expect(onConfigured).toHaveBeenCalledWith([{ channel: "whatsapp", accountId: "default" }]);
 });

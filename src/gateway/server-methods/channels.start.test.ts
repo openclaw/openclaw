@@ -3,7 +3,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import * as readOnly from "../../channels/plugins/read-only.js";
 import { getChannelPlugin as getRegisteredChannelPlugin } from "../../channels/plugins/registry.js";
-import { CONFIG_PATH } from "../../config/paths.js";
 import { waitForAbortSignal } from "../../infra/abort-signal.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
@@ -184,35 +183,6 @@ it("explains a successful manual start while configuration publication is deferr
     }),
   );
 });
-
-it.each([
-  { action: "start", mark: "readded", own: true },
-  { action: "stop", mark: "removed", own: true },
-  { action: "start", mark: "readded", own: false },
-  { action: "stop", mark: "removed", own: false },
-] as const)(
-  "only marks a removal for $action (own config: $own)",
-  async ({ action, mark, own }) => {
-    mocks.getChannelPlugin.mockReturnValue({ ...pluginBase, gateway: { startAccount: vi.fn() } });
-    const removalConfigPath = own ? CONFIG_PATH : `${CONFIG_PATH}.other`;
-    const markChannelRemoval = vi.fn(() => true);
-    const options = createOptions({ ...selection, removalConfigPath }, { markChannelRemoval });
-    await invoke(action, options);
-    expect(options.context.startChannel).not.toHaveBeenCalled();
-    expect(options.context.stopChannel).not.toHaveBeenCalled();
-    if (own) {
-      expect(markChannelRemoval).toHaveBeenCalledExactlyOnceWith(
-        "whatsapp",
-        "default-account",
-        mark,
-      );
-      expectReply(options.respond, selection);
-    } else {
-      expect(markChannelRemoval).not.toHaveBeenCalled();
-      expectFailure(options.respond, expect.stringContaining("config file"));
-    }
-  },
-);
 
 describe("channelsHandlers channels.logout", () => {
   beforeEach(() => {

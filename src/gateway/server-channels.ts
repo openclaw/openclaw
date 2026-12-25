@@ -1,5 +1,8 @@
 import { RetrySupervisor } from "../../packages/retry/src/index.js";
-import { isChannelAccountExplicitlyDisabled } from "../channels/account-config-enabled.js";
+import {
+  isChannelAccountExplicitlyDisabled,
+  isChannelAccountExplicitlyEnabled,
+} from "../channels/account-config-enabled.js";
 import { describeChannelAccount, resolveChannelAccount } from "../channels/account-resolution.js";
 import { getCredentialUnavailableDiagnostics } from "../channels/account-snapshot-fields.js";
 import {
@@ -20,6 +23,7 @@ import {
   resolveChannelAccountState,
   resolveUnavailableChannelAccountSnapshot,
 } from "../channels/status/account-state.js";
+import { getRuntimeConfigSourceSnapshot } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withGatewayNativeApprovalRuntime } from "../infra/approval-gateway-runtime-context.js";
 import type { GatewayNativeApprovalMethod } from "../infra/approval-gateway-runtime-methods.js";
@@ -96,7 +100,6 @@ import {
   waitForDeferredAccountStart,
 } from "./server-channel-startup.js";
 import type { GatewayContextResolver } from "./server-methods/types.js";
-import { isChannelStartupSuppressedByEnvironment } from "./server-sidecar-startup-mode.js";
 
 const RESTART_POLICY: BackoffPolicy = {
   initialMs: 5_000,
@@ -173,7 +176,7 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
     getLoadedChannelPluginEntryById(channelId, getPluginRegistry())?.plugin;
   const channelStores = new Map<ChannelId, ChannelRuntimeStore>();
   const restarts = new Map<string, RetrySupervisor>();
-  const manuallyStopped = new Map<string, "operator" | "removed" | "readded">();
+  const manuallyStopped = new Map<string, "configured" | "ambient" | "removed">();
   const recoveryStopTimedOut = new Set<string>();
   const pendingAutoRestarts = new Set<string>();
   let autostartSuppression: ChannelAutostartSuppression | null = null;
@@ -380,6 +383,7 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
     }
     const { preserveRestartAttempts = false, preserveManualStop = false } = optsValue;
     const cfg = getRuntimeConfig();
+    const sourceCfg = getRuntimeConfigSourceSnapshot();
     resetDirectoryCache({ cfg, channel: channelId, accountId });
     const requestedAccountIds = accountId
       ? [accountId]
@@ -438,8 +442,22 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
         if (explicitlyDisabled) {
           releaseRouteHandoff(store, id);
         }
-        if (!preserveManualStop && !store.stops.has(id)) {
-          manuallyStopped.delete(rKey);
+        if (!store.stops.has(id)) {
+          const stop = manuallyStopped.get(rKey);
+          if (
+            !preserveManualStop ||
+            (stop === "removed" &&
+              sourceCfg &&
+              isChannelAccountExplicitlyEnabled({
+                cfg: sourceCfg,
+                channel: channelId,
+                accountId: id,
+              }))
+          ) {
+            manuallyStopped.delete(rKey);
+          } else if (stop === "configured" && sourceCfg && !sourceCfg.channels?.[channelId]) {
+            manuallyStopped.set(rKey, "removed");
+          }
         }
         for (;;) {
           if (store.stops.has(id)) {
@@ -955,7 +973,8 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
       Array.from(knownIds, async (id): Promise<ChannelAccountStopOutcome> => {
         const rKey = restartKey(channelId, id);
         if (manual) {
-          manuallyStopped.set(rKey, "operator");
+          const inConfig = getRuntimeConfigSourceSnapshot()?.channels?.[channelId];
+          manuallyStopped.set(rKey, inConfig ? "configured" : "ambient");
         }
         restarts.get(rKey)?.cancel();
         const currentStop = store.stops.get(id);
@@ -1404,30 +1423,6 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
     isAmbientAutostartSuppressed: (channelId) =>
       ambientAutostartSuppressedChannelIds.has(channelId),
     markChannelLoggedOut,
-    markChannelRemoval: (channelId, accountId, mark) => {
-      const key = restartKey(channelId, accountId);
-      const current = manuallyStopped.get(key);
-      if (!current || (mark === "readded" && current !== "removed")) {
-        return false;
-      }
-      manuallyStopped.set(key, mark);
-      return true;
-    },
-    startReaddedAccounts: () => {
-      for (const [key, mark] of manuallyStopped) {
-        if (mark === "readded") {
-          manuallyStopped.delete(key);
-          const [channelId = "", ...accountId] = key.split(":");
-          if (!isChannelStartupSuppressedByEnvironment()) {
-            startChannelInternal(channelId, accountId.join(":"), {
-              preserveManualStop: true,
-            }).catch((error: unknown) =>
-              ensureChannelLog(channelId).error?.(`start failed: ${formatErrorMessage(error)}`),
-            );
-          }
-        }
-      }
-    },
     isManuallyStopped: (channelId, accountId) =>
       manuallyStopped.has(restartKey(channelId, accountId)),
     hasCurrentAccountTask: (channelId, accountId) => {

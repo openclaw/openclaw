@@ -98,12 +98,5 @@ export type ChannelAccountLifecycle = {
   ) => ((shouldContinue: () => boolean) => Promise<boolean>) | undefined;
   resetRestartAttempts: (channelId: ChannelId, accountId: string) => void;
   isManuallyStopped: (channelId: ChannelId, accountId: string) => boolean;
-  /** Ties the stop of an account to its deletion, or marks that account as added back. */
-  markChannelRemoval: (
-    channelId: ChannelId,
-    accountId: string,
-    mark: "removed" | "readded",
-  ) => boolean;
-  startReaddedAccounts: () => void;
   isAccountListed: (channelId: ChannelId, accountId: string) => boolean;
 };

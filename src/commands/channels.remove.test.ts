@@ -68,8 +68,7 @@ vi.mock("./channel-setup/plugin-install.js", async () => {
 
 vi.mock("../plugins/registry-refresh.js", () => registryRefreshMocks);
 
-vi.mock("../gateway/call.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../gateway/call.js")>()),
+vi.mock("../gateway/call.js", () => ({
   callGateway: gatewayMocks.callGateway,
 }));
 
@@ -460,7 +459,7 @@ describe("channelsRemoveCommand", () => {
       callOrder.push("lifecycle");
     });
     plugin.lifecycle = { onAccountRemoved };
-    gatewayMocks.callGateway.mockImplementation(async () => {
+    gatewayMocks.callGateway.mockImplementationOnce(async () => {
       callOrder.push("stop");
       return { stopped: true };
     });
@@ -494,16 +493,7 @@ describe("channelsRemoveCommand", () => {
     expect(firstWrittenChannelsConfig()?.channels?.["external-chat"]).toEqual({
       accounts: { default: { token: "default-token" } },
     });
-    expect(callOrder).toEqual(["delete", "stop", "lifecycle", "persist", "output", "stop"]);
-    expect(gatewayMocks.callGateway).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        params: {
-          channel: "external-chat",
-          accountId: "work",
-          removalConfigPath: expect.any(String),
-        },
-      }),
-    );
+    expect(callOrder).toEqual(["delete", "stop", "lifecycle", "persist", "output"]);
     expect(runtime.log).toHaveBeenCalledWith('Deleted external-chat account "work".');
 
     configMocks.writeConfigFile.mockClear();
@@ -519,21 +509,6 @@ describe("channelsRemoveCommand", () => {
     );
     expect(configMocks.writeConfigFile).not.toHaveBeenCalled();
     await scope.drain();
-  });
-
-  it("keeps an ordinary stop when the deletion is not saved", async () => {
-    const plugin = installWorkAccountChannel();
-    plugin.gateway = { startAccount: vi.fn() };
-    configMocks.replaceConfigFile.mockRejectedValueOnce(new Error("config changed"));
-    const params = { channel: "external-chat", accountId: "work" };
-    await expect(
-      channelsRemoveCommand({ channel: params.channel, account: "work", delete: true }, runtime, {
-        hasFlags: true,
-      }),
-    ).rejects.toThrow("config changed");
-    expect(gatewayMocks.callGateway).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ method: "channels.stop", params }),
-    );
   });
 
   it.each([

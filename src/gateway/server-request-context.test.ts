@@ -270,20 +270,6 @@ describe("createGatewayRequestContext", () => {
     expect(context.isConnectionActive).toBe(isConnectionActive);
   });
 
-  it("reads the config again only when an account was added back", () => {
-    const params = makeContextParams();
-    const reconcile = vi.fn();
-    Object.assign(params.runtime.runtimeState.configReloader, { reconcile });
-    const mark = vi.mocked(params.runtime.markChannelRemoval);
-    const context = createGatewayRequestContext(params);
-    context.markChannelRemoval("discord", "default", "readded");
-    mark.mockReturnValue(true);
-    context.markChannelRemoval("discord", "default", "removed");
-    expect(reconcile).not.toHaveBeenCalled();
-    context.markChannelRemoval("discord", "default", "readded");
-    expect(reconcile).toHaveBeenCalledOnce();
-  });
-
   it("cleans connection-scoped replace-sets with the other session subscriptions", () => {
     const order: string[] = [];
     const unsubscribeAllSessionEvents = vi.fn(() => order.push("session-events"));

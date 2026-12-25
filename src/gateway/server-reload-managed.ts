@@ -408,14 +408,6 @@ export function startManagedGatewayConfigReloader(
         ?.openclawIdService?.observeConfigApplication(nextConfig, acceptance.runtimeApplied);
       configCandidatePending = false;
       publishDeferredAppliedConfigHash();
-      if (
-        acceptance.runtimeApplied &&
-        !hasOutstandingGatewayRestart() &&
-        !transactionOwnership.hasNewerSourceObservation()
-      ) {
-        // Reloads skip stopped accounts, so start the ones that setup added back here.
-        params.channelManager.startReaddedAccounts();
-      }
     },
     onConfigApplied: (plan, nextConfig) => {
       if (plan.changedPaths.some((path) => path === "logging" || path.startsWith("logging."))) {
@@ -446,7 +438,6 @@ export function startManagedGatewayConfigReloader(
     hotReloadStatus: configReloader.hotReloadStatus,
     getDeferredChannelReloads,
     applyPluginLifecycleChange: configReloader.applyPluginLifecycleChange,
-    reconcile: configReloader.reconcile,
     isConfigReloadSettled: () =>
       configReloader.isReady() &&
       !lifecycle.signal.aborted &&

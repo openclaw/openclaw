@@ -21,6 +21,4 @@ export type GatewayConfigReloader = {
   hotReloadStatus: () => GatewayHotReloadStatus | undefined;
   applyPluginLifecycleChange: import("../plugins/lifecycle.js").PluginLifecycleRuntimeApply;
   isReloading: () => boolean;
-  /** Reads the config file again and accepts it even when nothing changed. */
-  reconcile: () => void;
 };

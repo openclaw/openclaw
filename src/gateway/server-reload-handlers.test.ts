@@ -316,7 +316,6 @@ function startManagedGatewayConfigReloader(params: ManagedReloaderTestParams) {
       channelManager: {
         pruneInactiveChannelAccountState: vi.fn(),
         releaseChannelRouteHandoffs: vi.fn(),
-        startReaddedAccounts: vi.fn(),
       } as never,
       activateRuntimeSecrets: params.activateRuntimeSecrets ?? createMockRuntimeSecretsActivator(),
       ...params,

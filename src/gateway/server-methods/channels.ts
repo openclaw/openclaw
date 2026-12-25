@@ -29,10 +29,8 @@ import type {
 } from "../../channels/plugins/types.public.js";
 import { resolveUnavailableChannelAccountSnapshot } from "../../channels/status/account-state.js";
 import { readConfigFileSnapshot } from "../../config/config.js";
-import { CONFIG_PATH } from "../../config/paths.js";
 import { getChannelActivity } from "../../infra/channel-activity.js";
 import { collectChannelStatusIssues } from "../../infra/channels-status-issues.js";
-import { resolveIdentityPathViaExistingAncestorSync } from "../../infra/path-existence.js";
 import { DEFAULT_ACCOUNT_ID } from "../../routing/session-key.js";
 import { isAccountEnabled } from "../../shared/account-enabled.js";
 import { runTasksWithConcurrency } from "../../utils/run-with-concurrency.js";
@@ -57,8 +55,6 @@ import type {
   RespondFn,
 } from "./types.js";
 import { assertValidParams, type Validator } from "./validation.js";
-
-type ChannelAccountChange = ChannelAccountParams & Pick<ChannelsStartParams, "removalConfigPath">;
 
 function resolveChannelOperationParams(params: {
   method: "channels.start" | "channels.stop" | "channels.logout";
@@ -107,7 +103,7 @@ function resolveChannelOperationParams(params: {
 function channelAccountOperationHandler(
   method: "channels.start" | "channels.stop",
   validate: Validator<ChannelsStartParams>,
-  run: (params: ChannelAccountChange) => Promise<unknown>,
+  run: (params: ChannelAccountParams) => Promise<unknown>,
 ): GatewayRequestHandler {
   return async ({ params, respond, context }) => {
     const resolved = resolveChannelOperationParams({
@@ -128,7 +124,6 @@ function channelAccountOperationHandler(
           cfg: context.getRuntimeConfig(),
           context,
           plugin: resolved.plugin,
-          removalConfigPath: resolved.params.removalConfigPath,
         }),
         undefined,
       );
@@ -192,21 +187,10 @@ function channelStatusFailureMessage(value: unknown): string | null {
   return record.error;
 }
 
-async function changeChannelAccount(params: ChannelAccountChange, action: "start" | "stop") {
+async function changeChannelAccount(params: ChannelAccountParams, action: "start" | "stop") {
   const accountId = resolveChannelGatewayAccountId(params, () =>
     params.context.getRuntimeSnapshot({ channelId: params.channelId, inspectAccounts: false }),
   );
-  if (params.removalConfigPath) {
-    const [callerPath, ownPath] = [params.removalConfigPath, CONFIG_PATH].map(
-      resolveIdentityPathViaExistingAncestorSync,
-    );
-    if (callerPath !== ownPath) {
-      throw new Error("The caller saved a config file that this Gateway does not use.");
-    }
-    const mark = action === "stop" ? "removed" : "readded";
-    params.context.markChannelRemoval(params.channelId, accountId, mark);
-    return { channel: params.channelId, accountId };
-  }
   const outcomes =
     action === "start"
       ? await params.context.startChannel(params.channelId, accountId, { manual: true })

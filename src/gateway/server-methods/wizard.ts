@@ -151,12 +151,7 @@ export const wizardHandlers: GatewayRequestHandlers = {
             ? context.channelWizardRunner(
                 {
                   channel: params.channel,
-                  onConfigured: (accounts) => {
-                    wizardSession.setConfiguredAccounts(accounts);
-                    for (const { channel, accountId } of accounts) {
-                      context.markChannelRemoval(channel, accountId, "readded");
-                    }
-                  },
+                  onConfigured: (accounts) => wizardSession.setConfiguredAccounts(accounts),
                   beforePersistentEffect: async () => wizardSession.lockCancellation(),
                   assertPersistentEffectCurrent: () =>
                     wizardSession.assertPersistentEffectCurrent(),

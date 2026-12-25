@@ -21,7 +21,6 @@ import { createClackPrompter } from "../../wizard/clack-prompter.js";
 import { withCommandPluginMetadata } from "../config-validation.js";
 import { parseAccountSelector } from "./account-selector.js";
 import { persistChannelPluginConfig } from "./plugin-config-persistence.js";
-import { reportChannelRemoval } from "./report-removal.js";
 import { channelLabel } from "./runtime-label.js";
 import { type ChatChannel, requireValidConfigForWrite } from "./shared.js";
 
@@ -242,10 +241,6 @@ export async function channelsRemoveCommand(
         await prompter.outro(message);
       } else {
         runtime.log(message);
-      }
-      if (deleteConfig) {
-        const account = { channel: resolvedChannel, accountId };
-        await reportChannelRemoval("channels.stop", account, cfg, runtime);
       }
     },
   );

@@ -54,10 +54,7 @@ async function runFlow(profileId: string) {
     }),
   });
   await runChannelsAddWizardFlow({
-    writeSnapshot: {
-      snapshot: createTestConfigSnapshot({ gateway: { mode: "remote" } }),
-      writeOptions: {},
-    },
+    writeSnapshot: { snapshot: createTestConfigSnapshot({}), writeOptions: {} },
     runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() } as never,
     prompter,
     initialChannel: "discord",

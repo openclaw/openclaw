@@ -2,7 +2,7 @@ import { getEventListeners } from "node:events";
 import fs from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createEnteredGate } from "../agents/entered-gate.test-support.js";
@@ -2060,36 +2060,6 @@ describe("server-channels auto restart", () => {
   );
 
   registerChannelAutostartRecoveryTests({ createManager, installTestRegistry, stayRunning });
-
-  it.each([
-    { name: "deleted and added back", marks: ["removed", "readded"], starts: 2 },
-    { name: "deleted only", marks: ["removed"], starts: 1 },
-    { name: "stopped by the operator", marks: ["readded"], starts: 1 },
-    { name: "stopped again after both", marks: ["removed", "readded", "stop"], starts: 1 },
-    { name: "suppressed", marks: ["removed", "readded"], skip: "1", starts: 1 },
-  ] as const)("starts a stopped account only when setup added it back: $name", async (test) => {
-    onTestFinished(() => void vi.unstubAllEnvs());
-    vi.stubEnv("OPENCLAW_SKIP_CHANNELS", "skip" in test ? test.skip : undefined);
-    vi.stubEnv("OPENCLAW_SKIP_PROVIDERS", undefined);
-    const startAccount = vi.fn(stayRunning);
-    const manager = setupChannel({ startAccount });
-    const account = ["discord", DEFAULT_ACCOUNT_ID] as const;
-    await manager.startChannel(...account);
-    expect(manager.markChannelRemoval(...account, "removed")).toBe(false);
-    await manager.stopChannel(...account);
-    for (const mark of test.marks) {
-      if (mark === "stop") {
-        await manager.stopChannel(...account);
-      } else {
-        manager.markChannelRemoval(...account, mark);
-      }
-    }
-    await manager.startChannel(...account, { preserveManualStop: true });
-    expect(startAccount).toHaveBeenCalledOnce();
-    manager.startReaddedAccounts();
-    await flushMicrotasks(30);
-    expect(startAccount).toHaveBeenCalledTimes(test.starts);
-  });
 
   it("suppresses ambient channel autostart while allowing manual starts", async () => {
     const startAccount = vi.fn(async (_ctx: ChannelGatewayContext<TestAccount>) => {});

@@ -4,7 +4,11 @@ import { createInfoErrorLogger } from "../../test/helpers/mock-logger.js";
 import { createDeferred, withinTest, withTestTimeout } from "../../test/helpers/promise.js";
 import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import type { ChannelPlugin } from "../channels/plugins/types.plugin.js";
-import { readConfigFileSnapshot } from "../config/config.js";
+import {
+  clearRuntimeConfigSnapshot,
+  readConfigFileSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withPluginLifecycleLeaseAsync } from "../plugins/plugin-lifecycle-lease.js";
 import { writeProviderAuthConfig } from "../plugins/provider-auth-config.js";
@@ -94,6 +98,7 @@ let manager: ChannelManager | undefined;
 afterEach(async () => {
   await manager?.stopChannel("discord");
   manager = undefined;
+  clearRuntimeConfigSnapshot();
   resetPluginRuntimeStateForTest();
   resetGatewayWorkAdmission();
 });
@@ -333,6 +338,88 @@ it.each(
     expect(starts.at(-1)).toBe("manual");
   },
 );
+
+type DiscordSection = NonNullable<OpenClawConfig["channels"]>["discord"];
+
+async function stopThenEditConfig(
+  before: DiscordSection,
+  edits: DiscordSection[],
+  autoEnabled = false,
+) {
+  const config: OpenClawConfig = {};
+  const apply = (section: DiscordSection) => {
+    const source = section ? { channels: { discord: section } } : {};
+    config.channels = autoEnabled ? { discord: { ...section, enabled: true } } : source.channels;
+    setRuntimeConfigSnapshot({ ...config }, source);
+  };
+  apply(before);
+  const starts: string[] = [];
+  manager = installChannel(
+    {
+      startAccount: async ({ accountId, abortSignal }) => {
+        starts.push(accountId);
+        await untilAborted(abortSignal);
+      },
+    },
+    { listAccountIds: () => ["default"], resolveAccount: (_cfg, accountId) => ({ accountId }) },
+    "discord",
+    config,
+  );
+  await manager.startChannel("discord");
+  await manager.stopChannel("discord", "default");
+  starts.length = 0;
+  const startsAfterEdit: number[] = [];
+  for (const section of edits) {
+    apply(section);
+    await reloadChannels(manager, new Set(["discord"]));
+    startsAfterEdit.push(starts.length);
+  }
+  return startsAfterEdit;
+}
+
+it.each<{ name: string; section: DiscordSection }>([
+  { name: "the channel", section: { enabled: true } },
+  { name: "the account", section: { accounts: { default: { enabled: true } } } },
+])("starts a removed account once the config enables $name again", async ({ section }) => {
+  expect(await stopThenEditConfig({ enabled: true }, [undefined, section])).toEqual([0, 1]);
+});
+
+it("uses the saved config when the Gateway enables the channel by itself", async () => {
+  const edits: DiscordSection[] = [undefined, { dmPolicy: "pairing" }, { enabled: true }];
+  expect(await stopThenEditConfig({ enabled: true }, edits, true)).toEqual([0, 0, 1]);
+});
+
+it.each<{ name: string; before: DiscordSection; edits: DiscordSection[] }>([
+  {
+    name: "settings change without a removal",
+    before: { enabled: true },
+    edits: [{ enabled: true, dmPolicy: "pairing" }],
+  },
+  {
+    name: "only a policy returns after a removal",
+    before: { enabled: true },
+    edits: [undefined, { dmPolicy: "pairing" }],
+  },
+  {
+    name: "a disabled account returns and is dropped again",
+    before: { enabled: true },
+    edits: [undefined, { enabled: true, accounts: { default: { enabled: false } } }, undefined],
+  },
+  {
+    name: "another account is added after a removal",
+    before: { enabled: true },
+    edits: [undefined, { enabled: true, accounts: { work: { enabled: true } } }],
+  },
+  {
+    name: "an environment-only account gets its first config",
+    before: undefined,
+    edits: [undefined, { enabled: true }],
+  },
+])("keeps a manual stop when $name", async ({ before, edits }) => {
+  expect(await stopThenEditConfig(before, edits)).toEqual(edits.map(() => 0));
+  expect(manager?.isManuallyStopped("discord", "default")).toBe(true);
+});
+
 it("channel reload uses the attached registry instead of the process lookup", async () => {
   const monitors: Array<{
     owner: string;
