@@ -223,7 +223,7 @@ export function anonymize(job: CronStoredJob, index: number): CronStoredJob {
               : job.scheduledToolPolicy,
         }
       : {}),
-    ...(job.limitedRights ? { limitedRights: true } : {}),
+    ...(job.scopeLimit ? { scopeLimit: job.scopeLimit } : {}),
     ...(job.ownerProfileId ? { ownerProfileId: "profile-1" } : {}),
     ...(job.sourceConversation
       ? {
