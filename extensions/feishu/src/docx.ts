@@ -489,6 +489,15 @@ async function resolveInsertTarget(client: Lark.Client, docToken: string, afterB
   };
 }
 
+function checkTableValues(values: string[][], rows: number, cols: number) {
+  if (!values.length || !values[0]?.length) {
+    throw new Error("values must be a non-empty 2D array");
+  }
+  if (values.length > rows || values.some((row) => row.length > cols)) {
+    throw new Error(`values exceed the ${rows}x${cols} table. Supply fewer values.`);
+  }
+}
+
 async function createTable(
   client: Lark.Client,
   params: Extract<FeishuDocParams, { action: "create_table" | "create_table_with_values" }>,
@@ -502,6 +511,10 @@ async function createTable(
   } = params;
   if (columnWidth && columnWidth.length !== columnSize) {
     throw new Error("column_width length must equal column_size");
+  }
+
+  if (params.action === "create_table_with_values") {
+    checkTableValues(params.values, rowSize, columnSize);
   }
 
   const blockId = parentBlockId ?? docToken;
@@ -562,10 +575,6 @@ async function writeTableCells(
   tableBlockId: string,
   values: string[][],
 ) {
-  if (!values.length || !values[0]?.length) {
-    throw new Error("values must be a non-empty 2D array");
-  }
-
   const { block: tableBlock } = await getBlock(client, docToken, tableBlockId);
   if (tableBlock?.block_type !== 31) {
     throw new Error("table_block_id is not a table block");
@@ -582,20 +591,21 @@ async function writeTableCells(
     );
   }
 
-  const writeRows = Math.min(values.length, rows);
-  let written = 0;
-
-  for (let r = 0; r < writeRows; r++) {
-    const rowValues = values[r] ?? [];
-    const writeCols = Math.min(rowValues.length, cols);
-
-    for (let c = 0; c < writeCols; c++) {
+  checkTableValues(values, rows, cols);
+  const targets = values.map((row, r) =>
+    row.map((value, c) => {
       const cellId = cellIds[r * cols + c];
       if (!cellId) {
-        continue;
+        throw new Error(`Missing cell ID at row ${r + 1}, column ${c + 1}. Check get_block.`);
       }
+      return { cellId, value };
+    }),
+  );
 
-      const converted = await convertMarkdown(client, rowValues[c] ?? "");
+  let written = 0;
+  for (const row of targets) {
+    for (const { cellId, value } of row) {
+      const converted = await convertMarkdown(client, value);
       const { orderedBlocks } = normalizeConvertedBlockTree(
         converted.blocks,
         converted.firstLevelBlockIds,
