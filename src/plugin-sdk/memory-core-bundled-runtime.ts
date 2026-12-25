@@ -25,6 +25,11 @@ type EmbeddingProviderResult = {
 };
 
 type RuntimeFacadeModule = {
+  isMemorySessionSourceRemoved: (params: {
+    config: OpenClawConfig;
+    agentId: string;
+    sourcePath: string;
+  }) => Promise<boolean>;
   listMemorySessionCorpusEntries: (params: {
     config: OpenClawConfig;
     agentId: string;
@@ -91,6 +96,9 @@ export const createEmbeddingProvider: RuntimeFacadeModule["createEmbeddingProvid
 
 export const listMemorySessionCorpusEntries: RuntimeFacadeModule["listMemorySessionCorpusEntries"] =
   (params) => loadRuntimeFacadeModule().listMemorySessionCorpusEntries(params);
+export const isMemorySessionSourceRemoved: RuntimeFacadeModule["isMemorySessionSourceRemoved"] = (
+  params,
+) => loadRuntimeFacadeModule().isMemorySessionSourceRemoved(params);
 export const readMemorySessionSource: RuntimeFacadeModule["readMemorySessionSource"] = (
   entry,
   onPage,

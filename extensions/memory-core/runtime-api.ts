@@ -13,6 +13,14 @@ export { configureMemoryCoreState } from "./src/memory-core-state.js";
 
 type SessionCorpus = typeof import("./src/memory/manager-session-corpus.js");
 
+export const isMemorySessionSourceRemoved: SessionCorpus["isMemorySessionSourceRemoved"] = async (
+  params,
+) => {
+  const { isMemorySessionSourceRemoved: isRemoved } =
+    await import("./src/memory/manager-session-corpus.js");
+  return isRemoved(params);
+};
+
 export const listMemorySessionCorpusEntries: SessionCorpus["listMemorySessionCorpusEntries"] =
   async (params) => {
     const { listMemorySessionCorpusEntries: listEntries } =

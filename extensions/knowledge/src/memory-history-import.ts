@@ -114,10 +114,10 @@ export async function resumeHistoryPublication(params: {
   access: VaultAccess;
   requestId: string;
   historySource?: HistoryPublicationSource;
-  reader: Pick<MemoryHistoryReader, "isEligible" | "assertCurrent" | "signal">;
+  reader: Pick<MemoryHistoryReader, "canResume" | "assertCurrent" | "signal">;
 }) {
   const { runtime, access, requestId, historySource, reader } = params;
-  if (historySource && !(await reader.isEligible(historySource.sourcePath))) {
+  if (historySource && !(await reader.canResume(historySource.sourcePath))) {
     throw new Error(
       "The original history source is excluded; its accepted publication is retained.",
     );

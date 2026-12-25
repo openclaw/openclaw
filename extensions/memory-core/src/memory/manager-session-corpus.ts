@@ -1,10 +1,13 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   listSessionTranscriptCorpusEntriesForAgent,
+  sessionPathForFile,
+  sessionPathForSessionIdentity,
   streamSessionEntry,
   type SessionEntryPage,
   type SessionTranscriptCorpusEntry,
 } from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
+import { extractTranscriptIdentityFromSessionsMemoryHit } from "openclaw/plugin-sdk/session-transcript-hit";
 import { findForgottenMemorySessionIds } from "../memory-entry-origins.js";
 import {
   isMemorySessionIndexable,
@@ -37,6 +40,33 @@ export async function listMemorySessionCorpusEntries(params: {
   return entries.filter((entry) => !forgotten.has(entry.sessionId));
 }
 
+export async function isMemorySessionSourceRemoved(params: {
+  config: OpenClawConfig;
+  agentId: string;
+  sourcePath: string;
+}) {
+  const { config, agentId, sourcePath } = params;
+  const identity = extractTranscriptIdentityFromSessionsMemoryHit(sourcePath);
+  if (!identity || (identity.ownerAgentId && identity.ownerAgentId !== agentId)) {
+    return false;
+  }
+  const forgotten = await findForgottenMemorySessionIds({ agentId, sessionIds: [identity.stem] });
+  if (forgotten.has(identity.stem)) {
+    return false;
+  }
+  const entries = await listSessionTranscriptCorpusEntriesForAgent(agentId, {
+    config,
+    includeRetainedSqlite: true,
+    readOnly: true,
+  });
+  return !entries.some(
+    (entry) =>
+      (entry.transcriptSource === "sqlite"
+        ? sessionPathForSessionIdentity(entry.agentId, entry.sessionId)
+        : sessionPathForFile(entry.sessionFile)) === sourcePath,
+  );
+}
+
 export async function readMemorySessionSource(
   params: { entry: SessionTranscriptCorpusEntry; signal?: AbortSignal },
   onPage: (page: SessionEntryPage) => Promise<void>,
@@ -56,7 +86,6 @@ export async function readMemorySessionSource(
         : {}),
     },
     {
-      lifetime: "owner",
       onPage: async (page) => {
         if (!reset) {
           await onPage(page);

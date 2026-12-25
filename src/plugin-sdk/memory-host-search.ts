@@ -85,7 +85,7 @@ export type MemoryHistoryReader = {
   assertCurrent(): void;
   close(): void;
   listSources(): Promise<string[]>;
-  isEligible(sourcePath: string): Promise<boolean>;
+  canResume(sourcePath: string): Promise<boolean>;
   open(sourcePath: string): Promise<MemoryHistorySource | null>;
 };
 
@@ -108,7 +108,7 @@ export async function openMemoryHistoryReader(
 
 export async function openMemoryHistoryRecovery(
   params: MemoryHistoryOpenParams,
-): Promise<Pick<MemoryHistoryReader, "signal" | "assertCurrent" | "close" | "isEligible">> {
+): Promise<Pick<MemoryHistoryReader, "signal" | "assertCurrent" | "close" | "canResume">> {
   const runtime = await import("./memory-host-history.runtime.js");
   return runtime.openMemoryHistoryRecovery(params);
 }

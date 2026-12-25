@@ -186,7 +186,7 @@ async function historyFixture(
     close() {},
     assertCurrent: () => access.signal.throwIfAborted(),
     listSources: async () => [sourcePath],
-    isEligible: async () => true,
+    canResume: async () => true,
     open: async (sourceId) => {
       const revision = state.revision;
       const assertUnchanged = async () => {
@@ -461,7 +461,7 @@ it("retains paid history lessons for their shared-store owner and preserves norm
     "current permission",
   );
   {
-    using _ = vi.spyOn(f.sourceReader, "isEligible").mockResolvedValue(false);
+    using _ = vi.spyOn(f.sourceReader, "canResume").mockResolvedValue(false);
     await expect(f.run()).rejects.toThrow("source is excluded");
     await expect(f.service.resume({ requestId: pending }, f.owner)).rejects.toThrow(
       "source is excluded",

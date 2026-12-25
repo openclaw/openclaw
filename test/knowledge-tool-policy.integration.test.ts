@@ -99,7 +99,6 @@ import { resolveMemoryAudienceFromEntry } from "../src/plugins/memory-audience.j
 import { resetPluginRuntimeStateForTest } from "../src/plugins/runtime.js";
 import { shareVitestModuleGraphWithBundledPlugin } from "../src/plugins/test-helpers/vitest-plugin-host-graph.js";
 import { acquireStandalonePluginToolRegistry } from "../src/plugins/tools.js";
-import { cleanupSessionStateForTest } from "../src/test-utils/session-state-cleanup.js";
 
 vi.mock("../src/agents/participation-access-request.js", async (importOriginal) => {
   const actual =
@@ -320,21 +319,13 @@ async function openHistoryWorkflow() {
       expect(await claims(marker), marker).toHaveLength(1);
     }
   };
-  return {
-    ...opened,
-    events,
-    notes,
-    history,
-    claims,
-    notesSaved,
-    [Symbol.asyncDispose]: () => cleanupSessionStateForTest({ stateDir: f.f.stateDir }),
-  };
+  return { ...opened, events, notes, history, claims, notesSaved };
 }
 
 it.each(["none", "misquote", "append"] as const)(
   "keeps notes and other chats available after a history source failure (%s)",
   async (fault) => {
-    await using h = await openHistoryWorkflow();
+    const h = await openHistoryWorkflow();
     const config = h.f.f.api.runtime.config.current({ clone: true });
     const storePath = resolveSessionStorePathForScope({ agentId: "main" }, config);
     const chats = ["Indigo Heron", "Copper Meadow"].map((marker, index) => ({
@@ -443,7 +434,7 @@ it.each(["none", "misquote", "append"] as const)(
 it.each([true, false])(
   "finishes Retry after a partially imported chat is deleted (archived=%s)",
   async (archiveTranscript) => {
-    await using h = await openHistoryWorkflow();
+    const h = await openHistoryWorkflow();
     const config = h.f.f.api.runtime.config.current({ clone: true });
     const sessionKey = "agent:main:direct:partial-history";
     const entry = {

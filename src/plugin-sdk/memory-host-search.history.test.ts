@@ -10,6 +10,7 @@ import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-co
 import { resolveSessionTranscriptsDirForAgent } from "../config/sessions/paths.js";
 import {
   appendTranscriptEvent,
+  deleteSessionEntryLifecycle,
   persistSessionTranscriptTurn,
 } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -222,7 +223,7 @@ it("reads selected raw history without embedding secrets while honoring source s
             expect(groupLines).toEqual(["User: The group board is violet."]);
           } else {
             expect(await reader.listSources()).not.toContain(groupPath);
-            await expect(reader.isEligible(groupPath)).resolves.toBe(false);
+            await expect(reader.canResume(groupPath)).resolves.toBe(false);
             await expect(reader.open(groupPath)).resolves.toBeNull();
           }
         } else {
@@ -240,7 +241,7 @@ it("reads selected raw history without embedding secrets while honoring source s
       void approvedScope;
       expect(await approvedPrivateReader.listSources()).toContain(sourcePath);
       expect(await approvedPrivateReader.listSources()).not.toContain(groupPath);
-      await expect(approvedPrivateReader.isEligible(groupPath)).resolves.toBe(false);
+      await expect(approvedPrivateReader.canResume(groupPath)).resolves.toBe(false);
       await expect(approvedPrivateReader.open(groupPath)).resolves.toBeNull();
       write("agent:main:direct:group-alias", { ...group, chatType: "direct" });
       const privateReader = await openHistoryReader({
@@ -265,8 +266,8 @@ it("reads selected raw history without embedding secrets while honoring source s
       );
       using recoveryOwner = { [Symbol.dispose]: () => recovery.close() };
       void recoveryOwner;
-      await expect(recovery.isEligible(sourcePath)).resolves.toBe(true);
-      await expect(recovery.isEligible(groupPath)).resolves.toBe(false);
+      await expect(recovery.canResume(sourcePath)).resolves.toBe(true);
+      await expect(recovery.canResume(groupPath)).resolves.toBe(false);
       expect("open" in recovery).toBe(false);
     } finally {
       setActiveDegradedSecretOwners([]);
@@ -791,6 +792,7 @@ async function historyImport(audience: Parameters<typeof childMemoryContext>[0])
   };
   return {
     api,
+    interruptHistory: f.interruptHistory,
     service: f.service,
     tool: f.tool,
     services: f.services,
@@ -900,7 +902,7 @@ it("settles a trailing Dreaming exclusion without lessons or checkpoint before c
         }),
       );
       try {
-        await expect(recovery.isEligible(sessionPathForFile(archive))).resolves.toBe(true);
+        await expect(recovery.canResume(sessionPathForFile(archive))).resolves.toBe(true);
       } finally {
         recovery.close();
       }
@@ -963,6 +965,95 @@ it("skips an unfinished group source after selection narrows to private-only", (
       await f.stop();
     }
   }));
+
+it.each(["kept", "archived", "deleted"] as const)(
+  "finishes the original accepted history save when its chat is %s",
+  (fate) =>
+    withChildAudience(true, async ({ audience, root, write, storePath }) => {
+      const sessionKey = "agent:main:direct:accepted-history";
+      const entry = { ...root, sessionId: randomUUID(), lifecycleRevision: randomUUID() };
+      write(sessionKey, entry);
+      await persistSessionTranscriptTurn(
+        { agentId: "main", sessionKey, sessionId: entry.sessionId, storePath },
+        {
+          messages: [
+            {
+              message: {
+                role: "user",
+                content: "The harbor lantern is copper.",
+                timestamp: 1800000000000,
+                __openclaw: { senderIsOwner: true },
+              },
+            },
+          ],
+          touchSessionEntry: true,
+          updateMode: "none",
+        },
+      );
+      const f = await historyImport(audience);
+      try {
+        {
+          using interrupted = f.interruptHistory();
+          await expect(f.run()).rejects.toThrow("interrupted history publication");
+          expect(interrupted).toHaveBeenCalled();
+        }
+        const pending = (await f.service.history({}, f.tool)).mutations.find(
+          (row: { state: string }) => row.state === "accepted",
+        )!;
+        expect(pending).toBeDefined();
+        if (fate !== "kept") {
+          expect(
+            await deleteSessionEntryLifecycle({
+              agentId: "main",
+              storePath,
+              archiveTranscript: fate === "archived",
+              ...(fate === "deleted" ? { deleteTranscriptWithoutArchive: true } : {}),
+              deleteDeliveryArtifacts: true,
+              expectedSessionId: entry.sessionId,
+              expectedLifecycleRevision: entry.lifecycleRevision,
+              target: { canonicalKey: sessionKey, storeKeys: [sessionKey] },
+            }),
+          ).toMatchObject({ deleted: true });
+        }
+        f.complete.mockClear();
+        await withMemoryOperatorRequest(f.api.runtime.config.current({ clone: true }), () =>
+          f.service.memory_import_progress({ operation: "check" }, f.tool),
+        );
+        expect(f.complete).not.toHaveBeenCalled();
+        expect(await f.service.mutation({ requestId: pending.requestId }, f.tool)).toMatchObject({
+          receipt: { requestId: pending.requestId, state: "published" },
+        });
+        const workspace = tempDirs.make("accepted-history-notes-");
+        const excerpt = "The rehearsal studio is Rowan.";
+        await fs.writeFile(path.join(workspace, "MEMORY.md"), excerpt);
+        f.tool.tool.workspaceDir = workspace;
+        f.tool.tool.toolBindings = { knowledge_scribe: { kind: "memory", sources: ["memory-md"] } };
+        await f.service.memory_import_progress(
+          {
+            operation: "save",
+            file: { path: "MEMORY.md" },
+            result: { excerpt, items: [{ kind: "fact", text: excerpt }] },
+          },
+          f.tool,
+        );
+        const claims = await f.claims();
+        expect(claims.records.map((row: { title: string }) => row.title).toSorted()).toEqual([
+          "The rehearsal studio is Rowan.",
+          "User: The harbor lantern is copper.",
+        ]);
+        f.tool.tool.toolBindings = { knowledge_scribe: { kind: "memory", sources: ["sessions"] } };
+        await expect(f.run()).resolves.toEqual({ completed: [] });
+        f.complete.mockClear();
+        await expect(f.run()).resolves.toEqual({ completed: [] });
+        expect(f.complete).not.toHaveBeenCalled();
+        expect(await f.service.mutation({ requestId: pending.requestId }, f.tool)).toMatchObject({
+          receipt: { requestId: pending.requestId, state: "published" },
+        });
+      } finally {
+        await f.stop();
+      }
+    }),
+);
 
 type Fragment = {
   line: number;

@@ -21,7 +21,7 @@ export async function openMemoryHistoryRecovery(params: MemoryHistoryOpenParams)
     signal: reader.signal,
     assertCurrent: () => reader.assertCurrent(),
     close: () => reader.close(),
-    isEligible: (sourcePath: string) => reader.isEligible(sourcePath),
+    canResume: (sourcePath: string) => reader.canResume(sourcePath),
   };
 }
 
@@ -33,6 +33,7 @@ async function openHistorySources(params: MemoryHistoryOpenParams): Promise<Memo
     { assertMemoryCallerCurrent },
     {
       filterMemorySearchHitsBySessionVisibility,
+      isMemorySessionSourceRemoved,
       listMemorySessionCorpusEntries,
       readMemorySessionSource,
     },
@@ -164,8 +165,16 @@ async function openHistorySources(params: MemoryHistoryOpenParams): Promise<Memo
     async listSources() {
       return (await selected()).map(pathOf);
     },
-    async isEligible(sourcePath) {
-      return Boolean(await select(sourcePath));
+    async canResume(sourcePath) {
+      if (await select(sourcePath)) {
+        return true;
+      }
+      if (!historyEnabled()) {
+        return false;
+      }
+      const removed = await isMemorySessionSourceRemoved({ config: cfg, agentId, sourcePath });
+      assertCurrent();
+      return removed;
     },
     async open(sourcePath) {
       const source = await select(sourcePath);
@@ -195,17 +204,21 @@ async function openHistorySources(params: MemoryHistoryOpenParams): Promise<Memo
         assertUnchanged,
         async read(onPage) {
           await assertUnchanged();
+          const pages: Parameters<typeof onPage>[0][] = [];
           const result = await readMemorySessionSource(
             {
               entry: source,
               signal: context.signal,
             },
             async (page) => {
-              assertCurrent();
-              await racePromiseWithAbortSignal(() => onPage(page), context.signal);
-              assertCurrent();
+              pages.push(page);
             },
           );
+          for (const page of result?.indexable ? pages : []) {
+            assertCurrent();
+            await racePromiseWithAbortSignal(() => onPage(page), context.signal);
+            assertCurrent();
+          }
           await assertUnchanged();
           if (!result) {
             throw new Error("The selected history source could not be completely read.");

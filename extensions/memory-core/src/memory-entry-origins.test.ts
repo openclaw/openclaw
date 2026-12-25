@@ -30,7 +30,10 @@ import {
   recordMemorySessionTombstonesInDatabase,
 } from "./memory-session-tombstones.js";
 import * as cpuRuntime from "./memory/manager-cpu-worker-runtime.js";
-import { listMemorySessionCorpusEntries } from "./memory/manager-session-corpus.js";
+import {
+  isMemorySessionSourceRemoved,
+  listMemorySessionCorpusEntries,
+} from "./memory/manager-session-corpus.js";
 import {
   configureMemoryCoreStateForTests,
   readMemoryForgetTombstonesForTest,
@@ -190,6 +193,15 @@ describe("memory entry origins", () => {
     ]);
     expect(await forgotten(["session-2"])).toEqual(new Set(["session-2"]));
     expect(await selectedCorpus()).toEqual([]);
+    for (const sessionId of ["session-1", "session-2"]) {
+      await expect(
+        isMemorySessionSourceRemoved({
+          config: {},
+          agentId: "main",
+          sourcePath: `sessions/main/${sessionId}.jsonl`,
+        }),
+      ).resolves.toBe(false);
+    }
     expect(db.prepare("PRAGMA user_version").get()).toEqual(version);
   });
 

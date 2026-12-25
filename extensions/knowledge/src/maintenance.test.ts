@@ -263,6 +263,63 @@ it.each(["role", "restart credential"])(
   },
 );
 
+it.each([false, true])(
+  "reports the durable import outcome when its enclosing run fails (complete=%s)",
+  async (complete) => {
+    const { host, boot } = await fixture({ enabled: false });
+    const id = randomUUID();
+    const register = vi.fn();
+    const on = vi.fn();
+    const respond = vi.fn();
+    const warn = vi.fn();
+    const scheduler = fakeScheduler(Date.now());
+    host.api.pluginConfig = { ...host.api.pluginConfig, memoryImportId: id };
+    host.api.registerGatewayMethod = register;
+    host.api.on = on;
+    host.api.logger.warn = warn;
+    host.api.runtime.agent.runCommandFromIngress = vi.fn(async (request) => {
+      const binding = request.toolBindings?.knowledge_memory_import_progress;
+      if (
+        !binding ||
+        typeof binding !== "object" ||
+        !("onResult" in binding) ||
+        typeof binding.onResult !== "function"
+      ) {
+        throw new Error("Import callback is missing");
+      }
+      binding.onResult(complete);
+      throw Object.assign(new Error("Transcript changed while preparing rewrite"), {
+        name: "ReplaySafeTranscriptConflictError",
+      });
+    });
+    host.api.runtime.state.openKeyedStoreV2 = vi.fn().mockReturnValue({
+      lookup: async () => ({
+        id,
+        agents: [{ id: "main", status: "pending", sources: ["memory-md"] }],
+      }),
+      register: vi.fn(),
+    });
+    await boot(scheduler);
+    await on.mock.calls.find(([name]) => name === "gateway_start")![1]();
+    await scheduler.fire("knowledge-memory-import");
+    await register.mock.calls.find(([name]) => name === "knowledge.memoryImport.status")![1]({
+      respond,
+    });
+    expect(respond).toHaveBeenLastCalledWith(true, {
+      agents: [{ id: "main", status: complete ? "imported" : "failed", refusal: undefined }],
+      unavailable: false,
+    });
+    const diagnostic = warn.mock.calls.map(([message]) => message).join(" ");
+    expect(diagnostic).toContain("ReplaySafeTranscriptConflictError");
+    if (complete) {
+      expect(diagnostic).not.toContain("Memory import failed");
+      expect(diagnostic).toContain("run report failed");
+    } else {
+      expect(diagnostic).toContain("Memory import failed");
+    }
+  },
+);
+
 it("stopping the service ends maintenance: a pass in flight neither re-arms nor records state afterwards", async () => {
   const f = await fixture(),
     scheduler = fakeScheduler(Date.parse("2026-10-20T10:20:00Z")),

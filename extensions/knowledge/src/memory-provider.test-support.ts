@@ -1,7 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { vi } from "vitest";
 import { createKnowledgeService } from "./service.js";
+import { StorageClient } from "./storage-client.js";
+import { KnowledgeStorage } from "./storage.js";
 import { apiFor } from "./test-support.js";
 
 export async function memoryFixture(
@@ -125,6 +128,37 @@ export async function memoryFixture(
     },
     vaultId,
     root,
+    interruptHistory() {
+      const calls = vi.spyOn(StorageClient.prototype, "call");
+      const original = calls.getMockImplementation();
+      if (!original) {
+        throw new Error("Storage call implementation is unavailable");
+      }
+      return calls.mockImplementation(function (this: StorageClient, op, access, ...args) {
+        const input = args[0];
+        if (
+          this.config.root === root &&
+          op === "finishConversation" &&
+          input &&
+          "recoverOnly" in input &&
+          input.sourceWindow
+        ) {
+          return new KnowledgeStorage(this.config, undefined, (stage) => {
+            if (stage === "after-accept") {
+              throw new Error("interrupted history publication");
+            }
+          }).finishConversation(
+            input.input,
+            access,
+            input.listedAt,
+            input.recoverOnly,
+            input.sourceWindow,
+            input.lessonAttributions,
+          );
+        }
+        return original.call(this, op, access, ...args);
+      });
+    },
     capability,
     revoke() {
       active = false;

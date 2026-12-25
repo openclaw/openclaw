@@ -1,7 +1,6 @@
 import path from "node:path";
 import { WorkerTaskError } from "@openclaw/worker-runtime";
 import { ContextPreparationTimeoutError } from "../../agents/failover/local-preparation-error.js";
-import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { ensureSqliteLibrarySelected } from "../../infra/bun-sqlite-library.js";
 import { getDatabaseEngineSelection } from "../../infra/database-engine/context.js";
 import { runtimeProcessEntrypoints } from "../../infra/runtime-process-entrypoints.js";
@@ -109,7 +108,6 @@ export function createSessionTranscriptReadPool<Input extends SessionTranscriptW
               return prepared;
             }, options),
           databases.families,
-          options.hostTimeout === "owner" ? options.signal : undefined,
         );
       } finally {
         for (const resource of resources) {
@@ -132,10 +130,6 @@ const modelContextReads = createSessionTranscriptReadPool<
 const sessionEntries = createSessionTranscriptReadPool<
   SessionEntriesWorkerInput | SessionResetRecallWorkerInput
 >(resolveWorkerPoolSize("singleton"), true);
-
-let ownerManagedSessionEntries:
-  | ReturnType<typeof createSessionTranscriptReadPool<SessionEntriesWorkerInput>>
-  | undefined;
 
 export async function readSessionTranscriptModelContextInWorker(
   target: SessionTranscriptRuntimeTarget,
@@ -238,27 +232,16 @@ export async function streamSessionEntriesInWorker(
   entries: SessionEntriesWorkerInput["entries"],
   deliver: (index: number, update: SessionEntriesWorkerUpdate) => Promise<void>,
   signal?: AbortSignal,
-  lifetime?: "owner",
 ): Promise<SessionEntriesStreamResult[]> {
   signal?.throwIfAborted();
   const results: SessionEntriesStreamResult[] = [];
   let received = 0;
-  const ownerManaged = lifetime === "owner" && signal !== undefined;
-  const pool = ownerManaged
-    ? (ownerManagedSessionEntries ??= createSessionTranscriptReadPool<SessionEntriesWorkerInput>(
-        resolveWorkerPoolSize("singleton"),
-      ))
-    : sessionEntries;
-  const deliverCurrent = ownerManaged
-    ? (index: number, update: SessionEntriesWorkerUpdate, deliverySignal?: AbortSignal) =>
-        racePromiseWithAbortSignal(() => deliver(index, update), deliverySignal)
-    : deliver;
   const admitted = entries.map((entry) => {
     const receipt = resolveSessionTranscriptReadFence(entry.options);
     return { ...entry, ...(receipt ? { admission: { ...receipt } } : {}) };
   });
   const result = unwrapSessionTranscriptWorkerReply<"session-entries" | "session-reset-recall">(
-    await pool.run(
+    await sessionEntries.run(
       () => {
         signal?.throwIfAborted();
         return { kind: "session-entries", entries: admitted };
@@ -266,8 +249,7 @@ export async function streamSessionEntriesInWorker(
       {
         diagnosticOperation: "session-entries",
         inputBytes: JSON.stringify(entries).length * 2,
-        ...(ownerManaged ? { signal, hostTimeout: "owner" as const } : {}),
-        onRequest: async (progress, context) => {
+        onRequest: async (progress) => {
           signal?.throwIfAborted();
           // SAFETY: The paired worker delivers one entry's updates in order, then its summary.
           const update = progress as {
@@ -286,14 +268,13 @@ export async function streamSessionEntriesInWorker(
           if ("value" in update) {
             results[update.index] = update.value;
             received++;
-            await deliverCurrent(update.index, { value: update.value }, context.signal);
+            await deliver(update.index, { value: update.value });
           } else {
-            await deliverCurrent(
+            await deliver(
               update.index,
               "page" in update
                 ? { page: update.page }
                 : { reset: true, ...(update.resetMessages ? { resetMessages: true } : {}) },
-              context.signal,
             );
           }
           signal?.throwIfAborted();

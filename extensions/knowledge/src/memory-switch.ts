@@ -123,7 +123,7 @@ export function registerMemorySwitch(api: OpenClawPluginApi, stores: Stores) {
       } catch (error) {
         if (!signal.aborted) {
           api.logger.warn(
-            `Memory import failed for ${agent.id}: ${error instanceof Error ? error.name : "Error"}`,
+            `${complete ? "Memory import finished, but its run report failed" : "Memory import failed"} for ${agent.id}: ${error instanceof Error ? error.name : "Error"}`,
           );
         }
       }

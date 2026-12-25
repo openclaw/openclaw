@@ -100,7 +100,6 @@ export type SessionEntrySummary = SessionFileState &
   };
 
 export type SessionEntryStream = {
-  lifetime?: "owner";
   prefixLineCount?: number;
   onPage?: (page: SessionEntryPage) => void | Promise<void>;
   onReset?: () => void | Promise<void>;
@@ -450,7 +449,6 @@ export async function streamSessionEntries(
         }
       },
       signal,
-      workerInputs.every(({ stream }) => stream?.lifetime === "owner") ? "owner" : undefined,
     );
   };
   const prepareWorkerEntries = async () => {
