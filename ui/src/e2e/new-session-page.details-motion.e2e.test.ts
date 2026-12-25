@@ -151,7 +151,11 @@ suite.define(() => {
         repoRoot: "/workspace/demo",
       },
     };
-    await gateway.setSessionRow({ ...(await gateway.getSessionRow(key)), ...row });
+    await gateway.setSessionRow({
+      ...(await gateway.getSessionRow(key)),
+      ...row,
+      snapshotAt: undefined,
+    });
     await gateway.emitGatewayEvent("sessions.changed", {
       ...row,
       session: row,
