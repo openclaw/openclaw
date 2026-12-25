@@ -1,7 +1,7 @@
 import type { ChannelGroupContext } from "openclaw/plugin-sdk/channel-contract";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/core";
 import { afterEach, describe, expect, it } from "vitest";
-import { setDiscordPolicyBindings } from "./channel-policy-state.js";
+import { recordDiscordChannelName, setDiscordPolicyBindings } from "./channel-policy-state.js";
 import {
   resolveDiscordGroupRequireMention as requiresMention,
   resolveDiscordGroupToolPolicy as toolPolicy,
@@ -114,6 +114,20 @@ describe("discord group policy", () => {
 
     expectPolicy(context, allowed.tools, false);
     expectPolicy({ ...context, accountId: "work" }, denied.tools);
+  });
+
+  it("matches a thread by its parent's name, never by its own title", () => {
+    const thread = {
+      cfg: guildConfig({ ...denied, channels: { ops: allowed } }),
+      groupSpace: "guild",
+      groupId: "357",
+      groupChannel: "#ops",
+    };
+    expectPolicy({ ...thread, groupParentId: "555" }, denied.tools, true);
+    recordDiscordChannelName("555", "general");
+    expectPolicy({ ...thread, groupParentId: "555" }, denied.tools, true);
+    recordDiscordChannelName("555", "ops");
+    expectPolicy({ ...thread, groupParentId: "555", groupChannel: "#title" }, allowed.tools, false);
   });
 
   it("prefers an id entry over a matching name entry", () => {

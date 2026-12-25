@@ -9,6 +9,7 @@ import { setDiscordPolicyBindings } from "../channel-policy-state.js";
 import { resolveDiscordGroupToolPolicy } from "../group-policy.js";
 import { ChannelType } from "../internal/discord.js";
 import { installDiscordIngressTestRuntime } from "../test-support/ingress-runtime.js";
+import { clearDiscordChannelInfoCacheForTest } from "./message-channel-info.test-support.js";
 import { buildDiscordMessageProcessContext } from "./message-handler.context.js";
 import { preflightDiscordMessage } from "./message-handler.preflight.js";
 import {
@@ -21,7 +22,10 @@ import {
 
 installDiscordIngressTestRuntime();
 
-afterEach(() => setDiscordPolicyBindings("default", []));
+afterEach(() => {
+  setDiscordPolicyBindings("default", []);
+  clearDiscordChannelInfoCacheForTest();
+});
 
 it.each([
   { name: "text-channel thread", parentType: ChannelType.GuildText },
@@ -114,7 +118,10 @@ it.each([
 });
 
 // A background completion resolves the thread from its recorded facts, without the snapshot.
-it("applies an unresolved parent name entry to a thread's later turns", async () => {
+it.each([
+  { name: "with the parent's info cached", evict: false },
+  { name: "after the parent's info left the cache", evict: true },
+])("applies an unresolved parent name entry to a thread's later turns: $name", async (row) => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const channels = {
       general: { tools: { deny: ["exec"] } },
@@ -154,6 +161,9 @@ it("applies an unresolved parent name entry to a thread's later turns", async ()
     });
     const payload = result!.ctxPayload;
     expect(payload).toMatchObject({ ThreadParentId: "246", GroupChannel: "#focus" });
+    if (row.evict) {
+      clearDiscordChannelInfoCacheForTest();
+    }
     expect(
       resolveDiscordGroupToolPolicy({
         cfg,
