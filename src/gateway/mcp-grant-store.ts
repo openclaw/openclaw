@@ -22,6 +22,7 @@ import type {
   SourceReplyDeliveryMode,
   TaskSuggestionDeliveryMode,
 } from "../auto-reply/get-reply-options.types.js";
+import { bindGroupThreadTurn } from "../auto-reply/group-thread-context.js";
 import type { SessionEventSourcePolicy } from "../auto-reply/reply/session-event-contract.js";
 import type { ChatType } from "../channels/chat-type.js";
 import type { InboundEventKind } from "../channels/inbound-event/kind.js";
@@ -166,6 +167,7 @@ type StoredMcpLoopbackClientGrant = McpLoopbackClientGrant & {
   admittedRunContext?: AdmittedRunContext;
   personalToolParticipants?: ReplyTurnParticipants;
   withExecRequestTurn?: <T>(run: () => Promise<T>) => Promise<T>;
+  withGroupThreadTurn?: <T>(run: () => Promise<T>) => Promise<T>;
   requestScope?: PluginRuntimeGatewayRequestScope;
   messageActionTurnCapability?: string;
   memoryAudience?: MemoryAudience;
@@ -286,6 +288,7 @@ export function mintMcpLoopbackClientGrant(
     | "admissionClosed"
     | "toolPolicyConfig"
     | "withExecRequestTurn"
+    | "withGroupThreadTurn"
     | "skillsSnapshot"
     | "skillEnv"
   > & { toolPolicyConfig?: OpenClawConfig },
@@ -313,6 +316,7 @@ export function mintMcpLoopbackClientGrant(
     personalToolParticipants: params.personalToolParticipants,
     requestScope: getPluginRuntimeGatewayRequestScope(),
     withExecRequestTurn: bindExecRequestTurn(params.context),
+    withGroupThreadTurn: bindGroupThreadTurn(),
     messageActionTurnCapability: params.messageActionTurnCapability || undefined,
     memoryAudience: params.memoryAudience,
     observeMemoryImport: params.observeMemoryImport,
@@ -538,6 +542,7 @@ export function resolveMcpLoopbackClientGrant(params: {
       personalToolParticipants?: ReplyTurnParticipants;
       requestScope?: PluginRuntimeGatewayRequestScope;
       withExecRequestTurn?: <T>(run: () => Promise<T>) => Promise<T>;
+      withGroupThreadTurn?: <T>(run: () => Promise<T>) => Promise<T>;
       messageActionTurnCapability?: string;
       memoryAudience?: MemoryAudience;
       observeMemoryImport?: MemoryScribeWork["observe"];
@@ -600,6 +605,7 @@ export function resolveMcpLoopbackClientGrant(params: {
     admittedRunContext,
     personalToolParticipants: grant.personalToolParticipants,
     requestScope: grant.requestScope,
+    withGroupThreadTurn: grant.withGroupThreadTurn,
     withExecRequestTurn: grant.withExecRequestTurn
       ? <T>(run: () => Promise<T>): Promise<T> => {
           if (!isCurrent()) {
