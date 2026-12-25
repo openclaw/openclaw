@@ -303,6 +303,35 @@ it.each([400, 503])(
   },
 );
 
+it("does not retry unquoted or recover text when an ambiguous mixed push later returns 400", async () => {
+  recordLineQuoteToken({
+    accountId: "default",
+    chatId: to,
+    messageId: "mixed-source",
+    quoteToken: "mixed-quote",
+  });
+  onRequest = () => (requests.length === 1 ? 503 : 400);
+  const sendPayload = expectDefined(plugin.outbound?.sendPayload, "payload send");
+  await expect(
+    sendPayload({
+      cfg,
+      to,
+      text: "Caption",
+      replyToId: "mixed-source",
+      payload: {
+        text: "Caption",
+        channelData: { line: { flexMessage: { altText: "Card", contents: { type: "bubble" } } } },
+      },
+      assertDirectAdapterHandoff,
+    }),
+  ).rejects.toMatchObject({ status: 400 });
+  const batch = [
+    expect.objectContaining({ type: "flex" }),
+    { type: "text", text: "Caption", quoteToken: "mixed-quote" },
+  ];
+  expect(requests.map((request) => request.messages)).toEqual([batch, batch]);
+});
+
 it("stops later payload batches and retains the accepted batch observation", async () => {
   const accepted: string[] = [];
   const sendPayload = expectDefined(plugin.outbound?.sendPayload, "payload send");

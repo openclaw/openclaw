@@ -1,4 +1,5 @@
 import { HTTPFetchError } from "@line/bot-sdk";
+import { isChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { collectErrorGraphCandidates, extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
 import {
@@ -44,7 +45,18 @@ export function resolveLineNonDispatchRetryable(error: unknown): boolean | undef
   return resolveAttemptNonDispatchRetryable(error);
 }
 
+export function isDefinitiveLineBadRequest(error: unknown): boolean {
+  return (
+    !isChannelPartialDeliveryError(error) &&
+    findLineHttpError(error)?.status === 400 &&
+    resolveLineNonDispatchRetryable(error) === false
+  );
+}
+
 function isRetryableLinePushError(error: unknown): boolean {
+  if (isChannelPartialDeliveryError(error)) {
+    return false;
+  }
   const httpError = findLineHttpError(error);
   if (httpError) {
     return httpError.status >= 500;

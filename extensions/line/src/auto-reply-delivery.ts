@@ -15,19 +15,17 @@ import { sanitizeAssistantVisibleText } from "openclaw/plugin-sdk/text-chunking"
 import type { FlexContainer } from "./flex-templates/types.js";
 import { chunkLineText, processLineMessage } from "./markdown-to-line.js";
 import { buildLineMediaMessage } from "./outbound-media.js";
+import { getLinePushRecoveryMessages } from "./push-recovery.js";
 import { buildLineQuickReplyFallbackText } from "./quick-reply-fallback.js";
 import {
   applyLineQuoteToken,
   canCarryLineQuoteToken,
   reportLineQuoteCarrierMissing,
   resolveLineQuoteToken,
+  withoutLineQuoteTokens,
 } from "./quote-tokens.js";
 import { createLineQuickReply } from "./rich-messages.js";
-import {
-  explainLineRefusal,
-  findLineHttpError,
-  resolveLineNonDispatchRetryable,
-} from "./send-retry.js";
+import { explainLineRefusal, findLineHttpError, isDefinitiveLineBadRequest } from "./send-retry.js";
 import { pushMessagesLine, replyMessageLine } from "./send.js";
 import {
   buildTemplateMessageFromPayload,
@@ -172,9 +170,10 @@ export async function deliverLineAutoReply(params: {
           throw err;
         }
         params.onReplyError?.(err);
+        const rejected = isDefinitiveLineBadRequest(err);
         await pushLineMessages(
-          replyBatch,
-          findLineHttpError(err)?.status === 400,
+          rejected ? (withoutLineQuoteTokens(replyBatch) ?? replyBatch) : replyBatch,
+          rejected,
           remaining.slice(replyBatch.length),
         );
       } finally {
@@ -294,38 +293,16 @@ export async function deliverLineAutoReply(params: {
     deliveryError ??= err;
     const failedSegment =
       typeof err === "object" && err !== null ? failedPushSegments.get(err) : undefined;
-    const httpError = findLineHttpError(err);
-    const retryCandidates = failedSegment
-      ? [
-          ...(failedSegment.allowFailedBatchTextRecovery ? failedSegment.failedBatch : []),
-          ...failedSegment.unattemptedTail,
-        ]
+    const retryMessages = failedSegment
+      ? getLinePushRecoveryMessages({
+          error: err,
+          failedBatch: failedSegment.failedBatch,
+          unattemptedTail: failedSegment.unattemptedTail,
+          includeFailedBatch: failedSegment.allowFailedBatchTextRecovery,
+          quickReplyLabels,
+        })
       : [];
-    const retryTextMessages = retryCandidates.filter((message) => message.type === "text");
-    const quickRepliesNeedCarrier =
-      hasQuickReplies && retryCandidates.some((message) => "quickReply" in message);
-    const retryMessages =
-      retryTextMessages.length > 0
-        ? retryTextMessages
-        : quickRepliesNeedCarrier
-          ? [
-              {
-                type: "text" as const,
-                text: buildLineQuickReplyFallbackText(quickReplyLabels),
-                quickReply: createLineQuickReply(quickReplyItems),
-              },
-            ]
-          : [];
-    const canRetryTextOnly =
-      retryMessages.length > 0 &&
-      failedSegment?.failedBatch.some((message) => message.type !== "text") &&
-      httpError?.status === 400 &&
-      resolveLineNonDispatchRetryable(err) !== undefined;
-    if (canRetryTextOnly) {
-      const lastRetryMessage = retryMessages.at(-1);
-      if (quickRepliesNeedCarrier && lastRetryMessage && !lastRetryMessage.quickReply) {
-        lastRetryMessage.quickReply = createLineQuickReply(quickReplyItems);
-      }
+    if (retryMessages.length > 0) {
       try {
         await sendLineMessages(retryMessages, false);
       } catch {}

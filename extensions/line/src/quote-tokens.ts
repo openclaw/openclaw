@@ -94,7 +94,7 @@ export function applyLineQuoteToken(
 }
 
 export function withoutLineQuoteTokens(messages: readonly Message[]): Message[] | undefined {
-  if (!messages.some((message) => "quoteToken" in message)) {
+  if (!messages.some((message) => "quoteToken" in message && message.quoteToken)) {
     return undefined;
   }
   return messages.map((message) =>

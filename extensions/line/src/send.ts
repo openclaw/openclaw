@@ -24,7 +24,7 @@ import { normalizeLineMessagingTarget } from "./messaging-target.js";
 import { buildLineMediaMessage } from "./outbound-media.js";
 import { recordLineSentMessages } from "./outbound-message-log.js";
 import { applyLineQuoteToken, withoutLineQuoteTokens } from "./quote-tokens.js";
-import { findLineHttpError, runLinePushWithRetries } from "./send-retry.js";
+import { isDefinitiveLineBadRequest, runLinePushWithRetries } from "./send-retry.js";
 import {
   createFlexMessage,
   createLocationMessage,
@@ -132,31 +132,28 @@ async function sendLineProviderMessages(
   authorize?: LineSendOpts["authorize"],
   assertDirectAdapterHandoff?: () => void,
 ): Promise<LineProviderResponse> {
+  const send = (body: LineProviderRequest) => {
+    const post = () =>
+      postLineProviderMessages(
+        operation,
+        token,
+        body,
+        retryKey,
+        authorize,
+        assertDirectAdapterHandoff,
+      );
+    return retryKey ? runLinePushWithRetries(post, "line:push") : post();
+  };
   try {
-    return await postLineProviderMessages(
-      operation,
-      token,
-      request,
-      retryKey,
-      authorize,
-      assertDirectAdapterHandoff,
-    );
+    return await send(request);
   } catch (error) {
-    const unquoted =
-      findLineHttpError(error)?.status === 400
-        ? withoutLineQuoteTokens(request.messages)
-        : undefined;
+    const unquoted = isDefinitiveLineBadRequest(error)
+      ? withoutLineQuoteTokens(request.messages)
+      : undefined;
     if (!unquoted) {
       throw error;
     }
-    return await postLineProviderMessages(
-      operation,
-      token,
-      { ...request, messages: unquoted },
-      retryKey,
-      authorize,
-      assertDirectAdapterHandoff,
-    );
+    return await send({ ...request, messages: unquoted });
   }
 }
 
@@ -223,8 +220,8 @@ function recordLineOutboundActivity(
   accountId: string,
   delivery: { messageIds: string[]; receipt?: LineSendResult["receipt"] },
 ): void {
-  recordLineSentMessages(accountId, delivery.messageIds);
   try {
+    recordLineSentMessages(accountId, delivery.messageIds);
     recordChannelActivity({
       channel: "line",
       accountId,
@@ -272,17 +269,13 @@ async function pushLineMessages(
   );
   const retryKey = randomUUID();
 
-  const response = await runLinePushWithRetries(
-    () =>
-      sendLineProviderMessages(
-        "push",
-        token,
-        { to: chatId, messages: normalizedMessages },
-        retryKey,
-        opts.authorize,
-        opts.assertDirectAdapterHandoff,
-      ),
-    "line:push",
+  const response = await sendLineProviderMessages(
+    "push",
+    token,
+    { to: chatId, messages: normalizedMessages },
+    retryKey,
+    opts.authorize,
+    opts.assertDirectAdapterHandoff,
   );
   const { messageId, messageIds } = resolveLineProviderMessageIds(response, "push");
   const result: LineSendResult = {
