@@ -11,8 +11,10 @@ import {
   type ModelProviderAuthLabel,
 } from "../../../lib/model-provider-auth-label.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
-import type { ChatModelAccountSection } from "./chat-model-account-control.ts";
-import { ChatModelAccountSectionView } from "./chat-model-account-control.tsx";
+import {
+  ChatModelAccountSectionView,
+  type prepareChatModelAccountView,
+} from "./chat-model-account-control.tsx";
 import { normalizeChatModelProviderGroupId } from "./chat-model-catalog-presentation.ts";
 import type { ChatModelPickerOption } from "./chat-model-picker-options.ts";
 import { ChatModelCooldown } from "./chat-model-picker-options.tsx";
@@ -72,7 +74,7 @@ export function ChatModelProviderHeading(props: {
   cooldown: boolean;
   providerAuth: ReadonlyMap<string, ModelProviderAuthLabel>;
   runtime: string | null;
-  accounts: ReturnType<ChatModelAccountSection["viewProps"]> | undefined;
+  accounts: ReturnType<typeof prepareChatModelAccountView> | undefined;
   onSettings: ChatModelPickerParams["onProviderSettings"];
 }) {
   const auth = createMemo(() =>

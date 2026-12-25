@@ -84,8 +84,7 @@ export function ChatModelPicker(params: ChatModelPickerParams) {
         params.modelCatalogState.hasSnapshot &&
         !params.modelCatalogState.pendingProviders?.length &&
         !hasModelPickerOptions(params) &&
-        (!params.accountSection ||
-          params.accountSection.viewProps(0).selectionKind === "automatic") &&
+        (!params.accountSection || params.accountSection.selection.kind === "automatic") &&
         !params.modelSelectionLocked &&
         params.onModelSetup,
       )}
