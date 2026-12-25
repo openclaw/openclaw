@@ -398,6 +398,7 @@ export function useMenuMachine(
         id: options.ids?.content ?? `${overlay.id}:content`,
         "data-scope": "menu",
         "data-part": "content",
+        "data-menu-content": overlay.id,
         "data-state": overlay.open ? "open" : "closed",
         "aria-labelledby": options.ids?.trigger ?? `${overlay.id}:trigger`,
         tabIndex: -1,
@@ -412,7 +413,7 @@ export function useMenuMachine(
         id: options.ids?.list ?? `${overlay.id}:list`,
         "data-scope": "menu",
         "data-part": "list",
-        "data-ownedby": overlay.id,
+        "data-menu-list": overlay.id,
         role: "presentation",
       };
     },
