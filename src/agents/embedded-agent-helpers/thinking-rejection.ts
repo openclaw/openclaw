@@ -6,10 +6,12 @@ import { ALL_THINKING_LEVELS } from "../../auto-reply/thinking.shared.js";
 import {
   extractErrorHttpStatus,
   isNonValidationStatus,
+  isPublicProviderFailureCode,
   parseApiErrorInfo,
   stripRetryTiming,
   type ApiRejection,
 } from "../../shared/assistant-error-format.js";
+import { readStoredRequestFailureId } from "../../shared/provider-run-failure-shape.js";
 import { isReasoningConstraintErrorMessage } from "../failover/context-overflow-tables.js";
 import {
   isAuthErrorMessage,
@@ -146,6 +148,21 @@ export function isValidationEnvelope(value: string): boolean {
   return /^[{[<]|\{\s*"/u.test(withoutProviderLabel(value));
 }
 
+// Echoed message objects have a type too. Only a failure label can veto
+// an offer outside the object when no status, code or field identifies it.
+function isFailureType(value: unknown): boolean {
+  if (typeof value !== "string") {
+    return false;
+  }
+  const label = value.trim().toLowerCase();
+  return (
+    /(?:error|failure|failed)(?:$|[._-])|^[45]\d{2}$/u.test(label) ||
+    isPublicProviderFailureCode(label) ||
+    readStoredRequestFailureId(label, label) !== undefined ||
+    hasNonValidationError([label])
+  );
+}
+
 export function readValidationContent(
   value: string,
   purpose: "validation" | "detail" = "validation",
@@ -188,7 +205,8 @@ export function readValidationContent(
         "error" in data ||
         "attempts" in data ||
         ("message" in data &&
-          ["param", "type", "code", "status", "statusCode"].some((key) => key in data)))
+          (["param", "code", "status", "statusCode"].some((key) => key in data) ||
+            isFailureType(data.type))))
     ) {
       return "";
     }

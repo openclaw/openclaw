@@ -383,6 +383,8 @@ describe("formatAssistantErrorText", () => {
 
   it.each([
     'Invalid request: {"effort":"high"}',
+    'Invalid request: {"type":"text","message":"high"}',
+    'Unsupported value {"type":"input_text","message":"Supported values are: medium."}',
     'Param Incorrect: [1,"Supported values are: medium."]',
     '{"value":"Supported values are: medium."}',
     '[provider] {"effort":"high"}',
@@ -484,7 +486,9 @@ describe("formatAssistantErrorText", () => {
     fc.assert(
       fc.property(fc.jsonValue({ maxDepth: 3 }), fc.boolean(), (value, array) => {
         const trace = "Reasoning is required. Supported values are: medium.";
-        const quoted = JSON.stringify(array ? [value, trace] : { value, trace });
+        const quoted = JSON.stringify(
+          array ? [value, trace] : { type: "message", message: trace, value },
+        );
         const pick = (prefix: string, suffix: string) =>
           pickFallbackThinkingLevel({
             rejection: {
@@ -521,6 +525,19 @@ describe("formatAssistantErrorText", () => {
   it("keeps quoted data and incomplete values out of retry decisions", () => {
     const offer = "Supported values are: low.";
     for (const message of [
+      ...[
+        "error",
+        "invalid_request_error",
+        "overloaded_error",
+        "authentication_error",
+        "FreeTierError",
+        "free_tier_client_restricted",
+        "item_conflict",
+        "response.failed",
+        "rate_limit_exceeded",
+        "503",
+      ].map((type) => `Invalid request: ${JSON.stringify({ type, message: "high" })}. ${offer}`),
+      'Invalid choice {"type":"text","param":"reasoning.summary","message":"high"}. ' + offer,
       'Invalid choice {"text":"Reasoning is required."}.',
       'Unsupported value {"trace":"' + offer + '"}.',
       'Invalid value {"field":1} then {"trace":"' + offer,
