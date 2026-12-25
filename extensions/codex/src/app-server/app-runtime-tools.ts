@@ -1,5 +1,5 @@
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { readCodexMcpToolConnectorId } from "./mcp-tool-metadata.js";
+import { readCodexMcpToolConnectorId, readCodexMcpToolUiVisibility } from "./mcp-tool-metadata.js";
 import { isJsonObject } from "./protocol.js";
 
 const CODEX_APPS_MCP_SERVER = "codex_apps";
@@ -9,6 +9,7 @@ const MCP_STATUS_MAX_PAGES = 100;
 export type CodexAppRuntimeTool = {
   actionName?: string;
   readOnlyHint?: boolean;
+  hiddenFromModel?: true;
   title?: string;
   linkId?: string;
   requiresExplicitLinkId?: boolean;
@@ -61,6 +62,9 @@ export async function readCodexAppRuntimeTools(params: {
                 ? resource[3]
                 : undefined,
             readOnlyHint: annotations?.readOnlyHint === true,
+            ...(readCodexMcpToolUiVisibility(tool)?.includes("model") === false
+              ? { hiddenFromModel: true }
+              : {}),
             title: typeof metadata?.title === "string" ? metadata.title : undefined,
             linkId:
               typeof appMetadata?.link_id === "string" && appMetadata.link_id.trim()

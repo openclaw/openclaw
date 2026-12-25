@@ -26,6 +26,11 @@ export type CronToolsAllowCaptureRef = {
   value?: CronToolsAllowCaptureProvenance;
 };
 
+export type CronCreatorToolRequest = {
+  signal?: AbortSignal;
+  requestedTools?: readonly string[];
+};
+
 export type CronCreatorToolAuthorityMaterialization = {
   tools: readonly CronCreatorToolAllowlistEntry[];
   provenance: CronToolsAllowCaptureProvenance;
@@ -55,9 +60,9 @@ export type CronToolOptions = {
   currentDeliveryContext?: DeliveryContext;
   creatorToolAllowlist?: CronCreatorToolAllowlistEntry[];
   creatorToolAllowlistCaptureRef?: CronToolsAllowCaptureRef;
-  resolveCreatorToolAuthority?: (options?: {
-    signal?: AbortSignal;
-  }) => Promise<CronCreatorToolAuthoritySnapshot>;
+  resolveCreatorToolAuthority?: (
+    options?: CronCreatorToolRequest,
+  ) => Promise<CronCreatorToolAuthoritySnapshot>;
   creatorAuthorityUnavailableReason?: "queued-local-operator-configured-mcp";
   selfRemoveOnlyJobId?: string;
   runId?: string;

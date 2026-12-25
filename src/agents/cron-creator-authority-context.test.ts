@@ -94,6 +94,60 @@ function creatorFixture(
   return { resolve, creator };
 }
 
+it.each(["add", "update"] as const)(
+  "passes the finite tool selection to the creator on %s",
+  async (action) => {
+    setRuntimeConfigSnapshot({});
+    onTestFinished(clearRuntimeConfigSnapshot);
+    const runId = "exact-app-selection";
+    const { scope, caller, run } = admittedFixture(runId, "local");
+    const native = "mcp__codex_apps__gmail_get_profile";
+    const toolsAllow = ["read", native];
+    const job = {
+      enabled: false,
+      name: "Mail profile",
+      sessionTarget: "isolated",
+      schedule: { kind: "every", everyMs: 60_000 },
+      payload: { kind: "agentTurn", message: "Read the profile.", toolsAllow },
+    };
+    await run(async () => {
+      const gateway = vi
+        .spyOn(gatewayModule, "callGatewayTool")
+        .mockImplementation(async (method) =>
+          method === "cron.get"
+            ? {
+                ...job,
+                id: "mail",
+                owner: { sessionKey: caller.sessionKey },
+                configRevision: "sha256:test",
+              }
+            : { ok: true },
+        );
+      onTestFinished(() => gateway.mockRestore());
+      const resolveCreatorToolAuthority = runWithCronCreatorAuthorityCapabilityResolver({
+        capability: scope,
+        runId,
+        resolve: async (options) => ({
+          tools: options?.requestedTools?.includes(native) ? ["read", native, "other"] : ["read"],
+          provenance: { version: 1, source: "final-executable-surface" },
+        }),
+        run: () => bindActiveCronCreatorAuthorityResolver(runId),
+      });
+      const tool = createCronTool({
+        runId,
+        agentSessionKey: caller.sessionKey,
+        creatorToolAllowlist: ["read"],
+        resolveCreatorToolAuthority,
+      });
+      await tool.execute("mail", { action, id: "mail", toolsAllowMode: "exact", job });
+      const [method, , body] = gateway.mock.calls.at(-1)!;
+      expect(method).toBe(`cron.${action}`);
+      const expected = { enabled: false, payload: { toolsAllow } };
+      expect(body).toMatchObject(action === "add" ? expected : { patch: expected });
+    });
+  },
+);
+
 it("retains management construction before late admission without granting another caller or settled turn", async () => {
   const runId = "late-cli-owner";
   const caller = admittedCaller(runId);

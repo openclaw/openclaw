@@ -492,6 +492,7 @@ export async function startCodexAttemptThread(params: {
                 signal,
                 pluginThreadConfig: createPluginThreadConfig?.({
                   requestTimeoutMs: params.appServer.requestTimeoutMs,
+                  requestedTools: attemptParams.exactToolGrant?.allow ?? attemptParams.toolsAllow,
                   signal,
                   client: activeStartupClient,
                   configCwd: startupExecutionCwd,

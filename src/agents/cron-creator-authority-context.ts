@@ -25,14 +25,15 @@ import { AsyncContext } from "../shared/async-context.js";
 import { requesterCreatorProfileId } from "./requester-origin.js";
 import type {
   CronCreatorToolAuthorityMaterialization,
+  CronCreatorToolRequest,
   CronToolOptions,
 } from "./tools/cron-tool.types.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
 type CronCreatorAuthorityResolver = NonNullable<CronToolOptions["resolveCreatorToolAuthority"]>;
-type CronCreatorAuthorityMaterializer = (options?: {
-  signal?: AbortSignal;
-}) => Promise<CronCreatorToolAuthorityMaterialization>;
+type CronCreatorAuthorityMaterializer = (
+  options?: CronCreatorToolRequest,
+) => Promise<CronCreatorToolAuthorityMaterialization>;
 
 type CronCreatorAuthorityResolverScope = {
   resolve: CronCreatorAuthorityMaterializer;
@@ -370,7 +371,7 @@ export function bindActiveCronCreatorAuthorityResolver(
     const signal = operationSignal
       ? AbortSignal.any([authority.signal, operationSignal])
       : authority.signal;
-    const snapshot = await resolve({ signal });
+    const snapshot = await resolve({ signal, requestedTools: options?.requestedTools });
     authority.signal.throwIfAborted();
     operationSignal?.throwIfAborted();
     if (!authority.active) {

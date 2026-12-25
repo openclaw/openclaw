@@ -125,7 +125,9 @@ type ScheduledCodexAppAuthorityAuth =
   | ScheduledCodexAppConfiguredServerAuth;
 
 type ScheduledCodexAppAuthorityPayload = {
-  version: 1;
+  // v1 stores sparse approval overrides. v2 stores an exhaustive list of reads.
+  // Older runtimes must reject v2 rather than treat omitted tools as defaults.
+  version: 1 | 2;
   auth: ScheduledCodexAppAuthorityAuth;
   apps: Array<{
     id: string;
@@ -181,7 +183,11 @@ function parseScheduledCodexAppAuthority(
       : auth?.kind === undefined && profileId && accountId
         ? { profileId, accountId }
         : undefined;
-  if (payload?.version !== 1 || !parsedAuth || !Array.isArray(payload.apps)) {
+  if (
+    (payload?.version !== 1 && payload?.version !== 2) ||
+    !parsedAuth ||
+    !Array.isArray(payload.apps)
+  ) {
     throw new Error("Stored Codex app authority is invalid; reauthorize this automation.");
   }
   const seen = new Set<string>();
@@ -222,7 +228,21 @@ function parseScheduledCodexAppAuthority(
       app.readOnly === true ? { readOnly: true as const } : {},
     );
   });
-  return { version: 1, auth: parsedAuth, apps };
+  if (
+    payload.version === 2 &&
+    (!apps.length ||
+      apps.some(
+        (app) =>
+          !app.readOnly ||
+          app.allowOpenWorld ||
+          app.allowDestructiveActions ||
+          app.destructiveApprovalMode !== "deny" ||
+          !Object.keys(app.tools).length,
+      ))
+  ) {
+    throw new Error("Stored Codex app authority is invalid; reauthorize this automation.");
+  }
+  return { version: payload.version, auth: parsedAuth, apps };
 }
 
 type CodexScheduledAppPolicyRequest = (
@@ -253,7 +273,68 @@ export async function readCurrentCodexScheduledAppPolicy(params: {
   };
 }
 
+const APP_TOOL_PREFIX = "mcp__codex_apps__";
+
+export function requestedCodexAppTools(names?: readonly string[]): string[] {
+  return names?.filter((name) => name.startsWith(APP_TOOL_PREFIX)) ?? [];
+}
+
+function selectScheduledAppReads(
+  requestedTools: readonly string[] | undefined,
+  context: PluginAppPolicyContext,
+  current: CurrentCodexScheduledAppPolicy,
+): Map<string, Set<string>> | undefined {
+  const requested = new Set(requestedCodexAppTools(requestedTools));
+  if (!requested.size) {
+    return undefined;
+  }
+  const matches = new Map<string, { id: string; name: string }>();
+  for (const [id, tools] of current.toolsByApp) {
+    for (const [name, tool] of tools) {
+      const qualified = name.startsWith(APP_TOOL_PREFIX)
+        ? name
+        : APP_TOOL_PREFIX + name.replaceAll(".", "_");
+      if (!requested.has(qualified)) {
+        continue;
+      }
+      const policy = context.apps[id];
+      if (
+        matches.has(qualified) ||
+        !/^[a-z0-9_]+$/u.test(qualified) ||
+        !Object.hasOwn(context.apps, id) ||
+        !policy ||
+        tool.hiddenFromModel ||
+        (policy.readOnlyTools && policy.readOnlyTools[name]?.enabled !== true) ||
+        !tool.actionName ||
+        !tool.readOnlyHint ||
+        tool.destructiveHint !== false ||
+        tool.openWorldHint !== false ||
+        !readCurrentToolPolicy(current.config, id, name, tool).enabled
+      ) {
+        throw new Error(
+          `Cannot verify ${qualified} as a unique, enabled, read-only Codex app tool with open-world access off.`,
+        );
+      }
+      matches.set(qualified, { id, name });
+    }
+  }
+  const byApp = new Map<string, Set<string>>();
+  for (const qualified of requested) {
+    const match = matches.get(qualified);
+    if (!match) {
+      throw new Error(
+        `Requested Codex app tool ${qualified} is missing from the current thread inventory.`,
+      );
+    }
+    const tools = byApp.get(match.id) ?? new Set<string>();
+    tools.add(match.name);
+    byApp.set(match.id, tools);
+  }
+  return byApp;
+}
+
 export async function captureScheduledCodexAppAuthority(params: {
+  requestedTools?: readonly string[];
   client: Pick<CodexAppServerClient, "request">;
   threadId: string;
   policyContext: PluginAppPolicyContext;
@@ -333,16 +414,27 @@ export async function captureScheduledCodexAppAuthority(params: {
   const callableIds = new Set(
     installed.apps.filter((app) => app.enabled && app.callable).map((app) => app.id),
   );
+  const selected = selectScheduledAppReads(
+    params.requestedTools,
+    params.policyContext,
+    currentPolicy,
+  );
+  if (selected && [...selected.keys()].some((id) => !callableIds.has(id))) {
+    throw new Error(
+      "A selected Codex app is no longer callable. No automation changes were saved.",
+    );
+  }
   const apps: ScheduledCodexAppAuthorityPayload["apps"] = [];
   for (const [id, policy] of Object.entries(params.policyContext.apps)) {
     const runtimeTools = currentPolicy.toolsByApp.get(id);
-    if (!callableIds.has(id) || !runtimeTools) {
+    if (!callableIds.has(id) || !runtimeTools || (selected && !selected.has(id))) {
       continue;
     }
     const destructiveApprovalMode = defaultApprovalMode(policy);
     const ceiling = appApprovalCeiling(destructiveApprovalMode);
-    const toolNames = [...runtimeTools.keys()].toSorted();
+    const toolNames = [...(selected?.get(id) ?? runtimeTools.keys())].toSorted();
     const canOmitDefaults =
+      !selected &&
       destructiveApprovalMode !== "ask" &&
       toolNames.every((name) => normalizeOptionalString(name) === name);
     const tools: [string, CodexAppToolApprovalMode][] = [];
@@ -359,16 +451,19 @@ export async function captureScheduledCodexAppAuthority(params: {
         approvalMode !== ceiling ||
         Object.hasOwn(Object.prototype, toolName)
       ) {
-        tools.push([toolName, approvalMode]);
+        tools.push([
+          toolName,
+          selected ? intersectToolApprovalMode(approvalMode, "auto") : approvalMode,
+        ]);
       }
     }
     apps.push({
       id,
-      allowDestructiveActions: policy.allowDestructiveActions,
-      allowOpenWorld: policy.allowOpenWorld !== false,
-      destructiveApprovalMode,
+      allowDestructiveActions: !selected && policy.allowDestructiveActions,
+      allowOpenWorld: !selected && policy.allowOpenWorld !== false,
+      destructiveApprovalMode: selected ? "deny" : destructiveApprovalMode,
       tools: Object.fromEntries(tools),
-      ...(policy.readOnlyTools !== undefined ? { readOnly: true } : {}),
+      ...(selected || policy.readOnlyTools !== undefined ? { readOnly: true } : {}),
     });
   }
   if (apps.length === 0) {
@@ -379,7 +474,7 @@ export async function captureScheduledCodexAppAuthority(params: {
     runtimeId: "codex",
     namespace: CODEX_SCHEDULED_APP_AUTHORITY_NAMESPACE,
     payload: {
-      version: 1,
+      version: selected ? 2 : 1,
       auth,
       apps: apps.toSorted((left, right) => left.id.localeCompare(right.id)),
     },
@@ -421,6 +516,7 @@ export function intersectCodexPluginThreadConfigWithScheduledAuthority(
     config: {},
     toolsByApp: new Map(),
   },
+  requestedTools?: readonly string[],
 ): CodexPluginThreadConfig {
   const scheduled = parseScheduledCodexAppAuthority(authority);
   if (!scheduled) {
@@ -443,10 +539,21 @@ export function intersectCodexPluginThreadConfigWithScheduledAuthority(
     );
   }
   const capturedById = new Map(scheduled.apps.map((app) => [app.id, app] as const));
+  const selected = selectScheduledAppReads(requestedTools, config.policyContext, currentPolicy);
+  if (scheduled.version === 2 && !selected) {
+    throw new AgentHarnessPreflightError(
+      "The exact tool list for these Codex reads is missing. Reauthorize the automation.",
+    );
+  }
+  if (selected && [...selected.keys()].some((id) => !capturedById.has(id))) {
+    throw new AgentHarnessPreflightError(
+      "A selected Codex app is outside the saved grant. Reauthorize the automation.",
+    );
+  }
   const apps: Record<string, CodexAppPolicyContextEntry> = {};
   for (const [id, current] of Object.entries(config.policyContext.apps)) {
     const captured = capturedById.get(id);
-    if (!captured) {
+    if (!captured || (selected && !selected.has(id))) {
       continue;
     }
     const inventoryApp = captured.readOnly
@@ -471,6 +578,22 @@ export function intersectCodexPluginThreadConfigWithScheduledAuthority(
         captured.destructiveApprovalMode,
       ),
     };
+    const names = selected?.get(id);
+    if (names) {
+      const readable = apps[id].readOnlyTools;
+      if (
+        !captured.readOnly ||
+        !readable ||
+        [...names].some((name) => !Object.hasOwn(captured.tools, name) || !readable[name]?.enabled)
+      ) {
+        throw new AgentHarnessPreflightError(
+          "A selected Codex read is no longer available under the saved grant. Reauthorize the automation.",
+        );
+      }
+      for (const [name, entry] of Object.entries(readable)) {
+        entry.enabled &&= names.has(name);
+      }
+    }
   }
   const pluginAppIds = Object.fromEntries(
     Object.entries(config.policyContext.pluginAppIds)

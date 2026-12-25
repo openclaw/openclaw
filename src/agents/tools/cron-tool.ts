@@ -57,6 +57,7 @@ import {
   assertInheritedCronToolCaptureReady,
   capCronJobToolsAllowOnCreate,
   cronCreateRequiresCreatorAuthority,
+  requestedCronTools,
   resolveCronCreatorExecToolTarget,
 } from "./cron-tool-creator-cap.js";
 import { buildCronToolDescription } from "./cron-tool-description.js";
@@ -457,7 +458,10 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
               });
               const resolvedAuthority =
                 requiresCreatorAuthority && opts?.resolveCreatorToolAuthority
-                  ? await opts.resolveCreatorToolAuthority({ signal: operationSignal })
+                  ? await opts.resolveCreatorToolAuthority({
+                      signal: operationSignal,
+                      requestedTools: requestedCronTools(job),
+                    })
                   : undefined;
               operationSignal?.throwIfAborted();
               const creatorToolAllowlist = resolvedAuthority?.tools ?? opts?.creatorToolAllowlist;

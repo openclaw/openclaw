@@ -181,6 +181,7 @@ export function prepareCodexPluginThreadConfigStartupProvider(prepared: {
     requestTimeoutMs: number;
     signal: AbortSignal;
     client: Pick<CodexAppServerClient, "request">;
+    requestedTools?: readonly string[];
     configCwd?: string;
     appCache?: CodexAppInventoryCache;
     metadataCache?: CodexPluginMetadataCache;
@@ -231,6 +232,7 @@ export function prepareCodexPluginThreadConfigStartupProvider(prepared: {
                       suppressRefresh: true,
                     }).snapshot?.apps,
                   }),
+                  params.requestedTools,
                 )
             : undefined,
           request: (method, requestParams, options) =>

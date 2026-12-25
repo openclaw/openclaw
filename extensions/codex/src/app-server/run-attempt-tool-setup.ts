@@ -57,6 +57,7 @@ import { resolveCodexDynamicToolDirectNames } from "./run-attempt-tools.js";
 import {
   buildScheduledCodexAppServerConnectionIdentity,
   captureScheduledCodexAppAuthority,
+  requestedCodexAppTools,
   resolveScheduledCodexAppCreatorCaptureDecision,
 } from "./scheduled-app-authority.js";
 import { releaseCodexProbeClient } from "./shared-client.js";
@@ -268,11 +269,14 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
     computerContextEpoch,
     ...(canResolveAnyScheduledCreatorAuthority
       ? {
-          resolveCronCreatorToolAuthority: (options?: { signal?: AbortSignal }) => {
+          resolveCronCreatorToolAuthority: (options?: Parameters<CreatorAuthorityResolver>[0]) => {
             if (!resolveCreatorAuthorityImpl) {
               throw new Error("configured MCP authority resolver was invoked before tool setup");
             }
             options?.signal?.throwIfAborted();
+            if (requestedCodexAppTools(options?.requestedTools).length > 0) {
+              return resolveCreatorAuthorityImpl(options);
+            }
             if (creatorAuthorityPromise) {
               return creatorAuthorityPromise;
             }
@@ -685,6 +689,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
                   ...appSource,
                   auth: scheduledCodexAppAuth,
                   signal: options?.signal,
+                  requestedTools: options?.requestedTools,
                 })
               : (() => {
                   throw new Error(
@@ -738,6 +743,9 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
           );
           if (!captureRef.value) {
             throw new Error("cron creator authority snapshot did not produce provenance");
+          }
+          if (runtimeAuthority) {
+            authorityTools.push(...requestedCodexAppTools(options?.requestedTools));
           }
           options?.signal?.throwIfAborted();
           return Object.freeze({

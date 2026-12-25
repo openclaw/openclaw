@@ -236,6 +236,16 @@ function classifyExplicitToolsAllow(
     : "finite";
 }
 
+export function requestedCronTools(value: unknown): string[] | undefined {
+  const payload = isRecord(value) && isRecord(value.payload) ? value.payload : undefined;
+  const names = payload?.toolsAllow;
+  return classifyExplicitToolsAllow(payload) === "finite" &&
+    Array.isArray(names) &&
+    names.every((name) => typeof name === "string" && !name.includes("*"))
+    ? normalizeToolList(names)
+    : undefined;
+}
+
 function explicitFiniteToolsNeedResolution(
   payload: Record<string, unknown> | undefined,
   creatorToolAllowlist: readonly CronCreatorToolAllowlistEntry[] | undefined,

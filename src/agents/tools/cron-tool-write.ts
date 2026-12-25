@@ -36,11 +36,13 @@ import {
   INCOMPLETE_CRON_CREATOR_AUTHORITY_MESSAGE,
   isCronCreatorToolCaptureComplete,
   planCronJobUpdatePatch,
+  requestedCronTools,
   resolveCronCreatorExecToolTarget,
 } from "./cron-tool-creator-cap.js";
 import type {
   CronCreatorToolAllowlistEntry,
   CronCreatorToolAuthoritySnapshot,
+  CronCreatorToolRequest,
   CronToolOptions,
   CronToolsAllowCaptureRef,
   GatewayToolCaller,
@@ -384,6 +386,7 @@ async function prepareCronJobUpdateForGateway(
     }
     resolvedAuthority = await params.resolveCreatorToolAuthority({
       signal: params.operationSignal,
+      requestedTools: requestedCronTools(params.patch),
     });
     params.operationSignal?.throwIfAborted();
     finalPlan = planCronJobUpdatePatch({
@@ -425,9 +428,7 @@ export async function updateCronJobFromAgentTool(params: {
   assertCommandEdit?: (patch: Record<string, unknown>) => void;
   creatorToolAllowlist: readonly CronCreatorToolAllowlistEntry[] | undefined;
   creatorToolAllowlistCaptureRef?: CronToolsAllowCaptureRef;
-  resolveCreatorToolAuthority?: (options?: {
-    signal?: AbortSignal;
-  }) => Promise<CronCreatorToolAuthoritySnapshot>;
+  resolveCreatorToolAuthority?: CronToolOptions["resolveCreatorToolAuthority"];
   withCreatorAuthorityProvenance?: <T>(
     authority: CronCreatorToolAuthoritySnapshot,
     run: () => Promise<T>,
@@ -443,7 +444,7 @@ export async function updateCronJobFromAgentTool(params: {
   const callerIncludedPayloadPatch = isRecord(params.patch.payload);
   let creatorAuthorityPromise: Promise<CronCreatorToolAuthoritySnapshot> | undefined;
   const resolveCreatorToolAuthority = params.resolveCreatorToolAuthority
-    ? (options?: { signal?: AbortSignal }) =>
+    ? (options?: CronCreatorToolRequest) =>
         (creatorAuthorityPromise ??= params.resolveCreatorToolAuthority!(options))
     : undefined;
   for (let attempt = 0; attempt < 2; attempt += 1) {

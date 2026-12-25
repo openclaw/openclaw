@@ -135,18 +135,18 @@ disable a plugin.
 
 ## Scheduled automations
 
-When an authenticated owner creates an automation from a Codex turn, the job
-records the app IDs and approval limits that were available. Scheduled runs use
-the narrower of those limits and your current policy. They never gain new apps or
-broader limits.
+Automations created in an authenticated Codex owner turn record app IDs and
+approval limits. Runs use the narrower of those limits and current policy.
+Creating a job on the Automations page alone doesn't capture Codex app access.
 
 - **Unattended calls:** an action must be allowed without a prompt both when the
   job was created and when it runs. An action that needs approval is declined.
 - **Access loss:** a changed account or runtime, revoked app, narrower policy, or
   unavailable inventory stops app actions and reports how to restore access.
-- **`toolsAllow`:** a finite list must match the creator's available tools. If an
-  app tool name cannot be carried, the create or edit is rejected and names the
-  entry. Remove the entry only if the job works without that tool.
+- **`toolsAllow`:** a finite list must match the creator's available tools.
+  Use exact `mcp__codex_apps__…` names for read-only app tools. Only the selected
+  reads are saved. Ambiguous, unavailable, destructive or open-world app tools
+  prevent saving. Don't remove a required tool to retry.
 - **Edits:** to change a job's app limit, the original owner replaces `toolsAllow`
   from a new authenticated turn with the same session and account. If that fails,
   recreate the automation. If a manager replaces another owner's tool list, the
