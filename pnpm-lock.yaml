@@ -1766,8 +1766,8 @@ importers:
         specifier: 0.6.6
         version: 0.6.6(supports-color@10.2.2)
       '@matrix-org/matrix-sdk-crypto-wasm':
-        specifier: 18.9.2
-        version: 18.9.2
+        specifier: 19.3.1
+        version: 19.3.1
       '@openclaw/fs-safe':
         specifier: 0.29.1
         version: 0.29.1
@@ -4929,6 +4929,10 @@ packages:
 
   '@matrix-org/matrix-sdk-crypto-wasm@18.9.2':
     resolution: {integrity: sha512-GHeuSeb5Fj6Wg2+NE/WoLJJs9U3nOzttO+2sj7lOaS5gNBpGIksc48N/Q/kK/Z+Lxh7YMhopB7M8b6HyASXnGQ==}
+    engines: {node: '>= 18'}
+
+  '@matrix-org/matrix-sdk-crypto-wasm@19.3.1':
+    resolution: {integrity: sha512-642AbUqe8QNccsorXyrylCKIRKQaN70KTEO8Gtgs787Y4ESu40bYNwld6JwTy/yHXEO/b1ErFbziz7naoJ5d3g==}
     engines: {node: '>= 18'}
 
   '@mdx-js/mdx@3.1.1':
@@ -13014,6 +13018,8 @@ snapshots:
       - supports-color
 
   '@matrix-org/matrix-sdk-crypto-wasm@18.9.2': {}
+
+  '@matrix-org/matrix-sdk-crypto-wasm@19.3.1': {}
 
   '@mdx-js/mdx@3.1.1(supports-color@10.2.2)':
     dependencies:
