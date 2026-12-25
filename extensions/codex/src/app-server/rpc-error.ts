@@ -58,6 +58,28 @@ export function isCodexThreadReadMissingError(error: unknown, threadId: string):
   );
 }
 
+export function isCodexThreadMissingError(error: unknown, threadId: string): boolean {
+  return (
+    isCodexThreadReadMissingError(error, threadId) ||
+    (error instanceof CodexAppServerRpcError &&
+      error.method === "thread/resume" &&
+      error.code === -32_600 &&
+      (error.message === `no rollout found for thread id ${threadId}` ||
+        (error.message.startsWith("failed to resolve rollout path `") &&
+          error.message.endsWith(`-${threadId}.jsonl\`: file does not exist`))))
+  );
+}
+
+export function isCodexThreadArchivedError(error: unknown, threadId: string): boolean {
+  return (
+    error instanceof CodexAppServerRpcError &&
+    error.method === "thread/resume" &&
+    error.code === -32_600 &&
+    error.message ===
+      `session ${threadId} is archived. Run \`codex unarchive ${threadId}\` to unarchive it first.`
+  );
+}
+
 export function isCodexThreadClosingError(
   error: unknown,
   threadId: string,
