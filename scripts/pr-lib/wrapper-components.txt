@@ -2991,6 +2991,7 @@ src/config/sessions/permission-selection.ts
 src/config/sessions/provider-review-store.ts
 src/config/sessions/session-accessor.sqlite-normalize.ts
 src/config/sessions/session-accessor.sqlite-parent-fork.ts
+src/config/sessions/session-parent-fork-completion.ts
 src/config/sessions/session-accessor.sqlite-replacement-worker.ts
 src/config/sessions/session-accessor.sqlite-visible-cursor.ts
 src/config/sessions/session-actor-memory-closed-turn.ts

@@ -545,6 +545,7 @@ export async function runDashscopeVideoGenerationTask(params: {
   if (!taskId) {
     throw new Error(`${params.providerLabel} video generation response missing task_id`);
   }
+  deadline.label = `${params.providerLabel} video generation task ${taskId}`;
   const completed = await pollDashscopeVideoTaskUntilComplete({
     providerLabel: params.providerLabel,
     taskId,

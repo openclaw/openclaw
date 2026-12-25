@@ -12,6 +12,8 @@ import {
 import {
   formatRunFailurePresentationText,
   HARNESS_UPDATE_REQUIRED_CODE,
+  HISTORY_SUMMARY_FAILED_MESSAGE,
+  HISTORY_SUMMARY_FAILED_PRESENTATION,
   readRunFailureCause,
   requestedFailureRecoveries,
   RUNNER_OFFLINE_PRESENTATION,
@@ -136,6 +138,9 @@ export function projectSessionRunFailurePresentation(params: {
     (observation?.providerErrorCode ?? observation?.code) === HARNESS_UPDATE_REQUIRED_CODE;
   if (harnessUpdate) {
     return HARNESS_UPDATE_PRESENTATION;
+  }
+  if (params.summary?.replace(/^⚠️ /u, "") === HISTORY_SUMMARY_FAILED_MESSAGE) {
+    return HISTORY_SUMMARY_FAILED_PRESENTATION;
   }
   if (
     params.summary &&
