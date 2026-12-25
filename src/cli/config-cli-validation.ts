@@ -47,6 +47,14 @@ import type { ConfigSetDryRunError, ConfigSetDryRunResult } from "./config-set-d
 import { writeInvalidConfigCliJson } from "./config-validation-output.js";
 import { exitCliAfterOutput } from "./one-shot-exit.js";
 
+function configFailureLines(snapshot: ConfigFileSnapshot) {
+  return [
+    `${configFailureHeading(snapshot)}: ${formatConfigFilePath(snapshot.path)}`,
+    ...renderConfigValidationIssueLines(snapshot),
+    formatInvalidConfigRepairHint(snapshot, "to repair, then retry."),
+  ];
+}
+
 export function ensureValidConfigSnapshotForCli(
   snapshot: ConfigFileSnapshot,
   runtime: RuntimeEnv,
@@ -59,22 +67,23 @@ export function ensureValidConfigSnapshotForCli(
     writeInvalidConfigCliJson(runtime, snapshot);
     exitCliAfterOutput(runtime, 1);
   }
-  runtime.error(`${configFailureHeading(snapshot)}: ${formatConfigFilePath(snapshot.path)}`);
-  for (const line of renderConfigValidationIssueLines(snapshot)) {
+  for (const line of configFailureLines(snapshot)) {
     runtime.error(line);
   }
-  runtime.error(formatInvalidConfigRepairHint(snapshot, "to repair, then retry."));
   exitCliAfterOutput(runtime, 1);
 }
 
 export async function loadValidConfigForWrite(
   runtime: RuntimeEnv = defaultRuntime,
-  options?: { databaseOnly?: true },
+  options?: { databaseOnly?: true; dryRunJson?: true },
 ) {
   const prepared = await readConfigFileSnapshotForWrite({
     observe: false,
     ...(options?.databaseOnly ? { pluginValidation: "core-only" } : {}),
   });
+  if (!prepared.snapshot.valid && options?.dryRunJson) {
+    throw new Error(configFailureLines(prepared.snapshot).join(" "));
+  }
   ensureValidConfigSnapshotForCli(prepared.snapshot, runtime);
   return {
     ...prepared,

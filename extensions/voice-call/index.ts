@@ -447,6 +447,7 @@ export default definePluginEntry({
               agentId,
               requesterSessionKey,
               placingCallId,
+              senderIsOwner: toolContext.senderIsOwner,
               brief: rawParams.brief,
             };
             const placeCall = async () => ({
