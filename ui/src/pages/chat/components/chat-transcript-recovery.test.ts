@@ -425,6 +425,64 @@ describe("chat transcript full-message recovery", () => {
     expect(load).toHaveBeenCalledTimes(2);
   });
 
+  it("recovers a saved long user message for display, copy and reload", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } } as unknown as Navigator);
+    const prompt = `${"Long pasted log line.\n".repeat(500)}USER_PROMPT_END`;
+    const source = {
+      role: "user",
+      content: `${prompt.slice(0, 8000)}\n...(truncated)...`,
+      __openclaw: { id: "user-full-1", truncated: true },
+      timestamp: 1_000,
+    };
+    const cache: ChatMessageCache = new Map();
+    const host = {
+      assistantAgentId: "work",
+      settings: { gatewayUrl: "wss://cache.example" },
+      client: { recoveryScope: "operator-a", recoveryScopeReady: true },
+    };
+    const target = { sessionKey: "agent:work:main", agentId: "work" };
+    cacheChatSessionSnapshot(cache, host, target, {
+      messages: [source],
+      pagination: { hasMore: false },
+      sessionId: "physical-session",
+    });
+    const load = vi
+      .fn<SidebarFullMessageLoader>()
+      .mockResolvedValue({ ok: true, message: { role: "user", content: prompt } });
+    const pane = document.createElement("test-recovery-transcript") as RecoveryTranscriptElement;
+    pane.props = threadProps("recovery-user", target.sessionKey, [source], {
+      fullMessageAgentId: target.agentId,
+      displayFacts: createChatDisplayFacts(cache, host, target),
+      loadFullAssistantMessage: load,
+    });
+    document.body.append(pane);
+    await shows(pane, "USER_PROMPT_END");
+    expect(load).toHaveBeenCalledExactlyOnceWith({
+      sessionKey: target.sessionKey,
+      agentId: target.agentId,
+      messageId: "user-full-1",
+    });
+    expect(pane.textContent).not.toContain("...(truncated)...");
+    expectDefined(
+      pane.querySelector<HTMLButtonElement>(".chat-group.user .chat-copy-btn"),
+      "user copy button",
+    ).click();
+    await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith(prompt));
+    pane.remove();
+
+    const reloaded = document.createElement(
+      "test-recovery-transcript",
+    ) as RecoveryTranscriptElement;
+    reloaded.props = threadProps("recovery-user-reload", target.sessionKey, [source], {
+      fullMessageAgentId: target.agentId,
+      displayFacts: createChatDisplayFacts(cache, host, target),
+    });
+    document.body.append(reloaded);
+    await shows(reloaded, "USER_PROMPT_END");
+    expect(load).toHaveBeenCalledOnce();
+  });
+
   it("stops searching recovered text when the source is no longer capped", async () => {
     const load = resolvedLoader("Recovered body.");
     const pane = mountTranscript("recovery-replaced-source", load);
