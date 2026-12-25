@@ -124,7 +124,7 @@ export function resolveMaxRetries(entry: QueuedDelivery): number {
 export function resolveRecoveryMaxRetries(entry: QueuedDelivery, now: number): number {
   const maxRetries = resolveMaxRetries(entry);
   return entry.maxRetries === undefined &&
-    entry.lastFailureProvenUnsent === true &&
+    entry.onlyUnsentFailures === true &&
     (entry.recoveryState === undefined || entry.recoveryState === "producer_claimed") &&
     now - entry.enqueuedAt < PROVEN_UNSENT_MAX_AGE_MS
     ? Math.max(maxRetries, resolveDeliveryQueueAttemptCount(entry) + 1)
@@ -133,7 +133,7 @@ export function resolveRecoveryMaxRetries(entry: QueuedDelivery, now: number): n
 
 export function describeRetryExhaustion(entry: QueuedDelivery, now: number): string {
   const attempts = `${resolveDeliveryQueueAttemptCount(entry)}/${resolveMaxRetries(entry)}`;
-  return entry.lastFailureProvenUnsent === true && entry.maxRetries === undefined
+  return entry.onlyUnsentFailures === true && entry.maxRetries === undefined
     ? `expired unsent after ${Math.floor((now - entry.enqueuedAt) / 60_000)}m (${attempts} attempts)`
     : `exceeded max retries (${attempts})`;
 }

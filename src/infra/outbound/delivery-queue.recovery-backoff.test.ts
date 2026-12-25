@@ -256,6 +256,22 @@ describe("outbound delivery recovery retry backoff", () => {
     expect(readQueueStatus(stateDir, id)).toBe("failed");
   });
 
+  it("keeps the normal attempts when only the first attempt reached the person", async () => {
+    const { id, stateDir, deliver, recoverAtAge } = await queueDelivery();
+    deliver
+      .mockRejectedValueOnce(
+        createChannelPartialDeliveryError(connectionRefused(), { visibleReplySent: true }),
+      )
+      .mockImplementation(async () => {
+        throw connectionRefused();
+      });
+    for (let minutes = 10; minutes <= 80; minutes += 10) {
+      await recoverAtAge(minutes * MINUTE_MS);
+    }
+    expect(deliver).toHaveBeenCalledTimes(5);
+    expect(readQueueStatus(stateDir, id)).toBe("failed");
+  });
+
   it("lets a later text pass an image on its extra attempts", async () => {
     const { stateDir, deliver, recoverAtAge } = await queueDelivery("demo-channel-a", {
       payloads: [{ text: "image" }],
