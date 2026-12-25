@@ -137,11 +137,15 @@ export function createManagedMediaSourceLoader(params: {
     const ingestSource = localMediaPath ?? source;
     if (hasHttpUrlPrefix(ingestSource)) {
       const { saveRemoteMediaForStore } = await import("../media/store.remote.runtime.js");
+      const blockedHostnames = params.mediaAccess?.blockedHostnames;
       return await saveRemoteMediaForStore({
         source: ingestSource,
         subdir: "outgoing/originals",
         maxBytes,
         abortSignal: params.abortSignal,
+        ...(blockedHostnames?.length
+          ? { ssrfPolicy: { blockedHostnames: [...blockedHostnames] } }
+          : {}),
         createTooLargeError: (responseContentType) => {
           const mimeType = normalizeMimeType(responseContentType);
           return new ManagedMediaTooLargeError(
