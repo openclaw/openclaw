@@ -287,6 +287,7 @@ export type ChatItem =
       showTimestamp?: true;
       handoffBoundary?: true;
       activityBoundary?: true;
+      captionBoundary?: true;
       skillChanges?: SkillWorkshopChangeNotice;
       pluginNotice?: {
         pluginId: string;

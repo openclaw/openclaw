@@ -7,13 +7,12 @@ import {
 import { createParkedProjection } from "../../../lib/reactive/parked-projection.ts";
 import { projectPresentation } from "../../../lib/reactive/presentation.ts";
 import type { ChatAvatarProps } from "../chat-avatar-view.tsx";
-import { isChatHistoryEntryVisible } from "../chat-thread-facts.ts";
+import { resolveTalkRowAnchor, savedMessageAnchors } from "../chat-talk-anchors.ts";
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
 import type { ChatThreadProps, ChatThreadState } from "./chat-thread-interactions.ts";
 import type { TranscriptRow } from "./chat-transcript-layout.ts";
 import { createTranscriptMemo, transcriptArraysEqual } from "./chat-transcript-memo.ts";
 
-const historyAnchors = createTranscriptMemo<Map<string, string | null>>();
 const visibleSuccessors = createTranscriptMemo<Map<string | null, string>>();
 
 const orderedTalkHistory = createTranscriptMemo<{
@@ -51,46 +50,6 @@ function beforeTypedFollowUp(
   // The typed prompt may itself be the anchor. Its reply can finish while
   // the new caption is already on screen.
   return to > 0 || anchor === null ? to : from;
-}
-
-function savedMessageAnchors(messages: readonly unknown[]) {
-  return historyAnchors(messages, [], () => {
-    // Keep the saved ID for reconciliation, but place live speech at the
-    // preceding visible entry when Chat filters that ID out of history.
-    const anchors = new Map<string, string | null>();
-    let previous: string | null = null;
-    for (const [index, id] of messages.map(persistedMessageEntryId).entries()) {
-      if (id) {
-        if (isChatHistoryEntryVisible(messages[index])) {
-          previous = id;
-        }
-        anchors.set(id, previous);
-      }
-    }
-    return anchors;
-  });
-}
-
-// A repeated fallback or late handoff reason has no row of its own. Resolve
-// it the same way before grouping system events and when placing a caption.
-export function resolveTalkRowAnchor(
-  messages: readonly unknown[],
-  anchor: string,
-  rows: Pick<ReadonlySet<string>, "has">,
-): string | null {
-  if (rows.has(anchor)) {
-    return anchor;
-  }
-  let previous: string | null = null;
-  for (const id of savedMessageAnchors(messages).keys()) {
-    if (id === anchor) {
-      return previous;
-    }
-    if (rows.has(id)) {
-      previous = id;
-    }
-  }
-  return anchor;
 }
 
 function visibleTalkAnchor(

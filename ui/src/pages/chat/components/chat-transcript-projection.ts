@@ -232,7 +232,6 @@ export function projectChatTranscript(
     ? !state.talkStatusPlacement.attachedTo
     : firstConsultStatus && realtimeConversation.hasEntries();
   const transcriptChainOptions = {
-    breakAfterMessageIds: chatItemsInput.breakAfterMessageIds,
     sessionKey: props.sessionKey,
     messages: props.messages,
     activeRunId: props.runActive || props.runWorking ? props.runId : null,

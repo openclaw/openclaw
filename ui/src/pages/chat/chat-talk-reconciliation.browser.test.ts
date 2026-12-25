@@ -638,6 +638,17 @@ it.each([
   },
   { kind: "compaction" },
   { kind: "compaction", idle: true },
+  {
+    kind: "same-run",
+    runId: "run-1",
+    history: [
+      {
+        role: "assistant",
+        content: "Earlier update.",
+        __openclaw: { id: "boundary", runId: "run-1" },
+      },
+    ],
+  },
   { kind: "compaction", runId: "run-1", itemId: "compact-1" },
 ])(
   "keeps a question after a saved boundary and before the next message through save ($kind)",
@@ -681,7 +692,11 @@ it.each([
           : el.textContent?.trim(),
       );
     const initial =
-      operation.kind === "late" ? ["Boundary", "News?", "News summary."] : ["Boundary"];
+      operation.kind === "late"
+        ? ["Boundary", "News?", "News summary."]
+        : operation.kind === "same-run"
+          ? ["Earlier update."]
+          : ["Boundary"];
     renderChatPropsInto(fixture, props);
     await expect.poll(order).toEqual([...initial, "Which story?"]);
     const nextEvent = operation.kind === "next-event" || operation.kind === "repeated-next";
