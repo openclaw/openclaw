@@ -1,6 +1,7 @@
 /* @vitest-environment node */
 import { IDBFactory, IDBObjectStore } from "fake-indexeddb";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { ensureOwnerDeviceSigner, loadOwnerDeviceSigner } from "./device-key.ts";
 
 describe("owner device key storage", () => {
@@ -8,10 +9,7 @@ describe("owner device key storage", () => {
     vi.stubGlobal("indexedDB", new IDBFactory());
   });
 
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.unstubAllGlobals();
-  });
+  useMockCleanup({ unstubGlobals: true });
 
   it("stores the owner key before it is used, and reuses it afterwards", async () => {
     const first = await ensureOwnerDeviceSigner("synthetic-claw");

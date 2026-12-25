@@ -7,9 +7,9 @@ import {
   type BrowserRelayProofFields,
 } from "./auth-v2-crypto.js";
 import {
-  BrowserRelayAuthV2Authority,
-  getBrowserRelayAuthV2Authority,
-  invalidateBrowserRelayAuthV2Authority,
+  BrowserRelayAuthAuthority,
+  getBrowserRelayAuthAuthority,
+  invalidateBrowserRelayAuthAuthority,
   parseExtensionRelayResource,
   parseRelayAuthHello,
   parseRelayAuthResponse,
@@ -33,6 +33,7 @@ const VECTOR_FIELDS: BrowserRelayProofFields = {
 };
 
 const BINDING = {
+  audience: "relay:18797",
   role: "extension",
   transport: "websocket",
   method: "GET",
@@ -57,7 +58,7 @@ function proofResponse(
 }
 
 function issue(
-  authority: BrowserRelayAuthV2Authority,
+  authority: BrowserRelayAuthAuthority,
   connection: object,
   nonce = hello().clientNonce,
   now = 1_000,
@@ -66,7 +67,7 @@ function issue(
 }
 
 function fillReplay(
-  authority: BrowserRelayAuthV2Authority,
+  authority: BrowserRelayAuthAuthority,
   count: number,
   source: (index: number) => string,
   assertAdmission = false,
@@ -123,9 +124,9 @@ describe("browser relay auth v2 proofs", () => {
   });
 });
 
-describe("BrowserRelayAuthV2Authority", () => {
+describe("BrowserRelayAuthAuthority", () => {
   it("binds completion to the exact connection and consumes it atomically", () => {
-    const authority = new BrowserRelayAuthV2Authority(KEY);
+    const authority = new BrowserRelayAuthAuthority(KEY);
     const socket = {};
     const otherSocket = {};
     expect(authority.registerPendingConnection(socket, vi.fn(), SOURCE)).toBe(true);
@@ -141,7 +142,7 @@ describe("BrowserRelayAuthV2Authority", () => {
   });
 
   it("rejects replayed hello across the same or another socket until expiry", () => {
-    const authority = new BrowserRelayAuthV2Authority(KEY);
+    const authority = new BrowserRelayAuthAuthority(KEY);
     const first = {};
     const second = {};
     authority.registerPendingConnection(first, vi.fn(), SOURCE);
@@ -153,16 +154,16 @@ describe("BrowserRelayAuthV2Authority", () => {
   });
 
   it("invalidates pending and authenticated connections exactly once on rotation", () => {
-    invalidateBrowserRelayAuthV2Authority();
+    invalidateBrowserRelayAuthAuthority();
     const pendingInvalidated = vi.fn();
     const authenticatedInvalidated = vi.fn();
     const pending = {};
     const authenticated = {};
-    const first = getBrowserRelayAuthV2Authority(KEY);
+    const first = getBrowserRelayAuthAuthority(KEY);
     first.registerPendingConnection(pending, pendingInvalidated, SOURCE);
     first.registerAuthenticatedConnection(authenticated, authenticatedInvalidated);
     expect(first.issueChallenge(pending, hello(), BINDING, 1_000)).not.toBeNull();
-    const rotated = getBrowserRelayAuthV2Authority("f".repeat(64));
+    const rotated = getBrowserRelayAuthAuthority("f".repeat(64));
     expect(rotated).not.toBe(first);
     expect(pendingInvalidated).toHaveBeenCalledOnce();
     expect(authenticatedInvalidated).toHaveBeenCalledOnce();
@@ -170,11 +171,11 @@ describe("BrowserRelayAuthV2Authority", () => {
     first.dispose();
     expect(pendingInvalidated).toHaveBeenCalledOnce();
     expect(authenticatedInvalidated).toHaveBeenCalledOnce();
-    invalidateBrowserRelayAuthV2Authority();
+    invalidateBrowserRelayAuthAuthority();
   });
 
   it("reserves pending admission for independent sources within the global bound", () => {
-    const authority = new BrowserRelayAuthV2Authority(KEY);
+    const authority = new BrowserRelayAuthAuthority(KEY);
     const attackerInvalidators = Array.from({ length: 128 }, () => vi.fn());
     const attackerBindings = attackerInvalidators.map(() => ({}));
     const attackerAdmissions = attackerBindings.map((binding, index) =>
@@ -205,7 +206,7 @@ describe("BrowserRelayAuthV2Authority", () => {
   });
 
   it("counts loopback aliases as one pending source", () => {
-    const authority = new BrowserRelayAuthV2Authority(KEY);
+    const authority = new BrowserRelayAuthAuthority(KEY);
     for (let index = 0; index < 32; index += 1) {
       expect(authority.registerPendingConnection({}, vi.fn(), "127.0.0.2")).toBe(true);
     }
@@ -215,7 +216,7 @@ describe("BrowserRelayAuthV2Authority", () => {
   });
 
   it("counts loopback aliases as one replay source", () => {
-    const authority = new BrowserRelayAuthV2Authority(KEY);
+    const authority = new BrowserRelayAuthAuthority(KEY);
     fillReplay(authority, 256, (index) => `127.0.0.${2 + (index % 2)}`, true);
     const overflow = {};
     expect(authority.registerPendingConnection(overflow, vi.fn(), "::1")).toBe(true);
@@ -223,7 +224,7 @@ describe("BrowserRelayAuthV2Authority", () => {
   });
 
   it("rejects promotion at active capacity without disturbing active connections", () => {
-    const authority = new BrowserRelayAuthV2Authority(KEY);
+    const authority = new BrowserRelayAuthAuthority(KEY);
     const pending = {};
     const pendingInvalidated = vi.fn();
     expect(authority.registerPendingConnection(pending, pendingInvalidated, SOURCE)).toBe(true);
@@ -248,7 +249,7 @@ describe("BrowserRelayAuthV2Authority", () => {
   });
 
   it("cleans failed and expired pending proofs without affecting active connections", () => {
-    const authority = new BrowserRelayAuthV2Authority(KEY);
+    const authority = new BrowserRelayAuthAuthority(KEY);
     const active = {};
     const activeInvalidated = vi.fn();
     authority.registerAuthenticatedConnection(active, activeInvalidated);
@@ -278,7 +279,7 @@ describe("BrowserRelayAuthV2Authority", () => {
   });
 
   it("fails closed at the bounded replay-cache limit", () => {
-    const authority = new BrowserRelayAuthV2Authority(KEY);
+    const authority = new BrowserRelayAuthAuthority(KEY);
     fillReplay(authority, 1_024, (index) => `192.0.2.${index}`);
     const overflow = {};
     authority.registerPendingConnection(overflow, vi.fn(), SOURCE);
@@ -286,7 +287,7 @@ describe("BrowserRelayAuthV2Authority", () => {
   });
 
   it("reserves replay capacity for independent sources during reconnect churn", () => {
-    const authority = new BrowserRelayAuthV2Authority(KEY);
+    const authority = new BrowserRelayAuthAuthority(KEY);
     fillReplay(authority, 256, () => "198.51.100.10");
 
     const sameSource = {};

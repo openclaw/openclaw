@@ -432,3 +432,56 @@ if (${JSON.stringify(malformed)} && request.op === "snapshot" && !request.profil
     expect(recorded.filter((request) => request.op === "read")).toHaveLength(0);
   },
 );
+
+it.runIf(process.platform !== "win32")(
+  "restarts a partial snapshot once when a backup rotates",
+  async () => {
+    const root = await directory();
+    const tempRoot = path.join(root, "runtime");
+    await fs.mkdir(tempRoot);
+    const binary = path.join(root, "candidate-node");
+    await fs.writeFile(binary, `#!/bin/sh\nexec "${nodeExecPath}" --require ./rotate.cjs "$@"\n`, {
+      mode: 0o700,
+    });
+    await fs.writeFile(
+      path.join(root, "rotate.cjs"),
+      `
+const fs = require('node:fs');
+const list = fs.readdirSync;
+fs.readdirSync = (dir, ...args) => {
+  if (dir.endsWith('/runtime')) {
+    fs.appendFileSync('attempts', 'x');
+    if (fs.existsSync('repeat')) fs.writeFileSync(dir + '/z.bak', 'rotated');
+    const listing = list(dir, ...args);
+    if (fs.existsSync(dir + '/z.bak')) fs.unlinkSync(dir + '/z.bak');
+    return listing;
+  }
+  return list(dir, ...args);
+};`,
+    );
+    const transport = await createQaPerformanceTransport({
+      outputDir: path.join(root, "output"),
+      imports: [],
+      onProcessSpawn: () => {},
+      transport: {
+        prefix: ["/usr/bin/env"],
+        binary,
+        cwd: root,
+        env: { HOME: root, PATH: "/usr/bin:/bin" },
+        gatewayProxy: ["unused"],
+        cleanupProxy: ["unused"],
+      },
+    });
+    cleanups.push(() => transport!.stop());
+    transport!.stage(tempRoot);
+    const remote = transport!.project(tempRoot);
+    await fs.writeFile(path.join(remote, "a.txt"), "kept");
+    await fs.writeFile(path.join(remote, "z.bak"), "rotated");
+    transport!.sync();
+    expect(await fs.readFile(path.join(root, "attempts"), "utf8")).toBe("xx");
+    expect(await fs.readFile(path.join(tempRoot, "a.txt"), "utf8")).toBe("kept");
+    await fs.writeFile(path.join(root, "repeat"), "");
+    expect(() => transport!.sync()).toThrow(/ENOENT/);
+    expect(await fs.readFile(path.join(root, "attempts"), "utf8")).toBe("xxxx");
+  },
+);

@@ -53,12 +53,25 @@ export type SessionTranscriptModelContext = {
   forkFacts?: SessionModelContextForkFacts;
 };
 
-export type SessionModelContextForkRead = "latest-message" | "turn" | "token-pressure";
+export type SessionForkHistoryBudget = {
+  contextWindowTokens: number;
+  maxTokens: number;
+  maxEvents: number;
+  recentHistory?: true;
+};
+
+export type SessionModelContextForkRead =
+  | "latest-message"
+  | "turn"
+  | "token-pressure"
+  | "history"
+  | SessionForkHistoryBudget;
 
 export type SessionModelContextForkFacts = {
   latestMessageId?: string;
   turn?: SessionForkTurn;
   tokenPressure?: SessionModelContextTokenPressure;
+  historyFits?: boolean;
 };
 
 export type SessionModelContextTokenPressure = {
@@ -121,6 +134,8 @@ export type SessionTranscriptEventMatch =
   | { kind: "latest" }
   | { kind: "custom-entry"; customType: string }
   | { kind: "canvas-widget"; docId: string }
+  | { kind: "acp-request"; requestId?: string }
+  | { kind: "memory-import" }
   | { kind: "visible-final"; runId: string }
   | {
       kind: "idempotency";

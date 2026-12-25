@@ -36,6 +36,7 @@ public final class OpenClawQuestionCardModel: Identifiable {
         didSet { self.discardTerminalDrafts() }
     }
 
+    var awaitsDesktopConfirmation = false
     private var allowedHostsDraft: String?
 
     public init(record: QuestionRecord) {
@@ -53,9 +54,10 @@ public final class OpenClawQuestionCardModel: Identifiable {
 
     @discardableResult
     public func apply(record: QuestionRecord) -> Bool {
+        guard record.id == self.id else { return false }
+        self.awaitsDesktopConfirmation = false
         let nextRecord = self.preservingKnownAnswers(in: record)
-        guard record.id == self.id,
-              !((self.record.status != .pending || self.isRecoveryUnavailable) && record.status == .pending),
+        guard !((self.record.status != .pending || self.isRecoveryUnavailable) && record.status == .pending),
               !Self.recordsMatch(self.record, nextRecord)
         else { return false }
         self.record = nextRecord
@@ -367,6 +369,7 @@ public final class OpenClawQuestionCardModel: Identifiable {
 }
 
 struct OpenClawQuestionCard: View {
+    @Environment(\.openClawOpenQuestionDesktop) private var openDesktop
     @Bindable private var model: OpenClawQuestionCardModel
     private let onSubmit: @MainActor @Sendable (OpenClawQuestionCardModel) async -> Void
     private let onSkip: @MainActor @Sendable (OpenClawQuestionCardModel) async -> Void
@@ -401,6 +404,30 @@ struct OpenClawQuestionCard: View {
               !description.isEmpty
         else { return option.label }
         return "\(option.label), \(description)"
+    }
+
+    @ViewBuilder
+    private func desktopAction(_ question: Question) -> some View {
+        if let openDesktop,
+           let handoff = self.model.desktopHandoffs.first(where: { $0.questionID == question.questionid })
+        {
+            Button {
+                openDesktop(handoff)
+            } label: {
+                Label {
+                    Text("Open Desktop")
+                        .font(OpenClawChatTypography.body)
+                } icon: {
+                    Image(systemName: "display")
+                }
+            }
+            .buttonStyle(.bordered)
+            .disabled(self.model.status() != .pending)
+            .accessibilityIdentifier("chat-question-open-desktop")
+            Text("Take control in Desktop, then return here to choose Ready to recheck or Stop.")
+                .font(OpenClawChatTypography.caption)
+                .foregroundStyle(.secondary)
+        }
     }
 
     #if os(iOS)
@@ -490,6 +517,7 @@ struct OpenClawQuestionCard: View {
                     .foregroundStyle(Color(uiColor: OpenClawIOSBrand.strongText))
                     .padding(.horizontal, 2)
             }
+            self.desktopAction(question)
             if let store = question.secretstore {
                 self.secretStoreConsent(question: question, store: store)
             }
@@ -617,6 +645,7 @@ struct OpenClawQuestionCard: View {
                 Text(question.question)
                     .font(OpenClawChatTypography.body)
             }
+            self.desktopAction(question)
             if let store = question.secretstore {
                 self.secretStoreConsent(question: question, store: store)
             }

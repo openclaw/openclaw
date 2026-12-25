@@ -3,6 +3,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import { readAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import * as execNotify from "../agents/bash-tools.exec-notify.js";
+import {
+  createCatalogCodeModeHarness,
+  resetCodeModeTestState,
+} from "../agents/code-mode.test-support.js";
 import { acceptCompactionSuccessor } from "../agents/embedded-agent-runner/compaction-successor.js";
 import { runEmbeddedAgent } from "../agents/embedded-agent.js";
 import {
@@ -18,6 +22,7 @@ import { readSessionEventTargetOperatorAuthority } from "../auto-reply/reply/ses
 import {
   configureEventState,
   openEventToolHost,
+  recordWatchEvents,
   runEventFixture,
   startEmbeddedTurn,
 } from "../auto-reply/reply/session-event.test-support.js";
@@ -31,6 +36,10 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { cronTestDeps } from "../cron/service.fixture-builders.test-support.js";
 import { CronService } from "../cron/service.js";
 import {
+  bindLegacyPluginSdkResourceHost,
+  LegacyPluginSdkResourceHost,
+} from "../plugins/legacy-sdk-resource-host.js";
+import {
   withPluginRuntimeGatewayContextResolver,
   withPluginRuntimeGatewayRequestScope,
 } from "../plugins/runtime/gateway-request-scope.js";
@@ -41,6 +50,7 @@ import {
   captureSessionTarget,
 } from "../sessions/session-controller.lifecycle.js";
 import { acknowledgeSessionEffectTransition } from "../sessions/session-controller.owner-context.js";
+import { registerSessionStateWatch } from "../sessions/session-state-events.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { prepareUserProfileRoleAuthority } from "../state/user-channel-identity-operations.js";
 import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
@@ -52,6 +62,7 @@ import {
 } from "../state/user-profile-writes.js";
 import { linkEmail, setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureGatewayOwnerProfile, ensureProfileForEmail } from "../state/user-profiles.js";
+import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { observeMainThreadSql } from "../test-utils/main-thread-sql-spies.test-support.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createFixture as createPrFixture } from "./control-ui-session-pr-access.test-support.js";
@@ -81,7 +92,11 @@ import { dispatchGatewayMethodInProcess } from "./server-plugin-in-process-dispa
 import { createOperatorClient } from "./server-plugin-in-process-dispatch.test-support.js";
 import { createGatewayRequestContext } from "./server-request-context.js";
 import { makeContextParams } from "./server-request-context.test-support.js";
-import { getSessionRowProjection } from "./session-row-projection-access.js";
+import {
+  bindSessionRowProjection,
+  getSessionRowProjection,
+} from "./session-row-projection-access.js";
+import { createSessionRowProjection } from "./session-row-projection.js";
 import { prepareSessionPrincipalRunAuthority } from "./session-sharing-authorization-async.js";
 // mock-isolation: Only model execution and the final child launch are synthetic.
 vi.mock("../agents/embedded-agent-runner/run.js", () => ({ runEmbeddedAgent: vi.fn() }));
@@ -506,6 +521,115 @@ it.for([false, true])(
     });
   },
 );
+
+it("lets a watched-session notice read the session its requester spawned", async ({
+  signal,
+  onTestFinished,
+}) => {
+  await runEventFixture("notice-requester", onTestFinished, async (state) => {
+    const cfg = await configureEventState(state, {
+      ...config,
+      tools: { profile: "coding", codeMode: false, toolSearch: false },
+    });
+    const profile = ensureProfileForEmail("notice-requester@example.test");
+    const context = principalContext(cfg);
+    const { createRequestGatewayMethodRegistry } = await import("./server-methods.js");
+    const methodRegistry = createRequestGatewayMethodRegistry();
+    context.getGatewayMethodRegistry = () => methodRegistry;
+    const source = await recoveryFixture(state.stateDir, profile.id, {
+      config: cfg,
+      context,
+      device: pairedOperator(),
+      scopes: writerScopes,
+    });
+    await using sdk = {
+      host: new LegacyPluginSdkResourceHost(),
+      scheduler: createTestGatewayScheduler(),
+      async [Symbol.asyncDispose]() {
+        try {
+          await this.host.close();
+        } finally {
+          await this.scheduler.stop();
+        }
+      },
+    };
+    sdk.host.bindScheduler(sdk.scheduler);
+    bindLegacyPluginSdkResourceHost(source.context.resolveGatewayContext!, sdk.host);
+    const child = "agent:main:notice-child";
+    replaceSessionEntrySync(
+      { agentId: "main", sessionKey: child },
+      {
+        sessionId: "notice-child",
+        updatedAt: 1,
+        spawnedBy: source.target.sessionKey,
+        createdActor: source.entry.createdActor,
+      },
+    );
+    await using rows = {
+      projection: await createSessionRowProjection({ cfg, context, modelCatalog: [] }),
+      async [Symbol.asyncDispose]() {
+        this.projection.dispose();
+        await this.projection.ensureMaterialized();
+      },
+    };
+    bindSessionRowProjection(context, () => rows.projection);
+    await rows.projection.ensureMaterialized();
+    await registerSessionStateWatch({
+      watcherSessionKey: source.target.sessionKey,
+      targetSessionKey: child,
+    });
+    const reads: unknown[] = [];
+    vi.mocked(runEmbeddedAgent)
+      .mockReset()
+      .mockImplementation(async (params) => {
+        const { admittedRunContext, tools, close } = await openEventToolHost(
+          params,
+          "watched-session notice",
+          { includeOpenClawTools: true },
+        );
+        try {
+          expect(readAdmittedRunOperatorAuthority(admittedRunContext)?.profileId).toBe(profile.id);
+          const history = tools.find((tool) => tool.name === "sessions_history")!;
+          reads.push((await history.execute("notice-history", { sessionKey: child })).details);
+          const codeMode = await createCatalogCodeModeHarness([history]).complete(
+            `return await sessions_history(${JSON.stringify({ sessionKey: child })});`,
+          );
+          reads.push(codeMode.value ?? codeMode);
+        } finally {
+          await resetCodeModeTestState();
+          close();
+        }
+        return { payloads: [{ text: "Notice handled" }], meta: { durationMs: 1 } };
+      });
+    using capture = vi.spyOn(eventHandoff, "captureSessionEventTargetForHost");
+    using enqueue = vi.spyOn(eventHandoff, "enqueueSessionEventForHost");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await withGatewayToolCallerIdentity(
+        {
+          agentId: source.target.agentId,
+          sessionKey: source.target.sessionKey,
+          operatorAuthority: source.sourceAuthority,
+          gatewayContextResolver: source.context.resolveGatewayContext,
+          requesterOrigin: {
+            operatorProfileId: profile.id,
+            sessionKey: source.target.sessionKey,
+          },
+        },
+        () => recordWatchEvents(child, "notice-child"),
+      );
+      await vi.waitUntil(() => capture.mock.settledResults[0]?.type === "fulfilled", 10_000);
+      await vi.advanceTimersByTimeAsync(20_000);
+    } finally {
+      vi.useRealTimers();
+    }
+    const receipt: ReturnType<typeof enqueueSessionEventForHost> = enqueue.mock.results[0]!.value;
+    const outcome = await withinTest(receipt.settled, signal);
+    expect(outcome, outcome.error).toMatchObject({ status: "completed", executionStarted: true });
+    const history = expect.objectContaining({ sessionKey: child, messages: [] });
+    expect(reads).toEqual([history, history]);
+  });
+});
 
 it.for([
   "disconnected",

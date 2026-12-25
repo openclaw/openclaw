@@ -263,11 +263,6 @@ export async function runBridgeRequest(params: {
       case "resultSave":
       case "resultLoad":
       case "resultDelete": {
-        if (sessionStoreRequest && participationCeiling) {
-          throw new ToolInputError(
-            "Code Mode store/load is unavailable on a participant's turn; the conversation carries context instead.",
-          );
-        }
         const sessionStore = sessionStoreRequest ? params.sessionStore : undefined;
         if (sessionStoreRequest && !sessionStore) {
           throw new ToolInputError(

@@ -8,7 +8,6 @@ import type { CronJob } from "../cron/types.js";
 import { channelRouteDedupeKey } from "../plugin-sdk/channel-route.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import type { InputProvenance } from "../sessions/input-provenance.js";
-import { createDeferredCore } from "../shared/deferred.js";
 import { resolveGlobalMap, resolveGlobalSingleton } from "../shared/global-singleton.js";
 import {
   mergeDeliveryContext,
@@ -66,7 +65,7 @@ type SessionQueue = {
   saturation?: SystemEventCapacity;
   queue: SystemEvent[];
   lastContextKey: string | null;
-  wakeRetry?: { waiters: Map<() => void, number>; flush: (slots?: number) => void };
+  capacityWaiters?: Array<(slots: number) => void>;
 };
 
 const SYSTEM_EVENT_QUEUES_KEY = Symbol.for("openclaw.systemEvents.queues");
@@ -150,8 +149,8 @@ function retireSystemEvents(
 
 function clearSystemEventQueues(value: Map<string, SessionQueue>) {
   const removed = [...value.values()].flatMap((entry) => {
-    entry.wakeRetry?.flush();
     const events = entry.queue.splice(0);
+    resumeCapacityWaiters(entry);
     recordSystemEventDeparture(entry.saturation, events, wakeEvents, "cancelled");
     return events;
   });
@@ -207,15 +206,13 @@ function normalizeContextKey(key?: string | null): string | null {
   return normalizeOptionalLowercaseString(key) ?? null;
 }
 
-function hasCancelledOwner(event: SystemEvent) {
-  return readExecRequestOwners(event)?.some((owner) => owner.signal.aborted);
-}
-
 function getSessionQueue(sessionKey: string): SessionQueue | undefined {
   const key = requireSessionKey(sessionKey);
   const entry = queues.get(key);
   if (entry) {
-    const cancelled = entry.queue.filter(hasCancelledOwner);
+    const cancelled = entry.queue.filter((event) =>
+      readExecRequestOwners(event)?.some((owner) => owner.signal.aborted),
+    );
     if (cancelled.length > 0) {
       entry.queue = entry.queue.filter((event) => !cancelled.includes(event));
       resetQueueState(key, entry);
@@ -262,80 +259,26 @@ function wakeSlots(entry: SessionQueue) {
   return MAX_EVENTS - entry.queue.filter((event) => wakeEvents.has(event)).length;
 }
 
-export function hasSystemEventWakeCapacity(
-  sessionKey: string,
-  options?: { readOnly: true; releasingId?: string },
-) {
-  // Formatting tool guidance must not retire events or resume waiters.
-  const entry = options?.readOnly
-    ? queues.get(requireSessionKey(sessionKey))
-    : getSessionQueue(sessionKey);
-  return (
-    !entry ||
-    wakeSlots(entry) > 0 ||
-    (options?.readOnly === true &&
-      entry.queue.some(
-        (event) =>
-          wakeEvents.has(event) &&
-          (hasCancelledOwner(event) ||
-            (options.releasingId !== undefined && event.id === options.releasingId)),
-      ))
-  );
+function resumeCapacityWaiters(entry: SessionQueue) {
+  const waiters = entry.capacityWaiters;
+  const slots = wakeSlots(entry);
+  if (waiters && slots > 0) {
+    delete entry.capacityWaiters;
+    for (const resume of waiters) {
+      resume(slots);
+    }
+  }
 }
 
-export function waitForSystemEventWakeCapacity(sessionKey: string, timeoutMs: number) {
+// Resolves with the free wake slots once the session's queue has room. Undefined means it has room now.
+export function waitForSystemEventWakeCapacity(sessionKey: string): Promise<number> | undefined {
   const entry = getSessionQueue(sessionKey);
   if (!entry || wakeSlots(entry) > 0) {
     return undefined;
   }
-  if (!entry.wakeRetry) {
-    const waiters = new Map<() => void, number>();
-    const flush = (capacity = MAX_EVENTS) => {
-      let slots = capacity;
-      for (const resume of waiters.keys()) {
-        if (slots <= 0) {
-          return;
-        }
-        slots--;
-        resume();
-      }
-      clearTimeout(timer);
-      delete entry.wakeRetry;
-      waiters.clear();
-    };
-    const expire = () => {
-      const now = performance.now();
-      for (const [resume, deadline] of waiters) {
-        if (deadline > now) {
-          timer = setTimeout(expire, Math.ceil(deadline - now));
-          timer.unref?.();
-          return;
-        }
-        waiters.delete(resume);
-        resume();
-      }
-      delete entry.wakeRetry;
-    };
-    let timer = setTimeout(expire, timeoutMs);
-    timer.unref?.();
-    entry.wakeRetry = { waiters, flush };
-  }
-  const retry = entry.wakeRetry;
-  if (retry.waiters.size >= MAX_EVENTS) {
-    return undefined;
-  }
-  const ready = createDeferredCore();
-  const resume = () => ready.resolve();
-  retry.waiters.set(resume, performance.now() + timeoutMs);
-  return {
-    promise: ready.promise,
-    release() {
-      if (retry.waiters.delete(resume)) {
-        resume();
-        retry.flush(wakeSlots(entry));
-      }
-    },
-  };
+  return new Promise((resolve) => {
+    (entry.capacityWaiters ??= []).push(resolve);
+  });
 }
 
 export function enqueueRequiredSystemEventEntry(
@@ -478,6 +421,10 @@ function enqueueOwnedSystemEventEntry(
     trace.pending++;
   }
   retireSystemEvents(replaced, entry, "replaced");
+  if (replaced.length > 0) {
+    // A passive replacement can free a wake slot.
+    resumeCapacityWaiters(entry);
+  }
   return event;
 }
 
@@ -867,7 +814,7 @@ function drainSystemEventsWith<T>(sessionKey: string, project: (event: SystemEve
     return [];
   }
   const removed = entry.queue.splice(0);
-  entry.wakeRetry?.flush();
+  resumeCapacityWaiters(entry);
   entry.lastContextKey = null;
   queues.delete(key);
   retireSystemEvents(removed, entry, "drained");
@@ -897,7 +844,7 @@ function matchesConsumedSystemEvent(queued: SystemEvent, consumed: SystemEvent):
 }
 
 function resetQueueState(key: string, entry: SessionQueue) {
-  entry.wakeRetry?.flush(wakeSlots(entry));
+  resumeCapacityWaiters(entry);
   if (entry.queue.length === 0) {
     entry.lastContextKey = null;
     queues.delete(key);

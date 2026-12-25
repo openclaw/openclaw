@@ -456,9 +456,13 @@ describe("server-owned pending input pagination", () => {
 
     expectPage(host, olderPage, 2);
     expect(getChatPendingInputs(host)?.error).toContain("Could not load latest messages");
+    const view = renderChatView({ historyState: host, sessionKey });
+    const error = "Could not load latest messages";
     expect(
-      renderChatView({ historyState: host, sessionKey }).querySelector(".chat-footer")?.textContent,
-    ).toContain("Could not load latest messages");
+      view.querySelector(".chat-conversation-notices .chat-pending-inputs[role=status]")
+        ?.textContent,
+    ).toContain(error);
+    expect(view.querySelector(".chat-footer")?.textContent).not.toContain(error);
     expect(host.request).toHaveBeenCalledTimes(2);
   });
 });

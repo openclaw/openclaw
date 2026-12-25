@@ -325,12 +325,12 @@ export function createSessionTranscriptActiveContextReader(
     const checkpointField = (path: string) =>
       jsonPathValue(projection.database.db, checkpointNavigation, sql.lit(path));
     const promptCheckpoint = /* kysely-allow-raw: stored dependency navigation classifies checkpoints without payload reads. */ sql<
-      number | null
+      string | null
     >`CASE WHEN ${isPostgresSqlConnection(projection.database.db) ? jsonNativeFieldsValid(projection.database.db, checkpointNavigation) : sql.lit(1)}
       THEN CASE WHEN ${checkpointField("$.customType")} = 'openclaw.system-prompt'
         AND ${checkpointField("$.data.restart")}
           <> ${jsonPathValue(projection.database.db, sql.lit('{"value":true}'), sql.lit("$.value"))}
-      THEN 1 END END`;
+      THEN ${checkpointNavigation} END END`;
     const boundarySeq = boundary?.seq;
     const metadata = iterateSqliteQuerySync(
       projection.database.db,
@@ -370,7 +370,7 @@ export function createSessionTranscriptActiveContextReader(
         matches: (row) => row.event_seq === boundarySeq,
       },
     );
-    const { selectedRows, boundaryReserved } = selection;
+    const { selectedRows, skippedRows, boundaryReserved } = selection;
     const timing = currentSqliteOperationTiming();
     if (timing) {
       timing.hydrationActiveEvents = projection.state.activeEventCount;
@@ -380,13 +380,13 @@ export function createSessionTranscriptActiveContextReader(
       timing.hydrationDependencyRows = undefined;
     }
     let { truncated } = selection;
-    const contextSequences = selectedRows.map((row) => row.event_seq);
-    contextSequences.sort((left, right) => left - right);
+    const candidateSequences = selectedRows.map((row) => row.event_seq);
+    candidateSequences.sort((left, right) => left - right);
     let injectedBoundarySeq: number | undefined;
-    if (boundary && !contextSequences.includes(boundary.seq)) {
+    if (boundary && !candidateSequences.includes(boundary.seq)) {
       if (!limits || boundaryReserved) {
         injectedBoundarySeq = boundary.seq;
-        contextSequences.unshift(boundary.seq);
+        candidateSequences.unshift(boundary.seq);
       } else {
         truncated = true;
       }
@@ -521,7 +521,7 @@ export function createSessionTranscriptActiveContextReader(
       }
     }
     const fitted = fitBackgroundResultDependencies(
-      contextSequences.map((seq) => ({
+      candidateSequences.map((seq) => ({
         seq,
         serialized_bytes:
           seq === boundary?.seq
@@ -534,7 +534,7 @@ export function createSessionTranscriptActiveContextReader(
       boundaryReserved ? boundary?.seq : undefined,
       settings,
     );
-    contextSequences.splice(0, contextSequences.length, ...fitted.rows.map((row) => row.seq));
+    const contextSequences = fitted.rows.map((row) => row.seq);
     const serializedBytes = fitted.serializedBytes;
     if (
       materializeEvents &&
@@ -703,8 +703,16 @@ export function createSessionTranscriptActiveContextReader(
       ...(!truncated &&
       !fence &&
       !projection.hasUnindexedPrefix &&
-      selectedRows.length === projection.state.activeEventCount
+      selectedRows.length + skippedRows.length === projection.state.activeEventCount
         ? { completeActivePath: true as const }
+        : {}),
+      ...(skippedRows.length > 0
+        ? {
+            skippedPromptCheckpoints: skippedRows.map((row) => ({
+              rawSeq: row.event_seq,
+              event: JSON.parse(row.prompt_checkpoint!),
+            })),
+          }
         : {}),
     };
   };

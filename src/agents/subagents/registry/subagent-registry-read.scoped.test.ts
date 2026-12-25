@@ -206,10 +206,7 @@ it.each(["canonical", "retained", "bare"] as const)(
     ]);
     lookup.set(leaf.runId, { ...leaf, requesterSessionKey: "agent:main:another-parent" });
     expect(lookup.selectSessions([root], lookup).cacheKeys).toEqual([parent.runId, child.runId]);
-    lookup.invalidateSessions();
-    expect(lookup.selectSessions([root], lookup).cacheKeys).toEqual([parent.runId, child.runId]);
-    child.requesterSessionKey = "agent:main:another-parent";
-    lookup.invalidateSessions();
+    lookup.set(child.runId, { ...child, requesterSessionKey: "agent:main:another-parent" });
     expect(lookup.selectSessions([root], lookup).cacheKeys).toEqual([parent.runId]);
   },
 );
@@ -308,7 +305,7 @@ it("refreshes configured alias ownership without rescanning unchanged rows after
   expect(unrelatedReads).toBe(0);
   expect(select("ops", research)).toEqual([]);
   expect(select("research", research)).toEqual([child.runId]);
-  expect(unrelatedReads).toBeGreaterThan(0);
+  expect(unrelatedReads).toBe(0);
   unrelatedReads = 0;
   lookup.set(child.runId, { ...child, requesterAgentId: "ops" });
   expect(select("ops", research)).toEqual([child.runId]);

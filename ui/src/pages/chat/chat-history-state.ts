@@ -2,6 +2,7 @@ import type { GatewaySessionInitialHistoryResult } from "@openclaw/gateway-clien
 import type { SessionApprovalEvent } from "../../../../packages/gateway-protocol/src/index.js";
 import { isIncognitoSessionKey } from "../../../../src/shared/incognito-session-key.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import type { classifyControlUiErrorOutcome } from "../../app/interaction-timing.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import {
@@ -78,7 +79,12 @@ type ChatHistoryLoadState =
       deltaCursor?: string;
       sessionId?: string | null;
     }
-  | ({ phase: "failed"; message: string; retryable: boolean } & ChatHistoryLoadRequest);
+  | ({
+      phase: "failed";
+      message: string;
+      retryable: boolean;
+      outcome: ReturnType<typeof classifyControlUiErrorOutcome>;
+    } & ChatHistoryLoadRequest);
 
 type CommittedChatHistory = Extract<ChatHistoryLoadState, { phase: "committed" }>;
 
@@ -89,6 +95,7 @@ export type ChatRefreshSendTarget = {
 };
 
 type ChatHistoryPaneRequests = {
+  recallInvalidated?: true;
   delayedAck?: { runId: string; sessionId: string; connectionEpoch: number; readAfter: number };
   windowReset?: { isCurrent: () => boolean };
   historyVersion: number;
@@ -101,10 +108,14 @@ type ChatHistoryPaneRequests = {
   subscriptionReady?: Promise<boolean>;
   resumeOutboxOnSubscription?: () => void;
   openingSubscription?: { isCurrent: () => boolean; admit: () => void };
-  subscriptionError?: string;
+  subscriptionError?: Pick<
+    Extract<ChatHistoryLoadState, { phase: "failed" }>,
+    "message" | "outcome"
+  >;
   subscriptionRetry?: AbortController;
   initialHistory?: InitialChatHistoryReceipt;
   compactOpeningSessionKey?: string;
+  compactOpeningMs?: number;
   historyRead?: AbortController;
   retireOlderPages?: () => void;
   syncRetries: Map<
@@ -255,6 +266,7 @@ export function setChatHistoryLoad(state: ChatState, load: ChatHistoryLoadState)
   if (load.phase === "failed" && !ownsChatInputHistory(state)) {
     state.resetChatInputHistoryNavigation?.();
   } else if (load.phase === "committed") {
+    delete requests.recallInvalidated;
     requests.acceptedHistory = load;
     const target = requests.sendTarget;
     if (!target || target.sessionId !== load.sessionId || !matchesChatSendTarget(state, target)) {
@@ -319,6 +331,24 @@ export function ownsChatInputHistory(state: ChatState): boolean {
   return Boolean(
     state.currentSessionId &&
     getAcceptedPaneHistory(state, false)?.sessionId === state.currentSessionId,
+  );
+}
+
+export function invalidateChatInputHistory(state: ChatState, replaceTranscript = true) {
+  chatHistoryRequests(state).recallInvalidated = true;
+  if (replaceTranscript) {
+    delete state.chatLocalInputHistoryBySession?.[state.sessionKey];
+  }
+  state.resetChatInputHistoryNavigation?.();
+}
+
+export function canRecallChatInput(state: ChatState, phase: "start" | "continue"): boolean {
+  const requests = chatHistoryRequests(state);
+  return (
+    !requests.recallInvalidated &&
+    !requests.windowReset?.isCurrent() &&
+    !pendingChatBranchChange(state) &&
+    (phase === "continue" || !state.chatLoading || Boolean(getAcceptedChatHistorySessionId(state)))
   );
 }
 
@@ -522,7 +552,7 @@ export function resetChatHistoryProjection(
   agentId?: string,
   retainedHistory: unknown[] = [],
 ): void {
-  state.resetChatInputHistoryNavigation?.();
+  invalidateChatInputHistory(state);
   retireChatHistoryRead(state);
   retireInitialChatSnapshot(state);
   retirePullRequestRefreshes(state);
@@ -532,6 +562,7 @@ export function resetChatHistoryProjection(
   delete requests.delayedAck;
   delete requests.initialHistory;
   delete requests.compactOpeningSessionKey;
+  delete requests.compactOpeningMs;
   delete requests.windowReset;
   delete requests.sendTarget;
   requests.acceptedHistory = undefined;

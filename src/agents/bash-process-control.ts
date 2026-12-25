@@ -5,12 +5,10 @@ import {
   execRequestMatches,
   readExecRequestOwners,
   type ExecRequestIdentity,
-  type ExecRequestSelection,
+  type ExecRequestOwner,
 } from "../infra/exec-request-context.js";
-import { resolveSystemEventQueueKey } from "../infra/system-event-ownership.js";
 import {
   consumeSelectedSystemEventEntries,
-  hasSystemEventWakeCapacity,
   peekExecRequestSystemEventEntries,
 } from "../infra/system-events.js";
 import { getProcessSupervisor } from "../process/supervisor/index.js";
@@ -18,7 +16,6 @@ import { forgetReleasedProcesses } from "../process/supervisor/released-processe
 import type { ReleasedProcess } from "../process/supervisor/types.js";
 import {
   removeNotifyOnExit,
-  getExecYieldResume,
   getSession,
   listExecSessionsForCancellation,
   markCancellationRequested,
@@ -28,23 +25,6 @@ import {
   waitForExecScope,
   type ProcessSession,
 } from "./bash-process-registry.js";
-
-export function isExecExitWakeQueueFull(session: ProcessSession): boolean {
-  const target = session.notifySessionTarget;
-  if (!target?.sessionKey || !target.agentId) {
-    return false;
-  }
-  // A yield can still need the queue. Only an in-place receiver bypasses it.
-  const resume = getExecYieldResume(session);
-  if (resume && (session.exitWakeAfterYield || resume.awaited.has(session))) {
-    return false;
-  }
-  const key = resolveSystemEventQueueKey(target.sessionKey, target.agentId);
-  return !hasSystemEventWakeCapacity(key, {
-    readOnly: true,
-    releasingId: session.stallNotice?.id,
-  });
-}
 
 export function isBackgroundExecCancellable(
   session: ProcessSession | undefined,
@@ -131,13 +111,14 @@ export function cancelBackgroundExecSession(sessionId: string): boolean {
   if (!isBackgroundExecCancellable(session)) {
     return false;
   }
+  session.cleanupUncertain = false;
   if (session.adopted) {
     markCancellationRequested(session);
     void session.adopted.stop();
     return true;
   }
   if (session.durable) {
-    session.durable.cancel();
+    void session.durable.cancel();
   } else {
     getProcessSupervisor().cancel(sessionId, "manual-cancel");
   }
@@ -159,19 +140,21 @@ async function drainExecSessions(
   label: string,
 ): Promise<void> {
   const accepted: ProcessSession[] = [];
-  const adoptedStops: Promise<unknown>[] = [];
+  const stops: Promise<unknown>[] = [];
   const failures: unknown[] = [];
   try {
     for (const session of sessions) {
       assertCurrent();
-      accepted.push(session);
+      if (!session.mcpTask || !session.exited) {
+        accepted.push(session);
+      }
       session.requestCancelled = true;
       if (!session.exited && !session.finalizing) {
         markCancellationRequested(session);
         if (session.adopted) {
-          adoptedStops.push(session.adopted.stop());
+          stops.push(session.adopted.stop());
         } else if (session.durable) {
-          session.durable.cancel(assertCurrent);
+          stops.push(session.durable.cancel(assertCurrent));
         } else {
           getProcessSupervisor().cancel(session.id, "manual-cancel");
         }
@@ -181,17 +164,29 @@ async function drainExecSessions(
   } catch (error) {
     failures.push(error);
   }
-  await Promise.all([
-    ...adoptedStops,
-    ...accepted.filter((session) => !session.adopted).map(waitForExecSession),
-  ]);
-  if (accepted.some((session) => session.finalizationFailed || session.cleanupUncertain)) {
+  await Promise.all(stops);
+  const unconfirmed = accepted.filter((session) => session.durable && session.cleanupUncertain);
+  await Promise.all(
+    accepted
+      .filter((session) => !session.adopted && !unconfirmed.includes(session))
+      .map(waitForExecSession),
+  );
+  if (
+    unconfirmed.length > 0 ||
+    accepted.some((session) => session.finalizationFailed || session.cleanupUncertain)
+  ) {
     failures.push(
       new Error("Command cleanup could not be confirmed; inspect retained process output."),
     );
   }
   if (failures.length > 0) {
-    throw new AggregateError(failures, `${label} command cleanup is still draining`);
+    const pids = accepted.flatMap(({ adopted, exited, pid }) =>
+      adopted && !exited && pid ? [pid] : [],
+    );
+    throw new AggregateError(
+      failures,
+      `${label} command cleanup is still draining${pids.length > 0 ? ` (pid ${pids.join(", ")})` : ""}`,
+    );
   }
 }
 
@@ -269,8 +264,8 @@ export async function stopSessionExecProcesses(
   );
 }
 
-export function captureExecRequestCancellation(
-  target: ExecRequestSelection,
+function collectExecRequestOwners(
+  target: ExecRequestIdentity,
   accept: (identity: ExecRequestIdentity) => boolean = () => true,
   options?: { includeIndependentServices?: boolean },
 ) {
@@ -285,10 +280,19 @@ export function captureExecRequestCancellation(
   );
   const residualOwners = [
     ...initialSessions.flatMap((session) => {
-      if (session.adopted && !session.requestCancelled && !options?.includeIndependentServices) {
+      if (
+        session.adopted &&
+        !session.mcpTask &&
+        !session.requestCancelled &&
+        !options?.includeIndependentServices
+      ) {
         return [];
       }
-      return !session.exited || session.finalizing ? sessionOwners(session) : [];
+      // An exit parked behind a full wake queue has no queued event, so its removal keeps the
+      // request that started it stoppable after that turn ends.
+      return !session.exited || session.finalizing || session.notifyOnExitRemoval
+        ? sessionOwners(session)
+        : [];
     }),
     ...serviceWakes.flatMap((session) => session.wakeOwners ?? []),
     ...queued.flatMap(({ events }) =>
@@ -296,6 +300,38 @@ export function captureExecRequestCancellation(
     ),
   ].filter((owner) => execRequestMatches(owner, target) && accept(owner.identity));
   const owners = new Set([...activeExecRequestOwners(target, accept), ...residualOwners]);
+  return { owners, queued, initialSessions, sessionOwners, serviceWakes };
+}
+
+export function captureExecRequestPresence() {
+  const byRun = new Map<string, ExecRequestOwner[]>();
+  for (const owner of collectExecRequestOwners({}).owners) {
+    for (const runId of owner.turnRunIds) {
+      const bucket = byRun.get(runId) ?? [];
+      bucket.push(owner);
+      byRun.set(runId, bucket);
+    }
+  }
+  return (target: ExecRequestIdentity & { runId: string }) => {
+    const candidates = byRun.get(target.runId);
+    return (
+      candidates !== undefined &&
+      (candidates.some((owner) => execRequestMatches(owner, target)) ||
+        activeExecRequestOwners(target, () => true).length > 0)
+    );
+  };
+}
+
+export function captureExecRequestCancellation(
+  target: ExecRequestIdentity,
+  accept?: (identity: ExecRequestIdentity) => boolean,
+  options?: { includeIndependentServices?: boolean },
+) {
+  const { owners, queued, initialSessions, sessionOwners, serviceWakes } = collectExecRequestOwners(
+    target,
+    accept,
+    options,
+  );
   const matching = (session: ProcessSession) =>
     sessionOwners(session).some((owner) => owners.has(owner));
   const capturedSessions = initialSessions.filter(matching);

@@ -1,3 +1,4 @@
+import { createNonExitingRuntimeEnv } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { listMattermostDirectoryGroups, listMattermostDirectoryPeers } from "./directory.js";
 
@@ -43,6 +44,27 @@ function mockDefaultAccount() {
 describe("mattermost directory", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it("finds a group by its full directory or bare ID but not by an ID fragment", async () => {
+    const id = "az8x95qhrtgj3fofbm1zc3p9jd";
+    mockDefaultAccount();
+    fetchMattermostMeMock.mockResolvedValue({ id: "me" });
+    createMattermostClientMock.mockReturnValue({
+      request: vi.fn().mockResolvedValue([{ id, type: "P", name: "general" }]),
+    });
+    const find = async (query: string) =>
+      (
+        await listMattermostDirectoryGroups({
+          cfg: {},
+          runtime: createNonExitingRuntimeEnv(),
+          query,
+        })
+      ).map((row) => row.id);
+    const printed = `channel:${id}`;
+    expect(await find(printed)).toEqual([printed]);
+    expect(await find(id)).toEqual([printed]);
+    expect(await find(id.slice(1, 4))).toEqual([]);
   });
 
   it("skips an unavailable account while retaining a healthy directory client", async () => {

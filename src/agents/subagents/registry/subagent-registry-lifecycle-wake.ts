@@ -24,7 +24,7 @@ import { SubagentAnnouncePreparationConflictError } from "../announce/subagent-a
 import { SubagentCompletionSourceChangedError } from "../completion/subagent-completion-admission.store.js";
 import { settleRequesterBatchMemberDelivery } from "../completion/subagent-completion-mutation.kernel.js";
 import { revokeRequesterCronAuthorityBatch } from "../requester-cron-authority.js";
-import { revokeRequesterFinalAttachment } from "../requester-final-attachment.js";
+import { finalizeRequesterFinalAttachment } from "../requester-final-attachment.js";
 import { matchesSubagentChildSessionOwner } from "./subagent-child-owner-match.js";
 import {
   captureSubagentControllerInputWithdrawal,
@@ -35,6 +35,7 @@ import {
   hasConsumedRequesterInput,
   hasPendingRequesterDelivery,
   isSubagentDeliveryClosed,
+  isTerminalDiscardedSubagentRun,
   pendingLateExecRunId,
 } from "./subagent-delivery-state.js";
 import { retireSubagentGatewayBinding } from "./subagent-registry-execution-cleanup.js";
@@ -49,6 +50,7 @@ import {
   assertSubagentRegistryWriteSourceCurrent,
   assertSubagentRegistryWriteOutcomeKnown,
   mutateSubagentRuns,
+  type SubagentRetirementBatch,
   SubagentRegistryWriteError,
 } from "./subagent-registry-persistence.js";
 import {
@@ -79,6 +81,14 @@ const pendingRequesterTransitions = new WeakMap<
   object,
   { scope: string; commit: () => Promise<void> }
 >();
+const recoveringWakeGenerations = new WeakMap<object, number | null>();
+
+function isRecoveringRequesterWake(entry: SubagentRunRecord): boolean {
+  return (
+    recoveringWakeGenerations.get(getSubagentRunRuntimeKey(entry)) ===
+    (entry.requesterSettleWake?.rearmGeneration ?? null)
+  );
+}
 
 function releaseRequesterSettleWakeBatch(
   context: SubagentLifecycleWakeContext,
@@ -94,6 +104,7 @@ function releaseRequesterSettleWakeBatch(
   }
   for (const entry of entries) {
     if (entry.requesterSettleWake === undefined || !params.runs.has(entry.runId)) {
+      recoveringWakeGenerations.delete(getSubagentRunRuntimeKey(entry));
       retireSubagentGatewayBinding(entry);
       clearRequesterSettleWait(context, requesterSettleWakeScope(entry));
       params.resumedRuns.delete(getSubagentRunRuntimeKey(entry));
@@ -120,6 +131,7 @@ export async function retireSubagentObligationsInContext(
     requesterNotified?: boolean;
     detachRequester?: boolean;
     retirePendingDelivery?: boolean;
+    retirementBatch?: SubagentRetirementBatch;
   } = {},
 ): Promise<boolean> {
   assertCurrent();
@@ -143,7 +155,8 @@ export async function retireSubagentObligationsInContext(
   ) {
     return false;
   }
-  const workerContext = captureOpenClawStateWorkerContext();
+  const batch = options.retirementBatch;
+  const workerContext = batch?.context ?? captureOpenClawStateWorkerContext();
   const resumeRetiredDeliveryCleanup = (stateContext = workerContext) => {
     const current = getCurrentSubagentRunOwner(context.options.runs, entry);
     if (
@@ -258,6 +271,7 @@ export async function retireSubagentObligationsInContext(
     {
       runs: context.options.runs,
       context: workerContext,
+      commit: batch?.commit,
       assertCurrent,
       onCommitted: (retired) => {
         if (retired?.pendingDelivery) {
@@ -306,18 +320,18 @@ export async function retireSubagentObligationsInContext(
         }
         clearRequesterSettleWait(context, scope);
         dropParkedGoal(published.requesterSessionKey);
-        const requesterAgentId = resolveSubagentRequesterAgentId(
-          context.options.getRuntimeConfig(),
-          published,
-        );
-        if (requesterAgentId && wake.requesterYieldBatch && wake.rearmGeneration !== undefined) {
-          revokeRequesterFinalAttachment({
-            requesterAgentId,
-            requesterSessionKey: published.requesterSessionKey,
-            batchRunIds: wake.batchRunIds ?? [published.runId],
-            rearmGeneration: wake.rearmGeneration,
-          });
-        }
+        finalizeRequesterFinalAttachment({
+          requesterAgentId: resolveSubagentRequesterAgentId(
+            context.options.getRuntimeConfig(),
+            published,
+          ),
+          requesterSessionKey: published.requesterSessionKey,
+          batchRunIds: [published.runId],
+          rearmGeneration: wake.rearmGeneration,
+          requesterYieldBatch: wake.requesterYieldBatch,
+          pause: false,
+          delivered: false,
+        });
         if (
           detach &&
           (published.execution.status !== "terminal" || isSubagentPausedByYield(published))
@@ -367,13 +381,35 @@ function awaitsStoppedPauseRetirement(entry: SubagentRunRecord): boolean {
   );
 }
 
-function requesterSettleWakeScope(entry: SubagentRunRecord): string {
+type RequesterSettleBatchScopes = Map<string, Array<{ batch: readonly string[]; scope: string }>>;
+
+function requesterSettleWakeScope(
+  entry: SubagentRunRecord,
+  batchScopes?: RequesterSettleBatchScopes,
+): string {
   const wake = entry.requesterSettleWake;
   const owner = `${entry.requesterStorePath ?? ""}\0${entry.requesterAgentId ?? ""}\0${entry.requesterSessionKey}`;
+  const generation = String(wake?.rearmGeneration ?? "");
   if (isSubagentPausedByYield(entry) && wake?.pauseNotice) {
-    return `${owner}\0pause\0${entry.runId}\0${wake.rearmGeneration ?? ""}`;
+    return `${owner}\0pause\0${entry.runId}\0${generation}`;
   }
-  return `${owner}\0${wake?.batchRunIds?.toSorted().join(",") ?? ""}\0${wake?.rearmGeneration ?? ""}`;
+  const batch = wake?.batchRunIds;
+  if (!batchScopes || !batch?.length) {
+    return `${owner}\0${batch?.toSorted().join(",") ?? ""}\0${generation}`;
+  }
+  const signature = JSON.stringify([owner, generation, batch.length, batch[0]]);
+  const candidates = batchScopes.get(signature) ?? [];
+  const existing = candidates.find(
+    (candidate) =>
+      candidate.batch === batch || candidate.batch.every((id, index) => id === batch[index]),
+  );
+  if (existing) {
+    return existing.scope;
+  }
+  const scope = `${owner}\0${batch.toSorted().join(",")}\0${generation}`;
+  candidates.push({ batch, scope });
+  batchScopes.set(signature, candidates);
+  return scope;
 }
 
 function clearRequesterSettleWait(context: SubagentLifecycleWakeContext, scope: string): void {
@@ -384,12 +420,23 @@ function clearRequesterSettleWait(context: SubagentLifecycleWakeContext, scope: 
   context.waitingRequesterSettleWakes.delete(scope);
 }
 
+export function scheduleRequesterSettleWakes(
+  context: SubagentLifecycleWakeContext,
+  candidates: Iterable<SubagentRunRecord>,
+): void {
+  const batchScopes: RequesterSettleBatchScopes = new Map();
+  for (const entry of candidates) {
+    scheduleRequesterSettleWake(context, entry.runId, entry, undefined, false, batchScopes);
+  }
+}
+
 export function scheduleRequesterSettleWake(
   context: SubagentLifecycleWakeContext,
   runId: string,
   observedEntry: SubagentRunRecord,
   originalContext?: OpenClawStateWorkerContext,
   resume = false,
+  batchScopes?: RequesterSettleBatchScopes,
 ): void {
   const params = context.options;
   const published = params.runs.get(runId);
@@ -397,18 +444,26 @@ export function scheduleRequesterSettleWake(
     return;
   }
   let entry = published ?? observedEntry;
-  const pendingSettlement = pendingRequesterSettlements.get(getSubagentRunRuntimeKey(entry));
-  const admittedWake = entry.requesterSettleWake;
-  const scope = admittedWake ? requesterSettleWakeScope(entry) : pendingSettlement?.scope;
+  const runtimeKey = getSubagentRunRuntimeKey(entry);
+  const pendingSettlement = pendingRequesterSettlements.get(runtimeKey);
+  const admittedWake = isTerminalDiscardedSubagentRun(entry)
+    ? undefined
+    : entry.requesterSettleWake;
+  const scope = admittedWake
+    ? requesterSettleWakeScope(entry, batchScopes)
+    : pendingSettlement?.scope;
   if (scope === undefined) {
     return;
+  }
+  if (resume && admittedWake) {
+    recoveringWakeGenerations.set(runtimeKey, admittedWake.rearmGeneration ?? null);
   }
   for (const [waitingScope, waiting] of context.waitingRequesterSettleWakes) {
     if (waitingScope !== scope && isSameSubagentRunOwner(waiting.entry, entry)) {
       clearRequesterSettleWait(context, waitingScope);
     }
   }
-  const pendingTransition = pendingRequesterTransitions.get(getSubagentRunRuntimeKey(entry));
+  const pendingTransition = pendingRequesterTransitions.get(runtimeKey);
   const pendingWait = context.waitingRequesterSettleWakes.get(scope);
   if (pendingWait) {
     if (
@@ -424,6 +479,7 @@ export function scheduleRequesterSettleWake(
   const requesterSessionKey = entry.requesterSessionKey?.trim();
   if (
     entry.collect ||
+    entry.killIntent ||
     !requesterSessionKey ||
     entry.execution.status === "running" ||
     !hasSubagentRunEnded(entry) ||
@@ -480,6 +536,7 @@ export function scheduleRequesterSettleWake(
     (id) => {
       const member = params.runs.get(id);
       return member?.requesterSettleWake &&
+        !isTerminalDiscardedSubagentRun(member) &&
         member.requesterSettleWake.rearmGeneration === admittedWake?.rearmGeneration &&
         (pauseNotice || isRequesterSettleMemberReady(member))
         ? [member]
@@ -499,18 +556,24 @@ export function scheduleRequesterSettleWake(
     if (Boolean(admittedWake?.pauseNotice) !== Boolean(entry.requesterSettleWake?.pauseNotice)) {
       return;
     }
-    settleObserved = createRequesterWakeSettlement({
+    const covered = batch.some((member) => isSameSubagentRunOwner(member, entry))
+      ? undefined
+      : batch[0];
+    const settle = createRequesterWakeSettlement({
       context,
-      scope,
+      scope: covered ? requesterSettleWakeScope(covered) : scope,
       batch,
       rearmGeneration,
       outcome,
       onCommitted,
       stateContext,
-      admittedWake,
+      admittedWake: covered ? covered.requesterSettleWake : admittedWake,
       release: (members) => releaseRequesterSettleWakeBatch(context, members, rearmGeneration),
     });
-    await settleObserved();
+    if (!covered) {
+      settleObserved = settle;
+    }
+    await settle();
   };
   runWithoutOwnedSessionTranscriptWrites(() => {
     void context
@@ -533,6 +596,7 @@ export function scheduleRequesterSettleWake(
               const observedBatch = admittedBatch.map((member) => params.runs.get(member.runId));
               try {
                 await params.maybeWakeRequesterAfterAllChildrenSettled({
+                  isRecovering: isRecoveringRequesterWake,
                   requesterSessionKey,
                   requesterOrigin: entry.requesterOrigin,
                   settledEntry: entry,

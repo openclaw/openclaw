@@ -12,6 +12,7 @@ describe("vydra video-generation provider", () => {
   const request = { provider: "vydra", model: "kling", prompt: "animate this image", cfg: {} };
   const generate = (overrides: Partial<Parameters<typeof provider.generateVideo>[0]>) =>
     provider.generateVideo({ ...request, ...overrides });
+  const oneByteCap = { agents: { defaults: { mediaMaxMb: 0.000001 } } };
   const references = {
     inputImages: [{ url: "https://example.com/reference.png" }],
     inputVideos: [{ url: "https://example.com/motion.mp4" }],
@@ -51,14 +52,23 @@ describe("vydra video-generation provider", () => {
     });
   });
 
-  it("rejects generated video downloads that exceed the configured media cap", async () => {
-    stubJob("job-123", "https://cdn.vydra.ai/generated/test.mp4", "too-large");
-    await expect(
-      generate({
-        model: "veo3",
-        cfg: { agents: { defaults: { mediaMaxMb: 0.000001 } } },
-      }),
-    ).rejects.toThrow("Vydra video download exceeds 1 bytes");
+  it("returns the hosted video above the configured media cap", async () => {
+    const videoUrl = "https://cdn.vydra.ai/generated/test.mp4?signature=example";
+    stubJob("job-123", videoUrl, "too-large");
+    const result = await generate({ model: "veo3", cfg: oneByteCap });
+    expect(result.videos).toEqual([
+      { url: videoUrl, mimeType: "video/mp4", fileName: "video-1.mp4" },
+    ]);
+  });
+
+  it.each([
+    "https://www.vydra.ai/generated/test.mp4",
+    "https://cdn.vydra.ai/generated/test.mp4?api_key=private",
+  ])("withholds an oversized video link that needs or carries a key (%s)", async (videoUrl) => {
+    stubJob("job-123", videoUrl, "too-large");
+    await expect(generate({ model: "veo3", cfg: oneByteCap })).rejects.toThrow(
+      "Vydra video download exceeds 1 bytes",
+    );
   });
 
   it("submits, polls, and downloads veo3 video with the configured request policy", async () => {

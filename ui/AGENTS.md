@@ -58,7 +58,7 @@ Find hot functions with `--cpu-profile`. Compare several untraced `scripts/bench
 ## Tests and Exports
 
 - Export a symbol only when another module imports it. `pnpm deadcode:exports` counts a type that an exported signature references as used, so it does not flag file-local types.
-- `pnpm check:control-ui-test-selectors` fails absence assertions on `block__element` classes and `data-*` attributes that no production source renders. It skips plain block classes, which may come from props or third-party DOM. When UI is removed, grep its block classes too and delete their absence checks, or point the checks at the replacement. E2E rules: [e2e guide](src/e2e/AGENTS.md).
+- `pnpm check:control-ui-test-selectors` catches absence checks for unused `block__element` classes and `data-*` attributes. It skips all plain block classes because some come from props or third-party DOM. When removing UI, search for those classes and remove obsolete checks or assert the replacement. See [E2E rules](src/e2e/AGENTS.md).
 
 ## CSS / Template Linting
 

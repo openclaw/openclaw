@@ -575,6 +575,7 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     list: environmentAccess.list,
     listForNode: (nodeId: string) =>
       store.list().filter((environment) => environment.nodeDeviceId === nodeId),
+    listSessionAttachmentRecords: store.listSessionAttachmentRecords,
     listForDisplay: environmentAccess.listForDisplay,
     readPreparedPoolSummary: preparedPool.summary,
     readReadyWorkerTarget: preparedPool.target,

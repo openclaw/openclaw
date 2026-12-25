@@ -174,7 +174,7 @@ it("folds each historical store snapshot before reading the next payload", () =>
   });
   expect(entries).toBeDefined();
   expect(collectCodeModeStoreWrites(entries!)).toEqual(
-    new Map([["key", { value: 2, networkContent: true }]]),
+    new Map([[null, new Map([["key", { value: 2, networkContent: true }]])]]),
   );
   expect(read).toBe(3);
   expect(folded).toBe(3);

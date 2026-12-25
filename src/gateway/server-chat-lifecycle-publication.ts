@@ -88,20 +88,23 @@ function createSessionEventSnapshotBuilder({
   };
 }
 
-type SessionLifecyclePublication = {
+type SessionLifecycleEvent = {
   event: AgentEventRuntimePayload;
   sessionKey: string;
   agentId: string | undefined;
   clientRunId: string;
-} & (
-  | { phase: "start" | "model"; runContext: AgentRunContext | undefined }
-  | {
-      phase: "end" | "error";
-      persistence: Promise<void>;
-      projection: SessionRowProjection | undefined;
-      publishLifecycle?: boolean;
-    }
-);
+};
+
+type SessionLifecyclePublication = SessionLifecycleEvent &
+  (
+    | { phase: "start" | "model"; runContext: AgentRunContext | undefined }
+    | {
+        phase: "end" | "error";
+        persistence: Promise<void>;
+        projection: SessionRowProjection | undefined;
+        publishLifecycle?: boolean;
+      }
+  );
 
 export function createSessionLifecyclePublisher(
   deps: SessionEventSnapshotDependencies & {
@@ -113,6 +116,13 @@ export function createSessionLifecyclePublisher(
 ) {
   const buildSnapshot = createSessionEventSnapshotBuilder(deps);
   const publishedModelInputs = new WeakMap<AgentRunContext, string>();
+  const persist = ({ event, sessionKey, agentId, clientRunId }: SessionLifecycleEvent) =>
+    deps.persistGatewaySessionLifecycleEventForEvent({
+      sessionKey,
+      agentId,
+      event,
+      ...(clientRunId !== event.runId ? { clientRunId } : {}),
+    });
   const publish = (params: SessionLifecyclePublication) => {
     const { event, phase, sessionKey, agentId, clientRunId } = params;
     const broadcastSnapshot = (
@@ -200,18 +210,11 @@ export function createSessionLifecyclePublisher(
       case "model": {
         const { runContext } = params;
         if (phase === "start") {
-          void deps
-            .persistGatewaySessionLifecycleEventForEvent({
-              sessionKey,
-              agentId,
-              event,
-              ...(clientRunId !== event.runId ? { clientRunId } : {}),
-            })
-            .catch((err: unknown) => {
-              logError(
-                `gateway: start session persistence failed session=${formatForLog(sessionKey)} run=${formatForLog(event.runId)} error=${formatForLog(err)}`,
-              );
-            });
+          void persist(params).catch((err: unknown) => {
+            logError(
+              `gateway: start session persistence failed session=${formatForLog(sessionKey)} run=${formatForLog(event.runId)} error=${formatForLog(err)}`,
+            );
+          });
         }
         const sessionEventConnIds = deps.sessionEventSubscribers.getAll();
         if (!hasSessionChangeReceivers(sessionEventConnIds)) {
@@ -255,5 +258,5 @@ export function createSessionLifecyclePublisher(
       }
     }
   };
-  return { buildSnapshot, publish };
+  return { buildSnapshot, persist, publish };
 }
