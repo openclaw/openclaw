@@ -120,7 +120,13 @@ function mergeInterimAnswers(
       next = match.position + 1;
       if (keepWhole) {
         if (match === last) {
-          rows.push({ ...match.reply, text });
+          rows.push({
+            ...match.reply,
+            text,
+            ...(matches.length > 1
+              ? { coveredNativeIds: matches.slice(0, -1).map(({ reply }) => reply.externalId) }
+              : {}),
+          });
         }
         offset = text.length;
         continue;
@@ -131,8 +137,15 @@ function mergeInterimAnswers(
     }
     addGap(text.slice(offset));
   }
-  rows.push(...replies.slice(next));
-  return rows;
+  return { rows, remaining: replies.slice(next) };
+}
+
+function nativeIdentity(reply: CliNativeReply) {
+  return {
+    cliSessionId: reply.cliSessionId,
+    externalId: reply.externalId,
+    ...(reply.coveredNativeIds ? { coveredNativeIds: reply.coveredNativeIds } : {}),
+  };
 }
 
 export function resolveCliAssistantRows(params: {
@@ -146,7 +159,7 @@ export function resolveCliAssistantRows(params: {
   sourceReplyWasDelivered: boolean;
 }): {
   text: string;
-  nativeIdentity?: Pick<CliNativeReply, "cliSessionId" | "externalId">;
+  nativeIdentity?: Pick<CliNativeReply, "cliSessionId" | "externalId" | "coveredNativeIds">;
   nativeReplies: CliTranscriptRow[];
   sourceReplyCheckpointKey?: string;
 } {
@@ -164,27 +177,34 @@ export function resolveCliAssistantRows(params: {
         !mirrored.has(reply.text.trim()),
     );
   }
+  let prefix: CliTranscriptRow[] = [];
   if (
     params.nativeFallbackParts &&
     !params.sourceReplyWasDelivered &&
     !output.terminalInterruption &&
     !output.yielded
   ) {
-    const rows = mergeInterimAnswers(
+    const { rows, remaining } = mergeInterimAnswers(
       replies,
       params.nativeFallbackParts,
       output.answerNativeIds ?? {},
     );
-    const last = rows.at(-1);
-    if (last && "interimIndex" in last) {
-      return { text: last.text, nativeReplies: rows.slice(0, -1) };
-    }
-    if (last) {
-      return {
-        text: last.text,
-        nativeIdentity: { cliSessionId: last.cliSessionId, externalId: last.externalId },
-        nativeReplies: rows,
-      };
+    if (params.finalMessageText) {
+      prefix = rows;
+      replies = remaining;
+    } else {
+      rows.push(...remaining);
+      const last = rows.at(-1);
+      if (last && "interimIndex" in last) {
+        return { text: last.text, nativeReplies: rows.slice(0, -1) };
+      }
+      if (last) {
+        return {
+          text: last.text,
+          nativeIdentity: nativeIdentity(last),
+          nativeReplies: rows,
+        };
+      }
     }
   }
   const receipt = params.sourceReplyWasDelivered ? output.sourceReplyCheckpoint : undefined;
@@ -193,6 +213,7 @@ export function resolveCliAssistantRows(params: {
     !output.yielded &&
     !output.terminalInterruption &&
     checkpointId &&
+    !prefix.some((row) => "externalId" in row && row.externalId === checkpointId) &&
     params.cliSessionId &&
     (params.finalMessageText || receipt)
       ? {
@@ -256,14 +277,16 @@ export function resolveCliAssistantRows(params: {
       : {}),
 
     ...(terminal && receipt ? { sourceReplyCheckpointKey: receipt.mirrorKey } : {}),
-    nativeReplies:
-      terminal &&
+    nativeReplies: [
+      ...prefix,
+      ...(terminal &&
       params.deliveryText &&
       output.preToolText?.length &&
       !params.sourceReplyWasDelivered &&
       !output.terminalInterruption &&
       !output.yielded
         ? includeStreamedNarration(replies, terminal, params.deliveryText, output.preToolText)
-        : replies,
+        : replies),
+    ],
   };
 }

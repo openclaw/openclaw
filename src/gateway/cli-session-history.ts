@@ -81,6 +81,7 @@ function retire(identity: string): void {
 function nativeAnswerCoverage() {
   const groups = new Map<string, { indices: number[]; whole: string; tail?: string }>();
   const covered = new Map<number, number>();
+  const nativeRows = new Map<string, number>();
   const hash = (text: string) => createHash("sha256").update(text, "utf16le");
   let current:
     | {
@@ -114,6 +115,9 @@ function nativeAnswerCoverage() {
         return;
       }
       const { text, thinking, supported } = readClaudeReplyContent(message.content);
+      if (supported && text && !thinking) {
+        nativeRows.set(key, index);
+      }
       if (current?.responseId !== responseId) {
         flush(index - 1);
       }
@@ -138,14 +142,32 @@ function nativeAnswerCoverage() {
       }
     },
     match(message: unknown, localId: number) {
-      if (!groups.size) {
-        return;
-      }
       const row = asOptionalRecord(message);
       if (row?.role !== "assistant") {
         return;
       }
-      const key = resolveImportedExternalIdentityKey(asOptionalRecord(row["__openclaw"]));
+      const meta = asOptionalRecord(row["__openclaw"]);
+      const key = resolveImportedExternalIdentityKey(meta);
+      const anchor = key ? nativeRows.get(key) : undefined;
+      if (
+        anchor !== undefined &&
+        Array.isArray(meta?.coveredNativeIds) &&
+        meta.importedFrom === "claude-cli"
+      ) {
+        const ids = meta.coveredNativeIds;
+        const first = anchor - ids.length;
+        if (
+          first >= 0 &&
+          ids.every((externalId, i) => {
+            const part = resolveImportedExternalIdentityKey({ ...meta, externalId });
+            return part && nativeRows.get(part) === first + i;
+          })
+        ) {
+          for (let i = first; i < anchor; i++) {
+            covered.set(i, localId);
+          }
+        }
+      }
       const group = key ? groups.get(key) : undefined;
       const source = group && readClaudeReplyContent(row.content);
       if (!group || !source?.text || !source.supported || source.thinking) {

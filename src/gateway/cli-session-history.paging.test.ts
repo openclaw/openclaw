@@ -153,6 +153,8 @@ function readPreparedPage(
 
 it.each([
   ["covered", ["saved"]],
+  ["formatted", ["saved"]],
+  ["wrong identity", ["prefix", "saved"]],
   ["indented prefix", ["prefix", "saved"]],
   ["mixed prefix", ["prefix", "saved"]],
   ["multiple text blocks", ["saved"]],
@@ -173,7 +175,11 @@ it.each([
       const saved = local(
         "saved",
         mode === "later repetition" ? "earlier" : null,
-        mode === "another answer" || mode === "last block only" ? "Ready." : "Status:Ready.",
+        mode === "formatted" || mode === "wrong identity"
+          ? "**Status:** Ready."
+          : mode === "another answer" || mode === "last block only"
+            ? "Ready."
+            : "Status:Ready.",
         3000,
       );
       await fixture.setEvents([
@@ -183,10 +189,15 @@ it.each([
           message: {
             ...saved.message,
             idempotencyKey: "cli-assistant:finished",
-            __openclaw: cliMeta(
-              trailing ? "checkpoint" : "answer",
-              mode === "another session" ? "another-cli" : fixture.nativeId,
-            ),
+            __openclaw: {
+              ...cliMeta(
+                trailing ? "checkpoint" : "answer",
+                mode === "another session" ? "another-cli" : fixture.nativeId,
+              ),
+              ...(mode === "formatted" || mode === "wrong identity"
+                ? { coveredNativeIds: [mode === "formatted" ? "prefix" : "other"] }
+                : {}),
+            },
           },
         },
       ]);

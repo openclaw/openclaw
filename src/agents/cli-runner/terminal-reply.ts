@@ -62,9 +62,10 @@ export function prepareCliRunTerminalReply(context: PreparedCliRunContext, outpu
   const mirroredTexts = output.pendingUserReply
     ? new Set(output.messagingToolSourceReplyPayloads?.map((payload) => payload.text?.trim()))
     : undefined;
-  const echoesMirror = mirroredTexts?.has(prepared.text.trim());
+  const echoesMirror = output.taskNotificationClose && mirroredTexts?.has(prepared.text.trim());
   const earlierParts =
-    (prepared.terminalReply.disposition === "silent" || echoesMirror) && output.answerNativeIds
+    (prepared.terminalReply.disposition === "silent" || output.pendingUserReply) &&
+    output.answerNativeIds
       ? (output.textParts ?? []).map((part, index) => {
           const earlier = prepareAgentRunTerminalReply({ rawText: part });
           return output.answerNativeIds?.[index] && earlier.terminalReply.disposition === "visible"
@@ -72,7 +73,10 @@ export function prepareCliRunTerminalReply(context: PreparedCliRunContext, outpu
             : "";
         })
       : [];
-  const earlierText = earlierParts.filter(Boolean).join("\n");
+  const earlierText =
+    prepared.terminalReply.disposition === "silent" || echoesMirror
+      ? earlierParts.filter(Boolean).join("\n")
+      : "";
   const terminalReply = earlierText
     ? sanitizeAgentRunTerminalReply(earlierText)
     : prepared.terminalReply;
@@ -97,7 +101,8 @@ export function prepareCliRunTerminalReply(context: PreparedCliRunContext, outpu
   }
   if (
     output.pendingUserReply &&
-    completedFinalSource &&
+    sourceReplyMirror.delivered &&
+    explicitFinalSource !== false &&
     context.params.sourceReplyDeliveryMode !== "message_tool_only" &&
     terminalReply.disposition === "visible"
   ) {
@@ -144,6 +149,7 @@ export function prepareCliRunTerminalReply(context: PreparedCliRunContext, outpu
     text,
     textParts: text === output.text ? output.textParts : undefined,
     finalMessageText,
+    nativeFallbackParts: finalMessageText && earlierParts.some(Boolean) ? earlierParts : undefined,
     nativeFinalText:
       finalMessageText ??
       (prepared.terminalReply.disposition === "silent" && output.rawFinalText === undefined

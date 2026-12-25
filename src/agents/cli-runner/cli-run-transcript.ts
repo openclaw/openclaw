@@ -274,7 +274,7 @@ export async function persistCliAssistantTranscript(params: {
   usage?: Usage;
   stopReason: StopReason;
   yielded?: true;
-  nativeIdentity?: { cliSessionId: string; externalId: string };
+  nativeIdentity?: Pick<CliNativeReply, "cliSessionId" | "externalId" | "coveredNativeIds">;
   sourceReplyCheckpointKey?: string;
   interim?: true;
   interimIndex?: number;
@@ -351,7 +351,11 @@ export async function persistCliAssistantTranscript(params: {
         ...("offset" in reply
           ? { narrationOffset: reply.offset }
           : {
-              nativeIdentity: { cliSessionId: reply.cliSessionId, externalId: reply.externalId },
+              nativeIdentity: {
+                cliSessionId: reply.cliSessionId,
+                externalId: reply.externalId,
+                ...(reply.coveredNativeIds ? { coveredNativeIds: reply.coveredNativeIds } : {}),
+              },
               interim: true as const,
               phase: reply.phase,
             }),

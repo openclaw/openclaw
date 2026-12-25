@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { buildReplyPayloads } from "../../auto-reply/reply/agent-runner-payloads.js";
 import {
   markMcpLoopbackToolCallFinished,
   markMcpLoopbackToolCallStarted,
@@ -404,6 +405,7 @@ describe("CLI message send evidence", () => {
         textParts: ["Original answer", closing],
         answerNativeIds: { 0: ["original"] },
         rawFinalText: closing,
+        taskNotificationClose: true,
         resumeCheckpointId: "closing",
       });
       const preparedReply = prepareCliRunTerminalReply(context, output);
@@ -659,6 +661,105 @@ describe("CLI message send evidence", () => {
     });
     expect(rows.nativeReplies).toEqual([{ ...original, text: answer }, closing]);
     expect(rows.nativeIdentity?.externalId).toBe("closing");
+  });
+
+  it.each(["Closing.", "Done."])(
+    "retains a result-only answer before the independent close %s",
+    (closing) => {
+      const { context, tracking, send } = startSteeredTurn();
+      tracking.onInputSubmitted(createSteerRecorder());
+      send("Done.", true);
+      tracking.onInputSubmitted(createSteerRecorder("Third input"));
+      const textParts = ["Details.", closing];
+      const output = tracking.withExecutionEvidence({
+        text: textParts.join("\n"),
+        textParts,
+        answerNativeIds: { 0: [] },
+        rawFinalText: closing,
+      });
+      const preparedReply = prepareCliRunTerminalReply(context, output);
+      const result = buildCliRunResult({
+        context,
+        output,
+        preparedReply,
+        usedHistoryPrompt: false,
+        userTurnHandled: true,
+        sessionBindingDisabled: false,
+        preparedContextAgentMeta: {},
+      });
+      expect(result.payloads?.map((p) => p.text)).toEqual(["Done.", ...textParts]);
+      const rows = resolveCliAssistantRows({
+        output,
+        nativeReplies: [],
+        nativeFallbackParts: preparedReply.nativeFallbackParts,
+        finalMessageText: preparedReply.nativeFinalText,
+        sourceReplyWasDelivered: preparedReply.sourceReplyMirror.delivered,
+      });
+      expect(rows.nativeReplies).toEqual([{ text: "Details.", interimIndex: 0 }]);
+      expect(rows.text).toBe(closing);
+    },
+  );
+
+  it("preserves an independent answer through Telegram text dedupe while filtering a repeat", async () => {
+    const context = buildPreparedCliRunContext();
+    context.params.messageChannel = "telegram";
+    const route = {
+      messageProvider: "telegram",
+      originatingTo: "123",
+      messagingToolSentTargets: [
+        { tool: "message", provider: "telegram", to: "123", text: "Done.", sourceReplyFinal: true },
+      ],
+      messagingToolSentTexts: ["Done."],
+    };
+    const output = {
+      text: "Done.",
+      pendingUserReply: true as const,
+      didSendViaMessagingTool: true,
+      didDeliverSourceReplyViaMessageTool: true,
+      ...route,
+    };
+    const preparedReply = prepareCliRunTerminalReply(context, output);
+    const result = buildCliRunResult({
+      context,
+      output,
+      preparedReply,
+      usedHistoryPrompt: false,
+      userTurnHandled: true,
+      sessionBindingDisabled: false,
+      preparedContextAgentMeta: {},
+    });
+    const dispatch = async (payloads: NonNullable<typeof result.payloads>) =>
+      (
+        await buildReplyPayloads({
+          ...route,
+          payloads,
+          blockStreamingEnabled: false,
+          blockReplyPipeline: null,
+          replyToMode: "off",
+        })
+      ).replyPayloads.map((p) => p.text);
+    expect(await dispatch([{ text: "Done." }])).toEqual([]);
+    expect(await dispatch(result.payloads ?? [])).toEqual(["Done."]);
+  });
+
+  it("does not reuse the interim checkpoint for a result-only visible close", () => {
+    const earlier = { text: "First.", cliSessionId: "session", externalId: "first", timestamp: 1 };
+    const rows = resolveCliAssistantRows({
+      output: {
+        pendingUserReply: true,
+        text: "First.\nLast.",
+        answerNativeIds: { 0: ["first"] },
+        resumeCheckpointId: "first",
+      },
+      cliSessionId: "session",
+      nativeReplies: [earlier],
+      nativeFallbackParts: ["First.", ""],
+      finalMessageText: "Last.",
+      sourceReplyWasDelivered: false,
+    });
+    expect(rows.nativeReplies).toEqual([earlier]);
+    expect(rows.text).toBe("Last.");
+    expect(rows.nativeIdentity).toBeUndefined();
   });
 
   it("does not borrow a later native record for the same words before a textless checkpoint", () => {

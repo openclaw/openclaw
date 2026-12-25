@@ -527,6 +527,9 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       const diagnosticUsage = usageObserver.diagnosticUsage();
       const settled: CliOutput = {
         ...result,
+        ...(!interim && isRecord(parsed.origin) && parsed.origin.kind === "task-notification"
+          ? { taskNotificationClose: true as const }
+          : {}),
         ...(accepted?.length ? { preToolText: accepted } : {}),
         ...(params.omitPreToolText ? { streamedTextParts } : {}),
         ...(coveredNativeReplies && { coveredNativeReplies }),

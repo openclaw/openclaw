@@ -339,7 +339,7 @@ export function filterMessagingToolReplyPayload(
       sentMediaUrls: normalizedSentMediaUrls,
     });
     const remaining =
-      sentTexts.length === 0
+      metadata?.independentInputAnswer || sentTexts.length === 0
         ? payloads
         : payloads.filter(
             (payload) =>
