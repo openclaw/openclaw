@@ -139,6 +139,8 @@ export const {
   readSqliteDatabaseScopedWriteTokensForPath,
   readSqliteDatabasePendingScopedWriteToken,
   readSqliteDatabaseWriteTokenForPath,
+  readSqliteDatabaseSessionTranscriptWriteTokenForPath,
+  readSqliteDatabaseSiblingSessionTranscriptWriteRevision,
   readSqliteDatabaseRowTokenForPath,
   readSqliteDatabasePendingWriteToken,
 } = scopedWrites;

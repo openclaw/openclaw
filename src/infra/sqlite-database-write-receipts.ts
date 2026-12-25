@@ -27,8 +27,11 @@ import type { DatabasePathIdentity } from "./sqlite-worker-identity.js";
 const state = resolveGlobalSingleton(Symbol.for("openclaw.sqliteDatabaseWriteScopes"), () => ({
   writeScopes: new WeakMap<DatabaseSync, readonly string[]>(),
   pendingWriteScopes: new WeakMap<DatabaseSync, Set<string> | null>(),
+  sessionTranscriptScope: new WeakMap<DatabaseSync, boolean>(),
+  pendingSessionTranscriptWrite: new WeakMap<DatabaseSync, boolean>(),
   localScopeRevisions: new WeakMap<DatabaseSync, Map<string, ScopedWriteRevision>>(),
   localUnscopedRevisions: new WeakMap<DatabaseSync, number>(),
+  localSessionTranscriptWriteRevisions: new WeakMap<DatabaseSync, number>(),
 }));
 
 type SqliteDatabaseWriteScope = string | { sessionId: string; partition?: string };
@@ -77,6 +80,7 @@ export function createSqliteDatabaseWriteReceipts(owner: {
       advanceSqliteDatabaseGeneration(record, "writeRevision");
       advanceSqliteDatabaseGeneration(record, "unscopedWriteRevision");
       advanceSqliteDatabaseGeneration(record, "unknownRowRevision");
+      advanceSqliteDatabaseGeneration(record, "sessionTranscriptWriteRevision");
       Atomics.notify(new Int32Array(references), 1);
       const listeners = owner.writeListeners.get(record);
       if (listeners) {
@@ -94,16 +98,15 @@ export function createSqliteDatabaseWriteReceipts(owner: {
     const tracked = record
       ? readSqliteDatabaseGeneration(record, "writeScopeRevision") > 0
       : state.localScopeRevisions.has(database);
-    if (!tracked) {
-      const value = run();
-      if (isPromiseLike(value)) {
-        throw new Error("SQLite write scopes cannot await work");
-      }
-      return value;
+    const previousTranscriptScope = state.sessionTranscriptScope.get(database);
+    state.sessionTranscriptScope.set(
+      database,
+      scope.some((entry) => typeof entry !== "string"),
+    );
+    const previous = tracked ? state.writeScopes.get(database) : undefined;
+    if (tracked) {
+      state.writeScopes.set(database, normalizedWriteScopes(scope));
     }
-    const keys = normalizedWriteScopes(scope);
-    const previous = state.writeScopes.get(database);
-    state.writeScopes.set(database, keys);
     try {
       const value = run();
       if (isPromiseLike(value)) {
@@ -111,10 +114,17 @@ export function createSqliteDatabaseWriteReceipts(owner: {
       }
       return value;
     } finally {
-      if (previous) {
-        state.writeScopes.set(database, previous);
+      if (previousTranscriptScope !== undefined) {
+        state.sessionTranscriptScope.set(database, previousTranscriptScope);
       } else {
-        state.writeScopes.delete(database);
+        state.sessionTranscriptScope.delete(database);
+      }
+      if (tracked) {
+        if (previous) {
+          state.writeScopes.set(database, previous);
+        } else {
+          state.writeScopes.delete(database);
+        }
       }
     }
   }
@@ -122,12 +132,17 @@ export function createSqliteDatabaseWriteReceipts(owner: {
   function withoutSqliteDatabaseWriteScope<T>(connection: EngineConnection, run: () => T): T {
     const database = sqlPublicationAnchor(connection);
     const previous = state.writeScopes.get(database);
+    const previousTranscriptScope = state.sessionTranscriptScope.get(database);
     state.writeScopes.delete(database);
+    state.sessionTranscriptScope.delete(database);
     try {
       return run();
     } finally {
       if (previous) {
         state.writeScopes.set(database, previous);
+      }
+      if (previousTranscriptScope !== undefined) {
+        state.sessionTranscriptScope.set(database, previousTranscriptScope);
       }
     }
   }
@@ -529,6 +544,31 @@ export function createSqliteDatabaseWriteReceipts(owner: {
     return `${record.identity}:${record.generationId}:${readSqliteDatabaseGeneration(record, "writeRevision")}`;
   }
 
+  function readSqliteDatabaseSessionTranscriptWriteTokenForPath(
+    location: string,
+  ): string | undefined {
+    const record = owner.pathAdmission(location);
+    if (!record || isRetired(record)) {
+      return undefined;
+    }
+    return `${record.identity}:${record.generationId}:${readSqliteDatabaseGeneration(record, "sessionTranscriptWriteRevision")}`;
+  }
+
+  function readSqliteDatabaseSiblingSessionTranscriptWriteRevision(
+    connection: EngineConnection,
+  ): number | undefined {
+    const database = sqlPublicationAnchor(connection);
+    if (owner.readRevision(database) === undefined) {
+      return undefined;
+    }
+    const record = owner.admission(database);
+    const local = state.localSessionTranscriptWriteRevisions.get(database) ?? 0;
+    if (!record) {
+      return 0;
+    }
+    return (readSqliteDatabaseGeneration(record, "sessionTranscriptWriteRevision") - local) | 0;
+  }
+
   function readSqliteDatabaseRowTokenForPath(
     location: string,
     rows: readonly OpenClawStateWatchedRow[],
@@ -572,6 +612,7 @@ export function createSqliteDatabaseWriteReceipts(owner: {
   return {
     cancel(database: DatabaseSync) {
       state.pendingWriteScopes.delete(database);
+      state.pendingSessionTranscriptWrite.delete(database);
     },
     begin(database: DatabaseSync, unscoped: boolean) {
       const scope = unscoped ? undefined : state.writeScopes.get(database);
@@ -585,10 +626,16 @@ export function createSqliteDatabaseWriteReceipts(owner: {
         }
         state.pendingWriteScopes.set(database, keys);
       }
+      const transcriptScope = unscoped ? undefined : state.sessionTranscriptScope.get(database);
+      if (transcriptScope !== false) {
+        state.pendingSessionTranscriptWrite.set(database, true);
+      }
     },
     finish(database: DatabaseSync, record: Admission | undefined) {
       const keys = state.pendingWriteScopes.get(database);
       state.pendingWriteScopes.delete(database);
+      const touchesTranscript = state.pendingSessionTranscriptWrite.get(database) === true;
+      state.pendingSessionTranscriptWrite.delete(database);
       let unscoped = !keys;
       if (keys) {
         const local = state.localScopeRevisions.get(database);
@@ -619,6 +666,15 @@ export function createSqliteDatabaseWriteReceipts(owner: {
           advanceSqliteDatabaseGeneration(record, "unscopedWriteRevision");
         }
       }
+      if (touchesTranscript) {
+        state.localSessionTranscriptWriteRevisions.set(
+          database,
+          (state.localSessionTranscriptWriteRevisions.get(database) ?? 0) + 1,
+        );
+        if (record) {
+          advanceSqliteDatabaseGeneration(record, "sessionTranscriptWriteRevision");
+        }
+      }
     },
     settleWorker,
     onSqliteDatabaseWriteSettled,
@@ -632,6 +688,8 @@ export function createSqliteDatabaseWriteReceipts(owner: {
     readSqliteDatabaseScopedWriteTokensForPath,
     readSqliteDatabasePendingScopedWriteToken,
     readSqliteDatabaseWriteTokenForPath,
+    readSqliteDatabaseSessionTranscriptWriteTokenForPath,
+    readSqliteDatabaseSiblingSessionTranscriptWriteRevision,
     readSqliteDatabaseRowTokenForPath,
     readSqliteDatabasePendingWriteToken,
   };

@@ -7,6 +7,10 @@ import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js"
 import { enableNodeSqliteKyselyStatementCache } from "../../infra/kysely-sync.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import type * as SqliteDatabaseAdmission from "../../infra/sqlite-database-admission.js";
+import {
+  sqliteSessionIdWriteScope,
+  withSqliteDatabaseWriteScope,
+} from "../../infra/sqlite-database-admission.js";
 import type { AdmissionOperations } from "../../infra/sqlite-database-admission.worker.test-support.js";
 import { withSqlitePostCommitPublications } from "../../infra/sqlite-post-commit.js";
 import { admitSqliteSchema } from "../../infra/sqlite-schema-facts.js";
@@ -18,6 +22,10 @@ import {
   resumeTranscriptIndexScan,
   type TranscriptIndexScan,
 } from "./session-transcript-index-maintenance.js";
+import {
+  isSessionTranscriptIndexReady,
+  publishSessionTranscriptIndexReady,
+} from "./session-transcript-index-readiness.js";
 import { scanTranscriptIndexPages } from "./session-transcript-index-scan.worker.js";
 import { maintainSessionTranscriptIndexStatus } from "./session-transcript-index-status.worker.js";
 import { sessionTranscriptIndexNeedsReconcile } from "./session-transcript-index.js";
@@ -31,8 +39,10 @@ vi.mock("../../infra/sqlite-database-admission.js", async (importOriginal) => {
   const actual = await importOriginal<typeof SqliteDatabaseAdmission>();
   return {
     ...actual,
-    readSqliteDatabaseSiblingWriteRevision: (db: DatabaseSync) =>
-      siblingRevision.unknown ? undefined : actual.readSqliteDatabaseSiblingWriteRevision(db),
+    readSqliteDatabaseSiblingSessionTranscriptWriteRevision: (db: DatabaseSync) =>
+      siblingRevision.unknown
+        ? undefined
+        : actual.readSqliteDatabaseSiblingSessionTranscriptWriteRevision(db),
   };
 });
 
@@ -701,3 +711,62 @@ it.runIf(process.platform === "linux")(
     expect(tempFiles).toEqual([]);
   },
 );
+
+it("preserves readiness and skips full rescans across unrelated scoped sibling writes", () => {
+  const { filename, db, other } = pairedDatabases("index-unrelated-sibling-");
+  seedSessions(db, "s-", 300);
+  expectStatus(settle(db));
+  publishSessionTranscriptIndexReady(db, filename);
+  expect(isSessionTranscriptIndexReady(filename)).toBe(true);
+
+  // Unrelated scoped sibling writes (empty scope and non-session scopes like usage/leases)
+  // must neither invalidate readiness nor restart full-table traversal.
+  transaction(other, () => {
+    withSqliteDatabaseWriteScope(other, [], () => {
+      other.exec(
+        "INSERT INTO cache_entries (scope, key, value_json, updated_at) VALUES ('unrelated', 'k1', '{}', 1)",
+      );
+    });
+  });
+  transaction(other, () => {
+    withSqliteDatabaseWriteScope(other, ["session-cost-usage-rollups"], () => {
+      other.exec(
+        "INSERT INTO cache_entries (scope, key, value_json, updated_at) VALUES ('usage', 'k2', '{}', 2)",
+      );
+    });
+  });
+  expect(isSessionTranscriptIndexReady(filename)).toBe(true);
+  const statements = trackSqliteStatementExecutions(db, ["scan"], (sql) =>
+    sql.includes("needs_reconcile") || sql.includes("session_windows") ? "scan" : null,
+  );
+  try {
+    expectStatus(maintain(db));
+    expect(statements.counts.scan).toBe(0);
+  } finally {
+    statements.restore();
+  }
+
+  // Session-transcript scoped sibling writes still invalidate readiness and trigger reconciliation.
+  transaction(other, () => {
+    withSqliteDatabaseWriteScope(other, [sqliteSessionIdWriteScope("s-001")], () => {
+      other.exec(
+        "UPDATE session_transcript_index_state SET needs_rebuild = 1 WHERE session_id = 's-001'",
+      );
+    });
+  });
+  expect(isSessionTranscriptIndexReady(filename)).toBe(false);
+  expectStatus(settle(db), ["s-001"]);
+  db.exec("UPDATE session_transcript_index_state SET needs_rebuild = 0 WHERE session_id = 's-001'");
+  expectStatus(settle(db));
+  publishSessionTranscriptIndexReady(db, filename);
+  expect(isSessionTranscriptIndexReady(filename)).toBe(true);
+
+  // Unscoped sibling writes still invalidate readiness and trigger reconciliation.
+  transaction(other, () => {
+    other.exec(
+      "UPDATE session_transcript_index_state SET needs_rebuild = 1 WHERE session_id = 's-002'",
+    );
+  });
+  expect(isSessionTranscriptIndexReady(filename)).toBe(false);
+  expectStatus(settle(db), ["s-002"]);
+});

@@ -7,7 +7,7 @@ import {
 } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-connection.js";
 import {
-  readSqliteDatabaseSiblingWriteRevision,
+  readSqliteDatabaseSiblingSessionTranscriptWriteRevision,
   sqliteSessionIdWriteScope,
   withSqliteDatabaseWriteScope,
 } from "../../infra/sqlite-database-admission.js";
@@ -89,7 +89,7 @@ export function maintainSessionTranscriptIndexStatus(
       traversalComplete: true,
     };
   }
-  const siblingWriteRevision = readSqliteDatabaseSiblingWriteRevision(db);
+  const siblingWriteRevision = readSqliteDatabaseSiblingSessionTranscriptWriteRevision(db);
   const schema = getAdmittedSqliteSchemaFacts(db);
   if (!schema) {
     throw new Error("Transcript projection status requires admitted schema facts");
