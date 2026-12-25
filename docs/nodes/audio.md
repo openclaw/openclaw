@@ -18,7 +18,9 @@ When audio understanding is enabled (or auto-detected), OpenClaw:
 3. Runs the first eligible model entry in order (provider or CLI); if an entry fails or skips (size/timeout), the next entry is tried. An empty transcript for audio without detected speech counts as silence, not a failure.
 4. On success, replaces `Body` with an `[Audio]` block and sets `{{Transcript}}`.
 
-When transcription succeeds, `CommandBody`/`RawBody` are also set to the transcript so slash commands still work. With `--verbose`, logs show when transcription runs and when it replaces the body.
+When transcription succeeds, `CommandBody`/`RawBody` are also set to the transcript so slash commands such as `/help` still work. With `--verbose`, logs show when transcription runs and when it replaces the body.
+
+**Type session reset commands.** If you say `/new`, `/reset`, or `/reset soft` in a voice note, OpenClaw treats the words as speech and keeps the current session.
 
 For plugin callers, file transcription returns `decision.attachmentProcessing`,
 keyed by attachment index: `"completed"` (a CLI or provider completed processing,

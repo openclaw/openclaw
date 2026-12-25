@@ -1179,7 +1179,12 @@ describe("runPreparedReply media-only handling", () => {
         } finally {
           runCapability.mockRestore();
         }
-        expect(input.ctx.RawBody).toBe(initial || "[Telegram Ada]");
+        expect(input.ctx.Body).toContain("[Telegram Ada]");
+        expect(input.ctx).toMatchObject({
+          RawBody: initial,
+          CommandBody: initial,
+          BodyForCommands: initial,
+        });
         expect(input.ctx.agentText).toContain(description);
         if (audio && page) {
           input.ctx.agentText = withPage(input.ctx.agentText ?? "");
