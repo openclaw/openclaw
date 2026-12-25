@@ -376,7 +376,7 @@ function resolvePluginElicitation(params: {
     return uniquePluginMatch(matches, appId ? "app_id" : "connector_id");
   }
 
-  if (serverName && context) {
+  if (serverName && serverName !== CODEX_APPS_SERVER_NAME && context) {
     const matches = entries.filter((entry) => entry.mcpServerNames.includes(serverName));
     if (matches.length > 0) {
       return uniquePluginMatch(matches, "server_name");
@@ -390,7 +390,7 @@ function resolvePluginElicitation(params: {
     if (!context) {
       return { kind: "decline", reason: "missing_policy_context" };
     }
-    return uniquePluginMatch(
+    const match = uniquePluginMatch(
       pluginEntries.filter(
         (entry) =>
           (!marketplaceName || entry.marketplaceName === marketplaceName) &&
@@ -399,6 +399,9 @@ function resolvePluginElicitation(params: {
       ),
       "metadata",
     );
+    return serverName === CODEX_APPS_SERVER_NAME && match.kind === "matched"
+      ? { kind: "not_plugin" }
+      : match;
   }
 
   if (context && hasDisplayNameOnlyPluginMatch(meta, entries)) {

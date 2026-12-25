@@ -698,26 +698,44 @@ describe("Codex app-server elicitation bridge", () => {
     expectApprovalRoundtrip();
   });
 
-  it("asks once for an unattributed hosted-app approval even with full MCP permission", async () => {
-    mockApprovalDecision("plugin:unattributed-hosted", "allow-always");
-    const result = await handleCodexAppServerElicitationRequest({
-      requestParams: buildCurrentCodexApprovalElicitation(
-        { serverName: "codex_apps" },
-        { persist: ["session", "always"] },
-      ),
-      autoApproveMcpTools: true,
-      getActiveMcpToolCall: (server) => ({
-        id: "hosted-call",
-        server,
-        tool: "write",
-        arguments: {},
-        pluginId: null,
-      }),
-    });
-    expect(result).toEqual({ action: "accept", content: null, _meta: null });
-    expect(approvalRequest().allowedDecisions).toEqual(["allow-once", "deny"]);
-    expectApprovalRoundtrip();
-  });
+  it.each(["none", "reserved-server", "plugin-name"] as const)(
+    "asks once for an unattributed hosted-app approval even with full MCP permission (%s)",
+    async (pluginHint) => {
+      mockApprovalDecision("plugin:unattributed-hosted", "allow-always");
+      const result = await handleCodexAppServerElicitationRequest({
+        requestParams: buildCurrentCodexApprovalElicitation(
+          { serverName: "codex_apps" },
+          {
+            persist: ["session", "always"],
+            ...(pluginHint === "plugin-name" ? { plugin_name: "google-calendar" } : {}),
+          },
+        ),
+        pluginAppPolicyContext:
+          pluginHint === "none"
+            ? undefined
+            : createPluginAppPolicyContext({
+                allowDestructiveActions: true,
+                apps: [
+                  {
+                    appId: "google-calendar-app",
+                    mcpServerNames: pluginHint === "reserved-server" ? ["codex_apps"] : [],
+                  },
+                ],
+              }),
+        autoApproveMcpTools: true,
+        getActiveMcpToolCall: (server) => ({
+          id: "hosted-call",
+          server,
+          tool: "write",
+          arguments: {},
+          pluginId: null,
+        }),
+      });
+      expect(result).toEqual({ action: "accept", content: null, _meta: null });
+      expect(approvalRequest().allowedDecisions).toEqual(["allow-once", "deny"]);
+      expectApprovalRoundtrip();
+    },
+  );
 
   it("requires dedicated Computer Use consent even when its native policy allows actions", async () => {
     const computerUse = {
