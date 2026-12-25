@@ -449,26 +449,25 @@ openclaw gateway call projects.rename \
 With `operator.write`, `projects.list` accepts `{"includeObserved":true}` to include
 checkouts discovered from visible sessions and managed worktrees.
 
-**Projects from GitHub.** Search may show private repos. Paste HTTPS/`git@github.com` URLs.
-Search/`projects.add` (Talk): `operator.write`; Projects edits: `operator.admin`.
-Local URL starts: `operator.sessions.write`.
+**Projects from GitHub.** Limit shared tokens: picker/`projects.add` (Talk) expose private repos to `operator.write`.
+Projects edits: `operator.admin`. Local URL RPC: `operator.sessions.write`. Paste HTTPS/`git@github.com` URLs.
 
 | Setting                                  | Purpose                                                                                      |
 | ---------------------------------------- | -------------------------------------------------------------------------------------------- |
 | `gateway.controlUi.github.token`         | Gateway clones/default search: token, else github.com `GH_TOKEN` then `GITHUB_TOKEN`.        |
-| `gateway.controlUi.github.host`          | Default `github.com`. Host/token errors block cloning. Managed PAT/OAuth: github.com only.   |
-| `gateway.projects.nativeGitHubSearch`    | `true`: native/anonymous search. No Gateway token? Local URL starts need native/PAT/OAuth.   |
+| `gateway.controlUi.github.host`          | Default `github.com`. Host/token errors block clones. SecretRefs can't bar same-user access. |
+| `gateway.projects.nativeGitHubSearch`    | `true`: native/anonymous search. Local URL clones without Gateway tokens require identity.   |
 | `gateway.github.host`                    | Enterprise. Native-only `GH_ENTERPRISE_TOKEN`/`GITHUB_ENTERPRISE_TOKEN`: match `GH_HOST`.    |
 | `gateway.github.apiBaseUrl`              | Enterprise API base, such as `https://HOSTNAME/api/v3`. GraphQL requests use `/api/graphql`. |
 | `gateway.projects.defaultRepository.url` | Repository preselected on New Session when the user has no saved choice.                     |
 | `gateway.projects.defaultRepository.ref` | Optional ref for that repository.                                                            |
 | `cloudWorkers.projectProfiles`           | Maps a repository to a worker profile.                                                       |
 
-Native search off: public first-message URL clones (text/attachments) allow anonymity.
-Private clones via registration or local Talk (new repos) need Gateway tokens.
-Remote sync: agent/system `tools.github` or native. Invalid credentials fail;
-absence permits anonymous public sync. Prepared repos skip lookup.
-SecretRefs don't hide tokens from same-user processes.
+Native search off: anonymous public first-message URL clones (text/attachments).
+Private clones via registration/local Talk (new repos) need Gateway tokens.
+URL fallback/worker sync: agent/system `tools.github` (PAT/OAuth: github.com),
+else Gateway-native. Invalid credentials fail; absent ones allow anonymous public
+sync. Prepared repos skip lookup.
 
 ```json5
 {
