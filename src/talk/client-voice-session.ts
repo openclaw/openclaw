@@ -28,7 +28,10 @@ import { createSqliteLifecycleAggregateError } from "../infra/sqlite-lifecycle-e
 import type { DatabasePathIdentity } from "../infra/sqlite-worker-identity.js";
 import { captureGatewayRootWorkReleaseObserver } from "../process/gateway-work-admission.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
-import { shouldUpdateSpokenResponse } from "../shared/assistant-display-content.js";
+import {
+  readAssistantSpokenResponseOrder,
+  shouldUpdateSpokenResponse,
+} from "../shared/assistant-display-content.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { runOpenClawAgentWriteAdmission } from "../state/openclaw-agent-write-admission.js";
 import {
@@ -62,6 +65,7 @@ import {
   type ClientVoiceSessionMutationAuthority,
 } from "./client-voice-session-write.js";
 import type { VoiceSessionMutation } from "./client-voice-session-write.kernel.js";
+import type { TalkConsultReadback } from "./talk-events.js";
 import {
   buildPersistedVoiceMessage,
   VoiceTranscriptOperationRegistry,
@@ -295,6 +299,7 @@ async function attachSpokenResponse(
     messageId: string;
     runId: string;
     text: string;
+    spokenResponseOrder?: number;
     lifecycleRevision?: string;
     assertCurrent: SessionSourceAssertion;
   },
@@ -320,11 +325,26 @@ async function attachSpokenResponse(
       if (spoken !== undefined && typeof spoken !== "string") {
         return undefined;
       }
-      if (!shouldUpdateSpokenResponse(spoken, params.text)) {
+      const { spokenResponseOrder } = params;
+      if (
+        !shouldUpdateSpokenResponse(
+          spoken,
+          params.text,
+          readAssistantSpokenResponseOrder(message),
+          spokenResponseOrder,
+        )
+      ) {
         alreadySaved = true;
         return undefined;
       }
-      return { ...message, __openclaw: { ...metadata, spokenResponse: params.text } };
+      return {
+        ...message,
+        __openclaw: {
+          ...metadata,
+          spokenResponse: params.text,
+          ...(spokenResponseOrder ? { spokenResponseOrder } : {}),
+        },
+      };
     },
     {
       active: "sequence",
@@ -354,7 +374,7 @@ function appendVoiceTranscript(
     providerOwned?: boolean;
     timestamp?: number;
     config?: OpenClawConfig;
-    consultDelivery?: { runId?: string; messageId?: string };
+    consultDelivery?: Partial<TalkConsultReadback>;
     findConsultReply?: (
       scope: SessionTranscriptReadScope,
       runId: string,
@@ -458,6 +478,7 @@ function appendVoiceTranscript(
                     messageId: reply.id,
                     runId: consultRunId,
                     text: normalized.text,
+                    spokenResponseOrder: normalized.consultDelivery?.spokenResponseOrder,
                     lifecycleRevision: entry.lifecycleRevision,
                     assertCurrent: assertFresh,
                   }))

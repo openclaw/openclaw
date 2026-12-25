@@ -14,7 +14,7 @@ import type {
   RealtimeVoiceBrowserSession,
   RealtimeVoiceCloseOptions,
 } from "../../../../../src/talk/provider-types.js";
-import type { TalkEvent } from "../../../../../src/talk/talk-events.js";
+import type { TalkConsultReadback, TalkEvent } from "../../../../../src/talk/talk-events.js";
 import type { GatewayBrowserClient } from "../../../api/gateway.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
@@ -35,7 +35,7 @@ export type RealtimeTalkTranscript = {
   consultDelivery?: RealtimeTalkConsultDelivery;
 };
 
-export type RealtimeTalkConsultDelivery = { runId: string; messageId: string };
+export type RealtimeTalkConsultDelivery = TalkConsultReadback;
 
 export type RealtimeTalkTranscriptItem =
   | {

@@ -3,6 +3,7 @@ import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ChatMessageGetResult } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import {
   readAssistantSpokenResponse,
+  readAssistantSpokenResponseOrder,
   shouldUpdateSpokenResponse,
 } from "../../../../src/shared/assistant-display-content.ts";
 import type { GatewayEventFrame } from "../../api/gateway.ts";
@@ -357,18 +358,28 @@ async function refreshSpokenResponse(
     }
     const index = state.chatMessages.findIndex(matches);
     const current = asNullableRecord(state.chatMessages[index]);
-    const spokenResponse =
-      result?.ok && matches(result.message)
-        ? readAssistantSpokenResponse(result.message)
-        : undefined;
+    const message = result?.ok && matches(result.message) ? result.message : undefined;
+    const spokenResponse = readAssistantSpokenResponse(message);
     if (current?.role === "assistant" && spokenResponse) {
-      if (!shouldUpdateSpokenResponse(readAssistantSpokenResponse(current), spokenResponse)) {
+      const spokenResponseOrder = readAssistantSpokenResponseOrder(message);
+      if (
+        !shouldUpdateSpokenResponse(
+          readAssistantSpokenResponse(current),
+          spokenResponse,
+          readAssistantSpokenResponseOrder(current),
+          spokenResponseOrder,
+        )
+      ) {
         return;
       }
       // Keep the current history preview and its display-cap marker together.
       const updated = {
         ...current,
-        __openclaw: { ...asNullableRecord(current["__openclaw"]), spokenResponse },
+        __openclaw: {
+          ...asNullableRecord(current["__openclaw"]),
+          spokenResponse,
+          ...(spokenResponseOrder ? { spokenResponseOrder } : {}),
+        },
       };
       publishChatSessionProjectionMessages(state, state.chatMessages.with(index, updated));
       commitCurrentChatHistorySnapshot(state);

@@ -47,11 +47,14 @@ export function transcriptRewritePreservesAdmission(
   if (
     beforeMessage?.role === "assistant" &&
     typeof afterMetadata?.spokenResponse === "string" &&
-    beforeMetadata?.spokenResponse !== afterMetadata.spokenResponse
+    (beforeMetadata?.spokenResponse !== afterMetadata.spokenResponse ||
+      beforeMetadata?.spokenResponseOrder !== afterMetadata.spokenResponseOrder)
   ) {
     if (typeof beforeMetadata?.spokenResponse === "string") {
       delete beforeMetadata.spokenResponse;
     }
+    delete beforeMetadata?.spokenResponseOrder;
+    delete afterMetadata.spokenResponseOrder;
     delete afterMetadata.spokenResponse;
     return isDeepStrictEqual(before, after);
   }

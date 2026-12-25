@@ -14,7 +14,7 @@ import {
 } from "./conversation.ts";
 import { useRealtimeTalkMicrophoneFixture } from "./input.test-support.ts";
 import { RealtimeTalkSession } from "./session.ts";
-import type { RealtimeTalkTranscript } from "./shared.ts";
+import type { RealtimeTalkConsultDelivery, RealtimeTalkTranscript } from "./shared.ts";
 import {
   dispatchCompletedToolCall,
   dispatchRealtimeEvent as emit,
@@ -283,7 +283,7 @@ describe("browser Talk provider item ordering", () => {
     const sideband = (
       type: string,
       text: string,
-      consultDelivery?: { runId: string; messageId: string },
+      consultDelivery?: RealtimeTalkConsultDelivery,
     ) => {
       const done = type.endsWith(".done");
       call.dispatch({
@@ -315,7 +315,7 @@ describe("browser Talk provider item ordering", () => {
       }
     }
     const itemId = "item_hours";
-    const binding = { runId: "consult-run", messageId: "consult-reply" };
+    const binding = { runId: "consult-run", messageId: "consult-reply", spokenResponseOrder: 2 };
     call.dispatch({
       event: "talk.event",
       payload: {
@@ -343,6 +343,7 @@ describe("browser Talk provider item ordering", () => {
         emit(call.peer, { type: "session.output_transcript.delta", delta: "Open" });
       }
       sideband("output.text.delta", "Open", binding);
+      expect(call.transcripts.at(-1)?.consultDelivery).toEqual(binding);
       const readback = call.entryStates()[2];
       expect(readback?.findConsultReply?.([], binding.runId)).toBeDefined();
       emit(call.peer, { type: "session.output_transcript.delta", delta: " on Sundays" });

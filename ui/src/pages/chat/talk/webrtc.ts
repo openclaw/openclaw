@@ -1,3 +1,4 @@
+import { asPositiveSafeInteger } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { REALTIME_VOICE_DESCRIBE_VIEW_TOOL_NAME } from "../../../../../src/talk/describe-view-tool.js";
@@ -41,6 +42,17 @@ const MAX_DELEGATION_DELIVERIES = 1_024;
 const utf8Encoder = new TextEncoder();
 
 type DelegationDelivery = RealtimeTalkConsultDelivery | "awaiting" | null;
+
+function readConsultDelivery(
+  delivery: Record<string, unknown> | undefined,
+): RealtimeTalkConsultDelivery | undefined {
+  const { runId, messageId } = delivery ?? {};
+  if (typeof runId !== "string" || !runId || typeof messageId !== "string" || !messageId) {
+    return undefined;
+  }
+  const spokenResponseOrder = asPositiveSafeInteger(delivery?.spokenResponseOrder);
+  return { runId, messageId, ...(spokenResponseOrder ? { spokenResponseOrder } : {}) };
+}
 
 export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
   private peer: RTCPeerConnection | null = null;
@@ -605,20 +617,16 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
       if (final && !transcriptId) {
         return;
       }
-      const { runId, messageId } = asOptionalRecord(data.consultDelivery) ?? {};
+      const consultDelivery = output
+        ? readConsultDelivery(asOptionalRecord(data.consultDelivery))
+        : undefined;
       this.ctx.callbacks.onTranscript?.({
         role: output ? "assistant" : "user",
         text: data.text,
         final,
         textMode: final ? "snapshot" : "verbatim",
         ...(final ? { transcriptId } : {}),
-        ...(output &&
-        typeof runId === "string" &&
-        runId &&
-        typeof messageId === "string" &&
-        messageId
-          ? { consultDelivery: { runId, messageId } }
-          : {}),
+        ...(consultDelivery ? { consultDelivery } : {}),
       });
       return;
     }
@@ -630,7 +638,8 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
       this.ctx.callbacks.onTalkEvent?.({ type: "tool.call", name: tool.name, runId: tool.runId });
       return;
     }
-    const { runId, messageId } = asOptionalRecord(tool.result) ?? {};
+    const result = asOptionalRecord(tool.result);
+    const { runId, messageId } = result ?? {};
     if (
       event.type !== "tool.result" ||
       event.final !== true ||
@@ -639,18 +648,14 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
     ) {
       return;
     }
-    if (
-      typeof event.itemId === "string" &&
-      event.itemId &&
-      typeof messageId === "string" &&
-      messageId
-    ) {
+    const delivery = readConsultDelivery(result);
+    if (typeof event.itemId === "string" && event.itemId && delivery) {
       const previous = this.delegationDeliveries.get(event.itemId);
       if (previous === "awaiting") {
         this.setDelegationDelivery(event.itemId, null);
-        this.ctx.callbacks.onTranscriptDelivery?.(event.itemId, { runId, messageId });
+        this.ctx.callbacks.onTranscriptDelivery?.(event.itemId, delivery);
       } else if (previous === undefined) {
-        this.setDelegationDelivery(event.itemId, { runId, messageId });
+        this.setDelegationDelivery(event.itemId, delivery);
       }
       // An interrupted item still ends placement for its admitted run.
     } else if (event.turnId !== runId || event.itemId !== undefined || messageId !== undefined) {

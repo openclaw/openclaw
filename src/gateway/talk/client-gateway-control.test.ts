@@ -115,7 +115,15 @@ describe("Talk client Gateway control owner", () => {
     speech("assistant", "Open", false);
     speech("assistant", "Open on Sundays", true);
     speech("assistant", "Next", false);
+    const retry = { ...binding, delegationItemId: "retry" };
+    owner.publishDelegationConsultDelivery(retry);
+    owner.publishDelegationConsultDelivery(retry);
+    speech("assistant", "Noon.", true);
     await owner.close();
+    expect(appendTranscript.mock.calls[1]![0].consultDelivery).toEqual({
+      ...binding,
+      spokenResponseOrder: 2,
+    });
     const entry = appendTranscript.mock.calls[0]![0];
     expect(entry.consultDelivery).toEqual(binding);
     expect(events).toEqual(
@@ -164,7 +172,7 @@ describe("Talk client Gateway control owner", () => {
       ["Wait.", undefined],
       ["Okay.", undefined],
       ["Please repeat.", undefined],
-      ["It's sunny.", binding],
+      ["It's sunny.", { ...binding, spokenResponseOrder: 3 }],
     ]);
   });
 

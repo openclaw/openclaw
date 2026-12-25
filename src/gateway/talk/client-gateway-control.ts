@@ -30,7 +30,7 @@ import {
   createRealtimeVoiceSessionHarness,
   handleRealtimeVoiceHarnessBridgeEvent,
 } from "../../talk/realtime-session-harness.js";
-import type { TalkEvent } from "../../talk/talk-events.js";
+import type { TalkConsultReadback, TalkEvent } from "../../talk/talk-events.js";
 import { voiceTranscriptEventId } from "../../talk/voice-transcript.js";
 import type {
   TalkClientGatewayControlOptions,
@@ -55,8 +55,9 @@ export function createTalkClientGatewayControlOwner(
   let commands: GatewayControlCommands | undefined;
   let ready = false;
   let retainedExactSpeechTexts: string[] = [];
-  const delegationDeliveries = new Map<string, { runId: string; messageId: string }>();
-  let pendingReadback: ReturnType<GatewayControlOwner["getDelegationConsultDelivery"]>;
+  const delegationDeliveries = new Map<string, TalkConsultReadback>();
+  let deliverySequence = 0;
+  let pendingReadback: TalkConsultReadback | undefined;
   let closeProvider: (() => Promise<void>) | undefined;
   let closing: Promise<void> | undefined;
   const lifetime = new AbortController();
@@ -468,7 +469,15 @@ export function createTalkClientGatewayControlOwner(
       }
       // WebRTC can finish the readback before this event reaches the browser.
       // Resolve the provider item here so the browser need not supply answer IDs.
-      const result = { runId: delivery.runId, messageId: delivery.messageId };
+      // A replay uses a new provider item for the same answer. Order attempts
+      // at delivery, before browser and sideband writes can arrive out of order.
+      const previous = delegationDeliveries.get(delivery.delegationItemId);
+      const order = previous ? (previous.spokenResponseOrder ?? 1) : ++deliverySequence;
+      const result = {
+        runId: delivery.runId,
+        messageId: delivery.messageId,
+        ...(order > 1 ? { spokenResponseOrder: order } : {}),
+      };
       pendingReadback = result;
       delegationDeliveries.set(delivery.delegationItemId, result);
       pruneMapToMaxSize(delegationDeliveries, MAX_DELEGATION_DELIVERIES);
