@@ -6,6 +6,7 @@ import http from "node:http";
 import https from "node:https";
 import net from "node:net";
 import path from "node:path";
+import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import {
   PROXY_FIXTURE_CERTIFICATE,
   PROXY_FIXTURE_KEY,
@@ -58,12 +59,22 @@ afterAll(() => receipts.close());
 const cleanups: Array<() => Promise<void> | void> = [];
 const tempDirs = useAutoCleanupTempDirTracker((cleanupDirectories) => {
   afterEach(async () => {
-    try {
-      for (const cleanup of cleanups.splice(0).toReversed()) {
+    const errors: unknown[] = [];
+    for (const cleanup of cleanups.splice(0).toReversed()) {
+      try {
         await cleanup();
+      } catch (error) {
+        errors.push(error);
       }
-    } finally {
+    }
+    try {
+      await closeOpenClawStateDatabaseAsync();
       cleanupDirectories();
+    } catch (error) {
+      errors.push(error);
+    }
+    if (errors.length > 0) {
+      throw new AggregateError(errors, "Crabbox enrollment fixture cleanup failed");
     }
   });
 });
