@@ -52,11 +52,12 @@ import {
   renderPortDiagnosticsForCli,
   resolvePortListeningAddresses,
 } from "./status.gather.js";
+import { formatStatusConnection, maskStatusCommandLines } from "./status.port-format.js";
 
 export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; deep?: boolean }) {
   if (opts.json) {
     defaultRuntime.writeJson({
-      ...status,
+      ...maskStatusCommandLines(status),
       extraServices: status.extraServices.map(({ sourcePath: _sourcePath, ...service }) => service),
       service: projectDaemonServiceForJson(status.service, { includeDefinitionPaths: false }),
     });
@@ -407,15 +408,7 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
   if (status.connections?.established.length) {
     printInfo("Established clients:", String(status.connections.established.length));
     for (const connection of status.connections.established.slice(0, 8)) {
-      const pid = connection.pid ? `pid=${connection.pid}` : "pid=?";
-      const ppid = connection.ppid ? ` ppid=${connection.ppid}` : "";
-      const direction = ` ${connection.direction}`;
-      const command = connection.command ? ` ${connection.command}` : "";
-      const address = connection.address ? ` ${connection.address}` : "";
-      const commandLine = connection.commandLine
-        ? ` cmd=${displayPath(connection.commandLine)}`
-        : "";
-      const connectionLine = terminalText`${pid}${ppid}${direction}${command}${address}${commandLine}`;
+      const connectionLine = formatStatusConnection(connection, displayPath);
       defaultRuntime.log(`  ${infoText(connectionLine)}`);
     }
     if (status.connections.established.length > 8) {
