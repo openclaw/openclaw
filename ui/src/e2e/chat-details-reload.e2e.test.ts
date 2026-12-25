@@ -97,6 +97,27 @@ suite.define(() => {
         await expect
           .poll(() => progress.locator(".session-run-spinner").count())
           .toBeGreaterThan(0);
+        await page.evaluate(() => {
+          Object.defineProperty(document, "visibilityState", {
+            configurable: true,
+            value: "hidden",
+          });
+          document.dispatchEvent(new Event("visibilitychange"));
+        });
+        try {
+          await gateway.setOnline(false);
+          await page.waitForFunction(
+            () => window.openclawControlUi?.snapshot().gatewayPhase === "reconnecting",
+          );
+          expect(await progress.textContent()).not.toContain("Not connected to the Gateway");
+          expect(await progress.locator(".session-run-spinner").count()).toBeGreaterThan(0);
+        } finally {
+          await gateway.setOnline(true);
+          await page.evaluate(() => {
+            Reflect.deleteProperty(document, "visibilityState");
+            document.dispatchEvent(new Event("visibilitychange"));
+          });
+        }
       },
     );
   });
