@@ -89,3 +89,18 @@ it("does not guess when the sender's role forbids the reply model", () => {
   expect(resolve({ allowed: gemini.model })).toEqual([gemini]);
   expect(resolve({ allowed: "gpt-4.1" })).toBeUndefined();
 });
+
+it("does not guess when the model policy no longer allows the saved model", () => {
+  const entry = {
+    providerOverride: "google",
+    modelOverride: "gemini-3.5-pro",
+    modelOverrideSource: "user" as const,
+  };
+  const cfg = (allow: string[]): OpenClawConfig => ({
+    agents: { defaults: { modelPolicy: { allow } } },
+  });
+  expect(resolve({ cfg: cfg(["google/gemini-3.5-pro"]), entry })?.[0]?.model).toBe(
+    "gemini-3.5-pro",
+  );
+  expect(resolve({ cfg: cfg(["openai/gpt-4.1"]), entry })).toBeUndefined();
+});

@@ -296,6 +296,7 @@ describe("automatic media selection", () => {
     { name: "keeps it when the video is too large to attach", size: 17, calls: 1 },
     { name: "keeps it when encoding could exceed the request limit", size: 13, calls: 1 },
     { name: "keeps it when Google rejects the video format", avi: true, calls: 1 },
+    { name: "keeps it when a recording fills the request", size: 11, recording: 2, calls: 1 },
     { name: "keeps it when a fallback model cannot receive video", fallback: "gpt-4.1", calls: 1 },
     { name: "keeps it when the reply model is not settled", unsettled: true, calls: 1 },
     { name: "keeps it when a video prompt is configured", prompt: "Count the cars.", calls: 1 },
@@ -330,13 +331,20 @@ describe("automatic media selection", () => {
             ? Buffer.concat([Buffer.from("RIFF\0\0\0\0AVI LIST", "latin1"), Buffer.alloc(2048)])
             : Buffer.alloc(size || 2048),
       },
-      async ({ ctx, media, cache }) =>
-        void (result = await runCapability({
+      async ({ ctx, media, mediaPath, cache }) => {
+        const recording = `${mediaPath}.wav`;
+        if ("recording" in options) {
+          await fs.writeFile(recording, Buffer.alloc((options.recording ?? 0) * 1024 * 1024));
+        }
+        result = await runCapability({
           capability: "video",
           cfg: {},
           ctx,
           attachments: cache,
-          media,
+          media:
+            "recording" in options
+              ? [...media, { index: 1, path: recording, mime: "audio/wav" }]
+              : media,
           providerRegistry,
           activeModel: { provider: "google", model, api: "google-interactions" },
           ...("prompt" in options ? { config: { prompt: options.prompt } } : {}),
@@ -351,7 +359,8 @@ describe("automatic media selection", () => {
                     : []),
                 ],
               }),
-        })),
+        }).finally(() => fs.rm(recording, { force: true }));
+      },
     );
     expect(describeVideo).toHaveBeenCalledTimes(calls);
     if (calls === 0) {

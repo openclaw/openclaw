@@ -22,6 +22,10 @@ export function serializeGoogleRequest(
     }
     if (slot === videoSlots.at(-1) && historicalAudio) {
       // The newest video matters more than replayed recordings.
+      const parts = request.contents.flatMap((turn) =>
+        Array.isArray(turn.parts) ? (turn.parts as Record<string, unknown>[]) : [],
+      );
+      const saved = parts.map((part) => ({ ...part }));
       try {
         return fitGoogleAudioHistory(
           request,
@@ -30,7 +34,11 @@ export function serializeGoogleRequest(
           originalContents,
         );
       } catch {
-        // Replayed audio alone does not free enough room, so the video has to go as well.
+        // Replayed audio alone does not free enough room: keep it and drop the video instead.
+        parts.forEach((part, index) => {
+          Reflect.deleteProperty(part, "text");
+          Object.assign(part, saved[index]);
+        });
       }
     }
     replaceGooglePartWithText(slot, GOOGLE_VIDEO_SLOT_OMISSION);

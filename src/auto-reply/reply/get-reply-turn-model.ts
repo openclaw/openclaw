@@ -10,6 +10,7 @@ import {
   type ModelAliasIndex,
   type ModelRef,
 } from "../../agents/model-selection.js";
+import { createModelVisibilityPolicy } from "../../agents/model-visibility-policy.js";
 import type { PreparedOperatorModelPolicy } from "../../agents/operator-model-policy.types.js";
 import { resolveSessionModelRef } from "../../agents/session-model-ref.js";
 import { resolveAgentModelFallbackValues } from "../../config/model-input.js";
@@ -63,6 +64,19 @@ export function resolvePreprocessingReplyModels(params: {
         ? { provider: defaultProvider, model: params.defaultModel }
         : undefined);
   if (!selected) {
+    return undefined;
+  }
+  // The reply discards a model that the agent's model policy no longer allows.
+  const visibility = createModelVisibilityPolicy({
+    cfg,
+    catalog: [],
+    agentId,
+    defaultProvider,
+    ...(params.defaultModel
+      ? { defaultModel: { provider: defaultProvider, model: params.defaultModel } }
+      : {}),
+  });
+  if (!visibility.allows(selected)) {
     return undefined;
   }
   const fallbacks =

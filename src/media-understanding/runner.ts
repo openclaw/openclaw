@@ -350,7 +350,15 @@ async function replyModelsReceiveVideo(params: RunCapabilityParams): Promise<boo
   let total = 0;
   const mimeTypes = new Set<string>();
   for (const attachment of params.media) {
-    if (resolveAttachmentKind(attachment) !== "video") {
+    const kind = resolveAttachmentKind(attachment);
+    if (kind === "audio" || kind === "image") {
+      // These can share the request with the video.
+      const stat = attachment.path
+        ? await fs.stat(attachment.path).catch(() => undefined)
+        : undefined;
+      total += stat?.size ?? 0;
+    }
+    if (kind !== "video") {
       continue;
     }
     const video = attachment.path
