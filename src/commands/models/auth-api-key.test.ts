@@ -822,6 +822,7 @@ it.each([
   "=~",
   "=synthetic#1",
   "=synthetic-{1,2}",
+  "=synthetic\u00a0-key",
   "=$(cat key.txt)",
   "=`cat key.txt`",
 ])("reads no key from export SAMPLE_API_KEY%s", (assignment) => {
