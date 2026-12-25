@@ -35,13 +35,12 @@ suite.define(() => {
         await page.goto(`${suite.server.baseUrl}focus/terminal`);
         await gateway.waitForRequest("terminal.open");
         await page.locator(".tabstrip-tab.is-live").waitFor();
-        await page.locator(".tp-host canvas").tap();
+        const canvas = page.locator(".tp-host canvas");
+        await canvas.tap();
         const terminalFocused = () =>
           page.locator(".tp-host").evaluate((host) => host.contains(document.activeElement));
-        const hideKeyboard = page.getByRole("button", { name: "Hide keyboard" });
-        await page.setViewportSize({ width: 402, height: 390 });
-        await hideKeyboard.tap();
-        await page.setViewportSize({ width: 402, height: 730 });
+        const returnKey = page.getByRole("button", { name: "Return", exact: true });
+        await page.locator(".tp-host textarea").evaluate((input) => input.blur());
         const paste = page.getByRole("button", { name: "Paste", exact: true });
         const block = "echo one\n\necho two\n";
         await page.evaluate((text) => navigator.clipboard.writeText(text), block);
@@ -49,11 +48,12 @@ suite.define(() => {
         for (const direction of ["left", "right", "up", "down"]) {
           await page.getByRole("button", { name: `Move cursor ${direction}` }).tap();
         }
+        await returnKey.tap();
         expect(await terminalFocused()).toBe(false);
-        await page.getByRole("button", { name: "Show keyboard" }).tap();
+        await canvas.tap();
         expect(await terminalFocused()).toBe(true);
         await page.setViewportSize({ width: 402, height: 390 });
-        await hideKeyboard.waitFor();
+        await page.locator("html[data-shell-keyboard]").waitFor();
         const enableBracketedPaste = "\x1b[?2004h";
         await gateway.emitGatewayEvent("terminal.data", {
           sessionId,
@@ -64,6 +64,7 @@ suite.define(() => {
           Object.defineProperty(navigator, "clipboard", { value: undefined });
         });
         await paste.tap();
+        expect(await returnKey.isDisabled()).toBe(true);
         await page.getByRole("textbox", { name: "Hold to paste" }).tap();
         await page.keyboard.press("Control+v");
         await paste.waitFor();
@@ -73,15 +74,21 @@ suite.define(() => {
             (await gateway.getRequests("terminal.input")).map((request) => request.params),
           )
           .toEqual(
-            [block, "\x1b[D", "\x1b[C", "\x1b[A", "\x1b[B", `\x1b[200~${block}\x1b[201~`, "\r"].map(
-              (data) => ({
-                sessionId,
-                data,
-              }),
-            ),
+            [
+              block,
+              "\x1b[D",
+              "\x1b[C",
+              "\x1b[A",
+              "\x1b[B",
+              "\r",
+              `\x1b[200~${block}\x1b[201~`,
+              "\r",
+            ].map((data) => ({
+              sessionId,
+              data,
+            })),
           );
-        await hideKeyboard.tap();
-        expect(await terminalFocused()).toBe(false);
+        expect(await terminalFocused()).toBe(true);
       },
     );
   });

@@ -134,9 +134,8 @@ A Gateway running on Bun may need Node on its `PATH` for terminals. See
   With bracketed paste enabled, Bash waits for **Return**. Otherwise, each
   pasted newline can run a command immediately, including a final newline.
   Use the up and down arrows to browse command history and the left and right
-  arrows to move the cursor. Tap the keyboard icon to type or the checkmark
-  to hide the keyboard.
-  You can use the arrows and **Paste** with the keyboard open or closed.
+  arrows to move the cursor. Tap the prompt to type. You can use the arrows,
+  **Paste**, and **Return** (↵) with the keyboard open or closed.
 - Selecting text copies it.
 - A terminal closes by itself when its shell exits with code 0. Other exits stay
   visible.

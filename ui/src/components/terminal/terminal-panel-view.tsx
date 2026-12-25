@@ -2,7 +2,6 @@ import { For, Show, createMemo, createSignal } from "solid-js";
 import { shellViewport } from "../../app/shell-viewport.ts";
 import { registerTerminalEnglish } from "../../i18n/locales/en-terminal.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
-import { projectOwner } from "../../lib/reactive/projection.ts";
 import { createTabFocus } from "../../lib/tabs.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import { DockResizer } from "../dock-layout-solid.tsx";
@@ -111,11 +110,7 @@ function UploadLayer(props: { state: TerminalPanelViewState }) {
 const cursorKeyCodes = { up: "A", down: "B", right: "C", left: "D" };
 
 function TerminalTouchControls(props: { state: TerminalPanelViewState }) {
-  const keyboardVisible = projectOwner(
-    shellViewport,
-    (viewport) => viewport.snapshot?.keyboardVisible ?? false,
-    Object.is,
-  ).read;
+  const [readingClipboard, setReadingClipboard] = createSignal(false);
   const [nativePaste, setNativePaste] = createSignal<"open" | "closed">();
 
   function move(direction: keyof typeof cursorKeyCodes) {
@@ -131,26 +126,16 @@ function TerminalTouchControls(props: { state: TerminalPanelViewState }) {
     if (!terminal) {
       return;
     }
+    setReadingClipboard(true);
     const text = await navigator.clipboard?.readText?.().catch(() => undefined);
+    setReadingClipboard(false);
     if (terminal !== props.state.inputTerminal()) {
       return;
     }
     if (text === undefined) {
-      setNativePaste(keyboardVisible() ? "open" : "closed");
+      setNativePaste(shellViewport.snapshot?.keyboardVisible ? "open" : "closed");
     } else if (text) {
       terminal.paste(text);
-    }
-  }
-
-  function toggleKeyboard() {
-    const visible = keyboardVisible();
-    setNativePaste(undefined);
-    const terminal = props.state.inputTerminal();
-    terminal?.textarea?.blur();
-    if (visible) {
-      terminal?.blur();
-    } else {
-      terminal?.textarea?.focus({ preventScroll: true });
     }
   }
 
@@ -178,7 +163,7 @@ function TerminalTouchControls(props: { state: TerminalPanelViewState }) {
       <Show
         when={nativePaste()}
         fallback={
-          <button type="button" onClick={paste}>
+          <button type="button" disabled={readingClipboard()} onClick={paste}>
             {t("terminal.paste")}
           </button>
         }
@@ -206,13 +191,17 @@ function TerminalTouchControls(props: { state: TerminalPanelViewState }) {
             }
           }}
         />
+        <button type="button" onClick={() => setNativePaste(undefined)}>
+          {t("common.cancel")}
+        </button>
       </Show>
       <button
         type="button"
-        aria-label={keyboardVisible() ? t("terminal.hideKeyboard") : t("terminal.showKeyboard")}
-        onClick={toggleKeyboard}
+        aria-label={t("terminal.returnKey")}
+        disabled={readingClipboard() || Boolean(nativePaste())}
+        onClick={() => props.state.inputTerminal()?.input("\r", true)}
       >
-        <Icon name={keyboardVisible() ? "check" : "keyboard"} />
+        <Icon name="cornerDownLeft" />
       </button>
     </div>
   );
