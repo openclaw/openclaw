@@ -367,12 +367,15 @@ export function guardSqliteWalWriteback(
     return true;
   };
   if (databasePath) {
-    // Native close may checkpoint after maintenance stops, even on a delegated handle.
-    registerNodeSqliteDisposeGuard(db, () => {
+    // Preflight must veto a pending inspection before dependents are released.
+    // Only native disposal can checkpoint here, even on a delegated handle.
+    registerNodeSqliteDisposeGuard(db, (phase) => {
       if (fullScan) {
         throw new Error("SQLite WAL inspection is pending; await maintenance.stop() before close");
       }
-      check();
+      if (phase === "native") {
+        check();
+      }
     });
   }
   return {
@@ -931,11 +934,12 @@ function configureSqliteWalMaintenanceInternal(
     },
     close: (closeOptions) => {
       void beginClose();
-      if (!db.isOpen || sidecars.invalidated || sidecars.closeBlocked) {
-        return false;
-      }
-      if (isSqliteWalWorkerMaintained(db)) {
-        sidecars.check();
+      if (
+        !db.isOpen ||
+        sidecars.invalidated ||
+        sidecars.closeBlocked ||
+        isSqliteWalWorkerMaintained(db)
+      ) {
         return false;
       }
       return runMaintenance(() => runCheckpoint(closeOptions?.checkpointMode ?? checkpointMode));

@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Worker } from "node:worker_threads";
+import { registerNodeSqliteDisposeGuard } from "./kysely-sync-cache-state.js";
 import { isPostgresSqlConnection } from "./sql-connection.js";
 import { onSqliteWalCheckpoint } from "./sqlite-wal-checkpoint.js";
 import { observeSqliteWalPeriodicWork } from "./sqlite-wal-scheduler.test-support.js";
@@ -152,11 +153,13 @@ if (role === "worker") {
       fs.writeFileSync(staleCloseMarker, "checkpointed");
     }
   });
-  const close = stale.close.bind(stale);
-  stale.close = () => {
-    fs.writeFileSync(staleCloseMarker, "closed");
-    close();
-  };
+  // Observe admission after the WAL guard, including Symbol.dispose. Entering
+  // the wrapped close method itself is still safe until the native call.
+  registerNodeSqliteDisposeGuard(stale, (phase) => {
+    if (phase === "native") {
+      fs.writeFileSync(staleCloseMarker, "native disposal");
+    }
+  });
   // Natural exit closes registered databases. Without this marker, that disposal
   // guard can impersonate the scheduled scan while a write lease is still pending.
   process.prependOnceListener("exit", () => fs.writeFileSync(staleCloseMarker, "process exit"));

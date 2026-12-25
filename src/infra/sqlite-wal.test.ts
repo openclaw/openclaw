@@ -8,7 +8,12 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferredCore } from "../shared/deferred.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
-import { registerNodeSqliteDisposeCallback } from "./kysely-sync-cache-state.js";
+import {
+  assertNodeSqliteDisposalAllowed,
+  disposeNodeSqliteDependents,
+  registerNodeSqliteDisposeCallback,
+  registerNodeSqliteDisposeGuard,
+} from "./kysely-sync-cache-state.js";
 import { requireNodeSqlite } from "./node-sqlite.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "./runtime-worker-url.js";
 import {
@@ -439,6 +444,10 @@ describe("sqlite WAL maintenance", () => {
         if (invalidated) {
           expect(maintenance.close()).toBe(false);
         }
+        expect(() => assertNodeSqliteDisposalAllowed(db)).toThrow(
+          "SQLite WAL inspection is pending",
+        );
+        expect(() => disposeNodeSqliteDependents(db)).toThrow("SQLite WAL inspection is pending");
         expect(() => db.close()).toThrow("SQLite WAL inspection is pending");
         expect(db.isOpen).toBe(true);
         expect(disposeDependent).not.toHaveBeenCalled();
@@ -759,6 +768,31 @@ describe("sqlite WAL maintenance", () => {
     },
   );
 
+  it.runIf(process.platform === "linux").each([true, false])(
+    "scans only at checkpoint and native close during retirement (delegated: %s)",
+    async (delegated) => {
+      const { writer, maintenance } = resources.wal();
+      writer.exec("CREATE TABLE events (value TEXT NOT NULL);");
+      if (delegated) {
+        registerSqliteWalWorkerMaintenance(writer, async () => undefined);
+      }
+      await maintenance.stop();
+      const read = vi.spyOn(fs, "readdirSync");
+      const scans = () => read.mock.calls.filter(([dir]) => dir === "/proc/self/fd");
+      const guard = vi.fn();
+      registerNodeSqliteDisposeGuard(writer, guard);
+      assertNodeSqliteDisposalAllowed(writer);
+      disposeNodeSqliteDependents(writer);
+      expect(guard.mock.calls).toEqual([["preflight"], ["preflight"]]);
+      expect.soft(scans()).toHaveLength(0);
+      expect(maintenance.close()).toBe(!delegated);
+      expect.soft(scans()).toHaveLength(delegated ? 0 : 1);
+      writer.close();
+      expect(guard).toHaveBeenLastCalledWith("native");
+      expect(scans()).toHaveLength(delegated ? 1 : 2);
+    },
+  );
+
   it.runIf(process.platform === "linux").each([
     { tracked: true, method: "retire" },
     { tracked: false, method: "dispose" },
@@ -771,6 +805,8 @@ describe("sqlite WAL maintenance", () => {
     const read = vi.spyOn(directoryFs, "readdir").mockReturnValueOnce(inspection.promise);
     const check = vi.spyOn(fs, "readdirSync");
     const disposed = vi.fn();
+    const guard = vi.fn();
+    registerNodeSqliteDisposeGuard(writer, guard);
     registerNodeSqliteDisposeCallback(writer, disposed);
 
     const running = clock.advanceBy(10_000);
@@ -784,6 +820,7 @@ describe("sqlite WAL maintenance", () => {
       }
       expect(check).toHaveBeenCalledWith("/proc/self/fd");
       expect(writer.isOpen).toBe(false);
+      expect(guard.mock.calls).toEqual([["native"]]);
       expect(disposed).toHaveBeenCalledOnce();
       prepare.mockClear();
     } finally {
