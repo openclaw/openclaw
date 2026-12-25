@@ -100,6 +100,9 @@ describe("deliverLineAutoReply HTTP recovery", () => {
   });
 
   it.each([
+    { label: "an unclassified transport failure", error: new Error("reply transport failed") },
+    { label: "an HTTP request timeout", error: createHttpError(408) },
+    { label: "an HTTP server error", error: createHttpError(503) },
     {
       label: "an undici response-body timeout",
       error: Object.assign(new Error("response body timed out"), {
@@ -355,34 +358,38 @@ describe("deliverLineAutoReply HTTP recovery", () => {
     expectPush(pushMessagesLine, 2, [{ type: "text", text: "hello" }]);
   });
 
-  it("recovers only unattempted overflow after an ambiguous reply failure", async () => {
+  it("pushes only untouched overflow and reports the uncertain reply as partial", async () => {
     const chunks = sixChunks();
     const lineData = card(["A"]);
-    const replyMessageLine = vi.fn(async () => {
-      throw new Error("reply transport failed");
-    });
-    const pushMessagesLine = createRejectRichBatch();
-    createDeps({
-      chunkMarkdownText: () => chunks,
-      replyMessageLine: replyMessageLine as LineAutoReplyDeps["replyMessageLine"],
-      pushMessagesLine: pushMessagesLine as LineAutoReplyDeps["pushMessagesLine"],
-    });
+    const uncertain = new Error("reply transport failed");
+    const { replyMessageLine, pushMessagesLine } = createDeps({ chunkMarkdownText: () => chunks });
+    replyMessageLine.mockRejectedValueOnce(uncertain);
+    pushMessagesLine.mockResolvedValue(lineResult("accepted-tail"));
 
     const result = await deliverCard(lineData, "six chunks");
 
+    expect(replyMessageLine).toHaveBeenCalledExactlyOnceWith(
+      "token",
+      [
+        createFlexMessage("Card", { type: "bubble" }),
+        ...chunks.slice(0, 4).map((text) => ({ type: "text", text })),
+      ],
+      { cfg: LINE_TEST_CFG, accountId: "acc" },
+    );
+    expect(pushMessagesLine).toHaveBeenCalledExactlyOnceWith(
+      "line:user:1",
+      [
+        { type: "text", text: "c5" },
+        { type: "text", text: "c6", quickReply: createQuickReply("A") },
+      ],
+      { cfg: LINE_TEST_CFG, accountId: "acc" },
+    );
     expect(result).toMatchObject({
       status: "partial",
+      error: uncertain,
       replyTokenUsed: true,
       visibleReplySent: true,
     });
-    expectPush(pushMessagesLine, 1, [
-      createFlexMessage("Card", { type: "bubble" }),
-      ...chunks.slice(0, 4).map((text) => ({ type: "text", text })),
-    ]);
-    expectPush(pushMessagesLine, 2, [
-      { type: "text", text: "c5" },
-      { type: "text", text: "c6", quickReply: createQuickReply("A") },
-    ]);
   });
 
   it("retries text and quick replies from the unattempted push tail", async () => {

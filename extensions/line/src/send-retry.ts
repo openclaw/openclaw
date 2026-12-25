@@ -1,14 +1,18 @@
 import { HTTPFetchError } from "@line/bot-sdk";
 import { isChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { collectErrorGraphCandidates, extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
+import {
+  collectErrorGraphCandidates,
+  extractErrorCode,
+  readErrorName,
+} from "openclaw/plugin-sdk/error-runtime";
 import {
   classifyTransientNetworkErrorCode,
   createChannelApiRetryRunner,
 } from "openclaw/plugin-sdk/retry-runtime";
 import { readLineAccountMessageQuota } from "./probe.js";
 
-export function findLineHttpError(error: unknown): HTTPFetchError | undefined {
+function findLineHttpError(error: unknown): HTTPFetchError | undefined {
   return collectErrorGraphCandidates(error, (candidate) => [candidate.cause, candidate.error]).find(
     (candidate): candidate is HTTPFetchError => candidate instanceof HTTPFetchError,
   );
@@ -43,6 +47,31 @@ function resolveLineNonDispatchRetryable(error: unknown): boolean | undefined {
     return undefined;
   }
   return resolveAttemptNonDispatchRetryable(error);
+}
+
+export function lineReplyFailureAction(error: unknown): "push" | "tail-only" | "stop" {
+  const candidates = collectErrorGraphCandidates(error, (candidate) => [
+    candidate.cause,
+    candidate.error,
+  ]);
+  if (
+    candidates.some(
+      (candidate) =>
+        isChannelPartialDeliveryError(candidate) || readErrorName(candidate) === "AbortError",
+    )
+  ) {
+    return "stop";
+  }
+  const network = new Set(
+    candidates.map((candidate) => classifyTransientNetworkErrorCode(extractErrorCode(candidate))),
+  );
+  if (network.has("ambiguous")) {
+    return "tail-only";
+  }
+  if (findLineHttpError(error)) {
+    return resolveLineNonDispatchRetryable(error) !== undefined ? "push" : "tail-only";
+  }
+  return network.has("pre-connect") ? "push" : "tail-only";
 }
 
 export function isDefinitiveLineBadRequest(error: unknown): boolean {

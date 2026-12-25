@@ -35,6 +35,7 @@ type RecordedLineApiRequest = {
   authorization: string;
   body: {
     to?: string;
+    replyToken?: string;
     messages: WireMessage[];
   };
 };
@@ -113,8 +114,9 @@ aroundEach(async (runTest) => {
         });
 
         if (
-          url.pathname === "/v2/bot/message/push" &&
-          body.to === "UtestAutoReplyRecovery" &&
+          ((url.pathname === "/v2/bot/message/push" && body.to === "UtestAutoReplyRecovery") ||
+            (url.pathname === "/v2/bot/message/reply" &&
+              body.replyToken === "rejected-rich-reply")) &&
           body.messages.some((message) => message.type === "flex")
         ) {
           respond(400, { message: "invalid rich message" });
@@ -566,6 +568,56 @@ it.each(["direct push", "auto-reply"] as const)(
       [quoted ? { ...caption, quoteToken: "old-quote" } : caption, card],
       [{ ...caption, quickReply }],
     ]);
+    expect(recordChannelActivityMock).toHaveBeenCalledOnce();
+  },
+);
+
+it.each(["direct push", "reply then push"] as const)(
+  "keeps the untouched tail quote after five rejected cards on %s",
+  async (route) => {
+    const to = "line:user:UtestAutoReplyRecovery";
+    const replyToId = "card-overflow-source";
+    const quoteToken = "tail-quote";
+    const tail = "After the cards";
+    const text = [...Array(5).fill("```js\ncard()\n```"), tail].join("\n\n");
+    recordLineQuoteToken({ accountId: "default", chatId: to, messageId: replyToId, quoteToken });
+    if (route === "direct push") {
+      await expect(
+        lineOutboundAdapter.sendPayload!({
+          cfg: LINE_TEST_CFG,
+          accountId: "default",
+          to,
+          text,
+          replyToId,
+          payload: { text },
+        }),
+      ).rejects.toMatchObject({
+        code: "CHANNEL_PARTIAL_DELIVERY",
+        deliveryResult: { messageIds: ["loopback-0"], visibleReplySent: true },
+      });
+    } else {
+      await expect(
+        deliverLineAutoReply({
+          ...baseDeliveryParams,
+          cfg: LINE_TEST_CFG,
+          accountId: "default",
+          to,
+          replyToken: "rejected-rich-reply",
+          payload: { text, replyToId },
+          lineData: {},
+        }),
+      ).resolves.toMatchObject({ status: "partial", replyTokenUsed: true, visibleReplySent: true });
+    }
+    expect(requests.map(({ path }) => path)).toEqual([
+      ...(route === "direct push" ? [] : ["/v2/bot/message/reply"]),
+      "/v2/bot/message/push",
+      "/v2/bot/message/push",
+    ]);
+    for (const request of requests.slice(0, -1)) {
+      expect(request.body.messages.map((message) => message.type)).toEqual(Array(5).fill("flex"));
+      expect(request.body.messages.some((message) => "quoteToken" in message)).toBe(false);
+    }
+    expect(requests.at(-1)?.body.messages).toEqual([{ type: "text", text: tail, quoteToken }]);
     expect(recordChannelActivityMock).toHaveBeenCalledOnce();
   },
 );

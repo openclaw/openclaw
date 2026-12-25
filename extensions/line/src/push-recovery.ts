@@ -12,27 +12,11 @@ import type { LineSendResult } from "./types.js";
 
 type Message = messagingApi.Message;
 
-export function getLinePushRecoveryMessages(params: {
-  error: unknown;
-  failedBatch: readonly Message[];
-  unattemptedTail: readonly Message[];
-  includeFailedBatch?: boolean;
-  quickReplyLabels: readonly string[];
-}): messagingApi.TextMessage[] {
-  const { error, failedBatch, unattemptedTail } = params;
-  if (
-    !isDefinitiveLineBadRequest(error) ||
-    !failedBatch.some((message) => message.type !== "text")
-  ) {
-    return [];
-  }
-  const candidates = [
-    ...(params.includeFailedBatch === false ? [] : failedBatch),
-    ...unattemptedTail,
-  ];
-  const texts = (withoutLineQuoteTokens(candidates) ?? candidates).filter(
-    (message) => message.type === "text",
-  );
+export function getLineRecoveryText(
+  candidates: readonly Message[],
+  quickReplyLabels: readonly string[],
+): messagingApi.TextMessage[] {
+  const texts = candidates.filter((message) => message.type === "text");
   const quickReply = candidates.find((message) => message.quickReply)?.quickReply;
   if (quickReply) {
     const last = texts.at(-1);
@@ -41,7 +25,7 @@ export function getLinePushRecoveryMessages(params: {
     } else {
       texts.push({
         type: "text",
-        text: buildLineQuickReplyFallbackText(params.quickReplyLabels),
+        text: buildLineQuickReplyFallbackText(quickReplyLabels),
         quickReply,
       });
     }
@@ -86,10 +70,15 @@ export async function deliverLinePushBatches(params: {
 
   const failed = await pushBatches(params.messages);
   if (failed) {
-    const recovery = getLinePushRecoveryMessages({
-      ...failed,
-      quickReplyLabels: params.quickReplyLabels ?? [],
-    });
+    const { failedBatch, unattemptedTail } = failed;
+    const recovery =
+      isDefinitiveLineBadRequest(failed.error) &&
+      failedBatch.some((message) => message.type !== "text")
+        ? getLineRecoveryText(
+            [...(withoutLineQuoteTokens(failedBatch) ?? failedBatch), ...unattemptedTail],
+            params.quickReplyLabels ?? [],
+          )
+        : [];
     const { error } = (await pushBatches(recovery)) ?? failed;
     if (accepted.length) {
       const partial = isChannelPartialDeliveryError(error) ? error : undefined;

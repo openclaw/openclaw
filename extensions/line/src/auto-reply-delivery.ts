@@ -1,21 +1,15 @@
 import type { messagingApi } from "@line/bot-sdk";
 import { isChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import {
-  collectErrorGraphCandidates,
-  extractErrorCode,
-  readErrorName,
-} from "openclaw/plugin-sdk/error-runtime";
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import type { OutboundMediaLoadOptions } from "openclaw/plugin-sdk/outbound-media";
 import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
 import { chunkMarkdownText, type ReplyPayload } from "openclaw/plugin-sdk/reply-runtime";
-import { classifyTransientNetworkErrorCode } from "openclaw/plugin-sdk/retry-runtime";
 import { sanitizeAssistantVisibleText } from "openclaw/plugin-sdk/text-chunking";
 import type { FlexContainer } from "./flex-templates/types.js";
 import { chunkLineText, processLineMessage } from "./markdown-to-line.js";
 import { buildLineMediaMessage } from "./outbound-media.js";
-import { getLinePushRecoveryMessages } from "./push-recovery.js";
+import { deliverLinePushBatches, getLineRecoveryText } from "./push-recovery.js";
 import { buildLineQuickReplyFallbackText } from "./quick-reply-fallback.js";
 import {
   applyLineQuoteToken,
@@ -25,7 +19,11 @@ import {
   withoutLineQuoteTokens,
 } from "./quote-tokens.js";
 import { createLineQuickReply } from "./rich-messages.js";
-import { explainLineRefusal, findLineHttpError, isDefinitiveLineBadRequest } from "./send-retry.js";
+import {
+  explainLineRefusal,
+  isDefinitiveLineBadRequest,
+  lineReplyFailureAction,
+} from "./send-retry.js";
 import { pushMessagesLine, replyMessageLine } from "./send.js";
 import {
   buildTemplateMessageFromPayload,
@@ -40,39 +38,6 @@ type LineAutoReplyDeliveryResult =
 
 function toLineDeliveryError(error: unknown): Error {
   return error instanceof Error ? error : new Error("LINE message send failed", { cause: error });
-}
-
-function canFallbackAfterLineReplyFailure(error: unknown): boolean {
-  const httpError = findLineHttpError(error);
-  if (httpError) {
-    return httpError.status >= 400 && httpError.status < 500 && httpError.status !== 408;
-  }
-
-  const candidates = collectErrorGraphCandidates(error, (candidate) => [
-    candidate.cause,
-    candidate.error,
-  ]);
-  if (
-    candidates.some(
-      (candidate) =>
-        readErrorName(candidate) === "AbortError" ||
-        classifyTransientNetworkErrorCode(extractErrorCode(candidate)) === "ambiguous",
-    )
-  ) {
-    return false;
-  }
-  if (
-    candidates.some(
-      (candidate) =>
-        classifyTransientNetworkErrorCode(extractErrorCode(candidate)) === "pre-connect",
-    )
-  ) {
-    return true;
-  }
-
-  return !candidates.some(
-    (candidate) => candidate instanceof TypeError && candidate.message === "fetch failed",
-  );
 }
 
 function markLineVisibleDeliveryError(error: unknown): Error {
@@ -96,96 +61,6 @@ export async function deliverLineAutoReply(params: {
   const { payload, lineData, replyToken, accountId, to, textLimit } = params;
   let replyTokenUsed = params.replyTokenUsed;
   let visibleReplySent = false;
-
-  const sendVisible = async <T>(send: () => Promise<T>): Promise<T> => {
-    try {
-      const result = await send();
-      visibleReplySent = true;
-      return result;
-    } catch (error) {
-      if (isChannelPartialDeliveryError(error)) {
-        visibleReplySent = true;
-      }
-      if (visibleReplySent) {
-        throw markLineVisibleDeliveryError(error);
-      }
-      throw error;
-    }
-  };
-  const replyVisible: typeof replyMessageLine = (...args) =>
-    sendVisible(() => replyMessageLine(...args));
-  const failedPushSegments = new WeakMap<
-    object,
-    {
-      allowFailedBatchTextRecovery: boolean;
-      failedBatch: messagingApi.Message[];
-      unattemptedTail: messagingApi.Message[];
-    }
-  >();
-  const pushLineMessages = async (
-    messages: readonly messagingApi.Message[],
-    allowFailedBatchTextRecovery: boolean,
-    externalTail: messagingApi.Message[] = [],
-  ): Promise<void> => {
-    for (let i = 0; i < messages.length; i += 5) {
-      const batch = messages.slice(i, i + 5);
-      try {
-        await sendVisible(() =>
-          pushMessagesLine(to, batch, {
-            cfg: params.cfg,
-            accountId,
-          }),
-        );
-      } catch (error) {
-        if (!isChannelPartialDeliveryError(error) && typeof error === "object" && error !== null) {
-          failedPushSegments.set(error, {
-            allowFailedBatchTextRecovery,
-            failedBatch: batch,
-            unattemptedTail: [...messages.slice(i + batch.length), ...externalTail],
-          });
-        }
-        throw error;
-      }
-    }
-  };
-
-  const sendLineMessages = async (
-    messages: readonly messagingApi.Message[],
-    allowReplyToken: boolean,
-  ): Promise<void> => {
-    if (messages.length === 0) {
-      return;
-    }
-
-    let remaining = messages;
-    if (allowReplyToken && replyToken && !replyTokenUsed) {
-      const replyBatch = remaining.slice(0, 5);
-      try {
-        await replyVisible(replyToken, replyBatch, {
-          cfg: params.cfg,
-          accountId,
-        });
-      } catch (err) {
-        if (isChannelPartialDeliveryError(err) || !canFallbackAfterLineReplyFailure(err)) {
-          throw err;
-        }
-        params.onReplyError?.(err);
-        const rejected = isDefinitiveLineBadRequest(err);
-        await pushLineMessages(
-          rejected ? (withoutLineQuoteTokens(replyBatch) ?? replyBatch) : replyBatch,
-          rejected,
-          remaining.slice(replyBatch.length),
-        );
-      } finally {
-        replyTokenUsed = true;
-      }
-      remaining = remaining.slice(replyBatch.length);
-    }
-
-    if (remaining.length > 0) {
-      await pushLineMessages(remaining, true);
-    }
-  };
 
   const richMessages: messagingApi.Message[] = [];
   const quickReplyItems: LineQuickReplyItem[] = lineData.quickReplyItems?.length
@@ -286,27 +161,44 @@ export async function deliverLineAutoReply(params: {
   if (replyQuoteToken && !ordered.some(canCarryLineQuoteToken)) {
     reportLineQuoteCarrierMissing(to);
   }
-  const messages = applyLineQuoteToken(ordered, replyQuoteToken);
+  let pending = applyLineQuoteToken(ordered, replyQuoteToken);
+  const options = { cfg: params.cfg, accountId };
   try {
-    await sendLineMessages(messages, true);
-  } catch (err) {
-    deliveryError ??= err;
-    const failedSegment =
-      typeof err === "object" && err !== null ? failedPushSegments.get(err) : undefined;
-    const retryMessages = failedSegment
-      ? getLinePushRecoveryMessages({
-          error: err,
-          failedBatch: failedSegment.failedBatch,
-          unattemptedTail: failedSegment.unattemptedTail,
-          includeFailedBatch: failedSegment.allowFailedBatchTextRecovery,
-          quickReplyLabels,
-        })
-      : [];
-    if (retryMessages.length > 0) {
+    if (pending.length > 0 && replyToken && !replyTokenUsed) {
+      const replyBatch = pending.slice(0, 5);
+      pending = pending.slice(replyBatch.length);
+      replyTokenUsed = true;
       try {
-        await sendLineMessages(retryMessages, false);
-      } catch {}
+        await replyMessageLine(replyToken, replyBatch, options);
+        visibleReplySent = true;
+      } catch (error) {
+        const action = lineReplyFailureAction(error);
+        if (action === "stop") {
+          throw error;
+        }
+        if (action === "push") {
+          params.onReplyError?.(error);
+          const retryBatch = isDefinitiveLineBadRequest(error)
+            ? (withoutLineQuoteTokens(replyBatch) ?? replyBatch)
+            : replyBatch;
+          pending = [...retryBatch, ...pending];
+        } else {
+          deliveryError ??= toLineDeliveryError(error);
+          pending = getLineRecoveryText(pending, quickReplyLabels);
+        }
+      }
     }
+    if (pending.length > 0) {
+      await deliverLinePushBatches({
+        messages: pending,
+        quickReplyLabels,
+        push: (batch) => pushMessagesLine(to, batch, options),
+      });
+      visibleReplySent = true;
+    }
+  } catch (error) {
+    visibleReplySent ||= isChannelPartialDeliveryError(error);
+    deliveryError ??= toLineDeliveryError(error);
   }
 
   if (deliveryError !== undefined) {
