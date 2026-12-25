@@ -4,7 +4,7 @@ import type {
 } from "../config/sessions/session-history-types.js";
 import { resolveSessionTranscriptActiveLeafEntryId } from "../config/sessions/transcript-tree.js";
 import { createTranscriptDisplaySource } from "../sessions/transcript-display-position.js";
-import { augmentChatHistoryWithCanvasBlocks } from "./chat-display-projection.canvas.js";
+import { planChatCanvasBlocks } from "./chat-display-projection.canvas.js";
 import {
   projectChatDisplayMessagesWithState,
   createChatHistoryRecoveryProjection,
@@ -14,6 +14,7 @@ import {
   dropPreSessionStartAnnouncePairs,
   projectedHistoryTurnBoundary,
 } from "./chat-display-projection.history.js";
+import { dropEmptyAssistantHistoryRows } from "./chat-display-projection.sanitize.js";
 import { attachChatHistoryReplyMessages } from "./chat-history-reply-messages.js";
 import { isChatHistoryResponsePageByteLimited } from "./chat-history-response-page.js";
 import type { CurrentUserProfileDisplayResolver } from "./current-user-profile-display.js";
@@ -88,8 +89,18 @@ export async function readChatHistoryPageKernel(
     sessionKey: canonicalKey,
     storePath,
   };
+  // Tail pages already come back placed and pruned by the page selection, so they only get reply
+  // messages. An anchored page selects its own rows, so it places and prunes once here.
   const attachReplyMessages = (messages: unknown[]) =>
-    attachChatHistoryReplyMessages(augmentChatHistoryWithCanvasBlocks(messages), params, options);
+    attachChatHistoryReplyMessages(messages, params, options);
+  const placeAnchorPage = (messages: unknown[]) => {
+    const placement = planChatCanvasBlocks(messages);
+    return attachChatHistoryReplyMessages(
+      dropEmptyAssistantHistoryRows(placement.messages, placement),
+      params,
+      options,
+    );
+  };
   const readSequence = options.readMessageSequence ?? readChatHistoryMessageSeq;
   if (messageId) {
     const direction = pageCursor?.direction;
@@ -206,7 +217,7 @@ export async function readChatHistoryPageKernel(
     );
     const oldestSeq = readSequence(cursorMessages[0]);
     return {
-      messages: await attachReplyMessages(projected),
+      messages: await placeAnchorPage(projected),
       ...(projection.activity.length ? { activity: projection.activity } : {}),
       ...(source
         ? {
@@ -235,6 +246,7 @@ export async function readChatHistoryPageKernel(
     maxBytes: maxHistoryBytes,
     isPageFull: (projection) =>
       isChatHistoryResponsePageByteLimited(projection, params, options.readMessageSequence),
+    dropEmptyAssistantRows: true,
     offset,
     ...options,
   });

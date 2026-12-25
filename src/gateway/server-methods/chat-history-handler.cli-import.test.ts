@@ -691,6 +691,79 @@ it("shows the outcome of every parallel Claude CLI call and keeps the result row
     );
   }));
 
+it("keeps a Claude CLI widget on its own turn when a blank thinking row follows", () =>
+  withCliHistory(async ({ scope, timestamp, native, write }) => {
+    const widget = {
+      kind: "canvas",
+      presentation: { target: "assistant_message" },
+      view: { id: "cv_blank_anchor", url: "/cv_blank_anchor" },
+    };
+    await write([
+      native("ask", "user", "Show me the widget.", timestamp),
+      native(
+        "call",
+        "assistant",
+        [{ type: "tool_use", id: "toolu_c", name: "mcp__openclaw__show_widget", input: {} }],
+        timestamp,
+        "ask",
+      ),
+      native(
+        "result",
+        "user",
+        [
+          {
+            type: "tool_result",
+            tool_use_id: "toolu_c",
+            content: [{ type: "text", text: JSON.stringify(widget) }],
+          },
+        ],
+        timestamp,
+        "call",
+      ),
+      native(
+        "blank",
+        "assistant",
+        [{ type: "thinking", thinking: "", signature: "sig-anchor" }],
+        timestamp,
+        "result",
+      ),
+      native("next-ask", "user", "And now?", timestamp + 1, "blank"),
+      native(
+        "next-answer",
+        "assistant",
+        [{ type: "text", text: "Nothing else." }],
+        timestamp + 2,
+        "next-ask",
+      ),
+    ]);
+    const page = await (await historyReader(scope.sessionKey))({ limit: 20 });
+    const rows = page.messages as Record<string, unknown>[];
+    const canvasIndexes = rows.flatMap((row, index) =>
+      Array.isArray(row.content) &&
+      (row.content as Record<string, unknown>[]).some(
+        (block) =>
+          block.type === "canvas" &&
+          (block.preview as Record<string, unknown>)?.viewId === "cv_blank_anchor",
+      )
+        ? [index]
+        : [],
+    );
+    const answerIndex = rows.findIndex(
+      (row) =>
+        Array.isArray(row.content) &&
+        (row.content as Record<string, unknown>[]).some((block) => block.text === "Nothing else."),
+    );
+    expect(canvasIndexes).toHaveLength(1);
+    expect(answerIndex).toBeGreaterThan(canvasIndexes[0] ?? Infinity);
+    const blankRows = rows.filter(
+      (row) =>
+        Array.isArray(row.content) &&
+        (row.content as unknown[]).length === 1 &&
+        (row.content as Record<string, unknown>[])[0]?.type === "thinking",
+    );
+    expect(blankRows).toEqual([]);
+  }));
+
 it("imports Claude history from CLAUDE_CONFIG_DIR", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const configDir = path.join(state.home, "claude-config");
@@ -1226,6 +1299,45 @@ it("hides current failures recovered by imported answers", async () => {
     expect(ids(anchored)).not.toContain(failed.messageId);
   });
 });
+
+it("sends no Claude thinking signatures and no blank thinking steps", () =>
+  withCliHistory(async ({ scope, timestamp, native, write }) => {
+    const signature = (label: string) => `EqQB${label}${"x".repeat(40)}`;
+    const answer = (id: string, time: number, text: string, parentUuid: string) =>
+      native(
+        id,
+        "assistant",
+        [
+          { type: "thinking", thinking: "", signature: signature(id) },
+          { type: "text", text },
+        ],
+        time,
+        parentUuid,
+      );
+    await write([
+      native("question", "user", "Clean up the build script.", timestamp),
+      answer("first", timestamp + 1, "Reading the script first.", "question"),
+      answer("second", timestamp + 2, "Build script is fine.", "first"),
+    ]);
+    const page = await (await historyReader(scope.sessionKey))({ limit: 8 });
+    const blocks = page.messages.flatMap((message) =>
+      Array.isArray((message as Record<string, unknown>).content)
+        ? ((message as Record<string, unknown>).content as unknown[])
+        : [],
+    );
+    const reasoning = blocks.filter((block) =>
+      ["thinking", "reasoning", "redacted_thinking"].includes(
+        String((block as Record<string, unknown>).type),
+      ),
+    );
+    expect(reasoning).toEqual([]);
+    expect(blocks).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: "text", text: "Reading the script first." }),
+        expect.objectContaining({ type: "text", text: "Build script is fine." }),
+      ]),
+    );
+  }));
 
 it("does not substitute SQLite neighbors for filtered anchors", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {

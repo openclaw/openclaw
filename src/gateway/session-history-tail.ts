@@ -10,7 +10,10 @@ import { resolveTranscriptPageEnd } from "../sessions/transcript-anchor-page.js"
 import type { TranscriptReadWindow } from "../sessions/transcript-read-window.js";
 import { isSteeredTurnInput } from "../sessions/user-turn-transcript.metadata.js";
 import { isSilentAssistantTranscriptMessage } from "../shared/chat-message-content.js";
-import { messageHasToolResultShape } from "./chat-display-projection.canvas.js";
+import {
+  messageHasToolResultShape,
+  planChatCanvasBlocks,
+} from "./chat-display-projection.canvas.js";
 import {
   projectChatDisplayMessagesWithState,
   type ChatDisplayProjectionOptions,
@@ -22,6 +25,7 @@ import {
   projectedHistoryTurnBoundary,
   createPreSessionStartAnnouncePairFilter,
 } from "./chat-display-projection.history.js";
+import { shouldDropEmptyAssistantHistoryRow } from "./chat-display-projection.sanitize.js";
 import {
   chatTurnRunId,
   ChatTurnVisibility,
@@ -63,6 +67,36 @@ export function buildPaginatedSessionHistory(params: {
     hasMore: params.hasMore,
     ...(params.nextCursor ? { nextCursor: params.nextCursor } : {}),
   };
+}
+
+// Picks the chat page and the widget placement together. Placement runs on the page itself and
+// its result is returned, so a widget is never attached twice or carried onto a row that only
+// looked like an anchor. A dropped blank row frees its slot, so the page reaches back for an
+// older row instead of coming up short.
+export function selectChatHistoryPage(
+  messages: unknown[],
+  max: number,
+  sequence: (message: unknown) => number | undefined = readChatHistoryMessageSeq,
+): unknown[] {
+  if (messages.length === 0) {
+    return messages;
+  }
+  let start = resolveChatHistoryPageStart(messages, max, undefined, sequence);
+  for (;;) {
+    const candidate = start > 0 ? messages.slice(start) : messages;
+    const placement = planChatCanvasBlocks(candidate);
+    const visible: unknown[] = [];
+    candidate.forEach((message, index) => {
+      if (!shouldDropEmptyAssistantHistoryRow(message, placement.anchored.has(index))) {
+        visible.push(placement.messages[index]);
+      }
+    });
+    const freed = candidate.length - visible.length;
+    if (freed === 0 || start === 0) {
+      return visible;
+    }
+    start = Math.max(0, start - freed);
+  }
 }
 
 function resolveChatHistoryPageStart(
@@ -393,6 +427,8 @@ async function readIncrementalChatHistoryTailAttempt(params: {
   offset?: number;
   beforeSeq?: number;
   preserveProjectionContext?: boolean;
+  // Chat pages drop blank rows before counting the page; HTTP history keeps its row selection.
+  dropEmptyAssistantRows?: boolean;
   isPageFull?: (
     projection: Pick<
       ReturnType<typeof projectChatDisplayMessagesWithState>,
@@ -513,6 +549,16 @@ async function readIncrementalChatHistoryTailAttempt(params: {
         (message) => (readSequence(message) ?? Infinity) <= (newestPageSeq ?? -1),
       );
     }
+    // Chat pages drop rows that show nothing so they do not hold a page slot, and the widget
+    // placement returned by the page decides which blank rows are anchors and stay. HTTP history
+    // keeps its existing row selection, so this branch runs only when the caller asks for it.
+    if (params.dropEmptyAssistantRows) {
+      return {
+        filteredRawMessages,
+        projected: selectChatHistoryPage(projection.messages, params.max, readSequence),
+        projection,
+      };
+    }
     const start = resolveChatHistoryPageStart(
       projection.messages,
       params.max,
@@ -527,7 +573,9 @@ async function readIncrementalChatHistoryTailAttempt(params: {
     if (
       newestPageSeq === undefined ||
       (offset === 0 &&
-        !result.projected.some((row) => asOptionalRecord(row["__openclaw"])?.silentTurnActivity))
+        !result.projected.some(
+          (row) => asOptionalRecord(asOptionalRecord(row)?.["__openclaw"])?.silentTurnActivity,
+        ))
     ) {
       return result;
     }

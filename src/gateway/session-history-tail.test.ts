@@ -117,6 +117,258 @@ it.each([
   },
 );
 
+it("keeps a widget on its own turn while dropping the blank reasoning row it anchored", async () => {
+  await withHistoryState(async (state) => {
+    const scope = historyTarget(state, "blank-reasoning-widget-anchor");
+    const payload = JSON.stringify({
+      kind: "canvas",
+      presentation: { target: "assistant_message" },
+      view: { id: "cv_anchor", url: "/cv_anchor" },
+    });
+    await replaceTranscriptEvents(scope, [
+      { type: "session", version: 3, id: scope.sessionId },
+      messageEvent("ask", { role: "user", content: "Show me the widget." }),
+      messageEvent(
+        "widget-call",
+        {
+          role: "assistant",
+          content: [
+            { type: "toolcall", id: "toolu_w", name: "mcp__openclaw__show_widget" },
+            {
+              type: "tool_result",
+              tool_use_id: "toolu_w",
+              content: [{ type: "text", text: payload }],
+            },
+          ],
+        },
+        "ask",
+      ),
+      messageEvent(
+        "blank-step",
+        { role: "assistant", content: [{ type: "thinking", thinking: "", signature: "sig" }] },
+        "widget-call",
+      ),
+      messageEvent("next-ask", { role: "user", content: "And now?" }, "blank-step"),
+      messageEvent("next-answer", { role: "assistant", content: "Nothing else." }, "next-ask"),
+    ]);
+    await waitForSessionTranscriptProjection(scope);
+    const params = {
+      entry: undefined,
+      provider: undefined,
+      sessionId: scope.sessionId,
+      storePath: scope.storePath,
+      sessionAgentId: scope.agentId,
+      canonicalKey: scope.sessionKey,
+      max: 8,
+      maxHistoryBytes: 1024 * 1024,
+      responseHistoryBytes: 1024 * 1024,
+      effectiveMaxChars: 8_000,
+      offset: 0,
+      messageId: undefined,
+    };
+    const page = await readChatHistoryPageKernel(params, {
+      readers: sessionTranscriptReaders,
+      readOnly: true,
+    });
+    const rows = page.messages as Record<string, unknown>[];
+    const carriers = rows.filter(
+      (row) =>
+        Array.isArray(row.content) &&
+        (row.content as unknown[]).some(
+          (block) =>
+            (block as Record<string, unknown>).type === "canvas" &&
+            ((block as Record<string, unknown>).preview as Record<string, unknown>)?.viewId ===
+              "cv_anchor",
+        ),
+    );
+    expect(carriers).toHaveLength(1);
+    expect(carriers[0]?.content).toEqual(
+      expect.arrayContaining([expect.objectContaining({ type: "canvas" })]),
+    );
+    const blankRows = rows.filter(
+      (row) =>
+        Array.isArray(row.content) &&
+        (row.content as unknown[]).length === 1 &&
+        (row.content as Record<string, unknown>[])[0]?.type === "thinking",
+    );
+    expect(blankRows).toEqual([]);
+    const answerRow = rows.find((row) =>
+      Array.isArray(row.content)
+        ? (row.content as Record<string, unknown>[]).some((block) => block.text === "Nothing else.")
+        : row.content === "Nothing else.",
+    );
+    expect(carriers[0]).not.toBe(answerRow);
+  });
+});
+
+it("counts blank reasoning rows as no page slot", async () => {
+  await withHistoryState(async (state) => {
+    const scope = historyTarget(state, "blank-reasoning-page-slot");
+    const blank = (id: string, parentId: string) =>
+      messageEvent(
+        id,
+        { role: "assistant", content: [{ type: "thinking", thinking: "", signature: "sig" }] },
+        parentId,
+      );
+    await replaceTranscriptEvents(scope, [
+      { type: "session", version: 3, id: scope.sessionId },
+      messageEvent("ask", { role: "user", content: "Start." }),
+      messageEvent("answer", { role: "assistant", content: "Done." }, "ask"),
+      blank("blank-1", "answer"),
+      blank("blank-2", "blank-1"),
+    ]);
+    await waitForSessionTranscriptProjection(scope);
+    const tail = await readIncrementalChatHistoryTail({
+      ...tailDefaults,
+      readScope: scope,
+      max: 2,
+      dropEmptyAssistantRows: true,
+    });
+    expect(tail.projected.map((row) => asOptionalRecord(row)?.content)).toEqual([
+      "Start.",
+      "Done.",
+    ]);
+  });
+});
+
+it("keeps HTTP tail rows untouched when the transcript ends on a blank reasoning row", async () => {
+  await withHistoryState(async (state) => {
+    const scope = historyTarget(state, "blank-reasoning-http-rows");
+    await replaceTranscriptEvents(scope, [
+      { type: "session", version: 3, id: scope.sessionId },
+      messageEvent("ask", { role: "user", content: "Start." }),
+      messageEvent("answer", { role: "assistant", content: "Done." }, "ask"),
+      messageEvent(
+        "blank",
+        { role: "assistant", content: [{ type: "thinking", thinking: "", signature: "sig" }] },
+        "answer",
+      ),
+    ]);
+    await waitForSessionTranscriptProjection(scope);
+    // `GET /sessions/{key}/history` reads the same tail without asking for the chat page, so its
+    // `limit` keeps counting the blank row exactly as it did before the chat page changed.
+    const unboundedTail = await readIncrementalChatHistoryTail({
+      ...tailDefaults,
+      readScope: scope,
+      max: 20,
+    });
+    expect(unboundedTail.projected.map((row) => asOptionalRecord(row)?.content)).toEqual([
+      "Start.",
+      "Done.",
+      [{ type: "thinking", thinking: "" }],
+    ]);
+    const boundedTail = await readIncrementalChatHistoryTail({
+      ...tailDefaults,
+      readScope: scope,
+      max: 2,
+    });
+    expect(
+      boundedTail.projected.map((row) => {
+        const content = asOptionalRecord(row)?.content;
+        return Array.isArray(content) ? (content as Record<string, unknown>[])[0]?.type : content;
+      }),
+    ).toEqual(["Done.", "thinking"]);
+  });
+});
+
+it("keeps an anchored page's widgets once each and drops only the separate blank row", async () => {
+  await withHistoryState(async (state) => {
+    const scope = historyTarget(state, "blank-reasoning-anchored-page");
+    const widget = (viewId: string, toolId: string) => ({
+      type: "tool_result",
+      tool_use_id: toolId,
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify({
+            kind: "canvas",
+            presentation: { target: "assistant_message" },
+            view: { id: viewId, url: `/${viewId}` },
+          }),
+        },
+      ],
+    });
+    const widgetCall = (id: string, viewId: string, parentId: string) =>
+      messageEvent(
+        id,
+        {
+          role: "assistant",
+          content: [
+            { type: "tool_use", id: `toolu_${viewId}`, name: "mcp__openclaw__show_widget" },
+            widget(viewId, `toolu_${viewId}`),
+          ],
+        },
+        parentId,
+      );
+    await replaceTranscriptEvents(scope, [
+      { type: "session", version: 3, id: scope.sessionId },
+      messageEvent("ask", { role: "user", content: "Show both charts." }),
+      widgetCall("widget-a", "cv_a", "ask"),
+      messageEvent(
+        "blank-anchor",
+        { role: "assistant", content: [{ type: "thinking", thinking: "", signature: "sig" }] },
+        "widget-a",
+      ),
+      widgetCall("widget-b", "cv_b", "blank-anchor"),
+      messageEvent("next-ask", { role: "user", content: "And now?" }, "widget-b"),
+      // The page ends on a blank row of its own: nothing follows it to place a widget on.
+      messageEvent(
+        "blank-tail",
+        { role: "assistant", content: [{ type: "thinking", thinking: "", signature: "sig" }] },
+        "next-ask",
+      ),
+    ]);
+    await waitForSessionTranscriptProjection(scope);
+    const page = await readChatHistoryPageKernel(
+      {
+        entry: undefined,
+        provider: undefined,
+        sessionId: scope.sessionId,
+        storePath: scope.storePath,
+        sessionAgentId: scope.agentId,
+        canonicalKey: scope.sessionKey,
+        max: 20,
+        maxHistoryBytes: 1024 * 1024,
+        responseHistoryBytes: 1024 * 1024,
+        effectiveMaxChars: 8_000,
+        offset: 0,
+        messageId: "widget-a",
+      },
+      { readers: sessionTranscriptReaders, readOnly: true },
+    );
+    const rows = page.messages as Record<string, unknown>[];
+    const canvasRows = (viewId: string) =>
+      rows.flatMap((row, index) =>
+        Array.isArray(row.content) &&
+        (row.content as Record<string, unknown>[]).some(
+          (block) =>
+            block.type === "canvas" &&
+            ((block.preview as Record<string, unknown>)?.viewId as string | undefined) === viewId,
+        )
+          ? [index]
+          : [],
+      );
+    // Each widget stays on the turn that produced it, once, before the next prompt.
+    expect(canvasRows("cv_a")).toHaveLength(1);
+    expect(canvasRows("cv_b")).toHaveLength(1);
+    const promptIndex = rows.findIndex((row) => row.content === "And now?");
+    expect(promptIndex).toBeGreaterThan(Math.max(canvasRows("cv_a")[0]!, canvasRows("cv_b")[0]!));
+    // The blank row that anchored the widgets survives with both widgets on it; the separate
+    // blank-only row at the end of the transcript does not.
+    const blankOnlyRows = rows.filter(
+      (row) =>
+        Array.isArray(row.content) &&
+        (row.content as unknown[]).length === 1 &&
+        (row.content as Record<string, unknown>[])[0]?.type === "thinking",
+    );
+    expect(blankOnlyRows).toEqual([]);
+    const anchorRow = rows[canvasRows("cv_a")[0]!] as Record<string, unknown>;
+    expect(anchorRow.content).toEqual(
+      expect.arrayContaining([expect.objectContaining({ type: "thinking" })]),
+    );
+  });
+});
+
 it("applies the head byte budget before loading an older malformed row", async () => {
   await withHistoryState(async (state) => {
     const readScope = historyTarget(state, "head-cursor-byte-budget");

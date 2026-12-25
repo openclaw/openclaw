@@ -20,7 +20,10 @@ import {
   projectChatDisplayMessages,
   projectChatDisplayMessagesWithState,
 } from "./chat-display-projection.js";
-import { sanitizeChatHistoryMessages } from "./chat-display-projection.sanitize.js";
+import {
+  dropEmptyAssistantHistoryRows,
+  sanitizeChatHistoryMessages,
+} from "./chat-display-projection.sanitize.js";
 
 const text = (value: string) => ({ type: "text", text: value });
 
@@ -910,6 +913,136 @@ it.each(["length", "stop"])("hides empty %s attempts", (stopReason) => {
     answer,
   ]);
   expect(projectStable([empty], { assistantErrorPending: true })).toEqual([]);
+});
+
+it("strips Claude Code's native thinking signature from history", () => {
+  expectSanitized(
+    assistant([{ type: "thinking", thinking: "Weigh both options.", signature: "native-sig" }], {}),
+    assistant([{ type: "thinking", thinking: "Weigh both options." }], {}),
+  );
+  expectSanitized(
+    assistant(
+      [
+        {
+          type: "redacted_thinking",
+          data: "ENCRYPTED_PAYLOAD",
+          signature: "native-sig",
+        },
+      ],
+      {},
+    ),
+    assistant([{ type: "redacted_thinking", data: "ENCRYPTED_PAYLOAD" }], {}),
+  );
+});
+
+it("keeps a readable thinking step and drops a blank one in the same answer", () => {
+  expectSanitized(
+    assistant(
+      [
+        { type: "thinking", thinking: "Plan the edit.", signature: "native-sig" },
+        { type: "thinking", thinking: "", signature: "native-sig" },
+        text("Done."),
+      ],
+      {},
+    ),
+    assistant([{ type: "thinking", thinking: "Plan the edit." }, text("Done.")], {}),
+  );
+});
+
+it("drops a row that had nothing but a blank thinking step once placement has run", () => {
+  const row = assistant([{ type: "thinking", thinking: "", signature: "native-sig" }], {});
+  const [sanitized] = sanitizeChatHistoryMessages([row]);
+  expect(sanitized).toMatchObject({ content: [{ type: "thinking", thinking: "" }] });
+  const placed = augmentChatHistoryWithCanvasBlocks([sanitized]);
+  expect(dropEmptyAssistantHistoryRows(placed)).toEqual([]);
+});
+
+it("keeps a blank reasoning row that widget placement will use as its anchor", () => {
+  const widget = { kind: "canvas", presentation: { target: "assistant_message" } };
+  const payload = JSON.stringify({ ...widget, view: { id: "cv_anchor", url: "/cv_anchor" } });
+  const [toolRow] = sanitizeChatHistoryMessages([
+    assistant(
+      [
+        { type: "toolcall", id: "toolu_a", name: "mcp__openclaw__show_widget" },
+        { type: "tool_result", tool_use_id: "toolu_a", content: [text(payload)] },
+      ],
+      {},
+    ),
+  ]);
+  const [blankRow] = sanitizeChatHistoryMessages([
+    assistant([{ type: "thinking", thinking: "", signature: "native-sig" }], {}),
+  ]);
+  const kept = dropEmptyAssistantHistoryRows([toolRow, blankRow]);
+  expect(kept).toHaveLength(2);
+  // The anchor row comes back unplaced; the single placement pass attaches the widget later.
+  expect(kept[1]).toMatchObject({ content: [{ type: "thinking" }] });
+  const placed = augmentChatHistoryWithCanvasBlocks(kept);
+  expect(placed[1]).toMatchObject({
+    content: [{ type: "thinking" }, { type: "canvas", preview: { viewId: "cv_anchor" } }],
+  });
+});
+
+it("places two widgets once on their own turn across a blank reasoning row", () => {
+  const block = (viewId: string) =>
+    assistant(
+      [
+        { type: "toolcall", id: `toolu_${viewId}`, name: "mcp__openclaw__show_widget" },
+        {
+          type: "tool_result",
+          tool_use_id: `toolu_${viewId}`,
+          content: [
+            text(
+              JSON.stringify({
+                kind: "canvas",
+                presentation: { target: "assistant_message" },
+                view: { id: viewId, url: `/${viewId}` },
+              }),
+            ),
+          ],
+        },
+      ],
+      {},
+    );
+  const blank = assistant([{ type: "thinking", thinking: "", signature: "native-sig" }], {});
+  const sanitized = sanitizeChatHistoryMessages([
+    block("cv_a"),
+    blank,
+    block("cv_b"),
+    { role: "user", content: "And now?" },
+    assistant(text("Nothing else."), {}),
+  ]);
+  const kept = dropEmptyAssistantHistoryRows(sanitized);
+  const placed = augmentChatHistoryWithCanvasBlocks(kept) as Record<string, unknown>[];
+  const carriers = placed.flatMap((row, index) =>
+    Array.isArray(row.content) &&
+    (row.content as Record<string, unknown>[]).some((item) => item.type === "canvas")
+      ? [index]
+      : [],
+  );
+  const viewIds = placed.flatMap((row) =>
+    Array.isArray(row.content)
+      ? (row.content as Record<string, unknown>[]).flatMap((item) =>
+          item.type === "canvas" ? [(item.preview as Record<string, unknown>)?.viewId] : [],
+        )
+      : [],
+  );
+  expect(viewIds.toSorted()).toEqual(["cv_a", "cv_b"]);
+  // Both widgets stay on the turn that produced them, before the next prompt.
+  expect(carriers.every((index) => index < 3)).toBe(true);
+});
+
+it("carries a subagent continuation marker past a dropped blank reasoning row", () => {
+  const blank = {
+    ...assistant([{ type: "thinking", thinking: "", signature: "native-sig" }], {}),
+    __openclaw: { continuation: { source: "subagent" } },
+  };
+  const [sanitized] = sanitizeChatHistoryMessages([blank]);
+  expect(dropEmptyAssistantHistoryRows([sanitized])).toHaveLength(1);
+});
+
+it("keeps encrypted reasoning that has no readable text", () => {
+  const encrypted = { type: "redacted_thinking", data: "ENCRYPTED_PAYLOAD" };
+  expectSanitized(assistant([encrypted], {}), assistant([encrypted], {}));
 });
 
 it.each(["length", "stop"])("retains keyed commentary from a %s attempt", (stopReason) => {

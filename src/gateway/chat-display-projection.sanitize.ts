@@ -24,6 +24,8 @@ import {
 } from "../shared/chat-message-content.js";
 import { findNativeToolMarkerTextBlocks } from "../shared/text/native-tool-marker.js";
 import {
+  planChatCanvasBlocks,
+  type ChatCanvasPlacement,
   isToolHistoryBlockType,
   isToolResultHistoryBlockType,
   messageHasToolResultShape,
@@ -36,6 +38,7 @@ import {
 import {
   DEFAULT_CHAT_HISTORY_TEXT_MAX_CHARS,
   hasTranscriptMediaFacts,
+  isAssistantInternalReasoningContentType,
   isAssistantTextContentType,
   isChatHistoryToolActivityBlock,
   isProjectedForwardedMessage,
@@ -249,10 +252,45 @@ export function sanitizeChatHistoryContentBlock(
       changed = true;
     }
   }
+  // Claude Code stores its reasoning signature under Anthropic's plain `signature`
+  // field, which the removals above miss.
+  if (isAssistantInternalReasoningContentType(entry.type) && "signature" in entry) {
+    delete entry.signature;
+    changed = true;
+  }
   const mediaChanged = projectChatHistoryMediaBlock(entry);
   const attachmentChanged = projectChatHistoryAttachmentBlock(entry);
   changed ||= mediaChanged || attachmentChanged;
   return { block: changed ? entry : block, changed, truncated };
+}
+
+function readReasoningText(block: Record<string, unknown>): string {
+  for (const field of ["thinking", "text"] as const) {
+    const value = block[field];
+    if (typeof value === "string" && value.trim().length > 0) {
+      return value;
+    }
+  }
+  return "";
+}
+
+// Claude Code writes each reasoning step as its own row and often leaves the text empty,
+// so a chat can open on rows that show nothing and cost a page slot. A reasoning step with
+// no text has nothing to display, so history drops the block; a row left with no content
+// falls out of history through the usual empty-message filtering.
+function dropBlankReasoningBlocks(content: unknown[]): unknown[] | undefined {
+  const kept = content.filter((block) => {
+    const entry = readObjectRecord(block);
+    if (!entry || !isAssistantInternalReasoningContentType(entry.type)) {
+      return true;
+    }
+    // Encrypted reasoning keeps its payload even without readable text.
+    if (typeof entry.data === "string" && entry.data.length > 0) {
+      return true;
+    }
+    return readReasoningText(entry).length > 0;
+  });
+  return kept.length === content.length ? undefined : kept;
 }
 
 function projectAssistantMixedToolContent(content: unknown[], maxChars: number): unknown[] | null {
@@ -626,19 +664,32 @@ export function sanitizeChatHistoryMessage(
       entry.content = commentary ? updated.filter((block) => block !== undefined) : updated;
       changed = true;
     }
-    if (entry.role === "assistant" && Array.isArray(entry.content)) {
-      const mixedToolContent = projectAssistantMixedToolContent(entry.content, maxChars);
-      if (mixedToolContent) {
-        entry.content = mixedToolContent;
-        if (entry.phase === "commentary") {
-          delete entry.phase;
-        }
-        changed = true;
-      } else {
-        const sanitizedPhases = sanitizeAssistantPhasedContentBlocks(entry.content);
-        if (sanitizedPhases !== entry.content) {
-          entry.content = sanitizedPhases;
+    if (entry.role === "assistant") {
+      const assistantContent = Array.isArray(entry.content) ? entry.content : undefined;
+      if (assistantContent) {
+        const pruned = dropBlankReasoningBlocks(assistantContent);
+        // Pruning that would empty the row waits for placement, which needs the row as its
+        // fallback anchor; dropEmptyAssistantHistoryRows finishes it afterwards.
+        if (pruned && pruned.length > 0) {
+          entry.content = pruned;
           changed = true;
+        }
+      }
+      const nextContent = Array.isArray(entry.content) ? entry.content : undefined;
+      if (nextContent) {
+        const mixedToolContent = projectAssistantMixedToolContent(nextContent, maxChars);
+        if (mixedToolContent) {
+          entry.content = mixedToolContent;
+          if (entry.phase === "commentary") {
+            delete entry.phase;
+          }
+          changed = true;
+        } else {
+          const sanitizedPhases = sanitizeAssistantPhasedContentBlocks(nextContent);
+          if (sanitizedPhases !== nextContent) {
+            entry.content = sanitizedPhases;
+            changed = true;
+          }
         }
       }
     }
@@ -679,6 +730,53 @@ function hasAssistantMixedToolVisibleText(message: unknown): boolean {
     }
   }
   return hasToolHistoryBlock && hasText;
+}
+
+// Claude Code can leave a row that only carried a blank reasoning step. Widget placement may
+// use that row as its fallback anchor, so the row has to survive long enough to receive the
+// widget. Such a row also carries a pending turn boundary or a continuation marker that the
+// Control UI needs to keep resumed work with the prompt that started it, so dropping it would
+// lose that signal.
+function leavesNothingToShow(entry: Record<string, unknown>): boolean {
+  if (hasTranscriptMediaFacts(entry) || isProjectedForwardedMessage(entry)) {
+    return false;
+  }
+  if (entry.display === true || readTerminalSourceReplyDeliveryMirror(entry)) {
+    return false;
+  }
+  if (!Array.isArray(entry.content)) {
+    return false;
+  }
+  const metadata = readObjectRecord(entry["__openclaw"]);
+  if (metadata?.turnBoundary === true || readObjectRecord(metadata?.continuation)) {
+    return false;
+  }
+  const remaining = dropBlankReasoningBlocks(entry.content) ?? entry.content;
+  if (remaining.length > 0) {
+    return false;
+  }
+  return typeof entry.text !== "string" || entry.text.trim().length === 0;
+}
+
+// Drops rows that show nothing before the page counts them, so a blank row does not hold a
+// slot. The caller passes the widget placement it is about to return: a row that placement gave
+// a widget is kept, because the widget has to stay on the turn that produced it.
+export function shouldDropEmptyAssistantHistoryRow(message: unknown, anchored: boolean): boolean {
+  if (anchored) {
+    return false;
+  }
+  const entry = readObjectRecord(message);
+  return entry?.role === "assistant" && leavesNothingToShow(entry);
+}
+
+export function dropEmptyAssistantHistoryRows<T>(
+  messages: T[],
+  placement: ChatCanvasPlacement = planChatCanvasBlocks(messages as unknown[]),
+): T[] {
+  const kept = messages.filter(
+    (message, index) => !shouldDropEmptyAssistantHistoryRow(message, placement.anchored.has(index)),
+  );
+  return kept.length === messages.length ? messages : kept;
 }
 
 export function shouldDropAssistantHistoryMessage(message: unknown): boolean {

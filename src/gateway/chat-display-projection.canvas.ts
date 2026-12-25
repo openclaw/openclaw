@@ -296,11 +296,19 @@ function messageContainsToolHistoryContent(entry: Record<string, unknown>): bool
   return entry.content.some((block) => isToolHistoryBlockType(readObjectRecord(block)?.type));
 }
 
-export function augmentChatHistoryWithCanvasBlocks(messages: unknown[]): unknown[] {
+export type ChatCanvasPlacement = {
+  messages: unknown[];
+  // Rows that received a widget in this pass. Callers that also need to know which rows carry a
+  // widget read it here instead of running placement a second time on different rows.
+  anchored: ReadonlySet<number>;
+};
+
+export function planChatCanvasBlocks(messages: unknown[]): ChatCanvasPlacement {
   if (messages.length === 0) {
-    return messages;
+    return { messages, anchored: new Set() };
   }
   const next = [...messages];
+  const anchored = new Set<number>();
   let changed = false;
   let lastAssistantIndex = -1;
   let lastRenderableAssistantIndex = -1;
@@ -334,6 +342,7 @@ export function augmentChatHistoryWithCanvasBlocks(messages: unknown[]): unknown
           );
         if (pending.length > 0 && !reasoningOnly) {
           next[index] = appendChatCanvasBlocksToMessage(entry, pending);
+          anchored.add(index);
           pending.length = 0;
           thinkingFallbackIndex = -1;
           changed = true;
@@ -349,6 +358,7 @@ export function augmentChatHistoryWithCanvasBlocks(messages: unknown[]): unknown
           readRecord(next[thinkingFallbackIndex]),
           pending,
         );
+        anchored.add(thinkingFallbackIndex);
         pending.length = 0;
         thinkingFallbackIndex = -1;
         changed = true;
@@ -366,8 +376,13 @@ export function augmentChatHistoryWithCanvasBlocks(messages: unknown[]): unknown
       lastRenderableAssistantIndex >= 0 ? lastRenderableAssistantIndex : lastAssistantIndex;
     if (targetIndex >= 0) {
       next[targetIndex] = appendChatCanvasBlocksToMessage(readRecord(next[targetIndex]), pending);
+      anchored.add(targetIndex);
       changed = true;
     }
   }
-  return changed ? next : messages;
+  return { messages: changed ? next : messages, anchored };
+}
+
+export function augmentChatHistoryWithCanvasBlocks(messages: unknown[]): unknown[] {
+  return planChatCanvasBlocks(messages).messages;
 }
