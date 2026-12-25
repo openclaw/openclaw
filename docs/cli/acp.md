@@ -25,6 +25,7 @@ Pick the right tool:
 # Save a remote target
 openclaw config set gateway.remote.url wss://gateway-host:18789
 openclaw config set gateway.remote.token <token>
+openclaw config set gateway.mode remote
 openclaw acp
 
 # Or pass the target without saving it
@@ -44,7 +45,7 @@ openclaw acp --session agent:main:main --reset-session
 
 | Flag                                     | Description                                                              |
 | ---------------------------------------- | ------------------------------------------------------------------------ |
-| `--url <url>`                            | Gateway WebSocket URL. Defaults to `gateway.remote.url` when configured. |
+| `--url <url>`                            | Gateway WebSocket URL. Defaults to the configured Gateway connection; `gateway.remote.url` applies in remote mode. |
 | `--token <token>`                        | Gateway auth token.                                                      |
 | `--token-file <path>`                    | Read the token from a file.                                              |
 | `--password <password>`                  | Gateway auth password.                                                   |

@@ -24,7 +24,7 @@ All subcommands accept these flags:
 
 | Flag                    | Default                              | Description                                                           |
 | ----------------------- | ------------------------------------ | --------------------------------------------------------------------- |
-| `--url <url>`           | `gateway.remote.url` when configured | Gateway WebSocket URL.                                                |
+| `--url <url>`           | configured Gateway connection       | Gateway WebSocket URL. `gateway.remote.url` applies in remote mode.     |
 | `--port <port>`         | none                                 | Local Gateway port.                                                   |
 | `--token <token>`       | none                                 | Gateway token (if required).                                          |
 | `--password <password>` | none                                 | Gateway password (if required).                                       |
