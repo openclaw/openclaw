@@ -20,13 +20,17 @@ type TranscriptEvent = Extract<
 type TranscriptCallback = (role: "user" | "assistant", text: string, final: boolean) => void;
 type PublicationTarget = { onTranscript?: TranscriptCallback; isCurrent?: () => boolean };
 
+type PublicReadback = { eventIds: ReadonlySet<string>; deliver: () => void };
+
 export class OpenAIQuicksilverTranscript {
   private entries: RealtimeVoiceAgentConsultTranscriptEntry[] = [];
   private pendingUserInput = "";
   private partialRole: "user" | "assistant" | undefined;
   private publication: RealtimeVoiceAgentConsultTranscriptEntry[] = [];
   private publicationBytes = 0;
-  private publicReadback = false;
+  private publicOutputOpen = false;
+  private pendingReadback?: PublicReadback;
+  private publicReadback?: ReadonlySet<string>;
 
   append(event: TranscriptEvent): void {
     const last = this.entries.at(-1);
@@ -43,6 +47,30 @@ export class OpenAIQuicksilverTranscript {
     event: TranscriptEvent,
     target: PublicationTarget & { canAppend: () => boolean },
   ): void {
+    if (!target.canAppend()) {
+      return;
+    }
+    if (event.role === "user") {
+      // A blank microphone fragment is not an interruption. Retain spaces within user speech.
+      if (event.text.trim()) {
+        this.publicOutputOpen = false;
+        if (this.publicReadback || this.pendingReadback) {
+          this.pendingReadback = undefined;
+          this.publish(this.consumePublication(), target);
+        }
+      } else if (this.publicReadback || this.pendingReadback) {
+        return;
+      }
+    } else {
+      this.publicOutputOpen = true;
+      if (event.kind === "transcript-delta" && event.clientEventId) {
+        if (this.pendingReadback?.eventIds.has(event.clientEventId)) {
+          this.startPublicReadback(this.pendingReadback, target);
+        } else if (this.publicReadback && !this.publicReadback.has(event.clientEventId)) {
+          this.endPublicReadback(target);
+        }
+      }
+    }
     for (const text of chunkOpenAIQuicksilverAppendText(
       event.text,
       OPENAI_QUICKSILVER_CONTEXT_MAX_UTF8_BYTES,
@@ -50,15 +78,10 @@ export class OpenAIQuicksilverTranscript {
       if (!target.canAppend()) {
         return;
       }
-      // Only actual speech interrupts a readback. Once it starts, keep spaces between words.
-      if (this.publicReadback && event.role === "user" && !text.trim()) {
-        continue;
-      }
       const bytes = Buffer.byteLength(text, "utf8");
       if (
-        this.publicReadback
-          ? event.role === "user"
-          : this.publicationBytes + bytes > OPENAI_QUICKSILVER_CONTEXT_MAX_UTF8_BYTES
+        !this.publicReadback &&
+        this.publicationBytes + bytes > OPENAI_QUICKSILVER_CONTEXT_MAX_UTF8_BYTES
       ) {
         this.publish(this.consumePublication(), target);
         if (!target.canAppend()) {
@@ -117,16 +140,32 @@ export class OpenAIQuicksilverTranscript {
 
   consume() {
     const snapshot = { context: this.entries, publication: this.consumePublication() };
-    this.clear();
+    this.entries = [];
+    this.clearPendingUserInput();
+    this.pendingReadback = undefined;
     return snapshot;
   }
 
-  beginPublicReadback(target: PublicationTarget): void {
+  beginPublicReadback(readback: PublicReadback, target: PublicationTarget): void {
+    // Public deltas have no turn end. Neither consuming context nor sending a new
+    // answer proves an acknowledgement is over. Require a matching command ID.
+    if (this.publicOutputOpen) {
+      this.pendingReadback = readback;
+      return;
+    }
+    this.startPublicReadback(readback, target);
+  }
+
+  private startPublicReadback(readback: PublicReadback, target: PublicationTarget): void {
+    this.pendingReadback = undefined;
     this.publish(this.consumePublication(), target);
-    this.publicReadback = true;
+    this.partialRole = undefined;
+    this.publicReadback = readback.eventIds;
+    readback.deliver();
   }
 
   endPublicReadback(target: PublicationTarget): void {
+    this.pendingReadback = undefined;
     if (this.publicReadback) {
       this.publish(this.consumePublication(), target);
     }
@@ -139,7 +178,7 @@ export class OpenAIQuicksilverTranscript {
         role: "assistant",
         text: truncateUtf16Safe(publication[0]?.text ?? "", PUBLIC_READBACK_MAX_CHARS),
       };
-      this.publicReadback = false;
+      this.publicReadback = undefined;
     }
     this.publication = [];
     this.publicationBytes = 0;
@@ -159,8 +198,7 @@ export class OpenAIQuicksilverTranscript {
   }
 
   clear(): void {
-    this.entries = [];
-    this.clearPendingUserInput();
-    this.consumePublication();
+    this.consume();
+    this.publicOutputOpen = false;
   }
 }
