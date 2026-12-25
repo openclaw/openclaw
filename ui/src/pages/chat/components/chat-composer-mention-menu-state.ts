@@ -164,12 +164,16 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
       return;
     }
     const input = latestInput;
+    const active = !connected && state.target ? { ...state.target } : undefined;
     const pending = next && offline && sameMentionScope(offline, next) ? offline.target : undefined;
     setState(close);
     offline =
       !connected && directory
-        ? { ownerKey: directory.ownerKey, params: directory.params }
+        ? { ownerKey: directory.ownerKey, params: directory.params, target: active }
         : undefined;
+    if (active) {
+      latestInput = input;
+    }
     directory = next ? { ...next } : undefined;
     engine?.clear();
     selectedAvatars.clear();

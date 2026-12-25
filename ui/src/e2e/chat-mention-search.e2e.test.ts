@@ -57,11 +57,16 @@ function withMentions(
 }
 
 suite.define(() => {
-  it.each(["active", "inside a name", "refocused", "past the mention"] as const)(
+  it.each(["active", "already open", "inside a name", "refocused", "past the mention"] as const)(
     "restores only an active mention after reconnecting: %s",
     async (mode) => {
       await withMentions({}, async ({ page, input, rawValue, menu, gateway }) => {
         await input.waitFor();
+        if (mode === "already open") {
+          await input.pressSequentially("@h");
+          await menu.getByRole("option").nth(1).waitFor();
+        }
+        const before = (await gateway.getRequests("users.mentionable")).length;
         await gateway.setOnline(false);
         await page.waitForFunction(
           () => window.openclawControlUi?.snapshot().gatewayPhase === "reconnecting",
@@ -70,7 +75,7 @@ suite.define(() => {
           await input.fill("the project plan");
           await input.press(process.platform === "darwin" ? "Meta+ArrowUp" : "Control+Home");
         }
-        await input.pressSequentially("@");
+        await input.pressSequentially(mode === "already open" ? "a" : "@");
         if (mode === "inside a name") {
           await input.pressSequentially("ha name");
           for (const key of Array.from("a name", () => "ArrowLeft")) {
@@ -86,9 +91,13 @@ suite.define(() => {
         await page.waitForFunction(
           () => window.openclawControlUi?.snapshot().gatewayPhase === "connected",
         );
-        if (mode === "active" || mode === "inside a name") {
+        if (mode !== "refocused" && mode !== "past the mention") {
           await expect.poll(() => menu.getByRole("option").count()).toBe(2);
-          expect(await gateway.getRequests("users.mentionable")).toHaveLength(1);
+          const lookups = await gateway.getRequests("users.mentionable");
+          expect(lookups).toHaveLength(before + 1);
+          if (mode === "already open") {
+            expect(lookups.at(-1)).toMatchObject({ params: { query: "ha" } });
+          }
           await menu.getByRole("option").first().click();
           expect(await rawValue.inputValue()).toBe("@Harper ");
         } else {
