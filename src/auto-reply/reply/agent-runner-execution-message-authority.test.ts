@@ -1,10 +1,12 @@
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
 import { testing as externalAuthTesting } from "../../agents/auth-profiles/external-auth.test-support.js";
 import * as cli from "../../agents/cli-backends.test-support.js";
 import type { RunCliAgentParams } from "../../agents/cli-runner/types.js";
 import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import { createMessageToolTurnAuthority } from "../../agents/tools/message-tool-turn-authority.js";
 import { resolveMessageActionTurnCapability } from "../../gateway/message-action-turn-capability.js";
+import { closeOpenClawStateDatabaseByPathAsync } from "../../state/openclaw-state-db-cache.js";
+import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import * as exec from "./agent-runner-execution.test-support.js";
 
 const state = await exec.setupAgentRunnerExecutionTestState();
@@ -43,6 +45,10 @@ beforeEach(() => {
 });
 
 afterEach(() => externalAuthTesting.resetResolveExternalAuthProfilesForTest());
+
+afterAll(async () => {
+  await closeOpenClawStateDatabaseByPathAsync(resolveOpenClawStateSqlitePath());
+});
 
 function channelTurn() {
   const followupRun = exec.createFollowupRun({
