@@ -1,37 +1,29 @@
 import type { ProgressCardStep } from "@openclaw/gateway-protocol";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
-import { Errored, For, Loading, Show, createMemo, lazy, useContext } from "solid-js";
+import { For, Show, createMemo, lazy, useContext } from "solid-js";
 import { readNodePermissionRequest } from "../../../../../packages/gateway-protocol/src/node-permissions.js";
-import { unwrapToolCallForDisplay } from "../../../../../src/agents/tool-display-call.js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { registerChatToolLabelsEnglish } from "../../../i18n/locales/en-chat-tool-labels.ts";
 import type { ToolCard, ToolCardOutcome } from "../../../lib/chat/chat-types.ts";
 import { readToolApprovalReviews } from "../../../lib/chat/tool-approval-reviews.ts";
-import { resolveToolCallInput } from "../../../lib/chat/tool-call-input.ts";
 import {
   isRoutineWidgetReceipt,
   resolveToolCardDisplay,
   resolveToolCardOutcome,
   type ToolCardOutput,
 } from "../../../lib/chat/tool-cards.ts";
-import { resolveToolDisplayIdentity } from "../../../lib/chat/tool-display-identity.ts";
 import { liveToolDisplays } from "../../../lib/chat/tool-live-output.ts";
-import { pathDisplayName } from "../../../lib/path-display.ts";
 import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
 import { createParkedProjection } from "../../../lib/reactive/parked-projection.ts";
 import { projectSource } from "../../../lib/reactive/projection.ts";
 import { ContentPresentation } from "../../../lib/solid/presentation.ts";
 import { PluginSurface } from "../../../plugins/control-ui-view.solid.tsx";
-import { addressedSession } from "../chat-spawned-subagent.ts";
-import { DiffStatChips } from "./chat-diff-stat.solid.tsx";
 import { ChatImportBoundary } from "./chat-import-boundary.tsx";
 import { ChatPermissionCard } from "./chat-message-deferred.tsx";
-import { LoadingToolRow, ToolIcon } from "./chat-tool-card-chrome.tsx";
+import { ToolIcon } from "./chat-tool-card-chrome.tsx";
+import { ToolCardRowPlaceholder } from "./chat-tool-card-placeholder.tsx";
 import type { ToolCardProps } from "./chat-tool-card-types.ts";
-import { createToolOperationCopy } from "./chat-tool-operation-copy-loader.ts";
-import { ToolOutcomeSummary } from "./chat-tool-outcome-summary.solid.tsx";
 import { toolResultSurfaceProps } from "./chat-tool-render-model.ts";
-import { resolveToolRowVerb } from "./chat-tool-row-presentation.ts";
 
 registerEnglishCatalog(registerChatToolLabelsEnglish);
 
@@ -130,69 +122,6 @@ export function ToolApprovalReviews(props: { card: ToolCard }) {
         </For>
       </div>
     </Show>
-  );
-}
-
-function ToolCardRowPlaceholder(props: ToolCardProps) {
-  const operationCopy = createToolOperationCopy();
-  const display = () => resolveToolDisplayIdentity(unwrapToolCallForDisplay(props.card).name);
-  const input = createMemo(() => {
-    const call = unwrapToolCallForDisplay(props.card);
-    return resolveToolCallInput(call.name, asNullableRecord(call.args));
-  });
-  const outcome = () => resolveToolCardOutcome(props.card, props.options.runActive);
-  const verb = () => resolveToolRowVerb(input(), outcome());
-  const stat = () =>
-    outcome() === "running" && (input().kind === "edit" || input().kind === "write")
-      ? props.card.liveDiffStat
-      : undefined;
-  const activityCards = () => props.options.activityCards ?? [props.card];
-  const running = () =>
-    activityCards().some(
-      (item) => resolveToolCardOutcome(item, props.options.runActive) === "running",
-    );
-  return (
-    <LoadingToolRow
-      iconLabel={display().name}
-      running={running()}
-      icon={
-        <ToolIcon
-          name={display().icon}
-          tool={{ toolName: display().name, pluginToolIcons: props.options.pluginToolIcons }}
-        />
-      }
-      outcome={
-        <Show when={!props.options.expanded}>
-          <ToolOutcomeSummary card={props.card} />
-        </Show>
-      }
-    >
-      <Show
-        when={verb() && input().path}
-        fallback={
-          <span class={["chat-tool-msg-summary__label", { "text-shimmer": running() }]}>
-            {}
-            <Loading on={props.card}>
-              <Errored fallback={() => null}>
-                {operationCopy.label(
-                  props.card,
-                  outcome(),
-                  addressedSession(
-                    props.card,
-                    props.options.subagents?.subagentSessions,
-                    props.options.subagents?.recordedStopNames,
-                  ),
-                )}
-              </Errored>
-            </Loading>
-          </span>
-        }
-      >
-        <span class={["chat-tool-row__verb", { "text-shimmer": running() }]}>{verb()}</span>
-        <span class="chat-tool-row__target">{pathDisplayName(input().path!)}</span>
-        <Show when={stat()}>{(value) => <DiffStatChips stat={value()} />}</Show>
-      </Show>
-    </LoadingToolRow>
   );
 }
 

@@ -38,15 +38,15 @@ import {
   type ProjectedActivity,
 } from "./chat-activity-projection.ts";
 import { ChatCompactionActivity } from "./chat-compaction-activity.tsx";
-import {
-  ActivityOperation,
-  PreparedActivityRow,
-  LifecycleOperations,
-} from "./chat-message-activity-operation.tsx";
 import type {
   ActivityOperationProps,
   ActivityOperationGroup,
 } from "./chat-message-bubble-options.ts";
+import {
+  ActivityOperation,
+  PreparedActivityRow,
+  LifecycleOperations,
+} from "./chat-message-deferred.tsx";
 import type { NativeMessageGroupOptions } from "./chat-message-group-options.ts";
 import { ChatStatusNote } from "./chat-status-note.tsx";
 import { syncToolDisclosureOverflow } from "./chat-tool-card-chrome.tsx";

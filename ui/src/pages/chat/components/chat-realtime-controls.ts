@@ -17,9 +17,34 @@ const visibleSuccessors = createTranscriptMemo<Map<string | null, string>>();
 
 const orderedTalkHistory = createTranscriptMemo<unknown[]>();
 
+// A typed follow-up can reach history before a caption already visible above it.
+// Preserve that position in this pane without rewriting storage or crossing a divider.
+function beforeTypedFollowUp(
+  result: readonly unknown[],
+  from: number,
+  anchor: string | null,
+  anchors: ReadonlyMap<string, string | null>,
+) {
+  let to = from;
+  while (to > 0 && resolveMessageRole(result[to - 1]) === "user") {
+    const previous = persistedMessageEntryId(result[to - 1]);
+    if (
+      !previous ||
+      previous === anchor ||
+      previous.startsWith("voice:") ||
+      anchors.has(previous)
+    ) {
+      break;
+    }
+    to--;
+  }
+  const before = to ? persistedMessageEntryId(result[to - 1]) : null;
+  return before === anchor || (before && anchors.get(before) === anchor) ? to : from;
+}
+
 // An acknowledgement can finish saving in the middle of tool activity. Keep
 // it where its live caption started without changing the stored transcript.
-export function placeTalkAcknowledgements(
+export function placeTalkCaptions(
   props: Pick<ChatThreadProps, "messages" | "readRealtimeTalkConversation">,
   state: ChatThreadState,
 ) {
@@ -28,16 +53,11 @@ export function placeTalkAcknowledgements(
   // End Talk clears the call owner. Keep only row IDs for this session so
   // the next history update does not undo a placement the user already saw.
   for (const entry of captions ?? []) {
-    if (
-      entry.role === "assistant" &&
-      entry.transcriptId &&
-      !entry.findConsultReply &&
-      entry.afterMessageId !== undefined
-    ) {
-      (state.talkAcknowledgements ??= new Map()).set(entry.transcriptId, entry.afterMessageId);
+    if (entry.transcriptId && !entry.findConsultReply && entry.afterMessageId !== undefined) {
+      (state.talkCaptionAnchors ??= new Map()).set(entry.transcriptId, entry.afterMessageId);
     }
   }
-  const anchors = state.talkAcknowledgements;
+  const anchors = state.talkCaptionAnchors;
   if (!anchors?.size) {
     return messages;
   }
@@ -49,25 +69,27 @@ export function placeTalkAcknowledgements(
       if (anchor === undefined) {
         continue;
       }
-      let to = from;
-      const runId = transcriptRunId(result[from - 1]);
-      if (!isTalkConsultRun(runId)) {
-        continue;
-      }
-      while (
-        to > 0 &&
-        persistedMessageEntryId(result[to - 1]) !== anchor &&
-        transcriptRunId(result[to - 1]) === runId
-      ) {
-        const previous = result[to - 1];
-        const role = resolveMessageRole(previous);
-        if (
-          role === "user" ||
-          (role === "assistant" && assistantMessageCanOwnTurnActions(previous))
-        ) {
-          break;
+      let to = beforeTypedFollowUp(result, from, anchor, anchors);
+      if (to === from && resolveMessageRole(result[from]) === "assistant") {
+        const runId = transcriptRunId(result[from - 1]);
+        if (!isTalkConsultRun(runId)) {
+          continue;
         }
-        to--;
+        while (
+          to > 0 &&
+          persistedMessageEntryId(result[to - 1]) !== anchor &&
+          transcriptRunId(result[to - 1]) === runId
+        ) {
+          const previous = result[to - 1];
+          const role = resolveMessageRole(previous);
+          if (
+            role === "user" ||
+            (role === "assistant" && assistantMessageCanOwnTurnActions(previous))
+          ) {
+            break;
+          }
+          to--;
+        }
       }
       if (to !== from) {
         if (result === messages) {

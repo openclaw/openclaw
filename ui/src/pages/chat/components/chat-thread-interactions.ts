@@ -78,12 +78,12 @@ export type ChatThreadState = Parameters<typeof createAsyncQuestionPresentation>
   threadElement?: HTMLElement;
   commentPins?: ChatCommentPinsHandle;
   observedWorkRun?: { sessionKey: string; runId: string };
-  talkAcknowledgements?: Map<string, string | null>;
+  talkCaptionAnchors?: Map<string, string | null>;
   lastPlacedTalkConsult?: string;
   talkStatusPlacement?: {
     sessionKey: string;
     runId: string;
-    standalone: boolean;
+    attachedTo?: string;
   };
   readerExpandedWork?: { sessionKey: string; keys: ReadonlySet<string> };
   search: TranscriptSearchState;
@@ -345,7 +345,7 @@ export function resetTranscriptSession(paneId: string, owner?: ParentNode): void
     state.asyncQuestionDrafts = new Map();
     state.observedWorkRun = undefined;
     state.talkStatusPlacement = undefined;
-    state.talkAcknowledgements = undefined;
+    state.talkCaptionAnchors = undefined;
     state.lastPlacedTalkConsult = undefined;
     state.readerExpandedWork = undefined;
     state.search.reset();

@@ -516,6 +516,56 @@ it.each(["consult-run", "other-run", "pending", "ambiguous"])(
   },
 );
 
+it("keeps Working attached to the same Talk reply when a tool arrives", async () => {
+  await page.viewport(440, 956);
+  fixture = createComposerContainer();
+  fixture.style.cssText = "display:block;height:956px;width:100%";
+  document.body.append(fixture);
+  const runId = "consult-run";
+  const startedAt = Date.now();
+  const props = createChatProps({
+    transcript: createChatTranscript(() => "attached", { canFollowEnd: () => true }),
+    paneId: "attached",
+    sessionKey: "attached",
+    runActive: true,
+    runId,
+    realtimeTalkActive: true,
+    realtimeTalkConsultRunId: runId,
+    stream: null,
+    streamStartedAt: startedAt,
+    messages: [
+      nativeMessage("user", "Fetch the news.", startedAt, { id: "voice:call:1" }),
+      nativeMessage("assistant", "Looking up the headlines.", startedAt + 1, {
+        id: "progress",
+      }),
+    ],
+    readRealtimeTalkConversation: () => [
+      {
+        id: "rt-1",
+        role: "user",
+        text: "Fetch the news.",
+        isStreaming: false,
+        transcriptId: "voice:call:1",
+        afterMessageId: null,
+      },
+    ],
+  });
+  renderChatPropsInto(fixture, props);
+  const indicator = () => fixture!.querySelector(".chat-working-indicator");
+  await expect
+    .poll(() => indicator()?.closest(".chat-group")?.textContent)
+    .toContain("Looking up the headlines.");
+  await expect.poll(() => props.transcript.isPositionSettled).toBe(true);
+  const working = indicator();
+  props.toolMessages = [
+    toolResult("news", "web_search", "Latest headlines.", startedAt + 2, { runId }),
+  ];
+  renderChatPropsInto(fixture, props);
+  await expect.poll(() => fixture!.querySelector(".chat-activity-group")).not.toBeNull();
+  expect(indicator() === working).toBe(true);
+  expect(indicator()?.closest(".chat-group")?.textContent).toContain("Looking up the headlines.");
+});
+
 it.each([false, true])(
   "keeps the same Working row through voice consult progress (caption saved: %s)",
   async (saved) => {
@@ -722,6 +772,7 @@ it.each(["none", "typed", "compaction"])(
           role: "assistant",
           text: "Spoken answer.",
           isStreaming: true,
+          transcriptId: "voice:call:2",
           afterMessageId: "m-1",
         },
       ],
@@ -758,15 +809,29 @@ it.each(["none", "typed", "compaction"])(
     await expect
       .poll(order)
       .toEqual(
-        intervening !== "none"
-          ? [
+        intervening === "compaction"
+          ? ["Typed answer.", "Spoken answer.", "Spoken question."]
+          : [
               "Typed answer.",
+              "Spoken question.",
               "Spoken answer.",
               ...(intervening === "typed" ? ["Typed follow-up."] : []),
-              "Spoken question.",
-            ]
-          : ["Typed answer.", "Spoken question.", "Spoken answer."],
+            ],
       );
+    if (intervening === "typed") {
+      props.messages = [
+        ...props.messages,
+        { role: "assistant", content: "Spoken answer.", __openclaw: { id: "voice:call:2" } },
+      ];
+      renderChatPropsInto(fixture, props);
+      await expect.poll(() => fixture!.querySelectorAll(".chat-text").length).toBe(4);
+      expect(order()).toEqual([
+        "Typed answer.",
+        "Spoken question.",
+        "Spoken answer.",
+        "Typed follow-up.",
+      ]);
+    }
   },
 );
 
