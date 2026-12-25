@@ -1551,6 +1551,7 @@
               <div class="skeleton loading-skeleton__composer">
                 <textarea
                   id="openclaw-boot-composer"
+                  name="openclaw-route-composer"
                   rows="1"
                   dir="auto"
                   enterkeyhint="enter"
@@ -1591,6 +1592,13 @@
           event.preventDefault();
           input.toggleAttribute("data-submit-queued", input.value.trim() !== "");
         });
+        input.addEventListener(
+          "beforeinput",
+          function () {
+            input.setAttribute("data-restored-text", input.value);
+          },
+          { once: true },
+        );
         input.addEventListener("input", function () {
           input.removeAttribute("data-submit-queued");
         });

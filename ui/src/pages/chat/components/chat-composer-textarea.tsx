@@ -71,6 +71,7 @@ export function renderComposerTextarea(
       </label>
       <textarea
         id={inputId}
+        name={composer.ownsRouteComposer?.() ? "openclaw-route-composer" : undefined}
         data-composer-mentions={JSON.stringify(composer.mentions)}
         ref={[textareaRef, editorRef]}
 

@@ -42,6 +42,7 @@ describe("boot composer", () => {
     textarea.setSelectionRange(2, 4, "backward");
     expect(takeBootComposer()).toEqual({
       text: "Ship it",
+      restoredText: "Ship it",
       submit: true,
       focused: true,
       selection: [2, 4, "backward"],

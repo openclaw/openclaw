@@ -3,6 +3,7 @@ import { registerControlUiReloadGuard } from "./document-reload-guard.ts";
 
 type BootComposerDraft = {
   text: string;
+  restoredText: string;
   submit: boolean;
   focused: boolean;
   selection: readonly [start: number, end: number, direction: "forward" | "backward" | "none"];
@@ -80,6 +81,7 @@ export function takeBootComposer(): BootComposerDraft | null {
   }
   const draft: BootComposerDraft = {
     text: textarea.value,
+    restoredText: textarea.getAttribute("data-restored-text") ?? textarea.value,
     submit: textarea.hasAttribute("data-submit-queued"),
     focused: textarea.hasAttribute("data-focused"),
     selection: [textarea.selectionStart, textarea.selectionEnd, textarea.selectionDirection],
