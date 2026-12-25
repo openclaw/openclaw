@@ -101,6 +101,14 @@ function resolveFixtureOutboundChannelPlugin({ channel }: { channel: string }) {
     : undefined;
 }
 
+function resetChannelPlugins() {
+  mocks.listChannelPlugins.mockReset();
+  mocks.listChannelPlugins.mockReturnValue([]);
+  mocks.listRuntimeVisibleChannelPlugins.mockReset();
+  mocks.resolveOutboundChannelPlugin.mockReset();
+  mocks.resolveOutboundChannelPlugin.mockImplementation(resolveFixtureOutboundChannelPlugin);
+}
+
 function makePlugin(params: {
   id: string;
   accountIds?: string[];
@@ -132,11 +140,7 @@ describe("listConfiguredMessageChannels", () => {
 
   beforeEach(() => {
     errorSpy = vi.spyOn(defaultRuntime, "error").mockImplementation(() => undefined);
-    mocks.listChannelPlugins.mockReset();
-    mocks.listChannelPlugins.mockReturnValue([]);
-    mocks.listRuntimeVisibleChannelPlugins.mockReset();
-    mocks.resolveOutboundChannelPlugin.mockReset();
-    mocks.resolveOutboundChannelPlugin.mockImplementation(resolveFixtureOutboundChannelPlugin);
+    resetChannelPlugins();
   });
 
   afterEach(() => {
@@ -194,11 +198,7 @@ describe("listConfiguredMessageChannels", () => {
 
 describe("resolveMessageChannelSelection", () => {
   beforeEach(() => {
-    mocks.listChannelPlugins.mockReset();
-    mocks.listChannelPlugins.mockReturnValue([]);
-    mocks.listRuntimeVisibleChannelPlugins.mockReset();
-    mocks.resolveOutboundChannelPlugin.mockReset();
-    mocks.resolveOutboundChannelPlugin.mockImplementation(resolveFixtureOutboundChannelPlugin);
+    resetChannelPlugins();
     mocks.missingOfficialExternalChannels.clear();
   });
 
@@ -368,11 +368,7 @@ describe("resolveMessageChannelSelection", () => {
 
 describe("resolveMessageChannelSelection (registry-scoped channel plugins)", () => {
   beforeEach(() => {
-    mocks.listChannelPlugins.mockReset();
-    mocks.listChannelPlugins.mockReturnValue([]);
-    mocks.listRuntimeVisibleChannelPlugins.mockReset();
-    mocks.resolveOutboundChannelPlugin.mockReset();
-    mocks.resolveOutboundChannelPlugin.mockImplementation(resolveFixtureOutboundChannelPlugin);
+    resetChannelPlugins();
   });
 
   it("defaults to the single configured channel seen only through the runtime-visible list", async () => {
