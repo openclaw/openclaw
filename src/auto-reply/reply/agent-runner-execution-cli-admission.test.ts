@@ -17,6 +17,8 @@ import {
 import type { InternalSessionEntry, SessionEntry } from "../../config/sessions.js";
 import { loadSessionEntry, replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import { resolveSqliteScope } from "../../config/sessions/session-accessor.sqlite-scope.js";
+import { makeCronJob } from "../../cron/delivery.test-helpers.js";
+import { TEST_SCHEDULED_TURN } from "../../cron/scheduled-occurrence.test-support.js";
 import * as nodeRuntime from "../../gateway/node-agent-cli-runtime.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../../state/openclaw-agent-db-lifecycle.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
@@ -483,6 +485,39 @@ it("keeps the selected memory sources when handing a turn to the CLI", async () 
   expectMockCallArgFields(state.runCliAgentMock, 0, "CLI run params", {
     toolBindings: { knowledge_scribe: selection },
   });
+});
+
+it("uses the scheduled turn's read-only mode for CLI and MCP without changing the destination", async () => {
+  useCliFallback();
+  const followupRun = createCliFollowupRun();
+  followupRun.run.scheduledAutomation = {
+    ...TEST_SCHEDULED_TURN,
+    admissionSource: "requester-schedule",
+    job: makeCronJob({ sessionTarget: "session:daily", wakeMode: "now" }),
+  };
+  followupRun.run.permissionMode = "read-only";
+  followupRun.run.execOverrides = { mode: "auto" };
+  const entry: SessionEntry = { sessionId: "session", updatedAt: 1, permissionMode: "workspace" };
+  state.runCliAgentMock.mockResolvedValueOnce({ payloads: [{ text: "done" }], meta: {} });
+  const result = await executeAgentTurn({
+    ...createMinimalRunAgentTurnParams({ followupRun }),
+    getActiveSessionEntry: () => entry,
+  });
+  expect(result.kind).toBe("success");
+  const run = state.runCliAgentMock.mock.calls[0]?.[0];
+  assert(run);
+  expect(run.sessionEntry?.permissionMode).toBe("read-only");
+  expect(
+    buildCliMcpGrantContext({
+      run,
+      config: run.config ?? {},
+      requireExplicitMessageTarget: true,
+      agentId: "main",
+      modelProvider: "anthropic",
+      modelId: CLI.model,
+    }).execSession?.permissionMode,
+  ).toBe("read-only");
+  expect(entry.permissionMode).toBe("workspace");
 });
 
 it("carries the admitted session permission and placement into the CLI grant", async () => {
