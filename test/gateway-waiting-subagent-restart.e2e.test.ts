@@ -120,6 +120,7 @@ it.skipIf(process.platform === "win32").for([
     const instance = await createOpenClawTestInstance({
       name: "waiting-helpers",
       signal,
+      stopTimeoutMs: 10_000,
       config: {
         ...base,
         gateway: {
