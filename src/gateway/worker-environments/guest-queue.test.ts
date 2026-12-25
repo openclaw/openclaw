@@ -1,7 +1,9 @@
 import { setImmediate } from "node:timers/promises";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
+import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
+import { sqliteWorkerOwnerProbe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import {
@@ -920,6 +922,56 @@ describe("guest worker queue", () => {
     expect(await queue.status(first)).toEqual(submitted);
     expect(version()).toEqual(written);
     expect(launch).not.toHaveBeenCalled();
+  });
+  it("checks the captured creator at write commit without repeating route admission", async () => {
+    const isCurrent = vi.fn(() => true);
+    const { queue } = setup({ isCurrent });
+    let atCommit = false;
+    const observer = sqliteWorkerOwnerProbe.admission(workerAdmission, (request, grant, admit) => {
+      atCommit = request.stage === "commit";
+      try {
+        admit(request, grant);
+      } finally {
+        atCommit = false;
+      }
+    });
+    onTestFinished(() => observer.mockRestore());
+    const checkCommit = vi.fn<() => void>();
+    const scoped = (index: number) => {
+      const request = job(index);
+      return {
+        ...request,
+        authority: {
+          ...request.authority,
+          assertCurrent() {
+            if (atCommit) {
+              checkCommit();
+            }
+          },
+        },
+      };
+    };
+    const existing = scoped(1);
+    await queue.submit(existing);
+    expect(checkCommit).toHaveBeenCalled();
+    expect(isCurrent).toHaveBeenCalledTimes(1);
+
+    const rows = () =>
+      testState.stateDb.db.prepare("SELECT * FROM worker_guest_tickets ORDER BY sequence").all();
+    const before = rows();
+    expect(before).toHaveLength(1);
+    checkCommit.mockImplementation(() => {
+      throw new Error("Creator grant is no longer current");
+    });
+    for (const [method, request] of [
+      ["submit", scoped(2)],
+      ["cancel", existing],
+    ] as const) {
+      isCurrent.mockClear();
+      await expect(queue[method](request)).rejects.toThrow("Creator grant is no longer current");
+      expect(isCurrent).toHaveBeenCalledTimes(1);
+      expect(rows()).toEqual(before);
+    }
   });
   it("requires a current creator at submission, cancellation and status delivery", async () => {
     const { queue } = setup();

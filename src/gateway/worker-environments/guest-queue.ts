@@ -88,8 +88,8 @@ export function createGuestWorkerQueue({
     let admitted = false;
     return () => {
       active();
+      assertCreatorCurrent?.();
       if (!admitted) {
-        assertCreatorCurrent?.();
         if (!route.isCurrent(job)) {
           throw new GuestWorkerAccessRevokedError("Guest worker request is no longer authorized");
         }
