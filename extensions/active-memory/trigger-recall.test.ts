@@ -475,7 +475,11 @@ describe("active-memory legacy trigger recall", () => {
     triggers: "riverside hall booking",
     provenance: { originClass: "owner" as const, sessionKind: "interactive" as const },
   };
-  const legacyRequest = (message: string, activeProjectKeys?: string[], signal?: AbortSignal) =>
+  const legacyRequest = (
+    message: string,
+    activeProjectKeys?: string[],
+    overrides?: Partial<Parameters<typeof resolveTriggerRecall>[0]>,
+  ) =>
     resolveTriggerRecall({
       cfg: {},
       agentId: "main",
@@ -483,7 +487,7 @@ describe("active-memory legacy trigger recall", () => {
       query: message,
       message,
       ...(activeProjectKeys ? { activeProjectKeys } : {}),
-      signal,
+      ...overrides,
     });
 
   beforeEach(() => {
@@ -530,7 +534,7 @@ describe("active-memory legacy trigger recall", () => {
     expect(recalled).toMatchObject({ hasStrongHit: true, injectedCount: 1 });
   });
 
-  it("finds a rule in time when the memory plugin has one ready reader", async () => {
+  it("finds a rule in time when Memory Core has one ready reader", async () => {
     let ready = true;
     const read = async <T>(value: T) => {
       if (!ready) {
@@ -544,11 +548,28 @@ describe("active-memory legacy trigger recall", () => {
     hoisted.listTriggerCandidates.mockImplementation(() => read([{ ...hall, score: 0 }]));
     hoisted.managerSearch.mockImplementation(() => read([{ ...hall, score: 0.5 }]));
 
-    const recalled = await legacyRequest(
-      "Is the riverside hall confirmed yet?",
-      undefined,
-      AbortSignal.timeout(1_000),
-    );
+    const recalled = await legacyRequest("Is the riverside hall confirmed yet?", undefined, {
+      signal: AbortSignal.timeout(1_000),
+    });
+
+    expect(recalled).toMatchObject({ hasStrongHit: true, injectedCount: 1 });
+  });
+
+  it("overlaps the reads of another memory plugin", async () => {
+    const searchStarted = Promise.withResolvers<void>();
+    hoisted.listTriggerCandidates.mockImplementation(async () => {
+      await searchStarted.promise;
+      return [];
+    });
+    hoisted.managerSearch.mockImplementation(async () => {
+      searchStarted.resolve();
+      return [{ ...hall, score: 0.5 }];
+    });
+
+    const recalled = await legacyRequest("Is the riverside hall confirmed yet?", undefined, {
+      cfg: { plugins: { slots: { memory: "other-memory" } } },
+      signal: AbortSignal.timeout(1_000),
+    });
 
     expect(recalled).toMatchObject({ hasStrongHit: true, injectedCount: 1 });
   });

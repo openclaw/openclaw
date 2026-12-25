@@ -293,14 +293,17 @@ async function loadLegacyTriggerRecallCandidates(params: TriggerLookupParams) {
   if (!lookup.manager?.listTriggerCandidates) {
     return [];
   }
-  const triggerCandidates = await racePromiseWithAbortSignal(
-    lookup.manager
-      .listTriggerCandidates({ activeProjectKeys: [...activeProjectKeys] })
-      .catch(() => []),
-    params.signal,
-    (signal) => signal.reason,
-  );
-  const retrieved = await racePromiseWithAbortSignal(
+  const providerId = normalizePluginsConfig(params.cfg.plugins).slots.memory ?? "memory";
+  const candidateRead = lookup.manager
+    .listTriggerCandidates({ activeProjectKeys: [...activeProjectKeys] })
+    .catch(() => []);
+  // Memory Core serves both reads from one worker pool. Overlapping them can start a second
+  // worker, which a slow host cannot load before the lookup deadline. Other plugins may have
+  // independent reads, so theirs still overlap.
+  if (providerId === "memory-core") {
+    await racePromiseWithAbortSignal(candidateRead, params.signal, (signal) => signal.reason);
+  }
+  const lookupWork = Promise.all([
     lookup.manager
       .search(params.query, {
         maxResults: TRIGGER_CANDIDATE_LIMIT,
@@ -312,10 +315,13 @@ async function loadLegacyTriggerRecallCandidates(params: TriggerLookupParams) {
         activeProjectKeys: [...activeProjectKeys],
       })
       .catch(() => []),
+    candidateRead,
+  ]);
+  const [retrieved, triggerCandidates] = await racePromiseWithAbortSignal(
+    lookupWork,
     params.signal,
     (signal) => signal.reason,
   );
-  const providerId = normalizePluginsConfig(params.cfg.plugins).slots.memory ?? "memory";
   return [
     ...new Map(
       [...triggerCandidates, ...retrieved].map((entry) => [
