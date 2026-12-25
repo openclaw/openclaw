@@ -239,6 +239,22 @@ it.each([
     initialPort: 18789,
     command: { programArguments: ["openclaw", "gateway", "--port=18789"] },
   },
+  {
+    source: "a service with a launcher command override",
+    initialPort: 18789,
+    command: {
+      programArguments: ["openclaw", "gateway", "--port=18789"],
+      managedOverrides: { launcher: "command" as const },
+    },
+  },
+  {
+    source: "a service with only a working-directory override",
+    initialPort: 18789,
+    command: {
+      programArguments: ["openclaw", "gateway", "--port=18789"],
+      managedOverrides: { launcher: "working-directory" as const },
+    },
+  },
 ])("refuses an unsaved port for $source", async ({ initialPort, command, envPort }) => {
   vi.stubEnv("OPENCLAW_GATEWAY_PORT", envPort);
   vi.stubEnv("OPENCLAW_PROFILE", "default");
@@ -263,20 +279,30 @@ it.each([
   expect(heading).toBe("Gateway");
   const guidance = [
     "Port 20000 is not saved in the config, so the Gateway service was not installed or changed.",
-    "Exit configure, then run the following command.",
-    "openclaw --profile default config set gateway.port 20000",
-    "After that succeeds, run the next command.",
-    "openclaw --profile default gateway install --force --port 20000",
-    "Or run openclaw --profile default configure --section gateway --section daemon, set this port in the Gateway section, then install or choose Reinstall.",
-  ].join("\n");
-  expect(message).toContain(guidance);
-  if (envPort === undefined) {
-    expect(message).not.toContain("OPENCLAW_GATEWAY_PORT");
+  ];
+  if (command?.managedOverrides?.launcher === "command") {
+    guidance.push(
+      "A launcher override may set the service command, and reinstalling does not replace it. " +
+        "Run openclaw --profile default gateway status --deep first, " +
+        "then set port 20000 in the override. On systemd, inspect it with systemctl cat " +
+        "(--user for user services) and reload the manager after editing.",
+    );
   } else {
-    expect(message).toBe(
-      `${guidance}\nOPENCLAW_GATEWAY_PORT currently selects port 19001; set it to 20000 for the CLI and Gateway, inside any target container.`,
+    expect(message).not.toContain("launcher override");
+  }
+  guidance.push(
+    "Exit configure, then run the following command.",
+    "openclaw --profile default gateway install --force --port 20000",
+    'When openclaw --profile default gateway status shows port=20000 and "Connectivity check: ok", run the next command.',
+    "openclaw --profile default config set gateway.port 20000",
+  );
+  if (envPort !== undefined) {
+    guidance.push(
+      "OPENCLAW_GATEWAY_PORT currently selects port 19001; after saving the port, set it to 20000 for the CLI " +
+        "and Gateway, inside any target container.",
     );
   }
+  expect(message).toBe(guidance.join("\n"));
 });
 
 it("preserves Restart, Skip and eligible reinstalls before refusing an unsaved port", async () => {

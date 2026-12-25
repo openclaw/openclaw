@@ -4,6 +4,7 @@ import { withProgress } from "../cli/progress.js";
 import { captureRuntimeConfigAsyncReader } from "../config/config.js";
 import { resolveGatewayPort } from "../config/paths.js";
 import { isGatewayServiceInstalled } from "../daemon/service-load-state.js";
+import { hasGatewayServiceLauncherOverride } from "../daemon/service-types.js";
 import { describeGatewayServiceRestart, resolveGatewayService } from "../daemon/service.js";
 import { isNonFatalSystemdInstallProbeError } from "../daemon/systemd.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -67,13 +68,17 @@ export async function maybeInstallDaemon(params: {
       const activePort = resolveGatewayPort({ gateway: { port } });
       const lines = [
         `Port ${port} is not saved in the config, so the Gateway service was not installed or changed.`,
-        `Exit configure, then run the following command.\n${formatRecoveryCommand(`openclaw config set gateway.port ${port}`)}`,
-        `After that succeeds, run the next command.\n${formatRecoveryCommand(`openclaw gateway install --force --port ${port}`)}`,
-        `Or run ${formatRecoveryCommand("openclaw configure --section gateway --section daemon")}, set this port in the Gateway section, then install or choose Reinstall.`,
+        ...(hasGatewayServiceLauncherOverride(existingCommand, { includeWorkingDirectory: false })
+          ? [
+              `A launcher override may set the service command, and reinstalling does not replace it. Run ${formatRecoveryCommand("openclaw gateway status --deep")} first, then set port ${port} in the override. On systemd, inspect it with systemctl cat (--user for user services) and reload the manager after editing.`,
+            ]
+          : []),
+        `Exit configure, then run the following command.\n${formatRecoveryCommand(`openclaw gateway install --force --port ${port}`)}`,
+        `When ${formatRecoveryCommand("openclaw gateway status")} shows port=${port} and "Connectivity check: ok", run the next command.\n${formatRecoveryCommand(`openclaw config set gateway.port ${port}`)}`,
       ];
       if (activePort !== port) {
         lines.push(
-          `OPENCLAW_GATEWAY_PORT currently selects port ${activePort}; set it to ${port} for the CLI and Gateway, inside any target container.`,
+          `OPENCLAW_GATEWAY_PORT currently selects port ${activePort}; after saving the port, set it to ${port} for the CLI and Gateway, inside any target container.`,
         );
       }
       note(lines.join("\n"), "Gateway");

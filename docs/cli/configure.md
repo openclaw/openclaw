@@ -41,7 +41,8 @@ You first choose where the Gateway runs. Remote mode saves only the connection. 
 - If both `gateway.auth.token` and `gateway.auth.password` are set, set `gateway.auth.mode` first.
 - **Reinstall** keeps the current service until the new one is ready.
 - The Daemon section does not save `gateway.port`. It blocks a change to an unsaved port if there is no service yet or if the service command explicitly uses the CLI's current port. **Restart** keeps the existing service definition.
-- To change both ports, run `openclaw config set gateway.port <port>`, then `openclaw gateway install --force --port <port>` (with the same `--profile` if you use one). To change only the service port, run just the install command. `OPENCLAW_GATEWAY_PORT` still overrides `gateway.port`.
+- To change both ports, run `openclaw gateway install --force --port <port>`. When `openclaw gateway status` shows that port and `Connectivity check: ok`, run `openclaw config set gateway.port <port>` (with the same `--profile` if you use one). To change only the service port, run just the install command. `OPENCLAW_GATEWAY_PORT` still overrides `gateway.port`.
+- A reinstall does not replace a systemd drop-in that sets the service command, so set the new port there first. The install command does not change a system-level service: edit its unit, reload systemd and restart it instead.
 - If the Gateway is not detected afterward, run `openclaw health`.
 
 ## Model section
