@@ -1,4 +1,4 @@
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import type { DoctorMemoryEmbeddingRuntimePayload } from "../gateway/server-methods/doctor.js";
 import type { ManifestOwnerBasePolicyBlockReason } from "../plugins/manifest-owner-policy.js";
 
@@ -28,12 +28,13 @@ export function formatLocalRuntimeDoctorNote(facts: DoctorMemoryEmbeddingRuntime
 export function resolveLocalProviderPolicyBlockGuidance(
   reason: ManifestOwnerBasePolicyBlockReason,
   pluginId: string,
+  env: NodeJS.ProcessEnv = process.env,
 ): { message: string; fix: string } {
   switch (reason) {
     case "plugins-disabled":
       return {
         message: "Plugin loading is disabled for this config.",
-        fix: `Fix: ${formatCliCommand("openclaw config set plugins.enabled true --strict-json")}, or select another memory provider.`,
+        fix: `Fix: ${formatRecoveryCommand("openclaw config set plugins.enabled true --strict-json", env)}, or select another memory provider.`,
       };
     case "blocked-by-denylist":
       return {
@@ -43,7 +44,7 @@ export function resolveLocalProviderPolicyBlockGuidance(
     case "plugin-disabled":
       return {
         message: `Installed plugin "${pluginId}" is disabled for this config.`,
-        fix: `Fix: Enable it: ${formatCliCommand(`openclaw plugins enable ${pluginId} --accept-capabilities`)}, or select another memory provider.`,
+        fix: `Fix: Enable it: ${formatRecoveryCommand(`openclaw plugins enable ${pluginId} --accept-capabilities`, env)}, or select another memory provider.`,
       };
     case "not-in-allowlist":
       return {

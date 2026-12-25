@@ -682,6 +682,47 @@ it.each(["none", "ollama"])(
   },
 );
 
+it.each([
+  [{ OPENCLAW_PROFILE: "default" }, "--profile default"],
+  [{ OPENCLAW_PROFILE: "work" }, "--profile work"],
+  [{ OPENCLAW_CONTAINER_HINT: "demo" }, "--container demo"],
+])(
+  "keeps the selected CLI context in memory search recovery commands for %j",
+  async (contextEnv, selector) => {
+    await runMemorySearchHealth("openai", { ...skippedGatewayOptions, env: contextEnv });
+    expectFirstNoteContains(
+      `openclaw ${selector} configure --section model`,
+      `openclaw ${selector} memory index --force --agent agent-default`,
+      `Then rerun: openclaw ${selector} doctor`,
+    );
+    expectFirstNoteExcludes("openclaw configure --section model");
+
+    note.mockClear();
+    await runMemorySearchHealth("openai-compatible", {
+      ...skippedGatewayOptions,
+      env: contextEnv,
+    });
+    expectFirstNoteContains(
+      `openclaw ${selector} config set memory.search.remote.baseUrl`,
+      `openclaw ${selector} memory status --deep`,
+    );
+    expectFirstNoteExcludes("openclaw config set");
+
+    note.mockClear();
+    await runMemorySearchHealth(
+      "local",
+      { ...failedGatewayOptions("local provider is blocked"), env: contextEnv },
+      undefined,
+      { plugins: { enabled: false } },
+    );
+    expectFirstNoteContains(
+      `openclaw ${selector} config set plugins.enabled true --strict-json`,
+      `openclaw ${selector} memory status --deep`,
+    );
+    expectFirstNoteExcludes("openclaw config set plugins.enabled");
+  },
+);
+
 it("resolves provider auth from the default agent directory", async () => {
   resolveApiKeyForProviderCore.mockResolvedValue(undefined);
   await runMemorySearchHealth("gemini");

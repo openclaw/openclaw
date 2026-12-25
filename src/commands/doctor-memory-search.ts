@@ -17,7 +17,7 @@ import {
   resolveEnvApiKey,
   resolveUsableCustomProviderApiKey,
 } from "../agents/model-auth.js";
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import { resolveCommandSecretRefsViaGateway } from "../cli/command-secret-gateway.js";
 import { getMemoryEmbeddingCommandSecretTargetIds } from "../cli/command-secret-targets.js";
 import { captureRuntimeConfig } from "../config/runtime-source-projection.js";
@@ -336,6 +336,7 @@ async function inspectMemorySearchHealthForAgent(
   report: MemorySearchHealthReporter,
 ): Promise<void> {
   const { agentId, agentDir } = scope;
+  const env = opts.env ?? process.env;
   const resolved = resolveMemorySearchConfig(cfg, agentId);
 
   if (!resolved) {
@@ -358,14 +359,14 @@ async function inspectMemorySearchHealthForAgent(
   const normalizedPlugins = normalizePluginsConfig(cfg.plugins);
 
   if (provider === "local" && !normalizedPlugins.enabled) {
-    const policyBlock = resolveLocalProviderPolicyBlockGuidance("plugins-disabled", provider);
+    const policyBlock = resolveLocalProviderPolicyBlockGuidance("plugins-disabled", provider, env);
     report(
       [
         policyBlock.message,
         "",
         policyBlock.fix,
         "",
-        `Verify: ${formatCliCommand("openclaw memory status --deep")}`,
+        `Verify: ${formatRecoveryCommand("openclaw memory status --deep", env)}`,
       ].join("\n"),
     );
     return;
@@ -462,7 +463,6 @@ async function inspectMemorySearchHealthForAgent(
       Boolean(normalizeOptionalString(resolved.local.modelPath)) && !hasExplicitLocalModel;
     const detail = opts?.gatewayMemoryProbe?.error?.trim();
     const gatewayDetail = detail && detail !== runtimeFacts?.loadError ? detail : null;
-    const env = opts.env ?? process.env;
     const manifestRegistry = loadPluginManifestRegistryForPluginRegistry({
       config: cfg,
       env,
@@ -504,7 +504,7 @@ async function inspectMemorySearchHealthForAgent(
         ? `Fix: Update the installed plugin. ${formatOfflinePluginUpdateHint([installedOwner.id], { env })}`
         : null;
     const policyBlock = ownerPolicyBlock
-      ? resolveLocalProviderPolicyBlockGuidance(ownerPolicyBlock, installedOwner.id)
+      ? resolveLocalProviderPolicyBlockGuidance(ownerPolicyBlock, installedOwner.id, env)
       : null;
     if (
       opts?.gatewayMemoryProbe?.skipped &&
@@ -540,7 +540,7 @@ async function inspectMemorySearchHealthForAgent(
                 ? "Fix: Repair the llama.cpp server problem reported by the Gateway."
                 : null),
         "",
-        `Verify: ${formatCliCommand("openclaw memory status --deep")}`,
+        `Verify: ${formatRecoveryCommand("openclaw memory status --deep", env)}`,
       ]
         .filter(Boolean)
         .join("\n"),
@@ -568,9 +568,9 @@ async function inspectMemorySearchHealthForAgent(
         `Set ${configPath} to ${guidance}.`,
         "",
         "Fix:",
-        `- ${formatCliCommand(`openclaw config set ${configPath} ${example}`)}`,
+        `- ${formatRecoveryCommand(`openclaw config set ${configPath} ${example}`, env)}`,
         "",
-        `Verify: ${formatCliCommand("openclaw memory status --deep")}`,
+        `Verify: ${formatRecoveryCommand("openclaw memory status --deep", env)}`,
       ].join("\n"),
       configPath,
     );
@@ -591,7 +591,7 @@ async function inspectMemorySearchHealthForAgent(
           ? `Memory search provider "${provider}" is configured, but the gateway reports embeddings are not ready.`
           : `Memory search provider "${provider}" is configured, but the gateway could not confirm embeddings are ready.`,
         gatewayProbeWarning,
-        `Verify: ${formatCliCommand("openclaw memory status --deep")}`,
+        `Verify: ${formatRecoveryCommand("openclaw memory status --deep", env)}`,
       ]
         .filter(Boolean)
         .join("\n"),
@@ -613,7 +613,7 @@ async function inspectMemorySearchHealthForAgent(
       [
         `Memory search provider is set to "${provider}" but the API key was not found in the CLI environment.`,
         "The running gateway reports memory embeddings are ready for the default agent.",
-        `Verify: ${formatCliCommand("openclaw memory status --deep")}`,
+        `Verify: ${formatRecoveryCommand("openclaw memory status --deep", env)}`,
       ].join("\n"),
     );
     return;
@@ -629,10 +629,10 @@ async function inspectMemorySearchHealthForAgent(
       "",
       "Fix (pick one):",
       `- Set ${envVar} in your environment`,
-      `- Configure credentials: ${formatCliCommand("openclaw configure --section model")}`,
-      `- For keyword-only recall without a key, set memory.search.provider to "none" for this agent (including any agent override), then run ${formatCliCommand(`openclaw memory index --force --agent ${agentId}`)}`,
+      `- Configure credentials: ${formatRecoveryCommand("openclaw configure --section model", env)}`,
+      `- For keyword-only recall without a key, set memory.search.provider to "none" for this agent (including any agent override), then run ${formatRecoveryCommand(`openclaw memory index --force --agent ${agentId}`, env)}`,
       "",
-      `Then rerun: ${formatCliCommand("openclaw doctor")}`,
+      `Then rerun: ${formatRecoveryCommand("openclaw doctor", env)}`,
     ].join("\n"),
   );
 }
