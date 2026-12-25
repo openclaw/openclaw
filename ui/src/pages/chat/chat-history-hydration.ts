@@ -186,7 +186,10 @@ function restoreMissingOwnInputs(
   invited: boolean,
 ) {
   const view = getChatPendingInputs(state);
-  const queued = view?.queuedInputs.length ? view.queuedInputs : undefined;
+  const queued =
+    view && (view.queuedInputs.length || view.ownCancellationRuns?.size)
+      ? view.queuedInputs
+      : undefined;
   if (
     !mayRestoreOwnCancelledInputs(state) ||
     (queued
@@ -324,6 +327,13 @@ export async function hydrateChatHistory(
   const recoveryScope = client.recoveryScope;
   let inputRunIds = requestedRunIds;
   let inputSnapshot = recovered?.inputSnapshot ?? captureInputs(state);
+  const role = getAcceptedChatHistorySession(state)?.sharingRole;
+  const invited = role === "member" || role === "viewer";
+  const watching =
+    !startup && invited && mayRestoreOwnCancelledInputs(state) ? inputSnapshot.view : undefined;
+  if (watching && !pendingOwn) {
+    watching.ownCancellationRuns = new Map();
+  }
   const ownsTarget = () =>
     (!recoveryScope ||
       (!client.offlineRecoveryRetired && client.recoveryScope === recoveryScope)) &&
@@ -381,6 +391,9 @@ export async function hydrateChatHistory(
   const release = () => {
     if (requests.historyRead === read) {
       delete requests.historyRead;
+      if (watching) {
+        delete watching.ownCancellationRuns;
+      }
     }
   };
   if (
@@ -968,8 +981,6 @@ export async function hydrateChatHistory(
       return;
     }
     const ownsResult = () => requests.historyLoad === waiting && Boolean(ownsTurn());
-    const role = getAcceptedChatHistorySession(state)?.sharingRole;
-    const invited = role === "member" || role === "viewer";
     const restore = (owns: () => boolean) =>
       restoreMissingOwnInputs(state, owns, commitOwnInputs, invited);
     if (timedOutTurn && retainedHistory) {

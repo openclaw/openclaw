@@ -2945,6 +2945,146 @@ describe("shared chat history transient recovery", () => {
     },
   );
 
+  it.each(["last chip", "other chip", "consumed", "unrelated receipt", "newer queue"] as const)(
+    "preserves the invitee’s own message across an overlapping Earlier read (%s)",
+    async (kind) => {
+      const { client, socket, reads, reply } = await connectHistoryClient({ holdOwn: true });
+      const own = "chat.pendingInputs.own";
+      const state = makeChatHost({
+        client,
+        sessionKey: "main",
+        currentSessionId: "s",
+        hello: gatewayHelloForMethods(["chat.history", own], ["operator.read"]),
+      });
+      const history = () => reads().filter((frame) => frame.method === "chat.history");
+      const info = { key: "main", sessionId: "s", sharingRole: "member", invitedAccess: "send" };
+      const { first, later } = queuedPair();
+      const newer = { ...later, id: "newer", runId: "newer" };
+      const earlier = {
+        ...later,
+        id: "earlier",
+        runId: "earlier",
+        state: "cancelled",
+        queued: undefined,
+        endCause: "user-stop",
+      };
+      const superseded = kind === "newer queue";
+      const other = kind === "other chip";
+      const keep = other || superseded;
+      const opening = loadChatHistory(state, { deferBranches: true });
+      socket.emitMessage(
+        gatewaySuccessFrame(history()[0].id, {
+          sessionInfo: info,
+          messages: [],
+          pendingInputs: {
+            items: keep ? [first, later] : [first],
+            total: 22,
+            queuedCount: keep ? 2 : 1,
+            nextBefore: 21,
+          },
+        }),
+      );
+      await opening;
+      const view = getChatPendingInputs(state)!;
+      const loading = loadChatHistory(state, { deferBranches: true });
+      await vi.advanceTimersByTimeAsync(31_000);
+      reply(history()[1].id, []);
+      const select = async () => {
+        const read = loadChatPendingInputs(state, 21);
+        await vi.dynamicImportSettled();
+        const request = history().at(-1)!;
+        expect(request.params.pendingBefore).toBe(21);
+        expect(request.params.inputRunIds).toContain(first.runId);
+        return async () => {
+          const receipt =
+            kind === "consumed"
+              ? { runId: first.runId, state: "consumed", consumedByEventId: "saved" }
+              : {
+                  runId: kind === "unrelated receipt" ? "foreign" : first.runId,
+                  state: "pending",
+                  cancelled: true,
+                };
+          socket.emitMessage(
+            gatewaySuccessFrame(request.id, {
+              sessionId: "s",
+              pendingInputs: {
+                items: [earlier],
+                total: 22,
+                queuedCount: other ? 1 : 0,
+                nextBefore: 10,
+              },
+              inputReceipts: [
+                receipt,
+                ...(other ? [{ runId: later.runId, state: "pending", queued: true }] : []),
+              ],
+            }),
+          );
+          await vi.advanceTimersByTimeAsync(0);
+          expect(view.request).toBeUndefined();
+          await read;
+        };
+      };
+      if (!superseded) {
+        const finish = await select();
+        await finish();
+        expect(view.queuedInputs.map((row) => row.id)).toEqual(other ? ["later"] : []);
+      }
+      await vi.advanceTimersByTimeAsync(29_000);
+      await vi.dynamicImportSettled();
+      await loading;
+      const lookup = reads().filter((frame) => frame.method === own);
+      const match = kind !== "consumed" && kind !== "unrelated receipt";
+      expect(lookup).toHaveLength(match ? 1 : 0);
+      const finish = superseded ? await select() : undefined;
+      if (superseded) {
+        const retry = loadChatHistory(state, { deferBranches: true });
+        const read = history().at(-1)!;
+        expect(read.params.pendingBefore).toBeUndefined();
+        socket.emitMessage(
+          gatewaySuccessFrame(read.id, {
+            sessionInfo: info,
+            messages: [],
+            pendingInputs: {
+              items: [first, later, newer],
+              total: 23,
+              queuedCount: 3,
+              nextBefore: 20,
+            },
+          }),
+        );
+        await retry;
+        expect(view.queuedInputs.map((row) => row.id)).toEqual(["first", "later", "newer"]);
+      }
+      if (match) {
+        socket.emitMessage(
+          gatewaySuccessFrame(lookup[0].id, {
+            sessionId: "s",
+            pendingInputs: {
+              items: [{ ...first, state: "cancelled", queued: undefined, endCause: "revoked" }],
+              total: 1,
+              queuedCount: 0,
+            },
+          }),
+        );
+        await vi.advanceTimersByTimeAsync(0);
+        expect(view.page.items.find((row) => row.id === first.id)?.endCause).toBe("revoked");
+      }
+      await finish?.();
+      expect(getChatPendingInputs(state)).toBe(view);
+      expect(view.before).toBe(21);
+      expect(view.page.nextBefore).toBe(10);
+      expect(view.page.items).toContainEqual(earlier);
+      expect(
+        view.page.items.filter((row) => row.endCause === "revoked").map((row) => row.id),
+      ).toEqual(match ? ["first"] : []);
+      const expected = superseded ? ["later", "newer"] : other ? ["later"] : [];
+      expect(view.queuedInputs.map((row) => row.id)).toEqual(expected);
+      expect(view.queuedCount).toBe(expected.length);
+      expect(view.queueBefore).toBe(superseded ? 20 : 21);
+      expect(view.ownCancellationRuns).toBeUndefined();
+    },
+  );
+
   it.each([
     "idle",
     "retained",

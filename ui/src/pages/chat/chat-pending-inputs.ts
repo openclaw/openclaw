@@ -183,12 +183,11 @@ export function reconcilePendingInputPage(
   for (const receipt of receipts ?? []) {
     if (receipt.state === "pending" && receipt.cancelled) {
       stopped.add(receipt.runId);
-      if (
-        view?.ownCancellationRuns &&
-        (!queriedRunIds || queriedRunIds.includes(receipt.runId)) &&
-        view.queuedInputs.some((input) => input.runId === receipt.runId)
-      ) {
-        view.ownCancellationRuns.add(receipt.runId);
+      if (view?.ownCancellationRuns && (!queriedRunIds || queriedRunIds.includes(receipt.runId))) {
+        const queued = view.queuedInputs.find((input) => input.runId === receipt.runId);
+        if (queued && !view.dismissed?.has(queued.id)) {
+          view.ownCancellationRuns.set(receipt.runId, queued.id);
+        }
       }
     } else if (receipt.state === "consumed") {
       view?.ownCancellationRuns?.delete(receipt.runId);
@@ -463,10 +462,7 @@ export async function loadOwnCancelledInputs(
   const { sessionKey, currentSessionId } = state;
   const agentId = resolveUiSelectedSessionAgentId(state);
   const view = queued && getChatPendingInputs(state);
-  const observed = view && new Set<string>();
-  if (view) {
-    view.ownCancellationRuns = observed;
-  }
+  const observed = view && (view.ownCancellationRuns ??= new Map());
   try {
     const { restoreOwnCancelledInputs } = await loadPendingInputRuntime();
     await restoreOwnCancelledInputs(

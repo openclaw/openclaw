@@ -249,6 +249,10 @@ export function retireChatHistoryRead(state: ChatState, resume = false): void {
   }
   delete requests.historyRead;
   delete requests.ownInputLookup;
+  const view = getChatPendingInputs(state);
+  if (view) {
+    delete view.ownCancellationRuns;
+  }
   requests.historyVersion += 1;
   if (!resume && isChatHistoryLoading(load)) {
     setChatHistoryLoad(state, { phase: "idle" });
