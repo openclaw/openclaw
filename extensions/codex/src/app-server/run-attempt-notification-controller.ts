@@ -292,8 +292,9 @@ export function createCodexAttemptNotificationController(
       if (notification.method === "item/started" && nativeItem?.type === "commandExecution") {
         pendingNativeCommandItems.add(nativeItem.id);
       }
-      if (nativeItem?.type === "webSearch" || nativeItem?.type === "mcpToolCall") {
-        projector.recordNativeNetworkTool(nativeItem, notification.method === "item/completed");
+      if (nativeItem?.type === "webSearch") {
+        projector.settlement.turnTainted ||= notification.method === "item/completed";
+        projector.recordNativeToolOutcome(nativeItem);
       }
     }
   };

@@ -112,9 +112,7 @@ export async function recordAgentsApiNativeToolTranscript(
           ...(outcome.outcomeUnknown ? { outcome: "unknown" } : {}),
           ...(options.captureTruncated ? { captureTruncated: true } : {}),
         },
-        ...(item.type === "web_search_call" || item.type === "mcp_call"
-          ? { resultContentSource: "network" }
-          : {}),
+        ...(item.type === "web_search_call" ? { resultContentSource: "network" } : {}),
       },
       idempotencyKey: `${id}:result`,
     },

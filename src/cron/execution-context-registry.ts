@@ -5,7 +5,6 @@ import type {
   ScheduledExecutionContextResult,
   ScheduledExecutionFacts,
 } from "./execution-context.js";
-import type { JobOwnerSource } from "./job-owner-source.js";
 import type { ScheduledExecutionContext } from "./scheduled-occurrence.js";
 
 const contextsByRun = new WeakMap<OperationalRunInstanceRef, ScheduledExecutionContext>();
@@ -27,7 +26,7 @@ export type ScheduledToolTargets = Readonly<{
   boardSessionKey: string;
   assertCurrent: () => void;
   assertOwnerCurrent?: () => void;
-  jobOwnerSource?: JobOwnerSource;
+  verifiedJobOwner?: boolean;
   placement?: ScheduledExecutionFacts["placement"];
   execTarget?: ScheduledExecutionFacts["toolPolicy"]["execTarget"];
   sessionReadAgentOnly?: true;
@@ -50,10 +49,7 @@ export function readScheduledToolTargets(
     telegramPostingRestrictions: context.telegramPostingRestrictions,
     assertCurrent: context.assertCurrent,
     ...(ownerRecheck
-      ? {
-          assertOwnerCurrent: ownerRecheck,
-          ...(context.jobOwnerSource ? { jobOwnerSource: context.jobOwnerSource } : {}),
-        }
+      ? { assertOwnerCurrent: ownerRecheck, verifiedJobOwner: context.verifiedJobOwner }
       : {}),
     ...(context.principal.kind === "ingress" ? {} : { placement: context.placement }),
     ...(execTarget ? { execTarget } : {}),

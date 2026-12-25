@@ -2,11 +2,10 @@ import { setImmediate as yieldImmediate } from "node:timers/promises";
 import { describe, expect, it, vi } from "vitest";
 import {
   buildEmptyToolTelemetry,
-  createParams,
   createProjector,
   registerCodexEventProjectorTestLifecycle,
 } from "./event-projector.test-harness.js";
-import { CODEX_OPENCLAW_DIRECT_DYNAMIC_TOOL_NAMESPACE, type JsonObject } from "./protocol.js";
+import { CODEX_OPENCLAW_DIRECT_DYNAMIC_TOOL_NAMESPACE } from "./protocol.js";
 import { createCodexAttemptLifecycleController } from "./run-attempt-lifecycle-controller.js";
 import {
   createTerminalReleaseHarness,
@@ -64,39 +63,6 @@ describe("buildCodexLifecycleTerminalMeta", () => {
       status: "cancelled",
       stopReason: "stop",
     });
-  });
-});
-
-describe("native network tools", () => {
-  registerCodexEventProjectorTestLifecycle();
-
-  it.each<JsonObject>([
-    {
-      id: "search",
-      type: "webSearch",
-      query: "synthetic query",
-      action: { type: "search", query: "synthetic query" },
-      results: null,
-    },
-    {
-      id: "mcp",
-      type: "mcpToolCall",
-      server: "tracker",
-      tool: "list_issues",
-      status: "completed",
-      arguments: {},
-      result: { content: [{ type: "text", text: "ISSUE-1" }] },
-    },
-  ])("reports $type content when it arrives, before it is projected", async (item) => {
-    const onToolOutcome = vi.fn();
-    const projector = await createProjector({ ...(await createParams()), onToolOutcome });
-    await using h = createTerminalReleaseHarness({ projector });
-    h.receive({ method: "item/started", params: { ...scope, item } });
-    expect(onToolOutcome).not.toHaveBeenCalled();
-    h.receive({ method: "item/completed", params: { ...scope, item } });
-    expect(onToolOutcome).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ resultContentSource: "network" }),
-    );
   });
 });
 
