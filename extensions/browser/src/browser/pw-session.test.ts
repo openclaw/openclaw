@@ -159,16 +159,13 @@ describe("pw-session refLocator", () => {
   });
 
   it.each([
-    ["aria", { roleRefsMode: "aria" }, "aria-ref=e1"],
-    [
-      "backend-marked DOM",
-      { roleRefs: { e1: { role: "button", name: "OK", domMarker: true } } },
-      `[${BROWSER_REF_MARKER_ATTRIBUTE}="e1"]`,
-    ],
-  ] as const)("uses %s locators for role refs", (_mode, refs, selector) => {
+    ["e1", `[${BROWSER_REF_MARKER_ATTRIBUTE}="e1"]`],
+    ["f0e1", "aria-ref=e1"],
+    ["f3e1", "aria-ref=f3e1"],
+  ])("resolves %s to its own snapshot style", (ref, selector) => {
     const { page, mocks, state } = observedPage();
-    Object.assign(state, refs);
-    refLocator(page, "e1");
+    state.roleRefs = { e1: { role: "button", name: "OK", domMarker: true } };
+    refLocator(page, ref);
     expect(mocks.locator).toHaveBeenCalledWith(selector);
   });
 
