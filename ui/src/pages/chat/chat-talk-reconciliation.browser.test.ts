@@ -277,7 +277,15 @@ it("keeps speech below its own answer when history arrives mid-sentence", async 
     .toMatch(/Current consult answer\..*Here is what I found\..*Wait, focus on Europe\./s);
   const announcement = () => fixture!.querySelector(".chat-spoken-announcement")?.textContent;
   const spokenResponse = "Here is what I found. Two headlines.";
-  const completed = updateRealtimeTalkConversation(interrupt, {
+  const late = updateRealtimeTalkConversation(interrupt, {
+    role: "assistant",
+    text: "Separate thought.",
+    final: true,
+    textMode: "standalone",
+    transcriptId: "voice:other",
+    afterMessageId: "current-reply",
+  });
+  const completed = updateRealtimeTalkConversation(late, {
     role: "assistant",
     itemId: "headlines",
     text: spokenResponse,

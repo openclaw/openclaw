@@ -5,6 +5,7 @@ export type RealtimeTalkConversationEntry = {
   role: RealtimeTalkConversationRole;
   text: string;
   isStreaming: boolean;
+  isLateFinal?: boolean;
   order?: number;
   transcriptId?: string;
   pendingDelegationItemId?: string;

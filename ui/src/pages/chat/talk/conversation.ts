@@ -112,10 +112,15 @@ export function updateRealtimeTalkConversation(
   if ((!update.transcriptId && !delivery) || next === state) {
     return next;
   }
-  const entryIndex =
+  const target =
     update.itemId !== undefined
-      ? next.entries.findIndex((entry) => entry.id === `item-${update.itemId}`)
-      : next.entries.findLastIndex((entry) => entry.role === update.role);
+      ? `item-${update.itemId}`
+      : update.role === "assistant" && update.textMode !== "standalone"
+        ? state.assistantEntryId
+        : null;
+  const entryIndex = next.entries.findLastIndex((entry) =>
+    target ? entry.id === target : entry.role === update.role,
+  );
   if (entryIndex < 0) {
     return next;
   }
@@ -188,6 +193,12 @@ function applyRealtimeTalkTranscript(
     return { ...state, entries: entries.slice(-MAX_CONVERSATION_ENTRIES) };
   }
   const nowMs = update.nowMs ?? Date.now();
+  if (update.textMode === "standalone") {
+    return {
+      ...upsertRealtimeConversationEntry(state, update.role, null, text, true, update.textMode),
+      assistantEntryId: state.assistantEntryId,
+    };
+  }
   if (update.textMode === "verbatim" || update.textMode === "snapshot") {
     return upsertRealtimeConversationEntry(
       state,
@@ -265,6 +276,7 @@ function upsertRealtimeConversationEntry(
         role,
         text: boundRealtimeConversationText(textMode ? text : text.trimStart()),
         isStreaming: !isFinal,
+        ...(textMode === "standalone" ? { isLateFinal: true } : {}),
       },
     ].slice(-MAX_CONVERSATION_ENTRIES);
     return rememberRealtimeConversationEntry(

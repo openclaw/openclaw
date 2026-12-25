@@ -264,7 +264,9 @@ export function projectRealtimeTalkConversation(
     // speech when the written answer is refreshed or history is reopened.
     spokenAnnouncement: () => {
       // A user interruption can precede the final words of the current readback.
-      const turn = captions().turns.findLast(({ entry }) => entry.role === "assistant");
+      const turn = captions().turns.findLast(
+        ({ entry }) => entry.role === "assistant" && !entry.isLateFinal,
+      );
       if (!turn?.replacement || !turn.entry.findConsultReply) {
         return "";
       }

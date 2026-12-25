@@ -278,6 +278,64 @@ describe("browser Talk provider item ordering", () => {
     expect(call.writes()).toHaveLength(0);
   });
 
+  it.each(["Other question.", ""])(
+    "keeps another turn's final (%j) out of an active readback",
+    async (text) => {
+      const call = await start(undefined, "gpt-live-test");
+      const itemId = "item_hours";
+      const binding = { runId: "consult-run", messageId: "consult-reply" };
+      call.dispatch({
+        event: "talk.event",
+        payload: {
+          voiceSessionId: "voice-1",
+          talkEvent: {
+            sessionId: "voice-1",
+            type: "tool.result",
+            itemId,
+            final: true,
+            payload: { name: "openclaw_agent_consult", result: binding },
+          },
+        },
+      });
+      emit(call.peer, { type: "delegation.context.appended", delegation_item_id: itemId });
+      const turn = { id: "hours", role: "assistant" };
+      emit(call.peer, { type: "turn.created", turn });
+      emit(call.peer, { type: "output_transcript.added", item: { text: "Open" } });
+      const active = call.entryStates()[0]!;
+      expect(active.findConsultReply).toBeDefined();
+      emit(call.peer, { type: "turn.done", turn: { ...turn, id: "other", transcript: text } });
+      expect(call.entryStates()[0]).toMatchObject({
+        id: active.id,
+        text: "Open",
+        isStreaming: true,
+      });
+      emit(call.peer, { type: "output_transcript.added", item: { text: " on Sundays" } });
+      expect(call.entryStates()[0]?.text).toBe("Open on Sundays");
+      const reply = "Open on Sundays.";
+      emit(call.peer, { type: "turn.done", turn: { ...turn, transcript: reply } });
+      const expected = text ? [text, reply] : [reply];
+      await waitForFast(() => expect(call.saved()).toEqual(expected));
+      const [readback, other] = call.entryStates();
+      expect(readback).toMatchObject({
+        id: active.id,
+        text: reply,
+        isStreaming: false,
+        transcriptId: call.transcripts.at(-1)?.transcriptId,
+      });
+      expect(readback?.findConsultReply).toBeDefined();
+      expect(call.writes().at(-1)?.params.delegationItemId).toBe(itemId);
+      if (text) {
+        expect(other?.text).toBe(text);
+        expect(other?.transcriptId).toBeDefined();
+        expect(other?.transcriptId).not.toBe(readback?.transcriptId);
+        expect(other?.findConsultReply).toBeUndefined();
+        expect(call.writes()[0]?.params.delegationItemId).toBeUndefined();
+      } else {
+        expect(other).toBeUndefined();
+      }
+    },
+  );
+
   it.each([
     { created: true, finalId: "turn_late" },
     { created: false, finalId: "turn_late" },
