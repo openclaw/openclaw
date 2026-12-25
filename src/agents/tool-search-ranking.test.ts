@@ -167,6 +167,20 @@ it("matches equivalent Unicode spellings in queries and descriptions without dro
   expect(await names(search, "café")).toEqual(["coffee"]);
 });
 
+it("distinguishes the shin and sin dots that NFC leaves as combining marks", async () => {
+  const search = catalogRuntime([
+    { name: "shin", description: "\uFB2A" },
+    { name: "sin", description: "\uFB2B" },
+  ]);
+
+  expect(await names(search, "\uFB2A")).toEqual(["shin"]);
+  expect(await names(search, "\u05E9\u05C2")).toEqual(["sin"]);
+});
+
+it("keeps marks attached within identifier parts and ignores orphan marks", () => {
+  expect(queryTerms("\u0301 readQ\u0301ux")).toEqual(["readq\u0301ux", "read", "q\u0301ux"]);
+});
+
 it.each([
   ["a word inside a phrase", "导航", ["maps"]],
   ["the start of a phrase", "百度网盘", ["storage"]],
@@ -447,6 +461,7 @@ it.each([
   ["cookies", "cooki"],
   ["policies", "policy"],
   ["getURLs", "url"],
+  ["getIDs\u0305Box", "ids\u0305"],
   ["getOAuthToken", "auth"],
 ])("keeps plural or compound word parts addressable: %s", (name, part) => {
   expect(tokenizeDocument(name)).toContain(part);
