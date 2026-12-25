@@ -41,6 +41,7 @@ import {
   SubagentRegistryMutationRejectedError,
 } from "./subagent-registry-persistence.js";
 import { getLatestSubagentRunByChildSessionKeyFromRuns } from "./subagent-registry-queries.js";
+import { getHeldSubagentReply } from "./subagent-registry-run-pause.js";
 import { SubagentWaitManager } from "./subagent-registry-run-wait.js";
 import type {
   RequesterSettleWakeState,
@@ -599,6 +600,12 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
             completion: {
               required: source.expectsCompletionMessage === true,
               reviewedFinal: replaceParams.reviewedFinal || undefined,
+              ...(!preserveFrozenResultFallback && getHeldSubagentReply(source)
+                ? {
+                    resultText: source.completion?.resultText,
+                    capturedAt: source.completion?.capturedAt,
+                  }
+                : {}),
               fallbackResultText: preserveFrozenResultFallback
                 ? source.completion?.resultText
                 : undefined,

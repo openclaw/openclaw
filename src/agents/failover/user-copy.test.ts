@@ -81,6 +81,56 @@ describe("failover user copy", () => {
   const rate = (raw: string) => renderRateLimitOrOverloadedCopy({ reason: "rate_limit", raw });
   const reply = (fields: Partial<Parameters<typeof renderRateLimitReplyCopy>[0]>) =>
     renderRateLimitReplyCopy({ message: "limited", reason: "rate_limit", ...fields });
+
+  it.each([
+    "5-hour limit ·",
+    "weekly limit ·",
+    "session limit ·",
+    "Opus limit ·",
+    "individual usage limit · your weekly limit",
+  ])("keeps the verified %s reset in text replies under a minute from reset", (window) => {
+    const reset = Date.parse("2026-12-23T20:00:00Z");
+    const copy = reply({
+      message: "You've hit your " + window + " resets 12pm (America/Los_Angeles)",
+      code: window.startsWith("5-hour") ? "claude_five_hour_limit" : undefined,
+      provider: "claude-cli",
+      rateLimitResetAt: reset,
+      nowMs: reset - 30_000,
+      timeZone: "UTC",
+      locale: "en-US",
+    });
+    expect(copy).toContain("8:00 PM");
+    expect(copy).not.toMatch(/few minutes|America|\[path\]/u);
+  });
+
+  it.each([undefined, 1_000])(
+    "never displays an untrusted or elapsed periodic reset: %s",
+    (rateLimitResetAt) => {
+      const text = reply({
+        message: "You've hit your weekly limit · resets 12pm (America[path]",
+        rateLimitResetAt,
+        nowMs: 1_000,
+      });
+      expect(text).toBe("⚠️ Usage limit reached. Choose another model or try again later.");
+    },
+  );
+
+  it("keeps detailed multiday resets and retry policy ahead of a weekly provider notice", () => {
+    const nowMs = Date.parse("2026-12-23T20:00:00Z");
+    const fields = {
+      message: "You've hit your weekly limit · resets Fri 12pm (America/Los_Angeles)",
+      nowMs,
+      timeZone: "UTC",
+      locale: "en-US",
+    };
+    expect(reply({ ...fields, rateLimitResetAt: Date.parse("2026-12-25T20:00:00Z") })).toMatch(
+      /in 2 days.*Dec 25, 2026.*8:00 PM UTC/u,
+    );
+    expect(reply({ ...fields, rateLimitRetriesExhausted: 0 })).toContain(
+      "Automatic rate-limit recovery is disabled",
+    );
+  });
+
   const http400 = (size: number, message = promptMessage) =>
     `400 ${JSON.stringify({ error: { type: "invalid_request_error", message }, request_id: "req_prompt_size_canary", details: "x".repeat(size) })}`;
   it.each([

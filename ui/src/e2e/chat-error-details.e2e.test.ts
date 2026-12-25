@@ -245,11 +245,10 @@ suite.define(() => {
         state: "error",
         errorMessage: diagnostic,
       });
-      const notice = page.locator(".chat-error--reply");
+      const notice = page.locator(".chat-run-failure-row");
       await notice.getByText(diagnostic, { exact: true }).waitFor();
       expect(await notice.getByRole("button", { name: "Refresh", exact: true }).count()).toBe(0);
-      await notice.getByRole("button", { name: "Dismiss error" }).click();
-      await notice.waitFor({ state: "hidden" });
+      expect(await notice.getByRole("button", { name: "Dismiss error" }).count()).toBe(0);
       expect(await gateway.getRequests("chat.send")).toHaveLength(1);
     });
   });
@@ -279,10 +278,11 @@ suite.define(() => {
           providerErrorMessagePreview: '{"access_token":"synthetic-oauth-response"}',
         },
       });
-      const notice = page.locator(".chat-error--reply");
-      const detail = notice.locator(".app-toast__message");
+      const notice = page.locator(".chat-run-failure-row");
+      const title = notice.getByText(message, { exact: true });
+      const detail = notice.locator(".chat-run-failure__details");
       await detail.waitFor();
-      expect(await detail.textContent()).toBe(diagnostic);
+      expect([await title.textContent(), await detail.textContent()].join("\n\n")).toBe(diagnostic);
       expect(await notice.textContent()).not.toContain("synthetic-oauth-response");
       expect(
         await notice.locator("details, [aria-expanded], .lazy-view-error__detail").count(),
@@ -290,7 +290,7 @@ suite.define(() => {
       await notice.getByRole("button", { name: "Open Models", exact: true }).waitFor();
       expect(await notice.getByRole("button", { name: "Refresh", exact: true }).count()).toBe(0);
       await expectMobileFit(page, notice);
-      expect(await detail.textContent()).toBe(diagnostic);
+      expect([await title.textContent(), await detail.textContent()].join("\n\n")).toBe(diagnostic);
     });
   });
 
@@ -525,9 +525,11 @@ suite.define(() => {
         state: "error",
         errorMessage,
       });
-      const alert = page.locator(".chat-error");
-      await alert.waitFor();
-      expect(await alert.locator(".app-toast__message").textContent()).toBe(safeError);
+      const alert = page.locator(".chat-run-failure-row");
+      const title = alert.getByText(recovery, { exact: true });
+      const detail = alert.locator(".chat-run-failure__details");
+      await detail.waitFor();
+      expect(`${await title.textContent()}\n\n${await detail.textContent()}`).toBe(safeError);
       expect(
         await alert.locator("details, [aria-expanded], .lazy-view-error__detail").count(),
       ).toBe(0);

@@ -266,7 +266,8 @@ export function projectRealtimeTalkConversation(
     // Only a linked readback leaves the standalone Talk log. Never replay saved
     // speech when the written answer is refreshed or history is reopened.
     spokenAnnouncement: () => {
-      const turn = captions().turns.at(-1);
+      // A user interruption can precede the final words of the current readback.
+      const turn = captions().turns.findLast(({ entry }) => entry.role === "assistant");
       if (!turn?.replacement || !turn.entry.findConsultReply) {
         return "";
       }

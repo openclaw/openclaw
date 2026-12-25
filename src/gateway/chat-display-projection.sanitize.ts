@@ -327,6 +327,10 @@ function sanitizeNumericMetadata(
       projected[key] = value;
     }
   }
+  if (fields === COST_FIELDS && (record.status === "partial" || record.status === "unavailable")) {
+    // Clients must not show a known subtotal as the whole price.
+    projected.status = record.status;
+  }
   if (fields === USAGE_FIELDS) {
     const generationRate = asPositiveFiniteNumber(record.generationTokensPerSecond);
     if (generationRate !== undefined) {

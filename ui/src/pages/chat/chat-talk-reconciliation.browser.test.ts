@@ -188,6 +188,7 @@ it("keeps speech below its own answer when history arrives mid-sentence", async 
   const delivery = updateRealtimeTalkConversation(createRealtimeTalkConversationState(), {
     role: "assistant",
     text: "Here is what I found.",
+    itemId: "headlines",
     afterMessageId: "old-reply",
     final: false,
     consultDelivery: { runId: "current-consult", messageId: "current-reply" },
@@ -198,6 +199,7 @@ it("keeps speech below its own answer when history arrives mid-sentence", async 
     final: false,
     afterMessageId: "old-reply",
   });
+  const [turns, setTurns] = createSignal(interrupt.entries);
   const props = createChatProps({
     paneId: "talk-consult-caption",
     transcript: createChatTranscript(() => "talk-consult-caption", { canFollowEnd: () => true }),
@@ -225,7 +227,7 @@ it("keeps speech below its own answer when history arrives mid-sentence", async 
         __openclaw: { id: "current-reply", runId: "current-consult" },
       },
     ],
-    readRealtimeTalkConversation: () => interrupt.entries,
+    readRealtimeTalkConversation: turns,
   });
   const caption = () => fixture!.querySelector(".agent-chat__voice-turn-text")?.textContent;
   renderChatPropsInto(fixture, props);
@@ -246,6 +248,31 @@ it("keeps speech below its own answer when history arrives mid-sentence", async 
   await expect
     .poll(() => fixture!.textContent)
     .toMatch(/Current consult answer\..*Here is what I found\..*Wait, focus on Europe\./s);
+  const announcement = () => fixture!.querySelector(".chat-spoken-announcement")?.textContent;
+  const spokenResponse = "Here is what I found. Two headlines.";
+  const completed = updateRealtimeTalkConversation(interrupt, {
+    role: "assistant",
+    itemId: "headlines",
+    text: spokenResponse,
+    final: true,
+    consultDelivery: { runId: "current-consult", messageId: "current-reply" },
+  });
+  setTurns(completed.entries);
+  await expect
+    .poll(() => fixture!.textContent)
+    .toMatch(/Two headlines\..*Wait, focus on Europe\./s);
+  expect(announcement()).toBe(spokenResponse);
+  props.messages = [
+    ...props.messages.slice(0, -1),
+    {
+      role: "assistant",
+      content: "Current consult answer.",
+      __openclaw: { id: "current-reply", runId: "current-consult", spokenResponse },
+    },
+  ];
+  renderChatPropsInto(fixture, props);
+  await expect.poll(announcement).toBe("");
+  expect(fixture!.textContent).toMatch(/Two headlines\..*Wait, focus on Europe\./s);
 });
 
 it.each([320, 390, 1280])("keeps a spoken response stable at %i px", async (width) => {

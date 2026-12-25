@@ -428,6 +428,19 @@ export function createTalkClientGatewayControlOwner(
         final: false,
         payload: { name: REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME, runId },
       });
+      return () => {
+        try {
+          assertActive();
+        } catch {
+          return;
+        }
+        harness.emit({
+          type: "tool.result",
+          turnId: runId,
+          final: true,
+          payload: { name: REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME, result: { runId } },
+        });
+      };
     },
     publishDelegationConsultDelivery: (delivery) => {
       try {

@@ -60,18 +60,25 @@ afterAll(async () => {
   await closeOpenClawStateDatabaseAsync();
 });
 
+function maintainDeferringIdlePages(storePath: string) {
+  return runSessionColdStorageMaintenance({
+    config: maintenanceConfig(storePath),
+    deferIdlePageReclamation: true,
+  });
+}
+
 async function createFixture(prefix: string) {
   const root = tempDirs.make(`openclaw-cold-cleanup-idle-${prefix}-`);
   const storePath = path.join(root, "agents", "main", "agent", "openclaw-agent.sqlite");
   databasePaths.push(storePath);
   const fixture = await createSessionColdStorageFixture(storePath);
-  const config = maintenanceConfig(storePath);
-  await expect(runSessionColdStorageMaintenance({ config })).resolves.toEqual({
+  const maintain = () => maintainDeferringIdlePages(storePath);
+  await expect(maintain()).resolves.toEqual({
     archivedTranscripts: 1,
     externalizedTranscripts: 0,
   });
   expect(readSessionColdTranscript(fixture.database(), historicalId)?.storage).toBe("file");
-  return { ...fixture, maintain: () => runSessionColdStorageMaintenance({ config }) };
+  return { ...fixture, maintain };
 }
 
 it("skips preparation for recent, archived and protected chats until history becomes eligible", async () => {
@@ -79,28 +86,28 @@ it("skips preparation for recent, archived and protected chats until history bec
   const storePath = path.join(root, "agents", "main", "agent", "openclaw-agent.sqlite");
   databasePaths.push(storePath);
   const { options, scope } = await createSessionColdStorageFixture(storePath);
-  const config = maintenanceConfig(storePath);
+  const maintain = () => maintainDeferringIdlePages(storePath);
   const prepare = vi.spyOn(archiveWorkers, "prepareSqliteColdArchiveBatch");
   setTranscriptActivity(options, historicalId, Date.now());
   setTranscriptActivity(options, currentId, Date.now());
-  await runSessionColdStorageMaintenance({ config });
+  await maintain();
   expect(prepare).not.toHaveBeenCalled();
   setTranscriptActivity(options, historicalId);
-  await expect(runSessionColdStorageMaintenance({ config })).resolves.toMatchObject({
+  await expect(maintain()).resolves.toMatchObject({
     archivedTranscripts: 1,
   });
-  await runSessionColdStorageMaintenance({ config });
+  await maintain();
   prepare.mockClear();
-  await runSessionColdStorageMaintenance({ config });
+  await maintain();
   expect(prepare).not.toHaveBeenCalled();
   setTranscriptActivity(options, currentId);
   const reference = { ...scope, sessionKey: "agent:main:reference", sessionId: "reference" };
   const entry = { sessionId: reference.sessionId, updatedAt: Date.now() };
   replaceSessionEntrySync(reference, { ...entry, previousSessionId: currentId });
-  await runSessionColdStorageMaintenance({ config });
+  await maintain();
   expect(prepare).not.toHaveBeenCalled();
   replaceSessionEntrySync(reference, entry);
-  await expect(runSessionColdStorageMaintenance({ config })).resolves.toMatchObject({
+  await expect(maintain()).resolves.toMatchObject({
     archivedTranscripts: 1,
   });
 });

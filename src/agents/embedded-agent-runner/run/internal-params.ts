@@ -123,7 +123,7 @@ export type EmbeddedRunAttemptInternalParams<
     | "beforeRecoveryCompaction"
   > & {
     preparedThinking?: ReturnType<typeof prepareEmbeddedThinking>;
-    resumeAfterEngineCompaction?: true;
+    preserveActiveTurn?: true;
     toolUsageRankingSeed?: InternalSessionEntry["toolUsageRankingSeed"];
     toolUsageRecorder?: RunToolUsageRecorder;
     bindWatchdogAttempt?: (attempt: SessionControllerWatchdogAttempt) => void;

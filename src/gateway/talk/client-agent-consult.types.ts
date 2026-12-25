@@ -66,7 +66,7 @@ export type GatewayControlOwner = {
   connId: string;
   control: RealtimeVoiceGatewayControl & Required<Pick<RealtimeVoiceGatewayControl, "bindControl">>;
   runAgentConsult: GatewayTalkAgentConsultRunner & TalkAgentConsultLifecycleMethods;
-  publishDelegationConsultAdmission: (runId: string) => void;
+  publishDelegationConsultAdmission: (runId: string) => () => void;
   getDelegationConsultDelivery: (
     delegationItemId: string,
   ) => Pick<TalkDelegationConsultDelivery, "runId" | "messageId"> | undefined;

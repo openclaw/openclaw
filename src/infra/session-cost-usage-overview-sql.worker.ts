@@ -415,7 +415,7 @@ function readUsageFileChanges(
     ),
   ]);
   const updates = archiveIndex
-    ? readSessionUsageArchiveUpdatesInDatabase(db, archiveIndex.currentKey)
+    ? readSessionUsageArchiveUpdatesInDatabase(db, archiveIndex)
     : undefined;
   const olderKeys = new Set(older.map((file) => file.rollupKey));
   const predecessors = new Map<string, string>();

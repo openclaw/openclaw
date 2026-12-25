@@ -135,13 +135,21 @@ describe("UsageInsights", () => {
     );
     expect(text(messagesCard ?? null, ".usage-summary-value")).toBe("8");
   });
-  it("labels usage without a known price as unpriced, never free", () => {
+  it("labels unpriced and partly priced usage instead of showing a complete cost", () => {
     const unpriced = { ...totals, totalCost: 0, missingCostEntries: 3 };
     const { container } = mountInsights(
       () => unpriced,
-      () => ({ ...aggregates, byProvider: [{ provider: "ollama", count: 1, totals: unpriced }] }),
+      () => ({
+        ...aggregates,
+        byProvider: [{ provider: "ollama", count: 1, totals: unpriced }],
+        byModel: [{ model: "part-priced", count: 1, totals: { ...unpriced, totalCost: 0.111 } }],
+      }),
       0,
     );
+    const model = [...container.querySelectorAll(".usage-list-item")].find((item) =>
+      item.textContent?.includes("part-priced"),
+    );
+    expect(text(model, ".usage-list-value")).toBe("$0.11 (Partial results)");
     const provider = [...container.querySelectorAll(".usage-list-item")].find((item) =>
       item.textContent?.toLowerCase().includes("ollama"),
     );
@@ -151,6 +159,20 @@ describe("UsageInsights", () => {
       .querySelector("#usage-summary-hint-throughput")
       ?.closest(".usage-summary-card");
     expect(text(throughput, ".usage-summary-sub")).toBe("Unpriced");
+  });
+  it.each([
+    [0, "$0.11 / min"],
+    [1, "$0.11 / min (Partial results)"],
+  ])("labels the cost rate with %i missing costs", (missingCostEntries, label) => {
+    const { container } = mountInsights(
+      () => ({ ...totals, totalCost: 0.111, missingCostEntries }),
+      () => aggregates,
+      0.111,
+    );
+    const throughput = container
+      .querySelector("#usage-summary-hint-throughput")
+      ?.closest(".usage-summary-card");
+    expect(text(throughput, ".usage-summary-sub")).toBe(label);
   });
 });
 
@@ -269,6 +291,19 @@ describe("SessionsCard", () => {
     expect(text(first.closest(".session-bar-row"), ".session-bar-value")).toBe("250");
     first.dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey: true }));
     expect(onSelectSession).toHaveBeenLastCalledWith("Alpha", true, ["Beta", "Alpha"]);
+  });
+
+  it.each([
+    { cost: 0, missing: 1, expected: "Unpriced" },
+    { cost: 0.22, missing: 1, expected: "$0.22 (Partial results)" },
+    { cost: 0, missing: 0, expected: "$0.00" },
+  ])("labels a $cost session with $missing missing prices", ({ cost, missing, expected }) => {
+    const entry = session("Alpha");
+    entry.usage = { ...entry.usage!, totalCost: cost, missingCostEntries: missing };
+    const { base, usage, setDisplay } = usageState();
+    setDisplay({ ...base.display, chartMode: "cost" });
+    const { container } = mountSessions(() => [entry], usage);
+    expect(text(container, ".session-bar-value")).toBe(expected);
   });
 
   it("keeps metadata and usage labels localized without replacing a row", async () => {

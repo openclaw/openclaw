@@ -256,6 +256,28 @@ describe("browser Talk provider item ordering", () => {
     ]);
   });
 
+  it("ends placement without linking fallback speech when a consult has no saved answer", async () => {
+    const call = await start(undefined, "gpt-live-test");
+    const runId = "fallback-run";
+    const name = "openclaw_agent_consult";
+    call.onTalkEvent.mockClear();
+    call.dispatch({
+      event: "talk.event",
+      payload: {
+        voiceSessionId: "voice-1",
+        talkEvent: {
+          sessionId: "voice-1",
+          type: "tool.result",
+          turnId: runId,
+          final: true,
+          payload: { name, result: { runId } },
+        },
+      },
+    });
+    expect(call.onTalkEvent).toHaveBeenCalledExactlyOnceWith({ type: "tool.result", name, runId });
+    expect(call.writes()).toHaveLength(0);
+  });
+
   it("saves the delegation item when the answer binding arrives after turn.done", async () => {
     const call = await start(undefined, "gpt-live-test");
     const turn = { id: "turn_late", role: "assistant", transcript: "Open on Sundays." };

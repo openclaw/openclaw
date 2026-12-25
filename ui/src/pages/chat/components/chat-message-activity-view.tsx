@@ -418,10 +418,14 @@ function ActivityOperationSegments(props: ActivityGroupContentProps & { data: Ac
         data.entries.some(({ message }) => transcriptRunId(message) === options.activityRunId)),
     );
     let boundary: string | undefined;
+    // Standalone messages split the disclosure, but recovery actions share one group.
+    let nextPosition = 1;
     return source.map((segment, index) => {
+      const firstPosition = nextPosition;
+      nextPosition += segment.entries.length;
       if (segment.standalone) {
         boundary = segment.key;
-        return { segment, boundary, prepared: undefined };
+        return { segment, boundary, firstPosition, prepared: undefined };
       }
       const { context, entries } = segment;
       const operations = entries.flatMap((entry) =>
@@ -445,7 +449,7 @@ function ActivityOperationSegments(props: ActivityGroupContentProps & { data: Ac
         visibleActivity: selected,
         key: segment.key,
       });
-      return { segment, boundary, prepared };
+      return { segment, boundary, firstPosition, prepared };
     });
   });
   const activeSegment = () => segments().at(-1);
@@ -481,7 +485,7 @@ function ActivityOperationSegments(props: ActivityGroupContentProps & { data: Ac
   return (
     <>
       <For each={segments()} keyed={(item) => item.segment.key}>
-        {(item, segmentIndex) => {
+        {(item) => {
           const segment = () => item().segment;
           const isTail = () => item() === activeSegment();
           const prepared = () => item().prepared;
@@ -504,7 +508,7 @@ function ActivityOperationSegments(props: ActivityGroupContentProps & { data: Ac
                                   fallback={<ChatStatusNote item={activity()} />}
                                 >
                                   <PreparedActivityRow
-                                    position={index() + 1}
+                                    position={item().firstPosition + index()}
                                     activity={activity()}
                                     options={props.options}
                                   />
@@ -526,7 +530,9 @@ function ActivityOperationSegments(props: ActivityGroupContentProps & { data: Ac
                     </Show>
                   }
                 >
-                  {(operation) => <ActivityOperation {...operation()} position={index() + 1} />}
+                  {(operation) => (
+                    <ActivityOperation {...operation()} position={item().firstPosition + index()} />
+                  )}
                 </Show>
               )}
             </For>
@@ -558,7 +564,7 @@ function ActivityOperationSegments(props: ActivityGroupContentProps & { data: Ac
             >
               <Show when={segment().lifecycle} fallback={entries()}>
                 <LifecycleOperations
-                  position={segmentIndex() + 1}
+                  position={item().firstPosition}
                   kind={segment().lifecycle!}
                   operations={segment().entries.flatMap((entry) =>
                     entry.operation ? [entry.operation] : [],

@@ -107,7 +107,7 @@ export function createTalkClientAgentConsultRunner(params: {
   getVoiceSessionSource?: () => ClientVoiceSessionSource | undefined;
   initialItems: Array<{ role: "user" | "assistant"; text: string }>;
   includeDeliveryRunId?: boolean;
-  onDelegationConsultAdmitted?: (runId: string) => void;
+  onDelegationConsultAdmitted?: (runId: string) => () => void;
   runIdPrefix?: string;
   surface?: string;
   registerRun?: (params: { runId: string; assertCurrent: () => void }) => Promise<{
@@ -139,6 +139,7 @@ export function createTalkClientAgentConsultRunner(params: {
     backendOwnerReady: Promise<void>;
     resolveBackendOwner: () => void;
     cleanup?: () => void;
+    finishUnboundDelegation?: () => void;
     identity?: { runId: string; sessionId: string };
     isCurrent?: (sessionId?: string, phase?: "active" | "completion") => boolean;
     lifecycleGeneration: string;
@@ -401,7 +402,7 @@ export function createTalkClientAgentConsultRunner(params: {
               assertConsultCurrent();
               if (owner) {
                 if (owner.source === "native-delegation") {
-                  params.onDelegationConsultAdmitted?.(runId);
+                  owner.finishUnboundDelegation = params.onDelegationConsultAdmitted?.(runId);
                 }
                 owner.identity = { runId, sessionId };
                 owner.completionClaim = prepareEmbeddedAgentRunCompletionClaim(
@@ -474,6 +475,10 @@ export function createTalkClientAgentConsultRunner(params: {
       );
       return undefined;
     });
+    // A bound readback completes placement when the provider delivers its item.
+    if (reply && owner) {
+      owner.finishUnboundDelegation = undefined;
+    }
     return { ...result, runId: deliveryRunId, messageId: reply?.id };
   };
   const isOwnerCurrent = (
@@ -648,6 +653,7 @@ export function createTalkClientAgentConsultRunner(params: {
       throw error;
     } finally {
       signal?.removeEventListener("abort", revokeRegistrationOnAbort);
+      owner.finishUnboundDelegation?.();
     }
   };
   const lifecycleMethods = params.ownerConnId

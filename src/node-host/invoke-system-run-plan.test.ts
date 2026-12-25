@@ -5,9 +5,11 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildCwdBoundHashedArgPattern } from "../infra/exec-command-resolution.js";
-import { resolveMutableFileOperandSnapshot } from "../infra/system-run-approval-binding.js";
+import {
+  resolveMutableFileOperandSnapshot,
+  revalidateApprovedMutableFileOperand,
+} from "../infra/system-run-approval-binding.js";
 import { formatExecCommand } from "../infra/system-run-command.js";
-import { revalidateApprovedMutableFileOperand } from "../infra/system-run-file-snapshot.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import {
   buildSystemRunApprovalPlan,
@@ -433,6 +435,66 @@ describe("hardenApprovedExecutionPaths", () => {
       }
     });
   });
+
+  it.runIf(process.platform !== "win32").each([
+    ["x=local", "python3"],
+    ["x=local", "command python3"],
+    ["HOME=alternate", "command python3"],
+  ])(
+    "refuses a node approval that loses a script after a newline with %s and %s",
+    async (assignment, interpreter) => {
+      const cwd = createFixtureDir("approval-newline-");
+      writeFiles(cwd, [["task.py", "print(1)"]]);
+      const command = ["/bin/sh", "-c", `${assignment}\n${interpreter} task.py`];
+      expect(await buildSystemRunApprovalPlan({ command, cwd })).toEqual(DENIED_RUNTIME_APPROVAL);
+      expect((await buildSystemRunApprovalPlan({ command, cwd }, false)).ok).toBe(true);
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "uses the request AWKPATH when preparing a node approval",
+    async () => {
+      const cwd = createFixtureDir("approval-awk-");
+      writeFiles(cwd, [
+        ["rules.awk", "1"],
+        ["search/rules.awk", "2"],
+        ["input", "data"],
+      ]);
+      const env = { AWKPATH: "search" };
+      await withFakeRuntimeBins(["gawk"], async () => {
+        const prepare = (file: string) =>
+          buildSystemRunApprovalPlan({ command: ["gawk", "-f", file, "input"], cwd, env });
+        expect(await prepare("rules.awk")).toMatchObject({
+          ok: false,
+          message: expect.stringContaining("AWKPATH"),
+        });
+        const argv = ["gawk", "-f", "rules.awk", "input"];
+        const initial = await resolveMutableFileOperandSnapshot({
+          argv,
+          cwd,
+          env: {},
+          shellCommand: null,
+        });
+        requireSuccess(initial);
+        if (!initial.snapshot) {
+          throw new Error("missing initial working-directory snapshot");
+        }
+        expect(
+          await revalidateApprovedMutableFileOperand({
+            snapshot: initial.snapshot,
+            argv,
+            cwd,
+            env,
+          }),
+        ).toBe(false);
+        const explicit = await prepare("./search/rules.awk");
+        requireSuccess(explicit);
+        expect(explicit.plan.mutableFileOperand?.path).toBe(
+          fs.realpathSync(path.join(cwd, "search/rules.awk")),
+        );
+      });
+    },
+  );
 
   it("captures mutable shell script operands in approval plans", async () => {
     const { fixture, tmp } = makeScriptFixture("openclaw-approval-script-plan-");
