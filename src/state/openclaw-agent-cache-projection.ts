@@ -5,6 +5,12 @@ export const openVoiceColumns = [
   { name: "open_voice_updated_at", type: "bigint" },
 ] as const;
 
+export type PostgresOpenVoiceProjection = {
+  [Column in (typeof openVoiceColumns)[number] as Column["name"]]:
+    | (Column["type"] extends "bigint" ? number : string)
+    | null;
+};
+
 export const openVoiceColumnDefinitions = openVoiceColumns.map(
   ({ name, type }) => `"${name}" ${type}${type === "text" ? ' COLLATE "C"' : ""}`,
 );

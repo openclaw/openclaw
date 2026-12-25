@@ -660,7 +660,7 @@ export async function loadAgentPortDescriptor(
     postData: withoutLaterSchema(withoutLegacyColdArchive(postData)),
     expectedCatalog: catalog.map((fact) =>
       legacyCache && fact.table === "cache_entries" && fact.kind === "indexes"
-        ? { ...fact, value: Number(fact.value) + 1 }
+        ? { table: fact.table, kind: fact.kind, value: Number(fact.value) + 1 }
         : legacyCreation &&
             fact.kind === "indexes" &&
             ["session_input_completions", "conversation_deliveries"].includes(fact.table)

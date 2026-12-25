@@ -2,6 +2,7 @@ import { expressionBuilder, sql } from "kysely";
 import { jsonPathValue, jsonValid } from "../infra/database-engine/json-values.js";
 import { iterateSqliteQuerySync } from "../infra/kysely-sync.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
+import type { PostgresOpenVoiceProjection } from "../state/openclaw-agent-cache-projection.js";
 import type {
   OpenClawAgentDatabase,
   OpenClawAgentDatabaseOptions,
@@ -41,7 +42,11 @@ function lookupOpenVoiceSessions(
   input: VoiceSessionLookup,
 ): VoiceSessionMatch[] {
   const postgres = isPostgresSqlConnection(database.db);
-  const openUpdatedAt = sql.ref<number>("open_voice_updated_at");
+  const pg = expressionBuilder<
+    { cache_entries: DB["cache_entries"] & PostgresOpenVoiceProjection },
+    "cache_entries"
+  >();
+  const openUpdatedAt = pg.ref("open_voice_updated_at");
   const rows = voiceSessionRowsQuery(database);
   let query = postgres
     ? rows.where(openUpdatedAt, "is not", null)
@@ -49,21 +54,17 @@ function lookupOpenVoiceSessions(
   if (input.kind === "legacy") {
     query = query
       .where(
-        postgres
-          ? sql.ref<string>("open_voice_agent_id")
-          : voiceSessionField(database.db, "agentId"),
+        postgres ? pg.ref("open_voice_agent_id") : voiceSessionField(database.db, "agentId"),
         "=",
         input.agentId,
       )
       .where(
-        postgres
-          ? sql.ref<string>("open_voice_session_key")
-          : voiceSessionField(database.db, "sessionKey"),
+        postgres ? pg.ref("open_voice_session_key") : voiceSessionField(database.db, "sessionKey"),
         "=",
         input.sessionKey,
       )
       .where(
-        postgres ? sql.ref<string>("open_voice_origin") : voiceSessionField(database.db, "origin"),
+        postgres ? pg.ref("open_voice_origin") : voiceSessionField(database.db, "origin"),
         "=",
         "client",
       );
