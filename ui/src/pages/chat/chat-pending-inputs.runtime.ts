@@ -183,6 +183,7 @@ export function preparePartialInputs<Response extends ChatHistoryResult | ChatHi
         page = settlePendingPage(observed, page, undefined).pending;
       }
       const reader = current ? view?.request : undefined;
+      const sharedSelection = !current && sameSelection();
       const additions = current && (reader?.kind !== "refresh" || reader === request);
       const retained = (key: "id" | "runId", value: string) => {
         if (current || !view) {
@@ -208,7 +209,9 @@ export function preparePartialInputs<Response extends ChatHistoryResult | ChatHi
           ? additions
           : input.state === "cancelled" &&
             ((input.runId && ids.includes(input.runId)) ||
-              (reader ? pending("id", input.id, true) : retained("id", input.id))),
+              (reader || sharedSelection
+                ? pending("id", input.id, true)
+                : retained("id", input.id))),
       );
       if (
         view &&
@@ -236,22 +239,28 @@ export function preparePartialInputs<Response extends ChatHistoryResult | ChatHi
           confirmed,
         );
       }
-      const items = reader
-        ? accepted
-        : accepted?.filter((row) => row.queued || retained("id", row.id));
+      const items =
+        reader || sharedSelection
+          ? accepted
+          : accepted?.filter((row) => row.queued || retained("id", row.id));
+      const matching = sharedSelection
+        ? result.inputReceipts?.filter((input) => ids.includes(input.runId))
+        : undefined;
+      const settlements = reader
+        ? confirmed
+        : current
+          ? receipts
+          : confirmed?.filter(
+              (input) => input.state === "consumed" || retained("runId", input.runId),
+            );
       mergePendingInputs(
         state,
         view,
         page && items?.length
           ? { ...(additions ? page : { total: items.length }), items }
           : undefined,
-        reader
-          ? confirmed
-          : current
-            ? receipts
-            : confirmed?.filter(
-                (input) => input.state === "consumed" || retained("runId", input.runId),
-              ),
+        matching ?? settlements,
+        matching ? ids : undefined,
       );
     },
   };
@@ -262,8 +271,9 @@ function mergePendingInputs(
   view: ChatPendingInputView | undefined,
   page: ChatPendingInputsPage | undefined,
   receipts?: ChatInputReceipts,
+  queriedRunIds?: readonly string[],
 ) {
-  if (!page && !receipts?.length) {
+  if (!page && !receipts?.length && !queriedRunIds?.length) {
     return;
   }
   const displayPage = page ?? { items: [], total: 0 };
@@ -273,7 +283,7 @@ function mergePendingInputs(
     previous,
     displayPage,
     receipts,
-    undefined,
+    queriedRunIds,
     true,
   );
   const unchanged = !page && queuedInputs.length === previous.length;

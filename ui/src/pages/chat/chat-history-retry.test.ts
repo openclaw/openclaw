@@ -2511,6 +2511,106 @@ describe("shared chat history transient recovery", () => {
   });
 
   it.each([
+    [100, "timely", "none"],
+    [30_750, "timely", "none"],
+    [30_750, "late", "none"],
+    [30_750, "late", "queued"],
+    [30_750, "late", "consumed"],
+  ] as const)(
+    "keeps a cancellation confirmed on Latest before joining shared history (%i ms, %s, %s)",
+    async (joinAt, delivery, receipt) => {
+      const { client, socket, reads, reply } = await connectHistoryClient();
+      const options = { client, sessionKey: "main", currentSessionId: "s", chatRunId: "run" };
+      const a = makeChatHost(options);
+      const b = makeChatHost({
+        ...options,
+        sessions: a.sessions,
+        chatMessagesBySession: new Map(),
+      });
+      const { first, later } = queuedPair();
+      const queued = receipt === "none" ? [] : [later];
+      const latest = {
+        items: [
+          { ...first, queued: undefined, state: "cancelled" as const, endCause: "user-stop" },
+          ...queued,
+        ],
+        total: 1 + queued.length,
+        queuedCount: queued.length,
+      };
+      for (const pane of [a, b]) {
+        applyChatPendingInputs(pane, {
+          items: queued,
+          total: queued.length,
+          queuedCount: queued.length,
+        });
+      }
+      const history = () => reads().filter((frame) => frame.method === "chat.history");
+      const initial = loadChatHistory(a, { deferBranches: true });
+      await vi.advanceTimersByTimeAsync(joinAt);
+      const shared = history();
+      expect(shared).toHaveLength(joinAt === 100 ? 1 : 2);
+      expect(shared.at(-1)!.params.inputRunIds).toEqual(receipt === "none" ? undefined : ["later"]);
+      if (joinAt !== 100) {
+        reply(shared[0].id, []);
+      }
+      const selection = loadChatPendingInputs(b);
+      await vi.dynamicImportSettled();
+      const page = history().at(-1)!;
+      expect(page.params.limit).toBe(20);
+      expect(page.params.pendingBefore).toBeUndefined();
+      socket.emitMessage(gatewaySuccessFrame(page.id, { sessionId: "s", pendingInputs: latest }));
+      await selection;
+      expect(getChatPendingInputs(b)?.page).toEqual(latest);
+      const joined = loadChatHistory(b, { deferBranches: true });
+      if (delivery === "late") {
+        await vi.advanceTimersByTimeAsync(60_000 - joinAt);
+        await Promise.all([initial, joined]);
+        expect(getChatHistoryLoadState(b).phase).toBe("failed");
+      }
+      const stale = receipt === "queued" ? [first, later] : [first];
+      socket.emitMessage(
+        gatewaySuccessFrame(shared.at(-1)!.id, {
+          sessionInfo: { key: "main", sessionId: "s", status: "done", lastRunId: "run" },
+          messages: [
+            {
+              role: "assistant",
+              content: "Finished",
+              stopReason: "stop",
+              __openclaw: { id: "saved", seq: 1, runId: "run" },
+            },
+          ],
+          pendingInputs: { items: stale, total: stale.length, queuedCount: stale.length },
+          inputReceipts:
+            receipt === "none"
+              ? undefined
+              : [
+                  receipt === "consumed"
+                    ? { runId: "later", state: "consumed", consumedByEventId: "saved" }
+                    : { runId: "later", state: "pending", queued: true },
+                ],
+          deltaCursor: "next",
+          stateRevision: { pendingInputs: "old" },
+        }),
+      );
+      await Promise.all([initial, joined]);
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.dynamicImportSettled();
+      expect(b.chatMessages).toMatchObject([{ content: "Finished" }]);
+      expect(getChatHistoryLoadState(b).phase).toBe("committed");
+      expect(getChatPendingInputs(a)?.queuedInputs.map((item) => item.runId)).toEqual(
+        receipt === "queued" ? ["first", "later"] : ["first"],
+      );
+      expect(getChatPendingInputs(b)?.page).toEqual(latest);
+      expect(getChatPendingInputs(b)?.queuedInputs.map((item) => item.runId)).toEqual(
+        receipt === "queued" ? ["later"] : [],
+      );
+      expect(readChatHistoryState(b, "next")?.stateRevision.pendingInputs).toBeUndefined();
+      expect(history()).toHaveLength(shared.length + 1);
+      expect(reads().some(({ method }) => method === "chat.send")).toBe(false);
+    },
+  );
+
+  it.each([
     [100, "consumed", "navigate", "timely"],
     [100, "empty", "navigate", "timely"],
     [30_200, "consumed", "navigate", "timely"],
