@@ -180,7 +180,11 @@ export function createEmbeddedRunFailoverRetryController(input: {
     if (offlineCheck && failure.reason === "timeout") {
       const observedAt = Date.now();
       void offlineCheck
-        .then((offline) => (offline ? undefined : markProfileFailure({ ...failure, observedAt })))
+        .then((offline) =>
+          offline || params.abortSignal?.aborted
+            ? undefined
+            : markProfileFailure({ ...failure, observedAt }),
+        )
         .catch((error: unknown) => log.warn(`profile failure mark failed: ${String(error)}`));
       return;
     }
@@ -288,7 +292,14 @@ export function createEmbeddedRunFailoverRetryController(input: {
   };
   const isOffline = async () => {
     const baseUrl = waitableProviderUrl();
-    return baseUrl !== undefined && (await isNetworkOffline(baseUrl, params.abortSignal));
+    if (
+      baseUrl === undefined ||
+      !(await isNetworkOffline(baseUrl, params.abortSignal, modelWorkState.offlineProviders))
+    ) {
+      return false;
+    }
+    (modelWorkState.offlineProviders ??= new Set()).add(baseUrl);
+    return true;
   };
 
   const waitForNetwork = async (onWait?: () => void | Promise<void>): Promise<void> => {
@@ -481,6 +492,9 @@ export function createEmbeddedRunFailoverRetryController(input: {
         (await isOffline())
       ) {
         await waitForNetwork(retry.onNetworkWait);
+        if (retry.failoverEligible && (modelWorkState.offlineProviders?.size ?? 0) > 1) {
+          modelWorkState.offline = Promise.resolve(true);
+        }
         recordDecision("accepted", "network_returned");
         return true;
       }

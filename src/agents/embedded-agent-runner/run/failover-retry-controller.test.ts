@@ -4,7 +4,7 @@ import { classifyFailoverSignalCore } from "../../failover/classify-core.js";
 
 const mocks = vi.hoisted(() => ({
   sleepWithAbort: vi.fn(async (_ms: number, _abortSignal?: AbortSignal): Promise<void> => {}),
-  isNetworkOffline: vi.fn(async (): Promise<boolean> => false),
+  isNetworkOffline: vi.fn(async (..._args: unknown[]): Promise<boolean> => false),
   markAuthProfileFailure: vi.fn(async (_failure: object): Promise<void> => {}),
 }));
 
@@ -806,14 +806,36 @@ it("tries the fallback before waiting, and waits once the fallback has failed", 
 });
 
 it.each([true, false])(
-  "puts the account on cooldown only once the network is known to work: offline %s",
-  async (offline) => {
+  "tries the earlier models again after the last one waited, if that repeats nothing: %s",
+  async (failoverEligible) => {
+    const offlineProviders = new Set(["https://primary.example.test/v1"]);
+    const modelWorkState: RunModelWorkState = { hasModelWork: false, offlineProviders };
+    mocks.isNetworkOffline.mockResolvedValueOnce(true);
+    controller = createRetryController({
+      runtime: remoteRuntime,
+      fallbackConfigured: true,
+      runParams: { modelWorkState, isFinalFallbackAttempt: true },
+    });
+    await checkRetry({ reason: "timeout", failoverEligible });
+    expect(mocks.isNetworkOffline).toHaveBeenLastCalledWith(
+      effectiveModel.baseUrl,
+      undefined,
+      offlineProviders,
+    );
+    expect(await modelWorkState.offline).toBe(failoverEligible ? true : undefined);
+  },
+);
+
+it.each(["offline", "online", "stopped"])(
+  "puts the account on cooldown only once the network is known to work: %s",
+  async (outcome) => {
+    const stop = new AbortController();
     const check = Promise.withResolvers<boolean>();
     mocks.isNetworkOffline.mockReturnValue(check.promise);
     controller = createRetryController({
       runtime: remoteRuntime,
       fallbackConfigured: true,
-      runParams: { timeoutMs: 2 },
+      runParams: { timeoutMs: 2, abortSignal: stop.signal },
     });
     await checkRetry({ reason: "timeout", failoverEligible: true }, false);
     const advance = clock();
@@ -821,11 +843,17 @@ it.each([true, false])(
     await controller.maybeMarkAuthProfileFailure({ profileId: "demo:p1", reason: "timeout" });
     advance(3_000);
     expect(mocks.markAuthProfileFailure).not.toHaveBeenCalled();
-    check.resolve(offline);
-    await vi.waitFor(() =>
-      expect(mocks.markAuthProfileFailure.mock.calls).toEqual(
-        offline ? [] : [[expect.objectContaining({ observedAt })]],
-      ),
+    if (outcome === "stopped") {
+      stop.abort();
+      check.reject(new Error("aborted"));
+    } else {
+      check.resolve(outcome === "offline");
+    }
+    await new Promise((resolve) => {
+      setImmediate(resolve);
+    });
+    expect(mocks.markAuthProfileFailure.mock.calls).toEqual(
+      outcome === "online" ? [[expect.objectContaining({ observedAt })]] : [],
     );
   },
 );

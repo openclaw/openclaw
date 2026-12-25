@@ -102,6 +102,14 @@ it.each([
   await expect(isNetworkOffline(`https://${MODEL}/v1`)).resolves.toBe(offline);
 });
 
+it("is online when another provider of the same reply answers", async () => {
+  const other = "fallback.example.test";
+  Object.assign(network, { hostsFile: { [other]: "44.0.0.40" }, answering: [other] });
+  const url = `https://${MODEL}/v1`;
+  await expect(isNetworkOffline(url)).resolves.toBe(true);
+  await expect(isNetworkOffline(url, undefined, [`https://${other}/v1`])).resolves.toBe(false);
+});
+
 it("asks only for headers and sends nothing about the model request", async () => {
   await isNetworkOffline(`https://${MODEL}/v1?key=secret`);
   for (const [url, init] of request.mock.calls) {

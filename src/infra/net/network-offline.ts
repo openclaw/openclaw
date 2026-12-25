@@ -77,7 +77,11 @@ async function answers(
   }
 }
 
-export async function isNetworkOffline(baseUrl: string, signal?: AbortSignal): Promise<boolean> {
+export async function isNetworkOffline(
+  baseUrl: string,
+  signal?: AbortSignal,
+  otherProviders: Iterable<string> = [],
+): Promise<boolean> {
   signal?.throwIfAborted();
   const url = URL.parse(baseUrl);
   const host = url?.hostname.replace(/^\[|\]$/g, "");
@@ -100,7 +104,9 @@ export async function isNetworkOffline(baseUrl: string, signal?: AbortSignal): P
   const settled = new AbortController();
   const attempt = signal ? AbortSignal.any([signal, settled.signal]) : settled.signal;
   const offline = await Promise.any([
-    answers(url.origin, lookupModelHost, attempt),
+    ...Array.from(new Set([baseUrl, ...otherProviders]), (provider) =>
+      answers(new URL(provider).origin, lookupModelHost, attempt),
+    ),
     ...INDEPENDENT_SITES.map((site) => answers(site, lookupWithoutWorkerThread, attempt)),
   ]).then(
     () => false,
