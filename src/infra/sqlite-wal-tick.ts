@@ -1,28 +1,20 @@
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { captureSqliteWorkerClosePolicy } from "./bun-sqlite-library.js";
 import { resolveRuntimeProcessEntrypointUrl } from "./runtime-process-url.js";
-import type { SqliteWalCheckpointSnapshot } from "./sqlite-wal-checkpoint.js";
-import type { DatabasePathIdentity } from "./sqlite-worker-identity.js";
+import type { SqliteWalTickRequest, SqliteWalTickResult } from "./sqlite-wal-write-admission.js";
 import { createOwnedWorkerTaskPool } from "./worker-task-pool.js";
 
-export type WalTick = {
-  identity: DatabasePathIdentity;
-  checkpoint?: SqliteWalCheckpointSnapshot;
-};
-
-export type WalTickResult = {
-  checkpoint: SqliteWalCheckpointSnapshot;
-  elapsedMs: number;
-};
-
 function createTickPool() {
-  return createOwnedWorkerTaskPool<WalTick, WalTickResult>(
+  return createOwnedWorkerTaskPool<SqliteWalTickRequest, SqliteWalTickResult>(
     { workerUrl: resolveRuntimeProcessEntrypointUrl("sqliteWalTick"), maxWorkers: 1 },
     { dedicated: true },
   );
 }
 
-export async function runWalTick(signal: AbortSignal, prepare: () => WalTick | undefined) {
+export async function runWalTick(
+  signal: AbortSignal,
+  prepare: () => SqliteWalTickRequest | undefined,
+) {
   if (signal.aborted) {
     return undefined;
   }
