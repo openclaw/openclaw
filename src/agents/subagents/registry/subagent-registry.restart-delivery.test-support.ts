@@ -199,6 +199,7 @@ export function registerRequesterRestartDeliveryTests<Response>({
   it.each([
     { name: "a later turn answered something else", turn: "later", status: "done", wakes: 1 },
     { name: "a later turn is still running", turn: "later", busy: true, wakes: 1 },
+    { name: "the newer turn fails", turn: "later", status: "done", fails: true, wakes: 2 },
     { name: "the newer turn is stopped", turn: "later", busy: true, stopped: true, wakes: 1 },
     { name: "an interrupted turn will resume", turn: "later", resuming: true, wakes: 1 },
     { name: "the answers go to different places", turn: "later", routes: true, wakes: 2 },
@@ -218,6 +219,7 @@ export function registerRequesterRestartDeliveryTests<Response>({
       sibling?: boolean;
       nested?: boolean;
       stopped?: boolean;
+      fails?: boolean;
     } = scenario;
     const hasRunningChild = facts.sibling || facts.nested;
     const olderStarts = hasRunningChild || facts.stopped;
@@ -277,7 +279,13 @@ export function registerRequesterRestartDeliveryTests<Response>({
           requesterYieldBatch: true,
           requesterRunId: `yielded-turn-${index}`,
           ...(index === 0
-            ? { privateInput: { runId: "saved-wake", message: "Saved", privateOnly: false } }
+            ? {
+                privateInput: {
+                  runId: "saved-wake",
+                  message: "Saved",
+                  privateOnly: false as const,
+                },
+              }
             : {}),
         },
       });
@@ -327,6 +335,21 @@ export function registerRequesterRestartDeliveryTests<Response>({
     for (const child of hasRunningChild ? [...children, sibling] : children) {
       bindGatewayContextResolver(subagentRuns.get(child.runId)!, context.resolveGatewayContext);
     }
+    if (facts.fails) {
+      const dispatch = callGatewayMock.getMockImplementation()!;
+      onTestFinished(() => void callGatewayMock.mockImplementation(dispatch));
+      callGatewayMock.mockImplementation(async (request) => {
+        const runId = request.params?.idempotencyKey;
+        if (request.method !== "agent" || !String(runId).includes(children[1]!.runId)) {
+          return dispatch(request);
+        }
+        const input = [...sessionControllerMailboxes()]
+          .flatMap((mailbox) => mailbox.entries)
+          .find((entry) => entry.protocolRunId === runId);
+        await expectDefined(input?.onTranscriptCommitted, "input commit callback")(String(runId));
+        throw new Error("The turn failed");
+      });
+    }
     await registry.initSubagentRegistry();
     await registry.activateSubagentRegistry(() => context);
     await flushOwnedWork();
@@ -348,6 +371,9 @@ export function registerRequesterRestartDeliveryTests<Response>({
     await flushOwnedWork();
 
     expect(getRequesterWakeCalls()).toHaveLength(scenario.wakes);
+    if (facts.fails) {
+      expect(getRequesterWakeCalls()[1]?.params?.idempotencyKey).toContain(children[0]!.runId);
+    }
     if (scenario.wakes === 1) {
       expect(getRequesterWakeCalls()[0]?.params?.idempotencyKey).toContain(
         children[olderStarts ? 0 : 1]!.runId,

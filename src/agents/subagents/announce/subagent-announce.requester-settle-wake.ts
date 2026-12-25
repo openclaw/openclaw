@@ -6,7 +6,7 @@ import { isOperatorAuthorityUnavailable } from "../../../infra/operator-authorit
 import { getSharedGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
 import { isGatewayRestartDraining } from "../../../process/gateway-work-admission.js";
 import { chatRef } from "../../../sessions/chat-ref.js";
-import { withhold } from "../../../sessions/owed.js";
+import { endQueuedInput } from "../../../sessions/owed.js";
 import { markNetworkChildResult } from "../../../sessions/session-controller.child-result.js";
 import {
   retireSessionControllerInput,
@@ -144,15 +144,13 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
     const inputRunIds = new Set(
       batch.flatMap((entry) => entry.requesterSettleWake?.privateInput?.runId ?? []),
     );
+    if (agentId && storePath) {
+      const to = chatRef({ agentId, storePath, sessionKey: canonicalKey });
+      for (const runId of inputRunIds) {
+        await endQueuedInput({ id: `${runId}:user`, to }, "restart-unrecoverable");
+      }
+    }
     await completeBatch(batch, readSharedBatchState(batch), { delivered: true, path: "direct" });
-    const current = readRequesterRuns(batch.map((entry) => entry.runId));
-    if (!agentId || !storePath || current.some((entry) => entry.requesterSettleWake)) {
-      return;
-    }
-    const to = chatRef({ agentId, storePath, sessionKey: canonicalKey });
-    for (const runId of inputRunIds) {
-      await withhold({ id: `${runId}:user`, to }, "restart-unrecoverable");
-    }
   };
   if (isCronSessionKey(requesterSessionKey)) {
     await completeBatch([params.settledEntry], initialState);
@@ -720,7 +718,7 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
       requesterEntry.sessionId,
       directIdempotencyKey,
     );
-    if (settledDelivery.delivered) {
+    if (delivery.delivered) {
       for (const batch of coveredBatches) {
         await settleCoveredBatch(batch, requester);
       }

@@ -141,6 +141,14 @@ export async function retireOwedOutput(
 }
 
 export async function withhold(
+  item: Owed,
+  cause: SessionPendingInputEndCause,
+  disposition: "cancelled" | "interrupted" = "cancelled",
+): Promise<void> {
+  await endQueuedInput(item, cause, disposition);
+}
+
+export async function endQueuedInput(
   item: OwedTarget,
   cause: SessionPendingInputEndCause,
   disposition: "cancelled" | "interrupted" = "cancelled",
