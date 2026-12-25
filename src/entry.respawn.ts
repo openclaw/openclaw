@@ -2,7 +2,10 @@ import path from "node:path";
 import { formatErrorStackWithMessage } from "@openclaw/normalization-core/error-coercion";
 import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
 import { resolveOpenClawCliRespawn } from "../cli-invocation.mjs";
-import { resolveNodeStartupTlsEnvironment } from "./bootstrap/node-startup-env.js";
+import {
+  OPENCLAW_NODE_EXTRA_CA_CERTS_READY,
+  resolveNodeStartupTlsEnvironment,
+} from "./bootstrap/node-startup-env.js";
 import {
   isTerminalInteractiveRespawnArgv,
   shouldSkipStartupEnvironmentRespawnForArgv,
@@ -11,7 +14,6 @@ import { normalizeWindowsArgv } from "./cli/windows-argv.js";
 import { isTruthyEnvValue } from "./infra/env.js";
 import { runRespawnChildWithSignalBridge } from "./process/respawn-child-runner.js";
 
-const OPENCLAW_NODE_EXTRA_CA_CERTS_READY = "OPENCLAW_NODE_EXTRA_CA_CERTS_READY";
 const WINDOWS_STACK_SIZE_FLAG = "--stack-size=8192";
 
 type CliRespawnPlan = {

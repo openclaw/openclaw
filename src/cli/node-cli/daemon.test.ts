@@ -476,6 +476,36 @@ describe("runNodeDaemonInstall", () => {
     });
   });
 
+  it.each([
+    { name: "keeps the installed CA", expected: "/opt/installed.pem" },
+    { name: "prefers a CA from the shell", ca: "/opt/shell.pem", expected: "/opt/shell.pem" },
+    { name: "drops the CA when the shell clears it", ca: "", expected: undefined },
+    {
+      name: "keeps the installed CA over the bundle the CLI added for nvm",
+      ca: "/etc/ssl/certs/ca-certificates.crt",
+      ready: "1",
+      expected: "/opt/installed.pem",
+    },
+    {
+      name: "keeps the installed CA over a Gateway egress proxy CA",
+      ca: "/state/secret-egress-proxy/gateway-1/trust-bundle.pem",
+      expected: "/opt/installed.pem",
+    },
+  ])("on reinstall $name", async ({ ca, ready, expected }) => {
+    mocks.service.isLoaded.mockResolvedValue(true);
+    mocks.service.readCommand.mockResolvedValue({
+      programArguments: [NODE_RUNTIME_PATH, "node", "run"],
+      environment: { NODE_EXTRA_CA_CERTS: "/opt/installed.pem" },
+    });
+
+    await withEnvAsync(
+      { NODE_EXTRA_CA_CERTS: ca, OPENCLAW_NODE_EXTRA_CA_CERTS_READY: ready, NVM_DIR: undefined },
+      () => runNodeDaemonInstall({ force: true }),
+    );
+
+    expect(installedPlan().environment?.NODE_EXTRA_CA_CERTS).toBe(expected);
+  });
+
   it.each<{
     name: string;
     service?: Record<string, string>;
