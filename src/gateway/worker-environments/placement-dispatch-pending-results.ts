@@ -407,7 +407,9 @@ export async function recoverPendingWorkspaceResults(
               deps.runnerAvailability.read(active)?.status === "offline"
             ) {
               throw new WorkerTunnelOwnerDisconnectedError(
-                "The device is disconnected. Reconnect it to save this chat's files, or choose Continue on Gateway.",
+                getRuntimeConfig().cloudWorkers?.requiredProfile
+                  ? "The device is disconnected. Reconnect it to save this chat's files."
+                  : "The device is disconnected. Reconnect it to save this chat's files, or choose Continue on Gateway.",
               );
             }
             const teardownRequired =
