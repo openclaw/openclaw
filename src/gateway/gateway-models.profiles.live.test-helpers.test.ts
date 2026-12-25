@@ -32,7 +32,7 @@ vi.mock("../agents/live-provider-owner.js", () => {
 });
 
 describe("isolateLiveGatewayConfig", () => {
-  it("uses private plaintext transport without session-observer traffic", () => {
+  it("uses private Gateway transport without discovery or startup hooks", () => {
     expect(
       isolateLiveGatewayConfig({
         gateway: {
@@ -42,13 +42,22 @@ describe("isolateLiveGatewayConfig", () => {
           tailscale: { mode: "serve" },
           controlUi: { enabled: true, sessionObserver: true },
         },
-      }).gateway,
+        discovery: { mdns: { mode: "full" }, wideArea: { domain: "operator.example" } },
+        hooks: {
+          enabled: true,
+          internal: { enabled: true, load: { extraDirs: ["/operator/hooks"] } },
+        },
+      }),
     ).toEqual({
-      mode: "local",
-      bind: "loopback",
-      tls: { enabled: false },
-      tailscale: { mode: "off" },
-      controlUi: { enabled: false, sessionObserver: false },
+      gateway: {
+        mode: "local",
+        bind: "loopback",
+        tls: { enabled: false },
+        tailscale: { mode: "off" },
+        controlUi: { enabled: false, sessionObserver: false },
+      },
+      discovery: { mdns: { mode: "off" } },
+      hooks: { enabled: false, internal: { enabled: false } },
     });
   });
 });
