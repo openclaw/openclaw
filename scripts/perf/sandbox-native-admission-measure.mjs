@@ -626,7 +626,6 @@ async function assertPreserved(saved, retainedIds = []) {
     0,
     "Unexpected container export",
   );
-  return rows;
 }
 const stats = (xs) => {
   const a = xs.toSorted((x, y) => x - y);
@@ -890,8 +889,17 @@ for line in sys.stdin:
       for (let n = 0; n < repetitions; n++) {
         warm.push(await measured("warm", key(n % managed), runtimeFor(key(n % managed))));
       }
-      const preserved = await assertPreserved(saved);
-      const idleSettled = preserved
+      await assertPreserved(saved);
+      const load = os.loadavg();
+      await stop();
+      const eligibleAtEnd = getSandboxIdleEligibleNames(registrations, Date.now());
+      const allCommands = commands().filter((command) => command.trace === gatewayTrace);
+      assert(
+        !allCommands.some((command) => command.operation === "export"),
+        "Unexpected container export",
+      );
+      await fs.rm(path.join(proof, "measure"));
+      const idleSettled = (await list())
         .filter(
           (entry) =>
             idleEligible.includes(entry.containerName) &&
@@ -901,7 +909,6 @@ for line in sys.stdin:
         )
         .map((entry) => entry.containerName)
         .toSorted();
-      const allCommands = commands().filter((command) => command.trace === gatewayTrace);
       const row = {
         type: "sample",
         backend,
@@ -917,20 +924,16 @@ for line in sys.stdin:
         allCounts: counts(allCommands),
         allOperationMs: counts(allCommands, true),
         allEngineMs: allCommands.reduce((total, command) => total + command.ms, 0),
-        load: os.loadavg(),
+        load,
       };
       pair.push(row);
-      const eligibleAtEnd = getSandboxIdleEligibleNames(registrations, Date.now());
-      await stop();
-      await fs.rm(path.join(proof, "measure"));
       if (!isDeepStrictEqual(idleEligible, eligibleAtEnd)) {
         exclusion = { arm, reason: "idle eligibility changed during the arm", eligibleAtEnd };
         break;
       }
-      assert(
-        !idleEligible.length || idleSettled.length,
-        "Gateway did not settle any eligible idle registrations during the measured arm",
-      );
+    }
+    if (!exclusion && !isDeepStrictEqual(pair[0].idleSettled, pair[1].idleSettled)) {
+      exclusion = { arm: "pair", reason: "settled idle work differs between arms" };
     }
     if (exclusion) {
       await record({
@@ -942,7 +945,7 @@ for line in sys.stdin:
         measurements: pair,
       });
       excludedPairs++;
-      assert(excludedPairs <= 3, "Could not obtain matched idle-pruning eligibility");
+      assert(excludedPairs <= 3, "Could not obtain matched idle-pruning work");
       await delay(Math.max(0, lastInactiveDeadline - Date.now()));
       continue;
     }

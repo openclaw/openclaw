@@ -37,12 +37,13 @@ worktree, and verifies that each previously running runtime is still running
 after every sample. It compares health latency during first and warm chats
 separately. Health timings include the complete response body. Each native pair
 starts with the same registrations eligible for the existing 15-minute idle
-stop. If eligibility differs between arms or a registration crosses the threshold
-during an arm, the workload records the excluded measurements and retries. The
-acceptance summary uses the requested number of matched pairs, five by default.
-The workload leaves idle pruning enabled and lets the snapshot age naturally.
-Each sample records the eligible registrations and those the measured Gateway
-settled. Arms with eligible work must settle at least one registration. When a
+stop. The workload also reads the settled registrations after each Gateway exits
+and includes Gateway engine operations through shutdown in the whole-sample
+counts. If eligibility changes during an arm, or the arms start with different
+eligible registrations or settle different registrations, the workload records
+the excluded measurements and retries. The acceptance summary uses the requested
+number of matched pairs, five by default. The workload leaves idle pruning enabled
+and lets the snapshot age naturally. When a
 multi-pair fixture has more outstanding registrations than one setup prune pass
 can settle, the workload waits for eligibility if needed and requires at least
 one matched pair with measured idle work. Smaller fixtures can complete without
