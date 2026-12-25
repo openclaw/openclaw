@@ -4,7 +4,11 @@ import { expect, it, vi } from "vitest";
 import { acquireGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createOpenClawDatabaseMaintenanceScope } from "./openclaw-state-db-async-lifecycle.js";
-import { closeOpenClawStateDatabaseAsync } from "./openclaw-state-db-cache.js";
+import {
+  closeOpenClawStateDatabaseAsync,
+  closeOpenClawStateDatabaseByPath,
+  openClawStateDatabaseCache,
+} from "./openclaw-state-db-cache.js";
 import { openOpenClawStateDatabase } from "./openclaw-state-db.js";
 import { withOpenClawStateLease } from "./openclaw-state-lease.js";
 
@@ -28,8 +32,15 @@ it.each(["retired", "replaced"] as const)(
       const effect = vi.fn();
       const original = `${database.path}.original`;
       let replaced = false;
-      const restore = () => {
+      const restore = async () => {
         if (replaced) {
+          // Verification can open the copy. Close just that handle before unlinking it.
+          // The pending lease cleanup needs the original file back before it can run.
+          const replacement = openClawStateDatabaseCache.getCachedOpenClawStateDatabase(
+            database.path,
+          );
+          await replacement?.walMaintenance.stop();
+          closeOpenClawStateDatabaseByPath(database.path);
           fs.unlinkSync(database.path);
           fs.renameSync(original, database.path);
           replaced = false;
@@ -66,7 +77,7 @@ it.each(["retired", "replaced"] as const)(
             "path no longer matches its borrowed native owner",
           );
         }
-        restore();
+        await restore();
         await closeOpenClawStateDatabaseAsync();
         const reader = new DatabaseSync(database.path, { readOnly: true });
         try {
@@ -79,7 +90,7 @@ it.each(["retired", "replaced"] as const)(
           reader.close();
         }
       } finally {
-        restore();
+        await restore();
         await scope.close();
         owner.release();
       }

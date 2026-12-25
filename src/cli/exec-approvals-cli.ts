@@ -887,10 +887,11 @@ export function registerExecApprovalsCli(program: Command) {
   const grants = approvals
     .command("grants")
     .description("Standing grants minted by allow-always on automation approvals");
+  const defaultGrantListLimit = 200;
   const grantsListCmd = grants
     .command("list")
     .description("List standing grants, newest first")
-    .option("--limit <n>", "Maximum rows to return (default 200)")
+    .option("--limit <n>", `Maximum rows to return (default ${defaultGrantListLimit})`)
     .action(async (opts: ExecApprovalsCliOpts & { limit?: string }) => {
       await runApprovalsAction(opts, async () => {
         const limit = parseOptionalPositiveInteger(opts.limit, "--limit", ".");
@@ -909,8 +910,10 @@ export function registerExecApprovalsCli(program: Command) {
           return;
         }
         const now = Date.now();
+        const count = standingGrants.length;
+        const suffix = count >= (limit ?? defaultGrantListLimit) ? "+" : "";
         defaultRuntime.log(
-          `${theme.heading("Standing grants")} ${theme.muted(`(${standingGrants.length})`)}`,
+          `${theme.heading("Standing grants")} ${theme.muted(`(${count}${suffix})`)}`,
         );
         defaultRuntime.log(
           renderTerminalSafeTable({
