@@ -335,7 +335,7 @@ it("hands Codex a validated recording only on the approved model and profile", a
   });
   await runAgentHarnessAttempt({
     ...selected,
-    media: media.map((fact) => ({ ...fact, audioUpload: true as const })),
+    media: media.map((fact) => Object.assign({}, fact, { audioUpload: true as const })),
     userTurnTranscriptRecorder: channelRecorder,
   });
   await runAgentHarnessAttempt({ ...selected, skipPreparedUserTurnMessage: false });
