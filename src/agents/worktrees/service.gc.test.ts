@@ -44,6 +44,7 @@ import { RETIRED_CHECKOUT_IN_USE } from "./retired-worktree-cleanup-contract.js"
 import { managedWorktreeGcEntrypoint } from "./service-gc-runtime.test-support.js";
 import { ManagedWorktreeService, SNAPSHOT_RETENTION_MS } from "./service.js";
 import {
+  makeWorktreeRecord,
   materializeManagedWorktreeFixture,
   removeForExpiry,
   useManagedWorktreeTestRepository,
@@ -1106,6 +1107,13 @@ describe("ManagedWorktreeService garbage collection", () => {
     const retired = await leaveRetirement(storage);
     const worktreeRoot = path.join(root, "mount");
     await fs.symlink(storage, worktreeRoot, process.platform === "win32" ? "junction" : "dir");
+    await insertRegistryWorktree(
+      env,
+      makeWorktreeRecord(repo, "neighbor", {
+        path: path.join(worktreeRoot, "0123456789abcdef", "neighbor"),
+        removedAt: now,
+      }),
+    );
     const realpath = fs.realpath;
     using _ = vi
       .spyOn(fs, "realpath")
@@ -1123,6 +1131,32 @@ describe("ManagedWorktreeService garbage collection", () => {
       bytesComplete: true,
     });
     expect(result.retiredCheckoutPaths).toEqual([retired]);
+    expect(result.deferredCount).toBe(1);
+  });
+
+  it("reports a retirement moved away from its recorded parent without removing it", async () => {
+    const worktreeRoot = path.join(root, "custom");
+    const retired = await leaveRetirement(worktreeRoot);
+    await insertRegistryWorktree(
+      env,
+      makeWorktreeRecord(repo, "expired", {
+        path: path.join(root, "old", "0123456789abcdef", "original"),
+        removedAt: now,
+      }),
+    );
+    const result = await new ManagedWorktreeService({
+      env,
+      getConfig: () => ({ worktreeRoot }),
+    }).gc({ retryDeferred: true });
+    expect(result.retiredCheckoutPaths).toEqual([retired]);
+    expect(result.issues).toContainEqual(
+      expect.objectContaining({
+        id: retired,
+        outcome: "deferred",
+        reason: expect.stringContaining("parent"),
+      }),
+    );
+    expect(await fs.readFile(path.join(retired, "edits"), "utf8")).toBe("unverified");
   });
 
   it.skipIf(process.platform === "win32")(

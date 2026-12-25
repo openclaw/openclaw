@@ -4,6 +4,7 @@ import { hasErrnoCode } from "../../infra/errno.js";
 import {
   isRetiredCheckoutName,
   isWorktreeRepositoryFingerprint,
+  retiredCheckoutInventoryKey,
   type RetiredCheckoutBacklog,
 } from "./retired-worktree-cleanup-contract.js";
 
@@ -11,7 +12,7 @@ export function scanRetiredCheckoutBacklog(
   root: string,
   customRoot?: string,
 ): RetiredCheckoutBacklog {
-  const directories: string[] = [];
+  const directories = new Map<string, string>();
   const listingDeadline = performance.now() + 500;
   let directoriesComplete = true;
   function visitDirectories(directory: string, visit: (name: string) => void): void {
@@ -47,13 +48,17 @@ export function scanRetiredCheckoutBacklog(
       const parentPath = path.join(storage, parent);
       visitDirectories(parentPath, (entry) => {
         if (isRetiredCheckoutName(entry)) {
-          directories.push(path.join(parentPath, entry));
+          const directory = path.join(parentPath, entry);
+          const stat = fs.lstatSync(directory, { bigint: true, throwIfNoEntry: false });
+          if (stat?.isDirectory()) {
+            directories.set(retiredCheckoutInventoryKey(directory, stat), directory);
+          }
         }
       });
     });
   }
   const result = {
-    directories: directories.length,
+    directories: directories.size,
     directoriesComplete,
     bytes: 0,
     bytesComplete: true,
@@ -90,7 +95,7 @@ export function scanRetiredCheckoutBacklog(
       result.bytesComplete = false;
     }
   }
-  for (const directory of directories) {
+  for (const directory of directories.values()) {
     measure(directory);
     if (exhausted) {
       break;

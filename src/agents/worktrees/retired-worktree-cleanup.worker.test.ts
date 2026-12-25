@@ -661,6 +661,33 @@ it("counts retirements once across root aliases and marks invalid roots partial"
   expect(await fs.readdir(repository)).toHaveLength(3);
 });
 
+it("counts a retirement once through two repository mount paths", async () => {
+  const root = directories.make("retired-worktree-mount-");
+  const custom = directories.make("retired-worktree-custom-");
+  const retirement = (storage: string) =>
+    path.join(
+      storage,
+      "0123456789abcdef",
+      ".openclaw-removing-01234567-89ab-4def-8abc-0123456789ab",
+    );
+  for (const storage of [root, custom]) {
+    const directory = retirement(storage);
+    await fs.mkdir(directory, { recursive: true });
+    await fs.writeFile(path.join(directory, "data"), "1234");
+  }
+  const lstat = fsSync.lstatSync;
+  vi.spyOn(fsSync, "lstatSync").mockImplementation((target, options) =>
+    lstat(target === retirement(custom) ? retirement(root) : target, options),
+  );
+  const { scanRetiredCheckoutBacklog } = await import("./retired-worktree-backlog.js");
+  expect(scanRetiredCheckoutBacklog(root, custom)).toEqual({
+    directories: 1,
+    directoriesComplete: true,
+    bytes: 4,
+    bytesComplete: true,
+  });
+});
+
 it("keeps observed backlog totals when a repository directory is unreadable", async () => {
   const root = directories.make("retired-worktree-partial-backlog-");
   const unreadable = path.join(root, "unreadable");
