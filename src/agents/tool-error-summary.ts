@@ -39,7 +39,7 @@ export function isExecLikeToolName(toolName: string): boolean {
   return EXEC_LIKE_TOOL_NAMES.has(normalizeOptionalLowercaseString(toolName) ?? "");
 }
 
-export function isSuccessfulCronExecExit(
+export function isSuccessfulExecExit(
   status: unknown,
   result: {
     exitCode?: unknown;
