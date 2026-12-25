@@ -408,6 +408,9 @@ async function fixture(
     replayCurrentTranscript?: true | "with_tool_failure_instruction";
     beforeBoundaryCompaction?: () => Promise<string>;
     projectedHistory?: true;
+    onFallbackRequested?: Parameters<
+      typeof createRequestBoundaryCompaction
+    >[0]["onFallbackRequested"];
   } = {},
 ) {
   const systemPrompt = options.systemPrompt ?? "stable system";
@@ -492,6 +495,7 @@ async function fixture(
           assertActive: () => {},
           withTranscriptWrite,
           onCompacted,
+          onFallbackRequested: options.onFallbackRequested,
           ...(options.beforeBoundaryCompaction
             ? { beforeBoundaryCompaction: options.beforeBoundaryCompaction }
             : {}),
@@ -1336,8 +1340,8 @@ describe("warm text compaction at the request boundary", () => {
     expect(f.onCompacted).not.toHaveBeenCalled();
   });
 
-  async function oversizedHistory() {
-    const f = await fixture({ model: { ...model, contextWindow: 8_000 } });
+  async function oversizedHistory(options: Parameters<typeof fixture>[0] = {}) {
+    const f = await fixture({ model: { ...model, contextWindow: 8_000 }, ...options });
     await f.sessionManager.appendMessageAsync({
       role: "user",
       content: "Latest request",
@@ -1396,6 +1400,54 @@ describe("warm text compaction at the request boundary", () => {
     await resumed.submit("continue after restoring provider balance");
     expect(resumed.session.getLastAssistantText()).toBe("done");
     expect(resumed.session.sessionId).toBe(sessionId);
+  });
+
+  it.each([
+    { need: "optional", contextWindow: 32_000 },
+    { need: "required", contextWindow: 8_000 },
+  ])(
+    "hands a failed $need summary to the fallback models once per run",
+    async ({ need, contextWindow }) => {
+      const onFallbackRequested = vi.fn();
+      const f = await oversizedHistory({
+        model: { ...model, contextWindow },
+        onFallbackRequested,
+      });
+      const before = structuredClone(f.sessionManager.getBranch());
+      replies = ["billing-error", "billing-error"];
+
+      const handedOver = await f.prepareRequest().catch((error: unknown) => error);
+
+      expect(handedOver).toBeInstanceOf(RequestBoundaryCompactedSignal);
+      expect(requests.map(isSummaryRequest)).toEqual([true, true]);
+      expect(onFallbackRequested).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ reason: "billing", provider: model.provider, model: model.id }),
+      );
+      expect(f.sessionManager.getBranch()).toEqual(before);
+
+      declineEngineCompaction("warm-run");
+      replies = ["billing-error", "billing-error"];
+      const afterFallbacksFailed = f.prepareRequest();
+      if (need === "optional") {
+        await expect(afterFallbacksFailed).resolves.toBeUndefined();
+        expect(requests).toHaveLength(2);
+      } else {
+        await expect(afterFallbacksFailed).rejects.toThrow("Insufficient Balance");
+        expect(requests).toHaveLength(4);
+      }
+      expect(onFallbackRequested).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("keeps a summary refused as too long on the chat's model", async () => {
+    const onFallbackRequested = vi.fn();
+    const f = await oversizedHistory({ onFallbackRequested });
+    replies = ["too-long", "too-long"];
+
+    const failure = await f.prepareRequest().catch((error: unknown) => error);
+
+    expect(failure).not.toBeInstanceOf(RequestBoundaryCompactedSignal);
+    expect(onFallbackRequested).not.toHaveBeenCalled();
   });
 
   it("does not reuse a fitting request's compaction error on a later oversized request", async () => {

@@ -537,7 +537,10 @@ describe("runEmbeddedAgent auth profile rotation", () => {
       runId: "run:user",
     });
 
-    expect(runEmbeddedAttemptMock).toHaveBeenCalledTimes(2);
+    expect(runEmbeddedAttemptMock.mock.calls.map(([attempt]) => attempt)).toMatchObject([
+      { summaryFallbackAllowed: false },
+      { summaryFallbackAllowed: false },
+    ]);
     const usageStats = await readUsageStats(agentDir);
     expect(usageStats["openai:p1"]?.cooldownUntil).toBeUndefined();
     expect(usageStats["openai:p2"]?.lastUsed).not.toBe(2);
@@ -719,9 +722,14 @@ describe("runEmbeddedAgent auth profile rotation", () => {
       sessionKey: "agent:test:rotate-skip-cooldown",
       runId: "run:rotate-skip-cooldown",
       authProfileId: "openai:p1",
+      config: makeConfig({ fallbacks: ["openai/mock-2"] }),
     });
 
     expectAuthProfileAttempts(["openai:p1", "openai:p3"]);
+    expect(runEmbeddedAttemptMock.mock.calls.map(([attempt]) => attempt)).toMatchObject([
+      { summaryFallbackAllowed: false },
+      { summaryFallbackAllowed: true },
+    ]);
     expect(sleepWithAbortMock).not.toHaveBeenCalled();
     const usageStats = await readUsageStats(agentDir);
     expect(typeof usageStats["openai:p1"]?.lastUsed).toBe("number");

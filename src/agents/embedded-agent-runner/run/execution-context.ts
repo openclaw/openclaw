@@ -64,4 +64,5 @@ export type PreparedEmbeddedAttemptDispatchInput = {
   isTurnTainted: () => boolean;
   allocateToolOutcomeOrdinal: NonNullable<EmbeddedRunAttemptParams["allocateToolOutcomeOrdinal"]>;
   permissionChange?: EmbeddedRunAttemptParams["permissionChange"];
+  summaryFallbackAllowed?: boolean;
 };

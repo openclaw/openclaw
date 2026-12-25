@@ -589,6 +589,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     agentHarnessRuntimeOverride: runtime.agentHarness.id,
     modelSelectionLocked: params.modelSelectionLocked,
     modelFallbacksOverride: params.modelFallbacksOverride,
+    summaryFallbackAllowed: input.summaryFallbackAllowed,
     ...(captureRuntimeArtifact ? { captureRuntimeArtifact: true } : {}),
     ...(expectedArtifact?.artifact && { expectedRuntimeArtifact: expectedArtifact.artifact }),
     ...(params.sessionKey

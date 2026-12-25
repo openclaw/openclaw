@@ -45,6 +45,7 @@ export function createRetryController({
       }),
       getApiKeyInfo: () => null,
       advanceAttemptAuthProfile: async () => false,
+      hasUntriedAuthProfile: () => false,
       ...runtime,
     },
     getSessionId: () => params.sessionId,

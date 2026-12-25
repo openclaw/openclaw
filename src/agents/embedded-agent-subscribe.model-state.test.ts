@@ -245,6 +245,7 @@ it.each(["error", "stop"] as const)(
         }),
         getApiKeyInfo: () => null,
         advanceAttemptAuthProfile: async () => false,
+        hasUntriedAuthProfile: () => false,
       },
       getSessionId: () => "async-progress",
     });

@@ -124,6 +124,7 @@ export type EmbeddedRunAttemptInternalParams<
   > & {
     preparedThinking?: ReturnType<typeof prepareEmbeddedThinking>;
     preserveActiveTurn?: true;
+    summaryFallbackAllowed?: boolean;
     toolUsageRankingSeed?: InternalSessionEntry["toolUsageRankingSeed"];
     toolUsageRecorder?: RunToolUsageRecorder;
     bindWatchdogAttempt?: (attempt: SessionControllerWatchdogAttempt) => void;

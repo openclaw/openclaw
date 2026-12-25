@@ -17,6 +17,7 @@ import {
 } from "../../context-pressure.js";
 import { classifyFailoverSignal } from "../../failover/classify.js";
 import { isLikelyContextOverflowError } from "../../failover/context-overflow.js";
+import type { FailoverError } from "../../failover/error.js";
 import {
   isIdleSummaryDisabled,
   matchesIdleCompactionHistory,
@@ -51,6 +52,7 @@ import {
   sessionManagerReadTranscriptEntry,
 } from "../../sessions/session-manager-view-types.js";
 import { recordSessionModelUsage } from "../../sessions/session-model-usage.js";
+import { resolveCompactionFailoverError } from "../compact-reasons.js";
 import type { runCompactionHooks, runPostCompactionSideEffects } from "../compaction-hooks.js";
 import { log } from "../logger.js";
 import type { MeasuredRequestContext } from "../prompt-cache-request-observer.js";
@@ -135,6 +137,7 @@ export function createRequestBoundaryCompaction(params: {
   assertActive: () => void;
   withTranscriptWrite: <T>(write: () => Promise<T>) => Promise<T>;
   onCompacted: () => void;
+  onFallbackRequested?: (failure: FailoverError) => void;
   beforeBoundaryCompaction?: () => Promise<string>;
   hookContext?: Pick<
     Parameters<typeof runCompactionHooks>[0],
@@ -538,6 +541,10 @@ export function createRequestBoundaryCompaction(params: {
     if (!overWindow && !boundarySafe) {
       return undefined;
     }
+    const fallbackDeclined = isEngineCompactionDeclined(params.runId);
+    if (fallbackDeclined && !historyGuard.shouldCompact && !overWindow) {
+      return undefined;
+    }
     // The warm request may differ only outside the cached prefix. Where the protocol keeps
     // `tool_choice` out of its cache key, forbid a tool call the summary would never run.
     const memoryCheckpoint = params.beforeBoundaryCompaction;
@@ -612,6 +619,19 @@ export function createRequestBoundaryCompaction(params: {
               },
       },
     );
+    const fallbackFailure =
+      params.onFallbackRequested && !fallbackDeclined && compactionError
+        ? resolveCompactionFailoverError(compactionError, model)
+        : undefined;
+    if (
+      fallbackFailure &&
+      fallbackFailure.reason !== "timeout" &&
+      fallbackFailure.reason !== "context_overflow"
+    ) {
+      log.warn("Request-boundary compaction failed; trying the configured fallback models");
+      params.onFallbackRequested?.(fallbackFailure);
+      throw new RequestBoundaryCompactedSignal();
+    }
     const alreadyFailed = failed;
     failed = true;
     log.warn(

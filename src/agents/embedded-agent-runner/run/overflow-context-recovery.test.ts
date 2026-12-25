@@ -8,6 +8,7 @@ import type { ContextEngine } from "../../../context-engine/types.js";
 import { getAgentRunLifecycleGeneration } from "../../../infra/agent-run-registry.js";
 import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
 import { clearBoundaryMaintenance, isEngineCompactionDeclined } from "../../context-pressure.js";
+import { FailoverError } from "../../failover/error.js";
 import { sessionManagerReadToolResultProjectionEntries } from "../../sessions/session-manager-view-types.js";
 import { SessionManager } from "../../sessions/session-manager.js";
 import { buildEmbeddedRunnerAssistant } from "../../test-helpers/embedded-agent-runner-e2e-fixtures.js";
@@ -287,7 +288,8 @@ describe("engine-requested compaction", () => {
           })
           .mockResolvedValueOnce({ ok: true, compacted: false, reason: "nothing to compact" });
         input.contextEngine.compact = compact;
-        const recovery = { ...input, attempt: makeAttemptResult({}) };
+        const boundarySummaryFailure = new FailoverError("limited", { reason: "rate_limit" });
+        const recovery = { ...input, attempt: makeAttemptResult({ boundarySummaryFailure }) };
 
         await compactForEngineRequest(recovery);
         expect(compact).toHaveBeenCalledWith(
@@ -297,6 +299,10 @@ describe("engine-requested compaction", () => {
             runtimeContext: expect.objectContaining({ trigger: "budget" }),
           }),
         );
+        expect(
+          readCompactionAccountingRecorder(compact.mock.calls[0]?.[0].runtimeContext)
+            ?.primaryFailure,
+        ).toBe(boundarySummaryFailure);
         expect(input.state.autoCompactionCount).toBe(1);
         expect(isEngineCompactionDeclined(runId)).toBe(false);
 

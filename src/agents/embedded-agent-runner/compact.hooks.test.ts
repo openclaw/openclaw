@@ -32,6 +32,7 @@ import {
 } from "../agent-tool-availability.js";
 import { copyAgentToolMetadata } from "../agent-tool-metadata.js";
 import { createProcessSessionFixture } from "../bash-process-registry.test-helpers.js";
+import { createClaudeCliBackends } from "../cli-backends.test-support.js";
 import { createEnteredGate } from "../entered-gate.test-support.js";
 import { recordModelFallbackStop } from "../model-fallback-stop.js";
 import { createSessionMaintenanceOwner } from "../session-maintenance/coordinator.js";
@@ -1291,6 +1292,82 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
       resolveModelAsyncMock.mockImplementation(resolveModel);
       vi.mocked(shouldPreferProviderRuntimeResolvedModel).mockImplementation(preferRuntime);
     }
+  });
+
+  it.each([
+    { outcome: "a listed fallback", models: ["claude-fallback"] },
+    { outcome: "no request to a fallback the operator may not use", deny: true, models: [] },
+    { outcome: "no API-key request to a fallback configured for a CLI", cli: true, models: [] },
+    {
+      outcome: "no API-key request to a fallback this chat runs in a CLI",
+      chatCli: true,
+      models: [],
+    },
+    {
+      outcome: "a CLI fallback on its subscription token",
+      cli: true,
+      token: true,
+      models: ["claude-fallback"],
+    },
+    { outcome: "no request without a fallback", fallbacks: [], models: [] },
+  ])("after the turn's own summary failed: $outcome", async (testCase) => {
+    const [bridge, { FailoverError }, authority, policy, cliBackends] = await Promise.all([
+      import("./run/compaction-accounting-bridge.js"),
+      import("../failover/error.js"),
+      import("../admitted-run-context.test-support.js"),
+      import("../operator-model-policy.js"),
+      import("../../plugins/cli-backends.runtime.js"),
+    ]);
+    using backends = vi.spyOn(cliBackends, "resolveRuntimeCliBackends");
+    if (testCase.cli || testCase.chatCli) {
+      backends.mockReturnValue(createClaudeCliBackends());
+    }
+    const fallback = "anthropic/claude-fallback";
+    const config: OpenClawConfig = defaultsConfig(
+      testCase.cli ? { models: { [fallback]: { agentRuntime: { id: "claude-cli" } } } } : {},
+    );
+    if (testCase.token) {
+      getApiKeyForModelMock.mockResolvedValue({
+        apiKey: "made-up-token",
+        mode: "token",
+        source: "profile:anthropic:token",
+      });
+    }
+    if (testCase.chatCli) {
+      await patchSessionEntryCore(wrappedCompactionArgs().sessionTarget, () => ({
+        agentRuntimeOverride: "claude-cli",
+      }));
+    }
+    const contextEngineRuntimeContext = {};
+    bridge.attachCompactionAccountingRecorder(contextEngineRuntimeContext, {
+      primaryFailure: new FailoverError("primary summary rate limited", { reason: "rate_limit" }),
+      operatorAuthority: authority.createTestOperatorAuthority({
+        profileId: "fallback-operator",
+        scopes: ["operator.write"],
+        modelPolicy: policy.prepareOperatorModelPolicy({
+          cfg: config,
+          policy: {
+            sourceAgent: "main",
+            allow: testCase.deny ? ["openai/*"] : ["openai/*", fallback],
+          },
+          manifestPlugins: [],
+        }),
+      }),
+    });
+
+    const result = await compactDirect({
+      provider: "openai",
+      model: "gpt-primary",
+      trigger: "budget",
+      modelFallbacksOverride: testCase.fallbacks ?? [fallback],
+      config,
+      contextEngineRuntimeContext,
+    });
+
+    expect(result, result.reason).toMatchObject(testCase.models.length ? compacted : notCompacted);
+    expect(createAgentSessionMock.mock.calls.map(([input]) => input)).toMatchObject(
+      testCase.models.map((id) => ({ model: { id } })),
+    );
   });
 
   registerSessionCompactionTests({

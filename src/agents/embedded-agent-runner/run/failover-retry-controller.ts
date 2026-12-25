@@ -117,7 +117,12 @@ export function createEmbeddedRunFailoverRetryController(input: {
   >;
   preparedRuntime: Pick<
     PreparedRuntime,
-    "provider" | "modelId" | "profileFailureStore" | "getApiKeyInfo" | "advanceAttemptAuthProfile"
+    | "provider"
+    | "modelId"
+    | "profileFailureStore"
+    | "getApiKeyInfo"
+    | "advanceAttemptAuthProfile"
+    | "hasUntriedAuthProfile"
   > & {
     snapshot: () => {
       lastProfileId?: string;
@@ -322,6 +327,11 @@ export function createEmbeddedRunFailoverRetryController(input: {
         ? advanceRateLimitAuthProfile(context)
         : advanceAttemptAuthProfile();
     },
+    canRotateRateLimitedAuthProfile: () =>
+      !retries.sharedTpmFallback &&
+      params.retryTransientErrors !== false &&
+      !(rateLimitProfileRotations >= MAX_RATE_LIMIT_PROFILE_ROTATIONS && fallbackConfigured) &&
+      preparedRuntime.hasUntriedAuthProfile(),
     maybeMarkAuthProfileFailure,
     resolveAuthProfileFailureReason: resolveProfileFailureReason,
     recoverThrownHarnessAuthFailure: async (error: unknown): Promise<AuthRetryTrace | null> => {

@@ -50,6 +50,7 @@ import {
   applyAgentRunSessionTargetIdentity,
   resolveAgentRunSessionTarget,
 } from "../run-session-target.js";
+import { resolveSessionRuntimeOverrideForProvider } from "../session-runtime-compat.js";
 import type { CompactionAppendPersistenceAsync } from "../sessions/session-compaction-persistence.js";
 import { buildCompactionFailureResult, describeCompactionFailure } from "./compact-reasons.js";
 import { runForegroundCompactionWork } from "./compact.foreground-work.js";
@@ -65,6 +66,7 @@ import {
   type PreparedCompactEmbeddedAgentSessionParams,
 } from "./direct-compaction-preparation.js";
 import { compactEmbeddedAgentSessionDirectOnce } from "./direct-compaction.js";
+import { resolveRunEntryCandidateRoute } from "./run-entry-runtime.js";
 import { readCompactionAccountingRecorder } from "./run/compaction-accounting-bridge.js";
 import { resolveSharedPluginRuntimeWorkspace } from "./run/prepared-runtime-context.js";
 import type { EmbeddedAgentCompactResult, EmbeddedAgentMeta } from "./types.js";
@@ -507,7 +509,11 @@ export async function compactEmbeddedAgentSessionDirect(
         const fallbacks =
           fallbacksOverride ??
           resolveAgentModelFallbackValues(params.config?.agents?.defaults?.model);
+        const primaryFailure = accountingRecorder?.primaryFailure;
         if (fallbacks.length === 0) {
+          if (primaryFailure) {
+            throw primaryFailure;
+          }
           return await compactEmbeddedAgentSessionDirectOnce(params);
         }
         const resolvedCompactionTarget = resolveEmbeddedCompactionTarget({
@@ -555,6 +561,24 @@ export async function compactEmbeddedAgentSessionDirect(
             !configuredFallbackProfileId &&
             resolvedPrimaryCandidate !== undefined &&
             sameRoute({ provider, model }, resolvedPrimaryCandidate);
+          if (isPrimaryCandidate && primaryFailure) {
+            throw primaryFailure;
+          }
+          const cliFallback =
+            !isPrimaryCandidate &&
+            resolveRunEntryCandidateRoute({
+              config: params.config ?? {},
+              provider,
+              model,
+              agentId: fallbackAgentId,
+              authProfileId: configuredFallbackProfileId,
+              sessionRuntimeOverride: resolveSessionRuntimeOverrideForProvider({
+                provider,
+                entry: params.sessionEntry,
+                cfg: params.config,
+              }),
+              pinnedHarnessId: resolveSessionPinnedHarnessId(params.sessionEntry),
+            }).kind === "cli";
           const preservesPrimaryAuth =
             (!configuredFallbackProfileId || params.authProfileIdSource === "user") &&
             (isPrimaryCandidate || primaryAuthProviders.has(resolveAuthProvider(provider)));
@@ -566,6 +590,7 @@ export async function compactEmbeddedAgentSessionDirect(
             provider,
             model,
             agentHarnessId: isPrimaryCandidate ? params.agentHarnessId : undefined,
+            cliFallback,
             requestedRouteResolution: isPrimaryCandidate ? undefined : "resolved",
             authProfileId,
             authProfileIdSource: preservesPrimaryAuth
@@ -581,6 +606,7 @@ export async function compactEmbeddedAgentSessionDirect(
           params.sandboxSessionKey ?? params.sessionKey ?? params.sessionId;
         const fallbackResult = await runWithModelFallback<EmbeddedAgentCompactResult>({
           ...fallbackContext,
+          operatorAuthority: params.pluginExecutionAuthority,
           runId: params.runId ?? params.sessionId,
           agentDir: params.agentDir,
           sessionId: params.sessionId,
