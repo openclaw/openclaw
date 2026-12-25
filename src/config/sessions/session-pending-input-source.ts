@@ -181,11 +181,11 @@ function readQueuedRunInput(scope: PendingInputScope, runId: string) {
 
 export async function readUnreadSubagentTask(scope: PendingInputScope, taskRunId: string) {
   const row = await readQueuedRunInput(scope, taskRunId);
-  if (!row || row.origin_source_json !== null) {
+  if (!row) {
     return undefined;
   }
   const { content, provenance } = parseSessionPendingInputMessage(row.message_json);
-  if (provenance && provenance.sourceTool !== "sessions_spawn") {
+  if (provenance ? provenance.sourceTool !== "sessions_spawn" : row.origin_source_json !== null) {
     return undefined;
   }
   const text = extractTextFromChatContent(content, {

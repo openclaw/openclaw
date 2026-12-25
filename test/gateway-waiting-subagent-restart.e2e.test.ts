@@ -3,14 +3,13 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
-import type { GatewayClient } from "../src/gateway/client.js";
 import { findSubagentSpawnReceipt } from "../src/gateway/server.subagent-stop-settlement.product.test-support.js";
 import { buildMockOpenAiResponsesProvider } from "../src/gateway/test-openai-responses-model.js";
 import { openNodeSqliteDatabase } from "../src/infra/node-sqlite.js";
 import { reserveTestPortListener } from "../src/test-utils/port-claims.js";
 import { restartResumeConfig } from "./gateway-restart-resume.test-support.js";
 import {
-  connectRestartClient,
+  connectProxiedRestartOperator,
   restartEnv,
   restartProviderServer,
   restartToolNames,
@@ -22,10 +21,16 @@ import { createOpenClawTestInstance } from "./helpers/openclaw-test-instance.js"
 import { createDeferred } from "./helpers/promise.js";
 import { runQaGatewayFixture } from "./helpers/qa-gateway-cleanup.js";
 
-const TASKS = ["TASK_RUNNING", "TASK_WAITING", "TASK_STOPPED"];
+const TASKS = [
+  "HIDDEN_RUNNING",
+  "HIDDEN_WAITING",
+  "HIDDEN_STOPPED",
+  "VISIBLE_RUNNING",
+  "VISIBLE_WAITING",
+];
 
 it.skipIf(process.platform === "win32")(
-  "gives a waiting subagent its task after a restart and keeps a stopped one stopped",
+  "gives waiting subagents their task after a restart and keeps a stopped one stopped",
   { timeout: 180_000 },
   async ({ signal, onTestFailed }) => {
     const rootKey = "agent:main:dashboard:waiting-helpers";
@@ -79,7 +84,12 @@ it.skipIf(process.platform === "win32")(
                 return receipt ? [receipt.childSessionKey] : [];
               });
               if (children.length < TASKS.length) {
-                call("sessions_spawn", { task: TASKS[children.length], context: "isolated" });
+                const task = TASKS[children.length];
+                call("sessions_spawn", {
+                  task,
+                  context: "isolated",
+                  ...(task?.startsWith("VISIBLE") ? { visible: true } : {}),
+                });
               } else if (restarted) {
                 reply("PARENT_DONE");
               } else {
@@ -99,15 +109,35 @@ it.skipIf(process.platform === "win32")(
     const base = restartResumeConfig(
       buildMockOpenAiResponsesProvider(`http://127.0.0.1:${reservation.claim.port}/v1`),
     );
+    const origin = "https://control.restart.example.test";
+    const user = "person@restart.example.test";
+    const scopes = ["operator.admin", "operator.read", "operator.write"] as const;
     const instance = await createOpenClawTestInstance({
       name: "waiting-helpers",
       signal,
       config: {
         ...base,
+        gateway: {
+          ...base.gateway,
+          trustedProxies: ["127.0.0.1", "::1"],
+          auth: {
+            mode: "trusted-proxy",
+            token: undefined,
+            trustedProxy: {
+              userHeader: "x-forwarded-user",
+              requiredHeaders: ["x-forwarded-proto"],
+              allowLoopback: true,
+              deviceAutoApprove: { enabled: true, scopes: [...scopes] },
+            },
+            identityScopes: { [user]: [...scopes] },
+          },
+          controlUi: { enabled: false, allowedOrigins: [origin] },
+        },
         agents: {
           ...base.agents,
           defaults: {
             ...base.agents?.defaults,
+            maxConcurrent: 1,
             subagents: { maxConcurrent: 1 },
           },
         },
@@ -130,16 +160,18 @@ it.skipIf(process.platform === "win32")(
         db.close();
       }
     };
-    let client: GatewayClient | undefined;
+    const connect = () =>
+      connectProxiedRestartOperator(instance, { user, origin, scopes: [...scopes], signal });
+    let client: Awaited<ReturnType<typeof connect>> | undefined;
     onTestFailed(() => {
       process.stderr.write(instance.logs());
     });
     await runQaGatewayFixture(
       async () => {
         await instance.startGateway();
-        client = await connectRestartClient(instance, {}, signal);
-        await client.request("sessions.create", { key: rootKey, agentId: "main" });
-        await client.request("chat.send", {
+        client = await connect();
+        await client.call("sessions.create", { key: rootKey, agentId: "main" });
+        await client.call("chat.send", {
           sessionKey: rootKey,
           message: "WAITING_PARENT_TASK",
           idempotencyKey: randomUUID(),
@@ -148,39 +180,43 @@ it.skipIf(process.platform === "win32")(
         await vi.waitFor(
           () => {
             expect(children).toHaveLength(TASKS.length);
-            expect(requests).toEqual([{ restarted: false, task: "TASK_RUNNING" }]);
-            expect(queuedTasks()).toEqual(children.slice(1));
+            expect(new Set(requests.map((request) => request.task))).toEqual(
+              new Set(["HIDDEN_RUNNING", "VISIBLE_RUNNING"]),
+            );
+            expect(queuedTasks()).toEqual([children[1], children[2], children[4]]);
           },
           { timeout: 30_000 },
         );
         const stopped = children[2];
         assert(stopped);
-        await client.request("sessions.abort", { key: stopped });
-        await vi.waitFor(() => expect(queuedTasks()).toEqual([children[1]]), { timeout: 10_000 });
+        await client.call("sessions.abort", { key: stopped });
+        await vi.waitFor(() => expect(queuedTasks()).toEqual([children[1], children[4]]), {
+          timeout: 10_000,
+        });
+        const survivors = TASKS.filter((task) => task !== "HIDDEN_STOPPED");
         await instance.stopGateway();
-        await client.stopAndWait();
+        await client.close();
         client = undefined;
-        expect(queuedTasks()).toEqual([children[1]]);
+        expect(queuedTasks()).toEqual([children[1], children[4]]);
         restarted = true;
         await instance.startGateway();
-        client = await connectRestartClient(instance, {}, signal);
+        client = await connect();
         await vi.waitFor(
           async () => {
             await Promise.race([failed.promise, Promise.resolve()]);
-            expect(parentInput).toContain("RESULT_FOR_TASK_RUNNING");
-            expect(parentInput).toContain("RESULT_FOR_TASK_WAITING");
+            for (const task of survivors) {
+              expect(parentInput).toContain(`RESULT_FOR_${task}`);
+            }
           },
           { timeout: 30_000 },
         );
         const resumed = requests.filter((request) => request.restarted);
-        expect(resumed).toHaveLength(2);
-        expect(new Set(resumed.map((request) => request.task))).toEqual(
-          new Set(["TASK_RUNNING", "TASK_WAITING"]),
-        );
+        expect(resumed).toHaveLength(survivors.length);
+        expect(new Set(resumed.map((request) => request.task))).toEqual(new Set(survivors));
         expect(queuedTasks()).toEqual([]);
       },
       async () => {
-        await client?.stopAndWait();
+        await client?.close();
       },
       instance.cleanup,
       async () => reservation.listener.closeAllConnections(),
