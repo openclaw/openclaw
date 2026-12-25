@@ -193,7 +193,6 @@ type SessionsSendDeliveryParams = {
   prepareFallback?: (sessionKey: string) => Promise<{
     callGateway: AgentToolGatewayRequestCaller;
     assertCurrent: () => void;
-    close: () => void;
   }>;
   mode?: "steer" | "followup";
   /** Mode of a restricted sender whose request the target must run within. */
@@ -583,8 +582,6 @@ export async function startSessionsSendAgentRun(
   } catch (err) {
     const failure = deliveryFailure(params, err);
     return fallbackSessionKey ? { ok: false, result: failure.result } : failure;
-  } finally {
-    fallback?.close();
   }
 }
 

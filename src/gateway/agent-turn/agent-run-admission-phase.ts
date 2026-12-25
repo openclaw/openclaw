@@ -335,8 +335,9 @@ export async function prepareAgentRunDispatch(
         replyOwnedByPeerSession &&
         controlUiVisible &&
         !params.delivery.deliver &&
-        !childMayReportBackLater &&
-        delivery.mayReadTarget;
+        !childMayReportBackLater
+          ? delivery.mayReadTarget
+          : undefined;
       if (replyOwnedByPeerSession) {
         const { agentId, sessionKey } = delivery.source;
         activeRunAbort.entry.adapter.questionRequester = { agentId, sessionKey };

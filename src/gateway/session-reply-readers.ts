@@ -17,10 +17,10 @@ export function sourceReadersMayReadTarget(params: {
     Object.values(config.gateway?.roles?.definitions ?? {}).every(
       ({ sessions }) => sessions.others !== "none" && sessions.others !== "invited",
     );
-  const sourceRun = sourceRunId === undefined ? undefined : getAgentRunContext(sourceRunId);
   const sourceAnswersAnotherChat =
     source?.completionOwnerSessionKey !== undefined ||
-    (sourceRun?.replyOwnedByPeerSession === true && !sourceRun.webChatMayJoinPeerRun);
+    (sourceRunId !== undefined &&
+      getAgentRunContext(sourceRunId)?.replyOwnedByPeerSession === true);
   const onlyOperatorsReadSource =
     source !== undefined &&
     isInternalMessageChannel(sourceChannel) &&

@@ -193,7 +193,7 @@ it.each([
       const { operation, fingerprint } = await prepareOperation(run);
       registerAgentRunContext(runId, {
         replyOwnedByPeerSession: true,
-        webChatMayJoinPeerRun: true,
+        webChatMayJoinPeerRun: () => true,
       });
       const delivered: string[] = [];
       attachSteerBackend(operation, fingerprint, {

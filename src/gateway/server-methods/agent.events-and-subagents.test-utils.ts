@@ -156,7 +156,6 @@ describe("gateway agent handler", () => {
       isControlUiVisible: false,
       lifecycleGeneration: "test-generation",
       replyOwnedByPeerSession: false,
-      webChatMayJoinPeerRun: false,
     });
   });
 
@@ -191,7 +190,7 @@ describe("gateway agent handler", () => {
             sessionId: "existing-session-id",
           },
           sandboxed: false,
-          mayReadTarget,
+          mayReadTarget: () => mayReadTarget,
           message: "peer task",
         },
       },
@@ -206,10 +205,8 @@ describe("gateway agent handler", () => {
     );
     await waitForAgentCommandCall();
     const recorded = mocks.registerAgentRunContext.mock.calls.find(([id]) => id === runId)?.[1];
-    expect(recorded).toMatchObject({
-      replyOwnedByPeerSession: owned,
-      webChatMayJoinPeerRun: joins === true,
-    });
+    expect(recorded).toMatchObject({ replyOwnedByPeerSession: owned });
+    expect(recorded?.webChatMayJoinPeerRun?.() ?? false).toBe(joins === true);
   });
 
   it("allows backend internal runs without a persisted session row", async () => {

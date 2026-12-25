@@ -578,6 +578,7 @@ export async function prepareSessionsSendCommunication(params: {
           ...entry,
           sessionId: expected.sessionId,
           previousSessionId: expected.previousSessionId,
+          publicShare: expected.publicShare,
         }) !== communicationEntryBinding(expected) ||
         (expected.sessionId !== entry.sessionId &&
           (transition.previous?.sessionId !== expected.sessionId ||
@@ -724,7 +725,7 @@ export async function prepareSessionsSendCommunication(params: {
                   : { lifecycleRevision: endpoint.entry.lifecycleRevision }),
               },
               sandboxed,
-              mayReadTarget,
+              mayReadTarget: () => mayReadTarget && !dirty && changedBindings.size === 0,
               message: dispatchMessage,
             },
           },

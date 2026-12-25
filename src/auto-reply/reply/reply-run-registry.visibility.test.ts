@@ -195,10 +195,12 @@ it.each([
       undefined,
       false,
     );
-    registerAgentRunContext(hiddenRunId, {
-      replyOwnedByPeerSession: true,
-      ...(open ? { webChatMayJoinPeerRun: true } : {}),
-    });
+    for (const mayJoin of [true, open]) {
+      registerAgentRunContext(hiddenRunId, {
+        replyOwnedByPeerSession: true,
+        webChatMayJoinPeerRun: mayJoin ? () => true : undefined,
+      });
+    }
     const outcome = await inboundOutcome(operation, {
       readsRunInWebChat: true,
       currentInboundContext: {

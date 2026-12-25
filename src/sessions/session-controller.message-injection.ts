@@ -661,7 +661,7 @@ async function beginPreparedReplyMessageInjectionTarget(
     ...queueOptions,
     ...(options?.readsRunInWebChat &&
     targetRunId &&
-    getAgentRunContext(targetRunId)?.webChatMayJoinPeerRun
+    getAgentRunContext(targetRunId)?.webChatMayJoinPeerRun?.()
       ? { currentInboundContext: addPeerRunJoinedNote(options.currentInboundContext) }
       : {}),
     isInboundUserReply: queueOptions?.isInboundUserMessage === true,

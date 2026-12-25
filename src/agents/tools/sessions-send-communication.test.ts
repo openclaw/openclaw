@@ -482,7 +482,7 @@ describe("sessions_send communication boundary", () => {
     policy?: Parameters<typeof wrapToolWithSessionReadInvocationPolicy>[1];
     others?: "none" | "invited" | "view";
     channel?: string;
-    answersFor?: "channel" | "web chat";
+    startedBySession?: boolean;
     source?: Partial<SessionEntry>;
     target?: Partial<SessionEntry>;
   }>([
@@ -504,8 +504,7 @@ describe("sessions_send communication boundary", () => {
     { sender: "a turn or job that answers in Telegram", channel: "telegram", mayRead: false },
     { sender: "a job without a channel", channel: undefined, mayRead: false },
     { sender: "a visible child", source: { completionOwnerSessionKey }, mayRead: false },
-    { sender: "a run that answers a channel's agent", answersFor: "channel", mayRead: false },
-    { sender: "a run that answers a web chat", answersFor: "web chat", mayRead: true },
+    { sender: "a run another session started", startedBySession: true, mayRead: false },
   ])("records whether $sender may read the target", async (row) => {
     const { agentId = "main", sendOnly, child, policy = {}, mayRead } = row;
     const agentToAgent = sendOnly ? { send: ["main"] } : undefined;
@@ -531,10 +530,11 @@ describe("sessions_send communication boundary", () => {
     const source = endpoint("source", row.source, agentId);
     const input = operation(source, child ? childOf(source) : endpoint("target", row.target));
     const { runId } = state.caller.operationalRunInstance;
-    const claim = claimAgentRunContext(runId, {
-      replyOwnedByPeerSession: row.answersFor !== undefined,
-      webChatMayJoinPeerRun: row.answersFor === "web chat",
-    });
+    const claim = claimAgentRunContext(
+      runId,
+      { replyOwnedByPeerSession: row.startedBySession === true },
+      { trackOwner: true },
+    );
     const inputProvenance = {
       kind: "inter_session" as const,
       sourceChannel: "channel" in row ? row.channel : "webchat",
@@ -549,8 +549,10 @@ describe("sessions_send communication boundary", () => {
         const lineage = { parentSessionKey: owner, childOwnerSessionKeys: [owner] };
         return { session: { ...target, key: target.sessionKey, ...lineage } };
       }
-      recorded = readSessionSendDeliveryAdmission({ ...target, runId: "peer" })?.delivery
-        .mayReadTarget;
+      recorded = readSessionSendDeliveryAdmission({
+        ...target,
+        runId: "peer",
+      })?.delivery.mayReadTarget();
       return undefined;
     });
     const send = wrapToolWithSessionReadInvocationPolicy(
@@ -570,6 +572,59 @@ describe("sessions_send communication boundary", () => {
     await send.execute("send", {});
     releaseAgentRunContext(runId, claim);
     expect(recorded).toBe(mayRead);
+  });
+
+  it.each<{
+    change: string;
+    side: "source" | "target";
+    entry: Partial<SessionEntry>;
+    mayRead: boolean;
+  }>([
+    {
+      change: "it becomes a Draft",
+      side: "target",
+      entry: { visibility: "draft" },
+      mayRead: false,
+    },
+    {
+      change: "the sender's chat gets a public link",
+      side: "source",
+      entry: { publicShare },
+      mayRead: false,
+    },
+    { change: "only its activity changes", side: "target", entry: { updatedAt: 9 }, mayRead: true },
+  ])("updates who may read a target after the send when $change", async (row) => {
+    const input = operation();
+    const inputProvenance = {
+      kind: "inter_session" as const,
+      sourceChannel: "webchat",
+      sourceTool: "sessions_send",
+      sourceSessionKey: input.source.sessionKey,
+    };
+    let mayReadTarget: (() => boolean) | undefined;
+    input.callGateway.mockImplementation(async () => {
+      const target = { agentId: "main", sessionKey: input.target.sessionKey, sessionId: "target" };
+      mayReadTarget = readSessionSendDeliveryAdmission({ ...target, runId: "peer" })?.delivery
+        .mayReadTarget;
+    });
+    using gate = await openGate({ ...input, inputProvenance });
+    await gate.callGateway(agentRequest(input, { idempotencyKey: "peer", inputProvenance }));
+    expect(mayReadTarget?.()).toBe(true);
+    const { sessionKey, entry } = input[row.side];
+    const changedEntry = { ...entry!, ...row.entry };
+    sessionChanges.emit({
+      agentId: "main",
+      sessionKey,
+      facts: {
+        kind: "entry",
+        sessionId: changedEntry.sessionId,
+        previousSessionId: changedEntry.sessionId,
+        category: null,
+        clearMembers: false,
+        communicationBinding: communicationEntryBinding(changedEntry),
+      },
+    });
+    expect(mayReadTarget?.()).toBe(row.mayRead);
   });
 
   it.each([
@@ -725,7 +780,8 @@ describe("sessions_send communication boundary", () => {
     await denied(input, "changed before delivery");
   });
   it("keeps owner-committed compaction lineage changes admissible", async () => {
-    const input = operation();
+    const shared = { publicShare: { ...publicShare, sessionId: "target" } };
+    const input = operation(undefined, endpoint("target", shared));
     input.target.storePath = path.join(tempDirs.make(), "sessions.sqlite");
     await upsertSessionEntryCore(input.target, input.target.entry!);
     using gate = await openGate(input);
