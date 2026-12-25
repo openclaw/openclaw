@@ -731,3 +731,125 @@ describe.each([false, true])("earlier block send outcome (routed: %s)", (routed)
     },
   );
 });
+
+describe.each([false, true])("voice and text in one message (routed: %s)", (routed) => {
+  const tts: { tagged: true; text: string; visibleText?: string } = { tagged: true, text: speech };
+  const answer = (index: number, text: string | undefined, facts?: typeof tts) =>
+    setReplyPayloadMetadata(
+      { text, replyToId: String(40 + index), replyToCurrent: true },
+      {
+        assistantMessageIndex: index,
+        ...(index < 2 ? { precedingInputAnswer: true } : {}),
+        replyToIdExplicit: true,
+        replyDelivery: { replyToMode: "first" },
+        ...(facts ? { tts: facts } : {}),
+      },
+    );
+  const run = async (
+    failure: (payload: ReplyPayload) => Error | undefined,
+    replyResolver: (
+      ctx: unknown,
+      opts?: { onBlockReply?: (payload: ReplyPayload) => unknown },
+    ) => Promise<ReplyPayload[]>,
+  ) => {
+    installCaptionedVoiceTestPlugin("telegram");
+    const sent: ReplyPayload[] = [];
+    const send = (payload: ReplyPayload) => {
+      sent.push(payload);
+      return failure(payload);
+    };
+    dispatcher = createReplyDispatcher({
+      deliver: async (payload) => {
+        const cause = send(payload);
+        if (cause) {
+          throw cause;
+        }
+      },
+    });
+    mocks.routeReply.mockImplementation(async ({ payload }) => {
+      const cause = send(payload);
+      return cause
+        ? { ok: false, delivered: false, error: cause.message, cause }
+        : { ok: true, delivered: true, messageId: "mock" };
+    });
+    await dispatchReplyFromConfig({
+      ctx: buildTestCtx({
+        Provider: routed ? "slack" : "telegram",
+        Surface: routed ? "slack" : "telegram",
+        ...(routed ? { OriginatingChannel: "telegram", OriginatingTo: "telegram:999" } : {}),
+      }),
+      cfg: { tts: { auto: "always", mode: "final", provider: "openai" } },
+      dispatcher,
+      replyResolver,
+    });
+    dispatcher.markComplete();
+    await dispatcher.waitForIdle();
+    return sent;
+  };
+
+  it.each([0, 1])("keeps input order when only answer %s is deferred speech", async (deferred) => {
+    const sent = await run(
+      () => undefined,
+      async (_ctx, opts) => {
+        await opts?.onBlockReply?.(answer(deferred, undefined, tts));
+        return [answer(1 - deferred, "The first report."), answer(2, "See you tomorrow.")];
+      },
+    );
+    const spoken: [string | undefined, string | undefined] = [undefined, audioPath];
+    const shown: [string | undefined, string | undefined] = ["The first report.", audioPath];
+    expect(sent.map((payload) => [payload.text, payload.mediaUrl])).toEqual([
+      ...(deferred === 0 ? [spoken, shown] : [shown, spoken]),
+      ["See you tomorrow.", audioPath],
+    ]);
+  });
+
+  it.each([
+    { name: "leaves the streamed note out of an", reply: { text: "Done." }, caption: "Done." },
+    {
+      name: "keeps the streamed text of a file-only",
+      reply: { text: undefined, mediaUrl: "https://example.com/report.pdf" },
+      caption: "Checking. Done.",
+    },
+  ])("$name earlier answer", async ({ reply, caption }) => {
+    const sent = await run(
+      () => undefined,
+      async (_ctx, opts) => {
+        await opts?.onBlockReply?.(
+          setReplyPayloadMetadata({ text: "Checking. Done." }, { assistantMessageIndex: 0 }),
+        );
+        return [Object.assign(answer(0, undefined), reply), answer(2, "See you tomorrow.")];
+      },
+    );
+    expect(sent.map((payload) => payload.text)).toEqual([caption, "See you tomorrow."]);
+  });
+
+  it.each([
+    { name: "never sent", block: true, error: notSent, retried: true },
+    { name: "never sent without a block", block: false, error: notSent, retried: true },
+    { name: "never sent with its caption", block: true, error: notSent, all: true, retried: true },
+    { name: "possibly sent", block: true, error: new Error("?"), retried: false },
+  ])("retries only the audio that was $name", async ({ block, error, all, retried }) => {
+    let failures = all ? 2 : 1;
+    const sent = await run(
+      () => (failures-- > 0 ? error : undefined),
+      async (_ctx, opts) => {
+        const shown = { ...tts, visibleText: "Done." };
+        if (block) {
+          await opts?.onBlockReply?.(answer(0, "Done.", shown));
+        }
+        return [answer(0, "Done.", shown), answer(2, "See you tomorrow.")];
+      },
+    );
+    expect(sent.map((payload) => [payload.text, payload.mediaUrl])).toEqual([
+      ["Done.", audioPath],
+      ...(retried ? [["Done.", undefined]] : []),
+      ["See you tomorrow.", audioPath],
+      ...(retried ? [[all ? "Done." : undefined, audioPath]] : []),
+    ]);
+    if (retried) {
+      const recovered = sent.at(-1);
+      expect(recovered?.replyToId).toBe(all ? "40" : undefined);
+      expect(recovered?.ttsSupplement?.visibleTextAlreadyDelivered === true).toBe(!all);
+    }
+  });
+});

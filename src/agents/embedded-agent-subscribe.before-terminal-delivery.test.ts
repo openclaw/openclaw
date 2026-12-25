@@ -389,6 +389,27 @@ it.each([
   expect(h.replies().map((payload) => payload.text)).toEqual(expected);
 });
 
+it("keeps a steered pre-tool answer in a final envelope", async () => {
+  const h = setup({ deferred: true });
+  const envelope = assistantMessage(
+    [{ type: "text", text: "<final>Your report is ready.</final>" }, readCall()],
+    "toolUse",
+  );
+  const final = answer("A3");
+  const result = readResult("Read complete.");
+  h.message(envelope);
+  h.tool("read", result);
+  h.rawMessage(result);
+  h.turn(envelope, [result]);
+  h.rawMessage(user("Next question"));
+  h.message(final);
+  h.turn(final);
+  await h.finish([envelope, final]);
+  const expected = ["Your report is ready.", "A3"];
+  expect(payloads(h.subscription).map((payload) => payload.text)).toEqual(expected);
+  expect(h.replies().map((payload) => payload.text)).toEqual(expected);
+});
+
 it.each([
   { name: "speech only", text: "[[tts:text]]Spoken A1[[/tts:text]]" },
   { name: "speech beside a caption", text: "A1 [[tts:text]]Spoken A1[[/tts:text]]" },

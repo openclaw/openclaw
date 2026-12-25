@@ -220,6 +220,18 @@ describe("buildEmbeddedRunPayloads tool-error warnings", () => {
       toolMetas: [ran],
       earlier: [{ text: note }],
     },
+    {
+      name: "text in a final envelope",
+      text: `<think>Decide.</think><final>${note}</final>`,
+      toolMetas: [ran],
+      earlier: [{ text: note }],
+    },
+    {
+      name: "a quoted final tag",
+      text: `${note} \`<final>x</final>\``,
+      toolMetas: [ran],
+      earlier: [],
+    },
   ])(
     "keeps only answers and media from a steered tool call ($name)",
     ({ text = note, textSignature, toolMetas, earlier }) => {

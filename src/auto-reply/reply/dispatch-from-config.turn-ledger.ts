@@ -39,6 +39,7 @@ export type LedgerQueuedSend = {
   queued: boolean;
   outcome?: Promise<ReplyDispatchDeliveryOutcome>;
   hasPendingDelivery?: () => boolean;
+  getAttemptedPayload?: () => ReplyPayload | undefined;
 };
 
 type LedgerSettleResult = "settled" | "aborted" | "timed-out";
@@ -154,7 +155,12 @@ export function createReplyTurnLedger(
       );
       return settled;
     });
-    return { queued: true, outcome, hasPendingDelivery: capture.hasPendingDelivery };
+    return {
+      queued: true,
+      outcome,
+      hasPendingDelivery: capture.hasPendingDelivery,
+      getAttemptedPayload: capture.getAttemptedPayload,
+    };
   };
   return {
     sendQueued: (kind: ReplyDispatchKind, payload: ReplyPayload) =>
