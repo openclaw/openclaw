@@ -42,6 +42,21 @@ describe("PostgreSQL SQL boundary", () => {
     expect(preparePostgresQuery(input).mutation).toBe(expected);
   });
 
+  it.each([
+    ["SET LOCAL statement_timeout = '3s'; SELECT 1", false],
+    ["SET TRANSACTION SNAPSHOT '0001-0002-1'", false],
+    ["SELECT 'pg_notify', $$SET x = 1$$ /* NOTIFY test */", false],
+    ["SET LOCAL statement_timeout = '3s'; SET statement_timeout = '11s'; SELECT 1", true],
+    ["SET TRANSACTION READ WRITE", true],
+    ["SET LOCAL transaction_read_only = off", true],
+    ["LISTEN snapshot_event", true],
+    ["NOTIFY snapshot_event", true],
+    ["SELECT pg_catalog.pg_notify('snapshot_event', '')", true],
+    ['SELECT "set_config"(?, ?, false)', true],
+  ] as const)("classifies read rollback for %s", (input, rollback) => {
+    expect(preparePostgresQuery(input).requiresReadRollback).toBe(rollback);
+  });
+
   it("accepts SQLite scalar and binary bindings", () => {
     const views = [new Uint8Array([1, 2]), new DataView(new ArrayBuffer(2)), new Int32Array([7])];
     expect(() =>

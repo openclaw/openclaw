@@ -303,7 +303,11 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
   }
 
   private execute(
-    { sql, mutation: hintedMutation, changesSession }: ReturnType<typeof preparePostgresQuery>,
+    {
+      sql,
+      mutation: hintedMutation,
+      requiresReadRollback,
+    }: ReturnType<typeof preparePostgresQuery>,
     parameters: readonly SQLInputValue[],
     readBigInts: boolean,
   ) {
@@ -320,7 +324,7 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
     this.isTransaction = result.inTransaction;
     if (!this.isTransaction) {
       this.readOnlyTransaction = undefined;
-    } else if (wasReadOnlyTransaction && changesSession) {
+    } else if (wasReadOnlyTransaction && requiresReadRollback) {
       this.readOnlyTransaction = "rollback";
     } else if (/^\s*BEGIN\b[^;]*\bREAD\s+ONLY\b/i.test(sql)) {
       this.readOnlyTransaction = "active";
@@ -336,6 +340,9 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
     const mutated = mutation !== undefined;
     if (mutated) {
       if (wasReadOnlyTransaction || this.readOnlyTransaction) {
+        if (this.isTransaction) {
+          this.readOnlyTransaction = "rollback";
+        }
         throw new Error("PostgreSQL read snapshot cannot execute a mutation");
       }
       this.mutationRevision++;
