@@ -781,6 +781,7 @@ export function projectChatTranscript(
       : (contentRows.find((content) => content.key === row.key)?.content ?? row.content);
   return {
     isDirectThread,
+    spokenAnnouncement: realtimeConversation.spokenAnnouncement,
     pendingDeliveryKeys: unpersistedUsers.flatMap(({ message, key }) =>
       userMessageDelivery(message, pendingSteerForMessage, activeInputRunId).pendingDelivery
         ? [key]

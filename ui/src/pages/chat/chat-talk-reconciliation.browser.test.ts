@@ -299,6 +299,9 @@ it.each([320, 390, 1280])("keeps a spoken response stable at %i px", async (widt
   renderChatPropsInto(fixture, props);
   await expect.poll(() => fixture!.querySelectorAll(".chat-text a").length).toBe(2);
   expect(speech()).toHaveLength(0);
+  const announcement = fixture.querySelector(".chat-spoken-announcement");
+  expect(announcement?.getAttribute("aria-live")).toBe("polite");
+  expect(announcement?.textContent).toBe("");
   const delivery = {
     role: "assistant" as const,
     itemId: "readback",
@@ -312,6 +315,7 @@ it.each([320, 390, 1280])("keeps a spoken response stable at %i px", async (widt
   });
   setEntries(conversation.entries);
   await expect.poll(() => speech()[0]?.textContent).toContain("The trail opens");
+  expect(announcement?.textContent).toBe("The trail opens");
   const live = speech()[0]!;
   const initial = live.getBoundingClientRect();
   const dot = live.querySelector(".agent-chat__voice-turn-stream")!;
@@ -335,6 +339,7 @@ it.each([320, 390, 1280])("keeps a spoken response stable at %i px", async (widt
   setEntries(conversation.entries);
   await expect.poll(() => speech()[0]?.textContent).toContain("The trail opens again");
   expect(speech()[0]).toBe(live);
+  expect(announcement?.textContent).toBe("The trail opens again");
   expect(live.getBoundingClientRect().width).toBe(initial.width);
   expect(live.getBoundingClientRect().top).toBe(initial.top);
   props.messages = [
@@ -361,6 +366,7 @@ it.each([320, 390, 1280])("keeps a spoken response stable at %i px", async (widt
   renderChatPropsInto(fixture, props);
   await expect.poll(() => fixture!.querySelector(".agent-chat__voice-turn")).toBeNull();
   expect(speech()).toHaveLength(1);
+  await expect.poll(() => announcement?.textContent).toBe("");
   setEntries([]);
   props.realtimeTalkActive = false;
   renderChatPropsInto(fixture, props);
@@ -1150,7 +1156,7 @@ it.each(["stop", undefined])(
       fixture!.querySelectorAll<HTMLElement>('summary[aria-label="Progress"]');
     await expect.poll(() => summaries().length).toBe(1);
     expect(fixture.textContent).toContain("One confirmed event.");
-    expect(fixture.textContent).toContain("I’ll check your calendar.");
+    await expect.poll(() => fixture!.textContent).toContain("I’ll check your calendar.");
     expect(fixture.textContent).toContain("Checking a different calendar.");
     const summary = summaries()[0]!;
     const details = summary.closest("details");

@@ -233,6 +233,16 @@ export function projectRealtimeTalkConversation(
   return {
     hasEntries,
     liveSpeech,
+    // Only a linked readback leaves the standalone Talk log. Never replay saved
+    // speech when the written answer is refreshed or history is reopened.
+    spokenAnnouncement: () => {
+      const turn = captions().turns.at(-1);
+      if (!turn?.replacement || !turn.entry.findConsultReply) {
+        return "";
+      }
+      const live = liveSpeech(turn.replacement);
+      return live?.id === turn.entry.id ? live.text.trim() : "";
+    },
     presented,
     replacedCaptionIds: createMemo(() => captions().replaced, {
       equals: (left, right) => left.size === right.size && [...left].every((id) => right.has(id)),
