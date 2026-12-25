@@ -175,6 +175,10 @@ function resolveQueuePriority(priority: CommandQueueAdmissionOptions["priority"]
   }
 }
 
+function hasLaneCapacity(state: LaneState): boolean {
+  return state.activeTasks.size < state.maxConcurrent && canAdmitInGroup(state.lane);
+}
+
 function drainLane(
   lane: string,
   maxStarts = Number.POSITIVE_INFINITY,
@@ -191,12 +195,7 @@ function drainLane(
   state.draining = true;
   let started = 0;
   try {
-    while (
-      started < maxStarts &&
-      state.activeTasks.size < state.maxConcurrent &&
-      state.queue.length > 0 &&
-      canAdmitInGroup(lane)
-    ) {
+    while (started < maxStarts && state.queue.length > 0 && hasLaneCapacity(state)) {
       const entry = dequeueLaneQueue(state.queue) as QueueEntry;
       const waitedMs = Math.floor(performance.now()) - entry.enqueuedAt;
       const activeBeforeStart = state.activeTasks.size;
@@ -314,6 +313,9 @@ export function captureMainLaneTransfer() {
         return false;
       }
       const target = getLaneState(lane);
+      if (target.queue.length || !hasLaneCapacity(target)) {
+        return true;
+      }
       source.activeTasks.delete(id);
       entry.lane = lane;
       target.activeTasks.set(id, entry);
