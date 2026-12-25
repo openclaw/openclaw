@@ -24,6 +24,7 @@ import {
 import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
 import { findForgottenMemorySessionIds } from "../memory-entry-origins.js";
 import { readMemoryTranscriptStatsInWorker } from "./manager-cpu-worker-runtime.js";
+import { waitForMemoryReindexLock, type MemoryReindexLockHandle } from "./manager-reindex-lock.js";
 import {
   isMemorySessionIndexable,
   resolveMemorySessionStartupState,
@@ -221,14 +222,31 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
     await this.withManagerOperation(() => this.runSessionStartupCatchup());
   }
 
-  private async removeUnretainedSessionRows(): Promise<void> {
-    const rows = await this.database.readSourceState({ source: "sessions" });
-    if (rows.length === 0) {
+  protected async removeUnretainedSessionRows(lockHeld = false): Promise<void> {
+    if (this.sources.has("sessions")) {
       return;
     }
-    const entries = await this.listSessionCorpusEntries();
-    const retainedPaths = new Set(entries.map((entry) => this.sessionPathForCorpusEntry(entry)));
-    await this.deleteStaleSourceFiles("sessions", rows, retainedPaths);
+    let lock: MemoryReindexLockHandle | undefined;
+    try {
+      const rows = await this.database.readSourceState({ source: "sessions" });
+      if (rows.length === 0) {
+        return;
+      }
+      if (!lockHeld) {
+        lock = await waitForMemoryReindexLock(this.settings.store.databasePath);
+      }
+      if (this.reindexProgress || this.closing || this.closed) {
+        return;
+      }
+      const entries = await this.listSessionCorpusEntries();
+      const retainedPaths = new Set(entries.map((entry) => this.sessionPathForCorpusEntry(entry)));
+      await this.deleteStaleSourceFiles("sessions", rows, retainedPaths);
+    } catch (error) {
+      this.cliSignal?.throwIfAborted();
+      log.warn(`memory cleanup of deleted chats skipped: ${formatErrorMessage(error)}`);
+    } finally {
+      await lock?.release();
+    }
   }
 
   protected async markSessionStartupCatchupDirtyFiles(
@@ -238,11 +256,7 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
       return this.closed;
     },
   ): Promise<string[]> {
-    if (stopped()) {
-      return [];
-    }
-    if (!this.sources.has("sessions")) {
-      await this.removeUnretainedSessionRows();
+    if (!this.sources.has("sessions") || stopped()) {
       return [];
     }
     const corpusEntries = await this.listSessionCorpusEntries();
@@ -376,6 +390,7 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
   }
 
   protected async runSessionStartupCatchup(): Promise<string[]> {
+    await this.removeUnretainedSessionRows();
     const dirtyFiles = await this.markSessionStartupCatchupDirtyFiles(false, () => this.closing);
     if (!this.sessionsDirty || this.closing || this.closed) {
       return dirtyFiles;
@@ -530,6 +545,7 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
       try {
         if (recovery) {
           this.dirty ||= this.sources.has("memory");
+          await this.removeUnretainedSessionRows();
           await this.markSessionStartupCatchupDirtyFiles(false, () => this.closing);
           if (this.dirty || this.sessionsDirty) {
             await this.syncPublishedIndexInBackground({ reason: "reconcile" });

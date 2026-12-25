@@ -187,6 +187,21 @@ describe("memory search config", () => {
       true,
     ],
     [
+      "Voice Call paused in its own settings",
+      {
+        entries: {
+          "voice-call": {
+            enabled: true,
+            config: {
+              enabled: false,
+              realtime: { enabled: true, fastContext: { enabled: true } },
+            },
+          },
+        },
+      },
+      false,
+    ],
+    [
       "Voice Call fast context limited to notes",
       {
         entries: {

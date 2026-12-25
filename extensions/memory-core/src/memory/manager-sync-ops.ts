@@ -228,6 +228,7 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
         !params.force &&
         !hasTargetArchiveFiles
       ) {
+        await this.removeUnretainedSessionRows(true);
         await this.markSessionStartupCatchupDirtyFiles();
       }
       const syncProviderKey = this.syncProviderGeneration

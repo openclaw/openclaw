@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
 import { resolveSessionTranscriptsDirForAgent } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
@@ -108,4 +109,27 @@ it("removes deleted chats from an index nothing reads", async () => {
   optedOut.memory!.search!.rememberAcrossConversations = false;
   await fixture.getFreshManager(optedOut);
   await vi.waitFor(() => expect(indexed()).toEqual([]));
+});
+
+it("keeps indexing notes when the chats to clean up cannot be listed", async () => {
+  await seedChat("old-chat", "The recall canary is NEBULA-47.");
+  const reading = await fixture.getFreshManager(recallConfig(true));
+  await reading.sync({ reason: "test", force: true });
+  await reading.close();
+
+  const paused = await fixture.getFreshManager(recallConfig(false));
+  const listing = vi
+    .spyOn(
+      paused as unknown as { listSessionCorpusEntries: () => Promise<unknown[]> },
+      "listSessionCorpusEntries",
+    )
+    .mockRejectedValue(new Error("chat store unavailable"));
+  await fs.writeFile(path.join(fixture.paths.memory, "later.md"), "The later note says COMET-74.");
+  await paused.sync({ reason: "cli" });
+
+  expect(listing).toHaveBeenCalled();
+  await expect(paused.search("COMET-74", { minScore: 0 })).resolves.toMatchObject([
+    { source: "memory" },
+  ]);
+  expect(countMemoryIndexFtsMatches(paused.status().dbPath!, "NEBULA-47")).toBeGreaterThan(0);
 });

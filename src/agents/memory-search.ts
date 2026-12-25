@@ -49,9 +49,11 @@ function hasCrossConversationReader(cfg: OpenClawConfig): boolean {
   if (activeMemory && activeMemory.enabled !== false && activeMemory.mode !== "off") {
     return true;
   }
-  const realtime = asOptionalRecord(readEnabledConfig("voice-call", "global")?.realtime);
+  const voiceCall = readEnabledConfig("voice-call", "global");
+  const realtime = asOptionalRecord(voiceCall?.realtime);
   const fastContext = asOptionalRecord(realtime?.fastContext);
   return (
+    voiceCall?.enabled !== false &&
     realtime?.enabled === true &&
     fastContext?.enabled === true &&
     (!Array.isArray(fastContext.sources) || fastContext.sources.includes("sessions"))

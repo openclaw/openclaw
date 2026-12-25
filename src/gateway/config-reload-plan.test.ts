@@ -198,6 +198,17 @@ describe("Gateway core reload policy", () => {
         );
       }
       expect(buildGatewayReloadPlan(["models.mode"]).restartServices).toEqual(new Set());
+      for (const path of [
+        "plugins.enabled",
+        "plugins.allow",
+        "plugins.deny",
+        "plugins.entries.active-memory.enabled",
+        "plugins.entries.voice-call.config.realtime.enabled",
+      ]) {
+        expect(buildGatewayReloadPlan([path]).restartServices.has("memory-core-index"), path).toBe(
+          memorySlot === "memory-core",
+        );
+      }
     },
   );
 
