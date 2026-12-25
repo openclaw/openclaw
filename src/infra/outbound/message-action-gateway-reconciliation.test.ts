@@ -149,7 +149,6 @@ describe("runMessageAction plugin dispatch", () => {
         timeoutMs: null,
         signal: expect.any(AbortSignal),
       });
-      expect(secondCall.signal).toBeInstanceOf(AbortSignal);
       expect(secondCall.signal).not.toBe(firstCall.signal);
       const gatewayParams = readRecordField(firstCall, "params", "gateway call params");
       expectRecordFields(
