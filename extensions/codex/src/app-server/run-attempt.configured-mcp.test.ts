@@ -60,6 +60,79 @@ function expectMcpDisposed() {
 }
 
 describe("runCodexAppServerAttempt configured MCP ownership", () => {
+  async function startLargeCatalogAttempt() {
+    const params = createMcpParams(["fake__show", "session_status"]);
+    mcpMocks.staticToolDescription = "Warehouse record. ".repeat(500);
+    const attempt = await startMcpAttempt(params);
+    const dispatch = (callId: string, id: string) =>
+      attempt.harness.handleServerRequest({
+        id: `request-${callId}`,
+        method: "item/tool/call",
+        params: {
+          threadId: "thread-1",
+          turnId: "turn-1",
+          callId,
+          namespace: null,
+          tool: "dispatch_action",
+          arguments: { id, args: {} },
+        },
+      });
+    return { ...attempt, dispatch };
+  }
+
+  it("moves a large MCP catalog behind Tool Search in a restricted turn", async () => {
+    const { harness, finish, dispatch } = await startLargeCatalogAttempt();
+    try {
+      const start = harness.requests.find(({ method }) => method === "thread/start")?.params as {
+        dynamicTools?: CodexDynamicToolSpec[];
+      };
+      const tools = flattenCodexDynamicToolFunctions(start.dynamicTools ?? []);
+      const names = tools.map((tool) => tool.name);
+      expect(names).toEqual(
+        expect.arrayContaining([
+          "tool_search",
+          "tool_describe",
+          "dispatch_action",
+          "session_status",
+        ]),
+      );
+      expect(names).not.toContain("fake__show");
+      expect(tools.find((tool) => tool.name === "tool_search")?.description).toContain(
+        "fake__show",
+      );
+
+      const result = await dispatch("call-fake-show", "fake__show");
+      expect(result).toMatchObject({ success: true });
+      expect(JSON.stringify(result)).toContain("initial-result");
+      expect(mcpMocks.staticToolExecutes[0]).toHaveBeenCalledOnce();
+    } finally {
+      await finish();
+    }
+  });
+
+  it("refuses retried old MCP tool names without calling the server", async () => {
+    const { finish, dispatch } = await startLargeCatalogAttempt();
+    try {
+      for (const [callId, id] of [
+        ["call-old-1", "fake__show_legacy"],
+        ["call-old-2", "fake__show_legacy"],
+        ["call-old-3", "show"],
+      ]) {
+        const result = await dispatch(callId!, id!);
+        expect(result).toMatchObject({ success: false });
+        expect(JSON.stringify(result)).toContain("Unknown tool id");
+      }
+      expect(mcpMocks.staticToolExecutes[0]).not.toHaveBeenCalled();
+
+      await expect(dispatch("call-fake-show", "fake__show")).resolves.toMatchObject({
+        success: true,
+      });
+      expect(mcpMocks.staticToolExecutes[0]).toHaveBeenCalledOnce();
+    } finally {
+      await finish();
+    }
+  });
+
   it("uses scheduled MCP without interactive setup for an exact-only grant", async () => {
     const params = createMcpParams();
     params.trigger = "cron";

@@ -67,7 +67,8 @@ On Gateways with several users:
 
 <Note>
 Code Mode and Tool Search are experimental. Codex sessions use Codex's own versions instead of
-`tools.codeMode` and `tools.toolSearch`.
+`tools.codeMode` and `tools.toolSearch`, except that restricted Codex turns use Tool Search for large
+MCP catalogs.
 </Note>
 
 ## Plugin-provided tools

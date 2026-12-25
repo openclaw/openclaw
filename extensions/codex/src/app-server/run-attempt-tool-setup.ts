@@ -28,13 +28,17 @@ import {
   shouldWarnCodexDynamicToolBuildStageSummary,
 } from "./dynamic-tool-build.js";
 import { resolveGatewayOnlySkillDirs } from "./dynamic-tool-content.js";
-import { resolveCodexDynamicToolsLoadingForRuntime } from "./dynamic-tool-profile.js";
+import {
+  resolveCodexDynamicToolsLoading,
+  resolveCodexDynamicToolsLoadingForRuntime,
+} from "./dynamic-tool-profile.js";
 import {
   createCodexDynamicToolBridge,
   projectCodexExecutableDynamicTools,
 } from "./dynamic-tools.js";
 import { filterCodexDynamicTools } from "./filter-dynamic-tools.js";
 import { buildCodexHookRequester } from "./hook-requester.js";
+import { deferCodexMcpTools } from "./mcp-tool-search.js";
 import type {
   NativePendingChild,
   CaptureNativeWaitDecisions,
@@ -519,10 +523,6 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
       ),
       pluginConfig,
     );
-    const toolsWithScopedMcp =
-      scopedExecutable.length > 0 ? [...tools, ...scopedExecutable] : tools;
-    const registeredWithScopedMcp =
-      scopedAdvertised.length > 0 ? [...registeredTools, ...scopedAdvertised] : registeredTools;
     const hookContext = {
       agentId: sessionAgentId,
       config: params.config,
@@ -562,6 +562,32 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
         ? { turnSourceThreadId: params.currentThreadTs }
         : {}),
     };
+    const toolSearch =
+      !nativeToolSurfaceEnabled &&
+      !nativeSpecs &&
+      !params.exactToolGrant &&
+      resolveCodexDynamicToolsLoading(pluginConfig) === "searchable"
+        ? await deferCodexMcpTools({
+            params,
+            tools: scopedExecutable,
+            modelId: effectiveRuntimeModelId,
+            agentId: sessionAgentId,
+            cwd: effectiveCwd ?? effectiveWorkspace,
+            signal: runAbortController.signal,
+            hookContext,
+          })
+        : undefined;
+    if (toolSearch) {
+      runCleanups.push(async () => toolSearch.cleanup());
+    }
+    const deferredMcpNames = new Set(toolSearch?.deferred.map((tool) => tool.name));
+    const withScopedMcp = (base: typeof tools, mcp: typeof tools) => [
+      ...base,
+      ...(toolSearch?.controls ?? []),
+      ...mcp.filter((tool) => !deferredMcpNames.has(tool.name)),
+    ];
+    const toolsWithScopedMcp = withScopedMcp(tools, scopedExecutable);
+    const registeredWithScopedMcp = withScopedMcp(registeredTools, scopedAdvertised);
     const endpoints = pluginConfig.appServer?.directToolEndpoints;
     let directToolEndpoint = false;
     if (
@@ -657,11 +683,19 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
       ),
       hookContext,
     });
+    const controlNames = new Set(toolSearch?.controls.map((tool) => tool.name));
+    const creatorTools = [
+      ...toolBridge.availableTools.filter((tool) => !controlNames.has(tool.name)),
+      ...(toolSearch
+        ? projectCodexExecutableDynamicTools({ tools: toolSearch.deferred, hookContext })
+            .availableTools
+        : []),
+    ];
     const captureCronCreatorToolAllowlist = async () => {
       await captureFinalCodexCronCreatorToolAllowlist(
         cronCreatorToolAllowlist,
         cronCreatorToolAllowlistCaptureRef,
-        toolBridge.availableTools,
+        creatorTools,
         { nativeToolSurfaceEnabled },
       );
       if (
@@ -733,7 +767,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
           await captureFinalCodexCronCreatorToolAllowlist(
             authorityTools,
             captureRef,
-            [...toolBridge.availableTools, ...configuredTools],
+            [...creatorTools, ...configuredTools],
             { nativeToolSurfaceEnabled },
           );
           if (!captureRef.value) {

@@ -721,7 +721,7 @@ export function projectCodexExecutableDynamicTools(params: {
   };
 }
 
-function notifyAgentToolResult(
+export function notifyAgentToolResult(
   observer: EmbeddedRunAttemptParams["onAgentToolResult"] | undefined,
   toolName: string,
   result: unknown,
