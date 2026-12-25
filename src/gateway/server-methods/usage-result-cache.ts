@@ -390,18 +390,16 @@ async function loadAllAgentCostUsageSummary(
   },
   onInterim?: (read: ReadInterimCostSummary) => void,
 ): Promise<CostUsageSummary> {
-  let attempt: object | undefined;
+  let rosterChanged = false;
   let interim: ReadInterimCostSummary | undefined;
   onInterim?.(() => interim?.());
   const read = async () => {
-    const currentAttempt = {};
-    attempt = currentAttempt;
     interim = undefined;
     const agentIds = (await listGatewayAgentsBasic(params.config)).agents.map((agent) =>
       normalizeAgentId(agent.id),
     );
     const available: CostUsageSummary[] = [];
-    if (attempt === currentAttempt) {
+    if (!rosterChanged) {
       interim = () =>
         Object.keys(available).length === agentIds.length
           ? mergeAgentCostUsageSummaries(available)
@@ -424,7 +422,7 @@ async function loadAllAgentCostUsageSummary(
     return mergeAgentCostUsageSummaries(summaries);
   };
   return readWithSessionStoreTopology(read, () => {
-    attempt = undefined;
+    rosterChanged = true;
     interim = undefined;
   });
 }

@@ -387,9 +387,17 @@ it.each([
     topologyChange: true,
     totalTokens: undefined,
   },
+  {
+    scope: "all agents on the retry after the agent list changed",
+    ids: ["main", "ops"],
+    ready: ["main", "ops"],
+    topologyChange: true,
+    retried: true,
+    totalTokens: undefined,
+  },
 ])(
   "returns totals read before the deadline without a retained summary for $scope",
-  async ({ ids, ready, topologyChange, totalTokens }) => {
+  async ({ ids, ready, topologyChange, retried, totalTokens }) => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const cacheStatus = {
       status: "refreshing" as const,
@@ -398,13 +406,20 @@ it.each([
       staleFiles: 1,
     };
     const release = createDeferred();
+    const firstAttempt = createDeferred();
+    const retry = createDeferred();
+    let calls = 0;
     const started = new Map(ids.map((id) => [id, createDeferred()]));
     loadCost.mockImplementation(async ({ agentId, onInterim }) => {
+      const call = ++calls;
       if (ready.includes(agentId)) {
         onInterim?.({ ...costSummary(10, 1), cacheStatus });
       }
       started.get(agentId)?.resolve();
-      await release.promise;
+      if (call === ids.length * 2) {
+        retry.resolve();
+      }
+      await (retried && call <= ids.length ? firstAttempt.promise : release.promise);
       return costSummary(30, 3);
     });
     onTestFinished(() => void loadCost.mockImplementation(async () => costSummary(1, 0)));
@@ -415,6 +430,10 @@ it.each([
       publishSessionCostUsageUpdated("main");
       if (topologyChange) {
         sessionChanges.emit({ all: true, scope: { agentId: "ops", topology: true } });
+      }
+      if (retried) {
+        firstAttempt.resolve();
+        await retry.promise;
       }
       await vi.advanceTimersByTimeAsync(15_000);
       const [ok, result, error] = await pending;
@@ -435,6 +454,7 @@ it.each([
         });
       }
     } finally {
+      firstAttempt.resolve();
       release.resolve();
       await pending;
       vi.useRealTimers();
