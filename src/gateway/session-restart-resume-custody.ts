@@ -868,12 +868,7 @@ function matchesOriginalRequesterIncarnation(
   child: SubagentRunRecord,
   entry: { sessionId: string; lifecycleRevision?: string; chainId?: string },
 ): boolean {
-  if (
-    !child.completionRequesterSessionId ||
-    !child.completionRequesterLifecycleRevision ||
-    !entry.sessionId ||
-    !entry.lifecycleRevision
-  ) {
+  if (!child.completionRequesterSessionId || !entry.sessionId) {
     return false;
   }
   if (

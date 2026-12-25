@@ -296,7 +296,7 @@ async function coordinateSubagentContinuationInOwnedWork(params: {
   requesterIdentityUnproven?: boolean;
   expectedRequesterTarget?: {
     sessionId: string;
-    lifecycleRevision: string;
+    lifecycleRevision?: string;
     chainId: string;
   };
 }> {
@@ -341,15 +341,15 @@ async function coordinateSubagentContinuationInOwnedWork(params: {
     }
   }
   const originHasFullRequesterBinding = Boolean(
-    originRun?.completionRequesterSessionId &&
-    originRun.completionRequesterLifecycleRevision &&
-    originRun.completionRequesterContinuationChainId,
+    originRun?.completionRequesterSessionId && originRun.completionRequesterContinuationChainId,
   );
   const provedOriginTarget =
     originHasFullRequesterBinding && originRun
       ? {
           sessionId: originRun.completionRequesterSessionId!,
-          lifecycleRevision: originRun.completionRequesterLifecycleRevision!,
+          ...(originRun.completionRequesterLifecycleRevision
+            ? { lifecycleRevision: originRun.completionRequesterLifecycleRevision }
+            : {}),
           chainId: originRun.completionRequesterContinuationChainId!,
         }
       : undefined;

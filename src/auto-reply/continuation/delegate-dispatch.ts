@@ -292,7 +292,6 @@ export async function dispatchToolDelegates(
       matchesCurrentRequester = Boolean(
         liveOwnerEntryForRecovery &&
         acceptedRun?.completionRequesterSessionId &&
-        acceptedRun.completionRequesterLifecycleRevision &&
         isSameSessionOccurrence(liveOwnerEntryForRecovery, {
           sessionId: acceptedRun.completionRequesterSessionId,
           lifecycleRevision: acceptedRun.completionRequesterLifecycleRevision,

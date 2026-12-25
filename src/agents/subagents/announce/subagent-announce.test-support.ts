@@ -147,6 +147,7 @@ export type MockSubagentRun = {
     };
   };
   cleanupCompletedAt?: number;
+  completionRequesterLifecycleRevision?: string;
   label?: string;
   completion?: {
     required: boolean;

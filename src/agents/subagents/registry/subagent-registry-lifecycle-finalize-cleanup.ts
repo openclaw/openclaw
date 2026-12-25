@@ -440,9 +440,7 @@ export const finalizeResumedAnnounceGiveUp = async (
   const continuationEnabled =
     params.getRuntimeConfig().agents?.defaults?.continuation?.enabled === true;
   const hasProvedRequesterTuple = Boolean(
-    entry.completionRequesterSessionId &&
-    entry.completionRequesterLifecycleRevision &&
-    entry.completionRequesterContinuationChainId,
+    entry.completionRequesterSessionId && entry.completionRequesterContinuationChainId,
   );
   let liveRequesterMatchesOrigin = hasProvedRequesterTuple;
   if (continuationEnabled && hasProvedRequesterTuple) {
@@ -458,7 +456,7 @@ export const finalizeResumedAnnounceGiveUp = async (
       );
       liveRequesterMatchesOrigin = matchesContinuationRequesterIncarnation(liveRequesterEntry, {
         sessionId: entry.completionRequesterSessionId!,
-        lifecycleRevision: entry.completionRequesterLifecycleRevision!,
+        lifecycleRevision: entry.completionRequesterLifecycleRevision,
         chainId: entry.completionRequesterContinuationChainId!,
       });
     } catch {

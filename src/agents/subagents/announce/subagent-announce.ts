@@ -636,6 +636,9 @@ async function runSubagentAnnounceFlowBound(
     }
     if (continuation.requesterIdentityUnproven) {
       shouldDeleteChildSession = false;
+      defaultRuntime.log(
+        `[continuation:return-refused] The requester session is not the one that started this run: requester=${targetRequesterSessionKey} child=${params.childSessionKey} run=${params.childRunId}`,
+      );
       params.onRequesterIdentityUnproven?.();
       return "requester_unproven";
     }

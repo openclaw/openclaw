@@ -52,7 +52,7 @@ export type SubagentAnnounceDirectParams = {
   requesterAgentId?: string;
   expectedRequesterTarget?: {
     sessionId: string;
-    lifecycleRevision: string;
+    lifecycleRevision?: string;
     chainId: string;
   };
   requesterCwd?: string;
