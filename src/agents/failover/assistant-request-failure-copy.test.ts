@@ -756,6 +756,56 @@ describe("renderAssistantRequestFailureCopy", () => {
     },
   );
 
+  it.each([
+    [outputHeadline, "Lower its reply limit"],
+    ["max_output_tokens 4096 exceeds maximum output tokens: 2048", "Lower its reply limit"],
+    ['"bge-m3" does not support chat', "is an embedding model"],
+    ["Invalid session transcript entry", "doctor --fix"],
+  ] as const)(
+    "keeps the explicit validation remedy when only the separate body is clipped (%s)",
+    (message, remedy) => {
+      for (const status of [400, 422]) {
+        const body = { message, trace: "PRIVATE_TRACE" + "x".repeat(600) };
+        const error = Object.assign(new Error(message), { status, body });
+        const projection = projectProviderError(error);
+        expect(projection.errorBody).toContain("[truncated]");
+        const msg = makeAssistant(projection);
+        const saved = structuredClone(msg);
+        const expected = renderFormatErrorCopy(message);
+        expect(expected).toContain(remedy);
+        for (const reply of [
+          formatAssistantErrorText(msg),
+          ...copies(msg),
+          ...copies(saved),
+          renderRecordedAssistantFailureCopy(saved, { includeRawFormatDetails: false }),
+          resolveReplyFailoverFacts(error, projection.errorMessage).requestFailureText,
+        ]) {
+          expect(reply).toBe(expected);
+        }
+      }
+    },
+  );
+
+  it.each([400, 422])(
+    "does not infer a limit from a clipped %i body or overrule conflicting evidence",
+    (status) => {
+      const trace = outputHeadline + "x".repeat(600);
+      for (const fields of [
+        { message: "Invalid request.", body: { trace } },
+        { message: "max_tokens 384000 exceeds maximum for model example-5", body: { trace } },
+        { message: outputHeadline, body: { trace }, errorCode: "503" },
+        { message: outputHeadline, body: { trace }, errorCode: "invalid_api_key" },
+        { message: outputHeadline, body: { status: 503, message: "Service unavailable" } },
+      ]) {
+        const msg = makeAssistant(projectProviderError({ status, ...fields }));
+        for (const text of [...copies(msg), ...copies(structuredClone(msg))]) {
+          expect(text).toBeTruthy();
+          expect(text).not.toMatch(/reply length|\/think|supportsReasoningEffort|\/new/);
+        }
+      }
+    },
+  );
+
   it("drops the stale validation remedy when the last proxy attempt failed upstream", () => {
     for (const message of [cacheHeadline, outputHeadline]) {
       const assistant = makeAssistant({
@@ -797,27 +847,34 @@ describe("renderAssistantRequestFailureCopy", () => {
     },
   );
 
-  it.each([422, 503])("withholds a remedy after history loses the final %i status", (status) => {
-    const message = cacheHeadline;
-    const projection = projectProviderError({
-      status: 400,
-      message,
-      body: {
-        trace: "x".repeat(600),
-        error: {
-          message,
-          attempts: [{ status, details: { error: { type: "invalid_request_error", message } } }],
+  it.each([
+    [422, cacheHeadline, "/new"],
+    [503, cacheHeadline, "/new"],
+    [422, outputHeadline, "Lower its reply limit"],
+    [503, outputHeadline, "Lower its reply limit"],
+  ] as const)(
+    "withholds %s proxy advice when history loses the final attempt (%s)",
+    (status, message, remedy) => {
+      const projection = projectProviderError({
+        status: 400,
+        message,
+        body: {
+          trace: "x".repeat(600),
+          error: {
+            message,
+            attempts: [{ status, details: { error: { type: "invalid_request_error", message } } }],
+          },
         },
-      },
-    });
-    const msg = makeAssistant(projection);
-    expect(msg.errorBody).toContain("[truncated]");
-    expect(formatUserFacingAssistantErrorText(msg)?.includes("/new")).toBe(status === 422);
-    for (const reply of copies(structuredClone(msg))) {
-      expect(reply).toBeTruthy();
-      expect(reply).not.toContain("/new");
-    }
-  });
+      });
+      const msg = makeAssistant(projection);
+      expect(msg.errorBody).toContain("[truncated]");
+      expect(formatUserFacingAssistantErrorText(msg)?.includes(remedy)).toBe(status === 422);
+      for (const reply of copies(structuredClone(msg))) {
+        expect(reply).toBeTruthy();
+        expect(reply).not.toContain(remedy);
+      }
+    },
+  );
 
   it("keeps a specific outer field when its message quotes another rejection", () => {
     const child = { param: "reasoning.summary", message: "Reasoning is required." };

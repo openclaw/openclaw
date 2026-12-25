@@ -500,8 +500,9 @@ export function appendFailoverErrorDetail(text: string, error: unknown, shared =
   return appendProviderErrorDetail(text, raw, selected.reason, selected.code, shared);
 }
 
-export function renderFormatErrorCopy(raw: string, options?: FailureCopyOptions): string {
-  const candidate = readProviderErrorMessage(raw);
+// These diagnoses are fully specified by the headline. A clipped diagnostic
+// cannot establish the final cache or reasoning failure behind a proxy.
+function renderHeadlineRecovery(candidate: string): string | undefined {
   if (isSessionTranscriptValidationErrorMessage(candidate)) {
     return "OpenClaw couldn't read this conversation's history. Ask the Gateway operator to try `openclaw doctor --fix`. If it still fails, preserve the history and contact support with the Gateway logs.";
   }
@@ -510,29 +511,38 @@ export function renderFormatErrorCopy(raw: string, options?: FailureCopyOptions)
     const model = escapeMarkdownText(redactSensitiveText(embeddingModel, { mode: "tools" }));
     return `${model} is an embedding model and cannot chat; pick a chat model with /model (or remove it from models.providers.ollama.models).`;
   }
+  if (candidate.length <= 300 && PROVIDER_OUTPUT_TOKEN_LIMIT_RE.test(candidate)) {
+    return "The reply length is set too high for this model. Lower its reply limit in the OpenClaw app settings, or choose another model.";
+  }
+  return undefined;
+}
+
+export function renderFormatErrorCopy(raw: string, options?: FailureCopyOptions): string {
+  const candidate = readProviderErrorMessage(raw);
+  const recovery = renderHeadlineRecovery(candidate);
+  if (recovery) {
+    return recovery;
+  }
   if (PROVIDER_CACHE_CONTROL_LIMIT_RE.test(candidate)) {
     return "The AI service couldn't accept this conversation. Start a new conversation with /new, or choose another model in the OpenClaw app.";
   }
-  if (candidate.length > 300 || !PROVIDER_OUTPUT_TOKEN_LIMIT_RE.test(candidate)) {
-    if (!candidate || /^[{<]/u.test(candidate)) {
+  if (!candidate || /^[{<]/u.test(candidate)) {
+    return PROVIDER_SCHEMA_REJECTION_USER_TEXT;
+  }
+  if (candidate.startsWith("[")) {
+    try {
+      JSON.parse(candidate);
       return PROVIDER_SCHEMA_REJECTION_USER_TEXT;
-    }
-    if (candidate.startsWith("[")) {
-      try {
-        JSON.parse(candidate);
+    } catch {
+      if (!/^\[[a-z_$][\w$.-]*\](?:\s|:|$)/iu.test(candidate)) {
         return PROVIDER_SCHEMA_REJECTION_USER_TEXT;
-      } catch {
-        if (!/^\[[a-z_$][\w$.-]*\](?:\s|:|$)/iu.test(candidate)) {
-          return PROVIDER_SCHEMA_REJECTION_USER_TEXT;
-        }
       }
     }
-    if (options?.includeRawFormatDetails === false) {
-      return PROVIDER_SCHEMA_REJECTION_USER_TEXT;
-    }
-    return renderRejectionDetail(candidate);
   }
-  return "The reply length is set too high for this model. Lower its reply limit in the OpenClaw app settings, or choose another model.";
+  if (options?.includeRawFormatDetails === false) {
+    return PROVIDER_SCHEMA_REJECTION_USER_TEXT;
+  }
+  return renderRejectionDetail(candidate);
 }
 
 function renderRejectionDetail(candidate: string) {
@@ -623,6 +633,12 @@ export function renderAssistantFormatFailureCopy(
     });
   }
   if (failure.kind === "incomplete") {
+    if (failure.canUseHeadline) {
+      const headlineCopy = renderHeadlineRecovery(failure.headline ?? raw);
+      if (headlineCopy) {
+        return headlineCopy;
+      }
+    }
     return failure.headline && options?.includeRawFormatDetails !== false
       ? renderRejectionDetail(failure.headline)
       : renderAssistantRequestFailureCopy({ status: failure.status });

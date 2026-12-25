@@ -137,7 +137,7 @@ type ProviderRejection =
   | SelectedProviderRejection
   | { kind: "item-conflict" }
   | { kind: "upstream"; status: number }
-  | { kind: "incomplete"; status?: number; headline?: string };
+  | { kind: "incomplete"; status?: number; headline?: string; canUseHeadline: boolean };
 
 // A proxy can put a second validation error in the final attempt's message.
 // Select the field before retry and display read the prose. Only display may
@@ -193,6 +193,14 @@ export function selectProviderRejection(
         kind: "incomplete",
         status: status?.code,
         headline: !inline && status ? headline : undefined,
+        // A direct 400/422 headline can stand alone. A clipped attempt list
+        // can only veto that recovery, never identify the last failure.
+        canUseHeadline:
+          !inline &&
+          !detail &&
+          (status !== null || failure.status !== undefined) &&
+          !/"attempts"\s*:/u.test(body) &&
+          !hasNonValidationError(rejectionLabels(failure, selected)),
       };
     }
     if (unrelated) {
@@ -217,27 +225,29 @@ export function selectProviderRejection(
   return classifySelected(selected);
 }
 
+function hasNonValidationError(values: (string | undefined)[]): boolean {
+  return values.some(
+    (value) =>
+      value &&
+      (isAuthErrorMessage(value) ||
+        isAuthPermanentErrorMessage(value) ||
+        isBillingErrorMessage(value) ||
+        // An invalid model parameter can still be a valid effort diagnostic.
+        (isModelNotFoundErrorMessage(value) &&
+          !/\binvalid model (?:parameter|field|option)\b/i.test(value)) ||
+        isRateLimitErrorMessage(value) ||
+        isTimeoutErrorMessage(value) ||
+        isOverloadedErrorMessage(value) ||
+        isServerErrorMessage(value)),
+  );
+}
+
 function classifyThinkingRejection(
   message: string,
   error: ApiRejection["rejection"],
   labels: (string | undefined)[],
 ): ThinkingRejection | undefined {
-  if (
-    [message, ...labels].some(
-      (value) =>
-        value &&
-        (isAuthErrorMessage(value) ||
-          isAuthPermanentErrorMessage(value) ||
-          isBillingErrorMessage(value) ||
-          // An invalid model parameter can still be a valid effort diagnostic.
-          (isModelNotFoundErrorMessage(value) &&
-            !/\binvalid model (?:parameter|field|option)\b/i.test(value)) ||
-          isRateLimitErrorMessage(value) ||
-          isTimeoutErrorMessage(value) ||
-          isOverloadedErrorMessage(value) ||
-          isServerErrorMessage(value)),
-    )
-  ) {
+  if (hasNonValidationError([message, ...labels])) {
     return undefined;
   }
   // Only a parent field or a missing field lets the message name the control.
