@@ -289,10 +289,9 @@ export async function abortControlledSubagents(params: {
     void recordUnaddedSubagentResults({
       requesterSessionKey: controller.controllerSessionKey,
       requesterAgentId: controller.controllerAgentId,
-      transcript:
-        params.sessionId && params.lifecycleRevision
-          ? { sessionId: params.sessionId, lifecycleRevision: params.lifecycleRevision }
-          : undefined,
+      transcript: params.sessionId
+        ? { sessionId: params.sessionId, lifecycleRevision: params.lifecycleRevision }
+        : undefined,
       count: unaddedResults,
     });
   }

@@ -391,7 +391,12 @@ describe("subagent registry archive behavior", () => {
   it("removes a result Stop left out once its parent chat is deleted, also after a restart", async () => {
     currentConfig = { agents: { defaults: { subagents: { archiveAfterMinutes: 0 } } } };
     setRuntimeConfigSnapshot(currentConfig);
+    const storePath = resolvePhysicalSessionStorePath({
+      agentId: "main",
+      sessionKey: "agent:main:main",
+    });
     await addExpiredRun({
+      requesterStorePath: storePath,
       delivery: { status: "not_required", discardedAt: Date.now() },
       cleanupCompletedAt: Date.now() - 10 * 60_000,
       archiveAtMs: undefined,
@@ -400,7 +405,9 @@ describe("subagent registry archive behavior", () => {
     expect(deleteSession).not.toHaveBeenCalled();
     expect(mod.listSubagentRunsForRequester("agent:main:main")).toHaveLength(1);
 
-    await releaseKeptSubagentResults("agent:main:main", "main");
+    await releaseKeptSubagentResults("agent:main:main", "main", "/other/store.sqlite");
+    expect(subagentRuns.get("run-expired")?.delivery?.discardedAt).toBeDefined();
+    await releaseKeptSubagentResults("agent:main:main", "main", storePath);
     await restoreSubagentRunMetadata(subagentRuns, captureOpenClawStateWorkerContext(), noop);
     await sweepAndSettleCleanup();
     expectSingleDelete();

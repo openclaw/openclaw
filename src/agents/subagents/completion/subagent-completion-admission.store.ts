@@ -250,6 +250,16 @@ function hasRunningRequester(child: SubagentRunRecord): boolean {
   );
 }
 
+const historyWrites = createKeyedPendingPromiseTracker<unknown>();
+
+function trackHistoryWrite<T>(children: readonly SubagentRunRecord[], append: () => Promise<T>) {
+  const write = runWithoutOwnedSessionTranscriptWrites(append);
+  for (const child of children) {
+    void historyWrites.track(child.runId, write);
+  }
+  return write;
+}
+
 async function appendChildStatusToRequester(
   batch: readonly SubagentRunRecord[],
   reason: string | undefined,
@@ -290,7 +300,7 @@ async function appendChildStatusToRequester(
   const target = childStatusTarget(scope, current);
   const status = await prepareChildStatus(shown);
   const { runId, content } = status;
-  const result = await runWithoutOwnedSessionTranscriptWrites(() =>
+  const result = await trackHistoryWrite(shown, () =>
     withSessionTranscriptWriteAssertion(target, assertCurrent, () =>
       appendSessionTranscriptReport(target, {
         kind: "custom",
@@ -331,7 +341,7 @@ async function appendChildStatusNotice(
   if (!noticeChildren.length || isSessionRunActive(target.sessionId)) {
     return;
   }
-  const shownNotice = await runWithoutOwnedSessionTranscriptWrites(() =>
+  const shownNotice = await trackHistoryWrite(noticeChildren, () =>
     withSessionTranscriptWriteAssertion(target, assertCurrent, () =>
       appendSessionTranscriptReport(target, {
         kind: "custom",
@@ -755,14 +765,14 @@ const historySaves = createKeyedPendingPromiseTracker<unknown>();
 
 export async function waitForSubagentHistorySaves(
   runIds: Iterable<string>,
-  onWait?: (save: Promise<unknown>) => void,
+  onWriteWait?: (write: Promise<unknown>) => void,
 ): Promise<void> {
-  const saves = [...runIds].flatMap((runId) => historySaves.pending(runId));
-  if (saves.length > 0) {
-    const settled = Promise.allSettled(saves);
-    onWait?.(settled);
-    await settled;
+  const ids = [...runIds];
+  const writes = ids.flatMap((runId) => historyWrites.pending(runId));
+  if (writes.length > 0) {
+    onWriteWait?.(Promise.allSettled(writes));
   }
+  await Promise.allSettled(ids.flatMap((runId) => historySaves.pending(runId)));
 }
 
 /** Returns "requesterBusy" while the requester runs; the child stays owed for a later retry. */

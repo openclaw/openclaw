@@ -380,6 +380,7 @@ export async function abortChatRunsForSessionKeyWithPartials(
     void recordUnaddedSubagentResults({
       requesterSessionKey: requester.controllerSessionKey,
       requesterAgentId: requester.controllerAgentId,
+      storePath: params.session?.ok ? params.session.value.storePath : undefined,
       transcript: params.session?.ok ? params.session.value.entry : undefined,
       count: descendants.unaddedResults,
     });

@@ -9,6 +9,7 @@ import {
   resolveSubagentChildAuthority,
 } from "./subagent-child-owner-match.js";
 import { canTraverseToChildRun, type KillSelection } from "./subagent-control-kill-scope.js";
+import { ensureSubagentControllerOwnsRun } from "./subagent-control-scope.js";
 import {
   captureSubagentControllerInputWithdrawal,
   cancelClaimedSubagentControllerInputs,
@@ -29,8 +30,9 @@ type ResultSelection = Pick<
 > & { runs: readonly SubagentRunRecord[] };
 type Withdrawal = ReturnType<typeof captureSubagentControllerInputWithdrawal>;
 
-function selectResults(kind: "waiting" | "waking", selection: ResultSelection) {
+function selectResults(selection: ResultSelection) {
   const waiting = new Map<string, { entry: SubagentRunRecord; root: boolean }>();
+  const waking = new Map<string, { root: boolean }>();
   const visited = new Set<string>();
   const select = (snapshot: SubagentRunRecord | undefined, root: boolean) => {
     const entry = snapshot && getCurrentSubagentRunOwner(subagentRuns, snapshot);
@@ -44,24 +46,34 @@ function selectResults(kind: "waiting" | "waking", selection: ResultSelection) {
     }
     if (
       entry.execution.status === "terminal" &&
+      entry.cleanupCompletedAt === undefined &&
       !isSubagentPausedByYield(entry) &&
-      (kind === "waking") === Boolean(entry.requesterSettleWake) &&
       !pendingLateExecRunId(entry) &&
       hasPendingRequesterDelivery(entry)
     ) {
-      waiting.set(entry.runId, { entry, root });
+      if (entry.requesterSettleWake) {
+        waking.set(entry.runId, { root });
+      } else {
+        waiting.set(entry.runId, { entry, root });
+      }
     }
     const childAgentId = resolveSubagentChildAgentId(entry);
     if (!owned || !childAgentId || isDashboardSessionKey(entry.childSessionKey)) {
       return;
     }
-    const children = listRunsForControllerFromRuns(
+    const controller = {
+      controllerSessionKey: entry.childSessionKey,
+      controllerAgentId: childAgentId,
+    };
+    for (const child of listRunsForControllerFromRuns(
       subagentRuns,
       entry.childSessionKey,
       childAgentId,
-    );
-    for (const child of children) {
-      if (canTraverseToChildRun(entry, child, selection)) {
+    )) {
+      if (
+        canTraverseToChildRun(entry, child, selection) &&
+        !ensureSubagentControllerOwnsRun({ cfg: selection.cfg, controller, entry: child })
+      ) {
         select(child, false);
       }
     }
@@ -69,14 +81,13 @@ function selectResults(kind: "waiting" | "waking", selection: ResultSelection) {
   for (const root of selection.runs) {
     select(root, true);
   }
-  return waiting;
+  return { waiting, waking };
 }
 
 export function holdWaitingSubagentResults(params: ResultSelection) {
-  const select = (kind: "waiting" | "waking") => selectResults(kind, params);
   const withdrawals = new Map<string, NonNullable<Withdrawal>>();
   const decided = createDeferredCore();
-  for (const [runId, { entry }] of select("waiting")) {
+  for (const [runId, { entry }] of selectResults(params).waiting) {
     void subagentResultHolds.track(runId, decided.promise);
     const withdrawal = captureSubagentControllerInputWithdrawal(entry);
     if (withdrawal) {
@@ -91,8 +102,7 @@ export function holdWaitingSubagentResults(params: ResultSelection) {
     withdrawals.clear();
   };
   const dropped = new Set<string>();
-  const dropWaiting = async () => {
-    const waiting = select("waiting");
+  const dropWaiting = async (waiting: ReturnType<typeof selectResults>["waiting"]) => {
     const retirementBatch = createSubagentRetirementBatch(captureOpenClawStateWorkerContext());
     const results = await Promise.allSettled(
       [...waiting].map(async ([runId, { entry, root }]) => {
@@ -118,24 +128,26 @@ export function holdWaitingSubagentResults(params: ResultSelection) {
     if (unknown) {
       throw unknown;
     }
-    return { waiting, failures };
+    return failures;
   };
   return {
     release,
     async drop(onSaveWait?: (save: Promise<unknown>) => void) {
-      const first = await dropWaiting();
-      let failures = first.failures;
+      const first = selectResults(params);
+      let failures = await dropWaiting(first.waiting);
       await waitForSubagentHistorySaves(
-        [...first.waiting.keys(), ...select("waking").keys()],
+        [...first.waiting.keys(), ...first.waking.keys()],
         onSaveWait,
       );
-      const claimed = select("waiting");
+      let remaining = selectResults(params);
+      const claimed = remaining.waiting;
       if (claimed.size > 0) {
         await cancelClaimedSubagentControllerInputs(
           [...claimed.values()].map(({ entry }) => entry),
         );
-        failures = (await dropWaiting()).failures;
-        const stuck = [...select("waiting")].filter(
+        failures = await dropWaiting(claimed);
+        remaining = selectResults(params);
+        const stuck = [...remaining.waiting].filter(
           ([runId, { entry }]) => claimed.has(runId) && hasSubagentControllerInput(entry),
         );
         if (failures.length === 0) {
@@ -143,7 +155,7 @@ export function holdWaitingSubagentResults(params: ResultSelection) {
         }
       }
       const waking = new Set(
-        [...select("waking")].flatMap(([runId, { root }]) => (root ? [runId] : [])),
+        [...remaining.waking].flatMap(([runId, { root }]) => (root ? [runId] : [])),
       );
       const errors = failures.map(
         (reason) => `Subagent result could not be dropped: ${formatErrorMessage(reason)}`,

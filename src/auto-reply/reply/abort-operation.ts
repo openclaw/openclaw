@@ -444,7 +444,7 @@ export async function stopSubagentsForRequester(params: {
     stopped: result.killed,
     failed: result.status === "error" ? result.failed : 0,
     ...(result.execAborted ? { execAborted: true } : {}),
-    ...(result.continuationRetired ? { continuationRetired: true } : {}),
+    ...(result.continuationRetired || result.unaddedResults ? { continuationRetired: true } : {}),
   };
 }
 

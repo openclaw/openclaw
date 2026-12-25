@@ -225,51 +225,70 @@ it.each(["delete", "private completion", "private input", "incognito"] as const)
     }),
 );
 
-it("makes Stop wait for a result that is being saved, then leaves it out", () =>
-  withOpenClawTestState({ label: "child-status-stop" }, async (state) => {
-    const scope = await seedRequester(state);
-    await SessionManager.openAsync(scope);
-    const child = completedChild(scope);
-    child.delivery = { status: "pending" };
-    seedSubagentCompletionOwner({ subagent: child });
-    const saving = createDeferred();
-    const releaseSave = createDeferred();
-    const append = sessionAccessor.appendSessionTranscriptReport;
-    using _save = vi
-      .spyOn(sessionAccessor, "appendSessionTranscriptReport")
-      .mockImplementationOnce(async (...args) => {
-        saving.resolve();
-        await releaseSave.promise;
-        return append(...args);
+it.each(["write", "lookup"] as const)(
+  "makes Stop wait for a save held up in its %s, then leaves the result out",
+  (stage) =>
+    withOpenClawTestState({ label: "child-status-stop" }, async (state) => {
+      const scope = await seedRequester(state);
+      await SessionManager.openAsync(scope);
+      const child = completedChild(scope);
+      child.delivery = { status: "pending" };
+      seedSubagentCompletionOwner({ subagent: child });
+      const saving = createDeferred();
+      const releaseSave = createDeferred();
+      const append = sessionAccessor.appendSessionTranscriptReport;
+      const lookup = sessionEntryRead.readSessionEntryReadOnlyInWorker;
+      using observers = new DisposableStack();
+      if (stage === "write") {
+        observers.use(
+          vi
+            .spyOn(sessionAccessor, "appendSessionTranscriptReport")
+            .mockImplementationOnce(async (...args) => {
+              saving.resolve();
+              await releaseSave.promise;
+              return append(...args);
+            }),
+        );
+      } else {
+        observers.use(
+          vi
+            .spyOn(sessionEntryRead, "readSessionEntryReadOnlyInWorker")
+            .mockImplementationOnce(async (...args) => {
+              saving.resolve();
+              await releaseSave.promise;
+              return lookup(...args);
+            }),
+        );
+      }
+      const save = settleSubagentCompletionInHistory({ subagent: child });
+      await saving.promise;
+      let stopped = false;
+      const onSaveWait = vi.fn();
+      const stopping = killSessionSubagentRuns({
+        cfg: {},
+        sessionKey: scope.sessionKey,
+        agentId: scope.agentId,
+        onSaveWait,
+      }).finally(() => {
+        stopped = true;
       });
-    const save = settleSubagentCompletionInHistory({ subagent: child });
-    await saving.promise;
-    let stopped = false;
-    const onSaveWait = vi.fn();
-    const stopping = killSessionSubagentRuns({
-      cfg: {},
-      sessionKey: scope.sessionKey,
-      agentId: scope.agentId,
-      onSaveWait,
-    }).finally(() => {
-      stopped = true;
-    });
-    try {
-      await vi.waitFor(() =>
-        expect(subagentRuns.get(child.runId)?.delivery?.status).toBe("not_required"),
-      );
-      await new Promise<void>((resolve) => {
-        setTimeout(resolve, 50);
-      });
-      expect(stopped).toBe(false);
-      expect(onSaveWait).toHaveBeenCalledOnce();
-    } finally {
-      releaseSave.resolve();
-    }
-    await expect(save).resolves.toBe(false);
-    await expect(stopping).resolves.toMatchObject({ status: "ok", unaddedResults: 1 });
-    expect(await customRows(scope, "subagent-completion")).toEqual([]);
-  }));
+      try {
+        await vi.waitFor(() =>
+          expect(subagentRuns.get(child.runId)?.delivery?.status).toBe("not_required"),
+        );
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 50);
+        });
+        expect(stopped).toBe(false);
+        expect(onSaveWait).toHaveBeenCalledTimes(stage === "write" ? 1 : 0);
+      } finally {
+        releaseSave.resolve();
+      }
+      await expect(save).resolves.toBe(false);
+      await expect(stopping).resolves.toMatchObject({ status: "ok", unaddedResults: 1 });
+      expect(await customRows(scope, "subagent-completion")).toEqual([]);
+    }),
+);
 
 function setPendingGeneration(runId: string, generation: number) {
   return updateCompletionOwner(runId, (current) => ({

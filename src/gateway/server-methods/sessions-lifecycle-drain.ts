@@ -409,9 +409,12 @@ export async function prepareSessionLifecycleDrain(
     }
     await (reclaimed ?? prepared.workerStop.stop());
     await waitForDrain(admittedWork, "cleanup of pending session work");
-    await waitForUnaddedSubagentResultsNotice(params.sessionKey, params.agentId);
+    await settlesWithin(
+      waitForUnaddedSubagentResultsNotice(params.sessionKey, params.agentId),
+      timeoutMs,
+    );
     if (params.action === "archive") {
-      await recordUnaddedResults();
+      await settlesWithin(recordUnaddedResults(), timeoutMs);
     }
     const placementTarget = { context: params.context, sessionId: params.sessionId };
     const assertPlacementCurrent =

@@ -4,7 +4,7 @@ import { mockSessionReplacementForStore } from "./subagent-control.leaf-mocks.te
 import { runSubagentStateWorkerOperation, useSubagentControlFixture, useSubagentControlSessionStores } from "./subagent-control.test-support.js";
 import fs from "node:fs";
 import path from "node:path";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   awaitGateBeforeSettlement,
   createDeferred,
@@ -29,6 +29,7 @@ import { createContext as createGatewayContext } from "../../../gateway/server-p
 import { SqliteWorkerError } from "../../../infra/sqlite-worker-contract.js";
 import { readDatabasePathIdentitySync } from "../../../infra/sqlite-worker-identity.js";
 import type { SqliteWorkerOperationAdmission } from "../../../infra/sqlite-worker-operation-admission.js";
+import { publishSystemEventStoreResolver } from "../../../infra/system-event-ownership.js";
 import {
   bindGatewayContextResolver,
   getGatewayContextResolver,
@@ -1931,6 +1932,7 @@ describe("killSubagentRunAdmin", () => {
         [run.requesterSessionKey]: requester,
         [run.childSessionKey]: { ...run.childSessionIdentity, updatedAt: Date.now() },
       });
+      setRuntimeConfigSnapshot(cfgWithSessionStore(storePath));
       const lookupEntered = createDeferred();
       const releaseLookup = createDeferred();
       const lookedUp = createDeferred();
@@ -2032,7 +2034,7 @@ describe("killSubagentRunAdmin", () => {
     expect(result.unaddedResults).toBeUndefined();
   });
 
-  it("leaves the results of a newer run of the same subagent alone", async () => {
+  it("leaves the results of a newer run, a separate chat and another store alone", async () => {
     const { run, storePath, childSessionKey } = await storedRun("reused-subagent", {
       ...adminOwner,
       ...pendingCompletion(Date.now() - 3_000),
@@ -2046,16 +2048,35 @@ describe("killSubagentRunAdmin", () => {
         startedAt: Date.now() - 1_000,
       }),
     );
-    const nested = (suffix: string, requesterTurnRunId: string) =>
+    const nested = (suffix: string, requesterTurnRunId: string, controllerStorePath?: string) =>
       addRun(
         runFixture(suffix, {
           ...runOwner(childSessionKey),
+          controllerStorePath,
           ...pendingCompletion(Date.now() - 500),
           requesterTurnRunId,
         }),
       );
     const own = await nested("reused-subagent-own-result", run.runId);
     const foreign = await nested("reused-subagent-newer-result", successor.runId);
+    const chatKey = "agent:main:dashboard:own-chat";
+    await addRun(
+      runFixture("own-chat", {
+        ...adminOwner,
+        ...pendingCompletion(Date.now() - 500),
+        childSessionKey: chatKey,
+      }),
+    );
+    const helper = await addRun(
+      runFixture("own-chat-helper", {
+        ...runOwner(chatKey),
+        ...pendingCompletion(Date.now() - 500),
+        requesterTurnRunId: "run-own-chat",
+      }),
+    );
+    publishSystemEventStoreResolver(() => storePath);
+    onTestFinished(() => publishSystemEventStoreResolver(undefined));
+    const elsewhere = await nested("reused-subagent-other-store", run.runId, "/other/store.sqlite");
 
     await killSessionSubagentRuns({
       cfg: cfgWithSessionStore(storePath),
@@ -2066,6 +2087,8 @@ describe("killSubagentRunAdmin", () => {
     expect(subagentRuns.get(run.runId)?.delivery?.status).toBe("not_required");
     expect(subagentRuns.get(own.runId)?.delivery?.status).toBe("not_required");
     expect(subagentRuns.get(foreign.runId)?.delivery?.status).toBe("pending");
+    expect(subagentRuns.get(elsewhere.runId)?.delivery?.status).toBe("pending");
+    expect(subagentRuns.get(helper.runId)?.delivery?.status).toBe("pending");
   });
 
   it("counts a finished result that was queued to wake the stopped parent", async () => {
