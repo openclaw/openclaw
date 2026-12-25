@@ -1,5 +1,6 @@
 import { lstat } from "node:fs/promises";
 import path from "node:path";
+import { listAgentIds } from "../agents/agent-roster.js";
 import { spillFolderName, spillRootName } from "../agents/sessions/tools/private-temp-file.js";
 import { listMemorySessionStoreTargets } from "../config/sessions/combined-store-gateway.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
@@ -48,9 +49,11 @@ export async function readSavedOutputActivity(
   since: number,
 ): Promise<ReadonlyMap<string, number>> {
   const active = new Map<string, number>();
-  // Discovery leaves out refused databases without saying so. Held and deleted agents have no chats.
-  const refused = listAgentDatabaseAdmissionRefusals().find(
-    ({ code }) => code !== "agent-database-held" && code !== "agent-deletion",
+  // Discovery leaves out refused databases without saying so. Deleted agents, and held
+  // ones that are no longer configured, have no live chats.
+  const configured = new Set(listAgentIds(cfg));
+  const refused = listAgentDatabaseAdmissionRefusals().find(({ agentId, code }) =>
+    code === "agent-database-held" ? configured.has(agentId) : code !== "agent-deletion",
   );
   if (refused) {
     throw unreadable(refused.agentId);

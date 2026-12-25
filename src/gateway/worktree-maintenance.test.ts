@@ -42,6 +42,7 @@ import {
 } from "../process/gateway-work-admission.js";
 import { emitMaintenanceWorktreeArchive } from "../sessions/session-lifecycle-events.js";
 import {
+  createAgentDatabaseHeldRefusal,
   createAgentDatabaseInspectionRefusal,
   recordAgentDatabaseAdmissions,
 } from "../state/agent-database-admission.js";
@@ -281,7 +282,7 @@ it.runIf(process.platform !== "win32")(
   },
 );
 
-it.runIf(process.platform !== "win32").each(["own store", "shared store"])(
+it.runIf(process.platform !== "win32").each(["own store", "shared store", "held database"])(
   "keeps chat output when the sessions of one agent cannot be read (%s)",
   async (kind) => {
     const stateDir = tempDirs.make("worktree-maintenance-state-");
@@ -300,15 +301,17 @@ it.runIf(process.platform !== "win32").each(["own store", "shared store"])(
       await fs.mkdir(path.dirname(database), { recursive: true });
       await fs.symlink(path.join(stateDir, "unreadable.sqlite"), database);
     } else {
-      const reason = "synthetic damage";
+      const refused = { agentId: "other", paths: [database], reason: "synthetic damage" };
       recordAgentDatabaseAdmissions([
-        createAgentDatabaseInspectionRefusal({ agentId: "other", paths: [database], reason }),
+        kind === "held database"
+          ? createAgentDatabaseHeldRefusal(refused.agentId, refused.paths)
+          : createAgentDatabaseInspectionRefusal(refused),
       ]);
       onTestFinished(() => recordAgentDatabaseAdmissions([]));
     }
     await using fixture = maintenanceFixture({
       agents: { entries: { main: {}, other: {} } },
-      ...(kind === "shared store" && { session: { store: path.join(stateDir, "sessions.json") } }),
+      ...(kind !== "own store" && { session: { store: path.join(stateDir, "sessions.json") } }),
     });
     fixture.clock.setTime(now);
     fixture.start().request();
