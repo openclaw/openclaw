@@ -242,6 +242,50 @@ describe("telemetry cli", () => {
   );
 
   it.each([
+    { command: "on", enabled: true },
+    { command: "off", enabled: false },
+  ])(
+    "writes one JSON result and suppresses plain output when $command uses --json",
+    async ({ command, enabled }) => {
+      const originalConfig: OpenClawConfig = {
+        update: { checkOnStart: false },
+        telemetry: { enabled: !enabled, consentedAt: "2025-01-01T00:00:00.000Z" },
+      };
+      mocks.transformConfigFileWithRetry.mockImplementationOnce(
+        async (options: {
+          transform: (current: OpenClawConfig) => { nextConfig: OpenClawConfig };
+        }) => options.transform(originalConfig),
+      );
+
+      await runTelemetryCli([command, "--json"]);
+
+      const result = await mocks.transformConfigFileWithRetry.mock.results[0]?.value;
+      expect(result.nextConfig).toMatchObject({
+        update: { checkOnStart: false },
+        telemetry: { enabled, consentedAt: expect.any(String) },
+      });
+      expect(mocks.defaultRuntime.writeJson).toHaveBeenCalledExactlyOnceWith(
+        { ok: true, enabled },
+        0,
+      );
+      expect(mocks.runtimeLogs).toEqual([JSON.stringify({ ok: true, enabled })]);
+      expect(mocks.runtimeErrors).toEqual([]);
+    },
+  );
+
+  it.each(["on", "off"])(
+    "propagates write failures without success output on %s --json",
+    async (command) => {
+      mocks.transformConfigFileWithRetry.mockRejectedValueOnce(new Error("config write denied"));
+
+      await expect(runTelemetryCli([command, "--json"])).rejects.toThrow("config write denied");
+
+      expect(mocks.defaultRuntime.writeJson).not.toHaveBeenCalled();
+      expect(mocks.runtimeLogs).toEqual([]);
+    },
+  );
+
+  it.each([
     { name: "parent help", args: [], mustThrow: false },
     { name: "implicit help", args: ["help"], mustThrow: true },
   ])("prints $name without reading or changing telemetry", async ({ args, mustThrow }) => {
