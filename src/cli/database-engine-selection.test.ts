@@ -10,6 +10,8 @@ import {
   withOpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
 import { prepareCliDatabaseEngine } from "./database-engine-selection.js";
+import { expectedCliError } from "./expected-cli-error.js";
+import * as installation from "./install-completeness.js";
 
 beforeEach(() => {
   resetDatabaseEngineSelectionForTest();
@@ -274,6 +276,31 @@ describe("one-shot CLI engine selection", () => {
       expect(await prepare("doctor", "--client-credentials", "--repair", "--non-interactive")).toBe(
         false,
       );
+      expect(await fs.readFile(state.configPath, "utf8")).toBe(raw);
+      await expectUnselected(state);
+    });
+  });
+
+  it("preserves recoverable config when npx cannot run Doctor repair", async () => {
+    await withState(async (state) => {
+      const raw = 'synthetic warning\n{"plugins":{"enabled":false}}\n';
+      await fs.writeFile(state.configPath, raw);
+      vi.spyOn(installation, "assertNpxSetupReady").mockRejectedValue(
+        expectedCliError("incomplete npx install"),
+      );
+      const output: string[] = [];
+      vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+        output.push(String(chunk));
+        return true;
+      });
+      const previous = process.exitCode;
+      try {
+        expect(await prepare("doctor", "--fix", "--non-interactive")).toBe(true);
+        expect(process.exitCode).toBe(2);
+      } finally {
+        process.exitCode = previous;
+      }
+      expect(output.join("").replace(/\s+/gu, " ")).toContain("incomplete npx install");
       expect(await fs.readFile(state.configPath, "utf8")).toBe(raw);
       await expectUnselected(state);
     });

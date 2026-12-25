@@ -2,11 +2,13 @@ import { note } from "../../packages/terminal-core/src/note.js";
 import { hasFlag } from "../cli/argv.js";
 import { formatConfigSourceRepairHint } from "../cli/config-recovery-hints.js";
 import { isDoctorMachineOutput } from "../cli/doctor-output-mode.js";
+import { assertNpxSetupReady } from "../cli/install-completeness.js";
 import { runWithLocalStateOwner } from "../cli/local-state-owner.js";
 import { formatInvalidConfigDetails } from "../config/io.invalid-config.js";
 import type { ConfigFileSnapshot } from "../config/types.js";
 import { withConfigWriteLock } from "../config/write-lock.js";
 import { showDoctorIntro, showDoctorOutro } from "../flows/doctor-health-startup.js";
+import { isTruthyEnvValue } from "../infra/env.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { defaultRuntime, writeRuntimeJson } from "../runtime.js";
 import { prepareDoctorConfigRecovery } from "./doctor-config-preflight-legacy-config.js";
@@ -28,6 +30,9 @@ export async function prepareDoctorEngineSelection(params: {
 }): Promise<ConfigFileSnapshot> {
   if (!requestsConfigRecovery(params.argv)) {
     return params.snapshot;
+  }
+  if (!isTruthyEnvValue(process.env.OPENCLAW_UPDATE_IN_PROGRESS)) {
+    await assertNpxSetupReady(import.meta.url);
   }
   return runWithLocalStateOwner({
     method: "doctor.config.recover",
