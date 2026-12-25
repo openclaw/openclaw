@@ -863,7 +863,7 @@ async function maintainLogs(
     const expired = new Map<string, Map<string | null, number>>();
     const compact = new Map<string, number>();
     const overdue = (range: TrajectoryLogRange) =>
-      (range.expired?.oldest ?? Infinity) < now - RETENTION_MAX_AGE_MS;
+      (range.expired?.oldest ?? Infinity) < now - maxAgeMs;
     const applyBatch = async () => {
       for (const [id, selected] of expired) {
         const file = trajectoryLogPath(database, id);
