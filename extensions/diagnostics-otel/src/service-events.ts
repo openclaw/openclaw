@@ -6,9 +6,23 @@ import type {
 import { formatError } from "./service-exporter.js";
 import type { OtelLogger } from "./service-types.js";
 
-type OtelDiagnosticEventPrivateData = DiagnosticEventPrivateData &
+export type OtelDiagnosticEventPrivateData = DiagnosticEventPrivateData &
   Readonly<{
     hostPluginId?: string;
+    retainPostgres?: () => () => void;
+    postgres?: {
+      traceparent: string;
+      failed?: true;
+      omitted?: true;
+      dropped: number;
+      statements: ReadonlyArray<{
+        operation: string;
+        store: string;
+        startedAt: number;
+        durationMs: number;
+        outcome: "ok" | "error";
+      }>;
+    };
   }>;
 
 type DiagnosticEvent<K extends DiagnosticEventPayload["type"]> = {

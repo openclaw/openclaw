@@ -46,7 +46,7 @@ These variables are supported. Other `OPENCLAW_*` variables are internal and may
 
 **Precedence:** `OPENCLAW_HOME` > `$HOME` > `USERPROFILE` > Termux `PREFIX` home on Android > the OS home directory. `OPENCLAW_STATE_DIR`, `OPENCLAW_CONFIG_PATH`, and `OPENCLAW_GIT_DIR` still win over it.
 
-Service commands treat a changed home as isolated state, so they do not manage the account's Gateway service. For a second service, use the normal home and a named profile.
+Service commands treat a changed home as isolated state, so they do not manage the account's Gateway service. For a second service, use the normal home and a named profile. The node service is different: `openclaw node install` saves `OPENCLAW_HOME` for it. If your shell uses a different state directory than the installed node, reinstalling stops without changing the service, because the node would lose its pairing. To switch anyway, run `openclaw node uninstall`, then `openclaw node install`. Pair a node from that shell first if it has none. If the Gateway uses Cloudflare Access, also set its variables in that shell before you uninstall.
 
 **Example** (macOS LaunchDaemon):
 
@@ -121,7 +121,7 @@ Third-party plugins can add their own credential variables. See the plugin's doc
 | `OPENCLAW_DISABLE_BONJOUR`              | Force Bonjour advertising on (`0`) or off (`1`).                                                         |
 | `OPENCLAW_NO_AUTO_UPDATE`               | Disable automatic update checks, applies, and Gateway update telemetry with `1`.                         |
 | `OPENCLAW_ALLOW_INSECURE_PRIVATE_WS`    | Allow trusted private-DNS `ws://` connections as a break-glass override.                                 |
-| `OPENCLAW_ALLOW_MULTI_GATEWAY`          | Allow multiple Gateway processes. Each still needs its own state directory.                              |
+| `OPENCLAW_ALLOW_MULTI_GATEWAY`          | Ignored. Each Gateway needs its own state directory, config file and port.                               |
 | `OPENCLAW_SKIP_CHANNELS`                | Start the Gateway without channel transports for troubleshooting.                                        |
 | `OPENCLAW_THEME`                        | Force the TUI palette to `light` or `dark`. Otherwise the TUI uses `COLORFGBG` if your terminal sets it. |
 

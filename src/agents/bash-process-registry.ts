@@ -69,6 +69,8 @@ export interface ProcessSession {
   id: string;
   command: string;
   title?: string;
+  mcpTask?: true;
+  mcpTaskImages?: string;
   scopeKey?: string;
   sessionKey?: string;
   sandboxContainerName?: string;
@@ -79,7 +81,7 @@ export interface ProcessSession {
     observe: (resumeTaskCleanup?: () => Promise<void>) => Promise<void>;
     setTaskRunId?: (taskRunId: string | undefined) => Promise<void>;
     setWakeRetired?: (retired: boolean) => Promise<void>;
-    cancel: (assertCurrent?: () => void) => void;
+    cancel: (assertCurrent?: () => void) => Promise<void>;
     remove: () => void;
     finalize: () => Promise<void>;
     drain: () => Promise<void>;
@@ -211,6 +213,10 @@ export function setExitWakeRecorder(recorder: ExitWakeRecorder | undefined) {
 
 function hasPendingExitWake(chat: { agentId: string; sessionKey: string }): boolean {
   return exitWakeRecorder?.hasPendingWake?.(chat) === true;
+}
+
+export function recordsExitWakes(): boolean {
+  return exitWakeRecorder !== undefined;
 }
 
 type ExecChat = { agentId: string; sessionKey: string };
@@ -792,7 +798,7 @@ export function acknowledgeNotifyOnExitFrom(
   session: ProcessSession,
   reader: Pick<ProcessSession, "agentId" | "sessionKey"> | undefined,
 ): void {
-  if (matchesProcessOwner(session, reader)) {
+  if (!session.mcpTask && matchesProcessOwner(session, reader)) {
     session.terminalPollObserved = true;
     removeNotifyOnExit(session);
   }

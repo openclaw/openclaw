@@ -77,8 +77,9 @@ export function createChatPageState(
     ];
   });
   const nativeConversation = nativeEmbedHost()?.surface === "conversation";
-  const mediaQuery = window.matchMedia("(max-width: 1099px)");
-  const mobileNavMediaQuery = window.matchMedia(mobileNavLayoutMediaQuery());
+  const ipad = document.documentElement.hasAttribute("data-ipad-browser");
+  const mediaQuery = window.matchMedia(ipad ? "all" : "(max-width: 1099px)");
+  const mobileNavMediaQuery = ipad ? mediaQuery : window.matchMedia(mobileNavLayoutMediaQuery());
   const state: {
     splitLayout: ChatSplitLayout | undefined;
     narrow: boolean;
@@ -224,6 +225,15 @@ export function createChatPageState(
       }
       syncRouteBindings();
       retainedSessions.settleRoute();
+    }
+    if (data) {
+      const pane = retainedSessions.findPane(layout.activePaneId, data.sessionKey);
+      const shownHref = routeHref;
+      void pane?.updateComplete?.then(() => {
+        if (!disposed && conversationPresented() && window.location.href === shownHref) {
+          pane.settleSessionSwitch?.();
+        }
+      });
     }
     if (data && routeHandoffRendered && renderedSnapshot?.options.pane.data === data) {
       const pane = retainedSessions.findPane(renderedSnapshot.layout.activePaneId, data.sessionKey);

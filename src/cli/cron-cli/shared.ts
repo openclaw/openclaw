@@ -358,7 +358,7 @@ export function requireCronJobId(id: unknown, accepted = "Pass it positionally."
   return jobId;
 }
 
-export async function warnIfCronSchedulerDisabled(opts: GatewayRpcOpts) {
+export async function warnIfCronSchedulerDisabled(opts: GatewayRpcOpts): Promise<boolean> {
   try {
     const res = (await callGatewayFromCli("cron.status", opts, {})) as {
       enabled?: boolean;
@@ -367,7 +367,7 @@ export async function warnIfCronSchedulerDisabled(opts: GatewayRpcOpts) {
       sqlitePath?: string;
     };
     if (res?.enabled !== false) {
-      return;
+      return false;
     }
     const store =
       typeof res?.sqlitePath === "string"
@@ -384,7 +384,11 @@ export async function warnIfCronSchedulerDisabled(opts: GatewayRpcOpts) {
         .filter(Boolean)
         .join("\n"),
     );
-  } catch {}
+    return true;
+  } catch {
+    getAsyncWorkSignal()?.throwIfAborted();
+    return false;
+  }
 }
 
 export async function buildCronCommandShellArgvForGateway(
@@ -558,7 +562,7 @@ function displayedCronAgent(job: ListedCronJob) {
 export function printCronList(
   jobs: ListedCronJob[],
   runtime: RuntimeEnv = defaultRuntime,
-  opts?: { deliveryPreviews?: Map<string, CronDeliveryPreview> },
+  opts?: { deliveryPreviews?: Map<string, CronDeliveryPreview>; schedulerDisabled?: boolean },
 ) {
   if (jobs.length === 0) {
     runtime.log("No automations.");
@@ -582,7 +586,10 @@ export function printCronList(
       declaration: [job.declarationKey, theme.muted],
       name: [job.displayName ?? job.name, theme.info],
       schedule: [formatSchedule(job.schedule, job.trigger !== undefined), theme.info],
-      next: [job.enabled ? formatRelative(status.nextRunAtMs, now) : "-", theme.muted],
+      next: [
+        job.enabled && !opts?.schedulerDisabled ? formatRelative(status.nextRunAtMs, now) : "-",
+        theme.muted,
+      ],
       last: [formatRelative(state.lastRunAtMs, now), theme.muted],
       status: [status.label, status.color],
       target: [job.sessionTarget, job.sessionTarget === "main" ? theme.accent : theme.accentBright],
@@ -615,7 +622,7 @@ export function printCronList(
 export function printCronShow(
   job: ListedCronJob,
   runtime: RuntimeEnv = defaultRuntime,
-  opts?: { deliveryPreview?: CronDeliveryPreview },
+  opts?: { deliveryPreview?: CronDeliveryPreview; schedulerDisabled?: boolean },
 ) {
   const preview = opts?.deliveryPreview ?? { label: "-", detail: "unavailable" };
   const state = job.state ?? {};
@@ -643,7 +650,9 @@ export function printCronShow(
   runtime.log(`model: ${showValue(model)}`);
   runtime.log(`delivery: ${showValue(preview.label)} (${showValue(preview.detail)})`);
   const status = describeCronRuntime(job);
-  runtime.log(`next: ${formatRelative(status.nextRunAtMs, Date.now())}`);
+  runtime.log(
+    `next: ${opts?.schedulerDisabled ? "-" : formatRelative(status.nextRunAtMs, Date.now())}`,
+  );
   runtime.log(`last: ${formatRelative(state.lastRunAtMs, Date.now())}`);
   runtime.log(`status: ${showValue(status.label)}`);
   if (status.waitingDetail) {

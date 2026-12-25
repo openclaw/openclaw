@@ -271,6 +271,10 @@ it.each([
     "The update didn’t start. Use the service that manages this Gateway to update OpenClaw and restart the Gateway.",
   ],
   [
+    "launcher-node-unavailable",
+    "The Gateway launcher's Node.js is missing or can't run OpenClaw. Restart the Gateway with a supported Node.js installation, then retry the update.",
+  ],
+  [
     "restart-unavailable",
     "The Gateway can’t restart itself. Ask its operator to stop it, run `openclaw update` on the Gateway host, and start it again.",
   ],

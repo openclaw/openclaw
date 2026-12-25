@@ -122,7 +122,7 @@ Keep tokens in config. Tokens passed with `--hook-token` or `--push-token` are v
 
 - `--account` is optional and defaults to `hooks.gmail.account`.
 - `--project`, `--push-endpoint`, and `--json` are not accepted.
-- Omitted flags use the saved `hooks.gmail.*` settings, then the setup defaults. `--hook-token` uses `hooks.token`. `--tailscale` defaults to `off`.
+- Omitted flags use the saved `hooks.gmail.*` settings, then the setup defaults. `--hook-token` uses `hooks.token`. `--tailscale` uses the saved mode, or `off` when no mode is saved.
 - `--topic` is the full topic path, `projects/.../topics/...`.
 - The account, topic, hook token, and push token must be supplied or saved. `run` does not create them.
 

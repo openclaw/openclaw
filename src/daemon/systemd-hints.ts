@@ -1,4 +1,4 @@
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import { resolveDaemonContainerContext } from "./container-context.js";
 import {
   classifySystemdUnavailableDetail,
@@ -33,6 +33,6 @@ export function renderSystemdUnavailableHints(
           "On a headless server (SSH/no desktop session): run `sudo loginctl enable-linger $(whoami)` to persist your systemd user session across logins.",
           "Also check that XDG_RUNTIME_DIR is set: `export XDG_RUNTIME_DIR=/run/user/$(id -u)`, then retry.",
         ]),
-    `If you're in a container, run the gateway in the foreground instead of as a service: \`${formatCliCommand("openclaw gateway run", options.env)}\`.`,
+    `If you're in a container, run the gateway in the foreground instead of as a service: \`${formatRecoveryCommand("openclaw gateway run", options.env)}\`.`,
   ];
 }

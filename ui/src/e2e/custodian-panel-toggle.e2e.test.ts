@@ -8,6 +8,7 @@ import {
   CUSTODIAN_PANEL_TOGGLE_EVENT,
   HOME_PANEL_TOGGLE_EVENT,
 } from "../components/panel-toggle-contract.ts";
+import { selectChatLayoutAction } from "../test-helpers/chat-layout-menu.ts";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import {
   controlUiSessionUrl,
@@ -15,10 +16,13 @@ import {
   waitForControlUiRoute,
   type ControlUiMockGatewayScenario,
 } from "../test-helpers/control-ui-e2e.ts";
+import { navigationDrawerToggle } from "../test-helpers/control-ui-navigation.ts";
 import { QUICK_ACTIONS_QUESTION } from "../test-helpers/custodian-quick-actions.ts";
 import { resolveRenderedColors } from "../test-helpers/rendered-colors.ts";
+import { emulateDesktopSafariTouch } from "./browser-dictation-phone-proof.test-support.ts";
 import { openDetailsPullRequests } from "./chat-details.test-support.ts";
 import { waitForWatchedSessionKey } from "./chat-github-publication.test-support.ts";
+import { seedChatSettings, splitColumns } from "./chat-layout-fixtures.test-support.ts";
 import {
   createControlUiE2eSuite,
   createControlUiE2eContextOptions,
@@ -310,6 +314,104 @@ suite.define(() => {
       expect(await sheet.isVisible()).toBe(false);
       await page.goBack();
       await card.waitFor();
+    });
+  });
+
+  it("keeps one iPad conversation through rotation and returns to the active split with one tap", async () => {
+    const viewport = { width: 1376, height: 1032 };
+    await suite.withPage({ ...contextOptions, viewport, hasTouch: true }, async ({ page }) => {
+      await emulateDesktopSafariTouch(page);
+      await page.addInitScript(() => {
+        localStorage.setItem("openclaw.custodian.panel.v1", JSON.stringify({ open: true }));
+        localStorage.setItem(
+          `openclaw.assistant.panel.target.v1:ws://${location.host}`,
+          JSON.stringify({ destination: "home" }),
+        );
+      });
+      const card = { key: "agent:main:card", label: "Card", kind: "direct", updatedAt: 1 };
+      const sessions = [...(custodianScenario.sessions ?? []), card];
+      await seedChatSettings(page, suite.server.baseUrl, {
+        chatSplitLayout: splitColumns(sessions, 0),
+      });
+      await installMockGateway(page, {
+        ...custodianScenario,
+        sessions,
+        historyMessages: Array.from({ length: 30 }, (_, index) => ({
+          role: index % 2 ? "assistant" : "user",
+          content: `Schedule update ${index + 1}`,
+        })),
+        featureMethods: [...(custodianScenario.featureMethods ?? []), "sessions.create"],
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, WORK_SESSION_KEY));
+      const draft = page.locator("main .agent-chat__composer-combobox textarea:visible");
+      await expect.poll(() => draft.count()).toBe(1);
+      await selectChatLayoutAction(page, "Side panel");
+      const panels = page.locator(".chat-mobile-host:visible");
+      const top = await panels.evaluate((node) => node.getBoundingClientRect().top);
+      expect(top).toBeGreaterThan((await draft.boundingBox())!.y);
+      await selectChatLayoutAction(page, "Minimize side panel");
+      await draft.fill("Keep the original schedule");
+      const latest = page.getByRole("button", { name: "Scroll to latest" });
+      await page.locator("main .chat-thread:visible").hover();
+      await page.mouse.wheel(0, -600);
+      await latest.waitFor();
+      await evaluateControlUiContext(
+        page,
+        (context, sessionKey) =>
+          context.assistantDock.openSession({ sessionKey, agentId: "main", label: "Card" }, {}),
+        card.key,
+      );
+      const sheet = page.locator(".assistant-panel");
+      await sheet.getByRole("button", { name: "Card", exact: true }).waitFor();
+      expect((await sheet.boundingBox())?.width).toBe(viewport.width);
+      expect(await latest.count()).toBe(0);
+      expect(await sheet.evaluate((node) => node.contains(document.activeElement))).toBe(true);
+      await sheet.getByRole("button", { name: "Ask OpenClaw", exact: true }).click();
+      await sheet.getByText("Channel repaired.").waitFor();
+      await page.setViewportSize({ width: 820, height: 1180 });
+      await expect.poll(async () => (await sheet.boundingBox())?.width).toBe(820);
+      expect(await sheet.getByText("Channel repaired.").isVisible()).toBe(true);
+      expect(await draft.count()).toBe(0);
+      const close = sheet.getByRole("button", { name: "Close assistant sidebar" });
+      await close.press("Enter");
+      await draft.waitFor();
+      expect(await draft.evaluate((node) => node === document.activeElement)).toBe(true);
+      const drawer = navigationDrawerToggle(page);
+      await drawer.press("Enter");
+      await page.getByRole("button", { name: "Talk to your Home agent" }).press("Enter");
+      await sheet.getByRole("link", { name: /^Open .+ chat$/ }).waitFor();
+      const homeInput = sheet.locator("openclaw-home-session textarea:visible").first();
+      await homeInput.fill("Can we meet at the east gate?");
+      await page.evaluate(() => {
+        Object.defineProperty(window.visualViewport!, "height", { configurable: true, value: 820 });
+        window.visualViewport!.dispatchEvent(new Event("resize"));
+      });
+      const send = sheet.locator(".chat-send-btn--send:visible");
+      await expect
+        .poll(() => send.evaluate((button) => button.getBoundingClientRect().bottom))
+        .toBeLessThanOrEqual(820);
+      await page.evaluate(() => {
+        Reflect.deleteProperty(window.visualViewport!, "height");
+        window.visualViewport!.dispatchEvent(new Event("resize"));
+      });
+      await close.tap();
+      expect(await drawer.evaluate((node) => node === document.activeElement)).toBe(true);
+      expect(await draft.inputValue()).toBe("Keep the original schedule");
+      const skip = page.getByRole("link", { name: "Skip to main content" });
+      expect(await skip.count()).toBe(1);
+      const message = page.locator(".new-session-page__message:focus");
+      for (let visit = 0; visit < 2; visit += 1) {
+        await page.evaluate(
+          (name) => window.dispatchEvent(new CustomEvent(name, { detail: { open: true } })),
+          CUSTODIAN_PANEL_TOGGLE_EVENT,
+        );
+        await sheet.getByText("Channel repaired.").waitFor();
+        expect(await skip.count()).toBe(0);
+        await page.keyboard.press("Meta+Shift+O");
+        await message.waitFor();
+      }
+      await page.keyboard.type("hello there");
+      expect(await message.inputValue()).toBe("hello there");
     });
   });
 
