@@ -1,13 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { setImmediate } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
 import { memoryIndexCutoff, readMemoryIndex } from "./memory-index-hook.js";
 import { memoryFixture } from "./memory-provider.test-support.js";
 import { parsePolicy } from "./stores-config.js";
 import { Stores } from "./stores.js";
-import { afterTest, operatorContext, useTestTempDirs } from "./test-support.js";
+import { afterTest, operatorContext, plainAccess, useTestTempDirs } from "./test-support.js";
 
 const tempDirs = useTestTempDirs();
 
@@ -44,11 +45,13 @@ it("appends a byte-stable index for owner-private sessions until the cutoff move
   );
   const second = await hook({ prompt: "again", messages }, hookContext(f));
   expect(second.appendSystemContext).toBe(first.appendSystemContext);
+  expect(second.appendSystemContext).not.toContain("Saved during the session");
   const refreshed = await hook(
     { prompt: "new", messages: [{ role: "compactionSummary", timestamp: Date.now() + 1 }] },
     hookContext(f),
   );
   expect(refreshed.appendSystemContext).toContain("Saved during the session");
+  expect(refreshed.appendSystemContext).toContain("Renamed playbook title");
 });
 
 it("offers permitted claim reads without trusting a namesake workspace reader", async () => {
@@ -150,43 +153,186 @@ it("offers permitted claim reads without trusting a namesake workspace reader", 
   expect(await hint()).toBeUndefined();
 });
 
-it("pins the index per physical store, so a binding moved to a fresh store renders its own", async () => {
-  let vaultId = "vault-shared";
-  const runtime = {
-    get vaultId() {
-      return vaultId;
-    },
-    enqueue: (check: () => void, operation: () => unknown) => {
-      check();
-      return operation();
-    },
+it("drops withdrawn, superseded, edited and evidence-less records from chats already open", async () => {
+  const f = await memoryFixture(tempDirs);
+  const hook = f.hooks.before_prompt_build;
+  const page = await f.save("Harbour plan");
+  const edited = await f.save("Edited outside Knowledge");
+  await f.service.save_page(
+    { requestId: randomUUID(), type: "project", title: "Ferry service", body: "Timetable work" },
+    f.tool,
+  );
+  const claim = async (text: string) => {
+    f.tool.tool.resolveUserMessageExcerpt = (quote: string) => (quote === text ? quote : undefined);
+    const saved = await f.service.remember(
+      {
+        attribution: "Owner",
+        excerpt: text,
+        items: [{ kind: "fact", text, about: "Ferry service" }],
+      },
+      f.tool,
+    );
+    return f.current(saved.items[0]!.id, { view: "raw", includeEvidence: true });
   };
-  const stub = {
-    async ensure() {},
-    grantFor: () => undefined,
-    recallRead: async () => ({ text: `index of ${vaultId}` }),
-    async open(_principal: unknown, _options: { provision: boolean }): Promise<unknown> {
-      return {
-        kind: "ready",
-        binding: "agent:main",
-        runtime,
-        access: { scope: { visibility: "private" }, assertCurrent() {} },
-      };
+  const old = await claim("The ferry leaves at nine.");
+  const replacement = await claim("The ferry leaves at ten.");
+  const unsupported = await claim("The pier closes in winter.");
+  const messages = [{ role: "user", timestamp: Date.now(), content: "hi" }];
+  const read = async () =>
+    (await hook({ prompt: "hi", messages }, hookContext(f)))?.appendSystemContext ?? "";
+  const target = ({ id, revision, hash }: typeof old) => ({
+    id,
+    expectedRevision: revision,
+    expectedHash: hash,
+  });
+
+  const first = await read();
+  for (const title of [
+    "Harbour plan",
+    "Edited outside Knowledge",
+    "The ferry leaves at nine.",
+    "The ferry leaves at ten.",
+    "The pier closes in winter.",
+  ]) {
+    expect(first).toContain(title);
+  }
+
+  await f.service.supersede(
+    {
+      requestId: randomUUID(),
+      reason: "The timetable changed.",
+      by: target(replacement),
+      superseded: [target(old)],
     },
+    f.tool,
+  );
+  const afterSupersede = await read();
+  expect(afterSupersede).not.toContain("The ferry leaves at nine.");
+  expect(afterSupersede).toContain("The ferry leaves at ten.");
+
+  await f.service.withdraw(
+    { ...f.fence(await f.current(page.id)), reason: "No longer current" },
+    f.tool,
+  );
+  expect(await read()).not.toContain("Harbour plan");
+
+  const outside = await f.current(edited.id, { view: "raw" });
+  await writeFile(
+    path.join(f.root, "private", outside.path),
+    outside.raw!.replace("lifecycle: active", "lifecycle: superseded"),
+  );
+  expect(await read()).not.toContain("Edited outside Knowledge");
+
+  const { metadata } = await f.current(unsupported.id, { metadataView: "full" });
+  await writeFile(path.join(f.root, "private", metadata!.evidence![0]!.path), "changed evidence");
+  const last = await read();
+  expect(last).not.toContain("The pier closes in winter.");
+  expect(last).toContain("The ferry leaves at ten.");
+});
+
+it("lists only checked records after the clock steps back", async () => {
+  const f = await memoryFixture(tempDirs);
+  await f.save("First page");
+  const withdrawn = await f.save("Withdrawn page");
+  await f.save("Second page");
+  await f.service.withdraw(
+    { ...f.fence(await f.current(withdrawn.id)), reason: "No longer current" },
+    f.tool,
+  );
+  await f.save("Third page");
+  const db = new DatabaseSync(path.join(path.dirname(f.root), "state.sqlite"));
+  afterTest(() => db.close());
+  const rows = db.prepare("SELECT sequence FROM history ORDER BY sequence").all();
+  const move = db.prepare("UPDATE history SET at=? WHERE sequence>=? AND sequence<=?");
+  const asOf = Date.now() + 1_000;
+  const before = new Date(asOf - 60_000).toISOString(),
+    ahead = new Date(asOf + 60_000).toISOString();
+  const listed = async (from: number, to: number) => {
+    move.run(before, 0, Number.MAX_SAFE_INTEGER);
+    move.run(ahead, Number(rows[from]!.sequence), Number(rows[to]!.sequence));
+    const result = await f.hooks.before_prompt_build(
+      { prompt: "hi", messages: [{ role: "user", timestamp: asOf - 1_000 }] },
+      hookContext(f),
+    );
+    return [...(result?.appendSystemContext ?? "").matchAll(/^- note: (.*)$/gmu)].map(
+      ([, title]) => title,
+    );
   };
-  // SAFETY: readMemoryIndex calls only the members stubbed above.
-  const stores = stub as unknown as Stores;
-  const ctx = {
-    agentId: "main",
-    sessionKey: `agent:main:pin-${randomUUID()}`,
-    sessionId: randomUUID(),
-    sandboxed: false,
-    memoryAudience: { kind: "owner-private" as const, agentId: "main" },
-    assertMemoryAudienceCurrent() {},
-  };
-  expect(await readMemoryIndex(stores, ctx, 1)).toBe("index of vault-shared");
-  vaultId = "vault-own";
-  expect(await readMemoryIndex(stores, ctx, 1)).toBe("index of vault-own");
+  const last = rows.length - 1;
+  const pages = ["Third page", "Second page", "First page"];
+  for (let from = 0; from <= last; from++) {
+    for (let to = from; to < last; to++) {
+      expect(await listed(from, to)).toEqual(pages);
+    }
+    const shorter = await listed(from, last);
+    expect(shorter).toEqual(pages.slice(pages.length - shorter.length));
+  }
+  expect(await listed(last, last)).toEqual(["Second page", "First page"]);
+  expect(await listed(0, last)).toEqual([]);
+});
+
+it("answers while the storage queue is busy, without asking the storage worker", async () => {
+  const f = await memoryFixture(tempDirs);
+  await f.save("Private release procedure");
+  const stores = new Stores(f.api, parsePolicy(f.api.pluginConfig), () => {});
+  afterTest(() => stores.stop());
+  const principal = () => ({ ...plainAccess(), sessionPrivate: true });
+  const opened = await stores.open(principal, { provision: false });
+  if (opened.kind !== "ready") {
+    throw new Error(opened.message);
+  }
+  const { runtime, access } = opened;
+  const release = Promise.withResolvers<void>();
+  const busy = runtime.enqueue(access.assertCurrent, () => release.promise);
+  const storage = vi.spyOn(runtime.client, "call");
+  try {
+    const index = await readMemoryIndex(
+      stores,
+      hookContext(f, { hookInvocation: { signal: AbortSignal.timeout(5_000), assertActive() {} } }),
+      Date.now(),
+    );
+    expect(index?.text).toContain("Private release procedure");
+    expect(storage).not.toHaveBeenCalled();
+  } finally {
+    release.resolve();
+    await busy;
+  }
+});
+
+it("warns once per blocked store, omits its index and recovers", async () => {
+  const f = await memoryFixture(tempDirs);
+  const warn = vi.fn();
+  f.api.logger = { debug: vi.fn(), info: vi.fn(), warn, error: vi.fn() };
+  await f.save("Private page title");
+  const hook = f.hooks.before_prompt_build;
+  const ask = () => hook({ prompt: "hi", messages: [] }, hookContext(f));
+  const db = new DatabaseSync(path.join(path.dirname(f.root), "state.sqlite"));
+  afterTest(() => db.close());
+  const settle = db.prepare("UPDATE mutations SET state=?");
+  settle.run("conflict");
+  expect(await ask()).toBeUndefined();
+  expect(await ask()).toBeUndefined();
+  expect(warn).toHaveBeenCalledOnce();
+  expect(warn.mock.calls[0]![0]).toContain(f.vaultId);
+  expect(warn.mock.calls[0]![0]).toContain("conflicted publication");
+  settle.run("published");
+  expect((await ask()).appendSystemContext).toContain("Private page title");
+  expect(warn).toHaveBeenCalledOnce();
+  settle.run("conflict");
+  await ask();
+  expect(warn).toHaveBeenCalledTimes(2);
+});
+
+it("adds nothing and stays quiet for an empty store", async () => {
+  const f = await memoryFixture(tempDirs);
+  const warn = vi.fn();
+  f.api.logger = { debug: vi.fn(), info: vi.fn(), warn, error: vi.fn() };
+  const { provider } = await f.open();
+  expect((await provider.search({ query: "anything" })).hits).toEqual([]);
+  expect(
+    await f.hooks.before_prompt_build({ prompt: "hi", messages: [] }, hookContext(f)),
+  ).toBeUndefined();
+  expect(warn).not.toHaveBeenCalled();
 });
 
 it("shares a cold registry load without keeping expired prompts or sharing private context", async () => {
@@ -216,13 +362,13 @@ it("shares a cold registry load without keeping expired prompts or sharing priva
   controller.abort(reason);
   const beforeRelease = await Promise.race([expired, setImmediate()]);
   release.resolve();
-  expect(await live).toContain("Private release procedure");
-  expect(await denied).toBe("");
+  expect((await live)?.text).toContain("Private release procedure");
+  expect(await denied).toBeUndefined();
   expect(snapshots).toHaveBeenCalledOnce();
   expect(beforeRelease).toBe(reason);
 });
 
-it("a grant revoked while the store opens never releases the pinned private index", async () => {
+it("a grant revoked while the index is read never releases it", async () => {
   const f = await memoryFixture(tempDirs);
   await f.save("Private page title");
   const stores = new Stores(
@@ -232,27 +378,21 @@ it("a grant revoked while the store opens never releases the pinned private inde
   );
   afterTest(() => stores.stop());
   await stores.ensure();
-  await stores.registry.call("grant", f.conversation.sessionKey, "read", stores.grants().revision);
+  const setGrant = (access: "read" | "none") =>
+    stores.registry.call("grant", f.conversation.sessionKey, access, stores.grants().revision);
+  await setGrant("read");
   const ctx = hookContext(f, { memoryAudience: f.conversation }),
     asOf = Date.now();
-  expect(await readMemoryIndex(stores, ctx, asOf)).toContain("Private page title");
-  const cacheOnly = { ...ctx, hookInvocation: { cacheOnly: true, assertActive() {} } };
-  expect(await readMemoryIndex(stores, cacheOnly, asOf)).toContain("Private page title");
-  await expect(readMemoryIndex(stores, cacheOnly, asOf + 1)).rejects.toThrow(
-    "project memory budget exhausted; no pinned Knowledge index",
-  );
-  const open = stores.open.bind(stores);
-  stores.open = async (...args) => {
-    await stores.registry.call(
-      "grant",
-      f.conversation.sessionKey,
-      "none",
-      stores.grants().revision,
-    );
-    return open(...args);
-  };
-  expect(await readMemoryIndex(stores, ctx, asOf)).toBe("");
-  expect(await readMemoryIndex(stores, cacheOnly, asOf)).toBe("");
+  expect((await readMemoryIndex(stores, ctx, asOf))?.text).toContain("Private page title");
+  const call = stores.registry.call.bind(stores.registry);
+  const calls = vi.spyOn(stores.registry, "call").mockImplementationOnce(async () => {
+    const text = await call("recentIndex", f.vaultId, asOf);
+    await setGrant("none");
+    return text;
+  });
+  await expect(readMemoryIndex(stores, ctx, asOf)).rejects.toThrow();
+  expect(calls.mock.calls[0]![0]).toBe("recentIndex");
+  expect(await readMemoryIndex(stores, ctx, asOf)).toBeUndefined();
 });
 
 it("omits the index for conversation, missing and sandboxed audiences and revoked callers", async () => {
@@ -266,24 +406,6 @@ it("omits the index for conversation, missing and sandboxed audiences and revoke
   expect(await hook(event, hookContext(f, { sandboxed: true }))).toBeUndefined();
   f.revoke();
   expect(await hook(event, hookContext(f))).toBeUndefined();
-});
-
-it("skips an unpinned index at debug once the prompt budget is spent, and still fails on real errors", async () => {
-  const f = await memoryFixture(tempDirs);
-  await f.save("Private page title");
-  const debug = vi.fn();
-  f.api.logger = { debug, info: vi.fn(), warn: vi.fn(), error: vi.fn() };
-  const hook = f.hooks.before_prompt_build;
-  const pinned = { prompt: "hi", messages: [{ timestamp: Date.now() }] };
-  expect((await hook(pinned, hookContext(f))).appendSystemContext).toContain("Private page title");
-  const cacheOnly = { hookInvocation: { cacheOnly: true, assertActive() {} } };
-  const unpinned = { prompt: "hi", messages: [{ timestamp: 5 }] };
-  await expect(hook(unpinned, hookContext(f, cacheOnly))).resolves.toBeUndefined();
-  expect(debug).toHaveBeenCalledWith(
-    "knowledge index omitted: Error: project memory budget exhausted; no pinned Knowledge index",
-  );
-  f.revoke();
-  await expect(hook(pinned, hookContext(f, cacheOnly))).rejects.toThrow("caller revoked");
 });
 
 it("injects the index into conversations an owner granted read access, threads included", async () => {

@@ -85,6 +85,7 @@ import {
 } from "./plugin-instance-scope.js";
 import {
   formatKnowledgeHookTiming,
+  KNOWLEDGE_INDEX_MIN_MS,
   KNOWLEDGE_INDEX_REGISTRATION_ID,
   PROJECT_MEMORY_BUDGET_MS,
   ProjectMemoryBudget,
@@ -546,37 +547,36 @@ export function createHookRunner(
               ? cloneHookIsolationValue(hookName, dispatchEvent)
               : dispatchEvent;
           const invocation = hookName === "before_prompt_build" ? new AbortController() : undefined;
-          const handlerContext = (cacheOnly = false) =>
-            invocation
-              ? {
-                  ...ctx,
-                  hookInvocation: Object.freeze({
-                    ...(cacheOnly ? { cacheOnly } : {}),
-                    signal: invocation.signal,
-                    assertActive() {
-                      invocation.signal.throwIfAborted();
-                    },
-                  }),
-                }
-              : ctx;
+          const handlerContext = invocation
+            ? {
+                ...ctx,
+                hookInvocation: Object.freeze({
+                  signal: invocation.signal,
+                  assertActive() {
+                    invocation.signal.throwIfAborted();
+                  },
+                }),
+              }
+            : ctx;
           let outcome: HookResult<K> | typeof HOOK_REPLACED | undefined;
           try {
-            const invoke = (cacheOnly = false) =>
+            const invoke = () =>
               selection.invoke(current, () =>
                 (current.handler as (event: unknown, ctx: unknown) => Promise<HookResult<K>>)(
                   handlerEvent,
-                  projectHookTurnTaint(hookName, handlerContext(cacheOnly)),
+                  projectHookTurnTaint(hookName, handlerContext),
                 ),
               );
             outcome = budget
               ? await budget.run(async (remainingMs, startedAt) => {
                   memoryStartedAt = startedAt;
-                  if (!remainingMs) {
-                    return await withHookTimeout(invoke(true), 1);
-                  }
+                  const availableMs =
+                    current.registrationId === KNOWLEDGE_INDEX_REGISTRATION_ID
+                      ? Math.max(remainingMs, KNOWLEDGE_INDEX_MIN_MS)
+                      : remainingMs;
                   const timeoutMs = Math.min(
-                    remainingMs,
-                    clampPositiveTimerTimeoutMs(current.timeoutMs) ?? remainingMs,
+                    availableMs,
+                    clampPositiveTimerTimeoutMs(current.timeoutMs) ?? availableMs,
                   );
                   return await withHookTimeout(invoke(), timeoutMs);
                 })

@@ -1,4 +1,5 @@
 export const PROJECT_MEMORY_BUDGET_MS = 1_000;
+export const KNOWLEDGE_INDEX_MIN_MS = 100;
 export const KNOWLEDGE_INDEX_REGISTRATION_ID = "standing-memory-index";
 
 export function formatKnowledgeHookTiming(

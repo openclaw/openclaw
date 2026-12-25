@@ -13,7 +13,7 @@ import type { ConnectionsInput } from "./connections-contract.js";
 import { connections } from "./connections.js";
 import { EvidenceReadInput } from "./evidence-read-contract.js";
 import { VerifyInput, type VerifyOutput } from "./ingestion-contract.js";
-import { buildGateEntries, buildMemoryIndex } from "./memory-index.js";
+import { buildGateEntries } from "./memory-index.js";
 import { GateCandidatesInput } from "./recall-gate.js";
 import { keywordCandidates } from "./recall-keyword.js";
 import { recentActivity } from "./recent-activity.js";
@@ -235,19 +235,6 @@ export class KnowledgeStorage extends StorageConversations {
       }
       access.assertCurrent();
       return result;
-    });
-  }
-  async memoryIndex(input: { asOf: number }, access: VaultAccess) {
-    if (!Number.isFinite(input.asOf)) {
-      throw new Error("Invalid memory index cutoff.");
-    }
-    return this.run(access, async (vault) => {
-      const data = await vault.scan();
-      const records = this.store.withDatabase((db) =>
-        eligible(data, withdrawnIds(db, this.retrievalBinding(access)), false),
-      );
-      access.assertCurrent();
-      return { text: buildMemoryIndex(records, input.asOf) };
     });
   }
   async gateIndex(access: VaultAccess) {

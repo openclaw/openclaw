@@ -20,8 +20,14 @@ import { GroupOriginals } from "./git-originals.js";
 import { hashMatches } from "./hash-fence.js";
 import { lifecycleRecord, lifecycleImpact, assertLifecycleTarget } from "./lifecycle.js";
 import { RECORD_MAX_BYTES } from "./limits.js";
-import { effectiveRecord, mergeRedirects, referenceIds } from "./merge.js";
-import { Envelope, RecordAnnotations, type Evidence, type LoadedRecord } from "./model.js";
+import { effectiveRecord, mergeRedirects } from "./merge.js";
+import {
+  Envelope,
+  RecordAnnotations,
+  referenceIds,
+  type Evidence,
+  type LoadedRecord,
+} from "./model.js";
 import {
   SavePage,
   ClaimInput,

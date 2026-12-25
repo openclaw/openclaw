@@ -15,7 +15,7 @@ import { AttachmentReplayMismatch, verifyRetainedChunk } from "./attachments.js"
 import { isOccurrencePeriod } from "./claim-occurrence.js";
 import { contradictsCitedPassage } from "./claim-polarity.js";
 import { BatchInput, batchInputErrors } from "./ingestion-contract.js";
-import { referenceIds } from "./merge.js";
+import { referenceIds } from "./model.js";
 import {
   SavePage,
   ClaimInput,

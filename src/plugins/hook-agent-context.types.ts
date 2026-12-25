@@ -62,6 +62,7 @@ export type PluginHookAgentContext = PluginHookContextWindow & {
   toolAuthority?: PluginHookToolAuthority;
   readonly hookInvocation?: Readonly<{
     assertActive(): void;
+    /** @deprecated Core never sets it. Stop at `signal` instead. */
     cacheOnly?: boolean;
     signal?: AbortSignal;
   }>;

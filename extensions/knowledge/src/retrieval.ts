@@ -16,8 +16,8 @@ import {
   COMPACT_SNIPPET_LEAD_IN,
   SEARCH_HIGHLIGHT_MAX_BYTES,
 } from "./limits.js";
-import { effectiveRecord, mergeRedirects, referenceIds } from "./merge.js";
-import type { LoadedRecord } from "./model.js";
+import { effectiveRecord, mergeRedirects } from "./merge.js";
+import { referenceIds, type LoadedRecord } from "./model.js";
 import { expandTypes } from "./ontology.js";
 import { queryFreshness } from "./query-freshness.js";
 import { KEYWORD_STOPWORDS } from "./recall-keyword.js";

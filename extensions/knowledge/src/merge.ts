@@ -1,7 +1,6 @@
 import { carryLinkExtraction } from "./markdown-links.js";
-import type { Envelope, LoadedRecord } from "./model.js";
+import { MAX_MERGE_HOPS, type Envelope, type LoadedRecord } from "./model.js";
 
-const MAX_MERGE_HOPS = 8;
 export const IDENTITY_KEY = /^[a-z][a-z0-9_-]*:\S+$/i;
 const normalize = (value: string) =>
   value.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase();
@@ -66,14 +65,6 @@ export function mergeRedirects(records: readonly LoadedRecord[]): Map<string, st
   }
   redirectCache.set(records, redirects);
   return redirects;
-}
-
-export function referenceIds(m: Envelope): string[] {
-  return [
-    ...(m.dependencies ?? []),
-    ...(m.entities ?? []),
-    ...[m.from, m.to, m.owner].filter((id): id is string => Boolean(id)),
-  ];
 }
 
 export function effectiveRecord(

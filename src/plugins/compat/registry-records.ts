@@ -174,6 +174,16 @@ export const PLUGIN_COMPAT_RECORDS = defineCompatRecords([
     ],
     diagnostics: ["TypeScript @deprecated annotation and shipped Plugin SDK surface check"],
   }),
+  sdkCompatRecord("plugin-sdk-hook-invocation-cache-only", {
+    deprecated: "2026-12-25",
+    warningStarts: "2026-12-25",
+    removalGate: "stable-deprecation-period",
+    replacement:
+      "Stop work when `ctx.hookInvocation.signal` aborts; core no longer sets `cacheOnly` and never asks a handler for a kept result",
+    docsPath: "/plugins/hooks/prompt-and-session#handler-lifetime",
+    surfaces: ["PluginHookAgentContext.hookInvocation.cacheOnly"],
+    diagnostics: ["TypeScript @deprecated annotation"],
+  }),
   sdkCompatRecord("plugin-sdk-session-header-link", {
     deprecated: "2026-10-12",
     warningStarts: "2026-10-12",

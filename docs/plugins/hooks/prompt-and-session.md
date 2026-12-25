@@ -107,6 +107,9 @@ effect that depends on this invocation.
 It checks only whether the handler's result can still be accepted. It does not
 authorize tools or cancel work. Older hosts omit it.
 
+`ctx.hookInvocation.cacheOnly` is deprecated and core no longer sets it. Stop when
+`ctx.hookInvocation.signal` aborts instead.
+
 ### Authorized prompt enrichment
 
 Register `before_prompt_build` with `requiresToolAuthority: true` when the plugin
