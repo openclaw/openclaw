@@ -12,6 +12,7 @@ import {
   isWorkspaceAccessUnavailableError,
 } from "../../agents/workspace-access.js";
 import { listReservedChatSlashCommandNames } from "../../auto-reply/commands-registry.data.js";
+import { mergeSkillFilters } from "../../auto-reply/reply/skill-filter.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { logVerbose } from "../../globals.js";
@@ -189,6 +190,7 @@ type AgentSkillCommandParams = {
   cfg: OpenClawConfig;
   agentIds?: string[];
   collectReservedNames?: Set<string>;
+  skillFilter?: string[];
   sessionEntry?: WorkspaceSkillCommandParams["sessionEntry"];
   sessionKey?: string;
   execOverrides?: ExecPolicyOverrides;
@@ -212,7 +214,10 @@ function* resolveAgentSkillCommandWorkspaces(params: AgentSkillCommandParams, al
       cfg: params.cfg,
       agentId,
       workspaceDir,
-      skillFilter: resolveEffectiveAgentSkillFilter(params.cfg, agentId),
+      skillFilter: mergeSkillFilters(
+        params.skillFilter,
+        resolveEffectiveAgentSkillFilter(params.cfg, agentId),
+      ),
       ...(hasSingleAgentContext
         ? {
             sessionEntry: params.sessionEntry,

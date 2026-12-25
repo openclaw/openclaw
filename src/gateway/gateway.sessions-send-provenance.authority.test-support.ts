@@ -152,7 +152,7 @@ export async function verifyLinkedPrincipalDelivery(signal: AbortSignal) {
           status: "accepted",
           runId: expect.any(String),
         });
-        completion = waitForProofRun(scenario.accepted?.runId);
+        completion = waitForProofRun(scenario.accepted?.runId, signal);
         scenario.releaseTarget.resolve();
         await waitForProofGate(
           hold.entered.promise,

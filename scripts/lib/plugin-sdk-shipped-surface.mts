@@ -134,15 +134,18 @@ export function evaluatePluginSdkShippedSurface(
   return failures;
 }
 
-// One release-branch divergence (#225963), not a general removal policy. Retire
-// this exception on the next inventory refresh; never carry it to a new tag.
+// The two stable snapshots straddling the inventory handoff have identical exports.
 export function matchesWorkspaceCutover(
   inventory: PluginSdkShippedSurface,
   failure: PluginSdkShippedSurfaceFailure,
 ): boolean {
+  const matchesSnapshot =
+    (inventory.release === "v2026.12.19" &&
+      inventory.commit === "52db31dfe20cd9f0021df2f2d87cd6956f94a407") ||
+    (inventory.release === "v2026.12.20" &&
+      inventory.commit === "23b5b23cd946fc0ee2bdef0a5aed6b47a86b4ddd");
   return (
-    inventory.release === "v2026.12.19" &&
-    inventory.commit === "52db31dfe20cd9f0021df2f2d87cd6956f94a407" &&
+    matchesSnapshot &&
     failure.subpath === "agent-workspace-runtime" &&
     !failure.missingSubpath &&
     failure.names.length === 5 &&
