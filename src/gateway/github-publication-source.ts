@@ -5,7 +5,7 @@ import {
   type CapturedSessionActorStorageOwner,
 } from "../config/sessions/session-actor-storage-binding.js";
 import { getPostgresPhysicalFactsForPath } from "../infra/database-engine/physical-facts.js";
-import { readProcessClockNs } from "../infra/process-clock.js";
+import { readLocalElapsedNs } from "../infra/process-clock.js";
 import {
   createSqliteSourceFenceAdmission,
   type SqliteSourceFenceOwner,
@@ -116,7 +116,7 @@ export function bindGitHubPublicationSource(
         },
         sources: [binding.source],
         signal: binding.signal,
-        deadlineNs: readProcessClockNs() + 120_000_000_000n,
+        deadlineNs: readLocalElapsedNs() + 120_000_000_000n,
       })(operation);
     }) satisfies SqliteWorkerAdmissionFactory,
   };
