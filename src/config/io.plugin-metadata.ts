@@ -2,6 +2,7 @@ import { listAgentWorkspaceDirs } from "../agents/workspace-dirs.js";
 import { prepareBundledDiscoveryMode } from "../plugins/bundled-discovery-state.js";
 import { getCompatibleProcessGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-snapshot.js";
 import { getGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-state.js";
+import { adoptSharedPluginDiscovery } from "../plugins/discovery.js";
 import { loadInstalledPluginIndexInstallRecordsSync } from "../plugins/installed-plugin-index-record-reader.js";
 import {
   preparePluginMetadataMachineState,
@@ -11,7 +12,12 @@ import {
   loadPluginManifestRegistryCore,
   type PluginManifestRegistry,
 } from "../plugins/manifest-registry.js";
-import { createPluginCache, getPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
+import {
+  createPluginCache,
+  getPluginCache,
+  getPluginMetadataSnapshotCache,
+  withPluginCache,
+} from "../plugins/plugin-cache.js";
 import {
   buildPluginMetadataSnapshot,
   cachePluginMetadataSnapshot,
@@ -89,7 +95,10 @@ type ResolveConfigWidePluginMetadataParams = {
   stateDir?: string;
   allowCurrent?: boolean;
   installRecords?: Record<string, PluginInstallRecord>;
+  resolved?: PluginMetadataSnapshot;
 };
+
+const configWideSnapshotKeys = new WeakMap<PluginMetadataSnapshot, string>();
 
 function resolveReusableGatewayPluginMetadataSnapshot(
   params: ResolveConfigWidePluginMetadataParams,
@@ -178,10 +187,22 @@ export function resolveConfigWidePluginMetadataSnapshot(
     if (cached) {
       return cached;
     }
-    const snapshot = resolveConfigWidePluginMetadataSnapshotImpl(params, workspaceDirs);
+    const snapshot =
+      params.resolved && configWideSnapshotKeys.get(params.resolved) === key
+        ? adoptConfigWidePluginMetadataSnapshot(params.resolved, params)
+        : resolveConfigWidePluginMetadataSnapshotImpl(params, workspaceDirs);
+    configWideSnapshotKeys.set(snapshot, key);
     cachePluginMetadataSnapshot(key, snapshot);
     return snapshot;
   });
+}
+
+function adoptConfigWidePluginMetadataSnapshot(
+  resolved: PluginMetadataSnapshot,
+  params: ResolveConfigWidePluginMetadataParams,
+): PluginMetadataSnapshot {
+  adoptSharedPluginDiscovery(getPluginMetadataSnapshotCache(resolved));
+  return restorePluginMetadataSnapshot(buildPluginMetadataSnapshot(resolved, params));
 }
 
 function resolveConfigWidePluginMetadataSnapshotImpl(
