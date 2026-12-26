@@ -355,7 +355,7 @@ it("finishes an interrupted text backfill below the rows of newer chats", async 
     );
   const database = fixture.database();
   database.exec(
-    "DELETE FROM session_transcript_fts_rows; UPDATE session_transcript_cold_archives SET text_indexed_at = NULL",
+    "DELETE FROM session_transcript_fts_rows; DELETE FROM session_transcript_cold_text",
   );
   createSessionTranscriptFtsInserter(
     database,
@@ -420,7 +420,7 @@ it("hides and then refills a chat whose text backfill stopped partway", async ()
       "DELETE FROM session_transcript_fts_rows WHERE id IN (SELECT id FROM session_transcript_fts_rows WHERE session_id = ? ORDER BY id LIMIT 6)",
     )
     .run(historicalId);
-  fixture.database().exec("UPDATE session_transcript_cold_archives SET text_indexed_at = NULL");
+  fixture.database().exec("DELETE FROM session_transcript_cold_text");
   expect(find()).toMatchObject({ hits: [], archivedTranscriptsExcluded: 1 });
 
   await closeOpenClawAgentDatabasesAsync();
@@ -434,7 +434,7 @@ it("leaves out text that index cleanup would drop until doctor migrates the chat
   await archive();
   const database = fixture.database();
   database.exec(
-    "DELETE FROM session_transcript_fts_rows; DELETE FROM transcript_events; UPDATE session_transcript_cold_archives SET text_indexed_at = NULL",
+    "DELETE FROM session_transcript_fts_rows; DELETE FROM transcript_events; DELETE FROM session_transcript_cold_text",
   );
   await runSessionColdStorageMaintenance({ config: maintenanceConfig(fixture.options.path) });
   expect(readSessionColdTranscript(fixture.database(), historicalId)).toBeDefined();

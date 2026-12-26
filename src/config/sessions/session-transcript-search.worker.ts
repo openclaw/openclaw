@@ -180,7 +180,16 @@ function* readSessionTranscriptSearch(
   const cold = db
     .selectFrom("session_transcript_cold_archives as cold")
     .innerJoin(selectedWindows.as("window"), "window.session_id", "cold.session_id")
-    .where("cold.text_indexed_at", "is", null);
+    .where((eb) =>
+      eb.not(
+        eb.exists(
+          eb
+            .selectFrom("session_transcript_cold_text as text")
+            .select("text.session_id")
+            .whereRef("text.session_id", "=", "cold.session_id"),
+        ),
+      ),
+    );
   let archivedTranscriptsExcluded = 0;
   if (filtered) {
     const flush = function* (
@@ -336,7 +345,16 @@ function* readSessionTranscriptSearch(
                 .selectFrom("session_transcript_cold_archives as cold")
                 .select("cold.session_id")
                 .whereRef("cold.session_id", "=", "mapped.session_id")
-                .where("cold.text_indexed_at", "is", null),
+                .where((archive) =>
+                  archive.not(
+                    archive.exists(
+                      archive
+                        .selectFrom("session_transcript_cold_text as text")
+                        .select("text.session_id")
+                        .whereRef("text.session_id", "=", "cold.session_id"),
+                    ),
+                  ),
+                ),
             ),
           ),
         )

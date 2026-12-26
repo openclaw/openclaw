@@ -23,7 +23,7 @@ import { withoutAgentPostgresColdArchiveChunks } from "../../state/openclaw-agen
 import { withoutAgentPostgresColdNavigation } from "../../state/openclaw-agent-cold-navigation-schema.js";
 import {
   AGENT_COLD_TEXT_SCHEMA_VERSION,
-  withoutAgentPostgresColdTextState,
+  withoutAgentPostgresColdText,
 } from "../../state/openclaw-agent-cold-text-schema.js";
 import {
   AGENT_CREATION_OPERATIONS_SCHEMA_VERSION,
@@ -291,12 +291,7 @@ export async function loadAgentPortDescriptor(
       (fact) =>
         !(legacyCache && isColumn(fact) && cacheColumn(fact.table, fact.value.name)) &&
         !laterArchiveTable(fact.table) &&
-        !(
-          legacyColdText &&
-          fact.table === "session_transcript_cold_archives" &&
-          isColumn(fact) &&
-          fact.value.name === "text_indexed_at"
-        ) &&
+        !(legacyColdText && fact.table === "session_transcript_cold_text") &&
         !(
           legacyArchiveUndo &&
           fact.table === "session_nodes" &&
@@ -334,13 +329,7 @@ export async function loadAgentPortDescriptor(
   }
   const columns = catalog
     .filter(isColumn)
-    .filter(
-      (fact) =>
-        !cacheColumn(fact.table, fact.value.name) &&
-        !(
-          fact.table === "session_transcript_cold_archives" && fact.value.name === "text_indexed_at"
-        ),
-    );
+    .filter((fact) => !cacheColumn(fact.table, fact.value.name));
   const portSql = (sql: string) =>
     legacyCache ? withLegacyAgentCacheIndexes(sql, agentPostgresRuntime.v48CacheIndexes) : sql;
   const keys = catalog.filter(
@@ -359,7 +348,8 @@ export async function loadAgentPortDescriptor(
             !(legacyToolUsage && name === "agent_tool_usage") &&
             !(legacyColdArchive && name === "session_transcript_cold_archive_chunks") &&
             !(legacyCreation && name === "session_creation_operations") &&
-            !(legacyActiveFacts && name === "session_transcript_active_event_facts"),
+            !(legacyActiveFacts && name === "session_transcript_active_event_facts") &&
+            !(legacyColdText && name === "session_transcript_cold_text"),
         )
         .map(({ name, identities }) => ({
           name,
@@ -609,7 +599,7 @@ export async function loadAgentPortDescriptor(
   const withoutLegacyColdArchive = (sql: string) =>
     legacyColdArchive ? withoutAgentPostgresColdArchiveChunks(sql) : sql;
   const withoutLaterSchema = (sql: string) => {
-    const coldText = legacyColdText ? withoutAgentPostgresColdTextState(sql) : sql;
+    const coldText = legacyColdText ? withoutAgentPostgresColdText(sql) : sql;
     const archive = legacyArchive ? withoutAgentPostgresTrajectoryArchive(coldText) : coldText;
     const nodes = legacyArchiveUndo ? withoutAgentPostgresArchiveUndo(archive) : archive;
     const members = legacyMemberAccess ? withoutAgentPostgresMemberAccess(nodes) : nodes;

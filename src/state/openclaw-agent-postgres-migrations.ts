@@ -24,9 +24,9 @@ import {
   withoutAgentPostgresColdNavigation,
 } from "./openclaw-agent-cold-navigation-schema.js";
 import {
-  AGENT_COLD_TEXT_POSTGRES_MIGRATION_SQL,
   AGENT_COLD_TEXT_SCHEMA_VERSION,
-  withoutAgentPostgresColdTextState,
+  agentColdTextPostgresMigration,
+  withoutAgentPostgresColdText,
 } from "./openclaw-agent-cold-text-schema.js";
 import {
   AGENT_CREATION_OPERATIONS_SCHEMA_VERSION,
@@ -103,7 +103,7 @@ export function withoutAgentPostgresArchiveUndo(schema: string): string {
 export function createAgentPostgresMigrations(
   agentPostgresSql: string,
 ): StoreSchema["postgresMigrations"] {
-  const agentPostgresV49Sql = withoutAgentPostgresColdTextState(agentPostgresSql);
+  const agentPostgresV49Sql = withoutAgentPostgresColdText(agentPostgresSql);
   const agentPostgresV48Sql = withLegacyAgentCacheIndexes(
     agentPostgresV49Sql,
     agentPostgresRuntime.v48CacheIndexes,
@@ -512,7 +512,7 @@ export function createAgentPostgresMigrations(
         postgres: agentPostgresSql,
         postgresTextSearchVersion: 3,
       },
-      sql: `${AGENT_COLD_TEXT_POSTGRES_MIGRATION_SQL}
+      sql: `${agentColdTextPostgresMigration(agentPostgresSql)}
         UPDATE schema_meta SET schema_version = ${AGENT_COLD_TEXT_SCHEMA_VERSION},
           app_version = '${VERSION.replaceAll("'", "''")}',
           updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)

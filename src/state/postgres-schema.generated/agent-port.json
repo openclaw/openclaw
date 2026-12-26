@@ -200,6 +200,10 @@
       "identities": []
     },
     {
+      "name": "session_transcript_cold_text",
+      "identities": []
+    },
+    {
       "name": "session_transcript_fts_rows",
       "identities": [
         {
@@ -491,41 +495,41 @@
       "name": "session_transcript_fts_rows_after_delete",
       "table": "session_transcript_fts_rows",
       "range": [
-        34587,
-        34770
+        34816,
+        34999
       ]
     },
     {
       "name": "standing_intents_fts_after_delete",
       "table": "standing_intents",
       "range": [
-        31717,
-        31964
+        31946,
+        32193
       ]
     },
     {
       "name": "standing_intents_fts_after_insert",
       "table": "standing_intents",
       "range": [
-        31500,
-        31715
+        31729,
+        31944
       ]
     },
     {
       "name": "standing_intents_fts_after_update",
       "table": "standing_intents",
       "range": [
-        31966,
-        32342
+        32195,
+        32571
       ]
     }
   ],
   "preData": [
     0,
-    32397
+    32522
   ],
   "postData": [
-    32397,
-    49597
+    32522,
+    49912
   ]
 }

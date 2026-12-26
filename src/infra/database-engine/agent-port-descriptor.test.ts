@@ -323,17 +323,22 @@ it("ports retained cold navigation without decoding absent payloads", async () =
   expect(inspected.tables.session_transcript_active_event_facts).toBeUndefined();
 });
 
-it("leaves cold chats' search text state to the target, whose search rows start empty", async () => {
-  const descriptor = await loadAgentPortDescriptor();
-  const omitted = descriptor.projections!.flatMap(({ tables }) => tables);
-  expect(omitted).toContain("session_transcript_fts_rows");
-  const archives = descriptor.tables.find(
-    (table) => table.name === "session_transcript_cold_archives",
-  );
-  expect(archives?.columns.map((column) => column.name)).toContain("archived_at");
-  expect(archives?.columns.map((column) => column.name)).not.toContain("text_indexed_at");
-  expect(descriptor.sqlite).toContain("text_indexed_at INTEGER");
-});
+it.each([49, currentVersion])(
+  "rebuilds cold chats' search text state on the target at schema %i",
+  async (version) => {
+    const descriptor = await loadAgentPortDescriptor(version);
+    const omitted = descriptor.projections!.flatMap(({ tables }) => tables);
+    expect(omitted).toEqual(
+      expect.arrayContaining(["session_transcript_cold_text", "session_transcript_fts_rows"]),
+    );
+    const present = version >= 50;
+    expect(descriptor.tables.some((table) => table.name === "session_transcript_cold_text")).toBe(
+      present,
+    );
+    expect(descriptor.sqlite.includes("session_transcript_cold_text")).toBe(present);
+    expect(descriptor.preData.includes("session_transcript_cold_text")).toBe(present);
+  },
+);
 
 it.each([45, 47, 48, currentVersion])(
   "projects the archive catalog at schema %i",

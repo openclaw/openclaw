@@ -392,7 +392,7 @@ describe("searchSessionTranscripts", () => {
     expect(readSessionTranscriptWatermark(scope)).toEqual(watermark);
     expectFound();
     agentDatabase().exec(
-      "DELETE FROM session_transcript_fts_rows; UPDATE session_transcript_cold_archives SET text_indexed_at = NULL",
+      "DELETE FROM session_transcript_fts_rows; DELETE FROM session_transcript_cold_text",
     );
     expect(search("needle", { sessionKeys: [sessionKey] })).toEqual({
       hits: [],

@@ -39,7 +39,10 @@ import {
   witnessIdentifierSchema as identifier,
   witnessSchema,
 } from "./openclaw-migration-witness.schema.js";
-import { AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
+import {
+  AGENT_COLD_TEXT_SCHEMA_VERSION,
+  AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION,
+} from "./openclaw-schema-versions.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
 import { assertCurrentStateRuntimeSchema } from "./openclaw-state-db-fast-path.js";
 import { readStateSchemaContentVersion } from "./openclaw-state-db-schema-version.js";
@@ -55,6 +58,7 @@ const ADDITIVE_AGENT_TABLES = new Map([
   ["trajectory_archive_runs", AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION],
   ["trajectory_archive_state", AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION],
   ["session_transcript_cold_cleanup_marks", AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION],
+  ["session_transcript_cold_text", AGENT_COLD_TEXT_SCHEMA_VERSION],
 ]);
 const FIRST_USE_AGENT_TABLES = new Set(["session_transcript_cold_cleanup_marks"]);
 
@@ -66,7 +70,6 @@ const derivedMigrationColumns = new Map<string, ReadonlySet<string>>(
     trajectory_runtime_events: ["event_utf8_bytes", "event_payload", "event_codec"],
     session_pending_inputs: ["end_cause", "origin_source_json"],
     session_members: ["access"],
-    session_transcript_cold_archives: ["text_indexed_at"],
   }).map(([table, columns]) => [table, new Set<string>(columns)]),
 );
 

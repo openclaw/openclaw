@@ -7,7 +7,7 @@ import { withoutAgentColdArchiveChunks } from "./openclaw-agent-cold-archive-chu
 import { withoutAgentColdNavigation } from "./openclaw-agent-cold-navigation-schema.js";
 import {
   AGENT_COLD_TEXT_SCHEMA_VERSION,
-  withoutAgentColdTextState,
+  withoutAgentColdText,
 } from "./openclaw-agent-cold-text-schema.js";
 import {
   AGENT_CREATION_OPERATIONS_SCHEMA_VERSION,
@@ -331,7 +331,7 @@ function withLegacyAgentWriteLayout(schema: string): string {
     );
 }
 
-export const AGENT_SCHEMA_BEFORE_COLD_TEXT = withoutAgentColdTextState(OPENCLAW_AGENT_SCHEMA_SQL);
+export const AGENT_SCHEMA_BEFORE_COLD_TEXT = withoutAgentColdText(OPENCLAW_AGENT_SCHEMA_SQL);
 export const AGENT_SCHEMA_BEFORE_COLD_CLEANUP_MARKS = withoutAgentColdCleanupMarks(
   AGENT_SCHEMA_BEFORE_COLD_TEXT,
 );

@@ -1,6 +1,9 @@
 import type { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
-import { withoutAgentPostgresColdTextState } from "./openclaw-agent-cold-text-schema.js";
+import {
+  agentColdTextPostgresMigration,
+  withoutAgentPostgresColdText,
+} from "./openclaw-agent-cold-text-schema.js";
 import { agentEngineSchema } from "./openclaw-agent-db-engine.js";
 import { getOpenClawAgentMigrationSchema } from "./openclaw-agent-schema-history.js";
 import { assertOpenClawMigrationWitnessPreserved } from "./openclaw-migration-witness.js";
@@ -8,6 +11,7 @@ import {
   agentWitness,
   expectVersion,
   migrationFixture,
+  row,
   seedVersion,
 } from "./schema-migration.test-support.js";
 
@@ -26,39 +30,48 @@ const fixture = migrationFixture({
   seed,
   predecessor: 49,
   target: 50,
-  scope: ["schema_meta", "session_transcript_cold_archives"],
+  scope: ["schema_meta", "session_transcript_cold_text"],
 });
-const archives = (database: DatabaseSync) =>
-  database.prepare("SELECT * FROM session_transcript_cold_archives").all();
 
 it.each(["commit", "rollback"])(
-  "adds unset text state to existing cold archives so their text gets backfilled (%s)",
+  "adds an empty text state table so existing cold chats get their text backfilled (%s)",
   async (outcome) => {
     await fixture("cold-text.sqlite", async ({ database, migrate }) => {
-      const before = archives(database);
       const witness = agentWitness(database);
       await migrate(outcome);
       expectVersion(database, outcome === "commit" ? 50 : 49);
       expect(assertOpenClawMigrationWitnessPreserved(witness, agentWitness(database))).toEqual({
         warnings: [],
       });
-      expect(archives(database)).toEqual(
-        outcome === "commit"
-          ? before.map((archive) => ({ ...archive, text_indexed_at: null }))
-          : before,
-      );
+      expect(
+        row(
+          database,
+          "SELECT count(*) AS tables FROM sqlite_schema WHERE name = 'session_transcript_cold_text'",
+        ),
+      ).toEqual({ tables: outcome === "commit" ? 1 : 0 });
+      if (outcome === "commit") {
+        expect(row(database, "SELECT count(*) AS rows FROM session_transcript_cold_text")).toEqual({
+          rows: 0,
+        });
+        database.exec(
+          "INSERT INTO session_transcript_cold_text(session_id,indexed_at) VALUES ('test',1); DELETE FROM session_transcript_cold_archives",
+        );
+        expect(row(database, "SELECT count(*) AS rows FROM session_transcript_cold_text")).toEqual({
+          rows: 0,
+        });
+      }
     });
   },
 );
 
 it("registers an exact consecutive PostgreSQL migration", () => {
   const step = agentEngineSchema.postgresMigrations?.find((migration) => migration.version === 50);
-  expect(agentEngineSchema.postgres).toContain('"text_indexed_at" bigint,');
-  expect(withoutAgentPostgresColdTextState(agentEngineSchema.postgres)).not.toContain(
-    '"text_indexed_at"',
+  expect(agentColdTextPostgresMigration(agentEngineSchema.postgres)).toContain(
+    'CREATE TABLE "session_transcript_cold_text"',
+  );
+  expect(withoutAgentPostgresColdText(agentEngineSchema.postgres)).not.toContain(
+    "session_transcript_cold_text",
   );
   expect(step?.minReader).toBe(43);
-  expect(step?.sql).toContain(
-    "ALTER TABLE session_transcript_cold_archives ADD COLUMN text_indexed_at BIGINT;",
-  );
+  expect(step?.sql).toContain('CREATE TABLE "session_transcript_cold_text"');
 });

@@ -51,10 +51,7 @@ export type SessionColdBatchOptions = SessionColdSource & {
 
 export type SessionColdBatchResult = SessionColdMaintenanceResult & {
   detachCandidates?: import("./session-cold-storage-selection.js").SessionDetachmentCandidate[];
-  textArchives?: Omit<
-    Selectable<DB["session_transcript_cold_archives"]>,
-    "archive_blob" | "text_indexed_at"
-  >[];
+  textArchives?: Omit<Selectable<DB["session_transcript_cold_archives"]>, "archive_blob">[];
   envelopeBytes: number;
   attemptedTranscripts: number;
 };

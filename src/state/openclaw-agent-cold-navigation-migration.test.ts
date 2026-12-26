@@ -246,7 +246,6 @@ it("scopes a requested pending-input mutation check before crossing from v38 to 
           "session_nodes",
           "session_pending_inputs",
           "session_transcript_active_events",
-          "session_transcript_cold_archives",
           "session_windows",
         ].flatMap((table) => [
           `PRAGMA integrity_check('${table}');`,

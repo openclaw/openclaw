@@ -23,7 +23,7 @@ const scope = [
   "session_pending_inputs",
   "session_transcript_active_event_facts",
   "session_transcript_cold_archive_chunks",
-  "session_transcript_cold_archives",
+  "session_transcript_cold_text",
   "trajectory_archive_runs",
   "trajectory_archive_state",
   "transcript_events",

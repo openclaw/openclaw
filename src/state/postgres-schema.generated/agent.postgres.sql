@@ -567,7 +567,6 @@ CREATE TABLE "session_transcript_cold_archives" (
   "archived_at" bigint NOT NULL,
   "storage" text COLLATE "C" NOT NULL,
   "archive_blob" bytea,
-  "text_indexed_at" bigint,
   PRIMARY KEY ("session_id"),
   CHECK ((char_length("archive_sha256") = 64)),
   CHECK (("event_count" >= 1)),
@@ -577,6 +576,12 @@ CREATE TABLE "session_transcript_cold_archives" (
   CHECK ((char_length("archive_name") > 0) AND ("archive_name" NOT IN ('.', '..')) AND (strpos("archive_name", '/') = 0) AND (strpos("archive_name", '\') = 0)),
   CHECK ((("storage" = 'file') AND "archive_blob" IS NULL) OR (("storage" = 'sqlite') AND "archive_blob" IS NOT NULL)),
   UNIQUE ("archive_name")
+);
+
+CREATE TABLE "session_transcript_cold_text" (
+  "session_id" text COLLATE "C" NOT NULL,
+  "indexed_at" bigint NOT NULL,
+  PRIMARY KEY ("session_id")
 );
 
 CREATE TABLE "session_transcript_fts_rows" (
@@ -896,6 +901,8 @@ ALTER TABLE "session_transcript_active_events" ADD FOREIGN KEY ("session_id", "e
 ALTER TABLE "session_transcript_cold_archive_chunks" ADD FOREIGN KEY ("session_id") REFERENCES "session_transcript_cold_archives" ("session_id") ON UPDATE NO ACTION ON DELETE CASCADE NOT DEFERRABLE;
 
 ALTER TABLE "session_transcript_cold_archives" ADD FOREIGN KEY ("session_id") REFERENCES "session_windows" ("session_id") ON UPDATE NO ACTION ON DELETE CASCADE NOT DEFERRABLE;
+
+ALTER TABLE "session_transcript_cold_text" ADD FOREIGN KEY ("session_id") REFERENCES "session_transcript_cold_archives" ("session_id") ON UPDATE NO ACTION ON DELETE CASCADE NOT DEFERRABLE;
 
 ALTER TABLE "session_transcript_index_state" ADD FOREIGN KEY ("session_id") REFERENCES "session_windows" ("session_id") ON UPDATE NO ACTION ON DELETE CASCADE NOT DEFERRABLE;
 

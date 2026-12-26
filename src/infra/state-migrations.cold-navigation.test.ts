@@ -189,6 +189,9 @@ it("resumes a backed-up pre-change archive migration after interruption without 
         index: database
           .prepare("SELECT * FROM session_transcript_index_state ORDER BY session_id")
           .all(),
+        complete: database
+          .prepare("SELECT session_id FROM session_transcript_cold_text ORDER BY session_id")
+          .all(),
         search: database
           .prepare(
             "SELECT DISTINCT session_id FROM session_transcript_fts_rows ORDER BY session_id",
@@ -232,13 +235,8 @@ it("resumes a backed-up pre-change archive migration after interruption without 
       expect.stringContaining("Retained navigation for 1 cold transcript(s)"),
     );
     const after = inspect();
-    expect(after.archives.map((archive) => ({ ...archive, text_indexed_at: null }))).toEqual(
-      before.archives,
-    );
-    expect(after.archives.map((archive) => archive.text_indexed_at !== null)).toEqual([
-      false,
-      true,
-    ]);
+    expect(after.archives).toEqual(before.archives);
+    expect(after.complete).toEqual([{ session_id: "archive-b" }]);
     expect(after.search).toEqual([{ session_id: "archive-b" }]);
     expect(after.events).toHaveLength(2);
     expect(

@@ -610,9 +610,7 @@ export function mutateSessionColdTranscriptInWorker(
           withSqliteDatabaseWriteScope(database.db, [sqliteSessionIdWriteScope(sessionId)], () => {
             executeSqliteQuerySync(
               database.db,
-              db
-                .insertInto("session_transcript_cold_archives")
-                .values({ ...prepared.archive, text_indexed_at: prepared.archive.archived_at }),
+              db.insertInto("session_transcript_cold_archives").values(prepared.archive),
             );
             for (const chunk of prepared.chunks) {
               assertCurrent?.();
@@ -623,6 +621,7 @@ export function mutateSessionColdTranscriptInWorker(
                   .values({ ...chunk, archive_blob: null }),
               );
             }
+            completeSessionTranscriptTextInTransaction(database.db, sessionId);
           });
           if (fresh.sessionKey) {
             publishUnchangedSessionTranscriptAuthority(database, fresh.sessionKey);

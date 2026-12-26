@@ -537,7 +537,6 @@ CREATE TABLE IF NOT EXISTS session_transcript_cold_archives (
   archived_at INTEGER NOT NULL,
   storage TEXT NOT NULL CHECK (storage IN ('file', 'sqlite')),
   archive_blob BLOB,
-  text_indexed_at INTEGER,
   FOREIGN KEY (session_id) REFERENCES "session_windows"(session_id) ON DELETE CASCADE,
   CHECK (length(archive_name) > 0 AND archive_name NOT IN ('.', '..') AND archive_name NOT LIKE '%/%' AND archive_name NOT LIKE '%\%'),
   CHECK ((storage = 'file' AND archive_blob IS NULL) OR (storage = 'sqlite' AND archive_blob IS NOT NULL))
@@ -557,6 +556,12 @@ CREATE TABLE IF NOT EXISTS session_transcript_cold_archive_chunks (
   PRIMARY KEY (session_id, chunk_index),
   FOREIGN KEY (session_id) REFERENCES session_transcript_cold_archives(session_id) ON DELETE CASCADE,
   CHECK (length(archive_name) > 0 AND archive_name NOT IN ('.', '..') AND archive_name NOT LIKE '%/%' AND archive_name NOT LIKE '%\%')
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS session_transcript_cold_text (
+  session_id TEXT NOT NULL PRIMARY KEY,
+  indexed_at INTEGER NOT NULL,
+  FOREIGN KEY (session_id) REFERENCES session_transcript_cold_archives(session_id) ON DELETE CASCADE
 ) STRICT, WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS transcript_rewrite_watermarks (

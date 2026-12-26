@@ -89,7 +89,7 @@ Development databases that have session tables and a schema version below 8 cann
 
 ### Agent schema 50
 
-Adds a column that records whether a cold-storage chat's search text is complete. Existing cold chats start without it. Session maintenance then rewrites their search text, newest first, and search leaves out each chat's matches until its text is complete. The database grows by roughly twice the size of that text.
+Adds a table that records which cold-storage chats have complete search text. It starts empty, and existing cold chats are not read during the upgrade. Session maintenance then rewrites their search text, newest first, and search leaves out each chat's matches until its text is complete. The database grows by roughly twice the size of that text.
 
 ### Agent schema 49
 

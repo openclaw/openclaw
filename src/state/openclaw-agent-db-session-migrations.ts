@@ -13,7 +13,7 @@ import { normalizeAccountId } from "../routing/account-id.js";
 import { buildConversationRef, normalizeConversationPeerId } from "../routing/conversation-ref.js";
 import { deriveSessionChatTypeFromKey } from "../sessions/session-chat-type-shared.js";
 import { migrateLegacySessionCreator } from "./creator-namespace-migration.js";
-import { migrateAgentColdTextStateInTransaction } from "./openclaw-agent-cold-text-schema.js";
+import { AGENT_COLD_TEXT_SQL } from "./openclaw-agent-cold-text-schema.js";
 import { STARTUP_ADDITIVE_AGENT_COLUMN_DEFINITIONS } from "./openclaw-agent-db-additive-columns.js";
 import type { DB } from "./openclaw-agent-db.generated.js";
 import { migrateAgentMemberAccessInTransaction } from "./openclaw-agent-member-access-schema.js";
@@ -40,7 +40,7 @@ export function migrateSessionAccessVersionSteps(
     db.exec(AGENT_TRAJECTORY_ARCHIVE_SQL);
   }
   if (crossesVersion(AGENT_COLD_TEXT_SCHEMA_VERSION)) {
-    migrateAgentColdTextStateInTransaction(db);
+    db.exec(AGENT_COLD_TEXT_SQL);
   }
 }
 

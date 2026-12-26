@@ -36,6 +36,7 @@ const POSTGRES_TRANSCRIPT_NAVIGATION_SQL = [
 
 export const AGENT_PORT_PROJECTION_TABLES = [
   "session_transcript_active_event_facts",
+  "session_transcript_cold_text",
   "session_transcript_fts_rows",
   "session_transcript_fts",
   "standing_intents_fts",

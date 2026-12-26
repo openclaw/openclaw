@@ -119,11 +119,10 @@ export function completeSessionTranscriptTextInTransaction(
   withSqliteDatabaseWriteScope(db, [sqliteSessionIdWriteScope(sessionId)], () => {
     executeSqliteQuerySync(
       db,
-      getNodeSqliteKysely<Pick<DB, "session_transcript_cold_archives">>(db)
-        .updateTable("session_transcript_cold_archives")
-        .set({ text_indexed_at: Date.now() })
-        .where("session_id", "=", sessionId)
-        .where("text_indexed_at", "is", null),
+      getNodeSqliteKysely<Pick<DB, "session_transcript_cold_text">>(db)
+        .insertInto("session_transcript_cold_text")
+        .values({ session_id: sessionId, indexed_at: Date.now() })
+        .onConflict((conflict) => conflict.column("session_id").doNothing()),
     );
   });
 }

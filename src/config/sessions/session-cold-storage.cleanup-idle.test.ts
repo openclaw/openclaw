@@ -153,7 +153,10 @@ function seedFileArchives(fixture: Fixture, ids: readonly string[], archivedAt =
       "INSERT INTO session_windows(session_id,session_key,created_at,updated_at) VALUES(?,?,1,1)",
     );
     const cold = db.prepare(
-      "INSERT INTO session_transcript_cold_archives(session_id,generation,archive_name,archive_sha256,event_count,raw_bytes,archive_bytes,last_seq,archived_at,storage,text_indexed_at) VALUES(?,'generation',?,?,1,1,1,0,?,'file',1)",
+      "INSERT INTO session_transcript_cold_archives(session_id,generation,archive_name,archive_sha256,event_count,raw_bytes,archive_bytes,last_seq,archived_at,storage) VALUES(?,'generation',?,?,1,1,1,0,?,'file')",
+    );
+    const complete = db.prepare(
+      "INSERT INTO session_transcript_cold_text(session_id,indexed_at) VALUES(?,1)",
     );
     const event = db.prepare(
       "INSERT INTO transcript_events(session_id,seq,event_json,event_utf8_bytes,navigation_json,created_at) VALUES(?,0,?,?,NULL,1)",
@@ -163,6 +166,7 @@ function seedFileArchives(fixture: Fixture, ids: readonly string[], archivedAt =
       window.run(id, fixture.scope.sessionKey);
       cold.run(id, `${hash}.jsonl.zst`, hash, archivedAt);
       event.run(id, header, Buffer.byteLength(header));
+      complete.run(id);
     }
   }, fixture.options);
 }

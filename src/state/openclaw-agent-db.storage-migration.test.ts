@@ -306,11 +306,6 @@ it.each(["UTF-8", "UTF-16le"] as const)(
           "session_nodes",
           "*, 0 AS snapshot_revision, NULL AS session_started_at, 0 AS has_optional_references, NULL AS archive_undo_marker",
         ),
-        session_transcript_cold_archives: select(
-          db,
-          "session_transcript_cold_archives",
-          "*, NULL AS text_indexed_at",
-        ),
       };
       using reader = new DatabaseSync(pathname, { readOnly: true });
       let observedPublication = false;
@@ -643,7 +638,7 @@ it.each([undefined, "quick"] as const)(
             integrityCheck
               ? [
                   "PRAGMA integrity_check('schema_meta');",
-                  "PRAGMA integrity_check('session_transcript_cold_archives');",
+                  "PRAGMA integrity_check('session_transcript_cold_text');",
                   "PRAGMA integrity_check('trajectory_archive_runs');",
                   "PRAGMA integrity_check('trajectory_archive_state');",
                 ]

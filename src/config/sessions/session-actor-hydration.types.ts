@@ -37,7 +37,7 @@ export type SessionActorStoredState = {
   transcript: {
     complete: boolean;
     coldArchive:
-      | Omit<Selectable<DB["session_transcript_cold_archives"]>, "archive_blob" | "text_indexed_at">
+      | Omit<Selectable<DB["session_transcript_cold_archives"]>, "archive_blob">
       | undefined;
     projection: (SessionTranscriptProjectionState & { hasUnclassifiedEvents: boolean }) | undefined;
     identities: Map<string, Selectable<DB["transcript_event_identities"]>>;
