@@ -704,6 +704,7 @@
   "ui/src/lib/chat/daybreak-access-program.ts",
   "ui/src/lib/chat/goal-draft.ts",
   "ui/src/lib/chat/history-message-identity.ts",
+  "ui/src/lib/chat/history-message-source.ts",
   "ui/src/lib/chat/human-mentions.ts",
   "ui/src/lib/chat/model-ref.ts",
   "ui/src/lib/chat/model-select-state.ts",

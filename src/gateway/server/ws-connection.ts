@@ -16,6 +16,7 @@ import { MAX_PAYLOAD_BYTES } from "../payload-limits.js";
 import { MAX_PREAUTH_PAYLOAD_BYTES } from "../server-constants.js";
 import { startWebSocketKeepalive } from "../websocket-keepalive.js";
 import { attachGatewayConnection, type GatewayConnectionOptions } from "./connection.js";
+import { createOperatorWriteQueue } from "./operator-write-queue.js";
 import type { PreauthConnectionBudget } from "./preauth-connection-budget.js";
 import { takePublicWorkerIngress } from "./public-worker-ingress-context.js";
 import { installGatewayDeflateCodec } from "./ws-compression.js";
@@ -130,12 +131,17 @@ export function attachGatewayWsConnectionHandler(params: AttachGatewayWsConnecti
           },
         );
         if (operator) {
+          transport.background = createOperatorWriteQueue(
+            () => socket.bufferedAmount,
+            () => transport.terminate(),
+          );
           operators++;
           publishConnections();
         }
         return () => {
           stopKeepalive();
           if (operator) {
+            transport.background?.stop();
             operators--;
             publishConnections();
           }

@@ -420,7 +420,7 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
         state.chatContextHandoff = null;
         state.providerPolicyNotice = null;
         this.resetSessionPullRequests();
-        this.resetOlderMessagesViewport();
+        this.resetOlderMessagesViewport(!draftOwnerChanged && Boolean(state.currentSessionId));
         state.chatLoading = false;
       }
       if (

@@ -43,12 +43,12 @@ export function createGatewayWebSocketTransport(
       return stream.writableLength + pendingBytes < stream.writableHighWaterMark;
     };
   }
-  return {
+  const transport: GatewayConnectionTransport = {
     get readyState() {
       return socket.readyState;
     },
     get bufferedAmount() {
-      return socket.bufferedAmount + pendingBytes;
+      return socket.bufferedAmount + pendingBytes + (transport.background?.bytes ?? 0);
     },
     get bytesWritten() {
       return stream.bytesWritten;
@@ -145,13 +145,16 @@ export function createGatewayWebSocketTransport(
       socket.send(frame, { compress: false }, callback);
     },
     close(code, reason) {
+      transport.background?.stop();
       socket.close(code, reason);
     },
     terminate() {
+      transport.background?.stop();
       socket.terminate();
     },
     on: socket.on.bind(socket),
     off: socket.off.bind(socket),
     once: socket.once.bind(socket),
   };
+  return transport;
 }

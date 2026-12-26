@@ -118,6 +118,7 @@ type ChatHistoryPaneRequests = {
   initialHistory?: InitialChatHistoryReceipt;
   compactOpeningSessionKey?: string;
   compactOpeningMs?: number;
+  oversizedOpeningCursor?: string;
   historyRead?: AbortController;
   ownInputLookup?: {
     current: () => boolean;
@@ -574,6 +575,7 @@ export function resetChatHistoryProjection(
   delete requests.initialHistory;
   delete requests.compactOpeningSessionKey;
   delete requests.compactOpeningMs;
+  delete requests.oversizedOpeningCursor;
   delete requests.windowReset;
   delete requests.sendTarget;
   requests.acceptedHistory = undefined;

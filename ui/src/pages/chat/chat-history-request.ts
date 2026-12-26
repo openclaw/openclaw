@@ -1,4 +1,5 @@
 import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "@openclaw/gateway-client/browser";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { racePromiseWithAbortSignal } from "@openclaw/retry";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
@@ -13,22 +14,22 @@ import {
 } from "../../lib/sessions/session-key.ts";
 import { subscribeToSharedRequest } from "../../lib/shared-request-subscription.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
-import {
-  chatHistoryRequestParams,
-  CHAT_HISTORY_COMPACT_TOOL_RESULT_MAX_CHARS,
-  CHAT_HISTORY_REQUEST_MAX_BYTES,
-  CHAT_HISTORY_TOOL_RESULT_MAX_CHARS,
-} from "./chat-history-request-params.ts";
+import { chatHistoryRequestParams, historyPages } from "./chat-history-request-params.ts";
 import { CHAT_HISTORY_RETRY_WINDOW_MS, retryChatHistoryRead } from "./chat-history-retry.ts";
 import {
   type ChatHistoryResult,
   type ChatHistoryObservation,
   type ObservedChatHistoryResponse,
   type ChatHistoryResponse,
+  historySessionId,
   isHistoryCursor,
   attachHistoryActivity,
 } from "./chat-history-snapshot.ts";
-import { matchesChatHistoryTarget, type InitialChatHistoryReceipt } from "./chat-history-state.ts";
+import {
+  chatHistoryRequests,
+  matchesChatHistoryTarget,
+  type InitialChatHistoryReceipt,
+} from "./chat-history-state.ts";
 import { currentPendingInputRevision } from "./chat-pending-inputs.ts";
 import type { ChatHistorySessions, ChatState } from "./chat-state-contract.ts";
 import type { ChatHistoryState } from "./chat-transcript-metadata.ts";
@@ -57,7 +58,6 @@ export function captureChatHistoryRun(
 }
 
 export const CHAT_HISTORY_OLDER_PAGE_LIMIT = 1000;
-const CHAT_HISTORY_OLDER_PAGE_MAX_BYTES = 3 * 1024 * 1024;
 const COMPACT_FILL_TIMEOUT_MS = 18_000;
 
 export type ChatHistoryRecovery = Promise<
@@ -158,6 +158,7 @@ export function requestSharedHistory(
   const owner = sessions ?? client;
   const requests = owners.get(owner) ?? new Map<string, SharedChatHistoryRequest>();
   owners.set(owner, requests);
+  let recoveredOpening: ChatHistoryResult | undefined;
   let shared = requests.get(requestKey);
   const release = () => {
     if (requests.get(requestKey) === shared) {
@@ -213,14 +214,32 @@ export function requestSharedHistory(
       if (initial && !initial.result.ok) {
         throw new GatewayRequestError(initial.result.error);
       }
+      const opening = initial?.result.ok
+        ? (initial.result.payload as ChatHistoryResponse)
+        : undefined;
+      const page = opening && !isHistoryCursor(opening) ? opening : undefined;
+      const rows = page?.messages;
+      const oversized =
+        rows?.findLastIndex(
+          (message) =>
+            asOptionalRecord(asOptionalRecord(message)?.["__openclaw"])?.reason === "oversized",
+        ) ?? -1;
+      const recover = rows && oversized >= 0 ? Math.max(1, rows.length - oversized - 1) : undefined;
       const response = attachHistoryActivity(
-        initial?.result.ok
-          ? (initial.result.payload as ChatHistoryResponse) // SAFETY: canonical chat.startup payload.
-          : await client.request<ChatHistoryResponse>(method, params, {
-              signal: retain ? controller.signal : signal,
-              timeoutMs: retain ? CHAT_HISTORY_RETRY_WINDOW_MS : DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
-            }),
+        opening && !recover
+          ? opening
+          : await client.request<ChatHistoryResponse>(
+              recover ? "chat.history" : method,
+              recover ? { ...params, limit: recover } : params,
+              {
+                signal: retain ? controller.signal : signal,
+                timeoutMs: retain
+                  ? CHAT_HISTORY_RETRY_WINDOW_MS
+                  : DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
+              },
+            ),
       );
+      recoveredOpening = recover ? page : undefined;
       if (!(isHistoryCursor(response) && response.kind === "reset") && historyState) {
         const unchanged = (key: keyof ChatHistoryState["stateRevision"]) =>
           response.stateRevision?.[key] &&
@@ -235,7 +254,11 @@ export function requestSharedHistory(
           };
         }
       }
-      return { ...response, observation };
+      return {
+        ...response,
+        observation:
+          recover && observation ? { ...observation, oversizedRecovery: true } : observation,
+      };
     };
     const promise = retryChatHistoryRead({
       method,
@@ -261,15 +284,37 @@ export function requestSharedHistory(
       release();
     }
   }).then((response) => {
-    const payload =
+    let payload = response;
+    if (
+      recoveredOpening?.metadata &&
+      recoveredOpening.metadata.commands === undefined &&
+      recoveredOpening.metadata.revision === undefined &&
+      recoveredOpening.stateRevision?.commands === undefined &&
+      !recoveredOpening.windowReset &&
+      !isHistoryCursor(response) &&
+      !response.windowReset &&
+      response.metadata === undefined &&
+      response.stateRevision?.commands === undefined &&
+      initialHistory?.owner === consumer.owner &&
+      initialHistory.observation.owner === sessions &&
+      initialHistory.isCurrent() &&
+      consumer.isCurrent()
+    ) {
+      const sessionId = historySessionId(recoveredOpening);
+      if (sessionId && sessionId === historySessionId(response)) {
+        payload = { ...response, metadata: recoveredOpening.metadata };
+      }
+    }
+    if (
       historyState?.pendingInputs &&
       !(isHistoryCursor(response) && response.kind === "reset") &&
       !response.pendingInputs &&
       response.stateRevision?.pendingInputs &&
       response.stateRevision.pendingInputs === historyState.stateRevision.pendingInputs &&
       consumerObservation.canReusePendingInputs?.() !== false
-        ? { ...response, pendingInputs: historyState.pendingInputs }
-        : response;
+    ) {
+      payload = { ...payload, pendingInputs: historyState.pendingInputs };
+    }
     return payload.observation
       ? { ...payload, observation: { ...payload.observation, run: consumer.run } }
       : payload;
@@ -309,8 +354,9 @@ export async function requestOlderChatHistoryPage(
   selector: OlderHistorySelector,
   isCurrent: () => boolean,
   signal?: AbortSignal,
-  compactFill = false,
+  compactFill: boolean | "oversized" = false,
 ): Promise<ChatHistoryResult> {
+  const { toolResultMaxChars, maxBytes } = compactFill ? historyPages.compact : historyPages.older;
   const result = attachHistoryActivity(
     await retryChatHistoryRead({
       method: "chat.history",
@@ -323,14 +369,15 @@ export async function requestOlderChatHistoryPage(
           "chat.history",
           {
             sessionKey,
-            toolResultMaxChars: compactFill
-              ? CHAT_HISTORY_COMPACT_TOOL_RESULT_MAX_CHARS
-              : CHAT_HISTORY_TOOL_RESULT_MAX_CHARS,
+            toolResultMaxChars,
             ...(requestAgentId ? { agentId: requestAgentId } : {}),
-            limit: "messageId" in selector ? 1 : compactFill ? 16 : CHAT_HISTORY_OLDER_PAGE_LIMIT,
-            maxBytes: compactFill
-              ? CHAT_HISTORY_REQUEST_MAX_BYTES
-              : CHAT_HISTORY_OLDER_PAGE_MAX_BYTES,
+            limit:
+              "messageId" in selector || compactFill === "oversized"
+                ? 1
+                : compactFill
+                  ? 16
+                  : CHAT_HISTORY_OLDER_PAGE_LIMIT,
+            maxBytes,
             ...selector,
           },
           { signal: readSignal },
@@ -366,6 +413,8 @@ export function captureOlderHistoryWindow(
     agentId,
     client: connected ? client : null,
     selector: connected && client ? edge : null,
+    oversizedEdge:
+      edge && "cursor" in edge && edge.cursor === chatHistoryRequests(state).oversizedOpeningCursor,
     ownsChat,
     isCurrent(checkBoundary = false) {
       return (
@@ -411,7 +460,7 @@ export async function readOlderHistoryWindow(
     selector,
     isCurrent,
     signal,
-    compactFill,
+    compactFill && window.oversizedEdge ? "oversized" : compactFill,
   );
   return isCurrent() ? { isCurrent, result } : undefined;
 }

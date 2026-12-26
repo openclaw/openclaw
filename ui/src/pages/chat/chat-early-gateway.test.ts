@@ -13,7 +13,7 @@ import { extractText } from "../../lib/chat/message-extract.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
-import { chatHistoryRequestParams } from "./chat-history-request-params.ts";
+import { chatHistoryRequestParams, subscriptionHistory } from "./chat-history-request-params.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import { makeRequestMock, requestCalls } from "./chat-host.test-support.ts";
@@ -83,11 +83,9 @@ it("keeps the initial transcript and buffered streaming final exactly once in th
     "question.list": { questions: [] },
     "session.suggestions.list": { suggestions: [] },
   });
-  const {
-    sessionKey: _key,
-    agentId: _agent,
-    ...initialHistory
-  } = chatHistoryRequestParams("chat.startup", key, undefined, undefined, [], undefined, true);
+  const initialHistory = subscriptionHistory(
+    chatHistoryRequestParams("chat.startup", key, undefined, undefined, [], undefined, true),
+  );
   const options = { url: "ws://127.0.0.1:18789", token: "synthetic-token" };
   const early = new EarlyGateway(options, key, initialHistory, window.location.href);
   const socket = getLatestWebSocket();

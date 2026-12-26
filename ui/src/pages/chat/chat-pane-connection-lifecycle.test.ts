@@ -41,7 +41,7 @@ import {
 } from "./chat-pane.test-support.ts";
 import { createSessionCapabilityFixture } from "./chat-session-capability.test-support.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
-import { refreshPageChat } from "./chat-state-refresh.ts";
+import { readChatRequiredWorkerInferenceProfileId, refreshPageChat } from "./chat-state-refresh.ts";
 import { retainSessionWorkspaceArtifacts } from "./components/chat-session-workspace-state.ts";
 import * as chatThread from "./components/chat-thread-interactions.ts";
 import {
@@ -113,6 +113,7 @@ function openingPane(approvals = false) {
   } satisfies ChatHistoryResult;
   const requestApproval = vi.fn(() => approval.promise);
   const fixture = reconnectPane(history, {
+    "chat.history": history,
     "sessions.messages.subscribe": (params: { includeApprovals?: boolean }) => {
       if (params.includeApprovals) {
         approvalRequested.resolve();
@@ -430,6 +431,69 @@ describe("chat pane connection lifecycle", () => {
     expect(state.chatLoading).toBe(false);
   });
 
+  it("does not refill a short partial transcript on reconnect until the reader scrolls", async () => {
+    const sessionInfo = {
+      key: "agent:main:current",
+      kind: "direct" as const,
+      sessionId: "retained",
+      updatedAt: 1,
+    };
+    const { pane, state, request } = reconnectPane(
+      {
+        sessionInfo,
+        sessionId: sessionInfo.sessionId,
+        deltaCursor: "held",
+        messages: [nativeHistoryMessage(4)],
+        hasMore: true,
+        olderCursor: "before-4",
+        totalMessages: 4,
+      },
+      {
+        "chat.metadata": { commands: [] },
+        "chat.history": ({ cursor }: { cursor: string }) => ({
+          sessionId: sessionInfo.sessionId,
+          ...(cursor === "before-4"
+            ? { messages: [nativeHistoryMessage(3)], hasMore: true, olderCursor: "before-3" }
+            : { messages: [nativeHistoryMessage(1), nativeHistoryMessage(2)], hasMore: false }),
+        }),
+        "sessions.messages.subscribe": ({ key }: { key: string }) => ({
+          key,
+          initialHistory: {
+            ok: true,
+            payload: { kind: "delta", messages: [], deltaCursor: "resumed", sessionInfo },
+          },
+        }),
+      },
+    );
+    const thread = document.createElement("div");
+    Object.defineProperties(thread, { clientHeight: { value: 500 }, scrollHeight: { value: 500 } });
+    vi.spyOn(pane.transcript, "scrollElement", "get").mockReturnValue(thread);
+    vi.spyOn(pane.transcript, "hasMessageRows", "get").mockReturnValue(true);
+    vi.spyOn(pane.transcript, "isPositionSettled", "get").mockReturnValue(true);
+    await refreshPageChat(state, { startup: true, awaitHistory: true, scheduleScroll: false });
+    chatHistoryRequests(state).oversizedOpeningCursor = "before-4";
+    pane.evaluateHistoryEdge();
+    await waitForSolid(() => expect(state.chatMessages).toHaveLength(2));
+    const connected = pane.context.gateway.snapshot;
+    disconnect(pane);
+    pane.applyGatewaySnapshot(connected);
+    await chatHistoryRequests(state).subscriptionReady;
+    await waitForSolid(() => expect(state.chatLoading).toBe(false));
+    expect(requestCalls(request, "sessions.messages.subscribe").at(-1)?.[1]).toMatchObject({
+      initialHistory: { cursor: "held" },
+    });
+    pane.evaluateHistoryEdge();
+    expect(requestCalls(request, "chat.history").map(([, params]) => params)).toMatchObject([
+      { cursor: "before-4", limit: 1 },
+    ]);
+    pane.handleTranscriptHistoryIntent(new WheelEvent("wheel", { deltaY: -100 }));
+    await waitForSolid(() => expect(state.chatMessages).toHaveLength(4));
+    expect(requestCalls(request, "chat.history")[1]?.[1]).toMatchObject({
+      cursor: "before-3",
+      limit: 1000,
+    });
+  });
+
   it.each([
     { revision: "commands-1", reply: "unchanged" },
     { revision: "commands-1", reply: "changed" },
@@ -500,6 +564,7 @@ describe("chat pane connection lifecycle", () => {
         expect.objectContaining({
           initialHistory: expect.objectContaining({
             cursor: deltaCursor,
+            maxBytes: 6_144,
             knownState: revision ? { ...stateRevision, commands: revision } : stateRevision,
           }),
         }),
@@ -584,7 +649,7 @@ describe("chat pane connection lifecycle", () => {
             initialHistory: {
               limit: 8,
               toolResultMaxChars: 512,
-              maxBytes: 256 * 1024,
+              maxBytes: 6_144,
               knownState: {},
             },
           }),
@@ -642,6 +707,77 @@ describe("chat pane connection lifecycle", () => {
       expect(requestCalls(h.request, "chat.send")).toHaveLength(0);
     },
   );
+
+  it.each([
+    ["worker", { requiredWorkerInferenceProfileId: "worker-a" }, "worker-a", 0],
+    ["empty", {}, undefined, 0],
+    ["missing", undefined, "fallback", 1],
+  ] as const)(
+    "recovers an oversized opening with %s startup metadata",
+    async (_label, metadata, expectedWorker, reads) => {
+      const { state, request } = reconnectPane(
+        {},
+        {
+          "sessions.messages.subscribe": ({ key }: { key: string }) => ({
+            key,
+            initialHistory: {
+              ok: true,
+              payload: {
+                sessionId: "physical",
+                metadata,
+                messages: [{ role: "assistant", __openclaw: { reason: "oversized" } }],
+              },
+            },
+          }),
+          "chat.history": {
+            sessionId: "physical",
+            messages: [{ role: "assistant", content: "Recovered" }],
+          },
+          "chat.metadata": { commands: [], requiredWorkerInferenceProfileId: "fallback" },
+        },
+      );
+      await syncSelectedSessionMessageSubscription(state, { initialHistory: true });
+      await refreshPageChat(state, { startup: true, awaitHistory: true, scheduleScroll: false });
+      await waitForSolid(() =>
+        expect(readChatRequiredWorkerInferenceProfileId(state)).toBe(expectedWorker),
+      );
+      expect(requestCalls(request, "chat.history")).toHaveLength(1);
+      expect(requestCalls(request, "chat.startup")).toHaveLength(0);
+      expect(requestCalls(request, "chat.metadata")).toHaveLength(reads);
+    },
+  );
+
+  it("recovers oversized subscription rows with a bounded fresh tail and keeps older history accessible", async () => {
+    const h = openingPane();
+    h.dispatchConnect();
+    await h.requested;
+    h.pane.applyGatewaySnapshot(h.connected);
+    h.subscription.resolve({
+      key: h.state.sessionKey,
+      initialHistory: {
+        ok: true,
+        payload: {
+          sessionId: h.history.sessionId,
+          messages: [
+            {
+              role: "assistant",
+              __openclaw: { id: "large", seq: 9, truncated: true, reason: "oversized" },
+            },
+          ],
+        },
+      },
+    });
+    await waitForSolid(() => expect(h.state.chatMessages).toEqual(h.history.messages));
+    expect(requestCalls(h.request, "chat.startup")).toHaveLength(0);
+    expect(requestCalls(h.request, "chat.history")).toEqual([
+      [
+        "chat.history",
+        expect.objectContaining({ limit: 1, maxBytes: 256 * 1024 }),
+        expect.anything(),
+      ],
+    ]);
+    expect(requestCalls(h.request, "sessions.messages.subscribe")).toHaveLength(1);
+  });
 
   it.each(["authentication failure", "replacement before dispatch"] as const)(
     "retires pre-hello history after %s without adopting it",

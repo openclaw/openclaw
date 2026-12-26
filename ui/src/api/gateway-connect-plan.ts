@@ -306,7 +306,7 @@ export async function buildBrowserGatewayConnectPlan({
           ...(webClient ? ["compact-tool-events", "google-live-interactions-webrtc"] : []),
           "chat-only-assistant-text",
           "chat-queue-status",
-          ...(!nativeAuth ? ["chat-history-compact-delta-v1"] : []),
+          ...(!nativeAuth ? ["chat-history-compact-delta-v1", "chat-subscription-tail-v1"] : []),
           "hello-health-on-demand",
           "health-summary",
           "hello-presence-self",

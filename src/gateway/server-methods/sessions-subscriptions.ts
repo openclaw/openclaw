@@ -176,6 +176,7 @@ export const sessionSubscriptionHandlers: GatewayRequestHandlers = {
               await handleChatHistoryRequest({
                 ...options,
                 method: "chat.startup",
+                subscription: true,
                 params: historyParams,
                 req: { ...options.req, method: "chat.startup", params: historyParams },
                 respond: (ok, payload, error) => {

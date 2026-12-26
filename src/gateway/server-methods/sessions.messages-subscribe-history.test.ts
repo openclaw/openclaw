@@ -143,9 +143,14 @@ it.each(["ready", "busy", "failed"] as const)(
   },
 );
 
-it.each([false, true])(
-  "retains approval replay with compact delta capability=%s",
-  async (compact) => {
+it.each([
+  { compact: false, tail: false, commands: undefined },
+  { compact: true, tail: false, commands: undefined },
+  { compact: true, tail: true, commands: "current" },
+  { compact: true, tail: true, commands: "stale" },
+])(
+  "retains approval replay with compact delta=$compact, subscription tail=$tail and commands=$commands",
+  async ({ compact, tail, commands }) => {
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       const { cfg, client, subscribers, runtime } = await prepareSubscriptionFixture(
         state,
@@ -156,6 +161,9 @@ it.each([false, true])(
       await state.writeConfig(cfg);
       setRuntimeConfigSnapshot(cfg);
       client.connect.caps = compact ? [GATEWAY_CLIENT_CAPS.CHAT_HISTORY_COMPACT_DELTA] : [];
+      if (tail) {
+        client.connect.caps.push(GATEWAY_CLIENT_CAPS.CHAT_SUBSCRIPTION_TAIL);
+      }
       const scope = {
         agentId: "main",
         sessionKey: "agent:main:compact-subscription",
@@ -172,7 +180,10 @@ it.each([false, true])(
         getRuntimeConfig: () => cfg,
         subscribeSessionMessageEvents: subscribers.subscribe,
         listSessionPendingApprovals: runtime.replay,
-        readChatStartupProjection: async () => ({ metadata: { swarmEnabled: false } }),
+        readChatStartupProjection: async () => ({
+          commandsRevision: "current",
+          metadata: { swarmEnabled: false, commands: [] },
+        }),
       });
       prepareGatewayRecipientProfile(client);
       try {
@@ -198,7 +209,12 @@ it.each([false, true])(
               key: scope.sessionKey,
               subscriptionId: "foreground",
               includeApprovals: true,
-              initialHistory: { cursor, limit: 80, maxBytes: 256 * 1024 },
+              initialHistory: {
+                cursor,
+                limit: 80,
+                maxBytes: tail ? 6_144 : 256 * 1024,
+                ...(tail ? { knownState: { commands } } : {}),
+              },
             },
           },
           client,
@@ -223,6 +239,16 @@ it.each([false, true])(
         );
         const response = asOptionalRecord(respond.mock.calls[0]?.[1]);
         const history = asOptionalRecord(asOptionalRecord(response?.initialHistory)?.payload);
+        if (tail) {
+          expect(history?.metadata).toEqual(
+            commands === "current" ? { swarmEnabled: false } : undefined,
+          );
+          expect(asOptionalRecord(history?.stateRevision)?.commands).toBe(
+            commands === "current" ? commands : undefined,
+          );
+        } else {
+          expect(history?.metadata).toMatchObject({ commands: [] });
+        }
         const rows = history?.messages;
         assert(Array.isArray(rows));
         expect(asOptionalRecord(rows[0])?.session !== undefined).toBe(!compact);

@@ -799,7 +799,7 @@ export abstract class ChatPaneStateOwner {
   protected abstract applyApplicationConfig(config: ApplicationContext["config"]["current"]): void;
   protected abstract cancelHeaderRename(): void;
   protected abstract handleArchiveSessionShortcut(event: KeyboardEvent): boolean;
-  protected abstract resetOlderMessagesViewport(): void;
+  protected abstract resetOlderMessagesViewport(retainFill?: boolean): void;
   protected abstract evaluateHistoryEdge(beforeInitialReveal?: boolean): boolean | void;
   protected abstract handleTranscriptScroll(event: Event): void;
   protected abstract syncQueuedEditRetention(): void;

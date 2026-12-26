@@ -99,3 +99,62 @@ test("reconnects over the Gateway with legacy and compact cursor envelopes", asy
   expect(compactUi.chatMessages).toHaveLength(3);
   expect(compactUi.currentSessionId).toBe(scope.sessionId);
 });
+
+test("pages the subscribed tail by UTF-8 bytes and retains full oversized rows", async () => {
+  const { ws } = await harness.openClient({
+    caps: [GATEWAY_CLIENT_CAPS.CHAT_HISTORY_COMPACT_DELTA],
+  });
+  const key = "agent:main:subscription-budget";
+  expect((await rpcReq(ws, "sessions.create", { key, agentId: "main" })).ok).toBe(true);
+  const stored = await loadGatewaySessionEntryReadOnlyAsync(key, { agentId: "main" });
+  assert(stored.entry?.sessionId);
+  const scope = {
+    sessionKey: key,
+    agentId: "main",
+    sessionId: stored.entry.sessionId,
+    storePath: stored.storePath,
+  };
+  const append = (eventId: string, content: string) =>
+    appendTranscriptMessage(scope, { eventId, message: { role: "user", content } });
+  for (let index = 0; index < 6; index++) {
+    await append("before-" + index, String(index) + "é".repeat(800));
+  }
+  const read = async (initialHistory: Record<string, unknown>) => {
+    const result = await rpcReq(ws, "sessions.messages.subscribe", { key, initialHistory });
+    const history = asOptionalRecord(result.payload?.initialHistory);
+    const payload = asOptionalRecord(history?.payload);
+    assert(result.ok && history?.ok && payload);
+    if (initialHistory.maxBytes) {
+      expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThan(12_000);
+      expect(Buffer.byteLength(JSON.stringify(payload.messages ?? []))).toBeLessThanOrEqual(6_144);
+    }
+    return payload;
+  };
+  const legacy = await read({ limit: 8 });
+  expect(legacy.messages).toHaveLength(6);
+  const params = { limit: 8, maxBytes: 6_144, knownState: {} };
+  const tail = await read(params);
+  assert(
+    Array.isArray(tail.messages) &&
+      typeof tail.olderCursor === "string" &&
+      typeof tail.deltaCursor === "string",
+  );
+  const older = await rpcReq(ws, "chat.history", { sessionKey: key, cursor: tail.olderCursor });
+  assert(older.ok && Array.isArray(older.payload?.messages));
+  expect([...older.payload.messages, ...tail.messages]).toEqual(legacy.messages);
+  expect(await read({ ...params, cursor: "stale-cursor" })).toMatchObject({ kind: "reset" });
+  const content = "界".repeat(2500);
+  await append("oversized", content);
+  expect(await read({ ...params, cursor: tail.deltaCursor })).toMatchObject({ kind: "reset" });
+  const large = await read(params);
+  assert(Array.isArray(large.messages));
+  expect(large.messages.at(-1)).toMatchObject({
+    __openclaw: { id: "oversized", reason: "oversized", truncated: true },
+  });
+  const full = await rpcReq(ws, "chat.message.get", {
+    sessionKey: key,
+    sessionId: scope.sessionId,
+    messageId: "oversized",
+  });
+  expect(full.payload).toMatchObject({ ok: true, message: { content } });
+});

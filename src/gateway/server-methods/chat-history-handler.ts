@@ -93,10 +93,12 @@ export async function handleChatHistoryRequest({
   retainedTranscript,
   acceptsSerializedJson,
   acceptsDeflatedSegments,
+  subscription,
   req,
 }: Omit<GatewayRequestHandlerOptions, "params"> & {
   params: ChatHistoryParams;
   method: ChatHistoryMethod;
+  subscription?: boolean;
   retainedTranscript?: {
     sessionId: string;
     requireCurrentSession?: boolean;
@@ -262,7 +264,13 @@ export async function handleChatHistoryRequest({
       return;
     }
     const startupProjection = await (startupProjectionPromise ?? readStartupProjection());
-    const startupMetadata = method === "chat.startup" ? startupProjection?.metadata : undefined;
+    const deferMetadata =
+      subscription &&
+      knownState !== undefined &&
+      (!knownState.commands || knownState.commands !== startupProjection?.commandsRevision) &&
+      hasGatewayClientCap(client?.connect.caps, GATEWAY_CLIENT_CAPS.CHAT_SUBSCRIPTION_TAIL);
+    const startupMetadata =
+      method === "chat.startup" && !deferMetadata ? startupProjection?.metadata : undefined;
     const { pendingInputs, inputReceipts, inputConsumptions, hasCompatibleQueue } =
       await readChatHistoryPendingInputs(
         { agentId: sessionAgentId, sessionKey: canonicalKey, sessionId, storePath },

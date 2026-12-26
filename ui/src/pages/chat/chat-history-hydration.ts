@@ -845,6 +845,9 @@ export async function hydrateChatHistory(
         ? sessionKey
         : undefined;
     requests.compactOpeningMs = requests.compactOpeningSessionKey ? openingMs : undefined;
+    requests.oversizedOpeningCursor = res.observation.oversizedRecovery
+      ? res.olderCursor
+      : undefined;
     const messages = Array.isArray(res.messages) ? res.messages : [];
     const nextPagination = resolveChatHistoryPagination(res);
     const visibleMessages = visibleChatHistoryMessages(messages);

@@ -218,9 +218,10 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     return !state.chatLoading && chatHistoryOlderSelector(state) !== null;
   }
 
-  protected resetOlderMessagesViewport(): void {
+  protected resetOlderMessagesViewport(retainFill = false): void {
     this.#retireOlderMessagesReads();
-    this.#historyViewportFillAttempted = false;
+    this.#historyViewportFillAttempted &&=
+      retainFill && !this.historyAutoLoadBlocked && !this.history.olderError;
     this.resetReplyNavigation();
     this.historyReaderIntent = false;
     this.historyAutoLoadBlocked = false;

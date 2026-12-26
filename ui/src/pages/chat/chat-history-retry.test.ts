@@ -17,7 +17,11 @@ import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { gatewaySuccessFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { handleChatGatewayEvent } from "./chat-gateway.ts";
-import { loadOlderChatHistoryPage, requestSharedHistory } from "./chat-history-request.ts";
+import {
+  chatHistoryRequestParams,
+  loadOlderChatHistoryPage,
+  requestSharedHistory,
+} from "./chat-history-request.ts";
 import { isRetryableChatReadError } from "./chat-history-retry.ts";
 import {
   chatHistoryRequests,
@@ -138,6 +142,105 @@ const requestError = (code: string, message: string, retryable: boolean, retryAf
   new GatewayRequestError({ code, message, retryable, retryAfterMs });
 
 describe("shared chat history transient recovery", () => {
+  it.each([
+    "matching row",
+    "changed session",
+    "missing opening ID",
+    "missing recovery ID",
+    "retired receipt",
+    "retired consumer",
+    "other pane",
+    "other session owner",
+    "opening reset",
+    "recovery reset",
+    "newer metadata",
+    "recovery revision",
+    "missing receipt",
+    "mismatched receipt",
+    "command list",
+    "command revision",
+    "metadata revision",
+  ] as const)("scopes oversized startup facts to their recovery owner: %s", async (scenario) => {
+    const state = makeChatHost({
+      requestHandlers: { "chat.history": recovered, "chat.startup": recovered },
+    });
+    const worker = { requiredWorkerInferenceProfileId: "opening" };
+    const newer = { requiredWorkerInferenceProfileId: "recovered" };
+    let current = true;
+    function recovered() {
+      current = false;
+      return {
+        sessionId:
+          scenario === "missing recovery ID"
+            ? undefined
+            : scenario === "changed session"
+              ? "other"
+              : "physical",
+        messages: [{ role: "assistant", content: "Recovered" }],
+        windowReset: scenario === "recovery reset",
+        metadata: scenario === "newer metadata" ? newer : undefined,
+        stateRevision: scenario === "recovery revision" ? { commands: "current" } : undefined,
+      };
+    }
+    const receipt = {
+      paramsKey: JSON.stringify(
+        chatHistoryRequestParams(
+          "chat.startup",
+          scenario === "mismatched receipt" ? "replacement" : state.sessionKey,
+          undefined,
+        ),
+      ),
+      owner: scenario === "other pane" ? {} : state,
+      observation: {
+        owner: scenario === "other session owner" ? makeChatHost().sessions : state.sessions,
+        reconcile: state.sessions.captureReconcile(),
+      },
+      isCurrent: () => current || scenario !== "retired receipt",
+      result: {
+        ok: true,
+        payload: {
+          sessionInfo: scenario === "missing opening ID" ? undefined : { sessionId: "physical" },
+          messages: [{ role: "assistant", __openclaw: { reason: "oversized" } }],
+          windowReset: scenario === "opening reset",
+          metadata: {
+            ...worker,
+            ...(scenario === "command list" ? { commands: [] } : {}),
+            ...(scenario === "metadata revision" ? { revision: "prior" } : {}),
+          },
+          stateRevision: scenario === "command revision" ? { commands: "prior" } : undefined,
+        },
+      },
+    } as const;
+    const read = (owner: object) =>
+      requestSharedHistory(
+        state.sessions,
+        state.client!,
+        "shared",
+        "chat.startup",
+        state.sessionKey,
+        undefined,
+        owner,
+        { isCurrent: () => current || scenario !== "retired consumer" },
+        undefined,
+        [],
+        undefined,
+        scenario === "missing receipt" ? undefined : receipt,
+      );
+    const [result, other] = await Promise.all([read(state), read({})]);
+    expect(state.request).toHaveBeenCalledOnce();
+    expect(state.request.mock.calls[0]?.[0]).toBe(
+      scenario === "missing receipt" || scenario === "mismatched receipt"
+        ? "chat.startup"
+        : "chat.history",
+    );
+    expect(result).toMatchObject({ messages: [{ content: "Recovered" }] });
+    expect("metadata" in result ? result.metadata : undefined).toEqual(
+      scenario === "matching row" ? worker : scenario === "newer metadata" ? newer : undefined,
+    );
+    expect("metadata" in other ? other.metadata : undefined).toEqual(
+      scenario === "newer metadata" ? newer : undefined,
+    );
+  });
   it.each([
     ["older", "recover"],
     ["older", "retire"],

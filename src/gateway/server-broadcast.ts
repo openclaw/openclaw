@@ -55,6 +55,7 @@ import type { SessionMessageSubscriberRegistry } from "./server-chat-state.js";
 import { MAX_BUFFERED_BYTES, WEBSOCKET_OPEN_READY_STATE } from "./server-constants.js";
 import type { GatewayClientRegistry } from "./server/client-registry.js";
 import { closeGatewayTransportWithGrace } from "./server/connection-transport-close.js";
+import { isLiveChatEvent } from "./server/operator-write-queue.js";
 import { invalidateGatewayPolicyClient } from "./server/ws-policy-close.js";
 import type { GatewayWsClient } from "./server/ws-types.js";
 import { prepareSessionEventMetrics } from "./session-event-metrics.js";
@@ -369,6 +370,7 @@ export function createGatewayBroadcaster(params: {
     for (const c of recipients) {
       if (
         !params.clients.has(c) ||
+        c.socket.background?.draining ||
         opts?.excludeConnIds?.has(c.connId) ||
         !isOpen(c) ||
         (event === "presence" && c.presenceDeferred) ||
@@ -606,7 +608,8 @@ export function createGatewayBroadcaster(params: {
           ? (frames.delta ??= encodePayload(projection.delta(payload)))
           : (frames.snapshot ??= encodePayload(payload));
       };
-      let frame: SerializedGatewayFrame | undefined;
+      let frame: SerializedGatewayFrame;
+      let resequence: (seq: number) => SerializedGatewayFrame;
       let delivered: SessionEventProjection["delivered"];
       let presenceDelivery: PresenceDelivery | undefined;
       try {
@@ -672,17 +675,10 @@ export function createGatewayBroadcaster(params: {
         if (!sequenceFrames) {
           audienceFrames.set(recipientProfileId, (sequenceFrames = new Map()));
         }
-        frame = sequenceFrames.get(nextSeq);
-        if (frame === undefined) {
-          frame = frameWithSequence(
-            fields,
-            nextSeq,
-            payloadFragment,
-            recipientProfileId,
-            !singleRecipient,
-          );
-          sequenceFrames.set(nextSeq, frame);
-        }
+        resequence = (seq) =>
+          frameWithSequence(fields, seq, payloadFragment, recipientProfileId, !singleRecipient);
+        frame = sequenceFrames.get(nextSeq) ?? resequence(nextSeq);
+        sequenceFrames.set(nextSeq, frame);
         if (sessionEventMetrics === null) {
           sessionEventMetrics = prepareSessionEventMetrics(
             event,
@@ -705,25 +701,56 @@ export function createGatewayBroadcaster(params: {
       if (approvalRecipient && !isCurrent(() => approvalRecipient(c))) {
         continue;
       }
-      state.lastEventSeq = nextSeq;
       delivery.recordReceipt(state, sessionKeys, live, publication);
-      const sent = beginFrameWrite(c, state, event);
-      try {
+      const attribution = sessionEventMetrics?.(c.connId);
+      const presenceMode = presenceDelivery?.mode ?? (presencePayload ? "legacy" : undefined);
+      const write = () => {
+        if (state.retired || !isOpen(c)) {
+          return;
+        }
+        const sent = beginFrameWrite(c, state, event);
+        try {
+          const seq = (state.lastEventSeq ?? 0) + 1;
+          const encoded = seq === nextSeq ? frame : resequence(seq);
+          state.lastEventSeq = seq;
+          state.socket.batchWrites?.();
+          const wireBytes = state.socket.send(encoded, { binary: false }, sent);
+          state.socket.recordEventSent?.(event, encoded, attribution, presenceMode, wireBytes);
+        } catch (err) {
+          sent(err instanceof Error ? err : new Error(String(err)));
+        }
+      };
+      const background = state.socket.background;
+      const orderedRow = Boolean(delivered);
+      if (background && (!isLiveChatEvent(event) || (orderedRow && state.pendingSessionRows))) {
+        if (
+          !background.enqueue({
+            bytes: frame.byteLength,
+            shutdown: event === "shutdown",
+            write: () => {
+              if (orderedRow) {
+                state.pendingSessionRows--;
+              }
+              write();
+            },
+          })
+        ) {
+          deliveryLost(c);
+          delivery.retireDelivery(state);
+          closeGatewayTransportWithGrace(state.socket, 1008, "slow consumer");
+          continue;
+        }
+        if (orderedRow) {
+          state.pendingSessionRows++;
+        }
+      } else {
+        write();
+      }
+      if (!state.retired) {
         delivered?.(c);
-        state.socket.batchWrites?.();
-        const wireBytes = state.socket.send(frame, { binary: false }, sent);
-        if (presenceDelivery && !state.retired) {
+        if (presenceDelivery) {
           c.presenceSnapshot = presenceDelivery.snapshot;
         }
-        state.socket.recordEventSent?.(
-          event,
-          frame,
-          sessionEventMetrics?.(c.connId),
-          presenceDelivery?.mode ?? (presencePayload ? "legacy" : undefined),
-          wireBytes,
-        );
-      } catch (err) {
-        sent(err instanceof Error ? err : new Error(String(err)));
       }
     }
   };

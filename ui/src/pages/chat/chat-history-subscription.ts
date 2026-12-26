@@ -19,7 +19,8 @@ import {
   resolveUiGlobalAliasAgentId,
   resolveUiSelectedGlobalAgentId,
 } from "../../lib/sessions/session-key.ts";
-import { captureChatHistoryRun, chatHistoryRequestParams } from "./chat-history-request.ts";
+import { chatHistoryRequestParams, subscriptionHistory } from "./chat-history-request-params.ts";
+import { captureChatHistoryRun } from "./chat-history-request.ts";
 import {
   CHAT_HISTORY_RETRY_WINDOW_MS,
   formatChatHistoryLoadError,
@@ -281,7 +282,7 @@ async function synchronizeSelectedSessionMessageSubscription(
         const requestAgentId = isUiSelectedGlobalSessionKey(state, nextKey)
           ? resolveUiSelectedSessionAgentId(state)
           : undefined;
-        const params = opts?.initialHistory
+        const requested = opts?.initialHistory
           ? chatHistoryRequestParams(
               "chat.startup",
               nextKey,
@@ -296,11 +297,6 @@ async function synchronizeSelectedSessionMessageSubscription(
         const historyVersion =
           paneRequests.historyVersion +
           (getChatHistoryLoadState(state).phase === "in-flight" ? 0 : 1);
-        const {
-          sessionKey: _sessionKey,
-          agentId: _agentId,
-          ...initialHistory
-        } = params ?? { sessionKey: nextKey, agentId: requestAgentId };
         const subscribed = await sessions.subscribeMessages(
           nextKey,
           {
@@ -309,14 +305,14 @@ async function synchronizeSelectedSessionMessageSubscription(
             includeApprovals:
               state.connected &&
               canSubscribeSessionApprovals(state.hello, state.client?.instanceId, state.selfUser),
-            initialHistory: params ? initialHistory : undefined,
+            initialHistory: requested && subscriptionHistory(requested),
             signal,
           },
           opts?.beforeHello ? { beforeHello: true } : undefined,
         );
-        if (params && observation && subscribed.initialHistory) {
+        if (requested && observation && subscribed.initialHistory) {
           initialHistoryReceipt = {
-            paramsKey: JSON.stringify(params),
+            paramsKey: JSON.stringify(requested),
             result: subscribed.initialHistory,
             observation,
             owner: state,

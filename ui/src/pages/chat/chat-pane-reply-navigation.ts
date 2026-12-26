@@ -17,10 +17,7 @@ export abstract class ChatPaneReplyNavigation extends ChatPaneSession {
   replyNavigationId: string | null = null;
   protected replyMessageRevision = 0;
   private replyMessageSource: unknown[] | undefined;
-  private readonly replyMessages = new Map<
-    string,
-    { message?: unknown; status?: "missing" | "oversized" }
-  >();
+  private replyMessages?: Map<string, { message?: unknown; status?: "missing" | "oversized" }>;
 
   protected abstract loadOlderMessagesForNavigation(): Promise<boolean>;
 
@@ -28,12 +25,23 @@ export abstract class ChatPaneReplyNavigation extends ChatPaneSession {
     const messages = this.state?.chatMessages;
     if (this.replyMessageSource !== messages) {
       this.replyMessageSource = messages;
-      this.replyMessages.clear();
-      for (const message of messages ?? []) {
-        const target = normalizeMessage(message).replyTarget;
+      this.replyMessages = undefined;
+      this.replyMessageRevision += 1;
+    }
+  }
+
+  private currentReplyMessage(messageId: string) {
+    this.synchronizeReplyMessages();
+    if (!this.replyMessages) {
+      this.replyMessages = new Map();
+      for (const message of this.replyMessageSource ?? []) {
         const meta = asOptionalRecord(asOptionalRecord(message)?.["__openclaw"]);
         const result = asOptionalRecord(meta?.replyToMessage);
-        if (target?.kind !== "id" || !result) {
+        if (!result) {
+          continue;
+        }
+        const target = normalizeMessage(message).replyTarget;
+        if (target?.kind !== "id") {
           continue;
         }
         this.replyMessages.set(
@@ -43,12 +51,7 @@ export abstract class ChatPaneReplyNavigation extends ChatPaneSession {
             : { status: result.unavailableReason === "oversized" ? "oversized" : "missing" },
         );
       }
-      this.replyMessageRevision += 1;
     }
-  }
-
-  private currentReplyMessage(messageId: string) {
-    this.synchronizeReplyMessages();
     return this.replyMessages.get(messageId);
   }
 
@@ -83,7 +86,7 @@ export abstract class ChatPaneReplyNavigation extends ChatPaneSession {
   }
 
   protected retireReplyMessages(): void {
-    this.replyMessages.clear();
+    this.replyMessages = undefined;
     this.replyMessageSource = undefined;
     this.revealedMessage = undefined;
   }

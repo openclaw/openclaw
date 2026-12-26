@@ -111,6 +111,13 @@ With `initialHistory`, the response adds `initialHistory: { ok: true, payload }`
 retry the history read. It requires a Gateway that supports it and does not change wire
 protocol v4.
 
+Clients that can load commands separately can advertise `chat-subscription-tail-v1`
+and send `initialHistory.knownState` (an empty object on first open). When the
+command revision is missing or stale, the Gateway omits startup metadata;
+read `chat.metadata` instead. Set `initialHistory.maxBytes` to bound the
+message page. Use [history cursors](/gateway/protocol/rpc-session-control#chat-history)
+for older rows and `chat.message.get` to read an oversized row in full.
+
 Connect capabilities that narrow event delivery (they change delivery, not permissions):
 
 | Capability                     | Effect                                                                                                                                                                                                                            |

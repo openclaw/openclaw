@@ -85,7 +85,12 @@ export type GatewayWsMessageHandlerParams = {
   buildRequestContext: () => GatewayRequestContext;
   nodeLifecycleDispatch: GatewayNodeLifecycleDispatchTracker;
   refreshHealthSnapshot: GatewayRequestContext["refreshHealthSnapshot"];
-  send: (obj: unknown, observeWrite?: GatewayFrameWriteObserver) => WsSendResult;
+  send: (
+    obj: unknown,
+    observeWrite?: GatewayFrameWriteObserver,
+    method?: string,
+    heldPolicyResponse?: boolean,
+  ) => WsSendResult;
   close: (code?: number, reason?: string) => void;
   isClosed: () => boolean;
   clearHandshakeTimer: () => void;

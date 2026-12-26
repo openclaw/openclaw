@@ -1,11 +1,15 @@
 import { notifyListeners, registerListener } from "../../shared/listeners.js";
 import type { RespondFn } from "../server-methods/response-types.js";
+import type { GatewayConnectionTransport } from "./connection-transport.js";
 
 export type GatewayPolicyClient = {
   invalidated?: boolean;
   invalidatedReason?: string;
   sourceInvalidated?: boolean;
-  socket: { close: (code: number, reason: string) => void };
+  socket: { close: (code: number, reason: string) => void } & Pick<
+    GatewayConnectionTransport,
+    "background"
+  >;
 };
 
 const policyMethods = new Set([
@@ -86,9 +90,17 @@ export function registerGatewayPolicyResponse(
       }
       const completed = state;
       state = undefined;
-      if (--completed.pending === 0) {
-        clients.delete(client);
-        completed.close?.();
+      const release = () => {
+        if (--completed.pending === 0) {
+          clients.delete(client);
+          completed.close?.();
+        }
+      };
+      const background = client.socket.background;
+      if (background) {
+        background.afterPending(release);
+      } else {
+        release();
       }
     },
   };

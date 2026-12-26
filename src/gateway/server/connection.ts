@@ -39,6 +39,7 @@ import type {
   GatewayFrameWriteObserver,
   PrepareGatewayAuthenticatedReceive,
 } from "./connection-transport.js";
+import { isInteractiveReply, isLiveChatEvent } from "./operator-write-queue.js";
 import { sanitizeWsLogValue, stringMetaValue } from "./ws-connection-diagnostics.js";
 import { HandshakeAuthLogLimiter } from "./ws-connection/handshake-auth-log-limiter.js";
 import { attachGatewayWsMessageHandlerOnDemand } from "./ws-connection/message-handler-loader.js";
@@ -270,15 +271,26 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
   );
 
   const releaseConnection = connectionWork.registerConnection(() => {
-    closeWithGrace(1012, connectionKind === "worker" ? "gateway-shutdown" : "service restart");
+    const finish = () =>
+      closeWithGrace(1012, connectionKind === "worker" ? "gateway-shutdown" : "service restart");
+    if (!closed && !client?.invalidated && socket.background?.drainShutdown(finish)) {
+      connectionController.abort();
+      return;
+    }
+    finish();
   });
 
-  const send = (obj: unknown, observeWrite?: GatewayFrameWriteObserver) => {
+  const send = (
+    obj: unknown,
+    observeWrite?: GatewayFrameWriteObserver,
+    method?: string,
+    heldPolicyResponse = false,
+  ) => {
     if (!hasCurrentRemoteControlUiIngress(remoteIngress)) {
       closeRemoteIngress();
       return { kind: "unavailable" } as const;
     }
-    if (closed) {
+    if (closed || socket.background?.draining) {
       return { kind: "unavailable" } as const;
     }
     if (socket.readyState !== WEBSOCKET_OPEN_READY_STATE) {
@@ -309,11 +321,33 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
     let onWritten: ReturnType<GatewayFrameWriteObserver> | undefined;
     try {
       onWritten = observeWrite?.(encoded.byteLength);
-      const wireBytes = socket.send(encoded, { binary: false }, onWritten);
       const bytes = encoded.byteLength;
       const frame = asOptionalRecord(obj);
-      if (frame?.type === "event" && typeof frame.event === "string") {
-        socket.recordEventSent?.(frame.event, encoded, undefined, undefined, wireBytes);
+      const event =
+        frame?.type === "event" && typeof frame.event === "string" ? frame.event : undefined;
+      const write = () => {
+        if (
+          closed ||
+          socket.readyState !== WEBSOCKET_OPEN_READY_STATE ||
+          (!heldPolicyResponse && client?.invalidated)
+        ) {
+          onWritten?.(new Error("WebSocket write retired"));
+          return;
+        }
+        const wireBytes = socket.send(encoded, { binary: false }, onWritten);
+        if (event !== undefined) {
+          socket.recordEventSent?.(event, encoded, undefined, undefined, wireBytes);
+        }
+      };
+      if (
+        !socket.background ||
+        (event !== undefined ? isLiveChatEvent(event) : isInteractiveReply(method))
+      ) {
+        write();
+      } else if (!socket.background.enqueue({ bytes, write, failed: onWritten })) {
+        onWritten?.(new Error("WebSocket outbound buffer exceeded"));
+        closeWithGrace(1008, "slow consumer");
+        return { kind: "unavailable" } as const;
       }
       return { kind: "sent", bytes } as const;
     } catch (error) {
@@ -584,7 +618,10 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
     isStartupPending,
     send,
     close,
-    isClosed: () => closed || !hasCurrentRemoteControlUiIngress(remoteIngress),
+    isClosed: () =>
+      closed ||
+      socket.background?.draining === true ||
+      !hasCurrentRemoteControlUiIngress(remoteIngress),
     clearHandshakeTimer: () => clearTimeout(handshakeTimer),
     getClient: () => client,
     setClient,
