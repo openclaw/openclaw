@@ -379,6 +379,15 @@ describe("connect cli", () => {
     await expect(fs.readFile(targetFile)).resolves.toEqual(contents);
   });
 
+  it("rejects an explicit empty --target-file during option parsing before target resolution", async () => {
+    await expect(runConnect(["--target-file="])).rejects.toThrow(
+      "--target-file must not be empty.",
+    );
+    expect(mocks.runNodeHost).not.toHaveBeenCalled();
+    expect(mocks.runNodeJoin).not.toHaveBeenCalled();
+    expect(mocks.loadResumableNodeHostGateway).not.toHaveBeenCalled();
+  });
+
   it.each(["--service", "--session-host"])("rejects --ephemeral with %s", async (flag) => {
     await runConnect([setupCode(), "--ephemeral", flag]);
     expectFailure(`--ephemeral cannot be combined with ${flag}.`);
