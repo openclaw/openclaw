@@ -68,6 +68,7 @@ export async function setupCommand(
       issue
         ? rejectWorkspace(opts, runtime, issue.message)
         : setupWithGatewayOwner(selection, runtime, scope),
+    assertLocalReady: () => assertNpxSetupReady(import.meta.url),
     runLocal: () => setupUnderOwner(selection, runtime, issue?.message),
   });
 }
@@ -288,7 +289,6 @@ async function setupUnderOwner(
   runtime: RuntimeEnv,
   missingTargetError?: string,
 ): Promise<void> {
-  await assertNpxSetupReady(import.meta.url);
   const prepared = await readSetupConfig(opts, runtime);
   if (!prepared) {
     return;
