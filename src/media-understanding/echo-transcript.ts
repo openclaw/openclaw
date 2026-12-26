@@ -4,9 +4,9 @@ import { resolveConversationBindingContextFromMessage } from "../auto-reply/repl
 import type { MsgContext } from "../auto-reply/templating.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { logVerbose, shouldLogVerbose } from "../globals.js";
-import { getSessionBindingService } from "../infra/outbound/session-binding-service.js";
 import type { HistoryDestinationSessionContext } from "../infra/outbound/session-context.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
+import { readBindingSelection } from "../sessions/binding-selection.js";
 import { isAcpSessionKey } from "../sessions/session-key-utils.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
 import { isDeliverableMessageChannel } from "../utils/message-channel.js";
@@ -24,7 +24,6 @@ const TELEGRAM_TRANSCRIPT_ECHO_COMPLETION_RETENTION = {
   maxEntries: 2_000,
 } as const;
 
-/** Names the session that received the source, so the echo is recorded there. */
 async function resolveEchoHistorySession(
   cfg: OpenClawConfig,
   ctx: MsgContext,
@@ -37,20 +36,16 @@ async function resolveEchoHistorySession(
   ) {
     return undefined;
   }
-  const conversation = resolveConversationBindingContextFromMessage({ cfg, ctx });
-  if (!conversation) {
-    return { historySessionKey };
-  }
   try {
-    const binding = await getSessionBindingService().resolveByConversationAsync(conversation);
-    return {
-      historySessionKey,
-      historySource: { conversation, boundSessionKey: binding?.targetSessionKey },
-    };
+    const conversation = resolveConversationBindingContextFromMessage({ cfg, ctx });
+    if (!conversation) {
+      return { historySessionKey };
+    }
+    const boundSessionKey = await readBindingSelection(conversation);
+    return { historySessionKey, historySource: { conversation, boundSessionKey } };
   } catch (err) {
-    // The echo still goes out. Without a binding answer its history session is not known.
     logVerbose(`media: echo-transcript history session unknown: ${String(err)}`);
-    return undefined;
+    return { historySessionKey, historySource: null };
   }
 }
 

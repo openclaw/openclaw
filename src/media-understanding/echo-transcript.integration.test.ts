@@ -171,6 +171,8 @@ describe("Telegram transcript echo durable ownership", () => {
   it.each([
     { name: "keeps a binding", before: "bound", after: "bound", recorded: true },
     { name: "keeps an unused binding", before: "other", after: "other", recorded: true },
+    { name: "is bound to the same session", before: undefined, after: "same", recorded: true },
+    { name: "cannot be read at send time", before: "fails", after: undefined, recorded: false },
     { name: "is unbound", before: "bound", after: undefined, recorded: false },
     { name: "gains a binding elsewhere", before: undefined, after: "other", recorded: false },
   ])(
@@ -179,8 +181,10 @@ describe("Telegram transcript echo durable ownership", () => {
       const cfg = multiAgentConfig();
       const keys = { bound: "agent:alpha:fork", other: "agent:alpha:elsewhere" };
       const sessionKey = before === "bound" ? keys.bound : "agent:alpha:direct:123";
-      const select = (name?: string) => (name ? keys[name as keyof typeof keys] : undefined);
+      const select = (name?: string) =>
+        name === "same" ? sessionKey : keys[name as keyof typeof keys];
       let target = select(before);
+      let fails = before === "fails";
       registerSessionBindingAdapterV2({
         version: 2,
         channel: "telegram",
@@ -196,8 +200,12 @@ describe("Telegram transcript echo durable ownership", () => {
           dispose: () => {},
         }),
         resolveByConversation: () => null,
-        resolveByConversationAsync: async (conversation) =>
-          target
+        resolveByConversationAsync: async (conversation) => {
+          if (fails) {
+            fails = false;
+            throw new Error("binding lookup fixture failure");
+          }
+          return target
             ? {
                 bindingId: "binding-fixture",
                 targetSessionKey: target,
@@ -206,7 +214,8 @@ describe("Telegram transcript echo durable ownership", () => {
                 status: "active",
                 boundAt: 1,
               }
-            : null,
+            : null;
+        },
         assertCurrent: () => {},
       });
       sendText.mockImplementationOnce(async () => {

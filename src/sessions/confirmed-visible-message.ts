@@ -16,7 +16,6 @@ import {
   resolveOutboundSessionRoute,
   type OutboundSessionRoute,
 } from "../infra/outbound/outbound-session.js";
-import { getSessionBindingService } from "../infra/outbound/session-binding-service.js";
 import {
   isHistoryDestinationSessionContext,
   type HistoryDestinationSessionContext,
@@ -37,6 +36,7 @@ import { deliveryContextFromSession } from "../utils/delivery-context.read.js";
 import { deliveryContextKey, hasDeliveryTargetFields } from "../utils/delivery-context.shared.js";
 import type { BackgroundPayloadsCommit } from "./background-result-payloads.js";
 import type { BackgroundSessionResultProvenance } from "./background-session-result.js";
+import { readBindingSelection } from "./binding-selection.js";
 
 export type ConfirmedVisibleMessageParams = {
   config: OpenClawConfig;
@@ -115,7 +115,7 @@ export async function commitConfirmedVisibleMessage(
     return { ok: true };
   }
   if (history) {
-    if (!(await hasSameBindingSelection(history))) {
+    if (!(await stillSelectsHistorySession(history))) {
       return skipped("Conversation context skipped: the conversation now uses another session.");
     }
     const ownership = await readConversationOwnership(params, destination, agentId);
@@ -348,14 +348,20 @@ function belongsToAgent(
   );
 }
 
-async function hasSameBindingSelection({ historySource }: HistoryDestinationSessionContext) {
+async function stillSelectsHistorySession({
+  historySessionKey,
+  historySource,
+}: HistoryDestinationSessionContext) {
   if (!historySource) {
-    return true;
+    return historySource !== null;
   }
-  const binding = await getSessionBindingService().resolveByConversationAsync(
-    historySource.conversation,
-  );
-  return binding?.targetSessionKey === historySource.boundSessionKey;
+  const { conversation, boundSessionKey } = historySource;
+  try {
+    const selected = await readBindingSelection(conversation);
+    return selected === boundSessionKey || selected === historySessionKey;
+  } catch {
+    return boundSessionKey === undefined;
+  }
 }
 
 async function readConversationOwnership(
