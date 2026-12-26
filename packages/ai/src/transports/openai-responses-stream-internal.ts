@@ -144,7 +144,7 @@ export async function processResponsesStream<TApi extends Api>(
     }
     return slot;
   };
-  const materializeDeferredTextSlot = (slot: TextOutputSlot): void => {
+  const materializeDeferredTextSlot = (slot: TextOutputSlot, buffered = true): void => {
     if (slot.block || slot.pendingText === null) {
       return;
     }
@@ -159,6 +159,7 @@ export async function processResponsesStream<TApi extends Api>(
         type: "text_delta",
         contentIndex: slot.contentIndex,
         delta: text,
+        ...(buffered ? { buffered: true } : {}),
       });
     }
     if (lastTextBlock === slot.collapseCandidate) {

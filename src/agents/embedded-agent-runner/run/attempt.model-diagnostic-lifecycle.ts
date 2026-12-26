@@ -334,9 +334,6 @@ export function createModelLifecycle(params: {
         });
       }
       rejectedStatus = response.status >= 400 ? response.status : undefined;
-      const contentType = response.headers["content-type"] ?? response.headers["Content-Type"];
-      observer.state.bufferedResponse =
-        contentType?.split(";", 1)[0]?.trim().toLowerCase() === "application/json";
     }
     return originalOnResponse?.(response, model);
   };

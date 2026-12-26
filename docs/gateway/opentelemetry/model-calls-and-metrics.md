@@ -37,6 +37,11 @@ network chunk. The built-in stream timestamps output before it queues events for
 the reader. Custom iterators without those timestamps use delivery time, which
 can include time spent waiting for the reader. Reasoning separators do not count.
 
+Older provider plugins can emit a completed reply as unmarked deltas. OpenClaw
+treats these as live fragments for compatibility, so the first-output time can
+be too high and generation can look nearly instantaneous. The HTTP content type
+alone does not identify replay. See the [provider stream contract](/plugins/sdk-provider-plugins/runtime-hooks).
+
 `openclaw.model_call.generation_duration_ms` measures from that fragment to the
 last observed provider activity, excluding later result settlement. Both values
 are client-observed elapsed times. They include network and client overhead.

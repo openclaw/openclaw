@@ -730,6 +730,30 @@ describe("model diagnostic lifecycle", () => {
     expect(events[1]).not.toHaveProperty("generationDurationMs");
   });
 
+  it("uses decoded live output even if a streaming server sends a JSON header", async () => {
+    let now = 1_800_000_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const events = await collect(async () => {
+      const stream = await wrap(async (model, _context, options) => {
+        await options?.onResponse?.(
+          { status: 200, headers: { "content-type": "application/json" } },
+          model,
+        );
+        const source = createAssistantMessageEventStream();
+        now += 40;
+        source.push({ type: "text_delta", contentIndex: 0, delta: "a" });
+        now += 30;
+        source.push({ type: "text_delta", contentIndex: 0, delta: "b" });
+        source.end(makeAssistantMessageFixture({ stopReason: "stop" }));
+        return source;
+      })(responsesModel(), { messages: [] });
+      await drain(stream);
+      await stream.result();
+    });
+    expect(events[1]).toMatchObject({ timeToFirstTokenMs: 40, generationDurationMs: 30 });
+    expect(events[1]).not.toHaveProperty("timeToFirstTokenUpperBoundMs");
+  });
+
   it.each([
     "application/json; charset=utf-8",
     "text/event-stream",
@@ -753,9 +777,7 @@ describe("model diagnostic lifecycle", () => {
             makeAssistantMessageFixture({
               stopReason: "stop",
               content: [{ type: "text", text: "answer" }],
-              diagnostics: contentType?.startsWith("application/json")
-                ? undefined
-                : [{ type: "provider_response_buffered", timestamp: now }],
+              diagnostics: [{ type: "provider_response_buffered", timestamp: now }],
             }),
           );
           return stream;

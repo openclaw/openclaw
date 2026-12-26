@@ -228,7 +228,7 @@ export function appendResponsesPendingTextDelta<
     pendingText: string | null;
     collapseCandidate: { rendered: { prose: string } } | null;
   },
->(slot: TSlot, delta: string, materialize: (slot: TSlot) => void): void {
+>(slot: TSlot, delta: string, materialize: (slot: TSlot, buffered: boolean) => void): void {
   const offset = slot.pendingText?.length ?? 0;
   slot.pendingText = `${slot.pendingText ?? ""}${delta}`;
   const priorText = slot.collapseCandidate?.rendered.prose ?? "";
@@ -238,7 +238,7 @@ export function appendResponsesPendingTextDelta<
   ) {
     return;
   }
-  materialize(slot);
+  materialize(slot, offset > 0);
 }
 
 export function readResponsesOutputIndex(event: object): number | undefined {
