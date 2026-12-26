@@ -48,6 +48,7 @@ export function markSubagentsStopping(
     exactRunSelection?: boolean;
     includeInteractive?: "root" | "all";
     ownsRoot?: (entry: SubagentRunRecord) => boolean;
+    rootSessionKey?: string;
   },
 ): SubagentStopMark {
   const taskId = (entry: Pick<SubagentRunIdentity, "runId" | "taskRunId">) =>
@@ -104,7 +105,11 @@ export function markSubagentsStopping(
       const visited = new Set<string>();
       let current: TreeMember | undefined = entry;
       while (current && !visited.has(current.runId)) {
-        if (isRoot(current)) {
+        if (
+          isRoot(current) ||
+          (options.rootSessionKey !== undefined &&
+            resolveControllerSessionKey(current) === options.rootSessionKey)
+        ) {
           return true;
         }
         visited.add(current.runId);
