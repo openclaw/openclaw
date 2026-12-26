@@ -5,6 +5,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { TextDecoder } from "node:util";
 import { safeStatSync } from "@openclaw/fs-safe/path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { note } from "../../packages/terminal-core/src/note.js";
 import {
   classifySessionFileEntry,
   migrateSessionFileEntryToCurrentVersion,
@@ -38,6 +39,7 @@ import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-re
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.js";
 import { tableExists, tableHasColumn } from "../state/openclaw-state-db-schema-helpers.js";
 import { getDatabaseEngineInput } from "./database-engine/context.js";
+import { isTruthyEnvValue } from "./env.js";
 import { executeSqliteQuerySync } from "./kysely-sync.js";
 import type { EngineConnection } from "./sql-connection.js";
 import { openSqliteReadOnlyDatabase } from "./sqlite-snapshot-source.js";
@@ -589,6 +591,8 @@ export function resolveTargetSqlitePath(
   return resolveOpenClawAgentSqlitePath(resolveTargetSqliteOptions(target, env));
 }
 
+const deferredByUpdate = new Set<string>();
+
 export function projectExistingAgentDatabaseTargets(
   targets: readonly SessionStoreTarget[],
   env: NodeJS.ProcessEnv,
@@ -624,6 +628,16 @@ export function projectExistingAgentDatabaseTargets(
     if (!options.includeFormerOwners || !owner.confirmed || isRetained(sqlitePath, owner.agentId)) {
       return [];
     }
+    if (isTruthyEnvValue(env.OPENCLAW_UPDATE_IN_PROGRESS)) {
+      if (!deferredByUpdate.has(sqlitePath)) {
+        deferredByUpdate.add(sqlitePath);
+        note(
+          `Did not update ${sqlitePath} during the update: it is a former database of agent "${owner.agentId}". Run openclaw doctor --fix to update it, or leave it as it is.`,
+          "Doctor warnings",
+        );
+      }
+      return [];
+    }
     return [{ agentId: owner.agentId, sqlitePath, storePath: sqlitePath }];
   });
 }
@@ -647,7 +661,8 @@ export function listFormerAgentDatabaseTargets(
   env: NodeJS.ProcessEnv,
 ): ExistingAgentDatabaseTarget[] {
   const current = new Set(listExistingAgentDatabaseTargets(cfg, env).map((t) => t.sqlitePath));
-  return listExistingAgentDatabaseTargets(cfg, env, { includeFormerOwners: true }).filter(
+  const explicitEnv = { ...env, OPENCLAW_UPDATE_IN_PROGRESS: undefined };
+  return listExistingAgentDatabaseTargets(cfg, explicitEnv, { includeFormerOwners: true }).filter(
     (target) => !current.has(target.sqlitePath),
   );
 }

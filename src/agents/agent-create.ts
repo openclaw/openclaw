@@ -173,7 +173,7 @@ function describeLegacySessionOutcome(outcome: LegacyMainSessionMigrationOutcome
     (key, index) => `${outcome.paths?.[index] ?? outcome.paths?.[0] ?? "session store"}#${key}`,
   );
   if (outcome.formerStore) {
-    return `a former agent database still holds main sessions and Doctor does not migrate it: ${outcome.paths?.join(", ") ?? "unknown"}. Keep the file; rerunning Doctor will not change this`;
+    return `former agent history was left as it is (${outcome.detail ?? outcome.kind}): ${outcome.paths?.join(", ") ?? "unknown"}. Keep the original and use another agent id while it remains`;
   }
   switch (outcome.kind) {
     case "divergent-aliases":

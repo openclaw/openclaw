@@ -50,10 +50,13 @@ it("skips a main folder that belongs to another agent and lets repairs continue"
 it("skips the JSON store when the database owner is not configured", () => {
   const { env, stateDir } = createFormerDatabase();
   const storePath = path.join(stateDir, "agents", "former", "sessions", "sessions.json");
+  fs.mkdirSync(path.dirname(storePath), { recursive: true });
+  fs.writeFileSync(storePath, "{}");
   const cfg = { agents: { entries: { research: {} } } };
 
   expect(
-    deferFormerStoreImports([{ agentId: "former", storePath }], { cfg, env, mode: "import" }),
+    deferFormerStoreImports([{ agentId: "former", storePath }], { cfg, env, mode: "import" })
+      .targets,
   ).toEqual([]);
 });
 
@@ -93,11 +96,11 @@ it("ignores a broken registry row when there is no former database", () => {
   ]);
 });
 
-it("includes former databases during an update", () => {
+it("leaves former databases alone during an update", () => {
   const { env } = createFormerDatabase();
   const updating = { ...env, OPENCLAW_UPDATE_IN_PROGRESS: "1" };
 
-  expect(listExistingAgentDatabaseTargets(scribeOnly, updating, includeFormer)).toHaveLength(1);
+  expect(listExistingAgentDatabaseTargets(scribeOnly, updating, includeFormer)).toEqual([]);
 });
 
 it.each([
@@ -107,8 +110,11 @@ it.each([
 ] as const)("limits the JSON store next to a former database for %s", (mode, kept) => {
   const { env, stateDir } = createFormerDatabase();
   const storePath = path.join(stateDir, "agents", "former", "sessions", "sessions.json");
+  fs.mkdirSync(path.dirname(storePath), { recursive: true });
+  fs.writeFileSync(storePath, "{}");
 
   expect(
-    deferFormerStoreImports([{ agentId: "former", storePath }], { cfg: scribeOnly, env, mode }),
+    deferFormerStoreImports([{ agentId: "former", storePath }], { cfg: scribeOnly, env, mode })
+      .targets,
   ).toHaveLength(kept);
 });

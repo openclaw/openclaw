@@ -159,7 +159,8 @@ export async function runDoctorSessionSqlite(
     knownTargets,
     repairEntryStates,
   } = await prepareDoctorSessionSqliteTargets({ ...options, cfg, env, authority });
-  let candidates = resolvedTargets;
+  const former = deferFormerStoreImports(resolvedTargets, { cfg, env, mode: options.mode });
+  let candidates = former.targets;
   if (options.mode === "import" && options.invocationPurpose === "startup") {
     const historical = collectHistoricalArchiveSources({ cfg, env });
     const settlingStores = new Set(
@@ -196,14 +197,11 @@ export async function runDoctorSessionSqlite(
     ? collectHistoricalArchiveSources({ cfg, env })
     : undefined;
   let historicalArchives = historicalSources?.sources ?? new Map();
-  const targets = deferFormerStoreImports(
-    filterLegacySessionStoreTargets(
-      candidates,
-      options.mode,
-      historicalArchives,
-      new Set(settlements.map(({ target }) => target.storePath)),
-    ),
-    { cfg, env, mode: options.mode },
+  const targets = filterLegacySessionStoreTargets(
+    candidates,
+    options.mode,
+    historicalArchives,
+    new Set(settlements.map(({ target }) => target.storePath)),
   );
   if (options.mode === "restore") {
     return restoreDoctorSessionSqliteTargets({
@@ -212,7 +210,7 @@ export async function runDoctorSessionSqlite(
     });
   }
   if (options.mode === "recover") {
-    return recoverDoctorSessionSqliteTargets({
+    const recovered = await recoverDoctorSessionSqliteTargets({
       env,
       targets,
       prepareTarget: (target) => repairEntryStates([target]),
@@ -257,6 +255,26 @@ export async function runDoctorSessionSqlite(
         return report;
       },
     });
+    if (former.deferred.length === 0) {
+      return recovered;
+    }
+    const merged = summarizeDoctorSessionSqliteReport("recover", [
+      ...recovered.targets,
+      ...former.deferred.map((target) =>
+        createDoctorSessionSqliteTargetReport({
+          agentId: target.agentId,
+          issues: [
+            {
+              code: "former_store_deferred",
+              message: `${target.storePath} was not recovered: its database belongs to another agent. The files are unchanged.`,
+            },
+          ],
+          sqlitePath: resolveTargetSqlitePath(target, env),
+          storePath: target.storePath,
+        }),
+      ),
+    ]);
+    return { ...recovered, targets: merged.targets, totals: merged.totals };
   }
   let retainForRollback = false;
   if (options.mode === "import") {

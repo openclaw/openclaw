@@ -237,7 +237,7 @@ describe("doctor reserved incognito session key repair", () => {
     },
   );
 
-  it("renames keys and references across a former database during an update", async () => {
+  it("renames keys and references across a former database only outside an update", async () => {
     const { stateDir, env } = createState("openclaw-doctor-incognito-former-");
     const former = path.join(stateDir, "agents", "former", "agent", "openclaw-agent.sqlite");
     const sql = sessionSqlFixture(openAgentDatabase({ agentId: "scribe", env, path: former }).db);
@@ -253,6 +253,16 @@ describe("doctor reserved incognito session key repair", () => {
     const cfg = { agents: { entries: { main: {}, scribe: {} } } };
 
     await repairKeys({ apply: true, cfg, env: { ...env, OPENCLAW_UPDATE_IN_PROGRESS: "1" } });
+
+    expect(
+      sessionSqlFixture(
+        openAgentDatabase({ agentId: "main", env }).db,
+      )`SELECT parent_session_key FROM session_nodes WHERE session_key = ${childKey}`.get(),
+    ).toEqual({ parent_session_key: oldKey });
+    await closeAgentDatabases(stateDir);
+    closeAgentHandles(stateDir);
+
+    await repairKeys({ apply: true, cfg, env });
 
     expect(
       sessionSqlFixture(

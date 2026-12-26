@@ -36,7 +36,10 @@ import {
   normalizeAgentIdStrict,
 } from "../routing/session-key.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
-import type { HistoricalArchiveSources } from "./doctor-session-sqlite-discovery.js";
+import {
+  collectHistoricalArchiveSources,
+  type HistoricalArchiveSources,
+} from "./doctor-session-sqlite-discovery.js";
 import type {
   DoctorSessionSqliteMode,
   DoctorSessionSqliteOptions,
@@ -92,12 +95,14 @@ export async function prepareDoctorSessionSqliteTargets(
 export function deferFormerStoreImports(
   targets: SessionStoreTarget[],
   params: { cfg: OpenClawConfig; env: NodeJS.ProcessEnv; mode: DoctorSessionSqliteMode },
-): SessionStoreTarget[] {
+): { targets: SessionStoreTarget[]; deferred: SessionStoreTarget[] } {
+  const deferred: SessionStoreTarget[] = [];
   if (!["import", "dry-run", "validate", "recover"].includes(params.mode)) {
-    return targets;
+    return { targets, deferred };
   }
   const resolveFolderOwner = createDatabaseFolderOwnerResolver(params.cfg, params.env);
-  return targets.filter((target) => {
+  let historical: HistoricalArchiveSources | undefined;
+  const kept = targets.filter((target) => {
     if (target.storePath.endsWith(".sqlite")) {
       return true;
     }
@@ -106,12 +111,17 @@ export function deferFormerStoreImports(
     if (owner.confirmed && owner.agentId === folderAgentId) {
       return true;
     }
-    note(
-      `Did not import or recover ${target.storePath}: its database belongs to another agent. The file is unchanged.`,
-      "Doctor warnings",
-    );
+    historical ??= collectHistoricalArchiveSources(params).sources;
+    if (filterLegacySessionStoreTargets([target], "import", historical, new Set()).length > 0) {
+      deferred.push(target);
+      note(
+        `Did not import or recover ${target.storePath}: its database belongs to another agent. The file is unchanged.`,
+        "Doctor warnings",
+      );
+    }
     return false;
   });
+  return { targets: kept, deferred };
 }
 
 export function assertDoctorSessionSqliteTargetsNotAliased(
