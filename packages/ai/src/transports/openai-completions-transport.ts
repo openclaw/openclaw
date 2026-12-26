@@ -647,6 +647,7 @@ export function streamOpenAICompletionsRequest(
               const bounded = overflow === undefined;
               return {
                 bounded,
+                bufferedChunkCount: chunks.length,
                 failed,
                 finishReason,
                 stream: {
@@ -680,7 +681,7 @@ export function streamOpenAICompletionsRequest(
       discardCandidate = Boolean(
         buffered?.bounded && (buffered.failed || buffered.finishReason === "length"),
       );
-      if (buffered || !params.stream) {
+      if (buffered?.bounded || !params.stream) {
         output.diagnostics = [
           ...(output.diagnostics ?? []),
           { type: "provider_response_buffered", timestamp: Date.now() },
@@ -707,6 +708,7 @@ export function streamOpenAICompletionsRequest(
             applyServiceTierPricing: resolveCompletionsPolicy({ baseUrl: client.baseURL })
               ?.applyServiceTierPricing,
             signal: discardCandidate ? undefined : options?.signal,
+            bufferedChunkCount: buffered?.bufferedChunkCount,
             emitReasoning,
             strictReasoningTags: reasoningTagTextPolicy.isStrict(options),
             sawStreamDONE,

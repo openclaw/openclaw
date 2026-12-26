@@ -170,6 +170,7 @@ export async function processCompletionsStream(
   options?: {
     signal?: AbortSignal;
     emitReasoning?: boolean;
+    bufferedChunkCount?: number;
     applyServiceTierPricing?: typeof applyResponsesServiceTierPricing;
     strictReasoningTags?: boolean;
     sawStreamDONE?: () => boolean;
@@ -439,7 +440,12 @@ export async function processCompletionsStream(
   let reasoningOpaque: string | undefined;
   let providerProcessingMs: number | undefined;
   let generationTokensPerSecond: number | undefined;
+  let bufferedChunks = options?.bufferedChunkCount ?? 0;
   for await (const rawChunk of events) {
+    const replayed = bufferedChunks > 0;
+    if (replayed) {
+      bufferedChunks--;
+    }
     throwIfModelStreamAborted(options?.signal);
     chunkPushedEvent = false;
     if (!rawChunk || typeof rawChunk !== "object") {
@@ -533,7 +539,7 @@ export async function processCompletionsStream(
       continue;
     }
     for (const normalizedDelta of normalizeToolCallDeltas(rawChoiceDelta, choice.finish_reason)) {
-      bufferedOutput = !choice.delta || normalizedDelta.buffered === true;
+      bufferedOutput = replayed || !choice.delta || normalizedDelta.buffered === true;
       const choiceDelta = normalizedDelta.delta;
       const deltaFields = choiceDelta as Record<string, unknown>;
       if (typeof deltaFields.reasoning_opaque === "string" && deltaFields.reasoning_opaque) {

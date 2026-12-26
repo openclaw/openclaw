@@ -170,6 +170,21 @@ it.each([undefined, "application/vnd.api+json"])(
   },
 );
 
+it("stops marking replayed chunks when the context buffer gives way to live output", async () => {
+  const { run, events } = streamFixture();
+  await run(
+    [
+      makeCompletionsChunk({ role: "assistant" }),
+      makeCompletionsChunk({ content: "held" }),
+      makeCompletionsChunk({ content: "live" }, "stop"),
+    ],
+    { bufferedChunkCount: 2 },
+  );
+  const deltas = events.filter((event) => event.type === "text_delta");
+  expect(deltas).toMatchObject([{ delta: "held", buffered: true }, { delta: "live" }]);
+  expect(deltas[1]).not.toHaveProperty("buffered");
+});
+
 it("marks successful delayed context-budget replay as buffered", async () => {
   let finished = false;
   let release: Promise<void> | undefined;
@@ -190,11 +205,14 @@ it("marks successful delayed context-budget replay as buffered", async () => {
         replyContext("x".repeat(4000)),
         { apiKey: "synthetic" },
       );
+      let firstDelta;
       for await (const event of source) {
         if (event.type === "text_delta") {
           expect(finished).toBe(true);
+          firstDelta ??= event;
         }
       }
+      expect(firstDelta).toMatchObject({ buffered: true });
       const result = await source.result();
       expect(result.stopReason).toBe("stop");
       expect(result.diagnostics).toContainEqual({
