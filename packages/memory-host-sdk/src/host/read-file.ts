@@ -81,7 +81,7 @@ export async function readMemoryFile(params: {
       throw err;
     }
     const result = buildMemoryReadResult({
-      content: read.buffer.toString("utf-8"),
+      content: read.buffer,
       relPath,
       from: params.from,
       lines: params.lines,

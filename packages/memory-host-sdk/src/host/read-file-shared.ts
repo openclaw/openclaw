@@ -86,7 +86,7 @@ export function buildMemoryReadResultFromSlice(params: {
 }
 
 export function buildMemoryReadResult(params: {
-  content: string;
+  content: string | Buffer;
   relPath: string;
   from?: number;
   lines?: number;
@@ -94,18 +94,39 @@ export function buildMemoryReadResult(params: {
   maxChars?: number;
   suggestReadFallback?: boolean;
 }): MemoryReadResult {
-  const fileLines = params.content.split("\n");
-  if (fileLines.at(-1) === "") {
-    fileLines.pop();
-  }
+  const { content } = params;
   const start = resolveIntegerOption(params.from, 1, { min: 1 });
   const requestedCount = resolveIntegerOption(
     params.lines ?? params.defaultLines,
     DEFAULT_MEMORY_READ_LINES,
     { min: 1 },
   );
-  const selectedLines = fileLines.slice(start - 1, start - 1 + requestedCount);
-  const moreSourceLinesRemain = start - 1 + selectedLines.length < fileLines.length;
+  const maxChars = resolveIntegerOption(params.maxChars, DEFAULT_MEMORY_READ_MAX_CHARS, { min: 1 });
+  const selectedLines: string[] = [];
+  let offset = 0;
+  let chars = 0;
+  for (let line = 1; offset < content.length; line += 1) {
+    // Buffer.indexOf clamps the starting offset at 2 GiB minus one.
+    const newline =
+      typeof content === "string"
+        ? content.indexOf("\n", offset)
+        : Uint8Array.prototype.indexOf.call(content, 0x0a, offset);
+    const end = newline < 0 ? content.length : newline;
+    if (line >= start) {
+      // Each UTF-16 unit takes at most three UTF-8 bytes. Keep one extra unit to detect truncation.
+      const value =
+        typeof content === "string"
+          ? content.slice(offset, Math.min(end, offset + maxChars + 1))
+          : content.toString("utf8", offset, Math.min(end, offset + (maxChars + 1) * 3));
+      chars += value.length + (selectedLines.length > 0 ? 1 : 0);
+      selectedLines.push(value);
+    }
+    offset = newline < 0 ? end : end + 1;
+    if (selectedLines.length >= requestedCount || chars >= maxChars) {
+      break;
+    }
+  }
+  const moreSourceLinesRemain = offset < content.length;
   return buildMemoryReadResultFromSlice({
     selectedLines,
     relPath: params.relPath,
