@@ -6,6 +6,7 @@ import {
   formatCliImageTurnContext,
   hashCliImageTurnEntryId,
 } from "../agents/cli-image-turn-correlation.js";
+import { composeTranscriptDisplay } from "../chat/transcript-display-position.js";
 import {
   appendTranscriptMessage,
   replaceSessionEntry,
@@ -80,7 +81,7 @@ function withPagingHistory<T>(
   );
 }
 
-function native(uuid: string, content = uuid, timestamp = 0, role = "assistant") {
+function native(uuid: string, content: unknown = uuid, timestamp = 0, role = "assistant") {
   return JSON.stringify({
     type: role,
     uuid,
@@ -301,6 +302,83 @@ it("pages past native interrupts without consuming an identical canonical human 
         ]);
       });
     });
+  });
+});
+
+it.each(["has more tool calls", "matches", "is empty", "is missing"])(
+  "pages Claude replies above the messages sent after them when its own log %s",
+  async (log) => {
+    const tools = log === "has more tool calls";
+    await withPagingHistory("cli-steered", async (fixture) => {
+      const reply = (id: string, parent: string, timestamp: number, before?: string) => {
+        const row = local(id, parent, id, timestamp);
+        const meta = { ...cliMeta(id, fixture.nativeId), displayAfterEntryId: before };
+        return { ...row, message: { ...row.message, __openclaw: meta } };
+      };
+      await fixture.setEvents([
+        local("start", null, "start", 1_000, "user"),
+        local("steer", "start", "steer", 3_000, "user"),
+        local("steer-2", "steer", "steer-2", 6_000, "user"),
+        reply("note", "steer-2", 2_000, "start"),
+        reply("note-2", "note", 5_000, "steer"),
+        reply("done", "note-2", 8_000),
+      ]);
+      const tool = (id: string, timestamp: number) =>
+        native(id, [{ type: "tool_use", id, name: "Bash", input: {} }], timestamp);
+      const lines = [
+        native("note", "note", 2_000),
+        ...(tools ? [tool("tool", 4_000)] : []),
+        native("note-2", "note-2", 5_000),
+        ...(tools ? [tool("tool-2", 7_000)] : []),
+        native("done", "done", 8_000),
+      ];
+      await (log === "is missing"
+        ? fs.rm(fixture.filePath, { force: true })
+        : fs.writeFile(fixture.filePath, log === "is empty" ? "" : lines.join("\n")));
+      const shown = [
+        "start",
+        "note",
+        "steer",
+        "tool",
+        "note-2",
+        "steer-2",
+        "tool-2",
+        "done",
+      ].filter((id) => tools || !id.startsWith("tool"));
+      await fixture.owner.run(fixture.target.database, async () => {
+        for (const max of [10, 1, 3]) {
+          const params = historyParams(fixture, fixture.homeDir, max);
+          await withCliReader(params, fixture.readers, async (cli) => {
+            const messages: unknown[] = [];
+            for (let end = shown.length; end > 0; end -= max) {
+              const page = await readPreparedPage({ ...params, offset: shown.length - end }, cli);
+              expect(page.messages.map(readChatHistoryMessageId)).toEqual(
+                shown.slice(Math.max(0, end - max), end),
+              );
+              messages.unshift(...page.messages);
+            }
+            expect(composeTranscriptDisplay(messages).map(readChatHistoryMessageId)).toEqual(shown);
+          });
+        }
+      });
+    });
+  },
+);
+
+it("leaves a chat without a Claude log and nothing to reorder to the plain reader", async () => {
+  await withPagingHistory("cli-plain", async (fixture) => {
+    await fixture.setEvents([
+      local("start", null, "start", 1_000, "user"),
+      local("done", "start", "done", 2_000),
+    ]);
+    await fs.rm(fixture.filePath, { force: true });
+    const params = historyParams(fixture, fixture.homeDir);
+    using builds = vi.spyOn(CliSessionHistoryIndex.prototype, "finish");
+    await fixture.owner.run(fixture.target.database, async () => {
+      expect(await prepareCliSessionHistoryReader(params, fixture.readers)).toBeUndefined();
+      expect(await prepareCliSessionHistoryReader(params, fixture.readers)).toBeUndefined();
+    });
+    expect(builds).toHaveBeenCalledTimes(1);
   });
 });
 

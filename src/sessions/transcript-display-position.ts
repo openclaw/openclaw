@@ -1,11 +1,20 @@
 import { createHash } from "node:crypto";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { TranscriptDisplayPosition } from "../chat/transcript-display-position.js";
-import type { NestedToolActivity } from "./nested-tool-activity.js";
+import { readNestedToolActivity, type NestedToolActivity } from "./nested-tool-activity.js";
 
 export type TranscriptDisplayActivity = Pick<
   NestedToolActivity["details"],
   "afterEntryId" | "scopeId" | "startOrder"
 >;
+
+export function readTranscriptDisplayActivity(message: unknown) {
+  const metadata = asOptionalRecord(asOptionalRecord(message)?.["__openclaw"]);
+  const afterEntryId = metadata?.displayAfterEntryId;
+  return afterEntryId === null || typeof afterEntryId === "string"
+    ? { afterEntryId, scopeId: "reply", startOrder: 0 }
+    : readNestedToolActivity(message)?.details;
+}
 
 export function createTranscriptDisplaySource(parts: readonly string[]): string {
   return createHash("sha256").update(JSON.stringify(parts)).digest("base64url");

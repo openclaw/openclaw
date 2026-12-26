@@ -41,6 +41,7 @@ import {
   resolveModelCostConfig,
 } from "../../model-catalog/usage-pricing.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
+import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import { extractAssistantTranscriptSourceText } from "../../shared/chat-message-content.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import type {
@@ -94,6 +95,12 @@ export function resolveCliAssistantStopReason(output: CliOutput): StopReason {
   return output.terminalInterruption ? "aborted" : "stop";
 }
 
+function readDisplayAnchor(reply: CliNativeReply) {
+  return reply.before
+    ?.map((recorder) => recorder.getAdmissionReceipt())
+    .find((receipt) => receipt !== undefined)?.effectiveParentId;
+}
+
 export function collectCliNativeReplies(
   runParams: RunCliAgentParams,
   modelId: string,
@@ -106,7 +113,9 @@ export function collectCliNativeReplies(
       onNativeReply: (reply: CliNativeReply) => {
         const report = formatReport?.(reply.text);
         const earlier = reply.line !== undefined && replies.get(reply.externalId);
-        const retained = earlier ? { ...reply, line: earlier.line ?? 0 } : reply;
+        const retained = earlier
+          ? { ...reply, line: earlier.line ?? 0, before: earlier.before }
+          : reply;
         replies.set(reply.externalId, report ? { ...retained, text: report } : retained);
       },
       onNativeReplyRejected: (externalId: string) => replies.delete(externalId),
@@ -116,6 +125,14 @@ export function collectCliNativeReplies(
           if (reply) {
             reply.phase = phase;
           }
+        }
+      },
+      onSteeredInputRead: (recorder: UserTurnTranscriptRecorder | undefined) => {
+        if (!recorder) {
+          return;
+        }
+        for (const reply of replies.values()) {
+          (reply.before ??= []).push(recorder);
         }
       },
     },
@@ -283,6 +300,7 @@ export async function persistCliAssistantTranscript(params: {
   sourceReplyCheckpointKey?: string;
   interim?: true;
   phase?: "commentary";
+  displayAfterEntryId?: string | null;
   timestamp?: number;
   nativeReplies?: Iterable<CliNativeReply | CliPreToolText>;
   tainted?: boolean;
@@ -303,6 +321,7 @@ export async function persistCliAssistantTranscript(params: {
     expectedWriterRunId: runParams.expectedWriterRunId,
   };
   let committedCheckpointId: string | undefined;
+  let displayAfterEntryId = params.displayAfterEntryId;
   const roomEvent = runParams.currentInboundEventKind === "room_event";
   const usageOnly = roomEvent || !params.text;
   const nativeMetadata = !usageOnly &&
@@ -334,6 +353,7 @@ export async function persistCliAssistantTranscript(params: {
         !("offset" in reply) &&
         cliInterimAssistantItemId(runParams.runId, reply) === finalNativeItem
       ) {
+        displayAfterEntryId = readDisplayAnchor(reply);
         continue;
       }
       await persistCliAssistantTranscript({
@@ -346,6 +366,7 @@ export async function persistCliAssistantTranscript(params: {
               nativeIdentity: { cliSessionId: reply.cliSessionId, externalId: reply.externalId },
               interim: true as const,
               phase: reply.phase,
+              displayAfterEntryId: readDisplayAnchor(reply),
             }),
         tainted: reply.tainted,
         stopReason: params.stopReason,
@@ -434,6 +455,7 @@ export async function persistCliAssistantTranscript(params: {
           ? {
               __openclaw: {
                 ...nativeMetadata,
+                ...(displayAfterEntryId !== undefined && { displayAfterEntryId }),
                 ...(params.contextHandoff && { contextHandoff: params.contextHandoff }),
                 ...(params.tainted && { turnTainted: true }),
               },

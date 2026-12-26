@@ -5,6 +5,7 @@ import type {
   CliBackendParseJsonlLifecycleEvent,
   CliCompactionMeasurement,
 } from "../plugins/cli-backend.types.js";
+import type { UserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.types.js";
 import type { AcceptedSessionSpawn } from "./accepted-session-spawn.js";
 import type { LiveEditDiffProgress } from "./embedded-agent-live-edit-diff.js";
 import type {
@@ -32,6 +33,7 @@ export type CliTerminalInterruption = {
 
 export type CliNativeReply = {
   phase?: "commentary";
+  before?: UserTurnTranscriptRecorder[];
   line?: number;
   sourceText?: string;
   messageId?: string;
@@ -150,6 +152,7 @@ export type CliNativeReplyCallbacks = {
   onNativeReply?: (reply: CliNativeReply) => void;
   onNativeReplyRejected?: (externalId: string) => void;
   onNativeReplyPhase?: (externalIds: readonly string[], phase: "commentary") => void;
+  onSteeredInputRead?: (recorder: UserTurnTranscriptRecorder | undefined) => void;
 };
 
 export type CliJsonlStreamingParserOptions = CliNativeReplyCallbacks & {

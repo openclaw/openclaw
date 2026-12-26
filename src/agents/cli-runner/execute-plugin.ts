@@ -22,7 +22,7 @@ import { getUserTurnTranscriptAdmissionOwner } from "../../sessions/user-turn-tr
 import { assertionSucceeds } from "../../shared/assertion.js";
 import { recordAdjustedParamsForToolCall } from "../agent-tools.before-tool-call.js";
 import { runBeforeToolCallHookForRun } from "../agent-tools.before-tool-call.policy.js";
-import type { CliTerminalInterruption } from "../cli-output-contracts.js";
+import type { CliNativeReplyCallbacks, CliTerminalInterruption } from "../cli-output-contracts.js";
 import { FailoverError, isSignalTimeoutReason } from "../failover-error.js";
 import { withAgentQuestionAnswerAuthority } from "../harness/host-private-capabilities.js";
 import { buildHarnessHostRequester } from "../harness/host-requester.js";
@@ -297,6 +297,7 @@ export async function executePluginOwnedProcess(params: {
   forceNewSession?: boolean;
   sessionId?: string;
   noOutputTimeoutMs: number;
+  onSteeredInputRead?: CliNativeReplyCallbacks["onSteeredInputRead"];
   consumeStdout: (chunk: string) => void;
   parsedTerminalCount?: () => number;
   onOutstandingWorkChange?: (active: boolean) => void;
@@ -378,6 +379,7 @@ export async function executePluginOwnedProcess(params: {
         getInjection: () => messageInjection,
         signal,
         context: params.context,
+        onInputRead: params.onSteeredInputRead,
         onInputSubmitted: (recorder) => {
           if (run.senderIsOwner) {
             recordCliSubmittedInput(

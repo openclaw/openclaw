@@ -15,7 +15,10 @@ import {
   resolveHistoryAnchorPageRange,
   resolveTranscriptPageEnd,
 } from "../sessions/transcript-anchor-page.js";
-import { createTranscriptDisplaySource } from "../sessions/transcript-display-position.js";
+import {
+  createTranscriptDisplaySource,
+  readTranscriptDisplayActivity,
+} from "../sessions/transcript-display-position.js";
 import type { TranscriptReadWindow } from "../sessions/transcript-read-window.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
@@ -61,6 +64,7 @@ type CachedIndex = {
   database?: EngineConnection;
   key: string;
   index: CliHistoryIndex;
+  plain: boolean;
   release: () => void;
   readWindow?: TranscriptReadWindow;
   displaySource?: string;
@@ -210,14 +214,10 @@ export async function prepareCliSessionHistoryReader(
   };
   const identity = JSON.stringify([params.storePath, params.sessionAgentId, params.sessionId]);
   const source = await resolveClaudeCliHistorySource(native);
-  if (!source) {
-    retire(identity);
-    return undefined;
-  }
   const revisionKey = (value: CliHistoryRevision) =>
     JSON.stringify([value.generation, value.updatedAt, value.indexedSeq, value.leafEventId]);
   const localRevision = revision ? revisionKey(revision) : undefined;
-  const key = JSON.stringify([localRevision, source[1], params.entry?.sessionStartedAt]);
+  const key = JSON.stringify([localRevision, source?.[1], params.entry?.sessionStartedAt]);
   let cached = revision?.database ? indexes.get(identity) : undefined;
   if (cached && (cached.database !== revision?.database || cached.key !== key)) {
     retire(identity);
@@ -243,28 +243,33 @@ export async function prepareCliSessionHistoryReader(
     }
   };
   if (!cached) {
-    const index =
+    const createIndex = () =>
       params.entry?.incognito === true
         ? new MemoryCliSessionHistoryIndex()
         : new CliSessionHistoryIndex();
+    let index = createIndex();
     const build = createDeferredCore();
     if (buildKey) {
       pendingBuilds.set(buildKey, build.promise);
     }
     try {
-      const coverage = nativeAnswerCoverage();
-      const complete = await visitClaudeCliSessionMessages(
-        source[0],
-        native,
-        (message, responseId) => {
-          coverage.observe(message, responseId, index.importedCount);
-          index.appendImported(message);
-        },
-        source[2],
-      );
-      if (!complete || !index.importedCount) {
-        index.close();
-        return undefined;
+      let coverage = nativeAnswerCoverage();
+      const complete =
+        !source ||
+        (await visitClaudeCliSessionMessages(
+          source[0],
+          native,
+          (message, responseId) => {
+            coverage.observe(message, responseId, index.importedCount);
+            index.appendImported(message);
+          },
+          source[2],
+        ));
+      if (!complete) {
+        const partial = index;
+        index = createIndex();
+        partial.close();
+        coverage = nativeAnswerCoverage();
       }
       coverage.flush(index.importedCount - 1);
       let beforeSeq: number | undefined;
@@ -273,12 +278,14 @@ export async function prepareCliSessionHistoryReader(
       let activeSource = false;
       let leafEventId = revision?.leafEventId ?? null;
       let boundaryMessage: unknown;
+      let placed = false;
       const localRow = (message: unknown) => {
         const seq = readChatHistoryMessageSeq(message);
         if (seq === undefined) {
           throw new Error("Indexed CLI history requires a canonical source sequence");
         }
         coverage.match(message, seq - 1);
+        placed ||= readTranscriptDisplayActivity(message) !== undefined;
         return { message, seq };
       };
       for (;;) {
@@ -331,11 +338,13 @@ export async function prepareCliSessionHistoryReader(
       const currentSource = await resolveClaudeCliHistorySource(native);
       await assertCurrent();
       index.finish(coverage.covered);
-      if (activeSource && revision?.database && currentSource?.[1] === source[1]) {
+      const plain = !placed && !index.importedCount;
+      if (activeSource && revision?.database && currentSource?.[1] === source?.[1]) {
         cached = {
           database: revision?.database,
           key,
           index,
+          plain,
           readWindow,
           displaySource,
           leafEventId,
@@ -348,7 +357,7 @@ export async function prepareCliSessionHistoryReader(
           retire(indexes.keys().next().value!);
         }
       } else {
-        cached = { key, index, readWindow, displaySource, leafEventId, release: () => {} };
+        cached = { key, index, plain, readWindow, displaySource, leafEventId, release: () => {} };
       }
     } catch (error) {
       index.close();
@@ -365,6 +374,12 @@ export async function prepareCliSessionHistoryReader(
     indexes.set(identity, cached);
   }
   const index = cached.index;
+  if (cached.plain) {
+    if (!cached.database) {
+      index.close();
+    }
+    return undefined;
+  }
   const indexCursorSource = createTranscriptDisplaySource([key]);
   let canonicalAnchorPage = false;
   const sequence = (message: unknown) => {

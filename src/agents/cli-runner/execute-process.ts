@@ -494,6 +494,7 @@ export async function executeCliProcess(params: {
         sessionId: params.resolvedSessionId,
         noOutputTimeoutMs: params.noOutputTimeoutMs,
         parsedTerminalCount: getClaudeTerminalCount,
+        onSteeredInputRead: params.options?.onSteeredInputRead,
         consumeStdout: (chunk) => {
           // The backend's first record shows the prompt reached it.
           if (!pluginResponded) {

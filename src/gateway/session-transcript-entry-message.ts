@@ -4,10 +4,10 @@ import type { TranscriptDisplayPosition } from "../chat/transcript-display-posit
 import type { SessionTranscriptMessageEvent } from "../config/sessions/session-accessor.sqlite-projection-read.js";
 import type { TranscriptEntryAnchor } from "../config/sessions/transcript-entry-anchor.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
-import { readNestedToolActivity } from "../sessions/nested-tool-activity.js";
 import {
   createTranscriptDisplayPositionFromActivity,
   createTranscriptDisplaySource,
+  readTranscriptDisplayActivity,
 } from "../sessions/transcript-display-position.js";
 import { isVisibleTranscriptRecord } from "../sessions/transcript-record-visibility.js";
 import { resolveExplicitIncognitoAgentSqliteTarget } from "../state/openclaw-agent-db.paths.js";
@@ -128,7 +128,7 @@ export function projectCommittedTranscriptMessage(
     resolveExplicitIncognitoAgentSqliteTarget(anchor.storePath, { agentId: anchor.agentId })
       ? "memory"
       : "sqlite";
-  const activity = readNestedToolActivity(message)?.details;
+  const activity = readTranscriptDisplayActivity(message);
   const afterRawSeq = anchor.activityAfterRawSeq;
   const transcriptPosition = createTranscriptDisplayPositionFromActivity(
     createTranscriptDisplaySource([

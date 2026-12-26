@@ -13,7 +13,6 @@ import {
   SOURCE_PAGE_MAX_MESSAGES,
 } from "../../gateway/session-transcript-source-pages.js";
 import { jsonUtf8Bytes } from "../../infra/json-utf8-bytes.js";
-import { readNestedToolActivity } from "../../sessions/nested-tool-activity.js";
 import {
   boundHistoryAnchorPageRange,
   resolveHistoryAnchorPageRange,
@@ -22,6 +21,7 @@ import {
 import {
   createTranscriptDisplayPositionFromActivity,
   createTranscriptDisplaySource,
+  readTranscriptDisplayActivity,
 } from "../../sessions/transcript-display-position.js";
 import type { TranscriptReadWindow } from "../../sessions/transcript-read-window.js";
 import { isVisibleTranscriptRecord } from "../../sessions/transcript-record-visibility.js";
@@ -147,7 +147,7 @@ export function readSessionActorMemoryProjection(
       ? createTranscriptDisplayPositionFromActivity(
           displaySource,
           row.rawSeq,
-          readNestedToolActivity(isRecord(row.event) ? row.event.message : undefined)?.details,
+          readTranscriptDisplayActivity(isRecord(row.event) ? row.event.message : undefined),
           entrySeq,
           inheritedThrough,
         )

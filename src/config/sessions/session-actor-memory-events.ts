@@ -3,7 +3,7 @@ import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-
 import { parseCompactionDetails } from "../../../packages/agent-core/src/harness/compaction/compaction-details.js";
 import { readBackgroundResultPlacement } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import { iterateSessionContextEntries } from "../../../packages/agent-core/src/harness/session/session.js";
-import { readNestedToolActivity } from "../../sessions/nested-tool-activity.js";
+import { readTranscriptDisplayActivity } from "../../sessions/transcript-display-position.js";
 import type { TranscriptEventAppendOptions } from "./session-accessor.sqlite-contract.js";
 import { createSessionActorMemoryHistoryNavigation } from "./session-actor-memory-history-navigation.js";
 import { pruneSessionActorMemoryReactions } from "./session-actor-memory-reactions.js";
@@ -78,9 +78,9 @@ export function createSessionActorMemoryEvents(options: {
         isRecord(node.entry) && typeof node.entry.timestamp === "string"
           ? Date.parse(node.entry.timestamp)
           : Number.NaN;
-      const activity = readNestedToolActivity(
+      const activity = readTranscriptDisplayActivity(
         isRecord(node.entry) ? node.entry.message : undefined,
-      )?.details;
+      );
       const afterNode =
         activity?.afterEntryId != null ? navigation.byId.get(activity.afterEntryId) : undefined;
       const activityAfterRawSeq =

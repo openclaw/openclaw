@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterAll, expect, it, vi } from "vitest";
+import { composeTranscriptDisplay } from "../chat/transcript-display-position.js";
 import {
   setRuntimeConfigSnapshot,
   clearRuntimeConfigSnapshot,
@@ -9,7 +10,10 @@ import { resolveCliTranscriptResumeStart } from "../config/sessions/cli-session-
 import { loadTranscriptEvents } from "../config/sessions/session-accessor.js";
 import { appendAssistantMessageToSessionTranscript } from "../config/sessions/transcript.js";
 import { MemoryCliSessionHistoryIndex } from "../gateway/cli-session-history-index-memory.js";
+import { readSessionMessagesAsync } from "../gateway/session-transcript-readers.js";
 import { upsertSessionEntry } from "../plugin-sdk/session-store-runtime.js";
+import { createUserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.js";
+import { extractTextFromChatContent } from "../shared/chat-content.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import type { CliNativeReply, CliOutput } from "./cli-output-contracts.js";
@@ -17,6 +21,7 @@ import { transformCliResultText } from "./cli-output-results.js";
 import { createClaudeParser, joinJsonlFrames } from "./cli-output.test-helpers.js";
 import { runPreparedCliAgent } from "./cli-runner.js";
 import { buildPreparedCliRunContext } from "./cli-runner.test-helpers.js";
+import { createSteeredCliMessageInjection } from "./cli-runner/execute-plugin.steered-transcript.js";
 import { createCliTurnInterruptRequest } from "./cli-runner/execute-turn-interrupt.js";
 import { loadCliSessionHistoryMessages } from "./cli-runner/session-history.js";
 import { resolveClaudeCliProjectDirForWorkspace } from "./command/claude-cli-project-dir.js";
@@ -406,3 +411,95 @@ it.each([
   expect(index.rows(0, 3).map((row) => row.local_seq)).toEqual([null, null, 1]);
   index.close();
 });
+
+it.each<{ end: string; steers: string[]; output: Partial<CliOutput>; shown: string[] }>([
+  {
+    end: "answered",
+    steers: ["Also check outputs"],
+    output: { rawFinalText: "Done", resumeCheckpointId: "done" },
+    shown: ["Note 1a", "Note 1b", "Also check outputs", "Note 2", "Done"],
+  },
+  {
+    end: "steered twice",
+    steers: ["Also check outputs", "And logs"],
+    output: { rawFinalText: "Done", resumeCheckpointId: "done" },
+    shown: ["Note 1a", "Note 1b", "Also check outputs", "Note 2", "And logs", "Note 3", "Done"],
+  },
+  {
+    end: "steered after a blocked message",
+    steers: ["Blocked", "And logs"],
+    output: { rawFinalText: "Done", resumeCheckpointId: "done" },
+    shown: ["Note 1a", "Note 1b", "Note 2", "And logs", "Note 3", "Done"],
+  },
+  {
+    end: "stopped",
+    steers: ["Also check outputs"],
+    output: { terminalInterruption: { reason: "aborted" } },
+    shown: ["Note 1a", "Note 1b", "Also check outputs", "Note 2"],
+  },
+  {
+    end: "stopped before the next reply",
+    steers: ["Also check outputs"],
+    output: { terminalInterruption: { reason: "aborted" } },
+    shown: ["Note 1a", "Note 1b", "Also check outputs"],
+  },
+])(
+  "shows Claude replies around the messages sent while it worked: $end",
+  async ({ steers, output, shown }) => {
+    const { target, context } = await prepareHistoryRun("steered", "steered-run");
+    execute.mockImplementationOnce(async (_context, _session, options) => {
+      const reply = (text: string) =>
+        options.onNativeReply({
+          text,
+          cliSessionId: "native",
+          externalId: text.toLowerCase(),
+          timestamp: Date.now(),
+        });
+      const injection = createSteeredCliMessageInjection({
+        getInjection: () => ({
+          isAvailable: () => true,
+          queueMessage: async (text, withCurrent, inputOptions) => {
+            await withCurrent(() => {});
+            inputOptions?.onInputRead?.();
+            return { cliSessionId: "native", externalId: text };
+          },
+        }),
+        signal: new AbortController().signal,
+        context,
+        onInputRead: options.onSteeredInputRead,
+      });
+      reply("Note 1a");
+      reply("Note 1b");
+      for (const [index, text] of steers.entries()) {
+        const userTurnTranscriptRecorder = createUserTurnTranscriptRecorder({
+          input: { text },
+          target: () => ({ ...target, sessionEntry: undefined }),
+        });
+        if (text === "Blocked") {
+          userTurnTranscriptRecorder.markBlocked();
+        }
+        await injection.queueMessage(text, { userTurnTranscriptRecorder }, () => {}, "run");
+        if (shown.includes(`Note ${index + 2}`)) {
+          reply(`Note ${index + 2}`);
+        }
+      }
+      if (output.rawFinalText) {
+        reply(output.rawFinalText);
+      }
+      return { text: shown.join("\n"), sessionId: "native", ...output };
+    });
+    await runPreparedCliAgent(context);
+    const messages = await readSessionMessagesAsync(target, {
+      mode: "full",
+      reason: "check the order shown",
+    });
+    for (let cut = 0; cut < messages.length; cut += 1) {
+      const pages = [messages.slice(0, cut), messages.slice(cut)];
+      expect(
+        composeTranscriptDisplay(pages.flatMap((page) => composeTranscriptDisplay(page))).map(
+          (message) => extractTextFromChatContent((message as { content: unknown }).content),
+        ),
+      ).toEqual(shown);
+    }
+  },
+);

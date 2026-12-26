@@ -132,7 +132,6 @@ export class MemoryCliSessionHistoryIndex implements CliHistoryIndex {
         registerExternal(row);
       },
     };
-    let expanded = false;
     for (const imported of this.imports) {
       if (!mergeCliHistoryRow(imported, store, covered?.get(imported.id))) {
         const row = {
@@ -145,12 +144,9 @@ export class MemoryCliSessionHistoryIndex implements CliHistoryIndex {
         this.messages.set(row.id, row);
         this.order.push(row);
         registerExternal(row);
-        expanded = true;
       }
     }
-    if (expanded) {
-      this.order = orderCliHistoryRows(this.order);
-    }
+    this.order = orderCliHistoryRows(this.order);
     this.order.forEach((row, ordinal) => {
       row.ordinal = ordinal;
       if (row.message_id && !this.messageOrdinals.has(row.message_id)) {

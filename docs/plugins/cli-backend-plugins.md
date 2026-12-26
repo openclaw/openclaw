@@ -306,12 +306,14 @@ and `options.promptContext` belong to the queued input, not the running turn. Se
 and MIME type); otherwise input with images waits for the next turn.
 
 If the runtime reads new input only between tool calls, call `options.onInputWritten`
-once the native write succeeds, before waiting for consumption. The host then lets
-the next message through instead of holding it until this one is read. For a
-person's message it also ends the run's interruptible OpenClaw tool waits, such as
-a foreground command, until the message is read, without stopping the work. See
-[Runtime boundary](/concepts/queue-steering#runtime-boundary). A sink that never
-calls it keeps later messages and those waits as they are.
+once the native write succeeds, before waiting for consumption. The next message then
+need not wait. For a person's message it also ends interruptible OpenClaw tool waits,
+such as a foreground command, until the message is read, without stopping the work.
+See [Runtime boundary](/concepts/queue-steering#runtime-boundary).
+
+Once the runtime reports the input as read, call `options.onInputRead` between
+forwarding earlier and later output. History then keeps earlier replies above the
+message. Skip it for completion alone.
 
 **Turn status.** `capture()` returns `{ isCurrent, assess }` for the exact native
 input, or `undefined`. `assess({ signal })` returns only `closed` facts or

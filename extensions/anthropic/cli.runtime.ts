@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { PassThrough } from "node:stream";
+import { setImmediate as yieldToScheduler } from "node:timers/promises";
 import { CliBackendWorktreeRefusalError } from "openclaw/plugin-sdk/cli-backend";
 import type {
   CliBackendExecuteContextV2,
@@ -55,6 +56,7 @@ type ClaudeCliTurn = {
       text: string;
       promptContext?: CliBackendExecuteContextV2["promptContext"];
       started: ReturnType<typeof createDeferred<void>>;
+      onInputRead?: () => void;
     }
   >;
   heldResult?: Record<string, unknown>;
@@ -310,7 +312,12 @@ async function injectInput(
     if (!session.transport || !canInjectInput(session, turn)) {
       throw new Error("The Claude CLI turn cannot accept more input.");
     }
-    turn.injectedInputs.set(uuid, { text, started, promptContext: options?.promptContext });
+    turn.injectedInputs.set(uuid, {
+      text,
+      started,
+      promptContext: options?.promptContext,
+      onInputRead: options?.onInputRead,
+    });
     turn.submittedInputUuids.add(uuid);
     written = session.transport.send(
       createClaudeUserInput({
@@ -453,6 +460,8 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
       turn.promptInputUuid = injectedUuid;
       injected.started.resolve();
       await emitHeldInterimResult(turn);
+      await yieldToScheduler();
+      injected.onInputRead?.();
     } else if (
       injected &&
       injectedUuid &&

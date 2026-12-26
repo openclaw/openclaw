@@ -7,10 +7,10 @@ import {
   sqliteStringSet,
 } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
-import { readNestedToolActivity } from "../../sessions/nested-tool-activity.js";
 import {
   createTranscriptDisplayPositionFromActivity,
   createTranscriptDisplaySource,
+  readTranscriptDisplayActivity,
 } from "../../sessions/transcript-display-position.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
 import {
@@ -53,8 +53,8 @@ export function positionTranscriptDisplayEvents<
   if (!source || events.length === 0) {
     return events;
   }
-  const activities = events.map(
-    ({ event }) => readNestedToolActivity(asOptionalRecord(event)?.message)?.details,
+  const activities = events.map(({ event }) =>
+    readTranscriptDisplayActivity(asOptionalRecord(event)?.message),
   );
   const anchors = [...new Set(activities.flatMap((activity) => activity?.afterEntryId ?? []))];
   const beforeRawSeq = resolveSqliteSessionTranscriptReadFence({

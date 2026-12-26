@@ -8,7 +8,7 @@ import {
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import { getSqliteReadScopeRevision } from "../../infra/sqlite-schema-facts.js";
 import { assertTransactionUsable } from "../../infra/sqlite-transaction.js";
-import { readNestedToolActivity } from "../../sessions/nested-tool-activity.js";
+import { readTranscriptDisplayActivity } from "../../sessions/transcript-display-position.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
 import { canFilterTranscriptEventId } from "./session-accessor.sqlite-history-navigation.js";
 import { resolveVisibleHistoryMessageSequenceAt } from "./session-accessor.sqlite-history-projection.js";
@@ -118,7 +118,7 @@ export function stampCommittedTranscriptEntryAnchor(
   }
   const recordTimestampMs =
     committed.timestamp === undefined ? Number.NaN : Date.parse(committed.timestamp);
-  const activity = readNestedToolActivity(committed.message)?.details;
+  const activity = readTranscriptDisplayActivity(committed.message);
   const activityAfterRawSeq =
     activity === undefined
       ? undefined

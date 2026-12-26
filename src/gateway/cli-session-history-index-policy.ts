@@ -12,6 +12,7 @@ import { stripCliSessionDriftNote } from "../agents/cli-session-drift.js";
 import { detectImageReferences } from "../agents/embedded-agent-runner/run/images.js";
 import { isOpenClawCliImageCachePath } from "../agents/embedded-agent-runner/run/images.media-refs.js";
 import { stripInboundMetadata } from "../auto-reply/reply/strip-inbound-meta.js";
+import { composeTranscriptDisplay } from "../chat/transcript-display-position.js";
 import { isMeaningfulMediaFact, readPersistedMediaFacts } from "../media/media-facts.js";
 import { isOpenClawDeliveryMirrorAssistantMessage } from "../shared/transcript-only-openclaw-assistant.js";
 import { stripInlineDirectiveTagsForDisplay } from "../utils/directive-tags.js";
@@ -399,7 +400,7 @@ export function mergeCliHistoryRow(
   return false;
 }
 
-type CliHistoryOrderRow = Pick<HistoryRow, "id" | "local_seq" | "timestamp">;
+type CliHistoryOrderRow = Pick<HistoryRow, "id" | "local_seq" | "timestamp" | "metadata">;
 
 function compareImportedCliHistoryRows(a: CliHistoryOrderRow, b: CliHistoryOrderRow): number {
   if (a.timestamp !== null && b.timestamp !== null && a.timestamp !== b.timestamp) {
@@ -439,9 +440,10 @@ function attachCliHistoryImport<T extends CliHistoryOrderRow>(
 }
 
 export function orderCliHistoryRows<T extends CliHistoryOrderRow>(rows: readonly T[]): T[] {
-  const locals = rows
-    .filter(isLocalCliHistoryRow)
-    .toSorted((a, b) => a.local_seq - b.local_seq || a.id - b.id);
+  const locals = composeTranscriptDisplay(
+    rows.filter(isLocalCliHistoryRow).toSorted((a, b) => a.local_seq - b.local_seq || a.id - b.id),
+    ({ metadata }) => ({ __openclaw: metadata ? JSON.parse(metadata) : undefined }),
+  );
   const imports = rows
     .filter((row) => row.local_seq === null)
     .toSorted(compareImportedCliHistoryRows);

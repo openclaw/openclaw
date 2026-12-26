@@ -69,7 +69,6 @@ export class CliSessionHistoryIndex {
   private readonly localRuns = new ChatTurnVisibility();
   private nextLocal = 0;
   private nextImport = 0;
-  private expanded = false;
   private hasAggregates = false;
   private readonly coverage = createCliAssistantCoverage();
   private readonly nativeToolResultImports: boolean[] = [];
@@ -475,7 +474,6 @@ export class CliSessionHistoryIndex {
               import_ref: imported.id,
               consumed: 1,
             });
-            this.expanded = true;
           }
         }
       });
@@ -483,7 +481,10 @@ export class CliSessionHistoryIndex {
     this.coverage.release();
     let selected = executeSqliteQuerySync(
       this.database,
-      this.db.selectFrom("messages").select(["id", "local_seq", "timestamp"]).orderBy("id"),
+      this.db
+        .selectFrom("messages")
+        .select(["id", "local_seq", "timestamp", "metadata"])
+        .orderBy("id"),
     ).rows;
     if (this.hasAggregates) {
       const droppedAggregates = readCoveredCliAggregateIds(this.database);
@@ -491,7 +492,7 @@ export class CliSessionHistoryIndex {
         selected = selected.filter((row) => !droppedAggregates.has(row.id));
       }
     }
-    const order = this.expanded ? orderCliHistoryRows(selected) : selected;
+    const order = orderCliHistoryRows(selected);
     for (let offset = 0; offset < order.length; offset += INDEX_ORDINAL_BATCH_ROWS) {
       const end = Math.min(order.length, offset + INDEX_ORDINAL_BATCH_ROWS);
       runSqliteImmediateTransactionSync(this.database, () => {

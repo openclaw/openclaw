@@ -8,11 +8,11 @@ import {
 import { SessionTranscriptProjectionUnavailableError } from "../config/sessions/session-transcript-projection-error.js";
 import { selectSessionTranscriptActiveEntries } from "../config/sessions/transcript-tree.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
-import { readNestedToolActivity } from "../sessions/nested-tool-activity.js";
 import {
   createTranscriptDisplayPositionFromActivity,
   createTranscriptDisplaySource,
   type TranscriptDisplayActivity,
+  readTranscriptDisplayActivity,
 } from "../sessions/transcript-display-position.js";
 import { isVisibleTranscriptRecord } from "../sessions/transcript-record-visibility.js";
 import {
@@ -152,7 +152,7 @@ function appendArchiveNavigationRecord(state: TranscriptIndexPreparation) {
     return;
   }
   const rawSeq = state.records.length + 1;
-  const activity = readNestedToolActivity(record.record.message)?.details;
+  const activity = readTranscriptDisplayActivity(record.record.message);
   state.records.push({
     ...record,
     record: archiveNavigationRecord(record.record),
