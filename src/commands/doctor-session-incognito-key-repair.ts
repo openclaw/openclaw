@@ -38,10 +38,13 @@ import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
 import { runDoctorAgentDatabaseOperationAsync } from "./doctor-agent-database-operation.js";
 import {
+  collectSessionKeyColumns,
   deleteRepairJournal,
+  listSessionKeyColumns,
   readReservedIncognitoKeyRepairState,
-  rewriteSharedStateSessionKeys,
+  renameSessionKeyColumn,
   type ReservedKeyRename,
+  rewriteSharedStateSessionKeys,
   writeRepairJournal,
 } from "./doctor-session-incognito-key-repair-state.js";
 import { rewriteDoctorSessionEntries } from "./doctor/shared/session-entry-rewrite.js";
@@ -236,6 +239,11 @@ function applyReservedIncognitoKeyRenameColumns(
   if (renames.length === 0) {
     return;
   }
+  const columns = [
+    ...listSessionKeyColumns(database.db),
+    { table: "session_nodes", column: "spawned_by" },
+    { table: "session_windows", column: "spawned_by" },
+  ];
   database.db.exec("PRAGMA defer_foreign_keys = ON;"); // sqlite-allow-raw -- transaction-local FK deferral.
   for (const rename of renames) {
     const affected = executeSqliteQuerySync(
@@ -252,7 +260,9 @@ function applyReservedIncognitoKeyRenameColumns(
           ]),
         ),
     ).rows;
-    updateSessionKeyColumns(database.db, rename);
+    for (const column of columns) {
+      renameSessionKeyColumn(database.db, column, new Map([[rename.from, rename.to]]));
+    }
     for (const sessionKey of new Set([rename.to, ...affected.map((row) => row.session_key)])) {
       publishSessionEntryCacheInvalidation(database, { sessionKey });
     }
@@ -314,32 +324,10 @@ function collectOccupiedSessionKeys(database: EngineConnection): Set<string> {
   collectColumns(db.selectFrom("board_tabs").select("session_key"));
   collectColumns(db.selectFrom("board_widgets").select("session_key"));
   collectColumns(db.selectFrom("heartbeat_outcomes").select(["session_key", "run_session_key"]));
-  return keys;
-}
-
-function updateSessionKeyColumns(database: EngineConnection, rename: ReservedKeyRename): void {
-  const db = getNodeSqliteKysely<OpenClawAgentKyselyDatabase>(database);
-  for (const [table, column] of [
-    ["session_windows", "session_key"],
-    ["session_windows", "parent_session_key"],
-    ["session_windows", "spawned_by"],
-    ["session_nodes", "session_key"],
-    ["session_entry_snapshots", "session_key"],
-    ["session_nodes", "parent_session_key"],
-    ["session_nodes", "spawned_by"],
-    ["session_nodes", "fork_source_session_key"],
-    ["conversation_deliveries", "source_session_key"],
-    ["session_members", "session_key"],
-    ["board_tabs", "session_key"],
-    ["board_widgets", "session_key"],
-    ["heartbeat_outcomes", "session_key"],
-    ["heartbeat_outcomes", "run_session_key"],
-  ] as const) {
-    executeSqliteQuerySync(
-      database,
-      db.updateTable(table).set(column, rename.to).where(column, "=", rename.from),
-    );
+  if ([...keys].some(isIncognitoSessionKey)) {
+    collectSessionKeyColumns(database, keys);
   }
+  return keys;
 }
 
 function rewriteSessionEntryKeyFields<T>(value: T, renames: ReadonlyMap<string, string>): T {
