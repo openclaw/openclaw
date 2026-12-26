@@ -53,8 +53,8 @@ const controlUiPerformanceBudgets = {
   // Incremental sidebar row projection: +1,525 B gzip, measured on the PR head over base 31d7e0a8.
   // Side chat pane opens while its fork is created: +839 B gzip, measured on the PR head over base ddedaaa8.
   // Separate start-up records for shared-token tabs (#232991): +177 B gzip, measured on the PR head over main 514b6a24, which had no overage.
-  // Read-only saved-chat preview for short chat links before the Gateway names the chat: +1,080 B gzip over base 0c9bfa9e.
-  chatBootJsGzipBytes: 1_364_838,
+  // Read-only saved-chat preview for short chat links before the Gateway names the chat: +464 B gzip, measured on the PR head over main 06c15e3d.
+  chatBootJsGzipBytes: 1_364_222,
   newBootJsGzipBytes: 831_030,
   startupCssRequests: 1,
   startupJsGzipBytes: 325_131,
