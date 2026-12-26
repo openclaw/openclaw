@@ -57,6 +57,16 @@ openclaw backup record --status ok --target host-restic --bytes 1048576
 - Each database is consistent on its own, but the archive is not one snapshot across all databases and config.
 - If a file changes during the backup, the command can fail. Retry when the workspace is idle.
 
+### Fix a backslash in a name
+
+On macOS and Linux, backup creation stops if a literal backslash in a name **inside a captured directory** or in a relative `$include` path would become a directory separator on restore. This check also applies when `openclaw database migration-capture create` builds a fresh archive.
+
+The check does not cover the name of the captured root itself. For example, `--only-config` can archive a main config named `site\prod.json` and restore it as `site/prod.json`. Before creating the archive, rename the file and update `OPENCLAW_CONFIG_PATH` if it points to the old name.
+
+1. Rename the file or directory containing the backslash (for example, `Planning\Q4.md` to `Planning-Q4.md`).
+2. Update any paths that use the old name, including `$include` references in nested config files. If you edited the config, run `openclaw config validate`.
+3. Retry the command and verify the archive. Check scheduled offsite jobs for missed uploads.
+
 ### Verify an archive
 
 `openclaw backup verify <archive>` checks the file list, paths, and every database in the archive. A database listed as `opaque` was copied but not checked. Archives from older releases report `sqliteInventoryVerified: false`.

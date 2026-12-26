@@ -290,6 +290,7 @@ export async function guardUpdateDoctorSchemaUpgrade(options: {
           `agent-schema-${updater.runId}-${randomUUID()}.tar.gz`,
         ),
         includeWorkspace: false,
+        agentSchemaRecovery: true,
         onSqliteSnapshots: (facts) => {
           snapshotFacts = facts;
         },
@@ -318,6 +319,12 @@ export async function guardUpdateDoctorSchemaUpgrade(options: {
       }
       const migrationSnapshots = snapshotFacts.filter((snapshot) => snapshot.role === "agent");
       await verifyBackupArchive(backup.archivePath, migrationSnapshots);
+      const skipped = backup.skipped.filter((entry) => entry.reason === "nonportable").length;
+      if (skipped) {
+        (options.runtime ?? defaultRuntime).log(
+          `Agent-schema recovery skipped entries with nonportable names (${skipped}). The original files are unchanged.`,
+        );
+      }
       assertCurrent();
       const current = await readDrivingUpdater();
       assertCurrent();

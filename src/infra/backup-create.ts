@@ -95,6 +95,7 @@ export type BackupCreateOptions = {
   preferHomeOutput?: boolean;
   dryRun?: boolean;
   includeWorkspace?: boolean;
+  agentSchemaRecovery?: true;
   excludeWorktreeTemplates?: boolean;
   excludeMigrationBackups?: boolean;
   onlyConfig?: boolean;
@@ -524,7 +525,7 @@ async function createBackupArchiveAttempt(
 
     const tar = await loadTarRuntime();
     const gatewayLockDir = resolveGatewayLockDir(plan.stateDir);
-    const skippedEntries = new Map<string, "volatile" | "vanished">();
+    const skippedEntries = new Map<string, "volatile" | "vanished" | "nonportable">();
     const opaqueSqliteSourcePaths = new Map<string, "archived" | "skipped">();
     const deferredContentChecks = stateSqliteBackup.deferredContentChecks;
     const archivedContentChecks = new Map(
@@ -540,6 +541,27 @@ async function createBackupArchiveAttempt(
     }
     const verifiedContentPaths = new Set<string>();
     const checkConfiguredCaptureRoot = onlyConfig || plan.stateDir !== inventory.stateDir;
+    const hasNonportableName = (source: string): boolean => {
+      if (path.sep !== "/" || !source.includes("\\")) {
+        return false;
+      }
+      if (
+        result.assets.some(
+          ({ sourcePath: root }) =>
+            isPathInside(root, source) && path.relative(root, source).includes("\\"),
+        )
+      ) {
+        return true;
+      }
+      return (
+        plan.configCapture?.files.some(
+          (file, index) =>
+            index > 0 &&
+            file.canonicalPath === source &&
+            path.relative(path.dirname(plan.configPath), file.sourcePath).includes("\\"),
+        ) ?? false
+      );
+    };
     const tarFilter = (entryPath: string, entryStat: Stats, identity: BigIntStats): boolean => {
       const resolvedEntryPath = path.resolve(entryPath);
       const inventoryPath = sourcePathRemaps.get(resolvedEntryPath) ?? resolvedEntryPath;
@@ -595,6 +617,20 @@ async function createBackupArchiveAttempt(
       if (sqliteSourceKind === "sqlite" && (entryStat.isFile() || entryStat.isSymbolicLink())) {
         throw new BackupSqliteSourceAppearedError(stripSqliteSidecarSuffix(resolvedEntryPath));
       }
+      if (
+        hasNonportableName(inventoryPath) &&
+        (isDirectory || entryStat.isFile() || entryStat.isSymbolicLink())
+      ) {
+        if (!opts.agentSchemaRecovery) {
+          throw new Error(
+            `Backup cannot preserve a literal backslash in a name: ${inventoryPath}. Rename the file or directory containing the backslash, update any references (including $include paths), then retry.`,
+          );
+        }
+        if (!requiredSourcePaths.has(resolvedEntryPath)) {
+          skippedEntries.set(resolvedEntryPath, "nonportable");
+          return false;
+        }
+      }
       if (sqliteSourceKind === "opaque" && entryStat.isFile()) {
         opaqueSqliteSourcePaths.set(resolvedEntryPath, "archived");
       }
@@ -606,7 +642,7 @@ async function createBackupArchiveAttempt(
       runTar: async (attemptTempArchivePath) => {
         const visitedClientDirectories = new Set<string>();
         for (const [sourcePath, reason] of skippedEntries) {
-          if (reason === "volatile") {
+          if (reason !== "vanished") {
             skippedEntries.delete(sourcePath);
           }
         }
@@ -656,10 +692,8 @@ async function createBackupArchiveAttempt(
                   }),
                 onEntry: (sourcePath, header) => {
                   skippedEntries.delete(sourcePath);
-                  const archiveEntryPath = buildBackupArchivePath(
-                    archiveRoot,
-                    sourcePathRemaps.get(sourcePath) ?? sourcePath,
-                  );
+                  const archiveSource = sourcePathRemaps.get(sourcePath) ?? sourcePath;
+                  const archiveEntryPath = buildBackupArchivePath(archiveRoot, archiveSource);
                   if (header.type === "SymbolicLink") {
                     const { external, ...link } = recordArchiveSymbolicLink({
                       archiveRoot,
