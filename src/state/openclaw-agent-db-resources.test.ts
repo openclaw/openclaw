@@ -389,6 +389,46 @@ it.each([
   },
 );
 
+it.each(["prototype", "own"] as const)(
+  "preserves %s resource methods and their receiver while draining",
+  async (methods) => {
+    const events: string[] = [];
+    class Resource {
+      agentId = "worker";
+      path = path.join(root, `class-resource-${methods}.sqlite`);
+      #events = events;
+
+      revoke() {
+        this.#events.push("revoke");
+      }
+
+      async close() {
+        await Promise.resolve();
+        this.#events.push("close");
+      }
+    }
+    const held =
+      methods === "own"
+        ? Object.assign(new Resource(), {
+            // oxlint-disable-next-line typescript/unbound-method
+            revoke: Resource.prototype.revoke,
+            // oxlint-disable-next-line typescript/unbound-method
+            close: Resource.prototype.close,
+          })
+        : new Resource();
+    const unregister = registerKnown(held);
+    try {
+      await drainResources(held, async () => {
+        events.push("native");
+      });
+      expect(events).toEqual(["revoke", "close", "native"]);
+      expect(hasResources(held)).toBe(false);
+    } finally {
+      unregister();
+    }
+  },
+);
+
 it.each(["complete", "native-failure"] as const)(
   "drains resources before native %s and restores admission",
   async (ending) => {
