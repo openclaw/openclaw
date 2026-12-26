@@ -25,7 +25,11 @@ import { completeModelSetupWizard } from "./model-setup-completion.ts";
 import { createModelSetupIconLoader } from "./model-setup-icon-loader.tsx";
 import { createModelSetupSaving } from "./model-setup-saving.ts";
 import { formatModelSetupError } from "./model-setup-task-result.ts";
-import { candidateActivation, type ModelSetupPrepareOption } from "./prepare-options.ts";
+import {
+  candidateActivation,
+  preparedModelActivation,
+  type ModelSetupPrepareOption,
+} from "./prepare-options.ts";
 import { manualProviderActivation } from "./provider-picker.tsx";
 import type { ModelSetupDetection } from "./rpc.ts";
 import { createModelSetupDetectRequest, createModelSetupVerifyRequest } from "./rpc.ts";
@@ -86,6 +90,7 @@ export function createModelSetup(
   let observedConnection: ReturnType<typeof captureModelSetupConnection> | null = null;
   let needsDiscovery = false;
   let pendingPrepareOption: ModelSetupPrepareOption | null = null;
+  let preparedChoice: SystemAgentSetupDetectResult["candidates"][number] | undefined;
   let wizardMutationGeneration = 0;
   let wizardMutationActive = false;
   let wizardReturnFocus: HTMLElement | null = null;
@@ -244,6 +249,7 @@ export function createModelSetup(
     }
     const connection = observation.connection;
     observedConnection = connection;
+    preparedChoice = undefined;
     const suspendedNotice =
       snapshot.phase !== "connected" && state.wizardMode === "auth"
         ? t("modelSetup.wizard.gatewayReconnecting")
@@ -525,7 +531,18 @@ export function createModelSetup(
             wizard,
             detect,
             activate,
-            onPrepared: props.onPrepared,
+            onPrepared: () => {
+              if (prepareOption && completion.preparedModelRef) {
+                preparedChoice = {
+                  ...preparedModelActivation(prepareOption, completion.preparedModelRef),
+                  label: prepareOption.label,
+                  brandId: prepareOption.brandId ?? prepareOption.id,
+                  detail: "",
+                  recommended: false,
+                };
+              }
+              props.onPrepared?.();
+            },
           },
           {
             ...completion,
@@ -582,6 +599,7 @@ export function createModelSetup(
   }
 
   function closeDiscovery() {
+    preparedChoice = undefined;
     if (props.inlineCatalog) {
       wizardReturnFocus = null;
       selectManualProvider("");
@@ -615,6 +633,7 @@ export function createModelSetup(
         wizardDialog = element;
       },
       detecting: state.detectionRequest !== null,
+      preparedChoice,
       detectionIdentity,
       embedded: routeData()?.firstRun !== true,
       discoveryOpen:
@@ -691,6 +710,7 @@ export function createModelSetup(
         );
       },
       onStartPrepare: (option: ModelSetupPrepareOption) => {
+        preparedChoice = undefined;
         pendingPrepareOption = option;
         state.wizardMode = "prepare";
         void runWizardMutation(() => wizard.start(option.id, "openclaw.setup.prepare.start"));

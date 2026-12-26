@@ -35,7 +35,8 @@ export function CandidateRows(
 ) {
   const candidates = createMemo(() => {
     const result = props.result;
-    return result.candidates
+    const prepared = props.preparedChoice;
+    const rows = result.candidates
       .filter(
         (candidate) =>
           candidate.kind.startsWith("saved-auth:") ||
@@ -46,6 +47,19 @@ export function CandidateRows(
                 candidate.modelRef !== result.configuredModel))),
       )
       .toSorted((a, b) => a.label.localeCompare(b.label));
+    if (
+      prepared &&
+      prepared.modelRef !== result.configuredModel &&
+      !rows.some(
+        (row) =>
+          row.kind === prepared.kind &&
+          row.modelRef === prepared.modelRef &&
+          row.modelTarget === prepared.modelTarget,
+      )
+    ) {
+      rows.unshift(prepared);
+    }
+    return rows;
   });
   return (
     <Show when={candidates().length > 0}>
@@ -72,10 +86,16 @@ export function CandidateRows(
                 <div class="settings-row__text">
                   <span class="settings-row__title">
                     {candidate().label}{" "}
-                    <span class="model-setup__chip">{candidateStatus(candidate())}</span>
+                    <Show when={candidate() !== props.preparedChoice}>
+                      <span class="model-setup__chip">{candidateStatus(candidate())}</span>
+                    </Show>
                   </span>
                   <span class="settings-row__desc">
-                    {candidate().modelRef} · {formatUiExternalText(candidate().detail)}
+                    {candidate().modelRef}
+                    <Show when={candidate().detail}>
+                      {" "}
+                      · {formatUiExternalText(candidate().detail)}
+                    </Show>
                   </span>
                   <Show when={candidate().modelTarget === "utility"}>
                     <span class="settings-row__desc">{t("modelSetup.utility.hint")}</span>

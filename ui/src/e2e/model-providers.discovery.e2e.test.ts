@@ -71,19 +71,28 @@ suite.define(() => {
           if (entry === "inline") {
             expect(await discovery.count()).toBe(0);
           }
+          const otherDefault = entry === "inline" && preparedRef;
           await gateway.setMethodResponse(rpc.detect, {
             ...initial,
-            candidates: [setup.candidate(kind, "Ollama", local, { brandId: "ollama", ...role })],
+            candidates: [
+              setup.candidate(kind, "Ollama", otherDefault ? "ollama/another-model" : local, {
+                brandId: "ollama",
+                ...role,
+              }),
+            ],
           });
           await gateway.resolveDeferred(rpc.prepare, {
             done: true,
             status: "done",
             ...(preparedRef ? { preparedModelRef: local } : {}),
           });
-          const use = discovery.locator(`[data-candidate-kind="${kind}"]`).getByRole("button", {
+          const rows = discovery.locator(`[data-candidate-kind="${kind}"]`);
+          const use = rows.filter({ hasText: local }).getByRole("button", {
             name: target === "utility" ? "Use as utility" : "Test & use for this agent",
           });
           await use.waitFor();
+          await expect.poll(() => use.isEnabled()).toBe(true);
+          expect(await rows.count()).toBe(otherDefault ? 2 : 1);
           expect(await gateway.getRequests(rpc.detect)).toHaveLength(entry === "inline" ? 1 : 2);
           expect(await gateway.getRequests("config.patch")).toHaveLength(0);
           expect(await gateway.getRequests(rpc.activate)).toHaveLength(0);
