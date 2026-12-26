@@ -6,6 +6,7 @@ import {
   controlUiSessionUrl,
   defaultControlUiFeatureMethods,
   installMockGateway,
+  type ControlUiMockGatewayScenario,
 } from "../test-helpers/control-ui-e2e.ts";
 import { seedChatSettings, splitColumns } from "./chat-layout-fixtures.test-support.ts";
 import { selectTextAndReleasePointer } from "./chat-presentation.test-support.ts";
@@ -19,8 +20,9 @@ const third = { key: "agent:main:third", kind: "direct", label: "Support", updat
 const sessions = [work, other, third, home];
 const composerSelector = ".agent-chat__composer-combobox textarea";
 
-async function openWork(page: Page) {
-  await installMockGateway(page, {
+async function openWork(page: Page, scenario: ControlUiMockGatewayScenario = {}) {
+  const gateway = await installMockGateway(page, {
+    ...scenario,
     terminalEnabled: true,
     featureMethods: [...defaultControlUiFeatureMethods, "terminal.open"],
     sessionKey: work.key,
@@ -47,6 +49,7 @@ async function openWork(page: Page) {
   await panel.locator(composerSelector).waitFor();
   return {
     cells,
+    gateway,
     panel,
     homeButton,
     sheet: panel.locator(".assistant-panel"),
@@ -169,7 +172,9 @@ suite.define(() => {
           },
         },
       });
-      const { cells, panel, select, sheet } = await openWork(page);
+      const { cells, gateway, panel, select, sheet } = await openWork(page, {
+        heldRequests: [{ method: "chat.startup", match: { sessionKey: home.key } }],
+      });
       await cells.nth(1).locator('[data-panel-slot="terminal"][data-region="main"]').waitFor();
       const width = async () => (await cells.first().boundingBox())?.width;
       const before = await width();
@@ -178,34 +183,41 @@ suite.define(() => {
         await panel.locator(composerSelector).waitFor();
         expect(await width()).toBe(before);
       }
+      await gateway.resolveDeferred("chat.startup");
       await cells.nth(1).getByRole("button", { name: "Panels", exact: true }).click();
       await cells.nth(1).getByText("Main session 39.").waitFor();
       await sheet.waitFor({ state: "hidden" });
     });
   });
 
-  it("attaches plugin context in the dock while its chat is in an unfocused split pane", async () => {
+  it("keeps the plugin dock and its context while its chat is in an unfocused split pane", async () => {
     await suite.withPage({ viewport: { width: 1720, height: 900 } }, async ({ page }) => {
       await seedChatSettings(page, suite.server.baseUrl, {
         chatSplitLayout: splitColumns([work, other], 0),
       });
       const { cells, panel } = await openWork(page);
+      const openDock = (params: {
+        context?: { page: string; title: string };
+        focusComposer?: boolean;
+      }) =>
+        evaluateControlUiContext(
+          page,
+          (context, session) => context.assistantDock.openSession(session, {}),
+          { sessionKey: other.key, agentId: "main", label: "Website", ...params },
+        );
+      await openDock({});
+      await panel
+        .locator(".assistant-panel-context summary", { hasText: "Release notes" })
+        .waitFor();
       const draft = cells.first().locator(composerSelector);
       await draft.fill("Still typing");
       const focused = (input: typeof draft) =>
         input.evaluate((element) => element === document.activeElement);
       for (const focusComposer of [false, true]) {
-        await evaluateControlUiContext(
-          page,
-          (context, params) => context.assistantDock.openSession(params, {}),
-          {
-            sessionKey: other.key,
-            agentId: "main",
-            label: "Website",
-            context: { page: "proof", title: `Card ${focusComposer}` },
-            focusComposer,
-          },
-        );
+        await openDock({
+          context: { page: "proof", title: `Card ${focusComposer}` },
+          focusComposer,
+        });
         await panel
           .locator(".chat-attachment-thumb", { hasText: `Card ${focusComposer}` })
           .waitFor();

@@ -308,65 +308,62 @@ describe("assistant panel", () => {
     expect(chatInputOwnerForContext(context).current).toBe("page");
   });
 
-  it.each(["home", "session"] as const)(
-    "hides the %s dock while any split pane shows its conversation",
-    async (kind) => {
-      const agentId = kind === "home" ? "main" : "research";
-      const target = kind === "home" ? "agent:main:home" : "agent:research:review";
-      const chatPane = (sessionKey: string, fields: Partial<ChatPaneElement> = {}) =>
-        Object.assign(document.createElement("div"), { sessionKey, agentId, ...fields });
-      const work = chatPane("agent:main:task", { agentId: "main" });
-      let panes: ChatPaneElement[] = [work];
-      const { context, panel } = await mountPanel({
-        homeAvailable: true,
-        pageRouteId: "chat",
-        pageSessionKey: "agent:main:task",
-        pageAgentId: "main",
-        getPresentedChatPanes: () => panes,
-        getPrimaryChatPane: () => work,
+  it("hides only Home while another split pane shows its conversation", async () => {
+    const chatPane = (sessionKey: string, agentId: string) =>
+      Object.assign(document.createElement("div"), {
+        sessionKey,
+        agentId,
+        conversationHidden: false,
       });
-      const show = async (...next: ChatPaneElement[]) => {
-        panes = next;
-        document.body.dispatchEvent(new Event(CHAT_PANE_LIFECYCLE_CHANGED_EVENT));
-        await panel.updateComplete;
-      };
-      if (kind === "home") {
-        await openHome(panel);
-      } else {
-        openReview(context.assistantDock);
-        await panel.updateComplete;
-      }
-      expect(home(panel)?.sessionKey).toBe(target);
+    const work = chatPane("agent:main:task", "main");
+    const main = chatPane("agent:main:home", "main");
+    const review = chatPane("agent:research:review", "research");
+    let panes = [work];
+    let primary = work;
+    const { context, panel } = await mountPanel({
+      homeAvailable: true,
+      pageRouteId: "chat",
+      pageSessionKey: work.sessionKey,
+      pageAgentId: "main",
+      getPresentedChatPanes: () => panes,
+      getPrimaryChatPane: () => primary,
+    });
+    const show = async (...next: typeof panes) => {
+      panes = next;
+      document.body.dispatchEvent(new Event(CHAT_PANE_LIFECYCLE_CHANGED_EVENT));
+      await panel.updateComplete;
+    };
+    await openHome(panel);
+    expect(home(panel)?.sessionKey).toBe(main.sessionKey);
 
-      const shown = chatPane(target, { conversationPresented: true });
-      await show(work, shown);
+    await show(work, main);
+    expect(home(panel)).toBeNull();
+    expect(reserveRight()).toBe("0px");
+    expect(chatInputOwnerForContext(context).current).toBe("page");
+    for (const pane of [main, work]) {
+      primary = pane;
+      await update(panel, { pageSessionKey: pane.sessionKey });
       expect(home(panel)).toBeNull();
-      expect(reserveRight()).toBe("0px");
-      expect(chatInputOwnerForContext(context).current).toBe("page");
-      await update(panel, { pageSessionKey: target, pageAgentId: agentId });
-      expect(home(panel)).toBeNull();
-      await update(panel, { pageSessionKey: "agent:main:task", pageAgentId: "main" });
-      expect(home(panel)).toBeNull();
+    }
 
-      await show(work, Object.assign(shown, { conversationPresented: false }));
-      expect(home(panel)?.sessionKey).toBe(target);
-      await show(work, Object.assign(shown, { conversationPresented: true }));
-      expect(home(panel)).toBeNull();
+    main.conversationHidden = true;
+    for (const pane of [main, work]) {
+      primary = pane;
+      await update(panel, { pageSessionKey: pane.sessionKey });
+      expect(home(panel)?.sessionKey).toBe(main.sessionKey);
+    }
+    main.conversationHidden = false;
+    await show(work, main);
+    expect(home(panel)).toBeNull();
+    await show(work, chatPane("agent:care:home", "care"));
+    expect(home(panel)?.sessionKey).toBe(main.sessionKey);
 
-      if (kind === "session") {
-        const hint = { page: "review:board" };
-        context.assistantDock.openSession(
-          { sessionKey: target, agentId, label: "Review", context: hint },
-          {},
-        );
-        await panel.updateComplete;
-        expect(home(panel)?.workContextAttachment).toMatchObject(hint);
-      }
-
-      await show(work, chatPane("agent:care:home", { agentId: "care" }));
-      expect(home(panel)?.sessionKey).toBe(target);
-    },
-  );
+    await show(work, review);
+    openReview(context.assistantDock);
+    await panel.updateComplete;
+    expect(home(panel)?.sessionKey).toBe(review.sessionKey);
+    expect(context.assistantDock.openSessionKey).toBe(review.sessionKey);
+  });
 
   it("does not flash Home on reload before its split pane mounts", async () => {
     const { panel, context } = await mountPanel({
