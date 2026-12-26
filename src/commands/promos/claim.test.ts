@@ -160,6 +160,21 @@ it("sets the suggested model as default with --set-default", async () => {
   expect(mocks.repair).toHaveBeenCalledWith(expect.objectContaining({ model: modelRef }));
 });
 
+it("emits a single JSON result and keeps informational lines off stdout when json is set", async () => {
+  await runClaim({ setDefault: true, json: true });
+  expect(runtime.log).not.toHaveBeenCalled();
+  const written = writtenModels();
+  expect(written.model.primary).toBe(modelRef);
+  expect(written.models).toHaveProperty([modelRef]);
+});
+
+it("keeps a reused-credentials claim quiet on stdout in json mode", async () => {
+  mocks.choice.mockReturnValue({ ...authChoice, installed: true });
+  await runClaim({ json: true });
+  expect(runtime.log).not.toHaveBeenCalled();
+  expect(mocks.applyAuth).not.toHaveBeenCalled();
+});
+
 it.each([
   ["supplied key", "sk-test", true],
   ["catalog-only install", undefined, false],

@@ -13,7 +13,7 @@ import { loadManifestMetadataSnapshot } from "../../plugins/manifest-contract-el
 import { applyAuthChoiceLoadedPluginProvider } from "../../plugins/provider-auth-choice.js";
 import { resolveManifestProviderAuthChoice } from "../../plugins/provider-auth-choices.js";
 import { resolveProviderInstallCatalogEntry } from "../../plugins/provider-install-catalog.js";
-import type { RuntimeEnv } from "../../runtime.js";
+import { type RuntimeEnv, writeRuntimeJson } from "../../runtime.js";
 import { createClackPrompter } from "../../wizard/clack-prompter.js";
 import { createPluginCapabilityConsentPrompter } from "../../wizard/plugin-capability-consent.js";
 import { normalizeAlias } from "../models/alias-name.js";
@@ -27,6 +27,7 @@ import { repairModelSelectionRuntimePlugins } from "../runtime-plugin-install.js
 type PromosClaimOptions = {
   apiKey?: string;
   setDefault?: boolean;
+  json?: boolean;
 };
 
 function resolvePromotionModelTarget(promotion: ClawHubPromotion, modelRef: string) {
@@ -164,7 +165,9 @@ async function ensureProviderAuth(params: {
   const apiKey = opts.apiKey?.trim();
   const reuseAllowed = !apiKey && (authChoice?.installed ?? true);
   if (reuseAllowed && (await hasAvailableAuthForProvider({ provider, cfg: runtimeConfig }))) {
-    runtime.log(`Using your existing ${provider} credentials.`);
+    if (!opts.json) {
+      runtime.log(`Using your existing ${provider} credentials.`);
+    }
     return;
   }
   if (!catalogEntry) {
@@ -173,7 +176,12 @@ async function ensureProviderAuth(params: {
     );
   }
   if (promotion.signupUrl) {
-    runtime.log(`Get a free key for this promotion: ${sanitizeTerminalText(promotion.signupUrl)}`);
+    const note = `Get a free key for this promotion: ${sanitizeTerminalText(promotion.signupUrl)}`;
+    if (opts.json) {
+      runtime.error?.(note);
+    } else {
+      runtime.log(note);
+    }
   }
   if (apiKey && !catalogEntry.optionKey) {
     throw new Error(
@@ -323,6 +331,18 @@ export async function promosClaimCommand(
     for (const warning of warnings) {
       runtime.error?.(warning);
     }
+  }
+
+  if (opts.json) {
+    writeRuntimeJson(runtime, {
+      ok: true,
+      slug: promotion.slug,
+      provider,
+      models: registered,
+      ...(skippedAliases.length ? { skippedAliases } : {}),
+      defaultModel: makeDefault && suggested ? suggested.modelRef : undefined,
+    });
+    return;
   }
 
   runtime.log(`Claimed "${sanitizeTerminalText(promotion.title)}".`);
