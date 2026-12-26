@@ -20,6 +20,7 @@ export async function openMcpTraceProbe(
     source?: "bundle" | "legacy";
     staleConsent?: boolean;
     fullContext?: boolean;
+    onPost?: () => void;
   },
 ) {
   const seen: (string | string[] | undefined)[] = [];
@@ -40,6 +41,9 @@ export async function openMcpTraceProbe(
   const server = createServer((req, res) => {
     seen.push(req.headers.traceparent);
     states.push(req.headers.tracestate);
+    if (req.method === "POST") {
+      options?.onPost?.();
+    }
     void (async () => {
       if (transport === "streamable-http") {
         await serve(req, res);

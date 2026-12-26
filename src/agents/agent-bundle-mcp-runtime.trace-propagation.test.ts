@@ -1,7 +1,8 @@
-import { beforeEach, expect, it, onTestFinished } from "vitest";
+import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { openMcpTraceProbe as openProbe } from "../../test/helpers/mcp-trace-probe.js";
 import { runWithDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-trace-propagation.js";
+import { runWithSessionMcpRequestSignal } from "./agent-bundle-mcp-request-context.js";
 import { createSessionMcpRuntime } from "./agent-bundle-mcp-runtime.js";
 
 const first = { traceId: "1".repeat(32), spanId: "2".repeat(16) };
@@ -131,6 +132,33 @@ it.each([true, false])("only injects stdio context with operator consent (%s)", 
   const explicit = await call({ traceparent: configured });
   const content = explicit.content[0];
   expect(content?.type === "text" && JSON.parse(content.text)).toEqual({ traceparent: configured });
+});
+
+it("distinguishes cancellation after dispatch from a timeout without recording the reason", async () => {
+  const end = vi.fn();
+  onTestFinished(
+    registerDiagnosticTracePropagationBridge({
+      startMcpRequest: () => end,
+      resolveTraceContext: () => undefined,
+    }),
+  );
+  const controller = new AbortController();
+  const reason = new Error("private cancellation reason");
+  let ready = false;
+  const { call } = await openProbe("streamable-http", {
+    onPost: () => {
+      if (ready) {
+        controller.abort(reason);
+      }
+    },
+  });
+  ready = true;
+  await expect(
+    runWithSessionMcpRequestSignal(controller.signal, () =>
+      runWithDiagnosticTraceContext(first, call),
+    ),
+  ).rejects.toBe(reason);
+  expect(end.mock.calls).toEqual([[{ type: "cancelled" }]]);
 });
 
 it("keeps a configured parent instead of an exported one", async () => {

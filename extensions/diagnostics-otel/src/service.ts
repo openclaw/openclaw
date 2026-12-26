@@ -717,7 +717,10 @@ export function createDiagnosticsOtelService(
                 if (!diagnosticsTrace.activeTrustedSpans.delete(id)) {
                   return;
                 }
-                span.setAttribute("openclaw.outcome", failure ? "error" : "success");
+                span.setAttribute(
+                  "openclaw.outcome",
+                  failure?.type === "cancelled" ? "cancelled" : failure ? "error" : "success",
+                );
                 if (failure) {
                   span.setStatus({ code: SpanStatusCode.ERROR });
                   span.setAttribute("error.type", failure.type);

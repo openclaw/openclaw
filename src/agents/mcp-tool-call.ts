@@ -30,7 +30,10 @@ function hasExplicitSchema(args: RequestArgs): args is SchemaArgs<StandardSchema
   return args[1] !== undefined && "~standard" in args[1];
 }
 
-function failureForError(error: unknown) {
+function failureForError(error: unknown, signal: AbortSignal | undefined) {
+  if (signal?.aborted && !isMcpRequestTimeoutError(signal.reason)) {
+    return { type: "cancelled" };
+  }
   if (error instanceof ProtocolError) {
     const rpcCode = String(error.code);
     return { type: rpcCode, rpcCode };
@@ -70,7 +73,8 @@ export class Client extends SdkClient {
         }
         return result;
       } catch (error) {
-        failure = failureForError(error);
+        const options = hasExplicitSchema(args) ? args[2] : args[1];
+        failure = failureForError(error, options?.signal);
         throw error;
       } finally {
         span.end(failure);
