@@ -58,6 +58,9 @@ function PullRequest(props: { value: ControlUiSessionPullRequest }) {
       class="activity-feed__pr"
       data-state={props.value.state}
       href={props.value.url}
+      onFocus={(event) =>
+        event.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" })
+      }
       target="_blank"
       rel="noopener noreferrer"
       aria-label={t("activity.git.pullRequest", {
