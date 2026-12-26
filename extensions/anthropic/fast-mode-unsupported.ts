@@ -60,13 +60,16 @@ export function createFastModeUnsupportedModels(params: {
       ));
   return {
     live,
-    ready: () =>
-      load().then((readable) => {
-        for (const modelId of unsaved) {
-          save(modelId, () => {});
-        }
-        return readable && live();
-      }),
+    ready: async () => {
+      if (!live()) {
+        return false;
+      }
+      const readable = await load();
+      for (const modelId of unsaved) {
+        save(modelId, () => {});
+      }
+      return readable && live();
+    },
     has: (modelId: string) => {
       void load();
       return known.has(modelId);

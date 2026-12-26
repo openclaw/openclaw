@@ -20,7 +20,10 @@ beforeAll(() => {
 });
 afterAll(() => configureAiTransportHost(initialTransportHost));
 
-function register(storedUnsupported: string[], options: { failWrites?: boolean } = {}) {
+function register(
+  storedUnsupported: string[],
+  options: { failWrites?: boolean; retireOnRead?: boolean } = {},
+) {
   let retired = false;
   let failWrites = options.failWrites ?? false;
   const warn = vi.fn();
@@ -30,7 +33,13 @@ function register(storedUnsupported: string[], options: { failWrites?: boolean }
       throw new Error('Plugin "anthropic" runtime is no longer active.');
     }
     return {
-      entries: async () => storedUnsupported.map((key) => ({ key })),
+      entries: async () => {
+        retired ||= options.retireOnRead ?? false;
+        if (retired) {
+          throw new Error('Plugin "anthropic" runtime is no longer active.');
+        }
+        return storedUnsupported.map((key) => ({ key }));
+      },
       register: async (key: string) => {
         if (retired) {
           throw new Error('Plugin "anthropic" runtime is no longer active.');
@@ -92,6 +101,22 @@ it("reads stored fast-mode answers through the registration serving the request"
 
   expect(await send(live.provider, "claude-opus-5")).not.toHaveProperty("speed");
   expect([live.warn.mock.calls, prepared.warn.mock.calls]).toEqual([[], []]);
+});
+
+it.each([
+  { retired: "before the request", modelId: "claude-fable-5-5", retireOnRead: false },
+  { retired: "while it reads its store", modelId: "claude-fable-5-6", retireOnRead: true },
+])("waits for the live store when the serving registration retired $retired", async (testCase) => {
+  const stored = [testCase.modelId];
+  const retiring = register(stored, { retireOnRead: testCase.retireOnRead });
+  const live = register(stored);
+  if (!testCase.retireOnRead) {
+    retiring.retire();
+  }
+
+  expect(await send(retiring.provider, testCase.modelId)).not.toHaveProperty("speed");
+  expect(live.warn).not.toHaveBeenCalled();
+  expect(retiring.warn).toHaveBeenCalledTimes(testCase.retireOnRead ? 1 : 0);
 });
 
 it("saves an answer learned through a retired registration through the live store", async () => {

@@ -47,7 +47,11 @@ import {
   applyAnthropicConfigDefaults,
   normalizeAnthropicProviderConfigForProvider,
 } from "./config-defaults.js";
-import { resolveFastModeSupport, setLearnedFastModeUnsupported } from "./fast-mode-policy.js";
+import {
+  resolveFastModeSupport,
+  setLearnedFastModeUnsupported,
+  whenFastModeAnswersLoaded,
+} from "./fast-mode-policy.js";
 import {
   createFastModeUnsupportedAnswers,
   createFastModeUnsupportedModels,
@@ -602,6 +606,8 @@ export function registerAnthropicPlugin(api: OpenClawPluginApi): void {
         if (args[0].provider === PROVIDER_ID) {
           if (await fastModeUnsupported.ready()) {
             setLearnedFastModeUnsupported(fastModeUnsupported);
+          } else {
+            await whenFastModeAnswersLoaded();
           }
         }
         return stream(...args);
