@@ -17,7 +17,7 @@ import {
   type SessionFactsRead,
 } from "./session-sharing-preparation.js";
 
-export type AdoptedSessionEntryAssertion = (
+type AdoptedSessionEntryAssertion = (
   entry: Pick<SessionEntry, "permissionMode" | "toolOverrides">,
 ) => void;
 
