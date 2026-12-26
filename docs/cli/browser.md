@@ -92,12 +92,14 @@ Browsers that OpenClaw starts are headless by default. For a visible window, set
 
 ```bash
 openclaw browser profiles
-openclaw browser create-profile --name work --color "#FF5A36"
+openclaw browser create-profile --name work
 openclaw browser create-profile --name chrome-live --driver existing-session
 openclaw browser create-profile --name remote --cdp-url https://browser-host.example.com
 openclaw browser --browser-profile work tabs
 openclaw browser delete-profile --name work
 ```
+
+New profiles use OpenClaw's default color. The legacy `--color` flag is accepted and has no effect.
 
 ### Import cookies from your browser
 
