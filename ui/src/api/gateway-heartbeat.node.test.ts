@@ -1,5 +1,6 @@
 /** @vitest-environment node */
 import { assert, beforeEach, describe, expect, it, vi } from "vitest";
+import { missingScopeErrorShape } from "../../../packages/gateway-protocol/src/schema/error-codes.js";
 import {
   gatewayErrorFrame,
   gatewaySuccessFrame,
@@ -65,20 +66,24 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     ]);
   });
 
-  it.each([{ methods: ["health"] }, { methods: ["health", "health.ping"] }])(
-    "reports incompatible versions when the Gateway lacks the ping method (methods: $methods)",
-    async ({ methods }) => {
+  const unknownPing = { code: "INVALID_REQUEST", message: "unknown method: health.ping" };
+  const missingAdmin = missingScopeErrorShape({
+    missingScope: "operator.admin",
+    requiredScopes: ["operator.admin"],
+  });
+  it.each([
+    { methods: ["health"], error: unknownPing },
+    { methods: ["health", "health.ping"], error: unknownPing },
+    { methods: ["health"], error: missingAdmin },
+  ])(
+    "reports incompatible versions for $error.code when the Gateway lacks the ping method (methods: $methods)",
+    async ({ methods, error }) => {
       const onClose = vi.fn();
       const client = createClient({ onClose });
       const ws = await connect(client, 30_000, [], methods);
       client.checkInboundSilence(true);
       expect(probes(ws).map((p) => p.method)).toEqual(["health.ping"]);
-      ws.emitMessage(
-        gatewayErrorFrame(probes(ws)[0]!.id, {
-          code: "INVALID_REQUEST",
-          message: "unknown method: health.ping",
-        }),
-      );
+      ws.emitMessage(gatewayErrorFrame(probes(ws)[0]!.id, error));
       await vi.advanceTimersByTimeAsync(0);
       expect(onClose).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({
@@ -100,14 +105,18 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
   );
 
   it.each([
-    ["INVALID_REQUEST", "unknown method: health"],
-    ["FORBIDDEN", "unknown method: health.ping"],
-    ["UNAVAILABLE", "busy"],
-  ])("keeps the connection and the next ping after %s: %s", async (code, message) => {
+    { code: "INVALID_REQUEST", message: "unknown method: health" },
+    { code: "FORBIDDEN", message: "unknown method: health.ping" },
+    { code: "UNAVAILABLE", message: "busy" },
+    missingScopeErrorShape({ missingScope: "operator.read", requiredScopes: ["operator.read"] }),
+    { ...missingAdmin, details: undefined },
+    { ...missingAdmin, code: "UNAVAILABLE" },
+    { ...missingAdmin, details: { code: "ACCESS_DENIED", missingScope: "operator.admin" } },
+  ])("keeps the connection and the next ping after $code: $message", async (error) => {
     const client = createClient();
     const ws = await connect(client, 30_000, [], ["health", "health.ping"]);
     client.checkInboundSilence(true);
-    ws.emitMessage(gatewayErrorFrame(probes(ws)[0]!.id, { code, message }));
+    ws.emitMessage(gatewayErrorFrame(probes(ws)[0]!.id, error));
     await vi.advanceTimersByTimeAsync(0);
     expect(probes(ws)).toHaveLength(1);
     expect(ws.lastClose).toBeNull();

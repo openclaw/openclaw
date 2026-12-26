@@ -9,6 +9,7 @@ import {
   type EventFrame,
   shouldRetryGatewayWithDeviceToken,
   resolveGatewayStartupRetryAfterMs,
+  readMissingScopeErrorDetails,
   readPairingConnectErrorDetails,
 } from "@openclaw/gateway-client/browser";
 import type {
@@ -629,8 +630,10 @@ export class GatewayBrowserClient {
         if (
           hello === this.#connectionHello &&
           isGatewayProtocolResponseError(error) &&
-          error.gatewayCode === "INVALID_REQUEST" &&
-          error.message === "unknown method: health.ping"
+          ((error.gatewayCode === "INVALID_REQUEST" &&
+            error.message === "unknown method: health.ping") ||
+            (error.gatewayCode === "FORBIDDEN" &&
+              readMissingScopeErrorDetails(error.details)?.missingScope === "operator.admin"))
         ) {
           this.stop();
           const mismatch = new GatewayRequestError({
