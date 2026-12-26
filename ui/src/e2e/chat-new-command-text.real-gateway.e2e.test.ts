@@ -3,8 +3,18 @@ import { buffer } from "node:stream/consumers";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { buildWidgetDocument } from "../../../src/canvas/wrap.js";
+import type { GatewayServer } from "../../../src/gateway/server-public.ts";
+import { setUserProfileRole } from "../../../src/state/user-profile-writes.worker.ts";
+import { ensureProfileForEmail } from "../../../src/state/user-profiles.ts";
+import {
+  createOpenClawTestState,
+  type OpenClawTestState,
+} from "../../../src/test-utils/openclaw-test-state.ts";
+import { getFreePort } from "../../../src/test-utils/ports.ts";
 import { writeOpenAiResponsesText } from "../../../test/helpers/openai-responses-sse.ts";
 import type { OpenClawTestInstance } from "../../../test/helpers/openclaw-test-instance.ts";
+import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
+import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e-session-urls.ts";
 import { listenChatProvider, startChatGatewayServer } from "./chat-gateway-server.test-support.ts";
@@ -14,12 +24,19 @@ import {
   createControlUiE2eContextOptions,
   createControlUiE2eSuite,
 } from "./control-ui-e2e-suite.test-support.ts";
+import { deviceGatewayEnv } from "./device-gateway-env.test-support.ts";
+import {
+  createGatewayProxy,
+  createPermissionGatewayConfig,
+  gatewayProxyRoute,
+} from "./gateway-proxy.test-support.ts";
 
 const PROVIDER = "new-command-fixture";
 const firstMessage = "Write a checklist for moving house";
 const boardSessionKey = "agent:main:board-new-command";
 const boardWidget = "moving-board";
 let instance: OpenClawTestInstance;
+let providerPort: number;
 const userInputs: string[] = [];
 const checklistPrompts = () => userInputs.filter((input) => input.includes(firstMessage));
 
@@ -59,6 +76,7 @@ const suite = createControlUiE2eSuite({
         });
       })();
     });
+    providerPort = provider.port;
     const server = await startChatGatewayServer(
       () =>
         createChatGatewayInstance({
@@ -218,4 +236,119 @@ suite.define(() => {
       }),
     180_000,
   );
+
+  it("starts a new chat from /new <text> for an operator without operator.admin", async (test) => {
+    const writer = "new-command-writer@example.test";
+    const scopes = ["operator.read", "operator.write"] as const;
+    const sourceKey = "agent:main:write-only-source";
+    let state: OpenClawTestState | undefined;
+    let gateway: GatewayServer | undefined;
+    let proxy: Awaited<ReturnType<typeof createGatewayProxy>> | undefined;
+    await suite.runScenario(test, {
+      retainedState: () => state?.stateDir,
+      async run() {
+        const port = await getFreePort();
+        state = await createOpenClawTestState({
+          label: "new-command-write-only",
+          layout: "home",
+          env: {
+            ...deviceGatewayEnv,
+            OPENCLAW_TEST_MINIMAL_GATEWAY: undefined,
+            OPENCLAW_GATEWAY_PASSWORD: undefined,
+            OPENCLAW_GATEWAY_TOKEN: undefined,
+          },
+        });
+        setUserProfileRole(ensureProfileForEmail(writer).id, "staff");
+        const { config, trustedProxy } = createPermissionGatewayConfig({
+          port,
+          workspaceDir: state.workspaceDir,
+          uiBaseUrl: suite.server.baseUrl,
+          users: [writer],
+          scopes: [...scopes],
+          roles: {
+            default: "staff",
+            definitions: {
+              staff: { agents: ["main"], sessions: { others: "write" }, scopes: [...scopes] },
+            },
+          },
+        });
+        config.models.providers.fixture.baseUrl = `http://127.0.0.1:${providerPort}/v1`;
+        await state.writeConfig(config);
+        const { startGatewayServer } = await import("../../../src/gateway/server.js");
+        gateway = await startGatewayServer(port, {
+          auth: { mode: "trusted-proxy", trustedProxy },
+          bind: "loopback",
+          controlUiEnabled: false,
+          sidecarStartup: "defer",
+        });
+        const route = gatewayProxyRoute(port, writer);
+        proxy = await createGatewayProxy(state.workspaceDir, {
+          "/": {
+            ...route,
+            headers: { ...route.headers, "x-openclaw-scopes": scopes.join(",") },
+          },
+        });
+        await proxy.listen();
+        const gatewayUrl = new URL(proxy.resolvedUrls!.local[0]!);
+        gatewayUrl.protocol = "ws:";
+
+        await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+          const url = new URL("new", suite.server.baseUrl);
+          url.hash = new URLSearchParams({ gatewayUrl: gatewayUrl.href }).toString();
+          await page.goto(url.href);
+          await page
+            .locator("openclaw-gateway-url-confirmation")
+            .getByRole("button", { name: `Switch to ${gatewayUrl.host}`, exact: true })
+            .click();
+          await waitForControlUiGatewayReady(page);
+          expect(
+            await evaluateControlUiContext(page, (app) =>
+              app.gateway.snapshot.hello?.auth?.scopes?.toSorted(),
+            ),
+          ).toEqual([...scopes].toSorted());
+          await evaluateControlUiContext(
+            page,
+            async (app, key) => {
+              await app.gateway.snapshot.client?.request("sessions.create", {
+                key,
+                label: "Write-only source",
+              });
+            },
+            sourceKey,
+          );
+          await page.goto(controlUiSessionUrl(suite.server.baseUrl, sourceKey));
+          await waitForControlUiGatewayReady(page);
+          const { pane, composer, send } = chatControls(page);
+          const bubble = (text: string) => pane.locator(".chat-bubble").getByText(text).last();
+          const from = new URL(page.url()).pathname;
+          const promptsBefore = checklistPrompts().length;
+          await composer.fill(`/new ${firstMessage}`);
+          await expect
+            .poll(
+              async () => {
+                if (new URL(page.url()).pathname === from && (await send.isEnabled())) {
+                  await send.click();
+                }
+                return new URL(page.url()).pathname;
+              },
+              { timeout: 30_000, interval: 1_000 },
+            )
+            .not.toBe(from);
+          await bubble("Checklist ready.").waitFor({ timeout: 30_000 });
+          await bubble(firstMessage).waitFor();
+          expect(checklistPrompts().length).toBeGreaterThan(promptsBefore);
+          expect(await pane.getByText("not authorized to reset").count()).toBe(0);
+          await screenshot(page, "write-only-1-text-is-first-message");
+        });
+      },
+      async close() {
+        await runQaGatewayFixture(
+          async () => {},
+          () => proxy?.close(),
+          () => gateway?.close({ reason: "write-only /new fixture cleanup" }),
+          () => state?.cleanup(),
+        );
+      },
+    });
+  }, 180_000);
 });
