@@ -69,6 +69,6 @@ export const preparedRecordingCatalog = new WeakMap<
   {
     projector: ReturnType<typeof createModelCatalogDecisions>;
     params: ModelCatalogDecisionParams;
-    project: (model: ModelChoice, runtime: string) => ModelChoice | undefined;
+    project(model: ModelChoice, runtime: string, native: boolean): ModelChoice | undefined;
   }
 >();

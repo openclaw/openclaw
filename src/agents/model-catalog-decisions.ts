@@ -674,7 +674,8 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
         if (evaluation.availability === undefined) {
           unknown = true;
         }
-        if (mode === "available" && evaluation.availability !== true) {
+        const ready = mode === "compatible" || evaluation.availability === true;
+        if (!ready || evaluation.routeResolution?.kind === "incompatible") {
           continue;
         }
         const route = evaluation.selectedRoute;

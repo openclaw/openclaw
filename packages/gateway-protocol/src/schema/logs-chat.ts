@@ -264,10 +264,7 @@ export const ChatMetadataParamsSchema = Object.assign(
     not: { required: ["sessionKey", "authProfileId"] },
     anyOf: [
       { not: { required: ["mode"] } },
-      {
-        required: ["sessionKey"],
-        not: { anyOf: [{ required: ["includeModels"] }, { required: ["ifRevision"] }] },
-      },
+      { required: ["sessionKey"], properties: { includeModels: false, ifRevision: false } },
     ],
   },
 );

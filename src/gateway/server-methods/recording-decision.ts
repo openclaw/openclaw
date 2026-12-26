@@ -47,6 +47,7 @@ type Decision = { recording: Recording; currentModel?: Choice; pending?: boolean
 
 export function recordingDecision(input: {
   present: (row: Choice) => Choice | undefined;
+  nativeAuth: boolean;
   waiting?: readonly string[];
   cfg: OpenClawConfig;
   agentId: string;
@@ -149,16 +150,17 @@ export function recordingDecision(input: {
     const bindings = facts?.projector.cliRuntimeBindings;
     const cli = direct ? undefined : bindings?.find((item) => item.runtime === ref.provider);
     const row = cli ? findModelInCatalog(catalog.models, cli.provider, ref.model) : direct;
-    const runtime = cli?.runtime ?? runtimeFor(ref.provider, ref.model);
-    if (!row || !runtime || isDefaultAgentRuntimeId(runtime) || row.agentRuntime?.id === runtime) {
-      return row;
+    const runtime = cli?.runtime ?? runtimeFor(ref.provider, ref.model) ?? "auto";
+    const offered = input.nativeAuth ? undefined : row;
+    if (!row || isDefaultAgentRuntimeId(runtime) || offered?.agentRuntime?.id === runtime) {
+      return offered;
     }
-    const match = row.runtimeChoices?.find((item) => item.agentRuntime.id === runtime);
+    const match = offered?.runtimeChoices?.find((item) => item.agentRuntime.id === runtime);
     if (match) {
       const { id, provider, name, alias, tags, providerName, providerIcon } = row;
       return { id, provider, name, alias, tags, providerName, providerIcon, ...match };
     }
-    const choice = session && !cli ? facts?.project(row, runtime) : undefined;
+    const choice = session && !cli ? facts?.project(row, runtime, input.nativeAuth) : undefined;
     return choice && input.present(choice);
   };
   if (cfg.cloudWorkers?.requiredProfile || scope?.workerInference === "worker") {

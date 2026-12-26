@@ -803,14 +803,15 @@ export async function prepareModelsListResult({
           preparedRecordingCatalog.set(result.models, {
             projector,
             params: projectorParams,
-            project({ id, name, provider }, runtime) {
+            project({ id, name, provider }, runtime, native) {
               const rows = snapshotEntries.filter((m) => m.id === id && m.provider === provider);
               const donor = rows[0] ?? { id, name, provider };
               const variants = preparedCatalog.variantsOf(donor) ?? rows;
               const read = projector.prepareRuntimeVariant(donor, runtime, variants);
-              const { entry, evaluation: auth, sourceEntry } = read();
-              const choices = projector.runtimeChoices(sourceEntry, variants, "compatible");
-              return choices?.includes(runtime) ? projectPublic(entry, auth, runtime) : undefined;
+              const { entry, evaluation: auth, sourceEntry: route } = read();
+              const verified = !native || route.nativeRuntime === runtime;
+              const ids = verified && projector.runtimeChoices(route, variants, "compatible");
+              return ids && ids.includes(runtime) ? projectPublic(entry, auth, runtime) : undefined;
             },
           });
         }

@@ -117,6 +117,7 @@ export async function prepareSessionModelsList({
           const models = projectSessionModelCatalog(target, [row], currentConfig, runtimeOwnership);
           return (policy ? policy.catalog({ models }).models : models)[0];
         },
+        nativeAuth: runtimeOwnership?.auth === "native",
         waiting: projected.pendingProviders,
         discovered,
         cfg: currentConfig,

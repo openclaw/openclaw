@@ -236,17 +236,15 @@ export const handleChatMetadataRequest = createPreparedReadHandler(
     }
   },
   (error, { req, respond, params }) => {
-    if (
-      error instanceof ChatMetadataStartingError ||
-      (params.mode === "composer" && isPreparedModelRuntimeMissingOwnerError(error))
-    ) {
+    const busy = error instanceof ChatMetadataStartingError;
+    if (busy || (params.mode === "composer" && isPreparedModelRuntimeMissingOwnerError(error))) {
       respond(
         false,
         undefined,
         errorShape(ErrorCodes.UNAVAILABLE, error.message, {
           retryable: true,
           retryAfterMs: 0,
-          ...(error instanceof ChatMetadataStartingError
+          ...(busy
             ? { details: { ...gatewayStartupUnavailableDetails(), method: req.method } }
             : {}),
         }),
