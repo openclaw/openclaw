@@ -465,13 +465,15 @@ running on that Gateway.
 
 ### Force-kill without the CLI
 
-The CLI uses the `sessions.forceKill` RPC with `key` and optional `agentId`. Scripts
-can also call `POST /sessions/<key>/force-kill` on the Gateway, with an optional
-`agentId` query parameter. On this route the Gateway token or password
-(`Authorization: Bearer ...`) counts as admin, so anyone who has it can force-kill
-any session on that Gateway. A [trusted proxy](/gateway/trusted-proxy-auth) caller is
-admin unless it narrows `x-openclaw-scopes` to leave out `operator.admin`. Device
-tokens are refused on this route; use the CLI or RPC with a paired admin device instead.
+The CLI uses the `sessions.forceKill` RPC with `key` and optional `agentId`. On the
+Gateway machine, the CLI connects with the Gateway token or password from the config,
+which has `operator.admin`. With `--url` and no `--token` or `--password`, it uses this
+device's stored pairing, which needs `operator.admin`.
+
+Scripts behind a [trusted proxy](/gateway/trusted-proxy-auth) can also call
+`POST /sessions/<key>/force-kill`, with an optional `agentId` query parameter. It needs
+`operator.admin` and refuses the Gateway token or password and device tokens, like the
+other session-kill HTTP route. Use the CLI or RPC with those credentials instead.
 
 Both return:
 

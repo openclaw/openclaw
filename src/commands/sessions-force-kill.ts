@@ -38,7 +38,13 @@ export async function sessionsForceKillCommand(
         json: opts.json,
       },
       { key: opts.key, ...(agent ? { agentId: agent } : {}) },
-      { defaultTimeoutMs: 10_000, signal },
+      {
+        defaultTimeoutMs: 10_000,
+        signal,
+        ...(opts.url
+          ? { useStoredDeviceAuth: true, requiredStoredDeviceAuthScopes: ["operator.admin"] }
+          : {}),
+      },
     );
   } catch (err) {
     signal?.throwIfAborted();

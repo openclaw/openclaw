@@ -68,8 +68,10 @@ function post(headers: Record<string, string>) {
   return fetch(`http://127.0.0.1:${port}${KILL_PATH}`, { method: "POST", headers });
 }
 
-it("lets the shared Gateway token force-kill a session", async () => {
-  const response = await post({ Authorization: `Bearer ${TEST_GATEWAY_TOKEN}` });
+it("lets a trusted-proxy admin force-kill a session", async () => {
+  authMock.mockResolvedValueOnce({ ok: true, method: "trusted-proxy" });
+
+  const response = await post({ "x-openclaw-scopes": "operator.admin" });
 
   expect(response.status).toBe(200);
   await expect(response.json()).resolves.toMatchObject({
@@ -83,7 +85,12 @@ it("lets the shared Gateway token force-kill a session", async () => {
 });
 
 it.each([
-  ["a device token", { ok: true, method: "device-token" }, {}],
+  [
+    "the shared Gateway token, even when it declares admin",
+    { ok: true, method: "token" },
+    { Authorization: `Bearer ${TEST_GATEWAY_TOKEN}`, "x-openclaw-scopes": "operator.admin" },
+  ],
+  ["a device token", { ok: true, method: "device-token" }, { Authorization: "Bearer device" }],
   [
     "a trusted proxy without admin",
     { ok: true, method: "trusted-proxy" },
@@ -92,16 +99,17 @@ it.each([
 ] as const)("refuses %s", async (_name, auth, headers) => {
   authMock.mockResolvedValueOnce(auth as GatewayAuthResult);
 
-  const response = await post({ Authorization: "Bearer other", ...headers });
+  const response = await post(headers);
 
   expect(response.status).toBe(403);
   expect(forceKillMock).not.toHaveBeenCalled();
 });
 
 it("reports a session that is not running", async () => {
+  authMock.mockResolvedValueOnce({ ok: true, method: "trusted-proxy" });
   forceKillMock.mockReturnValueOnce({ found: false, sessionKey: "agent:main:stuck" });
 
-  const response = await post({ Authorization: `Bearer ${TEST_GATEWAY_TOKEN}` });
+  const response = await post({ "x-openclaw-scopes": "operator.admin" });
 
   expect(response.status).toBe(404);
 });
