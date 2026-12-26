@@ -536,17 +536,24 @@ async function executeJobCoreWithTimeoutUnfinalized(
           rejectedPublication &&
           !runAbortController.signal.aborted &&
           !result.executionStarted &&
-          !result.errorClassification &&
           (result.error === normalizeCronRunErrorText(rejectedPublication.cause) ||
             result.error === String(rejectedPublication.cause))
         ) {
-          rejectedBeforePayload = true;
-          result.executionStarted = false;
-          if (
-            !resolveCronExecutionRetryHint({ error: result.error, executionStarted: false })
-              .retryable
-          ) {
-            result.errorClassification = { kind: "transient-preflight" };
+          const classification = result.errorClassification;
+          const reason = classification?.kind === "reason" ? classification.reason : undefined;
+          const hint = resolveCronExecutionRetryHint({
+            error: result.error,
+            executionStarted: false,
+            classifiedReason: reason === "unknown" ? undefined : reason,
+          });
+          if (!classification || (reason && (reason === "unknown" || hint.retryable))) {
+            rejectedBeforePayload = true;
+            result.executionStarted = false;
+            if (!hint.retryable) {
+              result.errorClassification = { kind: "transient-preflight" };
+            } else if (reason === "unknown") {
+              result.errorClassification = undefined;
+            }
           }
         }
       }
