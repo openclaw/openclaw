@@ -433,9 +433,15 @@ function doctorConfigFlowPendingInputs(
       id: "former-agent-databases",
       check: () =>
         withMigrationConfig(async ({ cfg }) => {
-          const { checkFormerAgentDatabasesPending } =
+          const { findFormerAgentDatabasePaths, hasFormerAgentDatabaseWork } =
             await import("./doctor-former-agent-database.js");
-          return decideLive([], () => checkFormerAgentDatabasesPending(cfg, env));
+          const { decideDoctorPendingFromLiveStores } =
+            await import("./doctor-live-store-pending.js");
+          return decideLive([], () =>
+            decideDoctorPendingFromLiveStores(findFormerAgentDatabasePaths(cfg, env), () =>
+              hasFormerAgentDatabaseWork(cfg, env) ? "work" : "none",
+            ),
+          );
         }),
     },
     {

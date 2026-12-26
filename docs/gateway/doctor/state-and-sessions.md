@@ -45,6 +45,7 @@ Run `openclaw doctor --fix` before you move SQLite stores to PostgreSQL. The mov
     Doctor backs up the database, then repairs old session records, titles, and thread keys. You need to act in these cases:
 
     - **Data at risk**: the same session has conflicting history in two stores. Doctor keeps both originals and backups. Resolve the pending work it names, then retry.
+    - **Database in another agent's folder**: Doctor moves it to `archive/agents/` in the state directory, and its chats are no longer shown. See [former agent databases](/cli/doctor/sqlite-maintenance#former-agent-databases).
     - **Second store under `~/agents/`**: older systemd installs could create one from a relative `session.store` path. Doctor copies its sessions into the state directory and keeps the original.
     - **Invalid `endedAt` dates**: Doctor leaves them for you to correct.
     - **Provider shown as `***`** in old transcripts: Doctor restores it when the session used only one provider for that model, and counts the rest.

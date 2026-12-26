@@ -293,9 +293,9 @@ async function runDoctorConfigPreflightOperation(
     );
   }
   if (options.doctorOnlyStateMigrations === true && stateDirMigrations) {
-    const { setAsideFormerAgentDatabases } = await import("./doctor-former-agent-database.js");
+    const { archiveFormerAgentDatabases } = await import("./doctor-former-agent-database.js");
     const setAside = await measurePreflightStep("former-agent-databases", () =>
-      setAsideFormerAgentDatabases(automaticConfigRepair?.config ?? baseConfig, process.env),
+      archiveFormerAgentDatabases(automaticConfigRepair?.config ?? baseConfig, process.env),
     );
     noteDoctorStateMigrationResult(setAside);
     preflightWarnings.push(...setAside.warnings);
