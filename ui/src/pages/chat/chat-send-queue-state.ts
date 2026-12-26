@@ -131,7 +131,7 @@ export function waitForQueuedChatHistory(
     return undefined;
   }
   const history = getChatHistoryLoadState(host);
-  const branchChange = options?.refreshTarget && pendingChatBranchChange(host);
+  const branchChange = pendingChatBranchChange(host);
   const retryRead =
     item.retryLifecycleRevision !== undefined &&
     item.sendAttempts &&

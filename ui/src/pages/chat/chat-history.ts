@@ -44,6 +44,8 @@ function historyTarget(state: ChatHistoryHost) {
   return { client, sessions, connectionEpoch, sessionKey, requestAgentId };
 }
 
+export const retryRefresh = { fresh: true, supersedeInFlight: true, automatic: true };
+
 export async function refreshChatHistoryAfterRetry(
   state: ChatHistoryHost,
   sessionId: string,
@@ -77,7 +79,7 @@ export async function refreshChatHistoryAfterRetry(
     state.currentSessionId === sessionId &&
     ownsRetry()
   ) {
-    await loadChatHistory(state, { fresh: true, supersedeInFlight: true, automatic: true });
+    await loadChatHistory(state, retryRefresh);
   }
 }
 

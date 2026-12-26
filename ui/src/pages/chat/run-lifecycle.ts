@@ -24,6 +24,7 @@ import { isHiddenAssistantStreamText } from "../../lib/chat/message-visibility.t
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import type { SessionCapability, SessionRunTerminal } from "../../lib/sessions/index.ts";
 import { scopedAgentParamsForSession } from "../../lib/sessions/navigation.ts";
+import { mapSessionResultRows } from "../../lib/sessions/reconcile.ts";
 import {
   createUiSessionRowMatcher,
   normalizeDefaultMainSessionAliasForUi,
@@ -32,10 +33,7 @@ import {
   resolveStoredUiConversationIdentity,
   uiSessionRowMatchesSelectedChat,
 } from "../../lib/sessions/session-key.ts";
-import {
-  createSessionRunTerminalReconciler,
-  reconcileSessionRunTerminal,
-} from "../../lib/sessions/session-run-terminal.ts";
+import { createSessionRunTerminalReconciler } from "../../lib/sessions/session-run-terminal.ts";
 import {
   chatAbortTargetSession,
   currentChatAbortIntent,
@@ -543,12 +541,13 @@ function reconcileSessionRows(
       : {}),
     endedAt: occurredAt,
   };
+  const reconcile = createSessionRunTerminalReconciler(terminal);
   const history = host.activeRunHistory;
   if (options.outcome && history?.sessionInfo?.hasActiveRun) {
-    history.sessionInfo = createSessionRunTerminalReconciler(terminal)(history.sessionInfo);
+    history.sessionInfo = reconcile(history.sessionInfo);
   }
   if (host.sessionsResult) {
-    host.sessionsResult = reconcileSessionRunTerminal(host.sessionsResult, terminal);
+    host.sessionsResult = mapSessionResultRows(host.sessionsResult, reconcile);
   }
   host.sessions?.reconcileRunTerminal?.(terminal);
 }

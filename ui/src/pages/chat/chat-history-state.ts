@@ -416,7 +416,7 @@ export function getChatRefreshSendTarget(state: ChatState): ChatRefreshSendTarge
   if (!accepted?.sessionId || accepted.sessionId !== state.currentSessionId) {
     return undefined;
   }
-  const pending = state.chatRunId ? undefined : getChatPendingInputs(state);
+  const pending = getChatPendingInputs(state);
   const leaf = displayedSendLeaf(state);
   if (
     !history ||

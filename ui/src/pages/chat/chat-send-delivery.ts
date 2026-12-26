@@ -17,6 +17,7 @@ import {
   chatHistoryRequests,
   getChatHistoryLoadState,
   matchesChatSendTarget,
+  pendingChatBranchChange,
   resolveChatRefreshSendLeaf,
   reviewedChatRetryMatches,
 } from "./chat-history-state.ts";
@@ -31,6 +32,7 @@ import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { readQueuedMessageById } from "./chat-queue.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import {
+  chatSendDisplayTarget,
   deliveryStateWriter,
   finishChatDeliveryAdmission,
   queuedChatRejectionState,
@@ -163,9 +165,12 @@ export async function sendQueuedChatMessage(
       break;
     }
   }
+  const steer = queued.queueMode === "steer" && !options?.queueModePendingHistory;
+  const live = steer && hasDirectSessionRun(host) && chatHistoryRequests(host).sendTarget;
   const needsHistory =
     reviewed ||
     (!queued.sendAttempts &&
+      !(live && matchesChatSendTarget(host, live) && !pendingChatBranchChange(host)) &&
       (!queued.offlineTarget ||
         !options?.offlineAdmission ||
         options.offlineAdmission.mode === "history"));
@@ -235,6 +240,13 @@ export async function deliverChatQueueItem(
   const deliveryAgentId =
     item.agentId ?? scopedAgentIdForSession(host, routingSessionKey) ?? undefined;
   const sendOptions = { ...options, storageMode };
+  if (item.queueMode === "steer" && !options.queueModePendingHistory && !options.canDispatch) {
+    const current = () => chatSendDisplayTarget(host, item.sendRunId, true).displayTargetRunId;
+    const run = current();
+    const session = host.currentSessionId;
+    sendOptions.canDispatch = () =>
+      deliveryConnectionIsCurrent() && host.currentSessionId === session && current() === run;
+  }
   let result: QueuedChatSendResult;
   if (storageMode === "memory") {
     result =

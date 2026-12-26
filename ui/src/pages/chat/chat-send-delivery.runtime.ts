@@ -27,7 +27,7 @@ import {
   resolveChatRefreshSendLeaf,
   setChatError,
 } from "./chat-history-state.ts";
-import { loadChatHistory, refreshChatHistoryAfterRetry } from "./chat-history.ts";
+import { loadChatHistory, refreshChatHistoryAfterRetry, retryRefresh } from "./chat-history.ts";
 import { captureChatNativeRuntimeRecovery } from "./chat-model-recovery.runtime.ts";
 import {
   flushStoredChatOutbox,
@@ -609,11 +609,7 @@ export async function sendPreparedChatQueueItem(
                 sendingItem.sessionId &&
                 sendingItem.sessionId === host.currentSessionId
                   ? refreshChatHistoryAfterRetry(host, sendingItem.sessionId, runId, ownsRetry)
-                  : loadChatHistory(host, {
-                      fresh: true,
-                      supersedeInFlight: true,
-                      automatic: true,
-                    });
+                  : loadChatHistory(host, retryRefresh);
               void history.then(() => flushStoredChatOutbox(host, chatOutboxDrainDependencies));
             }
           } else {

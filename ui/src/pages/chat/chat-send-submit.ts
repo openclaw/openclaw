@@ -623,7 +623,7 @@ async function submitChat(
     const awaitingInitialHistory = isInitialChatHistoryUnavailable(host);
     const applyRunPolicy = hasDirectSessionRun(host) || awaitingInitialHistory;
     const refreshTarget =
-      !connectionBound && !recoveryRunId && !awaitingInitialHistory
+      !connectionBound && !recoveryRunId && !applyRunPolicy
         ? getChatRefreshSendTarget(host)
         : undefined;
     const followUpMode = host.hasPendingInitialTurn?.(submittedSessionKey)

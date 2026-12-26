@@ -295,13 +295,12 @@ describe("shared chat history transient recovery", () => {
     "paces equivalent automatic refreshes after failure (%s)",
     async (change) => {
       const page = { messages: [{ role: "assistant", content: "Recovered" }] };
-      const request = vi.fn().mockResolvedValue(page);
-      request.mockResolvedValueOnce({ messages: [] });
-      request.mockRejectedValueOnce(requestError("RATE_LIMITED", "Busy", true, 2_000));
+      const request = vi.fn().mockResolvedValueOnce({ messages: [] }).mockResolvedValue(page);
       const host = makeChatHost({ requestHandlers: { "chat.history": request } });
       const options = { automatic: true, fresh: true, deferBranches: true };
       const refresh = () => loadChatHistory(host, options);
       await refresh();
+      request.mockRejectedValueOnce(requestError("RATE_LIMITED", "Busy", true, 2_000));
       if (change === "remove") {
         applyChatPendingInputs(host, { items: [queuedPair().first], total: 1, queuedCount: 1 });
       }
@@ -726,6 +725,13 @@ describe("shared chat history transient recovery", () => {
   });
 
   it.each([
+    [30_250, "answer"],
+    [30_250, "denial"],
+    [30_750, "answer"],
+    [30_750, "denial"],
+    [30_750, "changed leaf"],
+    [30_750, "hidden"],
+    [30_750, "different run"],
     [40_250, "answer"],
     [40_250, "denial"],
     [40_750, "answer"],
@@ -743,10 +749,10 @@ describe("shared chat history transient recovery", () => {
       const history = () => reads().filter((frame) => frame.method === "chat.history");
       const initial = loadChatHistory(first, { deferBranches: true });
       await vi.advanceTimersByTimeAsync(joinAt);
-      expect(isChatHistoryRetrying(first)).toBe(true);
+      expect(isChatHistoryRetrying(first)).toBe(joinAt > 40_000);
       expect(history()).toHaveLength(joinAt === 40_750 ? 2 : 1);
       const joined = loadChatHistory(second, { deferBranches: true });
-      expect(isChatHistoryRetrying(second)).toBe(true);
+      expect(isChatHistoryRetrying(second)).toBe(joinAt > 40_000);
       retireChatHistoryRead(first, true);
       await vi.advanceTimersByTimeAsync(afterRetry - joinAt);
       expect(history()).toHaveLength(2);
@@ -3280,6 +3286,10 @@ describe("shared chat history transient recovery", () => {
   it.each([
     [100, "consumed", "navigate", "timely"],
     [100, "empty", "navigate", "timely"],
+    [30_200, "consumed", "navigate", "timely"],
+    [30_200, "empty", "navigate", "timely"],
+    [30_750, "consumed", "navigate", "timely"],
+    [30_750, "empty", "navigate", "timely"],
     [40_200, "consumed", "navigate", "timely"],
     [40_200, "empty", "navigate", "timely"],
     [40_750, "consumed", "navigate", "timely"],

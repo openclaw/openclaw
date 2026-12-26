@@ -421,6 +421,8 @@ export async function hydrateChatHistory(
         )
     );
   };
+  const retryable = (err: unknown) =>
+    isRetryableChatReadError(err, method) || (err instanceof GatewayRequestError && err.retryable);
   const request = async (cursor?: string, compactOpening = false) => {
     const requestedCursor = matchesOpeningReceipt(compactOpening) ? undefined : cursor;
     const initialHistory = requests.initialHistory;
@@ -434,8 +436,9 @@ export async function hydrateChatHistory(
     const last = requests.historyBackoff;
     const backoff =
       last?.key === key && last.client === client && last.sessions === sessions ? last : undefined;
-    if (backoff && automatic && backoff.until > performance.now()) {
-      await sleepWithAbort(backoff.until - performance.now(), read.signal);
+    const delay = automatic && backoff ? backoff.until - performance.now() : 0;
+    if (delay > 0) {
+      await sleepWithAbort(delay, read.signal);
       if (!isCurrent()) {
         read.abort();
       }
@@ -471,20 +474,10 @@ export async function hydrateChatHistory(
       compactOpening,
       fresh,
     ).catch((error: unknown) => {
-      if (
-        !startup &&
-        requests.historyRead === read &&
-        !read.signal.aborted &&
-        (isRetryableChatReadError(error, method) ||
-          (error instanceof GatewayRequestError && error.retryable))
-      ) {
+      if (!startup && !read.signal.aborted && retryable(error)) {
         const failures = backoff?.failures ?? 0;
-        requests.historyBackoff = {
-          ...ownership,
-          key,
-          until: performance.now() + resolveGatewayReadRetryDelayMs(error, failures),
-          failures: failures + 1,
-        };
+        const until = performance.now() + resolveGatewayReadRetryDelayMs(error, failures);
+        requests.historyBackoff = { ...ownership, key, until, failures: failures + 1 };
       }
       throw error;
     });
@@ -1027,9 +1020,7 @@ export async function hydrateChatHistory(
       message: missingReadScope
         ? formatMissingOperatorReadScopeMessage("session history")
         : formatChatHistoryLoadError(err),
-      retryable:
-        isRetryableChatReadError(err, method) ||
-        (err instanceof GatewayRequestError && err.retryable),
+      retryable: retryable(err),
       outcome,
     } as const;
     waiting = suppressed ? { phase: "idle" } : failure;
