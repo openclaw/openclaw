@@ -37,6 +37,7 @@ import { resolveAgentModelPrimaryValue } from "./model-input.js";
 import { createSnapshot } from "./mutate.test-support.js";
 import { withTempHomeConfig } from "./test-helpers.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "./types.js";
+import { localProvider } from "./utility-model-separation.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
@@ -520,10 +521,12 @@ describe("last-known-good promotion after accepted writes", () => {
 
   it.each([
     { change: "writer version", migrations: undefined, accepted: true },
-    { change: "writer migration", migrations: { modelPolicyAllowlist: true }, accepted: true },
+    { change: "model policy", migrations: { modelPolicyAllowlist: true }, accepted: false },
+    { change: "workshop plugin", migrations: { skillWorkshopPlugin: true }, accepted: false },
+    { change: "tool split", migrations: { skillLibraryToolSplit: true }, accepted: false },
     { change: "webhook migration", migrations: { webhookListeners: true }, accepted: false },
   ])(
-    "compares compact settings without optional writer metadata ($change)",
+    "distinguishes the writer version from migration progress on compaction ($change)",
     async ({ migrations, accepted }) => {
       const { configPath, io } = acceptedWriteFixture();
       const gateway = { mode: "local" };
@@ -541,6 +544,34 @@ describe("last-known-good promotion after accepted writes", () => {
       expect(source.valid).toBe(true);
       await expectPromotion(io, source, accepted);
       await expectRaw(`${configPath}.last-good`, accepted ? compact : verbose);
+    },
+  );
+
+  it.each([true, false])(
+    "checks utility separation during compaction (retained: %s)",
+    async (retained) => {
+      const { configPath, io } = acceptedWriteFixture();
+      const settings = {
+        ...verboseConfig(),
+        agents: { defaults: { utilityModel: "local-fixture/small" } },
+        models: {
+          providers: { "local-fixture": { ...localProvider("small"), api: "openai-completions" } },
+        },
+      };
+      const meta = { ...settings.meta, migrations: { utilityModelSeparation: true } };
+      const verbose = JSON.stringify({ ...settings, meta }, null, 10);
+      fs.writeFileSync(configPath, verbose);
+      await promoteCurrent(io);
+      const compact = JSON.stringify({ ...settings, meta: retained ? meta : settings.meta });
+      expect(Buffer.byteLength(compact)).toBeLessThan(Buffer.byteLength(verbose) / 2);
+      fs.writeFileSync(configPath, compact);
+      const source = await io.readConfigFileSnapshot();
+      expect(source.valid).toBe(true);
+      expect(source.sourceConfig.meta?.migrations?.utilityModelSeparation).toBe(
+        retained ? true : undefined,
+      );
+      await expectPromotion(io, source, retained);
+      await expectRaw(`${configPath}.last-good`, retained ? compact : verbose);
     },
   );
 
@@ -622,6 +653,48 @@ describe("last-known-good promotion after accepted writes", () => {
       await expectRaw(`${configPath}.last-good`, expected);
     },
   );
+
+  it.each([
+    { change: "reordered", values: '[{n:NaN},Infinity,"Infinity",Infinity]', accepted: true },
+    { change: "string lost", values: "[Infinity,Infinity,Infinity,{n:NaN}]", accepted: false },
+    {
+      change: "duplicate lost",
+      values: '["Infinity",Infinity,"Infinity",{n:NaN}]',
+      accepted: false,
+    },
+    { change: "nested type", values: '["Infinity",Infinity,Infinity,{n:"NaN"}]', accepted: false },
+  ])("counts typed JSON5 list entries on compaction ($change)", async ({ values, accepted }) => {
+    const { configPath, io } = acceptedWriteFixture();
+    const raw = (list: string, indent?: number) =>
+      JSON.stringify(
+        {
+          ...verboseConfig(),
+          agents: { entries: { main: { params: { values: "LIST" } } } },
+        },
+        null,
+        indent,
+      ).replace('"LIST"', list);
+    const verbose = raw('["Infinity",Infinity,Infinity,{n:NaN}]', 10);
+    const compact = raw(values);
+    expect(Buffer.byteLength(compact)).toBeLessThan(Buffer.byteLength(verbose) / 2);
+    fs.writeFileSync(configPath, verbose);
+    const baseline = await promoteCurrent(io);
+    expect(baseline.parsed).toMatchObject({
+      agents: {
+        entries: {
+          main: { params: { values: ["Infinity", Infinity, Infinity, { n: Number.NaN }] } },
+        },
+      },
+    });
+    fs.writeFileSync(configPath, compact);
+    const source = await io.readConfigFileSnapshot();
+    expect(source.valid).toBe(true);
+    expect(JSON.stringify(source.parsed).length).toBeGreaterThan(
+      JSON.stringify(baseline.parsed).length / 2,
+    );
+    await expectPromotion(io, source, accepted);
+    await expectRaw(`${configPath}.last-good`, accepted ? compact : verbose);
+  });
 
   it.each([
     { change: "reordered", reasoning: true, accepted: true },

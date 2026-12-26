@@ -1,10 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
-import { unsetConfigValueAtPath } from "./config-paths.js";
 import { INCLUDE_KEY } from "./includes.js";
 import { runConfigIoAsync, runConfigIoSync, type ConfigIoOperation } from "./io.effects.js";
-import { AUTO_MANAGED_CONFIG_META_PATHS } from "./io.meta.js";
 import { readConfigBaselineContent } from "./io.observe-state.js";
 import type { NormalizedConfigIoDeps } from "./io.read.types.js";
 
@@ -51,35 +49,43 @@ export function resolveConfigShapeAnomalies(
 }
 
 function retainsListItems(before: readonly unknown[], after: readonly unknown[]): boolean {
-  const counts = new Map<string, number>();
+  // Stable serialization narrows the search, but JSON5 Infinity and "Infinity"
+  // share a key. Consume one exact match so duplicates keep their original types.
+  const buckets = new Map<string, unknown[]>();
   for (const item of after) {
     const key = stableStringify(item);
-    counts.set(key, (counts.get(key) ?? 0) + 1);
+    const bucket = buckets.get(key);
+    if (bucket) {
+      bucket.push(item);
+    } else {
+      buckets.set(key, [item]);
+    }
   }
   for (const item of before) {
-    const key = stableStringify(item);
-    const count = counts.get(key);
-    if (!count) {
+    const bucket = buckets.get(stableStringify(item));
+    if (!bucket) {
       return false;
     }
-    counts.set(key, count - 1);
+    const index = bucket.findIndex((candidate) => isDeepStrictEqual(item, candidate));
+    if (index === -1) {
+      return false;
+    }
+    bucket[index] = bucket[bucket.length - 1];
+    bucket.pop();
   }
   return true;
 }
 
-// A ConfigMap can omit writer stamps. Compare the same settings for both
-// key retention and size, without stripping user-owned migration progress.
+// A ConfigMap can omit the writer version and schema hint. Keep migration
+// markers in both checks because runtime model and tool policy still read them.
 function comparisonSettings(value: unknown): Record<string, unknown> | null {
   if (!isRecord(value)) {
     return null;
   }
   const { $schema: _schema, ...settings } = value;
   if (isRecord(settings.meta)) {
-    const meta = structuredClone(settings.meta);
+    const { lastTouchedVersion: _version, ...meta } = settings.meta;
     settings.meta = meta;
-    for (const path of AUTO_MANAGED_CONFIG_META_PATHS) {
-      unsetConfigValueAtPath(settings, [...path]);
-    }
     if (isRecord(meta.migrations) && Object.keys(meta.migrations).length === 0) {
       delete meta.migrations;
     }
