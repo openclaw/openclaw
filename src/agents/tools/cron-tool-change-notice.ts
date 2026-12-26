@@ -17,7 +17,7 @@ export async function postChatAutomationChangeNotice(params: {
 }) {
   const name = params.name.trim();
   const text = {
-    off: `Automation "${name}" is finished and now off.\nTo start it again, ask here or turn it back on in Automations.`,
+    off: `Automation "${name}" is paused.\nTo start it again, ask here or turn it back on in Automations.`,
     changed: `Automation "${name}" was changed. You can see the new version in Automations.`,
     deleted: `Automation "${name}" is finished and now deleted.`,
   }[params.change];

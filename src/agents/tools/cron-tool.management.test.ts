@@ -294,7 +294,7 @@ it("tells the chat when it turns an automation off or deletes it", async () => {
     { name: "Competitor prices" },
   );
   expect(post.mock.calls.map(([call]) => call.notice.text)).toEqual([
-    'Automation "existing-job" is finished and now off.\nTo start it again, ask here or turn it back on in Automations.',
+    'Automation "existing-job" is paused.\nTo start it again, ask here or turn it back on in Automations.',
     'Automation "Competitor prices" is finished and now deleted.',
   ]);
 });
