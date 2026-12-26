@@ -420,7 +420,8 @@ it("reads only the new part of Claude's file when it grows, and all of it when i
       await waitForSessionTranscriptProjection(scope);
       return expectDefined(saved.anchor, "saved message");
     };
-    await fs.writeFile(filePath, turns("old", 40));
+    const shared = native("shared", "local-first", 1000);
+    await fs.writeFile(filePath, `${shared}\n${turns("old", 40)}`);
     await appendLocal("local-first", 1000);
     const params = historyParams(fixture, fixture.homeDir);
     using imports = vi.spyOn(CliSessionHistoryIndex.prototype, "appendImported");
@@ -447,7 +448,7 @@ it("reads only the new part of Claude's file when it grows, and all of it when i
       ).toEqual({
         ids: ["old-38", "old-39", "local-first"],
         total: 41,
-        imported: 40,
+        imported: 41,
       });
 
       await appendLocal("local-second", 1002);
