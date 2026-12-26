@@ -1183,7 +1183,12 @@ its slot. No additional server polling is performed.
 
 Prompt-cache drop warnings include `requestGapMs` (start-to-start time since the
 session's previous request), `responseId`, `sessionId`, and `promptTokens` when
-reported by the provider. The previous/current wire summaries include the
+reported by the provider. When a request without cache numbers intervened since
+the measured turn the warning compares against, it also includes
+`baselineGapMs` (start-to-start time since that measured turn). A system-prompt
+or tools change that OpenClaw declared as a rebuild or repin ends with
+`(declared rebuild)` or `(declared repin)`; the mark is withheld if an
+undeclared change of the same kind intervened since the measured turn. The previous/current wire summaries include the
 requested `serviceTier` so tier switches can be distinguished from cache loss
 on an unchanged route.
 Drops classified as `unattributed` use `debug`; attributed drops remain warnings.

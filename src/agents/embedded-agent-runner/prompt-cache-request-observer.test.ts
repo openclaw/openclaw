@@ -5,13 +5,18 @@ import {
   applyAnthropicMessageStartUsage,
 } from "@openclaw/ai/internal/anthropic";
 import { mapResponsesTerminalUsage } from "@openclaw/ai/internal/openai";
+import { SYSTEM_PROMPT_CACHE_BOUNDARY } from "@openclaw/ai/internal/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runNodeScript } from "../../../test/helpers/run-node-script.js";
 import { latestRunCacheHitRate } from "../../shared/prompt-cache-hit-rate.js";
 import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { createZeroUsageFixture } from "../test-helpers/usage-fixtures.js";
 import { deriveSessionTotalTokens, normalizeUsage } from "../usage.js";
-import { declarePromptHistoryRewrite } from "./prompt-cache-observability.js";
+import {
+  declarePromptHistoryRewrite,
+  declarePromptSystemPromptRebuild,
+  declarePromptToolPin,
+} from "./prompt-cache-observability.js";
 import {
   createPromptCacheRequestObserver,
   shouldWarnPromptCacheDrop,
@@ -36,6 +41,13 @@ function createObserver(
 type Observer = ReturnType<typeof createObserver>;
 const requestContext = (observer: Observer, systemPrompt = "original system") =>
   observer.onModelRequest(model, { systemPrompt, messages: [] });
+
+const requestWithTools = (observer: Observer, systemPrompt: string, toolNames: string[]) =>
+  observer.onModelRequest(model, {
+    systemPrompt,
+    tools: toolNames.map((name) => ({ name })) as never,
+    messages: [],
+  });
 
 const inputChange = (fields: Record<string, unknown>) => ({
   input: [{ role: "user", content: "first", ...fields }],
@@ -138,6 +150,79 @@ describe("prompt cache request observer", () => {
       dropCause: "tracked-input-change",
       changes: [{ code: "systemPrompt", detail: "system prompt digest changed" }],
     });
+  });
+
+  it("reports the measured baseline age when an unmeasured request intervenes", async () => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(0);
+    const observer = createObserver(scopedKey("baseline-gap"));
+    await requestContext(observer);
+    observer.onModelUsage({ cacheRead: 9_000 });
+    clock.mockReturnValue(600_000);
+    await requestContext(observer);
+    observer.onModelUsage(undefined);
+    clock.mockReturnValue(610_000);
+    await requestContext(observer);
+    observer.onModelUsage({ cacheRead: 2_000 });
+    expect(observer.getObservation()).toMatchObject({
+      broke: true,
+      requestGapMs: 10_000,
+      baselineGapMs: 610_000,
+    });
+    clock.mockReturnValue(620_000);
+    await requestContext(observer);
+    observer.onModelUsage({ cacheRead: 2_000 });
+    expect(observer.getObservation()?.baselineGapMs).toBeUndefined();
+  });
+
+  it("marks declared rebuild and repin changes in a drop warning", async () => {
+    const sessionId = scopedKey("declared-changes");
+    const observer = createObserver(sessionId);
+    const suffix = (modelName: string) =>
+      `stable prefix${SYSTEM_PROMPT_CACHE_BOUNDARY}## Runtime\nmodel: ${modelName}\n`;
+    await requestWithTools(observer, suffix("a"), ["read", "write"]);
+    observer.onModelUsage({ cacheRead: 9_000 });
+    declarePromptSystemPromptRebuild({ sessionId });
+    declarePromptToolPin({ sessionId });
+    await requestWithTools(observer, suffix("b"), ["read"]);
+    observer.onModelUsage({ cacheRead: 2_000 });
+    const changes = observer.getObservation()?.changes ?? [];
+    expect(changes.find((change) => change.code === "tools")?.detail).toMatch(
+      /\(declared repin\)$/,
+    );
+    expect(changes.find((change) => change.code === "systemPromptSuffix")?.detail).toMatch(
+      /\(declared rebuild\)$/,
+    );
+  });
+
+  it("keeps a declared mark across an unmeasured request with no further change", async () => {
+    const sessionId = scopedKey("declared-unmeasured");
+    const observer = createObserver(sessionId);
+    await requestWithTools(observer, "original system", ["read", "write"]);
+    observer.onModelUsage({ cacheRead: 9_000 });
+    declarePromptToolPin({ sessionId });
+    await requestWithTools(observer, "original system", ["read"]);
+    observer.onModelUsage(undefined);
+    await requestWithTools(observer, "original system", ["read"]);
+    observer.onModelUsage({ cacheRead: 2_000 });
+    const changes = observer.getObservation()?.changes ?? [];
+    expect(changes.find((change) => change.code === "tools")?.detail).toMatch(
+      /\(declared repin\)$/,
+    );
+  });
+
+  it("withholds the declared mark when an undeclared change intervened", async () => {
+    vi.stubEnv("OPENCLAW_PROMPT_CACHE_ASSERT", "0");
+    const sessionId = scopedKey("undeclared-then-declared");
+    const observer = createObserver(sessionId);
+    await requestWithTools(observer, "original system", ["read", "write"]);
+    observer.onModelUsage({ cacheRead: 9_000 });
+    await requestWithTools(observer, "original system", ["read"]);
+    observer.onModelUsage(undefined);
+    declarePromptToolPin({ sessionId });
+    await requestWithTools(observer, "original system", ["exec", "read"]);
+    observer.onModelUsage({ cacheRead: 2_000 });
+    const changes = observer.getObservation()?.changes ?? [];
+    expect(changes.find((change) => change.code === "tools")?.detail).not.toContain("declared");
   });
 
   it.each([

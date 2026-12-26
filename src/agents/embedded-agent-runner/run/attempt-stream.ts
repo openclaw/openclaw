@@ -167,7 +167,11 @@ export function installEmbeddedAttemptStreamGuards(
           `[prompt-cache] cache read dropped ${observation.previousReusable} -> ${observation.cacheRead} ` +
             `(previous read ${observation.previousCacheRead ?? 0} + write ${observation.previousCacheWrite ?? 0}) ` +
             `runId=${attempt.runId} request=${observation.requestIndex} for ${snapshot.provider}/${snapshot.modelId} via ${streamStrategy}; ${changes}; ` +
-            `requestGapMs=${observation.requestGapMs ?? "unknown"} promptTokens=${observation.promptTokens ?? "unknown"} ` +
+            `requestGapMs=${observation.requestGapMs ?? "unknown"} ` +
+            (observation.baselineGapMs !== undefined
+              ? `baselineGapMs=${observation.baselineGapMs} `
+              : "") +
+            `promptTokens=${observation.promptTokens ?? "unknown"} ` +
             `responseId=${observation.responseId ?? "unknown"} sessionId=${attempt.sessionId} ` +
             `${turnFacts} ` +
             (observation.systemPromptSeries
