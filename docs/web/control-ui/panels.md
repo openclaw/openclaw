@@ -80,6 +80,8 @@ Your other draft stays in the original chat.
 
 - Drag the dock's left edge, or focus it and use the arrow keys, to resize it from
   360 to 480 pixels. On phones and iPads it opens as a full-width sheet.
+- In split view, the dock hides while a pane shows the same conversation. It returns
+  when that pane closes or shows something else.
 - When a panel leaves too little room for the page, the sidebar collapses. It
   returns when there is space, unless you collapsed it yourself.
 - With read-only access, the dock opens in view-only mode.
