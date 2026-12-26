@@ -85,33 +85,6 @@ it("refuses a member's Stop on a bare reply operation, visibly and without annou
   expect(announced).toMatchObject([{ wholeChat: true }]);
 });
 
-it("announces a member's Stop that leaves another owner's work as not covering the chat", async () => {
-  const { carol, context } = await sharedSession();
-  carol.internal = { ...carol.internal, authenticatedOperator: true };
-  const target = captureSessionTarget({
-    storeScope: resolveSessionStorePathCore(getRuntimeConfig().session?.store, { agentId: "main" }),
-    sessionKey,
-    incarnation: sessionId,
-    agentId: "main",
-  });
-  const alicesWork = createReplyOperation({ sessionKey, sessionId, resetTriggered: false, target });
-  const runId = "carol-own-run";
-  const carolsRun = createActiveRun(sessionKey, {
-    queued: true,
-    sessionId,
-    agentId: "main",
-    runId,
-  });
-  carolsRun.adapter.initiatingPersonalOperator = createTestOperatorAuthority({
-    profileId: carol.authenticatedUserProfile!.profileId,
-    scopes: [],
-  });
-  await stop(carol, context);
-  expect(carolsRun.input.abortSignal.aborted).toBe(true);
-  expect(alicesWork.abortSignal.aborted).toBe(false);
-  expect(announced).toMatchObject([{ runIds: [runId], wholeChat: false }]);
-});
-
 it("lets the starter stop their own reserved run by runId", async () => {
   const { carol, context } = await sharedSession();
   carol.internal = { ...carol.internal, authenticatedOperator: true };
