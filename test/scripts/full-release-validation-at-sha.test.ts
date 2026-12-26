@@ -1429,27 +1429,36 @@ describe("full-release-validation-at-sha", () => {
     expect(calls.filter((args) => args[0] === "run" && args[1] === "download")).toHaveLength(2);
   });
 
-  it("observes a validated blocker promptly while leaving diagnostic drain and refs intact", () => {
-    const fixture = createDispatchFixture({
-      parentRunStates: [
-        { conclusion: null, status: "in_progress" },
-        {
-          conclusion: null,
-          status: "in_progress",
-          artifactReady: true,
-          decisionState: "blocked_diagnostics_running",
-        },
-      ],
-    });
-    const result = runSuccessfully(fixture);
-    expect(result.stdout).toContain("Full Release Validation remains active:");
-    expect(result.stdout).toContain("Continue with: pnpm frv watch --run 123");
-    expect(fixture.readWaits()).toEqual([120_000]);
-    const calls = fixture.calls();
-    expect(calls.filter((args) => args[0] === "run" && args[1] === "download")).toHaveLength(1);
-    expect(calls.some((args) => args.includes("cancel") || args.includes("watch"))).toBe(false);
-    expect(fixture.refs()).toHaveLength(1);
-  });
+  it.each([false, true])(
+    "preserves active diagnostics and refs on a validated blocker (failOnBlocked=%s)",
+    (failOnBlocked) => {
+      const fixture = createDispatchFixture({
+        parentRunStates: [
+          { conclusion: null, status: "in_progress" },
+          {
+            conclusion: null,
+            status: "in_progress",
+            artifactReady: true,
+            decisionState: "blocked_diagnostics_running",
+          },
+        ],
+      });
+      const result = failOnBlocked ? fixture.run(["--fail-on-blocked"]) : runSuccessfully(fixture);
+      if (failOnBlocked) {
+        expectDispatchFailure(
+          result,
+          "Full Release Validation is blocked while diagnostics continue",
+        );
+      }
+      expect(result.stdout).toContain("Full Release Validation remains active:");
+      expect(result.stdout).toContain("Continue with: pnpm frv watch --run 123");
+      expect(fixture.readWaits()).toEqual([120_000]);
+      const calls = fixture.calls();
+      expect(calls.filter((args) => args[0] === "run" && args[1] === "download")).toHaveLength(1);
+      expect(calls.some((args) => args.includes("cancel") || args.includes("watch"))).toBe(false);
+      expect(fixture.refs()).toHaveLength(1);
+    },
+  );
 
   it.each(["failure", "cancelled"])(
     "keeps terminal %s authoritative over retained diagnostic-pending evidence",

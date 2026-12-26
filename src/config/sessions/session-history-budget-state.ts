@@ -68,6 +68,7 @@ export type SessionHistoryCheckpointGate = {
   databasePath: string;
   afterNs: bigint;
   completedAtNs: bigint;
+  pagesBlockedBy?: SqliteWalCheckpointSnapshot;
 };
 
 type BudgetKickState = {

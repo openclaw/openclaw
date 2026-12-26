@@ -74,6 +74,7 @@ export function findTranscriptEventMatchingInDatabase(
       {
         diagnostics: request.diagnostics,
         order: match.kind === "earliest-raw-bracket" ? "asc" : "desc",
+        ...(match.kind === "custom-entry" ? { eventType: "custom" } : {}),
       },
     );
   };

@@ -18,6 +18,7 @@ import {
   isDeliverySuspended,
   isSubagentDeliveryClosed,
   isSubagentRetirementSettled,
+  keepsUndeliveredSubagentResult,
 } from "./subagent-delivery-state.js";
 import { safeRemoveAttachmentsDir } from "./subagent-registry-helpers.js";
 import type { SubagentLifecycleCleanupContext } from "./subagent-registry-lifecycle-context.js";
@@ -280,7 +281,9 @@ export function createSubagentSweepContext(
     }
     if (
       isSessionCleanupDeferred(entry) ||
-      (!entry.archiveAtMs && entry.cleanup === "keep" && entry.spawnMode !== "session")
+      (!entry.archiveAtMs &&
+        ((entry.cleanup === "keep" && entry.spawnMode !== "session") ||
+          keepsUndeliveredSubagentResult(entry)))
     ) {
       return;
     }
@@ -513,6 +516,7 @@ export function createSubagentSweepContext(
     isSubagentPausedByYield(entry) ||
     entry.delivery?.status === "in_progress" ||
     (entry.delivery?.status === "pending" &&
+      entry.suppressCompletionDelivery !== true &&
       (entry.delivery.disposition === "session_queued" ||
         entry.expectsCompletionMessage === true ||
         entry.delivery.payload !== undefined));
@@ -584,7 +588,8 @@ function hasUnfinishedDeleteCleanup(entry: SubagentRunRecord): boolean {
     entry.execution.status === "terminal" &&
     entry.cleanup === "delete" &&
     entry.cleanupCompletedAt === undefined &&
-    isSubagentDeliveryClosed(entry)
+    isSubagentDeliveryClosed(entry) &&
+    !keepsUndeliveredSubagentResult(entry)
   );
 }
 

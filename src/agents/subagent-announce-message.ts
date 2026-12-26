@@ -1,4 +1,6 @@
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
+import { SESSION_STALL_ERROR } from "../sessions/session-controller.watchdog-error.js";
 import { parseContinuationChildRunId } from "../shared/continuation-run-key.js";
 import type { DeliveryContext } from "../utils/delivery-context.types.js";
 import { formatAgentInternalEventsForPrompt, type AgentInternalEvent } from "./internal-events.js";
@@ -108,7 +110,8 @@ export function buildSubagentAnnounceMessages(params: {
   const { outcome, workerStatus } = params;
   const killed = workerStatus === "killed";
   const statusLabel = killed
-    ? describeChildrenEndedWithoutResult([params.taskLabel])
+    ? describeChildrenEndedWithoutResult([truncateUtf16Safe(params.taskLabel, 300)]) +
+      (outcome.error === SESSION_STALL_ERROR ? `: ${outcome.error}` : "")
     : (describeGatewayInterruption(params) ??
       {
         ok: "completed; ready for parent review",

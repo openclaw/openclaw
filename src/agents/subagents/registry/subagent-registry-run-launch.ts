@@ -63,6 +63,7 @@ import {
   isSubagentRunGenerationCandidate,
   nextSubagentRunGeneration,
 } from "./subagent-run-generation.js";
+import { isSubagentStartStopped } from "./subagent-stop-mark.js";
 
 export type { RegisterSubagentRunParams } from "./subagent-registry-run-launch-record.js";
 export type {
@@ -260,11 +261,24 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
             "Subagent registration lifecycle changed",
           );
         }
+        if (
+          isSubagentStartStopped({
+            runId,
+            childSessionKey,
+            controllerSessionKey,
+            requesterSessionKey,
+            requesterAgentId,
+            requesterTurnRunId: registerParams.requesterTurnRunId?.trim() || undefined,
+            completionRequesterSessionId: registerParams.completionRequesterSessionId,
+            completionRequesterLifecycleRevision:
+              registerParams.completionRequesterLifecycleRevision,
+          })
+        ) {
+          throw new SubagentRegistryMutationRejectedError(
+            "Subagent was not started because its chat is being stopped",
+          );
+        }
       };
-      assertCurrent();
-      const requesterOperatorSource = captureOrdinaryOperatorRecoverySource(
-        authority?.operatorAuthority,
-      );
       preparedRows = await prepareSubagentRegistrationRows(
         childSessionKey,
         [
@@ -278,6 +292,9 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
       );
       selected ??= preparedRows().get(runId);
       assertCurrent();
+      const requesterOperatorSource = captureOrdinaryOperatorRecoverySource(
+        authority?.operatorAuthority,
+      );
       const isGenerationCandidate = (row: SubagentRunRecord) =>
         isSubagentRunGenerationCandidate(row, childSessionKey, childAgentId);
       const runIds = new Set([

@@ -9,6 +9,7 @@ import {
   toAgentEntriesRecord,
 } from "../agents/agent-scope-config.js";
 import { formatCliCommand } from "../cli/command-format.js";
+import { assertNpxSetupReady } from "../cli/install-completeness.js";
 import { runWithLocalStateOwner, type OwnerRequest } from "../cli/local-state-owner.js";
 import {
   configIncludeOwnsAgentRoster,
@@ -67,6 +68,7 @@ export async function setupCommand(
       issue
         ? rejectWorkspace(opts, runtime, issue.message)
         : setupWithGatewayOwner(selection, runtime, scope),
+    assertLocalReady: () => assertNpxSetupReady(import.meta.url),
     runLocal: () => setupUnderOwner(selection, runtime, issue?.message),
   });
 }

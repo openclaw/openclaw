@@ -12,6 +12,7 @@ import {
   getSubagentRunRuntimeKey,
   isSameSubagentRunOwner,
 } from "./subagent-run-generation.js";
+import { isSubagentStartStopped } from "./subagent-stop-mark.js";
 
 /** Plans the queued -> running start transition, which also disarms a dispatched launch marker. */
 export function planQueuedSubagentRunStart(
@@ -37,6 +38,7 @@ export function planQueuedSubagentRunStart(
     current.collectorCompletion !== undefined && current.swarmLaunchPending === true;
   if (
     hasSubagentKill(current) ||
+    isSubagentStartStopped(current) ||
     waitForPendingSubagentKillClaim(current, admission) ||
     (current.swarmLaunchPending === true &&
       typeof current.execution.endedAt === "number" &&

@@ -290,6 +290,7 @@ export async function spawnSubagentDirect(
         targetAgentId,
         requesterInternalKey,
         childSessionKey,
+        signal: ctx.signal,
       }),
     );
     if (preparedSpawnContext.status === "error") {

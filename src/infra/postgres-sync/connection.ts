@@ -43,7 +43,7 @@ import {
   type PostgresResult,
   type PostgresBridge,
 } from "./protocol.js";
-import { runPostgresTransactionSync } from "./transaction.js";
+import { isCommittingPostgresReadSnapshot, runPostgresTransactionSync } from "./transaction.js";
 
 const MAX_TRACED_STATEMENTS_PER_REQUEST = 1024;
 
@@ -147,14 +147,17 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
   }
 
   private loseConnection(): Error {
-    if (!this.failure && this.outcomeUnknown) {
+    const unconfirmedReadClose = this.outcomeUnknown && isCommittingPostgresReadSnapshot(this);
+    if (!this.failure && this.outcomeUnknown && !unconfirmedReadClose) {
       this.pendingWrite = true;
       beginSqliteDatabaseWrite(sqlPublicationAnchor(this), true);
     }
     this.finishWrite();
-    this.failure ??= this.outcomeUnknown
-      ? new SqliteWorkerError("PostgreSQL connection lost; outcome unknown", "outcome-unknown")
-      : new Error("PostgreSQL connection lost; transaction rolled back");
+    this.failure ??= unconfirmedReadClose
+      ? new Error("PostgreSQL connection lost; read-only transaction close unconfirmed")
+      : this.outcomeUnknown
+        ? new SqliteWorkerError("PostgreSQL connection lost; outcome unknown", "outcome-unknown")
+        : new Error("PostgreSQL connection lost; transaction rolled back");
     const bridge = this.bridge;
     if (bridge?.nextStep && !this.failure.message.includes(bridge.nextStep)) {
       this.failure.message += ` Run ${bridge.nextStep}.`;
@@ -277,6 +280,7 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
       }
       if (request.operation === "query" && /^\s*COMMIT\b/i.test(request.sql)) {
         this.isTransaction = false;
+        this.readOnlyTransaction = false;
         this.finishWrite();
       }
       throw decodePostgresError(reply.error);

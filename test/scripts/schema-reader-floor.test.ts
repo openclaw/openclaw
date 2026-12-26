@@ -418,6 +418,7 @@ it("retains the stored PostgreSQL floor when the newest step declares a lower fl
 function simulate(policy?: { strict: number; fresh: number }): string[] {
   const root = fileURLToPath(new URL("../..", import.meta.url));
   const check = pathToFileURL(path.join(root, "scripts/check-schema-reader-floor.mts")).href;
+  const stateDatabase = pathToFileURL(path.join(root, "src/state/openclaw-state-db.ts")).href;
   const result = childProcess.spawnSync(
     process.execPath,
     [
@@ -435,6 +436,10 @@ function simulate(policy?: { strict: number; fresh: number }): string[] {
            : Math.min(target, Math.max(policy.strict, policy.fresh))
        } : agent;
        const { messages } = await check.simulateAgentReaderFloors(base, agent.version);
+       const { isOpenClawStateDatabaseOpen } = await import(${JSON.stringify(stateDatabase)});
+       if (isOpenClawStateDatabaseOpen()) {
+         throw new Error("The simulation removed its directory while its state database was open");
+       }
        console.log("FLOOR_RESULT=" + JSON.stringify(messages));`,
     ],
     { cwd: root, encoding: "utf8", timeout: 120_000, maxBuffer: 4 * 1024 * 1024 },
