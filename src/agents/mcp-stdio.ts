@@ -1,3 +1,4 @@
+import path from "node:path";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
@@ -54,7 +55,8 @@ export function mcpStdioTraceTarget(name: string, server: unknown): string | und
   if (!launch.ok) {
     return undefined;
   }
-  const { command, args = [], env = {}, cwd } = launch.config;
+  const { command, args = [], env = {} } = launch.config;
+  const cwd = path.resolve(launch.config.cwd ?? ".");
   return "stdio:" + sha256Hex(stableStringify([name, { command, args, env, cwd }]));
 }
 

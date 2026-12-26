@@ -55,6 +55,27 @@ describe("resolveMcpTransportConfig", () => {
     expect(afterRestart("replacement.mjs")).toBeUndefined();
   });
 
+  it.each([undefined, "scripts"])(
+    "binds a relative stdio launch to its resolved directory (%s)",
+    (cwd) => {
+      const probe = { command: "node", args: ["server.mjs"], cwd };
+      const target = mcpStdioTraceTarget("probe", probe)!;
+      const current = process.cwd();
+      const getCwd = vi.spyOn(process, "cwd").mockReturnValue(current + "/replacement");
+      try {
+        expect(
+          resolveMcpTraceTarget(
+            { servers: { probe }, traceContextTargets: { probe: target } },
+            "probe",
+            probe,
+          ),
+        ).toBeUndefined();
+      } finally {
+        getCwd.mockRestore();
+      }
+    },
+  );
+
   it("drops dangerous env overrides from stdio config", () => {
     const blocked = {
       NODE_OPTIONS: "--require=./evil.js",

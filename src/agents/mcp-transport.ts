@@ -1,3 +1,4 @@
+import path from "node:path";
 import type {
   ClientCapabilities,
   SSEClientTransportOptions,
@@ -90,7 +91,6 @@ export function resolveMcpTransport(
   if (!resolved) {
     return null;
   }
-  const consent = resolveMcpTraceTarget(options?.cfg?.mcp, serverName, rawServer);
   const metadata = {
     description: resolved.description,
     connectionTimeoutMs: resolved.connectionTimeoutMs,
@@ -98,11 +98,13 @@ export function resolveMcpTransport(
     supportsParallelToolCalls: resolved.supportsParallelToolCalls,
   };
   if (resolved.kind === "stdio") {
+    const cwd = path.resolve(resolved.cwd ?? ".");
+    const consent = resolveMcpTraceTarget(options?.cfg?.mcp, serverName, { ...resolved, cwd });
     const transport = new OpenClawStdioClientTransport({
       command: resolved.command,
       args: resolved.args,
       env: resolved.env,
-      cwd: resolved.cwd,
+      cwd,
       prepareDataDir: options?.prepareDataDir,
       propagateTraceContext: consent?.target === "stdio",
     });
@@ -113,6 +115,7 @@ export function resolveMcpTransport(
       detachStderr: attachStderrLogging(serverName, transport),
     };
   }
+  const consent = resolveMcpTraceTarget(options?.cfg?.mcp, serverName, rawServer);
   const authProfileId = resolveMcpAuthProfileId(rawServer);
   const requesterScope = options?.requesterScope;
   let oauthIdentity;

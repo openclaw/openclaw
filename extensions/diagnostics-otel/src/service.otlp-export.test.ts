@@ -388,7 +388,7 @@ test.each(["streamable-http", "sse"] as const)(
   async (transport) => {
     releasePreloadedOtelGlobals();
     const cold = transport === "streamable-http";
-    const serverName = cold ? "Docs Search" : "Ticket Search";
+    const serverName = cold ? "docs:search" : "Ticket Search";
     const probe = await openMcpTraceProbe(transport, { fullContext: true, cold, serverName });
     const receiver = await startOtlpReceiver();
     onTestFinished(() => receiver.close());
@@ -451,7 +451,7 @@ test.each(["streamable-http", "sse"] as const)(
       "mcp.method.name": "tools/call",
       "gen_ai.operation.name": "execute_tool",
       "gen_ai.tool.name": "ping",
-      "openclaw.mcp.server": serverName,
+      "openclaw.mcp.server": cold ? "docs-search" : "Ticket Search",
       "openclaw.mcp.transport": transport,
       "openclaw.outcome": "success",
     });

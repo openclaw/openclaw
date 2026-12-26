@@ -115,6 +115,9 @@ function createServerMcpRuntime(
     !params.connectionOverrides?.has(serverName) &&
     resolveStdioMcpServerLaunchConfig(loaded.mcpServers[serverName]).ok;
   const safeServerName = params.safeServerNamesByServer?.get(serverName) ?? serverName;
+  const traceServerName = /^[\p{L}\p{N} _.-]{1,128}$/u.test(serverName)
+    ? serverName
+    : safeServerName;
   const projectFailure = projectServerCatalogFailure.bind(undefined, serverName, safeServerName);
   const catalogIdentity = stableStringify([
     params.agentDir,
@@ -438,7 +441,7 @@ function createServerMcpRuntime(
                 }),
           },
         );
-        client.traceTarget = { serverName, transport: transport.transportType };
+        client.traceTarget = { serverName: traceServerName, transport: transport.transportType };
         const createdSession: BundleMcpSession = {
           serverName,
           client,
@@ -525,12 +528,18 @@ function createServerMcpRuntime(
           // The connection outlives the requesting run, and its open transport streams keep the
           // async context they started in, so connect outside the run's work and plugin scopes.
           const connect = (connectingSession: BundleMcpSession) =>
-            traceMcpHandshake(connectingSession, () =>
-              runInDetachedMcpStartupContext(() =>
-                initializeWithDiscoveryContext(connectingSession, () =>
-                  ensureMcpSessionConnected(connectingSession, resolved.connectionTimeoutMs),
+            traceMcpHandshake(
+              {
+                serverName: traceServerName,
+                transportType: connectingSession.transportType,
+                transport: connectingSession.transport,
+              },
+              () =>
+                runInDetachedMcpStartupContext(() =>
+                  initializeWithDiscoveryContext(connectingSession, () =>
+                    ensureMcpSessionConnected(connectingSession, resolved.connectionTimeoutMs),
+                  ),
                 ),
-              ),
             );
           const probe = observeNativeMcpProbe(session.transport);
           try {

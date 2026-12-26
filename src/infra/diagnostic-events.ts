@@ -4,6 +4,7 @@ import type { ExecProcessFailureKind } from "../agents/bash-tools.exec-output.js
 import type { EmbeddedAgentExecutionPhaseInfo } from "../agents/embedded-agent-runner/execution-phase.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { pluginInstanceInvocation } from "../plugins/plugin-instance-invocation.js";
+import { isSubagentSessionKey } from "../sessions/session-key-utils.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { registerListener } from "../shared/listeners.js";
 import type { TalkBrain, TalkEventType, TalkMode, TalkTransport } from "../talk/talk-events.js";
@@ -1158,6 +1159,18 @@ function emitDiagnosticEventWithTrust(
     return;
   }
   let enriched = enrichDiagnosticEvent(state, capturedToolEvent ?? event, !options.queuedPhase);
+  if (
+    trusted &&
+    (enriched.type === "run.started" ||
+      enriched.type === "run.completed" ||
+      enriched.type === "harness.run.started" ||
+      enriched.type === "harness.run.completed" ||
+      enriched.type === "harness.run.error") &&
+    (!enriched.trigger || enriched.trigger === "user") &&
+    isSubagentSessionKey(enriched.sessionKey)
+  ) {
+    enriched.trigger = "subagent";
+  }
   if (trusted && enriched.type === "diagnostic.gc") {
     switch (enriched.kind) {
       case "scavenge":
