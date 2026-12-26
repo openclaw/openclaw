@@ -107,6 +107,7 @@ export function startGatewayProbe(url: string, timeoutMs: number) {
 export function createBrowserGatewaySocket(
   url: string,
   handlers: GatewayProtocolSocketHandlers,
+  timeoutMs = DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS,
 ): GatewayProtocolSocket {
   const transportUrl = gatewayWebSocketTransportUrl(url);
   const socket =
@@ -159,7 +160,7 @@ export function createBrowserGatewaySocket(
   openingTimer = setTimeout(() => {
     openingTimer = undefined;
     const reason = t("runtimeErrors.socketTimeout", {
-      milliseconds: String(DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS),
+      milliseconds: String(timeoutMs),
     });
     try {
       if (!openingErrorReported) {
@@ -177,7 +178,7 @@ export function createBrowserGatewaySocket(
       }
       finishClose(1006, reason);
     }
-  }, DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS);
+  }, timeoutMs);
 
   return {
     isOpen: () => !listeners.signal.aborted && socket.readyState === WebSocket.OPEN,

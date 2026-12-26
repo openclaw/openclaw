@@ -560,6 +560,23 @@ describe("Home work context admission", () => {
     },
   );
 
+  it.each([undefined, "Selected line"])(
+    "keeps the open page out of a plugin reference unless its text was selected: %s",
+    async (selection) => {
+      const card = { page: "workboard", title: "Welcome email" };
+      const host = makeChatHost({
+        chatMessage: "Draft a reply",
+        chatAttachments: [createChatWorkContextAttachment(card)],
+        getWorkContext: () => ({ page: "chat", sessionKey: "agent:main:parser", selection }),
+        requestHandlers: { "chat.send": { status: "started" } },
+      });
+      await handleSendChat(host);
+      expect(findChatSendPayload(host).workContext).toEqual(
+        selection ? { ...card, sessionKey: "agent:main:parser", selection } : card,
+      );
+    },
+  );
+
   it("sends an attached plugin reference once as work context, never as a file", async () => {
     const card = { page: "workboard", title: "Welcome email", detail: { cardId: "card-1" } };
     const host = makeChatHost({

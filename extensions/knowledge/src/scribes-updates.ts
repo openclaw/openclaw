@@ -1,7 +1,9 @@
+import { learningEstimate } from "./conversation-progress.js";
 import type { Page } from "./page-context.js";
 import { button, el } from "./page-dom.js";
 import { changedLines, openConfirmDialog } from "./scribe-dialog.js";
-import { needsUpdate, updateScribe } from "./scribes-actions.js";
+import { needsUpdate, runScribeNow, updateScribe } from "./scribes-actions.js";
+import { KEEP_CAUGHT_UP } from "./scribes-catalog.js";
 import type { ScribeJob, ScribeSnapshot } from "./scribes-state.js";
 
 const tried = new Map<string, Set<string>>();
@@ -120,6 +122,34 @@ export function updateNotice(
     ),
   );
   const diff = messageDiff(job.payload?.message ?? "", next);
+  if (scribe.id === "conversations" && next.includes(KEEP_CAUGHT_UP)) {
+    const switchMode = button(
+      "Keep caught up",
+      () => {
+        switchMode.disabled = true;
+        void updateScribe(ui.s.context.host, snapshot, job, agentId, { runMessage: next })
+          .then(() => (job.enabled ? runScribeNow(ui.s.context.host, job) : undefined))
+          .finally(() => {
+            void ui.load();
+          })
+          .catch((error: unknown) => ui.announce(ui.errorText(error)));
+      },
+      "knowledge-button knowledge-small",
+    );
+    switchMode.disabled = !ui.s.context.host.connection.canAdmin || Boolean(job.state.runningAtMs);
+    const details = el("details");
+    details.append(el("summary", "Review instruction changes"), diff);
+    const explanation = el("div");
+    explanation.append(
+      el(
+        "span",
+        `${learningEstimate()} This replaces the saved instructions. Your schedule becomes a recovery check.`,
+      ),
+      details,
+    );
+    notice.replaceChildren(explanation, switchMode);
+    return notice;
+  }
   const replace = button(
     "Replace with new…",
     () => {

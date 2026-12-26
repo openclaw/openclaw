@@ -3,6 +3,7 @@ import type { RealtimeVoiceAgentRunActivity } from "./agent-run-control-shared.j
 import {
   classifyRealtimeVoiceAgentControlText as classify,
   controlRealtimeVoiceAgentRun,
+  controlTalkAgentRun,
   parseRealtimeVoiceAgentControlToolArgs as parseArgs,
   resolveRealtimeVoiceAgentControlIntent as resolveIntent,
   shouldAutoControlRealtimeVoiceAgentText as shouldAutoControl,
@@ -214,6 +215,27 @@ describe("controlRealtimeVoiceAgentRun", () => {
         taskSuggestionDeliveryMode: undefined,
       },
     );
+  });
+
+  it("marks Talk steering from the chat window, but not plugin voice steering", async () => {
+    const talkDeps = createDeps({ activeSessionId: "session-active" });
+    await controlTalkAgentRun(
+      {
+        sessionKey: "agent:main:main",
+        text: "use the safer path",
+        mode: "steer",
+        fromChatWindow: true,
+      },
+      talkDeps,
+    );
+    expect(talkDeps.queueEmbeddedAgentMessageWithOutcomeAsync.mock.calls[0]?.[2]).toMatchObject({
+      fromChatWindow: true,
+    });
+    const pluginDeps = createDeps({ activeSessionId: "session-active" });
+    await control({ text: "use the safer path", mode: "steer" }, pluginDeps);
+    expect(
+      pluginDeps.queueEmbeddedAgentMessageWithOutcomeAsync.mock.calls[0]?.[2],
+    ).not.toHaveProperty("fromChatWindow");
   });
 
   it("steers with the paired device of the Talk caller", async () => {
