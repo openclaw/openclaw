@@ -184,6 +184,50 @@ class ChatControllerTranscriptCacheTest {
     }
 
   @Test
+  fun reminderSetBeforeAColdStartIsClearedWhenTheLiveListArrives() =
+    runTest {
+      val cache = FakeTranscriptCache()
+      cache.sessions = listOf(ChatSessionEntry(key = "main", updatedAtMs = 5, displayName = "Main"))
+      val live = CompletableDeferred<Unit>()
+      val patches = mutableListOf<String?>()
+      val controller =
+        createCachedController(cache) { method, paramsJson ->
+          when (method) {
+            "chat.history" -> {
+              live.await()
+              """{"sessionId":"session-main","messages":[]}"""
+            }
+
+            "sessions.list" -> {
+              live.await()
+              """{"sessions":[{"key":"main","unread":true,"markedUnreadAt":100}]}"""
+            }
+
+            "sessions.patch" -> {
+              patches += paramsJson
+              "{}"
+            }
+
+            else -> {
+              emptyChatGatewayResponse(method)
+            }
+          }
+        }
+
+      controller.load("main")
+      runCurrent()
+      assertEquals(listOf("main"), controller.sessions.value.map { it.key })
+      controller.setChatVisible(true)
+      runCurrent()
+      assertEquals(emptyList<String?>(), patches)
+
+      live.complete(Unit)
+      advanceUntilIdle()
+
+      assertEquals(listOf<String?>("""{"key":"main","agentId":"main","unread":false}"""), patches)
+    }
+
+  @Test
   fun fullHistoryClearsOmittedRunUsageIndependentlyOfTranscriptRows() =
     runTest {
       val boundary = """{"role":"system","content":[],"__openclaw":{"kind":"compaction"}}"""

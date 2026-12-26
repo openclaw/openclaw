@@ -9263,7 +9263,7 @@ class ChatController internal constructor(
    */
   private fun acknowledgeUnreadIfNeeded(entry: ChatSessionEntry) {
     synchronized(gatewayScopeApplyLock) {
-      if (entry.key != _sessionKey.value) return
+      if (entry.key != _sessionKey.value || entry.unread == null) return
       if (!unreadActivationObserved) {
         unreadActivationObserved = true
         if (entry.markedUnreadAt != unreadActivationMarkedUnreadAt) unreadPatchRequested = false
