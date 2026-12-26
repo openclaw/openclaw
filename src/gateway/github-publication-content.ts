@@ -17,6 +17,13 @@ import {
 } from "./github-publication-git-transport.js";
 import type { GitHubPublicationRequesterV2 } from "./github-publication-requester.js";
 
+// Session footers at the end of a description, replaced by a fresh one on publish.
+// The whitespace between footers belongs to the next footer only, and a match may
+// start only at the beginning or after a non-space character, so a long run of
+// footer-like text or whitespace is scanned in linear time.
+export const TRAILING_SESSION_FOOTERS =
+  /(?:^|(?<=\S))(?:\s*---\s*\n\[View the OpenClaw team session\]\([^\r\n)]*\))+\s*$/u;
+
 type BranchHistory = {
   cwd: string;
   base: string;
@@ -116,7 +123,7 @@ export async function prepareGitHubPublicationContent(params: {
       ? await readFirstBranchCommit(params.history)
       : undefined;
   const description = (row.body?.trim() || firstCommit?.description || params.defaultDescription)
-    .replace(/(?:\s*---\s*\n\[View the OpenClaw team session\]\([^\r\n)]*\)\s*)+$/u, "")
+    .replace(TRAILING_SESSION_FOOTERS, "")
     .replace(
       /(?:^|\n\n)## Worked on by\n\n(?:- @[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\n)*- @[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?=\n\n|$)/gu,
       "",
