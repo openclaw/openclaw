@@ -243,7 +243,9 @@ it("does not open unrelated, unconfigured, or retained custom-path memory stores
 });
 
 it("reports a retained sibling under its registered owner without an unreachable retry", async () => {
-  await state.writeConfig({ agents: { ownership: "explicit", entries: { scribe: {} } } });
+  await state.writeConfig({
+    agents: { ownership: "explicit", entries: { scribe: {}, former: {} } },
+  });
   const current = path.join(state.agentDir("scribe"), "openclaw-agent.sqlite");
   const retained = path.join(state.agentDir("former"), "openclaw-agent.sqlite");
   for (const store of [current, retained]) {
@@ -270,9 +272,11 @@ it("reports a retained sibling under its registered owner without an unreachable
 });
 
 it.each(["before", "after"] as const)(
-  "offers an index retry only for the current store when ownership rejects %s the rebuild",
+  "offers an index retry only for a verified current store when ownership rejects %s the rebuild",
   async (rejects) => {
-    await state.writeConfig({ agents: { ownership: "explicit", entries: { scribe: {} } } });
+    await state.writeConfig({
+      agents: { ownership: "explicit", entries: { scribe: {}, former: {} } },
+    });
     const stores = await agentStores(["scribe", "former"]);
     for (const store of stores) {
       openOpenClawAgentDatabase({ agentId: "scribe", env: state.env, path: store });
@@ -287,7 +291,12 @@ it.each(["before", "after"] as const)(
     const [current, retained] = stores.map((store) =>
       results.find((result) => result.path === store),
     );
-    expect(current?.warning).toContain("openclaw memory index --agent scribe");
+    if (rejects === "before") {
+      expect(current?.warning).toContain(stores[0]);
+      expect(current?.warning).not.toContain("openclaw memory index --agent");
+    } else {
+      expect(current?.warning).toContain("openclaw memory index --agent scribe");
+    }
     expect(retained).toMatchObject({ status: "failed" });
     expect(retained?.warning).toContain(stores[1]);
     expect(retained?.warning).not.toContain("openclaw memory index --agent");

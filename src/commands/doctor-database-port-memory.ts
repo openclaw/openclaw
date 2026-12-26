@@ -42,20 +42,6 @@ function isCurrentStore(target: MemoryRebuildTarget, env: NodeJS.ProcessEnv): bo
   );
 }
 
-async function readConfiguredAgentIds(env: NodeJS.ProcessEnv): Promise<Set<string>> {
-  try {
-    const config = await createConfigIO({
-      env,
-      configPath: env.OPENCLAW_CONFIG_PATH,
-      observe: false,
-      pluginValidation: "skip",
-    }).loadConfigAsync();
-    return new Set(listAgentIds(config));
-  } catch {
-    return new Set();
-  }
-}
-
 export async function rebuildPortedAgentMemory(params: {
   stateDir: string;
   stores: readonly string[];
@@ -87,11 +73,11 @@ export async function rebuildPortedAgentMemory(params: {
         const known = new Map(
           [
             ...targets,
-            ...registered,
             ...resolveConfiguredAgentDatabaseTargets(config, {
               env,
               registeredDatabases: registered,
             }),
+            ...registered,
           ].map((target) => [
             path.resolve(target.path),
             { agentId: target.agentId, path: path.resolve(target.path) },
@@ -206,19 +192,19 @@ export async function rebuildPortedAgentMemory(params: {
       },
     });
   } catch {
-    const agentIds = configured ?? (await readConfiguredAgentIds(ownerEnv));
     const reason = "Memory rebuild could not acquire or finish offline ownership.";
     return targets.map((target, index) => {
       const earlier = reported[index];
       if (earlier?.status === "failed") {
         return earlier;
       }
-      return isCurrentStore(target, ownerEnv) && agentIds.has(target.agentId)
+      return configured?.has(target.agentId) && isCurrentStore(target, ownerEnv)
         ? failed(target, reason)
         : {
-            ...target,
+            agentId: target.agentId,
+            path: target.path,
             status: "failed",
-            warning: `${reason} Store ${target.path} was not confirmed as a configured agent's current store, so it was not indexed.`,
+            warning: `${reason} Store ${target.path} was not confirmed as a configured agent's current store, so it was not indexed. Release offline ownership by stopping the Gateway or other OpenClaw command using this state directory, then check the active index with openclaw memory status before retrying.`,
           };
     });
   }
