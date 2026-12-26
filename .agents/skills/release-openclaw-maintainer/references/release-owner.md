@@ -188,6 +188,20 @@ credentials or approvals as the exact blocked operation and required owner
 action. Continue independent authorized work; do not repeatedly retry missing
 authority, skip checks, or claim that dispatch completed the release.
 
+When the operator sets a publication target, forecast it at kickoff and update
+it at each material change. Name the milestone and target (and outer limit
+if different). For each remaining gate through that milestone, give its state
+and remaining time from the live run or comparable attempts. Include queues,
+approvals, publication and verification as applicable. Add sequential waits;
+count parallel lanes by the longest dependent path. Mark unbounded waits
+unknown rather than assuming zero.
+
+Compare the projected finish with both times. Flag a likely slip immediately,
+even if only the target is at risk. If the known work alone exceeds the limit,
+say so even when other waits are unknown. Link the current evidence and name
+the next observable checkpoint that will refine the forecast. A time target
+never changes approval, validation or publication requirements.
+
 ## Publish, verify, and close
 
 Once qualified and authorized, use the owning publication/recovery reference.
