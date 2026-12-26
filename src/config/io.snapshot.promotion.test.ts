@@ -534,7 +534,9 @@ describe("last-known-good promotion after accepted writes", () => {
     { change: "version lowered", before: "2099.1.1", after: "2026.12.21", accepted: false },
   ])(
     "checks recovery metadata on compaction ($change)",
-    async ({ before, after, migrations, accepted }) => {
+    async (testCase) => {
+      const { before, after, accepted } = testCase;
+      const migrations = "migrations" in testCase ? testCase.migrations : undefined;
       const { configPath, io } = acceptedWriteFixture();
       const config = verboseConfig();
       const verbose = JSON.stringify(
