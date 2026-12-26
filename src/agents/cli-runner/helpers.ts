@@ -102,6 +102,8 @@ export async function buildCliAgentSystemPrompt(params: {
     typeof buildConfiguredAgentSystemPrompt
   >[0]["preparedModelRuntime"];
   preparedRepoRoot?: string | null;
+  activeProjectKeys?: readonly string[];
+  projectKey?: string;
   preparedGitCoauthorPrompt?: string;
   preparedSessionEntry?: Parameters<typeof buildSystemPromptParams>[0]["preparedSessionEntry"];
   extraSystemPrompt?: string;
@@ -197,6 +199,8 @@ export async function buildCliAgentSystemPrompt(params: {
     messageTool: params.tools.find((tool) => tool.name.trim().toLowerCase() === "message"),
     skillsPrompt: params.skillsPrompt,
     contextFiles: params.contextFiles,
+    activeProjectKeys: params.activeProjectKeys,
+    projectKey: params.projectKey,
     bootstrapMode: params.bootstrap?.bootstrapMode,
     bootstrapCompleted: params.bootstrap?.bootstrapCompleted,
     bootstrapTruncationNotice: params.bootstrapTruncationNotice,

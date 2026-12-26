@@ -30,7 +30,7 @@ import { prepareModelProfilePrompt, resolveModelProfilePrompt } from "../model-p
 import { prepareCandidateModelProfile } from "../model-profile-selection.js";
 import type { OperationalRunInstanceRef } from "../operational-run-instance.js";
 import { applyPluginTextReplacements } from "../plugin-text-transforms.js";
-import { prepareAgentPromptRepoRoot } from "../prompt-projects.js";
+import { prepareAgentPromptProjects, prepareAgentPromptRepoRoot } from "../prompt-projects.js";
 import { pendingUpdateExecHint, type TurnFactsParams } from "../runtime-facts-prompt.js";
 import { sessionProjectGuidanceSource } from "../session-project-guidance.js";
 import {
@@ -267,6 +267,8 @@ export async function prepareCliSystemPrompt({
   | "preparedModelRuntime"
   | "preparedGitCoauthorPrompt"
   | "preparedRepoRoot"
+  | "activeProjectKeys"
+  | "projectKey"
   | "requesterProfileId"
   | "prepareSessionProjectGuidance"
 > & {
@@ -303,9 +305,29 @@ export async function prepareCliSystemPrompt({
       });
     }
   }
-  const [, preparedGitCoauthorPrompt, preparedTtsPreferences] = await settleCurrentReadPreparations(
-    [
+  const runtimeCwd = params.cwd?.trim() || params.workspaceDir;
+  const sessionId = params.sessionId?.trim();
+  const projects = sessionId
+    ? prepareAgentPromptProjects({
+        sessionId,
+        config: params.config,
+        workspaceDir: runtimeCwd,
+        cwd: runtimeCwd,
+      })
+    : prepareAgentPromptRepoRoot({
+        sessionId: params.sessionId,
+        config: params.config,
+        workspaceDir: runtimeCwd,
+        cwd: runtimeCwd,
+      }).then((repoRoot) => ({
+        repoRoot: repoRoot ?? null,
+        projectKey: null,
+        activeProjectKeys: [] as readonly string[],
+      }));
+  const [, preparedProjects, preparedGitCoauthorPrompt, preparedTtsPreferences] =
+    await settleCurrentReadPreparations([
       prepareActiveNodeContext(requesterProfileId),
+      projects,
       resolveSessionGitCoauthorPrompt({
         config: params.config,
         agentId: params.agentId,
@@ -313,9 +335,7 @@ export async function prepareCliSystemPrompt({
         ...(params.sessionId ? { sessionId: params.sessionId } : {}),
       }),
       params.preparedTtsPreferences ?? prepareTtsPreferences(),
-    ] as const,
-  );
-  const runtimeCwd = params.cwd?.trim() || params.workspaceDir;
+    ] as const);
   return buildCliAgentSystemPrompt({
     ...params,
     requesterProfileId,
@@ -327,12 +347,9 @@ export async function prepareCliSystemPrompt({
       entry: params.preparedSessionEntry,
       ...requester,
     }),
-    preparedRepoRoot: await prepareAgentPromptRepoRoot({
-      sessionId: params.sessionId,
-      config: params.config,
-      workspaceDir: runtimeCwd,
-      cwd: runtimeCwd,
-    }),
+    preparedRepoRoot: preparedProjects.repoRoot,
+    activeProjectKeys: preparedProjects.activeProjectKeys,
+    projectKey: preparedProjects.projectKey ?? undefined,
     preparedModelRuntime,
     preparedGitCoauthorPrompt,
     preparedTtsPreferences,
