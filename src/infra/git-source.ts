@@ -4,7 +4,7 @@ import { safeStatSync } from "@openclaw/fs-safe/path";
 import { redactSensitiveUrlLikeString } from "@openclaw/net-policy/redact-sensitive-url";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
-import { runCommandWithTimeout } from "../process/exec.js";
+import { runCommandBuffered, runCommandWithTimeout } from "../process/exec.js";
 import { isImmutableGitCommitRef } from "./git-commit-ref.js";
 import { resolveInstallWorkTimeoutMs } from "./install-mode-options.js";
 import { withInstallWorkspace } from "./install-source-utils.js";
@@ -43,7 +43,6 @@ async function selectLocalGitCheckout(
     return { originPath: safeStatSync(bundle)?.isFile() ? bundle : origin };
   }
 
-  // Byte paths come from file:// transport, which cannot clone a bundle.
   const base = Buffer.from(origin.toString("latin1").replace(/\/+$/, ""), "latin1");
   if (!base.length) {
     return { originPath: origin };
@@ -51,7 +50,7 @@ async function selectLocalGitCheckout(
   const sibling = Buffer.concat([base, Buffer.from(".git")]);
   const stat = fs.statSync(base, { throwIfNoEntry: false });
   if (stat?.isFile()) {
-    return { originPath: origin, originGitDir: origin }; // Git accepted the gitfile directly.
+    return { originPath: origin, originGitDir: origin };
   }
   const probeByteRepo = async (target: Buffer, aliasName: string, dir: string) => {
     const alias = path.join(dir, aliasName);
@@ -77,7 +76,10 @@ async function selectLocalGitCheckout(
       }
       return { originPath: sibling };
     }
-    return { originPath: origin };
+    const bundle = Buffer.concat([base, Buffer.from(".bundle")]);
+    return {
+      originPath: fs.statSync(bundle, { throwIfNoEntry: false })?.isFile() ? bundle : origin,
+    };
   });
 }
 
@@ -99,7 +101,7 @@ export async function acquireGitSource(params: {
   cloneSeparator?: boolean;
   cloneNoHardlinks?: boolean;
   recordCommit?: boolean;
-  resolveOriginPath?: (url: string) => string | Buffer | undefined;
+  resolveOriginPath?: (url: Buffer) => string | Buffer | undefined;
   formatFailure?: (failure: GitSourceFailure) => string;
   cleanupOnFailure?: () => Promise<void>;
 }): Promise<
@@ -156,15 +158,23 @@ export async function acquireGitSource(params: {
   let originPath: string | Buffer | undefined;
   let originGitDir: string | Buffer | undefined;
   if (params.resolveOriginPath) {
-    const origin = await run(["git", "ls-remote", "--get-url"], params.repoDir);
+    const origin = await runCommandBuffered(["git", "ls-remote", "--get-url"], {
+      ...params.commandEnv?.(),
+      cwd: params.repoDir,
+      timeoutMs: params.timeoutMs ?? 120_000,
+    });
     if (origin.code !== 0) {
-      return await failure({ action: "resolve source for", ...origin });
+      return await failure({
+        action: "resolve source for",
+        stdout: origin.stdout.toString(),
+        stderr: origin.stderr.toString(),
+      });
     }
-    // --get-url prints one value and a line terminator. Embedded newlines
-    // (and a final CR on POSIX) are legal filename bytes.
-    const url = origin.stdout.replace(process.platform === "win32" ? /\r?\n$/ : /\n$/, "");
-    originPath = url ? params.resolveOriginPath(url) : undefined;
-    if (!url || (!originPath && /^file:\/\//i.test(url))) {
+    const output = origin.stdout;
+    const terminator = process.platform === "win32" && output.at(-2) === 13 ? 2 : 1;
+    const url = output.at(-1) === 10 ? output.subarray(0, -terminator) : output;
+    originPath = url.length ? params.resolveOriginPath(url) : undefined;
+    if (!url.length || (!originPath && /^file:\/\//i.test(url.toString()))) {
       await params.cleanupOnFailure?.();
       return {
         ok: false,

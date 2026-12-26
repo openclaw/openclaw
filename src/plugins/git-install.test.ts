@@ -25,6 +25,10 @@ const demoSpec = "git:github.com/acme/demo";
 const clonePrefix = ["git", "clone", "--no-hardlinks"];
 
 vi.mock("../process/exec.js", () => ({
+  runCommandBuffered: async (...args: unknown[]) => {
+    const result = await runCommandWithTimeoutMock(...args);
+    return { ...result, stdout: Buffer.from(result.stdout), stderr: Buffer.from(result.stderr) };
+  },
   runCommandWithTimeout: (...args: unknown[]) => runCommandWithTimeoutMock(...args),
 }));
 

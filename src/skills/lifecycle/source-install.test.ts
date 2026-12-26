@@ -294,6 +294,54 @@ describe("installSkillFromSource", () => {
     expect(await runGitOk(target, ["rev-parse", "HEAD"])).toBe(head);
   });
 
+  it.runIf(process.platform === "linux").each(["file://", ""])(
+    "installs an external checkout after a non-UTF-8 Git rewrite (%s)",
+    async (prefix) => {
+      await initGitSkillRepo(sourceDir, "demo");
+      const head = await runGitOk(sourceDir, ["rev-parse", "HEAD"]);
+      const checkout = Buffer.concat([Buffer.from(sourceDir), Buffer.from([0xff])]);
+      await fs.rename(sourceDir, checkout);
+      const url = "https://example.invalid/demo.git";
+      vi.stubEnv("HOME", root);
+      await fs.writeFile(
+        path.join(root, ".gitconfig"),
+        Buffer.concat([
+          Buffer.from(`[url "${prefix}`),
+          checkout,
+          Buffer.from(`"]\n\tinsteadOf = ${url}\n`),
+        ]),
+      );
+
+      const result = await install({ spec: `git:${url}`, force: true });
+      expect(result.git?.commit).toBe(head);
+      expect(await fs.readFile(path.join(result.targetDir, "SKILL.md"), "utf8")).toContain(
+        "name: demo",
+      );
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "preserves intermediate links to a bare Git source",
+    async () => {
+      const target = path.join(workspaceDir, "skills", "demo");
+      await writeSkill(target, { name: "existing" });
+      await initGitSkillRepo(sourceDir, "demo");
+      const bare = path.join(root, "bare.git");
+      await runGitOk(root, ["clone", "--bare", sourceDir, bare]);
+      const link = path.join(target, "link");
+      const alias = path.join(root, "alias");
+      await fs.symlink(bare, link);
+      await fs.symlink(link, alias);
+      const head = await runGitOk(alias, ["rev-parse", "HEAD"]);
+
+      await expect(
+        install({ spec: `git:${pathToFileURL(alias).href}`, force: true }),
+      ).rejects.toThrow("overlaps the install directory");
+      expect(await runGitOk(alias, ["rev-parse", "HEAD"])).toBe(head);
+      expect(await fs.readFile(path.join(target, "SKILL.md"), "utf8")).toContain("name: existing");
+    },
+  );
+
   it("checks a bare shared repository's own alternates even when an empty .git directory exists", async () => {
     const target = path.join(workspaceDir, "skills", "demo");
     await writeSkill(target, { name: "existing" });

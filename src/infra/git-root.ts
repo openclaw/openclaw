@@ -101,7 +101,7 @@ function nativeGitPath(name: string, encoding: GitPathEncoding) {
   return encoding === "latin1" ? Buffer.from(name, encoding) : name;
 }
 
-function resolveGitStoragePath(
+export function resolveGitStoragePath(
   target: string,
   paths: Set<string>,
   assertBudget: () => void,
@@ -486,7 +486,7 @@ function resolveGitHeadPath(startDir: string, opts: { maxDepth?: number } = {}):
   });
 }
 
-export function readGitMetadataPrefix(filePath: string, limit = 256): string {
+export function readGitMetadataPrefix(filePath: string | Buffer, limit = 256): string {
   const fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
   try {
     if (!fs.fstatSync(fd).isFile()) {

@@ -67,7 +67,8 @@ export function formatLocalGitSpecForDisplay(spec: string): string | undefined {
   return localPath && ref ? `${localPath} (ref: ${ref})` : localPath;
 }
 
-export function resolveLocalGitSourcePath(url: string): string | Buffer | undefined {
+export function resolveLocalGitSourcePath(input: string | Buffer): string | Buffer | undefined {
+  const url = input.toString();
   if (/^file:\/\//i.test(url)) {
     try {
       if (path.sep === "\\") {
@@ -86,7 +87,8 @@ export function resolveLocalGitSourcePath(url: string): string | Buffer | undefi
       }
       // Git unescapes bytes before discarding the host, leaving %00 and
       // unmatched escapes literal. Latin-1 maps each byte to one code unit.
-      const decoded = Buffer.from(url.slice("file://".length))
+      const decoded = Buffer.from(input)
+        .subarray("file://".length)
         .toString("latin1")
         .replace(/%(?!00)([a-f0-9]{2})/gi, (_, hex: string) =>
           String.fromCharCode(Number.parseInt(hex, 16)),
@@ -104,6 +106,9 @@ export function resolveLocalGitSourcePath(url: string): string | Buffer | undefi
   // A Windows drive prefix (including C:repo.git) is a root even if the path is relative.
   if (/^[^/]*:/.test(url) && !path.parse(url).root) {
     return undefined;
+  }
+  if (path.sep === "/" && Buffer.isBuffer(input) && !isUtf8(input)) {
+    return input;
   }
   return path.sep === "/" && url.split("/").includes("..") ? url : path.resolve(url);
 }

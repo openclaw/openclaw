@@ -14,6 +14,7 @@ import {
   readGitMetadataFile,
   readGitMetadataPrefix,
   readGitObjectStorageDependencies,
+  resolveGitStoragePath,
 } from "./git-root.js";
 import { runInstallCommand } from "./install-command.js";
 import { resolveInstallWorkTimeoutMs } from "./install-mode-options.js";
@@ -113,11 +114,13 @@ function gitSourceOverlapsTarget(
   const real = (name: string) =>
     fsSync.realpathSync.native(native(name), { encoding: "buffer" }).toString(encoding);
   const root = project(targetDir);
-  // Resolve the parent before normalizing ".." so a symlink before it is
-  // followed on disk. Protect the link entry as well as its referent.
-  const inside = (name: string) =>
-    isPathInside(root, real(name)) ||
-    isPathInside(root, path.join(real(path.dirname(name)), path.basename(name)));
+  const inside = (name: string) => {
+    const paths = new Set<string>();
+    if (!resolveGitStoragePath(name, paths, () => {}, encoding)) {
+      throw new Error("Cannot resolve the Git source path. Check the checkout and retry.");
+    }
+    return [...paths].some((entry) => isPathInside(root, entry));
+  };
   const pointer = (file: string, prefix: string) => {
     const raw = readGitMetadataFile(native(file))
       .toString(encoding)
@@ -139,14 +142,13 @@ function gitSourceOverlapsTarget(
     readGitObjectStorageDependencies(dir, () => {}, encoding).paths.some((entry) =>
       isPathInside(root, entry),
     );
+  if (
+    fsSync.statSync(origin).isFile() &&
+    /^# v[23] git bundle\n/.test(readGitMetadataPrefix(origin, 16))
+  ) {
+    return false;
+  }
   if (typeof origin === "string") {
-    // A bundle is the entire input. Never read its pack data as a gitfile.
-    if (
-      fsSync.statSync(origin).isFile() &&
-      /^# v[23] git bundle\n/.test(readGitMetadataPrefix(origin, 16))
-    ) {
-      return false;
-    }
     const normalizedOrigin = origin.replace(windows ? /[\\/]+$/ : /\/+$/, "");
     const useMetadata =
       originGitDir === undefined ||
