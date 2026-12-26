@@ -5,7 +5,8 @@ import {
   getStaticCommandPaletteCatalogItems,
   mergeCommandPaletteItems,
 } from "./command-palette-catalog-search.ts";
-import { matchesFilter } from "./command-palette-contract.ts";
+import { matchesFilter, type PaletteFilter } from "./command-palette-contract.ts";
+import { ARCHIVED_SESSION_RESULT_LIMIT } from "./command-palette-session-search.ts";
 import type { CommandPaletteState } from "./command-palette-state.ts";
 
 export { matchesFilter } from "./command-palette-contract.ts";
@@ -80,13 +81,33 @@ export function createPaletteResults() {
           }),
   );
   return prepare(
-    (s) => [commands(s), s.sessionItems, s.filter] as const,
-    ([ranked, sessionItems, filter]) => {
+    (s) =>
+      [
+        commands(s),
+        s.sessionItems,
+        s.filter,
+        s.sessionItems.find(
+          (item) => item.id === s.activeId && item.messageHit && item.session?.archived,
+        ),
+      ] as const,
+    ([ranked, sessionItems, filter, selected]) => {
       const matches = ranked ? mergeCommandPaletteItems(ranked, sessionItems) : [];
-      const visible =
-        filter === "all" ? matches : matches.filter((item) => matchesFilter(item, filter));
+      const shown = new Set(selected ? [selected.action] : []);
+      const all = matches.filter((item) => {
+        if (item === selected || (item.category !== "archived" && !item.session?.archived)) {
+          return true;
+        }
+        if (shown.has(item.action) || shown.size >= ARCHIVED_SESSION_RESULT_LIMIT) {
+          return false;
+        }
+        shown.add(item.action);
+        return true;
+      });
+      const forFilter = (tab: PaletteFilter) =>
+        tab === "all" ? all : matches.filter((item) => matchesFilter(item, tab));
+      const visible = forFilter(filter);
       const grouped = [...Map.groupBy(visible, (item) => item.category)];
-      return { matches, grouped, items: grouped.flatMap(([, entries]) => entries) };
+      return { forFilter, grouped, items: grouped.flatMap(([, entries]) => entries) };
     },
   );
 }

@@ -1,5 +1,8 @@
+import OpenClawKit
+import SwiftUI
 import Testing
 import UIKit
+@testable import OpenClaw
 @testable import OpenClawChatUI
 
 struct ChatCodeReaderTests {
@@ -61,9 +64,105 @@ struct ChatCodeReaderTests {
 }
 
 @MainActor
+private final class ReaderProbe {
+    var reader: ChatBlockReader?
+}
+
+private struct ReaderProbeView: View {
+    @Environment(\.openClawChatBlockReader) private var reader
+    let probe: ReaderProbe
+
+    var body: some View {
+        Color.clear.onAppear { self.probe.reader = self.reader }
+    }
+}
+
+@MainActor
 struct ChatBlockReaderTests {
     private func block(_ code: String, isComplete: Bool, language: String = "json") -> ChatCodeBlock {
         ChatCodeBlock(language: language, code: code, isComplete: isComplete)
+    }
+
+    @Test func `an open block keeps up with its reply while its row is off screen`() {
+        let reader = ChatBlockReader()
+        let source = ChatBlockReader.Source(reply: .init(row: .live, isLatest: true), index: 1)
+        reader.open(self.block("{\n    ", isComplete: false), from: source, isShort: false)
+        let start = "```json\n{}\n```\n\n- Then:\n\n```json\n{\n  \"a\": 1,"
+
+        #expect(reader.follow(replyText: start, includesThinking: false, isComplete: false))
+        #expect(reader.item?.block == self.block("{\n  \"a\": 1,", isComplete: false))
+        #expect(!reader.follow(
+            replyText: "```json\n{}\n```\n```json\n[1]\n```", includesThinking: false, isComplete: true))
+        #expect(reader.item?.block.isComplete == false)
+        #expect(reader.follow(
+            replyText: start + "\n  \"b\": 2\n}\n```\nDone.", includesThinking: false, isComplete: true))
+        #expect(reader.item?.block == self.block("{\n  \"a\": 1,\n  \"b\": 2\n}", isComplete: true))
+    }
+
+    @Test func `an open block follows its live reply, not an earlier answer that starts the same`() async throws {
+        let model = OpenClawChatViewModel(
+            sessionKey: "main", transport: IOSGatewayChatTransport(gateway: GatewayNodeSession()))
+        defer { model.detachTransport() }
+        func message(_ role: String, _ text: String, run: String?) -> OpenClawChatMessage {
+            OpenClawChatMessage(
+                role: role, content: [.init(type: "text", text: text)], timestamp: 1, transcriptRunID: run)
+        }
+        let start = "```json\n{\n  \"a\": 1,"
+        model.replaceMessages([
+            message("user", "First", run: "old"),
+            message("assistant", start + "\n  \"b\": 1\n}\n```", run: "old"),
+            message("user", "Second", run: "new"),
+        ])
+        model.handleTransportEvent(.chat(.init(
+            runId: "new", sessionKey: "main", state: "delta", message: nil, errorMessage: nil)))
+        func write(_ text: String, _ seq: Int) {
+            model.handleTransportEvent(.agent(.init(runId: "new", seq: seq, stream: "assistant", ts: seq, data: [
+                "itemId": .init("cli-assistant:new"), "text": .init(text),
+            ])))
+            model.flushPendingStreamingAssistantDisplay()
+        }
+        write(start, 2)
+        func loadOlderAnswer() {
+            let older = message("assistant", start + "\n  \"b\": 0\n}\n```", run: nil)
+            model.replaceMessages([older] + model.messages)
+        }
+        loadOlderAnswer()
+
+        let probe = ReaderProbe()
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: ReaderProbeView(probe: probe)
+            .modifier(ChatBlockReaderPresenter(viewModel: model)))
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        try await TestWait.state("reader ready") { probe.reader != nil }
+        let reader = try #require(probe.reader)
+        reader.open(
+            self.block("{\n  \"a\": 1,", isComplete: false),
+            from: .init(reply: .init(row: .live, isLatest: true), index: 0),
+            isShort: false)
+        try await TestWait.state("code opened") { window.rootViewController?.presentedViewController != nil }
+        loadOlderAnswer()
+        var commentary = message("assistant", start + "\n  \"b\": 8\n}\n```", run: "new")
+        commentary.content.append(.init(type: "toolCall", text: nil, id: "call", name: "read"))
+        model.replaceMessages(model.messages + [
+            commentary,
+            message("assistant", start + "\n  \"b\": 9\n}\n```", run: nil),
+        ])
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(reader.item?.block.isComplete == false)
+
+        let more = start + "\n  \"b\": 2,"
+        write(more, 3)
+        try await TestWait.state("live code reached the reader") { reader.item?.block.code.hasSuffix("2,") == true }
+        model.handleTransportEvent(.chat(.init(
+            runId: "new",
+            sessionKey: "main",
+            state: "final",
+            message: .init(["role": "assistant", "content": more + "\n  \"c\": 3\n}\n```"]),
+            errorMessage: nil)))
+        try await TestWait.state("finished code reached the reader") { reader.item?.block.isComplete == true }
+        #expect(reader.item?.block.code == "{\n  \"a\": 1,\n  \"b\": 2,\n  \"c\": 3\n}")
     }
 
     @Test func `an open sheet follows its own block, not one that starts the same`() {
@@ -80,6 +179,19 @@ struct ChatBlockReaderTests {
         #expect(reader.item?.block == finished)
     }
 
+    @Test func `a stage keeps a reader that opens another block and releases it on close`() {
+        let stage = OpenClawChatArtifactStage()
+        let reader = ChatBlockReader()
+        let source = ChatBlockReader.Source(reply: .init(run: "run"), index: 0)
+        for code in ["{}", "[]"] {
+            reader.open(self.block(code, isComplete: false), from: source, isShort: false)
+            stage.present(ChatArtifact(title: nil, content: .reader(reader)))
+        }
+        #expect(reader.item?.block.code == "[]")
+        stage.close()
+        #expect(reader.item == nil)
+    }
+
     @Test func `a sheet opened on unfinished diagram source gets the source and its drawing`() {
         let reader = ChatBlockReader()
         let source = ChatBlockReader.Source(reply: .init(isLatest: true), index: 1)
@@ -93,6 +205,31 @@ struct ChatBlockReaderTests {
         #expect(reader.item?.drawing?.svg == "<svg/>")
         reader.follow(finished, from: source, drawing: .init(svg: "<svg width='2'/>", isDark: false))
         #expect(reader.item?.drawing?.svg == "<svg/>")
+    }
+
+    @Test(arguments: [("flowchart LR\n  A --> B", true), ("flowchart LR\n  A[", false)])
+    func `an open diagram finishes without its row`(code: String, isDrawn: Bool) async throws {
+        let probe = ReaderProbe()
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(
+            rootView: ReaderProbeView(probe: probe).modifier(ChatBlockReaderPresenter()))
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        try await TestWait.state("reader ready") { probe.reader != nil }
+        let reader = try #require(probe.reader)
+        reader.open(
+            self.block("flowchart LR", isComplete: false, language: "mermaid"),
+            from: .init(reply: .init(row: .live, isLatest: true), index: 0),
+            isShort: false)
+        try await TestWait.state("source opened") { window.rootViewController?.presentedViewController != nil }
+        #expect(reader.follow(
+            replyText: "```mermaid\n\(code)\n```", includesThinking: false, isComplete: true))
+        try await TestWait.state("diagram settled") {
+            reader.item?.drawing != nil || reader.item?.failure != nil
+        }
+        #expect((reader.item?.drawing != nil) == isDrawn)
+        #expect((reader.item?.failure != nil) == !isDrawn)
     }
 
     @Test func `a sheet opened on diagram source says why there is no drawing`() {

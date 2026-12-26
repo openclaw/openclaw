@@ -873,6 +873,10 @@ it.each([
     "require an agentTurn job or a non-main command or script job with delivery",
   ],
   [[...AGENT_ADD, "--thread-id", "topic-42"], "--thread-id must be a positive integer"],
+  [
+    [...CREATE, "--every", "10m", "--command-argv", '["true"]', "--command-env", "FOO"],
+    "--command-env must be NAME=VALUE",
+  ],
   [[...AGENT_ADD, "--agent", "客服"], "openclaw agents list"],
   [[...AGENT_ADD, "--agent", "   "], "--agent must not be blank"],
   [[...EDIT, "--agent", "support 客服"], "openclaw agents list"],

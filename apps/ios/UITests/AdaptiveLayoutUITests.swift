@@ -252,6 +252,162 @@ final class AdaptiveLayoutUITests: XCTestCase {
         XCTAssertEqual(hide.exists, !usesCompactPortrait)
     }
 
+    func testOpenArtifactStaysLiveAcrossSidebarRotationAndClose() throws {
+        let app = try self.launchArtifactFixture()
+        defer {
+            app.terminate()
+            XCUIDevice.shared.orientation = .portrait
+        }
+        let expand = app.buttons["chat-widget-expand"].firstMatch
+        let staged = app.buttons["chat-widget-staged"].firstMatch
+        let close = app.buttons["chat-widget-close"].firstMatch
+        let input = app.descendants(matching: .any)["chat-message-input"].firstMatch
+        let show = app.buttons.matching(identifier: "RootTabs.Sidebar.Show").firstMatch
+        self.scrollBack(to: expand, in: app)
+        expand.tap()
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Tapped 0 times"].waitForExistence(timeout: 10))
+        app.buttons["Tapped 0 times"].tap()
+        XCTAssertTrue(app.buttons["Tapped 1 times"].waitForExistence(timeout: 5))
+        XCTAssertTrue(input.isHittable, "The chat stays usable beside the artifact")
+
+        if show.exists {
+            show.tap()
+            XCTAssertTrue(close.waitForNonExistence(timeout: 5))
+            staged.tap()
+            XCTAssertTrue(app.buttons["Tapped 1 times"].waitForExistence(timeout: 5))
+        }
+
+        input.tap()
+        app.typeText("draft")
+        let fill = app.buttons["chat-artifact-fill"].firstMatch
+        fill.tap()
+        XCTAssertTrue(app.buttons["Show beside chat"].waitForExistence(timeout: 5))
+        fill.tap()
+        XCTAssertTrue(app.buttons["Fill the window"].waitForExistence(timeout: 5))
+        XCTAssertEqual(input.value(forKey: "hasKeyboardFocus") as? Bool, false, "Filling the window ends typing")
+        self.assertDraft("draft", in: input)
+        input.tap()
+        self.rotateWindow(in: app, portrait: true)
+        self.assertDraft("draft", in: input)
+        if app.windows.firstMatch.frame.width < 800 {
+            XCTAssertFalse(close.exists, "Losing the second pane mid-message keeps the chat in front")
+            XCTAssertEqual(input.value(forKey: "hasKeyboardFocus") as? Bool, true, "Folding keeps you typing")
+            self.scrollBack(to: staged, in: app)
+            staged.tap()
+        }
+        XCTAssertTrue(app.buttons["Tapped 1 times"].waitForExistence(timeout: 5))
+
+        close.tap()
+        self.scrollBack(to: expand, in: app)
+        expand.tap()
+        XCTAssertTrue(app.buttons["Tapped 1 times"].waitForExistence(timeout: 5))
+    }
+
+    func testCodeOpensBesideTheChatAndStaysOpenInPortrait() throws {
+        let app = try self.launchArtifactFixture()
+        defer {
+            app.terminate()
+            XCUIDevice.shared.orientation = .portrait
+        }
+        let showAll = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label BEGINSWITH 'Show all'")).firstMatch
+        self.scrollBack(to: showAll, in: app)
+        showAll.tap()
+
+        let tree = app.buttons["Tree"].firstMatch
+        XCTAssertTrue(tree.waitForExistence(timeout: 5))
+        tree.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["chat-message-input"].firstMatch.isHittable)
+
+        self.rotateWindow(in: app, portrait: true)
+        XCTAssertTrue(tree.waitForExistence(timeout: 5))
+        XCTAssertTrue(tree.isSelected, "Losing the second pane keeps the chosen view")
+        app.buttons["Close"].firstMatch.tap()
+        XCTAssertTrue(tree.waitForNonExistence(timeout: 5))
+        self.rotateWindow(in: app, portrait: false)
+        XCTAssertFalse(tree.exists, "A closed reader must not return with the second pane")
+
+        self.scrollBack(to: showAll, in: app)
+        showAll.tap()
+        XCTAssertTrue(tree.waitForExistence(timeout: 5))
+        app.descendants(matching: .any)["chat-message-input"].firstMatch.tap()
+        self.rotateWindow(in: app, portrait: true)
+        if app.windows.firstMatch.frame.width < 800 {
+            XCTAssertFalse(tree.exists)
+            self.scrollBack(to: showAll, in: app)
+            showAll.tap()
+        }
+        XCTAssertTrue(tree.waitForExistence(timeout: 5), "Opening again must replace the reader behind the chat")
+    }
+
+    func testLargeWindowKeepsTheArtifactAndTheSidebarChoice() throws {
+        let app = try self.launchArtifactFixture()
+        defer {
+            app.terminate()
+            XCUIDevice.shared.orientation = .portrait
+        }
+        try XCTSkipIf(app.windows.firstMatch.frame.width < 1300, "Needs room for sidebar, chat and artifact")
+        let expand = app.buttons["chat-widget-expand"].firstMatch
+        let close = app.buttons["chat-widget-close"].firstMatch
+        let show = app.buttons.matching(identifier: "RootTabs.Sidebar.Show").firstMatch
+        let hide = app.buttons.matching(identifier: "RootTabs.Sidebar.Hide").firstMatch
+        self.scrollBack(to: expand, in: app)
+        expand.tap()
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        XCTAssertTrue(hide.exists)
+
+        self.rotateWindow(in: app, portrait: true)
+        XCTAssertTrue(show.waitForExistence(timeout: 5), "The sidebar steps aside once all three no longer fit")
+        XCTAssertTrue(close.isHittable)
+
+        self.rotateWindow(in: app, portrait: false)
+        XCTAssertTrue(hide.waitForExistence(timeout: 5), "The sidebar returns once all three fit again")
+        XCTAssertTrue(close.isHittable)
+
+        let fill = app.buttons["chat-artifact-fill"].firstMatch
+        fill.tap()
+        XCTAssertTrue(hide.waitForNonExistence(timeout: 5), "Filling the window covers the sidebar too")
+        XCTAssertTrue(close.isHittable)
+        fill.tap()
+        XCTAssertTrue(hide.waitForExistence(timeout: 5))
+        hide.tap()
+        XCTAssertTrue(show.waitForExistence(timeout: 5))
+        close.tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(hide.exists, "Closing the artifact must not undo hiding the sidebar")
+    }
+
+    private func launchArtifactFixture() throws -> XCUIApplication {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "--openclaw-initial-destination", "chat",
+            "--openclaw-screenshot-mode",
+            "--openclaw-artifact-fixture",
+            "--openclaw-appearance", "light",
+        ]
+        app.launch()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 8))
+        try self.requireExpandedWindow(in: app)
+        self.rotateWindow(in: app, portrait: false)
+        XCTAssertTrue(app.buttons["chat-widget-expand"].firstMatch.waitForExistence(timeout: 30))
+        return app
+    }
+
+    private func scrollBack(to element: XCUIElement, in app: XCUIApplication) {
+        let start = app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.3))
+        let end = app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.5))
+        func isReachable() -> Bool {
+            element.exists && element.isHittable && element.frame.minY > 110
+        }
+        for _ in 0..<8 where !isReachable() {
+            start.press(forDuration: 0.05, thenDragTo: end)
+        }
+        XCTAssertTrue(isReachable())
+    }
+
     /// Synthetic transport data exercises the real completed and streaming renderers.
     /// No fixture screenshots are attached as product evidence.
     func testAssistantAndStreamingResponsesShareComposerColumn() throws {

@@ -2280,13 +2280,12 @@ describe("killSubagentRunAdmin", () => {
       state: "delivered status",
       delivery: (at: number) => ({
         status: "delivered" as const,
-        disposition: "delivered" as const,
         deliveredAt: at,
         announcedAt: at,
       }),
       delivered: true,
       expectedStatus: "delivered",
-      expectedDisposition: "delivered",
+      expectedDisposition: undefined,
     },
     {
       state: "delivered disposition",

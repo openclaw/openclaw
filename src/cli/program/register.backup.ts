@@ -84,6 +84,30 @@ export function registerBackupCommand(program: Command) {
         ])}`,
     );
 
+  backup
+    .command("cleanup-postgres")
+    .description(
+      "Review historical Doctor server copies and remove only explicitly selected copies",
+    )
+    .option(
+      "--dry-run",
+      "Preview copies and estimated reclaimable space without deleting (default)",
+    )
+    .option(
+      "--remove <capture-id>",
+      "Select one legacy capture by ID (repeatable)",
+      collectOption,
+      [],
+    )
+    .option("--yes", "Confirm permanent removal of the selected copies", false)
+    .option("--json", "Output JSON", false)
+    .action(
+      backupAction(
+        async () =>
+          (await import("../../commands/backup-postgres-cleanup.js")).backupPostgresCleanupCommand,
+      ),
+    );
+
   for (const operation of ["verify", "restore"] as const) {
     const restore = operation === "restore";
     const command = backup
