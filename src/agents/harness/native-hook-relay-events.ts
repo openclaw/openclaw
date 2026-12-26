@@ -328,6 +328,9 @@ async function runNativeHookRelayBeforeAgentFinalize(
       ...(params.registration.sessionKey ? { sessionKey: params.registration.sessionKey } : {}),
       runId: params.registration.runId,
       ...(params.registration.channelId ? { channelId: params.registration.channelId } : {}),
+      ...(params.registration.approvalContext?.trigger
+        ? { trigger: params.registration.approvalContext.trigger }
+        : {}),
       ...(params.invocation.cwd ? { workspaceDir: params.invocation.cwd } : {}),
       ...(params.invocation.model ? { modelId: params.invocation.model } : {}),
     },
