@@ -119,6 +119,7 @@ function TranscriptRows(props: {
       <div
         class="chat-virtual-header"
         style={{
+          flex: "none",
           height: `${props.snapshot.headerHeight}px`,
           position: "relative",
           "transition-property": "none",
@@ -129,15 +130,18 @@ function TranscriptRows(props: {
       </div>
       <div
         class="chat-virtual-sizer"
-        style={{
-          height: `calc(100% - ${props.snapshot.headerHeight}px)`,
-        }}
+        style={{ flex: 1 }}
         ref={(element) => props.columnRef(element)}
       >
         <div class="chat-virtual-clip" style={{ inset: "-64px 0 0" }}>
           <div
             class="chat-virtual-track"
-            style={{ inset: "calc(128px - 100%) 0 calc(64px - 100%)" }}
+            style={{
+              display: "flex",
+              "flex-flow": "column",
+              inset: "calc(128px - 100%) 0 calc(64px - 100%)",
+              position: "absolute",
+            }}
           >
             <div class="chat-virtual-layer" ref={(element) => props.layerRef(element)}>
               <div
@@ -377,6 +381,8 @@ export class ChatTranscriptRenderer {
     if (!this.element) {
       const element = document.createElement("div");
       element.className = "chat-thread-inner chat-thread-inner--virtual";
+      element.style.display = "flex";
+      element.style.flexFlow = "column";
       element.style.visibility = next.initialPositionPending() ? "hidden" : "";
       this.element = element;
       this.disposeRoot = runWithOwner(null, () =>

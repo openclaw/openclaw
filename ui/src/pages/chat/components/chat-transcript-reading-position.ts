@@ -755,10 +755,6 @@ export class TranscriptReadingPosition {
       return;
     }
     column.style.marginTop = margin;
-    const clip = column.firstElementChild;
-    if (clip instanceof HTMLElement) {
-      clip.style.bottom = `${-this.columnShift}px`;
-    }
     if (this.host.scrollElement) {
       stickTranscriptBlock(this.host.scrollElement, this.host.renderer);
     }
