@@ -45,7 +45,10 @@ import type {
   SessionOwnerAssignment,
   SessionParticipant,
 } from "./session-entry-provenance.js";
-import type { AgentPatchedSessionModelFallback } from "./session-model-fallback.js";
+import type {
+  AgentPatchedSessionModelFallback,
+  PendingSessionModelFallback,
+} from "./session-model-fallback.js";
 import type { SessionSkillSnapshot } from "./session-prompt-types.js";
 import type { SessionSystemPromptReport } from "./session-system-prompt-report.js";
 import type { SessionToolOverrides } from "./session-tool-overrides.js";
@@ -514,8 +517,9 @@ export type InternalSessionForkSource = NonNullable<SessionEntryCore["forkSource
   conversationScope?: SessionConversationScope;
 };
 
-export type InternalSessionEntryCore = Omit<SessionEntryCore, "forkSource"> & {
+export type InternalSessionEntryCore = Omit<SessionEntryCore, "forkSource" | "modelFallback"> & {
   forkSource?: InternalSessionForkSource;
+  modelFallback?: PendingSessionModelFallback;
   pendingFirstRunWelcome?: {
     locale: import("../../shared/control-ui-locale.js").Locale;
     agentName: string;

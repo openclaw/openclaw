@@ -57,7 +57,9 @@ export async function createAgentPatchedSessionModelRunGuard(params: {
     storePath: source?.path ?? params.storePath,
   };
   let markerTs: number | undefined;
-  let expectedSession: { sessionId: string; lifecycleRevision?: string } | undefined;
+  let expectedSession:
+    | { sessionId: string; lifecycleRevision?: string; firstPatchRequestId?: string }
+    | undefined;
   let validatedFallback: AgentPatchedSessionModelFallback | undefined;
   if (params.sessionKey) {
     params.assertReadCurrent?.();
@@ -76,6 +78,7 @@ export async function createAgentPatchedSessionModelRunGuard(params: {
         expectedSession = {
           sessionId: entry.sessionId,
           lifecycleRevision: entry.lifecycleRevision,
+          firstPatchRequestId: marker?.firstPatchRequestId,
         };
         const current = resolveSessionModelRef(params.cfg, entry, params.agentId);
         validatedFallback =
@@ -150,7 +153,10 @@ export async function createAgentPatchedSessionModelRunGuard(params: {
               return null;
             }
             const marker = entry.modelFallback;
-            if (marker?.source !== "agent-patch") {
+            if (
+              marker?.source !== "agent-patch" ||
+              marker.firstPatchRequestId !== expectedSession?.firstPatchRequestId
+            ) {
               return null;
             }
             if (expectedMarkerTs !== undefined && marker.ts !== expectedMarkerTs) {

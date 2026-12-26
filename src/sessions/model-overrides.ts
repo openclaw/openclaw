@@ -107,6 +107,9 @@ export function applyModelOverrideToSessionEntry(params: {
     selectionUpdated = true;
   }
 
+  if (selectionUpdated) {
+    delete entry.modelFallback;
+  }
   const shouldClearModelDerivedState = selectionUpdated || (runtimePresent && !runtimeAligned);
   if (shouldClearModelDerivedState) {
     updated =
