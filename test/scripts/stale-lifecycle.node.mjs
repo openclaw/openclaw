@@ -450,6 +450,9 @@ describe("Barnacle maintainer handoffs", () => {
     assert.deepEqual((await audit()).violations, []);
     assert.deepEqual(h.state.comments, seed.comments);
     h.state.timeline[1].created_at = "2026-09-04T00:00:00Z";
+    assert.deepEqual((await audit()).violations, []);
+    h.state.timeline.unshift(statusEvent("clawsweeper:needs-maintainer-review", OLD));
+    h.state.pr.labels.push("clawsweeper:needs-maintainer-review");
     await assert.rejects(audit(), /premature/);
     assert.deepEqual(h.writes, []);
   });
@@ -669,6 +672,20 @@ describe("Barnacle maintainer handoffs", () => {
     assert.equal(evaluateItem(issue, NOW).reason, "unknown-maintainer-handoff");
     ask.created_at = RECENT;
     assert.equal(evaluateItem(issue, NOW).eligibleAt, "2026-10-21T10:00:00.000Z");
+  });
+
+  it("restarts only when a complete issue handoff ends, not on standalone label churn", () => {
+    const seed = issueSnapshot();
+    const route = "clawsweeper:needs-maintainer-review";
+    seed.timeline = [statusEvent(WAITING, OLD), statusEvent(WAITING, RECENT, "unlabeled")];
+    assert.equal(evaluateItem(seed, NOW).action, "warn");
+    seed.timeline.splice(
+      1,
+      0,
+      statusEvent(route, WARNING),
+      statusEvent(route, "2026-10-13T00:00:00Z", "unlabeled"),
+    );
+    assert.equal(evaluateItem(seed, NOW).eligibleAt, "2026-10-20T00:00:00.000Z");
   });
 
   it("routes a week-old bug handoff before the normal 30-day inactivity scan", async () => {

@@ -191,25 +191,47 @@ function reviewMarker(snapshot) {
   return { state: state[1], head: state[3], decision: Boolean(state[4]), at: time(version[2]) };
 }
 
+function issueReleaseTime(snapshot) {
+  const labels = new Set(labelsOf(snapshot.pr));
+  const paired = () => labels.has(WAITING) && ISSUE_HANDOFFS.some((name) => labels.has(name));
+  for (const entry of snapshot.timeline.toReversed()) {
+    const name = entry.label?.name?.toLowerCase();
+    if (name !== WAITING && !ISSUE_HANDOFFS.includes(name)) {
+      continue;
+    }
+    if (entry.event === "labeled") {
+      labels.delete(name);
+    } else if (entry.event === "unlabeled") {
+      const held = paired();
+      labels.add(name);
+      if (!held && paired()) {
+        return time(entry.created_at) || Number.NaN;
+      }
+    }
+  }
+  return 0;
+}
+
 function labelHandoff(snapshot, witnesses) {
   const { pr } = snapshot;
   const labels = labelsOf(pr);
   const statuses = pr.head ? PR_HANDOFFS : [WAITING];
   const active = statuses.filter((name) => labels.includes(name));
-  const released = labelTime(snapshot, statuses, "unlabeled");
+  const removed = labelTime(snapshot, statuses, "unlabeled");
+  const released = pr.head ? removed : issueReleaseTime(snapshot);
   const unknown = { protection: "unknown-maintainer-handoff" };
-  if (!Number.isFinite(released)) {
+  if (!Number.isFinite(removed) || !Number.isFinite(released)) {
     return unknown;
   }
   if (!active.length) {
     const labeled = labelTime(snapshot, statuses, "labeled");
-    return labeled <= released ? { released } : unknown;
+    return labeled <= removed ? { released } : unknown;
   }
   const [status] = active;
   const applied = labelTime(snapshot, active, "labeled");
   const routing = pr.head ? [] : ISSUE_HANDOFFS.filter((name) => labels.includes(name));
   const since = Math.max(applied, labelTime(snapshot, routing, "labeled"));
-  if (active.length !== 1 || !applied || !since || released > applied) {
+  if (active.length !== 1 || !applied || !since || removed > applied) {
     return status === READY_FOR_MAINTAINER ? { protection: "protected-label" } : unknown;
   }
   const returned = (pr.head ? AUTHOR_STATUSES : REPORTER_STATUSES).filter((name) =>
@@ -226,8 +248,7 @@ function labelHandoff(snapshot, witnesses) {
   }
   if (!pr.head) {
     if (!routing.length) {
-      const removed = labelTime(snapshot, ISSUE_HANDOFFS, "unlabeled");
-      return Number.isFinite(removed) ? { released: Math.max(released, removed) } : unknown;
+      return { released };
     }
     return {
       since,
