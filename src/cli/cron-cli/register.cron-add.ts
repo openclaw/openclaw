@@ -9,6 +9,7 @@ import { defaultRuntime } from "../../runtime.js";
 import type { GatewayRpcOpts } from "../gateway-rpc.js";
 import { addGatewayClientOptions, callGatewayFromCli } from "../gateway-rpc.js";
 import { CronCliError } from "./cron-cli-error.js";
+import { warnUnappliedDeclarationOptions } from "./declaration-notice.js";
 import { parseCronCommandArgv } from "./input-options.js";
 import { listCronJobsFromGateway } from "./list-jobs.js";
 import { createCronOutputCommand } from "./output-mode.js";
@@ -420,6 +421,17 @@ export function registerCronAddCommand(cron: Command) {
 
             const res = await callGatewayFromCli("cron.add", opts, params);
             printCronJson(res);
+            if (declarationKey) {
+              warnUnappliedDeclarationOptions(res, cmd, {
+                name,
+                description,
+                wakeMode,
+                sessionTarget: sessionSource === "cli" ? sessionTarget : undefined,
+                sessionKey,
+                agentId,
+                deleteAfterRun: params.deleteAfterRun,
+              });
+            }
             await warnIfCronSchedulerDisabled(opts);
           } catch (err) {
             handleCronCliError(err);

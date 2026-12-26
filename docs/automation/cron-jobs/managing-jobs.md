@@ -148,6 +148,8 @@ openclaw automations create "0 6 * * *" "Check ops queue" --name "Ops sweep" --s
 openclaw automations edit <jobId> --clear-agent
 ```
 
+Running `automations add` again with the same `--declaration-key` leaves the existing job's name, description, wake mode, session target, session key, and delete-after-run setting unchanged. The command prints a warning that lists the options it did not apply. To change them, use `openclaw automations edit <jobId>`. Keys are matched per agent, so the same key with a different `--agent` creates a separate job.
+
 - `openclaw automations create` is an alias for `add`. Pass a positional schedule (`"0 9 * * 1"`, `"every 1h"`, `"20m"`, or an ISO timestamp) and then a positional agent prompt.
 - `--webhook <url>` on `add|create|edit` POSTs the finished run payload. It cannot combine with `--announce`, `--channel`, `--to`, `--thread-id`, or `--account`. The URL follows the [strict outbound policy](/automation/cron-jobs/delivery#delivery-and-output); configure `cron.webhookSsrfPolicy` for a private receiver.
 - On `edit`, `--clear-channel`, `--clear-to`, `--clear-thread-id`, and `--clear-account` unset one routing field each (not alongside the matching set flag). `--no-deliver` only disables runner fallback delivery.
