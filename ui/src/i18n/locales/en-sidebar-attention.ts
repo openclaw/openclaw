@@ -9,6 +9,7 @@ const enSidebarAttention = {
     dismissItem: "Dismiss {item}",
     dismissShown: "Dismiss shown",
     emptyTitle: "No requests or alerts yet.",
+    accountHint: "Open Models in Settings to check account connections.",
     issues: "Notifications",
     issueCount: "{count} notification",
     issueCountPlural: "{count} notifications",

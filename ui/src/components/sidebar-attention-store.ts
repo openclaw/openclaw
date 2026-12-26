@@ -26,9 +26,10 @@ import type { automationResetAttention } from "../lib/cron/reset-recovery.ts";
 import { formatCompactTokenCount } from "../lib/format.ts";
 import { isGatewayAvailable } from "../lib/gateway-availability.ts";
 import { isGatewayMethodAdvertised } from "../lib/gateway-methods.ts";
-import { modelAuthEventInvalidates } from "../lib/model-auth-request-state.ts";
+import { modelAuthChanges, modelAuthEventInvalidates } from "../lib/model-auth-request-state.ts";
 import {
   loadModelAuthStatus,
+  peekModelAuthStatus,
   needsAccountReconnect,
   nextModelAuthStatusRefreshAt,
 } from "../lib/model-auth.ts";
@@ -159,6 +160,11 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     this.loadedClient = null;
     this.#stopSubscriptions = [
       sources.gateway.subscribe(() => this.#synchronizeGateway()),
+      modelAuthChanges.subscribe(() => {
+        if (!this.modelAuthActive) {
+          this.#load(true, false);
+        }
+      }),
       sources.config.subscribe(() => {
         this.refreshOpenClawId();
         this.#requestAutomationRecovery();
@@ -556,13 +562,8 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
       return;
     }
     this.modelAuthActive = active;
-    if (active) {
-      this.#load(true, false);
-    } else {
-      this.#modelAuthRefresh = null;
-      this.#modelAuthRefreshAt = undefined;
-      this.#scheduleHealthRefresh();
-    }
+    this.#modelAuthRefresh = null;
+    this.#load(true, false);
   }
 
   #load(refreshModelAuth = true, refreshCron = true): void {
@@ -649,8 +650,15 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
       };
       void (this.sources.connectionBootstrap?.run(refresh, run, { background: true }) ?? run());
     }
+    const cached = agentScope.selectedId && peekModelAuthStatus(client, agentScope.selectedId);
+    if (!this.modelAuthActive && cached !== this.#modelAuthStatus) {
+      this.#modelAuthRefresh = null;
+      this.#modelAuthRefreshAt = undefined;
+      this.#modelAuthStatus = null;
+      this.onChange();
+    }
     if (
-      this.modelAuthActive &&
+      (this.modelAuthActive || cached) &&
       (refreshModelAuth || agentScope.selectedId !== this.#modelAuthAgentId) &&
       agentScope.selectedId
     ) {
@@ -665,7 +673,6 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
         const refresh = { generation, agentId, requested: true };
         const currentAuth = () =>
           current() &&
-          this.modelAuthActive &&
           this.#modelAuthRefresh === refresh &&
           this.sources.agentSelection.state.selectedId === agentId;
         this.#modelAuthRefresh = refresh;
@@ -677,7 +684,9 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
             }
             while (refresh.requested && currentAuth()) {
               refresh.requested = false;
-              const status = await loadModelAuthStatus(client, { agentId }).catch(() => null);
+              const status = this.modelAuthActive
+                ? await loadModelAuthStatus(client, { agentId }).catch(() => null)
+                : cached;
               if (currentAuth() && status && !status.unavailable) {
                 if (
                   !this.#buildAccountEntries &&

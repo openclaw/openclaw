@@ -697,9 +697,9 @@ export function SidebarAttentionPanel(
                   <strong>
                     {t(mentionsTab() ? "attention.mentions.emptyTitle" : "attention.emptyTitle")}
                   </strong>
-                  <Show when={mentionsTab()}>
-                    <span>{t("attention.mentions.emptyBody")}</span>
-                  </Show>
+                  <span>
+                    {t(mentionsTab() ? "attention.mentions.emptyBody" : "attention.accountHint")}
+                  </span>
                 </div>
               </Show>
               <For each={renderedEntries()} keyed={(row) => row.identity}>

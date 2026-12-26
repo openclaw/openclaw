@@ -1,5 +1,6 @@
 import type { TalkCatalogResult } from "@openclaw/gateway-protocol";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
+import { createChangeListeners } from "../../../src/shared/listeners.js";
 import type { GatewayBrowserClient, GatewayEventFrame } from "../api/gateway.ts";
 import type { ModelAuthStatusResult } from "../api/types.ts";
 
@@ -7,6 +8,7 @@ export type ModelAuthRequest = {
   promise: Promise<ModelAuthStatusResult>;
   subscribers: Set<object>;
   refreshAt?: number;
+  result?: ModelAuthStatusResult;
 };
 
 type ModelAuthRequestState = {
@@ -14,6 +16,7 @@ type ModelAuthRequestState = {
   refreshes: number;
 };
 
+export const modelAuthChanges = createChangeListeners();
 export const authReads = new WeakMap<GatewayBrowserClient, ModelAuthRequestState>();
 
 export function modelAuthEventInvalidates(
@@ -41,6 +44,7 @@ export function invalidateModelAuthStatusRequests(
     entries?.delete(JSON.stringify([agentId, false]));
     entries?.delete(JSON.stringify([agentId, true]));
   }
+  modelAuthChanges.publish();
 }
 
 type ReadyVoice = Map<string | undefined, Promise<TalkCatalogResult>>;

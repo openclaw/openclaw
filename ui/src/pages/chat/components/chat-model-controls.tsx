@@ -380,12 +380,13 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
               (currentCatalogEntry?.name.trim() ||
                 rowLabel ||
                 currentOverride ||
-                (uninitialized && !retired && !policy?.restricted
-                  ? (sessionRowCurrent ? rawCurrentOverride : "") ||
-                    fallbackModelLabel ||
+                (!retired &&
+                  !policy?.restricted &&
+                  sessionRowCurrent &&
+                  ((uninitialized && rawCurrentOverride) ||
                     agentDefaultModel ||
-                    defaultsModel
-                  : "") ||
+                    defaultsModel ||
+                    fallbackModelLabel)) ||
                 defaultLabel),
           ),
           currentOverride || defaultModel ? triggerRuntime : null,

@@ -1,12 +1,15 @@
-import { Show, createMemo, createSignal, lazy, onSettled } from "solid-js";
+import { Show, createMemo, createSignal, lazy } from "solid-js";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import { formatCompactTokenCount } from "../../../lib/format.ts";
+import { modelAuthChanges } from "../../../lib/model-auth-request-state.ts";
 import { isMonitoredAuthProvider, providerUsageForAccount } from "../../../lib/model-auth.ts";
 import type {
   ProviderQuotaGroup,
   ProviderQuotaSelection,
 } from "../../../lib/provider-quota-summary.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
+import { projectOwner } from "../../../lib/reactive/projection.ts";
+import { readVisibleTime } from "../../../lib/reactive/visible-clock.ts";
 import {
   getContextNoticeViewModel,
   type ContextNoticeProps,
@@ -32,10 +35,20 @@ export function ContextNotice(props: ContextNoticeProps) {
         : undefined,
     ),
   );
+  const [open, setOpen] = createSignal(false);
+  const auth = projectOwner(modelAuthChanges, () => undefined);
+  const status = createMemo(() => {
+    auth.revision();
+    if (open()) {
+      readVisibleTime(1_000);
+    }
+    const usage = props.providerUsage;
+    return usage?.readStatus ? usage.readStatus() : usage?.modelAuthStatusResult;
+  });
   const providers = createMemo(() => {
     const currentProvider = props.session?.modelProvider?.trim().toLowerCase();
     return currentProvider
-      ? (props.providerUsage?.modelAuthStatusResult?.providers ?? []).filter((provider) =>
+      ? (status()?.providers ?? []).filter((provider) =>
           [provider.provider, provider.usage?.providerId].some(
             (id) => id?.trim().toLowerCase() === currentProvider,
           ),
@@ -121,31 +134,16 @@ export function ContextNotice(props: ContextNoticeProps) {
   };
   const dashOffset = () => RING_CIRCUMFERENCE * (1 - (model()?.pct ?? 0) / 100);
   return (
-    <Show
-      when={Boolean(
-        model() ||
-        quota().status !== "unavailable" ||
-        (props.connected &&
-          props.providerUsage?.onOpenChange &&
-          props.session?.modelProvider?.trim()),
-      )}
-    >
+    <Show when={Boolean(model() || quota().status !== "unavailable")}>
       {(_visible) => {
-        const [open, setOpen] = createSignal(false);
         const [visited, setVisited] = createSignal(false);
         const pickerRef = createChatPickerOverlay((details) => {
           setOpen(details.open);
-          props.providerUsage?.onOpenChange?.(details.open);
           if (details.open) {
             setVisited(true);
           }
         });
         let details!: HTMLDetailsElement;
-        onSettled(() => () => {
-          if (details?.open) {
-            props.providerUsage?.onOpenChange?.(false);
-          }
-        });
         const openContext = () => {
           details.open = false;
           pickerRef.onToggle();
@@ -208,6 +206,7 @@ export function ContextNotice(props: ContextNoticeProps) {
                         model={model()}
                         currentGroup={currentGroup()}
                         quotaUnknown={quota().status === "unknown"}
+                        deferred={Boolean(props.providerUsage?.readStatus && !status())}
                         hasSubscription={hasSubscription()}
                         open={open()}
                         onOpenContext={props.onOpenContext ? openContext : undefined}

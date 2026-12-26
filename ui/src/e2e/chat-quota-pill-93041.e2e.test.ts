@@ -184,7 +184,8 @@ async function withChat(
         },
       });
       await page.goto(`${suite.server.baseUrl}chat`);
-      expect(await gateway.getRequests("models.authStatus")).toHaveLength(0);
+      await demandModelData(page);
+      await gateway.waitForRequest("models.authStatus");
       await run(page);
     },
   );
@@ -257,6 +258,11 @@ async function visibleAuthState(page: Page) {
       renderedAvatar: pane?.state?.chatAvatarUrl ?? null,
     };
   }, visiblePaneSelector);
+}
+
+async function demandModelData(page: Page) {
+  await page.locator(visiblePaneSelector + " [data-chat-model-select]").click();
+  await page.keyboard.press("Escape");
 }
 
 async function openVisibleQuotaPopover(page: Page) {
@@ -377,11 +383,11 @@ suite.define(() => {
       async (page) => {
         const contextRing = page.locator(".context-ring");
         await contextRing.waitFor({ state: "visible" });
-        await contextRing.click();
         await page.waitForFunction(() => {
           const pane = document.querySelector<ChatPane>("openclaw-chat-pane");
           return Array.isArray(pane?.state?.modelAuthStatusResult?.providers);
         });
+        await contextRing.click();
         const popover = page.locator(".context-usage__popover");
         await popover.waitFor({ state: "visible" });
         await popover.screenshot({ path: path.join(artifactDir, "04-usage-unavailable.png") });
@@ -486,8 +492,9 @@ suite.define(() => {
         sessionKey: "global",
         agentId: "main",
       });
-      let popover = await openVisibleQuotaPopover(page);
+      await demandModelData(page);
       await gateway.waitForRequest("models.authStatus", { match: { agentId: "main" } });
+      let popover = await openVisibleQuotaPopover(page);
       const visiblePane = page.locator(visiblePaneSelector);
       expect(await visiblePane.locator('[data-chat-provider-usage="true"]').count()).toBe(0);
 
@@ -502,7 +509,7 @@ suite.define(() => {
       await setSelectedAgent(page, "Work");
       await gateway.waitForRequest("chat.startup", { match: { agentId: "work" } });
       await expect.poll(() => visibleAuthState(page)).toEqual(loadingWorkAuth);
-      await openVisibleQuotaPopover(page);
+      await demandModelData(page);
       await gateway.waitForRequest("models.authStatus", { match: { agentId: "work" } });
       await expect.poll(() => visibleAuthState(page)).toEqual(loadingWorkAuth);
       await gateway.emitGatewayEvent("presence", {
@@ -520,6 +527,7 @@ suite.define(() => {
       await page.waitForTimeout(100);
       expect(await visibleAuthState(page)).toEqual(loadingWorkAuth);
 
+      await demandModelData(page);
       await replyToAgentMetadata(gateway, "work");
       await expect
         .poll(() => visibleAuthState(page))

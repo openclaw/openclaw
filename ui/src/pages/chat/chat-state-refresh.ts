@@ -13,7 +13,7 @@ import {
   retireChatMetadataRefresh,
 } from "../../lib/chat/chat-metadata-store.ts";
 import { formatUiError } from "../../lib/format-error.ts";
-import { loadModelAuthStatus } from "../../lib/model-auth.ts";
+import { loadModelAuthStatus, peekModelAuthStatus } from "../../lib/model-auth.ts";
 import {
   loadModelCatalog,
   peekModelCatalog,
@@ -418,11 +418,17 @@ function refreshChatSessionFacts(host: ChatPageHost, binding: ChatMetadataBindin
   return promise;
 }
 
+export function readChatUsage(host: ChatPageHost) {
+  const binding = metadataBindings.get(host);
+  return binding?.isCurrent() &&
+    binding.catalogResult &&
+    peekModelCatalog(binding.client, binding.scope) === binding.catalogResult
+    ? peekModelAuthStatus(binding.client, resolveChatAgentId(host))
+    : undefined;
+}
+
 function chatModelControlsOpen(host: ChatPageHost) {
-  return (
-    host.chatModelPickerOpenSessionKey === host.sessionKey ||
-    host.chatUsageOpenSessionKey === host.sessionKey
-  );
+  return host.chatModelPickerOpenSessionKey === host.sessionKey;
 }
 
 export function invalidateChatModelAuthStatus(host: ChatPageHost) {

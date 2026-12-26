@@ -115,6 +115,9 @@ suite.define(() => {
             .filter({ visible: true })
             .click();
         }
+        await page.locator("[data-chat-model-select]:visible").click();
+        await gateway.waitForRequest("models.authStatus");
+        await page.keyboard.press("Escape");
         const ring = page.locator(".context-ring").filter({ visible: true });
         await ring.waitFor({ state: "visible" });
         await ring.focus();
@@ -182,6 +185,12 @@ suite.define(() => {
               },
             ],
           });
+          await gateway.emitGatewayEvent("chat.metadata.changed", {
+            authChanged: false,
+            modelCatalogChanged: true,
+          });
+          await semantic.waitFor({ state: "hidden" });
+          expect(await gateway.getRequests("models.list")).toHaveLength(1);
           await gateway.emitGatewayEvent("chat.metadata.changed", {});
           await page.locator(".context-usage summary").click();
           const picker = page.locator(".agent-chat__input .chat-controls__model-picker").first();

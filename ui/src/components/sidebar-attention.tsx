@@ -117,7 +117,6 @@ function renderSidebarAttentionContent(
       return;
     }
     panelRuntime = runtime;
-    context.sidebarAttention.activate(SidebarAttentionStoreOwner, true);
     setPanelPosition(runtime.sidebarAttentionPanelPosition(trigger));
     setPanelOpen(true);
     queueMicrotask(() => {

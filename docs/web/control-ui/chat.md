@@ -137,12 +137,10 @@ The model and thinking pickers change this session only. A change during a reply
 
 ### Context breakdown
 
-The ring beside the model picker shows context usage, latest-run tokens, and plan quota
-or estimated cost. Viewers with breakdown access also see **View context**, with estimates
-for messages, workspace memory, tool schemas, skills, and the system prompt.
+The ring shows context, latest-run tokens, and cost or quota. Open the model picker for quota and **Inbox** account alerts, or check **Settings → Models**.
+**View context** estimates messages, workspace memory, tool schemas, skills, and system prompt when allowed.
 
-**Compact** frees space by summarizing older messages. It keeps your draft. You need
-permission, and no run can be active.
+**Compact** summarizes older messages without losing your draft. It requires permission and an idle session.
 
 If the provider reports how long its prompt cache lasts, the Usage table shows **Prompt
 cache**, such as `warm for 2:30` or `expired`. `/usage` reports the same.

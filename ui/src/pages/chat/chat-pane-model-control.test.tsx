@@ -7,11 +7,7 @@ import { createComposerControlsFixture } from "./chat-composer.test-support.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { ChatPaneModelControl } from "./chat-pane-model-control.tsx";
 import { makeChatPageHost } from "./chat-pending-inputs.test-support.ts";
-import {
-  refreshChatModelCatalogOnDemand,
-  refreshPageChat,
-  retireChatMetadataRequests,
-} from "./chat-state-refresh.ts";
+import { refreshPageChat, retireChatMetadataRequests } from "./chat-state-refresh.ts";
 import {
   createSlashMenu,
   type SlashMenuHost,
@@ -94,13 +90,13 @@ it.each([
       },
     );
     try {
+      state.chatModelPickerOpenSessionKey = state.sessionKey;
       const pending = refreshPageChat(state, {
         startup: true,
         awaitHistory: true,
         scheduleScroll: false,
       });
-      await refreshChatModelCatalogOnDemand(state);
-      expect(state.chatModelCatalog).toEqual(catalog.models);
+      await vi.waitFor(() => expect(state.chatModelCatalog).toEqual(catalog.models));
       expect(composer()).toEqual(saved);
       history.resolve({
         sessionId: "session",

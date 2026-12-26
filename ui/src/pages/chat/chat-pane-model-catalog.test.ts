@@ -159,71 +159,50 @@ describe("chat pane composer controls", () => {
   it.each(["none", "same", "other"] as const)(
     "defers cold or invalidated chat model reads (cached=%s)",
     async (cached) => {
+      const catalog = createDeferred<ModelCatalogResult>();
       const auth = { ts: 1, providers: [] };
       const request = makeRequestMock({
-        "models.list": { models: [freshModel] },
+        "models.list": () => catalog.promise,
         "models.authStatus": auth,
         "chat.metadata": { commands: [] },
       });
       const client = createTestGatewayClient(request);
       const { state } = createRefreshChatPane(client);
-      onTestFinished(() => {
-        retireChatMetadataRequests(state);
-        state.sessions.dispose();
-      });
       state.sessionKey = "main";
-      state.sessionsResult = createSessionsListResult({ model: cachedModel.id });
-      const scope =
-        cached === "none"
-          ? null
-          : seedCatalog(client, cached === "same" ? state.sessionKey : "other", {
-              models: cachedModels,
-            });
-      await refreshChatMetadata(state, { startup: true });
-      if (scope) {
-        invalidateChatMetadataStore(client, scope);
+      saveSnapshot(state);
+      const container = mountPicker(state);
+      if (cached !== "none") {
+        const key = cached === "same" ? state.sessionKey : "other";
+        invalidateChatMetadataStore(client, seedCatalog(client, key, { models: cachedModels }));
       }
+      await refreshChatMetadata(state, { startup: true });
       await refreshChatMetadata(state);
       expect(requestCalls(request, "models.list")).toHaveLength(0);
-      expect(state.chatModelCatalog).toEqual(cached === "same" ? cachedModels : []);
-      if (cached === "other") {
-        expect(state.chatModelCatalogInitialized).toBe(false);
-      }
       expect(requestCalls(request, "models.authStatus")).toHaveLength(0);
-      const { model } = composerControls(state);
-      const picker = Promise.all([model.onModelPickerOpen?.(), model.onModelPickerOpen?.()]);
+      expect(state.chatModelCatalog).toEqual(cached === "same" ? cachedModels : []);
+      expect(state.chatModelCatalogInitialized).toBe(cached === "same");
+      const trigger = container.querySelector<HTMLElement>("[data-chat-model-select]")!;
+      expect(trigger.textContent).toContain(cachedModel.name);
+      expect(trigger.getAttribute("aria-disabled")).toBe("false");
+      trigger.click();
+      await waitForFast(() => expect(requestCalls(request, "models.list")).toHaveLength(1));
+      if (cached !== "same") {
+        expect(
+          container.querySelector('[data-chat-model-option="openai/cached-model"]'),
+        ).toBeNull();
+      }
+      const picker = composerControls(state).model.onModelPickerOpen?.();
       const settings = startModelProvidersData(client, { agentId: "main" });
+      catalog.resolve({ models: [freshModel] });
       await Promise.all([picker, settings.auth, settings.catalog]);
       expect(requestCalls(request, "models.list")).toHaveLength(2);
       expect(requestCalls(request, "models.authStatus")).toHaveLength(1);
-      expect(state.chatModelCatalog).toEqual([freshModel]);
-      await waitForFast(() => expect(state.modelAuthStatusResult).toEqual(auth));
+      expect(requestCalls(request, "sessions.patch")).toHaveLength(0);
+      expect(state.modelAuthStatusResult).toEqual(auth);
+      const choice = '[data-chat-model-option="openai/fresh-model"]';
+      await waitForSolid(() => expect(container.querySelector(choice)).not.toBeNull());
     },
   );
-
-  it("opens a saved selection to demand its catalog", async () => {
-    const deferredCatalog = createDeferred<ModelCatalogResult>();
-    const request = makeRequestMock({
-      "models.list": () => deferredCatalog.promise,
-      "models.authStatus": { ts: 1, providers: [] },
-    });
-    const { state } = createRefreshChatPane(createTestGatewayClient(request));
-    saveSnapshot(state);
-    const container = mountPicker(state);
-    const trigger = container.querySelector<HTMLElement>("[data-chat-model-select]");
-    expect(trigger?.textContent).toContain(cachedModel.name);
-    expect(trigger?.getAttribute("aria-disabled")).toBe("false");
-    trigger?.click();
-    await waitForFast(() => expect(requestCalls(request, "models.list")).toHaveLength(1));
-    expect(container.querySelector('[data-chat-model-option="openai/cached-model"]')).toBeNull();
-    expect(requestCalls(request, "sessions.patch")).toHaveLength(0);
-    deferredCatalog.resolve({ models: [freshModel] });
-    await waitForSolid(() =>
-      expect(
-        container.querySelector('[data-chat-model-option="openai/fresh-model"]'),
-      ).not.toBeNull(),
-    );
-  });
 
   it("shares a pending picker catalog when session facts change before reopening", async () => {
     const htmlStyle = document.documentElement.style.cssText;

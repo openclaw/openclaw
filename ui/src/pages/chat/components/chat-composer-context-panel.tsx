@@ -105,6 +105,7 @@ export function ChatComposerContextPanel(
     currentGroup: ProviderQuotaGroup | undefined;
     hasSubscription: boolean;
     quotaUnknown: boolean;
+    deferred?: boolean;
     open: boolean;
   },
 ) {
@@ -332,9 +333,13 @@ export function ChatComposerContextPanel(
       <Show when={props.currentGroup}>
         {(group) => <QuotaGroup group={group()} usageHref={usageHref()} />}
       </Show>
-      <Show when={props.quotaUnknown}>
+      <Show when={props.quotaUnknown || props.deferred}>
         <p class="context-usage__stats" role="status">
-          {t("chat.composer.contextUsage.quotaAccountUnknown")}
+          {t(
+            props.deferred
+              ? "chat.composer.contextUsage.checkQuota"
+              : "chat.composer.contextUsage.quotaAccountUnknown",
+          )}
         </p>
       </Show>
     </>

@@ -306,15 +306,15 @@ export function renderChatPaneComposerControls(params: {
     sessionKey,
   })?.composer;
   const snapshot =
-    !cachedSessionStatePending &&
-    (state.chatModelCatalogInitialized ||
-      selectedSession?.model ||
-      Object.hasOwn(state.sessions.state.modelOverrides, sessionKey))
+    !cachedSessionStatePending && (state.connected || state.chatModelCatalogInitialized)
       ? undefined
       : (savedComposer ?? undefined);
+  const fallback =
+    selectedSession?.model || Object.hasOwn(state.sessions.state.modelOverrides, sessionKey)
+      ? undefined
+      : savedComposer;
   const permissionSnapshot = cachedSessionStatePending ? savedComposer : undefined;
   const snapshotReason = snapshot ? t("chat.modelControls.refreshingSettings") : undefined;
-  const canOpenSnapshotPicker = Boolean(snapshot && state.connected && !cachedSessionStatePending);
   const canOpenFailureModelPicker = () =>
     Boolean(
       state.client &&
@@ -338,7 +338,8 @@ export function renderChatPaneComposerControls(params: {
       component: ChatPaneModelControl,
       model: {
         snapshot,
-        canOpenSnapshotPicker,
+        fallbackModelLabel: fallback?.name || fallback?.id,
+        fastModeDisplay: state.chatModelCatalogInitialized ? undefined : fallback?.speed,
         modelAuthStatusResult: state.modelAuthStatusResult,
         accountSelection,
         renderAccountSection: (accountModel) =>
@@ -389,8 +390,7 @@ export function renderChatPaneComposerControls(params: {
         modelSwitching: Boolean(state.chatModelSwitchPromises[state.sessionKey]),
         modelSettingsPending: state.sessions.isModelPatchPending(state.sessionKey),
         modelMutationDisabledReason:
-          (canOpenSnapshotPicker ? undefined : snapshotReason) ??
-          (modelAccess.allowed ? undefined : modelAccess.reason),
+          snapshotReason ?? (modelAccess.allowed ? undefined : modelAccess.reason),
         effortMutationDisabledReason:
           snapshotReason ?? (effortAccess.allowed ? undefined : effortAccess.reason),
         contextWindowMutationDisabledReason: contextWindowAccess.allowed

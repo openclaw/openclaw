@@ -56,9 +56,11 @@ export function createSidebarAttentionStore(sources: SidebarAttentionStoreSource
     get hasFailedAutomation() {
       return owner?.hasFailedAutomation ?? false;
     },
-    activate(Owner: SidebarAttentionStoreOwnerConstructor, modelAuthActive = true) {
-      owner ??= new Owner(sources, listeners.publish, modelAuthActive);
-      owner.setModelAuthActive(modelAuthActive);
+    activate(Owner: SidebarAttentionStoreOwnerConstructor, modelAuthActive?: boolean) {
+      owner ??= new Owner(sources, listeners.publish, modelAuthActive ?? true);
+      if (modelAuthActive !== undefined) {
+        owner.setModelAuthActive(modelAuthActive);
+      }
       return owner.mentions;
     },
     refreshOpenClawId() {

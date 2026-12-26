@@ -13,6 +13,7 @@ import {
   type SidebarAttentionStore,
 } from "../app/sidebar-attention-store.ts";
 import { invalidateModelAuthStatusRequests } from "../lib/model-auth-request-state.ts";
+import { loadModelAuthStatus } from "../lib/model-auth.ts";
 import { createApplicationContextProvider } from "../test-helpers/application-context.ts";
 import { createStorageMock as createTestStorageMock } from "../test-helpers/storage.ts";
 import { waitForFast } from "../test-helpers/wait-for.ts";
@@ -352,21 +353,24 @@ describe("sidebar attention refresh ownership", () => {
     return { element, provider, store, trigger };
   }
 
-  it.each(["chat", "dashboard"])("loads account attention on Inbox open in %s", async (route) => {
-    const request = respond({ "cron.list": cronResponse(), "models.authStatus": authStatus(1) });
-    const harness = createGatewayHarness(mockClient(request));
-    const { element, trigger } = await mountAttention(
-      { gateway: harness.gateway, agentSelection: selection("main") },
-      route,
-    );
-    expect(request.mock.calls.filter(([method]) => method === "models.authStatus")).toHaveLength(0);
+  it.each(["chat", "dashboard"])("only shows cached auth in %s", async (route) => {
+    const auth = vi.fn(() => authStatus(1));
+    const request = respond({ "cron.list": cronResponse(), "models.authStatus": auth });
+    const client = mockClient(request);
+    const { gateway, emitEvent } = createGatewayHarness(client);
+    const sources = { gateway, agentSelection: selection("main") };
+    const { element, trigger } = await mountAttention(sources, route);
     await openPanel(element, trigger);
-    await waitForFast(() =>
-      expect(request.mock.calls.filter(([method]) => method === "models.authStatus")).toHaveLength(
-        1,
-      ),
-    );
-    expect(authText(element)).toContain("OpenAI");
+    expect(auth).not.toHaveBeenCalled();
+    await loadModelAuthStatus(client, { agentId: "main" });
+    await waitForFast(() => expect(authText(element)).toContain("OpenAI"));
+    Reflect.set(element, "activeRouteId", "usage");
+    Reflect.set(element, "activeRouteId", route);
+    invalidateModelAuthStatusRequests(client);
+    emitEvent("chat.metadata.changed", { authChanged: true });
+    await openPanel(element, trigger);
+    expect(authText(element)).toBeUndefined();
+    expect(auth).toHaveBeenCalledOnce();
   });
 
   it("prewarms without opening and keeps the attention panel inside its top-layer menu surface", async () => {

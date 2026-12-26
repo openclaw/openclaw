@@ -35,6 +35,8 @@ suite.define(() => {
           createControlUiSessionRow(sessionKey, "Main", 1, {
             model: model.id,
             modelDisplayName: model.name,
+            totalTokens: 100,
+            contextTokens: 8192,
           }),
         ],
         models: [model, { ...model, id: "other", name: "Other model" }],
@@ -48,6 +50,15 @@ suite.define(() => {
         expect.soft(await gateway.getRequests("models.authStatus")).toHaveLength(0);
       };
       await quiet();
+      for (const [trigger, panel] of [
+        [".context-ring", ".context-usage__popover"],
+        [".sidebar-issues-button", ".sidebar-issues-panel"],
+      ] as const) {
+        await page.locator(trigger).click();
+        await page.locator(panel).waitFor();
+        await quiet();
+        await page.keyboard.press("Escape");
+      }
       for (const [after, reply] of ["First reply", "Second reply"].entries()) {
         await sendMessage(page, `Question ${after + 1}`);
         const { params } = await gateway.waitForRequest("chat.send", { after });
