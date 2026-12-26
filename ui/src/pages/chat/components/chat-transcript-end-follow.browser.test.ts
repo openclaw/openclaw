@@ -623,7 +623,7 @@ it.each([
 );
 
 async function mountWorkingRun() {
-  const { host, row, distance } = await mountFollowingFixture();
+  const { host, thread, row, distance } = await mountFollowingFixture();
   host.streaming = true;
   host.requestRender();
   await host.updateComplete;
@@ -657,7 +657,7 @@ async function mountWorkingRun() {
     });
   const clip = (element: Element) => getComputedStyle(element).clipPath;
   const top = (element: Element) => element.getBoundingClientRect().top;
-  return { row, distance, text, indicator, resized, clip, top };
+  return { thread, row, distance, text, indicator, resized, clip, top };
 }
 
 it("keeps the working indicator steady while a tool row appears above it", async () => {
@@ -689,7 +689,24 @@ it("keeps the working indicator steady while a tool row appears above it", async
   expect(distance()).toBe(0);
 });
 
-it.each(["disclosure", "indicator"])(
+it("shows the whole tool row when the reader scrolls away during its reveal", async () => {
+  const { thread, text, indicator, resized, clip } = await mountWorkingRun();
+  const activity = document.createElement("div");
+  activity.className = "chat-activity-group";
+  activity.style.height = "24px";
+  const measured = resized(() => {
+    const revealing = clip(activity);
+    thread.dispatchEvent(new WheelEvent("wheel", { deltaY: -32 }));
+    return { revealing, released: clip(activity) };
+  });
+  text.after(activity);
+  expect(indicator.previousElementSibling).toBe(activity);
+  const { revealing, released } = await measured;
+  expect(revealing).toMatch(/^inset\(0px 0px [1-9]/);
+  expect(released).toBe("none");
+});
+
+it.each(["disclosure", "indicator", "same bubble"])(
   "keeps visible prose unclipped when the %s changes the run height",
   async (change) => {
     const { row, distance, text, indicator, resized, clip, top } = await mountWorkingRun();
@@ -713,8 +730,10 @@ it.each(["disclosure", "indicator"])(
     }));
     if (change === "indicator") {
       text.after(indicator);
-    } else {
+    } else if (change === "disclosure") {
       disclosure.style.height = "160px";
+    } else {
+      text.style.paddingTop = "120px";
     }
     const settled = await measured;
     expect(row.offsetHeight).toBeGreaterThan(height + 8);

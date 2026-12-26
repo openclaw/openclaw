@@ -62,9 +62,7 @@ function runTail(row: HTMLElement) {
   while (element instanceof HTMLElement && !element.offsetHeight) {
     element = element.previousElementSibling;
   }
-  return element instanceof HTMLElement
-    ? { element, height: element.offsetHeight, indicator }
-    : undefined;
+  return element instanceof HTMLElement ? { element, indicator } : undefined;
 }
 
 function hasLateContent(element: Element): boolean {
@@ -294,27 +292,31 @@ export class TranscriptReadingPosition {
       this.growth?.playState === "running"
         ? Number.parseFloat(getComputedStyle(column).top) || 0
         : 0;
-    this.growth?.cancel();
-    this.reveal?.cancel();
+    this.cancelGrowth();
     let offset = Math.min(120, remaining + delta * 0.85);
     const timing = { duration: 116, easing: "cubic-bezier(0.24, 0.48, 0.36, 1)" };
     const { tail } = this;
     if (tail?.indicator) {
-      // The indicator stays put, so only content that just appeared above it may slide under it.
-      const added =
-        previousTail && (tail.element === previousTail.element || !previousTail.element.isConnected)
-          ? tail.height - previousTail.height
-          : tail.indicator.getBoundingClientRect().top - tail.element.getBoundingClientRect().top;
-      offset = Math.min(offset, added);
-      if (offset <= 0) {
-        return;
+      // The indicator stays put. New content slides out from under it; anything already visible
+      // moves only within the free space above it.
+      const appeared =
+        previousTail?.element.isConnected === true && tail.element !== previousTail.element;
+      const { top, bottom } = tail.element.getBoundingClientRect();
+      const limit = tail.indicator.getBoundingClientRect().top;
+      offset = Math.min(offset, Math.max(0, limit - (appeared ? top : bottom)));
+      if (appeared) {
+        this.reveal = tail.element.animate(
+          { clipPath: [`inset(0 0 ${offset}px)`, "inset(0 0 0px)"] },
+          timing,
+        );
       }
-      this.reveal = tail.element.animate(
-        { clipPath: [`inset(0 0 ${offset}px)`, "inset(0 0 0px)"] },
-        timing,
-      );
     }
     this.growth = column.animate({ "--chat-follow-offset": [`${offset}px`, "0px"] }, timing);
+  }
+
+  private cancelGrowth(): void {
+    this.growth?.cancel();
+    this.reveal?.cancel();
   }
 
   private overscrolled(): boolean {
@@ -445,7 +447,7 @@ export class TranscriptReadingPosition {
 
   release(preserveEnd = false): void {
     if (!preserveEnd) {
-      this.growth?.cancel();
+      this.cancelGrowth();
     }
     if (this.anchor) {
       this.anchor.pinned = false;
@@ -689,8 +691,9 @@ export class TranscriptReadingPosition {
   }
 
   reset(): void {
-    this.growth?.cancel();
+    this.cancelGrowth();
     this.growth = undefined;
+    this.tail = undefined;
     this.settle(true);
     this.shiftVirtual(-this.host.layout.rowShift);
     if (this.settleFrame !== null) {
