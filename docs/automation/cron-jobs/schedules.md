@@ -274,6 +274,13 @@ Return `{ fire, message?, state?, checks? }`:
 - `state` (max 16 KB) is saved and passed back as frozen `trigger.state`. If a fired payload or its required delivery fails, the returned state is **not** saved, so the next check can fire again. Keep scripts read-only and put actions in the payload.
 - [`checks`](/automation/cron-jobs/delivery#owner-conversation-repair) requests repair or verifies recovery, even with `fire: false`.
 
+On the command line, `--trigger-once` sets `once: true`. With
+`automations add|create` it requires `--trigger-script`; with
+`automations edit <job-id>` it requires an existing condition or
+`--trigger-script`. Use `automations edit <job-id> --clear-trigger` to remove the
+condition. `--clear-trigger` cannot be combined with `--trigger-script` or
+`--trigger-once`.
+
 Other rules:
 
 - `once: true` disables the watcher after its first successful fired run.
