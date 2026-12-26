@@ -12,6 +12,7 @@ const enChatGoalsOptional = {
       idle: "Paused until next reply",
       active: "Goal active",
       resuming: "Resuming goal…",
+      invalidRequest: "Couldn’t update the goal. Check the objective and try again.",
       cancel: "Cancel goal entry",
       replaceTitle: "Replace goal objective?",
       replaceCompletedMessage: "Do you want to replace the current goal with the new goal?",

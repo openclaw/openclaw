@@ -97,8 +97,11 @@ test(
       event?: string;
       payload?: { presence: SystemPresence[] };
     };
-    const beacon = async (overrides: { ip?: string; lastInputSeconds?: number }) => {
-      const { ip, lastInputSeconds } = { ip: "10.0.0.9", lastInputSeconds: 7, ...overrides };
+    const beacon = async (
+      overrides: { ip?: string; lastInputSeconds?: number },
+      expectedIdle = overrides.lastInputSeconds ?? 7,
+    ) => {
+      const ip = overrides.ip ?? "10.0.0.9";
       const eventP = onceMessage<PresenceEvent>(
         ws,
         (frame) =>
@@ -108,7 +111,7 @@ test(
             (row) =>
               row.instanceId === instanceId &&
               row.ip === ip &&
-              row.lastInputSeconds === lastInputSeconds,
+              row.lastInputSeconds === expectedIdle,
           ) ??
             false),
       );
@@ -130,8 +133,18 @@ test(
       await beacon({ lastInputSeconds: 11 });
       expect(drainSystemEvents(sessionKey)).toEqual([]);
 
-      await beacon({ ip: "10.0.0.10", lastInputSeconds: 11 });
+      await beacon({ ip: "10.0.0.10", lastInputSeconds: 12.5 }, 12);
       expect(drainSystemEvents(sessionKey)).toEqual(["Node: Relay-Host (10.0.0.10)"]);
+
+      const fresh = await harness.openClient();
+      fresh.ws.close();
+      expect(fresh.hello).toMatchObject({
+        snapshot: {
+          presence: expect.arrayContaining([
+            expect.objectContaining({ instanceId, lastInputSeconds: 12 }),
+          ]),
+        },
+      });
     } finally {
       drainSystemEvents(sessionKey);
       ws.close();
