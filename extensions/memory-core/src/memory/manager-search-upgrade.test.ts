@@ -518,16 +518,16 @@ it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
     await fs.mkdir(locked, { recursive: true });
     await fs.writeFile(path.join(shared, "entry.md"), "Alpha shared note.");
     await fs.chmod(locked, 0o000);
+    const manager = await fixture.getFreshManager(
+      fixture.createConfig({ ...settings, extraPaths: [shared] }),
+      "default",
+    );
     try {
-      const manager = await fixture.getFreshManager(
-        fixture.createConfig({ ...settings, extraPaths: [shared] }),
-        "default",
-      );
       expect((await manager.search("alpha")).map((result) => result.path)).toEqual([
         "memory/2026-01-12.md",
       ]);
-      await closeManager(manager);
     } finally {
+      await closeManager(manager);
       await fs.chmod(locked, 0o755);
     }
   },

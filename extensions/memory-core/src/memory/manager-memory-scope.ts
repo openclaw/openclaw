@@ -54,7 +54,7 @@ export function createMemoryScopeMatcher(params: {
     }
     const indexable = absPath.endsWith(".md") || classifyMemoryMultimodalPath(absPath, multimodal);
     return entries.some((entry) =>
-      absPath === entry.path
+      isPathInside(entry.path, absPath) && isPathInside(absPath, entry.path)
         ? markdown(absPath) || indexable
         : indexable &&
           reachable(entry.path, absPath) &&
