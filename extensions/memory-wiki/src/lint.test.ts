@@ -163,11 +163,17 @@ describe("lintMemoryWikiVault", () => {
 
   it("keeps path case significant for backlinks while matching titles without regard to case", async () => {
     const { config, page, read } = await createLintVault();
-    await page("entities/Plan.md", { pageType: "entity", id: "entity.work", title: "Project" });
+    await page("entities/Plan.md", {
+      pageType: "entity",
+      id: "entity.work",
+      title: "Project Notes",
+    });
     for (const [name, link] of [
       ["Exact", "[Plan](../entities/Plan.md)"],
       ["Short", "[[Plan#Intro]]"],
-      ["Title", "[[PROJECT]]"],
+      ["Title", "[[PROJECT NOTES]]"],
+      ["MixedSlug", "[[Project-Notes]]"],
+      ["UpperSlug", "[[PROJECT-NOTES]]"],
       ["WrongFile", "[Plan](../entities/plan.md)"],
       ["WrongFolder", "[[Entities/Plan]]"],
       ["WrongBase", "[[plan]]"],
@@ -191,6 +197,8 @@ describe("lintMemoryWikiVault", () => {
     expect(related).toContain("Exact");
     expect(related).toContain("Short");
     expect(related).toContain("Title");
+    expect(related).toContain("MixedSlug");
+    expect(related).toContain("UpperSlug");
     expect(related).not.toContain("Wrong");
   });
 

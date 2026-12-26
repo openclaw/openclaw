@@ -1,6 +1,6 @@
 import path from "node:path";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
-import type { WikiPageSummary } from "./markdown.js";
+import { slugifyWikiSegment, type WikiPageSummary } from "./markdown.js";
 
 const MAX_RELATED_PAGES_PER_SECTION = 12;
 const MAX_SHARED_SOURCE_FANOUT = 24;
@@ -115,6 +115,7 @@ export function selectRelatedPages(
       positionsByLinkTarget.get(normalizeComparableTarget(page.relativePath)),
       positionsByLinkTarget.get(normalizeComparableTarget(path.posix.basename(page.relativePath))),
       positionsByAlias.get(normalizeAlias(page.title)),
+      positionsByAlias.get(slugifyWikiSegment(normalizeAlias(page.title))),
       page.id ? positionsByAlias.get(normalizeAlias(page.id)) : undefined,
     ]).flatMap((position) => {
       const candidate = candidatePages[position]!;
