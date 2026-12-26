@@ -25,7 +25,6 @@ export type AssistantDockOwner = {
   readonly openSessionKey: string | null;
   readonly homeOpen?: boolean;
   resolveHomePageSelection?: (source: Node) => HomePageSelection | undefined;
-  resolveHomePaneSelection?: HomeSelectionTarget;
   openHomePage: () => void;
 };
 
@@ -80,9 +79,7 @@ export class AssistantDock {
   }
 
   resolveHomeSelection(sourceNode?: Node | null) {
-    return this.homeOpen
-      ? this.homeSelectionTarget?.(sourceNode)
-      : this.owner?.resolveHomePaneSelection?.(sourceNode);
+    return this.homeOpen ? this.homeSelectionTarget?.(sourceNode) : undefined;
   }
 
   get resolveHomePageSelection() {

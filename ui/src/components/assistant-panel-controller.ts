@@ -5,8 +5,8 @@ import type { AssistantDockOwner } from "../app/assistant-dock.ts";
 import { chatInputOwnerForContext } from "../app/chat-input-owner.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { listSelectableAgents } from "../lib/agents/display.ts";
-import type { ChatSelectionAnnotation } from "../lib/chat/chat-types.ts";
 import { focusComposerInput } from "../lib/composer-input.ts";
+import { PRESENTATION_CHANGED_EVENT } from "../lib/presentation.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import { MIN_PAGE_WIDTH } from "../lib/right-dock-width.ts";
 import {
@@ -57,7 +57,6 @@ export type AssistantPanelProps = {
   onNavigate?: ApplicationContext["navigate"];
   onSheetOpen?: () => () => void;
   getPrimaryChatPane?: (sessionKey: string) => ChatPaneElement | undefined;
-  getPresentedChatPanes?: () => ChatPaneElement[];
   pageAgentId: string;
   pageRouteId: RouteId;
   pageRouteFailed: boolean;
@@ -108,6 +107,10 @@ export function createAssistantPanel(
   const notify = () => publish?.();
   const getContext = () => props.context ?? application;
   const primaryPane = (key = props.pageSessionKey) => props.getPrimaryChatPane?.(key);
+  const presentedPanes = (): ChatPaneElement[] =>
+    getContext()
+      ?.routeOutlet?.renderedElements?.("openclaw-chat-pane")
+      .filter((pane) => pane.presented) ?? [];
   const dockLayout = createDockLayout({
     layout: assistantPanelLayout,
     reservationPrefix: "assistant",
@@ -123,8 +126,7 @@ export function createAssistantPanel(
     refreshing = true;
     try {
       const wasOpen = dockLayout.open;
-      splitRestored ||=
-        !isSessionRouteId(props.pageRouteId) || Boolean(props.getPresentedChatPanes?.().length);
+      splitRestored ||= !isSessionRouteId(props.pageRouteId) || presentedPanes().length > 0;
       const hadFocus = wasOpen && element.contains(document.activeElement);
       const scope = getContext()?.gateway.connection.gatewayUrl ?? "";
       if (scope !== targetScope) {
@@ -255,6 +257,7 @@ export function createAssistantPanel(
         listen(document, CHAT_ROUTE_READY_EVENT, refresh),
         listen(document, CHAT_TRANSCRIPT_LOADING_CHANGED_EVENT, refresh),
         listen(document, CHAT_PANE_LIFECYCLE_CHANGED_EVENT, inputsChanged, { capture: true }),
+        listen(document, PRESENTATION_CHANGED_EVENT, inputsChanged, { capture: true }),
         listen(window, CUSTODIAN_PANEL_TOGGLE_EVENT, handleToggleRequest),
         listen(window, HOME_PANEL_TOGGLE_EVENT, handleToggleRequest),
       ];
@@ -285,11 +288,11 @@ export function createAssistantPanel(
     if (homeStarted || !dockLayout.open || destination !== "home") {
       return;
     }
-    if (props.pageRouteId !== "chat" || props.pageRouteFailed) {
+    const pane = primaryPane();
+    if (props.pageRouteId !== "chat" || props.pageRouteFailed || (!pane && splitPaneHidesHome())) {
       homeStarted = true;
       return;
     }
-    const pane = primaryPane();
     if (!pane?.transcriptReady || pendingPrimaryPane?.pane === pane) {
       return;
     }
@@ -412,8 +415,7 @@ export function createAssistantPanel(
   }
 
   function presentedHomePanes(): ChatPaneElement[] {
-    const panes = getContext() ? props.getPresentedChatPanes?.() : undefined;
-    return (panes ?? []).filter((pane) =>
+    return presentedPanes().filter((pane) =>
       matchesTarget("home", pane.sessionKey ?? "", pane.agentId ?? props.pageAgentId),
     );
   }
@@ -584,7 +586,12 @@ export function createAssistantPanel(
   }
 
   function resolveHomePageSelection(source: Node) {
-    if ((!sheet && !homeAsPage()) || !props.homeAvailable || !primaryPane()?.contains(source)) {
+    const inSplit = destination === "home" && dockLayout.restorable && homePane();
+    if (
+      (!sheet && !homeAsPage() && !inSplit) ||
+      !props.homeAvailable ||
+      !primaryPane()?.contains(source)
+    ) {
       return undefined;
     }
     const target = homePage();
@@ -601,28 +608,15 @@ export function createAssistantPanel(
     };
   }
 
-  function resolveHomePaneSelection(sourceNode?: Node | null) {
-    const pane = destination === "home" && dockLayout.restorable ? homePane() : undefined;
-    if (pane?.composerElement?.disabled !== false || (sourceNode && pane.contains(sourceNode))) {
-      return undefined;
-    }
-    return (annotation: ChatSelectionAnnotation) => {
-      const staged = pane.stageSelectionComment?.(annotation) === true;
-      if (staged) {
-        focusHomePane(pane);
-      }
-      return staged;
-    };
-  }
-
   function openHomePage(onNavigate?: (ready: Promise<void>) => void, target = homePage()): void {
     const context = getContext();
     if (!context || !target) {
       return;
     }
-    const pane = onNavigate || showingTargetSession("home") ? undefined : homePane();
+    const pane = showingTargetSession("home") && primaryPane() ? undefined : homePane();
     if (pane) {
       focusHomePane(pane);
+      onNavigate?.(Promise.resolve());
       return;
     }
     const { sessionKey, agentId } = target;
@@ -745,7 +739,6 @@ export function createAssistantPanel(
     openDestination,
     homePage,
     resolveHomePageSelection,
-    resolveHomePaneSelection,
     openHomePage,
     setOpen,
     toggle,

@@ -154,6 +154,23 @@ async function restoreHomePanel() {
 function researchAgents(workspace: string) {
   return [{ id: "main" }, { id: "research", workspace }];
 }
+function splitPane(sessionKey: string, agentId = "main", conversationHidden = false) {
+  return Object.assign(document.createElement("openclaw-chat-pane"), {
+    sessionKey,
+    agentId,
+    conversationHidden,
+    presented: true,
+    className: "chat-split-view__pane",
+  });
+}
+async function showPanes(
+  { context, panel }: Pick<Awaited<ReturnType<typeof mountPanel>>, "context" | "panel">,
+  ...panes: ReturnType<typeof splitPane>[]
+) {
+  Object.assign(context, { routeOutlet: { renderedElements: () => panes } });
+  document.body.dispatchEvent(new Event(CHAT_PANE_LIFECYCLE_CHANGED_EVENT));
+  await panel.updateComplete;
+}
 const homeSplit = {
   activePaneId: "p1",
   columnWeights: [0.5, 0.5],
@@ -318,29 +335,17 @@ describe("assistant panel", () => {
   });
 
   it("hides only Home while another split pane shows its conversation", async () => {
-    const chatPane = (sessionKey: string, agentId: string) =>
-      Object.assign(document.createElement("div"), {
-        sessionKey,
-        agentId,
-        conversationHidden: false,
-        className: "chat-split-view__pane",
-      });
-    const work = chatPane("agent:main:task", "main");
-    const main = chatPane("agent:main:home", "main");
-    const review = chatPane("agent:research:review", "research");
-    let panes = [work];
-    const { context, panel } = await mountPanel({
+    const work = splitPane("agent:main:task");
+    const main = splitPane("agent:main:home");
+    const review = splitPane("agent:research:review", "research");
+    const mounted = await mountPanel({
       homeAvailable: true,
       pageRouteId: "chat",
       pageSessionKey: work.sessionKey,
       pageAgentId: "main",
-      getPresentedChatPanes: () => panes,
     });
-    const show = async (...next: typeof panes) => {
-      panes = next;
-      document.body.dispatchEvent(new Event(CHAT_PANE_LIFECYCLE_CHANGED_EVENT));
-      await panel.updateComplete;
-    };
+    const { context, panel } = mounted;
+    const show = (...panes: (typeof work)[]) => showPanes(mounted, ...panes);
     await openHome(panel);
     expect(home(panel)?.sessionKey).toBe(main.sessionKey);
 
@@ -367,7 +372,7 @@ describe("assistant panel", () => {
     main.conversationHidden = false;
     await show(work, main);
     expect(home(panel)).toBeNull();
-    await show(work, chatPane("agent:care:home", "care"));
+    await show(work, splitPane("agent:care:home", "care"));
     expect(home(panel)?.sessionKey).toBe(main.sessionKey);
 
     await show(work, review);
@@ -387,12 +392,11 @@ describe("assistant panel", () => {
     await openHome(panel);
     expect(panel.assistantPanelOpen).toBe(true);
     Object.assign(context, { theme: { settings: { chatSplitLayout: homeSplit } } });
-    await update(panel, { getPresentedChatPanes: () => [] });
+    await showPanes({ context, panel });
     expect(panel.assistantPanelOpen).toBe(false);
-    const work = Object.assign(document.createElement("div"), { sessionKey: "agent:main:task" });
-    await update(panel, { getPresentedChatPanes: () => [work] });
+    await showPanes({ context, panel }, splitPane("agent:main:task"));
     expect(panel.assistantPanelOpen).toBe(true);
-    await update(panel, { getPresentedChatPanes: () => [] });
+    await showPanes({ context, panel });
     expect(panel.assistantPanelOpen).toBe(true);
   });
 
@@ -402,22 +406,16 @@ describe("assistant panel", () => {
     vi.stubGlobal("matchMedia", (query: string) =>
       query === CHAT_SPLIT_NARROW_QUERY ? narrow : wide,
     );
-    const { panel } = await mountPanel({
+    const { context, panel } = await mountPanel({
       homeAvailable: true,
       pageRouteId: "chat",
       pageSessionKey: "agent:main:task",
       pageAgentId: "main",
     });
     await openHome(panel);
-    const main = Object.assign(document.createElement("div"), {
-      sessionKey: "agent:main:home",
-      conversationHidden: true,
-      className: "chat-split-view__pane",
-    });
-    await update(panel, {
-      pageSessionKey: main.sessionKey,
-      getPresentedChatPanes: () => [main],
-    });
+    const main = splitPane("agent:main:home", "main", true);
+    await update(panel, { pageSessionKey: main.sessionKey });
+    await showPanes({ context, panel }, main);
     expect(home(panel)).toBeNull();
     narrow.matches = false;
     narrow.dispatchEvent(new Event("change"));

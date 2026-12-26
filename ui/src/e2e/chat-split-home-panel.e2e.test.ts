@@ -18,14 +18,33 @@ const work = { key: "agent:main:work", kind: "direct", label: "Release notes", u
 const other = { key: "agent:main:other", kind: "direct", label: "Website", updatedAt: 3 };
 const third = { key: "agent:main:third", kind: "direct", label: "Support", updatedAt: 2 };
 const sessions = [work, other, third, home];
+const mainOnTerminal = {
+  [home.key]: {
+    columns: [
+      {
+        id: "side-panel-column",
+        side: "right",
+        panels: [
+          { id: "terminal", slot: "terminal" },
+          { id: "conversation", slot: "conversation" },
+        ],
+        activePanelId: "conversation",
+        width: 480,
+        height: 360,
+      },
+    ],
+    mainPanelId: "terminal",
+    open: false,
+  },
+};
 const composerSelector = ".agent-chat__composer-combobox textarea";
 
-async function openWork(page: Page, scenario: ControlUiMockGatewayScenario = {}) {
-  const gateway = await installMockGateway(page, {
+function installGateway(page: Page, scenario: ControlUiMockGatewayScenario = {}) {
+  return installMockGateway(page, {
+    sessionKey: work.key,
     ...scenario,
     terminalEnabled: true,
     featureMethods: [...defaultControlUiFeatureMethods, "terminal.open"],
-    sessionKey: work.key,
     sessions,
     sessionTranscripts: Object.fromEntries(
       sessions.map(({ key, label }) => [
@@ -40,6 +59,10 @@ async function openWork(page: Page, scenario: ControlUiMockGatewayScenario = {})
       ]),
     ),
   });
+}
+
+async function openWork(page: Page, scenario?: ControlUiMockGatewayScenario) {
+  const gateway = await installGateway(page, scenario);
   await page.goto(controlUiSessionUrl(suite.server.baseUrl, work.key));
   const cells = page.locator("openclaw-chat-page .chat-split-view__cell");
   const panel = page.locator("openclaw-assistant-panel");
@@ -133,9 +156,6 @@ suite.define(() => {
         .getByRole("toolbar", { name: "Selection actions" })
         .getByRole("button", { name: "Add to Home agent", exact: true })
         .click();
-      const comment = page.getByRole("dialog").getByRole("textbox");
-      await comment.fill("Use this in the summary");
-      await comment.press("Enter");
       await cells.nth(1).locator(".chat-selection-annotations__chip").waitFor();
       await expect.poll(mainFocused).toBe(true);
       expect(await cells.first().locator(".chat-selection-annotations__chip").count()).toBe(0);
@@ -152,25 +172,7 @@ suite.define(() => {
     await suite.withPage({ viewport: { width: 1720, height: 900 } }, async ({ page }) => {
       await seedChatSettings(page, suite.server.baseUrl, {
         chatSplitLayout: splitColumns([work, home], 0),
-        sidebarSessionLayouts: {
-          [home.key]: {
-            columns: [
-              {
-                id: "side-panel-column",
-                side: "right",
-                panels: [
-                  { id: "terminal", slot: "terminal" },
-                  { id: "conversation", slot: "conversation" },
-                ],
-                activePanelId: "conversation",
-                width: 480,
-                height: 360,
-              },
-            ],
-            mainPanelId: "terminal",
-            open: false,
-          },
-        },
+        sidebarSessionLayouts: mainOnTerminal,
       });
       const { cells, gateway, panel, select, sheet } = await openWork(page, {
         heldRequests: [{ method: "chat.startup", match: { sessionKey: home.key } }],
@@ -187,6 +189,41 @@ suite.define(() => {
       await cells.nth(1).getByRole("button", { name: "Panels", exact: true }).click();
       await cells.nth(1).getByText("Main session 39.").waitFor();
       await sheet.waitFor({ state: "hidden" });
+    });
+  });
+
+  it("restores Home beside a pane without a session and focuses Main instead of copying it", async () => {
+    await suite.withPage({ viewport: { width: 1720, height: 900 } }, async ({ page }) => {
+      await seedChatSettings(page, suite.server.baseUrl, {
+        chatSplitLayout: splitColumns([{ key: "global" }, home], 0),
+        sidebarSessionLayouts: mainOnTerminal,
+      });
+      await installGateway(page, { sessionKey: home.key, awaitInitialRoster: false });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, home.key));
+      const cells = page.locator("openclaw-chat-page .chat-split-view__cell");
+      const chooser = cells.first().getByText("Choose a session", { exact: true });
+      const homeButton = page.locator(".sidebar-footer-bar__home");
+      const panel = page.locator("openclaw-assistant-panel");
+      const reply = panel.getByText("Main session 39.");
+      await cells.nth(1).locator('[data-panel-slot="terminal"][data-region="main"]').waitFor();
+      await homeButton.click();
+      await reply.waitFor();
+      await page.reload();
+      await reply.waitFor();
+      await expect.poll(() => cells.first().getAttribute("aria-current")).toBe("true");
+      await page.setViewportSize({ width: 1050, height: 900 });
+      await panel.locator(".assistant-panel").waitFor({ state: "hidden" });
+      await page.setViewportSize({ width: 1720, height: 900 });
+      await reply.waitFor();
+
+      await cells.nth(1).getByRole("button", { name: "Panels", exact: true }).click();
+      await panel.locator(".assistant-panel").waitFor({ state: "hidden" });
+      await chooser.click();
+      await expect.poll(() => cells.first().getAttribute("aria-current")).toBe("true");
+      await homeButton.click();
+      await expect.poll(() => cells.nth(1).getAttribute("aria-current")).toBe("true");
+      expect(await chooser.isVisible()).toBe(true);
+      expect(await cells.count()).toBe(2);
     });
   });
 
