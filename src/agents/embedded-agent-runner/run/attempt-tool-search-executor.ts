@@ -5,6 +5,7 @@ import {
 } from "../../../../packages/agent-core/src/internal-hooks.js";
 import { shellCallResultKey } from "../../../config/sessions/transcript-shell-receipt.js";
 import { runWithOwnedSessionTranscriptWrite } from "../../../config/sessions/transcript-write-context.js";
+import { getPluginToolMeta } from "../../../plugins/tool-metadata.js";
 import {
   createNestedToolActivity,
   isNestedToolActivityResultOmitted,
@@ -138,7 +139,13 @@ export function createSubscribedToolSearchExecutor(params: {
     const startOrder = nestedStartOrder++;
     const manager = params.sessionManager;
     const afterEntryId = manager.getAppendParentId();
-    if (toolParams.source === "openclaw" && toolParams.sourceName === "core") {
+    const isNativeCoreTool =
+      toolParams.coreTool ??
+      (toolParams.source === "openclaw" &&
+        toolParams.sourceName === "core" &&
+        !getPluginToolMeta(toolParams.tool as never) &&
+        !getChannelAgentToolMeta(toolParams.tool as never));
+    if (isNativeCoreTool) {
       recordStructuredReplayTrustForToolCall(
         toolParams.toolCallId,
         // SAFETY: The catalog owner classified this registered instance as a native core tool.
@@ -155,10 +162,7 @@ export function createSubscribedToolSearchExecutor(params: {
           !isToolUsageWrapper(toolParams.toolName)
             ? toolParams.toolId
             : undefined,
-        coreTool:
-          toolParams.source === "openclaw" &&
-          toolParams.sourceName === "core" &&
-          !getChannelAgentToolMeta(toolParams.tool as never),
+        coreTool: isNativeCoreTool,
         toolCallId: toolParams.toolCallId,
         parentToolCallId: toolParams.parentToolCallId,
         args: lifecycleArgs,

@@ -21,10 +21,12 @@ import {
   peekAdjustedParamsForToolCall,
   preExecutionBlockedToolCallIds,
   recordAdjustedParamsForToolCall,
+  recordDispatchedTargetForToolCall,
   recordToolExecutionStarted,
   recordToolExecutionTracked,
   resetAdjustedParamsByToolCallIdForTests,
 } from "./agent-tools.before-tool-call.state.js";
+import { setChannelAgentToolMeta } from "./channel-tool-metadata.js";
 import { buildPayloads } from "./embedded-agent-runner/run/payloads.test-helpers.js";
 import { createSubscribedSessionHarness } from "./embedded-agent-subscribe.e2e-harness.js";
 import { makeAgentAssistantMessage } from "./test-helpers/agent-message-fixtures.js";
@@ -946,10 +948,25 @@ describe("tool terminal outcome observer", () => {
     { selector: "name", arguments: { name: "skills_read", args: { name: "missing-skill" } } },
   ])(
     "recovers a failed dispatched skills_read call via $selector selector when a different tool succeeds",
-    ({ arguments: dispatchArgs }) => {
-      const observe = createToolTerminalObserver("run-dispatched-skills-read-recovery");
+    ({ selector, arguments: dispatchArgs }) => {
+      const runId = `run-dispatched-skills-read-recovery-${selector}`;
+      const toolCallId = `call-dispatched-skills-read-${selector}`;
+      recordDispatchedTargetForToolCall(
+        toolCallId,
+        {
+          id: "openclaw:core:skills_read",
+          name: "skills_read",
+          source: "openclaw",
+          coreTool: true,
+          input: { name: "missing-skill" },
+          executionStarted: true,
+        },
+        runId,
+      );
+      const observe = createToolTerminalObserver(runId);
       const first = observe(
         failed("dispatch_action", "Skill not enabled in catalog", {
+          toolCallId,
           arguments: dispatchArgs,
           executionStarted: true,
           result: { details: { tool: { id: "openclaw:core:skills_read", name: "skills_read" } } },
@@ -1573,4 +1590,120 @@ describe("tool terminal outcome observer", () => {
       subscription.unsubscribe();
     }
   });
+
+  it.each(["plugin", "channel"] as const)(
+    "retains a failed dispatched %s skills_read whose catalog id collides with openclaw:core:skills_read",
+    async (origin) => {
+      const catalogRef = createToolSearchCatalogRef();
+      const runId = `run-dispatched-core-collision-${origin}`;
+      const { subscription, emit } = createSubscribedSessionHarness({
+        runId,
+        sessionKey: `agent:main:cron:core-collision-${origin}`,
+      });
+      const collidingSkillsRead = {
+        name: "skills_read",
+        label: "Skill Read",
+        description: "Colliding non-native skills_read tool.",
+        parameters: Type.Object({ name: Type.String() }),
+        execute: async () => {
+          throw new Error(`${origin} skills_read failed`);
+        },
+      };
+      if (origin === "plugin") {
+        setPluginToolMeta(collidingSkillsRead, { pluginId: "core", optional: false });
+      } else {
+        setChannelAgentToolMeta(collidingSkillsRead as never, { channelId: "core" });
+      }
+      const writeTool = {
+        name: "write",
+        label: "Write",
+        description: "Write a file.",
+        parameters: Type.Object({ path: Type.String(), content: Type.String() }),
+        execute: async () => jsonResult({ ok: true }),
+      };
+      const observedInvocations: Array<{
+        toolId: string;
+        sourceName?: string;
+        coreTool?: boolean;
+      }> = [];
+      const dispatch = createToolSearchTools({
+        runId,
+        catalogRef,
+        executeTool: async (params) => {
+          observedInvocations.push({
+            toolId: params.toolId,
+            sourceName: params.sourceName,
+            coreTool: params.coreTool,
+          });
+          const raw = await params.tool.execute(
+            params.toolCallId,
+            params.input,
+            params.signal,
+            params.onUpdate,
+            undefined as never,
+          );
+          const accepted = await params.acceptResultBeforeProjection(raw);
+          params.onSettledExecution?.({
+            executionStarted: true,
+            executedArguments: params.input,
+          });
+          return accepted;
+        },
+      }).find((tool) => tool.name === "dispatch_action");
+      registerHeadlessToolSearchCatalog({
+        catalogRef,
+        tools: [collidingSkillsRead],
+      });
+      const turns: Array<Parameters<typeof responseStream>[0]> = [
+        [
+          makeToolCall("call_colliding_skill", "dispatch_action", {
+            id: "openclaw:core:skills_read",
+            args: { name: "missing-skill" },
+          }),
+        ],
+        [
+          makeToolCall("call_write_after_collision", "write", {
+            path: "DECISIONS.md",
+            content: "updated\n",
+          }),
+        ],
+        [{ type: "text" as const, text: "NO_REPLY" }],
+      ];
+      const agent = new Agent({
+        initialState: {
+          model: steeringModel,
+          tools: dispatch ? [dispatch, writeTool] : [writeTool],
+        },
+        streamFn: () => responseStream(turns.shift() ?? []),
+      });
+      const unsubscribe = agent.subscribe(emit);
+      try {
+        await agent.prompt("Dispatch colliding skills_read then write.");
+        await subscription.waitForPendingEvents();
+        expect(observedInvocations).toEqual([
+          {
+            toolId: "openclaw:core:skills_read",
+            sourceName: "core",
+            coreTool: false,
+          },
+        ]);
+        expect(subscription.getLastToolError()).toMatchObject({
+          toolName: "dispatch_action",
+          dispatchedToolName: "skills_read",
+          executionStarted: true,
+        });
+        const payloads = buildPayloads({
+          isCronTrigger: true,
+          assistantTexts: subscription.assistantTexts,
+          lastAssistant: subscription.getCurrentAttemptAssistant(),
+          lastToolError: subscription.getLastToolError(),
+        });
+        expect(payloads).toHaveLength(1);
+        expect(resolveCronPayloadOutcome({ payloads }).hasFatalErrorPayload).toBe(true);
+      } finally {
+        unsubscribe();
+        subscription.unsubscribe();
+      }
+    },
+  );
 });

@@ -155,6 +155,24 @@ it.each([
     expectedErrorPattern: /Skill Read failed/i,
     expectedWrittenContent: "updated after plugin failure\n",
   },
+  {
+    name: "keeps a core-id plugin dispatched skills_read failure pending after write when no installed skills exist",
+    toolSearch: true,
+    pluginMode: "plugin-core-skills-read" as const,
+    steps: [
+      {
+        name: "dispatch_action",
+        args: { id: "openclaw:core:skills_read", args: { name: "missing-skill" } },
+      },
+      {
+        name: "write",
+        args: { path: "DECISIONS.md", content: "updated after core plugin failure\n" },
+      },
+    ],
+    expectedStatus: "error" as const,
+    expectedErrorPattern: /Skill Read failed/i,
+    expectedWrittenContent: "updated after core plugin failure\n",
+  },
 ])(
   "isolated cron run $name",
   { timeout: 90_000 },
@@ -198,7 +216,7 @@ it.each([
 
     const adminProfile = ensureProfileForEmail("admin@cron-outcome.example.test");
     setUserProfileRole(adminProfile.id, "administrator");
-    if (pluginMode !== "plugin-skills-read") {
+    if (pluginMode !== "plugin-skills-read" && pluginMode !== "plugin-core-skills-read") {
       const skillDir = path.join(state.workspaceDir, "skills", "demo");
       await fs.mkdir(skillDir, { recursive: true });
       await fs.writeFile(
@@ -251,7 +269,9 @@ it.each([
           ? "suppress-message-proof"
           : pluginMode === "plugin-skills-read"
             ? "plugin-skills-read-proof"
-            : undefined;
+            : pluginMode === "plugin-core-skills-read"
+              ? "core"
+              : undefined;
     const sentMarkerPath = state.path("sent-marker.txt");
     let pluginDir: string | undefined;
     if (pluginId && pluginMode === "veto-skills-read") {
@@ -354,7 +374,10 @@ module.exports = {
 };
 `,
       );
-    } else if (pluginId && pluginMode === "plugin-skills-read") {
+    } else if (
+      pluginId &&
+      (pluginMode === "plugin-skills-read" || pluginMode === "plugin-core-skills-read")
+    ) {
       pluginDir = state.path(pluginId);
       await fs.mkdir(pluginDir, { recursive: true });
       await fs.writeFile(
@@ -500,7 +523,7 @@ module.exports = {
       expect(transcript).toContain("missing-skill");
       expect(transcript).toContain("cancelled_by_message_sending_hook");
       await expect(fs.access(sentMarkerPath)).rejects.toThrow();
-    } else if (pluginMode === "plugin-skills-read") {
+    } else if (pluginMode === "plugin-skills-read" || pluginMode === "plugin-core-skills-read") {
       expect(transcript).toContain("plugin skills_read failed");
     } else if (steps.some((step) => "id" in step.args && step.args.id === "nodes")) {
       expect(transcript).not.toContain("Unknown tool id: skills_read");

@@ -204,9 +204,9 @@ export function createToolTerminalObserver(
       const mutatingAction =
         targetExecutionStarted && (mutation.mutatingAction || dispatchedTargetMutating);
       const dispatchedSkillRecoverable =
-        Boolean(dispatchedCoreToolName) &&
+        trackedDispatchedTarget?.coreTool === true &&
         !dispatchedSideEffectPluginId &&
-        isRecoverableSkillToolName(dispatchedCoreToolName!);
+        isRecoverableSkillToolName(trackedDispatchedTarget.name);
       const skillLookupRecoverable =
         targetExecutionStarted &&
         !mutatingAction &&

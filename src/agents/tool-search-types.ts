@@ -39,6 +39,7 @@ export type ToolSearchCatalogToolExecutor = (params: {
   toolName: string;
   source: CatalogSource;
   sourceName?: string;
+  coreTool?: boolean;
   toolCallId: string;
   parentToolCallId?: string;
   replaySafe?: boolean;
