@@ -115,6 +115,32 @@ describe("registered mcp.authLogin shared links", () => {
     }
   });
 
+  it("explains a discovery redirect to plain HTTP in the shared link and in Settings", async () => {
+    const oauth = { clientId: "settings-client", issuer: new URL(suite.resourceUrl).origin };
+    await clearMcpOAuthCredentials(identity());
+    await suite.configure({ ...suite.config, oauth });
+    suite.effects.endpoint = async (request, response) => {
+      if (!request.url?.startsWith("/.well-known/oauth-authorization-server")) {
+        return false;
+      }
+      response.writeHead(302, { Location: "http://93.184.216.34/?note=private-value" }).end();
+      return true;
+    };
+    try {
+      const started = await rpcReq(owner, "mcp.authLogin", { serverName: "docs" });
+      const message = started.error?.message;
+      expect(message).toMatch(/redirected from HTTPS to insecure HTTP.*HTTPS discovery endpoint/s);
+      expect(message).not.toMatch(/93\.184|private-value/);
+      await expect(terminal(await suite.startLogin())).resolves.toMatchObject({
+        status: "error",
+        error: message,
+      });
+    } finally {
+      suite.effects.endpoint = undefined;
+      await suite.configure();
+    }
+  });
+
   it("can sign in again while a nonrenewable bearer is inside the request safety window", async () => {
     const tokens = {
       access_token: "old-access",

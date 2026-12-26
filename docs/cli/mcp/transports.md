@@ -184,6 +184,9 @@ client ID and exact issuer to the server's `oauth` settings. For a confidential 
 use a [SecretRef](/gateway/secrets) for the secret:
 
 The issuer must use HTTPS, except that a loopback issuer may use HTTP.
+With a client secret, sign-in and refresh always verify the certificates of the issuer and
+token endpoint, even with `sslVerify: false`. For a private CA, set
+[`NODE_EXTRA_CA_CERTS`](/help/environment) to its PEM file before OpenClaw starts.
 
 ```json5 validate=false
 {

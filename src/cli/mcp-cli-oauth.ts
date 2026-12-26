@@ -2,6 +2,7 @@ import { asNullableRecord as asRecord } from "@openclaw/normalization-core/recor
 import type { Command } from "commander";
 import type { McpAuthLoginLinkResult } from "../../packages/gateway-protocol/src/schema/wizard.js";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
+import { findMcpOAuthTransportError } from "../agents/mcp-http-fetch.js";
 import { resolveMcpOAuthClientSecret } from "../agents/mcp-oauth-client-secret.js";
 import { operatorMcpOAuthIdentity } from "../agents/mcp-oauth-identity.js";
 import {
@@ -94,8 +95,12 @@ export function registerMcpOAuthCommands(mcp: Command, { loadServer, fail }: Mcp
             const resolved = await resolveMcpOAuthClientSecret(config, name, server);
             await loginMcpServer({ ...opts, name, server: resolved, owner, fail });
           } catch (error) {
-            if (error instanceof McpOAuthClientConfigError) {
-              fail(error.message);
+            const refusal =
+              error instanceof McpOAuthClientConfigError
+                ? error
+                : findMcpOAuthTransportError(error);
+            if (refusal) {
+              fail(refusal.message);
             }
             throw error;
           }

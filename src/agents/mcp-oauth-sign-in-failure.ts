@@ -1,5 +1,6 @@
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { isTransientNetworkError } from "../infra/retryable-network-errors.js";
+import { findMcpOAuthTransportError } from "./mcp-http-fetch.js";
 import {
   McpOAuthClientConfigError,
   McpOAuthCredentialsRetainedError,
@@ -55,6 +56,10 @@ export async function describeMcpOAuthSignInFailure(
   }
   if (error instanceof McpOAuthClientConfigError) {
     return { reason: "client-config", message: error.message };
+  }
+  const transportError = findMcpOAuthTransportError(error);
+  if (transportError) {
+    return { reason: "insecure-transport", message: transportError.message };
   }
   if (error instanceof McpOAuthCredentialsRetainedError) {
     return {

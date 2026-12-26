@@ -1,19 +1,23 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer } from "node:http";
+import { createServer as createHttpsServer } from "node:https";
 import type { Socket } from "node:net";
+import { text as readBody } from "node:stream/consumers";
 import { parseErrorResponse } from "@modelcontextprotocol/client";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   closeHttpServer,
   listenLoopback,
 } from "../../test/helpers/gateway-integration-fixtures.js";
+import { TEST_TLS_CERT_PEM, TEST_TLS_KEY_PEM } from "../../test/helpers/tls-fixture.js";
 import { runWithDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-trace-propagation.js";
 import {
   buildMcpHttpFetch,
   buildMcpOAuthAuthorizationFetch,
   buildMcpOAuthHttpFetch,
+  findMcpOAuthTransportError,
 } from "./mcp-http-fetch.js";
 import { withMcpOAuthBearer } from "./mcp-oauth-fetch.js";
 import { operatorMcpOAuthIdentity } from "./mcp-oauth-identity.js";
@@ -176,6 +180,92 @@ describe("MCP HTTP fetch helpers", () => {
     expect(connectOptions(fetchCalls[1])?.["rejectUnauthorized"]).toBeUndefined();
   });
 
+  it("sends a confidential client's credentials and issuer requests only over verified TLS", async () => {
+    delete testGlobal[TEST_UNDICI_RUNTIME_DEPS_KEY];
+    const received: string[] = [];
+    const server = createHttpsServer(
+      { key: TEST_TLS_KEY_PEM, cert: TEST_TLS_CERT_PEM },
+      (request, response) => {
+        void readBody(request).then((body) => {
+          received.push(`${request.method} ${request.url} ${body}`);
+          response.end("ok");
+        });
+      },
+    );
+    const resource = await listenLoopback(server, "https");
+    onTestFinished(() => closeHttpServer(server));
+    const config = {
+      ...resolvedOAuthConfig(operatorMcpOAuthIdentity("docs", `${resource}/mcp`)),
+      sslVerify: false,
+    };
+    const send = async (oauth: object | undefined, url: string, body?: string) => {
+      received.length = 0;
+      const response = await buildMcpOAuthAuthorizationFetch({ ...config, oauth })(
+        url,
+        body === undefined ? {} : { method: "POST", body },
+      );
+      expect(await response.text()).toBe("ok");
+      return received;
+    };
+    const refused = async (oauth: object, url: string, body?: string) => {
+      await expect(send(oauth, url, body)).rejects.toThrow(
+        /TLS certificate.*(?:CERT_HAS_EXPIRED|SELF_SIGNED_CERT).*NODE_EXTRA_CA_CERTS/s,
+      );
+      expect(received).toEqual([]);
+    };
+    const clientSecret = { source: "env", provider: "default", id: "UNRESOLVED_SECRET" };
+    const metadata = `${resource}/.well-known/oauth-protected-resource/mcp`;
+    const token = `${resource}/token`;
+    const grant = "refresh_token=synthetic";
+
+    const sameOrigin = { clientId: "docs-app", issuer: resource, clientSecret };
+    await refused(sameOrigin, metadata);
+    await refused(sameOrigin, token, grant);
+
+    const elsewhere = { ...sameOrigin, issuer: "https://auth.example.com" };
+    await expect(send(elsewhere, metadata)).resolves.toEqual([
+      "GET /.well-known/oauth-protected-resource/mcp ",
+    ]);
+    await refused(elsewhere, token, grant);
+
+    for (const oauth of [{ clientId: "docs-app", issuer: resource }, undefined]) {
+      await expect(send(oauth, token, grant)).resolves.toEqual([`POST /token ${grant}`]);
+    }
+  });
+
+  it("verifies issuer metadata redirected to the MCP server and keeps its client certificate", async () => {
+    const resource = "https://mcp.example.com";
+    const issuer = "https://auth.example.com";
+    const secureFetch = buildMcpOAuthAuthorizationFetch({
+      ...resolvedOAuthConfig(operatorMcpOAuthIdentity("docs", `${resource}/mcp`)),
+      sslVerify: false,
+      clientCert: import.meta.filename,
+      clientKey: import.meta.filename,
+      oauth: { clientId: "docs-app", issuer, clientSecret: "synthetic" },
+    });
+    let location: string | undefined = `${resource}/metadata`;
+    useFetch(async (_url, init) => {
+      fetchCalls.push(init);
+      const redirect = location;
+      location = undefined;
+      return redirect
+        ? new Response(null, { status: 302, headers: { location: redirect } })
+        : new Response("ok");
+    });
+
+    await secureFetch(`${issuer}/.well-known/oauth-authorization-server`);
+    await secureFetch(`${resource}/token`, { method: "POST" });
+    await secureFetch(`${resource}/.well-known/oauth-protected-resource/mcp`);
+
+    const identity = { cert: expect.any(String), key: expect.any(String) };
+    const [, redirected, token, resourceMetadata] = fetchCalls.map((init) => connectOptions(init));
+    expect(redirected).toMatchObject(identity);
+    expect(redirected?.rejectUnauthorized).toBeUndefined();
+    expect(token).toMatchObject(identity);
+    expect(token?.rejectUnauthorized).toBeUndefined();
+    expect(resourceMetadata).toMatchObject({ ...identity, rejectUnauthorized: false });
+  });
+
   it("preserves POST bodies and bearer headers through the production OAuth fetch stack", async () => {
     oauthResolveMock.mockResolvedValueOnce("first-token").mockResolvedValueOnce("second-token");
     const requests: Request[] = [];
@@ -267,11 +357,57 @@ describe("MCP HTTP fetch helpers", () => {
     await expect(read(plain)).resolves.toBe(200);
     expect(requested).toEqual([metadata, plain]);
 
+    // The MCP SDK stops at a TypeError; it answers any other error with the server root as issuer.
+    await expect(read(plain, "docs-app")).rejects.toBeInstanceOf(TypeError);
+    await expect(
+      read(plain, "docs-app", "https://auth.example.com/mcp"),
+    ).rejects.not.toBeInstanceOf(TypeError);
+
     const plainServer = "http://mcp.example.com/mcp";
     const resourceMetadata = "http://mcp.example.com/.well-known/oauth-protected-resource/mcp";
     await expect(read(secure, "docs-app", plainServer, resourceMetadata)).resolves.toBe(200);
     expect(requested).toEqual([resourceMetadata, secure]);
   });
+
+  it("blames the certificate only for a certificate error code", async () => {
+    const failure = new TypeError("fetch failed: self-signed certificate", {
+      cause: Object.assign(new Error("connect failed"), { code: "ECONNREFUSED" }),
+    });
+    useFetch(async () => {
+      throw failure;
+    });
+    const resourceUrl = "https://mcp.example.com/mcp";
+    const oauth = { clientId: "docs-app", issuer: "https://auth.example.com" };
+    await expect(buildMcpOAuthHttpFetch({ resourceUrl, oauth })(resourceUrl)).rejects.toBe(failure);
+  });
+
+  it.each([
+    { redirected: false, requestSent: false },
+    { redirected: true, requestSent: true },
+  ])(
+    "records whether the token request was sent: $requestSent",
+    async ({ redirected, requestSent }) => {
+      let redirect = redirected;
+      useFetch(async () => {
+        if (redirect) {
+          redirect = false;
+          return new Response(null, { status: 303, headers: { location: "/token/next" } });
+        }
+        throw new TypeError("fetch failed", {
+          cause: Object.assign(new Error("expired"), { code: "CERT_HAS_EXPIRED" }),
+        });
+      });
+      const token = "https://auth.example.com/token";
+      const oauth = { clientId: "docs-app", issuer: "https://auth.example.com" };
+      const error: unknown = await buildMcpOAuthHttpFetch({
+        resourceUrl: "https://mcp.example.com/mcp",
+        oauth,
+      })(token, { method: "POST", body: "refresh_token=synthetic" }).catch(
+        (cause: unknown) => cause,
+      );
+      expect(findMcpOAuthTransportError(error)).toMatchObject({ requestSent });
+    },
+  );
 
   it("never materializes a body-less foreign response with a lying safe length", async () => {
     const text = vi.fn(async () => "x".repeat(1024 * 1024 + 1));

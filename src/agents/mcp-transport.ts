@@ -168,7 +168,7 @@ export function resolveMcpTransport(
             timeoutMs: resolved.requestTimeoutMs,
             beforeRequest: options?.beforeRequest,
             headers,
-            rejectHttpDowngrade: Boolean(resolved.oauth?.clientId),
+            oauth: resolved.oauth,
           }),
           identity: oauthIdentity,
           config: resolved.oauth,
