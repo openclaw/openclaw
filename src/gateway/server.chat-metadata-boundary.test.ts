@@ -53,7 +53,7 @@ const boundaryConfig = (missingOwner = false) =>
       defaults: {
         systemAgent: { agentId: "main" },
         model: { primary: "openai/gpt-boundary" },
-        models: { "openai/gpt-boundary": {} },
+        models: { "openai/gpt-boundary": {}, "openai/alternate": {} },
       },
       entries: { main: {}, healthy: {}, ...(missingOwner ? { missing: {} } : {}) },
     },
@@ -61,7 +61,10 @@ const boundaryConfig = (missingOwner = false) =>
       providers: {
         openai: {
           baseUrl: "https://openai.example.com/v1",
-          models: [{ id: "gpt-boundary", name: "GPT Boundary" }],
+          models: [
+            { id: "gpt-boundary", name: "GPT Boundary" },
+            { id: "alternate", name: "Alternate" },
+          ],
         },
       },
     },
@@ -83,6 +86,27 @@ async function expectModels(
       expect.objectContaining({ id: "gpt-boundary", provider: "openai" }),
     ]),
   });
+}
+
+async function expectComposerView() {
+  const sessionKey = "agent:main:composer";
+  const compact = await rpcReq(gateway.ws, "chat.metadata", { sessionKey, mode: "composer" });
+  expect(compact).toMatchObject({
+    ok: true,
+    payload: {
+      currentModel: { id: "gpt-boundary", provider: "openai" },
+      recording: { supported: false },
+    },
+  });
+  expect(compact.payload).not.toHaveProperty("models");
+  expect(compact.payload).not.toHaveProperty("accountSelection");
+  expect(compact.payload).not.toHaveProperty("commands");
+  const full = await rpcReq(gateway.ws, "models.list", { sessionKey, view: "configured" });
+  expect(full.payload).toMatchObject({
+    models: expect.arrayContaining([expect.objectContaining({ id: "alternate" })]),
+  });
+  expect(JSON.stringify(compact.payload)).not.toContain("alternate");
+  expect(JSON.stringify(compact.payload).length).toBeLessThan(JSON.stringify(full.payload).length);
 }
 
 async function writeGatewayConfig(config: Record<string, unknown>, resetRuntime = false) {
@@ -129,6 +153,7 @@ test("metadata RPCs recover from retryable startup and preserve owner isolation 
       },
     });
   }
+  await expectComposerView();
   const publicationEvents = await import("../agents/prepared-model-runtime.publication-events.js");
   await writeGatewayConfig(boundaryConfig(true), true);
   publicationEvents.notifyPreparedModelRuntimePublication({ phase: "published" });

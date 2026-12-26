@@ -142,6 +142,44 @@ function onlyRecord(value: unknown) {
 }
 
 describe("operator model discovery at registered reads", () => {
+  it("keeps the selected model's recording decision without publishing other choices", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const f = createFixture();
+      f.client.connect.caps = ["model-selection-policy"];
+      f.role.modelPolicy = { sourceAgent: "main", allow: ["example/primary", "custom-choice"] };
+      await state.writeConfig(f.cfg);
+      setRuntimeConfigSnapshot(f.cfg);
+      const scope = { agentId: "main", sessionKey: "agent:main:recording" };
+      await upsertSessionEntryCore(scope, {
+        sessionId: "recording",
+        updatedAt: 1,
+        createdActor: { type: "human", source: "profile", id: f.person.id },
+        providerOverride: "example",
+        modelOverride: "custom",
+        modelOverrideSource: "user",
+      });
+      f.context.readPreparedModelsList = async () => ({
+        models: [
+          { provider: "example", id: "primary", name: "Default" },
+          { provider: "example", id: "custom", name: "Voice", input: ["text", "audio"] },
+        ],
+        accountSelection: { kind: "automatic", label: "Automatic" },
+      });
+      const full = response(await f.request("models.list", { ...scope, view: "configured" }));
+      expect(full.models).toEqual(
+        expect.arrayContaining([expect.objectContaining({ id: "custom" })]),
+      );
+      const composer = response(await f.request("chat.metadata", { ...scope, mode: "composer" }));
+      expect(composer.currentModel).toMatchObject({ provider: "example", id: "custom" });
+      expect(composer.recording).toEqual({ supported: true, revision: expect.any(String) });
+      expect(composer.recording).toEqual(full.recording);
+      expect(composer.sessionModelRevision).toEqual(full.sessionModelRevision);
+      expect(composer).not.toHaveProperty("accountSelection");
+      expect(composer).not.toHaveProperty("models");
+      expect(f.readChatMetadata).not.toHaveBeenCalled();
+    });
+  });
+
   it.each([
     { policy: { allow: [] }, defaultModel: null, acceptsReset: false },
     {
@@ -178,6 +216,13 @@ describe("operator model discovery at registered reads", () => {
       expect(models.mock.calls[0]?.[1]).toMatchObject({
         modelSelectionPolicy: { restricted: true, defaultModel: expected.defaultModel },
       });
+      const composer = response(await f.request("chat.metadata", { ...scope, mode: "composer" }));
+      expect(composer).toMatchObject({
+        currentModel: expected.defaultModel ? { id: "fallback", provider: "example" } : null,
+        modelSelectionPolicy: { restricted: true, defaultModel: expected.defaultModel },
+        hasChoices: expected.acceptsReset,
+      });
+      expect(JSON.stringify(composer)).not.toContain("restricted-model");
       const reset = await f.request("sessions.patch", { key: scope.sessionKey, model: null });
       expect(reset.mock.calls).toHaveLength(1);
       expect(reset.mock.calls[0]?.[0]).toBe(expected.acceptsReset);

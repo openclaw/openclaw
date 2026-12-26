@@ -1,17 +1,23 @@
+import type { ChatComposerMetadataResult } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { ModelsListResult } from "../../../packages/gateway-protocol/src/schema/model-catalog.js";
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-operator-authority.types.js";
 import { readSessionRuntimeOwnershipAsync } from "../../agents/harness/session-runtime-ownership.js";
+import { findSelectedCatalogEntry } from "../../agents/model-catalog-lookup.js";
+import { modelKey } from "../../agents/model-ref-shared.js";
+import { resolveSessionConfiguredDefault } from "../../agents/session-model-ref.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { getGatewayPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-state.js";
 import {
   prepareOperatorModelPolicyPresentation,
   prepareOperatorModelPresentation,
 } from "../operator-model-presentation.js";
+import { projectModelFastModeCatalog } from "../session-fast-mode-presentation.js";
 import { sessionModelRevision } from "../session-model-revision.js";
 import type { ChatMetadataReadParams } from "./chat-metadata-contract.js";
 import { projectSessionModelCatalog } from "./chat-metadata-session-projection.js";
 import type { PreparedModelsListRequest } from "./models-list-context.js";
 import { buildModelsListResult } from "./models-list-result.js";
+import { projectModelsProviderPresentation } from "./models-provider-presentation.js";
 import { recordingDecision } from "./recording-decision.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
@@ -98,6 +104,7 @@ export async function prepareSessionModelsList({
         });
     const policy = presentation?.forAgent(agentId, projected.models);
     const catalog = policy ? policy.catalog(projected) : projected;
+    const current = runtimeOwnership?.modelRef ?? scope?.turnModel;
     if (
       params.view === "configured" &&
       !params.provider &&
@@ -115,8 +122,61 @@ export async function prepareSessionModelsList({
         result,
         catalog,
       });
-      return { catalog: { ...catalog, recording }, restricted: Boolean(policy) };
+      return { catalog: { ...catalog, recording }, restricted: Boolean(policy), current };
     }
-    return { catalog, restricted: Boolean(policy) };
+    return { catalog, restricted: Boolean(policy), current };
+  };
+}
+
+export async function prepareChatComposerMetadata(
+  { client, context }: Pick<GatewayRequestHandlerOptions, "client" | "context">,
+  scope: ChatMetadataReadParams,
+  assertCurrent: () => void,
+) {
+  const { agentId, sessionKey, requesterProfileId } = scope;
+  const read = await prepareSessionModelsList({
+    context,
+    client,
+    request: {
+      agentId,
+      requesterProfileId,
+      readScope: scope,
+      includeManualSelection: true,
+      params: {
+        agentId,
+        sessionKey,
+        view: "configured",
+        preparedOnly: true,
+        includeDefaultModels: false,
+      },
+    },
+    publicationScope: scope,
+    assertCurrent,
+  });
+  return (cfg: OpenClawConfig): ChatComposerMetadataResult => {
+    const { catalog, current } = read(cfg);
+    const { models, modelSelectionPolicy } = catalog;
+    const target =
+      current ?? resolveSessionConfiguredDefault(cfg, agentId, { allowPluginNormalization: false });
+    const selected = target && findSelectedCatalogEntry({ catalog: models, ...target });
+    const fallback =
+      !scope.sessionEntry?.modelSelectionLocked && modelSelectionPolicy?.defaultModel;
+    const row =
+      selected ??
+      (fallback && models.find((model) => modelKey(model.provider, model.id) === fallback));
+    return {
+      currentModel: row
+        ? (projectModelsProviderPresentation(
+            projectModelFastModeCatalog({ models: [row] }, client),
+            cfg,
+          ).models[0] ?? null)
+        : null,
+      recording: catalog.recording,
+      modelSelectionPolicy,
+      sessionModelRevision: catalog.sessionModelRevision,
+      refreshFailed: catalog.refreshFailed,
+      hasChoices: models.some((model) => model.manualSelectionAllowed !== false),
+      pending: Boolean(catalog.pendingProviders?.length),
+    };
   };
 }

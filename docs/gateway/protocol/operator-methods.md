@@ -158,6 +158,12 @@ Check `hello-ok.features.capabilities` before you use these on older Gateways:
 `ifRevision` next time to receive `unchanged: true` instead of the full command list. A
 session's `sessionModelRevision` changes when its model, account, or runtime changes.
 
+For a chat composer, send `mode: "composer"` and `sessionKey` to `chat.metadata` instead.
+The reply contains `currentModel` (one visible model or `null`), recording support and its
+revision, whether manual choices exist, and whether discovery is pending. It does not
+include the list of choices, account details, or commands. Omit `includeModels`,
+`ifRevision`, and `authProfileId` for this view.
+
 ## Skill registry details
 
 `skills.categories({})` returns `{ categories: [{ slug, label, description?, icon? }] }`

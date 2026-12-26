@@ -4,7 +4,10 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
-import { PreparedModelRuntimePublicationSupersededError as SupersededError } from "../../agents/prepared-model-runtime.errors.js";
+import {
+  PreparedModelRuntimeOwnerNotPublishedError,
+  PreparedModelRuntimePublicationSupersededError as SupersededError,
+} from "../../agents/prepared-model-runtime.errors.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
@@ -268,6 +271,41 @@ async function publishFixture(
 }
 
 describe("chat metadata ownership", () => {
+  it("retries composer readiness rather than returning an empty model during startup", () =>
+    withMetadataFixture(async (fixture) => {
+      fixture.context.readPreparedModelsList = async () => {
+        throw new PreparedModelRuntimeOwnerNotPublishedError("Models are starting");
+      };
+      const result = await fixture.request({ mode: "composer", sessionKey: "agent:main:starting" });
+      expect(result).toHaveBeenCalledExactlyOnceWith(
+        false,
+        undefined,
+        expect.objectContaining({ code: "UNAVAILABLE", retryable: true }),
+      );
+    }));
+
+  it("requires a session and no command or draft selectors for composer metadata", async () => {
+    const sessionKey = "agent:main:composer";
+    const readPreparedModelsList =
+      vi.fn<NonNullable<GatewayRequestContext["readPreparedModelsList"]>>();
+    const context = createDirectChatContext({ readPreparedModelsList });
+    for (const params of [
+      {},
+      { sessionKey, includeModels: false },
+      { sessionKey, ifRevision: "previous" },
+      { sessionKey, authProfileId: "example:other" },
+    ]) {
+      const respond = vi.fn<RespondFn>();
+      await callMetadata({ params: { ...params, mode: "composer" }, context, respond });
+      expect(respond).toHaveBeenCalledExactlyOnceWith(
+        false,
+        undefined,
+        expect.objectContaining({ code: "INVALID_REQUEST" }),
+      );
+    }
+    expect(readPreparedModelsList).not.toHaveBeenCalled();
+  });
+
   it.for([
     { includeModels: false, first: "response" },
     { includeModels: true, first: "placement" },
@@ -547,6 +585,9 @@ describe("chat metadata dispatch authority", () => {
                 message: expect.stringContaining("not found"),
               }),
             );
+            const compact = fixture.dispatch({ sessionKey, mode: "composer" });
+            await compact.pending;
+            expect(compact.respond.mock.calls).toEqual(respond.mock.calls);
             expect(fixture.readChatMetadata).not.toHaveBeenCalled();
           }
         },

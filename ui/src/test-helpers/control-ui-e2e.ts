@@ -1336,6 +1336,54 @@ function installControlUiMockGateway(
         };
       }
     }
+    if (
+      method === "chat.metadata" &&
+      isRecord(params) &&
+      params.mode === "composer" &&
+      typeof params.sessionKey === "string"
+    ) {
+      const supplied = responseFixtures.select(method, params, false).value;
+      if (isRecord(supplied) && ("currentModel" in supplied || "__mockError" in supplied)) {
+        return responseFixtures.select(method, params).value;
+      }
+      const { sessionKey, agentId } = params;
+      const response = responseFixtures.select(
+        "models.list",
+        { sessionKey, agentId, view: "configured" },
+        false,
+      ).value;
+      const catalog = isRecord(response) ? response : {};
+      const choices: unknown[] = Array.isArray(catalog.models) ? catalog.models : scenario.models;
+      const models = choices.filter(isRecord);
+      const row = sessions.read(sessionKey);
+      const session =
+        !hasCanonicalSessionsOverride && row.key === sessions.read(scenario.sessionKey).key
+          ? { ...row, ...scenario.sessionInfo }
+          : row;
+      const policy = isRecord(catalog.modelSelectionPolicy)
+        ? catalog.modelSelectionPolicy
+        : undefined;
+      const selected = session.model ?? scenario.agentModel;
+      const matches = (model: Record<string, unknown>, value: unknown) =>
+        typeof value === "string" && value === String(model.provider) + "/" + String(model.id);
+      const current = models.find(
+        (model) =>
+          matches(model, selected) ||
+          (model.id === selected && model.provider === session.modelProvider),
+      );
+      const fallback =
+        !session.modelSelectionLocked &&
+        models.find((model) => matches(model, policy?.defaultModel));
+      return {
+        currentModel: current ?? (fallback || null),
+        hasChoices: models.some((model) => model.manualSelectionAllowed !== false),
+        pending: Array.isArray(catalog.pendingProviders) && catalog.pendingProviders.length > 0,
+        modelSelectionPolicy: policy,
+        recording: catalog.recording ?? { supported: false, revision: "unavailable" },
+        sessionModelRevision: catalog.sessionModelRevision,
+        refreshFailed: catalog.refreshFailed,
+      };
+    }
     const configured = responseFixtures.select(method, params);
     if (configured.found) {
       const configuredValue = responseFixtures.applyAgentModel(method, configured.value);

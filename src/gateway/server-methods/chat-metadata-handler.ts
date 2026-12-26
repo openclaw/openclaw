@@ -7,7 +7,10 @@ import {
 import type { ChatMetadataParams } from "../../../packages/gateway-protocol/src/index.js";
 import { gatewayStartupUnavailableDetails } from "../../../packages/gateway-protocol/src/startup-unavailable.js";
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
-import { PreparedModelRuntimePublicationSupersededError } from "../../agents/prepared-model-runtime.errors.js";
+import {
+  isPreparedModelRuntimeMissingOwnerError,
+  PreparedModelRuntimePublicationSupersededError,
+} from "../../agents/prepared-model-runtime.errors.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import type { UserModelAccountSelection } from "../model-account-authority.js";
 import { ModelAccountConnectAuthorityError } from "../model-account-connect-errors.js";
@@ -26,6 +29,7 @@ import { resolveAgentIdOrRespondError } from "./agent-id-shared.js";
 import type { ChatMetadataReadParams } from "./chat-metadata-contract.js";
 import { ChatMetadataStartingError } from "./chat-metadata-facts.js";
 import { prepareChatMetadataSessionRead } from "./chat-metadata-session-read.js";
+import { prepareChatComposerMetadata } from "./models-list-session.js";
 import { createPreparedReadHandler } from "./prepared-read.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 import { preparePersonalModelAccountSelection } from "./users-model-account-access.js";
@@ -197,10 +201,18 @@ export const handleChatMetadataRequest = createPreparedReadHandler(
         assertCurrent,
         release: readScope.release,
         run: async (respond) => {
-          const metadata = await context.readChatMetadata(readScope);
+          const result =
+            params.mode === "composer"
+              ? { composer: await prepareChatComposerMetadata(options, readScope, assertCurrent) }
+              : { metadata: await context.readChatMetadata(readScope) };
           const publish = () => {
             assertCurrent();
             const cfg = context.getRuntimeConfig();
+            if (result.composer) {
+              respond(true, result.composer(cfg));
+              return;
+            }
+            const { metadata } = result;
             const policy =
               metadata.models &&
               prepareOperatorModelPresentation({
@@ -225,15 +237,20 @@ export const handleChatMetadataRequest = createPreparedReadHandler(
       throw error;
     }
   },
-  (error, { req, respond }) => {
-    if (error instanceof ChatMetadataStartingError) {
+  (error, { req, respond, params }) => {
+    if (
+      error instanceof ChatMetadataStartingError ||
+      (params.mode === "composer" && isPreparedModelRuntimeMissingOwnerError(error))
+    ) {
       respond(
         false,
         undefined,
         errorShape(ErrorCodes.UNAVAILABLE, error.message, {
           retryable: true,
           retryAfterMs: 0,
-          details: { ...gatewayStartupUnavailableDetails(), method: req.method },
+          ...(error instanceof ChatMetadataStartingError
+            ? { details: { ...gatewayStartupUnavailableDetails(), method: req.method } }
+            : {}),
         }),
       );
       return;

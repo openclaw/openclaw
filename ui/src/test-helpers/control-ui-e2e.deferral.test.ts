@@ -13,6 +13,44 @@ function expectReply(frames: readonly unknown[], id: string, payload?: unknown) 
   expect(frames.at(-1)).toMatchObject(payload === undefined ? result : { ...result, payload });
 }
 
+it("reads only the current model while full choices and commands are independent", async ({
+  gatewayPage,
+}) => {
+  const sessionKey = "agent:main:composer";
+  const currentModel = { id: "chosen", provider: "example", name: "Chosen", available: false };
+  const recording = { supported: false, revision: "disabled" };
+  const catalog = {
+    models: [{ ...currentModel, id: "first" }, currentModel],
+    recording,
+    accountSelection: { kind: "automatic", label: "Automatic" },
+  };
+  const commands = { commands: [{ name: "help" }] };
+  gatewayPage.execute(
+    createControlUiMockGatewayInitScript({
+      sessionKey,
+      sessions: [{ key: sessionKey, modelProvider: "example", model: "chosen" }],
+      heldMethods: ["models.list"],
+      methodResponses: { "models.list": catalog, "chat.metadata": commands },
+    }),
+  );
+  const { request, send } = gatewayPage.connect();
+  send("full", "models.list", { sessionKey, view: "configured" });
+  expect(await request("composer", "chat.metadata", { sessionKey, mode: "composer" })).toEqual({
+    currentModel,
+    recording,
+    hasChoices: true,
+    pending: false,
+  });
+  expect(await request("commands", "chat.metadata", { sessionKey, includeModels: false })).toEqual(
+    commands,
+  );
+  expect(ids(gatewayPage.responses)).toEqual(["composer", "commands"]);
+  const gateway = (gatewayPage.window as MockGatewayWindow).openclawControlUiE2eGateway!;
+  gateway.resolveDeferred("models.list");
+  await flush();
+  expectReply(gatewayPage.responses, "full", catalog);
+});
+
 it.for(["models.list", "sessions.messages.subscribe"])(
   "delays the %s wire request once while unrelated RPCs complete",
   async (method, { gatewayPage }) => {
