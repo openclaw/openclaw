@@ -20,9 +20,10 @@ export async function withCronHostProcess<T>(
     signal: params.abortSignal,
     assertCurrent: params.assertCurrent,
   });
+  const { profileId, gatewayAccessGrant } = admission ?? {};
   const identity = {
     runId: `cron:${params.job.id}`,
-    ...(admission?.profileId ? { initiatingPersonalOperator: admission.authority } : {}),
+    ...(profileId ? { workerRequester: { profileId, gatewayAccessGrant } } : {}),
   };
   return await withExecRequestTurn({ identity, abortSignal: params.abortSignal }, async () => {
     const owners = captureExecRequestOwners(identity);

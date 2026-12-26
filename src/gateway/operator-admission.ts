@@ -1138,12 +1138,5 @@ export async function admitScheduledHostRequester(params: {
   }
   const profileId =
     admission.principal.kind === "profile" ? admission.principal.profileId : undefined;
-  const authority = createAdmittedRunOperatorAuthority({
-    profileId: profileId ?? GATEWAY_OWNER_PROFILE_ID,
-    canonicalIdentity: profileId ? { profileId } : null,
-    scopes,
-    grant: admission.grant,
-    gatewayAccessGrant: admission.gatewayAccessGrant,
-  });
-  return { ...admission, authority, scopes, profileId };
+  return { ...admission, scopes, profileId };
 }

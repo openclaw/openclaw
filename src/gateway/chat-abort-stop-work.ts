@@ -158,7 +158,11 @@ async function stopOperatorWork(
     );
   const commands = captureExecRequestCancellation(
     selectedSession ?? {},
-    (identity) => startedBy(identity, identity.initiatingPersonalOperator),
+    (identity) =>
+      startedBy(identity, identity.initiatingPersonalOperator) ||
+      (selectedSession === undefined &&
+        !("openclawIdLineage" in params) &&
+        matchesOperatorStartedWork(params, identity.workerRequester)),
     { includeIndependentServices: true },
   );
   context.sessionActivitySummaries?.stopMatching(startedBy);
