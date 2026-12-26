@@ -76,19 +76,43 @@ const WAKE_DIAL_TIMEOUT_MS = 1_500;
 const SLEEP_LOSES_REQUESTS_MS = 15_000;
 const STALE_OPENING_MS = 8_000;
 
-const READ_REQUEST =
-  /\.(get|list|status|history|read|search|inspect|catalog|describe|lookup|schema|preview|info|view|options|tail)$/;
-const REPEATED_REQUESTS = new Set([
-  "health",
+const REPEATABLE_REQUESTS = new Set([
+  "agent.identity.get",
+  "agents.list",
+  "artifacts.list",
+  "board.get",
+  "chat.history",
   "chat.metadata",
   "chat.startup",
-  "sessions.subscribe",
+  "controlUi.sessionPullRequests.subscribe",
+  "cron.list",
+  "exec.approval.list",
+  "health",
+  "mentions.list",
+  "models.list",
+  "openclaw.approval.list",
+  "plugin.approval.list",
+  "plugins.controlUi.list",
+  "presence.activity",
+  "progressCard.get",
+  "question.list",
+  "session.discussion.info",
+  "session.reactions.list",
+  "session.typing",
+  "sessions.catalog.list",
+  "sessions.describe",
+  "sessions.github.options",
+  "sessions.groups.list",
+  "sessions.list",
   "sessions.messages.subscribe",
   "sessions.messages.unsubscribe",
-  "controlUi.sessionPullRequests.subscribe",
-  "presence.activity",
-  "session.typing",
+  "sessions.processes.list",
+  "sessions.subscribe",
+  "system.info",
+  "talk.catalog",
   "talk.config",
+  "update.status",
+  "users.prefs.get",
   "users.self",
 ]);
 
@@ -923,7 +947,7 @@ export class GatewayBrowserClient {
         : this.#chatEvents.request<T>(this.#client, method, params, requestOptions);
     if (
       options?.detachedCommand ||
-      !(options?.resentOnReconnect || READ_REQUEST.test(method) || REPEATED_REQUESTS.has(method))
+      !(options?.resentOnReconnect || REPEATABLE_REQUESTS.has(method))
     ) {
       const settle = () => this.#unrepeatable.delete(request);
       this.#unrepeatable.add(request);

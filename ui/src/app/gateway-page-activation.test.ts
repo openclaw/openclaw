@@ -284,6 +284,7 @@ it.each([
   ["an ID enrollment", "openclawId.authority", undefined],
   ["a settings change", "config.set", undefined],
   ["a dismissed queued message", "chat.pendingInputs.own", undefined],
+  ["a setup status check", "wizard.status", undefined],
 ])("keeps the full deadline for %s sent during the wake check", async (_, method, options) => {
   const { socket, snapshot } = await connectRecovery();
   await sleepWithoutPageEvent();
