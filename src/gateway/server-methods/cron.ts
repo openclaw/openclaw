@@ -45,8 +45,9 @@ import {
 } from "../cron-creator-authority-grant.js";
 import {
   cronDeviceSignInEnded,
-  isChannelOwnerCapRecovery,
+  resolveChannelOwnerRecoveryTools,
   restoreCronOperatorSource,
+  cronGatewaySecretChanged,
   retainCronControlSource,
 } from "../cron-operator-source.js";
 import {
@@ -499,6 +500,19 @@ export const cronHandlers: GatewayRequestHandlers = {
           toolsAllowExecTarget: callerScope?.toolsAllowExecTarget,
         };
       }
+      const recoveryTools =
+        creatorScope && !accountOnly
+          ? resolveChannelOwnerRecoveryTools({
+              job: currentJob,
+              patch,
+              scope: creatorScope,
+              client,
+            })
+          : undefined;
+      if (recoveryTools) {
+        // The tool surface can reorder an unchanged cap. Keep the signed definition's order.
+        definitionPatch.payload = { kind: "agentTurn", toolsAllow: [...recoveryTools] };
+      }
       const nextJob = await validateUpdate(currentJob);
       const agentTurnRenamed =
         nextJob.payload.kind === "agentTurn" && nextJob.name !== currentJob.name;
@@ -593,6 +607,23 @@ export const cronHandlers: GatewayRequestHandlers = {
         sealed?.source.snapshot.participationCeiling ||
         currentJob.streamOperatorSource,
       );
+      const renewSignIn =
+        !sourceBound &&
+        !callerScope &&
+        !changingOwner &&
+        !currentJob.requiresOperatorSource &&
+        patch.enabled === true &&
+        sealed !== undefined &&
+        sealed.executionRevision === operatorSourceExecutionRevision &&
+        isDirectGatewayUserClient(client) &&
+        human.profileId === sealed.source.snapshot.profileId &&
+        client?.usesSharedGatewayAuth === true &&
+        !client.internal?.remoteIngressPrincipal &&
+        (await cronGatewaySecretChanged({
+          snapshot: sealed.source.snapshot,
+          context,
+          assertCurrent: sessionMutationCommitGuard,
+        }));
       const ownerSaving =
         !sealed &&
         !changingOwner &&
@@ -604,6 +635,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         human.owns(currentJob);
       const captureSource =
         ownerSaving ||
+        renewSignIn ||
         ownerDeviceAction === "replace" ||
         requiresStreamExec ||
         takingOwnership ||
@@ -623,15 +655,9 @@ export const cronHandlers: GatewayRequestHandlers = {
       captureNativeStreamSource =
         requiresStreamExec && !currentJob.streamSandbox && !streamExecPolicy?.sandboxContext;
       if (
-        creatorScope &&
+        recoveryTools &&
         !keepExecutionSource &&
-        isChannelOwnerCapRecovery({
-          job: currentJob,
-          patch,
-          executionRevision: operatorSourceExecutionRevision,
-          scope: creatorScope,
-          client,
-        })
+        currentJob.operatorSource?.executionRevision === operatorSourceExecutionRevision
       ) {
         const revision = resolveCronJobConfigRevision(currentJob);
         if (expectedRevision !== undefined && expectedRevision !== revision) {
@@ -705,12 +731,14 @@ export const cronHandlers: GatewayRequestHandlers = {
             job: currentJob,
             patch,
             ownerDeviceAction,
+            renewSignIn,
             capture: operatorCapture,
             context,
           });
         }
         if (
           !ownerDeviceAction &&
+          !renewSignIn &&
           (operatorCapture.operatorSource || creatorScope) &&
           operatorCapture.sourceConversation
         ) {

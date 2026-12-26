@@ -45,6 +45,7 @@ export type SessionFactsRequest = {
   cfg: OpenClawConfig;
   sessionKey: string;
   agentId: string;
+  reuseAdmittedStore?: boolean;
   followLifecycle?: boolean;
   followTranscript?: boolean;
   sessionAccessOnly?: boolean;

@@ -406,7 +406,19 @@ function normalizeAssistantUsageCost(usage: unknown): AssistantUsageSnapshot["co
     total = input + output + cacheRead + cacheWrite,
   ] = values;
   const totalOrigin = cost.totalOrigin === "provider-billed" ? cost.totalOrigin : undefined;
-  return { input, output, cacheRead, cacheWrite, total, ...(totalOrigin ? { totalOrigin } : {}) };
+  const status =
+    cost.status === "complete" || cost.status === "partial" || cost.status === "unavailable"
+      ? cost.status
+      : undefined;
+  return {
+    input,
+    output,
+    cacheRead,
+    cacheWrite,
+    total,
+    ...(status ? { status } : {}),
+    ...(totalOrigin ? { totalOrigin } : {}),
+  };
 }
 
 function ensureAssistantUsageSnapshots(messages: AgentMessage[]): AgentMessage[] {

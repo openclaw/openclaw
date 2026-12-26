@@ -11,15 +11,21 @@ import { buildGatewayExecApprovalDeniedToolResult } from "./bash-tools.exec-host
 import type { ExecToolDetails } from "./bash-tools.exec-result.types.js";
 import type { AgentToolResult } from "./runtime/index.js";
 
-export async function resolveGatewayExecApprovalDrift(params: {
+type GatewayExecApprovalContext = {
   binding?: SystemRunMutableFileBinding;
   cwdSnapshot?: ApprovedCwdSnapshot;
   cwd: string;
-}): Promise<string | undefined> {
+  env: NodeJS.ProcessEnv;
+};
+
+export async function resolveGatewayExecApprovalDrift(
+  params: GatewayExecApprovalContext,
+): Promise<string | undefined> {
   if (params.binding) {
     const current = await revalidateSystemRunMutableFileBinding({
       binding: params.binding,
       cwd: params.cwd,
+      env: params.env,
     });
     if (!current.ok) {
       return current.message;
@@ -31,12 +37,9 @@ export async function resolveGatewayExecApprovalDrift(params: {
   return undefined;
 }
 
-export async function revalidateGatewayExecApprovalBinding(params: {
-  binding?: SystemRunMutableFileBinding;
-  cwdSnapshot?: ApprovedCwdSnapshot;
-  command: string;
-  cwd: string;
-}): Promise<AgentToolResult<ExecToolDetails> | undefined> {
+export async function revalidateGatewayExecApprovalBinding(
+  params: GatewayExecApprovalContext & { command: string },
+): Promise<AgentToolResult<ExecToolDetails> | undefined> {
   const deniedReason = await resolveGatewayExecApprovalDrift(params);
   return deniedReason
     ? buildGatewayExecApprovalDeniedToolResult({

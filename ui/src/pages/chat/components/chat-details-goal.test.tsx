@@ -68,6 +68,12 @@ const goal: SessionGoal = {
 it("keeps the mobile run label live only for active goals", () => {
   const view = createGoalView({ goalRunState: "waiting" });
   expect(view.getByRole("status").textContent).toBe("Waiting");
+  view.update({
+    goalContext: {
+      selectedSession: { key: "main", kind: "direct", updatedAt: 1, goal, goalWaitingChildren: 3 },
+    },
+  });
+  expect(view.getByRole("status").textContent).toBe("Waiting for 3 subagents");
   view.update({ goalRunState: "idle" });
   expect(view.getByRole("status").textContent).toBe("Paused until next reply");
   view.update({ goal: { ...goal, status: "paused" } });

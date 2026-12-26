@@ -115,7 +115,8 @@
           if (!s) s = readSettings(bootScope);
           if (
             bootRoute === "chat" &&
-            localStorage.getItem("openclaw.control.bootRecord.v1:" + bootScope)
+            (localStorage.getItem("openclaw.control.bootRecord.v1:" + bootScope) ||
+              localStorage.getItem("openclaw.control.bootRecord.v1:" + bootScope + "#token"))
           ) {
             root.setAttribute("data-openclaw-warm-frame", "holding");
             var warmDeadline = performance.now() + 450;
@@ -1551,6 +1552,7 @@
               <div class="skeleton loading-skeleton__composer">
                 <textarea
                   id="openclaw-boot-composer"
+                  name="openclaw-route-composer"
                   rows="1"
                   dir="auto"
                   enterkeyhint="enter"
