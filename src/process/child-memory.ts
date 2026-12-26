@@ -12,6 +12,7 @@ const rssField = Buffer.from("\nVmRSS:");
 const swapField = Buffer.from("\nVmSwap:");
 const pssField = Buffer.from("\nPss:");
 const swapPssField = Buffer.from("\nSwapPss:");
+const quietIntervalMs = 5000;
 
 function readStatusNumber(buffer: Buffer, field: Buffer): number {
   const start = buffer.indexOf(field);
@@ -82,6 +83,7 @@ type Snapshot = { pids: ReadonlyMap<number, SampledMemory>; extra: HostExecMemor
 const emptySnapshot: Snapshot = { pids: new Map(), extra: { memoryBytes: 0, swapBytes: 0 } };
 type Watch = {
   due: number;
+  recheckDue?: number;
   snapshot: Snapshot;
   usage: HostExecMemoryUsage;
   cancelling: boolean;
@@ -551,9 +553,17 @@ function sample() {
   if (owner.rankDue !== undefined && owner.rankDue <= performance.now()) {
     assess();
   }
-  const due = Array.from(owner.watches).filter((watch) => watch.due <= performance.now() + 999);
-  const census = createCensus(false);
+  const now = performance.now();
+  const due = Array.from(owner.watches).filter((watch) => watch.due <= now + 999);
+  const recheck =
+    owner.budget &&
+    nearBudget(owner.total, owner.budget) &&
+    due.some((watch) => watch.recheckDue !== undefined && watch.recheckDue <= now);
+  const census = createCensus(recheck);
   for (const watch of due) {
+    if (recheck || watch.recheckDue === undefined) {
+      watch.recheckDue = now + quietIntervalMs;
+    }
     watch.due = Infinity;
     void watch.sample(census).catch(() => {});
   }
@@ -602,7 +612,7 @@ export function watchHostExecMemory(
           return;
         }
         watch.confirmFailed = false;
-        intervalMs = replaceSnapshot(watch, snapshot, params.pid) ? 1000 : 5000;
+        intervalMs = replaceSnapshot(watch, snapshot, params.pid) ? 1000 : quietIntervalMs;
         assess();
       } catch {
         if (preserveDue !== undefined && owner.watches.has(watch)) {

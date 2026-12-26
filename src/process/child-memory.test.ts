@@ -238,7 +238,7 @@ it.each([
   { field: "VmRSS", limit: 128 },
   { field: "VmSwap", limit: 64 },
 ])(
-  "checks $field every second above half the budget but only walks pages on overrun",
+  "checks $field every second under pressure and confirms suspected overruns immediately",
   async ({ field, limit }) => {
     const status = (kb: number) =>
       `VmRSS: ${field === "VmRSS" ? kb : 0} kB\nVmSwap: ${field === "VmSwap" ? kb : 0} kB\n`;
@@ -267,6 +267,19 @@ it.each([
     expect(small.onLimit).not.toHaveBeenCalled();
   },
 );
+
+it("rechecks sustained pressure when status understates proportional memory", async () => {
+  const reads = mockFiles({
+    "/proc/100/status": "VmRSS: 127 kB\n",
+    "/proc/100/smaps_rollup": "rollup\nPss: 129 kB\n",
+  });
+  const { onLimit } = watch();
+  await vi.advanceTimersByTimeAsync(5999);
+  expect(reads).not.toHaveBeenCalledWith("/proc/100/smaps_rollup");
+  expect(onLimit).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(onLimit).toHaveBeenCalledOnce();
+});
 
 it("charges proportional shares of shared pages and still cancels proportional growth", async () => {
   const rollup = (pss: number, swapPss: number) =>
