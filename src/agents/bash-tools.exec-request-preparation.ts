@@ -566,7 +566,7 @@ export function resolvePreparedExecEnvironment(params: {
   if (params.storeSecretEnv) {
     for (const [key, value] of Object.entries(params.storeSecretEnv)) {
       if (!executionOverrides || !Object.hasOwn(executionOverrides, key)) {
-        if (resolveEnvironmentValue(inheritedBaseEnv, key) !== undefined) {
+        if (resolveEnvironmentValue(env, key) !== undefined) {
           (inheritedSecretNames ??= new Set()).add(key);
         }
         env[key] = value;

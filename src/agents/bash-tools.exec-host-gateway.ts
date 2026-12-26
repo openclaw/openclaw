@@ -1119,6 +1119,7 @@ export async function processGatewayAllowlist(
         outcome,
         trigger: params.trigger,
         approvalFollowupText,
+        secretOverrideWarnings: run.secretOverrideWarnings,
       });
       await sendExecApprovalFollowupResult(followupTarget, summary);
     })()

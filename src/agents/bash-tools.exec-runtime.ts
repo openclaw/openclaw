@@ -113,6 +113,7 @@ const APPROVAL_SLUG_LENGTH = 8;
 
 export type ExecProcessHandle = {
   session: ProcessSession;
+  secretOverrideWarnings?: string[];
   startedAt: number;
   pid?: number;
   promise: Promise<ExecProcessOutcome>;
@@ -620,6 +621,7 @@ export async function runExecProcess({
       sessionKey: opts.sessionKey,
       target: opts.sandbox ? "sandbox" : "host",
     });
+  let secretOverrideWarnings: string[] | undefined;
   const spawn = async (input: SpawnInput) => {
     const assertHostPolicyCurrent = () => assertPolicyCurrent?.();
     const assertCurrent = () => {
@@ -667,14 +669,13 @@ export async function runExecProcess({
           initiateSpawn: launchLifecycle.wrap(assertCurrent, assertHostPolicyCurrent),
         }),
       );
-      // Only a successful launch settles shell and proxy overrides, including PTY fallback.
       if (opts.inheritedSecretNames && opts.secretEgressBindings) {
         for (const { name, sentinel } of opts.secretEgressBindings) {
           if (
             opts.inheritedSecretNames.has(name) &&
             resolveEnvironmentValue(launchEnv, name) === sentinel
           ) {
-            opts.warnings.push(
+            (secretOverrideWarnings ??= []).push(
               `Warning: secret store entry "${name}" overrides the inherited "${name}" value with a protected sentinel. The sentinel changes on every Gateway restart. Rename the store entry if the command needs a stable local value.`,
             );
           }
@@ -850,6 +851,7 @@ export async function runExecProcess({
     session,
     startedAt,
     pid: session.pid ?? undefined,
+    secretOverrideWarnings,
     promise,
     kill: () => managedRun?.cancel("manual-cancel"),
     disableUpdates: () => {

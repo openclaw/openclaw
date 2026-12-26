@@ -719,6 +719,9 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           initiateSpawn: gatewayApproval?.initiateSpawn,
           releaseSpawn: gatewayApproval?.releaseSpawn,
         });
+        if (run.secretOverrideWarnings) {
+          warnings.push(...run.secretOverrideWarnings);
+        }
         bindShellProcess(run.session, receipt, {
           recordBackgroundExit: host === "gateway" && !sandbox,
         });

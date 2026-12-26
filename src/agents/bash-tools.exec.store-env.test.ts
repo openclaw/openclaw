@@ -246,6 +246,7 @@ it.each(["sentinel", "plugin", "explicit", "routing"] as const)(
     const name = winner === "routing" ? "OPENCLAW_CHANNEL_CONTEXT" : "GOG_KEYRING_PASSWORD";
     const warning = `overrides the inherited "${name}"`;
     vi.stubEnv(name, "stable-config-literal");
+    vi.stubEnv("NODE_REPL_HISTORY", "filtered-history");
     mocks.egressActive = true;
 
     const runEgress = (params: ExecParams, overlay = false) =>
@@ -259,6 +260,7 @@ it.each(["sentinel", "plugin", "explicit", "routing"] as const)(
 
     await runEgress({ command: "echo first" }).then((result) => {
       expect(mocks.spawnInputs.at(-1)?.env?.[name]).toBe("stable-config-literal");
+      expect(mocks.spawnInputs.at(-1)?.env?.NODE_REPL_HISTORY).toBeUndefined();
       expect(textOf(result)).not.toContain(warning);
     });
 
@@ -268,6 +270,7 @@ it.each(["sentinel", "plugin", "explicit", "routing"] as const)(
         value: "protected-store-value",
         allowedHosts: ["api.example.com"],
       },
+      { name: "NODE_REPL_HISTORY", value: "history-secret", allowedHosts: ["api.example.com"] },
     ]);
     mocks.pluginEnv = winner === "plugin" ? { [name]: "plugin-stable" } : undefined;
     await runEgress(
@@ -275,6 +278,10 @@ it.each(["sentinel", "plugin", "explicit", "routing"] as const)(
       winner === "routing",
     ).then((result) => {
       const protectedValue = mocks.spawnInputs.at(-1)?.env?.[name];
+      expect(looksLikeSecretSentinel(mocks.spawnInputs.at(-1)?.env?.NODE_REPL_HISTORY ?? "")).toBe(
+        true,
+      );
+      expect(textOf(result)).not.toContain('overrides the inherited "NODE_REPL_HISTORY"');
       if (winner !== "sentinel") {
         expect(protectedValue).toBe(
           winner === "routing"
