@@ -14,6 +14,7 @@ import type {
   MediaUnderstandingDecision,
   MediaUnderstandingOutput,
 } from "../../packages/media-understanding-common/src/types.js";
+import type { ModelRef } from "../agents/model-selection.js";
 import { finalizeInboundContext } from "../auto-reply/reply/inbound-context.js";
 import type { MsgContext } from "../auto-reply/templating.js";
 import { isTranscriptCommand, markTranscriptCommand } from "../auto-reply/transcript-command.js";
@@ -59,6 +60,7 @@ export async function applyMediaUnderstanding(params: {
   processingMode?: "audio-only" | "files-only" | "audio-and-files";
   selfServeLocalPaths?: boolean;
   deliveredImageIndexes?: ReadonlySet<number>;
+  replyModels?: readonly ModelRef[];
 }): Promise<ApplyMediaUnderstandingResult> {
   const { ctx, cfg } = params;
   // Body can carry channel history. Use it only when the channel supplied no separate user text;
@@ -109,6 +111,7 @@ export async function applyMediaUnderstanding(params: {
           config: cfg.tools?.media?.[capability],
           activeModel: params.activeModel,
           execution: params.execution,
+          replyModels: params.replyModels,
         };
         try {
           return await runCapability(request);

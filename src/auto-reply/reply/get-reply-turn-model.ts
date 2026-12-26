@@ -1,6 +1,26 @@
 import type { ActiveMediaModel } from "../../../packages/media-understanding-common/src/active-model.js";
 import { findModelInCatalog } from "../../agents/model-catalog-lookup.js";
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
+import {
+  resolveEffectiveModelFallbacks,
+  sessionModelFallbackSelection,
+} from "../../agents/model-selection-config.js";
+import {
+  resolveModelRefFromString,
+  type ModelAliasIndex,
+  type ModelRef,
+} from "../../agents/model-selection.js";
+import { createModelVisibilityPolicy } from "../../agents/model-visibility-policy.js";
+import type { PreparedOperatorModelPolicy } from "../../agents/operator-model-policy.types.js";
+import { resolveSessionModelRef } from "../../agents/session-model-ref.js";
+import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
+import { resolveAgentModelFallbackValues } from "../../config/model-input.js";
+import { resolveSessionModelOverrideSource } from "../../config/sessions/model-override-provenance.js";
+import type { SessionEntry } from "../../config/sessions/types.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { normalizeMediaFacts, resolveMediaFactKind } from "../../media/media-facts.js";
+import { hasGlobalHooks } from "../../plugins/hook-runner-global.js";
+import type { RuntimeMsgContext as MsgContext } from "../templating.js";
 
 export function resolveActiveMediaModel(
   provider: string,
@@ -10,4 +30,102 @@ export function resolveActiveMediaModel(
   return model
     ? { provider, model, api: findModelInCatalog(catalog ?? [], provider, model)?.api }
     : undefined;
+}
+
+export function resolvePreprocessingReplyModels(params: {
+  cfg: OpenClawConfig;
+  agentId: string;
+  sessionKey?: string;
+  sessionEntry?: SessionEntry;
+  ctx: Pick<MsgContext, "CommandBody" | "ModelParentSessionKey" | "ParentSessionKey" | "media">;
+  hasInlineImages?: boolean;
+  aliasIndex: ModelAliasIndex;
+  defaultProvider: string;
+  defaultModel?: string;
+  turnModel?: ModelRef;
+  operatorModelPolicy?: PreparedOperatorModelPolicy;
+}): ModelRef[] | undefined {
+  const { cfg, agentId, sessionKey, sessionEntry, ctx, aliasIndex, defaultProvider } = params;
+  if (
+    // Other media in the message can push the video out of the reply request.
+    params.hasInlineImages ||
+    normalizeMediaFacts(ctx.media).some((fact) => resolveMediaFactKind(fact) !== "video") ||
+    hasGlobalHooks("before_model_resolve") ||
+    cfg.channels?.modelByChannel ||
+    ctx.ModelParentSessionKey ||
+    ctx.ParentSessionKey ||
+    sessionEntry?.parentSessionKey ||
+    /(?:^|\s)\/\w/.test(ctx.CommandBody ?? "")
+  ) {
+    return undefined;
+  }
+  const override = sessionModelFallbackSelection(sessionEntry);
+  if (
+    override.modelOverrideSource === "auto" ||
+    // A recovered fallback has no source, and the reply may try its primary model first.
+    resolveSessionModelOverrideSource(sessionEntry) === "auto"
+  ) {
+    return undefined;
+  }
+  const selected =
+    params.turnModel ??
+    (override.hasSessionModelOverride
+      ? resolveSessionModelRef(cfg, sessionEntry, agentId)
+      : params.defaultModel
+        ? { provider: defaultProvider, model: params.defaultModel }
+        : undefined);
+  if (!selected) {
+    return undefined;
+  }
+  // The reply discards a model that the agent's model policy no longer allows.
+  const visibility = createModelVisibilityPolicy({
+    cfg,
+    catalog: [],
+    agentId,
+    defaultProvider,
+    ...(params.defaultModel
+      ? { defaultModel: { provider: defaultProvider, model: params.defaultModel } }
+      : {}),
+  });
+  if (!visibility.allows(selected)) {
+    return undefined;
+  }
+  const fallbacks =
+    resolveEffectiveModelFallbacks({
+      cfg,
+      agentId,
+      sessionKey,
+      selectedModel: selected,
+      selectionContext: "chat",
+      ...sessionModelFallbackSelection(sessionEntry, selected),
+      modelSelectionLocked: sessionEntry?.modelSelectionLocked,
+    }) ?? resolveAgentModelFallbackValues(cfg.agents?.defaults?.model);
+  const models: ModelRef[] = [{ provider: selected.provider, model: selected.model }];
+  for (const raw of fallbacks) {
+    const ref = resolveModelRefFromString({ cfg, agentId, raw, defaultProvider, aliasIndex })?.ref;
+    if (!ref) {
+      return undefined;
+    }
+    models.push(ref);
+  }
+  // A role that forbids one of these models makes the reply switch to another one later.
+  if (
+    params.operatorModelPolicy &&
+    !models.every((ref) => params.operatorModelPolicy?.allows(ref))
+  ) {
+    return undefined;
+  }
+  // Only the built-in runtime attaches the original video.
+  const builtIn = models.every(
+    ({ provider, model }) =>
+      resolveEffectiveAgentRuntime({
+        cfg,
+        provider,
+        modelId: model,
+        agentId,
+        sessionKey,
+        sessionEntry,
+      }) === "openclaw",
+  );
+  return builtIn ? models : undefined;
 }

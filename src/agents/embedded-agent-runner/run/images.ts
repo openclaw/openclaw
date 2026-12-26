@@ -729,7 +729,7 @@ async function materializePromptMediaMessages(
   const videoBudget = { remaining: MAX_VIDEO_BYTES };
   const audioBudget = { remaining: MAX_AUDIO_BYTES };
   const activeUserIndex = messages.findLastIndex(isMediaUserMessage);
-  const newestFirst = options.provider && options.supportsNativeAudio;
+  const newestFirst = options.provider;
   for (let offset = 0; offset < messages.length; offset++) {
     const index = newestFirst ? messages.length - 1 - offset : offset;
     if (beforeHistory && !options.preserveAudioHistory && index < activeUserIndex) {

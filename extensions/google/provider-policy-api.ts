@@ -4,6 +4,7 @@ import type {
   ProviderModelRouteResolution,
   ProviderResolveModelRoutesContext,
 } from "openclaw/plugin-sdk/provider-model-types";
+import { GOOGLE_NATIVE_VIDEO_MIME } from "./native-video.js";
 import { GOOGLE_PLAN_MODEL_IDS } from "./plan-models.js";
 import { isGoogleGeminiTextModelId } from "./provider-models.js";
 import { normalizeGoogleProviderConfig } from "./provider-policy.js";
@@ -42,6 +43,20 @@ export function supportsNativeAudioInput(ctx: {
     return ctx.api === "google-vertex" && (!ctx.baseUrl || isGoogleVertexBaseUrl(ctx.baseUrl));
   }
   return false;
+}
+
+export function supportsNativeVideoInput(ctx: {
+  provider: string;
+  modelId: string;
+  api: string;
+  baseUrl?: string;
+  mimeType?: string;
+}): boolean {
+  return (
+    ctx.provider === "google" &&
+    (ctx.mimeType === undefined || GOOGLE_NATIVE_VIDEO_MIME.has(ctx.mimeType)) &&
+    supportsNativeAudioInput(ctx)
+  );
 }
 
 export function resolveModelRoutes(

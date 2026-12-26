@@ -21,7 +21,11 @@ import { runProviderEntry } from "./runner.entries.js";
 import { resolveAutoImageModel } from "./runner.js";
 import { withMediaFixture } from "./runner.test-utils.js";
 
-type TestCatalogEntry = Pick<ModelDefinitionConfig, "id" | "name" | "input"> & { provider: string };
+type TestCatalogEntry = Pick<ModelDefinitionConfig, "id" | "name" | "input"> & {
+  provider: string;
+  api?: string;
+  baseUrl?: string;
+};
 
 const baseCatalog = [catalogModel("openai", "gpt-4.1", "GPT-4.1")];
 let catalog: TestCatalogEntry[] = [...baseCatalog];
@@ -281,6 +285,88 @@ describe("automatic media selection", () => {
       );
     },
   );
+
+  it.each([
+    { name: "skips it when the reply model receives the video", calls: 0 },
+    {
+      name: "keeps it when the reply model cannot receive video",
+      baseUrl: "https://proxy.example/v1beta",
+      calls: 1,
+    },
+    { name: "keeps it when the video is too large to attach", size: 17, calls: 1 },
+    { name: "keeps it when encoding could exceed the request limit", size: 9, calls: 1 },
+    { name: "keeps it when Google rejects the video format", avi: true, calls: 1 },
+    { name: "keeps it when the file is outside the allowed folders", outside: true, calls: 1 },
+    { name: "keeps it when a fallback model cannot receive video", fallback: "gpt-4.1", calls: 1 },
+    { name: "keeps it when the reply model is not settled", unsettled: true, calls: 1 },
+    { name: "keeps it when a video prompt is configured", prompt: "Count the cars.", calls: 1 },
+    { name: "keeps it when video understanding is enabled explicitly", enabled: true, calls: 1 },
+  ] as const)("video description: $name", async ({ calls, ...options }) => {
+    const model = "gemini-3.5-flash";
+    catalog = [
+      {
+        ...catalogModel("google", model),
+        api: "google-interactions",
+        baseUrl:
+          "baseUrl" in options
+            ? options.baseUrl
+            : "https://generativelanguage.googleapis.com/v1beta",
+      },
+      catalogModel("openai", "gpt-4.1"),
+    ];
+    const describeVideo = vi.fn(async () => ({ text: "description", model }));
+    const providerRegistry = activateProvider(
+      {},
+      { id: "google", capabilities: ["video"], describeVideo },
+    );
+    const size = ("size" in options ? (options.size ?? 0) : 0) * 1024 * 1024;
+    let result: Awaited<ReturnType<typeof runCapability>> | undefined;
+    await withMediaFixture(
+      {
+        filePrefix: "native-video",
+        extension: "mp4",
+        mediaType: "video/mp4",
+        fileContents:
+          "avi" in options
+            ? Buffer.concat([Buffer.from("RIFF\0\0\0\0AVI LIST", "latin1"), Buffer.alloc(2048)])
+            : Buffer.alloc(size || 2048),
+      },
+      async ({ ctx, media, cache }) => {
+        if ("outside" in options) {
+          vi.spyOn(cache, "getBuffer").mockRejectedValueOnce(
+            new Error("outside the media folders"),
+          );
+        }
+        result = await runCapability({
+          capability: "video",
+          cfg: {},
+          ctx,
+          attachments: cache,
+          media,
+          providerRegistry,
+          activeModel: { provider: "google", model, api: "google-interactions" },
+          ...("prompt" in options ? { config: { prompt: options.prompt } } : {}),
+          ...("enabled" in options ? { config: { enabled: options.enabled } } : {}),
+          ...("unsettled" in options
+            ? {}
+            : {
+                replyModels: [
+                  { provider: "google", model },
+                  ...("fallback" in options
+                    ? [{ provider: "openai", model: options.fallback ?? "" }]
+                    : []),
+                ],
+              }),
+        });
+      },
+    );
+    expect(describeVideo).toHaveBeenCalledTimes(calls);
+    if (calls === 0) {
+      expect(result?.decision.attachmentDispositions).toEqual({
+        0: { kind: "handed-to-native-vision" },
+      });
+    }
+  });
 
   it("checks audio providers once in priority order until auth is available", async () => {
     selectionAuth.mockImplementation(async ({ provider }) => provider === "second");

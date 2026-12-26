@@ -5,6 +5,7 @@ import {
   resolveFastModeSupport,
   resolveModelRoutes,
   supportsNativeAudioInput,
+  supportsNativeVideoInput,
   resolveThinkingProfile,
 } from "./provider-policy-api.js";
 
@@ -40,6 +41,12 @@ describe("google provider policy public artifact", () => {
       baseUrl: "https://generativelanguage.googleapis.com/v1beta",
     };
     expect(supportsNativeAudioInput(gemini)).toBe(true);
+    expect(supportsNativeVideoInput(gemini)).toBe(true);
+    expect(supportsNativeVideoInput({ ...gemini, mimeType: "video/mp4" })).toBe(true);
+    expect(supportsNativeVideoInput({ ...gemini, mimeType: "video/x-msvideo" })).toBe(false);
+    expect(
+      supportsNativeVideoInput({ ...gemini, provider: "google-vertex", api: "google-vertex" }),
+    ).toBe(false);
     expect(supportsNativeAudioInput({ ...gemini, api: "google-generative-ai" })).toBe(true);
     expect(
       supportsNativeAudioInput({
