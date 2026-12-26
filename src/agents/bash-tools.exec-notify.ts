@@ -39,6 +39,7 @@ import {
 import { logInfo, logWarn } from "../logger.js";
 import {
   bindGatewayContextResolver,
+  getGatewayContextResolver,
   getInProcessGatewayRequestContext,
 } from "../plugins/runtime/gateway-request-scope.js";
 import { isIncognitoSessionKey, parseAgentSessionKey } from "../routing/session-key.js";
@@ -599,7 +600,7 @@ async function notifyOnExit(
             }
           };
           const neverHadSource = !authority?.retain && isMissingOwedExecRequester(operatorSource);
-          const context = resolveGatewayContext();
+          const context = resolveGatewayContext() ?? getGatewayContextResolver(target)?.();
           const admitRequester = (source: unknown, assertCurrent = () => {}) =>
             captureOwedRequesterTarget(owed.to, source, context, assertCurrent);
           const wake: OwedWake = {
