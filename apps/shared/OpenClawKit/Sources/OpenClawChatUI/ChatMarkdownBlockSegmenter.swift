@@ -16,13 +16,13 @@ enum ChatMarkdownBlock: Equatable {
 }
 
 extension ChatMarkdownBlock {
-    var codeCount: Int {
+    func fencedCode(isComplete: Bool) -> [ChatCodeBlock] {
         switch self {
-        case let .code(code): code.isFenced ? 1 : 0
-        case let .list(list): list.codeCount
-        case let .quote(blocks): blocks.reduce(0) { $0 + $1.codeCount }
-        case let .disclosure(disclosure): disclosure.blocks.reduce(0) { $0 + $1.codeCount }
-        default: 0
+        case let .code(code): code.isFenced ? [code] : []
+        case let .list(list): list.fencedCode(isComplete: isComplete)
+        case let .quote(blocks): blocks.flatMap { $0.fencedCode(isComplete: isComplete) }
+        case let .disclosure(disclosure): disclosure.blocks.flatMap { $0.fencedCode(isComplete: isComplete) }
+        default: []
         }
     }
 
@@ -31,24 +31,36 @@ extension ChatMarkdownBlock {
     }
 
     static func codeCount(in markdown: String) -> Int {
-        guard self.mayHoldCode(markdown) else { return 0 }
-        return ChatMarkdownBlockSegmenter.segments(markdown: markdown, isComplete: true)
-            .reduce(0) { $0 + $1.codeCount }
+        self.fencedCode(in: markdown, isComplete: true).count
+    }
+
+    static func fencedCode(in markdown: String, isComplete: Bool) -> [ChatCodeBlock] {
+        guard self.mayHoldCode(markdown) else { return [] }
+        return ChatMarkdownBlockSegmenter.segments(markdown: markdown, isComplete: isComplete)
+            .flatMap { $0.fencedCode(isComplete: isComplete) }
     }
 }
 
 extension ChatMarkdownList {
     var codeCount: Int {
-        self.items.reduce(0) { $0 + $1.content.reduce(0) { $0 + $1.codeCount } }
+        self.fencedCode(isComplete: true).count
+    }
+
+    func fencedCode(isComplete: Bool) -> [ChatCodeBlock] {
+        self.items.flatMap { $0.content.flatMap { $0.fencedCode(isComplete: isComplete) } }
     }
 }
 
 extension ChatMarkdownListItemContent {
     var codeCount: Int {
+        self.fencedCode(isComplete: true).count
+    }
+
+    func fencedCode(isComplete: Bool) -> [ChatCodeBlock] {
         switch self {
-        case let .markdown(markdown): ChatMarkdownBlock.codeCount(in: markdown)
-        case let .code(code): code.isFenced ? 1 : 0
-        case let .list(list): list.codeCount
+        case let .markdown(markdown): ChatMarkdownBlock.fencedCode(in: markdown, isComplete: isComplete)
+        case let .code(code): code.isFenced ? [code] : []
+        case let .list(list): list.fencedCode(isComplete: isComplete)
         }
     }
 }

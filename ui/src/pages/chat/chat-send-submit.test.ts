@@ -606,14 +606,19 @@ describe("Home work context admission", () => {
     "/new",
     "/stop",
     "/review-this",
+    "!?? Really?",
+    "!!!",
+    "![diagram](image.png)",
     "!status",
     "stop",
     "",
   ])("captures ambient context only for ordinary input (%j)", async (mode) => {
-    const ordinary = ["queued", "included", "excluded", "stop"].includes(mode);
+    const plain = ["queued", "included", "excluded"].includes(mode);
+    const ordinary =
+      plain || ["stop", "!?? Really?", "!!!", "![diagram](image.png)"].includes(mode);
     const context = { page: "chat", title: "Original work", sessionKey: "agent:main:parser" };
     const getWorkContext = vi.fn(() => (mode === "excluded" ? undefined : context));
-    const message = ordinary && mode !== "stop" ? "Explain this task" : mode;
+    const message = plain ? "Explain this task" : mode;
     const host = makeChatHost({
       connected: mode !== "queued",
       chatMessage: message,
@@ -632,7 +637,7 @@ describe("Home work context admission", () => {
     } else if (ordinary) {
       expect(findChatSendPayload(host).message).toBe(message);
       expect(findChatSendPayload(host).workContext).toEqual(
-        mode === "included" || mode === "stop" ? context : undefined,
+        mode === "excluded" ? undefined : context,
       );
       expect(host.chatLocalInputHistoryBySession[host.sessionKey]?.[0]?.text).toBe(message);
     } else {
