@@ -1,7 +1,9 @@
 import type { DatabaseSync } from "node:sqlite";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import {
-  droppedCoveredAggregateIds,
+  resolveCoveredCliAggregates,
+  type AggregateTextRemoval,
+  type CliAssistantAggregatePlan,
   type LocalCoverageUser,
 } from "./cli-session-history.merge-aggregates.js";
 
@@ -20,9 +22,16 @@ type CoverageTextRow = {
 
 type CoverageDatabase = {
   messages: CoverageTextRow;
-  imports: { id: number; text: string | null };
-  coverage_aggregates: { message_id: number };
+  imports: { id: number; text: string | null; payload: string | null };
+  coverage_aggregates: { message_id: number; plan: string };
   coverage_segments: { import_id: number; turn: number };
+};
+
+type CoveredCliAggregateReconciliation = {
+  droppedAggregateIds: Set<number>;
+  aggregateTextRemovals: Map<number, AggregateTextRemoval>;
+  droppedImportRefs: Set<number>;
+  updatedImportPayloads: Map<number, string>;
 };
 
 export function decodeIndexedHistoryText(value: string | null): string | null {
@@ -47,30 +56,37 @@ function greatestUserIdAtMost(userIds: readonly number[], aggregateId: number): 
   return userIds[lo - 1];
 }
 
-function readIndexedTexts(
+function readIndexedRows(
   database: DatabaseSync,
   table: "messages" | "imports",
   ids: readonly number[],
-): Map<number, string> {
+  includePayload = false,
+): Map<number, { text: string; payload?: string | null }> {
   const db = getNodeSqliteKysely<CoverageDatabase>(database);
-  const texts = new Map<number, string>();
+  const result = new Map<number, { text: string; payload?: string | null }>();
   for (let offset = 0; offset < ids.length; offset += INDEX_TEXT_BATCH_ROWS) {
     const slice = ids.slice(offset, offset + INDEX_TEXT_BATCH_ROWS);
     if (slice.length === 0) {
       continue;
     }
-    const rows = executeSqliteQuerySync(
-      database,
-      db.selectFrom(table).select(["id", "text"]).where("id", "in", slice),
-    ).rows;
+    const rows: ReadonlyArray<{ id: number; text: string | null; payload?: string | null }> =
+      table === "imports" && includePayload
+        ? executeSqliteQuerySync(
+            database,
+            db.selectFrom("imports").select(["id", "text", "payload"]).where("id", "in", slice),
+          ).rows
+        : executeSqliteQuerySync(
+            database,
+            db.selectFrom(table).select(["id", "text"]).where("id", "in", slice),
+          ).rows;
     for (const row of rows) {
       const text = decodeIndexedHistoryText(row.text);
       if (text) {
-        texts.set(row.id, text);
+        result.set(row.id, row.payload !== undefined ? { text, payload: row.payload } : { text });
       }
     }
   }
-  return texts;
+  return result;
 }
 
 export function readCliHistoryCoverageUsers(database: DatabaseSync): LocalCoverageUser[] {
@@ -102,7 +118,13 @@ export function readCliHistoryCoverageUsers(database: DatabaseSync): LocalCovera
   return users;
 }
 
-export function readCoveredCliAggregateIds(database: DatabaseSync): Set<number> {
+export function readCoveredCliAggregateReconciliation(
+  database: DatabaseSync,
+): CoveredCliAggregateReconciliation {
+  const droppedAggregateIds = new Set<number>();
+  const aggregateTextRemovals = new Map<number, AggregateTextRemoval>();
+  const droppedImportRefs = new Set<number>();
+  const updatedImportPayloads = new Map<number, string>();
   const db = getNodeSqliteKysely<CoverageDatabase>(database);
   const userIds = executeSqliteQuerySync(
     database,
@@ -113,16 +135,26 @@ export function readCoveredCliAggregateIds(database: DatabaseSync): Set<number> 
       .where("role", "=", "user")
       .orderBy("id"),
   ).rows.map((row) => row.id);
-  const aggregateIds = executeSqliteQuerySync(
+  const aggregateRows = executeSqliteQuerySync(
     database,
-    db.selectFrom("coverage_aggregates").select("message_id").orderBy("message_id"),
-  ).rows.map((row) => row.message_id);
+    db
+      .selectFrom("coverage_aggregates")
+      .innerJoin("messages", "messages.id", "coverage_aggregates.message_id")
+      .select(["coverage_aggregates.message_id", "coverage_aggregates.plan"])
+      .where("messages.consumed", "=", 0)
+      .orderBy("coverage_aggregates.message_id"),
+  ).rows;
   const segmentRows = executeSqliteQuerySync(
     database,
     db.selectFrom("coverage_segments").select(["import_id", "turn"]).orderBy("import_id"),
   ).rows;
-  if (aggregateIds.length === 0 || segmentRows.length === 0) {
-    return new Set();
+  if (aggregateRows.length === 0 || segmentRows.length === 0) {
+    return {
+      droppedAggregateIds,
+      aggregateTextRemovals,
+      droppedImportRefs,
+      updatedImportPayloads,
+    };
   }
   const segmentsByTurn = new Map<number, number[]>();
   for (const row of segmentRows) {
@@ -133,40 +165,72 @@ export function readCoveredCliAggregateIds(database: DatabaseSync): Set<number> 
       segmentsByTurn.set(row.turn, [row.import_id]);
     }
   }
-  const aggregatesByTurn = new Map<number, number[]>();
-  for (const aggregateId of aggregateIds) {
-    const turn = greatestUserIdAtMost(userIds, aggregateId);
+  const aggregatesByTurn = new Map<
+    number,
+    Array<{ id: number; plan: CliAssistantAggregatePlan }>
+  >();
+  const mediaTurns = new Set<number>();
+  for (const row of aggregateRows) {
+    const turn = greatestUserIdAtMost(userIds, row.message_id);
     if (turn === undefined || !segmentsByTurn.has(turn)) {
       continue;
     }
+    const plan = JSON.parse(row.plan) as CliAssistantAggregatePlan;
+    if (plan.mode === "reconcile" && plan.ownedMediaKeys.length > 0) {
+      mediaTurns.add(turn);
+    }
+    const entry = { id: row.message_id, plan };
     const existing = aggregatesByTurn.get(turn);
     if (existing) {
-      existing.push(aggregateId);
+      existing.push(entry);
     } else {
-      aggregatesByTurn.set(turn, [aggregateId]);
+      aggregatesByTurn.set(turn, [entry]);
     }
   }
-  const dropped = new Set<number>();
   const turns = [...aggregatesByTurn.keys()];
   for (let offset = 0; offset < turns.length; offset += COVERAGE_TURN_BATCH) {
     const batch = turns.slice(offset, offset + COVERAGE_TURN_BATCH);
-    const aggregateSlice = batch.flatMap((turn) => aggregatesByTurn.get(turn) ?? []);
-    const segmentSlice = batch.flatMap((turn) => segmentsByTurn.get(turn) ?? []);
-    const aggregateTexts = readIndexedTexts(database, "messages", aggregateSlice);
-    const segmentTexts = readIndexedTexts(database, "imports", segmentSlice);
+    const aggregateSlice = batch.flatMap((turn) =>
+      (aggregatesByTurn.get(turn) ?? []).map((entry) => entry.id),
+    );
+    const aggregateRowsById = readIndexedRows(database, "messages", aggregateSlice);
+    const readSegments = (includePayload: boolean) => {
+      const ids = batch.flatMap((turn) =>
+        mediaTurns.has(turn) === includePayload ? (segmentsByTurn.get(turn) ?? []) : [],
+      );
+      return readIndexedRows(database, "imports", ids, includePayload);
+    };
+    const textSegments = readSegments(false);
+    const mediaSegments = readSegments(true);
     for (const turn of batch) {
-      const aggregates = (aggregatesByTurn.get(turn) ?? []).flatMap((id) => {
-        const text = aggregateTexts.get(id);
-        return text ? [{ id, text }] : [];
+      const segmentRowsById = mediaTurns.has(turn) ? mediaSegments : textSegments;
+      const aggregates = (aggregatesByTurn.get(turn) ?? []).flatMap(({ id, plan }) => {
+        const entry = aggregateRowsById.get(id);
+        return entry ? [{ id, text: entry.text, plan }] : [];
       });
       const segments = (segmentsByTurn.get(turn) ?? []).flatMap((id) => {
-        const text = segmentTexts.get(id);
-        return text ? [{ text }] : [];
+        const entry = segmentRowsById.get(id);
+        return entry ? [{ id, text: entry.text, payload: entry.payload }] : [];
       });
-      for (const id of droppedCoveredAggregateIds({ aggregates, segments })) {
-        dropped.add(id);
+      const resolved = resolveCoveredCliAggregates({ aggregates, segments });
+      for (const id of resolved.droppedAggregateIds) {
+        droppedAggregateIds.add(id);
+      }
+      for (const [id, removal] of resolved.aggregateTextRemovals) {
+        aggregateTextRemovals.set(id, removal);
+      }
+      for (const id of resolved.droppedImportRefs) {
+        droppedImportRefs.add(id);
+      }
+      for (const [id, payload] of resolved.updatedImportPayloads) {
+        updatedImportPayloads.set(id, payload);
       }
     }
   }
-  return dropped;
+  return {
+    droppedAggregateIds,
+    aggregateTextRemovals,
+    droppedImportRefs,
+    updatedImportPayloads,
+  };
 }
