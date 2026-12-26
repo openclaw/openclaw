@@ -271,7 +271,8 @@ describe("speed policy context preparation", () => {
     }
     expect(extra).toHaveBeenCalledTimes(4);
     expect(capabilities).toHaveBeenCalledTimes(4);
-    expect(kind === "fast" ? fast : tiers).toHaveBeenCalledTimes(4);
+    expect(fast).toHaveBeenCalledTimes(kind === "fast" ? 16 : 0);
+    expect(tiers).toHaveBeenCalledTimes(kind === "tiers" ? 4 : 0);
   });
 });
 

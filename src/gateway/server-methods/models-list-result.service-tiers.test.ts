@@ -541,3 +541,43 @@ it("asks speed policy about the implicit OpenClaw runtime a row will use", async
     expect(row?.supportsFastMode).toBe(supportsFastMode);
   }
 });
+
+it("publishes a settled Fast answer from an already prepared catalog", async () => {
+  const provider = "example-router";
+  const ids = ["synthetic-supported-model", "synthetic-refused-model"];
+  const answers = new Map<string, boolean>();
+  const pluginRegistry = createEmptyPluginRegistry();
+  pluginRegistry.providers.push({
+    pluginId: provider,
+    source: "test",
+    provider: {
+      id: provider,
+      label: "Example router",
+      auth: [],
+      resolveFastModeSupport: ({ modelId }) => answers.get(modelId),
+    },
+  });
+  const result = await preparePublic(
+    createModelsListTestContext({
+      pluginRegistry,
+      cfg: { agents: { defaults: { model: `${provider}/${ids[0]}` } } },
+      catalog: ids.map((id) => providerCatalogEntry(provider, id)),
+      preparedAuthStore: {
+        version: 1,
+        profiles: {
+          [`${provider}:fixture`]: { type: "api_key", provider, key: "synthetic-api-key" },
+        },
+      },
+    }),
+  );
+  const support = () => {
+    const { models } = result.read();
+    return ids.map((id) => models.find((row) => row.id === id)?.supportsFastMode);
+  };
+
+  expect(support()).toEqual([undefined, undefined]);
+  answers.set(ids[0]!, true).set(ids[1]!, true);
+  expect(support()).toEqual([true, true]);
+  answers.set(ids[1]!, false);
+  expect(support()).toEqual([true, false]);
+});

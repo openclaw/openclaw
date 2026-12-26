@@ -32,6 +32,7 @@ function register(
   let failWrites = options.failWrites ?? false;
   const warn = vi.fn();
   let provider: ProviderPlugin | undefined;
+  const registerService = vi.fn<OpenClawPluginApi["registerService"]>();
   const openKeyedStoreV2 = () => {
     if (retired) {
       throw new Error('Plugin "anthropic" runtime is no longer active.');
@@ -63,10 +64,13 @@ function register(
       registerProvider: (registered: ProviderPlugin) => {
         provider = registered;
       },
+      registerService,
     }),
   );
   return {
     provider: provider!,
+    startServices: () =>
+      Promise.all(registerService.mock.calls.map(([service]) => service.start({} as never))),
     warn,
     retire: () => {
       retired = true;
@@ -169,8 +173,20 @@ it("does not let a warmed registration that retired take over from a live one", 
   expect(warmed.warn).not.toHaveBeenCalled();
 });
 
+it("uses the started registration for requests through one that registered later and retired", async () => {
+  const stored = ["claude-fable-5-7"];
+  const live = register(stored);
+  const prepared = register([]);
+  prepared.retire();
+  await live.startServices();
+
+  expect(await send(prepared.provider, "claude-fable-5-7")).not.toHaveProperty("speed");
+  expect(await send(prepared.provider, "claude-fable-5-8", true)).toHaveProperty("speed", "fast");
+  await vi.waitFor(() => expect(stored).toEqual(["claude-fable-5-7", "claude-fable-5-8"]));
+  expect([live.warn.mock.calls, prepared.warn.mock.calls]).toEqual([[], []]);
+});
+
 it("reads stored fast-mode answers through the live registration for a model list", async () => {
-  // A fresh module has not read any stored refusal, as after a Gateway start.
   vi.resetModules();
   const { registerAnthropicPlugin: registerPlugin } = await import("./register.runtime.js");
   const live = register(["claude-opus-5-2"], { registerPlugin });
@@ -184,9 +200,31 @@ it("reads stored fast-mode answers through the live registration for a model lis
     requestCapabilities: { endpointClass: "anthropic-public", allowsAnthropicServiceTier: true },
   } as const;
 
+  const supported = { ...context, modelId: "claude-opus-5-5" };
+
   expect(live.provider.resolveFastModeSupport!(context)).toBeUndefined();
+  expect(live.provider.resolveFastModeSupport!(supported)).toBeUndefined();
   await vi.waitFor(() => expect(live.provider.resolveFastModeSupport!(context)).toBe(false));
+  expect(live.provider.resolveFastModeSupport!(supported)).toBe(true);
   const later = register(["claude-opus-5-2"], { registerPlugin });
   expect(later.provider.resolveFastModeSupport!(context)).toBe(false);
+  expect(later.provider.resolveFastModeSupport!(supported)).toBe(true);
   expect([live.warn.mock.calls, prepared.warn.mock.calls]).toEqual([[], []]);
+});
+
+it("knows the stored answers at the first model list once the plugin services started", async () => {
+  vi.resetModules();
+  const { registerAnthropicPlugin: registerPlugin } = await import("./register.runtime.js");
+  const { provider, startServices } = register(["claude-opus-5-2"], { registerPlugin });
+  await startServices();
+  const support = (modelId: string) =>
+    provider.resolveFastModeSupport!({
+      provider: "anthropic",
+      modelId,
+      api: "anthropic-messages",
+      authMode: "api_key",
+      requestCapabilities: { endpointClass: "anthropic-public", allowsAnthropicServiceTier: true },
+    });
+
+  expect([support("claude-opus-5-2"), support("claude-opus-5-5")]).toEqual([false, true]);
 });

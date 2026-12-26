@@ -18,6 +18,12 @@ import {
 } from "./provider-attribution.js";
 import { getModelProviderRequestRouteFacts } from "./provider-request-config.js";
 
+type ModelSpeedPolicy = {
+  supportsFastMode?: boolean;
+  serviceTiers?: readonly string[];
+  supportsServiceTierRecovery?: boolean;
+};
+
 export function createModelSpeedPolicyResolver(params: {
   cfg: OpenClawConfig;
   agentId: string;
@@ -53,18 +59,14 @@ export function createModelSpeedPolicyResolver(params: {
     entry: ModelCatalogEntry,
     evaluation: ModelAuthAvailabilityEvaluation,
     runtimeId?: string,
-  ): {
-    supportsFastMode?: boolean;
-    serviceTiers?: readonly string[];
-    supportsServiceTierRecovery?: boolean;
-  } => {
+  ): (() => ModelSpeedPolicy) => {
     const policy = policies.get(normalizeProviderId(entry.provider));
     if (!policy) {
-      return {};
+      return () => ({});
     }
     const route = evaluation.selectedRoute ?? entry;
     if (!policy.resolveFastModeSupport && !policy.resolveServiceTiers) {
-      return {
+      const recovery = {
         supportsFastMode: undefined,
         serviceTiers: undefined,
         supportsServiceTierRecovery:
@@ -75,6 +77,7 @@ export function createModelSpeedPolicyResolver(params: {
             baseUrl: route.baseUrl,
           }),
       };
+      return () => recovery;
     }
     const { defaultParams, modelParams, agentModelParams, agentParams } =
       resolveModelExtraParamSources({
@@ -100,8 +103,7 @@ export function createModelSpeedPolicyResolver(params: {
         providerMetadataOwners: params.metadataSnapshot.owners,
       }),
     };
-    return {
-      supportsFastMode: policy.resolveFastModeSupport?.(context),
+    const stable = {
       serviceTiers: policy.resolveServiceTiers?.(context),
       supportsServiceTierRecovery:
         context.runtimeId === "openclaw" &&
@@ -111,6 +113,10 @@ export function createModelSpeedPolicyResolver(params: {
           baseUrl: route.baseUrl,
         }),
     };
+    return () => ({
+      supportsFastMode: policy.resolveFastModeSupport?.(context),
+      ...stable,
+    });
   };
   const prepared = new WeakMap<
     ModelCatalogEntry,
@@ -119,14 +125,14 @@ export function createModelSpeedPolicyResolver(params: {
       baseUrl: string | undefined;
       authMode: string | undefined;
       runtimeId: string | undefined;
-      policy: ReturnType<typeof prepare>;
+      read: ReturnType<typeof prepare>;
     }>
   >();
   return (
     entry: ModelCatalogEntry,
     evaluation: ModelAuthAvailabilityEvaluation,
     runtimeId = entry.nativeRuntime,
-  ): ReturnType<typeof prepare> => {
+  ): ModelSpeedPolicy => {
     if (evaluation.routeResolution !== null && !evaluation.selectedRoute) {
       return {};
     }
@@ -141,12 +147,12 @@ export function createModelSpeedPolicyResolver(params: {
         variant.runtimeId === runtimeId,
     );
     if (existing) {
-      return existing.policy;
+      return existing.read();
     }
-    const policy = prepare(entry, evaluation, runtimeId);
-    variants.push({ api, baseUrl, authMode, runtimeId, policy });
+    const read = prepare(entry, evaluation, runtimeId);
+    variants.push({ api, baseUrl, authMode, runtimeId, read });
     prepared.set(entry, variants);
-    return policy;
+    return read();
   };
 }
 
