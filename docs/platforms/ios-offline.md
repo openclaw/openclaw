@@ -30,7 +30,8 @@ questions to the agent do not include them.
 The message stays queued for your agent when:
 
 - you tap **Stop**, the app closes, or the answer fails
-- the message asks for an action, your own data, or live information, shown as **Needs** and the agent's name
+- the message asks for an action, your own data, or live information, shown as **Needs** and the agent's name.
+  A message with three or more requests usually waits too
 - Apple Intelligence declines the message or does not support its language
 
 To send an answered question to your agent, hold the answer and choose **Ask** (agent name) **Instead**. This removes the

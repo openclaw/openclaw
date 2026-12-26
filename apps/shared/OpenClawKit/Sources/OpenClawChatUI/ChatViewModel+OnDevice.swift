@@ -77,8 +77,9 @@ extension OpenClawChatViewModel {
               let afterMessageID = self.lastRecordedMessageID(before: messageID) else { return }
         let history = self.onDeviceHistory(before: messageID)
         let messages = self.messages
-        // The saved copy of a long chat starts later than the chat does. Its first record is number 1.
-        let isComplete = messages.first { $0.transcriptMessageID != nil }?.sourceMetadata?.seq == 1
+        // The saved copy of a long chat starts later than the chat does, and a huge message is only a placeholder.
+        let isComplete = messages.first { $0.transcriptMessageID != nil }?.sourceMetadata?.seq == 1 &&
+            !messages.contains(where: \.isTruncated)
         onDeviceAnswers.answer(
             commandID: commandID,
             messageID: messageID,
