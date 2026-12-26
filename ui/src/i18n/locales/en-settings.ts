@@ -2567,11 +2567,10 @@ const enSettings = {
       guide: "How Knowledge works",
       importDetails:
         "Each agent uses its own model to import saved memories. Your original notes stay in place.",
-      privateChats: "Past private chats aren’t searched automatically.",
+      privateChats:
+        "After switching, agents search past chats by words only, skip chats moved to the archive after sitting idle, and don’t recall other private chats automatically.",
       restart:
         "Memory Core is still on. OpenClaw needs a restart to apply changes, so it can’t switch and import in one step.",
-      sessions:
-        "Memory Core is still on. This import doesn’t include conversation history. Keep Memory Core to search past conversations.",
       notes:
         "Memory Core is still on. This import copies text notes, but some memories use other file types. Keep Memory Core to search them.",
       switch: "Switch to Knowledge",
