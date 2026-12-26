@@ -10,7 +10,6 @@ import { logWarn } from "../logger.js";
 import { transcodeAudioBufferForModel } from "../media/audio-transcode.js";
 import { normalizeMediaFacts, resolveMediaFactKind, type MediaFact } from "../media/media-facts.js";
 import { saveMediaBuffer } from "../media/store.js";
-import { isInternalMessageChannel } from "../utils/message-channel.js";
 import { resolveScopeDecision } from "./resolve.js";
 import {
   createScopedMediaAttachmentCache,
@@ -55,7 +54,7 @@ export async function attachNativeAudio(params: {
   const clipLimit = maxMb === undefined ? MAX_AUDIO_BYTES : Math.floor(maxMb * 1024 * 1024);
   const clips = new Map<number, { buffer: Buffer; contentType: string }>();
   try {
-    // All recordings of a message go together, as in the Gateway, so the model never hears only some.
+    // Convert everything before attaching anything, so a failed conversion attaches none of them.
     for (const { index } of attachments) {
       signal?.throwIfAborted();
       const source = await cache.getBuffer({
@@ -105,8 +104,7 @@ export async function attachNativeAudio(params: {
         sizeBytes: clip.buffer.length,
         nativeAudio: true,
         audioUpload: true,
-        // App recordings stay in the conversation like other Chat uploads.
-        ...(isInternalMessageChannel(ctx.Provider) ? {} : { audioTurnOnly: true as const }),
+        audioTurnOnly: true,
       });
     }
     ctx.media = facts.map((fact, index) => attached.get(index) ?? fact);

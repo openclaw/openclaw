@@ -104,13 +104,9 @@ describe("attachNativeAudio", () => {
     expect(media[0]).toMatchObject({ contentType: "audio/ogg", transcribed: true });
   });
 
-  it("limits only channel recordings to their turn", async () => {
-    expect((await run("all")).map((fact) => fact.audioTurnOnly)).toEqual([true, true]);
-    const app = await run("all", undefined, undefined, undefined, "webchat");
-    expect(app.map((fact) => [fact.nativeAudio, fact.audioTurnOnly])).toEqual([
-      [true, undefined],
-      [true, undefined],
-    ]);
+  it.each(["telegram", "webchat"])("limits %s recordings to their turn", async (provider) => {
+    const media = await run("all", undefined, undefined, undefined, provider);
+    expect(media.map((fact) => fact.audioTurnOnly)).toEqual([true, true]);
   });
 
   it("attaches none of the recordings when they exceed the limit together", async () => {

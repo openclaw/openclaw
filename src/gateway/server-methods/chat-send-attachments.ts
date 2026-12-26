@@ -2,7 +2,6 @@ import { performance } from "node:perf_hooks";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { clearAgentRunContext } from "../../infra/agent-run-registry.js";
 import { measureDiagnosticsTimelineSpan } from "../../infra/diagnostics-timeline.js";
-import { resolveScopeDecision } from "../../media-understanding/resolve.js";
 import {
   asOrdinaryAudioUpload,
   isRecordedAudioFact,
@@ -11,7 +10,6 @@ import {
 } from "../../media/media-facts.js";
 import { retainsUserTurnTranscriptMedia } from "../../sessions/user-turn-transcript-media.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
-import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel-constants.js";
 import { DEVICE_FOLDER_ATTACHMENTS_UNSUPPORTED } from "../../worker/node-workspace-protocol.js";
 import { chatVideoUploadLimit, resolveChatAttachmentMaxBytes } from "../chat-attachment-policy.js";
 import {
@@ -197,16 +195,6 @@ export async function prepareChatSendAttachments(params: {
             log: context.logGateway,
             supportsImages: imageSupport.value ?? resolveSupportsImages,
             supportsAudio,
-            convertAudio:
-              cfg.tools?.media?.audio?.native === "all" &&
-              resolveScopeDecision({
-                scope: cfg.tools.media.audio.scope,
-                ctx: {
-                  Surface: INTERNAL_MESSAGE_CHANNEL,
-                  ChatType: "direct",
-                  SessionKey: session.sessionKey,
-                },
-              }) === "allow",
             acceptNonImage: true,
             ...(deviceFolder
               ? { imagesForModelOnly: { refusal: DEVICE_FOLDER_ATTACHMENTS_UNSUPPORTED } }
