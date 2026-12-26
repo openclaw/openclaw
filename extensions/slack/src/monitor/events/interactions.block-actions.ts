@@ -14,7 +14,10 @@ import {
 } from "openclaw/plugin-sdk/conversation-runtime";
 import { isApprovalNotFoundError } from "openclaw/plugin-sdk/error-runtime";
 import { agentControlText } from "openclaw/plugin-sdk/interactive-runtime";
-import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  asOptionalRecord,
+  normalizeOptionalString,
+} from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   decodeSlackApprovalAction,
   SLACK_APPROVAL_HEADER_BLOCK_ID,
@@ -30,7 +33,11 @@ import {
   type SlackInteractiveHandlerContext,
 } from "../../interactive-dispatch.js";
 import { decodeSlackQuestionAction, resolveSlackQuestionAction } from "../../question-actions.js";
-import { isSlackApprovalActionId, isSlackQuestionActionId } from "../../reply-action-ids.js";
+import {
+  isSlackApprovalActionId,
+  isSlackQuestionActionId,
+  SLACK_COMMAND_ARG_ACTION_LISTENER,
+} from "../../reply-action-ids.js";
 import { truncateSlackText } from "../../truncate.js";
 import {
   authorizeSlackSystemEventSender,
@@ -455,6 +462,10 @@ export function registerSlackBlockActionHandler(params: {
 }): void {
   params.ctx.app.action(/.+/, async (args: SlackBlockActionHandlerArgs) => {
     const { ack, body, action, respond } = args;
+    const actionId = asOptionalRecord(action)?.action_id;
+    if (typeof actionId === "string" && SLACK_COMMAND_ARG_ACTION_LISTENER.test(actionId)) {
+      return;
+    }
     await ack();
     const runtimeContext = await params.ctx.readRuntimeContext();
     const eventScope = resolveSlackInteractionEventScope(runtimeContext, args, "action");
