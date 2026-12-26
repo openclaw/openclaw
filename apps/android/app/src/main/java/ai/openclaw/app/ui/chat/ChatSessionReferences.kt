@@ -28,7 +28,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.net.URLEncoder
 
-private val sessionReferenceToken = Regex("""(?:^|[\s(\[{])#(?!\d+(?![\p{L}\p{N}_-]))([^\s#\]][^\n#\]]{0,63})?(?<![.,;:!?)}])\z""")
+private val sessionReferenceToken = Regex("""(?:^|[\s(\[{])#(?!\d+(?![\p{L}\p{N}_-]))([^\s#\].,;:!?)}](?:(?![.,;:!?)}]+(?:\s|\z))[^\n#\]]){0,63})?\z""")
 private val markdownPunctuation = Regex("""[!-/:-@\[-`{-~]""")
 
 internal fun sessionReferenceQuery(input: String): String? {
