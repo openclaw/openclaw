@@ -1,3 +1,4 @@
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AccessHost } from "./access-host.ts";
 
 export function createPeopleRefreshTimer(refresh: () => void) {
@@ -32,6 +33,7 @@ export function observePeople(
   let generation = 0;
   let inFlight: Promise<void> | undefined;
   let pending = false;
+  let changeWaiting = false;
   const timer = createPeopleRefreshTimer(() => void refresh());
 
   const refresh = (): Promise<void> => {
@@ -44,6 +46,7 @@ export function observePeople(
       return inFlight;
     }
     pending = false;
+    changeWaiting = false;
     const current = generation;
     const isCurrent = () => !disposed && !host.signal.aborted && current === generation;
     const request = read(isCurrent).finally(() => {
@@ -59,11 +62,17 @@ export function observePeople(
     return request;
   };
 
-  const stopEvents = host.onEvent("openclawId.people.changed", () => {
+  const stopEvents = host.onEvent("openclawId.people.changed", (payload) => {
     if (disposed || !connected || host.signal.aborted) {
       return;
     }
     pending = true;
+    // Steady activity may delay its own refresh, but never one for a change to people.
+    const activityOnly = asNullableRecord(payload)?.activityOnly === true;
+    if (activityOnly && changeWaiting) {
+      return;
+    }
+    changeWaiting = !activityOnly;
     timer.schedule();
   });
   const stopConnection = host.subscribe(() => {
@@ -78,6 +87,7 @@ export function observePeople(
     generation += 1;
     inFlight = undefined;
     pending = false;
+    changeWaiting = false;
     timer.cancel();
     if (connected) {
       void refresh();

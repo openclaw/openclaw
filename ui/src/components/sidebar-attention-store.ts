@@ -26,6 +26,7 @@ import type { automationResetAttention } from "../lib/cron/reset-recovery.ts";
 import { formatCompactTokenCount } from "../lib/format.ts";
 import { isGatewayAvailable } from "../lib/gateway-availability.ts";
 import { isGatewayMethodAdvertised } from "../lib/gateway-methods.ts";
+import { createIdleImport } from "../lib/idle-import.ts";
 import { modelAuthEventInvalidates } from "../lib/model-auth-request-state.ts";
 import {
   loadModelAuthStatus,
@@ -59,6 +60,7 @@ import {
   retainedDismissals,
 } from "./sidebar-attention-update.ts";
 import { SidebarGatewayHealth } from "./sidebar-gateway-health.ts";
+import type * as SeenModule from "./sidebar-inbox-seen.ts";
 
 registerSidebarAttentionEnglish();
 
@@ -116,6 +118,8 @@ function isSidebarCronJob(job: unknown): job is SidebarCronJob {
 
 export class SidebarAttentionStoreOwner implements StoreOwner {
   readonly mentions: MentionsCapability;
+  #seen: SeenModule.SidebarInboxSeen | null = null;
+  readonly #seenLoad: ReturnType<typeof createIdleImport<typeof SeenModule>>;
   readonly #healthyCronJobIds = new Set<string>();
   readonly #failedCronJobIds = new Set<string>();
   readonly #automationOffers = new Map<string, { name: string; review: CronJobReview }>();
@@ -211,6 +215,17 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
         }
       })
       .catch(() => {});
+    this.#seenLoad = createIdleImport(
+      () => import("./sidebar-inbox-seen.ts"),
+      (seen) => {
+        this.#seen = new seen.SidebarInboxSeen(
+          sources.gateway,
+          onChange,
+          sources.connectionBootstrap,
+        );
+      },
+    );
+    void this.#seenLoad.load().catch(() => undefined);
     this.#requestAutomationRecovery();
     this.#synchronizeGateway();
   }
@@ -248,6 +263,14 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
             entry.dismissal.kind === "outbox" && this.#reviewedOutbox.has(entry.dismissal.signature)
           )),
     );
+  }
+
+  get seen(): ReadonlySet<string> | null | undefined {
+    return this.#seen?.record;
+  }
+
+  markSeen(): void {
+    this.#seen?.markSeen(this.entries);
   }
 
   get reefReviews() {
@@ -968,5 +991,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
       stop();
     }
     this.mentions.dispose();
+    this.#seenLoad.dispose();
+    this.#seen?.dispose();
   }
 }
