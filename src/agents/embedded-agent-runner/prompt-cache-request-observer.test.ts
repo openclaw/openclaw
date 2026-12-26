@@ -247,6 +247,27 @@ describe("prompt cache request observer", () => {
     expect(changes.find((change) => change.code === "tools")?.detail).not.toContain("declared");
   });
 
+  it("withholds declared marks when an aborted attempt's undeclared change crosses observers", async () => {
+    vi.stubEnv("OPENCLAW_PROMPT_CACHE_ASSERT", "0");
+    const sessionId = scopedKey("aborted-then-declared-new-observer");
+    const first = createObserver(sessionId);
+    await requestWithTools(first, "original system", ["read", "write"]);
+    first.onModelUsage({ cacheRead: 9_000 });
+    // Undeclared change, then the attempt aborts before any usage callback,
+    // so the change stays unsettled in the shared tracker.
+    await requestWithTools(first, "changed system", ["read"]);
+    const second = createObserver(sessionId);
+    declarePromptSystemPromptRebuild({ sessionId });
+    declarePromptToolPin({ sessionId });
+    await requestWithTools(second, "rebuilt system", ["exec", "read"]);
+    second.onModelUsage({ cacheRead: 2_000 });
+    const changes = second.getObservation()?.changes ?? [];
+    expect(changes.find((change) => change.code === "tools")?.detail).not.toContain("declared");
+    expect(changes.find((change) => change.code === "systemPrompt")?.detail).not.toContain(
+      "declared",
+    );
+  });
+
   it("strips a declared suffix mark when an undeclared prefix change follows", async () => {
     vi.stubEnv("OPENCLAW_PROMPT_CACHE_ASSERT", "0");
     const sessionId = scopedKey("declared-suffix-then-undeclared-prefix");

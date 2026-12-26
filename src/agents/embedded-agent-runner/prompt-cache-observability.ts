@@ -340,14 +340,17 @@ export function beginPromptCacheObservation(
   }
   const immediate = (previous && diffSnapshots(previous.snapshot, snapshot)) || [];
   const declaredRewrite = Boolean(previous?.declaredRewrites?.size);
+  // A non-null pendingChanges means the previous request never settled
+  // (aborted attempt, replaced observer): carry it like an unmeasured
+  // request so an intervening undeclared change is not lost.
+  const carriedChanges = previous
+    ? [...(previous.unmeasuredChanges ?? []), ...(previous.pendingChanges ?? [])]
+    : [];
   const changes = previous
     ? [
-        ...(previous.unmeasuredChanges?.filter(
+        ...carriedChanges.filter(
           (change) => !declaredRewrite || change.code !== "historyRewrite",
-        ) ?? []),
-        ...(previous.pendingChanges?.filter(
-          (change) => change.code === "aggregateToolResultTruncation",
-        ) ?? []),
+        ),
         ...immediate,
       ]
     : [];
@@ -368,7 +371,6 @@ export function beginPromptCacheObservation(
     changes.push(violation);
   }
   const pendingChanges = [...new Map(changes.map((change) => [change.code, change])).values()];
-  const carriedChanges = previous?.unmeasuredChanges ?? [];
   const declaredOnly = (
     codes: readonly string[],
     declaredNow: boolean | undefined,
