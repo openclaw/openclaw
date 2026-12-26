@@ -33,7 +33,6 @@ import {
 } from "./history-merge.ts";
 import { reconcileChatRunLifecycle } from "./run-lifecycle.ts";
 
-export type { PendingSteer } from "./chat-pending-input-display.ts";
 export { buildPendingInputQueueItems } from "./chat-pending-input-presentation.ts";
 
 function importPendingInputRuntime() {

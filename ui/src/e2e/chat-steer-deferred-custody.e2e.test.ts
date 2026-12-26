@@ -65,7 +65,8 @@ async function verifyCustody(page: Page) {
   expect(sent.params).toMatchObject({ queueMode: "steer" });
   const pendingRunId = (sent.params as { idempotencyKey: string }).idempotencyKey;
   await gateway.resolveDeferred("chat.send", { runId: pendingRunId, status: "started" });
-  await expectCount(bubble, 1);
+  await expectCount(queued, 1);
+  await expectCount(bubble, 0);
   await gateway.setMethodResponse("chat.history", {
     ...history,
     inputReceipts: [{ runId: pendingRunId, state: "pending", queued: true }],
@@ -98,6 +99,6 @@ async function verifyCustody(page: Page) {
 }
 
 suite.define(() => {
-  it("moves a deferred steer into the queue on custody publication without another reply", () =>
+  it("keeps a deferred steer in the queue through custody publication without another reply", () =>
     suite.withPage({ viewport: { width: 393, height: 852 } }, ({ page }) => verifyCustody(page)));
 });

@@ -741,7 +741,6 @@ suite.define(() => {
               sessionId,
               sessionInfo: { sessionId, hasActiveRun: false, key: sessionKey, status: "done" },
             },
-            "chat.send": { runId: "retry-run", status: "started" },
           },
         });
         await page.goto(`${suite.server.baseUrl}new`);

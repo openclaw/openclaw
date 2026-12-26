@@ -12,15 +12,13 @@ import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
 import { admitQueuedMessageForSession } from "./chat-outbox-admission.test-support.ts";
-import { buildPendingInputQueueItems, getChatPendingInputs } from "./chat-pending-inputs.ts";
+import { getChatPendingInputs } from "./chat-pending-inputs.ts";
 import { retryQueuedChatMessage, steerQueuedChatMessage } from "./chat-send-actions.ts";
 import { buildChatItems } from "./chat-thread-build.ts";
 import { nativeMessage } from "./chat-thread-fixtures.test-support.ts";
-import { readPendingSendStatus } from "./chat-thread-items.ts";
+import { projectChatInputs } from "./chat-waiting-inputs.ts";
 import { renderChatQueueSolid } from "./components/chat-composer-queue.tsx";
-import { ChatSendStatus } from "./components/chat-message-send-status-view.tsx";
 import { projectTranscriptChain } from "./components/chat-transcript-message-index.ts";
-import { selectChatInputDisplay } from "./history-merge.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 import { applySessionMessagePayload } from "./session-message-apply.ts";
 import { applyChatCacheSnapshot, readChatSessionSnapshot } from "./session-message-cache.ts";
@@ -108,47 +106,31 @@ it.each(["custody", "receipt", "retry", "remount", "deferred", "deferred-remount
       ),
     ).toBe(true);
     const container = document.createElement("div");
-    const recovery = document.createElement("div");
-    document.body.append(container, recovery);
+    document.body.append(container);
     let sending: Promise<void> | undefined;
     const [queueProps, setQueueProps] = createSignal<Parameters<typeof renderChatQueueSolid>[0]>({
       queue: [],
       onQueueRemove: vi.fn(),
     });
     mountSolid(() => createComponent(renderChatQueueSolid, merge(queueProps)), { container });
-    const [sendState, setSendState] = createSignal<ReturnType<typeof readPendingSendStatus>>(null);
-    mountSolid(
-      () =>
-        createComponent(ChatSendStatus, {
-          get status() {
-            return sendState();
-          },
-          actions: {
-            onRetryQueuedMessage: (id) => {
-              sending = retryQueuedChatMessage(host, id, { source: "user" });
-            },
-          },
-        }),
-      { container: recovery },
-    );
     const snapshot = () => {
       const pending = getChatPendingInputs(host);
       const inputs = pending
         ? [...pending.page.items.filter((input) => !input.queued), ...pending.queuedInputs]
         : [];
-      const display = selectChatInputDisplay(host.chatMessages, host.chatQueue, inputs);
-      let sendStatus: ReturnType<typeof readPendingSendStatus> = null;
-      const messageText = (message: unknown) => {
-        const status = readPendingSendStatus(message);
-        if (status?.id === queued.id) {
-          sendStatus = status;
-        }
-        return extractText(message);
-      };
+      const display = projectChatInputs({
+        messages: host.chatMessages,
+        queue: host.chatQueue,
+        pendingInputs: inputs,
+        runId: host.chatRunId,
+      });
       setQueueProps({
         canAbort: true,
         queue: host.chatQueue,
-        displayQueue: [...buildPendingInputQueueItems(display.queuedInputs), ...display.queue],
+        displayQueue: display.waiting,
+        onQueueRetry: (id) => {
+          sending = retryQueuedChatMessage(host, id, { source: "user" });
+        },
         onQueueSteer: (id) => {
           sending = steerQueuedChatMessage(host, id);
         },
@@ -159,9 +141,9 @@ it.each(["custody", "receipt", "retry", "remount", "deferred", "deferred-remount
           paneId: "queue-steer-lifecycle",
           sessionKey,
           runId: host.chatRunId,
-          messages: host.chatMessages,
-          queue: host.chatQueue,
-          pendingInputs: inputs,
+          messages: display.messages,
+          queue: display.queue,
+          pendingInputs: display.pendingInputs,
           toolMessages: host.chatToolMessages ?? [],
           streamSegments: host.chatStreamSegments ?? [],
           stream: host.chatStream,
@@ -177,14 +159,13 @@ it.each(["custody", "receipt", "retry", "remount", "deferred", "deferred-remount
                 part.kind === "stream-run"
                   ? part.parts.flatMap((stream) => (stream.kind === "stream" ? [stream.text] : []))
                   : chatItemGroups(part).flatMap((group) =>
-                      group.messages.map(({ message }) => messageText(message)),
+                      group.messages.map(({ message }) => extractText(message)),
                     ),
               )
             : chatItemGroups(item).flatMap((group) =>
-                group.messages.map(({ message }) => messageText(message)),
+                group.messages.map(({ message }) => extractText(message)),
               ),
       );
-      setSendState(sendStatus);
       flush();
       return {
         thread,
@@ -200,8 +181,10 @@ it.each(["custody", "receipt", "retry", "remount", "deferred", "deferred-remount
       });
       container.querySelector<HTMLButtonElement>(".chat-queue__steer")!.click();
       await requested.promise;
-      const delivered = [original.content, "Already visible output.", queued.text];
-      expect.soft(snapshot(), "request dispatch").toEqual({ thread: delivered, queue: [] });
+      expect.soft(snapshot(), "request dispatch").toEqual({
+        thread: [original.content, "Already visible output."],
+        queue: [queued.text],
+      });
       let deferred = false;
       let consumed = false;
       let continued = false;
@@ -229,9 +212,9 @@ it.each(["custody", "receipt", "retry", "remount", "deferred", "deferred-remount
               ? ["Later output."]
               : []
             : [continued ? "Already visible output. Later output." : "Already visible output."]),
-          ...(!deferred && !steerPersisted ? [queued.text] : []),
+          ...(!deferred && consumed && !steerPersisted ? [queued.text] : []),
         ],
-        queue: deferred && !consumed ? [queued.text] : [],
+        queue: consumed ? [] : [queued.text],
       });
       if (ackMode === "retry") {
         ack.reject(new Error("Steer rejected"));
@@ -240,7 +223,7 @@ it.each(["custody", "receipt", "retry", "remount", "deferred", "deferred-remount
         expect
           .soft(host.chatQueue, "rejected source")
           .toMatchObject([{ id: queued.id, sendState: "failed" }]);
-        const retry = recovery.querySelector<HTMLButtonElement>(".chat-send-status__retry");
+        const retry = container.querySelector<HTMLButtonElement>(".chat-queue__retry");
         expect(retry?.textContent?.trim()).toBe("Retry");
         continueOutput();
         expect.soft(snapshot(), "output after rejected delivery").toEqual(expected());

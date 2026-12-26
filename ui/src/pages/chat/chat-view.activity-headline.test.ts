@@ -268,23 +268,26 @@ it.each(["server", "session", "second session"])(
           bubble.compareDocumentPosition(progress) & Node.DOCUMENT_POSITION_FOLLOWING,
       ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     };
-    expectProgressAfterCorrection();
-    expect(container.querySelector('.chat-bubble[aria-busy="true"]')?.textContent).toContain(
-      "Focus on search.",
-    );
+    const expectCorrectionWaiting = async () => {
+      await waitForSolid(() =>
+        expect(container.querySelector(".chat-queue__item")?.textContent).toContain(
+          correction.content,
+        ),
+      );
+      expect(container.querySelector(".chat-thread")?.textContent).not.toContain(
+        correction.content,
+      );
+    };
+    await expectCorrectionWaiting();
     if (source !== "server") {
       const acknowledged = nativeMessage("user", correction.content, 3, {
         kind: "pending-send",
         state: "sending",
-        awaitingInjection: true,
         idempotencyKey: `${target}:user`,
       });
       draw([...prior, completed, acknowledged]);
-      expectProgressAfterCorrection();
+      await expectCorrectionWaiting();
       expect(headline()).toBe(before);
-      expect(container.querySelector('.chat-bubble[aria-busy="true"]')?.textContent).toContain(
-        correction.content,
-      );
     }
     const received = nativeMessage("user", "Focus on search.", 3, {
       id: "received",
@@ -297,9 +300,7 @@ it.each(["server", "session", "second session"])(
     );
     expectProgressAfterCorrection();
     expect(headline()).toBe(before);
-    expect(container.querySelector('[data-entry-id="received"]')?.hasAttribute("aria-busy")).toBe(
-      false,
-    );
+    expect(container.querySelector(".chat-queue__item")).toBeNull();
     const saved = {
       ...received,
       __openclaw: { ...received["__openclaw"], steerTargetRunId: runId },

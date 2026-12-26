@@ -781,7 +781,19 @@ export function reconcileChatInputCustody(
       .map((item) => item.runId)
       .filter((runId) => typeof runId === "string"),
   );
-  retireChatSubmissionDisplay(owner, acceptedRunIds, {
+  const listedRunIds = new Set(page?.items.map((input) => input.runId));
+  const replacedRunIds = new Set(acceptedRunIds);
+  for (const receipt of receipts) {
+    if (
+      receipt.state === "pending" &&
+      !receipt.cancelled &&
+      !receipt.queued &&
+      !listedRunIds.has(receipt.runId)
+    ) {
+      replacedRunIds.delete(receipt.runId);
+    }
+  }
+  retireChatSubmissionDisplay(owner, replacedRunIds, {
     awaitTranscriptReceipt: true,
     receipts,
   });

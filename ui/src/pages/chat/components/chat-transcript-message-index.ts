@@ -70,7 +70,6 @@ type TranscriptChain = Readonly<{
 type TranscriptIndex = Readonly<{
   messageRowKeysById: ReadonlyMap<string, string>;
   transcriptMessageKeys: ReadonlyMap<string, string>;
-  unpersistedUsers: Readonly<MessageGroup["messages"]>;
   loadedReplySources: ReadonlyMap<string, LoadedReplySource>;
   positionIndex: ChatPositionIndex;
   rows: readonly TranscriptRow<ChatRenderItem>[];
@@ -421,7 +420,6 @@ export function projectTranscriptIndex(
     const loadedReplySources = new Map<string, LoadedReplySource>();
     const messageRowKeysById = new Map<string, string>();
     const transcriptMessageKeys = new Map<string, string>();
-    const unpersistedUsers: MessageGroup["messages"] = [];
     const rows: TranscriptRow<ChatRenderItem>[] = [];
     const row = (item: ChatRenderItem, key = item.key): TranscriptRow<ChatRenderItem> => {
       if (item.kind === "agent-run-frame" && (item.fragment?.first || item.fragment?.last)) {
@@ -533,8 +531,6 @@ export function projectTranscriptIndex(
                 messageId: source.key,
                 senderLabel,
               });
-            } else if (group.role === "user") {
-              unpersistedUsers.push(source);
             }
           }
         }
@@ -549,7 +545,6 @@ export function projectTranscriptIndex(
     return {
       messageRowKeysById,
       transcriptMessageKeys,
-      unpersistedUsers,
       loadedReplySources,
       positionIndex,
       rows,

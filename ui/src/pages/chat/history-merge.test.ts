@@ -583,6 +583,27 @@ it("reads a retained global submission using the explicit projection agent", () 
   expect(delivered.pending).toBe(false);
 });
 
+it("keeps an accepted message on screen until the Gateway lists it", () => {
+  const { owner, initial, deliver } = initialFixture(false);
+  const delivered = deliver(initial.message);
+  admitChatSubmission(owner, undefined, delivered);
+  expect(owner.chatMessages).toEqual([initial.message]);
+
+  const receipt = { runId: "initial-run", state: "pending" as const };
+  reconcileChatInputCustody(owner, { items: [], total: 0 }, [receipt]);
+  expect(owner.chatMessages).toEqual([initial.message]);
+
+  const input = {
+    id: "input",
+    runId: "initial-run",
+    acceptedAt: 1,
+    state: "queued" as const,
+    message: { role: "user", content: "Listed" },
+  };
+  reconcileChatInputCustody(owner, { items: [input], total: 1 }, [receipt]);
+  expect(owner.chatMessages).toEqual([]);
+});
+
 it("does not consume a retained correction for a case-distinct sibling thread", () => {
   const { owner, initial, deliver } = initialFixture(false, "agent:main:main:thread:$Ab");
   const correction = {

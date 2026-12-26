@@ -30,6 +30,9 @@ type ChatQueueSessionHost = {
 export type ChatQueueScopedSessionHost = ChatQueueSessionHost & SessionScopeHost;
 
 export function isSteerableQueuedMessage(item: ChatQueueDisplayItem): boolean {
+  if (item.steering) {
+    return false;
+  }
   if (item.serverQueued) {
     return (
       item.waitingFor !== "automation" &&

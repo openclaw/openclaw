@@ -1,6 +1,5 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { CHAT_PENDING_INPUT_MESSAGE_PREFIX } from "../../../../packages/gateway-protocol/src/schema/chat-history-constants.js";
 import type { ChatPendingInputsPage } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { readPersistedMediaFacts } from "../../../../src/media/media-facts.js";
 import { registerChatSystemNoticeEnglish } from "../../i18n/locales/en-chat-system-notice.ts";
@@ -10,8 +9,6 @@ import { prepareChatMessageRender } from "../../lib/chat/message-display.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
 import { isRealUserInput, normalizeMessage } from "../../lib/chat/message-normalizer.ts";
 import { buildMessageItems, isPendingSendMessage } from "./chat-thread-item-identity.ts";
-import { readPendingSendStatus } from "./chat-thread-items.ts";
-import { selectChatInputDisplay } from "./history-merge.ts";
 
 registerChatSystemNoticeEnglish();
 
@@ -51,39 +48,91 @@ function describePendingInputMessage(
   );
 }
 
+function describePendingInputMedia(message: unknown, preparation: PendingInputPreparation) {
+  const media = readPersistedMediaFacts(asNullableRecord(message) ?? {}) ?? [];
+  const files = media.filter(({ kind }) => kind !== "image");
+  return preparation.describeChatQueueAttachmentLabels(
+    files.map(({ fileName }) => fileName),
+    media.length - files.length,
+  );
+}
+
+export function isSteeringPendingInput(input: PendingInput): boolean {
+  return Boolean(input.steerNow && !input.queued && !input.steerOutcome);
+}
+
 export function preparePendingInputQueueItems(
   inputs: import("./chat-pending-inputs.types.ts").ChatPendingInputView["queuedInputs"],
   preparation: PendingInputPreparation,
   cancelling?: ReadonlySet<string>,
 ): ChatQueueDisplayItem[] {
-  return inputs
+  const visible = inputs
     .filter(
       (input) =>
-        ((input.queued && input.state === "queued") ||
+        (input.state === "queued" ||
           (input.state === "cancelled" && input.endCause === "revoked")) &&
         input.runId &&
         isRealUserInput(input.message),
     )
-    .toSorted((left, right) => left.acceptedAt - right.acceptedAt)
-    .map<ChatQueueDisplayItem>((input) => {
-      const text = describePendingInputMessage(input.message, preparation);
-      const { normalizedMessage, displayMarkdown, humanMentions } = prepareChatMessageRender(
-        input.message,
-      );
-      return {
-        id: `pending-input:${input.id}`,
-        text,
-        mentions: displayMarkdown === text ? humanMentions : undefined,
-        createdAt: input.acceptedAt,
-        pendingRunId: input.runId,
-        serverQueued: true,
-        waitingFor: input.waitingFor,
-        sendError: input.stuck ? preparation.t("chat.pendingInputs.stuck") : undefined,
-        removing: cancelling?.has(input.id),
-        cancelled: input.state === "cancelled" ? true : undefined,
-        sender: normalizedMessage.sender ?? undefined,
-      };
-    });
+    .toSorted((left, right) => left.acceptedAt - right.acceptedAt);
+  const sendable = visible.findLast((input) => input.steerNow?.status === "available");
+  return visible.map<ChatQueueDisplayItem>((input) => {
+    const text = describePendingInputMessage(input.message, preparation);
+    const { normalizedMessage, displayMarkdown, humanMentions } = prepareChatMessageRender(
+      input.message,
+    );
+    return {
+      id: `pending-input:${input.id}`,
+      text,
+      mentions: displayMarkdown === text ? humanMentions : undefined,
+      createdAt: input.acceptedAt,
+      pendingRunId: input.runId,
+      serverQueued: true,
+      steering: isSteeringPendingInput(input) ? true : undefined,
+      settling: input.state === "queued" && !input.queued && !input.steerNow ? true : undefined,
+      sendNow: input === sendable ? true : undefined,
+      attachmentSummary: extractText(input.message)?.trim()
+        ? describePendingInputMedia(input.message, preparation) || undefined
+        : undefined,
+      waitingFor: input.waitingFor,
+      sendError: input.stuck ? preparation.t("chat.pendingInputs.stuck") : undefined,
+      removing: cancelling?.has(input.id),
+      cancelled: input.state === "cancelled" ? true : undefined,
+      sender: normalizedMessage.sender ?? undefined,
+    };
+  });
+}
+
+export function prepareSentQueueItem(
+  message: unknown,
+  preparation: PendingInputPreparation,
+): ChatQueueDisplayItem | null {
+  const runId = readChatThreadMessageIdentity(message)?.sendId;
+  if (!runId) {
+    return null;
+  }
+  const { normalizedMessage, displayMarkdown, humanMentions } = prepareChatMessageRender(message);
+  const text = describePendingInputMessage(message, preparation);
+  return {
+    id: `pending-send:${runId}`,
+    text,
+    mentions: displayMarkdown === text ? humanMentions : undefined,
+    createdAt: normalizedMessage.timestamp,
+    pendingRunId: runId,
+    sendState: "sending",
+    steering: isPendingSendMessage(message) ? true : undefined,
+    sender: normalizedMessage.sender ?? undefined,
+    attachments: normalizedMessage.content.flatMap((part) =>
+      part.type === "image"
+        ? part.sources.map(({ url, fileName }, index) => ({
+            id: `${runId}:${index}`,
+            mimeType: "image/*",
+            fileName,
+            previewUrl: url,
+          }))
+        : [],
+    ),
+  };
 }
 
 const PENDING_INPUT_PREVIEW_MAX_CHARS = 60;
@@ -225,53 +274,4 @@ export function preparePendingInputItems(
     );
   }
   return items;
-}
-
-export type PendingSteer = PendingInput & { sendNow?: true };
-const sendableSteers = new WeakMap<PendingInput, PendingSteer>();
-
-export function createPendingSteerLookup(
-  inputs: ChatPendingInputsPage["items"] | undefined,
-  messages: readonly unknown[] = [],
-) {
-  if (!inputs?.length) {
-    return undefined;
-  }
-  const pendingSteers = new Map<string, PendingSteer>();
-  const { pendingInputs } = selectChatInputDisplay(messages, [], inputs, (message) =>
-    isPendingSendMessage(message)
-      ? readPendingSendStatus(message)?.state === "sending"
-      : readChatThreadMessageIdentity(message)?.sequence === null,
-  );
-  const steers = pendingInputs.filter(
-    (input) => input.state === "queued" && input.steerNow && input.runId,
-  );
-  const sendable = steers.reduce<PendingInput | undefined>(
-    (latest, input) =>
-      input.steerNow?.status === "available" && (!latest || input.acceptedAt >= latest.acceptedAt)
-        ? input
-        : latest,
-    undefined,
-  );
-  for (const input of steers) {
-    let steer: PendingSteer = input;
-    if (input === sendable) {
-      steer = sendableSteers.get(input) ?? { ...input, sendNow: true };
-      sendableSteers.set(input, steer);
-    }
-    pendingSteers.set(`${CHAT_PENDING_INPUT_MESSAGE_PREFIX}${input.id}`, steer);
-    if (input.runId) {
-      pendingSteers.set(input.runId, steer);
-    }
-  }
-  if (!pendingSteers.size) {
-    return undefined;
-  }
-  return (message: unknown) => {
-    const identity = readChatThreadMessageIdentity(message);
-    if (identity?.role !== "user" || identity.sequence !== null || isPendingSendMessage(message)) {
-      return undefined;
-    }
-    return pendingSteers.get(identity.id ?? identity.sendId ?? "");
-  };
 }

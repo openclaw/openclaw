@@ -34,6 +34,7 @@ export function ComposerQueue(view: { composer: ChatComposerProps; showAbortable
           onQueueRetry={canAct() ? view.composer.onQueueRetry : undefined}
           onQueueSteer={view.composer.onQueueSteer}
           availability={view.composer}
+          onSteerNow={canAct() ? view.composer.onSteerNow : undefined}
           onQueueMove={view.composer.onQueueMove}
           pausedQueueIds={view.composer.pausedQueueIds}
           onQueueResume={view.composer.onQueueResume}

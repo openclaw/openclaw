@@ -119,20 +119,19 @@ describe("chat composer steering queue", () => {
     expect(find(container, "more")).toBeNull();
   });
 
-  it("keeps held messages inline while failed local commands retain retry and discard", () => {
+  it("explains a message held in the conversation while failed local commands retain retry and discard", () => {
     const onQueueRetry = vi.fn();
     const onQueueRemove = vi.fn();
+    const failed = waiting("reset", 2, {
+      text: "/reset",
+      localCommandName: "reset",
+      sendState: "failed",
+      sendError: "The command was rejected.",
+      sendAttempts: 1,
+    });
     const { container } = renderQueue({
-      queue: [
-        waiting("message", 1, { sendState: "held", sendAttempts: 1 }),
-        waiting("reset", 2, {
-          text: "/reset",
-          localCommandName: "reset",
-          sendState: "failed",
-          sendError: "The command was rejected.",
-          sendAttempts: 1,
-        }),
-      ],
+      queue: [waiting("message", 1, { sendState: "held", sendAttempts: 1 }), failed],
+      displayQueue: [failed],
       onQueueRetry,
       onQueueRemove,
     });
@@ -475,13 +474,22 @@ describe("chat composer queue reordering", () => {
     expect(container.textContent).not.toContain("Notify or invite:");
   });
 
-  it("lists a send waiting on settings only until the conversation shows it", () => {
+  it("shows a steer being restored after reconnect, and steering again once it is resent", () => {
+    const steer = { queueMode: "steer", sendAttempts: 1 } as const;
+    const label = (sendState: "waiting-reconnect" | "sending", connected: boolean) => {
+      const row = { ...waiting("steer", 1, { ...steer, sendState }), steering: true as const };
+      const { container } = renderQueue({ queue: [], displayQueue: [row], connected });
+      return text(container, "states");
+    };
+    expect(label("waiting-reconnect", false)).toBe(t("chat.queue.states.waitingForReconnect"));
+    expect(label("waiting-reconnect", true)).toBe(t("connection.restoring"));
+    expect(label("sending", true)).toBe(t("chat.pendingInputs.steering"));
+  });
+
+  it("disables Steer while a send waits on settings", () => {
     const { container } = renderQueue({
       canAbort: true,
-      queue: [
-        waiting("a", 1, { queueMode: "steer", sendState: "waiting-model" }),
-        waiting("b", 2, { sendState: "waiting-model", sendSubmittedAtMs: 2 }),
-      ],
+      queue: [waiting("a", 1, { queueMode: "steer", sendState: "waiting-model" })],
       onQueueSteer: vi.fn(),
     });
 

@@ -2,6 +2,7 @@ import type { ChatPendingInputsPage } from "../../../../packages/gateway-protoco
 import { t } from "../../i18n/index.ts";
 import {
   type PendingInputDisplayOptions,
+  prepareSentQueueItem,
   preparePendingInputItems,
   preparePendingInputQueueItems,
 } from "./chat-pending-input-display.ts";
@@ -22,4 +23,8 @@ export function buildPendingInputItems(
   options: PendingInputDisplayOptions = {},
 ) {
   return preparePendingInputItems(inputs, preparation, options);
+}
+
+export function buildSentQueueItem(message: unknown) {
+  return prepareSentQueueItem(message, preparation);
 }
