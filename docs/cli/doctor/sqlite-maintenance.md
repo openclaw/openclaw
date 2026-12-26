@@ -158,9 +158,10 @@ history is never mixed in. Keep the files unchanged; nothing else is damaged and
 normal use does not need them. `dry-run`, `validate`, and `recover` exit non-zero
 while the files are present.
 
-`openclaw doctor --fix` repairs the database itself in place. During an update,
-Doctor skips this database's session-entry repairs and leaves them to the next
-`openclaw doctor --fix`. Other database migrations still apply to it.
+`openclaw doctor --fix` repairs the database itself in place. An update still
+runs general database and transcript migrations on it, but skips its session
+repairs. If the update renames reserved session keys, it keeps the list of renames
+until the next `openclaw doctor --fix` applies them to this database.
 
 ### Import staging and validation
 

@@ -237,37 +237,48 @@ describe("doctor reserved incognito session key repair", () => {
     },
   );
 
-  it("renames keys and references across a former database during an update", async () => {
+  it("leaves a former database to explicit Doctor, then finishes the rename", async () => {
     const { stateDir, env } = createState("openclaw-doctor-incognito-former-");
     const former = path.join(stateDir, "agents", "former", "agent", "openclaw-agent.sqlite");
     const sql = sessionSqlFixture(openAgentDatabase({ agentId: "scribe", env, path: former }).db);
     const oldKey = "agent:scribe:dashboard:incognito-former";
-    const newKey = "agent:scribe:dashboard:legacy-incognito-former";
-    const childKey = "agent:main:dashboard:child";
-    sql`INSERT INTO session_nodes (session_key, current_session_id, entry_json, updated_at) VALUES (${oldKey}, 'former-session', ${JSON.stringify({ sessionId: "former-session", updatedAt: 1 })}, 1)`.run();
-    sql`INSERT INTO session_windows (session_id, session_key, session_scope, created_at, updated_at) VALUES ('former-session', ${oldKey}, 'conversation', 1, 1)`.run();
-    const current = sessionSqlFixture(openAgentDatabase({ agentId: "main", env }).db);
-    current`INSERT INTO session_nodes (session_key, current_session_id, entry_json, updated_at, parent_session_key) VALUES (${childKey}, 'child', ${JSON.stringify({ sessionId: "child" })}, 1, ${oldKey})`.run();
+    const takenKey = "agent:scribe:dashboard:legacy-incognito-former";
+    const newKey = `${takenKey}-1`;
+    const childKey = "agent:scribe:dashboard:child";
+    sql`INSERT INTO session_nodes (session_key, current_session_id, entry_json, updated_at) VALUES (${takenKey}, 'other', ${JSON.stringify({ sessionId: "other" })}, 1)`.run();
+    sql`INSERT INTO session_nodes (session_key, current_session_id, entry_json, updated_at, parent_session_key) VALUES (${childKey}, 'child', ${JSON.stringify({ sessionId: "child" })}, 1, ${oldKey})`.run();
+    const current = sessionSqlFixture(openAgentDatabase({ agentId: "scribe", env }).db);
+    current`INSERT INTO session_nodes (session_key, current_session_id, entry_json, updated_at) VALUES (${oldKey}, 'mine', ${JSON.stringify({ sessionId: "mine" })}, 1)`.run();
+    current`INSERT INTO session_windows (session_id, session_key, session_scope, created_at, updated_at) VALUES ('mine', ${oldKey}, 'conversation', 1, 1)`.run();
     await closeAgentDatabases(stateDir);
     closeAgentHandles(stateDir);
     const cfg = { agents: { entries: { main: {}, scribe: {} } } };
+
+    const formerParent = () =>
+      sessionSqlFixture(
+        openAgentDatabase({ agentId: "scribe", env, path: former }).db,
+      )`SELECT parent_session_key FROM session_nodes WHERE session_key = ${childKey}`.get();
+    const journal = () =>
+      sessionSqlFixture(
+        openStateDatabase({ env }).db,
+      )`SELECT scope FROM state_leases WHERE owner = 'openclaw-doctor'`.get();
 
     await repairKeys({ apply: true, cfg, env: { ...env, OPENCLAW_UPDATE_IN_PROGRESS: "1" } });
 
     expect(
       sessionSqlFixture(
-        openAgentDatabase({ agentId: "main", env }).db,
-      )`SELECT parent_session_key FROM session_nodes WHERE session_key = ${childKey}`.get(),
-    ).toEqual({ parent_session_key: newKey });
-    const reopened = openAgentDatabase({ agentId: "scribe", env, path: former });
-    expect(sessionSqlFixture(reopened.db)`SELECT session_key FROM session_nodes`.all()).toEqual([
-      { session_key: newKey },
-    ]);
-    expect(
-      sessionSqlFixture(
-        openStateDatabase({ env }).db,
-      )`SELECT scope FROM state_leases WHERE owner = 'openclaw-doctor'`.get(),
-    ).toBeUndefined();
+        openAgentDatabase({ agentId: "scribe", env }).db,
+      )`SELECT session_key FROM session_nodes`.all(),
+    ).toEqual([{ session_key: newKey }]);
+    expect(formerParent()).toEqual({ parent_session_key: oldKey });
+    expect(journal()).toBeDefined();
+    await closeAgentDatabases(stateDir);
+    closeAgentHandles(stateDir);
+
+    await repairKeys({ apply: true, cfg, env });
+
+    expect(formerParent()).toEqual({ parent_session_key: newKey });
+    expect(journal()).toBeUndefined();
   });
 
   it("keeps a saved rename when a restored former database holds both keys", async () => {
