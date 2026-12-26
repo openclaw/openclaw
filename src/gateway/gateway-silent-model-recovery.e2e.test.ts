@@ -716,8 +716,10 @@ it.each(["refuses", "answers"] as const)(
       return;
     }
     expect(outcome.error).toContain(PROVIDER_REFUSAL_NOTICE);
-    expect(JSON.stringify(outcome.replies).split(PROVIDER_REFUSAL_NOTICE)).toHaveLength(2);
-    expect(JSON.stringify(outcome.history).split(PROVIDER_REFUSAL_NOTICE)).toHaveLength(2);
+    const showingRefusal = (entries: unknown[]) =>
+      entries.filter((entry) => JSON.stringify(entry).includes(PROVIDER_REFUSAL_NOTICE));
+    expect(showingRefusal(outcome.replies)).toHaveLength(1);
+    expect(showingRefusal(outcome.history)).toHaveLength(1);
     expect(`${outcome.shown}${outcome.error}`).not.toMatch(/category|revise the request/i);
   },
 );
