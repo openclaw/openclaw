@@ -691,7 +691,7 @@ function SessionActivityGroup(props: {
                 ...options(),
                 isForwarded: true,
                 onToggleUserMessageExpanded:
-                  isInterSessionMessage(item().message) &&
+                  (props.group.recipientSession || isInterSessionMessage(item().message)) &&
                   !readInterSessionSummary(item().message) &&
                   !options().searchResult
                     ? options().onToggleUserMessageExpanded
@@ -730,7 +730,7 @@ export function MessageGroup(props: {
   const options = createMemo(() => resolveFileLinkOwnerOptions(props.group, props.options));
   return (
     <Show
-      when={!isSessionActivityGroup(props.group)}
+      when={!props.group.recipientSession && !isSessionActivityGroup(props.group)}
       fallback={<SessionActivityGroup group={props.group} options={props.options} />}
     >
       <Show

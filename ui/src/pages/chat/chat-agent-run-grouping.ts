@@ -351,6 +351,11 @@ export function coalesceAgentRunFrames(
       }
       continue;
     }
+    if (item.kind === "group" && item.recipientSession) {
+      flush();
+      result.push(item);
+      continue;
+    }
     const failed =
       !(item.kind === "work-group" && item.replyRunId) &&
       chatItemGroups(item).some(groupEndsRunInFailure);
