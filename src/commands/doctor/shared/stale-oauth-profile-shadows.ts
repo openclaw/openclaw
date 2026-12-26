@@ -322,6 +322,19 @@ function collectScopedUsageModels(stores: readonly AuthProfileStore[]): string[]
       if (resetModel) {
         models.add(resetModel);
       }
+      const otherModelCooldowns = (
+        stats as ProfileUsageStats & {
+          otherModelCooldowns?: ReadonlyArray<{ model?: unknown }>;
+        }
+      ).otherModelCooldowns;
+      if (Array.isArray(otherModelCooldowns)) {
+        for (const entry of otherModelCooldowns) {
+          const secondaryModel = normalizeOptionalString(entry?.model);
+          if (secondaryModel) {
+            models.add(secondaryModel);
+          }
+        }
+      }
     }
   }
   if (models.size > 0) {
