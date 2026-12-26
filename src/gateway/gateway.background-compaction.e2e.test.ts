@@ -438,9 +438,17 @@ it("saves notes that a restart stopped before it replaces the history", async ()
   expect(stored(key)?.idleSummary).toBeUndefined();
   requests.length = 0;
   await send(key, "Asked after the restart", ABOVE_EARLY_MARK);
-  await until(() => expect(stored(key)?.idleSummary).toBeDefined());
-  expect(requests.toSorted()).toEqual(["answer", "notes", "summary"]);
-  expect(stored(key)?.memoryFlush?.compactionCount).toBe(0);
+  await until(() =>
+    expect({
+      requests: requests.toSorted(),
+      memoryFlush: stored(key)?.memoryFlush,
+      stored: Boolean(stored(key)?.idleSummary),
+    }).toEqual({
+      requests: ["answer", "notes", "summary"],
+      memoryFlush: { kind: "succeeded", compactionCount: 0 },
+      stored: true,
+    }),
+  );
 }, 180_000);
 
 it("tries the notes once for a summary that several replies waited beside", async () => {
@@ -458,6 +466,21 @@ it("tries the notes once for a summary that several replies waited beside", asyn
   await sleep(1_000);
   await waitForSessionMaintenance(key);
   expect(stored(key)?.memoryFlush).toMatchObject({ kind: "failed", failureCount: 1 });
+}, 180_000);
+
+it("tries due notes once for a reply that also starts a summary", async () => {
+  await start("memory");
+  const key = "agent:main:due-notes-tried-once";
+  notes = "fail";
+  await fill(key, ABOVE_TRIGGER);
+  await until(() => expect(stored(key)?.memoryFlush).toMatchObject({ failureCount: 1 }));
+  await until(() => expect(held).toHaveLength(1));
+  held.shift()?.();
+  await settled();
+  await sleep(1_000);
+  await waitForSessionMaintenance(key);
+  expect(stored(key)?.memoryFlush).toMatchObject({ kind: "failed", failureCount: 1 });
+  expect(stored(key)?.idleSummary).toBeUndefined();
 }, 180_000);
 
 it("stores the summary once failed notes are given up for this compaction", async () => {
@@ -573,7 +596,7 @@ it("saves notes that are already due while the summary is still being written", 
   await start("memory");
   await fill("agent:main:due-notes", ABOVE_TRIGGER);
   await until(() => expect(requests).toContain("notes"));
-  expect(held).toHaveLength(1);
+  await until(() => expect(held).toHaveLength(1));
 }, 180_000);
 
 it("sends no queued summary while its provider is paused", async () => {

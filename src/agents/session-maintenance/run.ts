@@ -246,6 +246,7 @@ export function scheduleSessionMaintenance(
     }
     readSource?.assertSourceCurrent();
   };
+  let notesFailed = false;
   const run = runOutsidePreparedModelRuntimePluginGenerationScope(() =>
     runOutsidePluginRuntimeGenerationScope(() =>
       runWithSessionControllerCleanup(async () => {
@@ -269,8 +270,9 @@ export function scheduleSessionMaintenance(
               },
               getGatewayRestartDrainSignal(),
             )
-              .then((earlySummaryReady) => {
-                if (earlySummaryReady !== undefined) {
+              .then(async (earlySummaryReady) => {
+                await Promise.allSettled([run]);
+                if (earlySummaryReady !== undefined && !notesFailed) {
                   scheduleSessionMaintenance({
                     ...request,
                     prepared: { ...prepared, cfg: getRuntimeConfig() },
@@ -426,8 +428,9 @@ export function scheduleSessionMaintenance(
                                 replyOperation: operation,
                                 abortSignal: operationSignal,
                               });
+                              notesFailed = outcome === "failed";
                               assertTurnCurrent();
-                              if (earlySummaryReady && outcome !== "failed") {
+                              if (earlySummaryReady && !notesFailed) {
                                 const { settleEarlySummaryNotes } =
                                   await import("../prompt-cache-keep-warm.js");
                                 await settleEarlySummaryNotes(
