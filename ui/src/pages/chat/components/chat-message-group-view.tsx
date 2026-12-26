@@ -126,8 +126,9 @@ function PreparedMessage(props: {
     const fullMessage = actionDetails?.fullMessage;
     if (fullMessage) {
       const { messageId, state: expansion } = fullMessage;
-      const retriesExhausted =
-        expansion?.status === "error" && expansion.revision >= FULL_MESSAGE_RETRY_REVISION_LIMIT;
+      const retriesExhausted = fullMessage.manual
+        ? !expansion || expansion.status === "error"
+        : expansion?.status === "error" && expansion.revision >= FULL_MESSAGE_RETRY_REVISION_LIMIT;
       assistantMessageDisclosure = {
         expanded: expansion?.status === "loaded",
         ...(expansion?.status === "loaded"

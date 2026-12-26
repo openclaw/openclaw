@@ -118,6 +118,10 @@ type ChatHistoryPaneRequests = {
   initialHistory?: InitialChatHistoryReceipt;
   compactOpeningSessionKey?: string;
   compactOpeningMs?: number;
+  oversizedOpeningCursor?: string;
+  oversizedRows?: Promise<
+    ReturnType<typeof import("./chat-history-oversized-rows.ts").recoverOversizedRows> | undefined
+  >;
   historyRead?: AbortController;
   ownInputLookup?: {
     current: () => boolean;
@@ -240,6 +244,11 @@ export function isChatHistoryLoading(load: ChatHistoryLoadState): boolean {
   );
 }
 
+export function releaseChatHistoryRead(requests: ChatHistoryPaneRequests) {
+  delete requests.historyRead;
+  delete requests.oversizedRows;
+}
+
 export function retireChatHistoryRead(state: ChatState, resume = false): void {
   const requests = chatHistoryRequests(state);
   const read = requests.historyRead;
@@ -247,7 +256,7 @@ export function retireChatHistoryRead(state: ChatState, resume = false): void {
   if (!read && (resume || !isChatHistoryLoading(load))) {
     return;
   }
-  delete requests.historyRead;
+  releaseChatHistoryRead(requests);
   delete requests.ownInputLookup;
   const view = getChatPendingInputs(state);
   if (view) {
@@ -574,6 +583,7 @@ export function resetChatHistoryProjection(
   delete requests.initialHistory;
   delete requests.compactOpeningSessionKey;
   delete requests.compactOpeningMs;
+  delete requests.oversizedOpeningCursor;
   delete requests.windowReset;
   delete requests.sendTarget;
   requests.acceptedHistory = undefined;

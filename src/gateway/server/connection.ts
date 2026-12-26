@@ -3,6 +3,7 @@ import type { IncomingMessage } from "node:http";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { resolvePreauthHandshakeTimeoutMs } from "../../../packages/gateway-client/src/timeouts.js";
+import { GATEWAY_CLIENT_CAPS } from "../../../packages/gateway-protocol/src/client-info.js";
 import { GATEWAY_SERVER_CAPS } from "../../../packages/gateway-protocol/src/server-capabilities.js";
 import { GATEWAY_STARTUP_PENDING_CLOSE_CAUSE } from "../../../packages/gateway-protocol/src/startup-unavailable.js";
 import { getRuntimeConfig } from "../../config/io.js";
@@ -275,15 +276,26 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
   );
 
   const releaseConnection = connectionWork.registerConnection(() => {
-    closeWithGrace(1012, connectionKind === "worker" ? "gateway-shutdown" : "service restart");
+    const finish = () =>
+      closeWithGrace(1012, connectionKind === "worker" ? "gateway-shutdown" : "service restart");
+    if (!closed && !client?.invalidated && socket.background?.drainForClose("restart", finish)) {
+      connectionController.abort();
+      return;
+    }
+    finish();
   });
 
-  const send = (obj: unknown, observeWrite?: GatewayFrameWriteObserver) => {
+  const send = (
+    obj: unknown,
+    observeWrite?: GatewayFrameWriteObserver,
+    method?: string,
+    heldPolicyResponse = false,
+  ) => {
     if (!hasCurrentRemoteControlUiIngress(remoteIngress)) {
       closeRemoteIngress();
       return { kind: "unavailable" } as const;
     }
-    if (closed) {
+    if (closed || socket.background?.draining) {
       return { kind: "unavailable" } as const;
     }
     if (socket.readyState !== WEBSOCKET_OPEN_READY_STATE) {
@@ -314,11 +326,42 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
     let onWritten: ReturnType<GatewayFrameWriteObserver> | undefined;
     try {
       onWritten = observeWrite?.(encoded.byteLength);
-      const wireBytes = socket.send(encoded, { binary: false }, onWritten);
       const bytes = encoded.byteLength;
       const frame = asOptionalRecord(obj);
-      if (frame?.type === "event" && typeof frame.event === "string") {
-        socket.recordEventSent?.(frame.event, encoded, undefined, undefined, wireBytes);
+      const event =
+        frame?.type === "event" && typeof frame.event === "string" ? frame.event : undefined;
+      const queue =
+        frame?.type === "res" &&
+        method === "health" &&
+        !heldPolicyResponse &&
+        !client?.authPolicy?.delegation
+          ? socket.background
+          : undefined;
+      const write = () => {
+        if (
+          closed ||
+          socket.readyState !== WEBSOCKET_OPEN_READY_STATE ||
+          (!heldPolicyResponse && client?.invalidated)
+        ) {
+          onWritten?.(new Error("WebSocket write retired"));
+          return;
+        }
+        if (queue && remoteIngress && !hasCurrentRemoteControlUiIngress(remoteIngress)) {
+          onWritten?.(new Error("WebSocket write retired"));
+          closeRemoteIngress();
+          return;
+        }
+        const wireBytes = socket.send(encoded, { binary: false }, onWritten);
+        if (event !== undefined) {
+          socket.recordEventSent?.(event, encoded, undefined, undefined, wireBytes);
+        }
+      };
+      if (!queue) {
+        write();
+      } else if (!queue.enqueue({ bytes, write, failed: onWritten })) {
+        onWritten?.(new Error("WebSocket outbound buffer exceeded"));
+        closeWithGrace(1008, "slow consumer");
+        return { kind: "unavailable" } as const;
       }
       return { kind: "sent", bytes } as const;
     } catch (error) {
@@ -342,6 +385,7 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
           GATEWAY_SERVER_CAPS.MODEL_CATALOG_SNAPSHOT,
           GATEWAY_SERVER_CAPS.CHAT_CURSOR_SUBSCRIBE_PIPELINE,
           GATEWAY_SERVER_CAPS.MODEL_CATALOG_REVISION,
+          GATEWAY_CLIENT_CAPS.CHAT_SUBSCRIPTION_TAIL,
         ],
       },
     });
@@ -589,7 +633,10 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
     isStartupPending,
     send,
     close,
-    isClosed: () => closed || !hasCurrentRemoteControlUiIngress(remoteIngress),
+    isClosed: () =>
+      closed ||
+      socket.background?.draining === true ||
+      !hasCurrentRemoteControlUiIngress(remoteIngress),
     clearHandshakeTimer: () => clearTimeout(handshakeTimer),
     getClient: () => client,
     setClient,

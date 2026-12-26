@@ -13,7 +13,7 @@ import { extractText } from "../../lib/chat/message-extract.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
-import { chatHistoryRequestParams } from "./chat-history-request-params.ts";
+import { chatHistoryRequestParams, subscriptionHistory } from "./chat-history-request-params.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import { makeRequestMock, requestCalls } from "./chat-host.test-support.ts";
@@ -44,7 +44,13 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("keeps the initial transcript and buffered streaming final exactly once in the real pane", async () => {
+it("keeps the initial transcript and buffered streaming final exactly once in the real pane", () =>
+  verifyEarlyHistory(false));
+
+it("adopts the negotiated subscription tail and buffered final without a fallback read", () =>
+  verifyEarlyHistory(true));
+
+async function verifyEarlyHistory(tail: boolean) {
   const key = "agent:main:current";
   const runId = "boot-stream-run";
   const row = {
@@ -83,11 +89,9 @@ it("keeps the initial transcript and buffered streaming final exactly once in th
     "question.list": { questions: [] },
     "session.suggestions.list": { suggestions: [] },
   });
-  const {
-    sessionKey: _key,
-    agentId: _agent,
-    ...initialHistory
-  } = chatHistoryRequestParams("chat.startup", key, undefined, undefined, [], undefined, true);
+  const initialHistory = subscriptionHistory(
+    chatHistoryRequestParams("chat.startup", key, undefined, undefined, [], undefined, true),
+  );
   const options = { url: "ws://127.0.0.1:18789", token: "synthetic-token" };
   const early = new EarlyGateway(options, key, initialHistory, window.location.href);
   const socket = getLatestWebSocket();
@@ -100,7 +104,11 @@ it("keeps the initial transcript and buffered streaming final exactly once in th
     });
   });
   socket.emitOpen();
-  socket.emitConnectChallenge({ nonce: "boot-pane", ts: 1_800_000_000_000 });
+  socket.emitConnectChallenge({
+    nonce: "boot-pane",
+    ts: 1_800_000_000_000,
+    capabilities: tail ? ["chat-subscription-tail-v1"] : [],
+  });
   await vi.advanceTimersByTimeAsync(0);
 
   const payload = { sessionKey: key, runId };
@@ -165,5 +173,8 @@ it("keeps the initial transcript and buffered streaming final exactly once in th
       ([, params]) => (params as { initialHistory?: unknown }).initialHistory !== undefined,
     ),
   ).toHaveLength(1);
+  expect(requestCalls(request, "sessions.messages.subscribe")[0]?.[1]).toMatchObject({
+    initialHistory: { maxBytes: tail ? 6_144 : 256 * 1024 },
+  });
   expect(wsInstances).toHaveLength(1);
-});
+}

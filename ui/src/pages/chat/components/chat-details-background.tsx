@@ -8,7 +8,7 @@ import {
   DETAILS_SUBAGENT_ACTIVITY_PREVIEW_ROWS as PREVIEW_ROWS,
   detailsSubagentCollection,
   projectDetailsSubagents,
-} from "../chat-details-snapshot.ts";
+} from "../chat-details-subagent-summary.ts";
 import { hasLoadedDetailsSubagents } from "../chat-spawned-subagent.ts";
 import {
   listSubagents,

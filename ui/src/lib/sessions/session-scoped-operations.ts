@@ -1,5 +1,6 @@
 import type { GatewaySessionMessageSubscriptionOptions } from "@openclaw/gateway-client/browser";
 import { takeEarlyGatewaySubscription } from "../../api/gateway-boot.ts";
+import { subscriptionHistoryFor } from "../../api/gateway-connect-plan.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type {
   SessionsBranchesListResult,
@@ -11,7 +12,7 @@ import type {
   SessionWorkspaceSetResult,
   SessionWorkspaceStatResult,
 } from "../../api/types.ts";
-import { areUiSessionKeysEquivalent, normalizeAgentId } from "./session-key.ts";
+import { normalizeAgentId } from "./session-key.ts";
 import { buildSessionRequestParams } from "./session-requests.ts";
 import type {
   SessionCompactResult,
@@ -223,23 +224,24 @@ export function createSessionScopedOperations(host: SessionScopedOperationsHost)
         (beforeHello
           ? host.gateway.snapshot.client === client && client.connectSent === dispatch
           : scope !== null && host.connection.isCurrent(scope));
+      const replaced = () =>
+        new Error("Session message subscription completed on a replaced Gateway connection");
       if (beforeHello && (!(await dispatch) || !isCurrent())) {
-        throw new Error("Session message subscription completed on a replaced Gateway connection");
+        throw replaced();
       }
       const normalizedKey = key.trim();
       const agentId = options.agentId?.trim() ? normalizeAgentId(options.agentId) : null;
-      const { mode, includeApprovals, includeLiveToolOutput, initialHistory, signal } = options;
+      const { mode, includeApprovals, includeLiveToolOutput, signal } = options;
+      const initialHistory = subscriptionHistoryFor(client, options.initialHistory);
       const runtime = subscriptionRuntime ?? (await preloadSessionMessageSubscriptions());
       if (!isCurrent()) {
-        throw new Error("Session message subscription completed on a replaced Gateway connection");
+        throw replaced();
       }
       const early = takeEarlyGatewaySubscription(client, normalizedKey, options);
       const subscription =
         (early ? await early : null) ??
         (await runtime
-          .getGatewaySessionMessageSubscriptionCoordinator(client, {
-            keysEquivalent: areUiSessionKeysEquivalent,
-          })
+          .getGatewaySessionMessageSubscriptionCoordinator(client)
           .acquire(normalizedKey, {
             agentId,
             includeApprovals,
@@ -252,7 +254,7 @@ export function createSessionScopedOperations(host: SessionScopedOperationsHost)
       ownedSubscriptions.add(subscription);
       if (!isCurrent() || (beforeHello && host.gateway.snapshot.phase !== "connected")) {
         void unsubscribeMessages(subscription).catch(() => undefined);
-        throw new Error("Session message subscription completed on a replaced Gateway connection");
+        throw replaced();
       }
       return subscription;
     },

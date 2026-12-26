@@ -8,7 +8,11 @@ export type MessageActionDetails = {
   copyMarkdown?: string;
   markdown?: string;
   readAloudText?: string;
-  fullMessage?: { messageId: string; state: AssistantMessageExpansionState | undefined };
+  fullMessage?: {
+    messageId: string;
+    manual?: boolean;
+    state: AssistantMessageExpansionState | undefined;
+  };
   replyTarget?: MessageReplyTarget;
   reactionMessageId?: string;
 };

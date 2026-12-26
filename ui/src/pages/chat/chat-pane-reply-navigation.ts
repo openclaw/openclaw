@@ -17,10 +17,7 @@ export abstract class ChatPaneReplyNavigation extends ChatPaneSession {
   replyNavigationId: string | null = null;
   protected replyMessageRevision = 0;
   private replyMessageSource: unknown[] | undefined;
-  private readonly replyMessages = new Map<
-    string,
-    { message?: unknown; status?: "missing" | "oversized" }
-  >();
+  private replyMessages?: Map<string, Record<string, unknown>>;
 
   protected abstract loadOlderMessagesForNavigation(): Promise<boolean>;
 
@@ -28,36 +25,45 @@ export abstract class ChatPaneReplyNavigation extends ChatPaneSession {
     const messages = this.state?.chatMessages;
     if (this.replyMessageSource !== messages) {
       this.replyMessageSource = messages;
-      this.replyMessages.clear();
-      for (const message of messages ?? []) {
-        const target = normalizeMessage(message).replyTarget;
-        const meta = asOptionalRecord(asOptionalRecord(message)?.["__openclaw"]);
-        const result = asOptionalRecord(meta?.replyToMessage);
-        if (target?.kind !== "id" || !result) {
-          continue;
-        }
-        this.replyMessages.set(
-          target.id,
-          result.ok && result.message
-            ? { message: result.message }
-            : { status: result.unavailableReason === "oversized" ? "oversized" : "missing" },
-        );
-      }
+      this.replyMessages = undefined;
       this.replyMessageRevision += 1;
     }
   }
 
   private currentReplyMessage(messageId: string) {
     this.synchronizeReplyMessages();
+    if (!this.replyMessages) {
+      this.replyMessages = new Map();
+      for (const message of this.replyMessageSource ?? []) {
+        const meta = asOptionalRecord(asOptionalRecord(message)?.["__openclaw"]);
+        const result = asOptionalRecord(meta?.replyToMessage);
+        if (!result) {
+          continue;
+        }
+        const target = normalizeMessage(message).replyTarget;
+        if (target?.kind === "id") {
+          this.replyMessages.set(target.id, result);
+        }
+      }
+    }
     return this.replyMessages.get(messageId);
   }
 
-  protected readonly readReplyMessage = (messageId: string): unknown =>
-    this.currentReplyMessage(messageId)?.message;
+  protected readonly readReplyMessage = (messageId: string): unknown => {
+    const cached = this.currentReplyMessage(messageId);
+    return cached?.ok && cached.message ? cached.message : undefined;
+  };
 
   protected readonly replyMessageStatus = (messageId: string): ReplyMessageStatus | undefined => {
     const cached = this.currentReplyMessage(messageId);
-    return cached?.message ? undefined : (cached?.status ?? "pending");
+    if (!cached) {
+      return "pending";
+    }
+    return cached.ok && cached.message
+      ? undefined
+      : cached.unavailableReason === "oversized"
+        ? "oversized"
+        : "missing";
   };
 
   protected currentReplyNavigationId(sessionKey: string): string | null {
@@ -83,7 +89,7 @@ export abstract class ChatPaneReplyNavigation extends ChatPaneSession {
   }
 
   protected retireReplyMessages(): void {
-    this.replyMessages.clear();
+    this.replyMessages = undefined;
     this.replyMessageSource = undefined;
     this.revealedMessage = undefined;
   }

@@ -77,6 +77,7 @@ export type ChatHistoryResponse =
   | ChatHistoryResetResult;
 
 export type ChatHistoryObservation = {
+  subscriptionStart?: number | "recovered";
   owner: ChatHistorySessions;
   reconcile: ReturnType<ChatHistorySessions["captureReconcile"]>;
   pendingInputRevision?: number;

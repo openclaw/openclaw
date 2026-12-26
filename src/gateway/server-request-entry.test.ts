@@ -255,6 +255,9 @@ describe("Gateway request entry lifetime", { concurrent: false }, () => {
           ok: false,
           error: expect.objectContaining(restarting),
         }),
+        undefined,
+        method,
+        false,
       );
       expect(harness.close).not.toHaveBeenCalled();
       expect(waiter).not.toHaveBeenCalled();

@@ -17,7 +17,12 @@ import {
   waitForDiagnosticEventsDrained,
   type DiagnosticEventPayload,
 } from "../../infra/diagnostic-events.js";
+import {
+  markGatewayIngressTransport,
+  prepareGatewayIngressAttribution,
+} from "../ingress-attribution.js";
 import type { PluginNodeCapabilitySurface } from "../plugin-node-capability.js";
+import { createRemoteControlUiIngressTestContext } from "../remote-control-ui.test-support.js";
 import { createGatewayBroadcaster as createBroadcaster } from "../server-broadcast.js";
 import { GatewayConnectionWork } from "../server-connection-work.js";
 import { MAX_BUFFERED_BYTES, WEBSOCKET_CLOSE_GRACE_MS } from "../server-constants.js";
@@ -60,7 +65,9 @@ vi.mock("../../infra/device-pairing-node.js", () => ({
   recordPairedNodeDisconnection: recordDisconnect,
 }));
 // mock-isolation: Observe presence lifecycle without shared process presence state.
-vi.mock("../../infra/system-presence.js", () => ({
+vi.mock("../../infra/system-presence.js", async (importOriginal) => ({
+  getSystemPresenceKey: (await importOriginal<typeof import("../../infra/system-presence.js")>())
+    .getSystemPresenceKey,
   commitPresence: vi.fn(),
   touchPresence,
   upsertPresence,
@@ -73,6 +80,7 @@ vi.mock("../talk/session-registry.js", () => ({
 import { markPublicWorkerIngress } from "./public-worker-ingress-context.js";
 import { attachGatewayWsConnectionHandler as attachConnection } from "./ws-connection.js";
 import type { GatewayWsMessageHandlerParams as Handler } from "./ws-connection/message-handler-types.js";
+import { invalidateGatewayPolicyClient, registerGatewayPolicyResponse } from "./ws-policy-close.js";
 import { resolveSharedGatewaySessionGeneration as sharedGeneration } from "./ws-shared-generation.js";
 import { GATEWAY_WS_CONNECTION_KIND_PROPERTY } from "./ws-types.js";
 import type { GatewayWsClient as Client } from "./ws-types.js";
@@ -92,7 +100,12 @@ const nativeOperatorConnect: Client["connect"] = {
   ...operatorConnect,
   client: { ...operatorConnect.client, id: "openclaw-ios" },
 };
-const readableOperator = { ...operatorConnect, role: "operator", scopes: ["operator.read"] };
+const readableOperator = {
+  ...operatorConnect,
+  role: "operator",
+  scopes: ["operator.read"],
+  caps: ["chat-subscription-tail-v1"],
+};
 function device(id: string): NonNullable<Client["connect"]["device"]> {
   return {
     id,
@@ -231,6 +244,8 @@ it("counts accepted event bytes per socket with bounded names and live operator 
     observations.length = 0;
     unsubscribe();
     vi.advanceTimersByTime(30_000);
+    first.socket.emit("pong");
+    second.emit("pong");
     stopUntrusted = onInternalDiagnosticEvent(() => {}, {
       include: ["gateway.ws.connections"],
       includeTrusted: [],
@@ -238,7 +253,7 @@ it("counts accepted event bytes per socket with bounded names and live operator 
     unsubscribe = subscribe();
     vi.advanceTimersByTime(30_000);
     const { broadcast } = createBroadcaster({ clients: first.clients });
-    broadcast("tick", { text: "é🦞" });
+    broadcast("tick", { text: "é🦞" }, { dropIfSlow: true });
     handlers[0]!.send({
       type: "event",
       event: "private-dynamic-name",
@@ -247,12 +262,14 @@ it("counts accepted event bytes per socket with bounded names and live operator 
     handlers[0]!.send({ type: "res", id: "not-an-event", ok: true });
     second.bufferedAmount = MAX_BUFFERED_BYTES + 1;
     broadcast("tick", { text: "only-first" }, { dropIfSlow: true });
+    second.bufferedAmount = 0;
+    await yieldImmediate();
     await yieldImmediate();
     await waitForDiagnosticEventsDrained();
     const events = observations.filter((event) => event.type === "gateway.ws.event");
     expect(events.map(({ event, count }) => ({ event, count }))).toEqual([
-      { event: "tick", count: 3 },
       { event: "other", count: 1 },
+      { event: "tick", count: 3 },
     ]);
     const firstFrame = first.socket.send.mock.calls.find(([frame]) =>
       String(frame).includes('"event":"tick"'),
@@ -260,7 +277,7 @@ it("counts accepted event bytes per socket with bounded names and live operator 
     const lastFrame = first.socket.send.mock.lastCall![0];
     const byteLength = (frame: typeof firstFrame) =>
       typeof frame === "string" ? Buffer.byteLength(frame) : frame.byteLength;
-    expect(events[0]!.bytes).toBe(2 * byteLength(firstFrame) + byteLength(lastFrame));
+    expect(events[1]!.bytes).toBe(2 * byteLength(firstFrame) + byteLength(lastFrame));
     expect(JSON.stringify(events)).not.toMatch(/private-dynamic-name|private-content|connId/);
     expect(operatorCounts()).toEqual([2]);
     observations.length = 0;
@@ -503,6 +520,114 @@ it.each([
   expect(socket.ping).toHaveBeenCalledTimes(pong ? 2 : 1);
 });
 
+it("submits an admitted restart notice in sequence before graceful close after socket pressure", async () => {
+  socket = makeSocket({ closeEmits: true });
+  const handler = await connectWs();
+  registerClient(handler, socket, { connect: readableOperator });
+  socket.send.mockClear();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  socket.bufferedAmount = 128 * 1024;
+  const { broadcast } = createBroadcaster({ clients });
+  const notice = { reason: "restarting", restartExpectedMs: 2_000 };
+  broadcast("gateway.suspension", { phase: "draining" });
+  broadcast("shutdown", notice);
+  connectionWork.beginClose();
+  const draining = connectionWork.drain();
+  socket.bufferedAmount = 0;
+  vi.advanceTimersByTime(8);
+  await draining;
+  expect(socket.send.mock.calls.map(([frame]) => JSON.parse(String(frame)))).toEqual([
+    { type: "event", event: "gateway.suspension", payload: { phase: "draining" }, seq: 1 },
+    { type: "event", event: "shutdown", payload: notice, seq: 2 },
+  ]);
+  expect(socket.close).toHaveBeenCalledExactlyOnceWith(1012, "service restart");
+  expect(socket.send.mock.invocationCallOrder[1]).toBeLessThan(
+    socket.close.mock.invocationCallOrder[0]!,
+  );
+  expect(socket.terminate).not.toHaveBeenCalled();
+});
+
+it("delivers the shutdown notice over a pressured socket and fences late traffic", async () => {
+  const { socket: live, peer, request } = await openSocketPair();
+  const handler = await connectWs({
+    socket: live as unknown as TestSocket,
+    requestSocket: request.socket,
+  });
+  const client = registerClient(handler, live, { connect: readableOperator });
+  const { broadcast } = createBroadcaster({ clients });
+  const received: string[] = [];
+  const closed = once(peer, "close");
+  peer.on("message", (data) => {
+    const frame = JSON.parse(rawDataToString(data));
+    if (frame.event !== "connect.challenge") {
+      received.push(frame.event ?? frame.id);
+    }
+  });
+  request.socket.cork();
+  try {
+    handler.send(
+      { ...responseFrame, id: "history", payload: "x".repeat(128 * 1024) },
+      undefined,
+      "chat.history",
+    );
+    expect(live.bufferedAmount).toBeGreaterThan(64 * 1024);
+    broadcast("shutdown", { reason: "restart", restartExpectedMs: 2000 });
+    const draining = connectionWork.drain();
+    expect(handler.isClosed()).toBe(true);
+    expect(client.connectionSignal?.aborted).toBe(true);
+    expect(handler.send(responseFrame, undefined, "chat.abort")).toEqual({ kind: "unavailable" });
+    broadcast("chat", { state: "final", runId: "late" });
+    broadcast("tick", {});
+    request.socket.uncork();
+    const [[code, reason]] = await Promise.all([closed, draining]);
+    expect([code, String(reason)]).toEqual([1012, "service restart"]);
+    expect(received).toEqual(["history", "shutdown"]);
+    expect(clients.size).toBe(0);
+  } finally {
+    if (request.socket.writableCorked) {
+      request.socket.uncork();
+    }
+  }
+});
+
+it.each(["deadline", "policy", "no notice"] as const)(
+  "bounds a pressured graceful shutdown: %s",
+  async (outcome) => {
+    socket = makeSocket({ closeEmits: true });
+    socket.terminate.mockImplementation(() => socket.emit("close", 1006, Buffer.alloc(0)));
+    const handler = await connectWs();
+    const client = registerClient(handler, socket, { connect: readableOperator });
+    socket.send.mockClear();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    socket.bufferedAmount = 128 * 1024;
+    const { broadcast } = createBroadcaster({ clients });
+    broadcast("gateway.suspension", { phase: "prepared" });
+    if (outcome !== "no notice") {
+      broadcast("shutdown", { reason: "stop" });
+    }
+    const draining = connectionWork.drain();
+    if (outcome === "deadline") {
+      vi.advanceTimersByTime(WEBSOCKET_CLOSE_GRACE_MS - 1);
+      expect(socket.terminate).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(socket.terminate).toHaveBeenCalledOnce();
+    } else if (outcome === "policy") {
+      client.invalidated = true;
+      handler.close(4001, "policy changed");
+      expect(socket.close).toHaveBeenCalledExactlyOnceWith(4001, "policy changed");
+    } else {
+      expect(socket.close).toHaveBeenCalledExactlyOnceWith(1012, "service restart");
+    }
+    await draining;
+    socket.bufferedAmount = 0;
+    vi.advanceTimersByTime(WEBSOCKET_CLOSE_GRACE_MS);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(socket.send).not.toHaveBeenCalled();
+    expect(socket.terminate).toHaveBeenCalledTimes(outcome === "deadline" ? 1 : 0);
+    expect(client.socket.bufferedAmount).toBe(0);
+  },
+);
+
 it.each(["direct", "preauth"])("bounds %s shutdown", async (delivery) => {
   vi.useFakeTimers();
   socket.terminate.mockImplementation(() => socket.emit("close", 1006, Buffer.alloc(0)));
@@ -533,6 +658,621 @@ it.each(["direct", "preauth"])("bounds %s shutdown", async (delivery) => {
   expect(socket.close.mock.invocationCallOrder[0]).toBeLessThan(
     socket.terminate.mock.invocationCallOrder[0]!,
   );
+});
+
+it.each([
+  { id: "openclaw-control-ui", caps: [] },
+  { id: "cli", caps: ["chat-subscription-tail-v1"] },
+  { id: "openclaw-ios", caps: ["chat-subscription-tail-v1"] },
+  { id: "openclaw-browser-copilot", caps: ["chat-subscription-tail-v1"] },
+] as const)(
+  "keeps original write order for $id without browser chat scheduling",
+  async ({ id, caps }) => {
+    const handler = await connectWs();
+    const client = registerClient(handler, socket, {
+      connect: { ...readableOperator, client: { ...operatorConnect.client, id }, caps: [...caps] },
+    });
+    socket.send.mockClear();
+    handler.send({ ...responseFrame, id: "first" }, undefined, "health");
+    handler.send({ ...responseFrame, id: "second" }, undefined, "chat.send");
+    expect(socket.send.mock.calls.map(([data]) => JSON.parse(String(data)).id)).toEqual([
+      "first",
+      "second",
+    ]);
+    expect(client.socket.background).toBeUndefined();
+    socket.emit("close", 1000, Buffer.alloc(0));
+  },
+);
+
+it("hands scoped publications to the socket in order while their admission is current", async () => {
+  const handler = await connectWs();
+  const client = registerClient(handler, socket, {
+    connect: { ...readableOperator, scopes: ["operator.admin"] },
+  });
+  socket.send.mockClear();
+  let admitted = true;
+  const handed: unknown[] = [];
+  socket.send.mockImplementation((frame) => {
+    const { event, seq } = JSON.parse(String(frame));
+    handed.push([event, seq, admitted]);
+  });
+  const { broadcast, broadcastToConnIds } = createBroadcaster({
+    clients,
+    canReceiveSessionEvent: () => admitted,
+    prepareSessionEventProjection: (event, payload) =>
+      event === "sessions.changed" || event === "session.message"
+        ? () => ({ payload, delivered: () => handed.push(["delivered", event, admitted]) })
+        : undefined,
+  });
+  const key = "agent:main:shared";
+  const target = new Set([client.connId]);
+  const publish = () => {
+    broadcast("sessions.changed", { key }, { sessionKeys: [key] });
+    broadcast("session.message", { key }, { sessionKeys: [key] });
+    broadcastToConnIds("exec.approval.requested", {}, target, {
+      sessionKeys: [key],
+      participationApprovalRecipient: () => admitted,
+    });
+  };
+  broadcast("tick", {}, { dropIfSlow: true });
+  publish();
+  broadcastToConnIds("tick", {}, target, { dropIfSlow: true });
+  broadcast("tick", {}, { sessionKeys: [key], dropIfSlow: true });
+  admitted = false;
+  publish();
+  await yieldImmediate();
+  expect(handed).toEqual([
+    ["sessions.changed", 1, true],
+    ["delivered", "sessions.changed", true],
+    ["session.message", 2, true],
+    ["delivered", "session.message", true],
+    ["exec.approval.requested", 3, true],
+    ["tick", 4, true],
+    ["tick", 5, true],
+    ["tick", 6, false],
+  ]);
+  socket.emit("close", 1000, Buffer.alloc(0));
+});
+
+it("submits a routine held settings reply without arming a close deadline", async () => {
+  const handler = await connectWs();
+  const client = registerClient(handler, socket, { connect: readableOperator });
+  socket.send.mockClear();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  socket.bufferedAmount = 128 * 1024;
+  handler.send({ ...responseFrame, id: "background" }, undefined, "health");
+  const policy = registerGatewayPolicyResponse("config.patch", client, vi.fn())!;
+  policy.hold();
+  handler.send(responseFrame, undefined, "config.patch", policy.pending);
+  policy.finish();
+  vi.advanceTimersByTime(WEBSOCKET_CLOSE_GRACE_MS + 8);
+  expect(socket.terminate).not.toHaveBeenCalled();
+  expect(socket.close).not.toHaveBeenCalled();
+  expect(socket.send).toHaveBeenCalledOnce();
+  expect(JSON.parse(String(socket.send.mock.calls[0]![0]))).toEqual(responseFrame);
+  socket.bufferedAmount = 0;
+  vi.advanceTimersByTime(8);
+  expect(socket.send).toHaveBeenCalledTimes(2);
+  socket.emit("close", 1000, Buffer.alloc(0));
+});
+
+it("delivers maintenance ticks directly with a full background queue", async () => {
+  const handler = await connectWs();
+  const client = registerClient(handler, socket, { connect: readableOperator });
+  socket.send.mockClear();
+  const lost = vi.fn();
+  const { broadcast } = createBroadcaster({ clients, onSessionDeliveryLost: lost });
+  for (let index = 0; index < 2048; index++) {
+    handler.send(responseFrame, undefined, "health");
+  }
+  const queuedBytes = client.socket.background!.bytes;
+  expect(queuedBytes).toBeGreaterThan(0);
+  broadcast("tick", { ts: 1 });
+  broadcast("chat", { state: "final" });
+  expect(socket.close).not.toHaveBeenCalled();
+  expect(lost).not.toHaveBeenCalled();
+  expect(client.socket.background!.bytes).toBe(queuedBytes);
+  expect(socket.send.mock.calls.map(([data]) => JSON.parse(String(data)))).toMatchObject([
+    { event: "tick", seq: 1, payload: { ts: 1 } },
+    { event: "chat", seq: 2 },
+  ]);
+  socket.emit("close", 1000, Buffer.alloc(0));
+});
+
+it("keeps direct approvals, presence and chat at capacity but drops an eligible tick", async () => {
+  const handler = await connectWs();
+  const client = registerClient(handler, socket, {
+    connect: {
+      ...readableOperator,
+      scopes: ["operator.admin"],
+      caps: [...readableOperator.caps, "presence-deltas"],
+    },
+  });
+  socket.send.mockClear();
+  const lost = vi.fn();
+  const { broadcast, broadcastToConnIds } = createBroadcaster({
+    clients,
+    onSessionDeliveryLost: lost,
+    preparePresenceProjection: (presence) => () => presence,
+  });
+  const presence = (version: number) =>
+    broadcast(
+      "presence",
+      { presence: [] },
+      { dropIfSlow: true, stateVersion: { presence: version } },
+    );
+  presence(1);
+  await yieldImmediate();
+  expect(client.presenceSnapshot?.version).toBe(1);
+  for (let i = 0; i < 2048; i++) {
+    handler.send(responseFrame, undefined, "health");
+  }
+  const direct = { dropIfSlow: true };
+  broadcastToConnIds(
+    "exec.approval.resolved",
+    { id: "approval" },
+    new Set([client.connId]),
+    direct,
+  );
+  broadcast("chat", { state: "delta" }, direct);
+  presence(2);
+  expect(lost).not.toHaveBeenCalled();
+  expect(client.presenceSnapshot?.version).toBe(2);
+  expect(socket.send).toHaveBeenCalledTimes(4);
+  broadcast("tick", { ts: 1 }, direct);
+  expect(socket.close).not.toHaveBeenCalled();
+  expect(socket.terminate).not.toHaveBeenCalled();
+  expect(lost).toHaveBeenCalledExactlyOnceWith(client);
+  expect(client.presenceSnapshot).toBeUndefined();
+  expect(socket.send).toHaveBeenCalledTimes(4);
+  handler.send({ ...responseFrame, id: "stop" }, undefined, "chat.abort");
+  broadcast("chat", { state: "final" });
+  expect(socket.send.mock.calls.map(([data]) => JSON.parse(String(data)))).toMatchObject([
+    { event: "presence", seq: 1 },
+    { event: "exec.approval.resolved", seq: 2 },
+    { event: "chat", seq: 3 },
+    { event: "presence", seq: 4 },
+    { id: "stop" },
+    { event: "chat", seq: 6 },
+  ]);
+  socket.emit("close", 1000, Buffer.alloc(0));
+});
+
+it("records a sequence gap without closing when a queued tick would exceed the byte cap", async () => {
+  const handler = await connectWs();
+  const client = registerClient(handler, socket, { connect: readableOperator });
+  socket.send.mockClear();
+  const lost = vi.fn();
+  const { broadcast } = createBroadcaster({ clients, onSessionDeliveryLost: lost });
+  socket.bufferedAmount = MAX_BUFFERED_BYTES - 1;
+  broadcast("tick", { ts: 1 }, { dropIfSlow: true });
+  expect(lost).toHaveBeenCalledExactlyOnceWith(client);
+  expect(socket.close).not.toHaveBeenCalled();
+  expect(socket.send).not.toHaveBeenCalled();
+  socket.bufferedAmount = 0;
+  broadcast("chat", { state: "final" });
+  expect(JSON.parse(String(socket.send.mock.calls[0]![0]))).toMatchObject({
+    event: "chat",
+    seq: 2,
+  });
+  socket.emit("close", 1000, Buffer.alloc(0));
+});
+
+it("hands scoped and unknown responses to the socket during their original publication", async () => {
+  const handler = await connectWs();
+  const client = registerClient(handler, socket, { connect: readableOperator });
+  socket.send.mockClear();
+  socket.bufferedAmount = 128 * 1024;
+  handler.send(responseFrame, undefined, "health");
+  const pendingBytes = client.socket.background!.bytes;
+  expect(pendingBytes).toBeGreaterThan(0);
+  const received: string[] = [];
+  let readable = true;
+  socket.send.mockImplementation((data) => {
+    const frame = JSON.parse(String(data));
+    received.push(readable ? frame.id : "late");
+  });
+  const methods = [
+    "chat.message.get",
+    "sessions.list",
+    "chat.startup",
+    "sessions.messages.unsubscribe",
+    "example.unknown",
+    "health.extra",
+  ];
+  for (const method of methods) {
+    handler.send(
+      { ...responseFrame, id: method, payload: { message: "Synthetic answer" } },
+      undefined,
+      method,
+    );
+  }
+  handler.send({ ...responseFrame, id: "unspecified" });
+  readable = false;
+  expect(received).toEqual([...methods, "unspecified"]);
+  expect(client.socket.background!.bytes).toBe(pendingBytes);
+  socket.emit("close", 1000, Buffer.alloc(0));
+});
+
+it("only defers plain health replies and unscoped notices behind direct traffic", async () => {
+  const handler = await connectWs();
+  const client = registerClient(handler, socket, { connect: readableOperator });
+  socketCleanups.push(async () => {
+    socket.emit("close", 1000, Buffer.from("done"));
+    await yieldImmediate();
+  });
+  socket.send.mockClear();
+  const { broadcast } = createBroadcaster({ clients });
+  const sent = () =>
+    socket.send.mock.calls.map(([data]) => {
+      const frame = JSON.parse(String(data));
+      return frame.type === "res" ? frame.id : [frame.event, frame.seq];
+    });
+  const reply = (method: string, id = method) =>
+    handler.send(
+      { type: "res", id, ok: true, payload: { method: "chat.send" } },
+      undefined,
+      method,
+    );
+  const direct = [
+    "connect",
+    "chat.send",
+    "chat.abort",
+    "sessions.messages.subscribe",
+    "chat.history",
+    "health.ping",
+    "chat.startup",
+    "chat.send.more",
+    "sessions.messages.unsubscribe",
+    "health.ping.extra",
+  ];
+  broadcast("tick", {}, { dropIfSlow: true });
+  reply("health");
+  reply("health", "chat.abort");
+  for (const method of direct) {
+    reply(method);
+  }
+  broadcast("chat", { runId: "reply", state: "final" });
+  expect(sent()).toEqual([...direct, ["chat", 1]]);
+  expect(client.socket.bufferedAmount).toBeGreaterThan(0);
+  await yieldImmediate();
+  expect(sent()).toEqual([...direct, ["chat", 1], ["tick", 2], "health", "chat.abort"]);
+  expect(client.socket.bufferedAmount).toBe(0);
+});
+
+it("cancels pending writes on close and reports asynchronous transport errors", async () => {
+  const handler = await connectWs();
+  const client = registerClient(handler, socket, { connect: readableOperator });
+  socket.send.mockClear();
+  const settled = vi.fn();
+  socket.send.mockImplementationOnce(() => {
+    throw new Error("queued write failed");
+  });
+  for (const id of ["first", "second"]) {
+    handler.send({ ...responseFrame, id }, () => (error) => settled(id, error), "health");
+  }
+  expect(socket.send).not.toHaveBeenCalled();
+  await yieldImmediate();
+  expect(socket.terminate).toHaveBeenCalledOnce();
+  expect(socket.send).toHaveBeenCalledOnce();
+  expect(settled.mock.calls).toEqual([
+    ["first", expect.any(Error)],
+    ["second", expect.any(Error)],
+  ]);
+  expect(client.socket.bufferedAmount).toBe(0);
+  socket.emit("close", 1006, Buffer.from("closed"));
+});
+
+it.each([2047, 2048])(
+  "submits a held policy reply ahead of %i queued writes before closing",
+  async (count) => {
+    socket = makeSocket({ closeEmits: true });
+    const handler = await connectWs();
+    const client = registerClient(handler, socket, { connect: readableOperator });
+    socket.send.mockClear();
+    const policy = registerGatewayPolicyResponse("config.patch", client, vi.fn())!;
+    policy.hold();
+    for (let i = 0; i < count; i++) {
+      handler.send(responseFrame, undefined, "health");
+    }
+    invalidateGatewayPolicyClient(client, {
+      reason: "policy changed",
+      code: 4001,
+      message: "policy changed",
+    });
+    const held = { ...responseFrame, id: "held" };
+    expect(handler.send(held, undefined, "config.patch", policy.pending).kind).toBe("sent");
+    expect(socket.close).not.toHaveBeenCalled();
+    expect(socket.send).toHaveBeenCalledOnce();
+    policy.finish();
+    expect(JSON.parse(String(socket.send.mock.calls[0]![0]))).toEqual(held);
+    expect(socket.close).toHaveBeenCalledExactlyOnceWith(4001, "policy changed");
+    expect(socket.send.mock.invocationCallOrder[0]).toBeLessThan(
+      socket.close.mock.invocationCallOrder[0]!,
+    );
+    expect(client.socket.bufferedAmount).toBe(0);
+  },
+);
+
+it.each(["drain", "disconnect", "send failure"])(
+  "settles callbacks at their accepted writes on %s",
+  async (outcome) => {
+    const handler = await connectWs();
+    const client = registerClient(handler, socket, { connect: readableOperator });
+    const queue = client.socket.background!;
+    const seen: string[] = [];
+    const send = (id: string) =>
+      handler.send(
+        { ...responseFrame, id },
+        () => (error) => {
+          seen.push(error ? id + " failed" : id);
+        },
+        "health",
+      );
+    send("first");
+    send("second");
+    expect(
+      queue.drainForClose("refusal", () => {
+        seen.push("close");
+        handler.close(1008, "repeated unauthorized calls");
+      }),
+    ).toBe(true);
+    expect(handler.send(responseFrame, undefined, "chat.send").kind).toBe("unavailable");
+    if (outcome === "disconnect") {
+      socket.emit("close", 1006, Buffer.alloc(0));
+    } else if (outcome === "send failure") {
+      socket.send.mockImplementationOnce(() => {
+        throw new Error("write failed");
+      });
+    }
+    await yieldImmediate();
+    const suffix = outcome === "drain" ? "" : " failed";
+    expect(seen).toEqual([
+      "first" + suffix,
+      "second" + suffix,
+      ...(outcome === "drain" ? ["close"] : []),
+    ]);
+    expect(client.socket.bufferedAmount).toBe(0);
+    if (outcome !== "disconnect") {
+      socket.emit("close", 1000, Buffer.alloc(0));
+    }
+  },
+);
+
+it("uses one close deadline at capacity without taking a payload slot", async () => {
+  const handler = await connectWs();
+  const client = registerClient(handler, socket, { connect: readableOperator });
+  const queue = client.socket.background!;
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const finish = vi.fn();
+  const settled = vi.fn();
+  socket.bufferedAmount = 128 * 1024;
+  for (let i = 0; i < 2048; i++) {
+    handler.send(responseFrame, () => settled, "health");
+  }
+  expect(queue.enqueue({ bytes: 1, write: vi.fn() })).toBe(false);
+  expect(queue.drainForClose("refusal", finish)).toBe(true);
+  vi.advanceTimersByTime(WEBSOCKET_CLOSE_GRACE_MS - 1);
+  expect(socket.terminate).not.toHaveBeenCalled();
+  expect(queue.drainForClose("refusal", finish)).toBe(true);
+  expect(vi.getTimerCount()).toBe(2);
+  vi.advanceTimersByTime(1);
+  expect(socket.terminate).toHaveBeenCalledOnce();
+  expect(finish).not.toHaveBeenCalled();
+  expect(settled).toHaveBeenCalledTimes(2048);
+  expect(vi.getTimerCount()).toBe(0);
+  expect(queue.bytes).toBe(0);
+  expect(client.socket.bufferedAmount).toBe(socket.bufferedAmount);
+  socket.bufferedAmount = 0;
+  expect(client.socket.bufferedAmount).toBe(0);
+  socket.emit("close", 1006, Buffer.alloc(0));
+});
+
+it("retires queued data on invalidation but finishes the held writer before close", async () => {
+  const handler = await connectWs();
+  const client = registerClient(handler, socket, { connect: readableOperator });
+  socket.send.mockClear();
+  const failed = vi.fn();
+  handler.send(responseFrame, () => failed, "health");
+  handler.send({ ...responseFrame, id: "held" }, undefined, "config.patch", true);
+  client.invalidated = true;
+  handler.send({ type: "event", event: "models.snapshot" });
+  handler.close(4001, "policy changed");
+  await yieldImmediate();
+  expect(failed).toHaveBeenCalledExactlyOnceWith(expect.any(Error));
+  expect(socket.send).toHaveBeenCalledOnce();
+  expect(JSON.parse(String(socket.send.mock.calls[0]![0]))).toEqual({
+    ...responseFrame,
+    id: "held",
+  });
+  expect(socket.close).toHaveBeenCalledExactlyOnceWith(4001, "policy changed");
+});
+
+it.each([true, false])(
+  "hands off health replies under pressure (delegated=%s)",
+  async (delegated) => {
+    const handler = await connectWs();
+    const isCurrent = vi.fn(() => true);
+    const client = registerClient(handler, socket, {
+      connect: readableOperator,
+      authPolicy: {
+        generation: "test",
+        grantGeneration: "test",
+        authMethod: "trusted-proxy",
+        delegation: delegated
+          ? {
+              identity: { authority: "oce", subject: `oce:v1:${"a".repeat(64)}` },
+              scopes: ["operator.sessions.write"],
+              credentialFile: "unused",
+              isCurrent,
+            }
+          : undefined,
+      },
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    socket.send.mockClear();
+    socket.bufferedAmount = 128 * 1024;
+    const settled = vi.fn();
+    handler.send(responseFrame, () => (error) => settled(error), "health");
+    expect(socket.send).toHaveBeenCalledTimes(delegated ? 1 : 0);
+    expect(settled).toHaveBeenCalledTimes(delegated ? 1 : 0);
+    isCurrent.mockReturnValue(false);
+    socket.bufferedAmount = 0;
+    vi.advanceTimersByTime(8);
+    expect(socket.send).toHaveBeenCalledOnce();
+    expect(settled).toHaveBeenCalledExactlyOnceWith(undefined);
+    expect(isCurrent).not.toHaveBeenCalled();
+    expect(client.socket.bufferedAmount).toBe(0);
+    socket.emit("close", 1000, Buffer.alloc(0));
+  },
+);
+
+it.each(["current", "expired"])(
+  "drains queued health replies with a %s remote ingress grant",
+  async (grant) => {
+    let current = true;
+    const context = createRemoteControlUiIngressTestContext({
+      assertCurrent() {
+        if (!current) {
+          throw new Error("ingress expired");
+        }
+      },
+    });
+    const handler = await connectWs({
+      prepareIngressAttribution(params) {
+        markGatewayIngressTransport(params.req, { kind: "remote-forwarded", context });
+        return prepareGatewayIngressAttribution(params);
+      },
+    });
+    const client = registerClient(handler, socket, { connect: readableOperator });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    socket.send.mockClear();
+    socket.bufferedAmount = 128 * 1024;
+    const settled = vi.fn();
+    for (const id of ["first", "second"]) {
+      handler.send({ ...responseFrame, id }, () => (error) => settled(id, error), "health");
+    }
+    vi.advanceTimersByTime(8);
+    expect(socket.send).not.toHaveBeenCalled();
+    expect(settled).not.toHaveBeenCalled();
+    current = grant === "current";
+    socket.bufferedAmount = 0;
+    vi.advanceTimersByTime(8);
+    expect(context.signal.aborted).toBe(false);
+    expect(client.socket.bufferedAmount).toBe(0);
+    if (current) {
+      expect(socket.send.mock.calls.map(([data]) => JSON.parse(String(data)).id)).toEqual([
+        "first",
+        "second",
+      ]);
+      expect(socket.close).not.toHaveBeenCalled();
+    } else {
+      expect(socket.send).not.toHaveBeenCalled();
+      expect(socket.close).toHaveBeenCalledExactlyOnceWith(1008, "remote web app ingress closed");
+    }
+    socket.emit("close", 1000, Buffer.alloc(0));
+    const error = current ? undefined : expect.any(Error);
+    expect(settled.mock.calls).toEqual([
+      ["first", error],
+      ["second", error],
+    ]);
+  },
+);
+
+it("pauses background traffic under socket pressure and settles it on disconnect", async () => {
+  const handler = await connectWs();
+  const client = registerClient(handler, socket, { connect: readableOperator });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  socket.send.mockClear();
+  const done = vi.fn();
+  socket.bufferedAmount = 128 * 1024;
+  handler.send(responseFrame, () => done, "health");
+  handler.send({ ...responseFrame, id: "stop", ok: false }, undefined, "chat.abort");
+  vi.advanceTimersByTime(32);
+  expect(socket.send).toHaveBeenCalledOnce();
+  expect(done).not.toHaveBeenCalled();
+  socket.bufferedAmount = 0;
+  vi.advanceTimersByTime(8);
+  expect(socket.send).toHaveBeenCalledTimes(2);
+  expect(done).toHaveBeenCalledOnce();
+  expect(client.socket.bufferedAmount).toBe(0);
+  socket.bufferedAmount = 128 * 1024;
+  handler.send(responseFrame, () => done, "health");
+  handler.close();
+  vi.advanceTimersByTime(32);
+  expect(socket.send).toHaveBeenCalledTimes(2);
+  expect(done).toHaveBeenCalledTimes(2);
+  expect(done).toHaveBeenLastCalledWith(expect.any(Error));
+});
+
+it("lets one queued health reply progress under sustained pressure without exceeding capacity", async () => {
+  const handler = await connectWs();
+  const client = registerClient(handler, socket, { connect: readableOperator });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  socket.send.mockClear();
+  socket.bufferedAmount = 128 * 1024;
+  const sent = () => socket.send.mock.calls.map(([data]) => JSON.parse(String(data)).id);
+  for (const id of ["first", "second"]) {
+    handler.send({ ...responseFrame, id }, undefined, "health");
+  }
+  vi.advanceTimersByTime(32);
+  handler.send({ ...responseFrame, id: "live" }, undefined, "chat.send");
+  expect(sent()).toEqual(["live"]);
+  vi.advanceTimersByTime(96);
+  expect(sent()).toEqual(["live", "first"]);
+  socket.bufferedAmount = MAX_BUFFERED_BYTES;
+  vi.advanceTimersByTime(256);
+  expect(sent()).toEqual(["live", "first"]);
+  socket.bufferedAmount = 128 * 1024;
+  vi.advanceTimersByTime(128);
+  expect(sent()).toEqual(["live", "first", "second"]);
+  expect(client.socket.background!.bytes).toBe(0);
+  socket.emit("close", 1000, Buffer.alloc(0));
+});
+
+it("submits a held response before a real policy close even if the socket never drains", async () => {
+  const handler = await connectWs();
+  const client = registerClient(handler, socket, { connect: readableOperator });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  socket.send.mockClear();
+  const done = vi.fn();
+  socket.bufferedAmount = 128 * 1024;
+  handler.send(responseFrame, () => done, "config.patch", true);
+  client.invalidated = true;
+  handler.close(4001, "policy changed");
+  expect(socket.send).toHaveBeenCalledOnce();
+  expect(socket.send.mock.invocationCallOrder[0]).toBeLessThan(
+    socket.close.mock.invocationCallOrder[0]!,
+  );
+  vi.advanceTimersByTime(WEBSOCKET_CLOSE_GRACE_MS);
+  expect(socket.terminate).toHaveBeenCalledOnce();
+  expect(done).toHaveBeenCalledExactlyOnceWith();
+  socket.bufferedAmount = 0;
+  vi.advanceTimersByTime(WEBSOCKET_CLOSE_GRACE_MS);
+  expect(client.socket.bufferedAmount).toBe(0);
+  expect(socket.send).toHaveBeenCalledOnce();
+});
+
+it("paces background batches without starving them behind live replies", async () => {
+  const handler = await connectWs();
+  const client = registerClient(handler, socket, { connect: readableOperator });
+  socket.send.mockClear();
+  const seen: string[] = [];
+  const reply = (id: string, method: string) =>
+    handler.send({ ...responseFrame, id }, () => () => seen.push(id), method);
+  for (let i = 0; i < 33; i++) {
+    reply(String(i), "health");
+  }
+  for (const [i, count] of [16, 32, 33].entries()) {
+    reply("live-" + i, "chat.send");
+    expect(seen.at(-1)).toBe("live-" + i);
+    await yieldImmediate();
+    expect(seen.filter((id) => !id.startsWith("live-"))).toEqual(
+      Array.from({ length: count }, (_, index) => String(index)),
+    );
+  }
+  expect(client.socket.bufferedAmount).toBe(0);
+  socket.emit("close", 1000, Buffer.from("done"));
 });
 
 it.each([false, true])(
@@ -572,10 +1312,10 @@ it.each([false, true])(
       }
     });
     const { broadcast } = createBroadcaster({ clients: liveClients });
-    broadcast("tick", { value: 1 });
-    broadcast("tick", { value: 2 });
-    handler.send({ type: "res", id: "between", ok: true });
-    broadcast("tick", { value: 3 });
+    broadcast("tick", { value: 1 }, { dropIfSlow: true });
+    broadcast("tick", { value: 2 }, { dropIfSlow: true });
+    handler.send({ type: "res", id: "between", ok: true }, undefined, "health");
+    broadcast("tick", { value: 3 }, { dropIfSlow: true });
     expect([...liveClients][0]!.socket.bufferedAmount).toBeGreaterThan(0);
     await complete.promise;
     const expected = [
@@ -620,7 +1360,7 @@ it.each(["closing", "failed-send"] as const)("retires both peers after %s", asyn
   }
   const bufferedAtClose = liveSocket.bufferedAmount;
 
-  expect(handler.send(responseFrame)).toEqual({ kind: "unavailable" });
+  expect(handler.send(responseFrame, undefined, "chat.history")).toEqual({ kind: "unavailable" });
   expect(liveSocket.bufferedAmount).toBe(bufferedAtClose);
   expect(clients.size).toBe(0);
   await vi.waitFor(() => expect(peer.readyState).toBe(Ws.WebSocket.CLOSED));
@@ -744,7 +1484,7 @@ it("distinguishes serialization failure from unavailable transports", async () =
   socket.send.mockImplementationOnce(() => {
     throw new Error("socket unavailable");
   });
-  expect(handler.send(responseFrame)).toEqual({ kind: "unavailable" });
+  expect(handler.send(responseFrame, undefined, "chat.history")).toEqual({ kind: "unavailable" });
   expect(socket.terminate).toHaveBeenCalledOnce();
   expect(clients.size).toBe(0);
 

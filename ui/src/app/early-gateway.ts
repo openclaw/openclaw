@@ -4,7 +4,10 @@ import { routeIdFromPath } from "../app-route-paths.ts";
 import { sessionRefFromPath } from "../app-session-route-paths.ts";
 import { CONTROL_UI_BUILD_INFO } from "../build-info.ts";
 import { generateUUID } from "../lib/uuid.ts";
-import { chatHistoryRequestParams } from "../pages/chat/chat-history-request-params.ts";
+import {
+  chatHistoryRequestParams,
+  subscriptionHistory,
+} from "../pages/chat/chat-history-request-params.ts";
 import { peekPrewarmedChatSnapshot } from "../pages/chat/chat-snapshot-prewarm.ts";
 import type { ChatSessionSnapshot } from "../pages/chat/session-message-cache.ts";
 import { resolveChatSnapshotKey } from "../pages/chat/session-snapshot-key.ts";
@@ -52,20 +55,17 @@ export function startEarlyApplicationGateway(
     null,
   );
   const historyFor = (snapshot?: ChatSessionSnapshot) => {
-    const {
-      sessionKey: _key,
-      agentId: _agent,
-      ...history
-    } = chatHistoryRequestParams(
-      "chat.startup",
-      route.sessionKey,
-      undefined,
-      snapshot?.deltaCursor,
-      [],
-      snapshot?.sessionId ? snapshot.historyState : undefined,
-      !snapshot,
+    return subscriptionHistory(
+      chatHistoryRequestParams(
+        "chat.startup",
+        route.sessionKey,
+        undefined,
+        snapshot?.deltaCursor,
+        [],
+        snapshot?.sessionId ? snapshot.historyState : undefined,
+        !snapshot,
+      ),
     );
-    return history;
   };
   const transport = new EarlyGateway(
     {

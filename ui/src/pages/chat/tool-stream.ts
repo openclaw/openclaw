@@ -577,7 +577,11 @@ export function handleAgentEvent(
   entry.name = name;
   entry.parentToolCallId ??= parentToolCallId;
   if (phase === "start" && !entry.parentToolCallId) {
-    bindTextBeforeRootTool(host, entry, source === "live" ? data.textLengthBeforeTool : undefined);
+    const end = source === "live" ? data.textLengthBeforeTool : undefined;
+    if (host.chatRunId === entry.runId && typeof end === "number" && end > 0) {
+      entry.textLengthBeforeTool = end;
+    }
+    bindTextBeforeRootTool(host, entry, end);
   }
   if (phase === "start" && data.args !== undefined) {
     entry.args = data.args;

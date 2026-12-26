@@ -159,6 +159,18 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
       return;
     }
     const req = parsed;
+    const method =
+      req.method === "health" && req.params != null && Object.keys(req.params).length > 0
+        ? undefined
+        : req.method;
+    const reply = (
+      frame: ResponseFrame,
+      observer?: GatewayFrameWriteObserver,
+      heldPolicyResponse = false,
+    ) =>
+      sendResponse === send
+        ? send(frame, observer, method, heldPolicyResponse)
+        : sendResponse(frame);
     const context = buildRequestContext();
     const sourceContext = context.resolveGatewayContext?.() ?? context;
     let committedAuthPolicy = client.authPolicy;
@@ -429,21 +441,26 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
           let responseOk = ok;
           let responseError = error;
           const frame: ResponseFrame = { type: "res", id: req.id, ok, payload, error };
-          let sendResult =
-            observeWrite && ok && sendResponse === send && clients.has(client)
-              ? send(frame, observeWrite)
-              : sendResponse(frame);
+          let sendResult = reply(
+            frame,
+            observeWrite && ok && clients.has(client) ? observeWrite : undefined,
+            policyResponse?.pending,
+          );
           if (sendResult.kind === "serialization") {
             const detail = formatForLog(sendResult.error);
             logGateway.error(`response serialization failed method=${req.method}: ${detail}`);
             responseOk = false;
             responseError = errorShape(ErrorCodes.UNAVAILABLE, "response serialization failed");
-            sendResult = sendResponse({
-              type: "res",
-              id: req.id,
-              ok: responseOk,
-              error: responseError,
-            });
+            sendResult = reply(
+              {
+                type: "res",
+                id: req.id,
+                ok: responseOk,
+                error: responseError,
+              },
+              undefined,
+              policyResponse?.pending,
+            );
           }
           diagnostics?.response(
             sendResult.kind === "sent" ? (responseOk ? "ok" : "error") : "unavailable",
@@ -474,7 +491,10 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
                 unauthorizedCount: unauthorizedRoleFailures,
                 method: req.method,
               });
-              queueMicrotask(() => close(1008, "repeated unauthorized calls"));
+              const refuse = () => close(1008, "repeated unauthorized calls");
+              if (!client.socket.background?.drainForClose("refusal", refuse)) {
+                queueMicrotask(refuse);
+              }
             }
             logMeta = {
               ...logMeta,
@@ -699,7 +719,7 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
       if (!isOperatorAuthorityUnavailable(error)) {
         throw error;
       }
-      sendResponse({
+      reply({
         type: "res",
         id: req.id,
         ok: false,

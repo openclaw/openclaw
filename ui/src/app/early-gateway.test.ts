@@ -36,12 +36,18 @@ vi.mock("../main.runtime.ts", () => mainRuntime);
 // mock-isolation: Exercise the entrypoint independently of jsdom's browser capability probe.
 vi.mock("./boot-capabilities.ts", () => ({ unsupportedControlUiBrowser: false }));
 
+class TailGatewaySocket extends MockWebSocket {
+  override emitConnectChallenge(payload: object) {
+    super.emitConnectChallenge({ capabilities: ["chat-subscription-tail-v1"], ...payload });
+  }
+}
+
 let runtime: ReturnType<typeof bootstrapApplication> | undefined;
 let early: EarlyApplicationGateway | undefined;
 
 beforeEach(() => {
   useNodeFakeTimers();
-  vi.stubGlobal("WebSocket", MockWebSocket);
+  vi.stubGlobal("WebSocket", TailGatewaySocket);
   vi.stubGlobal("crypto", { randomUUID: () => "new-preconnect-proof" });
   vi.stubGlobal("localStorage", createStorageMock());
   vi.stubGlobal("sessionStorage", createStorageMock());
@@ -218,12 +224,33 @@ it("requests a small first dashboard page with expandable tool output", async ()
         initialHistory: {
           limit: 8,
           knownState: {},
-          maxBytes: 262144,
+          maxBytes: 6_144,
           toolResultMaxChars: 512,
         },
       }),
     }),
   );
+});
+
+it("keeps the original early history budget without a server tail offer", async () => {
+  vi.stubGlobal("WebSocket", MockWebSocket);
+  window.history.replaceState({}, "", "/dashboard/main/dashboard/proof");
+  early = startEarlyApplicationGateway(prepareApplicationStartup());
+  const socket = getLatestWebSocket();
+  socket.emitOpen();
+  socket.emitConnectChallenge({ nonce: "legacy-dashboard", ts: 1_800_000_000_000 });
+  await vi.advanceTimersByTimeAsync(0);
+  const connect = JSON.parse(socket.sent[0]!);
+  expect(connect.params.caps).toContain("chat-subscription-tail-v1");
+  socket.emitMessage(
+    gatewaySuccessFrame(connect.id, { type: "hello-ok", protocol: PROTOCOL_VERSION }),
+  );
+  await vi.dynamicImportSettled();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(socket.sent.map((frame) => JSON.parse(frame))).toMatchObject([
+    { method: "connect" },
+    { method: "sessions.messages.subscribe", params: { initialHistory: { maxBytes: 256 * 1024 } } },
+  ]);
 });
 
 function prepareWarmSnapshot(pathname = "/chat/main/warm", savedKey = "agent:main:warm") {
@@ -342,7 +369,7 @@ it.each(["before", "after"])(
           key: "agent:main:warm",
           initialHistory: {
             limit: 80,
-            maxBytes: 262144,
+            maxBytes: 256 * 1024,
             toolResultMaxChars: 2000,
             cursor: "warm-cursor",
             knownState: { commands: "commands-1" },

@@ -85,7 +85,14 @@ export function projectChatTranscript(
     state.transcriptRenderContext,
     props,
   );
-  const actionProps = merge(props, actions);
+  const actionProps = merge(props, actions, {
+    get loadFullAssistantMessage() {
+      return (
+        state.transcriptRenderContext.actions?.loadFullAssistantMessage?.forRecovery ??
+        actions.loadFullAssistantMessage
+      );
+    },
+  });
   const recordedStopNames = indexRecordedSubagentStopNames(props.messages);
   const recordedStopNamesKey = JSON.stringify([...recordedStopNames]);
   const contextGrowth = indexContextGrowth(props.messages);

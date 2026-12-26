@@ -309,7 +309,7 @@ describe("update report live authority boundary", () => {
       expect(harness.close).toHaveBeenCalledWith(4001, authorityCloseReasons[change]);
       expect(mocks.submitGithubIssue).not.toHaveBeenCalled();
       expect(mocks.reconcileGithubIssue).not.toHaveBeenCalled();
-      expect(harness.send).not.toHaveBeenCalledWith(
+      expect(harness.send.mock.calls.map(([frame]) => frame)).not.toContainEqual(
         expect.objectContaining({ id: "denied", ok: true }),
       );
     },

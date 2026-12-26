@@ -1,4 +1,8 @@
 import type { WebSocketServer } from "ws";
+import {
+  GATEWAY_CLIENT_CAPS,
+  hasGatewayClientCap,
+} from "../../../packages/gateway-protocol/src/client-info.js";
 import { WORKER_PROTOCOL_MAX_PAYLOAD_BYTES } from "../../../packages/gateway-protocol/src/index.js";
 import {
   hasInternalDiagnosticEventInterest,
@@ -16,6 +20,7 @@ import { MAX_PAYLOAD_BYTES } from "../payload-limits.js";
 import { MAX_PREAUTH_PAYLOAD_BYTES } from "../server-constants.js";
 import { startWebSocketKeepalive } from "../websocket-keepalive.js";
 import { attachGatewayConnection, type GatewayConnectionOptions } from "./connection.js";
+import { createOperatorWriteQueue } from "./operator-write-queue.js";
 import type { PreauthConnectionBudget } from "./preauth-connection-budget.js";
 import { takePublicWorkerIngress } from "./public-worker-ingress-context.js";
 import { installGatewayDeflateCodec } from "./ws-compression.js";
@@ -118,17 +123,27 @@ export function attachGatewayWsConnectionHandler(params: AttachGatewayWsConnecti
         client.webSocket = socket;
         const operator =
           connectionKind === "gateway" && (client.connect.role ?? "operator") === "operator";
+        const controlUiOperator =
+          operator &&
+          isBrowserOperatorUiClient(client.connect.client) &&
+          !isBrowserCopilotClient(client.connect.client);
         const stopKeepalive = startWebSocketKeepalive(
           socket,
           onHeartbeatTimeout,
           upgradeReq.socket,
           {
-            controlUiOperator:
-              operator &&
-              isBrowserOperatorUiClient(client.connect.client) &&
-              !isBrowserCopilotClient(client.connect.client),
+            controlUiOperator,
           },
         );
+        if (
+          controlUiOperator &&
+          hasGatewayClientCap(client.connect.caps, GATEWAY_CLIENT_CAPS.CHAT_SUBSCRIPTION_TAIL)
+        ) {
+          transport.background = createOperatorWriteQueue(
+            () => socket.bufferedAmount,
+            () => transport.terminate(),
+          );
+        }
         if (operator) {
           operators++;
           publishConnections();
@@ -136,6 +151,7 @@ export function attachGatewayWsConnectionHandler(params: AttachGatewayWsConnecti
         return () => {
           stopKeepalive();
           if (operator) {
+            transport.background?.stop();
             operators--;
             publishConnections();
           }

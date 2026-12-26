@@ -218,9 +218,10 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     return !state.chatLoading && chatHistoryOlderSelector(state) !== null;
   }
 
-  protected resetOlderMessagesViewport(): void {
+  protected resetOlderMessagesViewport(retainFill = false): void {
     this.#retireOlderMessagesReads();
-    this.#historyViewportFillAttempted = false;
+    this.#historyViewportFillAttempted &&=
+      retainFill && !this.historyAutoLoadBlocked && !this.history.olderError;
     this.resetReplyNavigation();
     this.historyReaderIntent = false;
     this.historyAutoLoadBlocked = false;
@@ -263,7 +264,10 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
       !readerIntent &&
       opening.compactOpeningSessionKey === state.sessionKey &&
       transcript.hasMessageRows;
-    const background = compact && (opening.compactOpeningMs ?? 0) >= COMPACT_FILL_RELEASE_MS;
+    const background =
+      compact &&
+      ((opening.compactOpeningMs ?? 0) >= COMPACT_FILL_RELEASE_MS ||
+        (state.chatHistoryPagination.hasMore && !state.chatHistoryPagination.olderCursor));
     if (beforeInitialReveal && (!compact || this.#historyViewportFillAttempted)) {
       return compact && !background && history.loadingOlder;
     }

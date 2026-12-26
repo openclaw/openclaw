@@ -139,9 +139,10 @@ type SidebarFullMessageRequest = {
   maxChars?: number;
 };
 
-export type SidebarFullMessageLoader = (
+type FullMessageRead = (
   request: SidebarFullMessageRequest,
 ) => Promise<Partial<ChatMessageGetResult> | null | undefined>;
+export type SidebarFullMessageLoader = FullMessageRead & { forRecovery?: FullMessageRead };
 
 type MarkdownSidebarContent = {
   kind: "markdown";

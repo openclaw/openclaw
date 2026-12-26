@@ -371,6 +371,39 @@ it.each(["arrival", "takeover", "silence", "waiting reader"] as const)(
   },
 );
 
+it("reveals a compact saved answer while its older message boundary is pending", async () => {
+  const { pane, state, thread, request } = setup();
+  const answer = { ...nativeHistoryMessage(4), __openclaw: { id: "answer", seq: 4 } };
+  const boundary = Promise.withResolvers<ChatHistoryResult>();
+  state.currentSessionId = null;
+  state.chatMessages = [];
+  request
+    .mockResolvedValueOnce({ messages: [answer], sessionId: "current", hasMore: true })
+    .mockReturnValueOnce(boundary.promise);
+  await loadChatHistory(state, { startup: true, deferBranches: true });
+  vi.spyOn(pane.transcript, "hasMessageRows", "get").mockReturnValue(true);
+  vi.spyOn(pane.transcript, "isPositionSettled", "get").mockReturnValue(false);
+  expect(thread.scrollHeight).toBeLessThanOrEqual(thread.clientHeight);
+  try {
+    expect(pane.evaluateHistoryEdge(true)).toBe(false);
+    expect(request.mock.calls[1]?.[1]).toMatchObject({
+      messageId: "answer",
+      sessionId: "current",
+      limit: 1,
+    });
+    expect(state.chatMessages).toEqual([answer]);
+  } finally {
+    boundary.resolve({
+      messages: [answer],
+      sessionId: "current",
+      hasMore: true,
+      olderCursor: "older-1",
+    });
+    await pane.loadOlderMessages(false);
+  }
+  expect(state.chatHistoryPagination).toMatchObject({ olderCursor: "older-1" });
+});
+
 it("reopens a trimmed cache boundary before its single automatic fill", async () => {
   const { pane, state, request, evaluate } = setup();
   state.currentSessionId = "current";
@@ -395,12 +428,13 @@ it("reopens a trimmed cache boundary before its single automatic fill", async ()
 });
 
 it.each([
-  { cold: false, height: 501 },
-  { cold: true, height: 501 },
-  { cold: true, height: 400 },
+  { cold: false, height: 501, oversized: false },
+  { cold: true, height: 501, oversized: false },
+  { cold: true, height: 400, oversized: false },
+  { cold: true, height: 400, oversized: true },
 ])(
-  "fills a short opening once and otherwise waits for reader intent (cold $cold, height $height)",
-  async ({ cold, height }) => {
+  "fills a short opening once and otherwise waits for reader intent (cold $cold, height $height, oversized $oversized)",
+  async ({ cold, height, oversized }) => {
     const { pane, state, thread, request, setHeight, evaluate } = setup();
     const pagination = { hasMore: true as const, olderCursor: "older-2", totalMessages: 4 };
     if (cold) {
@@ -413,6 +447,9 @@ it.each([
       });
       await loadChatHistory(state, { startup: true, deferBranches: true });
       expect(request.mock.calls[0]?.[1]).toMatchObject({ limit: 8 });
+      if (oversized) {
+        chatHistoryRequests(state).oversizedOpeningCursor = pagination.olderCursor;
+      }
       vi.spyOn(pane.transcript, "hasMessageRows", "get").mockReturnValue(true);
       request.mockClear();
     } else {
@@ -428,7 +465,12 @@ it.each([
       await evaluate();
       if (height <= thread.clientHeight) {
         expect(request.mock.calls.map(([, params]) => params)).toMatchObject([
-          { cursor: "older-2", limit: 16, maxBytes: 256 * 1024, toolResultMaxChars: 512 },
+          {
+            cursor: "older-2",
+            limit: oversized ? 1 : 16,
+            maxBytes: 256 * 1024,
+            toolResultMaxChars: 512,
+          },
         ]);
         await evaluate();
         expect(request).toHaveBeenCalledOnce();

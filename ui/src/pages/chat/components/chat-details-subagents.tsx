@@ -5,13 +5,12 @@ import { useScrollState } from "../../../components/solid/scroll-state.ts";
 import { registerChatDetailsEnglish } from "../../../i18n/locales/en-chat-details.ts";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
+import type { DetailsSubagent as Subagent, DetailsSubagents } from "../chat-details-snapshot.ts";
 import {
   detailsSubagentCollection,
   isDetailsSubagentWorking as isWorking,
   projectDetailsSubagents,
-  type DetailsSubagent as Subagent,
-  type DetailsSubagents,
-} from "../chat-details-snapshot.ts";
+} from "../chat-details-subagent-summary.ts";
 import "./chat-details-subagents.css";
 import { SubagentAvatarBadge } from "./chat-subagent-badge.tsx";
 

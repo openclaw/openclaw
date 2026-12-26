@@ -63,6 +63,7 @@ export async function prepareHistoryStream(
           if (usesSnapshotText && typeof data.bufferEnd === "number") {
             const entry = state.toolStreamById.get(buildToolStreamIdentity(runId, data.toolCallId));
             if (entry && !entry.parentToolCallId) {
+              entry.textLengthBeforeTool = data.bufferEnd;
               bindTextBeforeRootTool(state, entry, data.bufferEnd);
             }
           }

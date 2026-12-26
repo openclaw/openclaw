@@ -1,10 +1,15 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { CHAT_PENDING_INPUT_MESSAGE_PREFIX } from "../../../../packages/gateway-protocol/src/schema/chat-history-constants.js";
+import {
+  CHAT_MESSAGE_MAX_CHARS,
+  CHAT_PENDING_INPUT_MESSAGE_PREFIX,
+} from "../../../../packages/gateway-protocol/src/schema/chat-history-constants.js";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import type { ApplicationGateway } from "../../app/gateway.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import { uiConversationMatches } from "../../lib/sessions/session-key.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
+import { isOversizedHistoryRow } from "./chat-history-request.ts";
+import { chatHistoryRequests } from "./chat-history-state.ts";
 import type { ChatMobileHost } from "./chat-mobile-host.ts";
 import { sidebarPanelDefinitions } from "./chat-pane-embedded-panels.ts";
 import type { ResolvedBoardView } from "./chat-pane-shared.ts";
@@ -132,13 +137,19 @@ export function createSidebarFullMessageLoader(
     return null;
   }
   const cache = currentFullMessageCache(state, gateway);
-  return (cache.load ??= async ({
-    sessionKey,
-    agentId,
-    messageId,
-    sessionId: requestedSessionId,
-    maxChars: requestedMaxChars,
-  }) => {
+  if (cache.load) {
+    return cache.load;
+  }
+  const read = async (
+    {
+      sessionKey,
+      agentId,
+      messageId,
+      sessionId: requestedSessionId,
+      maxChars: requestedMaxChars,
+    }: Parameters<SidebarFullMessageLoader>[0],
+    assistantRecovery = false,
+  ) => {
     const client = state.client;
     if (!client || !state.connected) {
       return null;
@@ -164,6 +175,29 @@ export function createSidebarFullMessageLoader(
       return cached;
     }
     const ownsConnection = captureChatConnectionOwner(state);
+    const current = () => ownsConnection() && currentFullMessageCache(state, gateway) === scope;
+    const recovery =
+      assistantRecovery &&
+      owned &&
+      requestedMaxChars === CHAT_MESSAGE_MAX_CHARS &&
+      !requestedSessionId &&
+      chatHistoryRequests(state).oversizedRows;
+    if (recovery) {
+      const rows = await recovery;
+      if (!current()) {
+        return null;
+      }
+      const pending = rows?.read(messageId);
+      if (pending) {
+        const message = await pending;
+        if (!message || !current()) {
+          return null;
+        }
+        if (!isOversizedHistoryRow(message)) {
+          return { ok: true, message };
+        }
+      }
+    }
     const result = await client.request<Awaited<ReturnType<SidebarFullMessageLoader>>>(
       "chat.message.get",
       {
@@ -174,7 +208,7 @@ export function createSidebarFullMessageLoader(
         maxChars,
       },
     );
-    if (!ownsConnection() || currentFullMessageCache(state, gateway) !== scope) {
+    if (!current()) {
       return null;
     }
     const message = asOptionalRecord(result?.message);
@@ -192,5 +226,9 @@ export function createSidebarFullMessageLoader(
       scope.messages.set(key, result);
     }
     return result;
-  });
+  };
+  return (cache.load = Object.assign(
+    (request: Parameters<SidebarFullMessageLoader>[0]) => read(request),
+    { forRecovery: (request: Parameters<SidebarFullMessageLoader>[0]) => read(request, true) },
+  ));
 }

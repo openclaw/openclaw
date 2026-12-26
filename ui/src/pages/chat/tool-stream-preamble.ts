@@ -7,7 +7,11 @@ import { observedRunInputSendId } from "./stream-causal-boundary.ts";
 import type { AgentEventPayload, ToolStreamEntry, ToolStreamHost } from "./tool-stream-contract.ts";
 import { acceptsToolStreamSession } from "./tool-stream-status.ts";
 
-export function bindTextBeforeRootTool(host: ToolStreamHost, entry: ToolStreamEntry, end: unknown) {
+export function bindTextBeforeRootTool(
+  host: Pick<ToolStreamHost, "chatRunId" | "chatStream" | "chatStreamSegments">,
+  entry: ToolStreamEntry,
+  end: unknown,
+) {
   const { runId, toolCallId, startedAt: ts, afterUserSendId } = entry;
   const stream = host.chatStream;
   if (

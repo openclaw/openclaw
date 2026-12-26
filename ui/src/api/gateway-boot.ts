@@ -3,7 +3,6 @@ import type {
   GatewaySessionMessageSubscriptionOptions,
 } from "@openclaw/gateway-client/browser";
 import { canSubscribeSessionApprovals } from "../app/session-approval-access.ts";
-import { areUiSessionKeysEquivalent } from "../lib/sessions/session-key.ts";
 import {
   GatewayBrowserClient,
   type GatewayBrowserClientOptions,
@@ -112,32 +111,24 @@ export class EarlyGateway {
     }
     this.history = history;
     const hello = this.client.hello;
-    if (
-      !hello ||
-      (this.options.offlineRecoveryScope &&
-        this.client.offlineRecoveryScope !== this.options.offlineRecoveryScope)
-    ) {
+    const isCurrent = () =>
+      this.active &&
+      this.client.hello === hello &&
+      (!this.options.offlineRecoveryScope ||
+        this.client.offlineRecoveryScope === this.options.offlineRecoveryScope);
+    if (!hello || !isCurrent()) {
       return;
     }
     this.subscription = import("../lib/sessions/session-message-subscriptions.runtime.ts")
       .then((runtime) => {
-        if (
-          !this.active ||
-          this.client.hello !== hello ||
-          (this.options.offlineRecoveryScope &&
-            this.client.offlineRecoveryScope !== this.options.offlineRecoveryScope)
-        ) {
+        if (!isCurrent()) {
           throw new Error("Early Gateway retired");
         }
         this.subscriptionRuntime = runtime;
-        return runtime
-          .getGatewaySessionMessageSubscriptionCoordinator(this.client, {
-            keysEquivalent: areUiSessionKeysEquivalent,
-          })
-          .acquire(this.sessionKey, {
-            initialHistory: history,
-            includeApprovals: canSubscribeSessionApprovals(hello, this.client.instanceId),
-          });
+        return runtime.acquireSessionMessages(this.client, this.sessionKey, {
+          initialHistory: history,
+          includeApprovals: canSubscribeSessionApprovals(hello, this.client.instanceId),
+        });
       })
       .then((subscription) => {
         if (!this.active || !this.retain(subscription)) {
@@ -214,12 +205,10 @@ export class EarlyGateway {
         throw new Error("Early Gateway retired");
       }
       if (options.includeLiveToolOutput) {
-        const upgraded = await runtime
-          .getGatewaySessionMessageSubscriptionCoordinator(this.client)
-          .acquire(this.sessionKey, {
-            includeApprovals: subscription.includeApprovals,
-            includeLiveToolOutput: true,
-          });
+        const upgraded = await runtime.acquireSessionMessages(this.client, this.sessionKey, {
+          includeApprovals: subscription.includeApprovals,
+          includeLiveToolOutput: true,
+        });
         if (
           !this.active ||
           (upgraded.approvalReplay !== undefined && !this.retain(upgraded.approvalReplay))

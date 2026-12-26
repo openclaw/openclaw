@@ -44,7 +44,7 @@ function createConnection(connId = "flood-test-connection") {
       const id = String(++sequence);
       await harness.dispatcher.dispatch({ type: "req", id, method: "health", params: {} }, client);
       const response = { type: "res", id, ok: error === undefined, payload: undefined, error };
-      expect(harness.send).toHaveBeenLastCalledWith(response);
+      expect(harness.send).toHaveBeenLastCalledWith(response, undefined, "health", false);
     }
   }
   return { ...harness, respond };

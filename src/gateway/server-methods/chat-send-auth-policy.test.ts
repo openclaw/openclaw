@@ -82,6 +82,9 @@ it.each([true, false])(
       );
       expect(harness.send).toHaveBeenCalledWith(
         expect.objectContaining({ id: "queued-input", ok: true }),
+        undefined,
+        "chat.send",
+        false,
       );
       await fixture.dispatchedRecorder;
       const dispatch = dispatchInboundMessageMock.mock.calls.at(-1)?.[0] as Parameters<

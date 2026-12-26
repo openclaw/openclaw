@@ -116,7 +116,9 @@ function expectAuthorityClosed(
   reason: string,
 ) {
   expect(harness.close).toHaveBeenCalledWith(4001, reason);
-  expect(harness.send).not.toHaveBeenCalledWith(expect.objectContaining({ id, ok: true }));
+  expect(harness.send.mock.calls.map(([frame]) => frame)).not.toContainEqual(
+    expect.objectContaining({ id, ok: true }),
+  );
 }
 
 async function warmDispatcher(
@@ -224,7 +226,12 @@ describe("authenticated WebSocket request trace dispatch", () => {
           }),
         };
     expect(await harness.awaitResponseFrame(stage)).toMatchObject(response);
-    expect(harness.send).toHaveBeenCalledWith(expect.objectContaining(response));
+    expect(harness.send).toHaveBeenCalledWith(
+      expect.objectContaining(response),
+      undefined,
+      "test.trace",
+      false,
+    );
     expect(harness.close).not.toHaveBeenCalled();
     expect(validateAgentRuntimeApprovalAuthority).toHaveBeenCalledWith(agentRuntimeIdentity);
     if (!admitted) {
@@ -308,7 +315,9 @@ describe("authenticated WebSocket request trace dispatch", () => {
         expect(await harness.awaitResponseFrame("pending")).toMatchObject({ ok: true });
         expect(pendingSignal).toBeUndefined();
       } else {
-        expect(harness.send).not.toHaveBeenCalledWith(expect.objectContaining({ id: "pending" }));
+        expect(harness.send.mock.calls.map(([frame]) => frame)).not.toContainEqual(
+          expect.objectContaining({ id: "pending" }),
+        );
       }
       expect(socket.listenerCount("close")).toBe(0);
     },
@@ -391,16 +400,42 @@ describe("authenticated WebSocket request trace dispatch", () => {
                 ok: true,
                 payload: { status: "accepted" },
               }),
+              undefined,
+              method,
+              false,
             );
           }
         });
         expect(send).toHaveBeenCalledTimes(long && supports ? 2 : 1);
         expect(send).toHaveBeenLastCalledWith(
           expect.objectContaining({ id: "job", ok: true, payload: { done: true } }),
+          undefined,
+          method,
+          false,
         );
       }
     },
   );
+
+  it.each([
+    { params: {}, scheduled: "health" },
+    { params: { probe: true }, scheduled: undefined },
+    { params: { includeSessionMaintenanceWarnings: true }, scheduled: undefined },
+  ])("only schedules plain health responses: $params", async ({ params, scheduled }) => {
+    const { dispatcher, send } = createDispatchTestHarness({
+      extraHandlers: { health: ({ respond }) => respond(true, { ok: true }) },
+    });
+    await dispatcher.dispatch(
+      requestFrame("diagnostic", "health", params),
+      createOperatorWsClient(),
+    );
+    expect(send).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ id: "diagnostic", ok: true, payload: { ok: true } }),
+      undefined,
+      scheduled,
+      false,
+    );
+  });
 
   it("reports a handler error after accepting an opted-in long request", async () => {
     const client = createOperatorWsClient({ socket: new EventEmitter(), clientInfo: CLIENTS.ui });
@@ -422,10 +457,16 @@ describe("authenticated WebSocket request trace dispatch", () => {
     expect(send).toHaveBeenNthCalledWith(
       1,
       expect.objectContaining({ id: "job", ok: true, payload: { status: "accepted" } }),
+      undefined,
+      "sessions.companion.ask",
+      false,
     );
     expect(send).toHaveBeenNthCalledWith(
       2,
       expect.objectContaining({ id: "job", ok: false, error: failure }),
+      undefined,
+      "sessions.companion.ask",
+      false,
     );
   });
 
@@ -608,7 +649,12 @@ describe("authenticated WebSocket request trace dispatch", () => {
     const snapshot = (id: string) => requestFrame(id, "system-presence", { snapshot: true });
     send.mockReturnValueOnce({ kind: "serialization", error: new Error("synthetic failure") });
     await dispatcher.dispatch(snapshot("failed"), client);
-    expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ ok: false }));
+    expect(send).toHaveBeenLastCalledWith(
+      expect.objectContaining({ id: "failed", ok: false }),
+      undefined,
+      "system-presence",
+      false,
+    );
     expect(client.presenceDeferred).toBe(true);
     const internal = vi.fn(() => ({ kind: "sent" as const }));
     await dispatcher.dispatch(snapshot("internal"), client, undefined, internal);

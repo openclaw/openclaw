@@ -5,12 +5,14 @@ import type {
 } from "../../infra/diagnostic-rpc-types.js";
 import type { GatewayRole } from "../role-policy.types.js";
 import type { SerializedGatewayFrame } from "../serialized-json.js";
+import type { createOperatorWriteQueue } from "./operator-write-queue.js";
 
 export type GatewayConnectionFrame = Buffer | ArrayBuffer | Buffer[];
 
 export type GatewayFrameWriteObserver = (frameBytes: number) => (error?: Error) => void;
 
 export type GatewayConnectionTransport = {
+  background?: ReturnType<typeof createOperatorWriteQueue>;
   readonly readyState: number;
   readonly bufferedAmount: number;
   readonly bytesWritten?: number;
