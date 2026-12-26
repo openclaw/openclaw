@@ -146,7 +146,10 @@ type CronFailureAlertNotification = {
   route: CronFailureAlertRoute;
 };
 
-export type CronNotificationIntent = { routing?: CronNotificationRouting } & (
+export type CronNotificationIntent = {
+  routing?: CronNotificationRouting;
+  plainSessionNotice?: true;
+} & (
   | { kind: "auto-disabled"; job: CronNotificationJob; text: string; skipRepairAfterPost?: true }
   | {
       kind: "failure-repair";

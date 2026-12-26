@@ -971,7 +971,7 @@ export function finalizeAutomationChecks(
 function maybeEmitFailureAlert(
   state: CronJobPolicyContext,
   params: {
-    job: CronJob;
+    job: CronStoredJob;
     alertConfig: ResolvedFailureAlert | null;
     status: "error" | "skipped";
     error?: string;
@@ -1003,6 +1003,11 @@ function maybeEmitFailureAlert(
   const authRunEnded =
     terminal && params.job.schedule.kind === "at" && isSignInFailure(params.errorReason);
   const alertConfig = params.alertConfig;
+  const sessionNotice =
+    isSignInFailure(params.errorReason) &&
+    params.job.inferenceBinding?.authRequirement === "subscription"
+      ? { plainSessionNotice: true as const }
+      : {};
   if (!alertConfig) {
     if (
       params.status === "error" &&
@@ -1032,6 +1037,7 @@ function maybeEmitFailureAlert(
       const accessHint = keyHint ?? accountHint ?? login?.hint;
       params.deferredNotifications.push({
         kind: "auto-disabled",
+        ...sessionNotice,
         skipRepairAfterPost: true,
         job: cronNotificationJob(params.job),
         text: (params.terminalAuthRecovery !== undefined || params.errorReason === "auth_permanent"
@@ -1093,6 +1099,7 @@ function maybeEmitFailureAlert(
   const job = cronNotificationJob(params.job);
   const alert: Extract<CronNotificationIntent, { kind: "failure-alert" }> = {
     kind: "failure-alert",
+    ...sessionNotice,
     ...(plainOnly ? { plainOnly: true as const } : {}),
     ...(ownerConversation ? { skipRepairAfterPost: true as const } : {}),
     ...(params.hadPotentialSideEffects ? { hadPotentialSideEffects: true as const } : {}),
@@ -1136,6 +1143,7 @@ function maybeEmitFailureAlert(
   if (ownerConversation && isSignInFailure(params.errorReason) && !plainOnly) {
     params.deferredNotifications.push({
       kind: "auto-disabled",
+      ...sessionNotice,
       skipRepairAfterPost: true,
       job,
       text: alert.payload.text ?? "",

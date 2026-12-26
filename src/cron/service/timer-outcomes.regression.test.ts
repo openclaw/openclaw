@@ -1006,6 +1006,34 @@ it("records failure diagnostics and keeps the job scheduled on its tenth consecu
   expect(enqueueSessionEvent).not.toHaveBeenCalled();
 });
 
+it("reports a saved subscription failure without starting a model turn", async () => {
+  const enqueueSessionEvent = vi.fn();
+  const { state, apply, deferredNotifications } = outcomeFixture(
+    startedAt,
+    {
+      agentId: "main",
+      delivery: { mode: "none" },
+      inferenceBinding: {
+        source: "auto",
+        provider: "openai",
+        profileId: "openai:subscriber",
+        authRequirement: "subscription",
+      },
+    },
+    { enqueueSessionEvent },
+  );
+  apply({
+    status: "error",
+    error: "Refresh token expired",
+    errorClassification: { kind: "reason", reason: "auth_permanent" },
+  });
+  await runPostPersistCronNotifications(state, deferredNotifications);
+  expect(enqueueSessionEvent).toHaveBeenCalledExactlyOnceWith(
+    expect.stringContaining('Automation "outcome" failed'),
+    expect.objectContaining({ plainOnly: true }),
+  );
+});
+
 it.each([
   { order: "after", after: 1, owner: undefined },
   { order: "after", after: 1, owner: { sessionKey: "agent:main:dashboard:owner" } },
