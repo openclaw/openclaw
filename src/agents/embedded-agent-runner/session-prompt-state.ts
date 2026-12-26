@@ -891,21 +891,27 @@ export function detachSessionPromptState(params: {
   historyBoundaryCount?: number;
   route: Parameters<typeof buildSystemPromptRouteKey>[0];
   surfaces: readonly string[];
+  fallbackActive?: boolean;
 }): EmbeddedSessionPromptState {
   const { state, entries, historyBoundaryCount, route, surfaces } = params;
   const marker = entries.findLast(
     (entry) => entry.type === "custom" && entry.customType === "openclaw.system-prompt",
   );
   const data = marker?.type === "custom" && isRecord(marker.data) ? marker.data : undefined;
-  const surface = parseSystemPromptRouteKey(
-    state.systemPrompt?.routeKey ?? data?.routeKey,
-  )?.surface;
-  if (typeof surface !== "string" || !surfaces.includes(surface.split(":", 1)[0]!)) {
+  const savedRouteKey = state.systemPrompt?.routeKey ?? data?.routeKey;
+  const surface = parseSystemPromptRouteKey(savedRouteKey)?.surface;
+  if (
+    typeof savedRouteKey !== "string" ||
+    typeof surface !== "string" ||
+    !surfaces.includes(surface.split(":", 1)[0]!)
+  ) {
     return state;
   }
   const { restart } = resolveSessionSystemPromptSeries({
     state: { ...state },
-    routeKey: buildSystemPromptRouteKey({ ...route, surface }),
+    routeKey: params.fallbackActive
+      ? savedRouteKey
+      : buildSystemPromptRouteKey({ ...route, surface }),
     entries,
     historyBoundaryCount,
   });

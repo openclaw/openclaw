@@ -287,6 +287,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
             ...prepared.sessionManager[sessionManagerReadPromptHistory](),
             route: promptRoute,
             surfaces: ["code-mode", toolSearchConfig.mode],
+            fallbackActive: attempt.fallbackActive,
           })
         : promptStateLease.state;
     const rankingStartedAt = Date.now();

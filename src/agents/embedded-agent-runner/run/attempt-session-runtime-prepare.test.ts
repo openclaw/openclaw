@@ -623,6 +623,21 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
     },
   );
 
+  it("keeps the chat's prompt after an exact grant that ran on a fallback model", async () => {
+    const { entries, input, turn } = createAlertFixture("code-mode");
+    await turn("chat", "## Policy\nA");
+    const saved = [...entries];
+    const { modelId } = input.attempt;
+    Object.assign(input.attempt, { modelId: "fallback", fallbackActive: true });
+    await turn("alert", "## Policy\nB");
+    expect(entries).toEqual(saved);
+    Object.assign(input.attempt, { modelId, fallbackActive: false });
+    expect(await turn("chat", "## Policy\nA")).toMatchObject({
+      series: "pinned",
+      listed: ["exec"],
+    });
+  });
+
   it.each(["model switch", "model switch and back", "compaction", "retirement"] as const)(
     "saves an exact grant's own prompt when a %s ended the chat's",
     async (ended) => {
