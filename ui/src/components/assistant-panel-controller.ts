@@ -292,7 +292,7 @@ export function createAssistantPanel(
       return;
     }
     const pane = primaryPane();
-    if (props.pageRouteId !== "chat" || props.pageRouteFailed || (!pane && splitHidesHome())) {
+    if (props.pageRouteId !== "chat" || props.pageRouteFailed || (!pane && paneWithoutSession())) {
       homeStarted = true;
       return;
     }
@@ -384,7 +384,7 @@ export function createAssistantPanel(
       return (
         homePane() !== undefined ||
         homeOpeningInSplit() ||
-        (props.pageRouteId === "chat" && showingTargetSession("home") && !splitHidesHome())
+        (props.pageRouteId === "chat" && showingTargetSession("home") && !homeLeftScreen())
       );
     }
     return isSessionRouteId(props.pageRouteId) && showingTargetSession(destination);
@@ -429,13 +429,19 @@ export function createAssistantPanel(
       : undefined;
   }
 
-  function splitHidesHome(): boolean {
+  const paneWithoutSession = () => wideSplits() && unboundPanesWithin(document).length > 0;
+
+  function homeLeftScreen(): boolean {
+    if (visiblePanes().length === 0) {
+      return paneWithoutSession();
+    }
+    const panes = visibleHomePanes();
     return (
-      wideSplits() &&
-      (visibleHomePanes().some(
-        (pane) => pane.conversationHidden && pane.classList.contains("chat-split-view__pane"),
-      ) ||
-        (visiblePanes().length === 0 && unboundPanesWithin(document).length > 0))
+      panes.length === 0 ||
+      (wideSplits() &&
+        panes.some(
+          (pane) => pane.conversationHidden && pane.classList.contains("chat-split-view__pane"),
+        ))
     );
   }
 
@@ -615,7 +621,7 @@ export function createAssistantPanel(
     if (!context || !target) {
       return;
     }
-    const pane = showingTargetSession("home") ? undefined : homePane();
+    const pane = showingTargetSession("home") || !primaryPane() ? undefined : homePane();
     if (pane) {
       focusHomePane(pane);
       onNavigate?.(Promise.resolve());

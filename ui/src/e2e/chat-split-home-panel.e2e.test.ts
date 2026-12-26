@@ -220,6 +220,23 @@ suite.define(() => {
     });
   });
 
+  it("fills a selected pane without a session with Home when Main is already open", async () => {
+    await suite.withPage({ viewport: { width: 1720, height: 900 } }, async ({ page }) => {
+      await seedChatSettings(page, suite.server.baseUrl, {
+        chatSplitLayout: splitColumns([work, { key: "global" }, home], 0),
+      });
+      await installGateway(page);
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, work.key));
+      const cells = page.locator("openclaw-chat-page .chat-split-view__cell");
+      await cells.nth(2).getByText("Main session 39.").waitFor();
+      await cells.nth(1).getByText("Choose a session", { exact: true }).click();
+      await expect.poll(() => cells.nth(1).getAttribute("aria-current")).toBe("true");
+      await page.locator(".sidebar-footer-bar__home").click();
+      await cells.nth(1).getByText("Main session 39.").waitFor();
+      expect(await cells.first().getByText("Release notes 39.").isVisible()).toBe(true);
+    });
+  });
+
   it("keeps the plugin dock and its context while its chat is in an unfocused split pane", async () => {
     await suite.withPage({ viewport: { width: 1720, height: 900 } }, async ({ page }) => {
       await seedChatSettings(page, suite.server.baseUrl, {

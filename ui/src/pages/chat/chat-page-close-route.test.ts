@@ -27,7 +27,6 @@ import { sessionNavigationTarget } from "../../lib/sessions/route-navigation.ts"
 import { createApplicationContextProvider } from "../../test-helpers/application-context.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { createSolidApplicationContextProvider } from "../../test-helpers/solid-application-context.tsx";
-import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import {
   createChatPageNavigationContext,
@@ -40,6 +39,7 @@ import "./chat-page.tsx";
 import type { ChatPaneProps } from "./chat-pane-inputs.ts";
 import type { ChatRouteData } from "./route-loader.ts";
 import { ChatRouteView } from "./route-view.tsx";
+import { SessionRouteChoices } from "./session-route-choices-lazy.ts";
 import type { SessionChatRouteData } from "./session-route-data.ts";
 
 type RenderedPane = HTMLElement & ChatPaneProps;
@@ -70,6 +70,7 @@ describe("chat page close navigation", () => {
   });
 
   it("labels ambiguous choices from the current roster without retargeting the links", async () => {
+    await SessionRouteChoices.preload();
     const { context } = createChatPageNavigationContext();
     const changes = createChangeListeners();
     Object.assign(context.agents, { subscribe: changes.subscribe });
@@ -88,8 +89,6 @@ describe("chat page close navigation", () => {
       wrapper: createSolidApplicationContextProvider(context).wrapper,
     });
     try {
-      await vi.dynamicImportSettled();
-      await waitForSolid(() => expect(view.container.querySelector("a")).not.toBeNull());
       const link = view.container.querySelector("a");
       const attribution = () => view.container.querySelector("small")?.textContent;
       expect(attribution()).toBe("release-01 · deadbeef1");

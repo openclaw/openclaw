@@ -32,6 +32,7 @@ import {
   missingSessionRouteData,
   querySessionReference,
 } from "./route-loader-session-reference.ts";
+import { SessionRouteChoices } from "./session-route-choices-lazy.ts";
 import type { ChatRouteData } from "./session-route-data.ts";
 
 registerSessionNavigationEnglish();
@@ -151,6 +152,7 @@ export async function loadResolvedCatalogShareRoute(
             ]
           : [];
       });
+      await SessionRouteChoices.preload();
       return {
         kind: "ambiguous",
         shortId: target.shortId,

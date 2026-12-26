@@ -1,5 +1,5 @@
 import type { RouteMatch } from "@openclaw/uirouter";
-import { lazy, Loading, Match, Show, Switch } from "solid-js";
+import { Match, Show, Switch } from "solid-js";
 import { bootComposerElement, retireBootComposer } from "../../app/boot-composer.ts";
 import { HomeSessionUnavailable } from "../../components/home-session-unavailable.tsx";
 import { PanelErrorState } from "../../components/solid/lazy-view-error.tsx";
@@ -10,6 +10,7 @@ import "./chat-page.tsx";
 import type { ElementProperties } from "../../types/solid-elements.d.ts";
 import type { ChatPageProps } from "./chat-page-types.ts";
 import type { ChatRouteData } from "./route-loader.ts";
+import { SessionRouteChoices } from "./session-route-choices-lazy.ts";
 
 registerEnglishCatalog(registerSessionNavigationEnglish);
 
@@ -19,10 +20,6 @@ function navigateTo(href: string) {
   window.history.pushState({}, "", href);
   window.dispatchEvent(new PopStateEvent("popstate"));
 }
-
-const SessionRouteChoices = lazy(() => import("./session-route-choices.tsx"), {
-  export: "SessionRouteChoices",
-});
 
 export function ChatRouteView(props: { data?: unknown; presented?: boolean }) {
   // SAFETY: This renderer receives only this route's colocated ChatRouteData loader result.
@@ -61,22 +58,20 @@ export function ChatRouteView(props: { data?: unknown; presented?: boolean }) {
     <Switch>
       <Match when={ambiguous()}>
         {(data) => (
-          <Loading fallback={<LoadingSkeleton />}>
-            <section class="card">
-              <h2>{t("chat.sessionRoute.chooseTitle")}</h2>
+          <section class="card">
+            <h2>{t("chat.sessionRoute.chooseTitle")}</h2>
+            <p>
+              {data().candidates.length > 1
+                ? t("chat.sessionRoute.multipleMatches", { shortId: data().shortId })
+                : t("chat.sessionRoute.additionalMatches")}
+            </p>
+            <SessionRouteChoices candidates={data().candidates} />
+            {data().truncated && data().candidates.length > 1 ? (
               <p>
-                {data().candidates.length > 1
-                  ? t("chat.sessionRoute.multipleMatches", { shortId: data().shortId })
-                  : t("chat.sessionRoute.additionalMatches")}
+                <small>{t("chat.sessionRoute.additionalMatches")}</small>
               </p>
-              <SessionRouteChoices candidates={data().candidates} />
-              {data().truncated && data().candidates.length > 1 ? (
-                <p>
-                  <small>{t("chat.sessionRoute.additionalMatches")}</small>
-                </p>
-              ) : undefined}
-            </section>
-          </Loading>
+            ) : undefined}
+          </section>
         )}
       </Match>
       <Match when={error()}>

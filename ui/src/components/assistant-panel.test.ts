@@ -364,6 +364,10 @@ describe("assistant panel", () => {
     await update(panel, { pageRouteId: "chat" });
     expect(home(panel)).toBeNull();
 
+    await update(panel, { pageSessionKey: main.sessionKey });
+    await show(work);
+    expect(home(panel)?.sessionKey).toBe(main.sessionKey);
+
     main.conversationHidden = true;
     for (const [pane, ...others] of [[main, work], [main], [work, main]]) {
       await update(panel, { pageSessionKey: pane!.sessionKey });

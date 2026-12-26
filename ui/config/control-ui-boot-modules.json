@@ -1947,6 +1947,7 @@
   "ui/src/pages/chat/session-message-apply.ts",
   "ui/src/pages/chat/session-message-cache.ts",
   "ui/src/pages/chat/session-prefetch.ts",
+  "ui/src/pages/chat/session-route-choices-lazy.ts",
   "ui/src/pages/chat/sidebar-layout-legacy-migration.ts",
   "ui/src/pages/chat/sidebar-layout.ts",
   "ui/src/pages/chat/solid-render-lifecycle.ts",
