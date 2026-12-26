@@ -40,6 +40,7 @@ export function observeModelsEntry(required: string[]) {
   observer.observe({ type: "layout-shift", buffered: true });
   const start = (from: number) => {
     let previous = "";
+    let stablePaints = 0;
     const sample = () => {
       const local = document
         .querySelector('button[aria-label="Refresh local models"]')
@@ -58,6 +59,12 @@ export function observeModelsEntry(required: string[]) {
           ? el.getBoundingClientRect()
           : null;
       });
+      if (document.fonts.status === "loading") {
+        previous = "";
+        stablePaints = 0;
+        void document.fonts.ready.then(() => requestAnimationFrame(sample));
+        return;
+      }
       const current =
         location.pathname === modelsPath && choices.length > 0 && boxes.every(Boolean)
           ? JSON.stringify([
@@ -65,7 +72,8 @@ export function observeModelsEntry(required: string[]) {
               choices.map((el) => el.closest("article")?.dataset.modelsCatalogProvider),
             ])
           : "";
-      if (current && current === previous) {
+      stablePaints = current && current === previous ? stablePaints + 1 : 0;
+      if (stablePaints === 2) {
         const end = performance.now();
         record(observer.takeRecords());
         observer.disconnect();
