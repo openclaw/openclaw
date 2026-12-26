@@ -11,6 +11,7 @@ import {
 } from "../../agents/harness/session-deletion.js";
 import type { AgentHarnessSessionDeletionMutation } from "../../agents/harness/types.js";
 import { createSqliteLifecycleAggregateError } from "../../infra/sqlite-lifecycle-errors.js";
+import { stageSqliteTransactionState } from "../../infra/sqlite-post-commit.js";
 import { assertExistingDatabaseIdentity } from "../../infra/sqlite-worker-identity.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
 import {
@@ -35,6 +36,7 @@ import {
   supportsOpenClawAgentDatabaseExecution,
 } from "../../state/openclaw-agent-execution.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
+import { getOpenClawDatabaseMaintenanceScope } from "../../state/openclaw-state-maintenance-context.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import {
   createSessionRepositoryWorkspaceStore,
@@ -86,8 +88,101 @@ export function withSqliteSessionDeletionWorkerParticipant<T>(
 }
 const transactionMutations = new AsyncLocalStorage<{
   rollback: AgentHarnessSessionDeletionMutation[];
+  // Bindings already deleted by the offline maintenance settlement whose session this transaction deletes.
+  settled: AgentHarnessSessionDeletionMutation[];
   initializations: Set<SessionInitialization>;
 }>();
+
+// Shared between the native-binding settlement around a session write and the session transaction inside it.
+type NativeBindingSettlementState = {
+  // Prepared mutations whose binding was already deleted by the settlement before the write.
+  settled: Set<AgentHarnessSessionDeletionMutation>;
+  // Of those, the ones whose session a committed transaction deleted, or a transaction of unknown outcome.
+  committed: Set<AgentHarnessSessionDeletionMutation>;
+  unknown: Set<AgentHarnessSessionDeletionMutation>;
+};
+const bindingSettlement = new AsyncLocalStorage<NativeBindingSettlementState>();
+
+/**
+ * Settle offline maintenance's prepared native bindings around the session write, in the worker path's order
+ * (beforeCommit, then settle). Each binding is deleted before the write through its two-phase settlement
+ * (`memoryMutation`, the shared-state worker; it joins the lease renewal and quiesces first). After the write, outside
+ * the session write lock, a binding stays deleted only when its own session was deleted by a committed transaction;
+ * when that transaction's outcome is unknown (a COMMIT that may be durable and still reported failure) its binding is
+ * not restored and is settled as unknown; every other binding (a failed or rolled-back write, or a session the
+ * transaction skipped) is restored. Compensation cannot run inside the transaction: the shared-state database cannot be
+ * reopened while the session writer is held.
+ */
+export async function withPreparedNativeBindingSettlement<T>(
+  deletesEntries: boolean,
+  write: () => Promise<T>,
+): Promise<T> {
+  // Only offline maintenance settles here (the Gateway settles bindings through the session worker), and only around a
+  // write that deletes session entries.
+  const prepared =
+    deletesEntries &&
+    getOpenClawDatabaseMaintenanceScope()?.ownsSchemaMaintenance &&
+    !bindingSettlement.getStore()
+      ? deletions.getStore()
+      : undefined;
+  const bindings = [...(prepared?.values() ?? [])].flatMap(({ mutations }) =>
+    mutations.flatMap((mutation) => {
+      const participant = getNativeSessionDeletionParticipant(mutation);
+      return participant?.memoryMutation ? [{ mutation, participant }] : [];
+    }),
+  );
+  if (bindings.length === 0) {
+    return await write();
+  }
+  const state: NativeBindingSettlementState = {
+    settled: new Set(),
+    committed: new Set(),
+    unknown: new Set(),
+  };
+  const begun: typeof bindings = [];
+  const failures: unknown[] = [];
+  let result: { value: T } | undefined;
+  try {
+    for (const binding of bindings) {
+      begun.push(binding);
+      await binding.participant.memoryMutation!.commit(() => binding.participant.assertCurrent());
+      state.settled.add(binding.mutation);
+    }
+    result = { value: await bindingSettlement.run(state, write) };
+  } catch (error) {
+    failures.push(error);
+  }
+  for (const { mutation, participant } of begun.toReversed()) {
+    if (state.committed.has(mutation)) {
+      continue;
+    }
+    try {
+      if (state.unknown.has(mutation)) {
+        // The session row may already be gone: never restore; keep the binding generation unresolved.
+        participant.settle("unknown", failures[0] instanceof Error ? failures[0] : undefined);
+      } else {
+        await participant.memoryMutation!.rollback(() => participant.assertCurrent());
+      }
+    } catch (error) {
+      // Incomplete compensation is unresolved, as the worker path treats it: no normal release or reuse.
+      if (!participant.unknown) {
+        participant.settle("unknown", error instanceof Error ? error : undefined);
+      }
+      failures.push(error);
+    }
+  }
+  if (failures.length > 1) {
+    throw createSqliteLifecycleAggregateError(
+      failures,
+      "Native binding settlement failed",
+      failures[0],
+    );
+  }
+  if (failures.length === 1 || !result) {
+    throw failures[0];
+  }
+  return result.value;
+}
 
 export function hasPreparedNativeSessionDeletion(): boolean {
   const prepared = deletions.getStore();
@@ -462,7 +557,13 @@ export function commitSqliteSessionDeletion(sessionKey: string, entry: SessionEn
   if (!transaction) {
     throw new Error(`Session deletion requires its synchronous transaction: ${sessionKey}`);
   }
+  const settlement = bindingSettlement.getStore();
   for (const mutation of prepared.mutations) {
+    if (settlement?.settled.has(mutation)) {
+      // Already deleted by the offline maintenance settlement around this write; its outcome is settled there.
+      transaction.settled.push(mutation);
+      continue;
+    }
     transaction.rollback.push(mutation);
     mutation.commit();
   }
@@ -594,12 +695,26 @@ export function runSqliteSessionDeletionTransaction<T>(
     return runOpenClawAgentWriteTransaction(operation, options, transactionOptions);
   }
   const rollback: AgentHarnessSessionDeletionMutation[] = [];
+  const settled: AgentHarnessSessionDeletionMutation[] = [];
   const initializations = new Set<SessionInitialization>();
   let committed = false;
+  // Reported to the native-binding settlement around this write, per binding this transaction covers: committed, or
+  // an unknown outcome (a COMMIT that may be durable and still reported failure; sqlite-post-commit `invalidate`).
+  const settlement = bindingSettlement.getStore();
   try {
-    return transactionMutations.run({ rollback, initializations }, () =>
+    return transactionMutations.run({ rollback, settled, initializations }, () =>
       runOpenClawAgentWriteTransaction(
         (database) => {
+          if (settlement) {
+            stageSqliteTransactionState(database.db, {
+              commit() {
+                settled.forEach((mutation) => settlement.committed.add(mutation));
+              },
+              invalidate() {
+                settled.forEach((mutation) => settlement.unknown.add(mutation));
+              },
+            });
+          }
           deferOpenClawAgentPostCommitPublication(database, () => {
             committed = true;
             initializations.forEach(commitSessionInitializationRollback);
