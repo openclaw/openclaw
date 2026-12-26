@@ -13,6 +13,7 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import { SessionWorkStartInvalidatedError } from "../../config/sessions/work-start-error.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveExecutablePath } from "../../infra/executable-path.js";
 import { runGitReadOperation } from "../../infra/git-read-cache.js";
@@ -338,6 +339,16 @@ describe("loadSessionDiff", () => {
     expect(scoped).toHaveBeenCalledTimes(2);
     expect(hoisted.loadSessionEntry).toHaveBeenCalledTimes(1);
     expect(resumed).not.toHaveBeenCalled();
+  });
+
+  it("keeps other session work-start invalidations on the request failure path", async () => {
+    seedRepo({ "tracked.txt": "before\n" });
+    mockSession(repoRoot);
+    const invalidated = new SessionWorkStartInvalidatedError(
+      'Session "agent:main:s1" changed while reading. Retry.',
+    );
+    vi.spyOn(scopedReads, "retainSessionScopedRead").mockRejectedValueOnce(invalidated);
+    await expect(requestDiff({ sessionKey: "agent:main:s1" })).rejects.toBe(invalidated);
   });
 
   it("keeps metadata separate per session while polls share preparation", async () => {
@@ -1873,9 +1884,17 @@ describe("loadSessionDiff", () => {
       mockSession(path.dirname(repoRoot), { worktree, archivedAt: 1 });
       await expect(readDiff()).rejects.toThrow("Local workspace review owner changed");
       mockSession(repoRoot, { worktree, archivedAt: 1 });
-      const removedMessage = "worktree was removed";
       await worktreeRegistry.updateRegistryWorktree(process.env, id, { removedAt: 0 });
-      await expect(requestDiff({ sessionKey })).rejects.toThrow(removedMessage);
+      expect(await requestDiff({ sessionKey })).toEqual([
+        {
+          ok: false,
+          error: {
+            code: "UNAVAILABLE",
+            message:
+              "This session's worktree was removed. Send a message in this session to restore it.",
+          },
+        },
+      ]);
       await worktreeRegistry.updateRegistryWorktree(process.env, id, { removedAt: undefined });
       const inner = path.join(repoRoot, "package");
       fs.mkdirSync(inner);
@@ -1904,7 +1923,16 @@ describe("loadSessionDiff", () => {
       mockSession(nested, { worktree, sessionRoot: repoRoot, sandbox: "required" });
       expect(filePaths(await readDiff())).toEqual(["task.txt", "upstream.txt"]);
       await worktreeRegistry.deleteRegistryWorktree(process.env, id);
-      await expect(requestDiff({ sessionKey })).rejects.toThrow(removedMessage);
+      expect(await requestDiff({ sessionKey })).toEqual([
+        {
+          ok: false,
+          error: {
+            code: "UNAVAILABLE",
+            message:
+              "This session's worktree was removed. OpenClaw can't restore it automatically. Ask an admin to recover the original workspace, or start a new session.",
+          },
+        },
+      ]);
     } finally {
       await closeOpenClawStateDatabaseAsync();
       await drainGlobalSingletonLifecycleState("restart");
