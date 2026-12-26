@@ -96,7 +96,6 @@ export type PreparedMemoryPromptSection = Readonly<{
 export type MemoryCorpusSearchResult = {
   corpus: string;
   path: string;
-  /** Fill unused slots only, without reserving space in a mixed-corpus search. */
   fallbackOnly?: boolean;
   title?: string;
   kind?: string;

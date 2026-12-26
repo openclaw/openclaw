@@ -96,6 +96,26 @@ describe("memory tools", () => {
     expect(getReadAgentMemoryFileMockCalls()).toBe(0);
   });
 
+  it("caps supplement results after giving regular hits priority over partial wiki hits", async () => {
+    registerMemoryCorpusSupplement("memory-wiki", {
+      search: async () => [{ ...wikiHit("partial.md", 0.625), fallbackOnly: true }],
+      get: async () => null,
+    });
+    registerMemoryCorpusSupplement("other", {
+      search: async () => [wikiHit("regular.md", 0.4)],
+      get: async () => null,
+    });
+    const tool = createMemorySearchToolOrThrow({
+      config: asOpenClawConfig({ agents: { entries: { main: {} } } }),
+    });
+    const result = await tool.execute("supplements", {
+      query: "定时任务没发消息为什么",
+      corpus: "wiki",
+      maxResults: 1,
+    });
+    expect(result.details).toMatchObject({ results: [{ path: "regular.md" }] });
+  });
+
   it("keeps both memory hits before filling spare slots with partial wiki results", async () => {
     setMemorySearchImpl(async () => [memoryHit(), memoryHit("memory/jobs.md", 0.8)]);
     registerMemoryCorpusSupplement("memory-wiki", {

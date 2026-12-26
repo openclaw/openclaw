@@ -244,7 +244,12 @@ export async function searchMemoryCorpusSupplements(params: {
     merge: (results) =>
       results
         .flat()
-        .toSorted((left, right) => right.score - left.score || left.path.localeCompare(right.path))
+        .toSorted(
+          (left, right) =>
+            Number(left.fallbackOnly ?? false) - Number(right.fallbackOnly ?? false) ||
+            right.score - left.score ||
+            left.path.localeCompare(right.path),
+        )
         .slice(0, Math.max(1, params.maxResults ?? 10)),
   });
 }

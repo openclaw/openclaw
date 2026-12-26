@@ -325,6 +325,13 @@ describe("searchMemoryWiki", () => {
     expect(await searchPaths("定时任务没发消息为什么")).toEqual(["entities/exact.md"]);
   });
 
+  it("prefers complete terms across title and body for an adjacent Latin and CJK query", async () => {
+    const { searchPaths, writeNote } = await createQueryVault();
+    await writeNote("entities/partial.md", "Cron", "定时任务没有发出消息");
+    await writeNote("entities/exact.md", "Cron", "定时任务没发消息");
+    expect(await searchPaths("cron定时任务没发消息")).toEqual(["entities/exact.md"]);
+  });
+
   it("backfills a stale compiled alias before accepting a partial match", async () => {
     const { config, writeNote, searchPaths } = await createQueryVault();
     const query = "定时任务没发消息为什么";

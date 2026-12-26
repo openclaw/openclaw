@@ -135,20 +135,22 @@ function normalizeWikiSearchText(value: string | undefined): string {
   return normalizeLowercaseStringOrEmpty(value).normalize("NFC");
 }
 
-function buildSnippet(raw: string, query: string, fallbackOnly: boolean): string {
-  const queryLower = normalizeWikiSearchText(query);
-  const queryTokens = buildQueryTokens(queryLower);
+function buildSnippet(
+  raw: string,
+  queryLower: string,
+  queryTokens: readonly string[],
+  fallbackOnly: boolean,
+): string {
   const searchable = buildSearchableBody(raw);
   const lines = searchable.split(/\r?\n/).filter((line) => line.trim().length > 0);
   let matchingLine = lines.find((line) =>
     lineMatchesQuery(normalizeWikiSearchText(line), queryLower, queryTokens),
   );
   if (matchingLine === undefined && queryTokens.length > 0) {
-    const terms = fallbackOnly ? splitCjkTerms(queryTokens) : queryTokens;
     let bestHits = 0;
     for (const line of lines) {
       const lineLower = normalizeWikiSearchText(line);
-      const hits = terms.reduce((sum, token) => {
+      const hits = queryTokens.reduce((sum, token) => {
         if (lineLower.includes(token)) {
           return sum + 1;
         }
@@ -255,8 +257,6 @@ function splitCjkTerms(tokens: readonly string[]): string[] {
   );
 }
 
-// Unspaced questions often share several adjacent character pairs with a page,
-// but not a whole word. Keep short names and all non-CJK terms mandatory.
 function partialCjkScore(text: string, tokens: readonly string[]): number {
   let score = 1;
   let partial = false;
@@ -585,7 +585,7 @@ function scorePage(params: {
       mode === "route-question" && hasRouteQuestionMatch(buildRouteQuestionFields(page), queryLower)
     )
   ) {
-    return mode === "auto" ? partialCjkScore(combinedLower, splitCjkTerms(queryTokens)) : 0;
+    return mode === "auto" ? partialCjkScore(combinedLower, queryTokens) : 0;
   }
   score += Math.min(10, rawLower.split(queryLower).length - 1);
   for (const token of queryTokens) {
@@ -640,7 +640,8 @@ export function toWikiSearchResult(
   mode: WikiSearchMode,
 ): WikiSearchResult {
   const queryLower = normalizeWikiSearchText(query);
-  const queryTokens = buildQueryTokens(queryLower);
+  const tokens = buildQueryTokens(queryLower);
+  const queryTokens = mode === "auto" ? splitCjkTerms(tokens) : tokens;
   const matchingClaims = getMatchingClaims(page.claims, queryLower, queryTokens, (claim) =>
     scoreClaimMatch({
       ...claim,
@@ -667,7 +668,7 @@ export function toWikiSearchResult(
     score,
     ...(fallbackOnly ? { fallbackOnly: true } : {}),
     snippet: truncateUtf16Safe(
-      matchingClaim?.text ?? buildSnippet(page.raw, query, fallbackOnly),
+      matchingClaim?.text ?? buildSnippet(page.raw, queryLower, queryTokens, fallbackOnly),
       WIKI_SNIPPET_MAX_CHARS,
     ),
     searchMode: mode,

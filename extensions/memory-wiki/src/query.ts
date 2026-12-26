@@ -226,8 +226,6 @@ export async function searchMemoryWiki(
     const { results } = await search(
       candidatePaths.length > 0 ? { relativePaths: candidatePaths } : {},
     );
-    // A stale alias can turn a compiled candidate into a partial match.
-    // Only live full matches can satisfy the limit without checking the body index.
     if (
       candidatePaths.length === 0 ||
       results.filter((hit) => !hit.fallbackOnly).length >= maxResults
