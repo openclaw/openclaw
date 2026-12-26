@@ -593,44 +593,41 @@ describe("sidebar attention refresh ownership", () => {
       writesFail: false,
       revision: 1,
     };
-    const request = vi.fn(
-      async (method: string, params?: unknown) => {
-        const entries = asNullableRecord(asNullableRecord(params)?.entries);
-        const expected = asNullableRecord(asNullableRecord(params)?.expectedEntries);
-        switch (method) {
-          case "cron.list":
-            return cronResponse();
-          case "models.authStatus":
-            return { ts: 1, providers: [] };
-          case "mentions.list":
-            return {
-              gatewayInstanceId: "boot-a",
-              revision: state.revision,
-              items: state.mentions,
-            };
-          case "users.prefs.get":
-            if (state.readsFail) {
-              throw new Error("read timed out");
-            }
-            return { status: "ok", entries: state.stored };
-          case "users.prefs.set":
-            if (state.writesFail) {
-              throw new Error("write timed out");
-            }
-            if (
-              Object.entries(expected ?? {}).some(
-                ([key, value]) =>
-                  JSON.stringify(state.stored[key] ?? null) !== JSON.stringify(value),
-              )
-            ) {
-              return { status: "conflict" };
-            }
-            state.stored = { ...state.stored, ...entries };
-            return { status: "ok" };
-        }
-        throw new Error(`Unexpected request: ${method}`);
-      },
-    );
+    const request = vi.fn(async (method: string, params?: unknown) => {
+      const entries = asNullableRecord(asNullableRecord(params)?.entries);
+      const expected = asNullableRecord(asNullableRecord(params)?.expectedEntries);
+      switch (method) {
+        case "cron.list":
+          return cronResponse();
+        case "models.authStatus":
+          return { ts: 1, providers: [] };
+        case "mentions.list":
+          return {
+            gatewayInstanceId: "boot-a",
+            revision: state.revision,
+            items: state.mentions,
+          };
+        case "users.prefs.get":
+          if (state.readsFail) {
+            throw new Error("read timed out");
+          }
+          return { status: "ok", entries: state.stored };
+        case "users.prefs.set":
+          if (state.writesFail) {
+            throw new Error("write timed out");
+          }
+          if (
+            Object.entries(expected ?? {}).some(
+              ([key, value]) => JSON.stringify(state.stored[key] ?? null) !== JSON.stringify(value),
+            )
+          ) {
+            return { status: "conflict" };
+          }
+          state.stored = { ...state.stored, ...entries };
+          return { status: "ok" };
+      }
+      throw new Error(`Unexpected request: ${method}`);
+    });
     const device = async () => {
       const harness = createGatewayHarness(mockClient(request));
       harness.update({
