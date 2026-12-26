@@ -444,7 +444,15 @@ export async function archiveFormerAgentDatabases(cfg: OpenClawConfig, env: Node
       }
       unregisterOpenClawAgentDatabase({ agentId: candidate.agentId, path: candidate.path, env });
       writeManifest(target, { ...manifest, state: "archived" });
-      if (listNames(agentRoot).length === 0 && fs.existsSync(agentRoot)) {
+      const isWorkingDirectory = listAgentIds(cfg).some((agentId) => {
+        const cwd = resolveAgentRunCwd(cfg, agentId);
+        return (
+          cwd !== undefined &&
+          resolveIdentityPathViaExistingAncestorSync(cwd) ===
+            resolveIdentityPathViaExistingAncestorSync(agentRoot)
+        );
+      });
+      if (!isWorkingDirectory && listNames(agentRoot).length === 0 && fs.existsSync(agentRoot)) {
         fs.rmdirSync(agentRoot);
       }
       changes.push(`Archived former agent folder ${agentRoot} to ${target}.`);

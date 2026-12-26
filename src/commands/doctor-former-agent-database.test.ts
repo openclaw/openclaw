@@ -157,6 +157,14 @@ it("leaves nothing at the old place after listing sessions and running Doctor ag
   });
 });
 
+it("keeps the emptied former folder that is an agent working directory", async () => {
+  await withFormerStore(async ({ stateDir }) => {
+    const root = path.join(stateDir, "agents", "former");
+    await archive(config({ scribe: { cwd: root } }));
+    expect(fs.readdirSync(root)).toEqual([]);
+  });
+});
+
 it("copies across devices before removing the source", async () => {
   await withFormerStore(async ({ stateDir, former }) => {
     const rename = fs.renameSync.bind(fs);
