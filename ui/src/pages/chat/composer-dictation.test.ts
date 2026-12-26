@@ -759,6 +759,41 @@ describe("ComposerDictationOwner", () => {
     unsubscribe();
   });
 
+  it.each([
+    {
+      name: "revised partial",
+      initialPartial: "I saw a pair",
+      lateEvent: { type: "partial", text: "I saw a pear growing" },
+      expected: "Look. I saw a pear growing",
+    },
+    {
+      name: "cleared partial",
+      initialPartial: "stale draft",
+      lateEvent: { type: "partial", text: "" },
+      expected: "Look.",
+    },
+    {
+      name: "non-final transcript revision",
+      initialPartial: "I saw a pair",
+      lateEvent: { type: "transcript", text: "I saw a pear", final: false },
+      expected: "Look. I saw a pear",
+    },
+  ])(
+    "applies a late $name during finalization without waiting for another final",
+    async ({ initialPartial, lateEvent, expected }) => {
+      const { controller, onCommit, onError } = createHarness();
+      await startDirect(controller);
+      transcript("Look.");
+      emit({ type: "partial", text: initialPartial });
+      const finished = controller.finishActive();
+      emit(lateEvent);
+      emit({ type: "close", reason: "completed" });
+      await expect(finished).resolves.toBe(true);
+      expect(onCommit).toHaveBeenCalledExactlyOnceWith(expected, true);
+      expect(onError).not.toHaveBeenCalled();
+    },
+  );
+
   it.each(["completed", "timeout", "disconnect"])(
     "reports an empty %s drain once",
     async (outcome) => {

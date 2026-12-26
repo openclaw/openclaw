@@ -747,3 +747,39 @@ it("keeps split Talk listening after a successfully completed empty utterance", 
   expect(tracks).toHaveLength(2);
   expect(h.called("chat.send")).toBe(false);
 });
+
+it("sends the revised transcript once when a replacement partial arrives during close drain", async () => {
+  const h = harness();
+  const sent = observeSend(h);
+  h.intercept("talk.session.close", async (_next, params) => {
+    const captureId = asOptionalRecord(params)?.sessionId;
+    h.emit("talk.event", {
+      transcriptionSessionId: captureId,
+      type: "partial",
+      text: "I saw a pear growing",
+    });
+    h.emit("talk.event", { transcriptionSessionId: captureId, type: "close", reason: "completed" });
+    return { ok: true };
+  });
+  await h.state.toggleRealtimeTalk();
+  h.emit("talk.event", {
+    transcriptionSessionId: "capture-1",
+    type: "transcript",
+    text: "Look.",
+    final: true,
+  });
+  h.emit("talk.event", {
+    transcriptionSessionId: "capture-1",
+    type: "partial",
+    text: "I saw a pair",
+  });
+  expect(h.called("chat.send")).toBe(false);
+  h.utterance();
+  await sent;
+  const sends = h.request.mock.calls.filter(([method]) => method === "chat.send");
+  expect(sends).toHaveLength(1);
+  expect(sends[0]?.[1]).toMatchObject({
+    sessionKey,
+    message: "Look. I saw a pear growing",
+  });
+});
