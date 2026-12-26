@@ -36,7 +36,7 @@ export type PendingChatAbort = ChatAbortIntentBase & {
 export type ChatAbortIntent = PendingChatAbort | (ChatAbortIntentBase & { runId: null });
 
 export type ChatAbortRequestResult =
-  | { ok: true; refreshHistory: boolean }
+  | { ok: true; refreshHistory: boolean; stopped: boolean }
   | { ok: false; error: unknown; errorKind?: "state_contention" };
 
 export async function requestChatAbort(
@@ -67,6 +67,7 @@ export async function requestChatAbort(
         response?.aborted === false ||
         response?.status === "no-active-run" ||
         (sessionAbort && response?.abortedRunId === null),
+      stopped: response?.aborted !== false && response?.status !== "no-active-run",
     };
   } catch (err) {
     return {
