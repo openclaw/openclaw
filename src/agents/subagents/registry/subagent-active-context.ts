@@ -9,7 +9,10 @@ import {
 } from "../../tools/sessions-helpers.js";
 import { resolveSubagentCompletionResultText } from "../completion/subagent-completion-result.js";
 import { isSubagentRunVisibleToSession } from "./subagent-control-scope.js";
-import { hasOutstandingSubagentCompletion } from "./subagent-delivery-state.js";
+import {
+  hasOutstandingSubagentCompletion,
+  resolveSubagentDeliveryStatus,
+} from "./subagent-delivery-state.js";
 import { subagentWorkerOutcomeStatus } from "./subagent-lifecycle-events.js";
 import { buildSubagentList, captureSubagentListReadContext } from "./subagent-list.js";
 import { withSubagentSessionListRead } from "./subagent-registry-read-index.js";
@@ -42,7 +45,7 @@ function formatPendingResult(entry: SubagentRunRecord): string {
     `run_json=${quotePromptData(entry.runId)};`,
     `session_json=${quotePromptData(entry.childSessionKey)};`,
     `outcome=${subagentWorkerOutcomeStatus(entry.endedReason, entry.execution.outcome)};`,
-    `delivery=${entry.delivery?.status ?? "pending"};`,
+    `delivery=${resolveSubagentDeliveryStatus(entry) ?? "pending"};`,
     `requester_continuation=${entry.requesterSettleWake ? "pending" : "none"};`,
     `task_json=${quotePromptData(truncateUtf16Safe(entry.task, 96))};`,
     `result_json=${sanitizeForPromptLiteral(JSON.stringify(truncateUtf16Safe(result, PENDING_RESULT_MAX_CHARS)))};`,

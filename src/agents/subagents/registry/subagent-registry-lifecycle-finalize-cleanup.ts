@@ -17,6 +17,7 @@ import {
   ensureDeliveryState,
   clearSubagentPendingDelivery,
   isSubagentDeliveryClosed,
+  recordPrivateConsumption,
   recordRequesterHandoff,
   keepsUndeliveredSubagentResult,
 } from "./subagent-delivery-state.js";
@@ -48,6 +49,7 @@ import {
   isSubagentRegistryReadbackPending,
 } from "./subagent-registry-persistence.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
+import { readSubagentRequesterTurnFinal } from "./subagent-requester-delivery.js";
 import { getSubagentRunRuntimeKey, isSameSubagentRunOwner } from "./subagent-run-generation.js";
 
 function retainsSubagentRetryAfterDrain(
@@ -182,6 +184,19 @@ export const finalizeSubagentCleanup = async (
     return;
   }
   if (action === "delivered" || action === "requester_waiting") {
+    let visibleFinal = false;
+    if (
+      action === "delivered" &&
+      entry.completionTarget === "parent" &&
+      entry.delivery?.status !== "delivered"
+    ) {
+      visibleFinal = await readSubagentRequesterTurnFinal(params.getRuntimeConfig(), entry);
+      if (!isCurrent()) {
+        await retireSupersededCleanupIfNeeded(context, entry, cleanupGeneration);
+        return;
+      }
+      assertCurrent();
+    }
     const finalizeDelivery = (draft: SubagentRunRecord) => {
       const delivery = ensureDeliveryState(draft);
       const shouldCreditDelivery =
@@ -190,6 +205,10 @@ export const finalizeSubagentCleanup = async (
           handedOff: false,
         }) === "delivered";
       if (shouldCreditDelivery) {
+        if (delivery.status !== "delivered") {
+          // No delivery result reached this row, as when a consumed result is restored on restart.
+          recordPrivateConsumption(draft, visibleFinal);
+        }
         const deliveredAt = delivery.deliveredAt ?? delivery.announcedAt ?? Date.now();
         delivery.status = "delivered";
         delivery.deliveredAt = deliveredAt;
