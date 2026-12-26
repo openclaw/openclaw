@@ -436,6 +436,7 @@ export function createMessageImagePresentation(props: MessageImageProps) {
       };
     }
     const changed = element.getAttribute("src") !== url;
+    const first = !element.hasAttribute("src");
     updateImagePreview(
       element,
       url,
@@ -445,7 +446,7 @@ export function createMessageImagePresentation(props: MessageImageProps) {
     );
     if (changed) {
       element.style.visibility = "";
-      if ((thumbnail?.url === url || isInlineImageSource(url)) && element.decode) {
+      if ((thumbnail?.url === url || (first && isInlineImageSource(url))) && element.decode) {
         // Keep the reserved surface visible; only this preview waits for its pixels.
         element.style.visibility = "hidden";
         const reveal = () => {

@@ -651,6 +651,7 @@ it("shows a saved thumbnail that continues downloading past 30 seconds", () =>
     });
     await view.receive(metadataResponse(true, "before-refresh"));
     const displayed = expectDefined(view.displayed[0], "local preview");
+    displayed.decode = () => new Promise<void>(() => {});
     await vi.advanceTimersByTimeAsync(1_000);
     await view.receive(metadataResponse(), 1);
     await vi.advanceTimersByTimeAsync(19_000);
@@ -667,6 +668,7 @@ it("shows a saved thumbnail that continues downloading past 30 seconds", () =>
     stream.close();
     await settleMedia();
     const url = expectDefined(displayed.getAttribute("src"), "saved preview");
+    expect(displayed.style.visibility).toBe("");
     expect(await previewBlobs.get(url)?.arrayBuffer()).toEqual(new Uint8Array([1, 2]).buffer);
     imageEvent(displayed);
     await vi.advanceTimersByTimeAsync(30_000);
