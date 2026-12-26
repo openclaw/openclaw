@@ -124,17 +124,23 @@ export function planSlackRolloverCloseout(roll: {
   const realKept: AnyChunk[] = [{ type: "plan_update", title: roll.title }];
   const closeoutKept: AnyChunk[] = [{ type: "plan_update", title: roll.title }];
   for (const chunk of roll.full ?? []) {
-    if (
-      chunk.type === "task_update" &&
-      (roll.previous.tasks.has(chunk.id) || roll.admittedTaskIds?.has(chunk.id))
-    ) {
-      realKept.push(chunk.status === "in_progress" ? { ...chunk, status: "complete" } : chunk);
-      closeoutKept.push(
-        chunk.status === "in_progress" || chunk.status === "pending"
-          ? { ...chunk, status: "complete" }
-          : chunk,
-      );
+    if (chunk.type !== "task_update") {
+      continue;
     }
+    const alreadyShown = roll.previous.tasks.has(chunk.id);
+    const newlyAdmitted = !alreadyShown && Boolean(roll.admittedTaskIds?.has(chunk.id));
+    if (!alreadyShown && !newlyAdmitted) {
+      continue;
+    }
+    if (newlyAdmitted && chunk.status === "pending") {
+      continue;
+    }
+    realKept.push(chunk.status === "in_progress" ? { ...chunk, status: "complete" } : chunk);
+    closeoutKept.push(
+      chunk.status === "in_progress" || chunk.status === "pending"
+        ? { ...chunk, status: "complete" }
+        : chunk,
+    );
   }
   const { snapshot } = reconcileSlackNativeTaskChunks({
     previous: roll.previous,

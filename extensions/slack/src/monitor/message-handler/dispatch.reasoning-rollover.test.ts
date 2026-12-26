@@ -614,17 +614,21 @@ it.each([
 
     const messages = expectStreamMessages();
     expect(messages.length).toBeGreaterThanOrEqual(3);
-    const stepOneTitles = messages.map((message) =>
-      taskRowsOf(message, /^plan_step_1$/u).map((chunk) => String(chunk.title)),
-    );
-    expect(stepOneTitles[0]).toEqual([steps[0]?.step]);
+    const stepOneRows = messages.map((message) => taskRowsOf(message, /^plan_step_1$/u));
+    const stepOneTitles = stepOneRows.map((rows) => rows.map((chunk) => String(chunk.title)));
+    expect(
+      stepOneRows[0]?.map((chunk) => ({ title: String(chunk.title), status: chunk.status })),
+    ).toEqual([
+      { title: steps[0]?.step, status: "pending" },
+      { title: steps[0]?.step, status: "complete" },
+    ]);
     const carrying = stepOneTitles.flatMap((titles, index) =>
       titles.includes(revised) ? [index] : [],
     );
     expect(carrying).toHaveLength(1);
     expect(carrying[0]).toBeGreaterThan(0);
     expect(stepOneTitles[carrying[0] ?? 0]?.at(-1)).toBe(revised);
-    expect(stepOneTitles.flat().filter((title) => title === steps[0]?.step)).toHaveLength(1);
+    expect(stepOneTitles.slice(1).flat().includes(steps[0]?.step ?? "")).toBe(false);
     expect(carriesText(messages.at(-1) ?? [])).toBe(true);
     expect(deliverRepliesMock).not.toHaveBeenCalled();
   },
