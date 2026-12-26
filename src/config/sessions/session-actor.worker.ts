@@ -435,11 +435,7 @@ export function createSessionActorWorker(
           registerSessionActorEntryPatchOwner(opened, prepareEntryPatch);
           registerParticipantOwner(opened);
           registerTranscriptRewriteOwner(opened);
-          if (
-            !opened.db.isTransaction &&
-            (!retainedState(opened, target.sessionKey) ||
-              !residents.get(target.sessionKey)?.transcript.contextStats)
-          ) {
+          if (!opened.db.isTransaction && !retainedState(opened, target.sessionKey)) {
             return runSqliteImmediateTransactionSync(opened.db, () => apply(opened));
           }
           let phaseStarted = performance.now();
