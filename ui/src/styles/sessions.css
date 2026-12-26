@@ -823,6 +823,13 @@ a.worktree-row__owner:focus-visible {
 
 .projects-row__shared {
   gap: 5px;
+  max-width: max(45cqi, 100cqi - 22rem);
+
+  & > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
 
   & svg {
     width: 13px;
