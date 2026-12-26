@@ -890,10 +890,10 @@ export function detachSessionPromptState(params: {
   entries: SessionEntry[];
   historyBoundaryCount?: number;
   route: Parameters<typeof buildSystemPromptRouteKey>[0];
-  surfaces: readonly string[];
+  chatSurfaces: readonly string[];
   fallbackActive?: boolean;
 }): EmbeddedSessionPromptState {
-  const { state, entries, historyBoundaryCount, route, surfaces } = params;
+  const { state, entries, historyBoundaryCount, route, chatSurfaces, fallbackActive } = params;
   const marker = entries.findLast(
     (entry) => entry.type === "custom" && entry.customType === "openclaw.system-prompt",
   );
@@ -903,15 +903,17 @@ export function detachSessionPromptState(params: {
   if (
     typeof savedRouteKey !== "string" ||
     typeof surface !== "string" ||
-    !surfaces.includes(surface.split(":", 1)[0]!)
+    sameSystemPromptRoute(savedRouteKey, buildSystemPromptRouteKey(route))
   ) {
+    return state;
+  }
+  const savedSurface = surface.split(":", 1)[0]!;
+  if (fallbackActive ? savedSurface === "exact-grant" : !chatSurfaces.includes(savedSurface)) {
     return state;
   }
   const { restart } = resolveSessionSystemPromptSeries({
     state: { ...state },
-    routeKey: params.fallbackActive
-      ? savedRouteKey
-      : buildSystemPromptRouteKey({ ...route, surface }),
+    routeKey: fallbackActive ? savedRouteKey : buildSystemPromptRouteKey({ ...route, surface }),
     entries,
     historyBoundaryCount,
   });
@@ -1033,26 +1035,26 @@ export async function persistSessionSystemPrompt(
     return;
   }
   const previous = state.systemPrompt;
+  const append = state.detached ? undefined : appendEntry;
   const candidate = state.pendingToolSurface ?? state.toolSurface;
   const toolSurface =
     candidate?.routeKey === snapshot.routeKey && candidate.historyId === snapshot.historyId
       ? candidate
       : undefined;
   if (
-    !state.detached &&
-    (state.pendingToolSurface ||
-      snapshot.restart ||
-      !previous ||
-      snapshot.prefix !== previous.prefix ||
-      snapshot.renderedPrefix !== previous.renderedPrefix ||
-      snapshot.routeKey !== previous.routeKey ||
-      snapshot.historyId !== previous.historyId ||
-      snapshot.boundaryCount !== previous.boundaryCount ||
-      snapshot.permissionNotice !== previous.permissionNotice ||
-      snapshot.usageRanking !== previous.usageRanking)
+    state.pendingToolSurface ||
+    snapshot.restart ||
+    !previous ||
+    snapshot.prefix !== previous.prefix ||
+    snapshot.renderedPrefix !== previous.renderedPrefix ||
+    snapshot.routeKey !== previous.routeKey ||
+    snapshot.historyId !== previous.historyId ||
+    snapshot.boundaryCount !== previous.boundaryCount ||
+    snapshot.permissionNotice !== previous.permissionNotice ||
+    snapshot.usageRanking !== previous.usageRanking
   ) {
     try {
-      await appendEntry(
+      await append?.(
         "openclaw.system-prompt",
         toolSurface
           ? {

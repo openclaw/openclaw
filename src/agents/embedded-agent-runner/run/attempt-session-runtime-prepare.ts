@@ -280,16 +280,16 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     }
     const promptStateLease = retainEmbeddedSessionPromptState(attempt.sessionId);
     resources.promptStateLease = promptStateLease;
-    const sessionPromptState =
-      toolSurface === "exact-grant"
-        ? detachSessionPromptState({
-            state: promptStateLease.state,
-            ...prepared.sessionManager[sessionManagerReadPromptHistory](),
-            route: promptRoute,
-            surfaces: ["code-mode", toolSearchConfig.mode],
-            fallbackActive: attempt.fallbackActive,
-          })
-        : promptStateLease.state;
+    const sessionPromptState = attempt.exactToolGrant
+      ? detachSessionPromptState({
+          state: promptStateLease.state,
+          ...prepared.sessionManager[sessionManagerReadPromptHistory](),
+          route: promptRoute,
+          chatSurfaces:
+            toolSurface === "exact-grant" ? ["code-mode", toolSearchConfig.mode] : [toolSurface],
+          fallbackActive: attempt.fallbackActive,
+        })
+      : promptStateLease.state;
     const rankingStartedAt = Date.now();
     await prepareUsageRanking(prepared.sessionManager, sessionPromptState);
     input.setup.recordPrepWait?.("history.usage-ranking", rankingStartedAt);

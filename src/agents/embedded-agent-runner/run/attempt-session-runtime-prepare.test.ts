@@ -32,6 +32,7 @@ import {
   projectRecordedModelPrompt,
 } from "../../../sessions/user-turn-transcript.message.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
+import { exactToolGrant } from "../../../shared/tool-grant.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../../state/openclaw-agent-db.js";
 import {
   closeAdmittedRunDelegatedAuthority,
@@ -561,22 +562,31 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
     expect(await turn([read])).toEqual({ series: "pinned", listed: ["read"] });
   });
 
-  const createAlertFixture = (surface: "code-mode" | "search") => {
+  const createAlertFixture = (surface: "code-mode" | "search" | "direct") => {
     const fixture = createHistoryFixture([]);
     const { input } = fixture;
     const [exec, notify] = [createStubTool("exec"), createStubTool("notify")];
-    input.toolBase.toolSearchConfig = resolveToolSearchConfig({
-      tools: { toolSearch: { enabled: true, mode: "tools" } },
-    });
-    const turn = async (kind: "chat" | "alert", current: string) => {
+    const turn = async (kind: "chat" | "alert", current: string, runSurface = surface) => {
       const chat = kind === "chat";
+      input.attempt.exactToolGrant = chat ? undefined : exactToolGrant(["notify"]);
+      const toolSurfaceRuntime = createAgentHarnessToolSurfaceRuntimeCore({
+        config: { tools: { codeMode: "auto", toolSearch: surface === "search" } },
+        exactToolGrant: input.attempt.exactToolGrant,
+        model: { compat: { codeMode: runSurface === "code-mode" ? "preferred" : undefined } },
+        modelToolsEnabled: true,
+      });
+      onTestFinished(toolSurfaceRuntime.cleanup);
+      const { plan } = toolSurfaceRuntime;
+      Object.assign(input.toolBase, {
+        toolSurfaceRuntime,
+        toolSearchConfig: plan.toolSearchConfig,
+        codeModeControlsEnabledForRun: plan.codeModeControlsEnabled,
+        toolSearchControlsEnabledForRun: plan.toolSearchControlsEnabled,
+      });
       mocks.retainSessionPromptState.mockImplementation(() => ({
         state: { toolResults: fixture.promptState.toolResults },
         [Symbol.dispose]: vi.fn(),
       }));
-      input.toolBase.codeModeControlsEnabledForRun = chat && surface === "code-mode";
-      input.toolBase.toolSearchControlsEnabledForRun = chat && surface === "search";
-      input.toolBase.toolSurfaceRuntime.plan.exactGrantDisabledControls = !chat;
       const runtime = await fixture.prepare();
       const prompt = await runtime.prepareSystemPromptUpdate!(current, true);
       prompt.commit?.();
@@ -623,20 +633,27 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
     },
   );
 
-  it("keeps the chat's prompt after an exact grant that ran on a fallback model", async () => {
-    const { entries, input, turn } = createAlertFixture("code-mode");
-    await turn("chat", "## Policy\nA");
-    const saved = [...entries];
-    const { modelId } = input.attempt;
-    Object.assign(input.attempt, { modelId: "fallback", fallbackActive: true });
-    await turn("alert", "## Policy\nB");
-    expect(entries).toEqual(saved);
-    Object.assign(input.attempt, { modelId, fallbackActive: false });
-    expect(await turn("chat", "## Policy\nA")).toMatchObject({
-      series: "pinned",
-      listed: ["exec"],
-    });
-  });
+  it.each([
+    ["code-mode", "code-mode"],
+    ["code-mode", "direct"],
+    ["search", "search"],
+    ["direct", "code-mode"],
+    ["direct", "direct"],
+  ] as const)(
+    "keeps a %s chat's prompt after an exact grant on a %s fallback model",
+    async (surface, fallback) => {
+      const { entries, input, turn } = createAlertFixture(surface);
+      await turn("chat", "## Policy\nA");
+      const saved = [...entries];
+      const { modelId } = input.attempt;
+      Object.assign(input.attempt, { modelId: "fallback", fallbackActive: true });
+      await turn("alert", "## Policy\nB", fallback);
+      expect(entries).toEqual(saved);
+      Object.assign(input.attempt, { modelId, fallbackActive: false });
+      const chat = await turn("chat", "## Policy\nA");
+      expect(chat).toMatchObject({ series: "pinned", listed: ["exec"] });
+    },
+  );
 
   it.each(["model switch", "model switch and back", "compaction", "retirement"] as const)(
     "saves an exact grant's own prompt when a %s ended the chat's",
