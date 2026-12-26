@@ -283,6 +283,7 @@ it.each([
   ["a device rejection", "device.pair.reject", undefined],
   ["an ID enrollment", "openclawId.authority", undefined],
   ["a settings change", "config.set", undefined],
+  ["a dismissed queued message", "chat.pendingInputs.own", undefined],
 ])("keeps the full deadline for %s sent during the wake check", async (_, method, options) => {
   const { socket, snapshot } = await connectRecovery();
   await sleepWithoutPageEvent();
@@ -342,7 +343,7 @@ it("starts a new wake check after a quick switch away and back", async () => {
 
 it("keeps the full deadline when a stalled page still has a request uploading", async () => {
   const { socket, snapshot } = await connectRecovery();
-  void snapshot.client.request("chat.send", {}).catch(() => {});
+  void snapshot.client.request("chat.send", {}, { resentOnReconnect: true }).catch(() => {});
   await vi.advanceTimersByTimeAsync(1_000);
   vi.setSystemTime(Date.now() + 5_000);
   await vi.advanceTimersByTimeAsync(1_000);

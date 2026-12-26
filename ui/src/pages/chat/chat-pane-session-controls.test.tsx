@@ -873,6 +873,7 @@ describe("chat pane model controls", () => {
           timeoutMs: GATEWAY_STARTUP_ADMISSION_WAIT_MS,
           signal: expect.any(AbortSignal),
           onSent: expect.any(Function),
+          resentOnReconnect: true,
           retainSentResultOnAbort: true,
         },
       ),

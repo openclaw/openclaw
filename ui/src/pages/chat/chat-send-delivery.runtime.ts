@@ -428,6 +428,7 @@ export async function sendPreparedChatQueueItem(
           mentions: submitted.mentions,
           attachments: attachments.length ? attachments : undefined,
           runId,
+          resentOnReconnect: true,
           sessionKey: route,
           agentId: prepared.agentId,
           ...(sendingItem.offlineTarget === "guarded"

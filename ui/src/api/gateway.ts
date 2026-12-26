@@ -82,7 +82,6 @@ const REPEATED_REQUESTS = new Set([
   "health",
   "chat.metadata",
   "chat.startup",
-  "chat.pendingInputs.own",
   "sessions.subscribe",
   "sessions.messages.subscribe",
   "sessions.messages.unsubscribe",
