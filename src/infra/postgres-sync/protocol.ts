@@ -29,6 +29,8 @@ export type PostgresErrorData = {
   constraint?: string;
   column?: string;
 };
+export type PostgresStatementTargets = (string | undefined)[];
+
 export type BridgeCommand =
   | { operation: "connect"; schema: string }
   | { operation: "close" }
@@ -43,7 +45,11 @@ export type BridgeCommand =
     }
   | {
       operation: "query";
-      trace?: PostgresTrace & { remaining: number; targets?: string[]; store?: string };
+      trace?: PostgresTrace & {
+        remaining: number;
+        targets?: PostgresStatementTargets;
+        store?: string;
+      };
       schema: string;
       sql: string;
       parameters: readonly SQLInputValue[];
@@ -74,7 +80,7 @@ export type BridgeWorkerData = {
 export function preparePostgresQuery(sql: string): {
   sql: string;
   mutation?: PostgresResult["mutation"];
-  targets?: string[];
+  targets?: PostgresStatementTargets;
 } {
   let result = "";
   let parameter = 0;
@@ -82,9 +88,65 @@ export function preparePostgresQuery(sql: string): {
   let statement = 0;
   let parenDepth = 0;
   let command: string | undefined;
-  let targets: string[] | undefined;
+  let targets: PostgresStatementTargets | undefined;
   let previousToken: string | undefined;
   let mutation: PostgresResult["mutation"];
+  let ctes: Set<string> | undefined;
+  let compound = false;
+  let relation: "next" | "qualified" | "found" | undefined;
+
+  function identifier(raw: string, keyword?: string) {
+    if (parenDepth !== 0 || compound) {
+      return;
+    }
+    if (keyword === "ATOMIC" && previousToken === "BEGIN") {
+      compound = true;
+      return;
+    }
+    if (relation === "found") {
+      relation = undefined;
+      command = undefined;
+    }
+    if (relation) {
+      if (keyword === "ONLY") {
+        return;
+      }
+      const table = keyword ? raw.toLowerCase() : raw.slice(1, -1);
+      if (
+        table.length <= 63 &&
+        (relation === "qualified" || command !== "SELECT" || !ctes?.has(table))
+      ) {
+        (targets ??= [])[statement] = table;
+      }
+      relation = "found";
+      return;
+    }
+    if (
+      command === "WITH" &&
+      (previousToken === "WITH" || previousToken === "RECURSIVE" || previousToken === ",")
+    ) {
+      (ctes ??= new Set()).add(keyword ? raw.toLowerCase() : raw.slice(1, -1));
+    }
+    if (
+      statementStart ||
+      (command === "WITH" &&
+        previousToken === ")" &&
+        keyword &&
+        /^(?:SELECT|UPDATE|DELETE|INSERT|MERGE)$/.test(keyword))
+    ) {
+      command = keyword;
+    }
+    if (
+      command === "UPDATE" ||
+      (keyword === "FROM" &&
+        previousToken !== "DISTINCT" &&
+        (command === "SELECT" || command === "DELETE")) ||
+      (keyword === "INTO" && (command === "INSERT" || command === "MERGE"))
+    ) {
+      relation = "next";
+    }
+  }
+
   for (let i = 0; i < sql.length;) {
     const rest = sql.slice(i);
     const quoted =
@@ -119,6 +181,9 @@ export function preparePostgresQuery(sql: string): {
       result += quoted[0];
       i += quoted[0].length;
       if (!quoted[0].startsWith("--")) {
+        if (quoted[0].startsWith('"')) {
+          identifier(quoted[0]);
+        }
         previousToken = undefined;
         statementStart = false;
       }
@@ -137,33 +202,7 @@ export function preparePostgresQuery(sql: string): {
       const word = /^[A-Za-z_][A-Za-z_0-9$]*/.exec(rest)?.[0];
       if (word) {
         const keyword = word.toUpperCase();
-        const startsCommand =
-          statementStart ||
-          (command === "WITH" &&
-            parenDepth === 0 &&
-            previousToken === ")" &&
-            /^(?:SELECT|UPDATE|DELETE|INSERT|MERGE)$/.test(keyword));
-        if (startsCommand) {
-          command = keyword;
-        }
-        if (
-          parenDepth === 0 &&
-          ((keyword === "FROM" &&
-            previousToken !== "DISTINCT" &&
-            (command === "SELECT" || command === "DELETE")) ||
-            (keyword === "INTO" && (command === "INSERT" || command === "MERGE")) ||
-            (keyword === "UPDATE" && startsCommand))
-        ) {
-          const relation =
-            /^\s+(?:ONLY\s+)?(?:(?:"[^"]+"|[a-z_][\w$]*)\s*\.\s*)?(?:"([a-z_][\w$]{0,62})"|([a-z_][\w$]{0,62}))(?=\s|[;(]|$)\s*(\()?/i.exec(
-              rest.slice(word.length),
-            );
-          const table = relation?.[1] ?? relation?.[2]?.toLowerCase();
-          if (table && !(keyword === "FROM" && relation?.[3])) {
-            (targets ??= [])[statement] = table;
-          }
-          command = undefined;
-        }
+        identifier(word, keyword);
         if (previousToken !== "AS" && previousToken !== ".") {
           if (keyword === "INTO" && previousToken !== "INSERT" && previousToken !== "MERGE") {
             mutation = "unscoped";
@@ -200,8 +239,20 @@ export function preparePostgresQuery(sql: string): {
           statement++;
         }
         command = undefined;
+        relation = undefined;
+        ctes = undefined;
         statementStart = true;
       } else if (!/\s/.test(character)) {
+        if (relation) {
+          const qualified = relation === "found" && character === ".";
+          if (targets && (qualified || (character === "(" && command === "SELECT"))) {
+            targets[statement] = undefined;
+          }
+          relation = qualified ? "qualified" : undefined;
+          if (!qualified) {
+            command = undefined;
+          }
+        }
         if (character === "(") {
           parenDepth++;
         } else if (character === ")") {
@@ -211,7 +262,7 @@ export function preparePostgresQuery(sql: string): {
       }
     }
   }
-  return { sql: result, mutation, targets };
+  return { sql: result, mutation, targets: compound ? undefined : targets };
 }
 
 export function validatePostgresBindings(parameters: readonly unknown[]): void {

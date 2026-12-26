@@ -41,6 +41,7 @@ import {
   type BridgeReply,
   type BridgeCommand,
   type PostgresResult,
+  type PostgresStatementTargets,
   type PostgresBridge,
 } from "./protocol.js";
 import { isCommittingPostgresReadSnapshot, runPostgresTransactionSync } from "./transaction.js";
@@ -199,12 +200,12 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
   private request(
     request: Exclude<BridgeCommand, { operation: "recovery-generation" | "release" }>,
     outcomeUnknown?: boolean,
-    targets?: string[],
+    targets?: PostgresStatementTargets,
   ): PostgresResult;
   private request(
     request: BridgeCommand,
     outcomeUnknown = true,
-    targets?: string[],
+    targets?: PostgresStatementTargets,
   ): PostgresResult | string | boolean {
     if (this.mainThread && request.operation !== "close" && request.operation !== "release") {
       assertEngineStoreExecutionAllowed();

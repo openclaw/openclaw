@@ -351,17 +351,22 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
     const { batch } = traced(() =>
       run(() => {
         db.exec("BEGIN");
-        db.prepare('insert into "session_nodes" (id) values (?)').run(73);
-        db.prepare("SELECT 'FROM session_inbox' AS label, id FROM session_nodes WHERE id = ?").get(
-          73,
-        );
+        db.prepare('insert into"session_nodes" (id) values (?)').run(73);
+        db.prepare(
+          "SELECT 'FROM session_inbox' AS label, id FROM /* source */ session_nodes WHERE id = ?",
+        ).get(73);
         db.exec(
           'WITH input AS (SELECT 1 AS id) UPDATE "session_nodes" SET id = input.id FROM input',
         );
         db.exec('DELETE FROM pg_temp."session_nodes" WHERE id = 42');
+        db.exec('WITH "session_nodes" AS (SELECT 1 AS id) SELECT * FROM session_nodes');
+        db.exec("WITH session_nodes AS (SELECT 1 AS id) SELECT * FROM pg_temp.session_nodes");
         db.exec("SELECT * FROM private_123");
         db.exec(
-          "SELECT $$FROM session_nodes$$; /* FROM session_nodes */ UPDATE session_nodes SET id = 2; COMMIT",
+          "SELECT $$FROM session_nodes$$; /* FROM session_nodes */ UPDATE session_nodes SET id = 2",
+        );
+        db.exec(
+          "CREATE FUNCTION pg_temp.probe() RETURNS int LANGUAGE SQL BEGIN ATOMIC SELECT 1; END; SELECT * FROM session_nodes; COMMIT",
         );
       }),
     );
@@ -372,8 +377,12 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
       ["UPDATE", "session_nodes"],
       ["DELETE", "session_nodes"],
       ["SELECT", undefined],
+      ["SELECT", "session_nodes"],
+      ["SELECT", undefined],
       ["SELECT", undefined],
       ["UPDATE", "session_nodes"],
+      ["CREATE", undefined],
+      ["SELECT", undefined],
       ["COMMIT", undefined],
     ]);
     for (const statement of batch.statements) {
