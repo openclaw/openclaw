@@ -180,8 +180,14 @@ it("runs a script with its owner’s rights across another administrator’s cha
       });
       expect(await run()).toBe(false);
       await rpc(cloner, "cron.update", { id, patch: { description: "Saved with full rights" } });
+      expect((await read()).scopeLimit).toEqual(["operator.write"]);
+      expect(await run()).toBe(false);
+      const approved = { kind: "script", script: `${payload.script} // approved` };
+      await rpc(cloner, "cron.update", { id, patch: { payload: approved } });
       expect((await read()).scopeLimit).toBeUndefined();
-      await switchOnAndOff(ui(editor, "operator.write"));
+      const limited = ui(editor, "operator.write");
+      await rpc(limited, "cron.update", { id, patch: { description: "Saved with less" } });
+      await switchOnAndOff(limited);
       expect((await read()).scopeLimit).toBeUndefined();
       expect(await run()).not.toBe(false);
       const newOwner = manager.authenticatedUserProfile.profileId;

@@ -118,7 +118,6 @@ export function applyCronSaver(params: {
   job: CronStoredJob;
   previousJob?: CronStoredJob;
   saver: CronSaver | undefined;
-  togglesOnly: boolean;
 }): void {
   const { job, previousJob, saver } = params;
   const transferred = previousJob && previousJob.ownerProfileId !== job.ownerProfileId;
@@ -140,12 +139,13 @@ export function applyCronSaver(params: {
     previousJob.ownerTransferPending ||
     cronTaskChanged(previousJob, job);
   delete job.ownerTransferPending;
-  if (!saver.scopeLimit) {
-    if (changed || !params.togglesOnly) {
-      delete job.scopeLimit;
-    }
-  } else if (changed) {
+  if (!changed) {
+    return;
+  }
+  if (saver.scopeLimit) {
     job.scopeLimit = saver.scopeLimit;
+  } else {
+    delete job.scopeLimit;
   }
 }
 
