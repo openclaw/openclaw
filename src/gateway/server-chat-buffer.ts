@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { AgentAssistantSourceReceipt } from "../infra/agent-events.js";
 import { mergeAssistantText, type AssistantTextSnapshot } from "./agent-event-assistant-text.js";
 import {
@@ -7,14 +7,36 @@ import {
   type createLiveAssistantTextProjection,
 } from "./live-chat-projector.js";
 
+type SourceCommit = Readonly<{
+  receipt: AgentAssistantSourceReceipt;
+  messageId?: string;
+  messageSeq: number | null | undefined;
+}>;
+
+function matchesCommit(commit: SourceCommit | undefined, source: AgentAssistantSourceReceipt) {
+  return (
+    commit?.receipt === source &&
+    commit.messageId === source.committedMessageId &&
+    commit.messageSeq === source.committedMessageSeq
+  );
+}
+
 export type ChatRunBufferState = {
+  liveTextEpoch?: {
+    transcriptHandoff?: true;
+    terminalReply?: { occurrence: string; idempotencyKey?: string };
+  };
+  supersededReceipts?: Set<string>;
   rawBuffer?: string;
   rawOffset?: number;
   assistantItems?: Map<
     string | symbol | undefined,
     {
       committed?: true;
+      revision?: "pre-tool" | "replacement";
       source?: AgentAssistantSourceReceipt;
+      lastCommit?: SourceCommit;
+      deferredReply?: { length: number; digest: string; idempotencyKey?: string };
       published?: boolean;
       start?: number;
       end?: number | null;
@@ -41,18 +63,33 @@ export type ChatRunBufferState = {
 
 type BufferInput = Parameters<typeof mergeAssistantText>[1];
 
+export const replyDigest = (text: string) =>
+  createHash("sha256").update(text, "utf16le").digest("hex");
+
+export function retireTerminalReply(record: ChatRunBufferState) {
+  const reply = record.liveTextEpoch?.terminalReply;
+  if (reply) {
+    if (reply.idempotencyKey) {
+      (record.supersededReceipts ??= new Set()).add(reply.idempotencyKey);
+    }
+    record.liveTextEpoch = { transcriptHandoff: true };
+  }
+}
+
 const invalidateRange = (item: { start?: number; end?: number | null }) => {
   delete item.start;
   item.end = null;
 };
 
-export const bufferVisibleText = (record: ChatRunBufferState) => {
+export const bufferVisibleText = (record: ChatRunBufferState, keepOccurrence?: string) => {
   const text = record.rawBuffer ?? "";
   const offset = record.rawOffset ?? 0;
   const items = [...(record.assistantItems?.values() ?? [])]
     .filter((item) => typeof item.end === "number" && item.end > offset)
     .toSorted((a, b) => (a.start ?? 0) - (b.start ?? 0));
-  const retired = (item: (typeof items)[number]) => item.committed && item.published !== false;
+  const kept = keepOccurrence ? record.assistantItems?.get(keepOccurrence) : undefined;
+  const retired = (item: (typeof items)[number]) =>
+    item !== kept && item.committed && item.published !== false;
   if (!items.some(retired)) {
     return text;
   }
@@ -226,6 +263,7 @@ export const updateBuffer = (
     : sameItem
       ? Math.max(scopeOffset ?? 0, Math.min(item.start ?? previousEnd, commonEnd))
       : (scopeOffset ?? item.start ?? commonEnd);
+  const previousSource = item.source;
   item.source = source;
   item.start = start;
   item.end = end;
@@ -237,6 +275,39 @@ export const updateBuffer = (
   record.rawOffset = end - text.length;
   record.assistantSnapshot = record.rawOffset === 0 && scopeId ? input.text : undefined;
   record.rawBuffer = text;
+  const saved = record.liveTextEpoch?.terminalReply;
+  const rewritten = text !== previous || Boolean(record.rawOffset);
+  const replacement =
+    (source && previousSource && source !== previousSource) ||
+    (rewritten && (item.revision === "pre-tool" || (saved && itemId === saved.occurrence)));
+  if (saved && (itemId !== saved.occurrence || replacement)) {
+    retireTerminalReply(record);
+  }
+  if (replacement) {
+    items.set(itemId, {
+      ...item,
+      revision: "replacement",
+      deferredReply: undefined,
+      committed: undefined,
+      published: undefined,
+    });
+  } else if (
+    item.deferredReply &&
+    source &&
+    itemId &&
+    !record.rawOffset &&
+    item.revision !== "pre-tool" &&
+    matchesCommit(item.lastCommit, source)
+  ) {
+    const reply = item.deferredReply;
+    if (end - start === reply.length && replyDigest(text.slice(start)) === reply.digest) {
+      record.liveTextEpoch = {
+        transcriptHandoff: true,
+        terminalReply: { occurrence: itemId, idempotencyKey: reply.idempotencyKey },
+      };
+      delete item.deferredReply;
+    }
+  }
   if (display) {
     display.reset ||=
       text.length !== merged.length ||
@@ -259,7 +330,10 @@ export const retireBuffer = (record: ChatRunBufferState, itemIds: readonly strin
   let changed = false;
   for (const itemId of itemIds) {
     const item = items.get(itemId);
-    changed ||= !item?.committed && typeof item?.end === "number";
+    if (item?.committed) {
+      continue;
+    }
+    changed ||= typeof item?.end === "number";
     items.set(itemId, { ...item, committed: true });
   }
   if (changed && record.display) {
@@ -268,11 +342,19 @@ export const retireBuffer = (record: ChatRunBufferState, itemIds: readonly strin
   return changed;
 };
 
+export const isSupersededSource = (
+  record: ChatRunBufferState,
+  source: AgentAssistantSourceReceipt,
+) => {
+  const item = record.assistantItems?.get(source.itemId);
+  return !item?.committed && matchesCommit(item?.lastCommit, source);
+};
+
 export const retireSource = (
   record: ChatRunBufferState | undefined,
   source: AgentAssistantSourceReceipt,
 ) => {
-  if (!record || source.committedMessageSeq === undefined) {
+  if (!record || source.committedMessageSeq === undefined || isSupersededSource(record, source)) {
     return false;
   }
   return retireBuffer(record, [(source.itemId ??= randomUUID())]);

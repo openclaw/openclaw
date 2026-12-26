@@ -118,7 +118,6 @@ type ChatRunRecord = assistantText.ChatRunBufferState & {
   bufferIsCurrent?: () => boolean;
   releaseBufferAuthority?: () => void;
   liveTextGroup?: AbortController;
-  liveTextEpoch?: { transcriptHandoff?: true };
   planSnapshot?: ChatRunPlanSnapshot;
   progressSnapshot?: ChatRunProgressSnapshot;
   canvasBlocks?: ChatCanvasBlock[];
@@ -245,6 +244,7 @@ export function createChatRunState(isConnectionActive?: (connId: string) => bool
     record.liveTextGroup?.abort();
     delete record.liveTextGroup;
     delete record.liveTextEpoch;
+    delete record.supersededReceipts;
     delete record.display;
     delete record.planSnapshot;
     delete record.progressSnapshot;
@@ -272,6 +272,7 @@ export function createChatRunState(isConnectionActive?: (connId: string) => bool
   const projectBuffer = (
     record: ChatRunRecord | undefined,
     options?: { final?: boolean },
+    keepOccurrence?: string,
   ): ReturnType<typeof projectLiveAssistantBufferedText> & { displayText?: string } => {
     if (!record) {
       return projectLiveAssistantBufferedText("");
@@ -286,7 +287,7 @@ export function createChatRunState(isConnectionActive?: (connId: string) => bool
     };
     const createProjector = () => createLiveAssistantTextProjection(projectionOptions);
     const rawText = source;
-    const tail = assistantText.bufferVisibleText(record);
+    const tail = assistantText.bufferVisibleText(record, keepOccurrence);
     const contextEvicted = (record.rawOffset ?? 0) > 0;
     const projectTail = (full: LiveDisplayState["current"]) => {
       if (tail === source && !contextEvicted) {
@@ -405,7 +406,7 @@ export function createChatRunState(isConnectionActive?: (connId: string) => bool
     captureFinalBuffer: (runId: string) => {
       const record = store.runs.get(runId);
       const snapshot = record?.bufferIsCurrent?.() === false ? undefined : record && { ...record };
-      return () => projectBuffer(snapshot, { final: true });
+      return (keepOccurrence?: string) => projectBuffer(snapshot, { final: true }, keepOccurrence);
     },
     updateBuffer: (
       runId: string,
