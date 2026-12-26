@@ -104,6 +104,22 @@ function resolvePeerName(request: IncomingMessage, config: A2aChannelConfig): st
   return undefined;
 }
 
+function originFromLocalSocket(request: IncomingMessage, scheme: "http" | "https"): string | undefined {
+  const address = request.socket.localAddress;
+  const port = request.socket.localPort;
+  if (!address || !port) {
+    return undefined;
+  }
+  const host = address.includes(":") ? `[${address}]` : address;
+  const defaultPort = scheme === "https" ? 443 : 80;
+  try {
+    return new URL(port === defaultPort ? `${scheme}://${host}` : `${scheme}://${host}:${port}`)
+      .origin;
+  } catch {
+    return undefined;
+  }
+}
+
 function resolveRequestOrigin(request: IncomingMessage, trustedProxies?: string[]): string {
   const forwardedProto = request.headers["x-forwarded-proto"];
   const secure =
@@ -112,11 +128,20 @@ function resolveRequestOrigin(request: IncomingMessage, trustedProxies?: string[
       forwardedProto.trim().toLowerCase() === "https" &&
       isTrustedProxyAddress(request.socket.remoteAddress, trustedProxies));
   const scheme = secure ? "https" : "http";
-  try {
-    return new URL(`${scheme}://${request.headers.host ?? "localhost"}`).origin;
-  } catch {
-    return `${scheme}://localhost`;
+  // The discovery card is unauthenticated. A caller-supplied Host is published
+  // only when it names the address this socket is actually bound to.
+  const localOrigin = originFromLocalSocket(request, scheme);
+  const hostHeader = request.headers.host;
+  if (localOrigin && typeof hostHeader === "string" && hostHeader.trim()) {
+    try {
+      if (new URL(`${scheme}://${hostHeader}`).origin === localOrigin) {
+        return localOrigin;
+      }
+    } catch {
+      // Ignore a malformed Host and fall through to the local socket.
+    }
   }
+  return localOrigin ?? `${scheme}://localhost`;
 }
 
 const a2aGatewayRoutePaths = [
