@@ -31,6 +31,9 @@ import {
 } from "../../test-utils/session-state-cleanup.js";
 import { createTestOperatorAuthority } from "../admitted-run-context.test-support.js";
 import { createOpenClawCodingToolsInternal } from "../agent-tools.js";
+import { harnessRegistry } from "../model-catalog-fixtures.test-support.js";
+import { createModelRuntimeChoiceOwnerFixture } from "../model-runtime-choice.test-support.js";
+import type { PreparedModelRuntimeSnapshot } from "../prepared-model-runtime.types.js";
 import {
   expectRegisteredSubagentRun,
   supportedSpawnModelChoice,
@@ -47,8 +50,22 @@ const hoisted = vi.hoisted(() => ({
   spawnSubagentDirectMock: vi.fn(),
   spawnAcpDirectMock: vi.fn(),
   prepareModelChoiceMock: vi.fn<typeof supportedSpawnModelChoice>(),
+  choiceOwner: undefined as PreparedModelRuntimeSnapshot | undefined,
   runSubagentProgressMock: vi.fn(async () => {}),
 }));
+vi.mock("../prepared-model-catalog.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../prepared-model-catalog.js")>();
+  return {
+    ...actual,
+    withPublishedPreparedModelCatalogOwner: async <T>(
+      params: Parameters<typeof actual.withPublishedPreparedModelCatalogOwner>[0],
+      read: (owner: PreparedModelRuntimeSnapshot) => T | Promise<T>,
+    ) =>
+      hoisted.choiceOwner
+        ? await read(hoisted.choiceOwner)
+        : await actual.withPublishedPreparedModelCatalogOwner(params, read),
+  };
+});
 vi.mock("../subagents/spawn/subagent-spawn.runtime.js", () => ({
   prepareModelChoice: hoisted.prepareModelChoiceMock,
 }));
@@ -96,6 +113,7 @@ describe("visible session placement and authority", () => {
     hoisted.runSubagentProgressMock.mockClear();
   });
   afterEach(async () => {
+    hoisted.choiceOwner = undefined;
     await drainSessionStateForTest();
     clearRuntimeConfigSnapshot();
     acpRuntimeRegistry.testing.resetAcpRuntimeBackendsForTests();
@@ -288,6 +306,62 @@ describe("visible session placement and authority", () => {
       }
       expect(callGateway).not.toHaveBeenCalled();
       expect(hoisted.spawnSubagentDirectMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    { kind: "profile", profileId: "build" },
+    { kind: "device", deviceId: "paired" },
+  ] as const)(
+    "rejects a cold host-native lookup before $kind placement creates a child",
+    async (placement) => {
+      const runtime = "acp-antigravity";
+      const probe = vi.fn(async () => []);
+      const lookup = vi.fn(async () => ({ entries: [], routeVariants: [] }));
+      const config = withSpawnTestModel({
+        cloudWorkers: { profiles: { build: { provider: "fixture", settings: {} } } },
+      });
+      const pluginRegistry = harnessRegistry(runtime, {
+        authBootstrap: "harness",
+        modelCatalogProviderIds: [runtime],
+        autoSelection: { providerIds: [runtime] },
+        isolatedModelCatalogLookup: true,
+        loadModelCatalog: probe,
+      });
+      hoisted.choiceOwner = Object.assign(
+        createModelRuntimeChoiceOwnerFixture(config, undefined, {
+          pluginRegistry,
+          modelCatalog: { entries: [], routeVariants: [] },
+        }),
+        { loadNativeModelCatalog: lookup },
+      );
+      const { prepareModelChoice } = await import("../model-runtime-choice.js");
+      hoisted.prepareModelChoiceMock.mockImplementation(prepareModelChoice);
+      const callGateway = vi.fn(async () => {
+        throw new Error("Unexpected child creation");
+      });
+      const tool = createSessionsSpawnTool({
+        agentSessionKey: "agent:main:main",
+        config,
+        callGateway,
+        countActiveRuns: () => 0,
+      });
+      const result = await withCloudGateway(() =>
+        tool.execute("cold-native", {
+          task: "inspect",
+          model: `${runtime}/unlisted`,
+          visible: true,
+          worktree: true,
+          placement,
+        }),
+      );
+      expect(result.details).toMatchObject({
+        status: "forbidden",
+        error: expect.stringContaining("Choose a compatible model or run the child locally."),
+      });
+      expect(lookup).not.toHaveBeenCalled();
+      expect(probe).not.toHaveBeenCalled();
+      expect(callGateway).not.toHaveBeenCalled();
     },
   );
 

@@ -3,9 +3,12 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
+import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { prepareAgyContainedLaunch, withAgyThrowawayGeminiDir } from "./agy-contained.js";
+import { createAcpAgentHarness } from "./harness.js";
 
 const CONTAINMENT_USER_MESSAGE =
   "Google Antigravity could not start for this conversation. Please ask the operator to check the Gateway setup.";
@@ -35,6 +38,55 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
 });
+
+it.skipIf(process.platform === "win32").each(["custom command", "old CLI"])(
+  "returns the Antigravity isolation remedy for %s without opening a session",
+  async (launch) => {
+    const calls = path.join(root, "agy-calls");
+    await fs.writeFile(cli, `#!/bin/sh\nprintf '%s\\n' "$*" >> "${calls}"\necho 1.5.24\n`, {
+      mode: 0o755,
+    });
+    const getRuntime = vi.fn(async () => {
+      throw new Error("isolated catalog decline must not open a session");
+    });
+    const harness = createAcpAgentHarness({
+      agent: "antigravity",
+      label: "Google Antigravity",
+      isEnabled: () => true,
+      shutdown: () => {},
+      getRuntime,
+      api: createTestPluginApi({
+        id: "acpx",
+        pluginConfig:
+          launch === "custom command"
+            ? { agents: { antigravity: { command: cli, args: ["acp", "--custom"] } } }
+            : {},
+        runtime: createPluginRuntimeMock(),
+      }),
+    });
+    await expect(
+      harness.loadModelCatalog?.({
+        config: {},
+        agentId: "main",
+        agentDir: root,
+        workspaceDir: root,
+        configuredModelRefs: [],
+        isolatedLookup: true,
+      }),
+    ).resolves.toEqual({
+      entries: [],
+      isolatedLookup: {
+        declined: "Use the stock `agy acp` command on Antigravity CLI 1.5.25 or later.",
+      },
+    });
+    expect(getRuntime).not.toHaveBeenCalled();
+    if (launch === "custom command") {
+      await expect(fs.stat(calls)).rejects.toMatchObject({ code: "ENOENT" });
+    } else {
+      expect((await fs.readFile(calls, "utf8")).trim()).toBe("--version");
+    }
+  },
+);
 
 describe.skipIf(process.platform === "win32")("prepareAgyContainedLaunch", () => {
   it.each([true, false])("restores containment (token file: %s)", async (hasToken) => {
@@ -225,6 +277,13 @@ console.log(fs.readdirSync(dir).sort().join("\\n"));
   ])("launches %s unchanged", async (_, version, configured) => {
     await installRecordingAgy(version);
     const command = configured ? [cli, "acp", "--verbose"] : [cli, "acp"];
+    const before = await fs.readdir(userDir());
+    const inspect = vi.fn(async () => "launched");
+    await expect(withAgyThrowawayGeminiDir({ command }, inspect, () => "declined")).resolves.toBe(
+      "declined",
+    );
+    expect(inspect).not.toHaveBeenCalled();
+    expect(await fs.readdir(userDir())).toEqual(before);
     await expect(probe(command)).resolves.toMatchObject({ used: command });
   });
 });

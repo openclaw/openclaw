@@ -247,6 +247,10 @@ export function createAcpAgentHarness(params: {
   let agentRegistry: ReturnType<typeof createAcpxAgentRegistry> | undefined;
   const inspectAgent = () =>
     (agentRegistry ??= createAcpxAgentRegistry(params.api.pluginConfig)).inspect(params.agent);
+  const inspectAvailableLaunch = () => {
+    const launch = params.isEnabled() ? inspectAgent()?.launch : undefined;
+    return launch?.kind === "installed" ? launch : undefined;
+  };
   const runtimeFor = (workspaceDir?: string) =>
     params.getRuntime({
       config: params.api.config,
@@ -262,6 +266,7 @@ export function createAcpAgentHarness(params: {
   const inspectModels = async <T>(
     options: ReturnType<typeof modelInspectionOptions>,
     run: (options: ReturnType<typeof modelInspectionOptions>) => Promise<T>,
+    onUncontained?: () => T,
   ): Promise<T> => {
     if (!contained) {
       return await run(options);
@@ -274,6 +279,7 @@ export function createAcpAgentHarness(params: {
         agentProcessEnvBlock: options.agentProcessEnvBlock,
       },
       async (agentCommand) => await run({ ...options, agentCommand }),
+      onUncontained,
     );
   };
   const resource = (agentId: string, sessionId: string) =>
@@ -373,6 +379,7 @@ export function createAcpAgentHarness(params: {
     conversationToolPolicyNativeTools: NATIVE_TOOL_REQUIREMENTS[params.agent],
     ...(contained
       ? {
+          isolatedModelCatalogLookup: true as const,
           conversationToolPolicySupport: "exact" as const,
           conversationToolPolicySafeDenyTools: NATIVE_TOOL_REQUIREMENTS[params.agent],
         }
@@ -406,26 +413,34 @@ export function createAcpAgentHarness(params: {
       }
       return { supported: true, priority: 100 };
     },
+    isModelCatalogRuntimeAvailable: () => inspectAvailableLaunch() !== undefined,
     async loadModelCatalog(input) {
       generation.signal.throwIfAborted();
-      if (!params.isEnabled()) {
-        return { entries: [] };
-      }
-      const inspection = inspectAgent();
-      if (inspection?.launch.kind !== "installed") {
-        return { entries: [] };
+      const launch = inspectAvailableLaunch();
+      if (!launch) {
+        return {
+          entries: [],
+          ...(input.isolatedLookup ? { isolatedLookup: "runtime-unavailable" as const } : {}),
+        };
       }
       const providers = sharedProvider ? [id, sharedProvider] : [id];
       try {
         const { inspectNativeModelCatalog } = await import("./harness-catalog.js");
-        const entries = await inspectModels(
-          modelInspectionOptions(inspection.launch.argv, generation.signal, input.workspaceDir),
+        const entries = await inspectModels<
+          Awaited<ReturnType<typeof inspectNativeModelCatalog>> | undefined
+        >(
+          modelInspectionOptions(launch.argv, generation.signal, input.workspaceDir),
           async (options) =>
             await inspectNativeModelCatalog(params.agent, options, (value) =>
               params.api.runtime.agent.normalizeThinkingLevel(value),
             ),
+          input.isolatedLookup ? () => undefined : undefined,
         );
         generation.signal.throwIfAborted();
+        if (!entries) {
+          const { AGY_ISOLATION_REMEDY } = await import("./agy-contained.js");
+          return { entries: [], isolatedLookup: { declined: AGY_ISOLATION_REMEDY } };
+        }
         return {
           entries: [
             ...entries,
