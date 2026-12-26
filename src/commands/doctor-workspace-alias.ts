@@ -1,5 +1,8 @@
+import fs from "node:fs";
 import os from "node:os";
+import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { readRegularFileSync } from "@openclaw/fs-safe/advanced";
 import { note } from "../../packages/terminal-core/src/note.js";
 import {
   detectRepointedWorkspaceAlias,
@@ -8,10 +11,21 @@ import {
   type RepointedWorkspaceAliasFacts,
 } from "../agents/workspace-alias-rebind.js";
 import { listWorkspaceStateDirs } from "../agents/workspace-state-dirs.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
+import { resolveProfileGatewayPort } from "../cli/profile-utils.js";
+import { collectConfigRuntimeEnvVars, envSnapshotKey } from "../config/config-env-values.js";
+import { createConfigRuntimeEnvBase } from "../config/config-env-vars.js";
 import { readConfigFileSnapshot } from "../config/io.js";
-import { resolveStateDir } from "../config/paths.js";
+import {
+  coerceConfig,
+  containsConfigIncludeDirective,
+  parseConfigJson5,
+} from "../config/io.read-helpers.js";
+import { parseGatewayPortEnvValue, resolveConfigPath, resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { loadGlobalRuntimeDotEnvFilesCore } from "../infra/dotenv-global-core.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { resolveRequiredHomeDir, resolveRequiredOsHomeDir } from "../infra/home-dir.js";
 import {
   getActiveOpenClawStateDatabaseReadSnapshotAsync,
   isArtifactPreservingStateRead,
@@ -43,8 +57,6 @@ export type WorkspaceAliasFinding = {
 };
 
 const WORKSPACE_ALIAS_CHECK_ID = "core/doctor/workspace-alias";
-const REPAIR_HINT =
-  "If the same workspace moved, run `openclaw doctor --fix` and confirm the move, or use `openclaw doctor --fix --force`. Otherwise restore the original link or configure the intended workspace directly.";
 const REBIND_MESSAGES: Record<
   Exclude<Awaited<ReturnType<typeof rebindRepointedWorkspaceAlias>>, "rebound">,
   string
@@ -62,12 +74,137 @@ const REBIND_MESSAGES: Record<
     "Another workspace path still refers to the original location. Update the links for the moved workspace, then rerun doctor; no records were transferred.",
 };
 
+function comparablePath(candidate: string): string {
+  const resolved = path.resolve(candidate);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+function matchesDotEnv(env: NodeJS.ProcessEnv, keys: string[]): boolean {
+  const { dotenvPresentKeys } = loadGlobalRuntimeDotEnvFilesCore({
+    env: { OPENCLAW_HOME: resolveRequiredHomeDir(env), OPENCLAW_STATE_DIR: resolveStateDir(env) },
+    entryFilter: (key, value) => keys.includes(envSnapshotKey(key)) && process.env[key] === value,
+  });
+  return dotenvPresentKeys.length > 0;
+}
+
+function matchesConfigEnv(env: NodeJS.ProcessEnv, keys: string[]): boolean {
+  const filePath = resolveConfigPath(env);
+  let raw: string;
+  try {
+    const { buffer } = readRegularFileSync({
+      filePath: fs.realpathSync(filePath),
+      maxBytes: 1024 * 1024,
+    });
+    raw = buffer.toString("utf8");
+  } catch {
+    return false;
+  }
+  const result = parseConfigJson5(raw);
+  const alternate = comparablePath(filePath) !== comparablePath(resolveConfigPath());
+  if (!result.ok) {
+    return alternate;
+  }
+  if (alternate && containsConfigIncludeDirective(result.parsed)) {
+    return true;
+  }
+  const vars = collectConfigRuntimeEnvVars(coerceConfig(result.parsed));
+  return Object.entries(vars).some(
+    ([key, value]) => keys.includes(envSnapshotKey(key)) && process.env[key] === value,
+  );
+}
+
+function matchesBootstrapEnv(env: NodeJS.ProcessEnv, keys: string[]): boolean {
+  return matchesDotEnv(env, keys) || matchesConfigEnv(env, keys);
+}
+
+function canReplaySelection(fix: string, cfg: OpenClawConfig): boolean {
+  const container = fix.includes(" --container ");
+  if (!container && !fix.includes(" --profile ")) {
+    return true;
+  }
+  const env = cfg.env ? createConfigRuntimeEnvBase(cfg) : process.env;
+  const home = resolveRequiredHomeDir(env);
+  const osHome = resolveRequiredOsHomeDir(env);
+  const standard = { OPENCLAW_PROFILE: env.OPENCLAW_PROFILE, OPENCLAW_HOME: home };
+  const osProfile = { ...standard, OPENCLAW_HOME: osHome };
+  const defaultProfile = { OPENCLAW_HOME: osHome };
+  if (container) {
+    if (env.OPENCLAW_CLI_CONTAINER_BYPASS !== "1" || !env.OPENCLAW_CONTAINER_HINT?.trim()) {
+      return false;
+    }
+    const markers = ["OPENCLAW_CONTAINER_HINT", "OPENCLAW_CLI_CONTAINER_BYPASS"];
+    const seen = new Set<string>();
+    for (const candidate of [env, standard, osProfile, defaultProfile]) {
+      const state = comparablePath(resolveStateDir(candidate));
+      if (!seen.has(state) && matchesBootstrapEnv(candidate, markers)) {
+        return false;
+      }
+      seen.add(state);
+    }
+    return true;
+  }
+  const profile = process.env.OPENCLAW_PROFILE?.trim();
+  const port = env.OPENCLAW_GATEWAY_PORT?.trim();
+  if (
+    !profile ||
+    env.OPENCLAW_PROFILE?.trim() !== profile ||
+    !env.OPENCLAW_STATE_DIR?.trim() ||
+    !env.OPENCLAW_CONFIG_PATH?.trim() ||
+    (profile === "dev" && !port)
+  ) {
+    return false;
+  }
+  const state = comparablePath(resolveStateDir(standard));
+  const config = comparablePath(resolveConfigPath(standard));
+  for (const selection of [env, process.env]) {
+    if (
+      comparablePath(resolveStateDir(selection)) !== state ||
+      comparablePath(resolveConfigPath(selection)) !== config
+    ) {
+      return false;
+    }
+  }
+  const keys = ["OPENCLAW_STATE_DIR", "OPENCLAW_CONFIG_PATH"];
+  if (profile === "dev" && parseGatewayPortEnvValue(port) !== resolveProfileGatewayPort(profile)) {
+    if (matchesConfigEnv(standard, ["OPENCLAW_GATEWAY_PORT"])) {
+      return false;
+    }
+    keys.push("OPENCLAW_GATEWAY_PORT");
+  }
+  if (matchesDotEnv(standard, keys)) {
+    return false;
+  }
+  const selectors = [...keys, "OPENCLAW_HOME"];
+  if (
+    comparablePath(osHome) !== comparablePath(home) &&
+    matchesBootstrapEnv(osProfile, [...selectors, "HOME", "USERPROFILE"])
+  ) {
+    return false;
+  }
+  return (
+    profile.toLowerCase() === "default" ||
+    !matchesBootstrapEnv(defaultProfile, [...selectors, "OPENCLAW_PROFILE"])
+  );
+}
+
+function formatWorkspaceAliasRepairHint(cfg: OpenClawConfig): string {
+  try {
+    const fix = formatRecoveryCommand("openclaw doctor --fix");
+    if (canReplaySelection(fix, cfg)) {
+      const force = formatRecoveryCommand("openclaw doctor --fix --force");
+      return `If the same workspace moved, run \`${fix}\` and confirm the move, or use \`${force}\`. Otherwise restore the original link or configure the intended workspace directly.`;
+    }
+  } catch {}
+  return "If the same workspace moved, rerun with the same selection and environment using `doctor --fix` and confirm the move, or use `doctor --fix --force`. Otherwise restore the original link or configure the intended workspace directly.";
+}
+
 export async function collectRepointedWorkspaceAliasFindings(
   cfg: OpenClawConfig,
 ): Promise<WorkspaceAliasFinding[]> {
   const workspaceDirs = await configuredWorkspaceDirs(cfg);
   const collect = () => {
     const findings: WorkspaceAliasFinding[] = [];
+    let fixHint: string | undefined;
     for (const workspaceDir of workspaceDirs) {
       let message: string;
       try {
@@ -79,13 +216,14 @@ export async function collectRepointedWorkspaceAliasFindings(
       } catch (error) {
         message = `Workspace alias inspection failed for ${shortenHomePath(workspaceDir)}: ${formatErrorMessage(error)}`;
       }
+      fixHint ??= formatWorkspaceAliasRepairHint(cfg);
       findings.push({
         checkId: WORKSPACE_ALIAS_CHECK_ID,
         severity: "warning",
         category: "fix-now",
         docsUrl: "https://docs.openclaw.ai/cli/doctor/state-migrations",
         message,
-        fixHint: REPAIR_HINT,
+        fixHint,
       });
     }
     return findings;
@@ -139,7 +277,10 @@ async function maybeRepairRepointedWorkspaceAliases(params: {
             requiresInteractiveConfirmation: true,
           });
       if (!approved) {
-        note(`${description} No records were transferred. ${REPAIR_HINT}`, "Workspace");
+        note(
+          `${description} No records were transferred. ${formatWorkspaceAliasRepairHint(params.cfg)}`,
+          "Workspace",
+        );
         continue;
       }
       const outcome = await rebindRepointedWorkspaceAlias(
