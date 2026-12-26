@@ -103,32 +103,35 @@ describe("chat transcript invalidation", () => {
     ["a side chat from Home", "agent:main:dashboard:side", "agent:main:main", 0],
     ["another session", "agent:main:dashboard:task", undefined, 1],
     ["a side chat from another session", "agent:main:dashboard:side", "agent:main:task", 1],
-  ])("shows attached context labels outside Home only: %s", (_, sessionKey, source, count) => {
-    const props = threadProps("pane-attached-context", sessionKey, [
-      {
-        role: "user",
-        content: "What is left here?",
-        timestamp: 1_000,
-        __openclaw: { workContext: { snapshot: { page: "chat", title: "Parser work" } } },
-      },
-    ]);
-    props.mainKey = "home";
-    const session = selectedSession(
-      props,
-      source ? { forkSource: { sessionKey: source, sessionId: "source" } } : {},
-    );
-    props.transcriptMetadata = projectChatTranscriptMetadata(session);
-    const { container, rerender } = threadFixture(props);
-    const expectLabels = () => {
-      rerender();
-      expect(container.textContent).toContain("What is left here?");
-      expect(container.querySelectorAll(".chat-context-attachment")).toHaveLength(count);
-    };
-    expectLabels();
-    props.transcriptMetadata = undefined;
-    props.selectedSession = session;
-    expectLabels();
-  });
+  ])(
+    "shows attached context labels outside Home only: %s",
+    async (_, sessionKey, source, count) => {
+      const props = threadProps("pane-attached-context", sessionKey, [
+        {
+          role: "user",
+          content: "What is left here?",
+          timestamp: 1_000,
+          __openclaw: { workContext: { snapshot: { page: "chat", title: "Parser work" } } },
+        },
+      ]);
+      props.mainKey = "home";
+      const session = selectedSession(
+        props,
+        source ? { forkSource: { sessionKey: source, sessionId: "source" } } : {},
+      );
+      props.transcriptMetadata = projectChatTranscriptMetadata(session);
+      const { container, rerender } = threadFixture(props);
+      const expectLabels = async () => {
+        rerender();
+        await waitForSolid(() => expect(container.textContent).toContain("What is left here?"));
+        expect(container.querySelectorAll(".chat-context-attachment")).toHaveLength(count);
+      };
+      await expectLabels();
+      props.transcriptMetadata = undefined;
+      props.selectedSession = session;
+      await expectLabels();
+    },
+  );
 
   it.each(["ready", "delayed"])(
     "updates settled avatars when only the theme hat changes with a %s palette",
