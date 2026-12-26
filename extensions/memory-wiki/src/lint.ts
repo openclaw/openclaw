@@ -18,6 +18,7 @@ import { appendMemoryWikiLog } from "./log.js";
 import {
   decodeWikiPageUtf8,
   isUnmanagedRawSourceSummary,
+  normalizeWikiFilename,
   normalizeWikiLinkTarget,
   parseWikiMarkdown,
   renderWikiMarkdown,
@@ -69,7 +70,7 @@ type WikiLinkTargetIndex = {
 };
 
 function addPathTarget(index: WikiLinkTargetIndex, raw: string | undefined) {
-  const normalized = raw ? normalizeWikiLinkTarget(raw) : "";
+  const normalized = raw ? normalizeWikiFilename(raw) : "";
   if (!normalized) {
     return;
   }
@@ -116,8 +117,12 @@ function buildWikiLinkTargetIndex(pages: WikiPageSummary[]): WikiLinkTargetIndex
   return index;
 }
 
-function hasValidWikiLinkTarget(index: WikiLinkTargetIndex, rawTarget: string): boolean {
-  const keys = wikiLinkLookupKeys(rawTarget);
+function hasValidWikiLinkTarget(
+  index: WikiLinkTargetIndex,
+  rawTarget: string,
+  resolvedMarkdown: boolean,
+): boolean {
+  const keys = wikiLinkLookupKeys(rawTarget, resolvedMarkdown);
   if (!keys.path && !keys.alias) {
     return true;
   }
@@ -288,8 +293,14 @@ function collectPageIssues(
 
   const validTargets = buildWikiLinkTargetIndex(pages);
   for (const page of pages) {
-    for (const linkTarget of page.linkTargets) {
-      if (!hasValidWikiLinkTarget(validTargets, linkTarget)) {
+    for (const [i, linkTarget] of page.linkTargets.entries()) {
+      if (
+        !hasValidWikiLinkTarget(
+          validTargets,
+          linkTarget,
+          page.markdownLinkStart !== undefined && i >= page.markdownLinkStart,
+        )
+      ) {
         addIssue("broken-wikilink", page.relativePath, `Broken wikilink target \`${linkTarget}\`.`);
       }
     }

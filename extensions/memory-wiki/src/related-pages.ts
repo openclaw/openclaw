@@ -1,6 +1,7 @@
 import path from "node:path";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
+  normalizeWikiFilename,
   normalizeWikiLinkTarget,
   slugifyWikiSegment,
   wikiLinkLookupKeys,
@@ -51,6 +52,9 @@ export function buildRelatedPageIndex(allPages: WikiPageSummary[]): RelatedPageI
   const positionsByLinkTarget = new Map<string, number[]>();
   const positionsByTitleSlug = new Map<string, number[]>();
   const positionsByAlias = new Map<string, number[]>();
+  const filenames = new Set(
+    allPages.map((page) => path.posix.basename(normalizeWikiFilename(page.relativePath))),
+  );
   candidatePages.forEach((candidate, position) => {
     if (candidate.id) {
       pagesById.set(candidate.id, candidate);
@@ -59,12 +63,15 @@ export function buildRelatedPageIndex(allPages: WikiPageSummary[]): RelatedPageI
       pushPosition(positionsBySourceId, sourceId, position);
       sourceIdOccurrences.set(sourceId, (sourceIdOccurrences.get(sourceId) ?? 0) + 1);
     }
-    for (const target of candidate.linkTargets) {
-      const keys = wikiLinkLookupKeys(target);
+    for (const [i, target] of candidate.linkTargets.entries()) {
+      const keys = wikiLinkLookupKeys(
+        target,
+        candidate.markdownLinkStart !== undefined && i >= candidate.markdownLinkStart,
+      );
       if (keys.path) {
         pushPosition(positionsByLinkTarget, keys.path, position);
       }
-      if (keys.alias) {
+      if (keys.alias && !filenames.has(keys.path)) {
         pushPosition(positionsByAlias, normalizeLowercaseStringOrEmpty(keys.alias), position);
         pushPosition(positionsByTitleSlug, slugifyWikiSegment(keys.alias), position);
       }
@@ -111,8 +118,8 @@ export function selectRelatedPages(
   const backlinks = uniquePages(
     collectCandidatePositions([
       positionsBySourceId.get(page.id ?? ""),
-      positionsByLinkTarget.get(normalizeWikiLinkTarget(page.relativePath)),
-      positionsByLinkTarget.get(normalizeWikiLinkTarget(path.posix.basename(page.relativePath))),
+      positionsByLinkTarget.get(normalizeWikiFilename(page.relativePath)),
+      positionsByLinkTarget.get(path.posix.basename(normalizeWikiFilename(page.relativePath))),
       positionsByAlias.get(normalizeLowercaseStringOrEmpty(title)),
       title ? positionsByTitleSlug.get(slugifyWikiSegment(title)) : undefined,
       page.id ? positionsByAlias.get(normalizeLowercaseStringOrEmpty(page.id)) : undefined,

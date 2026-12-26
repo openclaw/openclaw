@@ -11,7 +11,7 @@ import {
 import { truncateUtf8Prefix } from "openclaw/plugin-sdk/text-utility-runtime";
 import YAML from "yaml";
 import { FRONTMATTER_PATTERN, renderWikiFrontmatter } from "./frontmatter-source.js";
-import { extractWikiLinks, maskMarkdownCode } from "./markdown-links.js";
+import { extractWikiLinkTargets, maskMarkdownCode } from "./markdown-links.js";
 import { WIKI_PAGE_GROUPS, type WikiPageKind } from "./wiki-page-kinds.js";
 
 export { WIKI_RELATED_END_MARKER, WIKI_RELATED_START_MARKER } from "./markdown-links.js";
@@ -48,6 +48,7 @@ export type WikiPageSummary = {
   aliases: string[];
   sourceIds: string[];
   linkTargets: string[];
+  markdownLinkStart?: number;
   claims: WikiClaim[];
   contradictions: string[];
   questions: string[];
@@ -104,7 +105,13 @@ function capWikiValueWithHash(raw: string, maxBytes: number, fallback: string): 
 export function normalizeWikiLinkTarget(value: string, stripQuery = true): string {
   const withoutFragment = value.trim().replace(/\\/g, "/").split("#")[0] ?? "";
   const target = stripQuery ? (withoutFragment.split("?")[0] ?? "") : withoutFragment;
+  return normalizeWikiFilename(target);
+}
+
+export function normalizeWikiFilename(target: string) {
   return target
+    .trim()
+    .replace(/\\/g, "/")
     .replace(/\.md$/i, "")
     .replace(/^\.\/+/, "")
     .replace(/^\/+/, "")
@@ -112,9 +119,14 @@ export function normalizeWikiLinkTarget(value: string, stripQuery = true): strin
     .trim();
 }
 
-export function wikiLinkLookupKeys(raw: string) {
-  const withoutFragment = raw.trim().replace(/\\/g, "/").split("#")[0] ?? "";
-  const withoutQuery = withoutFragment.split("?")[0] ?? "";
+export function wikiLinkLookupKeys(raw: string, resolvedMarkdown: boolean) {
+  if (resolvedMarkdown) {
+    return { path: normalizeWikiFilename(raw), alias: "" };
+  }
+  const withoutFragment = (raw.trim().replace(/\\/g, "/").split("#")[0] ?? "")
+    .trim()
+    .replace(/^\.\/+/, "");
+  const withoutQuery = (withoutFragment.split("?")[0] ?? "").trim();
   const explicit = withoutQuery.includes("/") || /\.md$/i.test(withoutQuery);
   return {
     path: explicit || !withoutFragment.includes("?") ? normalizeWikiLinkTarget(raw) : "",
@@ -553,10 +565,9 @@ export function scanWikiPageSummary(params: {
       canonicalId: normalizeOptionalString(parsed.frontmatter.canonicalId),
       aliases: normalizeSingleOrTrimmedStringList(parsed.frontmatter.aliases),
       sourceIds: normalizeSingleOrTrimmedStringList(parsed.frontmatter.sourceIds),
-      linkTargets:
-        params.includeLinks === false
-          ? []
-          : extractWikiLinks(params.raw, params.relativePath.split(path.sep).join("/")),
+      ...(params.includeLinks === false
+        ? { linkTargets: [] }
+        : extractWikiLinkTargets(params.raw, params.relativePath.split(path.sep).join("/"))),
       claims: normalizeWikiClaims(parsed.frontmatter.claims),
       contradictions: normalizeSingleOrTrimmedStringList(parsed.frontmatter.contradictions),
       questions: normalizeSingleOrTrimmedStringList(parsed.frontmatter.questions),

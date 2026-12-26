@@ -93,19 +93,24 @@ function maskMarkdownLiteralRanges(
 }
 
 export function extractWikiLinks(markdown: string, sourceRelativePath: string): string[] {
+  return extractWikiLinkTargets(markdown, sourceRelativePath).linkTargets;
+}
+
+export function extractWikiLinkTargets(markdown: string, sourceRelativePath: string) {
+  const links: string[] = [];
   if (!markdown.includes("[")) {
-    return [];
+    return { linkTargets: links };
   }
   const withoutRelatedBlock = markdown.replace(RELATED_BLOCK_PATTERN, "");
   const tree = fromMarkdown(withoutRelatedBlock);
   const searchable = maskMarkdownLiteralRanges(withoutRelatedBlock, tree, true);
-  const links: string[] = [];
   for (const match of searchable.matchAll(OBSIDIAN_LINK_PATTERN)) {
     const target = match[1]?.trim();
     if (target) {
       links.push(target);
     }
   }
+  const markdownLinkStart = links.length;
   const visit = (node: MarkdownAstNode): void => {
     if (node.type === "link" || node.type === "image") {
       const rawTarget = node.url?.trim();
@@ -123,5 +128,5 @@ export function extractWikiLinks(markdown: string, sourceRelativePath: string): 
     }
   };
   visit(tree);
-  return links;
+  return { linkTargets: links, markdownLinkStart };
 }
