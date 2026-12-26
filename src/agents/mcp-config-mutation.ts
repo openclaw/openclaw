@@ -34,8 +34,7 @@ async function clearReplacedMcpOAuth(mutation: {
   const sameClient =
     sameServerUrl &&
     previous.oauth?.clientId === next.oauth?.clientId &&
-    previous.oauth?.issuer === next.oauth?.issuer &&
-    previous.oauth?.clientMetadataUrl === next.oauth?.clientMetadataUrl;
+    previous.oauth?.issuer === next.oauth?.issuer;
   const wasRequester = hasRequesterIdentity(mutation.previous);
   if (sameClient && wasRequester === hasRequesterIdentity(mutation.next)) {
     return;
