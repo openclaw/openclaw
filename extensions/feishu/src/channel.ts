@@ -1,5 +1,9 @@
 import { describeAccountSnapshot } from "openclaw/plugin-sdk/account-helpers";
-import { DEFAULT_ACCOUNT_ID, normalizeOptionalAccountId } from "openclaw/plugin-sdk/account-id";
+import {
+  DEFAULT_ACCOUNT_ID,
+  normalizeAccountId,
+  normalizeOptionalAccountId,
+} from "openclaw/plugin-sdk/account-id";
 import { hasConfiguredAccountValue } from "openclaw/plugin-sdk/account-resolution";
 import { resolveAgentConfig } from "openclaw/plugin-sdk/agent-scope-runtime";
 import { formatAllowFromLowercase } from "openclaw/plugin-sdk/allow-from";
@@ -791,12 +795,31 @@ export const feishuPlugin: ChannelPlugin<ResolvedFeishuAccount, FeishuProbeResul
           } else if (!clearBase) {
             return cfg;
           }
-
-          const selected = normalizeOptionalAccountId(feishuCfg.defaultAccount) === id;
+          const clearFields: Array<"appId" | "appSecret"> = [];
+          if (clearBase) {
+            const isObj = (v: unknown): v is Record<string, unknown> =>
+              Boolean(v) && typeof v === "object" && !Array.isArray(v);
+            const has = (entry: unknown, key: string) => isObj(entry) && Object.hasOwn(entry, key);
+            const remaining = Object.keys(accounts);
+            const needAppId = remaining.filter((key) => !has(accounts[key], "appId"));
+            const needSecret = remaining.some((key) => !has(accounts[key], "appSecret"));
+            if (!needSecret) {
+              clearFields.push("appSecret");
+            }
+            if (needAppId.length === 0 || needSecret) {
+              for (const key of needAppId) {
+                const entry = accounts[key];
+                accounts[key] = { ...(isObj(entry) ? entry : undefined), appId: feishuCfg.appId };
+              }
+              clearFields.push("appId");
+            }
+          }
+          const rawDefault = feishuCfg.defaultAccount?.trim();
+          const selected = Boolean(rawDefault && normalizeAccountId(rawDefault) === id);
           return patchTopLevelChannelConfigSection({
             cfg,
             channel: "feishu",
-            clearFields: clearBase ? ["appId", "appSecret"] : [],
+            clearFields,
             patch: {
               ...(selected && { defaultAccount: undefined }),
               accounts: Object.keys(accounts).length > 0 ? accounts : undefined,

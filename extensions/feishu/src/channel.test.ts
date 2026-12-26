@@ -3,8 +3,10 @@ import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { feishuPlugin } from "../channel-plugin-api.js";
 import type { OpenClawConfig } from "../runtime-api.js";
+import { FeishuConfigSchema } from "./config-schema.js";
 import { FEISHU_PROPAGATE_MEDIA_UPLOAD_FAILURE_MARKER } from "./outbound.js";
 import { looksLikeFeishuId } from "./targets.js";
+import type { FeishuConfig } from "./types.js";
 
 const probeFeishuMock = vi.hoisted(() => vi.fn());
 const createFeishuClientMock = vi.hoisted(() => vi.fn());
@@ -154,25 +156,46 @@ afterAll(() => {
 });
 
 describe("Feishu plugin adapters", () => {
+  afterAll(() => vi.unstubAllEnvs());
   const main = { appId: "cli_main", appSecret: "secret_main" };
   const work = { appId: "cli_work", appSecret: "secret_work" };
-  const hook = { connectionMode: "webhook", verificationToken: "t", encryptKey: "k" };
+  const ref: FeishuConfig["appSecret"] = { source: "env", provider: "default", id: "FEISHU_SEC" };
+  const hook: FeishuConfig = { connectionMode: "webhook", verificationToken: "t", encryptKey: "k" };
   const k = { ...hook, groups: { oc_team: {} }, accounts: { work } };
-  const shared = { defaultAccount: "default", appSecret: "s", accounts: { work: { appId: "w" } } };
-  const remove = feishuPlugin.config.deleteAccount!;
-  it.each([
+  const wId = { work: { appId: "cli_work" } };
+  const shared = { defaultAccount: "default", appSecret: "s", accounts: wId };
+  const sw = { appSecret: "secret_work" };
+  const wk = Object.freeze({ name: "Work" });
+  const m = { work: sw, o: { appId: "o", enabled: false }, b: { appId: "", appSecret: undefined } };
+  const d = { defaultAccount: "work", appSecret: ref };
+  const fOut = { ...d, accounts: { work: { ...wk, appId: "cli_work" } } };
+  const mOut = { appSecret: "secret_main", accounts: { ...m, work: { ...sw, appId: "cli_main" } } };
+  const { deleteAccount: remove, listAccountIds, resolveAccount } = feishuPlugin.config;
+  it.each<[string, FeishuConfig, FeishuConfig | undefined]>([
     ["default", { ...k, ...main }, k],
     ["default", { ...k, ...main, defaultAccount: "default", accounts: { Default: main, work } }, k],
     ["sales", { ...k, defaultAccount: "Sales", accounts: { sales: {}, work } }, k],
     ["my-work", { ...k, accounts: { "My Work": { name: "first" }, work } }, k],
     ["default", { accounts: { default: main } }, undefined],
     ["default", shared, shared],
-  ] as const)("deletes only Feishu account %s (case %#)", (accountId, feishu, expected) => {
-    expect(remove({ cfg: { channels: { feishu } }, accountId }).channels?.feishu).toEqual(expected);
+    ["default", { ...d, appId: "cli_work", accounts: { default: main, work: wk } }, fOut],
+    ["default", { appId: "m", appSecret: ref, accounts: wId }, { appSecret: ref, accounts: wId }],
+    ["default", { ...main, accounts: { work: sw } }, { appId: "cli_main", accounts: { work: sw } }],
+    ["default", { ...main, defaultAccount: "默认", accounts: { default: main, ...m } }, mOut],
+  ])("deletes only Feishu account %s (case %#)", (accountId, feishu, expected) => {
+    vi.stubEnv("FEISHU_SEC", "secret_from_ref");
+    const next = remove!({ cfg: { channels: { feishu } }, accountId });
+    expect(next.channels?.feishu).toEqual(expected);
+    if (expected?.accounts && "work" in expected.accounts && expected !== shared) {
+      expect(FeishuConfigSchema.safeParse(next.channels?.feishu).success).toBe(true);
+      expect(listAccountIds(next)).not.toContain("default");
+      expect(resolveAccount(next, "work").configured).toBe(true);
+      expect(resolveAccount(next, "default").configured).toBe(false);
+    }
   });
   it("refuses ambiguous Feishu account deletion", () => {
     const localCfg = config({ accounts: Object.freeze({ "My Work": {}, "My.Work": work }) });
-    expect(() => remove({ cfg: localCfg, accountId: "my-work" })).toThrow(/collision/i);
+    expect(() => remove!({ cfg: localCfg, accountId: "my-work" })).toThrow(/collision/i);
     expect(Object.keys(localCfg.channels?.feishu?.accounts ?? {})).toEqual(["My Work", "My.Work"]);
   });
   it("distinguishes users from chats", () => {
