@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import type { ServerResponse } from "node:http";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { resolveAgentDir } from "../agents/agent-scope.js";
 import { AgentHarnessModelRequestPolicyError } from "../agents/harness/errors.js";
@@ -307,7 +308,7 @@ it("waits for the running summary instead of writing a second one", async () => 
   await fill(key, ABOVE_TRIGGER);
   await until(() => expect(held).toHaveLength(1));
   const next = send(key, "Asked at the trigger", 5_000);
-  await new Promise((resolve) => setTimeout(resolve, 1_000));
+  await sleep(1_000);
   expect(requests).toEqual(["answer", "summary"]);
   held.shift()?.();
   await next;
@@ -347,7 +348,7 @@ it("applies a summary that was ready before a restart", async () => {
 }, 180_000);
 
 it("writes the summary while the host is short of memory", async () => {
-  using _pressure = vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(true);
+  vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(true);
   await start();
   const key = "agent:main:pressure";
   await fill(key, ABOVE_EARLY_MARK);
@@ -359,7 +360,7 @@ it("writes no summary while the chat is far from the trigger", async () => {
   const key = "agent:main:small";
   await fill(key, BELOW_EARLY_MARK);
   await send(key, "Next question", BELOW_EARLY_MARK);
-  await new Promise((resolve) => setTimeout(resolve, 1_000));
+  await sleep(1_000);
   expect(requests).toEqual(["answer", "answer"]);
 }, 180_000);
 
@@ -397,7 +398,7 @@ it("keeps the normal notes timing when no early summary can be written", async (
   const key = "agent:main:uncached";
   await fill(key, ABOVE_EARLY_MARK);
   await send(key, "Next question", ABOVE_EARLY_MARK);
-  await new Promise((resolve) => setTimeout(resolve, 2_000));
+  await sleep(2_000);
   expect(requests).toEqual(["answer", "answer"]);
   expect(stored(key)?.memoryFlush?.compactionCount).toBeUndefined();
 }, 180_000);
@@ -459,7 +460,7 @@ it("saves no early notes for a chat that started over during the summary", async
   await chat.client.request("sessions.reset", { key });
   requests.length = 0;
   await send(key, "A new start", 5_000);
-  await new Promise((resolve) => setTimeout(resolve, 2_000));
+  await sleep(2_000);
   expect(requests).toEqual(["answer"]);
   expect(stored(key)?.memoryFlush?.compactionCount).toBeUndefined();
 }, 180_000);
@@ -471,7 +472,7 @@ it("keeps the normal notes timing when the early summary fails", async () => {
   await fill(key, ABOVE_EARLY_MARK);
   await until(() => expect(requests).toContain("summary"));
   await settled();
-  await new Promise((resolve) => setTimeout(resolve, 2_000));
+  await sleep(2_000);
   expect(requests).not.toContain("notes");
   expect(stored(key)?.memoryFlush?.compactionCount).toBeUndefined();
 }, 180_000);

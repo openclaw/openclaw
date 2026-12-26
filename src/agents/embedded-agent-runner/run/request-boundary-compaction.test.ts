@@ -2610,7 +2610,7 @@ describe("idle summary held by keep-warm", () => {
         const [applied] = compactionEntries(f.manager);
         expect(applied).toMatchObject({ summary: heldSummary });
         expect(recordCompaction).toHaveBeenCalledTimes(atTrigger ? 1 : 0);
-        expect(applied?.type === "compaction" && applied.__openclaw?.idle).toBe(
+        expect(applied?.type === "compaction" && applied["__openclaw"]?.idle).toBe(
           atTrigger ? undefined : true,
         );
         expect(applied?.type === "compaction" && applied.tokensBefore === 150_000).toBe(!atTrigger);
@@ -2692,7 +2692,7 @@ describe("idle summary held by keep-warm", () => {
     const first = expectDefined(heldFor(f.manager), "held summary");
     const second = { ...first, result: { ...first.result, summary: "Newer summary." } };
     {
-      using _failed = held.prepare(idleKey, target, first.source.storePath);
+      held.prepare(idleKey, target, first.source.storePath)[Symbol.dispose]();
       expect(heldFor(f.manager)).toBe(first);
     }
     expect(heldFor(f.manager)).toBe(first);

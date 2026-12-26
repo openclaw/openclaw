@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { configureAiTransportHost, getAiTransportHost } from "@openclaw/ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { resolveAgentDir } from "../agents/agent-scope.js";
@@ -209,7 +210,7 @@ const settledStatus = async (runId: string) => {
     if (status === "ok" || status === "error" || Date.now() > deadline) {
       return status;
     }
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    await sleep(250);
   }
 };
 const reply = async (sessionKey: string) => {
@@ -470,7 +471,7 @@ describeLive("background compaction with a real model", () => {
       deliver: false,
       idempotencyKey: "stopped-run",
     });
-    await new Promise((resolve) => setTimeout(resolve, 3_000));
+    await sleep(3_000);
     await chat.client.request("chat.abort", { sessionKey: stopped });
     const crossed = await Promise.all(
       others.map(async (key) => {
@@ -481,7 +482,7 @@ describeLive("background compaction with a real model", () => {
           key,
           "What is the catalogue number of the blue map? Answer in one line.",
         );
-        return { ...swap, knows: (await reply(key)).includes(OLD_FACT) };
+        return Object.assign(swap, { knows: (await reply(key)).includes(OLD_FACT) });
       }),
     );
     for (const swap of crossed) {
@@ -506,8 +507,7 @@ describeLive("background compaction with a real model", () => {
       await ready(key);
       const settledAt = Date.now();
       const pings = () => sent.filter(({ kind }) => kind === "ping");
-      const waitUntil = (minutes: number) =>
-        new Promise((resolve) => setTimeout(resolve, settledAt + minutes * minute - Date.now()));
+      const waitUntil = (minutes: number) => sleep(settledAt + minutes * minute - Date.now());
       await waitUntil(33);
       report("first break", { pings: pings().map(({ usage, status }) => ({ usage, status })) });
       expect(pings()).toHaveLength(1);
@@ -516,7 +516,7 @@ describeLive("background compaction with a real model", () => {
       expect(warm.compactions).toBe(0);
       expect(stored(key)?.idleSummary).toBeDefined();
       const returnedAt = Date.now();
-      await new Promise((resolve) => setTimeout(resolve, returnedAt + 96 * minute - Date.now()));
+      await sleep(returnedAt + 96 * minute - Date.now());
       report("long break", {
         pings: pings().map(({ usage, status }) => ({ usage, status })),
         summaries: sent.filter(({ kind }) => kind === "summary").length,
