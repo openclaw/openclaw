@@ -39,6 +39,7 @@ import { buildModelToolsUnavailablePrompt } from "../../model-tool-support.js";
 import { formatParticipationAccessNote } from "../../participation-ceiling.js";
 import { prepareProjectMemoryBootstrap } from "../../project-memory-bootstrap.js";
 import { resolveAgentPromptSurfaceForSessionKey } from "../../prompt-surface.js";
+import { REMINDER_OFFERS_OFF, REMINDER_OFFERS_ON } from "../../runtime-facts-prompt.js";
 import { resolveAgentRuntimePrompt } from "../../runtime-prompt.js";
 import { withSubagentStandingInstructions } from "../../subagents/spawn/subagent-session-instructions.js";
 import {
@@ -438,15 +439,9 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
   phases.mark("attempt.system-prompt.render");
   const renderStartedAt = Date.now();
   const extraPrompt = splitExtraSystemPrompt(attempt);
-  const turnText = joinPresentTextSegments([
-    extraPrompt.turn,
-    offersReminders
-      ? "If this message is about the user's own trip, deadline or price goal, offer reminders in one multiSelect `ask_user`, unless you already offered them for it or the user doesn't want them; save only those chosen."
-      : undefined,
-  ]);
   const turnInstructions: RuntimeContextFragment[] =
-    !params.isRawModelRun && turnText
-      ? [buildCurrentTurnInstructions(turnText, params.supportsTurnInstructionReferences)]
+    !params.isRawModelRun && extraPrompt.turn
+      ? [buildCurrentTurnInstructions(extraPrompt.turn, params.supportsTurnInstructionReferences)]
       : [];
   const extraSystemPrompt = joinPresentTextSegments([
     await withSubagentStandingInstructions({
@@ -634,6 +629,12 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
         }),
         ...turnInstructions,
       );
+      if (!params.isRawModelRun) {
+        fragments.push({
+          kind: "runtime-instruction",
+          text: offersReminders ? REMINDER_OFFERS_ON : REMINDER_OFFERS_OFF,
+        });
+      }
 
       const participationCeiling = readRunOperatorAuthority(attempt)?.participationCeiling;
       if (participationCeiling) {
