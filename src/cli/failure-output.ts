@@ -141,6 +141,7 @@ const EXPECTED_CLI_ERROR_NAMES = new Set([
   "LocalStateOwnerError",
   "CompletionCacheMissingError",
   "CompletionProfileEncodingError",
+  "WorktreeSourceInspectionTimeoutError",
 ]);
 
 export function isExpectedCliError(error: unknown): error is Error {
