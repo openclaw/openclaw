@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
-import { measureGatewayRpc } from "./gateway-rpc-sample.mjs";
+import { measureGatewayRpc, startBuiltGateway } from "./gateway-rpc-sample.mjs";
 
 async function savedCommands() {
   const { SystemAgentChatHistory } = await import("../../src/system-agent/chat-history.ts");
@@ -32,16 +31,7 @@ async function savedCommands() {
 
 await measureGatewayRpc({
   built: true,
-  async start(...args) {
-    const entries = readdirSync("dist").filter(
-      (name) =>
-        /^server-[\w-]+\.mjs$/.test(name) &&
-        readFileSync(join("dist", name), "utf8").includes("startGatewayServerLive"),
-    );
-    assert.equal(entries.length, 1, "Build the Gateway first");
-    const { startGatewayServer } = await import(pathToFileURL(join("dist", entries[0])).href);
-    return startGatewayServer(...args);
-  },
+  start: startBuiltGateway,
   frames: [
     "seedHistory",
     "buildConfigSchemaCore",
@@ -50,7 +40,7 @@ await measureGatewayRpc({
     "findWildcardHintMatch",
     "(garbage collector)",
   ],
-  async measure({ client, sample, idle, root }) {
+  async measure({ client, sample, idle, collect, root }) {
     const { createSqliteAuditRecordReader, createSqliteAuditRecordWriter } =
       await import("../../src/infra/sqlite-audit-record-store.async.ts");
     const options = {
@@ -64,7 +54,9 @@ await measureGatewayRpc({
     const writer = createSqliteAuditRecordWriter(options);
     const latest = async () => (await reader.latest({ limit: 20 })).toReversed();
     assert.deepEqual(await latest(), []);
-    const lines = await savedCommands();
+    const lines = process.argv.includes("--plain")
+      ? Array.from({ length: 6 }, (_, i) => "Ordinary saved question " + i)
+      : await savedCommands();
     const at = Date.now() - 10000;
     for (const [i, text] of lines.entries()) {
       await writer.register("fixture-" + i, { role: "user", text, at: at + i }, at + i);
@@ -75,7 +67,7 @@ await measureGatewayRpc({
       lines,
     );
     const message = "config get gateway.bind";
-    const rows = [await idle("startup", 3500)];
+    const rows = [await idle("startup", 3500), await collect("before")];
     let expected;
     async function chat(label, mode) {
       assert.deepEqual(await latest(), fixture);
@@ -109,12 +101,12 @@ await measureGatewayRpc({
       assert.equal(digest, expected);
       rows.push({ ...row, digest });
     }
-    await chat("first", "profile");
+    await chat("first");
     rows.push(await idle("preWarm"));
     for (let i = 0; i < 6; i++) {
       await chat("warm");
     }
-    rows.push(await idle("postWarm"));
+    rows.push(await idle("postWarm"), await idle("settled", 1500), await collect("after"));
     await chat("allocation", "heap");
     await chat("stack", "profile");
     return rows;

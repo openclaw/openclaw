@@ -73,6 +73,7 @@ export function findWildcardHintMatch<T>(params: {
   splitPath: (path: string) => string[];
   includeAncestors?: boolean;
   acceptHint?: (hint: T) => boolean;
+  acceptPath?: (hintPath: string) => boolean;
 }): { path: string; hint: T } | null {
   const targetParts = params.targetParts ?? params.splitPath(params.path);
   let bestMatch:
@@ -86,6 +87,9 @@ export function findWildcardHintMatch<T>(params: {
 
   for (const [hintPath, hint] of Object.entries(params.uiHints)) {
     if (params.acceptHint && !params.acceptHint(hint)) {
+      continue;
+    }
+    if (params.acceptPath && !params.acceptPath(hintPath)) {
       continue;
     }
     const hintParts = params.splitPath(hintPath);

@@ -65,7 +65,6 @@ type SystemAgentConfigRedactionSource = {
 
 type SystemAgentConfigRedactionMetadata = {
   schema: ConfigSchemaResponse;
-  splitHintPath: (path: string) => string[];
   sensitiveHintPaths: readonly (readonly string[])[];
   wildcardHintPaths: readonly (readonly string[])[];
   argvPaths: readonly {
@@ -90,7 +89,6 @@ const CORE_ARGV_PATHS = (
   ] as const
 ).map((path) => ({ path }));
 function prepareConfigHintPaths(uiHints: ConfigUiHints) {
-  const paths = new Map<string, string[]>();
   const sensitiveHintPaths: string[][] = [];
   const wildcardHintPaths: string[][] = [];
   for (const [path, hint] of Object.entries(uiHints)) {
@@ -98,7 +96,6 @@ function prepareConfigHintPaths(uiHints: ConfigUiHints) {
       continue;
     }
     const parts = splitConfigHintPath(path);
-    paths.set(path, parts);
     if (hint.sensitive === true || hasSensitiveUrlHintTag(hint)) {
       sensitiveHintPaths.push(parts);
     }
@@ -109,7 +106,6 @@ function prepareConfigHintPaths(uiHints: ConfigUiHints) {
   return {
     sensitiveHintPaths,
     wildcardHintPaths,
-    splitHintPath: (path: string) => paths.get(path) ?? splitConfigHintPath(path),
   };
 }
 
@@ -279,11 +275,13 @@ function resolveConfigUiHint(
   includeAncestors = false,
   acceptHint?: (hint: ConfigUiHint) => boolean,
 ): ConfigUiHint | undefined {
+  const root = path[0] ?? "";
   return findWildcardHintMatch({
     uiHints: metadata.schema.uiHints,
+    acceptPath: (key) => key.startsWith(root) || !/^[\w-]+\./u.test(key),
     path: path.join("."),
     targetParts: path,
-    splitPath: metadata.splitHintPath,
+    splitPath: splitConfigHintPath,
     includeAncestors,
     acceptHint,
   })?.hint;

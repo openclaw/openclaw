@@ -1454,17 +1454,31 @@ afterEach(() => {
 });
 
 describe("isSystemAgentSensitiveConfigValue", () => {
-  it("parses only the submitted paths after preparing schema hints", () => {
+  it("skips unrelated literal roots but parses ambiguous and matching hints", () => {
     pluginMetadata!.run(() => {
-      resolveSystemAgentConfigSchema();
+      const { uiHints } = resolveSystemAgentConfigSchema();
+      const extra = {
+        "unrelatedSection.field": { sensitive: true },
+        '["gateway"].syntheticA': { sensitive: true },
+        "*.syntheticB": { sensitive: true },
+        "gate\\way.syntheticC": { sensitive: true },
+        "gateway.syntheticD": { sensitive: true },
+      };
+      Object.assign(uiHints, extra);
       const parse = vi.spyOn(configPaths, "parseConfigSetPath");
       try {
         expect(isSystemAgentSensitiveConfigValueImpl("gateway.port", 4242)).toBe(false);
         expect(isSystemAgentSensitiveConfigValueImpl("gateway.auth.token", "synthetic")).toBe(true);
-        expect(parse).toHaveBeenCalledTimes(2);
-        expect(parse.mock.calls).toEqual([["gateway.port"], ["gateway.auth.token"]]);
+        for (const field of ["syntheticA", "syntheticB", "syntheticC", "syntheticD"]) {
+          expect(isSystemAgentSensitiveConfigValueImpl("gateway." + field, "synthetic")).toBe(true);
+        }
+        expect(parse).not.toHaveBeenCalledWith("unrelatedSection.field");
+        expect(parse).toHaveBeenCalledWith('["gateway"].syntheticA');
       } finally {
         parse.mockRestore();
+        for (const key of Object.keys(extra)) {
+          delete uiHints[key];
+        }
       }
     });
   });

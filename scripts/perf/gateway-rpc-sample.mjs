@@ -2,12 +2,24 @@ import assert from "node:assert/strict";
 import { fork } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { Session } from "node:inspector/promises";
 import { loadavg, tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
 import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
+
+export async function startBuiltGateway(...args) {
+  const entries = readdirSync("dist").filter(
+    (name) =>
+      /^server-[\w-]+\.mjs$/.test(name) &&
+      readFileSync(join("dist", name), "utf8").includes("startGatewayServerLive"),
+  );
+  assert.equal(entries.length, 1, "Build the Gateway first");
+  const { startGatewayServer } = await import(pathToFileURL(join("dist", entries[0])).href);
+  return startGatewayServer(...args);
+}
 
 function stackCounts({ nodes, samples }, frames) {
   const hits = Object.fromEntries(frames.map((key) => [key, 0]));
@@ -65,7 +77,15 @@ async function serve({ start, frames, instrument }) {
   async function handleMessage(mode) {
     if (mode === "close") {
       await server.close();
-      process.exit(0);
+      process.send("closed", () => process.exit(0));
+      return;
+    }
+    if (mode === "collect") {
+      global.gc();
+      global.gc();
+      const { heapUsed, rss } = process.memoryUsage();
+      process.send({ heapUsed, rss });
+      return;
     }
     if (mode === "end") {
       process.send(await finish());
@@ -111,7 +131,8 @@ async function serve({ start, frames, instrument }) {
     process.send("ok");
   }
   process.on("message", (mode) => {
-    const phase = typeof mode === "string" ? `sampling (${mode})` : "sampling";
+    const phase =
+      mode === "close" ? "shutdown" : typeof mode === "string" ? `sampling (${mode})` : "sampling";
     void handleMessage(mode).catch(reportFailure.bind(null, phase));
   });
   process.send("ready");
@@ -164,13 +185,14 @@ async function clientRun(root, probe) {
     { mode: 0o600 },
   );
 
-  const child = fork(process.argv[1], ["--foreground-probe"], {
+  const child = fork(process.argv[1], ["--foreground-probe", ...(probe.built ? ["--built"] : [])], {
     env,
-    execArgv: probe.built ? [] : ["--import", "./scripts/tsx.mjs"],
+    execArgv: ["--expose-gc", ...(probe.built ? [] : ["--import", "./scripts/tsx.mjs"])],
     stdio: ["ignore", "ignore", "ignore", "ipc"],
   });
   const closed = once(child, "close");
-  let client;
+  let client, rows, shutdown;
+  let clientStopFailed = false;
   let exitCode, signal;
   try {
     process.env = env;
@@ -221,11 +243,18 @@ async function clientRun(root, probe) {
       return { value, row };
     }
     const idle = async (label, duration = 500) => (await sample(label, () => delay(duration))).row;
-    const rows = await probe.measure({ client, sample, idle, root });
-    console.log(JSON.stringify({ node: process.version, rows }));
+    const collect = async (label) => ({ label, ...(await send("collect")), load: loadavg()[0] });
+    rows = await probe.measure({ client, sample, idle, collect, root });
   } finally {
-    await client?.stopAndWait({ timeoutMs: 5000 }).catch(() => {});
+    try {
+      await client?.stopAndWait({ timeoutMs: 5000 });
+    } catch {
+      clientStopFailed = true;
+    }
     if (child.connected) {
+      child.once("message", (reply) => {
+        shutdown = reply;
+      });
       child.send("close", () => {});
     }
     const timeout = setTimeout(() => child.kill("SIGKILL"), 25000);
@@ -235,9 +264,19 @@ async function clientRun(root, probe) {
       clearTimeout(timeout);
     }
   }
+  if (shutdown?.failure) {
+    throw new Error(shutdown.failure);
+  }
   if (exitCode !== 0) {
     throw new Error(`Gateway cleanup failed (${signal ?? exitCode})`);
   }
+  if (shutdown !== "closed") {
+    throw new Error("Gateway exited without confirming shutdown");
+  }
+  if (clientStopFailed) {
+    throw new Error("Gateway client shutdown failed");
+  }
+  return rows;
 }
 
 export async function measureGatewayRpc(probe) {
@@ -247,10 +286,12 @@ export async function measureGatewayRpc(probe) {
   }
   const originalEnv = process.env;
   const root = mkdtempSync(join(tmpdir(), "openclaw-rpc-"));
+  let rows;
   try {
-    await clientRun(root, probe);
+    rows = await clientRun(root, probe);
   } finally {
     process.env = originalEnv;
     rmSync(root, { recursive: true, force: true });
   }
+  console.log(JSON.stringify({ node: process.version, rows }));
 }
