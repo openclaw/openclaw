@@ -337,6 +337,18 @@ export async function promptAndConfigureOllama(params: {
   };
 }
 
+async function filterSignedOutOllamaCloudModels(
+  baseUrl: string,
+  models: OllamaTagModel[],
+): Promise<OllamaTagModel[]> {
+  const needsCloud = (model: OllamaTagModel) =>
+    isOllamaCloudModel(model.name) || isHostedOllamaCloud(model.remote_host);
+  if (models.some(needsCloud) && (await checkOllamaCloudAuth(baseUrl)).status === "signed-out") {
+    return models.filter((model) => !needsCloud(model));
+  }
+  return models;
+}
+
 async function resolveNonInteractiveOllamaModels(
   baseUrl: string,
   name: string | undefined,
@@ -355,10 +367,8 @@ async function resolveNonInteractiveOllamaModels(
       requestedCloudAuth: requestedNeedsCloud ? await checkOllamaCloudAuth(baseUrl) : undefined,
     };
   }
-  const needsCloud = (model: OllamaTagModel) =>
-    isOllamaCloudModel(model.name) || isHostedOllamaCloud(model.remote_host);
-  if (models.some(needsCloud) && (await checkOllamaCloudAuth(baseUrl)).status === "signed-out") {
-    const available = models.filter((model) => !needsCloud(model));
+  const available = await filterSignedOutOllamaCloudModels(baseUrl, models);
+  if (available.length !== models.length) {
     for (const model of available) {
       const capabilities =
         model.capabilities ?? (await queryOllamaModelShowInfoCached(baseUrl, model)).capabilities;
@@ -563,9 +573,13 @@ export async function configureOllamaNonInteractive(params: {
   };
 
   if (!findAvailableOllamaModelName(defaultModelId, availableModelNames)) {
+    const fallbackModels = explicitModel
+      ? await filterSignedOutOllamaCloudModels(baseUrl, models)
+      : models;
+    const fallbackModelNames = fallbackModels.map((model) => model.name);
     let fallbackModelId: string | undefined;
     for (const name of allModelNames) {
-      const availableName = findAvailableOllamaModelName(name, availableModelNames);
+      const availableName = findAvailableOllamaModelName(name, fallbackModelNames);
       if (availableName && !isOllamaNonChatModel(await inspectAvailableModel(availableName))) {
         fallbackModelId = availableName;
         break;

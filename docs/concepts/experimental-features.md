@@ -25,11 +25,11 @@ All [plugin APIs](/plugins/sdk-overview#api-stability) are also experimental, bu
 
 ## Control UI Labs
 
-Open **Settings → Labs** to switch experiments on or off. A change saves to the Gateway config and applies without a restart.
+**Settings → Labs** saves changes to Gateway config without a restart.
 
 Labs includes Audio recordings, Speech bubbles, Decision assistance, Composer predictions, Usage-ranked tool index, This computer’s desktop, OpenClaw ID remote access, and Cloud device desktop.
 
-- **Audio recordings** is off by default. Turn it on to [send mic clips](/web/control-ui/chat#send-a-recording) to compatible models. When off, the mic dictates text; you can still upload files and play recordings.
+- **Audio recordings** (off by default) replaces dictation with [mic clips](/web/control-ui/chat#send-a-recording) and lets agents use `read` to send accessible WAV or MP3 recordings by path to the selected audio-capable model. File drops and playback work either way.
 - **Cloud device desktop** controls access to existing desktop-capable workers. Changing a profile’s `settings.desktop` affects only newly provisioned workers.
 
 These features have left Labs:

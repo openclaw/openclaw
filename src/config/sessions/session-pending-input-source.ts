@@ -1,5 +1,6 @@
 import type { AgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.types.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
+import { extractTextFromChatContent } from "../../shared/chat-content.js";
 import { resolveSqliteSessionKey } from "./session-accessor.sqlite-scope.js";
 import { withSessionActorStorage } from "./session-actor-storage-acquisition.js";
 import { captureSessionActorStorageOwner } from "./session-actor-storage-binding.js";
@@ -164,19 +165,38 @@ export async function readQueuedWriterInputForYieldedSession(
   ) {
     return undefined;
   }
-  return readPendingInputSource(
-    { ...scope, sessionId: entry.sessionId },
-    `${writer}:user`,
-    true,
-    false,
-    ({ current, pending }) =>
-      current &&
-      pending?.run_id === writer &&
-      pending.state === "queued" &&
-      pending.consumed_event_id === null
-        ? pending
-        : undefined,
+  return readQueuedRunInput({ ...scope, sessionId: entry.sessionId }, writer);
+}
+
+function readQueuedRunInput(scope: PendingInputScope, runId: string) {
+  return readPendingInputSource(scope, `${runId}:user`, true, false, ({ current, pending }) =>
+    current &&
+    pending?.run_id === runId &&
+    pending.state === "queued" &&
+    pending.consumed_event_id === null
+      ? pending
+      : undefined,
   );
+}
+
+export async function readUnreadSubagentTask(scope: PendingInputScope, taskRunId: string) {
+  const row = await readQueuedRunInput(scope, taskRunId);
+  if (!row) {
+    return undefined;
+  }
+  const { content, provenance } = parseSessionPendingInputMessage(row.message_json);
+  if (
+    provenance?.sourceTool
+      ? provenance.sourceTool !== "sessions_spawn"
+      : row.origin_source_json !== null
+  ) {
+    return undefined;
+  }
+  const text = extractTextFromChatContent(content, {
+    joinWith: "\n",
+    normalizeText: (value) => value,
+  });
+  return text ? { row, text } : undefined;
 }
 
 export function readSessionSubmittedInput(
