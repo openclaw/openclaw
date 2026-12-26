@@ -595,6 +595,9 @@ export function createWorkerProviderOwnerLifecycle(
       stoppedUnsavedOwners.set(record.environmentId, false);
     }
   };
+  const forgetUnsavedOwner = (environmentId: string): void => {
+    stoppedUnsavedOwners.delete(environmentId);
+  };
 
   const keepUnsavedWorkspace = async (
     environmentId: string,
@@ -684,6 +687,7 @@ export function createWorkerProviderOwnerLifecycle(
     destroy,
     keepUnsavedWorkspace,
     stopUnsavedOwner,
+    forgetUnsavedOwner,
     reclaim,
     retireMismatchedLease,
   };

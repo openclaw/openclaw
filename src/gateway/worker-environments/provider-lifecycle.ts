@@ -82,6 +82,7 @@ export function createWorkerProviderLifecycle(
     destroy,
     keepUnsavedWorkspace,
     stopUnsavedOwner,
+    forgetUnsavedOwner,
     reclaim,
     retireMismatchedLease,
   } = createWorkerProviderOwnerLifecycle({
@@ -762,6 +763,7 @@ export function createWorkerProviderLifecycle(
       await stopUnsavedOwner(record);
       return;
     }
+    forgetUnsavedOwner(record.environmentId);
     if (
       record.state !== "bootstrapping" ||
       record.ownerEpoch !== 0 ||
