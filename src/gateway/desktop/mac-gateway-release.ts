@@ -7,6 +7,7 @@ import { isAbortError } from "../../infra/abort-signal.js";
 import { readHostFreeMemoryBytes } from "../../infra/host-memory.js";
 import { readResponseWithLimit } from "../../infra/http-response-body.js";
 import { fetchWithSsrFGuard } from "../../infra/net/fetch-guard.js";
+import { compareOpenClawReleaseVersions } from "../../infra/semver.js";
 import { verifyMacGatewayArchive } from "./mac-gateway-archive.js";
 
 const feed = "https://raw.githubusercontent.com/openclaw/openclaw/main/appcast.xml";
@@ -72,6 +73,38 @@ async function* boundedArchive(reader: ReadableStreamDefaultReader<Uint8Array>, 
   }
 }
 
+export class PendingMacReleaseError extends Error {}
+
+function archiveMetadata(entry: string) {
+  const signature = entry.match(/\ssparkle:edSignature="([A-Za-z0-9+/]{86}==)"/u)?.[1];
+  const size = Number(entry.match(/\slength="([0-9]{1,10})"/u)?.[1]);
+  return signature && Number.isSafeInteger(size) && size > 0 && size <= 768 * 1024 * 1024
+    ? { signature, size }
+    : undefined;
+}
+
+function releaseUrl(version: string) {
+  return `https://github.com/openclaw/openclaw/releases/download/v${version}/OpenClaw-${version}.zip`;
+}
+
+function isLaggingFeed(entries: string[], version: string) {
+  const seen = new Set<string>();
+  for (const entry of entries) {
+    const older = entry.match(/\/OpenClaw-([\w.-]+)\.zip"/u)?.[1];
+    if (
+      !older ||
+      !entry.includes(` url="${releaseUrl(older)}"`) ||
+      seen.has(older) ||
+      (compareOpenClawReleaseVersions(older, version) ?? 0) >= 0 ||
+      !archiveMetadata(entry)
+    ) {
+      return false;
+    }
+    seen.add(older);
+  }
+  return seen.size > 0;
+}
+
 export async function downloadMacGatewayRelease(
   version: string,
   destination: string,
@@ -79,7 +112,7 @@ export async function downloadMacGatewayRelease(
   assertCurrent: () => void,
   automatic: boolean,
 ): Promise<void> {
-  const url = `https://github.com/openclaw/openclaw/releases/download/v${version}/OpenClaw-${version}.zip`;
+  const url = releaseUrl(version);
   const guard = {
     signal,
     requireHttps: true,
@@ -108,15 +141,16 @@ export async function downloadMacGatewayRelease(
   } finally {
     await appcast.release();
   }
-  const entries = Array.from(xml.matchAll(/<enclosure\s[^<>]*>/gu), (match) => match[0]).filter(
-    (entry) => entry.includes(` url="${url}"`),
-  );
-  const entry = entries.length === 1 ? entries[0] : undefined;
-  const signature = entry?.match(/\ssparkle:edSignature="([A-Za-z0-9+/]{86}==)"/u)?.[1];
-  const size = Number(entry?.match(/\slength="([0-9]{1,10})"/u)?.[1]);
-  if (!signature || !Number.isSafeInteger(size) || size < 1 || size > 768 * 1024 * 1024) {
+  const entries = Array.from(xml.matchAll(/<enclosure\s[^<>]*>/gu), (match) => match[0]);
+  const matches = entries.filter((entry) => entry.includes(` url="${url}"`));
+  if (automatic && matches.length === 0 && isLaggingFeed(entries, version)) {
+    throw new PendingMacReleaseError();
+  }
+  const metadata = matches.length === 1 && matches[0] ? archiveMetadata(matches[0]) : undefined;
+  if (!metadata) {
     throw new Error("No matching signed Mac release");
   }
+  const { signature, size } = metadata;
   const checkHeadroom = () => {
     if (automatic) {
       const available = readHostFreeMemoryBytes();

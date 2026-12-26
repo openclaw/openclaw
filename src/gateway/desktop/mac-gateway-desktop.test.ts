@@ -390,6 +390,80 @@ function maintenanceFixture() {
   return { clock, scheduler, service, config, warn, task, pressure, available };
 }
 
+it.each(["duplicate", "invalid", "untrusted", "newer"] as const)(
+  "does not retry a %s Mac feed",
+  async (mode) => {
+    using capture = vi.spyOn(consent, "captureComputerConsent").mockResolvedValue(async () => true);
+    const { clock, scheduler, service, warn } = maintenanceFixture();
+    mac.installed.clear();
+    const previous = releaseUrl.replaceAll(VERSION, "2026.12.19");
+    const urls = {
+      duplicate: releaseUrl,
+      invalid: previous,
+      untrusted: previous.replace("github.com", "example.test"),
+      newer: releaseUrl.replaceAll(VERSION, "2026.12.21"),
+    };
+    const item = `<enclosure url="${urls[mode]}" length="3" sparkle:edSignature="${mode === "invalid" ? "" : signature}"/>`;
+    mac.fetch.mockResolvedValueOnce({
+      response: new Response(mode === "duplicate" ? item + item : item),
+      release: vi.fn(),
+    });
+    try {
+      await clock.advanceBy(10);
+      expect(warn).toHaveBeenCalledOnce();
+      expect(capture).toHaveBeenCalledOnce();
+      expect(scheduler.nextWakeAtMs).toBeNull();
+      expect(mac.fetch).toHaveBeenCalledOnce();
+    } finally {
+      await scheduler.stop();
+      await service.close();
+    }
+  },
+);
+
+it.each(["published", "absent", "revoked", "cancelled"] as const)(
+  "rechecks a lagging Mac appcast: %s",
+  async (mode) => {
+    let approved = true;
+    using capture = vi
+      .spyOn(consent, "captureComputerConsent")
+      .mockResolvedValue(async () => approved);
+    const { clock, scheduler, service, task } = maintenanceFixture();
+    const older = releaseUrl.replaceAll(VERSION, "2026.12.19");
+    try {
+      feedFixture(older);
+      await clock.advanceBy(10);
+      expect(mac.fetch).toHaveBeenCalledOnce();
+      expect(scheduler.nextWakeAtMs).toBe(10 + 30 * 60_000);
+      if (mode === "cancelled") {
+        await task.stop();
+      }
+      approved = mode !== "revoked";
+      feedFixture(older);
+      await clock.advanceBy(30 * 60_000);
+      if (mode === "published") {
+        releaseFixture();
+        mac.verify.mockResolvedValueOnce(true);
+      } else {
+        feedFixture(older);
+      }
+      await clock.advanceBy(2 * 60 * 60_000);
+      expect(scheduler.nextWakeAtMs).toBeNull();
+      const attempts = mode === "cancelled" || mode === "revoked" ? 1 : 3;
+      expect(mac.cleanup).toHaveBeenCalledTimes(attempts);
+      expect(capture).toHaveBeenCalledTimes(mode === "revoked" ? 2 : attempts);
+      expect(mac.fetch).toHaveBeenCalledTimes(attempts + Number(mode === "published"));
+      expect(mac.rename).toHaveBeenCalledTimes(Number(mode === "published"));
+      if (mode === "published") {
+        expect(mac.fetch).toHaveBeenLastCalledWith(expect.objectContaining({ url: releaseUrl }));
+      }
+    } finally {
+      await scheduler.stop();
+      await service.close();
+    }
+  },
+);
+
 it("bounds appcast requests and staging when the archive still exceeds available memory", async () => {
   using capture = vi.spyOn(consent, "captureComputerConsent").mockResolvedValue(async () => true);
   const { clock, scheduler, service, available, warn } = maintenanceFixture();

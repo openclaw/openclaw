@@ -11,6 +11,7 @@ import { VERSION } from "../../version.js";
 import {
   downloadMacGatewayRelease,
   MacArchiveDeferredError,
+  PendingMacReleaseError,
   TemporaryMacDownloadError,
 } from "./mac-gateway-release.js";
 import type { DesktopComputerLease } from "./managed-linux.js";
@@ -329,7 +330,7 @@ type ProvisionOptions = Guard & { setupConfirmed: boolean; requireConsent: () =>
 
 export async function provisionMacGatewayDesktop(
   options: ProvisionOptions,
-): Promise<"retry" | "retryDownload" | "retryMemory" | void> {
+): Promise<"retry" | "retryDownload" | "retryMemory" | "retryRelease" | void> {
   if (!options.setupConfirmed) {
     throw new Error("Gateway desktop setup not confirmed");
   }
@@ -346,6 +347,9 @@ export async function provisionMacGatewayDesktop(
   try {
     await prepare(options, user.homedir, true);
   } catch (error) {
+    if (error instanceof PendingMacReleaseError) {
+      return "retryRelease";
+    }
     if (error instanceof MacArchiveDeferredError) {
       return "retryMemory";
     }
@@ -374,7 +378,11 @@ async function prepare(options: Options | ProvisionOptions, home: string, allowI
   check(options);
   const app = await install(options, home, allowInstall).catch((error: unknown) => {
     check(options);
-    if (error instanceof MacGatewayDesktopError || error instanceof MacArchiveDeferredError) {
+    if (
+      error instanceof MacGatewayDesktopError ||
+      error instanceof MacArchiveDeferredError ||
+      error instanceof PendingMacReleaseError
+    ) {
       throw error;
     }
     throw new MacGatewayDesktopError(

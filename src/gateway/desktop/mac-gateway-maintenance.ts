@@ -11,6 +11,7 @@ type MaintenanceOptions = Pick<
 > & { service: Pick<GatewayComputerService, "provisionDesktop"> };
 
 export function scheduleMacGatewayMaintenance({ service, ...options }: MaintenanceOptions) {
+  const releaseRetries = [30 * 60_000, 2 * 60 * 60_000];
   const downloadRetries = [30_000, 60_000];
   let delay = 30_000;
   let finished = false;
@@ -28,7 +29,13 @@ export function scheduleMacGatewayMaintenance({ service, ...options }: Maintenan
       isMemoryPressureHigh(),
     run: async (signal) => {
       const result = await service.provisionDesktop(signal);
-      if (result === "retryDownload" || result === "retryMemory") {
+      if (result === "retryRelease") {
+        const next = releaseRetries.shift();
+        if (next === undefined) {
+          throw new Error("Retry desktop setup when the matching Mac release is available.");
+        }
+        delay = next;
+      } else if (result === "retryDownload" || result === "retryMemory") {
         const next = downloadRetries.shift();
         if (next === undefined) {
           if (result === "retryMemory") {
