@@ -738,6 +738,26 @@ describe("Barnacle maintainer handoffs", () => {
     });
   }
 
+  it("preserves a continuous issue handoff through a same-second route swap in either order", () => {
+    const old = "clawsweeper:needs-maintainer-review";
+    const next = "clawsweeper:needs-product-decision";
+    const seed = issueSnapshot();
+    seed.pr.labels = [WAITING, next];
+    const start = [statusEvent(WAITING, OLD), statusEvent(old, OLD)];
+    const swap = [statusEvent(old, RECENT, "unlabeled"), statusEvent(next, RECENT)];
+    for (const order of [swap, swap.toReversed()]) {
+      seed.timeline = [...start, ...order];
+      assert.partialDeepStrictEqual(evaluateItem(seed, NOW), {
+        action: "preserve",
+        task: "product decision",
+        since: Date.parse(OLD),
+      });
+    }
+    swap[0].created_at = WARNING;
+    seed.timeline = [...start, ...swap];
+    assert.equal(evaluateItem(seed, NOW).since, Date.parse(RECENT));
+  });
+
   it("only a fresh complete routing transition renews a released issue handoff", () => {
     const seed = handOff(issueSnapshot(), WAITING, OLD);
     seed.timeline.push(

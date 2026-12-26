@@ -247,16 +247,17 @@ function issueHandoff(snapshot) {
   const labels = new Map(rewindRouting({ labels: current }, events).map((name) => [name, 0]));
   let owner = issueOwner(labels);
   let released = 0;
-  for (const event of events) {
-    const name = event.label.name.toLowerCase();
-    const at = time(event.created_at);
+  for (const [at, changes] of Map.groupBy(events, (entry) => time(entry.created_at))) {
     if (!at) {
       return UNKNOWN_HANDOFF;
     }
-    if (event.event === "labeled") {
-      labels.set(name, at);
-    } else {
-      labels.delete(name);
+    for (const event of changes) {
+      const name = event.label.name.toLowerCase();
+      if (event.event === "labeled") {
+        labels.set(name, at);
+      } else {
+        labels.delete(name);
+      }
     }
     const next = issueOwner(labels);
     if (next.task && next.since <= released) {
@@ -265,7 +266,7 @@ function issueHandoff(snapshot) {
     if ((owner.task || owner.protection) && !next.task && !next.protection) {
       released = at;
     }
-    owner = next;
+    owner = owner.task && next.task ? { ...next, since: owner.since } : next;
   }
   if (labels.size !== current.length || current.some((name) => !labels.has(name))) {
     return UNKNOWN_HANDOFF;
