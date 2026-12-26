@@ -1230,3 +1230,66 @@ it.each(historyCuts)(
     expect(requests).toEqual([action.startsWith("Fork") ? "fork:links" : "rewind:links"]);
   },
 );
+
+it("keeps the mobile voice reply in place while the first user caption is saved", async () => {
+  await page.viewport(440, 956);
+  fixture = createComposerContainer();
+  fixture.style.cssText = "display:block;height:956px;width:100%";
+  document.body.append(fixture);
+  const question = "Fetch me all news items";
+  const props = createChatProps({
+    transcript: createChatTranscript(() => "mobile-voice", { canFollowEnd: () => true }),
+    paneId: "mobile-voice",
+    chatBubbleMode: true,
+    realtimeTalkActive: true,
+    realtimeTalkConsultRunId: "consult",
+    runId: null,
+    runActive: true,
+    stream: null,
+    streamStartedAt: Date.now(),
+    messages: [],
+    readRealtimeTalkConversation: () => [
+      {
+        id: "rt-1",
+        role: "user",
+        text: question,
+        isStreaming: false,
+        transcriptId: "voice:call:1",
+        afterMessageId: null,
+      },
+      {
+        id: "rt-2",
+        role: "assistant",
+        text: "Sure, I’ll gather",
+        isStreaming: true,
+        afterMessageId: null,
+      },
+    ],
+  });
+  renderChatPropsInto(fixture, props);
+  const positions = () =>
+    Array.from(fixture!.querySelectorAll(".chat-group"), (group) =>
+      Math.round(group.getBoundingClientRect().top),
+    );
+  await expect.poll(() => fixture!.querySelectorAll(".agent-chat__voice-turn").length).toBe(2);
+  await expect.poll(() => fixture!.querySelector(".chat-group--working")).not.toBeNull();
+  const captions = Array.from(fixture.querySelectorAll(".agent-chat__voice-turn"));
+  props.loading = true;
+  renderChatPropsInto(fixture, props);
+  expect(
+    captions.every((caption) => caption.isConnected && caption.getBoundingClientRect().height > 0),
+  ).toBe(true);
+  props.loading = false;
+  props.runId = "consult";
+  renderChatPropsInto(fixture, props);
+  await expect.poll(() => fixture!.querySelector(".chat-group--working")).not.toBeNull();
+  const before = positions();
+  props.messages = [
+    { role: "user", content: question, __openclaw: { id: "voice:call:1", seq: 1 } },
+  ];
+  renderChatPropsInto(fixture, props);
+  // A later ResizeObserver pass can hide a one-frame jump during the handoff.
+  expect(fixture.querySelectorAll(".agent-chat__voice-turn")).toHaveLength(1);
+  expect(fixture.querySelectorAll(".chat-group.user")).toHaveLength(1);
+  expect(positions()).toEqual(before);
+});
