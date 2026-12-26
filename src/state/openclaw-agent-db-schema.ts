@@ -8,6 +8,7 @@ import {
   runSqliteIntegrityOperationSync,
   type SqliteIntegrityOperation,
 } from "../infra/sqlite-integrity.js";
+import { annotateSqliteOpenFailure } from "../infra/sqlite-open-failure-diagnostics.js";
 import {
   admitSqliteSchema,
   getAdmittedSqliteSchemaFacts,
@@ -491,11 +492,15 @@ function ensureAgentSchema(
       }
       finishStorageMigration();
     };
-    runSqliteImmediateTransactionSync(db, mutate, {
-      databaseLabel: pathname,
-      operationLabel: "agent.schema.ensure",
-      withCommit,
-    });
+    try {
+      runSqliteImmediateTransactionSync(db, mutate, {
+        databaseLabel: pathname,
+        operationLabel: "agent.schema.ensure",
+        withCommit,
+      });
+    } catch (error) {
+      throw annotateSqliteOpenFailure(error, process.cwd());
+    }
   } finally {
     if (db.isOpen) {
       db.exec("PRAGMA foreign_keys = ON;");
