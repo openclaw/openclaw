@@ -61,12 +61,31 @@ import { createGatewayPluginRuntimeGeneration } from "./server-plugin-runtime-ge
 import { GatewayRequestEntryLifetime } from "./server-request-entry.js";
 import { createGatewaySidecarStopOwner } from "./server-sidecar-owners.js";
 
+type PreparePluginArtifact =
+  (typeof import("../plugins/plugin-generation-worker.js"))["preparePluginGenerationArtifact"];
+const preparation = vi.hoisted(() => ({
+  intercept: undefined as
+    | ((run: () => ReturnType<PreparePluginArtifact>) => ReturnType<PreparePluginArtifact>)
+    | undefined,
+}));
+vi.mock("../plugins/plugin-generation-worker.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../plugins/plugin-generation-worker.js")>();
+  return {
+    ...actual,
+    preparePluginGenerationArtifact: (...args: Parameters<PreparePluginArtifact>) => {
+      const run = () => actual.preparePluginGenerationArtifact(...args);
+      return preparation.intercept ? preparation.intercept(run) : run();
+    },
+  };
+});
+
 const cleanups: Array<() => Promise<void>> = [];
 const tempDirs: string[] = [];
 const logs = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
 
 beforeEach(() => {
   vi.clearAllMocks();
+  preparation.intercept = undefined;
   resetPluginRuntimeStateForTest();
   resetGatewayWorkAdmission();
 });
@@ -96,10 +115,13 @@ async function verifyInstalledPackageRetention(
     | "mixed-recovery"
     | "selector-mixed"
     | "active-call"
-    | "worker-exit",
+    | "worker-exit"
+    | "copy-first",
 ) {
   const cleanupRetry =
-    scenario === "worker-exit" || scenario === "selector-mixed" ? undefined : scenario;
+    scenario === "worker-exit" || scenario === "selector-mixed" || scenario === "copy-first"
+      ? undefined
+      : scenario;
   const bootstrap = await import("./server-plugin-bootstrap.js");
   const root = makeTrackedTempDir("openclaw-gateway-plugin-ledger-reload", tempDirs);
   const stateDir = path.join(root, "state");
@@ -495,6 +517,58 @@ async function verifyInstalledPackageRetention(
     }
     const first = await probe("installed-probe");
     expect(first.helper).toBe("A");
+    if (scenario === "copy-first") {
+      const helperPath = path.join(packageDir, "dist", "helper.cjs");
+      const registry = runtime.pluginRuntime.registry;
+      const expectUntouched = async () => {
+        expect(runtime.pluginRuntime.registry).toBe(registry);
+        expect(await probe("installed-probe")).toEqual(first);
+      };
+
+      preparation.intercept = async () => {
+        throw new Error("ENOSPC: no space left on device");
+      };
+      await expect(reload()).rejects.toThrow("ENOSPC");
+      await expectUntouched();
+
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const copies: string[] = [];
+        let cancelled = false;
+        preparation.intercept = async (run) => {
+          const prepared = await run();
+          copies.push(prepared.artifact.rootDir);
+          expect(fs.existsSync(prepared.artifact.rootDir)).toBe(true);
+          cancelled = true;
+          return prepared;
+        };
+        await expect(
+          reload(config, ["installed-probe"], "reload", () => {
+            if (cancelled) {
+              throw new Error("reload cancelled");
+            }
+          }),
+        ).rejects.toThrow("reload cancelled");
+        expect(copies).toHaveLength(1);
+        expect(copies.filter((copy) => fs.existsSync(copy))).toEqual([]);
+        await expectUntouched();
+      }
+
+      const during: unknown[] = [];
+      fs.writeFileSync(helperPath, 'module.exports = "copied";');
+      preparation.intercept = async (run) => {
+        const prepared = await run();
+        during.push(await probe("installed-probe").catch((error: unknown) => error));
+        fs.writeFileSync(helperPath, 'module.exports = "edited later";');
+        return prepared;
+      };
+      await reload();
+      expect(during).toEqual([first]);
+      const replaced = await probe("installed-probe");
+      expect(replaced.helper).toBe("copied");
+      expect(replaced.instance).not.toBe(first.instance);
+      expect(await probe("sibling")).toEqual(sibling);
+      return;
+    }
     if (scenario === "selector-mixed") {
       const previousRecords = await readPersistedInstalledPluginIndexInstallRecordsAsync({ env });
       assert.ok(previousRecords);
@@ -1102,3 +1176,6 @@ it("reloads an installed plugin after its preparation worker exits", () =>
 
 it("retains an unchanged installed plugin when its selector and a sibling configuration change", () =>
   verifyInstalledPackageRetention("defaulted", "selector-mixed"));
+
+it("copies replacement files while the previous plugin keeps serving", () =>
+  verifyInstalledPackageRetention("defaulted", "copy-first"));
