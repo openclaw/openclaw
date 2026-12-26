@@ -79,6 +79,7 @@ import {
 import { replaceSessionEntrySync } from "../src/config/sessions/session-accessor.js";
 import { resolveSessionStorePathForScope } from "../src/config/sessions/session-store-path.js";
 import { resolveCronRunToolsAllow } from "../src/cron/tools-allow.js";
+import { sanitizeChatHistoryMessages } from "../src/gateway/chat-display-projection.sanitize.js";
 import { activateMcpLoopbackClientGrantCapture } from "../src/gateway/mcp-grant-store.js";
 import * as mcp from "../src/gateway/mcp-http-request.test-support.js";
 import { closeMcpLoopbackServer, ensureMcpLoopbackServer } from "../src/gateway/mcp-http.js";
@@ -1949,8 +1950,13 @@ it("persists observed listing activity through the plugin-harness tool surface",
     role: string;
     timestamp: number;
     content: string;
-    __openclaw?: { widgetPrompt?: true; mirrorOrigin?: string; catalogSource?: true };
-    provenance?: { kind: "external_user" };
+    __openclaw?: {
+      widgetPrompt?: true;
+      mirrorOrigin?: string;
+      catalogSource?: true;
+      upstreamUserText?: string;
+    };
+    provenance?: { kind: "external_user" | "internal_system" };
   }[] = [
     "We chose glass for underwater legibility. The travel plan is open. It is still pending approval.",
     preference,
@@ -1963,7 +1969,11 @@ it("persists observed listing activity through the plugin-harness tool surface",
     timestamp: 999 + i,
     content,
     __openclaw:
-      i === 0 ? { mirrorOrigin: "sample-catalog-import", catalogSource: true as const } : undefined,
+      i === 0
+        ? { mirrorOrigin: "sample-catalog-import", catalogSource: true as const }
+        : i === 5
+          ? { mirrorOrigin: "codex-app-server", upstreamUserText: content }
+          : undefined,
     provenance: i === 1 ? { kind: "external_user" as const } : undefined,
   }));
   let listedAt = 1046;
@@ -1977,7 +1987,7 @@ it("persists observed listing activity through the plugin-harness tool surface",
         : method === "sessions.resolve"
           ? { key: src, agentId: "main" }
           : {
-              messages: msgs.slice(start, msgs.length - offset),
+              messages: sanitizeChatHistoryMessages(msgs.slice(start, msgs.length - offset)),
               offset,
               nextOffset: msgs.length - start,
               hasMore: start > 0,
@@ -2079,7 +2089,13 @@ it("persists observed listing activity through the plugin-harness tool surface",
     await fin(restricted, [{ kind: "preference", text: preference, excerpt: preference }]),
   ).toMatchObject({ state: "published" });
   const originalMessages = msgs.splice(0);
-  for (const origin of ["assistant", "widget", "catalog-widget", "unattributed-mirror"] as const) {
+  for (const origin of [
+    "assistant",
+    "widget",
+    "catalog-widget",
+    "unattributed-mirror",
+    "internal",
+  ] as const) {
     src = "agent:main:" + origin + "-only";
     msgs.splice(0, msgs.length, {
       role: origin === "assistant" ? "assistant" : "user",
@@ -2089,10 +2105,12 @@ it("persists observed listing activity through the plugin-harness tool surface",
         origin === "assistant"
           ? undefined
           : {
-              widgetPrompt: origin === "unattributed-mirror" ? undefined : true,
-              mirrorOrigin: origin === "widget" ? undefined : "sample-catalog-import",
+              widgetPrompt: origin === "widget" || origin === "catalog-widget" ? true : undefined,
+              mirrorOrigin: origin === "internal" ? "codex-app-server" : "sample-catalog-import",
               catalogSource: origin === "catalog-widget" ? true : undefined,
+              upstreamUserText: origin === "unattributed-mirror" ? undefined : lesson.excerpt,
             },
+      provenance: origin === "internal" ? { kind: "internal_system" } : undefined,
     });
     const nonUser = await open("codex-scribe-" + origin + "-only");
     await plan(nonUser);
