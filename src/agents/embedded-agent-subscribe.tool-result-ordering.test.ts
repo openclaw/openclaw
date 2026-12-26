@@ -729,14 +729,30 @@ describe("tool result ordering", () => {
     return { h, entered, notice, onToolStreamBoundary };
   }
 
-  it.each([pendingApproval, unavailableApproval])(
-    "keeps continuation separate from delivery for $status",
-    async (details) => {
+  it.each([
+    { details: pendingApproval, queuedInput: false, pending: true },
+    { details: unavailableApproval, queuedInput: false, pending: false },
+    { details: pendingApproval, queuedInput: true, pending: false },
+  ])(
+    "keeps continuation separate from delivery for $details.status (queued input: $queuedInput)",
+    async ({ details, queuedInput, pending }) => {
       const decide = vi.fn();
       const { h, entered, notice } = holdApproval({ onBeforeTerminalDelivery: decide });
+      if (queuedInput) {
+        const message = makeAgentAssistantMessage({
+          content: [{ type: "toolCall", id: "approval", name: "exec", arguments: {} }],
+          stopReason: "toolUse",
+        });
+        h.emit({ type: "message_end", message });
+      }
       h.start("exec", "approval");
       h.end("exec", "approval", { details });
       await entered.promise;
+      if (queuedInput) {
+        const message = { role: "user", content: "New question", timestamp: 1 };
+        h.emit({ type: "message_start", message });
+        h.emit({ type: "message_end", message });
+      }
       const done = h.finish("Answer from a different tool.");
       void h.subscription.interruptApprovalDelivery?.();
       notice.resolve();
@@ -746,7 +762,7 @@ describe("tool result ordering", () => {
       expect(decide).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({
           hasAssistantVisibleText: true,
-          hasPendingContinuation: details === pendingApproval,
+          hasPendingContinuation: pending,
         }),
       );
     },

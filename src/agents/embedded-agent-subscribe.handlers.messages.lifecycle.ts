@@ -103,6 +103,9 @@ export function handleMessageEnd(
     ctx.state.messageToolOnlySourceReplyDelivered = false;
     ctx.state.deterministicApprovalPromptPending = false;
     ctx.state.deterministicApprovalPromptSent = false;
+    if (ctx.state.approvalCutoff) {
+      ctx.state.approvalCutoff.pendingPrompt = false;
+    }
     ctx.state.currentSourceMessagingToolSentTexts.length = 0;
     ctx.state.lastAssistant = undefined;
     return;
