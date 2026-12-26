@@ -18,7 +18,10 @@ import {
   createCanonicalFixtureSkill,
   createFixtureSkillEntry,
 } from "../skills/test-support/test-helpers.js";
-import { markAgentToolExecutionUnavailable } from "./agent-tool-availability.js";
+import {
+  finalizeAgentToolAvailability,
+  markAgentToolExecutionUnavailable,
+} from "./agent-tool-availability.js";
 import { createOpenClawCodingTools } from "./agent-tools.js";
 import { resolveCodeModeSkills } from "./code-mode-skills.js";
 import {
@@ -346,14 +349,34 @@ it("keeps restricted placements instruction-only for companion requests", async 
         { name: "guide", skillId: "guide-id", revision: "revision", ownerProfileId: null },
       ],
     },
+    { ...snapshot, discoverySkills: [{ ...local, fileHost: "workspace" as const }] },
   ]) {
     catalogs.push(prepareInstalledSkillCatalog({ snapshot: remoteSnapshot, workspaceDir: dir }));
   }
-  for (const catalog of catalogs) {
-    const read = createInstalledSkillTools(catalog).find((tool) => tool.name === "skills_read")!;
+  const expectedReadPaths = [
+    undefined,
+    undefined,
+    path.join(dir, "companion.md"),
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+  ];
+  for (const [index, catalog] of catalogs.entries()) {
+    const tools = createInstalledSkillTools(catalog);
+    const skillsRead = tools.find((tool) => tool.name === "skills_read")!;
     await expect(
-      read.execute("restricted", { name: "guide", relativePath: "companion.md" }),
-    ).rejects.toThrow("instruction-only");
+      skillsRead.execute("restricted-no-read", { name: "guide", relativePath: "companion.md" }),
+    ).rejects.toThrow(/^This placement is instruction-only; omit relativePath\.$/);
+    finalizeAgentToolAvailability([createStubTool("read"), ...tools]);
+    const expectedPath = expectedReadPaths[index];
+    await expect(
+      skillsRead.execute("restricted-with-read", { name: "guide", relativePath: "companion.md" }),
+    ).rejects.toThrow(
+      expectedPath
+        ? `This placement is instruction-only; omit relativePath, or call read(${JSON.stringify({ path: expectedPath })}).`
+        : /^This placement is instruction-only; omit relativePath\.$/,
+    );
   }
 });
 
@@ -472,6 +495,229 @@ it("only recommends skill helpers for callable OpenClaw bindings", () => {
   ]);
   expect(shadow).not.toContain("await skills.read(name)");
   expect(shadow).toContain("- skills_read ");
+});
+
+it("scopes companion-read prompt guidance and refusals to supported placements and callable read", async () => {
+  const dir = tempDirs.make("code-mode-sandbox-companions-");
+  const localFile = path.join(dir, "SKILL.md");
+  await fs.writeFile(localFile, "Local instructions");
+  const makeSkill = (name: string, filePath: string, locationNote?: string) =>
+    Object.assign(
+      createCanonicalFixtureSkill({
+        name,
+        description: name,
+        filePath,
+        baseDir: path.posix.dirname(filePath),
+        source: "bundled",
+      }),
+      locationNote ? { locationNote } : {},
+    );
+  const setup = (
+    discoverySkills: ReturnType<typeof makeSkill>[],
+    sandbox?: ReturnType<typeof createSandboxTestContext>,
+  ) => {
+    const readTool = createStubTool("read");
+    const catalog = prepareInstalledSkillCatalog({
+      snapshot: {
+        prompt: "",
+        skills: discoverySkills.map(({ name }) => ({ name })),
+        discoverySkills,
+      },
+      workspaceDir: dir,
+      sandbox,
+    });
+    const harness = createCatalogCodeModeHarness([readTool, ...createInstalledSkillTools(catalog)]);
+    onTestFinished(() => clearToolSearchCatalog(harness.ctx));
+    return {
+      ...harness,
+      readTool,
+      render: () => buildCodeModeCatalogPrompt(harness.ctx, harness.catalogRef.current!.entries),
+    };
+  };
+  const sandboxSkill = makeSkill(
+    "efr-demo",
+    "/workspace/.openclaw/sandbox-skills/skills/efr-demo/SKILL.md",
+  );
+  const nodeSkill = makeSkill(
+    "remote-guide",
+    "node://remote/skills/remote-guide/SKILL.md",
+    "Run referenced files with exec host=node node=remote.",
+  );
+  const localSkill = makeSkill("local-guide", localFile);
+  const local = setup([localSkill]);
+  const sandboxed = setup([sandboxSkill], createSandboxTestContext());
+  const nodeOnly = setup([nodeSkill]);
+  const neutralRefusal = /^Error: This placement is instruction-only; omit relativePath\.(?:\n|$)/;
+
+  expect(local.render()).toContain("await skills.read(name, relativePath)");
+  const sandboxPrompt = sandboxed.render();
+  expect(sandboxPrompt).toContain("await skills.read(name)");
+  expect(sandboxPrompt).not.toContain("skills.read(name, relativePath)");
+  expect(sandboxPrompt).toContain("use `read` with paths resolved from the skill's `location`");
+  expect(sandboxPrompt).toContain("node-hosted skills");
+  expect(local.render()).toContain("await skills.read(name, relativePath)");
+  expect(
+    await sandboxed.complete('return await skills.read("efr-demo", "notes.md");'),
+  ).toMatchObject({
+    status: "failed",
+    error: expect.stringContaining(
+      'read({"path":"/workspace/.openclaw/sandbox-skills/skills/efr-demo/notes.md"})',
+    ),
+  });
+  expect(
+    await sandboxed.complete('return await skills.read("efr-demo", "../secret.md");'),
+  ).toMatchObject({
+    status: "failed",
+    error: expect.stringContaining("relativePath must stay inside the skill directory."),
+  });
+
+  markAgentToolExecutionUnavailable(sandboxed.readTool);
+  const readDeniedPrompt = sandboxed.render();
+  expect(readDeniedPrompt).toContain("await skills.read(name)");
+  expect(readDeniedPrompt).not.toContain("skills.read(name, relativePath)");
+  expect(readDeniedPrompt).not.toContain("use `read`");
+  expect(
+    await sandboxed.complete('return await skills.read("efr-demo", "notes.md");'),
+  ).toMatchObject({ status: "failed", error: expect.stringMatching(neutralRefusal) });
+
+  for (const nodeHarness of [nodeOnly, setup([nodeSkill], createSandboxTestContext())]) {
+    const nodePrompt = nodeHarness.render();
+    expect(nodePrompt).toContain("await skills.read(name)");
+    expect(nodePrompt).not.toContain("skills.read(name, relativePath)");
+    expect(nodePrompt).not.toContain("use `read`");
+    expect(
+      await nodeHarness.complete('return await skills.read("remote-guide", "notes.md");'),
+    ).toMatchObject({ status: "failed", error: expect.stringMatching(neutralRefusal) });
+  }
+});
+
+it("keeps remote-workspace skills neutral in Code Mode prompt and refusals", async () => {
+  const dir = tempDirs.make("code-mode-remote-workspace-");
+  const localFile = path.join(dir, "SKILL.md");
+  await fs.writeFile(localFile, "Gateway instructions");
+  await fs.writeFile(path.join(dir, "companion.md"), "Gateway companion");
+  const gatewaySnapshot = await buildSkillSnapshot(dir, {
+    entries: [
+      {
+        skill: {
+          ...createCanonicalFixtureSkill({
+            name: "gateway-guide",
+            description: "Gateway guide",
+            filePath: localFile,
+            baseDir: dir,
+            source: "bundled",
+          }),
+          fileHost: "gateway",
+        },
+        frontmatter: {},
+      },
+    ],
+  });
+  onTestFinished(
+    registerAgentWorkspaceAccess(dir, {
+      loadSkills: vi.fn(),
+      bridge: {
+        readFile: vi.fn(),
+        readFileWithSource: vi.fn(),
+        readDirectory: vi.fn(),
+        writeFile: vi.fn(),
+        createFileExclusive: vi.fn(),
+        stat: vi.fn(),
+      },
+    }),
+  );
+  const setup = (
+    discoverySkills: NonNullable<
+      Parameters<typeof prepareInstalledSkillCatalog>[0]["snapshot"]
+    >["discoverySkills"],
+  ) => {
+    const readTool = createStubTool("read");
+    const catalog = prepareInstalledSkillCatalog({
+      snapshot: {
+        prompt: "",
+        skills: (discoverySkills ?? []).map(({ name }) => ({ name })),
+        discoverySkills,
+      },
+      workspaceDir: dir,
+    });
+    const harness = createCatalogCodeModeHarness([readTool, ...createInstalledSkillTools(catalog)]);
+    onTestFinished(() => clearToolSearchCatalog(harness.ctx));
+    return {
+      ...harness,
+      render: () => buildCodeModeCatalogPrompt(harness.ctx, harness.catalogRef.current!.entries),
+    };
+  };
+  const remotePath = "/project/skills/guide/SKILL.md";
+  const untagged = setup([
+    createCanonicalFixtureSkill({
+      name: "guide",
+      description: "Guide",
+      filePath: remotePath,
+      baseDir: "/project/skills/guide",
+      source: "bundled",
+    }),
+  ]);
+  const neutralRefusal = /^Error: This placement is instruction-only; omit relativePath\.(?:\n|$)/;
+  const untaggedPrompt = untagged.render();
+  expect(untaggedPrompt).toContain("await skills.read(name)");
+  expect(untaggedPrompt).not.toContain("skills.read(name, relativePath)");
+  expect(untaggedPrompt).not.toContain("use `read`");
+  const untaggedResult = await untagged.complete(
+    'return await skills.read("guide", "companion.md");',
+  );
+  expect(untaggedResult).toMatchObject({
+    status: "failed",
+    error: expect.stringMatching(neutralRefusal),
+  });
+  expect(untaggedResult.status === "failed" ? untaggedResult.error : "").not.toContain(
+    "/project/skills/guide/companion.md",
+  );
+
+  const workspaceHosted = setup([
+    {
+      ...createCanonicalFixtureSkill({
+        name: "guide",
+        description: "Guide",
+        filePath: remotePath,
+        baseDir: "/project/skills/guide",
+        source: "bundled",
+      }),
+      fileHost: "workspace",
+    },
+  ]);
+  const workspacePrompt = workspaceHosted.render();
+  expect(workspacePrompt).toContain("await skills.read(name)");
+  expect(workspacePrompt).not.toContain("skills.read(name, relativePath)");
+  expect(workspacePrompt).not.toContain("use `read`");
+  const workspaceResult = await workspaceHosted.complete(
+    'return await skills.read("guide", "companion.md");',
+  );
+  expect(workspaceResult).toMatchObject({
+    status: "failed",
+    error: expect.stringMatching(neutralRefusal),
+  });
+  expect(workspaceResult.status === "failed" ? workspaceResult.error : "").not.toContain(
+    "workspace-skill://",
+  );
+
+  const gatewayCatalog = prepareInstalledSkillCatalog({
+    snapshot: gatewaySnapshot,
+    workspaceDir: dir,
+  });
+  const gatewayHosted = createCatalogCodeModeHarness([
+    createStubTool("read"),
+    ...createInstalledSkillTools(gatewayCatalog),
+  ]);
+  onTestFinished(() => clearToolSearchCatalog(gatewayHosted.ctx));
+  expect(
+    buildCodeModeCatalogPrompt(gatewayHosted.ctx, gatewayHosted.catalogRef.current!.entries),
+  ).toContain("await skills.read(name, relativePath)");
+  expect(
+    await gatewayHosted.complete('return await skills.read("gateway-guide", "companion.md");'),
+  ).toMatchObject({
+    status: "completed",
+    value: "Gateway companion",
+  });
 });
 
 it("keeps core signatures visible when the catalog overflows", () => {

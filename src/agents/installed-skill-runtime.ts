@@ -125,6 +125,7 @@ export function prepareInstalledSkillCatalog(params: {
           filePath: skill.filePath,
           readContent: sandbox?.enabled ? deliveredContent : skill.readContent,
         },
+        companionFileReadable: Boolean(sandbox?.enabled),
         reader,
         resourceRoot,
         assertCurrent,
