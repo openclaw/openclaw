@@ -6,7 +6,9 @@ import { expect, it } from "vitest";
 import { prepareChatHistoryFixture } from "../test-helpers/chat-activity-fixtures.ts";
 import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import { exactButton, polledClipboard } from "./chat-presentation.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import { recordedToolCall } from "./recorded-tool.test-support.ts";
 
 const suite = createControlUiE2eSuite({
   name: "Tool output fidelity",
@@ -292,6 +294,30 @@ suite.define(() => {
         await page.setViewportSize({ width: 390, height: 844 });
         await capture(page, artifacts, "02-mobile-reloaded");
         expect(await visibleOutput.textContent()).toContain('"state": "running"');
+      },
+    );
+  });
+
+  it("copies tool diff omissions without replacing blank context lines", async () => {
+    await suite.withPage(
+      { permissions: ["clipboard-read", "clipboard-write"] },
+      async ({ page }) => {
+        await installMockGateway(page, {
+          historyMessages: [
+            recordedToolCall("notes", "write", { path: "notes.txt", content: "not in the diff" }),
+            {
+              role: "toolResult",
+              toolCallId: "notes",
+              toolName: "write",
+              content: "Updated notes.txt",
+              details: { diff: " 1 title\n 2 \n-3 old\n+3 new\n...\n 8 end\n...(truncated)..." },
+            },
+          ],
+        });
+        await page.goto(suite.server.baseUrl + "chat");
+        await exactButton(page, "Wrote notes.txt").press("Enter");
+        await exactButton(page.locator(".chat-tool-card"), "Copy").click();
+        await polledClipboard(page).toBe(" title\n \n-old\n+new\n⋯\n end\n⋯");
       },
     );
   });
