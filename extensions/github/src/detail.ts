@@ -602,15 +602,18 @@ export function loadGitHubDetail(
       : load(identity);
   }
   return identity?.optionalAuth
-    ? withOptionalGitHubAuth(identity.token, (token) =>
-        loadGitHubDetailWithIdentity(
-          target,
-          { ...identity, token },
-          fetchImpl,
-          refresh,
-          undefined,
-          section,
-        ),
+    ? withOptionalGitHubAuth(
+        identity.token,
+        (token) =>
+          loadGitHubDetailWithIdentity(
+            target,
+            { ...identity, token },
+            fetchImpl,
+            refresh,
+            undefined,
+            section,
+          ),
+        "reader",
       )
     : loadGitHubDetailWithIdentity(target, identity, fetchImpl, refresh, undefined, section);
 }

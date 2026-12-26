@@ -29,7 +29,7 @@ const details = {
   updatedAt: "2026-07-05T09:55:00Z",
 };
 
-function createSeededLink() {
+function createSeededLink(reader = TEST_LINK_READER) {
   const pending = createDeferred<unknown>();
   const client = {
     request: vi.fn().mockReturnValue(pending.promise),
@@ -40,7 +40,7 @@ function createSeededLink() {
   const provider = document.createElement(TAG) as LinkReaderHovercardProvider;
   provider.client = client as unknown as GatewayBrowserClient;
   provider.agentId = "row-agent";
-  provider.readers = [TEST_LINK_READER];
+  provider.readers = [reader];
   provider.previewSeeds = [seed];
   const anchor = document.createElement("a");
   anchor.href = PR_HREF + "#discussion_r1";
@@ -187,20 +187,30 @@ describe("GitHub hovercards with authorized session details", () => {
   });
 
   it("retains the cached card through failure and reentry without bypassing request backoff", async () => {
-    const { pending, client, anchor } = createSeededLink();
+    const { pending, client, anchor } = createSeededLink({
+      ...TEST_LINK_READER,
+      pluginId: "github",
+      label: "GitHub",
+      linkReader: {
+        ...TEST_LINK_READER.linkReader,
+        detailMethod: "github.detail",
+        previewMethod: "github.preview",
+      },
+    });
     const message = "GitHub API rate limit reached. Retry after 40 minutes.";
     await hover(anchor);
+    expect(hovercard()?.textContent).toContain(seed.title);
     pending.reject(new GatewayRequestError({ code: "UNAVAILABLE", message }));
     await vi.advanceTimersByTimeAsync(0);
     expect(hovercard()?.textContent).toContain(seed.title);
     expect(hovercard()?.textContent).toContain("Cached details");
-    expect(hovercard()?.textContent).toContain(message);
+    expect(hovercard()?.textContent).not.toContain(message);
     leave(anchor);
     await vi.advanceTimersByTimeAsync(120);
     expect(hovercard()).toBeNull();
     await hover(anchor);
     expect(hovercard()?.textContent).toContain(seed.title);
-    expect(hovercard()?.textContent).toContain(message);
+    expect(hovercard()?.textContent).not.toContain(message);
     expect(client.request).toHaveBeenCalledTimes(1);
 
     leave(anchor);

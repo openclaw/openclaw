@@ -412,8 +412,10 @@ export async function loadControlUiGitHubPreview(
       const signal = AbortSignal.timeout(GITHUB_PREVIEW_TIMEOUT_MS);
       return identity && !identity.optionalAuth
         ? fetchPreview(target, fetchImpl, signal, token, identity)
-        : withOptionalGitHubAuth(token, (requestToken) =>
-            fetchPreview(target, fetchImpl, signal, requestToken, identity),
+        : withOptionalGitHubAuth(
+            token,
+            (requestToken) => fetchPreview(target, fetchImpl, signal, requestToken, identity),
+            "reader",
           );
     },
     { refresh },

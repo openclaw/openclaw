@@ -3,6 +3,7 @@ import type { ControlUiLinkReaderDescriptor } from "../../../../src/shared/contr
 import { resolveLinkReaderTarget } from "../../components/link-reader-target.ts";
 import {
   BROWSER_PANEL_TOGGLE_EVENT,
+  gitHubFallbacks,
   LINK_READER_PANEL_TOGGLE_EVENT,
   DESKTOP_PANEL_TOGGLE_EVENT,
   PORTAL_PANEL_TOGGLE_EVENT,
@@ -23,9 +24,11 @@ import {
 } from "../../components/terminal/terminal-pending-actions.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
+import type { ChatMobileHost } from "./chat-mobile-host.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { resolveChatAgentId } from "./chat-state-route.ts";
 import {
+  activatePanel,
   closeSlot,
   openSlot,
   setSidebarDock,
@@ -52,6 +55,7 @@ interface SessionPanelToggleOptions {
   current: () => ActivePanelOwner | null;
   pending: { requests: Map<SessionPanelToggleSlot, PendingSessionPanelToggle> };
   updateSidebarLayout: (layout: ChatPageHost["sidebarLayout"]) => void;
+  mobileHost?: (layout: ChatPageHost["sidebarLayout"]) => ChatMobileHost | undefined;
   onOpenPanel?: (slot: SidebarSlotId, source?: HTMLElement) => void;
 }
 
@@ -188,6 +192,37 @@ export function createChatPaneSessionPanelToggles(options: SessionPanelToggleOpt
       slot === "link-reader" && detail?.trigger instanceof HTMLAnchorElement
         ? detail.trigger
         : undefined;
+    const reservation = source ? gitHubFallbacks.get(detail) : undefined;
+    if (reservation) {
+      const { state } = owner;
+      const before = state.sidebarLayout;
+      const mobile = options.mobileHost?.(before);
+      const previousId = before.columns[0]?.activePanelId;
+      const hadReader = before.columns[0]?.panels.some((entry) => entry.slot === "link-reader");
+      reservation.restore = () => {
+        const current = state.sidebarLayout;
+        const remaining = hadReader ? current : closeSlot(current, "link-reader");
+        const selected = previousId ? activatePanel(remaining, previousId) : remaining;
+        const presentation = options.mobileHost?.(current);
+        state.updateSidebarLayout(
+          {
+            ...selected,
+            open: before.open,
+            expanded: current.expanded || before.expanded,
+            expandedSide: current.expanded ? current.expandedSide : before.expandedSide,
+          },
+          { externalFallback: true },
+        );
+        if (!presentation?.open || presentation.exiting) {
+          return;
+        }
+        if (mobile?.open) {
+          mobile.navigate(mobile.destination);
+        } else {
+          mobile?.close();
+        }
+      };
+    }
     const existing = options.pending.requests.get(slot);
     if (
       slot === "link-reader" &&
@@ -252,6 +287,15 @@ export function createChatPaneSessionPanelToggles(options: SessionPanelToggleOpt
           const current = options.current();
           const pendingDetail = pendingEvent instanceof CustomEvent ? pendingEvent.detail : null;
           if (slot === "link-reader" && !canOpenLinkReader(current, pendingDetail?.url)) {
+            const reservation = gitHubFallbacks.get(pendingDetail);
+            if (reservation) {
+              gitHubFallbacks.delete(pendingDetail);
+              window.clearTimeout(reservation.timeout);
+              reservation.restore?.();
+              const { openGitHubFallback } =
+                await import("../../components/link-reader-github-fallback.ts");
+              openGitHubFallback(reservation);
+            }
             continue;
           }
           region?.deliverPanelEvent(slot, pendingEvent);

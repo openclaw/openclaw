@@ -70,6 +70,11 @@ const enLinkReader = {
     patchUnavailable:
       "This view doesn’t show a line-by-line comparison. Open the original to inspect this file.",
     unavailableTitle: "Couldn’t load this item",
+    reconnectGitHub: "Reconnect the agent’s GitHub identity in Settings to read links in OpenClaw.",
+    checkGitHubToken:
+      "OpenClaw can’t use its GitHub connection. Ask your Gateway administrator to restore it.",
+    githubOpenBlocked: "Preview unavailable. GitHub couldn’t open automatically.",
+    previewNotAvailable: "Preview not available",
     previewUnavailable: "Couldn’t load preview",
     previewPullRequest: "PR {reference}",
     previewIssue: "Issue {reference}",

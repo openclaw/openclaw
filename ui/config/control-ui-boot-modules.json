@@ -1360,8 +1360,6 @@
   "ui/src/components/file-kind.ts",
   "ui/src/components/github-link-target.ts",
   "ui/src/components/home-session-unavailable.tsx",
-  "ui/src/components/link-reader-prefetch-owner.ts",
-  "ui/src/components/link-reader-prefetch-request.ts",
   "ui/src/components/markdown-assistant-transcript.ts",
   "ui/src/components/markdown-block-presentation.ts",
   "ui/src/components/markdown-blocks-owner.ts",

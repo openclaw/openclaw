@@ -270,6 +270,7 @@ suite.define(() => {
         const panelHeader = page.locator('[data-region-header="side"]');
         const active = panel.locator(".lr-content:not([hidden])");
         await heading(panel, issue.title);
+        await expect.poll(() => page.context().pages().length).toBe(1);
         await waitText(panel, "The sidebar keeps the review beside the conversation.");
         await page.evaluate(() => document.fonts.ready.then(() => undefined));
         await expect
@@ -319,8 +320,10 @@ suite.define(() => {
         await issueTab.click();
         await heading(panel, issue.title);
 
+        const reads = await gateway.getRequests("github.detail");
         await named(chat, "link", "pull request").click();
         await heading(panel, pull.title);
+        expect(await gateway.getRequests("github.detail")).toHaveLength(reads.length);
         await waitText(panel, "Merged");
         await active.locator(".lr-files .lr-file summary").click();
         await active.locator(".lr-files .lr-diff").waitFor();
@@ -420,6 +423,37 @@ suite.define(() => {
       },
     );
   });
+  it("opens an unavailable GitHub link in a new tab without disturbing chat", async () => {
+    await suite.withPage({ viewport: { width: 390, height: 844 } }, async ({ page }) => {
+      await installReader(page, `Review the [pull request](${pullUrl}).`, {
+        featureMethods: ["chat.startup", "chat.metadata", "github.detail"],
+        methodResponses: { "github.detail": null },
+      });
+      await page.context().route(pullUrl, (route) => route.fulfill({ body: "GitHub destination" }));
+      await page.goto(suite.server.baseUrl + "chat");
+      const original = page.url();
+      const opened = page.context().waitForEvent("page");
+      await named(page, "link", "pull request").click();
+      const destination = await opened;
+      await destination.waitForURL(pullUrl);
+      expect(await destination.evaluate(() => window.opener === null)).toBe(true);
+      expect(page.url()).toBe(original);
+      await page.locator(".chat-mobile-host__header").first().waitFor({ state: "hidden" });
+      expect(await page.locator(".lr-status[role=alert]").count()).toBe(0);
+      await destination.close();
+      await page.evaluate(() => {
+        window.open = () => null;
+      });
+      await named(page, "link", "pull request").click();
+      const recovery = page.getByRole("link", { name: "Open on GitHub", exact: true });
+      await recovery.waitFor();
+      expect(await recovery.locator("..").textContent()).toContain(
+        "GitHub couldn’t open automatically.",
+      );
+      expect(await recovery.getAttribute("href")).toBe(pullUrl);
+    });
+  });
+
   it("keeps unavailable GitHub checks compact and usable", async () => {
     await suite.withPage({ viewport: { width: 1500, height: 940 } }, async ({ page }) => {
       await installReader(page, `Review the [pull request](${pullUrl}).`, {
@@ -438,6 +472,9 @@ suite.define(() => {
         },
       });
       await page.goto(suite.server.baseUrl + "chat");
+      await page.evaluate(() => {
+        window.open = () => null;
+      });
       await named(page, "link", "pull request").click();
       const panel = page.locator("openclaw-link-reader-panel");
       const disclosure = panel.locator(".lr-checks");

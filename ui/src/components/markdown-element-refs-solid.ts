@@ -1,11 +1,11 @@
 import { createEffect, createMemo, createSignal, onCleanup } from "solid-js";
+import { createIdleImport } from "../lib/idle-import.ts";
 import {
   PRESENTATION_CHANGED_EVENT,
   type PresentationBinding,
   type PresentationValue,
 } from "../lib/presentation.ts";
 import { listen } from "../lib/reactive/listener.ts";
-import { LinkReaderPrefetchOwner } from "./link-reader-prefetch-owner.ts";
 import { MarkdownBlocks } from "./markdown-blocks-owner.ts";
 
 function createPresentationReader(onHide: () => void) {
@@ -33,8 +33,18 @@ export function linkReaderPrefetchRef(
 ): (element: HTMLElement) => void {
   const [element, setElement] = createSignal<HTMLElement>();
   let mounted = true;
+  const [runtime, setRuntime] = createSignal<typeof import("./link-reader-prefetch-owner.ts")>();
+  const loader = createIdleImport(() => import("./link-reader-prefetch-owner.ts"), setRuntime);
+  const load = () => {
+    void loader.load().catch(() => undefined);
+  };
+  const idle = typeof requestIdleCallback === "function" ? requestIdleCallback(load) : undefined;
+  if (idle === undefined) {
+    load();
+  }
   const owner = createMemo(() => {
-    const current = element() && new LinkReaderPrefetchOwner(() => mounted);
+    const module = runtime();
+    const current = element() && module && new module.LinkReaderPrefetchOwner(() => mounted);
     onCleanup(() => current?.disconnect());
     return current;
   });
@@ -48,6 +58,10 @@ export function linkReaderPrefetchRef(
   );
   onCleanup(() => {
     mounted = false;
+    if (idle !== undefined) {
+      cancelIdleCallback(idle);
+    }
+    loader.dispose();
   });
   return setElement;
 }

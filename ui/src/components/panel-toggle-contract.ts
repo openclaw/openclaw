@@ -14,6 +14,15 @@ export const CUSTODIAN_PANEL_TOGGLE_EVENT = "openclaw:custodian-toggle";
 export const DEBUG_OVERLAY_REQUEST_EVENT = "openclaw:debug-overlay-request";
 export const KEYBOARD_SHORTCUTS_REQUEST_EVENT = "openclaw:keyboard-shortcuts-request";
 export const LINK_READER_PANEL_TOGGLE_EVENT = "openclaw:link-reader-panel-toggle";
+export type GitHubFallback = {
+  href: string;
+  doc: Document | null;
+  timeout?: number;
+  restore?: () => void;
+};
+
+export const gitHubFallbacks = new WeakMap<object, GitHubFallback>();
+
 export type LinkReaderPanelToggleDetail = {
   url?: string;
   newTab?: boolean;
