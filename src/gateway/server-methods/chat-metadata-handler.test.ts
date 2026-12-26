@@ -282,6 +282,12 @@ describe("chat metadata ownership", () => {
         undefined,
         expect.objectContaining({ code: "UNAVAILABLE", retryable: true }),
       );
+      fixture.context.readPreparedModelsList = async (_request, opts) => {
+        expect(opts?.retainedOnly).toBe(true);
+        return { models: [] };
+      };
+      const retry = await fixture.request({ mode: "composer", sessionKey: "agent:main:starting" });
+      expect(retry).toHaveBeenCalledWith(true, expect.objectContaining({ currentModel: null }));
     }));
 
   it("requires a session and no command or draft selectors for composer metadata", async () => {

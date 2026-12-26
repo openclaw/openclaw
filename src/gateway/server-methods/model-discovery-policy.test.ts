@@ -29,6 +29,7 @@ import {
   createModelsListTestContext,
   modelAuthStore,
 } from "./models-list-result.openai-routes.test-support.js";
+import { prepareChatComposerMetadata } from "./models-list-session.js";
 import {
   identifiedClient,
   initializeSessionReadContext,
@@ -142,7 +143,26 @@ function onlyRecord(value: unknown) {
 }
 
 describe("operator model discovery at registered reads", () => {
-  it.each(["user", "auto"] as const)(
+  it("does not substitute a visible default for a model that cannot serve chat", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const f = createFixture();
+      f.context.readPreparedModelsList = async () => ({
+        models: [{ provider: "example", id: "primary", name: "Default" }],
+      });
+      const read = await prepareChatComposerMetadata(
+        f,
+        {
+          agentId: "main",
+          sessionKey: "agent:main:unsupported",
+          turnModel: { provider: "example", model: "other", unsupportedChat: true },
+        },
+        () => {},
+      );
+      expect(read(f.cfg)).toMatchObject({ currentModel: null, recording: { supported: false } });
+    });
+  });
+
+  it.each(["user", "auto", "alternate"] as const)(
     "keeps the selected model's recording decision (%s)",
     async (source) => {
       await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
@@ -164,7 +184,8 @@ describe("operator model discovery at registered reads", () => {
           createdActor: { type: "human", source: "profile", id: f.person.id },
           providerOverride: "example",
           modelOverride: "custom",
-          modelOverrideSource: source,
+          modelOverrideSource: source === "auto" ? "auto" : "user",
+          agentRuntimeOverride: source === "alternate" ? "openclaw" : undefined,
           ...(source === "auto"
             ? {
                 modelOverrideFallbackOriginProvider: "example",
@@ -175,7 +196,24 @@ describe("operator model discovery at registered reads", () => {
         f.context.readPreparedModelsList = async () => ({
           models: [
             { provider: "example", id: "primary", name: "Default" },
-            { provider: "example", id: "custom", name: "Voice", input: ["text", "audio"] },
+            {
+              provider: "example",
+              id: "custom",
+              name: "Voice",
+              ...(source === "alternate"
+                ? {
+                    available: false,
+                    agentRuntime: { id: "other", source: "model" },
+                    runtimeChoices: [
+                      {
+                        agentRuntime: { id: "openclaw", source: "model" },
+                        available: true,
+                        input: ["text", "audio"],
+                      },
+                    ],
+                  }
+                : { input: ["text", "audio"] }),
+            },
           ],
           accountSelection: { kind: "automatic", label: "Automatic" },
         });
@@ -184,7 +222,11 @@ describe("operator model discovery at registered reads", () => {
           expect.arrayContaining([expect.objectContaining({ id: "custom" })]),
         );
         const composer = response(await f.request("chat.metadata", { ...scope, mode: "composer" }));
-        expect(composer.currentModel).toMatchObject({ provider: "example", id: "custom" });
+        expect(composer.currentModel).toMatchObject({
+          provider: "example",
+          id: "custom",
+          input: ["text", "audio"],
+        });
         expect(composer.recording).toEqual({ supported: true, revision: expect.any(String) });
         expect(composer.recording).toEqual(full.recording);
         expect(composer.sessionModelRevision).toEqual(full.sessionModelRevision);

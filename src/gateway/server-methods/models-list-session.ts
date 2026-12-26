@@ -1,6 +1,6 @@
 import type { ChatComposerMetadataResult } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
-import type { ModelsListResult } from "../../../packages/gateway-protocol/src/schema/model-catalog.js";
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-operator-authority.types.js";
+import { isDefaultAgentRuntimeId } from "../../agents/agent-runtime-id.js";
 import { readSessionRuntimeOwnershipAsync } from "../../agents/harness/session-runtime-ownership.js";
 import { findSelectedCatalogEntry } from "../../agents/model-catalog-lookup.js";
 import { modelKey } from "../../agents/model-ref-shared.js";
@@ -14,7 +14,10 @@ import {
 import { projectModelFastModeCatalog } from "../session-fast-mode-presentation.js";
 import { sessionModelRevision } from "../session-model-revision.js";
 import type { ChatMetadataReadParams } from "./chat-metadata-contract.js";
-import { projectSessionModelCatalog } from "./chat-metadata-session-projection.js";
+import {
+  projectSessionModelCatalog,
+  resolveSessionCatalogRuntime,
+} from "./chat-metadata-session-projection.js";
 import type { PreparedModelsListRequest } from "./models-list-context.js";
 import { buildModelsListResult } from "./models-list-result.js";
 import { projectModelsProviderPresentation } from "./models-provider-presentation.js";
@@ -26,19 +29,27 @@ export async function prepareSessionModelsList({
   client,
   request,
   authority,
-  retained,
+  recover,
   audioInput,
   publicationScope,
   assertCurrent,
 }: Pick<GatewayRequestHandlerOptions, "context" | "client"> & {
   request: PreparedModelsListRequest;
   authority?: AdmittedRunOperatorAuthority;
-  retained?: ModelsListResult;
+  recover?: () => Promise<void>;
   audioInput?: "file" | "clip" | "legacy";
   publicationScope: ChatMetadataReadParams;
   assertCurrent: () => void;
 }) {
   const { agentId, params, readScope: scope } = request;
+  const retained =
+    recover && !params.refresh
+      ? await context.readPreparedModelsList?.(request, { retainedOnly: true })
+      : undefined;
+  if (recover && !retained) {
+    await recover();
+    assertCurrent();
+  }
   const prepared =
     retained ??
     (params.refresh !== true ? await context.readPreparedModelsList?.(request) : undefined);
@@ -147,6 +158,12 @@ export async function prepareChatComposerMetadata(
   const read = await prepareSessionModelsList({
     context,
     client,
+    recover: async () => {
+      const { ensureGatewayPreparedModelRuntimeReady } =
+        await import("../../agents/prepared-model-runtime.js");
+      assertCurrent();
+      await ensureGatewayPreparedModelRuntimeReady({ agentId });
+    },
     request: {
       agentId,
       requesterProfileId,
@@ -171,9 +188,27 @@ export async function prepareChatComposerMetadata(
     const selected = target && findSelectedCatalogEntry({ catalog: models, ...target });
     const fallback =
       !scope.sessionEntry?.modelSelectionLocked && modelSelectionPolicy?.defaultModel;
-    const row =
+    const entry =
       selected ??
       (fallback && models.find((model) => modelKey(model.provider, model.id) === fallback));
+    let row = scope.turnModel?.unsupportedChat ? null : entry;
+    if (row) {
+      const runtime = resolveSessionCatalogRuntime(
+        scope.sessionEntry,
+        scope.turnModel?.replacedOverride ||
+          target?.provider !== row.provider ||
+          target.model !== row.id
+          ? { cfg, provider: row.provider }
+          : undefined,
+      );
+      if (!isDefaultAgentRuntimeId(runtime) && (row.agentRuntime?.id ?? "openclaw") !== runtime) {
+        const match = row.runtimeChoices?.find((item) => item.agentRuntime.id === runtime);
+        const { id, provider, name, alias, tags, providerName, providerIcon } = row;
+        row = match
+          ? { id, provider, name, alias, tags, providerName, providerIcon, ...match }
+          : null;
+      }
+    }
     return {
       currentModel: row
         ? (projectModelsProviderPresentation(
