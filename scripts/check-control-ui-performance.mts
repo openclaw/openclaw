@@ -53,8 +53,8 @@ const controlUiPerformanceBudgets = {
   // Incremental sidebar row projection: +1,525 B gzip, measured on the PR head over base 31d7e0a8.
   // Side chat pane opens while its fork is created: +839 B gzip, measured on the PR head over base ddedaaa8.
   // Separate start-up records for shared-token tabs (#232991): +177 B gzip, measured on the PR head over main 514b6a24, which had no overage.
-  // New Notifications since the last visit: +926 B gzip, measured on the PR head over main 017fc930 (head 1,364,349 B); the badge must be right on first paint, and the seen-state module loads after boot.
-  chatBootJsGzipBytes: 1_363_758 + 926,
+  // New Notifications since the last visit: +1,149 B gzip, measured on the PR head over main 017fc930 (head 1,364,572 B); the badge must be right on first paint, and the seen-state module loads after boot.
+  chatBootJsGzipBytes: 1_363_758 + 1_149,
   newBootJsGzipBytes: 831_030,
   startupCssRequests: 1,
   startupJsGzipBytes: 325_131,

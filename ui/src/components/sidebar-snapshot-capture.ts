@@ -11,6 +11,7 @@ import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
 import { hasSidebarListFilter } from "./session-data-events.ts";
 import { sidebarSessionBadgeFacts } from "./session-row-badge-presentation.ts";
 import { resolveSidebarSessionRowSubtitle } from "./session-row-subtitle.ts";
+import { isIncognitoInboxEntry, newInboxCount } from "./sidebar-attention-entries.ts";
 import { resolveSidebarOnline, sidebarOnlineOrder } from "./sidebar-online-state.ts";
 import {
   parseSidebarSnapshot,
@@ -19,7 +20,6 @@ import {
   snapshotIssuesCount,
   type SidebarSnapshotModel,
 } from "./sidebar-snapshot-model.ts";
-import { isIncognitoInboxEntry, newInboxCount } from "./sidebar-attention-entries.ts";
 
 function displayUser(user: AuthenticatedUser | null | undefined) {
   return user
