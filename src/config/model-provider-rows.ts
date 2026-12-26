@@ -40,16 +40,7 @@ export function modelOutputLimitSource(row: object): Readonly<ModelOutputLimitSo
   if (current.maxTokens === seed.materialized.maxTokens) {
     return seed.source;
   }
-  return modelOutputLimit(
-    asOptionalRecord(
-      projectRuntimeChangesOntoSource(
-        { maxTokens: seed.source.maxTokens },
-        seed.materialized,
-        current,
-        { pruneUnauthoredDeletions: true },
-      ),
-    ) ?? {},
-  );
+  return current;
 }
 
 export function recordModelOutputLimit<T extends object>(

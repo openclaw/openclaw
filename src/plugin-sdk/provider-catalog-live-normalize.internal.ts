@@ -814,7 +814,12 @@ function buildOpenAICompatibleLiveModel(
       { ...configured, ...discovered },
       configured.maxTokens !== undefined
         ? modelOutputLimitSource(configured)
-        : { maxTokens: asPositiveSafeInteger(fallback.maxTokens) },
+        : {
+            maxTokens:
+              asPositiveSafeInteger(fallback.maxTokens) ??
+              readLiveModelMaxTokens(record) ??
+              fallback.maxTokens,
+          },
     );
   }
 

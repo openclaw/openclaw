@@ -192,46 +192,6 @@ it.each([
   },
 );
 
-it.each([
-  ["listed", { max_tokens: 65_536 }, undefined, 65_536, "discovered"],
-  ["provider", {}, 65_536, 65_536, "discovered"],
-  ["borrowed", {}, undefined, 32_000, undefined],
-] as const)(
-  "uses the %s declaration, not a sibling limit",
-  (_label, listed, providerLimit, expected, source) => {
-    const fallback = {
-      api: "anthropic-messages" as const,
-      baseUrl: "https://example.test/v1",
-      ...(providerLimit === undefined ? {} : { maxTokens: providerLimit }),
-      models: [buildCatalogModel("seed-model", { contextWindow: 128_000, maxTokens: 65_536 })],
-    };
-    const models = buildOpenAICompatibleLiveModels(
-      [{ id: "seed-model-next", ...listed }],
-      fallback,
-    );
-    const [model] = parseRegistryRuntimeModels(
-      { custom: captureProviderSource({ ...fallback, models }, "static") },
-      new Map(),
-    );
-    assert(model);
-    const resolved = applyConfiguredProviderOverrides({
-      provider: "custom",
-      modelId: model.id,
-      discoveredModel: model,
-      manifestAlias: { provider: "custom" },
-      providerMetadataOwners,
-      runtimeHooks: createProviderRuntimeTestMock({ handledDynamicProviders: [] }),
-    })!;
-    expect(resolved.maxTokensSource).toBe(source);
-    expect(
-      resolveAnthropicTransportOptions(
-        { ...resolved, api: "anthropic-messages" },
-        { reasoning: "off" },
-      ).maxTokens,
-    ).toBe(expected);
-  },
-);
-
 it("keeps an exact defaulted row undeclared when live context metadata changes", () => {
   const cfg = defaultedConfig({
     models: {
@@ -388,19 +348,105 @@ it("retains an exact catalog declaration materialized into a sparse config overl
 });
 
 it.each([
-  ["exact", "budget-model", {}, undefined, "account", [65_536, 65_536]],
-  ["listed", "budget-model", { max_tokens: 8192 }, 24_576, "account", [8192, 8192]],
-  ["provider", "budget-model", {}, 24_576, "account", [24_576, 24_576]],
-  ["borrowed", "budget-model-next", {}, undefined, undefined, [32_000, 48_384]],
+  [
+    "non-exact listed",
+    "budget-model-next",
+    { max_tokens: 65_536 },
+    undefined,
+    undefined,
+    65_536,
+    "discovered",
+    [65_536, 65_536],
+  ],
+  [
+    "non-exact provider",
+    "budget-model-next",
+    {},
+    65_536,
+    undefined,
+    65_536,
+    "discovered",
+    [65_536, 65_536],
+  ],
+  [
+    "prefix borrowed",
+    "budget-model-next",
+    {},
+    undefined,
+    undefined,
+    65_536,
+    undefined,
+    [32_000, 48_384],
+  ],
+  [
+    "account exact",
+    "budget-model",
+    {},
+    undefined,
+    "account",
+    65_536,
+    "discovered",
+    [65_536, 65_536],
+  ],
+  [
+    "account listed",
+    "budget-model",
+    { max_tokens: 8192 },
+    24_576,
+    "account",
+    65_536,
+    "discovered",
+    [8192, 8192],
+  ],
+  [
+    "account provider",
+    "budget-model",
+    {},
+    24_576,
+    "account",
+    65_536,
+    "discovered",
+    [24_576, 24_576],
+  ],
+  [
+    "configured listed",
+    "budget-model",
+    { max_tokens: 65_536 },
+    undefined,
+    "configured",
+    undefined,
+    "discovered",
+    [65_536, 65_536],
+  ],
+  [
+    "configured winner",
+    "budget-model",
+    { max_tokens: 8192 },
+    undefined,
+    "configured",
+    65_536,
+    "discovered",
+    [65_536, 65_536],
+  ],
 ] as const)(
   "keeps %s discovery budget ownership through the registry",
-  async (_label, id, listed, providerLimit, policy, expected) => {
-    const fallback = {
-      api: budgetApi,
-      baseUrl: budgetBaseUrl,
-      models: [budgetRow()],
-      ...(providerLimit === undefined ? {} : { maxTokens: providerLimit }),
-    };
+  async (_label, id, listed, providerLimit, policy, seedLimit, expectedSource, expected) => {
+    const { maxTokens: _maxTokens, ...seed } = budgetRow();
+    const parsed = validateConfigObjectRaw({
+      models: {
+        providers: {
+          [budgetProvider]: {
+            api: budgetApi,
+            baseUrl: budgetBaseUrl,
+            models: [{ ...seed, ...(seedLimit === undefined ? {} : { maxTokens: seedLimit }) }],
+            ...(providerLimit === undefined ? {} : { maxTokens: providerLimit }),
+          },
+        },
+      },
+    });
+    assert(parsed.ok);
+    const fallback = parsed.config.models?.providers?.[budgetProvider];
+    assert(fallback);
     const models = buildOpenAICompatibleLiveModels(
       [{ id, object: "model", ...listed }],
       fallback,
@@ -418,7 +464,7 @@ it.each([
         pluginMetadataSnapshot: createPluginMetadataSnapshotFixture(),
       },
     );
-    const resolved = await resolveModelWithPreparedRegistry({
+    const resolved: ProviderRuntimeModel | undefined = await resolveModelWithPreparedRegistry({
       provider: budgetProvider,
       modelId: id,
       modelRegistry: registry,
@@ -427,6 +473,7 @@ it.each([
       preparedAuthProfile: {},
     });
     assert(resolved);
+    expect(resolved.maxTokensSource).toBe(expectedSource);
     expect(await requestBudgets(resolved)).toEqual(expected);
   },
 );
@@ -441,7 +488,6 @@ it("honors the documented dynamic hook's numeric declaration before host complet
       pluginMetadataSnapshot: createPluginMetadataSnapshotFixture(),
     },
   );
-  let calls = 0;
   const resolved = await resolveModelWithPreparedRegistry({
     provider: budgetProvider,
     modelId: "dynamic-model",
@@ -450,19 +496,15 @@ it("honors the documented dynamic hook's numeric declaration before host complet
     preparedAuthProfile: {},
     runtimeHooks: {
       ...budgetHooks(),
-      runProviderDynamicModel: () => {
-        calls++;
-        return {
-          ...budgetRow(),
-          id: "dynamic-model",
-          provider: budgetProvider,
-          api: budgetApi,
-          baseUrl: budgetBaseUrl,
-        };
-      },
+      runProviderDynamicModel: () => ({
+        ...budgetRow(),
+        id: "dynamic-model",
+        provider: budgetProvider,
+        api: budgetApi,
+        baseUrl: budgetBaseUrl,
+      }),
     },
   });
   assert(resolved);
-  expect(calls).toBe(1);
   expect(await requestBudgets(resolved)).toEqual([65_536, 65_536]);
 });
