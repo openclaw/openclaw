@@ -445,7 +445,10 @@ async function matchesDeferredStore(
 }
 
 export class PostgresCaptureDependencyError extends Error {
-  constructor(readonly identity: string) {
+  constructor(
+    readonly schema: string,
+    readonly identity: string,
+  ) {
     super(`Keeping PostgreSQL capture: external object ${identity} depends on it`);
   }
 }
@@ -474,7 +477,7 @@ async function assertCaptureHasNoExternalDependents(client: Client, schema: stri
     [schema],
   );
   if (rows[0]) {
-    throw new PostgresCaptureDependencyError(rows[0].identity);
+    throw new PostgresCaptureDependencyError(schema, rows[0].identity);
   }
 }
 

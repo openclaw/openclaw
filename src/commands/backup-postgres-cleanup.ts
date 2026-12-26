@@ -326,6 +326,14 @@ async function inventory(
   );
 }
 
+const retrySelection = "Preview again, then retry the explicit --remove selection with --yes.";
+
+function markNotAttempted(copy: Copy) {
+  copy.status = "not-attempted";
+  copy.reason = "batch-stopped";
+  copy.nextStep = retrySelection;
+}
+
 async function removeSelected(
   config: OpenClawConfig,
   { stores, live }: StoreInventory,
@@ -335,12 +343,9 @@ async function removeSelected(
   env: NodeJS.ProcessEnv,
 ) {
   const protectedSchemas = [...live];
-  const retrySelection = "Preview again, then retry the explicit --remove selection with --yes.";
   const retired: string[] = [];
   for (const copy of selected) {
-    copy.status = "not-attempted";
-    copy.reason = "batch-stopped";
-    copy.nextStep = retrySelection;
+    markNotAttempted(copy);
   }
   try {
     await assertDoctorAgentLeaseAdmission(env, signal);
@@ -403,19 +408,23 @@ async function removeSelected(
       }
       return advice;
     }
-    if (
-      error instanceof PostgresRetirementDeferredError ||
-      error instanceof PostgresCaptureDependencyError
-    ) {
-      const dependent = error instanceof PostgresCaptureDependencyError;
-      const message = dependent ? dependencyAdvice(error) : error.message;
-      for (const copy of selected) {
-        if (copy.status === "not-removed" && !retired.includes(copy.directory)) {
-          copy.reason = dependent ? "external-dependency" : error.reason;
-          copy.nextStep = dependent ? message : message + ". " + retrySelection;
-        }
+    if (error instanceof PostgresCaptureDependencyError) {
+      const message = dependencyAdvice(error);
+      const copy = selected.find((item) => item.schema === error.schema);
+      if (copy) {
+        copy.reason = "external-dependency";
+        copy.nextStep = message;
       }
       return message;
+    }
+    if (error instanceof PostgresRetirementDeferredError) {
+      for (const copy of selected) {
+        if (copy.status === "not-removed" && !retired.includes(copy.directory)) {
+          copy.reason = error.reason;
+          copy.nextStep = error.message + ". " + retrySelection;
+        }
+      }
+      return error.message;
     }
     return "Cleanup stopped. Verify the remaining copies and maintenance ownership before retrying.";
   } finally {
@@ -533,6 +542,13 @@ export async function backupPostgresCleanupCommand(
             : 0),
         0,
       );
+      if (authority && refusal) {
+        for (const copy of selected) {
+          if (copy.status === "candidate") {
+            markNotAttempted(copy);
+          }
+        }
+      }
       const error =
         refusal ??
         (authority

@@ -2841,6 +2841,7 @@ it.skipIf(!connection)("explains a reporting view protecting a legacy PostgreSQL
       },
     });
     const old = await legacyAgentCapture(seeded, "2000-01-01T00:00:00.000Z");
+    const unrelated = await legacyAgentCapture(seeded, "2000-02-01T00:00:00.000Z");
     const keep = await captureDoctorServer({ anchorPath: agentPath, namespaces });
     const reporting = `reporting_${randomUUID().replaceAll("-", "")}`;
     namespaces.add(reporting);
@@ -2848,7 +2849,7 @@ it.skipIf(!connection)("explains a reporting view protecting a legacy PostgreSQL
     await client.query(
       `CREATE SCHEMA "${reporting}"; CREATE VIEW ${view} AS SELECT main_key FROM "${old.schema}".session_key_contract`,
     );
-    const selection = { remove: [old.id], yes: true };
+    const selection = { remove: [unrelated.id, old.id], yes: true };
     for (const json of [false, true]) {
       const runtime = createTestRuntime();
       const preview = await backupPostgresCleanupCommand(runtime, { json }, state.env);
@@ -2858,7 +2859,9 @@ it.skipIf(!connection)("explains a reporting view protecting a legacy PostgreSQL
         reason: "external-dependency",
         nextStep: expect.stringContaining(view),
       });
-      expect(preview.reclaimableBytes).toBe(0);
+      const eligible = preview.copies.find((copy) => copy.captureId === unrelated.id);
+      expect(eligible?.status).toBe("candidate");
+      expect(preview.reclaimableBytes).toBe(eligible?.bytes);
       expect(runtime.log).toHaveBeenCalledWith(expect.stringContaining(view));
       runtime.log.mockClear();
       const refused = await backupPostgresCleanupCommand(
@@ -2869,6 +2872,13 @@ it.skipIf(!connection)("explains a reporting view protecting a legacy PostgreSQL
       expect(refused.complete).toBe(false);
       expect(refused.error).toContain(view);
       expect(refused.removedBytes).toBe(0);
+      expect(refused.copies.find((copy) => copy.captureId === unrelated.id)).toMatchObject({
+        status: "not-attempted",
+        reason: "batch-stopped",
+        nextStep: expect.not.stringContaining(view),
+      });
+      expect(await present(unrelated.directory)).toBe(true);
+      expect(await schemaExists(client, unrelated.schema)).toBe(true);
       expect(runtime.log).toHaveBeenCalledWith(expect.stringContaining("resolve the dependency"));
       expect(runtime.exit).toHaveBeenCalledWith(1);
     }
@@ -2879,6 +2889,7 @@ it.skipIf(!connection)("explains a reporting view protecting a legacy PostgreSQL
     await client.query(`DROP VIEW ${view}`);
     const applied = await backupPostgresCleanupCommand(createTestRuntime(), selection, state.env);
     expect(applied.complete).toBe(true);
+    expect(await schemaExists(client, unrelated.schema)).toBe(false);
     expect(await schemaExists(client, old.schema)).toBe(false);
     expect(await schemaExists(client, keep.schema)).toBe(true);
   }),
