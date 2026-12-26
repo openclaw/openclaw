@@ -316,11 +316,11 @@ it("keeps a slow tree's proportional check due while a durable unit samples", as
 });
 
 it.each([
-  { pss: 48, seconds: 12, walks: 24 },
-  { pss: 24, seconds: 4, walks: 2 },
+  { pss: 48, walks: 24 },
+  { pss: 24, walks: 6 },
 ])(
   "walks shared trees only once per due tick after a false RSS alarm at $pss kB PSS",
-  async ({ pss, seconds, walks }) => {
+  async ({ pss, walks }) => {
     const rollup = `rollup\nPss: ${pss} kB\n`;
     const reads = mockFiles({
       "/proc/100/status": "VmRSS: 80 kB\n",
@@ -333,13 +333,40 @@ it.each([
     await vi.advanceTimersByTimeAsync(1000);
     reads.mockClear();
     procfs.readdir.mockClear();
-    await vi.advanceTimersByTimeAsync(seconds * 1000);
+    await vi.advanceTimersByTimeAsync(12_000);
     expect(procfs.readdir).toHaveBeenCalledTimes(walks);
     expect(reads.mock.calls.filter(([file]) => file.endsWith("/smaps_rollup"))).toHaveLength(walks);
     expect(first.onLimit).not.toHaveBeenCalled();
     expect(second.onLimit).not.toHaveBeenCalled();
   },
 );
+
+it("keeps peers on status reads and forgets overcount when the shared tree changes", async () => {
+  const files = {
+    "/proc/100/status": "VmRSS: 80 kB\n",
+    "/proc/100/smaps_rollup": "rollup\nPss: 24 kB\n",
+    "/proc/100/task/100/children": "",
+    "/proc/101/status": "VmRSS: 4 kB\n",
+    "/proc/200/status": "VmRSS: 56 kB\n",
+    "/proc/200/smaps_rollup": "rollup\nPss: 56 kB\n",
+  };
+  procfs.readdir.mockImplementation(async (dir) => (dir === "/proc/100/task" ? ["100"] : []));
+  const reads = mockFiles(files);
+  watch(100);
+  watch(200);
+  await vi.advanceTimersByTimeAsync(1000);
+  reads.mockClear();
+  files["/proc/100/task/100/children"] = "101";
+  files["/proc/100/status"] = "VmRSS: 24 kB\n";
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(reads).toHaveBeenCalledWith("/proc/100/smaps_rollup");
+  expect(reads).not.toHaveBeenCalledWith("/proc/200/smaps_rollup");
+  expect(reads).toHaveBeenCalledWith("/proc/200/status");
+  reads.mockClear();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(reads).toHaveBeenCalledWith("/proc/100/status");
+  expect(reads).not.toHaveBeenCalledWith(expect.stringContaining("smaps_rollup"));
+});
 
 it("charges proportional shares of shared pages and still cancels proportional growth", async () => {
   const rollup = (pss: number, swapPss: number) =>

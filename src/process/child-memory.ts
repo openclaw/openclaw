@@ -83,7 +83,7 @@ type Snapshot = { pids: ReadonlyMap<number, SampledMemory>; extra: HostExecMemor
 const emptySnapshot: Snapshot = { pids: new Map(), extra: { memoryBytes: 0, swapBytes: 0 } };
 type Watch = {
   due: number;
-  proportional?: "recheck" | "pressure";
+  proportional?: "recheck" | "shared";
   snapshot: Snapshot;
   usage: HostExecMemoryUsage;
   cancelling: boolean;
@@ -407,7 +407,6 @@ function assess() {
       for (const watch of targets) {
         const previousDue = watch.due;
         watch.due = Infinity;
-        watch.proportional = "pressure";
         void watch.sample(exact, previousDue).catch(() => {});
       }
     };
@@ -569,7 +568,7 @@ function sample() {
   const { regular, exact } = createCensus();
   for (const watch of due) {
     const census = watch.proportional ? exact : regular;
-    if (!pressure || watch.proportional === "recheck") {
+    if (watch.proportional === "recheck") {
       watch.proportional = undefined;
     }
     watch.due = Infinity;
@@ -620,7 +619,20 @@ export function watchHostExecMemory(
           return;
         }
         watch.confirmFailed = false;
-        intervalMs = replaceSnapshot(watch, snapshot, params.pid) ? 1000 : quietIntervalMs;
+        const { memoryBytes, swapBytes } = watch.usage;
+        const previousSize = watch.snapshot.pids.size;
+        const newDescendant = replaceSnapshot(watch, snapshot, params.pid);
+        if (newDescendant || previousSize !== snapshot.pids.size) {
+          if (watch.proportional === "shared") {
+            watch.proportional = undefined;
+          }
+        } else if (
+          preserveDue !== undefined &&
+          (watch.usage.memoryBytes < memoryBytes || watch.usage.swapBytes < swapBytes)
+        ) {
+          watch.proportional = "shared";
+        }
+        intervalMs = newDescendant ? 1000 : quietIntervalMs;
         assess();
       } catch {
         if (preserveDue !== undefined && owner.watches.has(watch)) {
