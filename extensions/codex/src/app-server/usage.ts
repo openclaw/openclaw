@@ -6,6 +6,8 @@ import { ownsCodexAppServerProcess } from "./launch-args.js";
 import { buildCodexAppServerUsageSnapshot } from "./rate-limits.js";
 import { readCodexAppServerUsage } from "./request.js";
 
+const RESET_CREDITS_OBSERVED_AT_MS = Symbol.for("openclaw.providerUsage.resetCreditsObservedAtMs");
+
 export async function fetchCodexAppServerUsageSnapshot(
   ctx: ProviderFetchUsageSnapshotContext,
   options: {
@@ -42,9 +44,17 @@ export async function fetchCodexAppServerUsageSnapshot(
   });
   const snapshot = buildCodexAppServerUsageSnapshot(usage.rateLimits);
   const accountEmail = (ownsProcess ? ctx.email : undefined) ?? usage.accountEmail;
-  return {
+  const result: ProviderUsageSnapshot = {
     ...snapshot,
     ...(accountEmail && !snapshot.error ? { accountEmail } : {}),
     ...(ctx.authProfileId ? { authProfileId: ownsProcess ? ctx.authProfileId : undefined } : {}),
   };
+  if (typeof usage.resetCreditsObservedAtMs === "number") {
+    Object.defineProperty(result, RESET_CREDITS_OBSERVED_AT_MS, {
+      value: usage.resetCreditsObservedAtMs,
+      enumerable: false,
+      configurable: true,
+    });
+  }
+  return result;
 }

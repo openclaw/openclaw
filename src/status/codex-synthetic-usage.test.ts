@@ -70,6 +70,38 @@ describe("mergeUsageSummaries", () => {
       resetCredits: { availableCount: 0 },
     });
 
+    const staleNativeZero: ProviderUsageSnapshot = {
+      provider: "openai",
+      displayName: "Codex",
+      ...shortWindow,
+      authProfileId: "openai:work",
+      resetCredits: { availableCount: 0 },
+    };
+    Object.defineProperty(
+      staleNativeZero,
+      Symbol.for("openclaw.providerUsage.resetCreditsObservedAtMs"),
+      { value: 100, enumerable: false },
+    );
+    const freshWhamOverStaleNative = mergeUsageSummaries(
+      {
+        updatedAt: 200,
+        providers: [
+          {
+            provider: "openai",
+            displayName: "OpenAI",
+            ...week,
+            authProfileId: "openai:work",
+            resetCredits: { availableCount: 2 },
+          },
+        ],
+      },
+      { updatedAt: 205, providers: [staleNativeZero] },
+    );
+    expect(freshWhamOverStaleNative.providers[0]).toMatchObject({
+      ...shortWindow,
+      resetCredits: { availableCount: 2 },
+    });
+
     const mismatchedEmail = mergeOpenAIUsage(
       {
         ...week,

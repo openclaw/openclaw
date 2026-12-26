@@ -5,6 +5,7 @@ import {
   readRecentCodexRateLimits,
   rememberCodexRateLimitsRead,
 } from "./rate-limit-cache.js";
+import { resolveCodexUsageLimitResetAtMs } from "./rate-limits.js";
 import { createClientHarness } from "./test-support.js";
 import {
   refreshCodexUsageLimitPromptError,
@@ -402,4 +403,34 @@ it("keeps an omitted failed model reset when another exhausted model bucket stay
   expect(result?.message).toContain("Next reset in 5 hours");
   expect(result?.message).not.toContain("Next reset in 6 hours");
   expect(result?.message).not.toContain("does not report an exhausted limit");
+});
+
+it("prunes a recovered model bucket before falling back to an omitted blocked sibling", async () => {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const failedBoth = {
+    ordinaryUsageAllowed: false,
+    rateLimitsByLimitId: {
+      codex: { limitId: "codex", primary: { usedPercent: 10, resetsAt: nowSec + 3600 } },
+      model_a: { limitId: "model_a", primary: { usedPercent: 100, resetsAt: nowSec + 5 * 3600 } },
+      model_b: { limitId: "model_b", primary: { usedPercent: 100, resetsAt: nowSec + 6 * 3600 } },
+    },
+  };
+  const sparseRefresh = {
+    ordinaryUsageAllowed: true,
+    rateLimitsByLimitId: {
+      codex: { limitId: "codex", primary: { usedPercent: 10, resetsAt: nowSec + 3600 } },
+      model_a: { limitId: "model_a", primary: { usedPercent: 10, resetsAt: nowSec + 5 * 3600 } },
+    },
+    rateLimitResetCredits: { availableCount: 2 },
+  };
+  const { startup, read } = quotaFailure(sparseRefresh);
+  const result = await startup(failedBoth);
+  expect(read).toHaveBeenCalledOnce();
+  expect(result?.message).toContain("Next reset in 6 hours");
+  expect(result?.message).not.toContain("Next reset in 5 hours");
+  expect(result?.message).not.toContain("does not report an exhausted limit");
+  expect(resolveCodexUsageLimitResetAtMs(result?.rateLimitsForProfile)).toBe(
+    (nowSec + 6 * 3600) * 1000,
+  );
+  expect(result?.rateLimitsForProfile).not.toHaveProperty("rateLimitsByLimitId.model_a");
 });

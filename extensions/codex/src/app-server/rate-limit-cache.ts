@@ -78,6 +78,13 @@ export function readRecentCodexRateLimits(
   client: CodexAppServerClient,
   maxAgeMs = DEFAULT_CODEX_RATE_LIMIT_CACHE_MAX_AGE_MS,
 ): JsonValue | undefined {
+  return readRecentCodexRateLimitsEntry(client, maxAgeMs)?.value;
+}
+
+export function readRecentCodexRateLimitsEntry(
+  client: CodexAppServerClient,
+  maxAgeMs = DEFAULT_CODEX_RATE_LIMIT_CACHE_MAX_AGE_MS,
+): { value: JsonValue; accountReadUpdatedAtMs?: number } | undefined {
   const state = rateLimitsByClient.get(client);
   if (!state || state.value === undefined) {
     return undefined;
@@ -93,9 +100,14 @@ export function readRecentCodexRateLimits(
     Object.hasOwn(state.value, "rateLimitResetCredits")
   ) {
     const { rateLimitResetCredits: _expired, ...fresh } = state.value;
-    return fresh;
+    return { value: fresh };
   }
-  return state.value;
+  return {
+    value: state.value,
+    ...(state.accountReadUpdatedAtMs !== undefined
+      ? { accountReadUpdatedAtMs: state.accountReadUpdatedAtMs }
+      : {}),
+  };
 }
 
 function preserveSpendControl(

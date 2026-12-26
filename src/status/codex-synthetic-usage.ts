@@ -9,6 +9,12 @@ import type {
 
 const CODEX_SYNTHETIC_USAGE_PROVIDER = "openai";
 const CODEX_SYNTHETIC_USAGE_HOOK_PROVIDER = "codex";
+const RESET_CREDITS_OBSERVED_AT_MS = Symbol.for("openclaw.providerUsage.resetCreditsObservedAtMs");
+
+function readResetCreditsObservedAtMs(snapshot: ProviderUsageSnapshot): number | undefined {
+  const value = (snapshot as Record<symbol, unknown>)[RESET_CREDITS_OBSERVED_AT_MS];
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
 
 export function resolveUsageCredentialType(
   authLabel?: string,
@@ -109,6 +115,8 @@ function canCombineAccountScopedFields(
 function mergeUsageSnapshots(
   candidate: ProviderUsageSnapshot,
   existing: ProviderUsageSnapshot,
+  candidateObservedAtMs: number,
+  existingObservedAtMs: number,
 ): ProviderUsageSnapshot {
   const candidateRank = usageSnapshotRank(candidate);
   const existingRank = usageSnapshotRank(existing);
@@ -131,8 +139,11 @@ function mergeUsageSnapshots(
   }
   const billing = entries.size > 0 ? [...entries.values()] : undefined;
   const { resetCredits: _resetCredits, ...secondaryWithoutResetCredits } = secondary;
+  const preferCandidateResetCredits = candidateObservedAtMs >= existingObservedAtMs;
   const resetCredits = hasVerifiedSameProfile(preferred, secondary)
-    ? (candidate.resetCredits ?? existing.resetCredits)
+    ? preferCandidateResetCredits
+      ? (candidate.resetCredits ?? existing.resetCredits)
+      : (existing.resetCredits ?? candidate.resetCredits)
     : preferred.resetCredits;
   return {
     ...secondaryWithoutResetCredits,
@@ -183,7 +194,12 @@ export function mergeUsageSummaries(
       }
       continue;
     }
-    providers[existingIndex] = mergeUsageSnapshots(provider, existing);
+    providers[existingIndex] = mergeUsageSnapshots(
+      provider,
+      existing,
+      readResetCreditsObservedAtMs(provider) ?? extra.updatedAt,
+      readResetCreditsObservedAtMs(existing) ?? base.updatedAt,
+    );
   }
   return {
     updatedAt: base.updatedAt,

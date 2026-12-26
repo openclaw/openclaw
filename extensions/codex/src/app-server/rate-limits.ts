@@ -343,6 +343,46 @@ export function resolveCodexBlockingLimitIds(value: JsonValue | undefined): stri
   ];
 }
 
+export function pruneRecoveredCodexRateLimits(
+  trusted: JsonValue | undefined,
+  refreshed: JsonValue | undefined,
+): JsonValue | undefined {
+  if (!isJsonObject(trusted) || refreshed === undefined) {
+    return trusted;
+  }
+  const blockingIds = resolveCodexBlockingLimitIds(trusted);
+  const recoveredIds = new Set(
+    blockingIds.filter((limitId) => isCodexBlockingLimitConfirmedAvailable(refreshed, limitId)),
+  );
+  if (recoveredIds.size === 0) {
+    return trusted;
+  }
+  const result: JsonObject = { ...trusted };
+  if (isJsonObject(trusted.rateLimitsByLimitId)) {
+    const remaining: JsonObject = {};
+    for (const [key, bucket] of Object.entries(trusted.rateLimitsByLimitId)) {
+      const limitId =
+        isJsonObject(bucket) && typeof bucket.limitId === "string" && bucket.limitId.trim()
+          ? bucket.limitId.trim()
+          : key;
+      if (!recoveredIds.has(limitId)) {
+        remaining[key] = bucket;
+      }
+    }
+    result.rateLimitsByLimitId = remaining;
+  }
+  if (isJsonObject(trusted.rateLimits)) {
+    const primaryId =
+      typeof trusted.rateLimits.limitId === "string" && trusted.rateLimits.limitId.trim()
+        ? trusted.rateLimits.limitId.trim()
+        : CODEX_LIMIT_ID;
+    if (recoveredIds.has(primaryId)) {
+      delete result.rateLimits;
+    }
+  }
+  return result;
+}
+
 export function isCodexBlockingLimitConfirmedAvailable(
   value: JsonValue | undefined,
   limitId: string,

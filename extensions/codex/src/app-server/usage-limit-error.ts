@@ -20,6 +20,7 @@ import {
   describeCodexUsageLimitError,
   formatCodexUsageLimitErrorMessage,
   isCodexBlockingLimitConfirmedAvailable,
+  pruneRecoveredCodexRateLimits,
   readCodexRateLimitReachedType,
   resolveCodexBlockingLimitIds,
   resolveCodexBlockingReset,
@@ -348,6 +349,9 @@ async function refreshCodexUsageLimitError(params: {
     trustedBlock !== undefined &&
     !recoveredTrustedBucket &&
     !refreshedReplacesTrustedBlock;
+  const preservedTrustedRateLimits = preserveBlockingLimits
+    ? pruneRecoveredCodexRateLimits(trustedRateLimits, rateLimits)
+    : trustedRateLimits;
   const priorRateLimitReachedType =
     params.source.priorRateLimitReachedType ??
     readCodexRateLimitReachedType(params.source.rateLimits);
@@ -357,7 +361,7 @@ async function refreshCodexUsageLimitError(params: {
           ...params.source,
           rateLimits,
           rateLimitsAuthoritative: true,
-          priorBlockingRateLimits: preserveBlockingLimits ? trustedRateLimits : undefined,
+          priorBlockingRateLimits: preserveBlockingLimits ? preservedTrustedRateLimits : undefined,
           priorRateLimitReachedType,
           ...(recoveredTrustedBucket ? { recoveredLimitId: trustedBlock.limitId } : {}),
         }) ?? initial.message)
@@ -371,9 +375,11 @@ async function refreshCodexUsageLimitError(params: {
     ),
     rateLimitsForProfile: recoveredTrustedBucket
       ? undefined
-      : preserveBlockingLimits || rateLimits === undefined
-        ? trustedRateLimits
-        : rateLimits,
+      : preserveBlockingLimits
+        ? preservedTrustedRateLimits
+        : rateLimits === undefined
+          ? trustedRateLimits
+          : rateLimits,
   };
 }
 

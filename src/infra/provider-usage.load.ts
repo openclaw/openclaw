@@ -28,6 +28,8 @@ import type {
   UsageSummary,
 } from "./provider-usage.types.js";
 
+const RESET_CREDITS_OBSERVED_AT_MS = Symbol.for("openclaw.providerUsage.resetCreditsObservedAtMs");
+
 export async function loadProviderUsageSummary(
   opts: {
     timeoutMs?: number;
@@ -173,7 +175,7 @@ export async function loadProviderUsageSummary(
           if (opts.requiredAuthProfileId && authProfileId !== opts.requiredAuthProfileId) {
             return undefined;
           }
-          return {
+          const wrapped: ProviderUsageSnapshot = {
             ...rest,
             displayName: resolveProviderDisplayName(snapshot.provider, {
               config,
@@ -181,6 +183,15 @@ export async function loadProviderUsageSummary(
             }),
             ...(authProfileId ? { authProfileId } : {}),
           };
+          const observedAtMs = (snapshot as Record<symbol, unknown>)[RESET_CREDITS_OBSERVED_AT_MS];
+          if (typeof observedAtMs === "number") {
+            Object.defineProperty(wrapped, RESET_CREDITS_OBSERVED_AT_MS, {
+              value: observedAtMs,
+              enumerable: false,
+              configurable: true,
+            });
+          }
+          return wrapped;
         }),
       timeoutMs,
       failureSnapshot(provider, "Timeout"),

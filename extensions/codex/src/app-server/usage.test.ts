@@ -78,6 +78,7 @@ describe("Codex app-server provider usage", () => {
         },
       },
       accountEmail: "saved@example.com",
+      resetCreditsObservedAtMs: 123_456,
     });
 
     const owned = await fetchCodexAppServerUsageSnapshot(
@@ -87,6 +88,12 @@ describe("Codex app-server provider usage", () => {
       authProfileId: "openai:work",
       accountEmail: "saved@example.com",
     });
+    expect(
+      (owned as Record<symbol, unknown>)[
+        Symbol.for("openclaw.providerUsage.resetCreditsObservedAtMs")
+      ],
+    ).toBe(123_456);
+    expect(Object.keys(owned ?? {})).not.toContain("resetCreditsObservedAtMs");
     expect(readUsage).toHaveBeenLastCalledWith(
       expect.objectContaining({ authProfileId: "openai:work" }),
     );
