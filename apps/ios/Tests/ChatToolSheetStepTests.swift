@@ -105,10 +105,11 @@ struct ChatToolSheetStepTests {
         #expect(step.duration(now: .now) == nil)
     }
 
-    @Test func `a command left running in the background is not done`() {
+    @Test(arguments: ["exec", "gateway_exec"])
+    func `a command left running in the background is not done`(name: String) {
         let item = ChatToolActivityItem(
             id: "exec",
-            name: "exec",
+            name: name,
             arguments: Self.json(["command": "pnpm dev"]),
             details: Self.json(["status": "running"]),
             resultText: "Command still running",
