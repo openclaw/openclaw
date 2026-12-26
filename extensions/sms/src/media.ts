@@ -18,10 +18,8 @@ import {
   type OutboundMediaLoadOptions,
 } from "openclaw/plugin-sdk/outbound-media";
 import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
-import type { ReplyMediaFailure } from "openclaw/plugin-sdk/reply-payload";
 import { isTransientNetworkError } from "openclaw/plugin-sdk/retry-runtime";
 import { safeEqualSecret, SsrFBlockedError } from "openclaw/plugin-sdk/security-runtime";
-import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { assertSmsCredentialOwnerAvailable } from "./credential-availability.js";
 import { getSmsRuntime } from "./runtime.js";
 import { TWILIO_MMS_MAX_BYTES } from "./twilio.js";
@@ -105,8 +103,6 @@ const SMS_OUTBOUND_MEDIA_MAX_CHUNK_ROWS =
 const hostedSmsMediaStores = new Map<string, HostedOutboundMediaStore>();
 let hostedSmsMediaRuntime: ReturnType<typeof getSmsRuntime> | undefined;
 
-const refuseMedia = (code: string, message: string) => Object.assign(new Error(message), { code });
-
 type PrepareHostedSmsMediaParams = {
   account: ResolvedSmsAccount;
   mediaUrl: string;
@@ -140,7 +136,7 @@ export function resolveSmsHostedMediaRoute(params: {
   publicWebhookUrl: string;
 }) {
   if (!params.publicWebhookUrl.trim()) {
-    throw refuseMedia("not-configured", "MMS send requires channels.sms.publicWebhookUrl.");
+    throw new Error("MMS send requires channels.sms.publicWebhookUrl.");
   }
   const publicWebhookUrl = new URL(params.publicWebhookUrl);
   if (publicWebhookUrl.protocol !== "https:" || !publicWebhookUrl.hostname) {
@@ -217,12 +213,10 @@ export async function prepareHostedSmsMedia(params: PrepareHostedSmsMediaParams)
         aggregateMediaBudget,
       ),
       mediaAccess: resolveOutboundMediaAccess(params),
-      requestInit: { signal: AbortSignal.timeout(TWILIO_MEDIA_TOTAL_TIMEOUT_MS) },
       validateBeforePersist: (media) => {
         const contentType = media.contentType?.split(";", 1)[0]?.trim().toLowerCase();
         if (!contentType || !Object.hasOwn(TWILIO_MMS_EXTENSION_BY_TYPE, contentType)) {
-          throw refuseMedia(
-            "unsupported-media-type",
+          throw new Error(
             `Twilio MMS does not support media type ${contentType || "unknown content type"}.`,
           );
         }
@@ -233,8 +227,7 @@ export async function prepareHostedSmsMedia(params: PrepareHostedSmsMediaParams)
           ? TWILIO_MMS_IMAGE_MAX_BYTES
           : TWILIO_MMS_OTHER_MAX_BYTES;
         if (media.buffer.byteLength > maxBytes) {
-          throw refuseMedia(
-            "max_bytes",
+          throw new Error(
             `Twilio MMS media exceeds the ${maxBytes.toLocaleString("en-US")} byte limit for ${contentType}.`,
           );
         }
@@ -336,31 +329,6 @@ function isRetryableSmsInboundMediaError(error: unknown): boolean {
     return false;
   }
   return isTransientNetworkError(error.cause);
-}
-
-const OUTBOUND_MEDIA_REFUSALS = new Map<unknown, ReplyMediaFailure["code"]>([
-  ["too-large", "file-too-large"],
-  ["max_bytes", "file-too-large"],
-  ["ImageOptimizationLimitError", "file-too-large"],
-  ["not-found", "file-not-found"],
-  ["unsupported-media-type", "unsupported-format"],
-  ["not-configured", "delivery-failed"],
-]);
-
-/** Names why resending an attachment cannot succeed. Undefined means a retry might. */
-export function resolveSmsMediaRefusal(error: unknown): ReplyMediaFailure["code"] | undefined {
-  for (const candidate of collectErrorGraphCandidates(error, nestedSmsMediaErrorCandidates)) {
-    const { code, name, status }: Record<string, unknown> = isRecord(candidate) ? candidate : {};
-    const refusal = OUTBOUND_MEDIA_REFUSALS.get(code) ?? OUTBOUND_MEDIA_REFUSALS.get(name);
-    if (refusal) {
-      return refusal;
-    }
-    // Any 4xx answer is final, except a request timeout (408) and a rate limit (429).
-    if (/^4(?!08|29)\d\d$/.test(String(status)) || candidate instanceof SsrFBlockedError) {
-      return "delivery-failed";
-    }
-  }
-  return undefined;
 }
 
 export async function materializeSmsInboundMedia(params: {

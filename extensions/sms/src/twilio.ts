@@ -107,7 +107,6 @@ class TwilioSmsApiError extends Error {
       typeof record?.message === "string" ? record.message : redactedResponseText || "unknown";
     super(`Twilio SMS ${operation} failed (${httpStatus}): ${detail}`);
     this.name = "TwilioSmsApiError";
-    Object.assign(this, { status: httpStatus });
   }
 }
 

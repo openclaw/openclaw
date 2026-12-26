@@ -239,7 +239,7 @@ export async function prepareSmsMediaAttempt(params: {
     }
     throw new PlatformMessageNotDispatchedError(
       `SMS media preparation failed before Twilio dispatch: ${formatErrorMessage(error)}`,
-      { cause: error, retryable: !(await import("./media.js")).resolveSmsMediaRefusal(error) },
+      { cause: error },
     );
   }
   return {

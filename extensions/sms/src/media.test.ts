@@ -197,20 +197,6 @@ describe("SMS outbound hosted media", () => {
     });
   });
 
-  it("gives up on an attachment host that stays silent", async () => {
-    const timeout = vi.spyOn(AbortSignal, "timeout");
-    await prepareHostedSmsMediaUrl({
-      account: createAccount(),
-      mediaUrl: "https://example.com/photo.png",
-    });
-
-    expect(timeout).toHaveBeenCalledWith(60_000);
-    expect(loadWebMediaMock.mock.calls.at(-1)?.[1]).toMatchObject({
-      requestInit: { signal: timeout.mock.results[0]?.value },
-    });
-    timeout.mockRestore();
-  });
-
   it("uses reject-new capacity policy for hosted MMS backing stores", async () => {
     await prepareHostedSmsMediaUrl({
       account: createAccount(),

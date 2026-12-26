@@ -2,14 +2,9 @@ import type { ChannelIngressContextBinding } from "openclaw/plugin-sdk/channel-i
 import { createChannelPairingChallengeIssuer } from "openclaw/plugin-sdk/channel-pairing";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
-import type { ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
+import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
 import { looksLikeSmsPhoneNumber, normalizeSmsPhoneNumber } from "./phone.js";
-import {
-  isHeldByDeliveryQueue,
-  sendSmsReplyMedia,
-  sendSmsReplyText,
-  splitSmsReply,
-} from "./reply-media.js";
+import { sendSmsReply } from "./reply-media.js";
 import { sendSmsTextChunks } from "./send.js";
 import type { ResolvedSmsAccount, SmsInboundMessage } from "./types.js";
 
@@ -260,15 +255,6 @@ export async function dispatchSmsInboundEvent(params: {
               To: params.msg.to,
             },
           });
-          const target = {
-            cfg: params.cfg,
-            channel: CHANNEL_ID,
-            accountId: params.account.accountId,
-            to: from,
-            session: { key: sessionKey, agentId: route.agentId, requesterSenderE164: from },
-          };
-          // One turn delivers its replies in order, so this belongs to the reply being delivered.
-          let mediaAfterText: ReplyPayload[] = [];
           return {
             cfg: params.cfg,
             channel: CHANNEL_ID,
@@ -276,28 +262,19 @@ export async function dispatchSmsInboundEvent(params: {
             route: { agentId: route.agentId, sessionKey },
             ctxPayload,
             delivery: {
-              preparePayload: (payload) => {
-                const { text, media } = splitSmsReply(payload);
-                mediaAfterText = text.text?.trim() ? media : [];
-                return mediaAfterText.length === media.length ? text : payload;
-              },
-              durable: (payload) =>
-                splitSmsReply(payload).media.length === 0 && { to: from, replyToId: null },
-              onDelivered: async (_payload, _info, result) => {
-                if (result?.visibleReplySent !== false) {
-                  await sendSmsReplyMedia(target, mediaAfterText, params.log);
-                }
-              },
-              // The queue still owes the text, so it gets the attachments as well.
-              onError: (error) => {
-                if (isHeldByDeliveryQueue(error)) {
-                  void sendSmsReplyMedia(target, mediaAfterText, params.log);
-                }
-              },
+              durable: () => ({
+                to: from,
+              }),
               deliver: async (payload) =>
-                payload.text?.trim()
-                  ? await sendSmsReplyText(target, payload)
-                  : await sendSmsReplyMedia(target, splitSmsReply(payload).media, params.log),
+                await sendSmsReply(
+                  { account: params.account, to: from },
+                  {
+                    text: payload.text,
+                    mediaUrls: resolveSendableOutboundReplyParts(payload).mediaUrls,
+                  },
+                  { cfg: params.cfg, agentId: route.agentId, sessionKey },
+                  (message) => params.log?.warn?.(message),
+                ),
             },
             dispatcherOptions: {
               onReplyStart: () => {
