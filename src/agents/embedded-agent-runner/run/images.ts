@@ -611,36 +611,15 @@ const unsupportedAudio = Object.freeze({
 } as const);
 const unsupportedVideo = Object.freeze({ type: "text", text: VIDEO_OMISSION.unsupported } as const);
 
+/** Without a matching key, only the latest user message counts as the message this run answers. */
 function findOpenTurnStart(messages: readonly AgentMessage[], currentTurnKey?: string): number {
-  // An interrupted turn has no final answer, so prefer the message this run answers.
   const current = currentTurnKey
     ? messages.findLastIndex(
         (message) =>
           message.role === "user" && Reflect.get(message, "idempotencyKey") === currentTurnKey,
       )
     : -1;
-  if (current >= 0) {
-    return current;
-  }
-  let laterUser = false;
-  for (let index = messages.length - 1; index >= 0; index--) {
-    const message = messages[index];
-    if (!message) {
-      continue;
-    }
-    if (isMediaUserMessage(message)) {
-      laterUser = true;
-      continue;
-    }
-    if (message.role !== "assistant" || message.content.some((part) => part.type === "toolCall")) {
-      continue;
-    }
-    const failed = message.stopReason === "error" || message.stopReason === "aborted";
-    if (!failed || laterUser) {
-      return index + 1;
-    }
-  }
-  return 0;
+  return current >= 0 ? current : messages.findLastIndex(isMediaUserMessage);
 }
 
 async function materializeAudioFact(

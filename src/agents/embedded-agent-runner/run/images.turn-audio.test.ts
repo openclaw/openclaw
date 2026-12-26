@@ -61,7 +61,7 @@ it("sends a chat-app recording until its turn is answered", async () => {
     };
     expect(await sends()).toBe(true);
     expect(await sends(...tool)).toBe(true);
-    expect(await sends(...tool, user)).toBe(true);
+    expect(await sends(...tool, user)).toBe(false);
     expect(await sends(failed)).toBe(true);
     expect(await sends(answered, user)).toBe(false);
     expect(await sends(...tool, answered, user)).toBe(false);

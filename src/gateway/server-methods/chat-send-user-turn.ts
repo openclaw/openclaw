@@ -177,7 +177,6 @@ async function prepareChatUiAudio(params: {
   if (!echoOrdinary || !transcript) {
     return undefined;
   }
-  params.ctx.Transcript = transcript;
   if (keepUploadTranscript) {
     const transcribedPaths = new Set(
       (transcriptCtx.media ?? []).flatMap((fact) =>
@@ -190,12 +189,16 @@ async function prepareChatUiAudio(params: {
         fact.transcribed = true;
       }
     }
+    // Reply preparation reads these results, so it does not transcribe the recordings again.
+    const { media: _media, ...transcribedCtx } = transcriptCtx;
+    Object.assign(params.ctx, transcribedCtx);
     for (const fact of sources) {
-      if (fact.audioUpload && fact.path && transcribedPaths.has(fact.path)) {
+      if (fact.path && transcribedPaths.has(fact.path)) {
         fact.transcribed = true;
       }
     }
   }
+  params.ctx.Transcript = transcript;
   return echoFormat.replace("{transcript}", () => transcript);
 }
 

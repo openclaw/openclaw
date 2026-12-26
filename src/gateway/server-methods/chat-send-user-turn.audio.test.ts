@@ -659,4 +659,26 @@ describe("prepareChatSendUserTurn audio", () => {
     const input = await prepared.readInput();
     expect(input?.media?.map((fact) => fact.transcribed === true)).toEqual([true, false]);
   });
+
+  it("does not leave an app upload to be transcribed a second time", async () => {
+    const refs = ["first.ogg", "second.ogg"].map((id, sourceIndex) =>
+      Object.assign(voiceRef(id), { sourceIndex, mimeType: "audio/ogg" }),
+    );
+    mockTranscript("only the first");
+    const prepared = prepareVoice({
+      text: "typed",
+      cfg: { tools: { media: { audio: { native: "all", echoTranscript: true } } } },
+      attachments: {
+        offloadedRefs: refs,
+        mediaPathOffloads: refs.map((ref) => ({
+          path: ref.path,
+          url: ref.mediaRef,
+          contentType: ref.mimeType,
+        })),
+      },
+    });
+    await prepared.readInput();
+    expect(prepared.ctx.media?.map((fact) => fact.transcribed === true)).toEqual([true, false]);
+    expect(prepared.ctx.MediaUnderstandingTranscriptText).toContain("only the first");
+  });
 });
