@@ -1,5 +1,6 @@
 import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import { Type } from "typebox";
+import { isSecretEgressProxyActive } from "../secrets/egress-proxy/registry.js";
 import { isRequestedExecTargetAllowed } from "./bash-tools.exec-target.js";
 import type { ExecToolDefaults } from "./bash-tools.exec-types.js";
 import { PROCESS_ACTION_GUIDANCE, PROCESS_TOOL_ACTIONS } from "./bash-tools.process-actions.js";
@@ -7,6 +8,17 @@ import { createCachedToolSchema } from "./schema/cached-schema.js";
 import { executionTitleSchema, optionalStringEnum } from "./schema/typebox.js";
 
 const EXEC_TOOL_HOST_VALUES = ["auto", "sandbox", "gateway", "node"] as const;
+
+function execBackgroundSchema(secretEgressActive: boolean) {
+  const restart = secretEgressActive
+    ? "With the secret egress proxy active, it does not survive a Gateway restart."
+    : "Without pty, on a Gateway host with a systemd user manager or a macOS login session, it also survives a Gateway restart but takes no process input.";
+  return Type.Optional(
+    Type.Boolean({
+      description: `Start an independent service now. It keeps running after this call, the turn, request Stop and a one-shot CLI exit. ${restart} Session reset, new, delete or archive stops it, and a subagent's services stop when the subagent ends; stop it earlier with process kill. Use yieldMs for ordinary work. No built-in timeout; timeoutSeconds or a configured default applies.`,
+    }),
+  );
+}
 
 export const execSchema = Type.Object({
   title: executionTitleSchema(),
@@ -34,12 +46,7 @@ export const execSchema = Type.Object({
         "Wait for a bounded command to finish. If it is still running after two minutes and process continuation is available, use the returned process handle. Not for detached servers.",
     }),
   ),
-  background: Type.Optional(
-    Type.Boolean({
-      description:
-        "Start an independent service now. It keeps running after this call, the turn, request Stop and a one-shot CLI exit. Without pty, on a Gateway host with a systemd user manager or a macOS login session, it also survives a Gateway restart but takes no process input. Session reset, new, delete or archive stops it, and a subagent's services stop when the subagent ends; stop it earlier with process kill. Use yieldMs for ordinary work. No built-in timeout; timeoutSeconds or a configured default applies.",
-    }),
-  ),
+  background: execBackgroundSchema(false),
   timeoutSeconds: Type.Optional(
     Type.Number({
       description:
@@ -86,7 +93,7 @@ export function createExecCompletionSchema(
 
 const execSchemas = createCachedToolSchema({
   key: (defaults?: Pick<ExecToolDefaults, "host" | "sandbox" | "sandboxRequired">) =>
-    `${defaults?.sandboxRequired ? "sandbox" : (defaults?.host ?? "auto")}:${Boolean(defaults?.sandbox)}:${defaults?.sandbox?.placement === true}`,
+    `${defaults?.sandboxRequired ? "sandbox" : (defaults?.host ?? "auto")}:${Boolean(defaults?.sandbox)}:${defaults?.sandbox?.placement === true}:${isSecretEgressProxyActive()}`,
   build: buildExecSchemas,
 });
 
@@ -109,6 +116,7 @@ function buildExecSchemas(
   );
   const standard = Type.Object({
     ...execSchema.properties,
+    background: execBackgroundSchema(isSecretEgressProxyActive()),
     host: optionalStringEnum(hosts, {
       description: `Omit: named node or configured host (${configuredTarget === "auto" ? (sandboxAvailable ? "sandbox" : "gateway") : configuredTarget}). auto: configured host.`,
     }),

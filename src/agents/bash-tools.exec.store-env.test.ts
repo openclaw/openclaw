@@ -428,6 +428,18 @@ it("replaces inherited proxy aliases without changing bypass rules", async () =>
   });
 });
 
+it("describes Gateway restart survival only while the secret egress proxy is inactive", () => {
+  const expectGuidance = (text: string) => {
+    const { background } = createExecTool({ host: "gateway" }).parameters.properties;
+    expect(background).toHaveProperty("description", expect.stringContaining(text));
+  };
+  expectGuidance("survives a Gateway restart");
+  mocks.egressActive = true;
+  expectGuidance("does not survive a Gateway restart");
+  mocks.egressActive = false;
+  expectGuidance("survives a Gateway restart");
+});
+
 it.each(["gateway", "sandbox"] as const)(
   "applies enabled secret egress only to gateway exec (%s)",
   async (host) => {
