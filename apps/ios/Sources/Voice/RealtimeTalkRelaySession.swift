@@ -152,35 +152,45 @@ final class IOSRealtimeTalkAudioCapture: RealtimeTalkAudioCapturing {
     private func handleInterruption(_ type: AVAudioSession.InterruptionType) {
         guard self.tappedInputNode != nil else { return }
         self.isInterrupted = type == .began
-        do {
-            if type == .ended {
-                try self.resumeCapture()
-            }
+        guard type == .ended else {
             self.onInterruptionChanged?()
+            return
+        }
+        do {
+            try self.activateAudioSession?()
         } catch {
             self.onFailure?(error.localizedDescription)
+            return
         }
+        self.resumeCapture()
     }
 
     /// iOS does not promise to report the end of an interruption. Taking the audio back while a timer still rings
     /// silences the timer.
     func resumeIfInterrupted() {
-        guard self.isInterrupted,
-              !AVAudioSession.sharedInstance().isOtherAudioPlaying,
-              (try? self.resumeCapture()) != nil
-        else { return }
-        self.isInterrupted = false
-        self.onInterruptionChanged?()
+        guard self.isInterrupted, !AVAudioSession.sharedInstance().isOtherAudioPlaying else { return }
+        do {
+            try self.activateAudioSession?()
+        } catch {
+            return
+        }
+        self.resumeCapture()
     }
 
-    private func resumeCapture() throws {
-        try self.activateAudioSession?()
-        guard !self.audioEngine.isRunning else { return }
-        // Otherwise iOS skips the audio that was left when the interruption stopped the engine.
-        for case let player as AVAudioPlayerNode in self.audioEngine.attachedNodes {
-            player.pause()
+    private func resumeCapture() {
+        self.isInterrupted = false
+        do {
+            if !self.audioEngine.isRunning {
+                // Otherwise iOS skips the audio that was left when the interruption stopped the engine.
+                for case let player as AVAudioPlayerNode in self.audioEngine.attachedNodes {
+                    player.pause()
+                }
+                try self.restartStoppedEngine()
+            }
+            self.onInterruptionChanged?()
+        } catch {
+            self.onFailure?(error.localizedDescription)
         }
-        try self.restartStoppedEngine()
     }
 
     private func restartStoppedEngine() throws {

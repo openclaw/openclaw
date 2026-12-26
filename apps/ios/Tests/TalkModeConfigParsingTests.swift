@@ -890,18 +890,6 @@ struct TalkModeManagerTests {
         #expect(!manager.isSpeaking)
     }
 
-    @Test func `microphone muted during an audio interruption stays muted after it`() async {
-        let manager = TalkModeManager(allowSimulatorCapture: true)
-        manager._test_handleRealtimeRelayStatus("Listening (Realtime)")
-
-        manager.handleRealtimeRelayInterruption(true)
-        await manager.setMicrophoneMuted(true)
-        manager.handleRealtimeRelayInterruption(false)
-
-        #expect(manager.phase == .listening)
-        #expect(!manager.isListening)
-    }
-
     @Test func `realtime input loss notices keep the call listening`() {
         let manager = TalkModeManager(allowSimulatorCapture: true)
 

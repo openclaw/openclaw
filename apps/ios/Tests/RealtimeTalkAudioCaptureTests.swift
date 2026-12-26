@@ -64,9 +64,7 @@ final class RealtimeTalkAudioCaptureTests: XCTestCase {
         defer { capture.stop() }
 
         self.postInterruption(.began)
-        capture.audioEngine.stop()
-        let unusable = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 1))
-        XCTAssertTrue(capture.audioEngine.inputNode.setManualRenderingInputPCMFormat(unusable) { _ in nil })
+        try self.makeEngineUnableToStart(capture.audioEngine)
         XCTAssertEqual(failures, 0)
         self.postInterruption(.ended)
 
@@ -102,6 +100,21 @@ final class RealtimeTalkAudioCaptureTests: XCTestCase {
         XCTAssertEqual(activations, 2)
     }
 
+    func testCaptureThatTakesTheAudioBackButCannotRestartReportsFailure() throws {
+        var failures = 0
+        let capture = try self.startCaptureWithoutHardware { _ in failures += 1 }
+        defer { capture.stop() }
+
+        self.postInterruption(.began)
+        try self.makeEngineUnableToStart(capture.audioEngine)
+        XCTAssertEqual(failures, 0)
+        capture.resumeIfInterrupted()
+
+        XCTAssertFalse(capture.audioEngine.isRunning)
+        XCTAssertFalse(capture.isInterrupted)
+        XCTAssertEqual(failures, 1)
+    }
+
     func testCaptureWithoutVoiceProcessingIgnoresInterruptions() throws {
         let capture = try self.startCaptureWithoutHardware(voiceProcessing: false)
         defer { capture.stop() }
@@ -128,6 +141,12 @@ final class RealtimeTalkAudioCaptureTests: XCTestCase {
         try capture.start(targetSampleRate: 24000, onAudio: { _ in }, onFailure: onFailure)
         XCTAssertTrue(capture.audioEngine.isRunning)
         return capture
+    }
+
+    private func makeEngineUnableToStart(_ engine: AVAudioEngine) throws {
+        engine.stop()
+        let unusable = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 1))
+        XCTAssertTrue(engine.inputNode.setManualRenderingInputPCMFormat(unusable) { _ in nil })
     }
 
     private func postInterruption(_ type: AVAudioSession.InterruptionType) {
