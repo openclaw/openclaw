@@ -619,6 +619,23 @@ it.each(["reset", "compaction", "leaf"] as const)(
     }),
 );
 
+it("admits a cold long chat without counting its transcript on the writer", () =>
+  withActor((f) => {
+    const events = Array.from({ length: 4096 }, (_, i) =>
+      messageEvent(`m-${i}`, i ? `m-${i - 1}` : null, { role: "user", content: "é" }),
+    );
+    runSqliteImmediateTransactionSync(f.database.db, () =>
+      appendTranscriptEventsInTransaction(f.database, f.scope, events, {
+        scheduleProjectionReconcile: false,
+      }),
+    );
+    using stats = countStatements(f.database.db, ["aggregate"], (sql) =>
+      sql.includes("SUM(metadata.serialized_bytes)") ? "aggregate" : null,
+    );
+    expect(f.read().transcript.version.rawSeq).toBe(events.length - 1);
+    expect(stats.counts.aggregate).toBe(0);
+  }));
+
 it.each([false, true])("keeps large-transcript accounting correct (invalidate: %s)", (invalidate) =>
   withActor((f) => {
     const events = Array.from({ length: 600 }, (_, index) =>
