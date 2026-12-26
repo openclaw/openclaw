@@ -1363,20 +1363,17 @@ function installControlUiMockGateway(
       const policy = isRecord(catalog.modelSelectionPolicy)
         ? catalog.modelSelectionPolicy
         : undefined;
-      const selected = session.model ?? scenario.agentModel;
-      const matches = (model: Record<string, unknown>, value: unknown) =>
-        typeof value === "string" && value === String(model.provider) + "/" + String(model.id);
+      const locked = session.modelSelectionLocked;
+      const selected =
+        session.model ?? (locked ? null : policy ? policy.defaultModel : scenario.agentModel);
       const current = models.find(
         (model) =>
-          matches(model, selected) ||
+          selected === String(model.provider) + "/" + String(model.id) ||
           (model.id === selected && model.provider === session.modelProvider),
       );
-      const fallback =
-        !session.modelSelectionLocked &&
-        models.find((model) => matches(model, policy?.defaultModel));
       return {
-        currentModel: current ?? (fallback || null),
-        hasChoices: models.some((model) => model.manualSelectionAllowed !== false),
+        currentModel: current ?? null,
+        hasChoices: !locked && models.some((model) => model.manualSelectionAllowed !== false),
         pending: Array.isArray(catalog.pendingProviders) && catalog.pendingProviders.length > 0,
         modelSelectionPolicy: policy,
         recording: catalog.recording ?? { supported: false, revision: "unavailable" },

@@ -123,7 +123,8 @@ export async function prepareSessionModelsList({
         request.includeManualSelection ||
         currentConfig.gateway?.controlUi?.experimental?.audioRecordings)
     ) {
-      const turn = scope?.turnModel;
+      const turn: ChatMetadataReadParams["turnModel"] =
+        runtimeOwnership?.modelRef ?? scope?.turnModel;
       const operatorModelPolicy = presentation?.modelPolicy;
       const turnTarget =
         turn?.probeFallback && operatorModelPolicy && !operatorModelPolicy.allows(turn)
@@ -143,7 +144,7 @@ export async function prepareSessionModelsList({
       return {
         catalog: { ...catalog, recording },
         restricted: Boolean(policy),
-        current: runtimeOwnership?.modelRef ?? turnTarget,
+        current: turnTarget,
         operatorModelPolicy,
       };
     }
@@ -183,8 +184,8 @@ export async function prepareChatComposerMetadata(
     const { models, modelSelectionPolicy } = catalog;
     const target =
       current ?? resolveSessionConfiguredDefault(cfg, agentId, { allowPluginNormalization: false });
-    const fallback =
-      !scope.sessionEntry?.modelSelectionLocked && modelSelectionPolicy?.defaultModel;
+    const locked = scope.sessionEntry?.modelSelectionLocked;
+    const fallback = !locked && modelSelectionPolicy?.defaultModel;
     const entry =
       target && operatorModelPolicy?.allows(target) !== false
         ? findSelectedCatalogEntry({ catalog: models, ...target })
@@ -218,7 +219,7 @@ export async function prepareChatComposerMetadata(
       modelSelectionPolicy,
       sessionModelRevision: catalog.sessionModelRevision,
       refreshFailed: catalog.refreshFailed,
-      hasChoices: models.some((model) => model.manualSelectionAllowed !== false),
+      hasChoices: !locked && models.some((model) => model.manualSelectionAllowed !== false),
       pending: Boolean(catalog.pendingProviders?.length),
     };
   };

@@ -6,6 +6,7 @@ import type {
   ModelsListResult,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import * as sessionRuntime from "../../agents/harness/session-runtime-ownership.js";
 import { modelDefinition } from "../../agents/model-auth.fixtures.test-support.js";
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
@@ -163,7 +164,7 @@ describe("operator model discovery at registered reads", () => {
     },
   );
 
-  it.each(["user", "auto", "alternate"] as const)(
+  it.each(["user", "auto", "alternate", "native"] as const)(
     "keeps the selected model's recording decision (%s)",
     async (source) => {
       await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
@@ -179,12 +180,19 @@ describe("operator model discovery at registered reads", () => {
         await state.writeConfig(f.cfg);
         setRuntimeConfigSnapshot(f.cfg);
         const scope = { agentId: "main", sessionKey: "agent:main:recording" };
+        const native = source === "native";
+        using ownership = vi.spyOn(sessionRuntime, "readSessionRuntimeOwnershipAsync");
+        if (native) {
+          const modelRef = { provider: "example", model: "custom" };
+          ownership.mockResolvedValue({ model: "native", auth: "host", modelRef });
+        }
         await upsertSessionEntryCore(scope, {
           sessionId: "recording",
           updatedAt: 1,
           createdActor: { type: "human", source: "profile", id: f.person.id },
           providerOverride: "example",
-          modelOverride: "custom",
+          modelOverride: native ? "primary" : "custom",
+          modelSelectionLocked: native,
           modelOverrideSource: source === "auto" ? "auto" : "user",
           agentRuntimeOverride: source === "alternate" ? "openclaw" : undefined,
           modelOverrideFallbackOriginProvider: source === "auto" ? "example" : undefined,
@@ -225,6 +233,7 @@ describe("operator model discovery at registered reads", () => {
           input: ["text", "audio"],
         });
         expect(composer.recording).toEqual({ supported: true, revision: expect.any(String) });
+        expect(composer.hasChoices).toBe(!native);
         expect(composer.recording).toEqual(full.recording);
         expect(composer.sessionModelRevision).toEqual(full.sessionModelRevision);
         expect(composer).not.toHaveProperty("accountSelection");

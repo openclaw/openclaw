@@ -296,9 +296,9 @@ describe("chat metadata ownership", () => {
 
   it("requires a session and no command or draft selectors for composer metadata", async () => {
     const sessionKey = "agent:main:composer";
-    const readPreparedModelsList =
-      vi.fn<NonNullable<GatewayRequestContext["readPreparedModelsList"]>>();
+    const readPreparedModelsList = vi.fn(async () => ({ models: [] }));
     const context = createDirectChatContext({ readPreparedModelsList });
+    const error = expect.objectContaining({ code: "INVALID_REQUEST" });
     for (const params of [
       {},
       { sessionKey, includeModels: false },
@@ -307,11 +307,7 @@ describe("chat metadata ownership", () => {
     ]) {
       const respond = vi.fn<RespondFn>();
       await callMetadata({ params: { ...params, mode: "composer" }, context, respond });
-      expect(respond).toHaveBeenCalledExactlyOnceWith(
-        false,
-        undefined,
-        expect.objectContaining({ code: "INVALID_REQUEST" }),
-      );
+      expect(respond).toHaveBeenCalledExactlyOnceWith(false, undefined, error);
     }
     expect(readPreparedModelsList).not.toHaveBeenCalled();
   });

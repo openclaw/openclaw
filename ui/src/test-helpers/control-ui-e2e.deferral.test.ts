@@ -13,9 +13,7 @@ function expectReply(frames: readonly unknown[], id: string, payload?: unknown) 
   expect(frames.at(-1)).toMatchObject(payload === undefined ? result : { ...result, payload });
 }
 
-it("reads only the current model while full choices and commands are independent", async ({
-  gatewayPage,
-}) => {
+it("reads the current model while choices are held", async ({ gatewayPage }) => {
   const sessionKey = "agent:main:composer";
   const currentModel = { id: "chosen", provider: "example", name: "Chosen", available: false };
   const recording = { supported: false, revision: "disabled" };
@@ -41,9 +39,8 @@ it("reads only the current model while full choices and commands are independent
     hasChoices: true,
     pending: false,
   });
-  expect(await request("commands", "chat.metadata", { sessionKey, includeModels: false })).toEqual(
-    commands,
-  );
+  const query = { sessionKey, includeModels: false };
+  expect(await request("commands", "chat.metadata", query)).toEqual(commands);
   expect(ids(gatewayPage.responses)).toEqual(["composer", "commands"]);
   const gateway = (gatewayPage.window as MockGatewayWindow).openclawControlUiE2eGateway!;
   gateway.resolveDeferred("models.list");
