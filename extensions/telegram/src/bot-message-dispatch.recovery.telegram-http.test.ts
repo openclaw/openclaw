@@ -90,21 +90,6 @@ describe("Telegram transcript-backed answer recovery through HTTP", () => {
 
   const warning = "File is larger than the 8MB limit.";
 
-  it("keeps the file warning when Telegram rejects a final under silent error policy", async () => {
-    const { context, dispatch } = await transcriptCase("silent-rejection");
-    context.mediaDownloadNotice = { text: warning, replyToId: String(context.msg.message_id) };
-    http.respondToCall = ({ fields }) =>
-      fields.text === recoveredAnswer
-        ? { error_code: 400, description: "Bad Request: reply rejected" }
-        : undefined;
-    await dispatch(async () => undefined, { telegramCfg: { errorPolicy: "silent" } });
-    expect(http.callsFor("sendMessage").map(({ fields }) => fields.text)).toEqual([
-      recoveredAnswer,
-      warning,
-    ]);
-    expect(sentTexts()).toEqual([warning]);
-  });
-
   it.each(["cancels", "empties"])(
     "keeps the file warning when a plugin %s the answer",
     async (action) => {
@@ -122,18 +107,37 @@ describe("Telegram transcript-backed answer recovery through HTTP", () => {
     },
   );
 
-  it("keeps a standalone file warning out of the assistant transcript", async () => {
+  it.each([undefined, "No answer"])("keeps the file warning out of history (%s)", async (text) => {
     const { context, scope, dispatch } = await transcriptCase("standalone-warning");
     context.mediaDownloadNotice = { text: warning, replyToId: String(context.msg.message_id) };
     await dispatch(async () => undefined, {
-      producer: async ({ dispatcher }) => ({
-        queuedFinal: false,
-        counts: dispatcher.getQueuedCounts(),
-      }),
+      replyToMode: "first",
+      producer: async ({ dispatcher }) => {
+        const queuedFinal =
+          text !== undefined &&
+          dispatcher.sendFinalReply({ text, isError: true, isStatusNotice: true });
+        return { queuedFinal, counts: dispatcher.getQueuedCounts() };
+      },
     });
-    expect(sentTexts()).toEqual([warning]);
+    expect(sentTexts()).toEqual([text ? warning + "\n\n" + text : warning]);
     const entries = await readVisibleSessionTranscriptMessageEntries(scope);
     expect(entries.map(({ message }) => message.role)).toEqual(["user"]);
+  });
+
+  it("names the file when the delivery error is held back by the once policy", async () => {
+    http.respondToCall = ({ fields }) =>
+      fields.text === recoveredAnswer
+        ? { error_code: 400, description: "Bad Request: reply rejected" }
+        : undefined;
+    for (const turn of [1, 2]) {
+      const { context, dispatch } = await transcriptCase(`once-${turn}`);
+      context.mediaDownloadNotice = { text: warning, replyToId: String(context.msg.message_id) };
+      await dispatch(async () => undefined, {
+        allowErrors: true,
+        telegramCfg: { errorPolicy: "once" },
+      });
+    }
+    expect(sentTexts()).toEqual(["I couldn't deliver my reply. Please ask again.", warning]);
   });
 
   it.each([

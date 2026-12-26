@@ -716,11 +716,12 @@ export function handleReplyError(
 }
 
 export function shouldReportTelegramError(turn: Turn, err: unknown): boolean {
-  const errorPolicy = resolveTelegramErrorPolicy({
+  turn.errorPolicy ??= resolveTelegramErrorPolicy({
     accountConfig: turn.telegramCfg,
     groupConfig: turn.context.groupConfig,
     topicConfig: turn.context.topicConfig,
   });
+  const { errorPolicy } = turn;
   return (
     errorPolicy.policy === "always" ||
     (errorPolicy.policy === "once" &&

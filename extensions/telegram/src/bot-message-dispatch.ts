@@ -500,7 +500,9 @@ export const dispatchTelegramMessage = async (
     !turn.sendPolicyDenied &&
     (!turn.finalDispatchClaimed ||
       turn.previewLifecycle.finalSuppressed ||
-      (turn.finalDeliveryError != null && deliverySummary.failedNonSilent === 0)) &&
+      (turn.finalDeliveryError != null &&
+        deliverySummary.failedNonSilent === 0 &&
+        turn.errorPolicy?.policy === "once")) &&
     turn.finalHandoff === undefined &&
     !isDispatchSuperseded()
   ) {
