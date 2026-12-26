@@ -134,6 +134,12 @@ extension OpenClawChatViewModel {
         String(format: String(localized: "Couldn’t attach %@."), name)
     }
 
+    /// A video the regular upload could take, picked before the chat exists to receive it.
+    static func firstMessageTooLargeMessage(_ fileName: String) -> String {
+        let format = String(localized: "%@ is too large for the first message. Remove it, send, then add it again.")
+        return String(format: format, fileName)
+    }
+
     static func tooLargeMessage(_ fileName: String, preparation: UUID?) -> String {
         preparation == nil
             ? String(format: String(localized: "Too large to send: %@"), fileName)
@@ -210,9 +216,7 @@ extension OpenClawChatViewModel {
                     limits.maxVideoUploadBytes.map { attachment.data.count <= $0 } == true
                 // On a tile, say whether the file is too large on its own or only with what is already attached.
                 let message = if uploadsLater {
-                    String(format: String(
-                        localized: "%@ is too large for the first message. Remove it, send, then add it again."),
-                        name)
+                    Self.firstMessageTooLargeMessage(name)
                 } else if preparation != nil, attachment.data.count <= individualLimit {
                     String(format: String(localized: "%@ is too large to send with the other attachments."), name)
                 } else {
