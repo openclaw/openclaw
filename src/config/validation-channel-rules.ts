@@ -12,6 +12,7 @@ import { isRecord } from "../utils.js";
 import { GENERATED_BUNDLED_CHANNEL_CONFIG_METADATA } from "./bundled-channel-config-metadata.generated.js";
 import type { ChannelDmPolicyMetadata } from "./channel-config-metadata.js";
 import type { ConfigValidationIssue, OpenClawConfig } from "./types.js";
+import { mapJsonSchemaIssueToConfigIssue } from "./validation-issues.js";
 import { evaluateDmPolicyAllowFromDependency } from "./zod-schema.core.js";
 
 const configurableBundledChannels = GENERATED_BUNDLED_CHANNEL_CONFIG_METADATA.filter(
@@ -126,7 +127,7 @@ export function collectChannelDmPolicyDependencyWarnings(
             : "";
         const message =
           violation === "open_requires_wildcard"
-            ? `${policyPath}="open" but ${allowFromSubject} does not include "*"; DMs from unlisted senders will be dropped. Add "*" to ${allowFromPath}${accountInheritedTarget}${accountOverrideFix} or set ${policyPath} to ${policyAlternatives}.`
+            ? `${policyPath}="open" but ${allowFromSubject} has no plain "*", so that list decides who can DM (on some channels, a prefixed "*" also matches everyone). Add "*" to ${allowFromPath}${accountInheritedTarget}${accountOverrideFix} or set ${policyPath} to ${policyAlternatives}.`
             : `${policyPath}="allowlist" but ${allowFromSubject} is empty; all DMs will be dropped. Add at least one sender ID to ${allowFromPath}${accountInheritedTarget}${accountOverrideFix} or change ${policyPath}.`;
         warnings.push({ path: allowFromPath, message });
       }
@@ -187,14 +188,14 @@ export function collectRawBundledChannelConfigIssues(
       const message = error.additionalProperty
         ? `${error.message}: "${error.additionalProperty}"`
         : error.message;
-      const path =
-        error.path === "<root>" ? `channels.${channelId}` : `channels.${channelId}.${error.path}`;
-      issues.push({
-        path,
-        message: appendChannelSchemaEnumHint("invalid config: " + message, error, entry.uiHints),
-        allowedValues: error.allowedValues,
-        allowedValuesHiddenCount: error.allowedValuesHiddenCount,
-      });
+      issues.push(
+        mapJsonSchemaIssueToConfigIssue(
+          error,
+          ["channels", channelId],
+          config.channels[channelId],
+          appendChannelSchemaEnumHint("invalid config: " + message, error, entry.uiHints),
+        ),
+      );
     }
   }
   return issues;

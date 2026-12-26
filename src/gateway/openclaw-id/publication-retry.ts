@@ -7,6 +7,9 @@ export const PUBLICATION_RETRY_MAX_MS = 5 * 60_000;
 export const PUBLICATION_REFRESH_MS = SNAPSHOT_REPUBLISH_SECONDS * 1000 - 5 * 60_000;
 
 export function publicationPending(record: StoredClaw | undefined): boolean {
+  if (record?.client_trust?.delivery) {
+    return Boolean(record.client_trust.delivery.pending);
+  }
   if (!record?.authority || !record.discovery.owner_account_id) {
     return false;
   }
@@ -158,7 +161,7 @@ export function createPublicationRetry(params: PublicationRetryParams) {
   };
 
   const adopt = async (outcome: PublishOutcome | undefined) => {
-    if (outcome?.state === "failed") {
+    if (outcome?.state === "failed" && outcome.code !== "claw_changed") {
       await params.setPending(true);
       if (outcome.retryable && !running) {
         schedule();
@@ -191,7 +194,8 @@ export function createPublicationRetry(params: PublicationRetryParams) {
 
     async start(): Promise<void> {
       active = true;
-      if (running || !params.current()?.authority) {
+      const current = params.current();
+      if (running || (!current?.authority && !current?.client_trust?.delivery)) {
         return;
       }
       cancelTimer();

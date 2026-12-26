@@ -7,13 +7,14 @@ import {
   buildControlUiPublicSessionCardPath,
   parseControlUiPublicSessionShareUrl,
   parseControlUiPublicSessionCardUrl,
+  parsePublicSessionPlayerAssetUrl,
+  publicSessionPlayerAsset,
 } from "@openclaw/session-url-contract/public-share";
 import { resolveGatewayPublicOrigin } from "../config/gateway-public-origin.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveAssistantAgentId } from "./assistant-identity.js";
 import { respondNotFound } from "./control-ui-http-utils.js";
 import { createControlUiPublicSessionRequestGate } from "./control-ui-public-session-admission.js";
-import { buildPublicSessionMediaBaseUrl } from "./control-ui-public-session-attachments.js";
 import type { PublicSessionCardRenderer } from "./control-ui-public-session-card.js";
 import { isSecurePublicSessionIngress } from "./control-ui-public-session-ingress.js";
 import { controlUiSessionEntryPath } from "./control-ui-session-entry-path.js";
@@ -33,7 +34,9 @@ let publicSessionModule:
 
 function isControlUiPublicSessionPath(pathname: string, basePath: string): boolean {
   return (
-    pathname === `${basePath}/share/session` || pathname === `${basePath}/share/session/card.png`
+    pathname === `${basePath}/share/session` ||
+    pathname === `${basePath}/share/session/card.png` ||
+    publicSessionPlayerAsset(pathname, basePath) !== undefined
   );
 }
 
@@ -119,8 +122,11 @@ export function createControlUiSessionRoutes(options: {
       }
       if (isControlUiPublicSessionPath(pathname, basePath)) {
         const requestGate = publicGate();
-        const { PUBLIC_SESSION_CONTENT_SECURITY_POLICY, servePublicSessionRepresentation } =
-          await (publicSessionModule ??= import("./control-ui-public-session.runtime.js"));
+        const {
+          PUBLIC_SESSION_CONTENT_SECURITY_POLICY,
+          buildPublicSessionMediaBaseUrl,
+          servePublicSessionRepresentation,
+        } = await (publicSessionModule ??= import("./control-ui-public-session.runtime.js"));
         const card = {
           pullRequests: options.getGatewayRequestContext?.()?.controlUiSessionPullRequests,
           render: async (cardInput: Parameters<PublicSessionCardRenderer["render"]>[0]) => {
@@ -179,9 +185,12 @@ export function createControlUiSessionRoutes(options: {
           res.end(req.method === "HEAD" ? undefined : body);
           return true as const;
         };
-        const publicShare = isCard
-          ? parseControlUiPublicSessionCardUrl(url, basePath)
-          : parseControlUiPublicSessionShareUrl(url, basePath);
+        const playerAsset = parsePublicSessionPlayerAssetUrl(url, basePath);
+        const publicShare =
+          playerAsset ??
+          (isCard
+            ? parseControlUiPublicSessionCardUrl(url, basePath)
+            : parseControlUiPublicSessionShareUrl(url, basePath));
         const origin = resolveControlUiShareOrigin(req, publicOrigin);
         const offsetText = url.searchParams.get("offset") ?? "0";
         const offset = Number(offsetText);
@@ -198,7 +207,7 @@ export function createControlUiSessionRoutes(options: {
         if (!secureIngress) {
           return unavailable(404);
         }
-        if (req.method === "HEAD") {
+        if (req.method === "HEAD" && !playerAsset) {
           if (isCard) {
             return unavailable(404);
           }
@@ -222,6 +231,18 @@ export function createControlUiSessionRoutes(options: {
           if (!projection) {
             return unavailable(503);
           }
+          if (playerAsset) {
+            const { servePublicSessionPlayerAsset } =
+              await import("./control-ui-public-session-player.js");
+            return await servePublicSessionPlayerAsset({
+              ...publicRequest,
+              ...playerAsset,
+              origin,
+              locator,
+              projection,
+              unavailable,
+            });
+          }
           if (isCard) {
             const { servePublicSessionCardRepresentation } =
               await import("./control-ui-public-session-card-response.js");
@@ -244,6 +265,8 @@ export function createControlUiSessionRoutes(options: {
             locator,
             projection,
             offset,
+            playerOrigin: origin,
+            playerToken: publicShare.token,
             requestKey: JSON.stringify([
               createHash("sha256").update(publicShare.token).digest("base64url"),
               offset,

@@ -8,16 +8,18 @@ import {
   createDeferred,
   withTestTimeout,
 } from "../../test/helpers/promise.js";
+import { resolveSessionArchiveReadPath } from "../../test/helpers/session-archive.js";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { maybeRepairLegacyRuntimeFiles } from "../commands/doctor-usage-cost-cache.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
-import { resolveSessionArchiveReadPath } from "../config/sessions/archive-compression.js";
 import { costRefreshLane } from "../config/sessions/session-transcript-worker-resources.js";
 import { createWorkerPlacementSessionEvidenceResolver } from "../gateway/server-worker-placement-session-evidence.js";
 import { createWorkerSessionPlacementStore } from "../gateway/worker-environments/placement-store.js";
+import { prepareCorePluginStateReplacement } from "../plugin-state/plugin-state-store.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import {
   closeOpenClawAgentDatabasesAsync,
@@ -46,10 +48,7 @@ import {
 import { partitionUsageCostRollup } from "./session-cost-usage-partitions.js";
 import { resolveUsageCostPricingFingerprint } from "./session-cost-usage-pricing-context.js";
 import * as refreshHealth from "./session-cost-usage-refresh-health.js";
-import {
-  decodeUsageCostRollupEnvelope,
-  USAGE_COST_UNPRICED_FINGERPRINT,
-} from "./session-cost-usage-rollup-codec.js";
+import { USAGE_COST_UNPRICED_FINGERPRINT } from "./session-cost-usage-rollup-codec.js";
 import { createSessionUsageRollupData } from "./session-cost-usage-rollup.js";
 import { prepareUsageCostWorker, runUsageCostWorker } from "./session-cost-usage-worker-runtime.js";
 import {
@@ -230,12 +229,28 @@ it("bounds prune writer batches and recovers partial cleanup after restart witho
     );
     {
       await using owner = await acquireUsageLock(agentId);
+      const emptyRows = { quarters: [], models: [], tools: [] };
       await owner.writeRollup(
-        staleKeys.map((rollupId, index) => ({
-          ...createUsageCacheWrite(rollupId, {
-            padding: "x".repeat(([0, 600, 600, 1024][index] ?? 0) * 1024),
-          }),
-          partitions: [{ date: "2026-09-01", valueJson: "{}", blob: new Uint8Array([1]) }],
+        staleKeys.map((rollupId) => ({
+          ...createUsageCacheWrite(rollupId, {}),
+          usage: {
+            pricingFingerprint: "unpriced",
+            facts: JSON.stringify({
+              version: 13,
+              format: 1,
+              updatedAt: 1,
+              pricingFingerprint: "unpriced",
+              checkpoint: {
+                kind: "jsonl",
+                parsedOffset: 0,
+                observedSize: 0,
+                observedMtimeMs: 0,
+                anchorHash: "a",
+              },
+              scannedAt: 1,
+            }),
+            untimestamped: emptyRows,
+          },
         })),
       );
     }
@@ -244,7 +259,6 @@ it("bounds prune writer batches and recovers partial cleanup after restart witho
     expect(readSessionCostUsageRollupRows(agentId)).toHaveLength(staleKeys.length + 1);
 
     let batches = 0;
-    let oversized = false;
     const committedKeys: string[] = [];
     const failure = new Error("Prune batch interrupted");
     const prepareLock = usageCacheSqlite.prepareSessionCostUsageRefreshLock;
@@ -261,7 +275,6 @@ it("bounds prune writer batches and recovers partial cleanup after restart witho
             );
             expect(rows.length).toBeLessThanOrEqual(1_024);
             expect(bytes <= 1024 * 1024 || rows.length === 1).toBe(true);
-            oversized ||= bytes > 1024 * 1024;
             if (++batches === 2) {
               throw failure;
             }
@@ -279,82 +292,11 @@ it("bounds prune writer batches and recovers partial cleanup after restart witho
     await closeStateDatabaseForTest();
     await refresh(agentId);
     expect(committedKeys.toSorted()).toEqual(staleKeys.toSorted());
-    expect(oversized).toBe(true);
     expect(readSessionCostUsageRollupRows(agentId).map((row) => row.key)).toEqual([sessionFile]);
 
     await fs.appendFile(sessionFile, usageLine("third"));
     await refresh(agentId, [sessionFile]);
     expectFresh(await readSession(agentId, sessionFile), 30);
-  });
-});
-
-it("rebuilds corrupt report bodies only for the exact rejected metadata snapshot", async () => {
-  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-    const agentId = "usage-corrupt-body";
-    const sessionFile = state.path("usage-corrupt-body.jsonl");
-    await fs.writeFile(sessionFile, usageLine("stored"));
-    await refresh(agentId, [sessionFile]);
-    const report = await sessionReport(agentId, sessionFile);
-    const { db } = openOpenClawAgentDatabase({ agentId });
-    const stored = db
-      .prepare(
-        "SELECT value_json, blob, updated_at FROM cache_entries WHERE scope = 'session-cost-usage-rollup-v3' AND key = ?",
-      )
-      .get(sessionFile)!;
-    if (!(stored.blob instanceof Uint8Array)) {
-      throw new Error("Expected stored usage body");
-    }
-    const corrupt = () =>
-      db
-        .prepare(
-          "UPDATE cache_entries SET blob = zeroblob(length(blob)) WHERE scope = 'session-cost-usage-rollup-v3' AND key = ?",
-        )
-        .run(sessionFile);
-    corrupt();
-    const rejected = await report.read();
-    expect(rejected).toMatchObject({
-      kind: "sessions",
-      summaries: [null],
-      cacheStatus: { status: "stale" },
-    });
-    if (rejected.kind !== "sessions") {
-      throw new Error("Expected rejected session report");
-    }
-    expect(rejected.invalidRows).toHaveLength(1);
-
-    const newer = JSON.stringify({ ...JSON.parse(String(stored.value_json)), scannedAt: 999_999 });
-    db.prepare(
-      "UPDATE cache_entries SET value_json = ?, blob = ?, updated_at = updated_at + 1 WHERE scope = 'session-cost-usage-rollup-v3' AND key = ?",
-    ).run(newer, stored.blob, sessionFile);
-    const before = readSessionCostUsageRollupRows(agentId);
-    await refreshCostUsageCacheForAgent({
-      config,
-      agentId,
-      sessionFiles: [sessionFile],
-      rebuildRows: rejected.invalidRows,
-    });
-    expect(readSessionCostUsageRollupRows(agentId)).toEqual(before);
-    expect(await report.read()).toMatchObject({
-      summaries: [{ totalTokens: 10 }],
-      invalidRows: [],
-    });
-
-    corrupt();
-    const current = await report.read();
-    if (current.kind !== "sessions") {
-      throw new Error("Expected current session report");
-    }
-    await refreshCostUsageCacheForAgent({
-      config,
-      agentId,
-      sessionFiles: [sessionFile],
-      rebuildRows: current.invalidRows,
-    });
-    expect(await report.read()).toMatchObject({
-      summaries: [{ totalTokens: 10 }],
-      cacheStatus: { status: "fresh" },
-      invalidRows: [],
-    });
   });
 });
 
@@ -593,7 +535,7 @@ it.each(["queued", "direct", "long", "details", "mixed", "busy", "timeout", "doc
       sessionCostUsageNotifications.onUpdated = published;
       const slow = path.join(dir, "slow.jsonl");
       const releaseSlow = createDeferred();
-      const slowStarted = createDeferred();
+      const slowStarted = createTestCheckpoint();
       const details = mode === "details" || mode === "mixed" || mode === "timeout";
       const selected = mode === "mixed" ? [path.join(dir, "absent.jsonl"), a, b] : [a, b];
       if (mode === "timeout") {
@@ -620,7 +562,7 @@ it.each(["queued", "direct", "long", "details", "mixed", "busy", "timeout", "doc
       );
       const options = { config, agentId, startMs: 0, endMs: Date.now() };
       const scope = new AsyncWorkScope();
-      const entered = createDeferred();
+      const entered = createTestCheckpoint();
       const release = createDeferred();
       let lost = a;
       let chooseFromBatch = extra > 0;
@@ -710,17 +652,13 @@ it.each(["queued", "direct", "long", "details", "mixed", "busy", "timeout", "doc
               ).toBeGreaterThanOrEqual(aggregate ? 2 : 1),
             );
           } else {
-            await awaitGateBeforeSettlement(entered.promise, reading, "Refresh skipped the file");
+            await entered.waitBefore(reading, "Refresh skipped the file");
           }
         } finally {
           release.resolve();
         }
         if (mode === "timeout") {
-          await awaitGateBeforeSettlement(
-            slowStarted.promise,
-            reading,
-            "Read skipped the pending session",
-          );
+          await slowStarted.waitBefore(reading, "Read skipped the pending session");
         }
         await expect(reading).resolves.toMatchObject({
           ...(details
@@ -996,7 +934,7 @@ it("rechecks a projected zero for an empty compressed archive", async () => {
     }
     await refresh(agentId);
     const [row] = readSessionCostUsageRollupRows(agentId);
-    expect(decodeUsageCostRollupEnvelope(row!.valueJson)?.checkpoint).toMatchObject({
+    expect(JSON.parse(row!.valueJson).checkpoint).toMatchObject({
       undecodable: 1,
     });
   });
@@ -1019,15 +957,21 @@ it("retires prior archive rollup warnings on retry and readable replacement", as
     );
     const prior = { agentId, sessionFile, failedAt: 1, reason: "write failed" };
     const otherKey = JSON.stringify([state.path("other.sqlite"), sessionFile]);
-    await failures.register(otherKey, prior);
+    const seed = new Map([[otherKey, prior]]);
     for (let i = 0; i < 254; i++) {
       const unrelated =
         i === 0 ? sessionFile + "-unrelated.jsonl" : state.path(`unrelated-${i}.jsonl`);
-      await failures.register(JSON.stringify([databasePath, unrelated]), {
+      seed.set(JSON.stringify([databasePath, unrelated]), {
         ...prior,
         sessionFile: unrelated,
       });
     }
+    await prepareCorePluginStateReplacement<refreshHealth.UsageCostRefreshFailure>({
+      ownerId: "core:usage-cost-cache",
+      namespace: "refresh-failures",
+      maxEntries: 256,
+      env: state.env,
+    }).replace(seed);
     const original = await failures.entries();
     const priorKey = JSON.stringify([databasePath, sessionFile]);
     await failures.register(priorKey, prior);

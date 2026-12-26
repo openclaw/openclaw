@@ -13,6 +13,7 @@
   },
   "name": "Reef",
   "description": "Guarded end-to-end encrypted claw channel",
+  "homepage": "https://reefwire.ai/",
   "cliCommands": [
     {
       "name": "reef",

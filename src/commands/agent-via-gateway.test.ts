@@ -222,10 +222,6 @@ type GatewayAbortCall = {
   opts?: { timeoutMs?: number | null };
 };
 
-async function waitForAgentCommandCall(expectedCalls = 1) {
-  await vi.waitFor(() => expect(agentCommand).toHaveBeenCalledTimes(expectedCalls));
-}
-
 async function waitForGatewayCall(expectedCalls = 1) {
   await vi.waitFor(() => expect(callGateway).toHaveBeenCalledTimes(expectedCalls));
 }
@@ -771,6 +767,7 @@ it.each([
   "releases local state after $signal ($outcome)",
   async ({ signal, exitCode, outcome }) => {
     const signals = captureAgentCliSignals();
+    const started = createDeferredCore();
     agentCommand.mockImplementationOnce(async (opts: { abortSignal?: AbortSignal }) => {
       expect(opts.abortSignal).toBeInstanceOf(AbortSignal);
       return await new Promise((resolve, reject) => {
@@ -792,11 +789,13 @@ it.each([
           },
           { once: true },
         );
+        started.resolve();
       });
     });
 
     const run = runTo({ local: true });
-    await waitForAgentCommandCall();
+    await Promise.race([run, started.promise]);
+    expect(agentCommand).toHaveBeenCalledTimes(1);
     signals.emit(signal);
 
     await expect(run).resolves.toBeUndefined();
@@ -826,7 +825,7 @@ function createGatewayRestartUpgradeError() {
   });
 }
 
-it("retries a restarting Gateway that refuses or rejects the upgrade before the turn is sent", async () => {
+it("waits out a Gateway restart of about 16 seconds before the turn is sent", async () => {
   vi.useFakeTimers();
   const gatewayStarted = createDeferredCore();
   callGateway
@@ -835,17 +834,21 @@ it("retries a restarting Gateway that refuses or rejects the upgrade before the 
       throw createGatewayRefusedError();
     })
     .mockRejectedValueOnce(createGatewayRestartUpgradeError())
+    .mockRejectedValueOnce(createGatewayRefusedError())
+    .mockRejectedValueOnce(createGatewayRefusedError())
     .mockResolvedValueOnce(gatewaySuccessReply("hello"));
 
   const run = runText({ sessionKey: "agent:main:restart" });
   await gatewayStarted.promise;
-  await vi.advanceTimersByTimeAsync(3_000);
+  await vi.advanceTimersByTimeAsync(18_000);
   await run;
 
-  expect(callGateway).toHaveBeenCalledTimes(3);
+  expect(callGateway).toHaveBeenCalledTimes(5);
   expect(mockMessages(runtime.error)).toEqual([
     "Gateway refused the connection; retrying in 1000ms before failing.",
     "Gateway is restarting; retrying in 2000ms before failing.",
+    "Gateway refused the connection; retrying in 5000ms before failing.",
+    "Gateway refused the connection; retrying in 10000ms before failing.",
   ]);
   expect(runtime.log).toHaveBeenCalledWith("hello");
 });
@@ -874,10 +877,10 @@ it.each([
 
     const rejection = expect(runText({ sessionKey: "agent:main:restart" })).rejects.toBe(error);
     await gatewayStarted.promise;
-    await vi.advanceTimersByTimeAsync(8_000);
+    await vi.advanceTimersByTimeAsync(18_000);
     await rejection;
 
-    expect(callGateway).toHaveBeenCalledTimes(earlier === "unsent" ? 4 : 2);
+    expect(callGateway).toHaveBeenCalledTimes(earlier === "unsent" ? 5 : 2);
     expect(mockMessages(runtime.error).join("\n").includes("may still be running")).toBe(
       earlier !== "unsent",
     );
@@ -1267,12 +1270,13 @@ it("scopes legacy explicit session keys before local embedded runs", async () =>
   expect(loadRuntimeConfig).toHaveBeenCalledWith();
 });
 
-it("rejects an unrepresentable --agent instead of dispatching to main", async () => {
+it("rejects an unrepresentable or partially rewritten --agent instead of dispatching", async () => {
   mockConfig(testStore.store, {
     agents: { ownership: "explicit", entries: { main: {}, support: { name: "客服" } } },
   });
   mockGatewaySuccessReply();
   await expect(runText({ agent: "客服" })).rejects.toThrow(/--agent/);
+  await expect(runText({ agent: "support 客服" })).rejects.toThrow(/--agent/);
   expectUncalled(callGateway, agentCommand);
   await runText({ agent: "SUPPORT" });
   expect(gatewayParams().agentId).toBe("support");

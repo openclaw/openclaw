@@ -466,3 +466,34 @@ describe("gateway host desktop source", () => {
     },
   );
 });
+
+it("retakes only its host controller and rejects replay after human control resumes", async () => {
+  unreachable();
+  const managed = fakeManagedDesktop();
+  const { service, registry } = managedService(managed.managed);
+  await service.observe({ control: false });
+  const close = vi.fn();
+  registry.attachObserver("host", { ownerEpoch: 0, control: true, close });
+  expect(() => service.assertComputerInputAllowed()).toThrow("Computer input paused");
+  service.takeControl("takeover-1");
+  expect(close).toHaveBeenCalledWith(4000, "control-taken:Agent");
+  expect(() => service.assertComputerInputAllowed()).not.toThrow();
+  const replacement = vi.fn();
+  registry.attachObserver("host", { ownerEpoch: 0, control: true, close: replacement });
+  expect(() => service.takeControl("takeover-1")).toThrow("Computer input paused");
+  expect(replacement).not.toHaveBeenCalled();
+});
+
+it("takes control without opening a viewer and ignores an idle superseded viewer owner", async () => {
+  unreachable();
+  let config: DesktopHostConfig = { enabled: true, managed: true };
+  const managed = fakeManagedDesktop();
+  const { service } = managedService(managed.managed, () => config);
+  expect(() => service.takeControl("before-viewer")).not.toThrow();
+  expect(managed.acquire).not.toHaveBeenCalled();
+  await service.observe({ control: false });
+  config = { ...config, port: 5901 };
+  expect(() => service.takeControl("after-reconfigure")).not.toThrow();
+  config = { enabled: false };
+  expect(() => service.takeControl("disabled")).toThrow("Gateway host desktop is disabled");
+});

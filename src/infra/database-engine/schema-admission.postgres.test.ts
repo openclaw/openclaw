@@ -2,6 +2,8 @@ import { channel } from "node:diagnostics_channel";
 import { getEnvironmentData } from "node:worker_threads";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { runEngineStoreReadSnapshot } from "../../plugin-sdk/database-engine-worker-runtime.js";
+import { runSqliteReadSnapshotSync as runWorkerReadSnapshot } from "../../plugin-sdk/sqlite-worker-runtime.js";
 import { openNodeSqliteDatabase } from "../node-sqlite.js";
 import { PostgresSyncConnection } from "../postgres-sync/connection.js";
 import {
@@ -212,11 +214,40 @@ describe.skipIf(!connection)("PostgreSQL schema admission", () => {
     });
   });
 
+  it("keeps literal SQL commits and isolates arbitrary SDK snapshot callbacks", () => {
+    fixture(({ db }) => {
+      const timeout = () => db.prepare("SHOW statement_timeout").get()!.statement_timeout;
+      db.exec("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+      db.exec("SET statement_timeout = '37s'");
+      db.exec("COMMIT");
+      expect(timeout()).toBe("37s");
+      db.exec(`CREATE FUNCTION change_read_setting() RETURNS text LANGUAGE sql AS $$
+        SELECT set_config('statement_timeout', '11s', false)
+      $$`);
+      for (const snapshot of [runEngineStoreReadSnapshot, runWorkerReadSnapshot]) {
+        snapshot(db, () => {
+          db.prepare("SELECT change_read_setting()").get();
+          expect(timeout()).toBe("11s");
+        });
+        expect(timeout()).toBe("37s");
+      }
+    });
+  });
+
   it("restores runtime statement limits after maintenance commits and nested rollbacks", () => {
     fixture(({ db, open, invalidate }) => {
       db.exec("SET statement_timeout = '37s'");
       const timeout = () => db.prepare("SHOW statement_timeout").get()!.statement_timeout;
       const runtime = timeout();
+      db.runTransaction(
+        () => {
+          db.exec("SET LOCAL statement_timeout = '3s'; SET statement_timeout = '11s'; SELECT 1");
+          expect(timeout()).toBe("11s");
+        },
+        undefined,
+        true,
+      );
+      expect(timeout()).toBe(runtime);
       db.runTransaction(
         () => {
           expect(timeout()).not.toBe(runtime);

@@ -235,12 +235,23 @@ it("validates locally and uploads the workspace once when exec begins", async ()
     "/sandbox",
   );
   const bridge = createBridge(backend, workspaceDir);
+  let uploadedText: string | undefined;
+  cliMocks.runOpenShellCli.mockImplementation(async ({ args }) => {
+    if (args[1] === "upload" && args.at(-1) === "/sandbox/nested/note.txt") {
+      uploadedText = await fs.readFile(args.at(-2)!, "utf8");
+    }
+    return cliResult();
+  });
   await bridge.writeFile({ filePath: "nested/note.txt", data: "nested", mkdir: true });
   expect(cliMocks.runOpenShellCli).toHaveBeenLastCalledWith({
     context: expect.objectContaining({ sandboxName: backend.runtimeId }),
-    args: uploadArgs(path.join(workspaceDir, "nested/note.txt"), "/sandbox/nested/note.txt"),
+    args: uploadArgs(
+      expect.stringMatching(/\/openclaw-openshell-upload-[^/]+\/note\.txt$/),
+      "/sandbox/nested/note.txt",
+    ),
     cwd: workspaceDir,
   });
+  expect(uploadedText).toBe("nested");
   expect(backend.runtimeId).toMatch(/^oc-[a-f0-9]{16}$/u);
   expect([execSpec.env.OPENAI_API_KEY, execSpec.env.ANTHROPIC_API_KEY]).toEqual([
     undefined,

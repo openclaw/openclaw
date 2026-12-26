@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { getSessionKysely } from "../config/sessions/session-accessor.sqlite-scope.js";
 import { readInheritedThrough } from "../config/sessions/transcript-header.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "./kysely-sync.js";
@@ -11,6 +12,21 @@ const FORK_RECOUNT_KEY = "inherited-history-v1";
 
 export function isInheritedHistoryHeader(event: unknown): boolean {
   return isRecord(event) && event.type === "session" && readInheritedThrough(event).length > 0;
+}
+
+export function liveForkHeadersQuery(db: EngineConnection) {
+  return (
+    getSessionKysely(db)
+      .selectFrom("session_windows as window")
+      .leftJoin("session_transcript_cold_archives as cold", "cold.session_id", "window.session_id")
+      // Keep windows outermost so SQLite seeks (session_id, seq) even without planner statistics.
+      .crossJoin("transcript_events as header")
+      .whereRef("header.session_id", "=", "window.session_id")
+      .where("header.seq", "=", 0)
+      .select(["window.session_id", "header.event_json"])
+      .where("cold.session_id", "is", null)
+      .where("header.event_json", "like", '%"inheritedThrough"%')
+  );
 }
 
 export function readForkRecountCompleteInDatabase(db: EngineConnection): boolean {

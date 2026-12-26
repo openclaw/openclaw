@@ -1,7 +1,9 @@
 import { afterAll, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import type { WebSocket } from "ws";
 import { closeGatewayTestWebSocket } from "../../test/helpers/gateway-websocket.js";
-import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import { normalizeEmbeddedRunAttemptResult } from "../agents/embedded-agent-runner/run/run-attempt-result.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
+import { makeEmbeddedRunnerAttempt } from "../agents/test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import { startGatewayServerHarness, type GatewayServerHarness } from "./server.e2e-ws-harness.js";
 import {
   agentCommandMock,
@@ -38,14 +40,35 @@ function sendAgentRequest(ws: WebSocket, id: string, message: string): void {
 }
 
 test("preserves a session-only WebChat reply across ordered final response and replay", async () => {
-  const commandStarted = createDeferred();
-  const runCompletion = createDeferred();
+  const commandGate = createEnteredGate();
   vi.mocked(agentCommandMock).mockImplementationOnce(async () => {
-    commandStarted.resolve();
-    await runCompletion.promise;
+    await commandGate.hold();
+    // Stub command execution, but use the host's actual harness report projection
+    // so both WebSocket responses must carry the same bounded diagnostics.
+    const profileId = "private/profile";
+    const attempt = makeEmbeddedRunnerAttempt({
+      systemPromptReport: {
+        source: "run",
+        generatedAt: 1,
+        systemPrompt: { chars: 0, projectContextChars: 0, nonProjectContextChars: 0 },
+        injectedWorkspaceFiles: [],
+        skills: { promptChars: 0, entries: [] },
+        tools: { listChars: 0, schemaChars: 0, entries: [] },
+        modelProfile: {
+          status: "resolved",
+          profileId,
+          selectionSource: "private/source",
+          ancestry: [],
+          origins: [],
+          diagnostics: Array.from({ length: 40 }, () => ({ profileId, reason: "private reason" })),
+          truncated: false,
+        },
+      },
+    });
+    const { systemPromptReport } = normalizeEmbeddedRunAttemptResult(attempt);
     return {
       payloads: [{ text: "assistant reply" }],
-      meta: { durationMs: 1 },
+      meta: { durationMs: 1, systemPromptReport },
     };
   });
 
@@ -81,11 +104,7 @@ test("preserves a session-only WebChat reply across ordered final response and r
     sendAgentRequest(first.ws, "agent-contract", "prove the gateway agent RPC contract");
 
     await acceptedPromise;
-    await awaitGateBeforeSettlement(
-      commandStarted.promise,
-      terminalPromise,
-      "agent completed before command dispatch",
-    );
+    await commandGate.waitForEntry(terminalPromise, "agent completed before command dispatch");
     expect(vi.mocked(agentCommandMock).mock.calls[0]?.[0]).toMatchObject({
       channel: "webchat",
       messageChannel: "webchat",
@@ -94,7 +113,7 @@ test("preserves a session-only WebChat reply across ordered final response and r
       bestEffortDeliver: true,
     });
 
-    runCompletion.resolve();
+    commandGate.release();
     terminal = await terminalPromise;
     expect(orderedResponses.map(({ ok, payload }) => ({ ok, payload }))).toMatchObject([
       { ok: true, payload: { runId: idempotencyKey, status: "accepted" } },
@@ -102,8 +121,20 @@ test("preserves a session-only WebChat reply across ordered final response and r
     ]);
     expect(terminal.payload?.result).not.toHaveProperty("deliveryStatus");
     expect(terminal.payload?.result).not.toHaveProperty("deliverySucceeded");
+    expect(terminal.payload?.result).toHaveProperty("meta.systemPromptReport.modelProfile", {
+      status: "resolved",
+      profileId: "[redacted]",
+      selectionSource: "[redacted]",
+      ancestry: [],
+      origins: [],
+      diagnostics: Array.from({ length: 32 }, () => ({
+        profileId: "[redacted]",
+        reason: "[redacted]",
+      })),
+      truncated: true,
+    });
   } finally {
-    runCompletion.resolve();
+    commandGate.release();
     const responsesSettled = Promise.allSettled([acceptedPromise, terminalPromise]);
     await closeGatewayTestWebSocket(first.ws);
     await responsesSettled;

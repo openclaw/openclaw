@@ -34,6 +34,7 @@ export type BrowserToolCapabilities = {
 
 export function resolveBrowserToolCapabilities(params?: {
   canJudge?: boolean;
+  allowHostControl?: boolean;
   tabBound?: boolean;
   evaluateEnabled?: boolean;
   profileCapabilities?: Pick<
@@ -47,6 +48,9 @@ export function resolveBrowserToolCapabilities(params?: {
   const actions = params?.tabBound ? BROWSER_TAB_BOUND_ACTIONS : BROWSER_TOOL_ACTIONS;
   return {
     actions: actions.filter((action) => {
+      if (action === "requestLogin" && params?.allowHostControl === false) {
+        return false;
+      }
       if (action === "judge" && params?.canJudge !== true) {
         return false;
       }
@@ -127,13 +131,10 @@ function buildBrowserToolSchema(capabilities: BrowserToolCapabilities) {
   const actKindDescription = capabilities.actKinds.includes("batch")
     ? "batch uses actions."
     : "Act kind.";
-  const BrowserActSchema = Type.Object(
-    {
-      kind: stringEnum(capabilities.actKinds, { description: actKindDescription }),
-      ...actProperties,
-    },
-    { description: "act" },
-  );
+  const BrowserActSchema = Type.Object({
+    kind: stringEnum(capabilities.actKinds, { description: actKindDescription }),
+    ...actProperties,
+  });
   return Type.Object({
     action: stringEnum(capabilities.actions),
     target: optionalStringEnum(BROWSER_TARGETS),

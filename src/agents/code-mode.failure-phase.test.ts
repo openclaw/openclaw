@@ -54,6 +54,38 @@ it("records explicit Code Mode Stop at debug and a separate timeout at error", a
   }
 });
 
+it("returns failed exec results to the model as plain text", async () => {
+  const exec = createCatalogCodeModeHarness().tools[0]!;
+  const truncated = await exec.execute("truncated", { code: "return await exec({command:" });
+  expect(truncated.details).toMatchObject({
+    status: "failed",
+    code: "invalid_input",
+    failurePhase: "input",
+    bridgeDispatchStarted: false,
+  });
+  expect(truncated.content).toEqual([
+    {
+      type: "text",
+      text: expect.stringMatching(
+        /^exec failed \(invalid_input, input phase, no tools ran\): SyntaxError at openclaw-code-mode:user\.js:1:28: the program ends unexpectedly after line 1, mid-statement:\n/u,
+      ),
+    },
+  ]);
+
+  const thrown = await exec.execute("thrown", {
+    code: 'text("partial line"); throw new Error("guest boom");',
+  });
+  expect(thrown.details).toMatchObject({ status: "failed", bridgeDispatchStarted: false });
+  expect(thrown.content).toEqual([
+    {
+      type: "text",
+      text: expect.stringMatching(
+        /^exec failed \(\w+, \w+ phase, no tools ran\): [\s\S]*guest boom[\s\S]*\nOutput before the failure:\npartial line$/u,
+      ),
+    },
+  ]);
+});
+
 function phaseHarness(executor: "node" | "quickjs", reject: boolean) {
   const target = pluginToolWithExecute("phase_fixture", "Failure origin fixture", async () => {
     if (reject) {
@@ -338,6 +370,33 @@ describe.each(["node", "quickjs"] as const)("Code Mode %s failure origin", (exec
         ["WARN", "input_contract", "exec", "invalid_value", "env"],
         ["WARN", "invalid_input", "exec", undefined, undefined],
       ]);
+    } finally {
+      setLoggerOverride(null);
+    }
+  });
+
+  it("names the catalog tool when its own execution fails, without its error text", async () => {
+    const file = path.join(tempDirs.make("code-mode-tool-error-"), "gateway.log");
+    setLoggerOverride({ level: "trace", consoleLevel: "silent", file });
+    try {
+      const target = pluginToolWithExecute("publish_fixture", "Publish fixture", async () => {
+        throw new Error("private detail timed out after 5 seconds; retry the request.");
+      });
+      const { run } = createCatalogCodeModeHarness([target], { codeMode: { executor } });
+      await run("try { await publish_fixture({}); } catch {} return true;", "tool-error");
+      await flushLogger();
+      const records = (await fs.readFile(file, "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line))
+        .filter((record) => record["1"]?.failurePhase === "bridge");
+      expect(JSON.stringify(records)).not.toContain("private detail");
+      expect(
+        records.map((record) => {
+          const { failureCode, failureKind, callableName } = record["1"];
+          return [record._meta.logLevelName, failureCode, failureKind, callableName];
+        }),
+      ).toEqual([["ERROR", "tool_error", "timeout", "publish_fixture"]]);
     } finally {
       setLoggerOverride(null);
     }

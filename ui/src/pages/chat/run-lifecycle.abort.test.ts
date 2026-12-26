@@ -206,32 +206,35 @@ describe("handleAbortChat", () => {
     },
   );
 
-  it("does not refresh a replacement agent after a session-only Stop", async () => {
-    const response = createDeferred<{ status: string }>();
-    const request = vi.fn(() => response.promise);
-    const refreshCurrentChat = vi.fn(async () => {});
-    const host = makeAbortHost({
-      client: createTestGatewayClient(request),
-      refreshCurrentChat,
-      chatMessage: "Keep this draft",
-      sessionKey: "global",
-      assistantAgentId: "main",
-      agentsList: { defaultId: "main", scope: "global" },
-    });
-    const stopped = handleAbortChat(host, { preserveDraft: true });
-    expect(request).toHaveBeenCalledExactlyOnceWith("sessions.abort", {
-      userInitiated: true,
-      key: "global",
-      agentId: "main",
-    });
-    host.assistantAgentId = "work";
-    response.resolve({ status: "no-active-run" });
-    await stopped;
-    expect(refreshCurrentChat).not.toHaveBeenCalled();
-    expect(host.chatRunId).toBeNull();
-    expect(host.assistantAgentId).toBe("work");
-    expect(host.chatMessage).toBe("Keep this draft");
-  });
+  it.each(["no-active-run", "aborted"])(
+    "does not refresh a replacement agent after a session-only Stop returns %s",
+    async (status) => {
+      const response = createDeferred<{ status: string; abortedRunId: null }>();
+      const request = vi.fn(() => response.promise);
+      const refreshCurrentChat = vi.fn(async () => {});
+      const host = makeAbortHost({
+        client: createTestGatewayClient(request),
+        refreshCurrentChat,
+        chatMessage: "Keep this draft",
+        sessionKey: "global",
+        assistantAgentId: "main",
+        agentsList: { defaultId: "main", scope: "global" },
+      });
+      const stopped = handleAbortChat(host, { preserveDraft: true });
+      expect(request).toHaveBeenCalledExactlyOnceWith("sessions.abort", {
+        userInitiated: true,
+        key: "global",
+        agentId: "main",
+      });
+      host.assistantAgentId = "work";
+      response.resolve({ status, abortedRunId: null });
+      await stopped;
+      expect(refreshCurrentChat).not.toHaveBeenCalled();
+      expect(host.chatRunId).toBeNull();
+      expect(host.assistantAgentId).toBe("work");
+      expect(host.chatMessage).toBe("Keep this draft");
+    },
+  );
 
   it("shows reconnect guidance when an offline session run has no browser run identity", async () => {
     const request = vi.fn();

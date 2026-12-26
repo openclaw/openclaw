@@ -8,14 +8,9 @@ title: "Channel surfaces"
 sidebarTitle: "Channel surfaces"
 ---
 
-The surfaces a channel plugin owns: conversation binding callbacks, message tool
-schemas, target resolution, config-backed directories, and read-only account
-inspection. Part of the [Plugin architecture
-internals](/plugins/architecture-internals) guide.
+Part of the [Plugin architecture internals](/plugins/architecture-internals) guide.
 
 ## Conversation binding callbacks
-
-Plugins that bind a conversation can react when an approval is resolved.
 
 Use `api.onConversationBindingResolved(...)` to receive a callback after a bind
 request is approved or denied:
@@ -46,8 +41,8 @@ Callback payload fields:
 - `request`: the original request summary, detach hint, sender id, and
   conversation metadata
 
-This callback is notification-only. It does not change who is allowed to bind a
-conversation, and it runs after core approval handling finishes.
+This callback is notification-only. It runs after core handles the approval and
+does not change who may bind a conversation.
 
 ## Message tool schemas
 
@@ -77,9 +72,7 @@ Send-capable plugins declare what they can render through message capabilities:
 - `delivery-pin` for pinned-delivery requests
 
 Core decides whether to render the presentation natively or degrade it to text.
-Do not expose unapproved provider-native UI escape hatches from the generic
-message tool. Deprecated SDK helpers for legacy native schemas remain exported
-for existing third-party plugins, but new plugins should not use them.
+Do not use the deprecated SDK helpers for legacy native schemas in new plugins.
 
 ## Channel target resolution
 
@@ -93,25 +86,19 @@ outbound host generic and use the messaging adapter surface for provider rules:
 - `messaging.targetResolver.looksLikeId(raw, normalized)` tells core whether an
   input should skip straight to id-like resolution instead of directory search.
 - `messaging.targetResolver.reservedLiterals` lists bare words that are
-  channel/session references for that provider. Resolution preserves configured
-  directory entries before rejecting reserved literals, then rejects unresolved targets on a
-  directory miss.
+  channel/session references for that provider. Configured directory entries still
+  match first; an unmatched reserved literal is rejected.
 - `messaging.targetResolver.resolveTarget(...)` is the plugin fallback when
   core needs a final provider-owned resolution after normalization or after a
   directory miss.
-- `messaging.resolveOutboundSessionRoute(...)` owns provider-specific session
-  route construction once a target is resolved.
+- `messaging.resolveOutboundSessionRoute(...)` builds the provider-specific session
+  route once a target is resolved. Core passes `requireExactSession: true` for
+  checked sends such as `message.send` with `run=true`, so an adapter can verify
+  the route before marking it exact. Core refuses a checked send when the
+  destination session is unresolved or inexact.
 
-Recommended split:
-
-- Use `inferTargetChatType` for category decisions that should happen before
-  searching peers/groups.
-- Use `looksLikeId` for "treat this as an explicit/native target id" checks.
-- Use `resolveTarget` for provider-specific normalization fallback, not for
-  broad directory search.
-- Keep provider-native ids like chat ids, thread ids, JIDs, handles, and room
-  ids inside `target` values or provider-specific params, not in generic SDK
-  fields.
+Keep provider-native ids like chat ids, thread ids, JIDs, handles, and room ids
+inside `target` values or provider-specific params, not in generic SDK fields.
 
 ## Config-backed directories
 
@@ -119,35 +106,20 @@ Plugins that derive directory entries from config should keep that logic in the
 plugin and reuse the shared helpers from
 `openclaw/plugin-sdk/directory-runtime`.
 
-Use this when a channel needs config-backed peers/groups such as:
-
-- allowlist-driven DM peers
-- configured channel/group maps
-- account-scoped static directory fallbacks
-
-The shared helpers in `directory-runtime` only handle generic operations:
-
-- query filtering
-- limit application
-- deduping/normalization helpers
-- building `ChannelDirectoryEntry[]`
-
-Channel-specific account inspection and id normalization should stay in the
-plugin implementation.
+The helpers cover query filtering, limits, deduping and normalization, and building
+`ChannelDirectoryEntry[]`. Use them for allowlist-driven DM peers, configured
+channel/group maps, and account-scoped static fallbacks. Keep account inspection and
+id normalization in the plugin.
 
 ## Read-only channel inspection
 
 If your plugin registers a channel, prefer implementing
 `plugin.config.inspectAccount(cfg, accountId)` alongside `resolveAccount(...)`.
 
-Why:
-
-- `resolveAccount(...)` is the runtime path. It is allowed to assume credentials
-  are fully materialized and can fail fast when required secrets are missing.
-- Read-only command paths such as `openclaw status`, `openclaw status --all`,
-  `openclaw channels status`, `openclaw channels resolve`, and doctor/config
-  repair flows should not need to materialize runtime credentials just to
-  describe configuration.
+`resolveAccount(...)` is the runtime path and can fail fast when required secrets
+are missing. Read-only paths such as `openclaw status`, `openclaw channels status`,
+`openclaw channels resolve`, and doctor should describe configuration without
+needing credentials.
 
 Recommended `inspectAccount(...)` behavior:
 
@@ -158,11 +130,8 @@ Recommended `inspectAccount(...)` behavior:
   - `botTokenSource`, `botTokenStatus`
   - `appTokenSource`, `appTokenStatus`
   - `signingSecretSource`, `signingSecretStatus`
-- You do not need to return raw token values just to report read-only
-  availability. Returning `tokenStatus: "available"` (and the matching source
-  field) is enough for status-style commands.
+- Report availability with `tokenStatus: "available"` and the matching source
+  field. Do not return raw token values.
 - Use `configured_unavailable` when a credential is configured via SecretRef but
-  unavailable in the current command path.
-
-This lets read-only commands report "configured but unavailable in this command
-path" instead of crashing or misreporting the account as not configured.
+  unavailable in the current command path. Commands then report that instead of
+  "not configured".

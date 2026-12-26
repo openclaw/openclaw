@@ -533,6 +533,7 @@ export function registerCliMcpPreparationTests({
         sessionKey,
         requesterOrigin: { ...sender, sessionKey, messageProvider: "discord", senderId },
         runtimePolicyAgentId: "worker",
+        localModelLeanPreserveToolNames: ["message"],
         agentId: "main",
         sessionId: "session-test",
         workspaceDir,
@@ -867,7 +868,7 @@ export function registerCliMcpPreparationTests({
         expect(projectTools.mock.calls[0]?.[0].admittedRunContext).toBe(admittedRunContext);
         expect(getAdmittedRunDelegatedAuthority(admittedRunContext)).toBeDefined();
         expect(bindAdmission.mock.calls).toEqual([
-          [{ token, runtimeOwnerToken, admittedRunContext }],
+          [{ token, runtimeOwnerToken, admittedRunContext, skillEnv: {} }],
         ]);
       } finally {
         await context.preparedBackend.cleanup?.();

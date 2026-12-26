@@ -1,6 +1,8 @@
+import { once } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
 import { constants } from "node:sqlite";
+import { Worker } from "node:worker_threads";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
@@ -10,6 +12,7 @@ import {
 } from "../acp/runtime/session-meta-keys.js";
 import * as executionIdentityContext from "../audit/execution-identity-context.js";
 import * as sqlite from "../infra/node-sqlite.js";
+import { resolveRuntimeWorkerThreadExecArgv } from "../infra/runtime-worker-url.js";
 import { SQLITE_IDLE_HANDLE_TTL_MS } from "../infra/sqlite-handle-lifecycle.js";
 import { extractSqliteTableSchema } from "../infra/sqlite-schema-sql.js";
 import { readDatabasePathIdentitySync } from "../infra/sqlite-worker-identity.js";
@@ -236,6 +239,40 @@ it("rejects a replacement content marker with a newer version after warm reads",
   expect(version).toThrow(/newer schema version/iu);
 });
 
+it("closes an unscoped worker reader before the owner replaces the state database", async () => {
+  const { pathname } = fixture();
+  const entry = new URL("./openclaw-state-db-readonly.ts", import.meta.url);
+  const source = `
+    import { parentPort, workerData } from "node:worker_threads";
+    import { withOpenClawStateDatabaseReadOnly } from ${JSON.stringify(entry.href)};
+    parentPort.on("message", () => {
+      let reader;
+      const value = withOpenClawStateDatabaseReadOnly(({ db }) => {
+        reader = db;
+        return db.prepare("SELECT value FROM sample").get().value;
+      }, { path: workerData });
+      parentPort.postMessage({ value, open: reader.isOpen });
+    });
+  `;
+  const readerWorker = new Worker(new URL(`data:text/javascript,${encodeURIComponent(source)}`), {
+    execArgv: resolveRuntimeWorkerThreadExecArgv(entry),
+    workerData: pathname,
+  });
+  const read = async () => {
+    const response = once(readerWorker, "message");
+    readerWorker.postMessage("read", []);
+    return (await response)[0];
+  };
+  try {
+    expect(await read()).toEqual({ value: 1, open: false });
+    fs.renameSync(pathname, `${pathname}.original`);
+    seed(pathname, 2, true);
+    expect(await read()).toEqual({ value: 2, open: false });
+  } finally {
+    await readerWorker.terminate();
+  }
+});
+
 it("observes peer commits and closes only the invalidated physical identity", () => {
   const first = fixture();
   const second = fixture();
@@ -360,6 +397,42 @@ it("pins audit schema facts and consumes peer DDL publications made during inspe
     type: "nodeHost.config",
   });
   expect(reader.isTransaction).toBe(false);
+});
+
+it("reports pending native cleanup on a rejected transcript cursor without retiring the reader", async () => {
+  worker.explicitSqliteCloseReleasesNativeResources = false;
+  worker.decided = false;
+  const { pathname, read, workerRead } = fixture();
+  {
+    using peer = sqlite.openNodeSqliteDatabase(pathname);
+    for (const table of [
+      "meeting_transcript_sessions",
+      "meeting_transcript_utterances",
+      "meeting_transcript_summaries",
+    ]) {
+      peer.exec(extractSqliteTableSchema(OPENCLAW_STATE_SCHEMA_SQL, table));
+    }
+    peer.exec(
+      `INSERT INTO meeting_transcript_sessions (
+        session_id, started_at, selector, export_key, session_slug, provider_id, source_json,
+        created_at_ms, updated_at_ms
+      ) VALUES ('one', '2026-01-01T00:00:00Z', 'one', 'one', 'one', 'manual-transcript',
+        '{"providerId":"manual-transcript"}', 1, 1)`,
+    );
+  }
+  const reader = read(({ db }) => db);
+  expect(sqlite.bunSqliteNativeCleanupPending).toBe(true);
+  const reply = await workerRead({
+    type: "meetingTranscripts.libraryEntry",
+    input: { selector: "one", cursor: "!" },
+  });
+  expect(reply).toMatchObject({
+    ok: true,
+    result: { ok: false, error: { type: "transcript_invalid_cursor" } },
+    nativeCleanupFailure: { error: undefined },
+  });
+  expect(reader.isTransaction).toBe(false);
+  expect(read(({ db }) => db)).toBe(reader);
 });
 
 it("retains readers until native close capability completes", async () => {

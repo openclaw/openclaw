@@ -103,10 +103,17 @@ actor TalkModeRuntime {
     private var lastTranscript: String = ""
     private var lastSpeechEnergyAt: Date?
 
-    private var currentVoiceId: String?
+    private var voiceOverride: String?
     private var modelOverride: String?
-    private var voiceOverrideActive = false
-    private(set) var config: TalkModeGatewayConfigState?
+    private(set) var config: TalkModeGatewayConfigState? {
+        didSet {
+            if oldValue?.snapshot.activeProvider != self.config?.snapshot.activeProvider {
+                self.voiceOverride = nil
+                self.modelOverride = nil
+            }
+        }
+    }
+
     var hasGatewayRealtimeRelayTuple: Bool {
         self.config?.hasGatewayRealtimeRelayTuple ?? false
     }
@@ -634,7 +641,7 @@ extension TalkModeRuntime {
                 self.logger.warning(
                     "talk chat.send terminal ack runId=\(response.runId, privacy: .public) " +
                         "status=\(normalizedStatus, privacy: .public)")
-                await self.resumeListeningIfNeeded()
+                await self.resumeListeningAfterSendFailure(generation: gen)
                 return
             }
 
@@ -672,8 +679,17 @@ extension TalkModeRuntime {
         } catch {
             self.logger.error("talk chat.send failed: \(error.localizedDescription, privacy: .public)")
             guard self.isCurrent(gen), !Task.isCancelled else { return }
-            await self.resumeListeningIfNeeded()
+            await self.resumeListeningAfterSendFailure(generation: gen)
             return
+        }
+    }
+
+    private func resumeListeningAfterSendFailure(generation: Int) async {
+        await self.resumeListeningIfNeeded()
+        guard self.isCurrent(generation), !self.isPaused else { return }
+        await MainActor.run {
+            self.controller()?.showFailure(String(
+                localized: "Talk could not send your message — check the Gateway connection and try again"))
         }
     }
 
@@ -735,7 +751,7 @@ extension TalkModeRuntime {
                 guard self.isCurrent(generation), !Task.isCancelled else { return nil }
                 if await self.gatewayBootChanged(from: bootID) { return nil }
                 switch try OpenClawChatGatewayPayloadCodec.decodeAgentWaitObservation(data) {
-                case .terminal(.completed):
+                case .terminal(.completed), .sideReply:
                     completed = true
                 case .terminal, .unavailable:
                     return nil
@@ -969,8 +985,10 @@ extension TalkModeRuntime {
         let cleanedText: String
         let directive: TalkDirective?
         let apiKey: String?
+        let baseUrl: String?
         let voiceId: String?
         let voicePreset: String?
+        let voiceOverride: String?
         let language: String?
         let referenceAudioPath: String?
         let referenceText: String?
@@ -996,9 +1014,10 @@ extension TalkModeRuntime {
         if let requestedVoice, !requestedVoice.isEmpty, resolvedVoice == nil {
             self.logger.warning("talk unknown voice alias")
         }
-        if let voice = resolvedVoice, directive?.once != true {
-            self.currentVoiceId = voice
-            self.voiceOverrideActive = true
+        let provider = self.config?.snapshot.activeProvider ?? Self.defaultTalkProvider
+        let voiceOverride = directive?.once == true ? nil : resolvedVoice
+        if provider != Self.defaultTalkProvider, let voiceOverride {
+            self.voiceOverride = voiceOverride
         }
 
         if let model = directive?.modelId, directive?.once != true {
@@ -1006,14 +1025,13 @@ extension TalkModeRuntime {
         }
 
         let apiKey = self.config?.apiKey?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let preferredVoice = resolvedVoice ?? self.currentVoiceId
-        let voicePreset = preferredVoice
-        let provider = self.config?.snapshot.activeProvider ?? Self.defaultTalkProvider
+        let baseUrl = self.config?.snapshot.providerConfig?["baseUrl"]?.stringValue
+        let preferredVoice = resolvedVoice ?? self.voiceOverride ?? self.config?.voiceId
 
         let language = ElevenLabsTTSClient.validatedLanguage(directive?.language)
 
         let voiceId: String? = if provider == Self.defaultTalkProvider, let apiKey, !apiKey.isEmpty {
-            await self.resolveVoiceId(preferred: preferredVoice, apiKey: apiKey)
+            await self.resolveVoiceId(preferred: preferredVoice, apiKey: apiKey, baseUrl: baseUrl)
         } else if provider == Self.mlxTalkProvider || provider == Self.systemTalkProvider {
             nil
         } else {
@@ -1042,12 +1060,20 @@ extension TalkModeRuntime {
             cleanedText: cleaned,
             directive: directive,
             apiKey: apiKey,
+            baseUrl: baseUrl,
             voiceId: voiceId,
-            voicePreset: voicePreset,
+            voicePreset: preferredVoice,
+            voiceOverride: voiceOverride,
             language: language,
             referenceAudioPath: self.config?.referenceAudioPath,
             referenceText: self.config?.referenceText,
             synthTimeoutSeconds: synthTimeoutSeconds)
+    }
+
+    private func acceptElevenLabsVoice(_ input: TalkPlaybackInput) {
+        guard let voice = input.voiceOverride, self.isCurrent(input.generation),
+              self.config?.snapshot.activeProvider == Self.defaultTalkProvider else { return }
+        self.voiceOverride = voice
     }
 
     private func playElevenLabs(
@@ -1076,7 +1102,7 @@ extension TalkModeRuntime {
 
         let request = makeRequest(outputFormat: outputFormat)
         self.ttsLogger.info("talk TTS synth timeout=\(input.synthTimeoutSeconds, privacy: .public)s")
-        let client = ElevenLabsTTSClient(apiKey: apiKey)
+        let client = try ElevenLabsTTSClient(apiKey: apiKey, talkBaseUrl: input.baseUrl)
         let stream = client.streamSynthesize(voiceId: voiceId, request: request)
         guard self.isCurrent(input.generation) else { return }
 
@@ -1097,6 +1123,7 @@ extension TalkModeRuntime {
                 NSLocalizedDescriptionKey: "audio playback failed",
             ])
         }
+        self.acceptElevenLabsVoice(input)
         if result.finished { self.assistantSpeechCompleted = true }
         if !result.finished, let interruptedAt = result.interruptedAt, phase == .speaking {
             if self.config?.interruptOnSpeech ?? true {
@@ -1174,6 +1201,9 @@ extension TalkModeRuntime {
                 NSLocalizedDescriptionKey: "gateway talk.speak audio playback failed",
             ])
         }
+        if result.provider == Self.defaultTalkProvider {
+            self.acceptElevenLabsVoice(input)
+        }
     }
 
     private func playSystemVoice(input: TalkPlaybackInput) async {
@@ -1242,7 +1272,7 @@ extension TalkModeRuntime {
         return true
     }
 
-    private func resolveVoiceId(preferred: String?, apiKey: String) async -> String? {
+    private func resolveVoiceId(preferred: String?, apiKey: String, baseUrl: String?) async -> String? {
         let trimmed = preferred?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !trimmed.isEmpty {
             if let resolved = TalkVoiceAliases.resolve(trimmed, aliases: self.config?.snapshot.voiceAliases ?? [:]) {
@@ -1255,15 +1285,12 @@ extension TalkModeRuntime {
         }
 
         do {
-            let voices = try await ElevenLabsTTSClient(apiKey: apiKey).listVoices()
+            let voices = try await ElevenLabsTTSClient(apiKey: apiKey, talkBaseUrl: baseUrl).listVoices()
             guard let first = voices.first else {
                 self.ttsLogger.error("elevenlabs voices list empty")
                 return nil
             }
             fallbackVoiceId = first.voiceId
-            if !self.voiceOverrideActive {
-                self.currentVoiceId = first.voiceId
-            }
             let name = first.name ?? "unknown"
             self.ttsLogger
                 .info("talk default voice selected \(name, privacy: .public) (\(first.voiceId, privacy: .public))")
@@ -1422,7 +1449,7 @@ extension TalkModeRuntime {
                 timeoutMs: 8000)
             return self.parseTalkConfig(snap)
         } catch {
-            return self.fallbackTalkConfig()
+            return self.config ?? self.fallbackTalkConfig()
         }
     }
 
@@ -1442,10 +1469,12 @@ extension TalkModeRuntime {
     }
 
     func commitTalkConfig(_ cfg: TalkModeGatewayConfigState) {
-        self.config = cfg
-        if !self.voiceOverrideActive {
-            self.currentVoiceId = cfg.voiceId
+        let previousBaseUrl = self.config?.snapshot.providerConfig?["baseUrl"]?.stringValue
+        let baseUrl = cfg.snapshot.providerConfig?["baseUrl"]?.stringValue
+        if self.config?.apiKey != cfg.apiKey || previousBaseUrl != baseUrl {
+            self.fallbackVoiceId = nil
         }
+        self.config = cfg
         self.silenceWindow = TimeInterval(cfg.snapshot.silenceTimeoutMs) / 1000
         let hasApiKey = (cfg.apiKey?.isEmpty == false)
         let voiceLabel = cfg.voiceId.flatMap { $0.isEmpty ? nil : $0 } ?? "none"

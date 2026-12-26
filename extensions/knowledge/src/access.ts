@@ -138,6 +138,7 @@ export function memoryPrincipal(
   operatorRead: boolean,
   purpose: "default" | "status" | "cli" | undefined,
   grants: GrantLookup,
+  write = false,
 ): () => MemoryPrincipal {
   if (!context.authority) {
     throw denied();
@@ -150,7 +151,7 @@ export function memoryPrincipal(
     context.assertCurrent();
     const caller = context.authority;
     if (caller.kind === "host") {
-      if (purpose !== "status") {
+      if (write || purpose !== "status") {
         throw denied();
       }
       return {
@@ -161,7 +162,12 @@ export function memoryPrincipal(
       };
     }
     if (caller.kind === "operator") {
-      if (!operatorRead || !caller.connId || !caller.scopes.some((s) => OPERATOR_READ.has(s))) {
+      if (
+        write ||
+        !operatorRead ||
+        !caller.connId ||
+        !caller.scopes.some((s) => OPERATOR_READ.has(s))
+      ) {
         throw denied();
       }
       return {
@@ -174,7 +180,7 @@ export function memoryPrincipal(
     if (caller.kind !== "session" || caller.sandboxed) {
       throw denied();
     }
-    const principal = audiencePrincipal(caller.audience, grants, false);
+    const principal = audiencePrincipal(caller.audience, grants, write);
     if (principal.agentId !== requestedAgent) {
       throw denied();
     }

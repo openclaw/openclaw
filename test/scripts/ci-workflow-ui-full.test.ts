@@ -1,12 +1,14 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it } from "vitest";
 import { resolveShardPlans } from "../../scripts/ci-run-node-test-shard.mts";
+import { isReleaseOnlyUiTestFile } from "../../scripts/lib/ci-test-tier-policy.mts";
 import { createUiTestShardGroups } from "../../scripts/lib/ci-ui-test-plan.mts";
 import { getUiE2eRealGatewayTestFiles } from "../vitest/vitest.ui-paths.mjs";
 import {
   CI_MANIFEST_FIXTURE_TARGETS as targets,
   runCiManifestFixture,
 } from "./ci-workflow-manifest.test-support.js";
+import { evaluateWorkflow, readCiWorkflow } from "./ci-workflow.test-support.js";
 
 function plannedFiles(encoded: string) {
   return encoded
@@ -125,17 +127,20 @@ it.each([
 );
 
 it.each([
-  { eventName: "workflow_dispatch", releaseContext: true, shardCount: 3 },
-  { eventName: "pull_request", releaseContext: false, shardCount: 2 },
+  { eventName: "workflow_dispatch", releaseContext: true, shardCount: 3, mainTier: false },
+  { eventName: "pull_request", releaseContext: false, shardCount: 2, mainTier: false },
+  { eventName: "schedule", releaseContext: false, shardCount: 3, mainTier: true },
+  { eventName: "workflow_dispatch", releaseContext: false, shardCount: 3, mainTier: true },
 ] as const)(
   "partitions the real-Gateway suites across $shardCount shards for $eventName",
-  ({ eventName, releaseContext, shardCount }) => {
+  ({ eventName, releaseContext, shardCount, mainTier }) => {
     const planner = new URL("../../scripts/lib/ci-ui-test-plan.mts", import.meta.url).href;
     const result = runCiManifestFixture({
       bundledPlanner: true,
       eventName,
       historicalCompatibility: false,
       targetContextCompatibility: releaseContext,
+      targetFiles: getUiE2eRealGatewayTestFiles(),
       runNode: false,
       uiRealGatewayShards: false,
       uiTestGroupsSource: `export { createUiTestShardGroups, createUiRealGatewayTestShards } from ${JSON.stringify(planner)};`,
@@ -143,6 +148,7 @@ it.each([
         OPENCLAW_CI_FULL: String(eventName === "pull_request"),
         OPENCLAW_CI_RUN_UI_TESTS: "true",
         OPENCLAW_CI_WORKFLOW_REVISION: "a".repeat(40),
+        OPENCLAW_CI_VALIDATION_TIER: mainTier ? "main" : "full",
       },
     });
     expect(result.status, result.output).toBe(0);
@@ -158,14 +164,27 @@ it.each([
       }[];
     };
     expect(rows.map((row) => [row.shard, row.shard_count, row.run_desktop])).toEqual(
-      Array.from({ length: shardCount }, (_, index) => [index + 1, shardCount, index === 0]),
+      Array.from({ length: shardCount }, (_, index) => [
+        index + 1,
+        shardCount,
+        !mainTier && index === 0,
+      ]),
     );
     const assignments = rows.map((row) => plannedFiles(row.test_groups_gzip_base64));
     expect(assignments.every((assigned) => assigned.length > 0)).toBe(true);
     expect(assignments.flat().toSorted()).toEqual(
       getUiE2eRealGatewayTestFiles()
+        .filter((file) => !mainTier || !isReleaseOnlyUiTestFile(file))
         .filter((file) => !file.endsWith("/desktop-resize.real-gateway.e2e.test.ts"))
         .toSorted(),
     );
+    expect(
+      evaluateWorkflow(
+        readCiWorkflow().jobs["checks-ui-e2e-real-gateway"].strategy["max-parallel"],
+        {
+          preflightOutputs: { validation_tier: mainTier ? "main" : "full" },
+        },
+      ),
+    ).toBe(mainTier ? shardCount : 2);
   },
 );

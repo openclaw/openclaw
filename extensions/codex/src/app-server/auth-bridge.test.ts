@@ -42,7 +42,7 @@ import {
 import { reconcileCodexComputerUseStartArtifacts as reconcileArtifacts } from "./computer-use-artifacts.js";
 import type { CodexAppServerStartOptions } from "./config.js";
 import type { resolveMacOSDesktopCodexAppPathCandidates } from "./desktop-app-paths.js";
-import { createClientHarness } from "./test-support.js";
+import { createClientHarness, createCodexTestOAuthProfile } from "./test-support.js";
 import { resolveCodexAppServerSpawnEnv } from "./transport-stdio.js";
 
 const agentDirs = useSessionStoreTempDirs(afterAll, "openclaw-codex-");
@@ -1109,6 +1109,30 @@ describe("Codex auth bridge", () => {
     }
   });
 
+  baseIt.each([false, true])(
+    "rejects same-workspace user replacement before settlement, persisted=%s",
+    async (persisted) => {
+      const agentDir = agentDirs.make();
+      const credential = createCodexTestOAuthProfile("account-a", "approved");
+      const f = authFixture(agentDir, credential, persisted);
+      oauth.refresh.mockResolvedValueOnce(createCodexTestOAuthProfile("account-a", "other"));
+      await expect(
+        f.refresh({
+          authHandoff: {
+            ...authHandoff(credential.access, "account-a"),
+            chatgptUserId: "approved",
+          },
+          previousAccountId: "account-a",
+        }),
+      ).rejects.toThrow(/user changed|different OAuth account/i);
+      expect(oauth.refresh).toHaveBeenCalledTimes(1);
+      expect(f.store.profiles["openai:work"]).toEqual(credential);
+      if (persisted) {
+        expect(f.read()).toEqual(credential);
+      }
+    },
+  );
+
   baseIt.each([false, true])("rejects workspace rotation for persisted=%s", async (persisted) => {
     const agentDir = agentDirs.make();
     const credential = oauthProfile(
@@ -1291,6 +1315,114 @@ describe("Codex auth bridge", () => {
     expect(oauth.refresh).toHaveBeenCalledWith("account-a-refresh");
     expectTokenLogin(f.request, refreshed, "account-a");
     expect(f.read()).toMatchObject({ access: replacement, refresh: "account-b-refresh" });
+  });
+
+  it("refuses a different user in a selected persisted workspace before startup", async ({
+    agentDir,
+  }) => {
+    const selected = createCodexTestOAuthProfile("account-a", "selected");
+    const f = authFixture(agentDir, selected, true);
+    const replacement = createCodexTestOAuthProfile("account-a", "other");
+    f.save(replacement);
+    await expect(f.apply()).rejects.toThrow(/user changed/i);
+    expect(f.request).not.toHaveBeenCalled();
+    expect(f.read()).toEqual(replacement);
+    expect(f.store.profiles["openai:work"]).toEqual(selected);
+    f.save(selected);
+    await expect(f.apply()).resolves.toMatchObject({ chatgptUserId: "selected" });
+    expect(f.request).toHaveBeenCalledTimes(1);
+  });
+
+  it("waits only for the selected user's persisted refresh generation before login", async ({
+    agentDir,
+  }) => {
+    const selected = createCodexTestOAuthProfile("account-a", "selected");
+    const f = authFixture(agentDir, selected, true);
+    const pending = {
+      ...selected,
+      access:
+        "openclaw-oauth-refresh-fence:v1:0123456789abcdef0123456789abcdef:access:966b3c9868d901fac947f55fe076d04718e6cccba878d32da738988519dc4f0b",
+      refresh:
+        "openclaw-oauth-refresh-fence:v1:0123456789abcdef0123456789abcdef:refresh:de0e150944517140a04f6d429b14c9a2417c228f0a7acc25338fe4373eeeb18f",
+      expires: 1,
+    };
+    f.save(pending);
+    f.store.profiles["openai:work"] = { ...selected, refresh: "unrelated-refresh" };
+    await expect(f.apply()).rejects.toThrow(/user changed/i);
+    expect(oauth.refresh).not.toHaveBeenCalled();
+    expect(f.request).not.toHaveBeenCalled();
+    f.store.profiles["openai:work"] = selected;
+    const rotated = {
+      ...selected,
+      access: `${selected.access}-rotated`,
+      refresh: "rotated-refresh",
+    };
+    oauth.refresh.mockResolvedValueOnce(rotated);
+    await expect(f.apply()).resolves.toMatchObject({ chatgptUserId: "selected" });
+    expectTokenLogin(f.request, rotated.access, "account-a");
+    expect(f.read()).toEqual(rotated);
+  });
+
+  it("does not settle a scoped rotation over a later sign-in for the same user", async ({
+    agentDir,
+  }) => {
+    const started = createDeferred<void>();
+    const pending = createDeferred<AccountRotation>();
+    oauth.refresh.mockImplementationOnce(() => {
+      started.resolve();
+      return pending.promise;
+    });
+    const selected = createCodexTestOAuthProfile("account-a", "selected");
+    const f = authFixture(agentDir, { ...selected, expires: 1 });
+    const owner = f.apply();
+    await started.promise;
+    const replacement = {
+      ...selected,
+      refresh: "replacement-refresh",
+      expires: Date.now() + 3_600_000,
+    };
+    f.store.profiles["openai:work"] = replacement;
+    const waiter = f.apply();
+    const settled = Promise.allSettled([owner, waiter]);
+    pending.resolve({ ...selected, refresh: "rotated-refresh" });
+    const [first, second] = await settled;
+    expect(first.status).toBe("rejected");
+    expect(f.store.profiles["openai:work"]).toBe(replacement);
+    expect(second.status).toBe("rejected");
+    expect(f.request).not.toHaveBeenCalled();
+    expect(oauth.refresh).toHaveBeenCalledTimes(1);
+    await expect(f.apply()).resolves.toMatchObject({ chatgptUserId: "selected" });
+    expect(f.request).toHaveBeenCalledTimes(1);
+    expect(oauth.refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("validates a scoped rotation separately when the incompatible callback starts first", async ({
+    agentDir,
+  }) => {
+    const pending = createDeferred<AccountRotation>();
+    const started = createDeferred<void>();
+    oauth.refresh.mockImplementationOnce(() => {
+      started.resolve();
+      return pending.promise;
+    });
+    const expired = oauthProfile("expired", { expires: Date.now() - 60_000 });
+    const f = authFixture(agentDir, expired);
+    const incompatible = f.refresh({ authHandoff: authHandoff(expired.access, "account-b") });
+    await started.promise;
+    const startup = f.apply();
+    const settled = Promise.allSettled([incompatible, startup]);
+    pending.resolve(rotation("refreshed", { accountId: "account-a" }));
+    const [rejected, accepted] = await settled;
+    expect(rejected).toMatchObject({
+      status: "rejected",
+      reason: expect.objectContaining({ message: expect.stringContaining("workspace changed") }),
+    });
+    expect(accepted).toEqual({
+      status: "fulfilled",
+      value: authHandoff("refreshed-access", "account-a"),
+    });
+    expect(oauth.refresh).toHaveBeenCalledTimes(1);
+    expectTokenLogin(f.request, "refreshed-access", "account-a", null);
   });
 
   it("reuses the scoped startup rotation and validates each refresh callback", async ({

@@ -1,11 +1,16 @@
 import { observeDiagnosticsTimelinePhases } from "../../../infra/diagnostics-timeline.js";
+import { resolveEventSessionRoutingPolicy } from "../../../infra/event-session-routing.js";
+import { captureExecRequestProcessOwnership } from "../../../infra/exec-request-context.js";
 import { loadPluginManifestRegistryForPluginRegistry } from "../../../plugins/plugin-registry.js";
 import { getPluginToolMeta } from "../../../plugins/tool-metadata.js";
+import { readToolGrant, isExactToolGrant } from "../../../shared/tool-grant.js";
 import { isDeliverableMessageChannel } from "../../../utils/message-channel-normalize.js";
 import { readRunOperatorAuthority } from "../../admitted-run-context.js";
 import { createBundleLspToolRuntime } from "../../agent-bundle-lsp-runtime.js";
-import { TOOL_NAME_SEPARATOR } from "../../agent-bundle-mcp-names.js";
-import { loadSessionMcpConfig } from "../../agent-bundle-mcp-runtime-config.js";
+import {
+  listSessionMcpNamespaces,
+  loadSessionMcpConfig,
+} from "../../agent-bundle-mcp-runtime-config.js";
 import {
   acquireSessionMcpRuntime,
   materializeBundleMcpToolsForRun,
@@ -17,16 +22,15 @@ import {
 import { isAgentToolExecutionAvailable } from "../../agent-tool-availability.js";
 import { wrapToolWithAbortSignal } from "../../agent-tools.abort.js";
 import { wrapToolWithBeforeToolCallHook } from "../../agent-tools.before-tool-call.wrapper.js";
+import { resolveProcessToolScopeKey } from "../../bash-process-scope.js";
+import { isGatewayToolAllowedWithoutAction } from "../../gateway-tool-policy.js";
+import { resolveExecToolConfig } from "../../lazy-exec-tool.js";
 import { filterLocalModelLeanTools } from "../../local-model-lean.js";
 import { participationAllowsTool, participationToolPolicy } from "../../participation-ceiling.js";
 import { recordAgentCleanupFailure } from "../../run-cleanup-timeout.js";
 import { normalizeAgentRuntimeTools } from "../../runtime-plan/tools.js";
-import { createRuntimeToolMatcher } from "../../tool-policy-match.js";
-import {
-  attachToolAllowlistIntersection,
-  readToolAllowlistIntersection,
-  replaceWithEffectiveToolAllowlist,
-} from "../../tool-policy.js";
+import { createRuntimeToolMatcher, intersectRuntimeToolGrants } from "../../tool-policy-match.js";
+import { replaceWithEffectiveToolAllowlist } from "../../tool-policy.js";
 import { filterRuntimeCompatibleTools } from "../../tool-schema-projection.js";
 import {
   withRuntimeToolSchemaQuarantine,
@@ -37,10 +41,10 @@ import { applyFinalEffectiveToolPolicy } from "../effective-tool-policy.js";
 import { log } from "../logger.js";
 import type { EmbeddedAttemptSetup } from "./attempt-setup.js";
 import {
-  applyEmbeddedAttemptToolsAllow,
-  shouldCreateBundleLspRuntimeForAttempt,
-  shouldCreateBundleMcpRuntimeForAttempt,
-} from "./attempt-tool-construction-plan.js";
+  applyEmbeddedToolGrant,
+  shouldCreateBundleLspRuntimeForGrant,
+  shouldCreateBundleMcpRuntimeForGrant,
+} from "./attempt-tool-grant.js";
 import type { prepareEmbeddedAttemptToolBase } from "./attempt-tool-prepare.js";
 import { gateEmbeddedAttemptToolsAllow } from "./attempt-tools-allow-gate.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
@@ -58,7 +62,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
   const {
     cronCreatorToolAllowlist,
     cronCreatorToolAllowlistCaptureRef,
-    effectiveToolsAllow,
+    effectiveToolsAllow: runtimeAllow,
     fixedListing,
     inheritedToolAllowlist,
     childToolPolicyCapture,
@@ -105,6 +109,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
     runtimeCapabilityProfile.policy.globalPolicy?.deny?.some((name) => name.trim() === "*") !==
       true;
   const participationCeiling = readRunOperatorAuthority(params.attempt)?.participationCeiling;
+  const effectiveToolsAllow = params.attempt.exactToolGrant ?? runtimeAllow;
   let clientTools = auxiliaryToolsEnabled ? params.attempt.clientTools : undefined;
   if (clientTools && effectiveToolsAllow) {
     const matchesRuntime = createRuntimeToolMatcher(effectiveToolsAllow);
@@ -117,19 +122,11 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
   }
   const participationAllow =
     participationCeiling && participationToolPolicy(participationCeiling).allow;
-  const bundleToolsAllow = participationAllow
-    ? attachToolAllowlistIntersection(
-        [...participationAllow],
-        [
-          ...readToolAllowlistIntersection(participationAllow)!,
-          ...(params.attempt.toolsAllow
-            ? (readToolAllowlistIntersection(params.attempt.toolsAllow) ?? [
-                params.attempt.toolsAllow,
-              ])
-            : []),
-        ],
-      )
-    : params.attempt.toolsAllow;
+  const runGrant = readToolGrant(params.attempt);
+  const bundleToolsAllow =
+    participationAllow && runGrant
+      ? intersectRuntimeToolGrants(runGrant, participationAllow)
+      : (runGrant ?? participationAllow);
   const bundleRuntimeAllow = fixedListing ? undefined : bundleToolsAllow;
   const bundleLspAllow = fixedListing ? participationAllow || undefined : bundleToolsAllow;
   const bundleMetadataSnapshot = params.setup.getCurrentAttemptPluginMetadataSnapshot();
@@ -155,21 +152,15 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
     });
     return (resolvedMcp ??= loadSessionMcpConfig({ ...mcpConfig, logDiagnostics: false }));
   };
-  const bundleMcpAllowed = shouldCreateBundleMcpRuntimeForAttempt({
+  const bundleMcpAllowed = shouldCreateBundleMcpRuntimeForGrant({
     toolsEnabled: auxiliaryToolsEnabled,
     toolsAllow: bundleRuntimeAllow,
     resolveConfiguredMcpNamespaces: () => {
-      const configuredNames = Object.keys(mcpConfig.cfg?.mcp?.servers ?? {});
-      if (configuredNames.length === 0) {
-        return [];
+      if (isExactToolGrant(bundleRuntimeAllow)) {
+        return listSessionMcpNamespaces(resolveMcp());
       }
-      const { loaded, safeServerNamesByServer } = resolveMcp();
-      return configuredNames.flatMap((name) => {
-        const safeName = Object.hasOwn(loaded.mcpServers, name)
-          ? safeServerNamesByServer.get(name)
-          : undefined;
-        return safeName ? [`${safeName}${TOOL_NAME_SEPARATOR}`] : [];
-      });
+      const configuredNames = Object.keys(mcpConfig.cfg?.mcp?.servers ?? {});
+      return configuredNames.length ? listSessionMcpNamespaces(resolveMcp(), configuredNames) : [];
     },
   });
   const bundleMcpEnabled =
@@ -196,6 +187,40 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
       })
     : undefined;
   phases.mark("attempt.bundle-tools.mcp-materialize");
+  const { attempt } = params;
+  const execConfig = resolveExecToolConfig({
+    cfg: attempt.config,
+    agentId: params.setup.sessionAgentId,
+  });
+  const taskSessionKey = attempt.sessionKey?.trim() || attempt.sessionId;
+  const taskDefaults = {
+    config: attempt.config,
+    agentId: params.setup.sessionAgentId,
+    runId: attempt.runId,
+    sessionId: attempt.sessionId,
+    sessionKey: taskSessionKey,
+    scopeKey: resolveProcessToolScopeKey({ sessionKey: taskSessionKey }),
+    allowBackground:
+      !attempt.oneShotCliRun &&
+      attempt.trigger !== "cron" &&
+      !participationCeiling &&
+      tools.some((tool) => tool.name === "process"),
+    sessionsYieldAvailabilityRef: { value: tools.some((tool) => tool.name === "sessions_yield") },
+    backgroundMs: execConfig.backgroundMs,
+    cleanupMs: execConfig.cleanupMs,
+    eventRouting: resolveEventSessionRoutingPolicy({
+      cfg: attempt.config,
+      sessionKey: taskSessionKey,
+      channel: attempt.messageProvider ?? attempt.messageChannel,
+      accountId: attempt.agentAccountId,
+    }),
+    messageProvider: attempt.messageProvider ?? attempt.messageChannel,
+    currentChannelId: attempt.currentChannelId,
+    currentMessagingTarget: attempt.currentMessagingTarget,
+    currentThreadTs: attempt.currentThreadTs,
+    accountId: attempt.agentAccountId,
+    requestOwners: captureExecRequestProcessOwnership(attempt)(false).requestOwners,
+  };
   const bundleMcpRuntime = bundleMcpAcquisition
     ? await materializeBundleMcpToolsForRun({
         ...bundleMcpAcquisition,
@@ -221,6 +246,10 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
               },
             }
           : {}),
+        followTask: async (...task) => {
+          const { followMcpTask } = await import("../../mcp-task-background.js");
+          return await followMcpTask(taskDefaults, ...task);
+        },
         reservedToolNames: [
           ...tools.map((tool) => tool.name),
           ...(clientTools?.map((tool) => tool.function.name) ?? []),
@@ -230,7 +259,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
   let bundleLspRuntime: Awaited<ReturnType<typeof createBundleLspToolRuntime>> | undefined;
   try {
     phases.mark("attempt.bundle-tools.lsp");
-    const bundleLspEnabled = shouldCreateBundleLspRuntimeForAttempt({
+    const bundleLspEnabled = shouldCreateBundleLspRuntimeForGrant({
       toolsEnabled: auxiliaryToolsEnabled,
       toolsAllow: bundleLspAllow,
     });
@@ -249,7 +278,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
       : undefined;
     phases.mark("attempt.bundle-tools.policy");
     const applyRuntimeAllowlist = (bundleTools: typeof toolsRaw) =>
-      applyEmbeddedAttemptToolsAllow(bundleTools, effectiveToolsAllow, {
+      applyEmbeddedToolGrant(bundleTools, effectiveToolsAllow, {
         toolMeta: (tool) => getPluginToolMeta(tool),
       });
     const applyBundlePolicy = (bundledTools: typeof toolsRaw, listing = false) =>
@@ -313,8 +342,16 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
       if (childToolPolicyCapture?.refresh || inheritedToolAllowlist?.length) {
         const finalTools = [
           ...executable,
-          ...applyEmbeddedAttemptToolsAllow(
-            toolsEnabled ? additionalInheritedToolNamesRef.map((name) => ({ name })) : [],
+          ...applyEmbeddedToolGrant(
+            toolsEnabled
+              ? [
+                  ...additionalInheritedToolNamesRef.map((name) => ({ name })),
+                  ...(params.preparedToolBase.hasNativeWebSearch &&
+                  isGatewayToolAllowedWithoutAction("web_search", params.attempt.config)
+                    ? [{ name: "web_search" }]
+                    : []),
+                ]
+              : [],
             effectiveToolsAllow,
           ),
         ];

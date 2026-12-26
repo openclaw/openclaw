@@ -8,6 +8,7 @@ import { z } from "zod";
 import { runNodeScript } from "../../test/helpers/run-node-script.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as pidAlive from "../shared/pid-alive.js";
+import { restoreTimersAndMocks } from "../test-utils/mock-cleanup.js";
 import { mockProcessPlatform, withMockedPlatform } from "../test-utils/vitest-spies.js";
 import { executeSqliteQuerySync } from "./kysely-sync.js";
 import { nativeBoundaryTestEntrypoints } from "./native-boundary-runtime.test-support.js";
@@ -73,10 +74,7 @@ beforeEach(() => {
   vi.useFakeTimers();
 });
 
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+afterEach(restoreTimersAndMocks);
 
 describe("managed handoff boot identities", () => {
   const bootBytes = Buffer.from("00ff018002fe037f04fd057e06fc077d", "hex");

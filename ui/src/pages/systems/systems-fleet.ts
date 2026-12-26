@@ -7,6 +7,17 @@ export function isMachine(row: SystemsInventoryRow): boolean {
   return row.environment.id === "gateway" || row.environment.type === "node";
 }
 
+export function formatFleetCores(online: readonly SystemsInventoryRow[]): string {
+  const counts = online
+    .map((row) => systemMeasurements(row)?.cpuCount)
+    .filter((n) => n !== undefined);
+  if (!counts.length && online.length) {
+    return "—";
+  }
+  const total = counts.reduce((sum, count) => sum + count, 0);
+  return counts.length < online.length ? `≥${total}` : String(total);
+}
+
 /** Device-folder workers carry `device:<nodeId>` as their profile. */
 export function workerHostId(row: SystemsInventoryRow): string | undefined {
   const worker = row.environment.worker;
@@ -33,28 +44,7 @@ export function busyPercent(row: SystemsInventoryRow): number | undefined {
     : undefined;
 }
 
-/**
- * Sessions on a machine, including the ones placed in workspaces on it. Retained (reclaimed or
- * failed) placements are history: kept for a machine's own list, left out of fleet counts.
- */
-export function machineSessions(
-  machine: SystemsInventoryRow,
-  rows: readonly SystemsInventoryRow[],
-  options: { retained?: boolean } = {},
-): SystemsInventoryRow["sessions"] {
-  const seen = new Set<string>();
-  return [machine, ...rows.filter((row) => workerHostId(row) === machine.environment.id)].flatMap(
-    (row) =>
-      row.sessions.filter(
-        (relation) =>
-          (options.retained || relation.kind !== "retained-placement") &&
-          !seen.has(relation.session.key) &&
-          seen.add(relation.session.key),
-      ),
-  );
-}
-
-export type SystemsAbility = {
+type SystemsAbility = {
   id: "commands" | "files" | "browser" | "screen" | "models" | "mcp" | "agents" | "camera";
   icon: IconName;
 };

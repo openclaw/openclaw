@@ -31,7 +31,7 @@ const SPRINGS: Record<Mode, Spring> = {
 };
 const zero = (): Pose => ({ x: 0, y: 0, s: 0, o: 0 });
 
-export type AgentArcMotionOptions = {
+type AgentArcMotionOptions = {
   root: HTMLElement;
   tip: HTMLElement;
   picker: () => PickerInteractionHandle | undefined;
@@ -371,7 +371,13 @@ export function createAgentArcMotion(options: AgentArcMotionOptions): AgentArcMo
     wake();
   }
 
+  function clearTimers() {
+    timers.forEach((timer) => view.clearTimeout(timer));
+    timers = [];
+  }
+
   function selectTouch(i: number) {
+    clearTimers();
     const k = offOf(i);
     const dir = Math.sign(k);
     const prev = faces.map((n) => n.off);
@@ -674,7 +680,7 @@ export function createAgentArcMotion(options: AgentArcMotionOptions): AgentArcMo
     },
     dispose() {
       stops.forEach((stop) => stop());
-      timers.forEach((timer) => view.clearTimeout(timer));
+      clearTimers();
       view.clearTimeout(closeT);
       view.clearTimeout(openT);
       if (raf) {

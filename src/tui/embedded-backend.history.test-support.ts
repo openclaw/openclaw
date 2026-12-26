@@ -1,6 +1,7 @@
 import { expect, it, vi, type Mock } from "vitest";
 import * as sessionRuntimeOwnership from "../agents/harness/session-runtime-ownership.js";
 import type { EmbeddedTuiBackend } from "./embedded-backend.js";
+import { startBackend } from "./embedded-backend.test-helpers.js";
 
 export function registerEmbeddedHistoryProjectionTests(params: {
   createBackend: () => EmbeddedTuiBackend;
@@ -14,8 +15,7 @@ export function registerEmbeddedHistoryProjectionTests(params: {
   >;
 }) {
   async function loadHistory(opts: Parameters<EmbeddedTuiBackend["loadHistory"]>[0]) {
-    const backend = params.createBackend();
-    backend.start();
+    const backend = startBackend(params.createBackend());
     try {
       return await backend.loadHistory(opts);
     } finally {
@@ -106,8 +106,7 @@ export function registerEmbeddedHistoryProjectionTests(params: {
     const readOwnership = vi
       .spyOn(sessionRuntimeOwnership, "readSessionRuntimeOwnershipAsync")
       .mockReturnValueOnce(ownership.promise);
-    const backend = params.createBackend();
-    backend.start();
+    const backend = startBackend(params.createBackend());
     let settled = false;
     const reading = backend.loadHistory({ sessionKey: key }).then(
       () => {
@@ -150,8 +149,7 @@ export function registerEmbeddedHistoryProjectionTests(params: {
       store: { [key]: entry },
       entry,
     });
-    const backend = params.createBackend();
-    backend.start();
+    const backend = startBackend(params.createBackend());
     try {
       await expect(backend.loadHistory({ sessionKey: key })).resolves.toMatchObject({
         sessionId: entry.sessionId,

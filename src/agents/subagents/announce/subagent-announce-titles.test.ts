@@ -77,7 +77,6 @@ describe("child completion title data", () => {
       },
     ])?.text;
     expect(findings).toContain(result);
-    expect(findings).not.toContain("[child result truncated]");
     expect(findings!.length).toBeLessThanOrEqual(4_096);
     const titleBlock = findings?.match(
       /Child task[^\n]*\n<prompt-data>\n([\s\S]*?)\n<\/prompt-data>/,

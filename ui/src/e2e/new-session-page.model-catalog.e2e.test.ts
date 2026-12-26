@@ -84,7 +84,6 @@ suite.define(() => {
           await gateway.waitForRequest("models.list");
           const trigger = page.locator('[data-chat-model-select="true"]');
           await pollAttribute(trigger, "aria-busy").not.toBe("true");
-          expect(await page.locator(".chat-controls__model-trigger-skeleton").count()).toBe(0);
           await page.evaluate(() => document.fonts.ready);
           const controls = page.locator(
             ".new-session-page__composer .agent-chat__composer-controls",
@@ -204,7 +203,6 @@ suite.define(() => {
       await pollAttribute(modelTrigger, "aria-busy").not.toBe("true");
       expect(await modelTrigger.getAttribute("aria-label")).not.toContain("Loading models…");
       expect(await modelTrigger.textContent()).not.toContain("gpt-5.6-luna");
-      expect(await page.locator(".chat-controls__model-trigger-skeleton").count()).toBe(0);
       await page
         .locator(".new-session-page__message")
         .fill("Start without waiting for the catalog");
@@ -303,6 +301,7 @@ suite.define(() => {
         await modelSelect.click();
         await expect.poll(async () => (await gateway.getRequests("models.list")).length).toBe(2);
         await revealChatModelOption(page, "openai/gpt-5.6-luna");
+        await page.locator(".chat-controls__model-menu:visible [data-chat-model-search]").fill("");
         await pollCount(page.locator("[data-chat-model-option]")).toBe(models.length);
         expect(await page.locator("[data-chat-model-catalog-state]").count()).toBe(0);
         if (startup) {

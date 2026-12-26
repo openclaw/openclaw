@@ -19,7 +19,8 @@ export type RunWithModelFallbackParams<T> = ModelFallbackRuntimeContext & {
   model: string;
   runId?: string;
   sessionId?: string;
-  stickyRateLimitFallback?: boolean;
+  stickySessionFallback?: boolean;
+  stickyRefusalFallback?: boolean;
   userLockedAuthProfileId?: string;
   resolveConfiguredAuthProfileId?: (provider: string, model: string) => string | undefined;
   prepareCandidateChain?: (candidates: readonly ModelFallbackCandidate[]) => Promise<void> | void;
@@ -30,6 +31,7 @@ export type RunWithModelFallbackParams<T> = ModelFallbackRuntimeContext & {
   run: ModelFallbackRunFn<T>;
   onError?: ModelFallbackErrorHandler;
   onFallbackStep?: ModelFallbackStepHandler;
+  startsOver?: () => Promise<boolean>;
   classifyResult?: ModelFallbackResultClassifier<T>;
   canFallbackAfterError?: (
     attempt: Parameters<ModelFallbackErrorHandler>[0],

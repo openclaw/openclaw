@@ -43,6 +43,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -210,7 +211,7 @@ class WearTalkAvatarTest {
       client.invokePrivate("writeOutput", fixture.attempt, pcm16Le(samplesForFrames(1), 20_000))
       client.invokePrivate("handleChannelFailure", fixture.attempt)
       assertFalse(client.isPlaying.value)
-      assertFalse(client.channelFailed.value)
+      assertNull(client.channelFailure.value)
       assertEquals(1, fixture.input.closes.get())
       assertEquals(1, fixture.channelCloses.get())
     } finally {
@@ -292,19 +293,19 @@ class WearTalkAvatarTest {
     try {
       client.invokePrivate("activate", stale)
       client.invokePrivate("handleChannelFailure", stale)
-      assertTrue(client.channelFailed.value)
+      assertEquals(WearTalkAudioFailure.AUDIO, client.channelFailure.value)
       assertEquals(null, client.talkTestField("activeAttempt"))
 
       client.invokePrivate("activate", replacement)
       val replacementReader = Job()
       client.setTalkTestField("readJob", replacementReader)
-      assertFalse(client.channelFailed.value)
+      assertNull(client.channelFailure.value)
       client.invokePrivate("writeOutput", stale, pcm16Le(samplesForFrames(1), sample = 20_000))
       client.invokePrivate("handleChannelFailure", stale)
-      client.invokePrivate("closeLocal", stale, false)
+      client.callTalkTestMethod("closeLocal", stale, null)
 
       assertFalse(client.isPlaying.value)
-      assertFalse(client.channelFailed.value)
+      assertNull(client.channelFailure.value)
       assertTrue(replacementReader.isActive)
       assertSame(replacement, client.talkTestField("activeAttempt"))
     } finally {

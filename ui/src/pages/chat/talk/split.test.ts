@@ -238,6 +238,7 @@ function harness(provider?: string) {
         {
           timeoutMs: GATEWAY_STARTUP_ADMISSION_WAIT_MS,
           signal: expect.any(AbortSignal),
+          onSent: expect.any(Function),
           retainSentResultOnAbort: true,
         },
       ),
@@ -391,6 +392,67 @@ it.each([
       : [{ text: "Opening sentence." }, { text: "Second sentence." }],
   );
   expect(audio.play).toHaveBeenCalledTimes(spoken.length + 1);
+  await h.nextCapture.promise;
+});
+
+it("keeps streamed speech when the final event is empty and agent.wait cuts the reply", async () => {
+  const h = harness();
+  h.intercept("agent.wait", async () => ({
+    status: "ok",
+    terminalReply: { disposition: "visible", text: "Opening sentence. Sec…" },
+  }));
+  h.intercept("chat.history", async () => ({
+    messages: [
+      {
+        role: "assistant",
+        content: [{ type: "text", text: "Opening sentence. Second sentence. Third sentence." }],
+        __openclaw: { id: "answer", runId: h.getRunId() },
+      },
+    ],
+  }));
+  await startStream(h, "Opening sentence. Second sentence. Third");
+  await speechStarted.promise;
+  h.emit("chat", { runId: h.getRunId(), state: "final" });
+  await vi.advanceTimersByTimeAsync(500);
+  await finishPlayback();
+  expect(h.spoken()).toEqual([
+    { text: "Opening sentence." },
+    { text: "Second sentence." },
+    { text: "Third sentence." },
+  ]);
+  await h.nextCapture.promise;
+});
+
+it("reads a cut reply in a global chat from the agent the question went to", async () => {
+  const h = harness();
+  h.state.sessionKey = "global";
+  h.state.assistantAgentId = "work";
+  h.intercept("agent.wait", async () => ({
+    status: "ok",
+    terminalReply: { disposition: "visible", text: "Opening sentence. Sec…" },
+  }));
+  h.intercept("chat.history", async (_next, params) => ({
+    messages:
+      asOptionalRecord(params)?.agentId === "work"
+        ? [
+            {
+              role: "assistant",
+              content: [{ type: "text", text: "Opening sentence. Second sentence." }],
+              __openclaw: { id: "answer", runId: h.getRunId() },
+            },
+          ]
+        : [],
+  }));
+  await h.state.toggleRealtimeTalk();
+  const sent = observeSend(h);
+  h.utterance();
+  await sent;
+  h.expectSend({ sessionKey: "global", agentId: "work" });
+  await vi.advanceTimersByTimeAsync(0);
+  h.emit("chat", { runId: h.getRunId(), state: "final" });
+  await vi.advanceTimersByTimeAsync(500);
+  await finishPlayback();
+  expect(h.spoken()).toEqual([{ text: "Opening sentence." }, { text: "Second sentence." }]);
   await h.nextCapture.promise;
 });
 

@@ -1,11 +1,8 @@
-import fs from "node:fs";
-import path from "node:path";
 import { afterAll, expect, onTestFinished, vi } from "vitest";
 import {
   computeRedemptionProof,
   deriveInviteProofKey,
   deriveRootSigner,
-  ed25519SignerFromSeed,
   encodeKit,
   formatEd25519PublicKey,
   formatIrohEndpointKey,
@@ -28,6 +25,7 @@ import { serializePluginStoreJson } from "../../plugin-state/plugin-store-valida
 import { createOpenClawIdAuthority } from "./authority.js";
 import type { LinkCommit } from "./authority.js";
 import type { StoredClaw } from "./claw-store.js";
+import { loadGatewaySigner } from "./gateway-key.js";
 import type { PreparedMemberRole } from "./member-profile-role-contract.js";
 import type { OpenClawIdMemberProfiles } from "./member-profiles.js";
 import { createOpenClawIdService, type OpenClawIdEffects } from "./service.js";
@@ -152,13 +150,8 @@ export async function linkedClaw(
 ) {
   const authority = createOpenClawIdAuthority(store);
   const stateDir = stateDirs.make("openclaw-id-claw-");
-  const gatewayKeySeed = Buffer.from(randomBytes(32));
-  fs.mkdirSync(path.join(stateDir, "openclaw-id"), { mode: 0o700 });
-  fs.writeFileSync(path.join(stateDir, "openclaw-id", "gateway.key"), gatewayKeySeed, {
-    mode: 0o600,
-  });
+  const { pub: kGw } = await loadGatewaySigner(stateDir);
   clawStateDirs.set(authority, stateDir);
-  const kGw = formatEd25519PublicKey((await ed25519SignerFromSeed(gatewayKeySeed)).publicKey);
   const prep = await authority.prepareLink({
     kSrv: TEST_K_SRV,
     kGw,
@@ -229,7 +222,10 @@ export function serviceFor(
   authority: LinkedClaw["authority"],
   config: GatewayOpenClawIdConfig = { enabled: true },
   stateDir = clawStateDirs.get(authority) ?? "/nonexistent/openclaw-id-test",
-  options: Pick<Parameters<typeof createOpenClawIdService>[0], "onOwnerAttention"> = {},
+  options: Pick<
+    Parameters<typeof createOpenClawIdService>[0],
+    "onOwnerAttention" | "scheduledWorkImpact"
+  > = {},
 ) {
   const effects: OpenClawIdEffects = {
     captureConnections: vi.fn((keys: readonly string[]) =>

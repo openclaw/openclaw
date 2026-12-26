@@ -77,6 +77,7 @@ import {
 import {
   configWriteCommittedSnapshot,
   configWritePostCommitRollback,
+  configWriteSecretMigration,
   type ConfigWriteInputBasis,
   type ConfigWriteOptions,
   type InternalConfigWriteResult,
@@ -512,7 +513,7 @@ export async function writeConfigFileFromContext(
       configPath: publicationPath,
       dirMode: stateRootDirectoryMode(path.dirname(publicationPath), stateDirectory.path),
       content: json,
-      previousRaw: snapshot.raw,
+      previousRaw: configWriteSecretMigration in options ? null : snapshot.raw,
       warn: (message) => (options.skipOutputLogs ? undefined : deps.logger.warn(message)),
       fsModule: writeGuard.fileSystem,
       assertCurrent: writeGuard.assertCurrent,
@@ -523,7 +524,7 @@ export async function writeConfigFileFromContext(
     await options.beforeCommit?.();
     prepareRootPluginCohortIntent(snapshot, pathProof.snapshot, json, writeGuard.assertCurrent);
     const healthBaselineCapture = databaseAccessAllowed
-      ? await captureConfigHealthBaselineForWrite(deps, configPath)
+      ? await captureConfigHealthBaselineForWrite(deps, configPath, snapshot)
       : null;
     const publish = () => {
       options.assertBeforePublish?.();
@@ -555,7 +556,6 @@ export async function writeConfigFileFromContext(
     );
     const healthBaselineCompensation = await withConfigWriteState(acceptedStateSelection, () =>
       advanceConfigHealthBaselineForAcceptedWrite(deps, healthBaselineCapture, {
-        sourceSnapshot: snapshot,
         raw: json,
         parsed: stampedOutputConfig,
         resolved: sourceConfigForPreflight,

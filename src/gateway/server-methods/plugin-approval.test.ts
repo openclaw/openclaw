@@ -10,6 +10,7 @@ import type { PluginApprovalRequestPayload } from "../../infra/plugin-approvals.
 import type { ExecApprovalManager } from "../exec-approval-manager.js";
 import { createTestApprovalManager } from "../exec-approval-manager.test-support.js";
 import { createPluginApprovalHandlers } from "./plugin-approval.js";
+import { expectRpcError } from "./rpc-response.test-support.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
 function createApprovalContext(hasExecApprovalClients = () => true) {
@@ -98,10 +99,10 @@ function expectResponseOk(source: unknown, index = 0) {
   return requireRecord(call.result, `response result ${index}`);
 }
 
-function expectResponseRejected(source: unknown, index = 0) {
-  const call = responseCall(source, index);
+function expectResponseRejected(source: unknown) {
+  const call = responseCall(source);
   expect(call.ok).toBe(false);
-  return requireRecord(call.error, `response error ${index}`);
+  return requireRecord(call.error, "response error 0");
 }
 
 function createOwnedClient(owner: "owner" | "other" = "owner", scopes?: string[]) {
@@ -143,8 +144,8 @@ async function registerOwnedApproval(
   return record;
 }
 
-function broadcastCall(opts: GatewayRequestHandlerOptions, index = 0) {
-  const call = mockCall(opts.context.broadcast, index, "broadcast call");
+function broadcastCall(opts: GatewayRequestHandlerOptions) {
+  const call = mockCall(opts.context.broadcast, 0, "broadcast call");
   return {
     event: call?.[0],
     payload: requireRecord(call?.[1], "broadcast payload"),
@@ -333,11 +334,7 @@ describe("createPluginApprovalHandlers", () => {
       });
       await invokeHandler(handlers, opts);
 
-      expect(opts.respond).toHaveBeenCalledWith(
-        false,
-        undefined,
-        expect.objectContaining({ code: expect.any(String) }),
-      );
+      expectRpcError(opts.respond, { code: expect.any(String) });
       expect(await manager.listPendingRecords()).toHaveLength(0);
     });
 

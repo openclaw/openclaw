@@ -6,7 +6,7 @@ import { SystemsChart, nearestPoint, type ChartLine } from "./systems-chart.tsx"
 import type { SystemsInventoryRow } from "./systems-data.ts";
 import { formatUptime } from "./systems-fleet.ts";
 import { clockFormat, formatBytes, formatLoad, formatRate, rangeMs } from "./systems-format.ts";
-import { CanDo, ConnectionCard, RelatedSessions, ScreenCard } from "./systems-machine-rail.tsx";
+import { CanDo, ConnectionCard, ScreenCard } from "./systems-machine-rail.tsx";
 import { systemPlatform } from "./systems-sidebar.tsx";
 import type { Systems } from "./systems-state.ts";
 import {
@@ -285,7 +285,6 @@ export function SystemsMachinePage(props: {
             canView={canView()}
             loading={props.loading}
           />
-          <RelatedSessions controller={controller()} row={props.row} />
           <CanDo row={props.row} />
           <ConnectionCard controller={controller()} row={props.row} now={props.now} />
         </aside>

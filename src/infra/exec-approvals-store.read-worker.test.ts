@@ -2,9 +2,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { isMainThread } from "node:worker_threads";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { observeSqliteReadSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { createOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import * as stateReads from "../state/openclaw-state-db-readonly.js";
@@ -311,6 +312,33 @@ it("keeps a prepared policy read on its admitted policy after a later policy wri
   expect(next().defaults?.security).toBe("deny");
 });
 
+it("loads a persisted allowlist pattern and keeps POSIX backslash filenames distinct", async () => {
+  const { env } = fixture(true);
+  const trusted = "/home/user/bin/tool";
+  const backslashFile = String.raw`/home/user/bin\\tool`;
+  const entry = { id: "persisted-tool", pattern: trusted };
+  await updateExecApprovals({
+    update: {
+      kind: "replace",
+      file: { version: 1, agents: { main: { allowlist: [entry] } } },
+    },
+  });
+  const readCurrent = await prepareExecApprovalsCurrentRead(
+    captureOpenClawStateWorkerContext({ env }),
+  );
+  const stored = readCurrent().agents?.main?.allowlist ?? [];
+  expect(stored.map((item) => ({ id: item.id, pattern: item.pattern }))).toEqual([entry]);
+  const resolve = (targetPath: string) => ({
+    kind: "executable" as const,
+    rawExecutable: targetPath,
+    executableName: "tool",
+    resolvedPath: targetPath,
+    resolvedRealPath: targetPath,
+  });
+  expect(matchAllowlist(stored, resolve(trusted))?.id).toBe(entry.id);
+  expect(matchAllowlist(stored, resolve(backslashFile))).toBeNull();
+});
+
 it("joins an admitted policy read before its disposable source is released", async () => {
   const { env, databasePath } = fixture();
   seed(env);
@@ -415,7 +443,7 @@ it.each(["commit", "rollback", "unknown commit"] as const)(
 
 it("never revives an old policy use when a worker commit outruns its prepared read", async () => {
   const { env } = fixture(true);
-  const reached = createDeferred();
+  const reached = createTestCheckpoint();
   const deliver = createDeferred();
   const read = stateReads.executeExistingOpenClawStateRead;
   const held = vi
@@ -429,11 +457,7 @@ it("never revives an old policy use when a worker commit outruns its prepared re
   const prepared = prepareCronPolicy(env);
   const refused = expect(prepared).rejects.toThrow("policy changed");
   try {
-    await awaitGateBeforeSettlement(
-      reached.promise,
-      prepared,
-      "Policy read settled before delivery gate",
-    );
+    await reached.waitBefore(prepared, "Policy read settled before delivery gate");
     await updateExecApprovals({
       update: { kind: "replace", file: { version: 1, defaults: { security: "deny" } } },
     });

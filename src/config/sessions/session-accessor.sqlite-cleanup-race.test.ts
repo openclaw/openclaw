@@ -5,6 +5,7 @@ import { performance } from "node:perf_hooks";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { runSqliteImmediateTransactionSync } from "../../infra/sqlite-transaction.js";
 import { runSessionMutation } from "../../sessions/session-controller.lifecycle.js";
 import { onSessionIdentityMutation } from "../../sessions/session-lifecycle-events.js";
@@ -175,19 +176,15 @@ describe("cleanup races", () => {
     });
   async function writerDuringArchive<T>(start: () => Promise<T>) {
     const writer = await seed("writer");
-    const entered = createDeferred();
-    const release = createDeferred();
-    hooks.before = async () => {
-      entered.resolve();
-      await release.promise;
-    };
+    const enteredGate = createEnteredGate();
+    hooks.before = enteredGate.wait;
     const operation = start();
     const operations: Promise<unknown>[] = [operation];
     onTestFinished(async () => {
-      release.resolve();
+      enteredGate.release();
       await Promise.allSettled(operations);
     });
-    await entered.promise;
+    await enteredGate.entered;
     const write = replaceEntry(writer, {
       sessionId: writer.sessionId,
       updatedAt: now + 1,
@@ -197,7 +194,7 @@ describe("cleanup races", () => {
     try {
       await expect(write).resolves.toMatchObject({ label: "progressed" });
     } finally {
-      release.resolve();
+      enteredGate.release();
     }
     return await operation;
   }

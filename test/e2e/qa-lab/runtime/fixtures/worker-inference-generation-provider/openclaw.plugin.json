@@ -2,6 +2,7 @@
   "id": "qa-worker-generation",
   "name": "QA worker generation fixture",
   "description": "Exercises worker inference provider ownership across plugin reload.",
+  "generationOverlap": true,
   "activation": {
     "onStartup": true
   },

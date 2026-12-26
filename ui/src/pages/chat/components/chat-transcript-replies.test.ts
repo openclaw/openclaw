@@ -16,6 +16,7 @@ import {
   stubAnimationFrames,
 } from "../chat-view.test-helpers.ts";
 import { projectChatTranscriptMetadata } from "../session-message-cache.ts";
+import { loadNoticeContent } from "../system-notice-kinds.ts";
 import {
   render,
   renderChatThread,
@@ -37,6 +38,8 @@ import {
   requireElement,
   threadProps,
 } from "./chat-transcript.test-support.ts";
+
+await loadNoticeContent.preload();
 
 const transcripts: ReturnType<typeof createTranscript>[] = [];
 function createTestTranscript(...args: Parameters<typeof createTranscript>) {
@@ -416,6 +419,69 @@ const deliveredSend = (automation?: object) => ({
   __openclaw: { id: "a4", idempotencyKey: "outbound-delivery:delivery-1:0" },
   ...(automation ? { openclawAutomation: automation } : {}),
 });
+
+it("keeps a direct answer unlabeled across a tool result and an unkeyed final section", async () => {
+  const { container, start } = threadView(
+    replyProps([
+      turn("p1", "user", "Earlier", bob),
+      prompt,
+      turn("a3", "assistant", "Checking", { runId: "run-a" }),
+      { ...turn("t4", "toolResult", "Passed"), toolName: "exec", toolCallId: "check" },
+      turn("a5", "assistant", "Ready"),
+    ]),
+  );
+  await start();
+  expectEntryText(container, "a3", "Checking");
+  expectEntryText(container, "a5", "Ready");
+  expect(container.querySelector(replyName)).toBeNull();
+});
+
+it("keeps one reply header when a context handoff is recorded after commentary starts", async () => {
+  const run = { runId: "run-a" };
+  const messages = [
+    prompt,
+    unrelated,
+    { ...turn("a3", "assistant", "Checking the layout", run), ...openAIModel, phase: "commentary" },
+    {
+      ...turn("a4", "assistant", "", {
+        ...run,
+        contextHandoff: { previousModel: "fixture/old", omitted: 12 },
+      }),
+      ...openAIModel,
+      stopReason: "toolUse",
+      content: [{ type: "toolCall", id: "check", name: "exec", arguments: { command: "pwd" } }],
+    },
+    {
+      ...turn("a5", "assistant", "Checking the controls", run),
+      ...openAIModel,
+      phase: "commentary",
+    },
+  ];
+  const props = threadProps("handoff", "agent:main:dashboard:handoff", messages, {
+    showToolCalls: true,
+  });
+  const { container, start, rerender } = threadView(props);
+  await start();
+  expect(container.textContent).toContain("Context handoff");
+  expectEntryText(container, "a3", "Checking the layout");
+  expectEntryText(container, "a5", "Checking the controls");
+  const names = () =>
+    [...container.querySelectorAll(replyName)].map((el) => el.textContent?.trim());
+  expect(names()).toEqual(["Alice"]);
+
+  props.messages = [
+    ...messages,
+    { ...turn("a6", "assistant", "All checks passed", run), ...openAIModel, stopReason: "stop" },
+  ];
+  rerender();
+  await flushDeferredRowPrune();
+  expectEntryText(container, "a6", "All checks passed");
+  expect(requireElement(container, ".chat-work-group button").getAttribute("aria-expanded")).toBe(
+    "false",
+  );
+  expect(names()).toEqual(["Alice"]);
+});
+
 type ContextSession = Pick<GatewaySessionRow, "owner" | "participants">;
 type ReplyContext = [string, ChatThreadProps["messages"], string[], ContextSession?];
 const outsideParticipant: ContextSession = {
@@ -427,6 +493,52 @@ const ownerParticipant: ContextSession = {
   participants: [{ identity: { id: "alice", type: "profile" }, label: "Alice" }],
 };
 it.each<ReplyContext>([
+  [
+    "direct answer in a shared chat",
+    [prompt, turn("a4", "assistant", "Ready")],
+    [],
+    outsideParticipant,
+  ],
+  [
+    "an intervening question",
+    [prompt, unrelated, turn("a4", "assistant", "Ready", { runId: "run-a" })],
+    ["Alice"],
+  ],
+  [
+    "an earlier question is identified only by its client and run",
+    [
+      turn("p1", "user", "Earlier", alice),
+      turn("p2", "user", "Check status", {
+        idempotencyKey: "run-a:user",
+        transport: { clients: [{ id: "cli", mode: "cli", displayName: "Task helper" }] },
+      }),
+      unrelated,
+      turn("a4", "assistant", "Ready", { runId: "run-a" }),
+    ],
+    ["via CLI (Task helper)"],
+  ],
+  [
+    "an accepted steer immediately precedes the answer",
+    [
+      prompt,
+      turn("p3", "user", "Also check permissions", {
+        ...bob,
+        idempotencyKey: "steer:user",
+        steerTargetRunId: "run-a",
+      }),
+      turn("a4", "assistant", "Ready", { runId: "run-a" }),
+    ],
+    [],
+  ],
+  [
+    "a background task resumes without a matching prompt",
+    [
+      turn("p1", "user", "Earlier", alice),
+      unrelated,
+      turn("a4", "assistant", "Finished", { runId: "another", continuation: { source: "exec" } }),
+    ],
+    ["Bob"],
+  ],
   ["owned run", [prompt, unrelated, linkedAnswer], ["Alice"]],
   ["1:1 current prompt", [prompt, linkedAnswer], []],
   ["1:1 older prompt", [prompt, olderPrompt, linkedAnswer], ["Alice"]],
@@ -452,11 +564,23 @@ it.each<ReplyContext>([
     ],
     ["Alice"],
   ],
+  [
+    "a delivery interrupts two sections of the same answer",
+    [
+      turn("p1", "user", "Earlier", bob),
+      prompt,
+      turn("a3", "assistant", "Checking", { runId: "run-a" }),
+      deliveredSend({ kind: "session", sessionKey: "agent:main:other" }),
+      turn("a5", "assistant", "Ready", { runId: "run-a" }),
+    ],
+    ["Alice"],
+  ],
   ["off-page participant", ownPromptReply, ["Alice"], outsideParticipant],
   ["reordered owner identity", ownPromptReply, [], ownerParticipant],
 ])(
   "keeps cached reply attribution from the full conversation when %s",
   async (_name, messages, strips, session) => {
+    vi.stubGlobal("scheduler", { yield: () => Promise.resolve() });
     const props = replyProps([...messages]);
     if (session) {
       props.transcriptMetadata = projectChatTranscriptMetadata({
@@ -466,9 +590,9 @@ it.each<ReplyContext>([
         ...session,
       } as GatewaySessionRow);
     }
-    const { container, rerender } = threadView(props);
+    const { transcript, container, rerender } = threadView(props);
     rerender(true);
-    await flushDeferredRowPrune();
+    await waitForSolid(() => expect(transcript.isPositionSettled).toBe(true));
     const names = [...container.querySelectorAll(".chat-reply-attribution--reply")].map((strip) =>
       strip.querySelector(replyName)?.textContent?.trim(),
     );

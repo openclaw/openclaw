@@ -662,6 +662,7 @@ export async function listZaloGroups(
 export async function listZaloGroupsMatching(
   profileInput: string | null | undefined,
   query?: string | null,
+  options?: { includeDirectoryId?: boolean },
 ): Promise<ZaloGroup[]> {
   const groups = await listZaloGroups(profileInput);
   const q = normalizeOptionalLowercaseString(query);
@@ -671,7 +672,9 @@ export async function listZaloGroupsMatching(
   return groups.filter((group) => {
     const id = normalizeLowercaseStringOrEmpty(group.groupId);
     const name = normalizeLowercaseStringOrEmpty(group.name);
-    return id.includes(q) || name.includes(q);
+    return (
+      id.includes(q) || name.includes(q) || (options?.includeDirectoryId && q === `group:${id}`)
+    );
   });
 }
 
@@ -876,7 +879,7 @@ export async function sendZaloLink(
         messageId,
         receipt: createZalouserSendReceipt({
           messageId,
-          threadId: trimmedThreadId,
+          conversationId: trimmedThreadId,
           kind: "card",
         }),
       };

@@ -9,6 +9,7 @@ import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { messageRecoveryKey } from "../chat-message-recovery.ts";
 import { createInitialChatRealtimeState } from "../chat-realtime.ts";
 import * as chatThreadBuild from "../chat-thread-build.ts";
+import { untimedMessage } from "../chat-thread-fixtures.test-support.ts";
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
 import { setExpansionState } from "../chat-thread.ts";
 import { compileTranscriptSearch } from "../chat-transcript-query.ts";
@@ -336,14 +337,7 @@ describe("transcript projection", () => {
     expect(voice("-stream")).toBeNull();
     expect(projectRows).not.toHaveBeenCalled();
 
-    setMessages([
-      prompt,
-      {
-        role: "assistant",
-        content: "Final answer.",
-        __openclaw: { id: "voice:answer" },
-      },
-    ]);
+    setMessages([prompt, untimedMessage("assistant", "Final answer.", { id: "voice:answer" })]);
     flush();
     expect(voice()).toBeNull();
     expect(
@@ -461,8 +455,10 @@ describe("transcript projection", () => {
   it("updates automatic reply attribution when only the session owner changes", async () => {
     const own = personMessage("alex", "Alex", 1);
     const props = threadProps("projection-owner", "agent:main:main", [
-      own,
-      msg("assistant", "Answer", 2),
+      { ...own, __openclaw: { ...own["__openclaw"], idempotencyKey: "first:user" } },
+      personMessage("alex", "Alex", 2),
+      msg("assistant", "Direct answer", 3),
+      msg("assistant", "Earlier answer", 4, { runId: "first" }),
     ]);
     props.userId = "alex";
     props.selectedSession = { key: props.sessionKey, kind: "direct", updatedAt: 1 };
@@ -474,8 +470,8 @@ describe("transcript projection", () => {
       };
       view.draw();
       await waitForSolid(() => expect(view.query(".chat-bubble")).not.toBeNull());
-      expect(view.query(".chat-reply-attribution__name")?.textContent).toBe(
-        id === "riley" ? "You" : undefined,
+      expect(renderedText(view.container, ".chat-reply-attribution__name")).toEqual(
+        id === "riley" ? ["You"] : [],
       );
     }
   });

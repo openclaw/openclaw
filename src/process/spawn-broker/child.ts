@@ -5,6 +5,7 @@ import { Socket } from "node:net";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import { createDeferredCore } from "../../shared/deferred.js";
 import type { SpawnInitiation } from "../spawn-initiation.js";
+import type { BrokerSpawnInitiation } from "./ipc.js";
 import { releasePipe } from "./pipe.js";
 import {
   serializeBrokerError,
@@ -55,6 +56,8 @@ export class BrokerChild extends EventEmitter implements ChildProcess {
   private readonly pendingEvents: Array<() => void> = [];
   private exited = false;
   private closed = false;
+  private nativeClose: boolean | undefined;
+  private nativeCloseWait: ReturnType<typeof createDeferredCore<boolean>> | undefined;
   private processNotStarted = false;
 
   constructor(
@@ -63,7 +66,7 @@ export class BrokerChild extends EventEmitter implements ChildProcess {
     private readonly transmit: (
       message: BrokerRequest,
       handle?: SendHandle,
-      initiateSpawn?: SpawnInitiation,
+      initiateSpawn?: BrokerSpawnInitiation,
     ) => Promise<void>,
     private fileOutputPending = false,
   ) {
@@ -82,6 +85,8 @@ export class BrokerChild extends EventEmitter implements ChildProcess {
     return this.processNotStarted;
   }
 
+  ownedPid?: number;
+
   ready(): Promise<void> {
     return this.opened.promise;
   }
@@ -92,6 +97,18 @@ export class BrokerChild extends EventEmitter implements ChildProcess {
 
   waitForClose(): Promise<void> {
     return this.completion.promise;
+  }
+
+  waitForNativeClose(): Promise<boolean> {
+    if (this.nativeClose !== undefined) {
+      return Promise.resolve(this.nativeClose);
+    }
+    return (this.nativeCloseWait ??= createDeferredCore<boolean>()).promise;
+  }
+
+  private settleNativeClose(confirmed: boolean): void {
+    this.nativeClose ??= confirmed;
+    this.nativeCloseWait?.resolve(this.nativeClose);
   }
 
   settleFileOutput(): void {
@@ -135,6 +152,9 @@ export class BrokerChild extends EventEmitter implements ChildProcess {
   }
 
   receive(message: ChildMessage): void {
+    if (message.type === "closed") {
+      this.settleNativeClose(true);
+    }
     if (message.type === "spawned") {
       if (this.spawnReceived || this.closed) {
         return;
@@ -201,6 +221,9 @@ export class BrokerChild extends EventEmitter implements ChildProcess {
         this.opened.reject(error);
         this.emit("error", error);
         if (!this.pid) {
+          if (message.resultUnavailable) {
+            this.settleNativeClose(true);
+          }
           this.exited = true;
           this.finishClose();
         }
@@ -252,6 +275,7 @@ export class BrokerChild extends EventEmitter implements ChildProcess {
   }
 
   private failNow(error: Error): void {
+    this.settleNativeClose(false);
     if (this.closed) {
       return;
     }

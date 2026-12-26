@@ -8,9 +8,7 @@ import type { SessionArchivedFilter } from "./navigation.ts";
 import {
   projectSessionResultRows,
   mapSessionResultRows,
-  readSessionChangedEvent,
-  reconcileSessionChanged,
-  reconcileSessionChangedRow,
+  reconcileParsedSessionChanged,
   reconcileSessionHistory,
   reconcileSessionRow,
   type SessionChangedResult,
@@ -26,11 +24,13 @@ import {
   uiSessionEventMatches,
 } from "./session-key.ts";
 import type { createSessionMutations } from "./session-mutations.ts";
-import { optimisticSessionRowFields, type SessionPatchRowFact } from "./session-pending-rows.ts";
+import type { SessionPatchRowFact } from "./session-pending-rows.ts";
 import type { createSessionPermissionProjection } from "./session-permission-projection.ts";
 import type { createSessionRosterRefresh } from "./session-roster-refresh.ts";
 import {
   hasUnconfirmedChildLinks,
+  parseSessionChangedEvent,
+  reconcileParsedSessionChangedRow,
   sessionChangedSnapshots,
   type SessionChangedEventInfo,
 } from "./session-row-reconcile.ts";
@@ -80,7 +80,6 @@ type Host = {
 };
 
 export function createSessionReconciliation(host: Host) {
-  const pendingFields = optimisticSessionRowFields;
   const createReadRowProjection =
     (
       row: GatewaySessionRow,
@@ -103,11 +102,7 @@ export function createSessionReconciliation(host: Host) {
       );
       if (observation && !alreadyObserved) {
         host.mutations.observeArchiveRead(row);
-        host.mutations.observePendingFields(
-          row,
-          row.rowMode ? pendingFields.filter((field) => Object.hasOwn(row, field)) : pendingFields,
-          agentId,
-        );
+        host.mutations.observePendingFields(row, agentId);
       }
       return projected;
     };
@@ -185,11 +180,7 @@ export function createSessionReconciliation(host: Host) {
           matchedArchiveRow = true;
           confirmArchive(projected);
         }
-        host.mutations.observePendingFields(
-          source,
-          fields.filter((field) => pendingFields.some((name) => name === field)),
-          owned.agentId,
-        );
+        host.mutations.observePendingFields(source, owned.agentId, fields);
         return projected;
       };
       const reconcileResult = (result: SessionsListResult | null, agentId?: string | null) =>
@@ -411,7 +402,7 @@ export function createSessionReconciliation(host: Host) {
     eventObservation: ReturnType<ReturnType<typeof createSessionRosterRefresh>["captureEvent"]>,
     primaryArchivedFilter?: SessionArchivedFilter,
   ): {
-    eventInfo: ReturnType<typeof readSessionChangedEvent>;
+    eventInfo: SessionChangedEventInfo | null;
     reconciled: SessionChangedResult;
     claimChanged?: boolean;
     notifyManaged?: () => void;
@@ -427,7 +418,8 @@ export function createSessionReconciliation(host: Host) {
       thinkingClaims,
     } = host;
     const state = host.readState();
-    const eventInfo = readSessionChangedEvent(payload);
+    const primary = parseSessionChangedEvent(payload);
+    const eventInfo = primary?.[0] ?? null;
     const eventIsCurrent = () =>
       (!eventObservation.scope || connection.isCurrent(eventObservation.scope)) &&
       (!eventInfo ||
@@ -449,6 +441,10 @@ export function createSessionReconciliation(host: Host) {
     if (!eventIsCurrent()) {
       return staleEvent();
     }
+    // Keep a malformed primary in slot zero so an ancestor cannot take its place.
+    const snapshots = sessionChangedSnapshots(payload).map((snapshot) =>
+      snapshot === payload ? primary : parseSessionChangedEvent(snapshot),
+    );
     const previous = state.result;
     const envelope = asNullableRecord(payload);
     const invalidationReason = normalizeOptionalString(envelope?.reason);
@@ -501,11 +497,7 @@ export function createSessionReconciliation(host: Host) {
       if (rowInfo.archived !== null || fields.includes("archived")) {
         mutations.observeArchiveState(projected.key, projected.archived === true, projected);
       }
-      mutations.observePendingFields(
-        source,
-        fields.filter((field) => pendingFields.some((name) => name === field)),
-        ownerAgentId,
-      );
+      mutations.observePendingFields(source, ownerAgentId, fields);
       return projected;
     };
     const reconcileResult = (
@@ -514,9 +506,9 @@ export function createSessionReconciliation(host: Host) {
       archivedFilter: SessionArchivedFilter,
     ) => {
       const current = projectSessionResultRows(held, projection.projectRows(held?.sessions ?? []));
-      const result = reconcileSessionChanged(
+      const result = reconcileParsedSessionChanged(
         current,
-        payload,
+        snapshots,
         { resultAgentId: ownerAgentId, archivedFilter: effectiveFilter(archivedFilter) },
         (row, previousRow, fields, rowInfo) => {
           const uncertain = hasUnconfirmedChildLinks(
@@ -591,8 +583,8 @@ export function createSessionReconciliation(host: Host) {
         if (!eventInfo && invalidationReason === "runner-availability") {
           return { row: entry.row, invalidate: "now" };
         }
-        const snapshot = sessionChangedSnapshots(payload).find((candidate) => {
-          const info = readSessionChangedEvent(candidate);
+        const snapshot = snapshots.find((candidate) => {
+          const info = candidate?.[0];
           const agentId = info?.agentId ?? parseAgentSessionKey(info?.key)?.agentId;
           return (
             info &&
@@ -602,10 +594,10 @@ export function createSessionReconciliation(host: Host) {
             deletions.acceptsGeneration(info.key, info.sessionId, agentId)
           );
         });
-        const rowInfo = readSessionChangedEvent(snapshot);
-        if (!rowInfo) {
+        if (!snapshot) {
           return { row: entry.row };
         }
+        const [rowInfo, event] = snapshot;
         if (!entry.row) {
           return {
             row: null,
@@ -620,7 +612,7 @@ export function createSessionReconciliation(host: Host) {
           };
         }
         const current = projection.projectFields(entry.row, entry.target.agentId);
-        const reduced = reconcileSessionChangedRow(
+        const reduced = reconcileParsedSessionChangedRow(
           current,
           snapshot,
           {
@@ -631,17 +623,17 @@ export function createSessionReconciliation(host: Host) {
           (row, previousRow, fields) =>
             projectEventFields(row, previousRow, fields, entry.target.agentId, rowInfo, true),
         );
-        if (snapshot === payload && (reduced.admittedRow || reduced.deletedKey)) {
+        if (event === payload && (reduced.admittedRow || reduced.deletedKey)) {
           admittedDescriptorResult ??= reduced;
         }
         return {
           row: reduced.row ?? null,
           eventResult: reduced,
           ...(!reduced.deletedKey &&
-          (!reduced.admittedRow || !Array.isArray(asNullableRecord(snapshot)?.ancestorSessions))
+          (!reduced.admittedRow || !Array.isArray(event.ancestorSessions))
             ? {
                 invalidate:
-                  reduced.admittedRow && asNullableRecord(asNullableRecord(snapshot)?.session)
+                  reduced.admittedRow && asNullableRecord(event.session)
                     ? ("later" as const)
                     : ("now" as const),
               }

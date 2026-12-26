@@ -42,6 +42,17 @@ themes.
 
 The name and mark remain the property of Particle.
 
+## omp pass icon
+
+`ProviderIcon-stencil.svg` uses the official omp mark from
+https://pass.omp.sh/favicon.svg, referenced by https://pass.omp.sh/ and retrieved
+on December 21, 2026. The background tile and gradient are removed, the view box
+is cropped to the mark, and the fill is normalized to `currentColor`. The path
+geometry is unchanged. The same mark supplies the plugin activity icon, and the
+package tile keeps the original gradient on opaque white.
+
+The name and mark remain the property of Stencil Labs, Inc.
+
 ## Pi icon
 
 `ProviderIcon-pi.svg` is a metadata-cleaned copy of the official Pi logo:

@@ -655,9 +655,13 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_openclaw_iroh_ffi_checksum_method_connection_open_bi(
     ): Int
+    external fun uniffi_openclaw_iroh_ffi_checksum_method_connection_received_datagrams(
+    ): Int
     external fun uniffi_openclaw_iroh_ffi_checksum_method_connection_remote_id(
     ): Int
     external fun uniffi_openclaw_iroh_ffi_checksum_method_connection_set_max_concurrent_bi_streams(
+    ): Int
+    external fun uniffi_openclaw_iroh_ffi_checksum_method_connection_tls_exporter_binding(
     ): Int
     external fun uniffi_openclaw_iroh_ffi_checksum_method_endpoint_accept(
     ): Int
@@ -704,175 +708,179 @@ internal object UniffiLib {
 
     }
     external fun uniffi_openclaw_iroh_ffi_fn_clone_canceltoken(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
-    ): Long
-    external fun uniffi_openclaw_iroh_ffi_fn_free_canceltoken(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
-    ): Unit
-    external fun uniffi_openclaw_iroh_ffi_fn_constructor_canceltoken_new(uniffi_out_err: UniffiRustCallStatus,
-    ): Long
-    external fun uniffi_openclaw_iroh_ffi_fn_method_canceltoken_cancel(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus,
-    ): Unit
-    external fun uniffi_openclaw_iroh_ffi_fn_clone_connection(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
-    ): Long
-    external fun uniffi_openclaw_iroh_ffi_fn_free_connection(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
-    ): Unit
-    external fun uniffi_openclaw_iroh_ffi_fn_method_connection_accept_bi(`ptr`: Long,`cancel`: RustBuffer.ByValue,
-    ): Long
-    external fun uniffi_openclaw_iroh_ffi_fn_method_connection_close(`ptr`: Long,`code`: Long,`reason`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
-    ): Unit
-    external fun uniffi_openclaw_iroh_ffi_fn_method_connection_closed(`ptr`: Long,
-    ): Long
-    external fun uniffi_openclaw_iroh_ffi_fn_method_connection_open_bi(`ptr`: Long,`cancel`: RustBuffer.ByValue,
-    ): Long
-    external fun uniffi_openclaw_iroh_ffi_fn_method_connection_remote_id(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus,
-    ): RustBuffer.ByValue
-    external fun uniffi_openclaw_iroh_ffi_fn_method_connection_set_max_concurrent_bi_streams(`ptr`: Long,`count`: Int,uniffi_out_err: UniffiRustCallStatus,
-    ): Unit
-    external fun uniffi_openclaw_iroh_ffi_fn_clone_endpoint(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
-    ): Long
-    external fun uniffi_openclaw_iroh_ffi_fn_free_endpoint(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
-    ): Unit
-    external fun uniffi_openclaw_iroh_ffi_fn_method_endpoint_accept(`ptr`: Long,
-    ): Long
-    external fun uniffi_openclaw_iroh_ffi_fn_method_endpoint_bound_sockets(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus,
-    ): RustBuffer.ByValue
-    external fun uniffi_openclaw_iroh_ffi_fn_method_endpoint_connect(`ptr`: Long,`endpointId`: RustBuffer.ByValue,`alpn`: RustBuffer.ByValue,`relayUrl`: RustBuffer.ByValue,`directAddrs`: RustBuffer.ByValue,`cancel`: RustBuffer.ByValue,
-    ): Long
-    external fun uniffi_openclaw_iroh_ffi_fn_method_endpoint_id(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus,
-    ): RustBuffer.ByValue
-    external fun uniffi_openclaw_iroh_ffi_fn_method_endpoint_shutdown(`ptr`: Long,
-    ): Long
-    external fun uniffi_openclaw_iroh_ffi_fn_method_endpoint_watch_home_relay(`ptr`: Long,
-    ): Long
-    external fun uniffi_openclaw_iroh_ffi_fn_clone_homerelaywatcher(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
-    ): Long
-    external fun uniffi_openclaw_iroh_ffi_fn_free_homerelaywatcher(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
-    ): Unit
-    external fun uniffi_openclaw_iroh_ffi_fn_method_homerelaywatcher_next(`ptr`: Long,
-    ): Long
-    external fun uniffi_openclaw_iroh_ffi_fn_clone_recvstream(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
-    ): Long
-    external fun uniffi_openclaw_iroh_ffi_fn_free_recvstream(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
-    ): Unit
-    external fun uniffi_openclaw_iroh_ffi_fn_method_recvstream_read(`ptr`: Long,`max`: Int,
-    ): Long
-    external fun uniffi_openclaw_iroh_ffi_fn_method_recvstream_stop(`ptr`: Long,`code`: Long,
-    ): Long
-    external fun uniffi_openclaw_iroh_ffi_fn_clone_sendstream(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
-    ): Long
-    external fun uniffi_openclaw_iroh_ffi_fn_free_sendstream(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
-    ): Unit
-    external fun uniffi_openclaw_iroh_ffi_fn_method_sendstream_finish(`ptr`: Long,
-    ): Long
-    external fun uniffi_openclaw_iroh_ffi_fn_method_sendstream_reset(`ptr`: Long,`code`: Long,
-    ): Long
-    external fun uniffi_openclaw_iroh_ffi_fn_method_sendstream_write(`ptr`: Long,`data`: RustBuffer.ByValue,
-    ): Long
-    external fun uniffi_openclaw_iroh_ffi_fn_func_bind(`secretKey`: RustBuffer.ByValue,`relayUrl`: RustBuffer.ByValue,`alpns`: RustBuffer.ByValue,`ipTransports`: Byte,`keepAliveMs`: Int,
-    ): Long
-    external fun ffi_openclaw_iroh_ffi_rustbuffer_alloc(`size`: Long,uniffi_out_err: UniffiRustCallStatus,
-    ): RustBuffer.ByValue
-    external fun ffi_openclaw_iroh_ffi_rustbuffer_from_bytes(`bytes`: ForeignBytes.ByValue,uniffi_out_err: UniffiRustCallStatus,
-    ): RustBuffer.ByValue
-    external fun ffi_openclaw_iroh_ffi_rustbuffer_free(`buf`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
-    ): Unit
-    external fun ffi_openclaw_iroh_ffi_rustbuffer_reserve(`buf`: RustBuffer.ByValue,`additional`: Long,uniffi_out_err: UniffiRustCallStatus,
-    ): RustBuffer.ByValue
-    external fun ffi_openclaw_iroh_ffi_rust_future_poll_u8(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
-    ): Unit
-    external fun ffi_openclaw_iroh_ffi_rust_future_cancel_u8(`handle`: Long,
-    ): Unit
-    external fun ffi_openclaw_iroh_ffi_rust_future_free_u8(`handle`: Long,
-    ): Unit
-    external fun ffi_openclaw_iroh_ffi_rust_future_complete_u8(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
-    ): Int
-    external fun ffi_openclaw_iroh_ffi_rust_future_poll_i8(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
-    ): Unit
-    external fun ffi_openclaw_iroh_ffi_rust_future_cancel_i8(`handle`: Long,
-    ): Unit
-    external fun ffi_openclaw_iroh_ffi_rust_future_free_i8(`handle`: Long,
-    ): Unit
-    external fun ffi_openclaw_iroh_ffi_rust_future_complete_i8(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
-    ): Byte
-    external fun ffi_openclaw_iroh_ffi_rust_future_poll_u16(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
-    ): Unit
-    external fun ffi_openclaw_iroh_ffi_rust_future_cancel_u16(`handle`: Long,
-    ): Unit
-    external fun ffi_openclaw_iroh_ffi_rust_future_free_u16(`handle`: Long,
-    ): Unit
-    external fun ffi_openclaw_iroh_ffi_rust_future_complete_u16(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
-    ): Int
-    external fun ffi_openclaw_iroh_ffi_rust_future_poll_i16(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
-    ): Unit
-    external fun ffi_openclaw_iroh_ffi_rust_future_cancel_i16(`handle`: Long,
-    ): Unit
-    external fun ffi_openclaw_iroh_ffi_rust_future_free_i16(`handle`: Long,
-    ): Unit
-    external fun ffi_openclaw_iroh_ffi_rust_future_complete_i16(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
-    ): Short
-    external fun ffi_openclaw_iroh_ffi_rust_future_poll_u32(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
-    ): Unit
-    external fun ffi_openclaw_iroh_ffi_rust_future_cancel_u32(`handle`: Long,
-    ): Unit
-    external fun ffi_openclaw_iroh_ffi_rust_future_free_u32(`handle`: Long,
-    ): Unit
-    external fun ffi_openclaw_iroh_ffi_rust_future_complete_u32(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
-    ): Int
-    external fun ffi_openclaw_iroh_ffi_rust_future_poll_i32(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
-    ): Unit
-    external fun ffi_openclaw_iroh_ffi_rust_future_cancel_i32(`handle`: Long,
-    ): Unit
-    external fun ffi_openclaw_iroh_ffi_rust_future_free_i32(`handle`: Long,
-    ): Unit
-    external fun ffi_openclaw_iroh_ffi_rust_future_complete_i32(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
-    ): Int
-    external fun ffi_openclaw_iroh_ffi_rust_future_poll_u64(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
-    ): Unit
-    external fun ffi_openclaw_iroh_ffi_rust_future_cancel_u64(`handle`: Long,
-    ): Unit
-    external fun ffi_openclaw_iroh_ffi_rust_future_free_u64(`handle`: Long,
-    ): Unit
-    external fun ffi_openclaw_iroh_ffi_rust_future_complete_u64(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
-    ): Long
-    external fun ffi_openclaw_iroh_ffi_rust_future_poll_i64(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
-    ): Unit
-    external fun ffi_openclaw_iroh_ffi_rust_future_cancel_i64(`handle`: Long,
-    ): Unit
-    external fun ffi_openclaw_iroh_ffi_rust_future_free_i64(`handle`: Long,
-    ): Unit
-    external fun ffi_openclaw_iroh_ffi_rust_future_complete_i64(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
-    ): Long
-    external fun ffi_openclaw_iroh_ffi_rust_future_poll_f32(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
-    ): Unit
-    external fun ffi_openclaw_iroh_ffi_rust_future_cancel_f32(`handle`: Long,
-    ): Unit
-    external fun ffi_openclaw_iroh_ffi_rust_future_free_f32(`handle`: Long,
-    ): Unit
-    external fun ffi_openclaw_iroh_ffi_rust_future_complete_f32(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
-    ): Float
-    external fun ffi_openclaw_iroh_ffi_rust_future_poll_f64(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
-    ): Unit
-    external fun ffi_openclaw_iroh_ffi_rust_future_cancel_f64(`handle`: Long,
-    ): Unit
-    external fun ffi_openclaw_iroh_ffi_rust_future_free_f64(`handle`: Long,
-    ): Unit
-    external fun ffi_openclaw_iroh_ffi_rust_future_complete_f64(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
-    ): Double
-    external fun ffi_openclaw_iroh_ffi_rust_future_poll_rust_buffer(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
-    ): Unit
-    external fun ffi_openclaw_iroh_ffi_rust_future_cancel_rust_buffer(`handle`: Long,
-    ): Unit
-    external fun ffi_openclaw_iroh_ffi_rust_future_free_rust_buffer(`handle`: Long,
-    ): Unit
-    external fun ffi_openclaw_iroh_ffi_rust_future_complete_rust_buffer(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
-    ): RustBuffer.ByValue
-    external fun ffi_openclaw_iroh_ffi_rust_future_poll_void(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
-    ): Unit
-    external fun ffi_openclaw_iroh_ffi_rust_future_cancel_void(`handle`: Long,
-    ): Unit
-    external fun ffi_openclaw_iroh_ffi_rust_future_free_void(`handle`: Long,
-    ): Unit
-    external fun ffi_openclaw_iroh_ffi_rust_future_complete_void(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
-    ): Unit
+): Long
+external fun uniffi_openclaw_iroh_ffi_fn_free_canceltoken(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
+): Unit
+external fun uniffi_openclaw_iroh_ffi_fn_constructor_canceltoken_new(uniffi_out_err: UniffiRustCallStatus,
+): Long
+external fun uniffi_openclaw_iroh_ffi_fn_method_canceltoken_cancel(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus,
+): Unit
+external fun uniffi_openclaw_iroh_ffi_fn_clone_connection(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
+): Long
+external fun uniffi_openclaw_iroh_ffi_fn_free_connection(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
+): Unit
+external fun uniffi_openclaw_iroh_ffi_fn_method_connection_accept_bi(`ptr`: Long,`cancel`: RustBuffer.ByValue,
+): Long
+external fun uniffi_openclaw_iroh_ffi_fn_method_connection_close(`ptr`: Long,`code`: Long,`reason`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
+): Unit
+external fun uniffi_openclaw_iroh_ffi_fn_method_connection_closed(`ptr`: Long,
+): Long
+external fun uniffi_openclaw_iroh_ffi_fn_method_connection_open_bi(`ptr`: Long,`cancel`: RustBuffer.ByValue,
+): Long
+external fun uniffi_openclaw_iroh_ffi_fn_method_connection_received_datagrams(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus,
+): Long
+external fun uniffi_openclaw_iroh_ffi_fn_method_connection_remote_id(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus,
+): RustBuffer.ByValue
+external fun uniffi_openclaw_iroh_ffi_fn_method_connection_set_max_concurrent_bi_streams(`ptr`: Long,`count`: Int,uniffi_out_err: UniffiRustCallStatus,
+): Unit
+external fun uniffi_openclaw_iroh_ffi_fn_method_connection_tls_exporter_binding(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus,
+): RustBuffer.ByValue
+external fun uniffi_openclaw_iroh_ffi_fn_clone_endpoint(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
+): Long
+external fun uniffi_openclaw_iroh_ffi_fn_free_endpoint(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
+): Unit
+external fun uniffi_openclaw_iroh_ffi_fn_method_endpoint_accept(`ptr`: Long,
+): Long
+external fun uniffi_openclaw_iroh_ffi_fn_method_endpoint_bound_sockets(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus,
+): RustBuffer.ByValue
+external fun uniffi_openclaw_iroh_ffi_fn_method_endpoint_connect(`ptr`: Long,`endpointId`: RustBuffer.ByValue,`alpn`: RustBuffer.ByValue,`relayUrl`: RustBuffer.ByValue,`directAddrs`: RustBuffer.ByValue,`cancel`: RustBuffer.ByValue,
+): Long
+external fun uniffi_openclaw_iroh_ffi_fn_method_endpoint_id(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus,
+): RustBuffer.ByValue
+external fun uniffi_openclaw_iroh_ffi_fn_method_endpoint_shutdown(`ptr`: Long,
+): Long
+external fun uniffi_openclaw_iroh_ffi_fn_method_endpoint_watch_home_relay(`ptr`: Long,
+): Long
+external fun uniffi_openclaw_iroh_ffi_fn_clone_homerelaywatcher(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
+): Long
+external fun uniffi_openclaw_iroh_ffi_fn_free_homerelaywatcher(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
+): Unit
+external fun uniffi_openclaw_iroh_ffi_fn_method_homerelaywatcher_next(`ptr`: Long,
+): Long
+external fun uniffi_openclaw_iroh_ffi_fn_clone_recvstream(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
+): Long
+external fun uniffi_openclaw_iroh_ffi_fn_free_recvstream(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
+): Unit
+external fun uniffi_openclaw_iroh_ffi_fn_method_recvstream_read(`ptr`: Long,`max`: Int,
+): Long
+external fun uniffi_openclaw_iroh_ffi_fn_method_recvstream_stop(`ptr`: Long,`code`: Long,
+): Long
+external fun uniffi_openclaw_iroh_ffi_fn_clone_sendstream(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
+): Long
+external fun uniffi_openclaw_iroh_ffi_fn_free_sendstream(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
+): Unit
+external fun uniffi_openclaw_iroh_ffi_fn_method_sendstream_finish(`ptr`: Long,
+): Long
+external fun uniffi_openclaw_iroh_ffi_fn_method_sendstream_reset(`ptr`: Long,`code`: Long,
+): Long
+external fun uniffi_openclaw_iroh_ffi_fn_method_sendstream_write(`ptr`: Long,`data`: RustBuffer.ByValue,
+): Long
+external fun uniffi_openclaw_iroh_ffi_fn_func_bind(`secretKey`: RustBuffer.ByValue,`relayUrl`: RustBuffer.ByValue,`alpns`: RustBuffer.ByValue,`ipTransports`: Byte,`keepAliveMs`: Int,
+): Long
+external fun ffi_openclaw_iroh_ffi_rustbuffer_alloc(`size`: Long,uniffi_out_err: UniffiRustCallStatus,
+): RustBuffer.ByValue
+external fun ffi_openclaw_iroh_ffi_rustbuffer_from_bytes(`bytes`: ForeignBytes.ByValue,uniffi_out_err: UniffiRustCallStatus,
+): RustBuffer.ByValue
+external fun ffi_openclaw_iroh_ffi_rustbuffer_free(`buf`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
+): Unit
+external fun ffi_openclaw_iroh_ffi_rustbuffer_reserve(`buf`: RustBuffer.ByValue,`additional`: Long,uniffi_out_err: UniffiRustCallStatus,
+): RustBuffer.ByValue
+external fun ffi_openclaw_iroh_ffi_rust_future_poll_u8(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
+): Unit
+external fun ffi_openclaw_iroh_ffi_rust_future_cancel_u8(`handle`: Long,
+): Unit
+external fun ffi_openclaw_iroh_ffi_rust_future_free_u8(`handle`: Long,
+): Unit
+external fun ffi_openclaw_iroh_ffi_rust_future_complete_u8(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
+): Int
+external fun ffi_openclaw_iroh_ffi_rust_future_poll_i8(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
+): Unit
+external fun ffi_openclaw_iroh_ffi_rust_future_cancel_i8(`handle`: Long,
+): Unit
+external fun ffi_openclaw_iroh_ffi_rust_future_free_i8(`handle`: Long,
+): Unit
+external fun ffi_openclaw_iroh_ffi_rust_future_complete_i8(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
+): Byte
+external fun ffi_openclaw_iroh_ffi_rust_future_poll_u16(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
+): Unit
+external fun ffi_openclaw_iroh_ffi_rust_future_cancel_u16(`handle`: Long,
+): Unit
+external fun ffi_openclaw_iroh_ffi_rust_future_free_u16(`handle`: Long,
+): Unit
+external fun ffi_openclaw_iroh_ffi_rust_future_complete_u16(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
+): Int
+external fun ffi_openclaw_iroh_ffi_rust_future_poll_i16(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
+): Unit
+external fun ffi_openclaw_iroh_ffi_rust_future_cancel_i16(`handle`: Long,
+): Unit
+external fun ffi_openclaw_iroh_ffi_rust_future_free_i16(`handle`: Long,
+): Unit
+external fun ffi_openclaw_iroh_ffi_rust_future_complete_i16(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
+): Short
+external fun ffi_openclaw_iroh_ffi_rust_future_poll_u32(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
+): Unit
+external fun ffi_openclaw_iroh_ffi_rust_future_cancel_u32(`handle`: Long,
+): Unit
+external fun ffi_openclaw_iroh_ffi_rust_future_free_u32(`handle`: Long,
+): Unit
+external fun ffi_openclaw_iroh_ffi_rust_future_complete_u32(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
+): Int
+external fun ffi_openclaw_iroh_ffi_rust_future_poll_i32(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
+): Unit
+external fun ffi_openclaw_iroh_ffi_rust_future_cancel_i32(`handle`: Long,
+): Unit
+external fun ffi_openclaw_iroh_ffi_rust_future_free_i32(`handle`: Long,
+): Unit
+external fun ffi_openclaw_iroh_ffi_rust_future_complete_i32(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
+): Int
+external fun ffi_openclaw_iroh_ffi_rust_future_poll_u64(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
+): Unit
+external fun ffi_openclaw_iroh_ffi_rust_future_cancel_u64(`handle`: Long,
+): Unit
+external fun ffi_openclaw_iroh_ffi_rust_future_free_u64(`handle`: Long,
+): Unit
+external fun ffi_openclaw_iroh_ffi_rust_future_complete_u64(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
+): Long
+external fun ffi_openclaw_iroh_ffi_rust_future_poll_i64(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
+): Unit
+external fun ffi_openclaw_iroh_ffi_rust_future_cancel_i64(`handle`: Long,
+): Unit
+external fun ffi_openclaw_iroh_ffi_rust_future_free_i64(`handle`: Long,
+): Unit
+external fun ffi_openclaw_iroh_ffi_rust_future_complete_i64(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
+): Long
+external fun ffi_openclaw_iroh_ffi_rust_future_poll_f32(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
+): Unit
+external fun ffi_openclaw_iroh_ffi_rust_future_cancel_f32(`handle`: Long,
+): Unit
+external fun ffi_openclaw_iroh_ffi_rust_future_free_f32(`handle`: Long,
+): Unit
+external fun ffi_openclaw_iroh_ffi_rust_future_complete_f32(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
+): Float
+external fun ffi_openclaw_iroh_ffi_rust_future_poll_f64(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
+): Unit
+external fun ffi_openclaw_iroh_ffi_rust_future_cancel_f64(`handle`: Long,
+): Unit
+external fun ffi_openclaw_iroh_ffi_rust_future_free_f64(`handle`: Long,
+): Unit
+external fun ffi_openclaw_iroh_ffi_rust_future_complete_f64(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
+): Double
+external fun ffi_openclaw_iroh_ffi_rust_future_poll_rust_buffer(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
+): Unit
+external fun ffi_openclaw_iroh_ffi_rust_future_cancel_rust_buffer(`handle`: Long,
+): Unit
+external fun ffi_openclaw_iroh_ffi_rust_future_free_rust_buffer(`handle`: Long,
+): Unit
+external fun ffi_openclaw_iroh_ffi_rust_future_complete_rust_buffer(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
+): RustBuffer.ByValue
+external fun ffi_openclaw_iroh_ffi_rust_future_poll_void(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
+): Unit
+external fun ffi_openclaw_iroh_ffi_rust_future_cancel_void(`handle`: Long,
+): Unit
+external fun ffi_openclaw_iroh_ffi_rust_future_free_void(`handle`: Long,
+): Unit
+external fun ffi_openclaw_iroh_ffi_rust_future_complete_void(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
+): Unit
 
 
 }
@@ -906,10 +914,16 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_openclaw_iroh_ffi_checksum_method_connection_open_bi() != 13239) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_openclaw_iroh_ffi_checksum_method_connection_received_datagrams() != 10563) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_openclaw_iroh_ffi_checksum_method_connection_remote_id() != 34609) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_openclaw_iroh_ffi_checksum_method_connection_set_max_concurrent_bi_streams() != 56518) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_openclaw_iroh_ffi_checksum_method_connection_tls_exporter_binding() != 30068) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_openclaw_iroh_ffi_checksum_method_endpoint_accept() != 57964) {
@@ -1168,6 +1182,29 @@ public object FfiConverterUInt: FfiConverter<UInt, Int> {
 
     override fun write(value: UInt, buf: ByteBuffer) {
         buf.putInt(value.toInt())
+    }
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterULong: FfiConverter<ULong, Long> {
+    override fun lift(value: Long): ULong {
+        return value.toULong()
+    }
+
+    override fun read(buf: ByteBuffer): ULong {
+        return lift(buf.getLong())
+    }
+
+    override fun lower(value: ULong): Long {
+        return value.toLong()
+    }
+
+    override fun allocationSize(value: ULong) = 8UL
+
+    override fun write(value: ULong, buf: ByteBuffer) {
+        buf.putLong(value.toLong())
     }
 }
 
@@ -1676,9 +1713,16 @@ public interface ConnectionInterface {
      */
     suspend fun `openBi`(`cancel`: CancelToken? = null): BiStream
 
+    /**
+     * UDP datagrams received on this connection, including keep-alive acknowledgements.
+     */
+    fun `receivedDatagrams`(): kotlin.ULong
+
     fun `remoteId`(): kotlin.String
 
     fun `setMaxConcurrentBiStreams`(`count`: kotlin.UInt)
+
+    fun `tlsExporterBinding`(): kotlin.ByteArray
 
     companion object
 }
@@ -1860,6 +1904,22 @@ open class Connection: Disposable, AutoCloseable, ConnectionInterface
     )
     }
 
+
+    /**
+     * UDP datagrams received on this connection, including keep-alive acknowledgements.
+     */override fun `receivedDatagrams`(): kotlin.ULong {
+            return FfiConverterULong.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_openclaw_iroh_ffi_fn_method_connection_received_datagrams(
+        it,
+        _status)
+}
+    }
+    )
+    }
+
+
     override fun `remoteId`(): kotlin.String {
             return FfiConverterString.lift(
     callWithHandle {
@@ -1883,6 +1943,20 @@ open class Connection: Disposable, AutoCloseable, ConnectionInterface
 }
     }
 
+
+
+
+    @Throws(IrohException::class)override fun `tlsExporterBinding`(): kotlin.ByteArray {
+            return FfiConverterByteArray.lift(
+    callWithHandle {
+    uniffiRustCallWithError(IrohException) { _status ->
+    UniffiLib.uniffi_openclaw_iroh_ffi_fn_method_connection_tls_exporter_binding(
+        it,
+        _status)
+}
+    }
+    )
+    }
 
 
 

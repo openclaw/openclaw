@@ -637,8 +637,9 @@ it("delivers committed collector updates to a parent-only cross-agent viewer", a
           }),
           { runs },
         );
+        // Observe each committed transition before advancing; pending ordinary lifecycle updates may coalesce.
+        await Promise.all(publications);
       }
-      await Promise.all(publications);
       expect(peers[0]!.socket.events).toEqual(Array(4).fill("sessions.changed"));
       expect(peers[1]!.socket.events).toEqual([]);
       for (const [raw] of peers[0]!.socket.send.mock.calls) {
