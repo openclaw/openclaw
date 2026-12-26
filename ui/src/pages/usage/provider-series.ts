@@ -1,13 +1,13 @@
 import type { SessionDailyModelUsage } from "../../../../src/infra/session-cost-usage.types.js";
 import { canonicalModelAuthProviderId } from "../../lib/model-auth.ts";
 
-const PROVIDER_SLOTS: Record<string, number> = {
-  openai: 1,
-  anthropic: 2,
-  xai: 3,
-  "github-copilot": 4,
-  google: 5,
-};
+const PROVIDER_SLOTS: ReadonlyMap<string, number> = new Map([
+  ["openai", 1],
+  ["anthropic", 2],
+  ["xai", 3],
+  ["github-copilot", 4],
+  ["google", 5],
+]);
 const SERIES_SLOTS = 5;
 
 export const UNASSIGNED_SERIES_COLOR = "var(--muted-strong)";
@@ -47,10 +47,10 @@ export function buildProviderSeries(rows: readonly SessionDailyModelUsage[]): Pr
     (a, b) => b.tokens - a.tokens || a.id.localeCompare(b.id),
   );
   const free = Array.from({ length: SERIES_SLOTS }, (_, index) => index + 1).filter(
-    (slot) => !ranked.some((series) => PROVIDER_SLOTS[series.id] === slot),
+    (slot) => !ranked.some((series) => PROVIDER_SLOTS.get(series.id) === slot),
   );
   for (const series of ranked) {
-    series.color = SLOT_COLORS[PROVIDER_SLOTS[series.id] ?? free.shift() ?? 0]!;
+    series.color = SLOT_COLORS[PROVIDER_SLOTS.get(series.id) ?? free.shift() ?? 0]!;
   }
   return ranked;
 }
