@@ -173,6 +173,8 @@ function describeLegacySessionOutcome(outcome: LegacyMainSessionMigrationOutcome
     (key, index) => `${outcome.paths?.[index] ?? outcome.paths?.[0] ?? "session store"}#${key}`,
   );
   switch (outcome.kind) {
+    case "linked-parent":
+      return `preserved linked sessions for ${outcome.canonicalKey ?? "the current session"}; verify the parent links before retrying Doctor`;
     case "divergent-aliases":
     case "divergent-canonical":
       return `${outcome.kind} for ${outcome.canonicalKey ?? "the current session"}; preserved claims ${claims.join(", ") || "could not be reconciled"} must be quarantined`;

@@ -157,11 +157,13 @@ function migrateClaimsInPlace(params: {
 
 async function deleteExpectedClaim(
   claim: SessionClaim,
+  env: NodeJS.ProcessEnv,
   commitGuard?: () => void,
 ): Promise<boolean> {
   const result = await deleteSessionEntryLifecycle({
     commitGuard,
     agentId: claim.store.databaseAgentId,
+    env,
     archiveTranscript: false,
     deleteTranscriptWithoutArchive: true,
     expectedEntry: claim.entry,
@@ -251,7 +253,7 @@ async function deleteCopiedClaims(params: {
     };
     assertCopied();
     for (const claim of sources) {
-      if (!(await deleteExpectedClaim(claim, assertCopied))) {
+      if (!(await deleteExpectedClaim(claim, params.env, assertCopied))) {
         return claim;
       }
     }
@@ -266,6 +268,7 @@ async function deleteCopiedClaims(params: {
 }
 
 function quarantineClaim(params: {
+  reservedRecoveryKeys: ReadonlySet<string>;
   beforePersistentApply?: () => void;
   claim: SessionClaim;
   env: NodeJS.ProcessEnv;
@@ -292,7 +295,10 @@ function quarantineClaim(params: {
       let quarantineKey: string;
       for (let index = 1; ; index += 1) {
         const candidate = `agent:${params.ownerAgentId}:legacy-main-conflict-${index}`;
-        if (!readExactSessionEntryRow(database, candidate)) {
+        if (
+          !params.reservedRecoveryKeys.has(candidate) &&
+          !readExactSessionEntryRow(database, candidate)
+        ) {
           quarantineKey = candidate;
           break;
         }
@@ -418,6 +424,7 @@ export function describeIdenticalClaims(params: {
 }
 
 export async function repairDivergentClaims(params: {
+  reservedRecoveryKeys: Set<string>;
   beforePersistentApply?: () => void;
   canonicalKey: string;
   claims: SessionClaim[];
@@ -477,6 +484,7 @@ export async function repairDivergentClaims(params: {
       continue;
     }
     const quarantineKey = await quarantineClaim({
+      reservedRecoveryKeys: params.reservedRecoveryKeys,
       beforePersistentApply: params.beforePersistentApply,
       claim,
       env: params.env,
@@ -485,6 +493,7 @@ export async function repairDivergentClaims(params: {
     if (!quarantineKey) {
       return { quarantinedKeys, resolved: false };
     }
+    params.reservedRecoveryKeys.add(quarantineKey);
     quarantinedKeys.push(quarantineKey);
   }
   return { quarantinedKeys, resolved: true };

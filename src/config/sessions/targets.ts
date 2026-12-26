@@ -9,14 +9,19 @@ import {
 import { resolveAgentSessionDirsFromAgentsDirSync } from "../../agents/session-dirs.js";
 import {
   isValidAgentId,
+  LEGACY_IMPLICIT_AGENT_ID,
   normalizeAgentId,
   normalizeAgentIdSelectorStrict,
   normalizeAgentIdStrict,
 } from "../../routing/session-key.js";
+import { createAgentDatabaseOwnerLookup } from "../../state/agent-database-path-discovery.js";
+import { createRetainedAgentDatabaseMatcher } from "../../state/agent-deletion-discovery.js";
+import { inspectOpenClawAgentDatabaseOwner } from "../../state/openclaw-agent-db-owner-read.js";
 import {
   includesOpenClawAgentDatabasePath,
   isSameOpenClawAgentDatabasePath,
 } from "../../state/openclaw-agent-db.paths.js";
+import { isReservedSystemAgentId } from "../../system-agent/agent-id.js";
 import {
   resolveSessionStoreCompatibilityAgentId,
   tryResolveLegacyCompatibilityAgentId,
@@ -29,6 +34,7 @@ import {
   resolveUnsuffixedSqliteTargetFromSessionStorePath,
 } from "./session-sqlite-target-paths.js";
 import {
+  readSessionStoreRegistryRows,
   resolveSqliteTargetFromSessionStorePath,
   type SessionStoreRegistryRead,
 } from "./session-sqlite-target.js";
@@ -145,7 +151,7 @@ function resolveSessionStoreDiscoveryState(
 
 export function resolveAllAgentSessionStoreTargetsSync(
   cfg: OpenClawConfig,
-  params: {
+  params: DatabaseRecoveryOptions & {
     env?: NodeJS.ProcessEnv;
     agentIds?: ReadonlySet<string>;
     fixedStoreAgentIds?: ReadonlySet<string>;
@@ -160,18 +166,20 @@ export function resolveAllAgentSessionStoreTargetsSync(
   return resolveAllAgentSessionStoreTargets(cfg, params, false);
 }
 
+type DatabaseRecoveryOptions = {
+  recoverRegisteredDatabases?: true | "migration";
+  includeDatabase?: (path: string) => boolean;
+  onRetainedStore?: (databasePath: string, logicalPath: string) => void;
+};
+
 export function resolveAllAgentSessionStoreCandidateTargetsSync(
   cfg: OpenClawConfig,
-  params: {
+  params: DatabaseRecoveryOptions & {
     env?: NodeJS.ProcessEnv;
     registeredDatabases?: SessionStoreRegistryRead;
   } = {},
 ): SessionStoreTarget[] {
-  return resolveAllAgentSessionStoreTargets(
-    cfg,
-    { env: params.env, registeredDatabases: params.registeredDatabases },
-    true,
-  );
+  return resolveAllAgentSessionStoreTargets(cfg, params, true);
 }
 
 function resolveAllAgentSessionStoreTargets(
@@ -219,6 +227,7 @@ function resolveAllAgentSessionStoreTargets(
     return validatedStorePath ? [{ ...target, storePath: validatedStorePath }] : [];
   });
   let nativeOwners: ReadonlyMap<string, string | undefined> | undefined;
+  const historicalPaths = new Map<SessionStoreTarget, string>();
   const discoveredTargets = agentsRoots.flatMap((agentsDir) => {
     try {
       const realAgentsRoot = getRealAgentsRoot(agentsDir);
@@ -247,14 +256,32 @@ function resolveAllAgentSessionStoreTargets(
         if (!valid) {
           return [];
         }
-        if (!recoveryCandidates) {
-          nativeOwners ??= resolveConfiguredAgentDatabaseOwners(cfg, env, false);
-          const database = resolveUnsuffixedSqliteTargetFromSessionStorePath(discovered.storePath);
-          const nativeOwner = nativeOwners.get(database.path);
-          if (nativeOwner && nativeOwner !== discovered.agentId) {
-            params.onLegacyOnlyTarget?.(discovered);
-            return [];
-          }
+        if (recoveryCandidates && !params.recoverRegisteredDatabases) {
+          return [discovered];
+        }
+        nativeOwners ??= resolveConfiguredAgentDatabaseOwners(cfg, env, false);
+        const database = resolveUnsuffixedSqliteTargetFromSessionStorePath(discovered.storePath);
+        if (params.includeDatabase && !params.includeDatabase(database.path)) {
+          return [];
+        }
+        const nativeOwner = nativeOwners.get(database.path);
+        if (!recoveryCandidates && nativeOwner && nativeOwner !== discovered.agentId) {
+          params.onLegacyOnlyTarget?.(discovered);
+          return [];
+        }
+        if (
+          params.recoverRegisteredDatabases &&
+          !nativeOwners.has(database.path) &&
+          discovered.agentId !== LEGACY_IMPLICIT_AGENT_ID &&
+          !isReservedSystemAgentId(discovered.agentId) &&
+          resolveValidatedDiscoveredStorePathSync({
+            sessionsDir,
+            agentsRoot: agentsDir,
+            realAgentsRoot,
+            sqliteOnly: true,
+          })
+        ) {
+          historicalPaths.set(discovered, database.path);
         }
         return [discovered];
       });
@@ -265,16 +292,60 @@ function resolveAllAgentSessionStoreTargets(
       throw err;
     }
   });
-  return dedupeSessionStoreTargetsBySqliteTarget(
-    [...validatedConfiguredTargets, ...discoveredTargets],
-    {
-      defaultAgentId: resolveSessionStoreCompatibilityAgentId(cfg),
-      env,
-      onResolvedTarget: params.onResolvedTarget,
-      registeredDatabases: params.registeredDatabases,
-      readCandidates: params.readCandidates,
-    },
-  );
+  // Registry errors must not be handled as skippable directory traversal errors.
+  const candidates = [...validatedConfiguredTargets];
+  let registeredOwner: ReturnType<typeof createAgentDatabaseOwnerLookup> | undefined;
+  let registry = params.registeredDatabases;
+  let isHeld: ReturnType<typeof createRetainedAgentDatabaseMatcher> | undefined;
+  for (const target of discoveredTargets) {
+    const file = historicalPaths.get(target);
+    if (file) {
+      if (!registeredOwner) {
+        registry = readSessionStoreRegistryRows(registry, env);
+        registeredOwner = createAgentDatabaseOwnerLookup(registry);
+      }
+      const owner = registeredOwner(file);
+      if (owner && owner !== target.agentId && !isReservedSystemAgentId(owner)) {
+        isHeld ??= createRetainedAgentDatabaseMatcher(env, () =>
+          resolveConfiguredAgentDatabaseTargets(cfg, { env, registeredDatabases: registry }),
+        );
+        if (isHeld(file, owner) || isHeld(file, target.agentId)) {
+          continue;
+        }
+        const retained = { agentId: owner, storePath: file };
+        if (!params.excludeTarget?.(retained)) {
+          const verified = inspectOpenClawAgentDatabaseOwner(file);
+          if (verified.status === "unowned" && params.recoverRegisteredDatabases === "migration") {
+            throw new Error(
+              `Registered session database ${file} has no recorded owner. Restore its ownership metadata from a verified backup before retrying session migration.`,
+            );
+          }
+          if (verified.status !== "owned") {
+            // Let the per-store scan diagnose schema and integrity failures, including
+            // stores that must be deferred until after entry preparation.
+            candidates.push(target);
+            continue;
+          }
+          if (verified.agentId !== owner) {
+            throw new Error(
+              `Cannot verify registered session database owner for ${file}. Check the database registration against the stored agent ID before retrying Doctor.`,
+            );
+          }
+          params.onRetainedStore?.(file, target.storePath);
+          candidates.push(retained);
+        }
+        continue;
+      }
+    }
+    candidates.push(target);
+  }
+  return dedupeSessionStoreTargetsBySqliteTarget(candidates, {
+    defaultAgentId: resolveSessionStoreCompatibilityAgentId(cfg),
+    env,
+    onResolvedTarget: params.onResolvedTarget,
+    registeredDatabases: registry,
+    readCandidates: params.readCandidates,
+  });
 }
 
 export type ExistingAgentSessionStoreTargetResolver = (

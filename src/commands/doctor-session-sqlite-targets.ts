@@ -79,7 +79,22 @@ export async function prepareDoctorSessionSqliteTargets(
     });
   };
   if (params.mode === "import" && params.invocationPurpose !== "startup") {
-    await repairEntryStates(resolved.targets);
+    // Keep logical targets for legacy import, but inspect the matching physical owners.
+    if (params.allAgents && !params.store && !params.agent) {
+      const selected = new Set(
+        resolved.targets.map((target) => resolveTargetSqlitePath(target, params.env)),
+      );
+      const databases = resolveAllAgentSessionStoreCandidateTargetsSync(params.cfg, {
+        env: params.env,
+        recoverRegisteredDatabases: true,
+        includeDatabase: (file) => selected.has(file),
+      });
+      await repairEntryStates(
+        databases.filter((target) => selected.has(resolveTargetSqlitePath(target, params.env))),
+      );
+    } else {
+      await repairEntryStates(resolved.targets);
+    }
   }
   return { ...resolved, repairEntryStates };
 }

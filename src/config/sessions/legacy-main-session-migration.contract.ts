@@ -13,6 +13,7 @@ type LegacyMainSessionMigrationOutcomeKind =
   | "migrated-in-place"
   | "migrated-cross-store"
   | "canonical-exists-identical"
+  | "linked-parent"
   | "divergent-canonical"
   | "divergent-aliases"
   | "legacy-json-store"

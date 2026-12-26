@@ -7,6 +7,7 @@ import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shar
 import { isInternalSessionEffectsKey } from "./internal-session-key.js";
 import type { SessionEntrySummary } from "./session-accessor.sqlite-contract.js";
 import { projectSqliteSessionOwner } from "./session-accessor.sqlite-owner-projection.js";
+import { collectSessionStateIdsForEntry } from "./session-accessor.sqlite-references.js";
 import {
   getSessionKysely,
   resolveSqliteScope,
@@ -22,11 +23,16 @@ import type { SessionEntry } from "./types.js";
 type CanonicalRepairRow = InferResult<ReturnType<typeof canonicalRepairQuery>>[number];
 
 export type CanonicalSessionRepairFact = {
+  recoveryGenerationIds?: ReadonlySet<string>;
+  currentSessionId?: string;
   canonicalOwnerSessionKey?: string;
   delivery?: SessionEntry["delivery"];
   forkSourceSessionKey?: string;
+  forkSourceSessionId?: string;
   groupId?: string;
   parentSessionKey?: string;
+  parentSessionId?: string;
+  spawnedBySessionId?: string;
   rawCompareRequired: boolean;
   ownedSessionId?: string;
   sessionKey: string;
@@ -179,6 +185,7 @@ function scanCanonicalSessionFactsFromDatabase(
   const scanned: ScannedCanonicalSessionFact[] = [];
   const validSessionKeysById = new Map<string, string[]>();
   const inventoriedSessionKeys = new Set<string>();
+  const recoveryGenerations = new Map<string, Set<string>>();
   for (const row of iterateSqliteQuerySync(
     database.db,
     canonicalRepairQuery(database, includeSnapshots),
@@ -191,6 +198,12 @@ function scanCanonicalSessionFactsFromDatabase(
       validSessionKeysById.set(row.current_session_id, keys);
     }
     const entry = persistedEntry ?? hydrateCanonicalRepairEntry(row);
+    if (
+      includeSnapshots &&
+      (row.entry_json === "{}" || row.session_key.toLowerCase().includes("legacy-main-conflict-"))
+    ) {
+      recoveryGenerations.set(row.session_key, new Set(collectSessionStateIdsForEntry(entry)));
+    }
     const lineageProjectionMismatch = Boolean(
       persistedEntry &&
       ((row.parent_session_key ?? undefined) !==
@@ -202,8 +215,11 @@ function scanCanonicalSessionFactsFromDatabase(
     const decision = {
       delivery: entry.delivery,
       forkSourceSessionKey: entry.forkSource?.sessionKey,
+      forkSourceSessionId: entry.forkSource?.sessionId,
       groupId: entry.groupId,
       parentSessionKey: entry.parentSessionKey,
+      parentSessionId: entry.parentSessionId,
+      spawnedBySessionId: entry.spawnedBySessionId,
       rawCompareRequired: row.entry_valid !== 1 || !persistedEntry || lineageProjectionMismatch,
       ...(row.current_window_owner_session_key === row.session_key
         ? { ownedSessionId: row.current_session_id }
@@ -217,6 +233,17 @@ function scanCanonicalSessionFactsFromDatabase(
       decision,
       entryJsonIsEmpty: row.entry_json === "{}",
     });
+  }
+  // A child can outlive several parent resets. The current entry alone no
+  // longer identifies every retained generation after a rename or restart.
+  if (recoveryGenerations.size) {
+    const windows = getSessionKysely(database.db)
+      .selectFrom("session_windows")
+      .select(["session_key", "session_id"])
+      .where("session_key", "in", sqliteStringSet([...recoveryGenerations.keys()]));
+    for (const window of iterateSqliteQuerySync(database.db, windows)) {
+      recoveryGenerations.get(window.session_key)?.add(window.session_id);
+    }
   }
   const facts: CanonicalSessionRepairFact[] = [];
   for (const fact of scanned) {
@@ -237,6 +264,10 @@ function scanCanonicalSessionFactsFromDatabase(
     if (!isEmptyWindowOwner || canonicalOwnerSessionKey) {
       facts.push({
         ...fact.decision,
+        currentSessionId: fact.currentSessionId,
+        ...(recoveryGenerations.has(fact.decision.sessionKey)
+          ? { recoveryGenerationIds: recoveryGenerations.get(fact.decision.sessionKey) }
+          : {}),
         ...(canonicalOwnerSessionKey ? { canonicalOwnerSessionKey } : {}),
       });
     }
