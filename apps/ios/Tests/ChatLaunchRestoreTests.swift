@@ -1,4 +1,5 @@
 import Foundation
+import GRDB
 import Observation
 import Synchronization
 import Testing
@@ -116,6 +117,34 @@ struct ChatLaunchRestoreTests {
             release.finish()
             await restore.snapshotTask?.value
         }
+    }
+
+    @Test func `a snapshot past its deadline gives back the database`() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: "launch-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let databases = try OpenClawClientDatabases(directoryURL: directory)
+        let store = databases.store(gatewayID: "gateway")
+        try await store.storeSessionRoutingIdentity(#require(OpenClawChatSessionRoutingIdentity(
+            scope: "per-sender", mainSessionKey: "main", defaultAgentID: "main")))
+        try await databases.cacheQueue.write { db in
+            try db.execute(sql: """
+            ALTER TABLE cached_messages RENAME TO held_messages;
+            CREATE VIEW cached_messages AS
+            WITH RECURSIVE endless(rowid) AS (SELECT 1 UNION ALL SELECT rowid + 1 FROM endless)
+            SELECT rowid, 'gateway' AS gateway_id, 'main' AS session_key, 'main' AS agent_id,
+                rowid AS position, '' AS payload_json
+            FROM endless WHERE rowid < 0;
+            """)
+        }
+        let snapshot = Task.detached {
+            await databases.chatLaunchSnapshot(gatewayID: "gateway") { _ in
+                .init(sessionKey: "main", agentID: "main")
+            }
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        snapshot.cancel()
+        #expect(await snapshot.value == nil)
+        #expect(try await databases.cacheQueue.read { try Int.fetchOne($0, sql: "SELECT 1") } == 1)
     }
 
     @Test @MainActor func `the first frame gets only the rows that fill the screen`() {

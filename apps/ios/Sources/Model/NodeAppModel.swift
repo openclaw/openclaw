@@ -1501,7 +1501,7 @@ final class NodeAppModel {
         restore.snapshotTask = Task.detached(priority: .userInitiated) {
             guard let databases = await preparation.task.value else { return restore.finish(nil) }
             await beforeSnapshot()
-            let snapshot = databases.chatLaunchSnapshot(gatewayID: gatewayID) { routing in
+            let snapshot = await databases.chatLaunchSnapshot(gatewayID: gatewayID) { routing in
                 Self.launchTarget(routing: routing, selectedAgentID: selectedAgentID)
             }
             let agentID = snapshot?.target.agentID ?? snapshot?.routing.defaultAgentID.lowercased()

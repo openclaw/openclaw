@@ -171,52 +171,17 @@ public actor OpenClawChatSQLiteTranscriptCache: OpenClawChatTranscriptCache,
         let partition = scope.map { Data($0.utf8) }
         return await self.loadCachedRows(
             OpenClawChatMessage.self,
-            select: Self.selectTranscript,
-            discard: Self.discardTranscriptRow,
+            select: """
+            SELECT rowid, CAST(payload_json AS BLOB) AS payload_json FROM cached_messages
+            WHERE gateway_id = ? AND session_key = ? AND agent_id = ?
+            ORDER BY position
+            """,
+            discard: "DELETE FROM cached_messages WHERE rowid = ?",
             arguments: scope,
             context: "gateway transcript cache")
         { [databases] decoder, payload, rowID in
             try databases.decodedTranscriptMessages.message(
                 rowID: rowID, partition: partition, json: payload, decoder: decoder)
-        }
-    }
-
-    private static let selectTranscript = """
-    SELECT rowid, CAST(payload_json AS BLOB) AS payload_json FROM cached_messages
-    WHERE gateway_id = ? AND session_key = ? AND agent_id = ?
-    ORDER BY position
-    """
-    private static let discardTranscriptRow = "DELETE FROM cached_messages WHERE rowid = ?"
-
-    static func transcript(
-        in databases: OpenClawClientDatabases,
-        gatewayID: String,
-        target: OpenClawChatLaunchSnapshot.Target) -> [OpenClawChatMessage]
-    {
-        let agentID = OpenClawChatViewModel.transcriptCacheAgentID(
-            sessionKey: target.sessionKey, agentID: target.agentID)
-        let scope = [gatewayID, target.sessionKey, self.normalizedAgentID(agentID)]
-        let partition = scope.map { Data($0.utf8) }
-        do {
-            return try databases.cacheQueue.write { db in
-                try self.readCachedRows(
-                    OpenClawChatMessage.self,
-                    in: db,
-                    select: self.selectTranscript,
-                    discard: self.discardTranscriptRow,
-                    arguments: StatementArguments(scope),
-                    context: "gateway transcript cache",
-                    decoder: databases.cacheDecoder)
-                { decoder, payload, rowID in
-                    try databases.decodedTranscriptMessages.message(
-                        rowID: rowID, partition: partition, json: payload, decoder: decoder)
-                }
-            }
-        } catch is CancellationError {
-            return []
-        } catch {
-            cacheLogger.error("launch transcript read failed: \(error.localizedDescription, privacy: .public)")
-            return []
         }
     }
 

@@ -17,22 +17,15 @@ extension OpenClawChatSQLiteTranscriptCache {
 
     /// Synchronous so the first frame after a cold start can draw the last known agent.
     public nonisolated func loadAgentIdentities() -> [OpenClawChatCachedAgentIdentity] {
-        Self.agentIdentities(in: self.databases, gatewayID: self.gatewayID)
-    }
-
-    static func agentIdentities(
-        in databases: OpenClawClientDatabases,
-        gatewayID: String) -> [OpenClawChatCachedAgentIdentity]
-    {
         do {
-            return try databases.cacheQueue.read { db in
+            return try self.databases.cacheQueue.read { db in
                 try Row.fetchAll(
                     db,
                     sql: """
                     SELECT agent_id, payload_json, avatar
                     FROM cached_agent_identities WHERE gateway_id = ? ORDER BY position
                     """,
-                    arguments: [gatewayID]).compactMap { row in
+                    arguments: [self.gatewayID]).compactMap { row in
                     let agentID: String = row["agent_id"]
                     let json: String = row["payload_json"]
                     guard let payload = try? JSONDecoder().decode(AgentIdentityPayload.self, from: Data(json.utf8))

@@ -21,17 +21,24 @@ public struct OpenClawChatLaunchSnapshot: Sendable {
 extension OpenClawClientDatabases {
     public func chatLaunchSnapshot(
         gatewayID: String,
-        target: (OpenClawChatSessionRoutingIdentity) -> OpenClawChatLaunchSnapshot
-            .Target) -> OpenClawChatLaunchSnapshot?
+        target: (OpenClawChatSessionRoutingIdentity) -> OpenClawChatLaunchSnapshot.Target) async
+        -> OpenClawChatLaunchSnapshot?
     {
-        guard !self.hasPendingGatewayRemoval(gatewayID: gatewayID),
+        let store = self.store(gatewayID: gatewayID)
+        guard !Task.isCancelled, !self.hasPendingGatewayRemoval(gatewayID: gatewayID),
               let routing = self.loadSessionRoutingIdentity(gatewayID: gatewayID) else { return nil }
         let target = target(routing)
+        let transcript = await store.loadTranscript(
+            sessionKey: target.sessionKey,
+            agentID: OpenClawChatViewModel.transcriptCacheAgentID(
+                sessionKey: target.sessionKey,
+                agentID: target.agentID))
+        guard !Task.isCancelled else { return nil }
         return OpenClawChatLaunchSnapshot(
             gatewayID: gatewayID,
             routing: routing,
-            agents: OpenClawChatSQLiteTranscriptCache.agentIdentities(in: self, gatewayID: gatewayID),
+            agents: store.loadAgentIdentities(),
             target: target,
-            transcript: OpenClawChatSQLiteTranscriptCache.transcript(in: self, gatewayID: gatewayID, target: target))
+            transcript: transcript)
     }
 }
