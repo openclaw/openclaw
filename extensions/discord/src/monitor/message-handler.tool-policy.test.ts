@@ -1,3 +1,4 @@
+import { GatewayDispatchEvents } from "discord-api-types/v10";
 import type {
   DiscordGuildChannelConfig,
   DiscordGuildEntry,
@@ -8,6 +9,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { setDiscordPolicyBindings } from "../channel-policy-state.js";
 import { resolveDiscordGroupToolPolicy } from "../group-policy.js";
 import { ChannelType } from "../internal/discord.js";
+import { createInternalTestClient } from "../internal/test-builders.test-support.js";
 import { installDiscordIngressTestRuntime } from "../test-support/ingress-runtime.js";
 import { clearDiscordChannelInfoCacheForTest } from "./message-channel-info.test-support.js";
 import { buildDiscordMessageProcessContext } from "./message-handler.context.js";
@@ -119,12 +121,20 @@ it.each([
 
 // A background completion resolves the thread from its recorded facts, without the snapshot.
 it.each([
-  { name: "with the parent's info cached", evict: false },
-  { name: "after the parent's info left the cache", evict: true },
+  // Each case has its own parent, so it depends only on what its own events reported.
+  { name: "with the parent's info cached", parentId: "2461", denied: "exec" },
+  {
+    name: "after the parent's info left the cache",
+    parentId: "2462",
+    evict: true,
+    denied: "exec",
+  },
+  { name: "after the parent is renamed", parentId: "2463", rename: "renamed", denied: "write" },
 ])("applies an unresolved parent name entry to a thread's later turns: $name", async (row) => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const channels = {
       general: { tools: { deny: ["exec"] } },
+      renamed: { tools: { deny: ["write"] } },
       // Named like the thread's title, which any member can choose.
       focus: { tools: { allow: ["exec"] } },
     };
@@ -142,7 +152,7 @@ it.each([
       ...createDiscordPreflightArgs({
         cfg,
         discordConfig: cfg.channels?.discord,
-        client: createThreadClient({ threadId: "357", parentId: "246" }),
+        client: createThreadClient({ threadId: "357", parentId: row.parentId }),
         data: createGuildEvent({
           channelId: "357",
           guildId: "145",
@@ -160,9 +170,16 @@ it.each([
       mediaList: [],
     });
     const payload = result!.ctxPayload;
-    expect(payload).toMatchObject({ ThreadParentId: "246", GroupChannel: "#focus" });
+    expect(payload).toMatchObject({ ThreadParentId: row.parentId, GroupChannel: "#focus" });
     if (row.evict) {
       clearDiscordChannelInfoCacheForTest();
+    }
+    if (row.rename) {
+      await createInternalTestClient().dispatchGatewayEvent(GatewayDispatchEvents.ChannelUpdate, {
+        id: row.parentId,
+        type: ChannelType.GuildText,
+        name: row.rename,
+      });
     }
     expect(
       resolveDiscordGroupToolPolicy({
@@ -174,7 +191,7 @@ it.each([
         groupSpace: payload.GroupSpace,
         senderId: payload.SenderId,
       }),
-    ).toEqual({ deny: ["exec"] });
+    ).toEqual({ deny: [row.denied] });
   });
 });
 
