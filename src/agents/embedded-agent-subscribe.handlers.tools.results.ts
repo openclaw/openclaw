@@ -473,7 +473,11 @@ export async function emitToolResultOutput(params: {
     }
     try {
       const replies = await execApprovalReplyModuleLoader.load();
-      const delivery = state.approvalDelivery ?? { inFlight: 0, stopWaiting: createDeferredCore() };
+      const delivery = state.approvalDelivery ?? {
+        prompts: 0,
+        notices: 0,
+        stopWaiting: createDeferredCore(),
+      };
       if (typeof delivery === "string") {
         return;
       }
@@ -481,7 +485,8 @@ export async function emitToolResultOutput(params: {
         ? replies.buildTypedExecApprovalPendingReplyPayload(approval)
         : replies.buildExecApprovalUnavailableReplyPayload(approval);
       state.approvalDelivery = delivery;
-      delivery.inFlight += 1;
+      const kind = approvalPending ? "prompts" : "notices";
+      delivery[kind] += 1;
       try {
         const sent = ctx.params.onToolResult(payload);
         if (sent) {
@@ -491,8 +496,11 @@ export async function emitToolResultOutput(params: {
           state.deterministicApprovalPromptSent = true;
         }
       } finally {
-        if (state.approvalDelivery === delivery && --delivery.inFlight === 0) {
-          state.approvalDelivery = undefined;
+        if (state.approvalDelivery === delivery) {
+          delivery[kind] -= 1;
+          if (!delivery.prompts && !delivery.notices) {
+            state.approvalDelivery = undefined;
+          }
         }
       }
     } catch (error) {
@@ -514,7 +522,8 @@ export async function emitToolResultOutput(params: {
       state.lastToolError = terminal.lastToolError;
     } finally {
       if (approvalPending && !state.approvalDeliveryClosed) {
-        state.deterministicApprovalPromptPending = false;
+        state.deterministicApprovalPromptPending =
+          typeof state.approvalDelivery === "object" && state.approvalDelivery.prompts > 0;
       }
     }
     return;

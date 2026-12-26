@@ -444,12 +444,11 @@ export function handleAgentEnd(
       ctx.state.terminalStopReason ??
       (!isError && isAssistantMessage(lastAssistant) ? lastAssistant.stopReason : undefined);
     const terminalAborted = ctx.state.terminalAborted ?? ctx.params.isTerminalAborted?.();
-    const toolErrorSummary =
-      ctx.state.approvalDelivery === "unconfirmed"
-        ? UNCONFIRMED_APPROVAL_DELIVERY.error
-        : terminalAborted === true && ctx.state.lastToolError
-          ? summarizeToolValidationError(ctx.state.lastToolError)
-          : undefined;
+    const toolErrorSummary = ctx.state.approvalDeliveryUnconfirmed
+      ? UNCONFIRMED_APPROVAL_DELIVERY.error
+      : terminalAborted === true && ctx.state.lastToolError
+        ? summarizeToolValidationError(ctx.state.lastToolError)
+        : undefined;
     const data = {
       phase:
         ctx.params.terminalLifecyclePhase === "finishing" ? "finishing" : isError ? "error" : "end",
@@ -575,6 +574,7 @@ export function handleAgentEnd(
         hasPendingContinuation:
           ctx.state.yielded ||
           ctx.state.deterministicApprovalPromptPending ||
+          ctx.state.approvalDelivery === "unconfirmed-prompt" ||
           ctx.state.deterministicApprovalPromptSent ||
           hasCompletionMessageSessionSpawn(ctx.state.acceptedSessionSpawns) ||
           hasAsyncActivity(ctx.state.toolMetas),

@@ -381,7 +381,11 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
       return undefined;
     }
     state.deterministicApprovalPromptPending = false;
-    state.approvalDelivery = delivery ? "unconfirmed" : "closed";
+    state.approvalDelivery = !delivery
+      ? "closed"
+      : delivery.prompts > 0
+        ? "unconfirmed-prompt"
+        : "unconfirmed-notice";
     delivery?.stopWaiting.resolve();
     return delivery ? (state.pendingEventChain ?? undefined) : undefined;
   };
@@ -397,9 +401,7 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
       joinWork: () => pending,
       runAbortSignal: params.runAbortSignal,
       onTimeout: () => {
-        if (typeof state.approvalDelivery === "object") {
-          void interruptApprovalDelivery();
-        }
+        void interruptApprovalDelivery();
       },
     }).then(() => handled);
   });
@@ -407,7 +409,7 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
 
   const getLastToolError = (): ToolErrorSummary | undefined => {
     const error = state.lastToolError;
-    if (state.approvalDelivery === "unconfirmed") {
+    if (state.approvalDeliveryUnconfirmed) {
       return error
         ? { ...error, approvalDeliveryUnconfirmed: true }
         : { ...UNCONFIRMED_APPROVAL_DELIVERY };

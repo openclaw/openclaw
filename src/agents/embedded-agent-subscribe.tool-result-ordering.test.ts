@@ -19,7 +19,9 @@ import {
   testing,
   waitUntilCompleted,
 } from "./code-mode.test-support.js";
+import { RUN_LIVENESS_JOIN_TIMEOUT_MS } from "./embedded-agent-runner/run/abortable.js";
 import { buildEmbeddedRunPayloads } from "./embedded-agent-runner/run/payloads.js";
+import { recordEmbeddedToolReceipt } from "./embedded-agent-runner/tool-send-receipts.js";
 import {
   createSubscribedSessionHarness,
   emitAssistantTextDeltaAndEnd,
@@ -30,6 +32,7 @@ import {
   createOpenAiResponsesTextBlock,
 } from "./embedded-agent-subscribe.openai-responses.test-helpers.js";
 import type { SubscribeEmbeddedAgentSessionParams } from "./embedded-agent-subscribe.types.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 import { makeAgentAssistantMessage } from "./test-helpers/agent-message-fixtures.js";
 import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
 import {
@@ -714,9 +717,9 @@ describe("tool result ordering", () => {
     expect(h.onAgentEvent).toHaveBeenCalledTimes(before);
   });
 
-  function holdApproval() {
+  function holdApproval(params: Omit<Params, "session" | "runId"> = {}) {
     const onToolStreamBoundary = vi.fn();
-    const h = deliveryHarness({ onToolStreamBoundary });
+    const h = deliveryHarness({ onToolStreamBoundary, ...params });
     const entered = createDeferred();
     const notice = createDeferred();
     h.onToolResult.mockImplementationOnce(() => {
@@ -725,6 +728,79 @@ describe("tool result ordering", () => {
     });
     return { h, entered, notice, onToolStreamBoundary };
   }
+
+  it.each([pendingApproval, unavailableApproval])(
+    "keeps continuation separate from delivery for $status",
+    async (details) => {
+      const decide = vi.fn();
+      const { h, entered, notice } = holdApproval({ onBeforeTerminalDelivery: decide });
+      h.start("exec", "approval");
+      h.end("exec", "approval", { details });
+      await entered.promise;
+      const done = h.finish("Answer from a different tool.");
+      void h.subscription.interruptApprovalDelivery?.();
+      notice.resolve();
+      await done;
+      expect(h.subscription.didSendDeterministicApprovalPrompt()).toBe(false);
+      expect(h.subscription.getLastToolError()?.errorCode).toBe("approval_delivery_unconfirmed");
+      expect(decide).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          hasAssistantVisibleText: true,
+          hasPendingContinuation: details === pendingApproval,
+        }),
+      );
+    },
+  );
+
+  it.each(["queued approval", "settled receipt"])(
+    "settles a %s behind a held stream boundary",
+    async (kind) => {
+      const boundary = createEnteredGate();
+      const onAgentToolResult = vi.fn();
+      const h = deliveryHarness({ onToolStreamBoundary: boundary.hold, onAgentToolResult });
+      const receipt = kind === "settled receipt";
+      const name = receipt ? "message" : "exec";
+      if (!receipt) {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      }
+      try {
+        h.start("read", "first");
+        h.start(name, "second", receipt ? { action: "send", message: "settled", final: true } : {});
+        h.end("read", "first", { content: [] });
+        await boundary.entered;
+        if (receipt) {
+          const messageDelivery = {
+            status: "settled",
+            sourceReplyDelivered: true,
+            partialDelivery: false,
+            createdThreadIds: [],
+          };
+          recordEmbeddedToolReceipt(h.session.sessionManager, "second", { messageDelivery }, true);
+        }
+        h.end(name, "second", receipt ? { content: [] } : { details: pendingApproval });
+        const before = h.onAgentEvent.mock.calls.length;
+        if (receipt) {
+          h.subscription.unsubscribe();
+        } else {
+          h.emit({ type: "agent_end", messages: [], willRetry: false });
+          await vi.advanceTimersByTimeAsync(RUN_LIVENESS_JOIN_TIMEOUT_MS);
+        }
+        boundary.release();
+        await h.subscription.waitForPendingEvents();
+        if (receipt) {
+          expect(h.subscription.getSourceReplyDelivered()).toBe(true);
+          expect(onAgentToolResult).toHaveBeenCalledTimes(2);
+          expect(h.onAgentEvent).toHaveBeenCalledTimes(before);
+        }
+        expect(h.onToolResult).not.toHaveBeenCalled();
+        expect(h.subscription.getLastToolError()).toBeUndefined();
+        expect(h.subscription.didSendDeterministicApprovalPrompt()).toBe(false);
+      } finally {
+        boundary.release();
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("keeps an unresolved write failure alongside unconfirmed approval delivery", async () => {
     const { h, entered, notice } = holdApproval();

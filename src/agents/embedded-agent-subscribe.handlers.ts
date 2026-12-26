@@ -34,11 +34,11 @@ export function createEmbeddedAgentSessionEventHandler(ctx: EmbeddedAgentSubscri
   let assistantReplyToId: string | undefined;
   const scheduleEvent = (evt: AgentSessionEvent, handler: () => unknown): void | Promise<void> => {
     const run = () => {
-      if (ctx.state.unsubscribed) {
+      if (ctx.state.unsubscribed && evt.type !== "tool_execution_end") {
         return undefined;
       }
       try {
-        if (evt.type !== "message_update") {
+        if (!ctx.state.unsubscribed && evt.type !== "message_update") {
           ctx.flushAssistantStream();
         }
         return handler();
