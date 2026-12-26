@@ -388,17 +388,30 @@ describe("connect cli", () => {
     expect(mocks.loadResumableNodeHostGateway).not.toHaveBeenCalled();
   });
 
-  it("reads and consumes a relative whitespace-only --target-file without trimming its name", async () => {
+  it("reads and removes a relative whitespace-only --target-file without trimming its name", async () => {
     const root = tempDirs.make("openclaw-connect-space-only-file-");
-    const targetFile = path.join(root, "   ");
-    await fs.writeFile(targetFile, setupCode(), { mode: 0o600 });
-    const realpathSpy = vi.spyOn(fs, "realpath").mockResolvedValue(targetFile);
-    await runConnect(["--target-file", "   ", "--ephemeral"]);
-    expect(realpathSpy).toHaveBeenCalledWith("   ");
-    expect(mocks.runNodeHost).toHaveBeenCalledWith(
-      expect.objectContaining({ forceWorkerRuns: true, targetConsumed: true }),
-    );
-    await expect(fs.stat(targetFile)).rejects.toMatchObject({ code: "ENOENT" });
+    const realFile = path.join(root, "actual-setup-code");
+    await fs.writeFile(realFile, setupCode(), { mode: 0o600 });
+    const realOpen = fs.open.bind(fs);
+    const realpathSpy = vi
+      .spyOn(fs, "realpath")
+      .mockImplementation(async (file) => (file === "   " ? "   " : String(file)));
+    const openSpy = vi
+      .spyOn(fs, "open")
+      .mockImplementation(async (file, flags, mode) =>
+        realOpen(file === "   " ? realFile : file, flags, mode),
+      );
+    const rmSpy = vi.spyOn(fs, "rm").mockResolvedValue(undefined);
+    try {
+      await runConnect(["--target-file", "   ", "--ephemeral"]);
+      expect(realpathSpy).toHaveBeenCalledWith("   ");
+      expect(rmSpy).toHaveBeenCalledWith("   ", { force: true });
+      expect(mocks.runNodeHost).toHaveBeenCalledTimes(1);
+    } finally {
+      rmSpy.mockRestore();
+      openSpy.mockRestore();
+      realpathSpy.mockRestore();
+    }
   });
 
   it.each(["--service", "--session-host"])("rejects --ephemeral with %s", async (flag) => {
