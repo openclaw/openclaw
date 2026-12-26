@@ -20,6 +20,7 @@ struct QuickChatTextView: NSViewRepresentable {
         textView.drawsBackground = false
         textView.isRichText = false
         textView.isAutomaticQuoteSubstitutionEnabled = false
+        textView.isAutomaticDashSubstitutionEnabled = false
         textView.isAutomaticTextReplacementEnabled = false
         textView.font = .systemFont(ofSize: 16)
         textView.textColor = .labelColor
