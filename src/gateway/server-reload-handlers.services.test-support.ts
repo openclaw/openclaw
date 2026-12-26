@@ -214,7 +214,7 @@ export function registerGatewayTargetedServiceReloadTests({
       { change: "adds a chat reader", readers: [["reader", "all"]], restarted: ["memory-index"] },
       { change: "keeps the chat readers", readers: [], restarted: [] },
     ] as const)(
-      "restarts transcript-reader services when a plugin reload $change",
+      "restarts transcript-reader services only when a plugin reload changes the readers ($change)",
       async ({ readers, restarted }) => {
         const memoryIndex = createServiceRegistration(
           {
