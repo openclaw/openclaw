@@ -85,6 +85,7 @@ import { finalizeAcpTurnOutput } from "./dispatch-acp-finalize.js";
 import { resolveAcpTurnText } from "./dispatch-acp-prompt.js";
 import { appendRecentHistoryImageContext } from "./history-media.js";
 import { hasInboundMediaForUnderstanding } from "./inbound-media.js";
+import { formatTelegramReply } from "./inbound-meta.current-message.js";
 import { inboundRequesterRestrictsTools } from "./reply-tool-authority-inbound.js";
 import { assertPreparedConversationBindingRouteCurrent } from "./session-conversation-binding.js";
 
@@ -393,6 +394,7 @@ export async function tryDispatchAcpReplyCore(
       : auditRuntime.emitAcpLifecycleEnd({ ...lifecycle, endFields: resolveAuditEndFields() });
   };
   let transcriptPromptText = "";
+  let turnPromptText = "";
   let modelPromptText = "";
   let turnDispatched = false;
   let transcriptPersistenceAttempted = false;
@@ -414,7 +416,8 @@ export async function tryDispatchAcpReplyCore(
       sessionKey: canonicalSessionKey,
       agentId: acpAgentId,
       expectedSessionId: transcriptSessionId,
-      promptText: modelPromptText,
+      promptText: turnPromptText,
+      modelPromptText,
       transcriptPromptText,
       media:
         !transcriptPromptText.trim() ||
@@ -593,8 +596,9 @@ export async function tryDispatchAcpReplyCore(
       useMediaAttachments
         ? appendRecentHistoryImageContext({ promptText: text, images: recentHistoryImages })
         : text;
-    const turnPromptText = withRecentImages(promptText);
+    turnPromptText = withRecentImages(promptText);
     modelPromptText = resolveAcpTurnText({
+      quotedExcerpt: formatTelegramReply(params.ctx, "excerpt-only"),
       promptText: turnPromptText,
       sourceReplyDeliveryMode: params.sourceReplyDeliveryMode,
     });

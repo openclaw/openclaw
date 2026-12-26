@@ -1,5 +1,10 @@
 import type { TemplateContext } from "../templating.js";
-import { normalizePromptMetadataString, sanitizeTranscriptText } from "./inbound-meta.text.js";
+import { formatContextJson } from "./channel-prompt-context.js";
+import {
+  normalizePromptMetadataString,
+  sanitizePromptBody,
+  sanitizeTranscriptText,
+} from "./inbound-meta.text.js";
 
 function isTelegramInboundContext(ctx: TemplateContext): boolean {
   return [ctx.OriginatingChannel, ctx.Surface, ctx.Provider].some(
@@ -7,13 +12,32 @@ function isTelegramInboundContext(ctx: TemplateContext): boolean {
   );
 }
 
-function formatCurrentMessageBlock(ctx: TemplateContext, stateBody: boolean): string | undefined {
+export function formatTelegramReply(
+  ctx: TemplateContext,
+  mode: "excerpt-only" | "reply",
+): string | undefined {
   if (!isTelegramInboundContext(ctx)) {
+    return undefined;
+  }
+  const selections = ctx.BufferedQuoteTexts ?? (ctx.ReplyToIsQuote ? [ctx.ReplyToQuoteText] : []);
+  const excerpts = selections.flatMap((text) => {
+    const selected = sanitizePromptBody(text);
+    return selected?.trim() ? [`[Quoted excerpt: ${formatContextJson(selected)}]`] : [];
+  });
+  if (excerpts.length) {
+    return excerpts.join("\n");
+  }
+  if (mode === "excerpt-only") {
     return undefined;
   }
   const quote =
     sanitizeTranscriptText(ctx.ReplyToQuoteText) ?? sanitizeTranscriptText(ctx.ReplyToBody, "body");
-  if (!quote) {
+  return quote ? `[Replying to: ${JSON.stringify(quote)}]` : undefined;
+}
+
+function formatCurrentMessageBlock(ctx: TemplateContext, stateBody: boolean): string | undefined {
+  const reply = formatTelegramReply(ctx, "reply");
+  if (!reply) {
     return undefined;
   }
   const messageId =
@@ -25,9 +49,7 @@ function formatCurrentMessageBlock(ctx: TemplateContext, stateBody: boolean): st
       sanitizeTranscriptText(ctx.Body, "body"))
     : undefined;
   const header = messageId ? `#${messageId}:${currentBody ? ` ${currentBody}` : ""}` : currentBody;
-  return ["Current message:", `[Replying to: ${JSON.stringify(quote)}]`, header]
-    .filter((line) => line !== undefined)
-    .join("\n");
+  return ["Current message:", reply, header].filter((line) => line !== undefined).join("\n");
 }
 
 export function formatTelegramCurrentMessageContext(ctx: TemplateContext): string | undefined {

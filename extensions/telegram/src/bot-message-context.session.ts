@@ -199,7 +199,6 @@ export async function buildTelegramInboundContextPayload(
     originatingTo: telegramTo,
   } = params.bodyResult;
   const messageTimestamp = msg.date ? msg.date * 1000 : undefined;
-  const replyTarget = describeReplyTarget(msg);
   const bufferedMessages = options?.bufferedMessages ?? [];
   const hasMultiMessageBatch = bufferedMessages.length > 1;
   const shouldRenderBufferedBody = hasMultiMessageBatch && options?.ingressBuffer !== "text-batch";
@@ -238,15 +237,18 @@ export async function buildTelegramInboundContextPayload(
     return { ...target, forwardedFrom: resolveVisibleForwardOrigin(target.forwardedFrom) };
   };
   const visibleForwardOrigin = resolveVisibleForwardOrigin(forwardOrigin);
-  const visibleReplyTarget = resolveVisibleReplyTarget(replyTarget);
-  const visibleReplyTargetEntry = visibleReplyTarget
+  const replies = (hasMultiMessageBatch ? bufferedMessages : [msg]).map((message) =>
+    resolveVisibleReplyTarget(describeReplyTarget(message)),
+  );
+  let visibleReplyTarget = replies[0];
+  const firstReplyEntry = visibleReplyTarget
     ? replyTargetToChainEntry(
         visibleReplyTarget,
         replyChain.length === 0 ? replyMedia[0] : undefined,
       )
     : undefined;
   const inheritedReplyChain =
-    replyChain.length > 0 ? replyChain : visibleReplyTargetEntry ? [visibleReplyTargetEntry] : [];
+    replyChain.length > 0 ? replyChain : firstReplyEntry ? [firstReplyEntry] : [];
   const seenReplyMessageIds = new Set<string>();
   const rawReplyChain: TelegramReplyChainEntry[] = [];
   const appendReplyChainEntry = (entry: TelegramReplyChainEntry | undefined) => {
@@ -271,8 +273,11 @@ export async function buildTelegramInboundContextPayload(
     if (!bufferedMessage) {
       continue;
     }
-    const visible = resolveVisibleReplyTarget(describeReplyTarget(bufferedMessage));
+    const visible = replies[index];
     const entry = appendReplyChainEntry(visible ? replyTargetToChainEntry(visible) : undefined);
+    if (entry && rawReplyChain.length === 1) {
+      visibleReplyTarget = visible;
+    }
     if (entry && visible && resolveBufferedReplyMedia) {
       const media = await resolveBufferedReplyMedia(bufferedMessage);
       Object.assign(entry, replyTargetToChainEntry(visible, media));
@@ -286,8 +291,10 @@ export async function buildTelegramInboundContextPayload(
   }
   const visibleReplyChain = rawReplyChain.flatMap((entry) => {
     const selectedReplyEntry =
-      entry.messageId !== undefined && entry.messageId === visibleReplyTargetEntry?.messageId
-        ? visibleReplyTargetEntry
+      entry.messageId !== undefined &&
+      entry.messageId === firstReplyEntry?.messageId &&
+      replyChain.includes(entry)
+        ? firstReplyEntry
         : undefined;
     const visibleEntry = {
       ...entry,
@@ -638,6 +645,9 @@ export async function buildTelegramInboundContextPayload(
       ReplyChain: visibleReplyChain.length > 0 ? visibleReplyChain : undefined,
       ReplyToIsExternal: visibleReplyTarget?.source === "external_reply" ? true : undefined,
       ReplyToQuoteText: visibleReplyTarget?.quoteText,
+      BufferedQuoteTexts: hasMultiMessageBatch
+        ? replies.flatMap((reply) => (reply?.quoteText ? [reply.quoteText] : []))
+        : undefined,
       ReplyToQuotePosition: visibleReplyTarget?.quotePosition,
       ReplyToQuoteEntities: visibleReplyTarget?.quoteEntities,
       ReplyToQuoteSourceText: visibleReplyTarget?.quoteSourceText,
