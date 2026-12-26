@@ -117,18 +117,15 @@ async function readApprovalsFile(filePath: string): Promise<string> {
   }
 }
 
-async function resolveTargetNodeId(opts: ExecApprovalsCliOpts): Promise<string | null> {
-  const nodeTarget = normalizeOptionalString(opts.node) ?? "";
+function resolveTargetNode(opts: ExecApprovalsCliOpts): string | undefined {
+  const nodeTarget = normalizeOptionalString(opts.node);
   if (opts.gateway && nodeTarget) {
     throw new Error("Pass only one of --gateway or --node.");
   }
-  if (opts.gateway) {
-    return null;
+  if (opts.node !== undefined && !nodeTarget) {
+    throw new Error("--node must not be blank");
   }
-  if (!nodeTarget) {
-    return null;
-  }
-  return await resolveCliNodeId(opts, nodeTarget);
+  return nodeTarget;
 }
 
 async function loadSnapshot(
@@ -164,10 +161,11 @@ async function loadSnapshotTarget(opts: ExecApprovalsCliOpts): Promise<{
   nodeId: string | null;
   source: ApprovalsTargetSource;
 }> {
-  if (!opts.gateway && !opts.node) {
+  const node = resolveTargetNode(opts);
+  if (!opts.gateway && !node) {
     return { snapshot: await loadSnapshotLocal(), nodeId: null, source: "local" };
   }
-  const nodeId = await resolveTargetNodeId(opts);
+  const nodeId = node ? await resolveCliNodeId(opts, node) : null;
   const snapshot = await loadSnapshot(opts, nodeId);
   return { snapshot, nodeId, source: nodeId ? "node" : "gateway" };
 }
@@ -599,7 +597,7 @@ function resolveAgentKey(value?: string | null): string {
 async function loadWritableAllowlistAgent(opts: ExecApprovalsCliOpts) {
   const agentKey = resolveAgentKey(opts.agent);
   if (agentKey !== "*") {
-    const source = !opts.gateway && !opts.node ? "local" : opts.gateway ? "gateway" : "node";
+    const source = resolveTargetNode(opts) ? "node" : opts.gateway ? "gateway" : "local";
     const { config } = await loadConfigForApprovalsTarget({ opts, source });
     if (!config) {
       throw new Error("Config unavailable; cannot validate --agent.");
@@ -887,10 +885,11 @@ export function registerExecApprovalsCli(program: Command) {
   const grants = approvals
     .command("grants")
     .description("Standing grants minted by allow-always on automation approvals");
+  const defaultGrantListLimit = 200;
   const grantsListCmd = grants
     .command("list")
     .description("List standing grants, newest first")
-    .option("--limit <n>", "Maximum rows to return (default 200)")
+    .option("--limit <n>", `Maximum rows to return (default ${defaultGrantListLimit})`)
     .action(async (opts: ExecApprovalsCliOpts & { limit?: string }) => {
       await runApprovalsAction(opts, async () => {
         const limit = parseOptionalPositiveInteger(opts.limit, "--limit", ".");
@@ -909,8 +908,10 @@ export function registerExecApprovalsCli(program: Command) {
           return;
         }
         const now = Date.now();
+        const count = standingGrants.length;
+        const suffix = count >= (limit ?? defaultGrantListLimit) ? "+" : "";
         defaultRuntime.log(
-          `${theme.heading("Standing grants")} ${theme.muted(`(${standingGrants.length})`)}`,
+          `${theme.heading("Standing grants")} ${theme.muted(`(${count}${suffix})`)}`,
         );
         defaultRuntime.log(
           renderTerminalSafeTable({

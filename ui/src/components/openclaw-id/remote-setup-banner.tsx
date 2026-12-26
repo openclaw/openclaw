@@ -6,7 +6,7 @@ import { readGatewayOperatorAccess } from "../../app/operator-access.ts";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { registerOpenClawIdEnglish } from "../../i18n/locales/en-openclaw-id.ts";
 import { pauseOwnerApprovalNotifications } from "../../lib/openclaw-id/owner-approval-notifications.ts";
-import type { FormerPeople } from "../../lib/openclaw-id/remote-setup.ts";
+import { canSetUpRemoteAccess, type FormerPeople } from "../../lib/openclaw-id/remote-setup.ts";
 import type { OpenClawIdStatusResult } from "../../lib/openclaw-id/types.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
@@ -28,7 +28,7 @@ export function remoteSetupAction(gateway: ApplicationGateway) {
   return menus.get(gateway)?.();
 }
 function remoteSetupMode(status: OpenClawIdStatusResult) {
-  if (status.channel !== "local_operator" || status.status.state === "off") {
+  if (!canSetUpRemoteAccess(status) || status.status.state === "off") {
     return null;
   }
   if (status.pendingSetup) {
@@ -37,13 +37,13 @@ function remoteSetupMode(status: OpenClawIdStatusResult) {
   if (status.upgrade) {
     return "upgrade";
   }
-  if (status.protocol?.active === "v2" && status.link.linked && status.owner) {
+  if (status.protocol?.active === "v2" && status.link.linked) {
     return "people";
   }
   return !status.link.linked &&
     status.protocol?.active === null &&
     status.protocol.offered === "v2" &&
-    status.remoteAccessSetup === "local"
+    status.remoteAccessSetup !== null
     ? "setup"
     : null;
 }
@@ -147,8 +147,10 @@ export function RemoteSetupBanner(props: {
       setOffer(null);
       return;
     }
+    const ownAttempt =
+      status.channel === "local_operator" ||
+      interrupted(status.upgrade?.hostname ?? status.link.hostname);
     if (mode === "people") {
-      interrupted(status.link.hostname, false);
       const people = await client
         .request<FormerPeople | null>("openclawId.formerPeople", {})
         .catch(() => undefined);
@@ -156,6 +158,9 @@ export function RemoteSetupBanner(props: {
         return;
       }
       if (!people) {
+        if (people === null) {
+          interrupted(status.link.hostname, false);
+        }
         setOffer(null);
         return;
       }
@@ -164,8 +169,10 @@ export function RemoteSetupBanner(props: {
     if (
       resume &&
       (mode === "resume" ||
-        mode === "people" ||
+        (mode === "people" && ownAttempt) ||
         (mode === "upgrade" &&
+          ownAttempt &&
+          status.upgrade?.state !== "unavailable" &&
           (status.upgrade?.state !== "available" || interrupted(status.upgrade.hostname))))
     ) {
       void open();

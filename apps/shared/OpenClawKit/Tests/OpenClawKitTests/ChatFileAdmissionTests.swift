@@ -156,8 +156,9 @@ struct ChatFileAdmissionTests {
             let file = directory.appendingPathComponent(kind == "voice" ? "second.m4a" : "second.pdf")
             try Data("file".utf8).write(to: file)
             if kind == "voice" {
-                await model.addVoiceNoteAttachment(fileURL: file, durationSeconds: 1)
-                #expect(!FileManager.default.fileExists(atPath: file.path))
+                let staged = await model.addVoiceNoteAttachment(fileURL: file, durationSeconds: 1)
+                #expect(!staged)
+                #expect(try Data(contentsOf: file) == Data("file".utf8))
             } else {
                 await model.loadAttachments(urls: [file])
             }

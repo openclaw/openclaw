@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import { createSubsystemLogger } from "openclaw/plugin-sdk/logging-core";
 import { captureRuntimeConfigAsyncReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
+import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { extractErrorCode } from "openclaw/plugin-sdk/security-runtime";
 import { resolveBrowserConfig, resolveProfile } from "./config.js";
 import { readExtensionRelayToken } from "./extension-relay/relay-auth.js";

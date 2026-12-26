@@ -435,7 +435,11 @@ export class SessionManagerCore extends SessionManagerNavigation {
         candidate.reusableTranscriptVersion = undefined;
       }
     }
-    reuseResidentSessionEntryStrings(candidate.fileEntries, this.byId);
+    reuseResidentSessionEntryStrings(
+      candidate.fileEntries,
+      this.byId,
+      candidate.pendingWritableTranscriptEntries,
+    );
     Object.assign(this, candidate.captureTranscriptView());
     this.persistenceTarget = candidate.persistenceTarget;
     this.reusableTranscriptVersion = candidate.reusableTranscriptVersion;
@@ -698,14 +702,11 @@ export class SessionManagerCore extends SessionManagerNavigation {
       boundaryCandidate?.type === "compaction" || boundaryCandidate?.type === "reset"
         ? boundaryCandidate
         : undefined;
-    const storedBoundary = boundary && this.byId.get(boundary.id);
     const truncated =
       this.boundedHistoryTruncated &&
       (this.historyGuardDropped ||
         !boundary ||
-        ((storedBoundary?.type === "compaction" || storedBoundary?.type === "reset") &&
-          storedBoundary.firstKeptEntryId !== undefined &&
-          storedBoundary.firstKeptEntryId !== boundary.firstKeptEntryId));
+        this.boundedFirstKeptById.get(boundary.id)?.truncated === true);
     const historyDropped = truncated || this.historyGuardDropped;
     const snapshot = this.historyGuardSnapshot;
     const previousLeaf = snapshot?.leafId;

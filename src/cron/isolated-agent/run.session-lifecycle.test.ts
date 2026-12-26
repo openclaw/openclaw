@@ -11,7 +11,7 @@ import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/
 import { clearTestEmbeddedRun as clearActiveEmbeddedRun } from "../../agents/embedded-agent-runner/runs.test-support.js";
 import { createStubSessionHarness } from "../../agents/embedded-agent-subscribe.e2e-harness.js";
 import { FailoverError } from "../../agents/failover-error.js";
-import { GENERIC_EXTERNAL_RUN_FAILURE_TEXT } from "../../agents/failover/user-copy.js";
+import { LEGACY_EXTERNAL_RUN_FAILURE_TEXT } from "../../agents/failover/user-copy.js";
 import { AgentHarnessPreflightError } from "../../agents/harness/errors.js";
 import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
 import { AuthStorage } from "../../agents/sessions/auth-storage.js";
@@ -867,7 +867,7 @@ describe("runCronIsolatedAgentTurn terminal lifecycle", () => {
         secondPreparing.resolve();
         await releaseSecond.promise;
         return {
-          payloads: [{ text: GENERIC_EXTERNAL_RUN_FAILURE_TEXT }],
+          payloads: [{ text: LEGACY_EXTERNAL_RUN_FAILURE_TEXT }],
           meta: { agentMeta: {} },
         };
       });

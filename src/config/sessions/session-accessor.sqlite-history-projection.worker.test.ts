@@ -1,9 +1,6 @@
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
+import { useAgentDatabaseDirectories } from "../../state/openclaw-agent-db-lifecycle.test-support.js";
 import {
-  closeOpenClawAgentDatabaseByPath,
   openOpenClawAgentDatabase,
   type OpenClawAgentDatabase,
 } from "../../state/openclaw-agent-db.js";
@@ -39,25 +36,14 @@ function createProjection(
 }
 
 describe("resolveWorkerVisibleHistoryProjection", () => {
-  const cleanups: (() => void)[] = [];
-
-  afterEach(() => {
-    while (cleanups.length > 0) {
-      cleanups.pop()?.();
-    }
-  });
+  const tempDirs = useAgentDatabaseDirectories();
 
   function openTempAgentDb(): OpenClawAgentDatabase {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-history-proj-lru-"));
-    const database = openOpenClawAgentDatabase({
+    const dir = tempDirs.make("openclaw-history-proj-lru-");
+    return openOpenClawAgentDatabase({
       agentId: "main",
       env: { ...process.env, OPENCLAW_STATE_DIR: dir },
     });
-    cleanups.push(() => {
-      closeOpenClawAgentDatabaseByPath(database.path);
-      fs.rmSync(dir, { recursive: true, force: true });
-    });
-    return database;
   }
 
   it("retains more than 16 active sessions without evicting hot projections", () => {

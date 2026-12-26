@@ -115,6 +115,71 @@ const serverNoticeScenarios = [
 ];
 
 suite.define(() => {
+  it("opens a saved helper update without sending or repeating the task", async () => {
+    const child = "agent:main:subagent:sample-result";
+    const parent = "agent:main:main";
+    await suite.withPage(pageOptions, async ({ page }) => {
+      const gateway = await installMockGateway(page, {
+        sessionKey: parent,
+        sessions: [
+          {
+            key: parent,
+            sessionId: "report",
+            kind: "direct",
+            label: "Film edit",
+            childSessions: [child],
+            updatedAt: timestamp,
+          },
+          {
+            key: child,
+            sessionId: "plates",
+            kind: "direct",
+            label: "Motion clips",
+            parentSessionKey: parent,
+            spawnedBy: parent,
+            updatedAt: timestamp,
+          },
+        ],
+        sessionTranscripts: {
+          [child]: {
+            messages: [message("assistant", "All seven clips are ready.", "task-answer")],
+          },
+        },
+        historyMessages: [
+          message("user", "Prepare the clips for the edit.", "task-prompt"),
+          {
+            ...serverNotice("subagent-completion-notice", "Task update saved.", "helper-result"),
+            details: { runId: "saved-result", waiting: false, childSessionKey: child },
+          },
+        ],
+      });
+      await page.goto(suite.server.baseUrl + "chat");
+      const thread = page.locator(".chat-thread");
+      await thread.getByText("Prepare the clips for the edit.", { exact: true }).waitFor();
+      await thread.getByText("Task update saved.", { exact: true }).waitFor();
+      if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+        for (const width of [1280, 390]) {
+          await page.setViewportSize({ width, height: 844 });
+          await page.getByRole("button", { name: "View update" }).waitFor();
+          await page.screenshot({
+            path: path.join(suite.artifactDir, `helper-${width}.png`),
+            animations: "disabled",
+          });
+        }
+      }
+      expect(await thread.textContent()).not.toMatch(
+        /Produce seven|sign in to the AI service|Work only/,
+      );
+      await page.reload();
+      await thread.getByRole("button", { name: "View update" }).click({ timeout: 5000 });
+      await expect.poll(() => page.url(), { timeout: 8000 }).toContain("sample-result");
+      await page
+        .getByText("All seven clips are ready.", { exact: true })
+        .waitFor({ timeout: 8000 });
+      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+    });
+  });
+
   it.each([false, true])(
     "appends events without losing disclosure state (grouped=%s)",
     async (grouped) => {
@@ -294,9 +359,12 @@ suite.define(() => {
     );
     await withNotices(notices, async (thread) => {
       const failures = thread.locator("openclaw-chat-run-failure-notice");
-      await failures.getByText(/^Task "Fix the parser" finished/u).waitFor();
+      await thread.getByText("Task update saved.", { exact: true }).waitFor();
+      await thread.getByText("A task needs your input.", { exact: true }).waitFor();
+      expect(await thread.textContent()).not.toContain("Fix the parser");
+      expect(await thread.getByRole("button", { name: "View update" }).count()).toBe(0);
       await failures.getByText("Some files were too large to save", { exact: true }).waitFor();
-      await expect.poll(() => failures.count()).toBe(6);
+      await expect.poll(() => failures.count()).toBe(4);
       expect(await failures.locator("button").count()).toBe(0);
       const files = failures.getByLabel("Some files were too large to save");
       expect(await files.isVisible()).toBe(false);

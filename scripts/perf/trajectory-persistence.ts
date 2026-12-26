@@ -171,6 +171,12 @@ async function measureGuardedRoll(cold: boolean) {
   assert.equal(process.platform, "linux", "Use Linux to count process writes");
   const { setRuntimeConfigSnapshot } = await import("../../src/config/runtime-snapshot.js");
   const { trajectoryLogPath } = await import("../../src/trajectory/runtime-log.js");
+  const { takeTrajectoryRuntimeWindowFacts, trajectoryWindowOwner } =
+    await import("../../src/trajectory/runtime-window-facts.js");
+  const { captureOpenClawAgentDatabaseExecutionAsync } =
+    await import("../../src/state/openclaw-agent-execution.js");
+  const { toAgentExecutionConstraints } =
+    await import("../../src/state/openclaw-agent-execution-scope.js");
   const target = {
     agentId: "main",
     sessionId: "long",
@@ -198,12 +204,23 @@ async function measureGuardedRoll(cold: boolean) {
   const load = loadavg();
   for (let turn = -previous - 1; turn < turns; turn++) {
     if (cold && turn >= 0) {
-      // A different session's lifecycle change invalidates the writer's window facts.
-      const sessionId = "sibling-" + turn;
-      await replaceSessionEntry(
-        { ...target, sessionKey: "agent:main:sibling" },
-        { sessionId, updatedAt: turn + 2 },
-      );
+      const execution = await captureOpenClawAgentDatabaseExecutionAsync({
+        agentId: target.agentId,
+        path: target.storePath,
+      });
+      try {
+        const identity = trajectoryWindowOwner(
+          execution.fileIdentity,
+          toAgentExecutionConstraints(execution.capturedIdentity).expectedIdentity,
+        );
+        assert(identity);
+        assert(
+          takeTrajectoryRuntimeWindowFacts(identity, target.sessionId),
+          "Each cold flush must start by dropping remembered window facts",
+        );
+      } finally {
+        await execution.release();
+      }
     }
     const recorder = await createTrajectoryRuntimeRecorder({
       ...target,

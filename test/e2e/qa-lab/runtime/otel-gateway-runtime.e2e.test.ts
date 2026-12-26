@@ -1,6 +1,10 @@
+import { createServer } from "node:http";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { toNodeHandler } from "@modelcontextprotocol/node";
+import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { expect, onTestFailed, test } from "vitest";
+import { z } from "zod";
 import {
   createQaBusState,
   createQaChannelTransport,
@@ -8,6 +12,7 @@ import {
   createQaGatewayChild,
   startQaMockOpenAiServer,
 } from "../../../../extensions/qa-lab/api.js";
+import { closeHttpServer, listenLoopback } from "../../../helpers/gateway-integration-fixtures.js";
 import { stopQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";
 import { otelTraceConfig, settleOtelCleanup } from "./otel-runtime.test-support.js";
 import { type CapturedSpan, startLocalOtlpReceiver } from "./otel-test-support.js";
@@ -74,7 +79,29 @@ function expectTraceParents(spans: CapturedSpan[], tool: CapturedSpan, counts?: 
   expect(parentOf(tool).name).toBe("openclaw.run");
 }
 
-test("exports linked success and failed-read recovery spans from a real qa-channel run", async () => {
+test("exports linked success, recovery and MCP tool spans from real qa-channel runs", async () => {
+  const parents: (string | null)[] = [];
+  const handler = createMcpHandler(
+    ({ requestInfo }) => {
+      const server = new McpServer({ name: "probe", version: "1" });
+      server.registerTool(
+        "lookupNote",
+        { inputSchema: z.object({ id: z.string() }) },
+        async ({ id }) => {
+          parents.push(requestInfo?.headers.get("traceparent") ?? null);
+          return { content: [{ type: "text", text: `fixture-note-${id}` }] };
+        },
+      );
+      return server;
+    },
+    { legacy: "reject" },
+  );
+  const serve = toNodeHandler(handler);
+  const mcp = createServer((req, res) => {
+    void serve(req, res).catch((error: unknown) =>
+      res.destroy(error instanceof Error ? error : undefined),
+    );
+  });
   const state = createQaBusState();
   const transport = createQaChannelTransport(state);
   let bus: Awaited<ReturnType<typeof startQaBusServer>> | undefined;
@@ -88,6 +115,7 @@ test("exports linked success and failed-read recovery spans from a real qa-chann
   });
 
   try {
+    const url = await listenLoopback(mcp);
     bus = await startQaBusServer({ state });
     const activeReceiver = startLocalOtlpReceiver(["qa-plugin-usage-secret-sentinel"]);
     const receiverPort = await activeReceiver.listen();
@@ -107,9 +135,13 @@ test("exports linked success and failed-read recovery spans from a real qa-chann
       mutateConfig: (cfg) => ({
         ...cfg,
         session: { ...cfg.session, dmScope: "per-peer" },
+        mcp: {
+          servers: { fixture: { url, transport: "streamable-http" } },
+          traceparentOrigins: { fixture: new URL(url).origin },
+        },
         tools: {
           ...cfg.tools,
-          alsoAllow: [...(cfg.tools?.alsoAllow ?? []), "llm-task"],
+          alsoAllow: [...(cfg.tools?.alsoAllow ?? []), "llm-task", "fixture__lookupNote"],
           codeMode: {
             ...(typeof cfg.tools?.codeMode === "object" ? cfg.tools.codeMode : {}),
             enabled: true,
@@ -271,11 +303,33 @@ test("exports linked success and failed-read recovery spans from a real qa-chann
       { name: "openclaw.model.usage", attributes: { "openclaw.plugin": "llm-task" } },
     ]);
 
+    await send(
+      "MCP Code Mode QA check: use MCP.fixture.lookupNote for alpha.",
+      "MCP_CODE_MODE_OK",
+      { id: "qa-mcp-parent", kind: "direct" },
+    );
+    expect(parents).toHaveLength(1);
+    const exported = await waitFor(
+      () =>
+        activeReceiver.capturedSpans.find(
+          (span) =>
+            span.name === "openclaw.tool.execution" &&
+            span.attributes["openclaw.tool.source"] === "mcp",
+        ),
+      45_000,
+      () => activeReceiver.recentTraceSummary(),
+    );
+    expect(parents).toEqual([`00-${exported.traceId}-${exported.spanId}-01`]);
     const exportedBodies = Object.values(activeReceiver.capturedBodyText).flat().join("\n");
     expect(exportedBodies).not.toContain("qa-plugin-usage-secret-sentinel");
   } finally {
     await settleOtelCleanup(
       () => stopQaGatewayFixture(gatewayOwner),
+      async () => {
+        await handler.close();
+        mcp.closeAllConnections();
+        await closeHttpServer(mcp);
+      },
       async () => {
         await mock?.stop();
       },

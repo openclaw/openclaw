@@ -1,4 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { matchesPersistedClientRunId } from "../config/sessions/terminal-status.js";
 import { readNestedToolActivity } from "../sessions/nested-tool-activity.js";
 import {
   readSessionTranscriptFailureRunId,
@@ -202,7 +203,10 @@ export function markSilentTurnActivity(
     const handoff = runId && handoffs.get(runId);
     if (handoff) {
       const fallback = readModelFallbackNotice(message);
-      if (fallback?.runId === runId && fallback.toModel === handoff.route) {
+      if (
+        fallback?.toModel === handoff.route &&
+        matchesPersistedClientRunId(fallback.runId, runId)
+      ) {
         return attachOpenClawTranscriptMeta(message, {
           contextHandoff: { omitted: handoff.omitted, previousModel: handoff.previousModel },
         });

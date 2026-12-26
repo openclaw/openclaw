@@ -119,6 +119,12 @@ it("publishes and explicitly clears the background-process wait independently of
   expectBoth(wire(snapshot({})), { waitingForBackgroundProcess: null });
 });
 
+it("clears the child count on a merged event while the goal still waits", () => {
+  const previous = { goalRunState: "waiting", goalWaitingChildren: 3 };
+  const next = snapshot({ goalRunState: "waiting", yieldWaitReasons: ["message"] });
+  expectBoth(wire({ ...previous, ...next }), { goalWaitingChildren: null });
+});
+
 it("publishes and clears the prompt cache expiry", () => {
   expectBoth(wire(snapshot({ promptCacheExpiresAt: 1_800_000 })), {
     promptCacheExpiresAt: 1_800_000,

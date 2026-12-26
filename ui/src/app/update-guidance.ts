@@ -20,6 +20,7 @@ const UPDATE_FAILURE_REASON_KEYS: Record<string, string> = {
   "ui-build-failed": "updates.failureReasons.uiBuildFailed",
   "global-install-failed": "updates.failureReasons.globalInstallFailed",
   "restart-disabled": "updates.failureReasons.restartDisabled",
+  "launcher-node-unavailable": "updates.failureReasons.launcherNodeUnavailable",
   "restart-unavailable": "updates.failureReasons.restartUnavailable",
   "external-supervisor-update-required": "updates.failureReasons.externalSupervisorUpdateRequired",
   "restart-unhealthy": "updates.failureReasons.restartUnhealthy",

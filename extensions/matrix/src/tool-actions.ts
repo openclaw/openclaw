@@ -79,6 +79,28 @@ function projectMatrixMessagesForDisplay(messages: readonly MatrixMessageSummary
   });
 }
 
+const MATRIX_READ_PAGE_TOKEN_PREFIX = "omxp1.";
+
+function encodeMatrixReadPageToken(nextBatch: string): string {
+  return `${MATRIX_READ_PAGE_TOKEN_PREFIX}${Buffer.from(nextBatch, "utf8").toString("base64url")}`;
+}
+
+function decodeMatrixReadPageToken(pageToken: string, cursor: string | undefined): string {
+  if (cursor) {
+    throw new Error("Matrix read accepts pageToken or before/after, not both.");
+  }
+  const encoded = pageToken.startsWith(MATRIX_READ_PAGE_TOKEN_PREFIX)
+    ? pageToken.slice(MATRIX_READ_PAGE_TOKEN_PREFIX.length)
+    : "";
+  const before = encoded ? Buffer.from(encoded, "base64url").toString("utf8") : "";
+  if (!before || encodeMatrixReadPageToken(before) !== pageToken) {
+    throw new Error(
+      "Matrix read pageToken must be the nextPageToken from a previous read. To page with a raw nextBatch, pass it as before for older messages or after for newer messages.",
+    );
+  }
+  return before;
+}
+
 function readRoomId(params: Record<string, unknown>): string {
   return (
     readStringParam(params, "roomId") ??
@@ -260,14 +282,12 @@ export async function handleMatrixAction(
       message: "limit must be a positive integer.",
     });
     const messageId = readStringParam(params, "messageId");
-    if (!messageId && readStringParam(params, "pageToken")) {
-      throw new Error(
-        "Matrix read does not support pageToken. To continue paging, pass the previous read's nextBatch as before if that read went to older messages (the default), or as after if it went to newer messages.",
-      );
-    }
-    const roomId = readRoomId(params);
-    const before = readStringParam(params, "before");
+    const pageToken = messageId ? undefined : readStringParam(params, "pageToken");
     const after = readStringParam(params, "after");
+    const before = pageToken
+      ? decodeMatrixReadPageToken(pageToken, readStringParam(params, "before") ?? after)
+      : readStringParam(params, "before");
+    const roomId = readRoomId(params);
     const threadId = readStringParam(params, "threadId");
     const { withReadTarget } = prepareAction("messages");
     const result = await withReadTarget(roomId, async (resolvedRoom, actionOpts) => {
@@ -290,6 +310,9 @@ export async function handleMatrixAction(
         messages: projectMatrixMessagesForDisplay(messages.messages),
         roomId: resolvedRoom,
         ...(threadId ? { threadId } : {}),
+        ...(!after && messages.nextBatch
+          ? { nextPageToken: encodeMatrixReadPageToken(messages.nextBatch) }
+          : {}),
       };
     });
     return jsonResult({ ok: true, ...result });

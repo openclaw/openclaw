@@ -9,6 +9,7 @@ import {
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
 import { buildMcpOAuthAuthorizationFetch, buildMcpOAuthHttpFetch } from "./mcp-http-fetch.js";
+import { hasStoredMcpOAuthCallbackRelay } from "./mcp-oauth-callback-relay.js";
 import {
   McpOAuthDiagnosticError,
   requesterMcpOAuthStoreKeyPrefix,
@@ -42,6 +43,7 @@ import {
   writeMcpOAuthPendingAuthorization,
   type McpOAuthStore,
 } from "./mcp-oauth-store.js";
+import { MCP_OAUTH_DEFAULT_REDIRECT_URL } from "./mcp-oauth-store.mutations.js";
 import type { ResolvedHttpMcpTransportConfig } from "./mcp-transport-config.js";
 
 export type { McpOAuthPrincipalStatus } from "./mcp-oauth-status.js";
@@ -49,7 +51,13 @@ export type { McpOAuthConfig } from "./mcp-oauth-provider.js";
 
 type McpOAuthAuthorizationStartResult =
   | { status: "authorized" }
-  | { status: "redirect"; authorizationUrl: string; redirectUrl: string; state: string };
+  | {
+      status: "redirect";
+      authorizationUrl: string;
+      redirectUrl: string;
+      state: string;
+      callbackRelayUrl?: string;
+    };
 
 const LOCALHOST_REDIRECT_URL = "http://localhost:8989/oauth/callback";
 const MCP_OAUTH_LEASE_MS = 60_000;
@@ -335,6 +343,7 @@ async function runMcpOAuthAuthorizationAttempt(
     resourceMetadataUrl?: URL;
     scope?: string;
     suppressStoredTokens?: boolean;
+    allowCallbackRelay?: boolean;
     login?: McpOAuthLoginLifecycle;
   },
   lease: OpenClawStateAsyncLeaseContext,
@@ -350,6 +359,7 @@ async function runMcpOAuthAuthorizationAttempt(
     identity: params.identity,
     config: params.config,
     allowAuthorizationRedirect: true,
+    allowCallbackRelay: params.allowCallbackRelay,
     suppressStoredTokens: params.suppressStoredTokens,
     replaceAuthorization: Boolean(params.authorizationCode) || params.suppressStoredTokens,
     lease,
@@ -382,7 +392,7 @@ async function runMcpOAuthAuthorizationAttempt(
 export async function startMcpOAuthAuthorization(
   identity: McpOAuthIdentity,
   config: ResolvedHttpMcpTransportConfig,
-  opts: { redirectUrl?: string; login?: McpOAuthLoginLifecycle },
+  opts: { redirectUrl?: string; allowCallbackRelay?: boolean; login?: McpOAuthLoginLifecycle },
 ): Promise<McpOAuthAuthorizationStartResult> {
   const storeKey = identity.storeKey;
   return await withMcpOAuthLease(
@@ -406,7 +416,11 @@ export async function startMcpOAuthAuthorization(
       const configuredRedirectUrl =
         normalizeOptionalString(opts.redirectUrl) ??
         normalizeOptionalString(config.oauth?.redirectUrl);
-      const redirectUrl = configuredRedirectUrl ?? store.redirectUrl;
+      const redirectUrl =
+        configuredRedirectUrl ??
+        (hasStoredMcpOAuthCallbackRelay(store)
+          ? MCP_OAUTH_DEFAULT_REDIRECT_URL
+          : store.redirectUrl);
       const oauthConfig: McpOAuthConfig = {
         ...config.oauth,
         ...(redirectUrl ? { redirectUrl } : {}),
@@ -415,6 +429,7 @@ export async function startMcpOAuthAuthorization(
         identity,
         config: oauthConfig,
         fetchFn: buildMcpOAuthAuthorizationFetch(config, opts.login?.assertCurrent),
+        allowCallbackRelay: opts.allowCallbackRelay,
         resourceMetadataUrl: pendingChallenge?.resourceMetadataUrl
           ? new URL(pendingChallenge.resourceMetadataUrl)
           : undefined,
@@ -461,7 +476,15 @@ export async function startMcpOAuthAuthorization(
         opts.login ? { assertCurrent: opts.login.assertCurrent } : undefined,
       );
       opts.login?.assertCurrent();
-      return { status: "redirect", authorizationUrl, redirectUrl: pending.redirectUrl, state };
+      return {
+        status: "redirect",
+        authorizationUrl,
+        redirectUrl: pending.redirectUrl,
+        state,
+        ...(opts.allowCallbackRelay && hasStoredMcpOAuthCallbackRelay(pending)
+          ? { callbackRelayUrl: pending.redirectUrl }
+          : {}),
+      };
     },
     opts.login?.signal,
   );

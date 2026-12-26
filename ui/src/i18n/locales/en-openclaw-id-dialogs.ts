@@ -33,18 +33,42 @@ const enOpenClawIdDialogs = {
     remoteKeep:
       "Keep this address and upgrade its security. When you switch, remote sessions end, old invitations and kits stop working, and devices must reconnect. Local access stays available.",
     remoteNew: "Choose an address and save a recovery kit so you can connect from other devices.",
-    remoteSign: "Sign in on this computer to confirm your account.",
-    remoteUnsupported:
-      "This browser can’t make a recovery kit. Open this page in Chrome 160 or later on this computer.",
+    remoteSign: "Sign in to confirm your account.",
+    remoteKitLoading: "Getting this browser ready…",
+    remoteKitInsecure:
+      "Open this page over HTTPS, or on the computer that runs this claw, to make a recovery kit.",
+    remoteKitBrowser:
+      "This browser is too old to make a recovery kit. Update it, or use another browser.",
+    remoteKitModule:
+      "Couldn’t load what this browser needs to make a recovery kit. Reload the page and try again.",
+    remoteOwnerTitle: "Use {account} for this claw?",
+    remoteOwnerTitleUnnamed: "Use this OpenClaw ID for this claw?",
+    remoteOwnerDifferent: "You’re signed in here with a different email, {email}.",
+    remoteOwnerUnverified: "This account’s email isn’t verified.",
+    remoteOwnerNoEmail: "This account has no email to compare with your sign-in here.",
+    remoteOwnerNoSignInEmail: "Your sign-in here has no email to compare.",
+    remoteOwnerBody: "The account you choose will own this claw’s remote access.",
+    remoteOwnerConfirm: "Use this account",
+    remoteOwnerOther: "Use another account",
+    remoteAccountElsewhere:
+      "This OpenClaw ID belongs to someone else on this Gateway. Sign in with yours.",
+    remoteAccountLinked:
+      "Your profile already uses a different OpenClaw ID. Sign in with that one.",
+    remoteOwnerNotLinked:
+      "Your devices will appear as the shared owner here, not as you, because OpenClaw couldn’t match this OpenClaw ID to your profile. Remote access still works.",
+    remoteResumeAccount:
+      "A different OpenClaw ID started this setup. Sign in with that one to finish.",
+    remoteUpgradeAccount: "This OpenClaw ID doesn’t own this claw. Sign in with the one that does.",
+    remoteUpgradeProfile:
+      "This OpenClaw ID doesn’t match your profile here. Upgrade on the computer that runs this claw instead.",
+    remoteProfilesChanged:
+      "A profile on this Gateway changed during setup, so nothing was saved. Start again and save the new recovery kit.",
     remoteAddress: "Your address",
     remoteCheck: "Check name",
     remoteKit: "Save your recovery kit",
     remoteUpgradeSafe:
-      "You’ll need this file if you lose access to your devices. Keep it private and somewhere safe. It replaces your old kit when you switch.",
+      "You’ll need this kit if you lose access to your devices. Keep it private and somewhere safe. It replaces your old kit when you switch.",
     remoteUpgradeKit: "Save your new recovery kit",
-    remoteDownload: "Download recovery kit",
-    remoteUpgradeSaved: "I saved the new kit somewhere safe",
-    remoteKitId: "Kit ID",
     remoteFinal: "Switching ends remote sessions and can’t be undone.",
     remoteMembersChanged: "The member list changed. Review who to invite back.",
     remoteDuring:
@@ -55,17 +79,16 @@ const enOpenClawIdDialogs = {
     remoteCancelRefused:
       "Setup couldn’t be canceled. Cancel setup in the original tab, or close that tab and sign in here with the owner account.",
     remoteCancelSignIn: "Sign in to cancel",
-    remoteCancelled: "Setup canceled. The kit you downloaded never became active.",
+    remoteCancelled: "Setup canceled. The new kit never became active.",
     remoteClearTitle: "Dismiss the reconnect list?",
     remoteClearBody:
       "Some devices, members, nodes or automations still need attention. You won’t be able to reopen this list.",
     remoteReturn: "Return from the account menu → Reconnect people.",
     remoteUpgraded: "Remote access upgraded",
-    remoteSafe: "Keep this file private. You’ll need it if you lose access to your devices.",
-    remoteSaved: "I saved it",
+    remoteSafe: "Keep this kit private. You’ll need it if you lose access to your devices.",
     remoteConfirm: "Confirm your address",
     remoteCompare:
-      "Compare the address and kit ID with the start and end of the downloaded file name. If either differs, cancel.",
+      "Compare the address and recovery kit ID with the ones shown with your recovery code on the previous step, or in the kit file you saved. If either differs, cancel.",
     remoteMatch: "Both match",
     remoteSwitch: "Switch remote access",
     remoteFinish: "Finish setup",
@@ -82,14 +105,19 @@ const enOpenClawIdDialogs = {
     remoteRetry: "The upgrade didn't finish; your claw is still on the old protocol. Try again.",
     remoteAgain: "Start again",
     remoteError: "Setup couldn’t finish. Check your connection and sign in again.",
+    remoteDiscoveryUnsupported:
+      "Discovery doesn’t support OpenClaw ID v2 yet. Ask the Discovery operator to turn it on, then try again.",
+    remoteDiscoveryRefused: "Discovery didn’t accept this setup. Sign in again and retry.",
     remoteUnknown: "Couldn’t check progress. Refresh to check again.",
     remoteDeviceHelp:
       "Your address hasn’t changed. Open it on each remote device, sign in, then compare codes and approve the request here.",
+    remoteKitHelp: "To approve people, the claw’s owner connects with their recovery kit.",
+    remoteOpenAddress: "Open your address",
     remoteInvite: "Invite again",
     remotePair: "Pair again",
     remoteUnassigned: "Unassigned",
     remoteAssignLater:
-      "For members without an eligible role, choose a role in Reconnect people after the switch.",
+      "For members without an eligible role, choose a role when you invite them after the switch.",
     remoteChooseRole: "Choose role",
     remoteRoleFor: "Role for {name}",
     remoteRole: "This role isn’t available. Review roles in Access.",
@@ -117,6 +145,10 @@ const enOpenClawIdDialogs = {
     enrollmentConfirm: "Both devices show the same code.",
     enrollmentApprove: "Approve device",
     enrollmentDeny: "Deny device",
+    enrollmentWaitingForDevice:
+      "Approved here. Waiting for the new device to confirm the same code…",
+    enrollmentApproveAgain:
+      "Your approval expired, but this request is still open. Compare the codes and approve it again.",
     enrollmentDenied: "Device request denied.",
     enrollmentApproved: "Device approved. Continue on the new device.",
     enrollmentReadError: "Couldn’t check for a device. Refresh to try again.",

@@ -612,17 +612,6 @@ openclaw-templates-detail-view .plugin-capabilities .settings-row__text {
   min-height: 28px;
 }
 
-.agents-home__template-error {
-  position: relative;
-  z-index: 2;
-  margin: 0 0 0 54px;
-  overflow-wrap: anywhere;
-  color: var(--danger);
-  font-size: 13px;
-  line-height: 1.4;
-  pointer-events: none;
-}
-
 .agents-home__template-empty {
   margin: 0 0 16px;
 }
