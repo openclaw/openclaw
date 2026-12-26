@@ -69,7 +69,10 @@ export function findTranscriptEventMatchingInDatabase(
       match.kind === "latest"
         ? undefined
         : (event) => matchesTranscriptEvent(event, match, "navigation"),
-      { diagnostics: request.diagnostics },
+      {
+        diagnostics: request.diagnostics,
+        ...(match.kind === "custom-entry" ? { eventType: "custom" } : {}),
+      },
     );
   };
   if (!matchesCurrentBranchOnly(match)) {

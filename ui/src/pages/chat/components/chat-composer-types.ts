@@ -143,6 +143,10 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   runStatus?: ChatRunUiStatus | null;
   startupStatus?: ChatRunStartupStatus | null;
   waitingApproval?: boolean;
+  hasOwnApproval?: boolean;
+  participantApproval?:
+    | import("../session-approval-projection.ts").ParticipantApprovalNotice
+    | null;
   fallbackStatus?: FallbackStatus | null;
   progressCardVisibility?: PresentationBinding;
   readingHistory?: boolean;
