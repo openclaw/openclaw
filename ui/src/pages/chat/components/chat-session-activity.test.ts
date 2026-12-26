@@ -389,4 +389,168 @@ describe("session activity", () => {
     expect(collapsed.get("session-activity:" + group.key)).toBe(false);
     expect(container.querySelector(".chat-message-disclosure__toggle")).toBeNull();
   });
+
+  describe("replies returned to a requesting session", () => {
+    const requesterKey = "agent:main:dashboard:release-review";
+    function peerExchange(
+      input: {
+        repliesToSource?: true;
+        replyRunId?: string;
+        final?: boolean;
+        steer?: Record<string, unknown>;
+      } = {},
+    ) {
+      return [
+        {
+          role: "assistant",
+          content: "Check the release notes draft.",
+          timestamp: 1000,
+          senderSession: { sessionKey: requesterKey, agentId: "main", label: "Release review" },
+          provenance: {
+            kind: "inter_session",
+            sourceSessionKey: requesterKey,
+            sourceTool: "sessions_send",
+            sourceChannel: "webchat",
+          },
+          idempotencyKey: "peer-run:user",
+          __openclaw: {
+            id: "request",
+            seq: 1,
+            idempotencyKey: "peer-run:user",
+            ...(input.repliesToSource ? { repliesToSource: true } : {}),
+          },
+        },
+        {
+          role: "assistant",
+          content: [{ type: "thinking", thinking: "Reading the draft." }],
+          timestamp: 1100,
+          __openclaw: { id: "thinking", seq: 2, runId: input.replyRunId ?? "peer-run" },
+        },
+        ...(input.steer
+          ? [
+              {
+                content: "Tell me too.",
+                timestamp: 1150,
+                ...input.steer,
+                __openclaw: {
+                  id: "steer",
+                  idempotencyKey: "steer:user",
+                  steerTargetRunId: "peer-run",
+                },
+              },
+            ]
+          : []),
+        {
+          role: "assistant",
+          api: "cli",
+          ...(input.final ? { phase: "final_answer" } : {}),
+          stopReason: "stop",
+          content: [{ type: "text", text: "Release notes look complete. END reply" }],
+          timestamp: 1200,
+          __openclaw: {
+            id: "reply",
+            seq: 3,
+            runId: input.replyRunId ?? "peer-run",
+            idempotencyKey: `cli-assistant:${input.replyRunId ?? "peer-run"}`,
+          },
+        },
+      ];
+    }
+    const replyGroup = (projection: ReturnType<typeof chain>) =>
+      projection.transcriptItems
+        .flatMap((item) => (item.kind === "agent-run-frame" ? item.parts : [item]))
+        .find(
+          (item) =>
+            item.kind === "group" &&
+            item.messages.some(({ message }) => JSON.stringify(message).includes("END reply")),
+        );
+
+    const steerFrom = (steererKey: string) => ({
+      role: "assistant",
+      senderSession: { sessionKey: steererKey, agentId: "main" },
+      provenance: {
+        kind: "inter_session",
+        sourceSessionKey: steererKey,
+        sourceTool: "sessions_send",
+      },
+    });
+
+    it.each([
+      ["an unmarked final reply", {}],
+      ["an explicit final answer", { final: true }],
+      ["a reply after the same session steers", { steer: steerFrom(requesterKey) }],
+    ])("collapses and expands %s", (_case, input) => {
+      const projection = chain(peerExchange({ repliesToSource: true, ...input }));
+      const group = replyGroup(projection);
+      if (group?.kind !== "group") {
+        throw new Error("expected reply group");
+      }
+      expect(group.recipientSession).toMatchObject({ sessionKey: requesterKey });
+      expect(projection.transcriptItems).toContain(group);
+      const expanded = new Map<string, boolean>();
+      const draw = () =>
+        view.render(group, {
+          showReasoning: false,
+          agentId: "main",
+          isToolMessageExpanded: (id) => expanded.get(id),
+          onToggleToolMessageExpanded: (id, previous) => {
+            expanded.set(id, !previous);
+            draw();
+          },
+        });
+      draw();
+      const disclosure = container.querySelector<HTMLDetailsElement>(".chat-session-activity");
+      expect(disclosure?.open).toBe(false);
+      expect(disclosure?.querySelector("summary")?.textContent).toContain("Replied to");
+      expect(
+        disclosure?.querySelector(`summary [data-session-key="${requesterKey}"]`),
+      ).not.toBeNull();
+      expect(container.textContent).not.toContain("END reply");
+      expect(latestTranscriptAnnouncement(projection.collapsedItems)?.text).toBe(
+        "Replied to Release review",
+      );
+      expandReplyTargetWork(projection.transcriptItems, expanded, "reply");
+      draw();
+      expect(disclosure?.open).toBe(true);
+      expect(container.textContent).toContain("END reply");
+    });
+
+    it("keeps the reply next to its request, not next to a person's message", () => {
+      const projection = chain(peerExchange({ repliesToSource: true }));
+      const reply = projection.transcriptItems.at(-1)!;
+      const leads = (transcriptItems: typeof projection.transcriptItems) =>
+        projectTranscriptIndex({ ...projection, transcriptItems }, new Map(), {
+          assistantName: "Home",
+        }).rows.map((row) => row.leadsSessionReply === true);
+      expect(leads(projection.transcriptItems)).toEqual(
+        projection.transcriptItems.map((_, index, items) => index === items.length - 2),
+      );
+      const person = chain([
+        { role: "user", content: "Any news?", timestamp: 1150, __openclaw: { id: "person" } },
+      ]).transcriptItems;
+      expect(leads([...person, reply])).toEqual([false, false]);
+    });
+
+    it.each([
+      ["without a recorded reply route", {}],
+      ["after a human steers the same run", { repliesToSource: true, steer: { role: "user" } }],
+      [
+        "after a different session steers the same run",
+        { repliesToSource: true, steer: steerFrom("agent:main:dashboard:other") },
+      ],
+      ["for another run", { repliesToSource: true, replyRunId: "active-run" }],
+    ] satisfies [string, Parameters<typeof peerExchange>[0]][])(
+      "keeps the reply visible %s",
+      (_case, input) => {
+        const group = replyGroup(chain(peerExchange(input)));
+        if (group?.kind !== "group") {
+          throw new Error("expected reply group");
+        }
+        expect(group.recipientSession).toBeUndefined();
+        view.render(group, { showReasoning: false, agentId: "main" });
+        expect(container.querySelector(".chat-session-activity")).toBeNull();
+        expect(container.textContent).toContain("END reply");
+      },
+    );
+  });
 });

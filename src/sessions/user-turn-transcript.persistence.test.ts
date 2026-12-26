@@ -260,6 +260,27 @@ describe("persistUserTurnTranscript", () => {
     expect(persisted).not.toHaveProperty("__openclaw.humanMentions");
   });
 
+  it("keeps the host-owned reply route when a write hook replaces metadata", async () => {
+    const recorder = makeRecorder({
+      input: {
+        text: "Check the release notes draft.",
+        timestamp: 123,
+        idempotencyKey: "peer-run:user",
+        provenance: {
+          kind: "inter_session",
+          sourceSessionKey: "agent:main:dashboard:release-review",
+          sourceTool: "sessions_send",
+        },
+        repliesToSource: true,
+      },
+      beforeMessageWrite: ({ message }) => ({ ...message, __openclaw: {} }),
+    });
+    await recorder.persistApproved();
+    await expect(readMessage()).resolves.toMatchObject({
+      __openclaw: { repliesToSource: true },
+    });
+  });
+
   it("resolves committed hook metadata and redacted content for runtime replay", async () => {
     const expected = userMessage("[redacted]", {
       timestamp: 123,

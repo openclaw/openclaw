@@ -29,7 +29,11 @@ import {
   getChatItemsGeneration,
   setExpansionState,
 } from "../chat-thread.ts";
-import { isInterSessionMessage, isSessionActivityGroup } from "../chat-turn-boundary.ts";
+import {
+  isInterSessionMessage,
+  isSessionReplyGroup,
+  isSessionActivityGroup,
+} from "../chat-turn-boundary.ts";
 import {
   coalesceActivityRuns,
   coalesceStreamRuns,
@@ -462,6 +466,24 @@ export function projectTranscriptIndex(
       return { kind: "item", key, item, revision };
     };
     for (const item of chain.transcriptItems) {
+      const lead = rows.at(-1);
+      if (
+        lead?.kind === "item" &&
+        item.kind === "group" &&
+        isSessionReplyGroup(item) &&
+        chatItemGroups(lead.item).some(
+          (group) =>
+            (item.runId && group.runId === item.runId) ||
+            (group.senderSession?.sessionKey &&
+              group.senderSession.sessionKey === item.recipientSession?.sessionKey),
+        )
+      ) {
+        rows[rows.length - 1] = {
+          ...lead,
+          leadsSessionReply: true,
+          revision: lead.revision && lead.revision + ":leads-session-reply",
+        };
+      }
       const rendered =
         windowCompletedFrames && item.kind === "agent-run-frame"
           ? completedFrameRows(item, expandedToolCards, prepareIdleFrameFragments ? 1 : 2)
@@ -693,7 +715,7 @@ export function expandReplyTargetWork(
   for (const item of transcriptItems) {
     const parts = item.kind === "agent-run-frame" ? item.parts : [item];
     for (const part of parts) {
-      if (part.kind === "group" && isSessionActivityGroup(part)) {
+      if (part.kind === "group" && (isSessionActivityGroup(part) || isSessionReplyGroup(part))) {
         for (const source of part.messages) {
           if (matches(source)) {
             setExpansionState(

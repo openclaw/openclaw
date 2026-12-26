@@ -121,6 +121,7 @@ function sameMessageGroup(previous: MessageGroup, next: MessageGroup): boolean {
     previous.role === next.role &&
     previous.senderLabel === next.senderLabel &&
     sameFields(previous.senderSession, next.senderSession, CHAT_ITEM_FIELDS.senderSession) &&
+    sameFields(previous.recipientSession, next.recipientSession, CHAT_ITEM_FIELDS.senderSession) &&
     messageClientSourcesKey(previous.sourceClients ?? []) ===
       messageClientSourcesKey(next.sourceClients ?? []) &&
     JSON.stringify(previous.sender) === JSON.stringify(next.sender) &&

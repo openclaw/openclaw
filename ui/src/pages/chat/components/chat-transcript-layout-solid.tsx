@@ -163,6 +163,7 @@ function TranscriptRows(props: {
                       {
                         "chat-virtual-row--first": virtualRow().index === 0,
                         "chat-virtual-row--compact-activity": row()?.compactActivity,
+                        "chat-virtual-row--leads-reply": row()?.leadsSessionReply,
                       },
                     ]}
                     style={{

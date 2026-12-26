@@ -32,6 +32,10 @@ export function bindSessionSendDeliveryContext<T>(run: () => T): () => T {
   return () => admission.run(value, run);
 }
 
+export function sessionSendReplyBelongsToPeer({ source, target }: Admission["delivery"]): boolean {
+  return source.sessionKey !== target.sessionKey || source.agentId !== target.agentId;
+}
+
 export function readSessionSendDeliveryAdmission(params: {
   runId: string;
   sessionKey?: string;
