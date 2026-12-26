@@ -28,6 +28,7 @@ import {
 type ResolvedMountPath = SandboxResolvedPath & {
   hostPath: string;
   mountHostRoot: string;
+  owner: "workspace" | "agent";
   writable: boolean;
 };
 
@@ -91,7 +92,13 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     for await (const { name, isDirectory } of root.entries(relativeToRoot(target, hostPath), {
       order: "sorted",
     })) {
-      if (await isMirrorHostOnlyPath(target.mountHostRoot, [...baseParts, name])) {
+      let hide = false;
+      try {
+        hide = await isMirrorHostOnlyPath(target.mountHostRoot, [...baseParts, name]);
+      } catch {
+        hide = true;
+      }
+      if (hide) {
         continue;
       }
       entries.push({ name, isDirectory });
@@ -222,6 +229,9 @@ export class OpenShellFsBridge implements SandboxFsBridge {
   }
 
   private mirrorRelativeParts(target: ResolvedMountPath): string[] {
+    if (target.owner === "workspace") {
+      return target.relativePath ? target.relativePath.split("/") : [];
+    }
     const relative = path.relative(target.mountHostRoot, target.hostPath);
     return relative ? relative.split(path.sep) : [];
   }
@@ -352,6 +362,7 @@ export class OpenShellFsBridge implements SandboxFsBridge {
           ? path.posix.join(containerMount.remote, relative)
           : containerMount.remote,
         mountHostRoot: containerMount.value.hostRoot,
+        owner: containerMount.owner,
         writable: containerMount.value.writable,
       };
     };

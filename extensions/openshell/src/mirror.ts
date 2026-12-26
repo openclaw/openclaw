@@ -93,7 +93,6 @@ const DEFAULT_MIRROR_EXCLUDE_SET = new Set(
 const NESTED_MIRROR_EXCLUDE_SET = new Set(
   NESTED_GIT_EXCLUDE_DIRS.map((entry) => normalizeLowercaseStringOrEmpty(entry)),
 );
-const MIRROR_ALIAS_FOLD_IGNORED = /[\u200B-\u200D\uFEFF]/gu;
 
 export async function isMirrorHostOnlyPath(
   hostRoot: string,
@@ -147,26 +146,21 @@ async function matchesMirrorExcludedComponent(
   const excludeDirs =
     depth === 0 ? DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS : NESTED_GIT_EXCLUDE_DIRS;
   const excludeSet = depth === 0 ? DEFAULT_MIRROR_EXCLUDE_SET : NESTED_MIRROR_EXCLUDE_SET;
-  if (excludeSet.has(name.toLowerCase())) {
+  if (excludeSet.has(depth === 0 ? normalizeLowercaseStringOrEmpty(name) : name.toLowerCase())) {
     return true;
   }
   const candidatePath = path.join(parentDirectory, name);
   const candidateStats = await lstatIfExists(candidatePath, "ENOENT");
-  if (candidateStats) {
-    for (const excluded of excludeDirs) {
-      const excludedStats = await lstatIfExists(path.join(parentDirectory, excluded), "ENOENT");
-      if (excludedStats && sameFileIdentity(candidateStats, excludedStats)) {
-        return true;
-      }
-    }
+  if (!candidateStats) {
     return false;
   }
-  const folded = aliasFoldMirrorName(name);
-  return excludeDirs.some((excluded) => aliasFoldMirrorName(excluded) === folded);
-}
-
-function aliasFoldMirrorName(name: string): string {
-  return name.normalize("NFKC").toLowerCase().replace(MIRROR_ALIAS_FOLD_IGNORED, "");
+  for (const excluded of excludeDirs) {
+    const excludedStats = await lstatIfExists(path.join(parentDirectory, excluded), "ENOENT");
+    if (excludedStats && sameFileIdentity(candidateStats, excludedStats)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 async function directoryContainsMirrorHostOnlyPath(

@@ -581,9 +581,12 @@ class OpenShellSandboxBackendImpl {
     const uploadRoot = this.workspaceUploadRoots().find(
       (root) => normalizeRemotePath(root.remote) === target.root,
     );
-    const relativeParts = target.relativePath ? target.relativePath.split("/") : [];
-    if (uploadRoot && (await isMirrorHostOnlyPath(uploadRoot.local, relativeParts))) {
-      throw new Error(`OpenShell mirror path is host-only and cannot be synced: ${remotePath}`);
+    if (uploadRoot) {
+      const localRelative = path.relative(uploadRoot.local, localPath);
+      const localParts = localRelative ? localRelative.split(path.sep) : [];
+      if (await isMirrorHostOnlyPath(uploadRoot.local, localParts)) {
+        throw new Error(`OpenShell mirror path is host-only and cannot be synced: ${remotePath}`);
+      }
     }
     const stats = await lstatIfExists(localPath, "ENOENT");
     if (!stats || stats.isSymbolicLink()) {

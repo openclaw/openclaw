@@ -945,6 +945,42 @@ describe("openshell fs bridges", () => {
   );
 
   it.runIf(process.platform !== "win32")(
+    "uploads literal POSIX backslash filenames through the mirror bridge",
+    async () => {
+      await using workspace = await createOpenShellTestWorkspace("literal-upload");
+      const workspaceDir = workspace.dir;
+      sandboxMocks.remoteRoot = workspaceDir;
+      sandboxMocks.remoteAgentRoot = workspaceDir;
+      cliMocks.runOpenShellCli.mockResolvedValue({
+        code: 0,
+        stdout: trustedOpenShellRuntimeOutput(),
+        stderr: "",
+      });
+      const backend = await createOpenShellBackendFixture({ workspaceDir, mode: "mirror" });
+      const sandbox = createSandboxTestContext({
+        overrides: {
+          backendId: "openshell",
+          workspaceDir,
+          agentWorkspaceDir: workspaceDir,
+          containerWorkdir: "/sandbox",
+        },
+      });
+      const bridge = backend.createFsBridge?.({ sandbox });
+      if (!bridge) {
+        throw new Error("Expected an OpenShell mirror filesystem bridge");
+      }
+      await bridge.writeFile({ filePath: "hooks\\notes.txt", data: "literal", mkdir: true });
+      await expect(fs.readFile(path.join(workspaceDir, "hooks\\notes.txt"), "utf8")).resolves.toBe(
+        "literal",
+      );
+      const uploadCall = cliMocks.runOpenShellCli.mock.calls.find(
+        ([params]) => params.args?.[1] === "upload",
+      );
+      expect(uploadCall).toBeDefined();
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
     "preserves remote mirror mutation boundaries through the guest filesystem",
     async () => {
       await using stateWorkspace = await createOpenShellTestWorkspace("remote-pin");

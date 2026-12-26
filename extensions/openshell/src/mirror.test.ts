@@ -612,6 +612,15 @@ describe("mirror path exclusions", () => {
     await expect(isMirrorHostOnlyPath(source, ["hookſ"])).resolves.toBe(aliases);
   });
 
+  it("uses bulk mirror whitespace rules at the root but literal nested names", async () => {
+    await writeFiles(source, {
+      " hooks /note.txt": "host",
+      "nested/ .git /note.txt": "ordinary",
+    });
+    await expect(isMirrorHostOnlyPath(source, [" hooks "])).resolves.toBe(true);
+    await expect(isMirrorHostOnlyPath(source, ["nested", " .git "])).resolves.toBe(false);
+  });
+
   it("treats marked mirror recovery directories as host-only but keeps similar names visible", async () => {
     await writeFiles(source, {
       "recovered/.openclaw-mirror-owner/.git": "",

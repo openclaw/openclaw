@@ -278,11 +278,14 @@ it("reads materialized skills through protected mounts instead of workspace shad
   const text = "# Demo\nmaterialized\n";
   await seedLocal(skill, text);
   await seedLocal("materialized/skills/demo/examples.md", "examples");
+  await seedLocal("skills/hooks/allowed.txt", "allowed");
   await seedLocal(virtual, "# Demo\nworkspace shadow\n");
   bridge = createBridge({ skillsWorkspaceDir });
   await expectDirectory(path.posix.dirname(mounted), { "SKILL.md": false, "examples.md": false });
   await expectRead(mounted, text);
   await expectRead(virtual, text);
+  await expectDirectory("/sandbox/skills/hooks", { "allowed.txt": false });
+  await expectRead("/sandbox/skills/hooks/allowed.txt", "allowed");
   for (const filePath of [virtual, local(virtual), local(skill)]) {
     await expect(write(filePath)).rejects.toThrow(/read-only/);
   }
@@ -427,3 +430,18 @@ it("rejects recursive removal of a directory containing a marked recovery direct
   expect(await readLocal("parent/recovered/payload.txt")).toBe("only-copy");
   expect(backend.removeRemotePath).not.toHaveBeenCalled();
 });
+
+it.runIf(process.platform !== "win32" && process.getuid?.() !== 0)(
+  "lists readable entries when a child directory cannot be inspected",
+  async () => {
+    await seedLocal("README.md", "visible");
+    const blocked = local("blocked");
+    await fs.mkdir(blocked, { mode: 0o000 });
+    try {
+      await expectDirectory(".", { "README.md": false });
+      await expect(bridge.readFile({ filePath: "blocked/secret.txt" })).rejects.toThrow();
+    } finally {
+      await fs.chmod(blocked, 0o700);
+    }
+  },
+);
