@@ -13,7 +13,10 @@ import { z } from "zod";
 import { readRequestText, respondJson } from "../../test/helpers/gateway-integration-fixtures.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { runWithDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
-import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-trace-propagation.js";
+import {
+  captureMcpTrace,
+  registerDiagnosticTracePropagationBridge,
+} from "../infra/diagnostic-trace-propagation.js";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
 import { materializeBundleMcpToolsForRun } from "./agent-bundle-mcp-materialize.js";
@@ -328,10 +331,12 @@ it("keeps the tool parent for detached polls of a job without dates or lifetime"
   await runtime.getCatalog();
   const trace = { traceId: "1".repeat(32), spanId: "2".repeat(16) };
   const spans: [string, string | undefined][] = [];
+  const legacy: boolean[] = [];
   onTestFinished(
     registerDiagnosticTracePropagationBridge({
-      resolveTraceContext: () => undefined,
+      resolveTraceContext: (active) => ({ ...active, traceFlags: "01", exportEligible: true }),
       startMcpRequest: (child, request) => {
+        legacy.push(Boolean(captureMcpTrace(false)));
         spans.push([request.method, child.parentSpanId]);
         return () => {};
       },
@@ -357,6 +362,7 @@ it("keeps the tool parent for detached polls of a job without dates or lifetime"
     ),
   ).resolves.toMatchObject({ content: [{ type: "text", text: "done" }] });
   expect(seen).toEqual(["tools/call finishes", "tasks/get finishes"]);
+  expect(legacy).toEqual([true, false]);
   expect(spans).toEqual([
     ["tools/call", trace.spanId],
     ["tasks/get", trace.spanId],

@@ -142,20 +142,13 @@ export function getActivePropagatedDiagnosticTraceContext(): DiagnosticTraceCont
   return exported && freezeDiagnosticTraceContext(exported);
 }
 
-const mcpLoopback = new AsyncContext<true>(Symbol.for("openclaw.mcpLoopbackTrace"));
+const restoredMcpTrace = new AsyncContext<true>(Symbol.for("openclaw.restoredMcpTrace"));
 
-export function runWithMcpLoopbackTrace<T>(
+export function runWithRestoredMcpTrace<T>(
   trace: DiagnosticTraceContext | undefined,
   run: () => T,
 ): T {
-  return mcpLoopback.run(true, () => runWithDiagnosticTraceContext(trace, run));
-}
-
-export function captureMcpRequestScope() {
-  return {
-    trace: getActiveDiagnosticTraceContext(),
-    run: mcpLoopback.getStore() ? runWithMcpLoopbackTrace : runWithDiagnosticTraceContext,
-  };
+  return restoredMcpTrace.run(true, () => runWithDiagnosticTraceContext(trace, run));
 }
 
 export function startDiagnosticMcpRequest(
@@ -188,7 +181,7 @@ export function startDiagnosticMcpRequest(
 }
 
 export function captureMcpTrace(includeState: boolean) {
-  if (!includeState && mcpLoopback.getStore()) {
+  if (!includeState && restoredMcpTrace.getStore()) {
     return undefined;
   }
   const bridge = tracePropagationState.activeBridge;

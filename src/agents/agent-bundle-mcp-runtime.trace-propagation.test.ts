@@ -15,6 +15,7 @@ beforeEach(() => {
   onTestFinished(
     registerDiagnosticTracePropagationBridge({
       prepareEvent() {},
+      startMcpRequest: () => () => {},
       resolveTraceContext: (ctx) => ({
         ...ctx,
         spanId: "5".repeat(16),
@@ -61,6 +62,19 @@ it.each(["streamable-http", "sse"] as const)(
     }
   },
 );
+
+it("does not extend legacy grants to a detached discovery request", async () => {
+  const probe = await openProbe("streamable-http", { cold: true });
+  await runWithDiagnosticTraceContext(first, probe.call);
+  expect(probe.methods).toEqual([
+    "server/discover",
+    "subscriptions/listen",
+    "tools/list",
+    "tools/call",
+  ]);
+  const parent = "00-11111111111111111111111111111111-5555555555555555-03";
+  expect(probe.seen).toEqual([undefined, undefined, parent, parent]);
+});
 
 it("propagates a parent for an HTTP declaration with a blank command", async () => {
   const { seen, call } = await openProbe("streamable-http", { command: " " });

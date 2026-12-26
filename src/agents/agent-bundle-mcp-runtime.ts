@@ -2,7 +2,8 @@ import type { Tool } from "@modelcontextprotocol/client";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
-import { captureMcpRequestScope } from "../infra/diagnostic-trace-propagation.js";
+import { getActiveDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
+import { runWithRestoredMcpTrace } from "../infra/diagnostic-trace-propagation.js";
 import { withGuardedFetchRequestAuthority } from "../infra/net/fetch-request-authority.js";
 import { logWarn } from "../logger.js";
 import { monotonicDeadlineAfter, monotonicNow } from "../shared/monotonic-time.js";
@@ -854,19 +855,22 @@ function createServerMcpRuntime(
         validateResult?.(result);
         return toLegacyMcpCallToolResult(result);
       }
-      const taskScope = captureMcpRequestScope();
+      const taskTrace = getActiveDiagnosticTraceContext();
       const requestTask = async <M extends keyof typeof tasks.mcpTaskRequestSchemas>(method: M) => {
         const current = await getActiveSession(requestedServer);
         return runGuardedMcpRequest(
           current,
-          (signal) =>
-            taskScope.run(taskScope.trace, () =>
+          (signal) => {
+            const send = () =>
               current.client.request(
                 { method, params: { taskId: handle.taskId } },
                 tasks.mcpTaskRequestSchemas[method],
                 { timeout: current.requestTimeoutMs, signal },
-              ),
-            ),
+              );
+            return getActiveDiagnosticTraceContext() === taskTrace
+              ? send()
+              : runWithRestoredMcpTrace(taskTrace, send);
+          },
           { failureBackoff: "ignore" },
         );
       };

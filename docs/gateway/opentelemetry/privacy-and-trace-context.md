@@ -51,7 +51,7 @@ The name must match a current `mcp.servers` entry. A server record alone, bundle
 - **Streamable HTTP and SSE:** Use the exact origin without a path or credentials. OpenClaw adds headers only to resource POSTs to that origin. It checks each redirect and skips GET streams, OAuth requests and other origins. The server needs HTTP instrumentation that reads W3C headers. A server that only reads MCP `_meta` starts a separate trace.
 - **Stdio:** OpenClaw adds the fields to the request's `params._meta` only for the configured launch. Removing the server or changing its command, arguments, working directory or environment through MCP commands clears the grant. Opt in again after the change. If you edit the config directly, remove the grant before replacing a launch.
 
-Both transports keep an existing `traceparent` and only add automatic context for sampled, recording spans.
+Automatic forwarding for connection handshakes and detached task polling also requires the full-context opt-in. Both transports keep an existing `traceparent` and only add automatic context for sampled, recording spans.
 
 The [CLI backend loopback bridge](/gateway/cli-backends#bundle-mcp-overlays) makes the active turn's trace available to plugin tool handlers. A plugin can use the diagnostic SDK to continue that trace on downstream requests. The bridge uses the Gateway's turn context, not trace headers supplied by the caller. Connections reused by another turn do not carry over the previous trace. Automatic forwarding from the bridge to another MCP server requires `mcp.traceContextTargets`. A `traceparentOrigins` entry alone does not opt in loopback calls.
 

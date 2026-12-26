@@ -10,9 +10,12 @@ import {
   type Transport,
 } from "@modelcontextprotocol/client";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { runWithDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import {
-  captureMcpRequestScope,
+  getActiveDiagnosticTraceContext,
+  runWithDiagnosticTraceContext,
+} from "../infra/diagnostic-trace-context.js";
+import {
+  runWithRestoredMcpTrace,
   startDiagnosticMcpRequest,
 } from "../infra/diagnostic-trace-propagation.js";
 import type { BundleMcpSession } from "./agent-bundle-mcp-runtime-shared.js";
@@ -58,7 +61,7 @@ export async function traceMcpHandshake(
   }: Pick<BundleMcpSession, "serverName" | "transportType" | "transport">,
   connect: () => Promise<void>,
 ): Promise<void> {
-  const { trace: parent, run } = captureMcpRequestScope();
+  const parent = getActiveDiagnosticTraceContext();
   if (!parent) {
     return connect();
   }
@@ -105,7 +108,7 @@ export async function traceMcpHandshake(
     // oxlint-disable-next-line unicorn/prefer-add-event-listener -- MCP Transport exposes a single message callback.
     transport.onmessage = onReply;
     try {
-      await run(span.trace, () => send.call(transport, message, options));
+      await runWithRestoredMcpTrace(span.trace, () => send.call(transport, message, options));
     } catch (error) {
       finish(failureForError(error, options?.requestSignal));
       throw error;
