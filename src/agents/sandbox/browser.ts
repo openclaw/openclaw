@@ -591,16 +591,14 @@ async function ensureSandboxBrowserContainer(
             'size=$(wc -c < "$1") || exit 1; if [ "$size" -gt "$2" ]; then rm -f -- "$1"; exit 3; fi; cat -- "$1" && rm -f -- "$1"';
           const limit = String(SANDBOX_COMMAND_MAX_BUFFER_BYTES);
           const args = ["exec", containerName, "sh", "-c", command, "sh", browserPath, limit];
-          try {
-            return (await execDockerRaw(args, commandGuard)).stdout;
-          } catch (error) {
+          const result = await execDockerRaw(args, commandGuard).catch((error: unknown) => {
             throw new Error(
               (error as { code?: unknown }).code === 3
                 ? "The download is over the 100 MiB limit of the sandbox browser."
                 : "Could not read the download from the sandbox browser.",
-              { cause: String((error as { stderr?: unknown }).stderr ?? "") },
             );
-          }
+          });
+          return result.stdout;
         },
         resolveSandboxNoVncToken: consumeNoVncObserverToken,
       });
