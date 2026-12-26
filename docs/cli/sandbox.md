@@ -69,8 +69,9 @@ starting while work continues. During a managed update, preparation waits until
 the new version is confirmed so the previous workspace stays available if the update rolls back.
 
 Settings → Updates and `openclaw gateway call status --admin --json` show active
-or blocked preparation. Updates refreshes while work is active. Opening the page
-or checking for updates refreshes its status. The live section disappears when
+or blocked preparation. Updates refreshes while work is active and checks blocked
+workspaces once a minute while the page is visible. Opening the page or checking
+for updates refreshes the status immediately. The live section disappears when
 preparation finishes. Managed updates record progress in their update details.
 `openclaw doctor` shows pending work and file recovery, and `openclaw doctor --fix`
 retries preparation.
@@ -91,8 +92,9 @@ upgrading, configure the path under `sandboxes` or move the agent workspace
 outside that folder.
 
 Private workspace directories, nested mounts, setup metadata, conflicting files,
-and items with unverified access or link targets stay in place. If directory access cannot be
-verified, as on NFS, the workspace stays pending. `openclaw doctor --fix` lets you
+and items with unverified access or link targets stay in place. Directories OpenClaw
+cannot list also stay in place. If OpenClaw cannot list the standard sandbox root
+or verify directory access, as on NFS, the workspace stays pending. `openclaw doctor --fix` lets you
 retry or explicitly use the separate workspace with the files already there.
 
 When an older runtime can expose a workspace, including through a read-only

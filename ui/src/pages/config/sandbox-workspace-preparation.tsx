@@ -24,15 +24,15 @@ export function createSandboxWorkspacePreparationStatus(context: ApplicationCont
     return status.client() && current?.isCurrent() ? current : undefined;
   });
   const preparation = () => lastResult()?.status.sandboxWorkspacePreparation;
-  useVisiblePoll(
-    5_000,
-    () => {
-      if (!status.pending()) {
-        status.refresh();
-      }
-    },
-    { enabled: () => preparation()?.state === "pending" || preparation()?.state === "running" },
-  );
+  const refresh = () => {
+    if (!status.pending()) {
+      status.refresh();
+    }
+  };
+  useVisiblePoll(5_000, refresh, {
+    enabled: () => preparation()?.state === "pending" || preparation()?.state === "running",
+  });
+  useVisiblePoll(60_000, refresh, { enabled: () => preparation()?.state === "blocked" });
   return { preparation, refresh: status.refresh };
 }
 
