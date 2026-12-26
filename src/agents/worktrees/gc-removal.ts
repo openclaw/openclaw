@@ -67,6 +67,20 @@ export type WorktreeLosslessRemovalOptions = WorktreeMutationGuard & {
   onCleanup?: (cleanup: ManagedWorktreeRunEndCleanup) => void;
 };
 
+// The registry keeps no reason for retained outcomes, and a stored reason can belong to an
+// older attempt. Add only the reason this call reported for its own receipt.
+export function withReportedCleanupReason(
+  stored: ManagedWorktreeRunEndCleanup | undefined,
+  reported: ManagedWorktreeRunEndCleanup | undefined,
+): ManagedWorktreeRunEndCleanup | undefined {
+  return stored &&
+    reported?.reason &&
+    stored.outcome === reported.outcome &&
+    stored.at === reported.at
+    ? reported
+    : stored;
+}
+
 export async function removeWorktreeIfLossless(
   params: WorktreeLosslessRemovalOptions & {
     record: ManagedWorktreeRecord;

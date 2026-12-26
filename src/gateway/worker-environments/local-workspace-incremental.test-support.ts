@@ -537,7 +537,16 @@ export async function proveLosslessRemovalKeepsPendingIntegration(owner: LocalWo
   const read = async () =>
     (await service.listRegistryRecords()).find((record) => record.id === owner.worktree.id);
 
-  expect(await service.removeIfLossless(owner.worktree.id)).toBe(false);
+  const reported: unknown[] = [];
+  const onCleanup = (cleanup: unknown) => void reported.push(cleanup);
+  expect(await service.removeIfLossless(owner.worktree.id, { onCleanup })).toBe(false);
+  expect(reported).toEqual([
+    {
+      outcome: "retained-busy",
+      at: expect.any(Number),
+      reason: expect.stringContaining("Finish the original github_publish prepare_pr"),
+    },
+  ]);
   expect((await read())?.runEndCleanup).toMatchObject({ outcome: "retained-busy" });
   expect((await read())?.removedAt).toBeUndefined();
   expect((await fs.stat(owner.worktree.path)).isDirectory()).toBe(true);

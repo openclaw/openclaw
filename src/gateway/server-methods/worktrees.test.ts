@@ -328,6 +328,29 @@ it("refuses removal of a pending integration without admitting a mutation", asyn
   });
 });
 
+it("returns only this call's reason for a kept lossless removal", async () => {
+  const kept = { outcome: "retained-busy" as const, at: 5 };
+  const reason = "Workspace integration is pending";
+  vi.spyOn(managedWorktrees, "removeIfLossless").mockImplementation(async (_id, guard) => {
+    guard?.onCleanup?.({ ...kept, reason });
+    return false;
+  });
+  const stored = vi.spyOn(registryRead, "readRegistryWorktree");
+  const invoke = requests();
+
+  stored.mockResolvedValueOnce({ ...record, runEndCleanup: kept });
+  await expectResult(invoke("remove", { id: record.id, ifLossless: true }), {
+    removed: false,
+    cleanup: { ...kept, reason },
+  });
+  // A different stored receipt is not this call's, so it keeps its own fields.
+  stored.mockResolvedValueOnce({ ...record, runEndCleanup: { ...kept, at: 4 } });
+  await expectResult(invoke("remove", { id: record.id, ifLossless: true }), {
+    removed: false,
+    cleanup: { ...kept, at: 4 },
+  });
+});
+
 it.each([
   ["create", { repoRoot: "" }],
   ["remove", { id: record.id, force: true, ifLossless: true }],

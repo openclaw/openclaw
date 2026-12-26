@@ -22,6 +22,7 @@ import {
   WorktreeRecordNotFoundError,
   WorktreeRestoreError,
 } from "../../agents/worktrees/errors.js";
+import { withReportedCleanupReason } from "../../agents/worktrees/gc-removal.js";
 import { WORKTREE_CHECKOUT_TIMEOUT_MS } from "../../agents/worktrees/git.js";
 import {
   readLiveRegistryWorktreeByPath,
@@ -349,22 +350,20 @@ export const worktreesHandlers: GatewayRequestHandlers = {
     try {
       if (params.ifLossless) {
         let cleanup: ManagedWorktreeRunEndCleanup | undefined;
-        const removed = await managedWorktrees.removeIfLossless(
-          id,
-          params.ownerCleanup
-            ? {
-                ...guard,
-                ownerCleanup: params.ownerCleanup,
-                onCleanup: (outcome) => {
-                  cleanup = outcome;
-                },
-              }
-            : guard,
-        );
+        const removed = await managedWorktrees.removeIfLossless(id, {
+          ...guard,
+          ...(params.ownerCleanup ? { ownerCleanup: params.ownerCleanup } : {}),
+          onCleanup: (outcome) => {
+            cleanup = outcome;
+          },
+        });
         if (!params.ownerCleanup) {
           readingCleanupStatus = true;
-          cleanup = (await readRegistryWorktree(captureWorktreeRunEndContext(process.env), id))
-            ?.runEndCleanup;
+          cleanup = withReportedCleanupReason(
+            (await readRegistryWorktree(captureWorktreeRunEndContext(process.env), id))
+              ?.runEndCleanup,
+            cleanup,
+          );
         }
         payload = { removed, ...(cleanup ? { cleanup } : {}) };
       } else {
