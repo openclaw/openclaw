@@ -78,7 +78,11 @@ function renderSidebarAttentionContent(props: SidebarAttentionProps, host: HTMLE
       .filter((entry) => entry.requiresAction && newIds().has(inboxEntrySeenId(entry))).length;
   });
   const waiting = createMemo(
-    () => props.cachedCount === undefined && seen.read() !== undefined && count() === 0 && outstanding() > 0,
+    () =>
+      props.cachedCount === undefined &&
+      seen.read() !== undefined &&
+      count() === 0 &&
+      outstanding() > 0,
   );
   const label = createMemo(() =>
     count() > 0
