@@ -395,6 +395,43 @@ describe("provider alias API-key updates", () => {
     expect(savedProfile(profileId, null)).toEqual(keyCredential("arcee-key", "arcee"));
   });
 
+  it("keeps an agent's OpenRouter key when Arcee has no binding", async () => {
+    severalAgents({
+      plugins: { allow: ["arcee", "openrouter"] },
+      models: { providers: { arcee: { baseUrl: "https://openrouter.ai/api/v1", models: [] } } },
+    });
+    const { profileId } = await save("original", undefined, {
+      provider: "openrouter",
+      keepSharedKey: true,
+    });
+    expect(profileId).toMatch(/^openrouter:agent-key-/);
+    const before = configBytes();
+
+    await expect(
+      save("new", undefined, { provider: "arcee", keepSharedKey: true }),
+    ).rejects.toThrow("Settings → Models");
+    expect(configBytes()).toBe(before);
+    expect(profiles()).toEqual({ [profileId]: keyCredential("original", "openrouter") });
+    expect(profiles(null) ?? {}).toEqual({});
+  });
+
+  it.each([undefined, "arcee:manual"])(
+    "does not replace a different provider through an unbound endpoint alias (profile %s)",
+    async (profileId) => {
+      writeConfig({
+        plugins: { allow: ["arcee", "openrouter"] },
+        models: { providers: { arcee: { baseUrl: "https://openrouter.ai/api/v1", models: [] } } },
+      });
+      await replaceCredential("arcee:manual", keyCredential("original", "openrouter"));
+      const before = configBytes();
+      await expect(save("new", profileId, { provider: "arcee" })).rejects.toThrow(
+        "another sign-in",
+      );
+      expect(configBytes()).toBe(before);
+      expect(savedProfile("arcee:manual", null)).toEqual(keyCredential("original", "openrouter"));
+    },
+  );
+
   it("rotates a generated agent key omitted from the alias order", async () => {
     severalAgents({ plugins: { allow: ["minimax"] } });
     const options = { provider: "minimax-cn", keepSharedKey: true };
