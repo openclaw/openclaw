@@ -481,7 +481,6 @@ describe("session startup catch-up", () => {
       expect(timerContexts).toEqual([{ turn: undefined, pendingInput: undefined }]);
 
       await vi.advanceTimersByTimeAsync(31_000);
-      await harness.waitForCorpusList();
       await harness.waitForSessionSync();
 
       expect(harness.indexedPaths).toEqual([session.corpusPath]);
@@ -515,6 +514,280 @@ describe("session startup catch-up", () => {
     }
   });
 
+  function startArchiveListener(harness: Harness) {
+    const subscription = vi.spyOn(memoryFoundation, "onInternalSessionTranscriptUpdate");
+    try {
+      harness.startTranscriptListener();
+      const listener = subscription.mock.calls[0]?.[0];
+      assert.isDefined(listener);
+      return (sessionFile: string, target?: Parameters<typeof listener>[0]["target"]) =>
+        listener({ sessionFile, target });
+    } finally {
+      subscription.mockRestore();
+    }
+  }
+
+  it("marks a single archive path dirty without deferring it for an empty batch", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+    const harness = await Harness.create([]);
+    const { filePath } = await writeSessionFile("single.jsonl.deleted.2026-08-01T11-00-00.000Z");
+    harness["scheduleSessionDirty"](filePath);
+    expect(harness.getPendingArchiveFiles()).toEqual([filePath]);
+    await flushSessionSync(harness, 15_000);
+    harness["scheduleSessionDirty"]([]);
+    await flushSessionSync(harness, 15_000);
+    expect(harness.getDirtyArchiveFiles()).toEqual([filePath]);
+    expect(harness.syncCalls).toEqual([
+      { reason: "session-delta", sessions: [], archiveFiles: [filePath] },
+    ]);
+  });
+
+  it("checks a burst of 200 file-only notifications once and indexes the notified transcripts in order", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+    const suffix = ".jsonl.deleted.2026-08-01T11-00-00.000Z";
+    const first = await writeSessionFile("burst-a" + suffix, "first");
+    await fs.appendFile(
+      first.filePath,
+      JSON.stringify({ type: "message", message: { role: "assistant", content: "reply" } }) + "\n",
+    );
+    const second = await writeSessionFile("burst-b" + suffix, "second");
+    await writeSessionFile("unrelated" + suffix);
+    const harness = await Harness.create([], true);
+    const notify = startArchiveListener(harness);
+    try {
+      const paths = [first.filePath, second.filePath, path.join(stateDir, "missing" + suffix)];
+      for (let i = 0; i < 200; i++) {
+        const file = paths[i % paths.length];
+        assert.isDefined(file);
+        notify(file);
+      }
+      await harness.waitForSessionSync();
+      expect(harness.corpusListCalls).toBe(1);
+      expect(harness.getPendingArchiveFiles()).toEqual([first.filePath, second.filePath]);
+      await flushSessionSync(harness, 31_000);
+      expect(harness.indexedContents).toEqual(["User: first\nAssistant: reply", "User: second"]);
+    } finally {
+      harness.stopTranscriptListener();
+    }
+  });
+
+  it("checks arrivals during discovery in a second batch and ignores results after stop", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+    const suffix = ".jsonl.deleted.2026-08-01T11-00-00.000Z";
+    const first = await writeSessionFile("early" + suffix);
+    const later = await writeSessionFile("later" + suffix);
+    const harness = await Harness.create([]);
+    const notify = startArchiveListener(harness);
+    try {
+      harness.afterNextCorpusListForTest(async () => {
+        notify(later.filePath);
+        notify(later.filePath);
+      });
+      notify(first.filePath);
+      await harness.waitForSessionSync();
+      expect(harness.corpusListCalls).toBe(2);
+      expect(harness.getPendingArchiveFiles()).toEqual([first.filePath, later.filePath]);
+      const stopped = await writeSessionFile("stopped" + suffix);
+      harness.afterNextCorpusListForTest(async () => harness.stopTranscriptListener());
+      notify(stopped.filePath);
+      await harness.waitForSessionSync();
+      expect(harness.getPendingArchiveFiles()).not.toContain(stopped.filePath);
+      await flushSessionSync(harness, 31_000);
+      expect(harness.syncCalls).toEqual([]);
+    } finally {
+      harness.stopTranscriptListener();
+    }
+  });
+
+  it("admits one operation for a burst while the manager is busy", async () => {
+    const file = await writeSessionFile("queued.jsonl.deleted.2026-08-01T11-00-00.000Z");
+    const harness = await Harness.create([]);
+    const notify = startArchiveListener(harness);
+    const gate = Promise.withResolvers<void>();
+    const admit = harness["withManagerOperation"].bind(harness);
+    const background = harness["runInBackgroundContext"];
+    let settled = false;
+    let tracked: Promise<void> | undefined;
+    Object.defineProperty(harness, "runInBackgroundContext", {
+      value: <T>(run: () => T) => {
+        const work = background(run);
+        tracked = Promise.resolve(work).then(() => {
+          settled = true;
+        });
+        return work;
+      },
+    });
+    let admissions = 0;
+    harness["withManagerOperation"] = async (run) => {
+      admissions++;
+      await gate.promise;
+      return admit(run);
+    };
+    try {
+      notify(file.filePath);
+      notify(path.relative(process.cwd(), file.filePath));
+      for (let i = 2; i < 200; i++) {
+        notify(path.join(stateDir, `missing-${i}.jsonl`));
+      }
+      await Promise.resolve();
+      expect(settled).toBe(false);
+      gate.resolve();
+      await tracked;
+      expect(settled).toBe(true);
+      expect(admissions).toBe(1);
+      expect(harness.corpusListCalls).toBe(1);
+      expect(harness.getPendingArchiveFiles()).toEqual([file.filePath]);
+    } finally {
+      gate.resolve();
+      harness.stopTranscriptListener();
+    }
+  });
+
+  it("accepts the next file notification after background dispatch refuses work", async () => {
+    const harness = await Harness.create([]);
+    const notify = startArchiveListener(harness);
+    const file = await writeSessionFile("accepted.jsonl.deleted.2026-08-01T11-00-00.000Z");
+    const background = harness["runInBackgroundContext"];
+    Object.defineProperty(harness, "runInBackgroundContext", {
+      configurable: true,
+      value: () => {
+        Object.defineProperty(harness, "runInBackgroundContext", { value: background });
+        throw new Error("background dispatch refused");
+      },
+    });
+    try {
+      notify(path.join(stateDir, "refused.jsonl"));
+      notify(file.filePath);
+      await harness.waitForSessionSync();
+      expect(harness.getPendingArchiveFiles()).toEqual([file.filePath]);
+    } finally {
+      harness.stopTranscriptListener();
+    }
+  });
+
+  it("drains notifications received while the manager operation settles", async () => {
+    const file = await writeSessionFile("settling.jsonl.deleted.2026-08-01T11-00-00.000Z");
+    const harness = await Harness.create([]);
+    const notify = startArchiveListener(harness);
+    const foreground = new AsyncLocalStorage<string>();
+    const dispatchContexts: (string | undefined)[] = [];
+    const secondListing = Promise.withResolvers<void>();
+    const background = harness["runInBackgroundContext"];
+    Object.defineProperty(harness, "runInBackgroundContext", {
+      value: <T>(run: () => T) => {
+        dispatchContexts.push(foreground.getStore());
+        return background(run);
+      },
+    });
+    const admit = harness["withManagerOperation"].bind(harness);
+    harness["withManagerOperation"] = async (run) => {
+      const result = await admit(run);
+      harness["withManagerOperation"] = admit;
+      harness.afterNextCorpusListForTest(async () => secondListing.resolve());
+      notify(file.filePath);
+      return result;
+    };
+    try {
+      foreground.run("chat", () => notify(path.join(stateDir, "missing.jsonl")));
+      await secondListing.promise;
+      await harness.waitForSessionSync();
+      expect(harness.getPendingArchiveFiles()).toEqual([file.filePath]);
+      expect(harness.corpusListCalls).toBe(2);
+      expect(dispatchContexts).toEqual(["chat", undefined]);
+    } finally {
+      harness.stopTranscriptListener();
+    }
+  });
+
+  it("does not schedule an identity when the listener stops before background dispatch", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+    const harness = await Harness.create([]);
+    const notify = startArchiveListener(harness);
+    const background = harness["runInBackgroundContext"];
+    Object.defineProperty(harness, "runInBackgroundContext", {
+      value: <T>(run: () => T) => {
+        harness.stopTranscriptListener();
+        return background(run);
+      },
+    });
+    notify("unused.jsonl", {
+      agentId: "main",
+      sessionId: "stopped",
+      sessionKey: "agent:main:chat:stopped",
+    });
+    await flushSessionSync(harness, 31_000);
+    expect(harness.syncCalls).toEqual([]);
+    expect(harness.corpusListCalls).toBe(0);
+  });
+
+  it("falls back to the session file when the identity cannot be resolved", async () => {
+    const file = await writeSessionFile("fallback.jsonl.deleted.2026-08-01T11-00-00.000Z");
+    const harness = await Harness.create([]);
+    const notify = startArchiveListener(harness);
+    try {
+      notify(file.filePath, {
+        agentId: "other",
+        sessionId: "fallback",
+        sessionKey: "agent:other:chat:fallback",
+      });
+      await harness.waitForSessionSync();
+      expect(harness.getPendingArchiveFiles()).toEqual([file.filePath]);
+    } finally {
+      harness.stopTranscriptListener();
+    }
+  });
+
+  it("does not retry failed listings or suppress the next notification", async () => {
+    const file = await writeSessionFile("retry.jsonl.deleted.2026-08-01T11-00-00.000Z");
+    const harness = await Harness.create([]);
+    const notify = startArchiveListener(harness);
+    const list = vi
+      .spyOn(memorySessions, "listSessionTranscriptCorpusEntriesForAgent")
+      .mockRejectedValueOnce(new Error("temporary inventory failure"))
+      .mockRejectedValueOnce(new Error("still unavailable"));
+    try {
+      for (const count of [1, 2]) {
+        notify(file.filePath);
+        await harness.waitForSessionSync();
+        expect(list).toHaveBeenCalledTimes(count);
+        expect(harness.getPendingArchiveFiles()).toEqual([]);
+      }
+      notify(file.filePath);
+      await harness.waitForSessionSync();
+      expect(harness.getPendingArchiveFiles()).toEqual([file.filePath]);
+    } finally {
+      harness.stopTranscriptListener();
+      list.mockRestore();
+    }
+  });
+
+  it("recovers missed archive notifications during periodic reconciliation", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+    const file = await writeSessionFile("recover.jsonl.deleted.2026-08-01T11-00-00.000Z");
+    const harness = await Harness.create([], true);
+    const notify = startArchiveListener(harness);
+    const list = vi
+      .spyOn(memorySessions, "listSessionTranscriptCorpusEntriesForAgent")
+      .mockRejectedValueOnce(new Error("inventory unavailable"))
+      .mockRejectedValueOnce(new Error("still unavailable"));
+    try {
+      notify(file.filePath);
+      await harness.waitForSessionSync();
+      notify(file.filePath);
+      await harness.waitForSessionSync();
+      expect(list).toHaveBeenCalledTimes(2);
+      expect(harness.getPendingArchiveFiles()).toEqual([]);
+      await flushSessionSync(harness, 300_000);
+      expect(harness.indexedContents).toEqual(["User: startup catchup"]);
+      notify(file.filePath);
+      await harness.waitForSessionSync();
+      expect(harness.getPendingArchiveFiles()).toEqual([file.filePath]);
+    } finally {
+      harness.stopTranscriptListener();
+      list.mockRestore();
+    }
+  });
+
   it("indexes a real SQLite delete archive through the transcript listener", async () => {
     vi.useFakeTimers();
     const session = await writeSqliteSession({ content: "lifecycle archive memory" });
@@ -531,7 +804,7 @@ describe("session startup catch-up", () => {
           storePath: session.storePath,
         }),
       ).resolves.toBe(true);
-      await harness.waitForCorpusList();
+      await harness.waitForSessionSync();
       expect(harness.getPendingArchiveFiles()).toHaveLength(1);
 
       await flushSessionSync(harness, 31_000);
@@ -552,20 +825,10 @@ describe("session startup catch-up", () => {
       vi.useFakeTimers();
       const session = await writeSessionFile(fileName);
       const harness = await Harness.create([], true);
-      const subscribe = memoryFoundation.onInternalSessionTranscriptUpdate;
-      let listener: Parameters<typeof subscribe>[0] | undefined;
-      const subscription = vi
-        .spyOn(memoryFoundation, "onInternalSessionTranscriptUpdate")
-        .mockImplementation((receive) => {
-          listener = receive;
-          return subscribe(receive);
-        });
-
+      const notify = startArchiveListener(harness);
       try {
-        harness.startTranscriptListener();
-        assert.isDefined(listener);
-        listener({ sessionFile: session.filePath });
-        await harness.waitForCorpusList();
+        notify(session.filePath);
+        await harness.waitForSessionSync();
         await flushSessionSync(harness, 31_000);
 
         expect([harness.getPendingArchiveFiles(), harness.getDirtyArchiveFiles()]).toEqual([
@@ -575,7 +838,6 @@ describe("session startup catch-up", () => {
         expect([harness.syncCalls, harness.indexedPaths]).toEqual([[], []]);
       } finally {
         harness.stopTranscriptListener();
-        subscription.mockRestore();
       }
     },
   );

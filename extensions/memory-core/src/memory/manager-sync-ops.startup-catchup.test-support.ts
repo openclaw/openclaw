@@ -95,7 +95,6 @@ export class SessionStartupCatchupHarness extends MemorySyncTestHarness {
   }> = [];
   corpusListCalls = 0;
   private afterNextCorpusList: (() => Promise<void>) | null = null;
-  private corpusListWork: Promise<void> = Promise.resolve();
   private pendingSyncWork: Promise<void> = Promise.resolve();
 
   private constructor(
@@ -176,11 +175,6 @@ export class SessionStartupCatchupHarness extends MemorySyncTestHarness {
     await (this as unknown as SessionUpdateBatchRunner).processSessionUpdateBatch();
   }
 
-  async waitForCorpusList(): Promise<void> {
-    await this.corpusListWork;
-    await Promise.resolve();
-  }
-
   async waitForSessionSync(): Promise<void> {
     await this.pendingSyncWork;
     if (this.activeManagerOperations > 0) {
@@ -199,6 +193,10 @@ export class SessionStartupCatchupHarness extends MemorySyncTestHarness {
   startTranscriptListener = () => this.ensureSessionListener();
 
   stopTranscriptListener(): void {
+    if (this.sessionWatchTimer) {
+      clearTimeout(this.sessionWatchTimer);
+      this.sessionWatchTimer = null;
+    }
     this.sessionUnsubscribe?.();
     this.sessionUnsubscribe = null;
   }
@@ -218,15 +216,13 @@ export class SessionStartupCatchupHarness extends MemorySyncTestHarness {
   protected override listSessionCorpusEntries(
     targets?: Pick<MemorySyncParams, "sessions" | "archiveFiles">,
   ) {
-    const work = super.listSessionCorpusEntries(targets).then(async (entries) => {
-      this.corpusListCalls += 1;
+    this.corpusListCalls += 1;
+    return super.listSessionCorpusEntries(targets).then(async (entries) => {
       const callback = this.afterNextCorpusList;
       this.afterNextCorpusList = null;
       await callback?.();
       return entries;
     });
-    this.corpusListWork = work.then(() => undefined);
-    return work;
   }
 
   protected async indexFile(entry: MemoryIndexEntry, _source: MemorySource): Promise<void> {
