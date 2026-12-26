@@ -357,9 +357,9 @@
           }
         },
         "install": {
-          "npmSpec": "@zalo-platforms/openclaw-zaloclawbot@0.1.4",
+          "npmSpec": "@zalo-platforms/openclaw-zaloclawbot@0.2.0",
           "defaultChoice": "npm",
-          "expectedIntegrity": "sha512-5IxZriHJYACLLGqkCPPsTP9tas62kXEOFqTFAFMdunAM3SPhIJwVFRp0WvoP/m7L2PX85weD0g8LOtxM93VDYg==",
+          "expectedIntegrity": "sha512-1rrqnDJExQRhpQVgTCTZShtAPXADLNgljbwqv9ZWE2lcLamttilo4ghkZeHxM9qWwdP7LKHyapkCJDu6YCGrYQ==",
           "minHostVersion": ">=2026.4.10"
         }
       }
