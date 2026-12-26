@@ -352,7 +352,11 @@ Use the `message` tool when you have a raw channel target or need a channel-spec
 Open **Advanced** in the session menu to choose **Always**, **Ask**, or
 **Never** for **Send messages** and **Receive messages**. **Ask** shows a pending
 question to an authorized human in the Control UI before new peer input is
-admitted. A refused or expired request starts no work.
+admitted. Explicitly choosing **Full access** preapproves only that session's
+side. Defaults don't count. Automatic send approval requires the turn to retain
+full access. Codex applies changes on the next turn. A recipient set to **Ask**
+needs separate approval. Ancestors still prompt for **Ask**. **Never**, refusal,
+or expiration blocks delivery.
 
 The session creator or a Gateway administrator can change these preferences;
 agents cannot. **Reset** clears the overrides and follows

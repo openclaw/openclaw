@@ -24,9 +24,9 @@ Configure whether sessions may initiate or accept messages from other sessions:
 }
 ```
 
-Both directions accept `always`, `ask`, or `never`; omitted values default to
-`always`. `ask` requires a human decision before sending or admitting the message
-as new peer input. Existing access restrictions still apply to `always`.
+Both accept `always` (default), `ask`, or `never`. With `ask`, an explicit **Full access**
+choice can [satisfy that session's approval](/concepts/session-tool#communication-preferences).
+Existing access restrictions still apply to `always`.
 
 The Control UI session menu’s **Advanced** submenu can override either direction. **Reset** removes the
 override, so later configuration changes apply again. Existing explicit overrides
