@@ -240,7 +240,7 @@ it.each(["late timer", "focus"])(
   "replaces a socket that died in sleep with a send pending once a fresh one opens (%s)",
   async (trigger) => {
     const { socket, snapshot } = await connectRecovery();
-    void snapshot.client.request("chat.send", {}).catch(() => {});
+    void snapshot.client.request("chat.send", {}, { resentOnReconnect: true }).catch(() => {});
     await vi.advanceTimersByTimeAsync(2_000);
     vi.setSystemTime(Date.now() + 40_000);
     if (trigger === "focus") {
@@ -277,7 +277,12 @@ it("keeps a slow socket after sleep when its reply trails the fresh one", async 
 
 it.each([
   ["a one-time command", "chat.send", { detachedCommand: true } as const],
+  ["a message sent outside the chat box", "chat.send", undefined],
   ["an approval decision", "approval.resolve", undefined],
+  ["a device approval", "device.pair.approve", undefined],
+  ["a device rejection", "device.pair.reject", undefined],
+  ["an ID enrollment", "openclawId.authority", undefined],
+  ["a settings change", "config.set", undefined],
 ])("keeps the full deadline for %s sent during the wake check", async (_, method, options) => {
   const { socket, snapshot } = await connectRecovery();
   await sleepWithoutPageEvent();
@@ -290,6 +295,16 @@ it.each([
   socket.emitMessage({ type: "res", id, ok: true, payload: {} });
   await expect(command).resolves.toEqual({});
   expect(wsInstances).toHaveLength(2);
+});
+
+it("replaces a socket that died in sleep while a read sent during the check is unanswered", async () => {
+  const { socket, snapshot } = await connectRecovery();
+  await sleepWithoutPageEvent();
+  await vi.advanceTimersByTimeAsync(600);
+  void snapshot.client.request("sessions.list", {}).catch(() => {});
+  wsInstances[1]!.emitOpen();
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(socket.lastClose).toEqual({ code: 4000, reason: "inbound silence probe timeout" });
 });
 
 it("keeps the full deadline while an accepted install awaits its result", async () => {

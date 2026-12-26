@@ -76,6 +76,23 @@ const WAKE_DIAL_TIMEOUT_MS = 1_500;
 const SLEEP_LOSES_REQUESTS_MS = 15_000;
 const STALE_OPENING_MS = 8_000;
 
+const READ_REQUEST =
+  /\.(get|list|status|history|read|search|inspect|catalog|describe|lookup|schema|preview|info|view|options|tail)$/;
+const REPEATED_REQUESTS = new Set([
+  "health",
+  "chat.metadata",
+  "chat.startup",
+  "chat.pendingInputs.own",
+  "sessions.subscribe",
+  "sessions.messages.subscribe",
+  "sessions.messages.unsubscribe",
+  "controlUi.sessionPullRequests.subscribe",
+  "presence.activity",
+  "session.typing",
+  "talk.config",
+  "users.self",
+]);
+
 const pause = (ms: number) =>
   new Promise<void>((resolve) => {
     setTimeout(resolve, ms);
@@ -871,7 +888,10 @@ export class GatewayBrowserClient {
   request<T = unknown>(
     method: string,
     params?: unknown,
-    options?: GatewayProtocolRequestOptions & { detachedCommand?: true },
+    options?: GatewayProtocolRequestOptions & {
+      detachedCommand?: true;
+      resentOnReconnect?: true;
+    },
   ): Promise<T> {
     const longOperation = isLongOperationRequest(method, params);
     const requestOptions: GatewayProtocolRequestOptions = {
@@ -902,7 +922,10 @@ export class GatewayBrowserClient {
             requestOptions,
           )
         : this.#chatEvents.request<T>(this.#client, method, params, requestOptions);
-    if (longOperation || options?.detachedCommand || method === "approval.resolve") {
+    if (
+      options?.detachedCommand ||
+      !(options?.resentOnReconnect || READ_REQUEST.test(method) || REPEATED_REQUESTS.has(method))
+    ) {
       const settle = () => this.#unrepeatable.delete(request);
       this.#unrepeatable.add(request);
       void request.then(settle, settle);

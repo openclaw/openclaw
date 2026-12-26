@@ -204,7 +204,7 @@ export async function requestChatSend(
         timeoutMs: hasAudio && !params.detachedCommand ? null : GATEWAY_STARTUP_ADMISSION_WAIT_MS,
         signal: request.signal,
         ...(onSent ? { onSent } : {}),
-        ...(params.detachedCommand ? { detachedCommand: true } : {}),
+        ...(params.detachedCommand ? { detachedCommand: true } : { resentOnReconnect: true }),
         retainSentResultOnAbort: true,
       },
     );

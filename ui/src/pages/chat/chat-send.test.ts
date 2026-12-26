@@ -1048,12 +1048,17 @@ describe("handleSendChat", () => {
       settingsPatch.resolve(success);
       await send;
       if (success) {
-        expectRpc(host.request, "chat.send", {
-          sessionKey: "agent:main",
-          message: "start over",
-          queueMode: "interrupt",
-          idempotencyKey: expect.any(String),
-        });
+        expectRpc(
+          host.request,
+          "chat.send",
+          {
+            sessionKey: "agent:main",
+            message: "start over",
+            queueMode: "interrupt",
+            idempotencyKey: expect.any(String),
+          },
+          false,
+        );
         expect(host.request).toHaveBeenCalledTimes(1);
         expect(host).toMatchObject({ chatMessage: "new draft", chatRunId: "redirect-run" });
       } else {
