@@ -1679,6 +1679,49 @@ describe("sidebar projection memo", () => {
     },
   );
 
+  it.each([
+    { savedGrouping: "none", cached: 15, button: "Show more", limit: 30, continues: true },
+    { savedGrouping: "none", cached: 10, button: "Show more", limit: 30, continues: true },
+    { savedGrouping: "category", cached: 15, button: "Show more", limit: 30, continues: true },
+    { savedGrouping: "none", cached: 45, button: "Collapse", limit: 30, continues: false },
+  ] as const)(
+    "hands $button on $cached rows cached under $savedGrouping to the live flat list: $continues",
+    async ({ savedGrouping, cached, button, limit, continues }) => {
+      const rows = Array.from({ length: 60 }, (_, index) =>
+        session(`row-${index}`, { updatedAt: 60 - index }),
+      );
+      const mounted = await mount(rows.slice(0, 20));
+      const { sidebar, sessions } = mounted;
+      const first = { ...sessions.sessions.state.result!, hasMore: true, nextOffset: 20 };
+      setSessionsGrouping(getAppSidebarOwner(sidebar.hostElement)!.sessionOrganizer, "none");
+      const owner = await restoreCachedRows(
+        mounted,
+        rows.slice(0, cached),
+        {
+          totalRowCount: 60,
+          visibleRowCount: cached,
+          visibleLimit: savedGrouping === "none" ? Math.max(cached, 30) : 15,
+          collapsedVisibleRowCount: Math.min(cached, 30),
+        },
+        savedGrouping,
+      );
+      const control = await vi.waitFor(() => {
+        const found = sidebar.querySelector<HTMLButtonElement>(
+          `.sidebar-session-pagination__button[aria-label="${button}"]`,
+        );
+        expect(found).not.toBeNull();
+        return found!;
+      });
+      control.click();
+      await settleLitElement(sidebar);
+      expect(owner.sessionData.visibleSessionLimits.get("none:ungrouped")).toBe(limit);
+      sessions.publishList({ result: first });
+      const loadMore = vi.spyOn(owner, "loadMoreSidebarSessions");
+      owner.releaseSidebarSnapshot();
+      expect(loadMore.mock.calls).toEqual(continues ? [[new Set(["ungrouped"])]] : []);
+    },
+  );
+
   it("does not page the live Other for a flat list cached without grouping", async () => {
     const rows = Array.from({ length: 60 }, (_, index) => session(`row-${index}`));
     const mounted = await mount(rows.slice(0, 5));

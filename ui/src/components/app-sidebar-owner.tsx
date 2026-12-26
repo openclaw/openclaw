@@ -142,14 +142,16 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     const requestedSections = new Set(
       snapshot.mode === "chip" && savedGrouping
         ? snapshot.sections
-            .filter(({ id }) => {
+            .filter(({ id, rows }) => {
               // Under another grouping, only the flat list still means the same chats.
               if (savedGrouping !== grouping && (grouping !== "none" || id !== "ungrouped")) {
                 return false;
               }
               // Cached rows may fill an expansion that the first live window cannot.
               const { key, initialLimit } = sidebarSessionPagination(grouping, id);
-              return (this.sessionData.visibleSessionLimits.get(key) ?? 0) > initialLimit;
+              const limit = this.sessionData.visibleSessionLimits.get(key) ?? 0;
+              // Collapse also asks for the initial limit, but never on a page this short.
+              return limit > initialLimit || limit > rows.length;
             })
             .map(({ id }) => id)
         : [],
