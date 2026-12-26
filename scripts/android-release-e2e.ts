@@ -23,6 +23,7 @@ import {
   androidReleaseErrorFacts,
   androidReleaseNativeFacts,
   androidReleasePhoneReaderFacts,
+  androidReleaseWearRelaunchFacts,
 } from "./lib/android-release-e2e-diagnostics.js";
 import {
   ANDROID_RELEASE_APPLICATION_ID,
@@ -1048,6 +1049,16 @@ export async function main(argv = process.argv.slice(2)) {
               if (summary) {
                 diagnostic(captureName, summary);
               }
+            }
+            const wearFacts = androidReleaseWearRelaunchFacts({
+              stage,
+              role: device.role,
+              captureName,
+              applicationId,
+              capture,
+            });
+            if (wearFacts) {
+              diagnostic("wear-relaunch", wearFacts);
             }
             await writeFile(path.join(root, `${captureName}.private.json`), facts);
             await command(

@@ -125,6 +125,7 @@ it.each([
   "build-failure",
   "phone-review-v2026.12.9-build-failure",
   "phone-review-v2026.12.10-build-failure",
+  "wear-relaunch-failure",
   "wear-long-reply-stale",
   "phone-reader-exhausted",
   "dirty-client",
@@ -360,6 +361,22 @@ it.each([
         emit("16384");
       } else if (args.includes("tcp:0")) {
         emit(args.some((arg) => serialRoles.get(arg) === "phone") ? "4001" : "4002");
+      } else if (args.includes("files/release-validation-failure/wear-relaunch.json")) {
+        emit(
+          JSON.stringify({
+            phase: "wear-relaunch",
+            stateObserved: true,
+            activePackage: "private.package",
+            connected: false,
+            loading: true,
+            selectedSession: true,
+            exactAssistantMarkers: { WEAR_SECOND: 1, WEAR_FIRST: 2 },
+            visibleExactMarkers: { WEAR_SECOND: 0 },
+            transport: "private-transport",
+            assistantIdentities: [{ id: "private-id", text: "private-reply" }],
+            sessionId: "private-session",
+          }),
+        );
       } else if (args.includes("files/release-validation-failure/phone-reader.json")) {
         emit(
           JSON.stringify({
@@ -376,6 +393,10 @@ it.each([
         const count = (counters.get(role) ?? 0) + 1;
         counters.set(role, count);
         phasePids.set(role, count);
+        if (scenario === "wear-relaunch-failure" && role === "wear" && count === 2) {
+          emit("java.lang.IllegalStateException: private-text\nFAILURES!!!\n");
+          return 0;
+        }
         const failsReader =
           scenario === "phone-reader-exhausted" && role === "phone" && count === 2;
         const failsLongReply =
@@ -472,7 +493,30 @@ it.each([
         },
       });
       expect(JSON.stringify(proof)).not.toContain("private-");
+    } else if (scenario === "wear-relaunch-failure") {
+      expect(proof).toMatchObject({
+        status: "failed",
+        failure: "wear-relaunch",
+        cleanupConfirmed: true,
+      });
+      expect(proof.diagnostics).toContainEqual({
+        stage: "wear-relaunch",
+        kind: "wear-relaunch",
+        details: {
+          stateObserved: true,
+          foregroundMatch: false,
+          connected: false,
+          loading: true,
+          selectedSession: true,
+          wearSecondModelCount: 1,
+          wearSecondVisibleCount: 0,
+        },
+      });
+      expect(JSON.stringify(proof)).not.toMatch(/private[-.]/u);
     } else if (scenario === "wear-long-reply-stale") {
+      expect(proof.diagnostics).not.toContainEqual(
+        expect.objectContaining({ kind: "wear-relaunch" }),
+      );
       expect(proof).toMatchObject({
         status: "failed",
         failure: "wear-long-reply",

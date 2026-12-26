@@ -3,7 +3,67 @@ import {
   androidReleaseCommandFacts as commandFacts,
   androidReleaseErrorFacts as errorFacts,
   androidReleaseNativeFacts as nativeFacts,
+  androidReleaseWearRelaunchFacts as wearFacts,
 } from "../../scripts/lib/android-release-e2e-diagnostics.js";
+
+const relaunch = {
+  stage: "wear-relaunch",
+  role: "wear",
+  captureName: "wear-relaunch",
+  applicationId: "private.app",
+  capture: { phase: "wear-relaunch", stateObserved: true },
+};
+
+it.each([
+  { stage: "wear-relaunch-launch" },
+  { role: "phone" },
+  { captureName: "wear-initial" },
+  { capture: { ...relaunch.capture, phase: "wear-initial" } },
+  { capture: { stateObserved: true } },
+  { capture: null },
+  { capture: [] },
+])("rejects unrelated Wear captures: %j", (override) => {
+  expect(wearFacts({ ...relaunch, ...override })).toBeUndefined();
+});
+
+it("does not infer visibility from reader data or expose invalid state", () => {
+  const capture = {
+    ...relaunch.capture,
+    activePackage: "private.app",
+    connected: "true",
+    loading: 0,
+    selectedSession: "private-session",
+    reader: { visible: true },
+    assistantMarkers: { WEAR_SECOND: 3 },
+    exactAssistantMarkers: { WEAR_SECOND: 100 },
+  };
+  expect(wearFacts({ ...relaunch, capture })).toStrictEqual({
+    stateObserved: true,
+    foregroundMatch: true,
+    wearSecondModelCount: 100,
+  });
+  for (const stateObserved of [false, "true"]) {
+    expect(
+      wearFacts({ ...relaunch, capture: { ...capture, stateObserved, activePackage: " " } }),
+    ).toStrictEqual(stateObserved === false ? { stateObserved: false } : undefined);
+  }
+});
+
+it("omits malformed and out-of-range exact marker counts", () => {
+  for (const value of [-1, 0.5, 101, Infinity, NaN, "1", true, null, [], { text: "private" }]) {
+    const markers = { WEAR_SECOND: value };
+    expect(
+      wearFacts({
+        ...relaunch,
+        capture: {
+          ...relaunch.capture,
+          exactAssistantMarkers: markers,
+          visibleExactMarkers: markers,
+        },
+      }),
+    ).toStrictEqual({ stateObserved: true });
+  }
+});
 
 const phases = ["initial", "relaunch", "phone-restart", "long-reply", "reader"];
 const phaseReady = (ready: boolean) => Object.fromEntries(phases.map((phase) => [phase, ready]));
