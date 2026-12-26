@@ -205,7 +205,8 @@ export function formatMSTeamsMarkdown(
   const mentions: string[] = [];
   const entities: string[] = [];
   const tokenPrefix = `\u{E000}msteamsformat-${randomUUID()}\u{E001}`;
-  const entitiesProtected = markdown.replace(MARKDOWN_ENTITY_RE, (entity) => {
+  const continuation = continuingLine ? `${tokenPrefix}p0${TOKEN_END}` : "";
+  const entitiesProtected = (continuation + markdown).replace(MARKDOWN_ENTITY_RE, (entity) => {
     const index = entities.push(entity) - 1;
     return `${tokenPrefix}h${index}${TOKEN_END}`;
   });
@@ -264,6 +265,7 @@ export function formatMSTeamsMarkdown(
     { prefix: `${tokenPrefix}m`, values: mentions },
     { prefix: `${tokenPrefix}i`, values: images },
     { prefix: `${tokenPrefix}h`, values: entities },
+    { prefix: `${tokenPrefix}p`, values: [""] },
   ];
   const codeSpans = parsed.styles.filter(
     (span) => span.style === "code" || span.style === "code_block",

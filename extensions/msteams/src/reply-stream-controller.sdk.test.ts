@@ -258,13 +258,18 @@ describe("Microsoft Teams SDK acknowledged stream fallback", () => {
     expect(requestStatuses(scenario)).toEqual([201, 403, 403]);
   });
 
-  it("keeps the first table cell whole when the preview stops before the first pipe", async () => {
-    const scenario = "prefix-split-header";
-    const first = "Name | Age\n---|---\nAda | 42";
+  it.each([
+    ["mid-word", "Na", "Name | Age"],
+    ["end-cell", "Order", "Order | Total"],
+    ["aligned", "Order", "Order    | Total"],
+    ["number", "Order", "Order # | Total"],
+  ])("keeps a split first cell and converts the next table (%s)", async (id, partial, header) => {
+    const scenario = `prefix-split-${id}`;
+    const first = `${header}\n---|---\nAda | 42`;
     const next = "| Team | Status |\n| --- | --- |\n| A | Ready |";
     const text = `${first}\n\n${next}`;
     const expected = `${first}\n\n${formatMSTeamsMarkdown(next, "code")}`;
-    const { controller } = await acknowledgedController(scenario, "Na");
+    const { controller } = await acknowledgedController(scenario, partial);
     expect(controller.preparePayload({ text })).toBeUndefined();
 
     await expect(controller.finalize()).resolves.toEqual({
