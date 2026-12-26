@@ -132,6 +132,70 @@ describe("Codex app-server model catalog", () => {
     },
   );
 
+  it.each([
+    { label: "built-in subscription", config: {}, expected: true },
+    { label: "unavailable effective config", config: undefined, expected: false },
+    { label: "shared app-server", config: {}, shared: true, expected: false },
+    {
+      label: "custom ChatGPT host",
+      config: { chatgpt_base_url: "https://example.test/backend-api/" },
+      expected: false,
+    },
+    {
+      label: "custom OpenAI host",
+      config: { openai_base_url: "https://example.test/v1" },
+      expected: false,
+    },
+    {
+      label: "custom catalog",
+      config: { model_catalog_json: "/fixture/models.json" },
+      expected: false,
+    },
+    { label: "custom provider", config: { model_provider: "local" }, expected: false },
+  ])("qualifies route evidence for $label", async ({ config, expected, shared }) => {
+    vi.stubEnv("OPENAI_BASE_URL", undefined);
+    const profileId = "openai:subscription";
+    profiles.store = {
+      version: 1,
+      profiles: { [profileId]: createCodexTestOAuthProfile("catalog-route-account") },
+    };
+    rpc.request.mockImplementation(async ({ method, requestParams }) => {
+      if (method !== "config/read") {
+        return { account: { type: "chatgpt" }, requiresOpenaiAuth: true };
+      }
+      if (requestParams.cwd === ".") {
+        return { config: {}, origins: {} };
+      }
+      if (!config) {
+        throw new CodexAppServerRpcError({ code: -32_601, message: "Unknown method" }, method);
+      }
+      return { config, origins: {} };
+    });
+    listModelsMock.mockResolvedValue(opaqueCatalog());
+    const pluginConfig = {
+      appServer: {
+        homeScope: "agent",
+        ...(shared ? { transport: "websocket", url: "ws://127.0.0.1:12345" } : {}),
+      },
+    };
+
+    expect((await owner.load(catalogParams, pluginConfig)).entries).toHaveLength(1);
+    const { observedRoute } = read({ authProfileId: profileId }, pluginConfig) ?? {};
+    expect(observedRoute).toEqual(
+      expected
+        ? {
+            api: "openai-chatgpt-responses",
+            baseUrl: "https://chatgpt.com/backend-api/codex",
+          }
+        : undefined,
+    );
+    expect(read({ authProfileId: "openai:other" }, pluginConfig)).toEqual({
+      accountType: "chatgpt",
+    });
+    rpc.epoch += 1;
+    expect(read({ authProfileId: profileId }, pluginConfig)).toBeUndefined();
+  });
+
   it.each(["account/read", "config/read"])(
     "retires the client after unanswered %s",
     async (method) => {
