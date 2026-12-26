@@ -52,9 +52,16 @@ export function mergeImportedChatHistoryMessages(
       const message =
         row.local_seq === null ? index.message(row.id) : params.localMessages[row.local_seq - 1];
       const record = asOptionalRecord(message);
-      return record
-        ? { ...record, ...(row.metadata ? { __openclaw: JSON.parse(row.metadata) } : {}) }
-        : message;
+      if (!record) {
+        return message;
+      }
+      const projected = {
+        ...record,
+        ...(row.metadata ? { __openclaw: JSON.parse(row.metadata) } : {}),
+      };
+      return row.local_seq === null
+        ? projected
+        : (index.projectLocalMessage?.(row.id, projected) ?? projected);
     });
   } finally {
     index.close();

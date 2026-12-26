@@ -109,6 +109,10 @@ const REPLY_MEDIA_FAILURE_MESSAGES: Record<ReplyMediaFailureCode, string> = {
     "Use a public HTTPS URL without credentials or attach a local file by a safe path.",
 };
 
+export function isReplyMediaFailureCode(value: unknown): value is ReplyMediaFailureCode {
+  return typeof value === "string" && Object.hasOwn(REPLY_MEDIA_FAILURE_MESSAGES, value);
+}
+
 function formatReplyMediaFailures(failures: readonly ReplyMediaFailure[]): string {
   return failures
     .map((failure) => `⚠️ ${failure.label}: ${REPLY_MEDIA_FAILURE_MESSAGES[failure.code]}`)
