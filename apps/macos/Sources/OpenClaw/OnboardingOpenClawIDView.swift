@@ -491,12 +491,12 @@ struct OnboardingOpenClawIDContent: View {
             Button("Start over") { self.action(.back) }.buttonStyle(.borderedProminent)
         case let .deviceLimit(claw):
             self.problemHeading(
-                "Too many devices",
-                detail: """
-                Your account has as many devices as \(claw) allows. On a device that’s already connected, \
-                open Remote access and remove one you no longer use under Your devices. If you can’t, ask \
-                the claw’s owner.
-                """,
+                String(localized: "Too many devices"),
+                detail: String(format: String(localized: """
+                Your account has as many devices as %@ allows. On a device that’s already connected, \
+                open Remote access and remove one you no longer use under Your devices. If you’re a member, \
+                you can also ask the claw’s owner.
+                """), claw),
                 icon: "laptopcomputer.trianglebadge.exclamationmark")
             Button("Start over") { self.action(.back) }.buttonStyle(.borderedProminent)
         case let .expired(claw):
