@@ -47,7 +47,7 @@ import {
 } from "../src/plugins/runtime/gateway-request-scope.js";
 import { createPluginRecord } from "../src/plugins/status.test-fixtures.js";
 import { trackAsyncWork } from "../src/shared/async-work-scope.js";
-import { closeOpenClawStateDatabaseForTest } from "../src/state/openclaw-state-db.js";
+import { closeAgentAndStateDatabasesForTest } from "../src/state/openclaw-agent-db-lifecycle.test-support.js";
 import { createDeferred, withTestTimeout } from "./helpers/promise.js";
 
 vi.mock("../src/agents/node-exec-availability.js", () => ({
@@ -427,7 +427,7 @@ describe("CLI message authority integration", () => {
         provider.close((error) => (error ? reject(error) : resolve()));
       });
     }
-    closeOpenClawStateDatabaseForTest();
+    await closeAgentAndStateDatabasesForTest();
     resetPluginRuntimeStateForTest();
     clearRuntimeConfigSnapshot();
     vi.unstubAllGlobals();
