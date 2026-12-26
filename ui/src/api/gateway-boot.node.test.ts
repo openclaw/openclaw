@@ -198,7 +198,21 @@ it.each([false, true])(
   },
 );
 
-async function beginDelayedOpening(inline: boolean, approvals = false) {
+const emptyHistory = { ok: true, payload: { messages: [] } };
+const replyWithEmptyHistory = (socket: (typeof wsInstances)[number], id: string) =>
+  socket.emitMessage(gatewaySuccessFrame(id, { key, initialHistory: emptyHistory }));
+
+function expectLastRequest(
+  socket: (typeof wsInstances)[number],
+  method: string,
+  subscriptionId: string,
+) {
+  const frame = JSON.parse(socket.sent.at(-1)!);
+  expect(frame).toMatchObject({ method, params: { subscriptionId } });
+  return frame;
+}
+
+async function beginDelayedOpening(inline: boolean, approvals = false, dispose = false) {
   const connection = await handshake();
   const { socket: ws } = connection;
   const start = Date.now();
@@ -228,19 +242,19 @@ async function beginDelayedOpening(inline: boolean, approvals = false) {
   });
   state.inlineCommandPresentation = { readInlineToolExpansion };
   const request = vi.spyOn(boot.client, "request");
-  const pending = syncSelectedSessionMessageSubscription(state, { initialHistory: true });
+  const pending = dispose
+    ? state.sessions.subscribeMessages(key, { initialHistory }).catch((error: unknown) => error)
+    : syncSelectedSessionMessageSubscription(state, { initialHistory: true });
+  if (dispose) {
+    state.sessions.dispose();
+  }
   for (const ms of [15_000, 30_000, 43_000]) {
     await advanceTo(ms);
     ws.emitMessage({ type: "event", event: "tick" });
   }
   if (inline) {
     await advanceTo(44_000);
-    ws.emitMessage(
-      gatewaySuccessFrame(first.id, {
-        key,
-        initialHistory: { ok: true, payload: { messages: [] } },
-      }),
-    );
+    replyWithEmptyHistory(ws, first.id);
     await vi.advanceTimersByTimeAsync(0);
     const upgrade = JSON.parse(ws.sent[2]!);
     expect(upgrade.params).toMatchObject({
@@ -275,12 +289,7 @@ it.each(["late reply", "no reply", "held release"])(
     ws.emitMessage({ type: "event", event: "tick" });
     if (scenario === "late reply") {
       await advanceTo(59_100);
-      ws.emitMessage(
-        gatewaySuccessFrame(last().id, {
-          key,
-          initialHistory: { ok: true, payload: { messages: [] } },
-        }),
-      );
+      replyWithEmptyHistory(ws, last().id);
       await expect(pending).resolves.toBe(true);
       return expect(ws.lastClose).toBeNull();
     }
@@ -300,23 +309,47 @@ it.each(["late reply", "no reply", "held release"])(
   },
 );
 
-it.each(["inline", "inline with approvals", "retry succeeds", "cleanup lost", "both replies lost"])(
+it.each([
+  "inline",
+  "inline with approvals",
+  "retry succeeds",
+  "cleanup lost",
+  "disposed cleanup",
+  "both replies lost",
+  "inline-only",
+])(
   "keeps the original history deadline when the pane attaches five seconds later: %s",
   async (scenario) => {
-    const inline = scenario.startsWith("inline");
-    const succeeds = scenario === "retry succeeds" || scenario === "cleanup lost";
+    const inlineOnly = scenario === "inline-only";
+    const inline = scenario.startsWith("inline") && !inlineOnly;
+    const succeeds = scenario === "retry succeeds" || scenario === "cleanup lost" || inlineOnly;
+    let inlineResult: Promise<unknown> | undefined;
+    const inlineSettled = vi.fn((result: unknown) => result);
     const { ws, first, events, advanceTo, pending, request, state } = await beginDelayedOpening(
       inline,
       scenario === "inline with approvals",
+      scenario === "disposed cleanup",
     );
     let activeId = first.params.subscriptionId;
     if (!inline) {
       await advanceTo(45_000);
-      const cleanup = JSON.parse(ws.sent.at(-1)!);
-      expect(cleanup).toMatchObject({
-        method: "sessions.messages.unsubscribe",
-        params: { subscriptionId: first.params.subscriptionId },
-      });
+      const cleanup = expectLastRequest(
+        ws,
+        "sessions.messages.unsubscribe",
+        first.params.subscriptionId,
+      );
+      if (scenario === "disposed cleanup") {
+        expect(await pending).toMatchObject({ code: "CLIENT_TIMEOUT" });
+        ws.emitMessage(
+          gatewayErrorFrame(cleanup.id, { code: "UNAVAILABLE", message: "busy", retryable: true }),
+        );
+        await vi.advanceTimersByTimeAsync(0);
+        const retry = expectLastRequest(ws, cleanup.method, first.params.subscriptionId);
+        expect(retry.id).not.toBe(cleanup.id);
+        expect(retry.params).toEqual(cleanup.params);
+        ws.emitMessage(gatewaySuccessFrame(retry.id, {}));
+        return;
+      }
       if (scenario !== "cleanup lost") {
         ws.emitMessage(gatewaySuccessFrame(cleanup.id, {}));
       }
@@ -328,29 +361,40 @@ it.each(["inline", "inline with approvals", "retry succeeds", "cleanup lost", "b
       activeId = retry.params.subscriptionId;
       expect.soft(request.mock.lastCall?.[2]?.timeoutMs).toBe(14_500);
       if (succeeds) {
-        ws.emitMessage(
-          gatewaySuccessFrame(retry.id, {
-            key,
-            initialHistory: { ok: true, payload: { messages: [] } },
-          }),
-        );
+        replyWithEmptyHistory(ws, retry.id);
         await expect(pending).resolves.toBe(true);
+        if (inlineOnly) {
+          inlineResult = state.sessions
+            .subscribeMessages(
+              key,
+              { includeLiveToolOutput: true },
+              { deadline: performance.now() + 14_499 },
+            )
+            .catch((error: unknown) => error)
+            .then(inlineSettled);
+          await vi.advanceTimersByTimeAsync(0);
+          expect(request.mock.lastCall?.[2]).toMatchObject({ timeoutMs: 14_499, background: true });
+        }
       }
     }
     ws.emitMessage({ type: "event", event: "second" });
     expect(events).toEqual(["first", "tick", "tick", "tick", "second"]);
     await advanceTo(59_999);
     expect(getChatHistoryLoadState(state).phase).not.toBe("failed");
+    expect(inlineSettled).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
     expect(ws.lastClose).toBeNull();
+    if (inlineOnly) {
+      expect(await inlineResult).toMatchObject({ code: "CLIENT_TIMEOUT", requestSent: true });
+      const restore = expectLastRequest(ws, "sessions.messages.subscribe", activeId);
+      expect(restore.params.includeLiveToolOutput).toBeUndefined();
+      expect(request.mock.lastCall?.[2]).toMatchObject({ background: true });
+      ws.emitMessage(gatewaySuccessFrame(restore.id, { key }));
+    }
     if (!succeeds) {
       expect(getChatHistoryLoadState(state)).toMatchObject({ phase: "failed", retryable: true });
       await expect(pending).resolves.toBe(false);
-      const release = JSON.parse(ws.sent.at(-1)!);
-      expect(release).toMatchObject({
-        method: "sessions.messages.unsubscribe",
-        params: { subscriptionId: activeId },
-      });
+      const release = expectLastRequest(ws, "sessions.messages.unsubscribe", activeId);
       ws.emitMessage(
         inline
           ? gatewayErrorFrame(release.id, { code: "UNAVAILABLE", message: "busy", retryable: true })
@@ -365,7 +409,7 @@ it.each(["inline", "inline with approvals", "retry succeeds", "cleanup lost", "b
       ws.sent
         .map((data) => JSON.parse(data))
         .filter((frame) => frame.method === "sessions.messages.subscribe"),
-    ).toHaveLength(2);
+    ).toHaveLength(inlineOnly ? 4 : 2);
     expect(wsInstances).toHaveLength(1);
     if (inline) {
       const reopened = state.sessions.subscribeMessages(key, {
@@ -373,19 +417,11 @@ it.each(["inline", "inline with approvals", "retry succeeds", "cleanup lost", "b
         includeApprovals: scenario === "inline with approvals",
       });
       await vi.advanceTimersByTimeAsync(0);
-      const next = JSON.parse(ws.sent.at(-1)!);
-      expect(next).toMatchObject({
-        method: "sessions.messages.subscribe",
-        params: { subscriptionId: activeId },
-      });
+      const next = expectLastRequest(ws, "sessions.messages.subscribe", activeId);
       ws.emitMessage(gatewaySuccessFrame(next.id, { key }));
       const leave = state.sessions.unsubscribeMessages(await reopened);
       await vi.advanceTimersByTimeAsync(0);
-      const last = JSON.parse(ws.sent.at(-1)!);
-      expect(last).toMatchObject({
-        method: "sessions.messages.unsubscribe",
-        params: { subscriptionId: activeId },
-      });
+      const last = expectLastRequest(ws, "sessions.messages.unsubscribe", activeId);
       ws.emitMessage(gatewaySuccessFrame(last.id, {}));
       await leave;
     }
@@ -393,37 +429,6 @@ it.each(["inline", "inline with approvals", "retry succeeds", "cleanup lost", "b
     expect(ws.lastClose).toBeNull();
   },
 );
-
-it("retries rejected cleanup when the pane leaves before the boot reply expires", async () => {
-  const connection = await handshake();
-  const { socket } = connection;
-  const first = await acceptHello(connection);
-  expect(boot.adopt(options)).toBe(boot.client);
-  const { sessions } = makeChatHost({ client: boot.client, sessionKey: key });
-  const expired = sessions
-    .subscribeMessages(key, { initialHistory })
-    .catch((error: unknown) => error);
-  await vi.advanceTimersByTimeAsync(0);
-  sessions.dispose();
-  for (let i = 0; i < 9; i++) {
-    await vi.advanceTimersByTimeAsync(5_000);
-    socket.emitMessage({ type: "event", event: "tick" });
-  }
-  expect(await expired).toMatchObject({ code: "CLIENT_TIMEOUT" });
-  const cleanup = JSON.parse(socket.sent.at(-1)!);
-  expect(cleanup).toMatchObject({
-    method: "sessions.messages.unsubscribe",
-    params: { subscriptionId: first.params.subscriptionId },
-  });
-  socket.emitMessage(
-    gatewayErrorFrame(cleanup.id, { code: "UNAVAILABLE", message: "busy", retryable: true }),
-  );
-  await vi.advanceTimersByTimeAsync(0);
-  const retry = JSON.parse(socket.sent.at(-1)!);
-  expect(retry.id).not.toBe(cleanup.id);
-  expect(retry).toMatchObject({ method: cleanup.method, params: cleanup.params });
-  socket.emitMessage(gatewaySuccessFrame(retry.id, {}));
-});
 
 it("prepares authorized approval replay on the same observer before the pane attaches", async () => {
   const connection = await handshake();

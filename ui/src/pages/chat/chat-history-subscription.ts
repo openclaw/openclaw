@@ -69,21 +69,6 @@ type SelectedSubscriptionScope = {
   openingDispatch?: Promise<boolean>;
 };
 
-function prepareInitialHistory(state: ChatSessionMessageSubscriptionState, key: string) {
-  const cursor = readChatHistoryCursor(state);
-  const params = chatHistoryRequestParams(
-    "chat.startup",
-    key,
-    isUiSelectedGlobalSessionKey(state, key) ? resolveUiSelectedSessionAgentId(state) : undefined,
-    cursor,
-    readChatInputRunIds(state),
-    readChatHistoryState(state, cursor),
-    shouldRequestCompactOpening(state),
-  );
-  const { sessionKey: _sessionKey, agentId: _agentId, ...initialHistory } = params;
-  return { params, initialHistory };
-}
-
 function warnSubscriptionRelease(error: unknown) {
   console.warn("[chat] Failed to release message subscription:", formatUiError(error));
 }
@@ -295,11 +280,30 @@ async function synchronizeSelectedSessionMessageSubscription(
             return null;
           }
         }
-        const history = opts?.initialHistory ? prepareInitialHistory(state, nextKey) : undefined;
+        const cursor = opts?.initialHistory ? readChatHistoryCursor(state) : undefined;
+        const requestAgentId = isUiSelectedGlobalSessionKey(state, nextKey)
+          ? resolveUiSelectedSessionAgentId(state)
+          : undefined;
+        const params = opts?.initialHistory
+          ? chatHistoryRequestParams(
+              "chat.startup",
+              nextKey,
+              requestAgentId,
+              cursor,
+              readChatInputRunIds(state),
+              readChatHistoryState(state, cursor),
+              shouldRequestCompactOpening(state),
+            )
+          : undefined;
         admit();
         const historyVersion =
           paneRequests.historyVersion +
-          (history && getChatHistoryLoadState(state).phase !== "in-flight" ? 1 : 0);
+          (params && getChatHistoryLoadState(state).phase !== "in-flight" ? 1 : 0);
+        const {
+          sessionKey: _sessionKey,
+          agentId: _agentId,
+          ...initialHistory
+        } = params ?? { sessionKey: nextKey, agentId: requestAgentId };
         const subscribed = await sessions.subscribeMessages(
           nextKey,
           {
@@ -308,10 +312,10 @@ async function synchronizeSelectedSessionMessageSubscription(
             includeApprovals:
               state.connected &&
               canSubscribeSessionApprovals(state.hello, state.client?.instanceId, state.selfUser),
-            initialHistory: history?.initialHistory,
+            initialHistory: params ? initialHistory : undefined,
             signal,
           },
-          opts?.beforeHello || history || includeLiveToolOutput
+          opts?.beforeHello || params || includeLiveToolOutput
             ? {
                 beforeHello: opts?.beforeHello || undefined,
                 deadline: state.connected ? retryDeadline : undefined,
@@ -322,9 +326,9 @@ async function synchronizeSelectedSessionMessageSubscription(
               }
             : undefined,
         );
-        if (history && observation && subscribed.initialHistory) {
+        if (params && observation && subscribed.initialHistory) {
           initialHistoryReceipt = {
-            paramsKey: JSON.stringify(history.params),
+            paramsKey: JSON.stringify(params),
             result: subscribed.initialHistory,
             observation,
             owner: state,

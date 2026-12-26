@@ -240,7 +240,9 @@ export function createSessionScopedOperations(host: SessionScopedOperationsHost)
         agentId,
         opening: options.initialHistory
           ? { timeoutMs: CONTROL_UI_HISTORY_TIMEOUT_MS, deadline: startup?.deadline }
-          : undefined,
+          : options.includeLiveToolOutput && startup?.deadline !== undefined
+            ? { deadline: startup.deadline }
+            : undefined,
         retainFailedCleanup,
       };
       const runtime = subscriptionRuntime ?? (await preloadSessionMessageSubscriptions());

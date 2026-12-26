@@ -38,7 +38,12 @@ export type GatewaySessionMessageSubscriptionOptions = {
   includeApprovals?: boolean;
   includeLiveToolOutput?: boolean;
   initialHistory?: SessionsMessagesSubscribeParams["initialHistory"];
-  opening?: { timeoutMs?: number; deadline?: number; onSent?: () => void };
+  opening?: {
+    timeoutMs?: number;
+    deadline?: number;
+    onSent?: () => void;
+    cleanupByCaller?: boolean;
+  };
   retainFailedCleanup?: RetainFailedCleanup;
   signal?: AbortSignal;
 };
@@ -72,6 +77,7 @@ type SessionMessageSubscriptionEntry = {
   admission: "pending" | "active" | "uncertain";
   handles: Set<GatewaySessionMessageSubscription>;
   pending: Set<PendingSubscription>;
+  cleanupRequired?: RetainFailedCleanup | null;
   cleanupRegistrations?: Set<() => void>;
   release: Promise<void> | null;
   releasing?: GatewaySessionMessageSubscription;
@@ -209,7 +215,9 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       ) {
         existing.release = null;
       }
-      const blocking = existing.release ?? (deadline !== undefined && existing.wireRequest);
+      const blocking =
+        existing.release ??
+        (deadline !== undefined && (existing.approvalRequest?.ready ?? existing.wireRequest));
       if (!blocking) {
         entry = existing;
         if (entry.admission === "uncertain" && !entry.pending.size) {
@@ -271,19 +279,17 @@ export class GatewaySessionMessageSubscriptionCoordinator {
         error.requestSent
       ) {
         entry.admission = "uncertain";
+        if (!waiter.opening.cleanupByCaller) {
+          entry.cleanupRequired ??= retainFailedCleanup ?? null;
+        }
       }
       throw error;
     } finally {
       entry.pending.delete(waiter);
       if (signal?.aborted && entry.admission === "active" && !this.#retired) {
         await this.#cleanup(entry, retainFailedCleanup, Boolean(waiter.opening));
-      } else if (
-        waiter.opening &&
-        entry.admission === "uncertain" &&
-        !entry.pending.size &&
-        (waiter.initialHistory || !entry.handles.size)
-      ) {
-        void this.#cleanup(entry, retainFailedCleanup).catch(() => undefined);
+      } else if (!entry.pending.size && entry.cleanupRequired !== undefined) {
+        void this.#cleanup(entry, entry.cleanupRequired ?? undefined).catch(() => undefined);
       } else if (
         entry.admission === "pending" &&
         !entry.pending.size &&
@@ -528,21 +534,17 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       ) {
         return { key: entry.key };
       }
-      const result = await this.#requestMessages(
-        entry,
-        {
-          mode,
-          includeApprovals,
-          includeLiveToolOutput,
-          historyOwner,
-        },
-        options.recovery,
-      );
+      const interest = { mode, includeApprovals, includeLiveToolOutput, historyOwner } as const;
+      const result = await this.#requestMessages(entry, interest, options.recovery);
       const response = result ?? null;
       const responseKey = response && "key" in response ? response.key : undefined;
       entry.key =
         typeof responseKey === "string" && responseKey.trim() ? responseKey.trim() : entry.key;
+      if (entry.admission === "uncertain") {
+        entry.ready = Promise.resolve({ key: entry.key });
+      }
       entry.admission = "active";
+      entry.cleanupRequired = undefined;
       this.#clearCleanupRegistrations(entry);
       const responseAgentId = response && "agentId" in response ? response.agentId : undefined;
       entry.ownerAgentId = normalizedAgentScope(

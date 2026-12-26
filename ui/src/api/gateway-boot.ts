@@ -2,7 +2,6 @@ import type {
   GatewaySessionMessageSubscription,
   GatewaySessionMessageSubscriptionOptions,
 } from "@openclaw/gateway-client/browser";
-import { monotonicNow } from "../../../src/shared/monotonic-time.ts";
 import { canSubscribeSessionApprovals } from "../app/session-approval-access.ts";
 import { areUiSessionKeysEquivalent } from "../lib/sessions/session-key.ts";
 import {
@@ -147,7 +146,7 @@ export class EarlyGateway {
             opening: {
               timeoutMs: CONTROL_UI_HISTORY_TIMEOUT_MS,
               onSent: () => {
-                pending.sentAt ??= monotonicNow();
+                pending.sentAt ??= performance.now();
               },
             },
             retainFailedCleanup: (retry) =>
@@ -246,23 +245,21 @@ export class EarlyGateway {
       }
       if (options.includeLiveToolOutput) {
         const coordinator = runtime.getGatewaySessionMessageSubscriptionCoordinator(this.client);
-        try {
-          const upgraded = await coordinator.acquire(this.sessionKey, {
+        const upgraded = await coordinator
+          .acquire(this.sessionKey, {
             includeApprovals: subscription.includeApprovals,
             includeLiveToolOutput: true,
-            opening: { deadline },
+            opening: { deadline, cleanupByCaller: true },
             signal: options.signal,
-          });
-          if (
-            !this.active ||
-            (upgraded.approvalReplay !== undefined && !this.retain(upgraded.approvalReplay))
-          ) {
-            throw new Error("Early Gateway connection retired");
-          }
-          return upgraded;
-        } finally {
-          coordinator.abandon(subscription, options.retainFailedCleanup);
+          })
+          .finally(() => coordinator.abandon(subscription, options.retainFailedCleanup));
+        if (
+          !this.active ||
+          (upgraded.approvalReplay !== undefined && !this.retain(upgraded.approvalReplay))
+        ) {
+          throw new Error("Early Gateway connection retired");
         }
+        return upgraded;
       }
       if (!historyMatches) {
         delete subscription.initialHistory;
