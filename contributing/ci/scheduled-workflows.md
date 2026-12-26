@@ -270,17 +270,19 @@ Manual runs retain their usual npm preflight runners. Each validation uses the
 `stable` profile with soak and blocking performance, `reuse_evidence=true`,
 `rerun_group=all`, and `main-qualification` purpose. The workflow pins the
 same commit for validation and tooling. It runs the helper
-(`pnpm ci:full-release --sha <sha> --workflow-sha <sha> --trusted-workflow-ref main`),
+(`pnpm ci:full-release --sha <sha> --workflow-sha <sha> --trusted-workflow-ref main --fail-on-blocked`),
 to dispatch a non-publishing parent from an immutable `release-ci/<sha12>-<id>`
 ref so that new commits on `main` cannot change the child workflows. The
 parent queues behind an active validation with the same target and tooling
 SHAs, profile, rerun group and soak setting. Only eligible child receipts
 with a matching target and dispatch inputs can be reused.
 
-The nightly watcher has a 720-minute budget. It can exit successfully when
-the parent reports `blocked_diagnostics_running`. The remaining jobs still
-consume runner time. Follow the parent URL in the watcher log to check the
+The nightly watcher has a 720-minute budget. It fails as soon as it verifies
+a `blocked_diagnostics_running` decision. The parent keeps running diagnostics
+and consuming runner time. Follow the parent URL in the watcher log to check the
 final result. Use `pnpm frv status --run <parent-id>` to inspect blockers.
+Without `--fail-on-blocked`, the local helper still exits successfully at this
+point and prints the command to resume watching.
 While the watcher runs, GitHub keeps only the newest pending validation in the
 shared scheduled and manual group. The `full-release-validation-nightly-request`
 artifact holds the helper's request record for
