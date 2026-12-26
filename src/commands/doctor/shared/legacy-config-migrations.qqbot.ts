@@ -302,7 +302,7 @@ function migrateGroupTools(params: QQBotConfigMigrationParams): void {
         ? `${groupPath}.tools isn't a usable tool policy`
         : "Tencent QQBot 2.0 can't block single tools or senders";
       params.changes.push(
-        `All tools are now off in ${groupPath}, because ${reason}. toolPolicy "full" allows all tools.`,
+        `Tools are now off for messages in ${groupPath}, because ${reason}. Scheduled runs may still use them. toolPolicy "full" allows all tools.`,
       );
     }
     group.toolPolicy =

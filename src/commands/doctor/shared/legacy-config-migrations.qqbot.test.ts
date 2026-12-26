@@ -326,7 +326,7 @@ describe("Tencent QQBot 2.0 config migrations", () => {
   it("says that every tool is off when a deny list becomes none", () => {
     const { changes } = migrateChannel({ groups: { G1: { tools: { deny: ["exec"] } } } });
     expect(changes).toContain(
-      'All tools are now off in channels.qqbot.groups.G1, because Tencent QQBot 2.0 can\'t block single tools or senders. toolPolicy "full" allows all tools.',
+      'Tools are now off for messages in channels.qqbot.groups.G1, because Tencent QQBot 2.0 can\'t block single tools or senders. Scheduled runs may still use them. toolPolicy "full" allows all tools.',
     );
   });
 
