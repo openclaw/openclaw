@@ -17,13 +17,7 @@ import {
   waitForChatScrollIdle,
 } from "./chat-flow.test-support.ts";
 import { createControlUiE2eContextOptions } from "./control-ui-e2e-suite.test-support.ts";
-import {
-  captureTopVisibleVirtualRow,
-  expectPaintedVirtualRowAnchor,
-  startVirtualRowPaintProbe,
-  stopVirtualRowPaintProbe,
-  waitForPaintedVirtualRowAnchor,
-} from "./virtual-row-anchor.test-support.ts";
+import { captureTopVisibleVirtualRow } from "./virtual-row-anchor.test-support.ts";
 
 const suite = createChatFlowE2eSuite();
 const scrollTop = (target: Locator) => target.evaluate((element) => element.scrollTop);
@@ -84,7 +78,24 @@ suite.define(() => {
     await waitForChatScrollIdle(page);
 
     const anchor = await captureTopVisibleVirtualRow(thread);
-    await startVirtualRowPaintProbe(thread, anchor);
+    const movement = await thread.evaluateHandle((element, expected) => {
+      const state = { active: true, frames: 0, max: 0 };
+      const sample = () => {
+        const row = [...element.querySelectorAll<HTMLElement>(".chat-virtual-row")].find(
+          (candidate) => candidate.dataset.virtualRowKey === expected.key,
+        );
+        const top = row
+          ? row.getBoundingClientRect().top - element.getBoundingClientRect().top
+          : Infinity;
+        state.frames += 1;
+        state.max = Math.max(state.max, Math.abs(top - expected.viewportTop));
+        if (state.active) {
+          requestAnimationFrame(sample);
+        }
+      };
+      requestAnimationFrame(sample);
+      return state;
+    }, anchor);
     await queue("Queued while reading");
     if (mode === "steer") {
       await rows.getByText("Queued while reading", { exact: true }).waitFor();
@@ -112,8 +123,12 @@ suite.define(() => {
     expect(send.message).toBe("Queued while reading");
     await expect.poll(() => rows.count()).toBe(0);
     await waitForChatScrollIdle(page);
-    await waitForPaintedVirtualRowAnchor(thread);
-    expectPaintedVirtualRowAnchor(anchor, await stopVirtualRowPaintProbe(thread));
+    const { frames, max } = await movement.evaluate((state) => {
+      state.active = false;
+      return { frames: state.frames, max: state.max };
+    });
+    expect(frames).toBeGreaterThan(10);
+    expect(max).toBeLessThanOrEqual(1);
 
     await page.getByRole("button", { name: "Scroll to latest" }).click();
     await expect.poll(() => chatThreadDistanceFromBottom(page)).toBeLessThanOrEqual(4);

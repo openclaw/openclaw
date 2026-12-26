@@ -57,6 +57,7 @@ import { chatOutboxHead, chatOutboxRequiresIdle } from "./chat-queue-pause.ts";
 import { readQueuedMessageById, updateQueuedMessage } from "./chat-queue.ts";
 import type { PendingComposerSnapshot } from "./chat-send-composer.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
+import { reconnectSafeQueuedSendState } from "./chat-send-eligibility.ts";
 import {
   storedChatSendHoldReason,
   chatSendHoldReason,
@@ -65,7 +66,7 @@ import {
   surfaceChatDeliveryFailure,
 } from "./chat-send-support.ts";
 import { isQueuedMessageBeingEdited } from "./queued-message-edit.ts";
-import { isChatBusy } from "./run-lifecycle.ts";
+import { hasDirectSessionRun, isChatBusy } from "./run-lifecycle.ts";
 
 export type StoredChatOutboxReadiness =
   | "stop"
@@ -266,6 +267,35 @@ async function reconcileStoredChatOutboxHead(
     ownsOfflineDelivery,
     description,
   );
+}
+
+export function chatOutboxItemWaits(
+  host: ChatHost,
+  scope: StoredChatOutboxScope,
+  item: ChatQueueItem,
+  joinsActiveRun = false,
+): boolean {
+  if (reconnectSafeQueuedSendState(host) === "waiting-reconnect") {
+    return true;
+  }
+  if (joinsActiveRun) {
+    return false;
+  }
+  if (isChatBusy(host) || hasDirectSessionRun(host)) {
+    return true;
+  }
+  const outbox = readChatOutboxLane(host, scope);
+  if (!outbox) {
+    return false;
+  }
+  const conversation = chatOutboxConversationKey(host, outbox, item);
+  const head = chatOutboxHead(
+    host,
+    outbox.queue,
+    (entry) => chatOutboxConversationKey(host, outbox, entry) === conversation,
+    scope,
+  );
+  return head !== undefined && head.id !== item.id;
 }
 
 async function drainStoredChatOutbox(

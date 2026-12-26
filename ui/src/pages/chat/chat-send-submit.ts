@@ -48,6 +48,7 @@ import {
   setChatError,
 } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
+import { chatOutboxItemWaits } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
 import { enqueueChatMessage } from "./chat-queue.ts";
@@ -66,7 +67,6 @@ import { deliverChatQueueItem } from "./chat-send-delivery.ts";
 import { sendDetachedCommandMessage } from "./chat-send-detached-command.ts";
 import {
   canSendVolatileQueueItem,
-  chatSendWaitsInQueue,
   reconnectSafeQueuedSendState,
   waitForPendingChatSettings,
 } from "./chat-send-eligibility.ts";
@@ -476,7 +476,7 @@ async function submitChat(
             return;
           }
           retirePrivateChatFailure(host, admission.scope, supersededFailureRunId, inlineFailures);
-          if (!chatSendWaitsInQueue(host)) {
+          if (!chatOutboxItemWaits(host, admission.scope, queued)) {
             scheduleChatScroll(host, true, false, { source: "manual" });
           }
           await deliverChatQueueItem(host, queued, { routingSessionKey: host.sessionKey });
@@ -731,7 +731,7 @@ async function submitChat(
     queued = chatOutboxOwner(host).stage(host, admission.scope, queued);
     const joinsActiveRun =
       allowActiveRunSend && followUpMode !== "followup" && followUpMode !== "collect";
-    if (!inlineEdit && !chatSendWaitsInQueue(host, joinsActiveRun)) {
+    if (!inlineEdit && !chatOutboxItemWaits(host, admission.scope, queued, joinsActiveRun)) {
       scheduleChatScroll(host, true, true, { source: "manual" });
     }
     const admissionResult = chatOutboxOwner(host).admit(
