@@ -84,7 +84,11 @@ export async function reclaimSqliteFreePages(
   let retries = 0;
   const deadline =
     limits?.maxElapsedMs === undefined ? undefined : performance.now() + limits.maxElapsedMs;
-  const gate = limits?.checkpointGate ?? { afterNs: readProcessClockNs(), completedAtNs: 0n };
+  const gate: Omit<SessionHistoryCheckpointGate, "databasePath"> = limits?.checkpointGate ?? {
+    afterNs: readProcessClockNs(),
+    completedAtNs: 0n,
+  };
+  gate.pagesBlockedBy = undefined;
   for (let pass = 0; remaining === undefined || remaining > 0; pass++) {
     if (pass > 0) {
       await setImmediate();
@@ -120,12 +124,13 @@ export async function reclaimSqliteFreePages(
       diagnostics.checkpoint = result.checkpoint?.health;
       diagnostics.checkpointIncomplete ??= 0;
     }
+    const health = result.checkpoint?.health;
     if (!checkpointCompleted) {
       const budget = limits?.checkpointRetry;
       const waitMs = CHECKPOINT_RETRY_DELAYS_MS[retries];
       if (
         budget &&
-        result.checkpoint?.health.state === "blocked" &&
+        health?.state === "blocked" &&
         waitMs !== undefined &&
         waitMs <= budget.remainingMs
       ) {
@@ -142,6 +147,11 @@ export async function reclaimSqliteFreePages(
       return false;
     }
     retries = 0;
+    if (!result.checkpointCompleted && health?.state === "blocked") {
+      gate.pagesBlockedBy = result.checkpoint;
+      limits?.onCheckpointIncomplete?.(result.checkpoint);
+      return true;
+    }
     const before = result.freePagesBefore;
     const after = result.remainingFreePages;
     if (before === null || after === null || before <= 0 || after >= before) {
