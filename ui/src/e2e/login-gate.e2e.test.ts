@@ -6,6 +6,7 @@ import { assert, expect, it } from "vitest";
 import { ConnectErrorDetailCodes } from "../../../packages/gateway-protocol/src/connect-error-details.js";
 import { missingScopeErrorShape } from "../../../packages/gateway-protocol/src/schema/error-codes.js";
 import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
+import type { MockGatewayWindow } from "../test-helpers/control-ui-e2e-contract.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
@@ -135,6 +136,7 @@ suite.define(() => {
       const gateway = await installMockGateway(page, {
         featureMethods: ["health"],
         operatorScopes: scopes,
+        methodDelays: { "health.ping": "forever" },
         methodResponses: { "health.ping": { __mockError: error } },
       });
       await page.goto(suite.server.baseUrl);
@@ -148,6 +150,12 @@ suite.define(() => {
           JSON.stringify({ buildId: "prior-attempt", at: Date.now() }),
         );
         window.dispatchEvent(new Event("online"));
+        queueMicrotask(() => {
+          (window as MockGatewayWindow).openclawControlUiE2eGateway?.setMethodDelay(
+            "health.ping",
+            null,
+          );
+        });
       });
       await expect.poll(async () => (await gateway.getRequests("health.ping")).length).toBe(1);
       expect(await gateway.getRequests("health", { probe: false })).toHaveLength(diagnosticCount);

@@ -328,9 +328,11 @@ constructing a host Function. Execution remains in the target browser; ordinary
 functions, method shorthand, and async methods retain Playwright's normalization.
 The package extension supplies Acorn, and the root and browser plugin packages
 bundle the patched runtime for npm installs. Remove the patch, extension, and
-exact-version guard only after both repairs pass without the patch. Test
+exact-version guard only after both repairs pass without the patch.
+Run `pnpm test:e2e:browser-mcp` to check
 [callback serialization](https://github.com/microsoft/playwright/issues/42293)
-with host string compilation disabled.
+in Chromium with host string compilation disabled. The Browser MCP workflow
+runs the same callbacks on the pinned Bun build.
 
 The same Playwright patch removes graceful-fs's obsolete process-wide `cwd` and
 `chdir` cache. Importing the browser runtime leaves those functions owned by the

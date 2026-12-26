@@ -36,6 +36,7 @@ import { registerChatPermissionsEnglish } from "../../ui/src/i18n/locales/en-cha
 import { registerChatProviderReviewEnglish } from "../../ui/src/i18n/locales/en-chat-provider-review.ts";
 import { registerChatPublicQrEnglish } from "../../ui/src/i18n/locales/en-chat-public-qr.ts";
 import { registerChatQuestionPanelEnglish } from "../../ui/src/i18n/locales/en-chat-question-panel.ts";
+import { registerChatQueueBlockedEnglish } from "../../ui/src/i18n/locales/en-chat-queue-blocked.ts";
 import { registerChatRecallEnglish } from "../../ui/src/i18n/locales/en-chat-recall.ts";
 import { registerChatSessionOptionalEnglish } from "../../ui/src/i18n/locales/en-chat-session-optional.ts";
 import { registerChatSessionSharingEnglish } from "../../ui/src/i18n/locales/en-chat-session-sharing.ts";
@@ -176,6 +177,7 @@ const sourceFiles = [
   "en-chat-commands.ts",
   "en-chat-composer.ts",
   "en-chat-outbox-recovery.ts",
+  "en-chat-queue-blocked.ts",
   "en-chat-recall.ts",
   "en-chat-details.ts",
   "en-chat-goals.ts",
@@ -789,6 +791,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
       },
     },
     registerChatOutboxRecoveryEnglish.catalog,
+    registerChatQueueBlockedEnglish.catalog,
     registerChatGoalsEnglish.catalog,
     registerChatGoalsOptionalEnglish.catalog,
     registerChatProviderReviewEnglish.catalog,
