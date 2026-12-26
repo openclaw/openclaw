@@ -49,7 +49,7 @@ Choose **Settings → Appearance → Chat → Send shortcut** to control desktop
 | **Cmd/Ctrl+Enter** | Cmd+Enter on macOS; Ctrl+Enter on Windows/Linux | Enter or Shift+Enter |
 
 - While the agent works, **Cmd/Ctrl+Enter** with **Enter** selected does the opposite follow-up action for that message. See [Follow-ups while the agent is working](#follow-ups-while-the-agent-is-working).
-- With a Chinese, Japanese, or Korean input method, the Enter that confirms your text does not send.
+- With a Chinese or Japanese input method, the Enter that confirms your text does not send. With a Korean input method, one Enter finishes the syllable and sends, including consonant-only replies such as `ㅇㅋ`.
 - On phones and tablets, Return adds a line break. Use the **Send** button.
 - With the caret at the start, ArrowUp recalls earlier prompts and ArrowDown returns to your draft.
 

@@ -29,7 +29,7 @@ import {
 } from "../../lib/composer-input.ts";
 import {
   clearCompositionEnd,
-  isComposingKeyboardEvent,
+  isComposingChatKeyboardEvent,
   recordCompositionEnd,
 } from "../../lib/ime.ts";
 import { createReferenceComposerBinding } from "../../lib/reactive/composer-editor.ts";
@@ -142,7 +142,7 @@ function prepareComposer(options: NewSessionComposerOptions, textarea: NewSessio
       options.submitting ||
       options.messageLocked ||
       textarea.composing ||
-      isComposingKeyboardEvent(event)
+      isComposingChatKeyboardEvent(event)
     ) {
       return;
     }
