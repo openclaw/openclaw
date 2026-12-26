@@ -153,7 +153,7 @@ export const modelsHandlers: GatewayRequestHandlers = {
               context,
               client,
               request,
-              recover: () => recovery,
+              recovery,
               publicationScope: preparedScope,
               assertCurrent,
             });

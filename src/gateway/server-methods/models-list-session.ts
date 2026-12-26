@@ -30,25 +30,25 @@ export async function prepareSessionModelsList({
   client,
   request,
   authority,
-  recover,
+  recovery,
   audioInput,
   publicationScope,
   assertCurrent,
 }: Pick<GatewayRequestHandlerOptions, "context" | "client"> & {
   request: PreparedModelsListRequest;
   authority?: AdmittedRunOperatorAuthority;
-  recover?: () => Promise<void>;
+  recovery?: Promise<void>;
   audioInput?: "file" | "clip" | "legacy";
   publicationScope: ChatMetadataReadParams;
   assertCurrent: () => void;
 }) {
   const { agentId, params, readScope: scope } = request;
   const retained =
-    recover && !params.refresh
+    recovery && !params.refresh
       ? await context.readPreparedModelsList?.(request, { retainedOnly: true })
       : undefined;
-  if (recover && !retained) {
-    await recover();
+  if (recovery && !retained) {
+    await recovery;
     assertCurrent();
   }
   const prepared =
@@ -156,15 +156,15 @@ export async function prepareChatComposerMetadata(
   assertCurrent: () => void,
 ) {
   const { agentId, sessionKey, requesterProfileId } = scope;
+  const { ensureGatewayPreparedModelRuntimeReady } =
+    await import("../../agents/prepared-model-runtime.js");
+  assertCurrent();
+  const recovery = ensureGatewayPreparedModelRuntimeReady({ agentId });
+  void recovery.catch(() => undefined);
   const read = await prepareSessionModelsList({
     context,
     client,
-    recover: async () => {
-      const { ensureGatewayPreparedModelRuntimeReady } =
-        await import("../../agents/prepared-model-runtime.js");
-      assertCurrent();
-      await ensureGatewayPreparedModelRuntimeReady({ agentId });
-    },
+    recovery,
     request: {
       agentId,
       requesterProfileId,

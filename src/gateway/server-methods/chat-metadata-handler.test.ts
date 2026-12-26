@@ -8,6 +8,7 @@ import {
   PreparedModelRuntimeOwnerNotPublishedError,
   PreparedModelRuntimePublicationSupersededError as SupersededError,
 } from "../../agents/prepared-model-runtime.errors.js";
+import * as modelRuntime from "../../agents/prepared-model-runtime.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
@@ -286,8 +287,11 @@ describe("chat metadata ownership", () => {
         expect(opts?.retainedOnly).toBe(true);
         return { models: [] };
       };
+      using recover = vi.spyOn(modelRuntime, "ensureGatewayPreparedModelRuntimeReady");
+      recover.mockRejectedValueOnce(new Error("Retry later"));
       const retry = await fixture.request({ mode: "composer", sessionKey: "agent:main:starting" });
       expect(retry).toHaveBeenCalledWith(true, expect.objectContaining({ currentModel: null }));
+      expect(recover).toHaveBeenCalledWith({ agentId: "main" });
     }));
 
   it("requires a session and no command or draft selectors for composer metadata", async () => {

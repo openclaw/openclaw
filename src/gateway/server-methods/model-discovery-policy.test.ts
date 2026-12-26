@@ -186,12 +186,8 @@ describe("operator model discovery at registered reads", () => {
           modelOverride: "custom",
           modelOverrideSource: source === "auto" ? "auto" : "user",
           agentRuntimeOverride: source === "alternate" ? "openclaw" : undefined,
-          ...(source === "auto"
-            ? {
-                modelOverrideFallbackOriginProvider: "example",
-                modelOverrideFallbackOriginModel: "restricted-model",
-              }
-            : {}),
+          modelOverrideFallbackOriginProvider: source === "auto" ? "example" : undefined,
+          modelOverrideFallbackOriginModel: source === "auto" ? "restricted-model" : undefined,
         });
         f.context.readPreparedModelsList = async () => ({
           models: [
