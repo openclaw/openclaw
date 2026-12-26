@@ -174,6 +174,20 @@ describe("createDeepSeekTextFilter", () => {
     expect([streamed, ...filter.flush()].join("")).toBe(`Use the \` key. ${paragraph}`);
   });
 
+  it.each([
+    "Use `<|DSML|invoke>` to start an invocation.",
+    "Your laundry is folded.</|DSML|parameter> Done.",
+    "The reply ended at <|DSML|inv",
+  ])("without a code lookup, hides only wrapped blocks: %s", (prose) => {
+    const block = "<|DSML|tool_calls>hidden</|DSML|tool_calls>";
+    for (const chunks of [[block + prose], Array.from(block + prose)]) {
+      const filter = createDeepSeekTextFilter();
+      expect([...chunks.flatMap((chunk) => filter.push(chunk)), ...filter.flush()].join("")).toBe(
+        prose,
+      );
+    }
+  });
+
   it("emits normal short text immediately", () => {
     const filter = createDeepSeekTextFilter(findMarkdownCodeRegions);
     expect(filter.push("hello")).toEqual(["hello"]);

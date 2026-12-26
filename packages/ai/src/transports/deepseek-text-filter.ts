@@ -4,12 +4,8 @@ import {
   DEEPSEEK_DSML_TOOL_WRAPPER_KINDS,
 } from "./deepseek-dsml-grammar.js";
 
-const DSML_ELEMENT_NAMES = [
-  ...DEEPSEEK_DSML_TOOL_WRAPPER_KINDS,
-  "tool_use_error",
-  "invoke",
-  "parameter",
-];
+const DSML_BLOCK_NAMES = [...DEEPSEEK_DSML_TOOL_WRAPPER_KINDS, "tool_use_error"];
+const DSML_ELEMENT_NAMES = [...DSML_BLOCK_NAMES, "invoke", "parameter"];
 const ATTRIBUTE = `\\s+[A-Za-z_][\\w-]*=(?:"[^"]*"|'[^']*'|[^\\s"'<>]+)`;
 const DSML_TAG_RE = new RegExp(
   `<(/?)${DEEPSEEK_DSML_MARKER_PATTERN}(${DSML_ELEMENT_NAMES.join("|")})((?:${ATTRIBUTE})*)\\s*>`,
@@ -101,7 +97,7 @@ function classifyCode(
   return "text";
 }
 
-export function createDeepSeekTextFilter(findCodeRegions: FindCodeRegions = () => []) {
+export function createDeepSeekTextFilter(findCodeRegions?: FindCodeRegions) {
   let buffer = "";
   let source = "";
   let open: DsmlTag | undefined;
@@ -118,13 +114,17 @@ export function createDeepSeekTextFilter(findCodeRegions: FindCodeRegions = () =
         output.push(text);
       }
     };
-    const classify = (index: number) =>
-      classifyCode(
+    const classify = (index: number, tag?: DsmlTag): CodeDecision => {
+      if (!findCodeRegions) {
+        return tag && !tag.closing && DSML_BLOCK_NAMES.includes(tag.name) ? "text" : "code";
+      }
+      return classifyCode(
         source + buffer,
         source.length + index,
         final || settle || buffer.length - index > MAX_PENDING_CODE_DECISION,
         findCodeRegions,
       );
+    };
 
     for (;;) {
       if (!buffer) {
@@ -152,7 +152,7 @@ export function createDeepSeekTextFilter(findCodeRegions: FindCodeRegions = () =
       const tag = findDsmlTag(buffer);
       const partialStart = findPartialDsmlTagStart(buffer, final);
       if (tag && (partialStart === undefined || tag.index <= partialStart)) {
-        const code = classify(tag.index);
+        const code = classify(tag.index, tag);
         if (code === "code") {
           take(tag.index + tag.length, true);
           continue;
