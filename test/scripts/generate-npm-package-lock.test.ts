@@ -735,12 +735,14 @@ console.log(JSON.stringify({ first, firstReads, nextReads: reads - firstReads, e
 
   it.each([
     ...[{ name: "minimatch", version: "10.2.5", required: "10.2.6" }].flatMap((entry) =>
-      ["11.20.0", "12.1.0", "12.2.0", "12.2.1"].map((npmVersion) =>
+      ["11.20.0", "12.1.0", "12.2.0", "12.2.1", "12.2.2"].map((npmVersion) =>
         Object.assign({ npmVersion }, entry),
       ),
     ),
     { name: "ip-address", version: "10.7.2", required: "10.7.4", npmVersion: "12.2.1" },
     { name: "tar", version: "7.5.22", required: "8.0.5", npmVersion: "12.2.1" },
+    { name: "ip-address", version: "10.7.5", required: "10.7.6", npmVersion: "12.2.2" },
+    { name: "tar", version: "7.5.22", required: "8.0.5", npmVersion: "12.2.2" },
   ])(
     "limits the npm@$npmVersion bundled exception for $name to its approved occurrence",
     ({ name, version, required, npmVersion }) => {
@@ -796,7 +798,7 @@ console.log(JSON.stringify({ first, firstReads, nextReads: reads - firstReads, e
     },
   );
 
-  it.each(["11.20.0", "12.1.0", "12.2.0", "12.2.1"])(
+  it.each(["11.20.0", "12.1.0", "12.2.0", "12.2.1", "12.2.2"])(
     "authenticates npm@%s bundled lock entries against the pnpm-locked archive",
     (npmVersion) => {
       const root = tempDirs.make("openclaw-npm-bundle-");
