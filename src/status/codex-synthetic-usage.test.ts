@@ -75,6 +75,7 @@ describe("mergeUsageSummaries", () => {
 
   it.each([
     {},
+    { accountEmail: "usage@example.com" },
     { accountEmail: "other@example.com" },
     { accountEmail: " " },
     { authProfileId: "openai:workspace-b", accountEmail: "usage@example.com" },
@@ -98,8 +99,11 @@ describe("mergeUsageSummaries", () => {
   });
 
   it.each([
-    [{ accountEmail: "usage@example.com" }, { accountEmail: " Usage@example.com " }],
     [{ authProfileId: "openai:usage" }, { authProfileId: "openai:usage" }],
+    [
+      { authProfileId: "openai:usage", accountEmail: "usage@example.com" },
+      { authProfileId: "openai:usage", accountEmail: " Usage@example.com " },
+    ],
   ])("combines native resets with matching WHAM windows %j", (whamIdentity, nativeIdentity) => {
     const merged = mergeOpenAIUsage(
       { ...week, ...whamIdentity, resetCredits: { availableCount: 2 } },

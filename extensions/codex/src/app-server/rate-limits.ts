@@ -13,6 +13,7 @@ import {
   normalizeOptionalString,
   parseStrictFiniteNumber,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { parse as parseSemver } from "semver";
 import { z } from "zod";
 import { isJsonObject, type JsonObject, type JsonValue } from "./protocol.js";
 import {
@@ -22,6 +23,7 @@ import {
 } from "./rate-limit-time.js";
 
 const CODEX_LIMIT_ID = "codex";
+const CODEX_COMPACT_RATE_LIMITS_VERSION = "0.154.0";
 const CODEX_RESERVE_ROUTE = "gpt-reserve";
 const CODEX_RESERVE_USAGE_NOTICE =
   "Luna Reserve is a separate, backend-authorized route. Ordinary Luna does not use this reserve, even with Fast off. An unused reserve does not establish eligibility or per-request billing. Ordinary usage may consume credits after included limits are reached.";
@@ -102,9 +104,22 @@ type CodexUsageLimitErrorParams = {
   rateLimitsAuthoritative?: boolean;
   priorBlockingRateLimits?: JsonValue;
   priorRateLimitReachedType?: string;
-  priorSpendControlReached?: boolean;
+  priorSpendControlLimitIds?: readonly string[];
   nowMs?: number;
 };
+
+export function resolveCodexRateLimitsReadParams(
+  serverVersion: string | undefined,
+  options: { includeResetCreditDetails?: boolean } = {},
+): { excludeResetCreditDetails: true } | undefined {
+  if (options.includeResetCreditDetails) {
+    return undefined;
+  }
+  const version = serverVersion ? parseSemver(serverVersion) : null;
+  return (version?.compare(CODEX_COMPACT_RATE_LIMITS_VERSION) ?? -1) >= 0
+    ? { excludeResetCreditDetails: true }
+    : undefined;
+}
 
 function isCreditsDepletedReachedType(type: string | undefined): boolean {
   return (
@@ -197,11 +212,8 @@ export function describeCodexUsageLimitError(
   const accountBlock =
     codexSnapshot ?? priorSnapshots.find(isCodexLimitSnapshot) ?? usageSnapshot ?? allSnapshots[0];
   const spendControlReached =
-    blockingSnapshot?.spendControlReached === true ||
-    accountBlock?.spendControlReached === true ||
-    (params.priorSpendControlReached === true &&
-      blockingSnapshot?.spendControlReached !== false &&
-      accountBlock?.spendControlReached !== false);
+    isSnapshotSpendControlReached(blockingSnapshot, params.priorSpendControlLimitIds) ||
+    isSnapshotSpendControlReached(accountBlock, params.priorSpendControlLimitIds);
   const canOfferResetCredits =
     !spendControlReached &&
     !isCreditsDepletedReachedType(blockingSnapshot?.rateLimitReachedType) &&
@@ -214,19 +226,11 @@ export function describeCodexUsageLimitError(
   if (canOfferResetCredits) {
     const resetCredits = readResetCredits(params.rateLimits, nowMs);
     if (resetCredits) {
-      const { availableCount, earliestExpiresAt, expiryComplete } = resetCredits;
-      const plural = availableCount > 1;
-      const label =
-        expiryComplete === false
-          ? "earliest known expires"
-          : plural
-            ? "earliest expires"
-            : "expires";
-      const expiry =
-        earliestExpiresAt !== undefined && earliestExpiresAt > nowMs
-          ? ` (${label} ${formatCalendarResetTime(earliestExpiresAt, nowMs)})`
-          : "";
-      parts.push(`${availableCount} banked reset${plural ? "s are" : " is"} available${expiry}.`);
+      const plural = resetCredits.availableCount > 1;
+      const expiry = formatResetCreditsExpiryClause(resetCredits, nowMs);
+      parts.push(
+        `${resetCredits.availableCount} banked reset${plural ? "s are" : " is"} available${expiry}.`,
+      );
       recoveryAction += ", redeem a banked reset in Codex (/usage) or ChatGPT usage settings";
     }
   }
@@ -248,13 +252,15 @@ export function summarizeCodexRateLimits(
   nowMs = Date.now(),
 ): string | undefined {
   const snapshots = collectCodexRateLimitSnapshots(value).filter(snapshotHasDisplayableData);
-  if (snapshots.length === 0) {
-    return undefined;
-  }
   const summaries = snapshots
     .slice(0, 4)
     .map((snapshot) => summarizeRateLimitSnapshot(snapshot, nowMs))
     .filter((summary): summary is string => summary !== undefined);
+  const resetCredits = readResetCredits(value, nowMs);
+  if (resetCredits) {
+    const expiry = formatResetCreditsExpiryClause(resetCredits, nowMs);
+    summaries.push(`Banked resets: ${resetCredits.availableCount} available${expiry}`);
+  }
   if (summaries.length === 0) {
     return undefined;
   }
@@ -313,10 +319,44 @@ export function readCodexRateLimitReachedType(value: JsonValue | undefined): str
   return types.find((type) => type !== "rate_limit_reached") ?? types[0];
 }
 
-export function hasCodexSpendControlReached(value: JsonValue | undefined): boolean {
-  return collectCodexRateLimitSnapshots(value).some(
-    (snapshot) => snapshot.spendControlReached === true,
-  );
+export function readCodexSpendControlLimitIds(value: JsonValue | undefined): string[] {
+  return [
+    ...new Set(
+      collectCodexRateLimitSnapshots(value)
+        .filter((snapshot) => snapshot.spendControlReached === true)
+        .map((snapshot) => snapshot.limitId ?? CODEX_LIMIT_ID),
+    ),
+  ];
+}
+
+function isSnapshotSpendControlReached(
+  snapshot: RateLimitSnapshot | undefined,
+  priorLimitIds: readonly string[] | undefined,
+): boolean {
+  if (snapshot?.spendControlReached === true) {
+    return true;
+  }
+  if (snapshot?.spendControlReached === false) {
+    return false;
+  }
+  return Boolean(priorLimitIds?.includes(snapshot?.limitId ?? CODEX_LIMIT_ID));
+}
+
+function formatResetCreditsExpiryClause(
+  resetCredits: ProviderUsageResetCredits,
+  nowMs: number,
+): string {
+  const { availableCount, earliestExpiresAt, expiryComplete } = resetCredits;
+  if (earliestExpiresAt === undefined || earliestExpiresAt <= nowMs) {
+    return "";
+  }
+  const label =
+    expiryComplete === false
+      ? "earliest known expires"
+      : availableCount > 1
+        ? "earliest expires"
+        : "expires";
+  return ` (${label} ${formatCalendarResetTime(earliestExpiresAt, nowMs)})`;
 }
 
 export function summarizeCodexAccountUsage(

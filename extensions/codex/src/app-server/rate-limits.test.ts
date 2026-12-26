@@ -5,6 +5,7 @@ import {
   buildCodexAppServerUsageSnapshot,
   describeCodexUsageLimitError,
   formatCodexUsageLimitErrorMessage,
+  resolveCodexRateLimitsReadParams,
   resolveCodexUsageLimitResetAtMs,
   summarizeCodexAccountRateLimits,
   summarizeCodexAccountUsage,
@@ -212,6 +213,44 @@ describe("formatCodexUsageLimitErrorMessage", () => {
     expect(message).toContain("1 banked reset is available.");
     expect(message).not.toContain("could not determine a reset time");
   });
+
+  it("does not let an unrelated model bucket clear a remembered account spend-control flag", () => {
+    const message = usageError({
+      rateLimits: {
+        ordinaryUsageAllowed: false,
+        ...byLimitId(bucket({ spendControlReached: null }), {
+          model: bucket({
+            limitId: "model",
+            spendControlReached: false,
+            primary: window(100, nowSeconds + 3600),
+          }),
+        }),
+        rateLimitResetCredits: { availableCount: 2 },
+      },
+      rateLimitsAuthoritative: true,
+      priorSpendControlLimitIds: ["codex"],
+      nowMs,
+    });
+    expect(message).toContain("Next reset in 1 hour");
+    expect(message).not.toMatch(/banked reset|redeem/i);
+  });
+});
+
+describe("resolveCodexRateLimitsReadParams", () => {
+  it("uses compact reads on Codex >= 0.154.0 and parameterless reads on older or detailed calls", () => {
+    expect(resolveCodexRateLimitsReadParams("0.149.0")).toBeUndefined();
+    expect(resolveCodexRateLimitsReadParams("0.153.0")).toBeUndefined();
+    expect(resolveCodexRateLimitsReadParams(undefined)).toBeUndefined();
+    expect(resolveCodexRateLimitsReadParams("0.154.0")).toEqual({
+      excludeResetCreditDetails: true,
+    });
+    expect(resolveCodexRateLimitsReadParams("0.180.0")).toEqual({
+      excludeResetCreditDetails: true,
+    });
+    expect(
+      resolveCodexRateLimitsReadParams("0.180.0", { includeResetCreditDetails: true }),
+    ).toBeUndefined();
+  });
 });
 
 describe("buildCodexAppServerUsageSnapshot", () => {
@@ -386,5 +425,18 @@ describe("summarizeCodexRateLimits", () => {
 
   it("ignores metadata-only Codex buckets", () => {
     expect(summarizeCodexRateLimits(byLimitId(namedBucket({ planType: "plus" })))).toBeUndefined();
+  });
+
+  it("includes available banked resets and qualified expiry in rate-limit summaries", () => {
+    const payload = {
+      ...byLimitId(namedBucket({ primary: window(42, nowSeconds + 3600) })),
+      rateLimitResetCredits: {
+        availableCount: 3,
+        credits: [{ id: "credit-1", expiresAt: nowSeconds + 7200 }],
+      },
+    };
+    expect(summarizeCodexRateLimits(payload, nowMs)).toBe(
+      `Codex: primary 58% left ⏱1h; Banked resets: 3 available (earliest known expires ${formatCalendarResetTime(nowMs + 7_200_000, nowMs)})`,
+    );
   });
 });

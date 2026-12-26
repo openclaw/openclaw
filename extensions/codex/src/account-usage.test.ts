@@ -73,6 +73,7 @@ describe("codex.accountUsage", () => {
       expect(options.startOptions).toMatchObject({ homeScope: "agent", transport: "stdio" });
       expect(options.authRequirement).toBe("subscription");
       expect(options.requireResetCredits).toBe(true);
+      expect(options.includeResetCreditDetails).toBe(true);
       expect(options.authProfileId).toBeUndefined();
       const prepared = options.preparedAuth;
       if (prepared?.kind !== "profile") {

@@ -19,9 +19,9 @@ import {
 import {
   describeCodexUsageLimitError,
   formatCodexUsageLimitErrorMessage,
-  hasCodexSpendControlReached,
   isCodexOrdinaryUsageConfirmedAvailable,
   readCodexRateLimitReachedType,
+  readCodexSpendControlLimitIds,
   resolveCodexUsageLimitResetAtMs,
 } from "./rate-limits.js";
 import { CodexAppServerRpcError } from "./rpc-error.js";
@@ -77,7 +77,7 @@ type CodexUsageLimitErrorSource = {
   rateLimits?: JsonValue;
   rateLimitsTrustedForProfile?: boolean;
   priorRateLimitReachedType?: string;
-  priorSpendControlReached?: boolean;
+  priorSpendControlLimitIds?: readonly string[];
 };
 
 type CodexUsageLimitErrorResult = {
@@ -94,7 +94,7 @@ export class CodexUsageLimitPromptError extends Error {
     readonly nativeMessage?: string | null,
     readonly code?: string,
     readonly needsRateLimitRefresh = false,
-    readonly spendControlReached = false,
+    readonly spendControlLimitIds: readonly string[] = [],
   ) {
     super(message);
   }
@@ -111,7 +111,7 @@ export function resolveCodexPromptError(
       source.message,
       readCodexRateLimitReachedType(source.rateLimits),
       usageLimit.needsRateLimitRefresh,
-      hasCodexSpendControlReached(source.rateLimits),
+      readCodexSpendControlLimitIds(source.rateLimits),
     );
   }
   const info = source.codexErrorInfo;
@@ -302,7 +302,7 @@ export async function refreshCodexUsageLimitPromptError(params: {
       rateLimits: readRecentCodexRateLimits(params.client),
       rateLimitsTrustedForProfile: params.rateLimitsTrustedForProfile,
       priorRateLimitReachedType: params.promptError.code,
-      priorSpendControlReached: params.promptError.spendControlReached,
+      priorSpendControlLimitIds: params.promptError.spendControlLimitIds,
     },
   });
 }
@@ -331,8 +331,12 @@ async function refreshCodexUsageLimitError(params: {
   const priorRateLimitReachedType =
     params.source.priorRateLimitReachedType ??
     readCodexRateLimitReachedType(params.source.rateLimits);
-  const priorSpendControlReached =
-    params.source.priorSpendControlReached || hasCodexSpendControlReached(params.source.rateLimits);
+  const priorSpendControlLimitIds = [
+    ...new Set([
+      ...(params.source.priorSpendControlLimitIds ?? []),
+      ...readCodexSpendControlLimitIds(params.source.rateLimits),
+    ]),
+  ];
   const message =
     rateLimits !== undefined
       ? (formatCodexUsageLimitErrorMessage({
@@ -341,7 +345,7 @@ async function refreshCodexUsageLimitError(params: {
           rateLimitsAuthoritative: true,
           priorBlockingRateLimits: preserveBlockingLimits ? trustedRateLimits : undefined,
           priorRateLimitReachedType,
-          priorSpendControlReached,
+          priorSpendControlLimitIds,
         }) ?? initial.message)
       : initial.message;
   return {
@@ -351,7 +355,7 @@ async function refreshCodexUsageLimitError(params: {
       params.source.message,
       priorRateLimitReachedType ?? readCodexRateLimitReachedType(rateLimits),
       false,
-      priorSpendControlReached || hasCodexSpendControlReached(rateLimits),
+      [...new Set([...priorSpendControlLimitIds, ...readCodexSpendControlLimitIds(rateLimits)])],
     ),
     rateLimitsForProfile:
       preserveBlockingLimits || rateLimits === undefined ? trustedRateLimits : rateLimits,

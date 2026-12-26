@@ -244,3 +244,35 @@ it("preserves a trusted prior reset time when refreshed exhausted limits omit re
     client.close();
   }
 });
+
+it("keeps an account spend-control block when refresh returns false only on a model bucket", async () => {
+  const { client } = createClientHarness();
+  const read = vi.spyOn(client, "request").mockResolvedValue({
+    ordinaryUsageAllowed: false,
+    rateLimitsByLimitId: {
+      codex: { limitId: "codex", spendControlReached: null },
+      model: { limitId: "model", spendControlReached: false, ...exhaustedLimit() },
+    },
+    rateLimitResetCredits: { availableCount: 2 },
+  });
+  const spendControlLimits = {
+    ordinaryUsageAllowed: false,
+    rateLimits: {
+      limitId: "codex",
+      spendControlReached: true,
+      primary: { usedPercent: 100, resetsAt: null },
+    },
+  };
+  try {
+    const promptError = resolveCodexPromptError(
+      { ...source, rateLimits: spendControlLimits },
+      runtime,
+    );
+    const result = await refreshCodexUsageLimitPromptError({ client, promptError });
+    expect(read).toHaveBeenCalledOnce();
+    expect(result?.message).toContain("Next reset in");
+    expect(result?.message).not.toMatch(/banked reset|redeem/i);
+  } finally {
+    client.close();
+  }
+});

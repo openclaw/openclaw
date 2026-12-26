@@ -17,9 +17,20 @@ type CodexRateLimitCacheState = {
   revision: number;
 };
 
+type CodexStatusResetCreditsState = {
+  value: JsonValue | undefined;
+  detailed: boolean;
+  updatedAtMs: number;
+};
+
 const rateLimitsByClient = defineCodexBuildState(
   "openclaw.codexAppServerRateLimits",
   () => new WeakMap<CodexAppServerClient, CodexRateLimitCacheState>(),
+)();
+
+const statusResetCreditsByClient = defineCodexBuildState(
+  "openclaw.codexAppServerStatusResetCredits",
+  () => new WeakMap<CodexAppServerClient, CodexStatusResetCreditsState>(),
 )();
 
 export function rememberCodexRateLimitsRead(
@@ -36,6 +47,65 @@ export function rememberCodexRateLimitsRead(
       revision: (currentState?.revision ?? 0) + Number(hasCodexRateLimit(value)),
     });
   }
+}
+
+export function rememberCodexStatusResetCredits(
+  client: CodexAppServerClient,
+  value: JsonValue | undefined,
+  options: { detailed: boolean },
+): void {
+  statusResetCreditsByClient.set(client, {
+    value: extractResetCreditsInventory(value),
+    detailed: options.detailed,
+    updatedAtMs: Date.now(),
+  });
+}
+
+export function readRecentCodexStatusResetCredits(
+  client: CodexAppServerClient,
+  maxAgeMs = DEFAULT_CODEX_RATE_LIMIT_CACHE_MAX_AGE_MS,
+  options?: { requireDetails?: boolean },
+): { value: JsonValue | undefined } | undefined {
+  const state = statusResetCreditsByClient.get(client);
+  if (!state || maxAgeMs <= 0 || Date.now() - state.updatedAtMs >= maxAgeMs) {
+    return undefined;
+  }
+  if (options?.requireDetails && !state.detailed && hasPositiveResetCreditCount(state.value)) {
+    return undefined;
+  }
+  return { value: state.value };
+}
+
+export function extractResetCreditsInventory(value: JsonValue | undefined): JsonValue | undefined {
+  return isJsonObject(value) && Object.hasOwn(value, "rateLimitResetCredits")
+    ? value.rateLimitResetCredits
+    : undefined;
+}
+
+export function overlayCodexResetCredits(
+  base: JsonValue,
+  inventory: JsonValue | undefined,
+): JsonValue {
+  if (!isJsonObject(base)) {
+    return base;
+  }
+  if (inventory === undefined) {
+    if (!Object.hasOwn(base, "rateLimitResetCredits")) {
+      return base;
+    }
+    const { rateLimitResetCredits: _rateLimitResetCredits, ...rest } = base;
+    return rest;
+  }
+  return { ...base, rateLimitResetCredits: inventory };
+}
+
+function hasPositiveResetCreditCount(value: JsonValue | undefined): boolean {
+  return (
+    isJsonObject(value) &&
+    typeof value.availableCount === "number" &&
+    Number.isInteger(value.availableCount) &&
+    value.availableCount > 0
+  );
 }
 
 export function mergeCodexRateLimitsUpdate(

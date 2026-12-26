@@ -2,7 +2,9 @@ import { expect, it, vi } from "vitest";
 import { prepareCodexAppServerAuthBinding } from "./auth-binding.js";
 import { resolveCodexAppServerAuthProfileStore } from "./auth-profile.js";
 import { CodexAppServerClient } from "./client.js";
-import { rememberCodexRateLimitsRead } from "./rate-limit-cache.js";
+import type { JsonObject } from "./protocol.js";
+import { readRecentCodexRateLimits, rememberCodexRateLimitsRead } from "./rate-limit-cache.js";
+import { resolveCodexUsageLimitResetAtMs } from "./rate-limits.js";
 import { readCodexAppServerUsage } from "./request.js";
 import { createStartOptions } from "./shared-client-start.test-support.js";
 import {
@@ -10,13 +12,15 @@ import {
   retireSharedCodexAppServerClientIfCurrent,
 } from "./shared-client.js";
 import { createClientHarness, createCodexTestOAuthProfile } from "./test-support.js";
-import { MIN_SUPPORTED_CODEX_APP_SERVER_VERSION } from "./version.js";
+import { CODEX_APP_SERVER_VERSION, MIN_SUPPORTED_CODEX_APP_SERVER_VERSION } from "./version.js";
 
 export function registerSharedClientUsageTests() {
   it.each([
     ["fresh", 0, 60_000],
     ["configured", 90_000, 120_000],
     ["rolling only", 0, 60_000],
+    ["rolling compact", 0, 60_000],
+    ["rolling detailed", 0, 60_000],
     ["refresh fails", 0, 60_000],
     ["refresh times out", 0, 60_000],
     ["account read", 0, 60_000],
@@ -33,16 +37,21 @@ export function registerSharedClientUsageTests() {
       const now = vi.spyOn(Date, "now").mockReturnValue(100_000);
       const refreshTimesOut = scenario === "refresh times out";
       const fallsBackToRolling = scenario === "refresh fails" || refreshTimesOut;
-      const refreshesLive = scenario === "rolling only" || fallsBackToRolling;
+      const modernServer = scenario === "rolling compact" || scenario === "rolling detailed";
+      const includeResetCreditDetails = scenario === "rolling detailed";
+      const refreshesLive = scenario === "rolling only" || modernServer || fallsBackToRolling;
       const requireResetCredits = refreshesLive || scenario === "account read";
-      const inventory = { availableCount: 0 };
+      const inventory: JsonObject =
+        scenario === "rolling detailed"
+          ? { availableCount: 1, credits: [{ id: "reset-1", expiresAt: 1_900_000_000 }] }
+          : { availableCount: 0 };
       const readSent = Promise.withResolvers<void>();
       const makeUsageClient = (pooled: boolean) =>
         createClientHarness({
           onWrite: (line, send) => {
             const { id, method, params } = JSON.parse(line);
             if (method === "account/rateLimits/read") {
-              if (params != null) {
+              if (!modernServer && params != null) {
                 send({ id, error: { code: -32602, message: "Unexpected params" } });
                 return;
               }
@@ -56,8 +65,11 @@ export function registerSharedClientUsageTests() {
               }
             }
             const responses: Record<string, unknown> = {
-              initialize: { userAgent: `codex-cli/${MIN_SUPPORTED_CODEX_APP_SERVER_VERSION}` },
+              initialize: {
+                userAgent: `codex-cli/${modernServer ? CODEX_APP_SERVER_VERSION : MIN_SUPPORTED_CODEX_APP_SERVER_VERSION}`,
+              },
               "account/rateLimits/read": {
+                ordinaryUsageAllowed: null,
                 rateLimits: { primary: { usedPercent: 80 } },
                 rateLimitResetCredits: inventory,
               },
@@ -131,6 +143,7 @@ export function registerSharedClientUsageTests() {
             : startOptions,
         config: { models: { usage: { cacheTtlMs } } },
         ...(requireResetCredits ? { requireResetCredits } : {}),
+        ...(includeResetCreditDetails ? { includeResetCreditDetails } : {}),
       };
       if (refreshTimesOut) {
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -150,6 +163,8 @@ export function registerSharedClientUsageTests() {
         scenario === "fresh" ||
         scenario === "configured" ||
         scenario === "account read" ||
+        scenario === "rolling only" ||
+        scenario === "rolling compact" ||
         fallsBackToRolling;
       expect(result.rateLimits).toMatchObject({
         rateLimits: { primary: { usedPercent: cacheHit ? 25 : 80 } },
@@ -158,18 +173,41 @@ export function registerSharedClientUsageTests() {
       if (requireResetCredits && !fallsBackToRolling) {
         expect(result.rateLimits).toHaveProperty("rateLimitResetCredits", inventory);
       }
-      if (scenario === "rolling only") {
+      if (scenario === "rolling only" || scenario === "rolling compact") {
         await expect(readCodexAppServerUsage(options)).resolves.toEqual(result);
         expect(start).toHaveBeenCalledOnce();
+        const futureReset = Math.floor(Date.now() / 1000) + 3600;
+        const turnObserved = new Promise<void>((resolve) => {
+          live.client.addNotificationHandler(() => resolve());
+        });
+        live.send({
+          method: "account/rateLimits/updated",
+          params: { rateLimits: { primary: { usedPercent: 100, resetsAt: futureReset } } },
+        });
+        await turnObserved;
+        expect(resolveCodexUsageLimitResetAtMs(readRecentCodexRateLimits(live.client))).toBe(
+          futureReset * 1000,
+        );
       }
       const readRequests = (writes: string[]) =>
         writes
           .map((line) => JSON.parse(line))
           .filter(({ method }) => method === "account/rateLimits/read");
-      const parameterlessRead = [{ id: expect.any(Number), method: "account/rateLimits/read" }];
-      expect(readRequests(live.writes)).toStrictEqual(refreshesLive ? parameterlessRead : []);
+      const expectedLiveRead =
+        scenario === "rolling compact"
+          ? [
+              {
+                id: expect.any(Number),
+                method: "account/rateLimits/read",
+                params: { excludeResetCreditDetails: true },
+              },
+            ]
+          : [{ id: expect.any(Number), method: "account/rateLimits/read" }];
+      expect(readRequests(live.writes)).toStrictEqual(refreshesLive ? expectedLiveRead : []);
       expect(readRequests(isolated.writes)).toStrictEqual(
-        !cacheHit && !refreshesLive ? parameterlessRead : [],
+        !cacheHit && !refreshesLive
+          ? [{ id: expect.any(Number), method: "account/rateLimits/read" }]
+          : [],
       );
       isolated.client.close();
     },

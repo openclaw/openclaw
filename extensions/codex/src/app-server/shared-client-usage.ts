@@ -9,7 +9,14 @@ import {
   codexAppServerStartOptionsKey,
   resolveCodexAppServerRuntimeOptions,
 } from "./config-runtime.js";
-import { readRecentCodexRateLimits, rememberCodexRateLimitsRead } from "./rate-limit-cache.js";
+import {
+  extractResetCreditsInventory,
+  overlayCodexResetCredits,
+  readRecentCodexRateLimits,
+  readRecentCodexStatusResetCredits,
+  rememberCodexStatusResetCredits,
+} from "./rate-limit-cache.js";
+import { resolveCodexRateLimitsReadParams } from "./rate-limits.js";
 import { createSharedCodexAppServerClientKeyResolver } from "./shared-client-key.js";
 import { getSharedCodexAppServerClientState } from "./shared-client-lifecycle.js";
 import {
@@ -20,7 +27,11 @@ import {
 import { withAbortableTimeout } from "./timeout.js";
 
 export async function readSharedCodexAppServerUsage(
-  options: CodexAppServerClientOptions & { timeoutMs: number; requireResetCredits?: boolean },
+  options: CodexAppServerClientOptions & {
+    timeoutMs: number;
+    requireResetCredits?: boolean;
+    includeResetCreditDetails?: boolean;
+  },
   maxAgeMs: number,
 ) {
   const state = getSharedCodexAppServerClientState();
@@ -48,29 +59,45 @@ export async function readSharedCodexAppServerUsage(
   });
   if (rateLimits === undefined && options.requireResetCredits) {
     rateLimits = readRecentCodexRateLimits(client, maxAgeMs);
-    const refreshTimeoutMs = Math.min(deadline - performance.now() - 250, 2_000);
-    if (rateLimits !== undefined && refreshTimeoutMs > 0) {
-      abandonSignal?.throwIfAborted();
-      const refreshed = await client
-        .request(CODEX_CONTROL_METHODS.rateLimits, undefined, {
-          timeoutMs: refreshTimeoutMs,
-          signal: abandonSignal,
-          assertCurrent: () => {
-            assertCurrent();
-            if (!isRegistered()) {
-              throw new Error("Codex app-server usage client is no longer registered");
-            }
-          },
-        })
-        .catch(() => undefined);
-      abandonSignal?.throwIfAborted();
-      assertCurrent();
-      if (!isRegistered()) {
-        return undefined;
-      }
-      if (refreshed !== undefined) {
-        rememberCodexRateLimitsRead(client, refreshed);
-        rateLimits = refreshed;
+    if (rateLimits !== undefined) {
+      const cachedStatusInventory = readRecentCodexStatusResetCredits(client, maxAgeMs, {
+        requireDetails: options.includeResetCreditDetails,
+      });
+      if (cachedStatusInventory) {
+        rateLimits = overlayCodexResetCredits(rateLimits, cachedStatusInventory.value);
+      } else {
+        const refreshTimeoutMs = deadline - performance.now() - 250;
+        if (refreshTimeoutMs > 0) {
+          abandonSignal?.throwIfAborted();
+          const readParams = resolveCodexRateLimitsReadParams(client.getServerVersion?.(), {
+            includeResetCreditDetails: options.includeResetCreditDetails,
+          });
+          const refreshed = await client
+            .request(CODEX_CONTROL_METHODS.rateLimits, readParams, {
+              timeoutMs: refreshTimeoutMs,
+              signal: abandonSignal,
+              assertCurrent: () => {
+                assertCurrent();
+                if (!isRegistered()) {
+                  throw new Error("Codex app-server usage client is no longer registered");
+                }
+              },
+            })
+            .catch(() => undefined);
+          abandonSignal?.throwIfAborted();
+          assertCurrent();
+          if (!isRegistered()) {
+            return undefined;
+          }
+          if (refreshed !== undefined) {
+            rememberCodexStatusResetCredits(client, refreshed, {
+              detailed: readParams === undefined,
+            });
+            rateLimits = options.includeResetCreditDetails
+              ? refreshed
+              : overlayCodexResetCredits(rateLimits, extractResetCreditsInventory(refreshed));
+          }
+        }
       }
     }
   }

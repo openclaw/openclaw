@@ -18,6 +18,7 @@ import type {
   CodexGetAccountResponse,
   JsonValue,
 } from "./protocol.js";
+import { resolveCodexRateLimitsReadParams } from "./rate-limits.js";
 import type {
   CodexControlRequestFailureCategory,
   CodexControlRequestObservation,
@@ -251,6 +252,7 @@ export async function readCodexAppServerUsage(
     timeoutMs: number;
     authProfileId?: string;
     requireResetCredits?: boolean;
+    includeResetCreditDetails?: boolean;
   },
 ): Promise<{ rateLimits: JsonValue; accountEmail?: string }> {
   const deadline = performance.now() + options.timeoutMs;
@@ -285,8 +287,13 @@ export async function readCodexAppServerUsage(
       isolated: true,
       isolatedShutdown: CODEX_USAGE_ISOLATED_SHUTDOWN,
     },
-    async (request) => {
-      const rateLimits = await request<JsonValue>({ method: "account/rateLimits/read" });
+    async (request, client) => {
+      const rateLimits = await request<JsonValue>({
+        method: "account/rateLimits/read",
+        requestParams: resolveCodexRateLimitsReadParams(client.getServerVersion?.(), {
+          includeResetCreditDetails: options.includeResetCreditDetails,
+        }),
+      });
       const accountEmail = await readCodexAccountEmailBestEffort(request, deadline);
       return { rateLimits, ...(accountEmail ? { accountEmail } : {}) };
     },

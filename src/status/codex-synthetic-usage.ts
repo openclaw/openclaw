@@ -77,17 +77,12 @@ function hasMatchingUsageAccountIdentity(
 ): boolean {
   const leftProfileId = left.authProfileId?.trim();
   const rightProfileId = right.authProfileId?.trim();
+  if (!leftProfileId || !rightProfileId || leftProfileId !== rightProfileId) {
+    return false;
+  }
   const leftEmail = normalizeOptionalLowercaseString(left.accountEmail);
   const rightEmail = normalizeOptionalLowercaseString(right.accountEmail);
-  if (leftProfileId && rightProfileId && leftProfileId !== rightProfileId) {
-    return false;
-  }
-  if (leftEmail && rightEmail && leftEmail !== rightEmail) {
-    return false;
-  }
-  return Boolean(
-    (leftProfileId && leftProfileId === rightProfileId) || (leftEmail && leftEmail === rightEmail),
-  );
+  return !(leftEmail && rightEmail && leftEmail !== rightEmail);
 }
 
 function billingEntryKey(entry: ProviderUsageBilling): string {

@@ -4,7 +4,9 @@ import {
   mergeCodexRateLimitsUpdate,
   readCodexRateLimitsRevision,
   readRecentCodexRateLimits,
+  readRecentCodexStatusResetCredits,
   rememberCodexRateLimitsRead,
+  rememberCodexStatusResetCredits,
 } from "./rate-limit-cache.js";
 
 function clientIdentity(): CodexAppServerClient {
@@ -152,4 +154,40 @@ it("expires banked reset credits independently of fresh rolling quota updates", 
       inventory,
     );
   }
+});
+
+it("keeps status reset-credit inventory separate from turn quota state", () => {
+  const now = vi.spyOn(Date, "now").mockReturnValue(100_000);
+  const client = clientIdentity();
+  mergeCodexRateLimitsUpdate(client, { rateLimits: snapshot("codex", 10) });
+  expect(readCodexRateLimitsRevision(client)).toBe(1);
+  rememberCodexStatusResetCredits(
+    client,
+    {
+      ordinaryUsageAllowed: null,
+      rateLimits: snapshot("codex", 80),
+      rateLimitResetCredits: { availableCount: 0 },
+    },
+    { detailed: false },
+  );
+  expect(readCodexRateLimitsRevision(client)).toBe(1);
+  expect(readRecentCodexRateLimits(client, 1_000)).toEqual({
+    rateLimits: { ...snapshot("codex", 10), limitId: "codex" },
+  });
+  expect(readRecentCodexStatusResetCredits(client, 1_000, { requireDetails: true })).toEqual({
+    value: { availableCount: 0 },
+  });
+  rememberCodexStatusResetCredits(
+    client,
+    { rateLimitResetCredits: { availableCount: 2 } },
+    { detailed: false },
+  );
+  expect(readRecentCodexStatusResetCredits(client, 1_000)).toEqual({
+    value: { availableCount: 2 },
+  });
+  expect(
+    readRecentCodexStatusResetCredits(client, 1_000, { requireDetails: true }),
+  ).toBeUndefined();
+  now.mockReturnValue(101_000);
+  expect(readRecentCodexStatusResetCredits(client, 1_000)).toBeUndefined();
 });
