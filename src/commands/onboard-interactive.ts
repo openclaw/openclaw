@@ -3,6 +3,7 @@ import { defaultRuntime } from "../runtime.js";
 import { createClackPrompter } from "../wizard/clack-prompter.js";
 import { runSetupWizard } from "../wizard/setup.js";
 import {
+  formatOnboardingTtyRequired,
   hasInteractiveOnboardingTty,
   runInteractiveOnboarding,
 } from "./onboard-interactive-runner.js";
@@ -25,9 +26,7 @@ export async function runConversationalOnboarding(
   runtime: RuntimeEnv = defaultRuntime,
 ) {
   if (!hasInteractiveOnboardingTty()) {
-    runtime.error(
-      "Onboarding needs an interactive TTY. Use `openclaw onboard --non-interactive --accept-risk ...` for automation.",
-    );
+    runtime.error(formatOnboardingTtyRequired());
     runtime.exit(1);
     return;
   }

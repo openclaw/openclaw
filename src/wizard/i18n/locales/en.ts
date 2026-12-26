@@ -428,8 +428,7 @@ export const en = {
       unavailableTitle: "Detected but unavailable",
       unavailableCandidate: "{label} — {detail}. {reason}",
       tryCandidate: "Try {label} ({detail})",
-      ttyRequired:
-        "Onboarding needs an interactive TTY. Use `openclaw onboard --non-interactive --accept-risk ...` for automation.",
+      ttyRequired: "Onboarding needs an interactive TTY. Use `{command}` for automation.",
       welcomeTitle: "Setup choices",
       workspaceConflictClassic:
         "This verification run kept the configured workspace. Run `{command}` to review and explicitly approve moving the existing agent fleet.",

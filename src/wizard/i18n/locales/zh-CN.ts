@@ -413,8 +413,7 @@ export const zh_CN = {
       unavailableTitle: "已检测到但不可用",
       unavailableCandidate: "{label} — {detail}。{reason}",
       tryCandidate: "尝试 {label}（{detail}）",
-      ttyRequired:
-        "Onboarding 需要交互式 TTY。自动化请使用 `openclaw onboard --non-interactive --accept-risk ...`。",
+      ttyRequired: "Onboarding 需要交互式 TTY。自动化请使用 `{command}`。",
       welcomeTitle: "设置选项",
       workspaceConflictClassic:
         "本次验证保留了已配置的工作区。运行 `{command}` 以查看并明确批准迁移现有 agent fleet。",
