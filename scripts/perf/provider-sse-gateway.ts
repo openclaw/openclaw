@@ -56,7 +56,11 @@ const digest = (text: string) => createHash("sha256").update(text).digest("hex")
 function fixture(shape: Shape) {
   const deltas =
     shape === "ordinary" ? Array.from({ length: 128 }, (_, i) => `${i ? " " : ""}Delta ${i}.`) : [];
-  const text = shape === "large" ? "x".repeat(1024 * 1024) : deltas.join("");
+  // Vary each 64-byte block so the real Gateway's repetitive-output guard stays enabled.
+  const text =
+    shape === "large"
+      ? Array.from({ length: 16_384 }, (_, i) => digest(String(i)).slice(0, 63)).join(" ") + "."
+      : deltas.join("");
   const item = { id: "msg_fixture", type: "message", role: "assistant" };
   const done = {
     type: "response.output_item.done",
@@ -307,8 +311,9 @@ try {
   }> = [];
   for (const phase of ["warmup", "timing", "counts"] as const) {
     for (let index = 0; index < (phase === "warmup" ? 1 : pairs); index++) {
+      const order = index % 2 === 0 ? [base, candidate] : [candidate, base];
       for (const shape of shapes) {
-        for (const gateway of [base, candidate]) {
+        for (const gateway of order) {
           interrupted.signal.throwIfAborted();
           if (phase === "counts") {
             await probe(gateway.child, "sse:start");
