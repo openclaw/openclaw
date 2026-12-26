@@ -553,7 +553,7 @@ describe("SQLite report payload selection", () => {
     expect((await loadTranscriptEvents(scope)).at(-1)).toMatchObject({ parentId: expected });
   });
 
-  it("reuses saved report run IDs only until the transcript is rewritten", async () => {
+  it("reuses compressed report identities only until the transcript is rewritten", async () => {
     const reports = (first: string) =>
       [first, "other"].map((runId, index) => ({
         type: "custom_message",
@@ -582,14 +582,10 @@ describe("SQLite report payload selection", () => {
         version.generation,
       ).latest;
     };
-    await expectReport({
-      kind: "custom",
-      customTypes: ["status"],
-      customRunId: "new",
-      selectReport: (latest) =>
-        latest ? undefined : { ...statusReport("next"), details: { runId: "new" } },
-    });
     using read = vi.spyOn(reportReader, "readTranscriptReportEvent");
+    expect(select("new")).toBeUndefined();
+    expect(read).toHaveBeenCalledTimes(2);
+    read.mockClear();
     expect(select("next")).toBeUndefined();
     expect(read).not.toHaveBeenCalled();
     expect(select("first")?.details).toEqual({ runId: "first" });
