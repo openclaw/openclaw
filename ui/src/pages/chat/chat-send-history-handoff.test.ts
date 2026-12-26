@@ -4,6 +4,7 @@ import { createDeferred } from "../../../../test/helpers/promise.js";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { retireChatHistoryRead } from "./chat-history-state.ts";
+import { activeHistory, emit, message } from "./chat-history.inflight.test-support.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import {
   findChatSendPayload,
@@ -49,18 +50,27 @@ function pendingHistory(active: boolean, overrides: Parameters<typeof makeChatHo
   return { history, result, host, loading: loadChatHistory(host, { deferBranches: true }) };
 }
 
-it.each(["in progress", "superseding", "starting at admission"] as const)(
+it.each(["in progress", "superseding", "starting at admission", "finished"] as const)(
   "sends once on the displayed branch before an established chat finishes refreshing (%s)",
   async (timing) => {
     const initial = idleChatHistory();
     initial.sessionInfo.sessionId = "conversation";
     initial.sessionInfo.activeLeafEntryId = "displayed";
+    const active = timing === "finished" ? activeHistory("run") : undefined;
+    const sessionInfo = { ...initial.sessionInfo, ...active?.sessionInfo };
     const refresh = createDeferred<ChatHistoryResult>();
-    const history = vi.fn().mockResolvedValueOnce(initial).mockReturnValue(refresh.promise);
+    const history = vi.fn().mockReturnValue(refresh.promise);
+    history.mockResolvedValueOnce({ ...initial, ...active, sessionInfo });
     const host = makeChatHost({
+      sessionKey: sessionInfo.key,
       requestHandlers: { "chat.history": history, "chat.send": { status: "started" } },
     });
     await loadChatHistory(host, { deferBranches: true });
+    if (active) {
+      expect(host.chatRunId).toBe("run");
+      emit(host, "run", { state: "final", message: message("assistant", "Done") });
+      expect(host.chatRunId).toBeNull();
+    }
     const reload = () => loadChatHistory(host, { deferBranches: true, supersedeInFlight: true });
     let loading = timing === "starting at admission" ? undefined : reload();
     const trailing = timing === "superseding" ? reload() : undefined;

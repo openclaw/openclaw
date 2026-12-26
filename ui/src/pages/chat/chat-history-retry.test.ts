@@ -17,6 +17,7 @@ import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { gatewaySuccessFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { handleChatGatewayEvent } from "./chat-gateway.ts";
+import { cancelPendingQueuedChatInput } from "./chat-history-actions.ts";
 import { loadOlderChatHistoryPage, requestSharedHistory } from "./chat-history-request.ts";
 import { isRetryableChatReadError } from "./chat-history-retry.ts";
 import {
@@ -290,7 +291,7 @@ describe("shared chat history transient recovery", () => {
     expect(state.request).toHaveBeenCalledTimes(2);
   });
 
-  it.each(["same", "reconnect", "session", "queued append"])(
+  it.each(["same", "reconnect", "session", "queued append", "remove"])(
     "paces equivalent automatic refreshes after failure (%s)",
     async (change) => {
       const page = { messages: [{ role: "assistant", content: "Recovered" }] };
@@ -301,6 +302,9 @@ describe("shared chat history transient recovery", () => {
       const options = { automatic: true, fresh: true, deferBranches: true };
       const refresh = () => loadChatHistory(host, options);
       await refresh();
+      if (change === "remove") {
+        applyChatPendingInputs(host, { items: [queuedPair().first], total: 1, queuedCount: 1 });
+      }
       const failing = refresh();
       if (change === "queued append") {
         void loadChatHistory(host, { ...options, supersedeInFlight: "append" });
@@ -314,6 +318,10 @@ describe("shared chat history transient recovery", () => {
         host.sessionKey = "agent:main:other";
       }
       const next = Promise.all([failing, refresh(), refresh()]);
+      if (change === "remove") {
+        expect(cancelPendingQueuedChatInput(host, "pending-input:first")).toBe(true);
+        expect(getChatPendingInputs(host)?.cancelling?.has("first")).toBe(true);
+      }
       const paced = change === "same" || change === "queued append";
       await vi.advanceTimersByTimeAsync(paced ? 1_999 : 0);
       expect(request).toHaveBeenCalledTimes(paced ? 2 : 3);
@@ -321,6 +329,7 @@ describe("shared chat history transient recovery", () => {
       await next;
       expect(request).toHaveBeenCalledTimes(3);
       expect(host.chatMessages).toMatchObject(page.messages);
+      expect(getChatPendingInputs(host)?.queuedInputs ?? []).toEqual([]);
     },
   );
 
@@ -547,7 +556,7 @@ describe("shared chat history transient recovery", () => {
       await vi.advanceTimersByTimeAsync(afterRetry);
       const [initial, retained] = history();
       reply(initial.id, []);
-      await vi.advanceTimersByTimeAsync(untilDeadline);
+      await vi.advanceTimersByTimeAsync(29_000);
       await loading;
       const failed = getChatHistoryLoadState(state);
       expect(failed).toMatchObject({ phase: "failed", retryable: true });
@@ -637,7 +646,7 @@ describe("shared chat history transient recovery", () => {
     await vi.advanceTimersByTimeAsync(afterRetry);
     const history = reads().filter((frame) => frame.method === "chat.history");
     reply(history[0].id, []);
-    await vi.advanceTimersByTimeAsync(20_000);
+    await vi.advanceTimersByTimeAsync(30_000);
     await loading;
     expect(getChatHistoryLoadState(state).phase).toBe("failed");
     const message = {
@@ -833,7 +842,7 @@ describe("shared chat history transient recovery", () => {
       seq: 1,
       message: { role: "assistant", content: "Finished" },
     });
-    await vi.advanceTimersByTimeAsync(untilDeadline + 125);
+    await vi.advanceTimersByTimeAsync(29_125);
     await loading;
     expect(state.chatMessages.at(-1)).toMatchObject({ content: "Finished" });
     expect(getChatHistoryLoadState(state).phase).toBe(kind === "replacement" ? "failed" : "idle");
@@ -1500,7 +1509,7 @@ describe("shared chat history transient recovery", () => {
       expect(retry.params.inputRunIds).toEqual(["first"]);
       reply(initial.id, []);
       finish();
-      await vi.advanceTimersByTimeAsync(untilDeadline + 125);
+      await vi.advanceTimersByTimeAsync(29_125);
       await loading;
       expect(getChatHistoryLoadState(state).phase).toBe("idle");
       const before = returning ? undefined : 21;
@@ -1637,7 +1646,7 @@ describe("shared chat history transient recovery", () => {
       expect(retry.params.inputRunIds).toEqual(queried);
       reply(firstRead.id, []);
       finish();
-      await vi.advanceTimersByTimeAsync(untilDeadline + 125);
+      await vi.advanceTimersByTimeAsync(29_125);
       await loading;
       expect(getChatHistoryLoadState(state).phase).toBe("idle");
       socket.emitMessage(
@@ -1798,7 +1807,7 @@ describe("shared chat history transient recovery", () => {
       ) {
         finish();
       }
-      await vi.advanceTimersByTimeAsync(untilDeadline + 125);
+      await vi.advanceTimersByTimeAsync(29_125);
       await loading;
       if (kind === "current live receipt") {
         finish();
@@ -2551,7 +2560,7 @@ describe("shared chat history transient recovery", () => {
       expect(getChatHistoryLoadState(state).phase).toBe("in-flight");
       expect(history()).toHaveLength(cursor ? 5 : 4);
       reply(next.id, []);
-      await vi.advanceTimersByTimeAsync(untilDeadline);
+      await vi.advanceTimersByTimeAsync(29_000);
       await failed;
       expect(state.client?.connected).toBe(true);
       expect(getChatHistoryLoadState(state)).toMatchObject({ phase: "failed", retryable: true });
@@ -2952,7 +2961,7 @@ describe("shared chat history transient recovery", () => {
     const retry = history()[1];
     expect(retry.params.inputRunIds).toEqual(["first"]);
     reply(history()[0].id, []);
-    await vi.advanceTimersByTimeAsync(untilDeadline);
+    await vi.advanceTimersByTimeAsync(29_000);
     await loading;
     expect(getChatHistoryLoadState(state).phase).toBe("failed");
     const reset = async () => {
@@ -3567,7 +3576,7 @@ describe("shared chat history transient recovery", () => {
         await vi.advanceTimersByTimeAsync(afterRetry);
         reply(next.id, []);
       }
-      await vi.advanceTimersByTimeAsync(untilDeadline);
+      await vi.advanceTimersByTimeAsync(29_000);
       await vi.dynamicImportSettled();
       await loading;
       const lookup = reads().filter((frame) => frame.method === own);
@@ -3709,7 +3718,7 @@ describe("shared chat history transient recovery", () => {
       const early = kind.startsWith("early");
       const consumed = kind.endsWith("consumed");
       const expire = async () => {
-        await vi.advanceTimersByTimeAsync(untilDeadline);
+        await vi.advanceTimersByTimeAsync(29_000);
         await attempt;
         await vi.dynamicImportSettled();
       };
@@ -3934,7 +3943,7 @@ describe("shared chat history transient recovery", () => {
     expect(retry.params.inputRunIds).toEqual(["first", "later"]);
     reply(initial.id, []);
     let navigating = kind === "active navigation" ? loadChatPendingInputs(state, 21) : undefined;
-    await vi.advanceTimersByTimeAsync(untilDeadline);
+    await vi.advanceTimersByTimeAsync(29_000);
     await vi.dynamicImportSettled();
     await loading;
     expect(getChatHistoryLoadState(state)).toMatchObject({ phase: "failed", retryable: true });
@@ -4859,7 +4868,7 @@ describe("shared chat history transient recovery", () => {
           message: { role: "assistant", content: "Live" },
         });
       }
-      await vi.advanceTimersByTimeAsync(untilDeadline);
+      await vi.advanceTimersByTimeAsync(29_000);
       await vi.dynamicImportSettled();
       await loading;
       expect(getChatPendingInputs(state)).toBe(view);
@@ -4979,7 +4988,7 @@ describe("shared chat history transient recovery", () => {
     if (kind === "before") {
       final();
     }
-    await vi.advanceTimersByTimeAsync(untilDeadline + 125);
+    await vi.advanceTimersByTimeAsync(29_125);
     await loading;
     expect(getChatHistoryLoadState(state).phase).toBe(kind === "before" ? "idle" : "failed");
     if (kind !== "before") {
@@ -5146,7 +5155,7 @@ describe("shared chat history transient recovery", () => {
     if (kind === "retry") {
       await vi.advanceTimersByTimeAsync(afterRetry);
       reply(history()[0].id, []);
-      await vi.advanceTimersByTimeAsync(untilDeadline);
+      await vi.advanceTimersByTimeAsync(29_000);
       await loading;
       expect(getChatHistoryLoadState(state).phase).toBe("failed");
     }
@@ -5308,7 +5317,7 @@ describe("shared chat history transient recovery", () => {
         nextBefore: 21,
         queuedCount: 2,
       });
-      await vi.advanceTimersByTimeAsync(untilDeadline);
+      await vi.advanceTimersByTimeAsync(29_000);
       await loading;
       expect(client.connected).toBe(true);
       expect(state.chatRunId).toBe("run");

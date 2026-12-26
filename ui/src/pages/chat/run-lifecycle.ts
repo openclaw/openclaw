@@ -32,7 +32,10 @@ import {
   resolveStoredUiConversationIdentity,
   uiSessionRowMatchesSelectedChat,
 } from "../../lib/sessions/session-key.ts";
-import { reconcileSessionRunTerminal } from "../../lib/sessions/session-run-terminal.ts";
+import {
+  createSessionRunTerminalReconciler,
+  reconcileSessionRunTerminal,
+} from "../../lib/sessions/session-run-terminal.ts";
 import {
   chatAbortTargetSession,
   currentChatAbortIntent,
@@ -42,6 +45,7 @@ import {
   type ChatAbortTargetState,
   type PendingChatAbort,
 } from "./chat-abort-request.ts";
+import { chatHistoryRequests } from "./chat-history-state.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { setChatQueuePaused } from "./chat-queue-pause.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
@@ -539,6 +543,10 @@ function reconcileSessionRows(
       : {}),
     endedAt: occurredAt,
   };
+  const history = chatHistoryRequests(host).acceptedHistory;
+  if (options.outcome && history?.sessionInfo?.hasActiveRun) {
+    history.sessionInfo = createSessionRunTerminalReconciler(terminal)(history.sessionInfo);
+  }
   if (host.sessionsResult) {
     host.sessionsResult = reconcileSessionRunTerminal(host.sessionsResult, terminal);
   }
