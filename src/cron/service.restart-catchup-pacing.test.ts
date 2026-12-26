@@ -138,6 +138,31 @@ describe("CronService restart catch-up with dynamic cadence", () => {
       });
       return { status: "ok", summary };
     });
+  it("keeps a caught-up job's after-hours activity pending until opening", async () => {
+    const { storePath } = await makeStorePath();
+    const run = productiveRun();
+    const cron = restartService(storePath, { runIsolatedAgentJob: run });
+    try {
+      await cron.start();
+      const job = await cron.add({
+        ...learning,
+        schedule: { kind: "cron", expr: "0 4 * * *", tz: "UTC", staggerMs: 0 },
+        activeHours: { start: "09:00", end: "17:00", timezone: "UTC" },
+      });
+      vi.setSystemTime(FIRST_RUN_AT + 6 * 60 * MINUTE);
+      await cron.run(job.id, "if-enabled");
+      vi.setSystemTime(FIRST_RUN_AT + 16 * 60 * MINUTE);
+      await cron.run(job.id, "due");
+      expect(run).not.toHaveBeenCalled();
+      const opening = FIRST_RUN_AT + 21 * 60 * MINUTE;
+      expect((await cron.readJob(job.id))?.state.nextRunAtMs).toBe(opening);
+      vi.setSystemTime(opening);
+      await cron.run(job.id, "due");
+      expect(run).toHaveBeenCalledOnce();
+    } finally {
+      cron.stop();
+    }
+  });
   it("resumes unfinished learning at the next opening without running outside active hours", async () => {
     const { storePath } = await makeStorePath();
     const run = productiveRun().mockResolvedValue({ status: "ok" });

@@ -95,7 +95,7 @@ export function applyJobResult(
   result: CronJobRunResult &
     Pick<
       CronRunFinalizationOutcome,
-      "errorReason" | "hasNoticeOverflow" | "onceDisarmBlocked" | "triggerEval"
+      "errorReason" | "hasNoticeOverflow" | "onceDisarmBlocked" | "triggerEval" | "ifEnabledRun"
     >,
   opts: {
     eventPlan?: CronRunEventPlan;
@@ -431,7 +431,7 @@ export function applyJobResult(
       isJobEnabled(job) &&
       ((result.nextCheck && result.status === "ok") ||
         (result.admissionDeferredReason === "active-hours" &&
-          previousScheduleState.pacedNextRunAtMs !== undefined))
+          (result.ifEnabledRun || previousScheduleState.pacedNextRunAtMs !== undefined)))
     ) {
       const due = result.endedAt + (result.nextCheck?.delayMs ?? MIN_REFIRE_GAP_MS);
       job.state.pacedNextRunAtMs = scheduleNextRun(
