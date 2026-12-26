@@ -768,11 +768,16 @@ describe("tool result ordering", () => {
     },
   );
 
-  it.each(["live", "stopped"])(
+  it.each(["live", "stopped", "confirmed first input"])(
     "scopes the approval cutoff to queued input on a %s run",
     async (mode) => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       const { h, entered, notice } = holdApproval();
+      const next = createDeferred();
+      const confirmed = mode === "confirmed first input";
+      if (confirmed) {
+        h.onToolResult.mockImplementationOnce(() => next.promise);
+      }
       try {
         const previous = makeAgentAssistantMessage({
           content: [{ type: "toolCall", id: "first", name: "exec", arguments: {} }],
@@ -794,17 +799,28 @@ describe("tool result ordering", () => {
           },
         });
         const done = h.finish("Second input");
-        if (mode === "live") {
+        if (confirmed) {
+          await vi.advanceTimersByTimeAsync(RUN_LIVENESS_JOIN_TIMEOUT_MS - 1_000);
+          notice.resolve();
+          await vi.advanceTimersByTimeAsync(0);
+          expect(h.onToolResult).toHaveBeenCalledTimes(2);
+          await vi.advanceTimersByTimeAsync(2_000);
+          expect.soft(h.subscription.getLastToolError()).toBeUndefined();
+          next.resolve();
+        } else if (mode === "live") {
           await vi.advanceTimersByTimeAsync(RUN_LIVENESS_JOIN_TIMEOUT_MS);
         } else {
           void h.subscription.interruptApprovalDelivery?.();
         }
         await done;
-        expect(h.onToolResult).toHaveBeenCalledTimes(mode === "live" ? 2 : 1);
-        expect(h.subscription.didSendDeterministicApprovalPrompt()).toBe(mode === "live");
-        expect(h.subscription.getLastToolError()?.errorCode).toBe("approval_delivery_unconfirmed");
+        expect(h.onToolResult).toHaveBeenCalledTimes(mode === "stopped" ? 1 : 2);
+        expect(h.subscription.didSendDeterministicApprovalPrompt()).toBe(mode !== "stopped");
+        expect(h.subscription.getLastToolError()?.errorCode).toBe(
+          confirmed ? undefined : "approval_delivery_unconfirmed",
+        );
       } finally {
         notice.resolve();
+        next.resolve();
         vi.useRealTimers();
         await h.subscription.waitForPendingEvents();
       }
@@ -982,6 +998,47 @@ describe("tool result ordering", () => {
       } finally {
         boundary.release();
       }
+    },
+  );
+
+  it.each([false, true])(
+    "preserves nested completion receipts after unsubscribe (held approval: %s)",
+    async (held) => {
+      const { h, notice, entered } = holdApproval();
+      const work = createEnteredGate();
+      const onTerminal = vi.fn();
+      const nested = h.subscription.runToolLifecycle({
+        toolName: "read",
+        toolCallId: "nested-read",
+        parentToolCallId: "outer",
+        replaySafe: true,
+        args: { path: "notes.txt" },
+        execute: async (started) => {
+          started();
+          await work.hold();
+          return { content: [] };
+        },
+        onTerminal,
+      });
+      await work.entered;
+      if (held) {
+        h.start("exec", "approval");
+        h.end("exec", "approval", { details: pendingApproval });
+        await entered.promise;
+      }
+      h.subscription.unsubscribe();
+      const events = h.onAgentEvent.mock.calls.length;
+      notice.resolve();
+      await h.subscription.waitForPendingEvents();
+      work.release();
+      await nested;
+      expect(onTerminal).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          executedArguments: { path: "notes.txt" },
+          effectReceipt: { state: "read_completed" },
+        }),
+      );
+      expect(h.onAgentEvent).toHaveBeenCalledTimes(events);
     },
   );
 

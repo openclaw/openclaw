@@ -68,9 +68,6 @@ export function createEmbeddedAgentSessionEventHandler(ctx: EmbeddedAgentSubscri
       } finally {
         if (ctx.state.pendingEventChain === task) {
           ctx.state.pendingEventChain = null;
-          if (ctx.state.unsubscribed) {
-            ctx.state.toolMetaById.clear();
-          }
         }
       }
     };

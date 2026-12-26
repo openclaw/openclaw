@@ -260,22 +260,15 @@ export class EmbeddedAgentSubscribeState {
       return;
     }
     const terminal = this.waitingForTerminal ? this.pendingEventChain : null;
-    if (terminal) {
-      if (this.terminalApprovalWait) {
-        return;
-      }
-      this.terminalApprovalWait = terminal;
-    } else if (delivery.deadlineArmed) {
+    if (terminal ? this.terminalApprovalWait : delivery.deadlineArmed) {
       return;
-    } else {
-      delivery.deadlineArmed = true;
     }
-    void joinWithRunLivenessDeadline({
+    const deadline = joinWithRunLivenessDeadline({
       joinWork: () => terminal ?? delivery.settled.promise,
       runAbortSignal,
       onTimeout: () => {
         if (
-          terminal ? this.terminalApprovalWait !== terminal : this.approvalDelivery !== delivery
+          terminal ? this.terminalApprovalWait !== deadline : this.approvalDelivery !== delivery
         ) {
           return;
         }
@@ -289,6 +282,11 @@ export class EmbeddedAgentSubscribeState {
         void this.interruptApprovalDelivery("delivery");
       },
     });
+    if (terminal) {
+      this.terminalApprovalWait = deadline;
+    } else {
+      delivery.deadlineArmed = true;
+    }
   }
 
   setTerminalLifecycleMeta(meta: {
