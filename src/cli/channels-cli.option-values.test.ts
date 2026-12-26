@@ -33,6 +33,8 @@ vi.mock("../channels/plugins/catalog.js", () => ({
 
 // mock-isolation: Observe parsed options without writing account configuration.
 vi.mock("../commands/channels/add.js", () => ({ channelsAddCommand: addCommand }));
+
+// mock-isolation: Observe resolve option parsing without reading channel plugins or contacting resolvers.
 vi.mock("../commands/channels/resolve.js", () => ({
   channelsResolveCommand: channelsResolveCommandMock,
 }));
