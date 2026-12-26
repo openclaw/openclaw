@@ -454,6 +454,7 @@ describe("Workboard board-scoped SQLite hydration", () => {
     await expect(store.list({ boardId: "other" })).resolves.toEqual([
       {
         ...expected,
+        boardId: "other",
         metadata: {
           ...expected.metadata,
           automation: { ...expected.metadata?.automation, boardId: "other" },
