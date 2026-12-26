@@ -26,6 +26,7 @@ import {
 import {
   resolveAllAgentSessionStoreTargetsSync,
   resolveConfiguredAgentDatabaseTargets,
+  type SessionStoreTarget,
 } from "./targets.js";
 
 export function assertSessionStoreMigrationComplete(params: {
@@ -37,9 +38,14 @@ export function assertSessionStoreMigrationComplete(params: {
 }): void {
   const env = params.env ?? process.env;
   const readOptions = { env, registeredDatabases: params.registeredDatabases };
-  const targets = (
-    params.targets ?? resolveAllAgentSessionStoreTargetsSync(params.cfg, readOptions)
-  ).filter(
+  const legacyOnly: SessionStoreTarget[] = [];
+  const selected =
+    params.targets ??
+    resolveAllAgentSessionStoreTargetsSync(params.cfg, {
+      ...readOptions,
+      onLegacyOnlyTarget: (target) => legacyOnly.push(target),
+    });
+  const targets = [...selected, ...legacyOnly].filter(
     (target) => !target.agentId || !readAgentDatabaseAdmissionRefusal(target.agentId, { env }),
   );
   const sourcesByPath = new Map<string, typeof targets>();
@@ -141,6 +147,14 @@ export function assertSessionStoreMigrationComplete(params: {
         return true;
       }
       required.add(matches[0]!);
+    }
+    if (
+      params.operation !== "doctor" &&
+      source.entries.length === 0 &&
+      issues.length === 0 &&
+      listLegacySessionTranscriptFiles(path.dirname(storePath)).length === 0
+    ) {
+      return false;
     }
     let hasUnindexedHistory: boolean | undefined;
     return [...required].some(({ target, destination, retained, imported }) => {

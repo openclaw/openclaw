@@ -275,7 +275,7 @@ module.exports = { id: ${JSON.stringify(PLUGIN_ID)}, register(api) {
       };
     };
     let registrations = 0;
-    const run = async (value: PreparedModelCatalogWorkerInput, omitMetadata = false) => {
+    const run = async (value: PreparedModelCatalogWorkerInput) => {
       const task = catalogTask(value);
       const authKey =
         value.remoteCatalog!.generatedAt === 3
@@ -294,10 +294,6 @@ module.exports = { id: ${JSON.stringify(PLUGIN_ID)}, register(api) {
           },
         ],
       };
-      if (omitMetadata) {
-        const { remoteCatalog: _remote, pluginMetadataSnapshot: _metadata, ...rest } = value;
-        task.value = rest;
-      }
       const before = fs.existsSync(fixture.marker) ? fs.readFileSync(fixture.marker, "utf8") : "";
       const result = await pool.run(task, { timeoutMs: 30_000 });
       expect(result).toMatchObject({ status: "ok", kind: "catalog" });

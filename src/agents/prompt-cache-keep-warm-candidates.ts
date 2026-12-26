@@ -12,7 +12,8 @@ import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type { CompactionResult } from "./runtime/index.js";
 
 export const MAX_WARM_TTL_MS = 60 * 60_000;
-const MIN_WARM_TTL_MS = 5 * 60_000;
+/** The shortest lifetime the scheduler's first wake after a settled turn can still warm. */
+export const MIN_WARM_TTL_MS = 5 * 60_000;
 
 export type PromptCacheKeepWarmCandidate = {
   agentId: string;
@@ -29,13 +30,24 @@ export type PromptCacheIdleCompaction = {
   result: CompactionResult;
   applicationAttempted?: true;
   pendingAppend?: { itemId: string; before: ReturnType<typeof captureSessionModelContextView> };
+  /** The session row that stores it while held. */
+  row?: { agentId: string; sessionKey: string; storePath: string };
 };
 
 type PreparedSlot = {
   target: SessionTranscriptTargetBinding;
-  databasePath: string;
+  databasePath?: string;
   idle?: PromptCacheIdleCompaction;
 };
+
+// A summary no longer held leaves its session row too.
+function release(idle: PromptCacheIdleCompaction) {
+  if (idle.row) {
+    void import("./prompt-cache-idle-summary-store.js").then(({ releaseIdleSummary }) =>
+      releaseIdleSummary(idle),
+    );
+  }
+}
 
 class HeldIdleCompactions {
   readonly #prepared = new Map<string, Set<PreparedSlot>>();
@@ -70,7 +82,7 @@ class HeldIdleCompactions {
     }
   }
 
-  prepare(key: string, target: SessionTranscriptTargetBinding, databasePath: string) {
+  prepare(key: string, target: SessionTranscriptTargetBinding, databasePath?: string) {
     const slot: PreparedSlot = { target, databasePath };
     const slots = this.#prepared.get(key) ?? new Set<PreparedSlot>();
     const previous = this.#slot(key, target, databasePath);
@@ -97,6 +109,7 @@ class HeldIdleCompactions {
     for (const slot of this.#prepared.get(key) ?? []) {
       if (slot.idle === idle) {
         this.#remove(key, slot);
+        release(idle);
         return;
       }
     }

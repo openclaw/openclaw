@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
-import type { AgentCommandGatewayIngressOpts } from "../../agents/command/types.js";
 import { modelRunOutputObservers } from "../../agents/model-run-output-observers.js";
 import { MODEL_RUN_OUTPUT } from "../events.js";
 import { createGatewayBroadcaster } from "../server-broadcast.js";
@@ -77,6 +76,7 @@ describe("one-shot Gateway inference", () => {
       agentId: "main",
       isControlUiVisible: false,
       lifecycleGeneration: "test-generation",
+      replyOwnedByPeerSession: false,
     });
   });
 
@@ -124,7 +124,7 @@ describe("one-shot Gateway inference", () => {
         client: observer.client,
       });
       expect(mockCallArg(replay, 0, 1)).toMatchObject({ status: "in_flight" });
-      const opts = await waitForAgentCommandCall<AgentCommandGatewayIngressOpts>();
+      const opts = await waitForAgentCommandCall();
       const instance = requireValue(opts.operationalRunInstance, "expected admitted instance");
       const emit = requireValue(modelRunOutputObservers.get(instance), "expected output observer");
       emit("toolcall_delta");

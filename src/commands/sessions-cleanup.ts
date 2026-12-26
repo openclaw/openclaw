@@ -71,8 +71,7 @@ function buildActionRows(
   params: Awaited<ReturnType<typeof runSessionsCleanup>>["previewResults"][number],
 ) {
   return toSessionDisplayRows(params.beforeStore).map((row) =>
-    Object.assign({}, row, {
-      label: params.beforeStore[row.key]?.label,
+    Object.assign(row, {
       action: resolveSessionCleanupAction({ ...params, key: row.key }),
     }),
   );
@@ -102,14 +101,18 @@ function buildLabelSummaries(actionRows: SessionCleanupActionRow[]): SessionClea
   return [...summaryByLabel.values()].toSorted((a, b) => a.label.localeCompare(b.label));
 }
 
-function renderAppliedResult(
+function renderCleanupResult(
   result: SessionsCleanupResult,
   runtime: RuntimeEnv,
-  json: boolean | undefined,
+  opts: SessionsCleanupOptions,
 ) {
   const partialError = "partialError" in result ? result.partialError : undefined;
-  if (json) {
-    writeRuntimeJson(runtime, result);
+  if (opts.json) {
+    const output =
+      opts.allAgents && !("stores" in result)
+        ? { ...result, allAgents: true, stores: [result] }
+        : result;
+    writeRuntimeJson(runtime, output);
   } else {
     const summaries = "stores" in result ? result.stores : [result];
     for (const [i, summary] of summaries.entries()) {
@@ -181,7 +184,7 @@ export async function sessionsCleanupCommand(opts: SessionsCleanupOptions, runti
   const cfg = await captureRuntimeConfigAsyncReader()();
   const gatewayCleanup = await maybeRunGatewayCleanup(opts, cfg, signal);
   if (gatewayCleanup.delegated) {
-    renderAppliedResult(gatewayCleanup.result, runtime, opts.json);
+    renderCleanupResult(gatewayCleanup.result, runtime, opts);
     return;
   }
 
@@ -198,13 +201,14 @@ export async function sessionsCleanupCommand(opts: SessionsCleanupOptions, runti
 
   if (opts.dryRun) {
     if (opts.json) {
-      writeRuntimeJson(
-        runtime,
+      renderCleanupResult(
         serializeSessionCleanupResult({
           mode,
           dryRun: true,
           summaries: previewResults.map((result) => result.summary),
         }),
+        runtime,
+        opts,
       );
       return;
     }
@@ -272,9 +276,6 @@ export async function sessionsCleanupCommand(opts: SessionsCleanupOptions, runti
         }).trimEnd(),
       );
       const summaries = buildLabelSummaries(actionRows);
-      if (summaries.length === 0) {
-        continue;
-      }
       const labelPad = summaries.reduce(
         (max, summary) => Math.max(max, visibleWidth(summary.label)),
         0,
@@ -294,9 +295,9 @@ export async function sessionsCleanupCommand(opts: SessionsCleanupOptions, runti
     return;
   }
 
-  renderAppliedResult(
+  renderCleanupResult(
     serializeSessionCleanupResult({ mode, dryRun: false, summaries: appliedSummaries, failure }),
     runtime,
-    opts.json,
+    opts,
   );
 }

@@ -38,7 +38,7 @@ const DISCORD_TOKEN_HELP_LINES = [
   t("wizard.discord.tokenHelpCopyToken"),
   t("wizard.discord.tokenHelpInviteBot"),
   t("wizard.discord.tokenHelpMessageContentIntent"),
-  t("wizard.channels.docs", { link: formatDocsLink("/discord", "discord") }),
+  t("wizard.channels.docs", { link: formatDocsLink("/channels/discord", "discord") }),
 ];
 
 function getDiscordAllowFromHelpLines(): string[] {
@@ -49,7 +49,7 @@ function getDiscordAllowFromHelpLines(): string[] {
     "- @alice",
     "- alice#1234",
     t("wizard.discord.multipleEntries"),
-    t("wizard.channels.docs", { link: formatDocsLink("/discord", "discord") }),
+    t("wizard.channels.docs", { link: formatDocsLink("/channels/discord", "discord") }),
   ];
 }
 

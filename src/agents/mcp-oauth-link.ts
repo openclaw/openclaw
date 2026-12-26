@@ -4,6 +4,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveOperatorMcpOAuthConnection } from "../plugins/mcp-auth-status.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { operatorMcpOAuthIdentity } from "./mcp-oauth-identity.js";
+import { createMcpOAuthSignInError } from "./mcp-oauth-sign-in-failure.js";
 import { readMcpOAuthPendingAuthorization, readMcpOAuthStore } from "./mcp-oauth-store.js";
 import { completeOAuthCallback, startMcpOAuthAuthorization } from "./mcp-oauth.js";
 import type { ResolvedHttpMcpTransportConfig } from "./mcp-transport-config.js";
@@ -86,8 +87,11 @@ export async function startOperatorMcpOAuthLink(
           redirectUrl,
           usesPublicOrigin: Boolean(resolveGatewayPublicOrigin(params.cfg)),
         };
-  } catch {
-    throw new Error("MCP sign-in could not be started. Try connecting again.");
+  } catch (error) {
+    throw await createMcpOAuthSignInError(
+      error,
+      "MCP sign-in could not be started. Check the MCP server settings and Gateway logs.",
+    );
   }
 }
 
@@ -131,7 +135,10 @@ export async function completeOperatorMcpOAuthLink(
       state,
       ...(iss === null ? {} : { iss }),
     });
-  } catch {
-    throw new Error("MCP sign-in could not be completed. Try connecting again.");
+  } catch (error) {
+    throw await createMcpOAuthSignInError(
+      error,
+      "MCP sign-in could not be completed. Start a new sign-in.",
+    );
   }
 }

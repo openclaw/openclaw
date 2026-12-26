@@ -88,7 +88,9 @@ export async function prepareSessionIndexSource(
   entry: MemoryIndexEntry,
   settings: Omit<SessionIndexPreparation, "pathClassification" | "cutoffLine">,
   workspaceDir: string,
+  signal?: AbortSignal,
 ) {
+  signal?.throwIfAborted();
   if (!entry.streamSessionExport) {
     throw new Error("Session index entries stream their export");
   }
@@ -104,5 +106,6 @@ export async function prepareSessionIndexSource(
       }),
     },
     entry.streamSessionExport,
+    signal,
   );
 }

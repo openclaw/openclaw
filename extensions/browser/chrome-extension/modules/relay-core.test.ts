@@ -11,7 +11,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 const RELAY_SECRET = "a".repeat(64);
 const localPairing = { relayUrl: "ws://127.0.0.1:18797/extension", token: RELAY_SECRET };
-const pairingKeys = ["relayUrl", "gatewayUrl", "token", "authVersion"];
+const pairingKeys = ["relayUrl", "gatewayUrl", "token", "authVersion", "listener"];
 
 function pairingStore(stored: Record<string, unknown> = {}) {
   const storage = storageArea(stored);
@@ -79,6 +79,88 @@ describe("parsePairingString", () => {
 });
 
 describe("persisted pairing storage", () => {
+  it("keeps the default and named Gateway profiles independent across reconnects", async () => {
+    const { store } = pairingStore();
+    const gateway = { relayUrl: "ws://127.0.0.1:18789/browser/extension", token: RELAY_SECRET };
+    const work = parsePairingString(
+      `${gateway.relayUrl}?profile=work&listener=gateway%3A18789#${RELAY_SECRET}`,
+    )!;
+    await store.save(work, "blue", "selected");
+    await store.clear();
+    await store.save(gateway, "orange", "selected");
+    const named = parsePairingString(
+      `${gateway.relayUrl}?profile=chrome&listener=gateway%3A18789&defaultProfile=1#${RELAY_SECRET}`,
+    )!;
+    expect(named.relayUrl).toBe(gateway.relayUrl + "?profile=chrome");
+    await store.save(named, "green", "selected");
+    await store.clear();
+    await expect(store.save(gateway, "blue")).rejects.toThrow("out of date");
+  });
+
+  it("stores the named default when native migration starts from an implicit route", async () => {
+    const { store } = pairingStore();
+    const gateway = { relayUrl: "ws://127.0.0.1:18789/browser/extension", token: RELAY_SECRET };
+    await store.save(
+      { ...gateway, listener: "gateway:18789", defaultProfile: "chrome" },
+      "green",
+      "selected",
+    );
+    await expect(createPairingConfigStore().read()).resolves.toMatchObject({
+      relayUrl: gateway.relayUrl + "?profile=chrome",
+      accessMode: "selected",
+      authVersion: 3,
+    });
+    await store.clear();
+    await expect(store.save(gateway, "blue")).rejects.toThrow("out of date");
+    await expect(
+      store.save({ ...gateway, relayUrl: gateway.relayUrl + "?profile=chrome" }, "blue"),
+    ).rejects.toThrow("out of date");
+    await store.save(
+      { ...gateway, relayUrl: gateway.relayUrl + "?profile=work" },
+      "blue",
+      "selected",
+    );
+  });
+
+  it("recognizes an implicit default after the host names its profile", async () => {
+    const { store } = pairingStore();
+    await store.save(
+      {
+        ...localPairing,
+        relayUrl: localPairing.relayUrl + "?profile=chrome",
+        listener: "relay:18797",
+      },
+      "blue",
+      "selected",
+    );
+    await store.clear();
+    await expect(store.save(localPairing, "orange")).rejects.toThrow("out of date");
+    await expect(store.save({ ...localPairing, token: "b".repeat(64) }, "orange")).rejects.toThrow(
+      "out of date",
+    );
+  });
+
+  it("preserves tab preferences and retains the minimum after clearing and restarting", async () => {
+    const { store } = pairingStore();
+    const modern = { ...localPairing, listener: "relay:18797" } as const;
+    await store.save(modern, "blue", "selected");
+    await expect(store.save(localPairing, "red", "all")).rejects.toThrow("out of date");
+    await expect(createPairingConfigStore().read()).resolves.toMatchObject({
+      ...modern,
+      groupColor: "blue",
+      accessMode: "selected",
+      authVersion: 3,
+    });
+    await store.clear();
+    const restarted = createPairingConfigStore();
+    await expect(restarted.save({ ...localPairing, token: "b".repeat(64) }, "red")).rejects.toThrow(
+      "out of date",
+    );
+    const other = { ...localPairing, relayUrl: "ws://127.0.0.1:18807/extension?profile=other" };
+    await restarted.save(other, "orange", "selected");
+    await expect(restarted.read()).resolves.toMatchObject({ ...other, authVersion: 2 });
+  });
+
   it("accepts an exact direct relay with its matching trailing-slash Gateway hint", async () => {
     const stored = {
       relayUrl: "wss://gateway.example.com/browser/extension",

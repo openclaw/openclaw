@@ -6,6 +6,14 @@ export const DEFAULT_MAIN_KEY = "main";
 const INCOGNITO_SESSION_RE =
   /^\s*agent:[^:]+:(?:dashboard|subagent|internal-session-effects):incognito-[^:]*[^\s:]\s*$/i;
 
+// Routing needs only opaque-ID syntax; keep normalization caches out of this module.
+const MATRIX_DM_THREAD_KEY_PATTERN =
+  /^(?:agent:[^:]+:)*(?:[^:]+|(?:matrix:(?:[^:]+:)?)?direct:.+):thread:(\$.+)$/i;
+
+export function matrixDmThreadEventId(sessionKey: string): string | undefined {
+  return MATRIX_DM_THREAD_KEY_PATTERN.exec(sessionKey)?.[1];
+}
+
 export function isIncognitoSessionKey(sessionKey: string | undefined | null): boolean {
   return Boolean(sessionKey && INCOGNITO_SESSION_RE.test(sessionKey));
 }

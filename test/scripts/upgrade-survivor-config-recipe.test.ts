@@ -301,7 +301,6 @@ esac
 
   it.each([
     ["2026.11.10", "plugins.entries.skill-workshop.config"],
-    ["2026.10.9", "skills.workshop"],
     ["2026.10.5", "skills.workshop"],
     ["2026.10.4", undefined],
   ] as const)(

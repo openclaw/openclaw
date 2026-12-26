@@ -295,7 +295,9 @@ export abstract class NewSessionModelSelection {
       return false;
     }
     const selection = reconcileDraftModelSelection({
-      model: restoreSavedModelRef(preference.model?.trim() ?? "", options.catalog),
+      model:
+        options.linkedModel ??
+        restoreSavedModelRef(preference.model?.trim() ?? "", options.catalog),
       agentRuntime: preference.agentRuntime,
       thinkingLevel: preference.thinkingLevel ?? "",
       fastMode: preference.fastMode,
@@ -326,6 +328,7 @@ export abstract class NewSessionModelSelection {
       thinkingLevel: this.thinkingLevel,
       fastMode: this.fastMode,
       ...options,
+      modelSwitch: model !== effectiveModel || agentRuntime !== this.agentRuntime,
     });
     if (
       selection.model === effectiveModel &&

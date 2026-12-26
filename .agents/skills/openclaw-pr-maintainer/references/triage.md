@@ -2,6 +2,10 @@
 
 ## Discovery
 
+For duplicate groups, conversation handoffs, repair sweeps or ClawSweeper
+queue operations, use the [maintainer skill catalog](https://github.com/openclaw/maintainers/blob/main/.agents/skills/AGENTS.md#queue-and-qa-campaigns).
+Public PR work needs no private checkout.
+
 - Local Gitcrawl candidates → narrow live `ghx` verification. Broad sync/enrichment only if requested or freshness blocks decision. Search title/body first; comments when relevant. Similarity score ≠ duplication/closure proof.
 - Requested count: qualified items only; report exhausted search, never pad. Favor concrete current bugs, understood owner, feasible proof. Small-fix request excludes feature/product choices, unclear/broad ownership. Short diff ≠ low risk.
 - Generic shortlists: external contributors first. Exclude broad-access maintainer PRs younger than 14 days unless named/explicit maintainer-work request. Verify uncertain finalist permissions, never every author's full history. Suppress maintainer-authored issues in generic discovery unless scope-relevant.
@@ -28,11 +32,20 @@ Use this recovery when the PR reports an older base SHA and its file list disagr
 - Product rejection, won't-implement/out-of-scope = maintainer judgment. Explicit decision/close scope → handle directly associated cluster consistently; state rationale, supported alternative, reopening evidence. Keyword ≠ neighborhood closure authority.
 - Apply [bulk limits](../SKILL.md#maintainer-authority). Stop for uncertain ownership, evidence, trust or authority.
 
+## PR farming
+
+Be wary of PR farming accounts, for example XYDT (xydigit.com). Farming accounts send a high volume of PRs for problems no user has reported.
+
+- **XYDT:** many XYDT accounts farm PRs here. They file their own issue, open the linked PR shortly after, and fix bugs found by reading code rather than reported by users. Spot them by commit emails `@xydigit.com` (check with `gh api repos/openclaw/openclaw/pulls/<pr>/commits --jq '.[].commit.author.email'`) and logins such as `*-xydt`, `xydt-*` or `xydigit*`. One person often uses several accounts.
+- **Signals from any author:** the author files an issue, then opens the linked PR minutes or hours later; the bug was found by reading code, with no version, steps or logs from a real run; the account keeps just under the open-PR limit; one fix is split into a PR per caller; several accounts share one person's or one company's commit emails or naming.
+- **Handling:** apply [Fix problems people actually hit](../../../../CONTRIBUTING.md#fix-problems-people-actually-hit). Without a real failure or a maintainer-accepted issue, don't spend review or proof time; close politely and point to the rule. A real bug class gets one root-cause fix at its owner, not the stream of per-caller PRs.
+- Closing many of one author's PRs or blocking accounts needs explicit maintainer authority ([bulk limits](../SKILL.md#maintainer-authority)).
+
 ## Administrative inactivity
 
 - One owner: `scripts/github/stale-lifecycle.mjs`; schedule, explicit issue/PR targets, dry-run and backfill share it.
 - Ordinary unassigned issues/PRs: 7 inactive days + 7 notice days. Assigned: 14 inactive + 7 notice. Bug issues: 30 inactive + 14 retest days regardless of contributor assignment. Creation age never overrides recent human activity.
-- Human comments/reviews, content edits, assignment changes and PR head changes reset activity. Bot reviews/ratings do not. Current maintainer ownership, security/P0/P1 and durable `no-stale` holds preserve; `bad-barnacle` suppresses Barnacle before effects.
+- Human comments/reviews, content edits, assignment changes and PR head changes reset activity. Bot reviews/ratings do not. For maintainer authors, maintainer assignees or items labeled `maintainer`, use 30 inactive days + 14 notice days for all issues and PRs, including bugs. Security/P0/P1 and durable `no-stale` holds preserve; `bad-barnacle` suppresses Barnacle before effects.
 - Normalize known freeform maintainer holds to `no-stale` before enabling migration for affected items; adjudicate with their owner, never infer release from silence. Do not hardcode item IDs or interpret natural-language holds automatically.
 - Version/cohort/head changes require a fresh authenticated v2 notice and full grace. Silence authorizes administrative closure, never a fixed/duplicate verdict. Bug issue closes use `not_planned`; they remain unlocked for retest replies.
 - Manual copies cannot become automation receipts. Verify canaries through actual bot warnings and real grace; clock-controlled fixtures cover immediate terminal behavior. Use `item_numbers`, `dry_run=true` and a small `max_closures`, then an explicitly approved live bounded run of the same workflow. No shortened cooldown or alternate executor.

@@ -253,7 +253,11 @@ export function registerSlackWorkspaceEvents(params: {
           title: "Try asking",
           prompts: DEFAULT_SLACK_SUGGESTED_PROMPTS,
         });
-        if (outcome === "accepted" || outcome === "internal_error") {
+        if (
+          outcome === "accepted" ||
+          outcome === "internal_error" ||
+          outcome === "static_prompts_configured"
+        ) {
           await ctx.recordSlackAgentView();
         }
         return;

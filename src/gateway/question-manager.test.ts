@@ -17,6 +17,7 @@ import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
+import { expectNoCalls } from "../test-utils/mock-call-assertions.js";
 import {
   QuestionManager,
   QuestionManagerError,
@@ -119,8 +120,7 @@ describe("QuestionManager", () => {
       }),
     ).toThrow(QuestionManagerError);
     expect(manager.observe("revoked-producer")).toBeNull();
-    expect(onResolved).not.toHaveBeenCalled();
-    expect(release).not.toHaveBeenCalled();
+    expectNoCalls(onResolved, release);
   });
 
   it("hides a committing question on reset and settles it without touching a reused id", async () => {
@@ -178,8 +178,7 @@ describe("QuestionManager", () => {
       expect(observation.ordinary).toBe(true);
       expect(observation.sessionAccess).toBe(sessionAccess);
       expect(onResolved.mock.calls[0]?.[1].sessionAccess).toBe(sessionAccess);
-      expect(release).not.toHaveBeenCalled();
-      expect(releaseProducer).not.toHaveBeenCalled();
+      expectNoCalls(release, releaseProducer);
       if (retirement === "cleanup") {
         await manager.drain();
         await clock.advanceBy(15_000);
@@ -200,6 +199,26 @@ describe("QuestionManager", () => {
       }
     },
   );
+
+  it("checks the exact pending record without settling it or refreshing the requester", () => {
+    const isRequesterActive = vi.fn(() => true);
+    const expired = manager.request({ questions, timeoutMs: 10, isRequesterActive });
+    expect(manager.isPending(expired)).toBe(true);
+    clock.setTime(expired.expiresAtMs);
+    expect(manager.isPending(expired)).toBe(false);
+    expect(manager.observe(expired.id)?.record).toBe(expired);
+    expect(isRequesterActive).toHaveBeenCalledTimes(1);
+
+    const cancelled = manager.request({ questions, timeoutMs: 100 });
+    manager.cancel(cancelled.id);
+    expect(manager.isPending(cancelled)).toBe(false);
+
+    const retired = manager.request({ id: "reused", questions, timeoutMs: 100 });
+    manager.reset();
+    const successor = manager.request({ id: retired.id, questions, timeoutMs: 100 });
+    expect(manager.isPending(retired)).toBe(false);
+    expect(manager.isPending(successor)).toBe(true);
+  });
 
   it("keeps secret classification immutable and observes without settling expiry", () => {
     const secret = { ...questions[0]!, isSecret: true };
@@ -470,8 +489,7 @@ describe("QuestionManager", () => {
     expect(observation.isCurrent()).toBe(false);
     expect(manager.get(original.id)).toMatchObject({ id: original.id, status: "pending" });
     expect(manager.get(original.id)).not.toBe(original);
-    expect(replacementRelease).not.toHaveBeenCalled();
-    expect(replacementWaitRelease).not.toHaveBeenCalled();
+    expectNoCalls(replacementRelease, replacementWaitRelease);
     expect(clock.armedAtMs).not.toBeNull();
     manager.close();
     expect(replacementRelease).toHaveBeenCalledOnce();
@@ -549,8 +567,7 @@ describe("QuestionManager", () => {
       await expect(closingObserver).resolves.toEqual({ status: "pending" });
       await observer.drain();
       expect(manager.get(record.id)?.status).toBe("pending");
-      expect(onResolved).not.toHaveBeenCalled();
-      expect(releaseHumanInputWait).not.toHaveBeenCalled();
+      expectNoCalls(onResolved, releaseHumanInputWait);
 
       manager.resolve(record.id, answers);
       await expect(otherObserver).resolves.toEqual({ status: "answered", answers });
@@ -835,8 +852,7 @@ it.each(["fulfilled", "rejected", "reset", "close", "reused id"] as const)(
       await clock.advanceBy(QUESTION_RESOLVED_ENTRY_GRACE_MS + 1);
       expect(observation.isCurrent()).toBe(true);
       expect(observation.record).toMatchObject({ status: "answered", answers });
-      expect(releaseSession).not.toHaveBeenCalled();
-      expect(delivered).not.toHaveBeenCalled();
+      expectNoCalls(releaseSession, delivered);
       expect(getActiveGatewayRootWorkCount()).toBe(1);
       expect(() => manager.request({ id, questions, timeoutMs: 60_000 })).toThrow("already exists");
       const retired = outcome === "reset" || outcome === "close" || outcome === "reused id";

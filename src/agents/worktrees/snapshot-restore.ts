@@ -22,6 +22,7 @@ import {
   runGit,
   WORKTREE_CHECKOUT_TIMEOUT_MS,
 } from "./git.js";
+import { withManagedWorktreeOwnerGit } from "./owner.js";
 import { releasePendingWorktree, reservePendingWorktree } from "./pending-slots.js";
 import { restoreProvisionedFiles } from "./provisioned-files.js";
 import { SNAPSHOT_CHUNK_BYTES } from "./provisioned-snapshot.js";
@@ -123,11 +124,22 @@ export async function restoreManagedWorktreeSnapshot(
     if (await worktreePathExists(preparedRecord.path)) {
       return preparedRecord;
     }
-    preparedRecord = requireManagedWorktreeRestoreRecord(
-      input.id,
-      (await retireMissingRegistryWorktree(env, preparedRecord, Date.now(), input.commitGuard))
-        .record,
+    const retirement = await retireMissingRegistryWorktree(
+      env,
+      preparedRecord,
+      Date.now(),
+      input.commitGuard,
     );
+    if (retirement.protection === "storage-unavailable") {
+      throw new WorktreeRestoreError(
+        "conflict",
+        "Worktree storage is temporarily unavailable. Reconnect or mount the original storage, then retry.",
+      );
+    }
+    preparedRecord = requireManagedWorktreeRestoreRecord(input.id, retirement.record);
+    if (retirement.protection === "checkout-reappeared" && preparedRecord.removedAt === undefined) {
+      return preparedRecord;
+    }
     if (preparedRecord.removedAt === undefined) {
       throw new WorktreeRestoreError(
         "conflict",
@@ -140,100 +152,105 @@ export async function restoreManagedWorktreeSnapshot(
       preparedRecord,
     )(preparedRecord);
   }
-  if (!(await worktreePathExists(preparedRecord.repoRoot))) {
-    throw new Error(`source repository no longer exists: ${preparedRecord.repoRoot}`);
-  }
-  const repository = await resolveRegisteredRepository(preparedRecord.repoRoot);
-  return await withWorktreeSources(env, async (retainRepository) => {
-    const retainSources = await retainRepository({
-      ...input,
-      repository,
-      requiredPaths: [preparedRecord.path],
-      restoringId: preparedRecord.id,
-    });
-    const context: RestoreContext = {
-      env,
-      registryContext,
-      getConfig: dependencies.getConfig,
-      repository,
-      admitCapacity: async (requiredPaths, alreadyCounted) => {
-        await retainSources(requiredPaths);
-        if (!alreadyCounted) {
-          await dependencies.admitCapacity(async (allocation) => {
-            input.commitGuard();
-            allocation.commitGuard();
-            await reservePendingWorktree(
-              env,
-              { ...preparedRecord, removedAt: undefined },
-              {
-                ...allocation.workerAuthority,
-                predicates: [
-                  ...(allocation.workerAuthority.predicates ?? []),
-                  { kind: "exact-snapshot", record: preparedRecord },
-                ],
-              },
-            );
-            context.pendingId = preparedRecord.id;
-          });
-        }
-      },
-      requireSpace: (target, sourceRepository, bytes) =>
-        requireAllocationSpace(input, env, target, sourceRepository, bytes),
-    };
-    const record = preparedRecord;
-    input.commitGuard();
-    assertRecordCurrent();
-    if (!input.recoverExactState || record.removedAt !== undefined) {
-      try {
-        return await restoreSnapshot(input, context);
-      } catch (error) {
-        if (context.pendingId && !hasWorktreeUnknownOutcome(error)) {
-          await releasePendingWorktree(env, context.pendingId, {
-            leaseSet: input.workerAuthority.leaseSet,
-          });
-        }
-        throw error;
-      }
+  return await withManagedWorktreeOwnerGit(preparedRecord, async () => {
+    if (!(await worktreePathExists(preparedRecord.repoRoot))) {
+      throw new Error(`source repository no longer exists: ${preparedRecord.repoRoot}`);
     }
-    const expected = exactStateRetirementSchema.parse(input.recoverExactState);
-    assertExactStateOwner(record, expected);
-    const assertOwner = () => {
-      input.signal?.throwIfAborted();
-      input.commitGuard?.();
-      assertRecordCurrent();
-    };
-    const token = randomUUID();
-    const assertClaim = createWorktreeRemovalClaimsGuard(context.env, [record.id], token);
-    await claimWorktreeRemoval(context.env, {
-      worktreeId: record.id,
-      token,
-      assertCurrent: assertOwner,
-      workerAuthority: {
-        ...input.workerAuthority,
-        predicates: [...(input.workerAuthority.predicates ?? []), { kind: "exact-owner", record }],
-      },
-    });
-    try {
-      return await restoreSnapshot(
-        {
-          ...input,
-          workerAuthority: {
-            ...input.workerAuthority,
-            predicates: [
-              ...(input.workerAuthority.predicates ?? []),
-              { kind: "removal-claim", id: record.id, token },
-            ],
-          },
-          commitGuard: () => {
-            input.commitGuard?.();
-            assertClaim();
-          },
+    const repository = await resolveRegisteredRepository(preparedRecord.repoRoot);
+    return await withWorktreeSources(env, async (retainRepository) => {
+      const retainSources = await retainRepository({
+        ...input,
+        repository,
+        requiredPaths: [preparedRecord.path],
+        restoringId: preparedRecord.id,
+      });
+      const context: RestoreContext = {
+        env,
+        registryContext,
+        getConfig: dependencies.getConfig,
+        repository,
+        admitCapacity: async (requiredPaths, alreadyCounted) => {
+          await retainSources(requiredPaths);
+          if (!alreadyCounted) {
+            await dependencies.admitCapacity(async (allocation) => {
+              input.commitGuard();
+              allocation.commitGuard();
+              await reservePendingWorktree(
+                env,
+                { ...preparedRecord, removedAt: undefined },
+                {
+                  ...allocation.workerAuthority,
+                  predicates: [
+                    ...(allocation.workerAuthority.predicates ?? []),
+                    { kind: "exact-snapshot", record: preparedRecord },
+                  ],
+                },
+              );
+              context.pendingId = preparedRecord.id;
+            });
+          }
         },
-        { ...context, recoveryClaim: token },
-      );
-    } finally {
-      await abortWorktreeRemoval(context.env, record.id, token);
-    }
+        requireSpace: (target, sourceRepository, bytes) =>
+          requireAllocationSpace(input, env, target, sourceRepository, bytes),
+      };
+      const record = preparedRecord;
+      input.commitGuard();
+      assertRecordCurrent();
+      if (!input.recoverExactState || record.removedAt !== undefined) {
+        try {
+          return await restoreSnapshot(input, context);
+        } catch (error) {
+          if (context.pendingId && !hasWorktreeUnknownOutcome(error)) {
+            await releasePendingWorktree(env, context.pendingId, {
+              leaseSet: input.workerAuthority.leaseSet,
+            });
+          }
+          throw error;
+        }
+      }
+      const expected = exactStateRetirementSchema.parse(input.recoverExactState);
+      assertExactStateOwner(record, expected);
+      const assertOwner = () => {
+        input.signal?.throwIfAborted();
+        input.commitGuard?.();
+        assertRecordCurrent();
+      };
+      const token = randomUUID();
+      const assertClaim = createWorktreeRemovalClaimsGuard(context.env, [record.id], token);
+      await claimWorktreeRemoval(context.env, {
+        worktreeId: record.id,
+        token,
+        assertCurrent: assertOwner,
+        workerAuthority: {
+          ...input.workerAuthority,
+          predicates: [
+            ...(input.workerAuthority.predicates ?? []),
+            { kind: "exact-owner", record },
+          ],
+        },
+      });
+      try {
+        return await restoreSnapshot(
+          {
+            ...input,
+            workerAuthority: {
+              ...input.workerAuthority,
+              predicates: [
+                ...(input.workerAuthority.predicates ?? []),
+                { kind: "removal-claim", id: record.id, token },
+              ],
+            },
+            commitGuard: () => {
+              input.commitGuard?.();
+              assertClaim();
+            },
+          },
+          { ...context, recoveryClaim: token },
+        );
+      } finally {
+        await abortWorktreeRemoval(context.env, record.id, token);
+      }
+    });
   });
 }
 

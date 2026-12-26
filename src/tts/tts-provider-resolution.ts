@@ -115,9 +115,11 @@ function normalizeSpeechVoiceModelConfig(
   config: unknown,
   providers: readonly SpeechProviderPlugin[],
 ) {
-  const refs = resolveVoiceModelRefs(config);
+  const raw = asNonArrayRecord(config);
+  const primary = resolveVoiceModelRefs(typeof config === "string" ? config : raw.primary)[0];
+  const fallbacks = resolveVoiceModelRefs({ fallbacks: raw.fallbacks });
   const policy = resolveModelOverridePolicy(undefined);
-  const models = refs.map((ref) => {
+  const normalizeRef = (ref: VoiceModelRef) => {
     const original = `${ref.provider}/${ref.model}`;
     const provider = findInventoryProvider(providers, ref.provider);
     if (!provider?.parseDirectiveToken || voiceProviderSupportsModel(provider, ref.model)) {
@@ -138,8 +140,12 @@ function normalizeSpeechVoiceModelConfig(
     } catch {
       return original;
     }
-  });
-  return { primary: models[0], fallbacks: models.slice(1), timeoutMs: refs[0]?.timeoutMs };
+  };
+  return {
+    primary: primary ? normalizeRef(primary) : undefined,
+    fallbacks: fallbacks.map(normalizeRef),
+    timeoutMs: raw.timeoutMs,
+  };
 }
 
 function resolveConfiguredSpeechVoiceModelRefs(
@@ -157,17 +163,19 @@ function resolveConfiguredSpeechVoiceModelRefs(
 
 export function resolvePersonaProviderConfig(
   persona: ResolvedTtsPersona | undefined,
-  providerId: string,
+  provider: Pick<SpeechProviderPlugin, "id" | "aliases">,
 ): SpeechProviderConfig | undefined {
   if (!persona?.providers) {
     return undefined;
   }
-  const normalized = normalizeConfiguredSpeechProviderId(providerId) ?? providerId;
-  if (Object.hasOwn(persona.providers, normalized)) {
-    return persona.providers[normalized];
-  }
-  if (Object.hasOwn(persona.providers, providerId)) {
-    return persona.providers[providerId];
+  for (const providerId of [provider.id, ...(provider.aliases ?? [])]) {
+    const normalized = normalizeConfiguredSpeechProviderId(providerId) ?? providerId;
+    if (Object.hasOwn(persona.providers, normalized)) {
+      return persona.providers[normalized];
+    }
+    if (Object.hasOwn(persona.providers, providerId)) {
+      return persona.providers[providerId];
+    }
   }
   return undefined;
 }
@@ -175,7 +183,7 @@ export function resolvePersonaProviderConfig(
 export function mergeProviderConfigWithPersona(params: {
   providerConfig: SpeechProviderConfig;
   persona?: ResolvedTtsPersona;
-  providerId: string;
+  provider: SpeechProviderPlugin;
   isModelFallback?: boolean;
 }): {
   providerConfig: SpeechProviderConfig;
@@ -185,7 +193,7 @@ export function mergeProviderConfigWithPersona(params: {
   if (!params.persona) {
     return { providerConfig: params.providerConfig, personaBinding: "none" };
   }
-  const personaProviderConfig = resolvePersonaProviderConfig(params.persona, params.providerId);
+  const personaProviderConfig = resolvePersonaProviderConfig(params.persona, params.provider);
   if (!personaProviderConfig) {
     return { providerConfig: params.providerConfig, personaBinding: "missing" };
   }
@@ -202,31 +210,25 @@ export function mergeProviderConfigWithPersona(params: {
   };
 }
 
-function resolveLazyProviderConfig(
-  config: ResolvedTtsConfig,
-  providerId: string,
-  effectiveCfg: OpenClawConfig | undefined,
-  voiceModel?: VoiceModelRef,
-  provider?: SpeechProviderPlugin,
-  registry: TtsProviderRegistry = defaultProviderRegistry,
-  isModelFallback = false,
-): SpeechProviderConfig {
+export function resolveSpeechProviderRawConfig(params: {
+  rawConfig?: Record<string, unknown>;
+  providerId: string;
+  provider?: SpeechProviderPlugin;
+  cfg?: OpenClawConfig;
+  voiceModel?: VoiceModelRef;
+  isModelFallback?: boolean;
+}) {
+  const { providerId, provider: selectedProvider, cfg, voiceModel, isModelFallback } = params;
   const canonical =
     normalizeConfiguredSpeechProviderId(providerId) ?? normalizeLowercaseStringOrEmpty(providerId);
-  const existing = voiceModel ? undefined : config.providerConfigs[canonical];
-  if (existing && !effectiveCfg) {
-    return existing;
-  }
-  const rawBaseConfig = config.rawConfig as Record<string, unknown> | undefined;
-  const rawProviders = asNonArrayRecord(config.rawConfig?.providers);
-  const rawConfig = asProviderConfig(rawProviders[canonical] ?? rawBaseConfig?.[canonical]);
-  const resolvedProvider = provider ?? registry.getSpeechProvider(canonical, effectiveCfg);
+  const rawBaseConfig = params.rawConfig;
+  const rawProviders = asNonArrayRecord(rawBaseConfig?.providers);
   let hasRawProviderConfig =
     Object.hasOwn(rawProviders, canonical) ||
     (rawBaseConfig ? Object.hasOwn(rawBaseConfig, canonical) : false);
   let rawProviderConfig = rawProviders[canonical] ?? rawBaseConfig?.[canonical];
   if (!hasRawProviderConfig) {
-    for (const alias of resolvedProvider?.aliases ?? []) {
+    for (const alias of selectedProvider?.aliases ?? []) {
       const normalizedAlias = normalizeSpeechProviderId(alias);
       if (!normalizedAlias) {
         continue;
@@ -243,43 +245,36 @@ function resolveLazyProviderConfig(
       }
     }
   }
-  const applyVoiceModelToProviderConfig = (
-    providerConfig: SpeechProviderConfig,
-  ): SpeechProviderConfig => {
-    const selectedProvider =
-      resolvedProvider ?? registry.getSpeechProvider(canonical, effectiveCfg);
-    const selectedVoiceModel = voiceModel
-      ? voiceProviderSupportsModel(selectedProvider, voiceModel.model)
-        ? voiceModel
-        : undefined
-      : resolveSupportedVoiceModelRefs({
-          config: normalizeSpeechVoiceModelConfig(
-            effectiveCfg?.agents?.defaults?.voiceModel,
-            selectedProvider ? [selectedProvider] : [],
-          ),
-          providers: selectedProvider ? [selectedProvider] : [],
-          providerId: canonical,
-        })[0];
-    if (!selectedVoiceModel) {
-      return providerConfig;
-    }
-    const hasExplicitModel =
-      normalizeOptionalString(providerConfig.model) ||
-      normalizeOptionalString(providerConfig.modelId);
-    if (hasExplicitModel && !isModelFallback) {
-      return providerConfig;
-    }
-    return {
-      ...providerConfig,
-      model: selectedVoiceModel.model,
-      modelId: selectedVoiceModel.model,
-    };
-  };
-  const compatRawProviderConfig = applyVoiceModelToProviderConfig(
-    asProviderConfig(rawProviderConfig),
-  );
+  const providerConfig = asProviderConfig(rawProviderConfig);
+  const selectedVoiceModel = voiceModel
+    ? voiceProviderSupportsModel(selectedProvider, voiceModel.model)
+      ? voiceModel
+      : undefined
+    : resolveSupportedVoiceModelRefs({
+        config: normalizeSpeechVoiceModelConfig(
+          cfg?.agents?.defaults?.voiceModel,
+          selectedProvider ? [selectedProvider] : [],
+        ),
+        providers: selectedProvider ? [selectedProvider] : [],
+        providerId: canonical,
+      })[0];
+  const hasExplicitModel =
+    normalizeOptionalString(providerConfig.model) ||
+    normalizeOptionalString(providerConfig.modelId);
+  const appliedVoiceModel = !hasExplicitModel || isModelFallback ? selectedVoiceModel : undefined;
+  const compatRawProviderConfig = appliedVoiceModel
+    ? {
+        ...providerConfig,
+        model: appliedVoiceModel.model,
+        modelId: appliedVoiceModel.model,
+      }
+    : providerConfig;
+  const voiceModelApplied = Boolean(appliedVoiceModel);
   const shouldInjectCanonicalProviderConfig =
-    hasRawProviderConfig || Boolean(voiceModel) || Object.keys(rawProviders).length === 0;
+    hasRawProviderConfig ||
+    Boolean(voiceModel) ||
+    voiceModelApplied ||
+    Object.keys(rawProviders).length === 0;
   const rawConfigForProvider = {
     ...rawBaseConfig,
     providers: shouldInjectCanonicalProviderConfig
@@ -290,20 +285,58 @@ function resolveLazyProviderConfig(
       : rawProviders,
     ...(shouldInjectCanonicalProviderConfig ? { [canonical]: compatRawProviderConfig } : {}),
   };
-  const next =
-    effectiveCfg && resolvedProvider?.resolveConfig
-      ? withSpeakerSelectionCompat(
-          resolvedProvider.resolveConfig({
-            cfg: effectiveCfg,
-            rawConfig: rawConfigForProvider,
-            timeoutMs: resolveSpeechProviderTimeoutMs({ config, provider: resolvedProvider }),
-          }),
-        )
-      : applyVoiceModelToProviderConfig(rawConfig);
+  return {
+    rawConfig: rawConfigForProvider,
+    providerConfig: compatRawProviderConfig,
+    voiceModelApplied,
+  };
+}
+
+function resolveLazyProviderConfig(
+  config: ResolvedTtsConfig,
+  providerId: string,
+  effectiveCfg: OpenClawConfig | undefined,
+  voiceModel?: VoiceModelRef,
+  provider?: SpeechProviderPlugin,
+  registry: TtsProviderRegistry = defaultProviderRegistry,
+  isModelFallback = false,
+  onConfigError?: (voiceModelApplied: boolean) => void,
+): { providerConfig: SpeechProviderConfig; voiceModelApplied: boolean } {
+  const canonical =
+    normalizeConfiguredSpeechProviderId(providerId) ?? normalizeLowercaseStringOrEmpty(providerId);
+  const existing = voiceModel ? undefined : config.providerConfigs[canonical];
+  if (existing && !effectiveCfg) {
+    return { providerConfig: existing, voiceModelApplied: false };
+  }
+  const resolvedProvider = provider ?? registry.getSpeechProvider(canonical, effectiveCfg);
+  const prepared = resolveSpeechProviderRawConfig({
+    rawConfig: config.rawConfig as Record<string, unknown> | undefined,
+    providerId: canonical,
+    provider: resolvedProvider,
+    cfg: effectiveCfg,
+    voiceModel,
+    isModelFallback,
+  });
+  let next: SpeechProviderConfig;
+  try {
+    next =
+      effectiveCfg && resolvedProvider?.resolveConfig
+        ? withSpeakerSelectionCompat(
+            resolvedProvider.resolveConfig({
+              cfg: effectiveCfg,
+              rawConfig: prepared.rawConfig,
+              timeoutMs: resolveSpeechProviderTimeoutMs({ config, provider: resolvedProvider }),
+            }),
+          )
+        : prepared.providerConfig;
+  } catch (error) {
+    onConfigError?.(prepared.voiceModelApplied);
+    throw error;
+  }
   if (!voiceModel) {
     config.providerConfigs[canonical] = next;
   }
-  return next;
+  return { providerConfig: next, voiceModelApplied: prepared.voiceModelApplied };
 }
 
 export function getResolvedSpeechProviderConfig(
@@ -318,7 +351,7 @@ export function getResolvedSpeechProviderConfig(
     defaultProviderRegistry.canonicalizeSpeechProviderId(providerId, effectiveCfg) ??
     normalizeConfiguredSpeechProviderId(providerId) ??
     normalizeLowercaseStringOrEmpty(providerId);
-  return resolveLazyProviderConfig(config, canonical, effectiveCfg);
+  return resolveLazyProviderConfig(config, canonical, effectiveCfg).providerConfig;
 }
 
 export function getResolvedSpeechProviderConfigForVoiceModel(params: {
@@ -328,7 +361,8 @@ export function getResolvedSpeechProviderConfigForVoiceModel(params: {
   voiceModel?: VoiceModelRef;
   isModelFallback?: boolean;
   registry?: TtsProviderRegistry;
-}): SpeechProviderConfig {
+  onConfigError?: (voiceModelApplied: boolean) => void;
+}): ReturnType<typeof resolveLazyProviderConfig> {
   const registry = params.registry ?? defaultProviderRegistry;
   return resolveLazyProviderConfig(
     params.config,
@@ -338,6 +372,7 @@ export function getResolvedSpeechProviderConfigForVoiceModel(params: {
     params.provider,
     registry,
     params.isModelFallback,
+    params.onConfigError,
   );
 }
 
@@ -434,13 +469,22 @@ export function resolveTtsProviderOrder(
   const normalizedPrimary =
     canonicalizeSpeechProviderIdFromInventory(primary, effectiveCfg, providers) ?? primary;
   const ordered = new Set<TtsProvider>([normalizedPrimary]);
-  for (const ref of resolveVoiceModelRefs(effectiveCfg?.agents?.defaults?.voiceModel)) {
-    const provider =
-      canonicalizeSpeechProviderIdFromInventory(ref.provider, effectiveCfg, providers) ??
-      ref.provider;
-    ordered.add(provider);
+  const inventory = sortSpeechProvidersForAutoSelection(effectiveCfg, providers);
+  const voiceModel = normalizeSpeechVoiceModelConfig(
+    effectiveCfg?.agents?.defaults?.voiceModel,
+    inventory,
+  );
+  for (const ref of resolveVoiceModelRefs(voiceModel)) {
+    const provider = findInventoryProvider(inventory, ref.provider);
+    // A missing provider can still be probed by the gateway. A known provider earns
+    // a configured slot only for a model synthesis would actually try.
+    if (!provider) {
+      ordered.add(canonicalizeSpeechProviderId(ref.provider, effectiveCfg) ?? ref.provider);
+    } else if (voiceProviderSupportsModel(provider, ref.model)) {
+      ordered.add(provider.id);
+    }
   }
-  for (const provider of sortSpeechProvidersForAutoSelection(effectiveCfg, providers)) {
+  for (const provider of inventory) {
     ordered.add(provider.id);
   }
   return [...ordered];
@@ -518,7 +562,7 @@ function resolveSpeechProviderConfiguration(
         undefined,
         resolvedProvider,
         registry,
-      ),
+      ).providerConfig,
       timeoutMs: resolveSpeechProviderTimeoutMs({ config, provider: resolvedProvider }),
     },
   };

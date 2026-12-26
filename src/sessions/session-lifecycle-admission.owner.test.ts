@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { selectedEffects } from "./session-controller.lifecycle-projections.js";
 import { captureSessionControllerEffects } from "./session-controller.lifecycle-work.js";
 import { beginSessionEffect } from "./session-controller.lifecycle.js";
@@ -11,19 +12,15 @@ it("captures acquired owners without waiting for pending successors", async () =
   const target = targetFrom({ scope, identities });
   const owner = Symbol.for("openclaw.test.namedSessionWorkAdmissionOwner");
   const unrelated = await beginSessionEffect({ scope, identities, assertAllowed: () => {} });
-  const started = createDeferred();
-  const allowed = createDeferred();
+  const startedGate = createEnteredGate();
   const admissionPromise = beginSessionEffect({
     scope,
     identities,
     owner,
-    assertAllowed: async () => {
-      started.resolve();
-      await allowed.promise;
-    },
+    assertAllowed: startedGate.wait,
   });
   try {
-    await started.promise;
+    await startedGate.entered;
     const pending = [...selectedEffects([target])].find((effect) => effect.owner === owner);
     expect(pending).toBeDefined();
     const release = pending!.ref.released;
@@ -33,7 +30,7 @@ it("captures acquired owners without waiting for pending successors", async () =
     unrelated.release();
     expect(pending!.ref.isActive()).toBe(true);
     expect(captureSessionControllerEffects({ scope, identities })).toEqual([]);
-    allowed.resolve();
+    startedGate.release();
     const admission = await admissionPromise;
     expect(admission).toBe(pending!.ref);
     const laterStarted = createDeferred();
@@ -69,7 +66,7 @@ it("captures acquired owners without waiting for pending successors", async () =
     expect(selectedEffects([target]).size).toBe(0);
   } finally {
     unrelated.release();
-    allowed.resolve();
+    startedGate.release();
     (await admissionPromise).release();
   }
 });

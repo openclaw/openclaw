@@ -1,6 +1,7 @@
 package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.chat.ChatAgentActivity
+import ai.openclaw.app.chat.ChatDeliveryMirror
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageContent
 import ai.openclaw.app.chat.ChatMessageProvenance
@@ -426,5 +427,75 @@ class ChatWorkedSummaryTest {
       assertEquals(listOf("stream", "thinking") + originalKeys, streaming.items.map(::chatTimelineItemKey))
       assertEquals(streaming.items.lastIndex, streaming.readAnchorIndex)
     }
+  }
+
+  @Test fun modelFallbackNoticeRendersAsSystemNoticeAndDoesNotCollapseFinalAnswer() {
+    val history =
+      listOf(
+        message("user", "user", 1000).copy(runId = "run-1"),
+        ChatMessage(
+          "call",
+          "assistant",
+          listOf(ChatMessageContent(type = "toolCall", toolActivity = ChatToolActivity("c1", "exec", "ls", "ok", false))),
+          2000,
+          runId = "run-1",
+        ),
+        message("final", "assistant", 56000).copy(runId = "run-1"),
+        ChatMessage(
+          id = "fallback",
+          role = "assistant",
+          content = listOf(ChatMessageContent(text = "Model switched from google/gemini-4-neon to acp-antigravity/gemini-4-neon (rate_limit).")),
+          timestampMs = 56100,
+          runId = "run-1",
+          provider = "openclaw",
+          model = "delivery-mirror",
+          deliveryMirror = ChatDeliveryMirror(kind = "model-fallback"),
+        ),
+      )
+
+    val timeline = prepareChatHistory(history, "agent:main:dashboard:test", "agent:main:main").buildTimeline(0, emptyList(), null)
+    assertEquals(
+      listOf("system-notice:model-fallback:56100:3", "message:final", "worked:final", "message:user"),
+      timeline.items.map(::chatTimelineItemKey),
+    )
+    val notice = timeline.items.first() as ChatTimelineItem.SystemNotice
+    assertEquals("Model switched from google/gemini-4-neon to acp-antigravity/gemini-4-neon (rate_limit).", notice.body)
+    assertEquals(
+      "Worked for 55s",
+      workedSummaryLabel(
+        timeline.items
+          .filterIsInstance<ChatTimelineItem.WorkedSummary>()
+          .single()
+          .durationMs,
+      ),
+    )
+  }
+
+  @Test fun channelFinalDeliveryMirrorRemainsVisibleAssistantMessageAndBlankModelFallbackIsOmitted() {
+    val history =
+      listOf(
+        message("user", "user", 1000),
+        ChatMessage(
+          id = "mirrored",
+          role = "assistant",
+          content = listOf(ChatMessageContent(text = "Delivered reply")),
+          timestampMs = 2000,
+          provider = "openclaw",
+          model = "delivery-mirror",
+          deliveryMirror = ChatDeliveryMirror(kind = "channel-final"),
+        ),
+        ChatMessage(
+          id = "blank-fallback",
+          role = "assistant",
+          content = listOf(ChatMessageContent(text = "   ")),
+          timestampMs = 2100,
+          provider = "openclaw",
+          model = "delivery-mirror",
+          deliveryMirror = ChatDeliveryMirror(kind = "model-fallback"),
+        ),
+      )
+
+    val timeline = prepareChatHistory(history, "agent:main:dashboard:test", "agent:main:main").buildTimeline(0, emptyList(), null)
+    assertEquals(listOf("message:mirrored", "message:user"), timeline.items.map(::chatTimelineItemKey))
   }
 }

@@ -132,6 +132,10 @@ export function projectMessageMedia(message: unknown, content: readonly MessageC
       }
       continue;
     }
+    if (item.type === "clawhub" && item.kind === "plugin" && item.loadOn === "interaction") {
+      orderedContent.push(item);
+      continue;
+    }
     if (item.type === "attachment" || item.type === "attachment_error") {
       if (item.type === "attachment") {
         positionedSources.add(item.attachment.url);
@@ -206,6 +210,8 @@ export function projectMessageMedia(message: unknown, content: readonly MessageC
     origin,
     sizeBytes,
     durationMs,
+    nativeAudio,
+    audioCaption,
     width,
     height,
     factIndex,
@@ -243,6 +249,7 @@ export function projectMessageMedia(message: unknown, content: readonly MessageC
     } else {
       const projected: AttachmentItem = {
         type: "attachment",
+        ...(record.role === "user" && nativeAudio ? { nativeAudio: true, audioCaption } : {}),
         attachment: {
           url: mediaPath,
           kind:

@@ -18,7 +18,6 @@ import {
   resolveRuntimeWorkerUrl,
 } from "../../infra/runtime-worker-url.js";
 import { createDeferredCore } from "../../shared/deferred.js";
-import type { SpawnInitiation } from "../spawn-initiation.js";
 import { getSpawnBrokerAdmission } from "./admission.js";
 import { waitForBrokerChildCompletion } from "./child-completion.js";
 import {
@@ -39,7 +38,12 @@ import type {
   SpawnBrokerHost,
   SpawnBrokerHostOptions,
 } from "./host-contract.js";
-import { BrokerIpcAdmissionError, createBrokerReceiver, createBrokerSender } from "./ipc.js";
+import {
+  BrokerIpcAdmissionError,
+  createBrokerReceiver,
+  createBrokerSender,
+  type BrokerSpawnInitiation,
+} from "./ipc.js";
 import {
   childCapacityError,
   type BrokerAdmission,
@@ -68,6 +72,10 @@ export type { SpawnBrokerHost };
 
 const RESTART_DELAYS = [100, 250, 500, 1000, 2000];
 const MAX_BOOTSTRAP_BYTES = 1024;
+type HostRequest =
+  | BrokerRequest
+  | Buffer
+  | Exclude<BrokerResourceRequest, { type: "resource-attach" }>;
 
 class BrokerHost implements SpawnBrokerHost {
   private readonly unregisterExitCleanup: () => void;
@@ -75,7 +83,13 @@ class BrokerHost implements SpawnBrokerHost {
   private readonly workerUrl: URL;
   private readonly runInContext = AsyncLocalStorage.snapshot();
   private process: ChildProcess | undefined;
-  private sendMessage: ReturnType<typeof createBrokerSender> | undefined;
+  private sendMessage:
+    | ((
+        message: HostRequest,
+        handle?: SendHandle,
+        initiateSpawn?: BrokerSpawnInitiation,
+      ) => Promise<void>)
+    | undefined;
   private readiness = createDeferredCore();
   private available = false;
   private hasBeenReady = false;
@@ -235,7 +249,7 @@ class BrokerHost implements SpawnBrokerHost {
 
   private admit(
     message: Extract<BrokerRequest, { type: "spawn" | "prepare-spawn" | "spawn-execa" }>,
-    initiateSpawn?: SpawnInitiation,
+    initiateSpawn?: BrokerSpawnInitiation,
   ): Request {
     if (this.resourceAuthority?.attachmentsOnly) {
       throw new SpawnBrokerError("Attachment-only broker cannot run commands");
@@ -299,7 +313,7 @@ class BrokerHost implements SpawnBrokerHost {
     if (request.childClosed && request.resultSettled && !request.nativeInitiated) {
       if (request.child.notStarted || (!request.recovering && request.nativeClosed)) {
         this.childAdmissions.delete(id);
-      } else if (!request.recovering || request.pid === undefined) {
+      } else if (!request.recovering || request.child.ownedPid === undefined) {
         return;
       }
       this.requests.delete(id);
@@ -324,9 +338,9 @@ class BrokerHost implements SpawnBrokerHost {
   }
 
   private transmit(
-    message: BrokerRequest | Buffer | Exclude<BrokerResourceRequest, { type: "resource-attach" }>,
+    message: HostRequest,
     handle?: SendHandle,
-    initiateSpawn?: SpawnInitiation,
+    initiateSpawn?: BrokerSpawnInitiation,
   ): Promise<void> {
     if (!this.available || !this.sendMessage) {
       return Promise.reject(new SpawnBrokerError("Spawn broker is unavailable"));
@@ -412,8 +426,8 @@ class BrokerHost implements SpawnBrokerHost {
       const outputRequests: Request[] = [];
       for (const [id, request] of requests) {
         request.recovering = true;
-        if (request.pid && !request.nativeClosed) {
-          const pid = request.pid;
+        if (request.child.ownedPid && !request.nativeClosed) {
+          const pid = request.child.ownedPid;
           if (this.closing) {
             let cleanup: ReturnType<typeof terminateLostBrokerChild> | undefined;
             this.retainCleanup(
@@ -626,7 +640,7 @@ class BrokerHost implements SpawnBrokerHost {
           void this.transmit({ type: "launch", id: message.id, allowed: false }).catch(fail);
         });
       } else if (message.type === "owned") {
-        request.pid = message.pid;
+        request.child.ownedPid = message.pid;
         if (request.childClosed) {
           request.recovering = true;
           this.retainCleanup(terminateLostBrokerChild(message.pid, request.detached), message.id);
@@ -655,9 +669,19 @@ class BrokerHost implements SpawnBrokerHost {
       fail(toErrorObject(error, "Spawn broker bootstrap delivery failed"));
     }
     if (!ended) {
-      this.sendMessage = createBrokerSender((message, handle, callback) =>
+      const send = createBrokerSender((message, handle, callback) =>
         child.send(message, handle, { keepOpen: true }, callback),
       );
+      this.sendMessage = (message, handle, initiateSpawn) => {
+        const delivery = send(message, handle, initiateSpawn);
+        if (Buffer.isBuffer(message) || message.type !== "kill") {
+          return delivery;
+        }
+        return delivery.catch((error: unknown) => {
+          fail(toErrorObject(error, "Spawn broker signal delivery failed"));
+          throw error;
+        });
+      };
     }
     this.refreshNativeReference();
   }

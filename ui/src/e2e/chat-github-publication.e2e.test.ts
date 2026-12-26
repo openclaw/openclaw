@@ -102,6 +102,94 @@ async function openPublicationPage(
 }
 
 suite.define(() => {
+  it.each([1180, 390])(
+    "publishes an agent-prepared personal PR only after the button at %ipx",
+    async (width) => {
+      const requestId = "8c698e8a-bdc7-4927-a0f2-73a842c2d7b9";
+      const confirmation = confirmationFixture("team/demo", "alice/demo", "feature/prepared");
+      const { page, gateway } = await openPublicationPage(
+        {
+          methodResponses: {
+            "sessions.github.options": {
+              ...publicationOptions,
+              pendingPersonal: {
+                result: {
+                  requestId,
+                  status: "needs_confirmation",
+                  publisher: { source: "personal", ...personalAccount },
+                  message: "Your PR is prepared. Use Publish as me.",
+                },
+                confirmation,
+              },
+            },
+            "sessions.github.confirm": published(requestId, "team/demo", "feature/prepared"),
+          },
+        },
+        confirmation.branch,
+        width,
+      );
+      const button = page
+        .locator("article.chat-pr[data-publication-task]")
+        .getByRole("button", { name: "Publish as @alice-tools", exact: true });
+      await button.waitFor();
+      expect(await gateway.getRequests("sessions.github.publish")).toHaveLength(0);
+      expect(await gateway.getRequests("sessions.github.confirm")).toHaveLength(0);
+      await button.click();
+      expect((await gateway.waitForRequest("sessions.github.confirm")).params).toMatchObject({
+        requestId,
+        requestDigest: confirmation.requestDigest,
+        account: personalAccount,
+      });
+      await page
+        .getByRole("link", { name: "Open PR", includeHidden: true })
+        .waitFor({ state: "attached" });
+      expect(await button.count()).toBe(0);
+      expect(await gateway.getRequests("sessions.github.confirm")).toHaveLength(1);
+    },
+  );
+
+  it.each([true, false])(
+    "publishes from the mobile personal-account button with shared account available: %s",
+    async (sharedAvailable) => {
+      const { page, gateway } = await openPublicationPage(
+        {
+          methodResponses: {
+            "sessions.github.options": {
+              ...publicationOptions,
+              shared: sharedAvailable ? sharedPublisher : null,
+            },
+            "sessions.github.publish": published(
+              "8c698e8a-bdc7-4927-a0f2-73a842c2d7b7",
+              "synthetic/publication-demo",
+              "feature/mobile",
+            ),
+          },
+        },
+        "feature/mobile",
+        390,
+      );
+      if (sharedAvailable) {
+        await selectPublicationAccount(page, "personal");
+      }
+      const button = publicationAction(
+        page,
+        sharedAvailable ? "Publish PR" : "Publish as @alice-tools",
+      );
+      await button.click();
+      const request = await gateway.waitForRequest("sessions.github.publish");
+      expect(request.params).toMatchObject({
+        sessionKey: "agent:main:main",
+        selection: { source: "personal", generation: personalGeneration, account: personalAccount },
+      });
+      await page
+        .getByRole("link", { name: /^Open PR/ })
+        .first()
+        .waitFor();
+      expect(await gateway.getRequests("sessions.github.publish")).toHaveLength(1);
+      expect(await gateway.getRequests("sessions.github.confirm")).toHaveLength(0);
+    },
+  );
+
   it.each([1180, 390])("keeps publication status checks responsive at %ipx", async (width) => {
     const requestId = "8c698e8a-bdc7-4927-a0f2-73a842c2d7b5";
     const result = {
@@ -238,8 +326,8 @@ suite.define(() => {
       });
       const status = await gateway.waitForRequest("sessions.github.status");
       expect(status.params).toEqual({ ...target, requestId });
-      await openChatPublication(page);
-      const confirm = publicationAction(page, "Confirm original publication");
+      const surface = await openChatPublication(page);
+      const confirm = publicationAction(surface, "Publish as @alice-tools");
       await confirm.waitFor();
 
       await confirm.click();
@@ -607,13 +695,16 @@ suite.define(() => {
         },
       },
     });
-    await page.getByRole("button", { name: "Confirm original publication" }).waitFor();
+    await page
+      .locator("article.chat-pr[data-publication-task]")
+      .getByRole("button", { name: "Publish as @alice-tools", exact: true })
+      .waitFor();
     expect(await gateway.getRequests("sessions.github.publish")).toHaveLength(0);
     expect(await gateway.getRequests("sessions.github.confirm")).toHaveLength(0);
     await page.reload();
     await showPublicationBranch(gateway);
-    await openChatPublication(page);
-    const details = page.locator(".chat-pr__publication-outcome");
+    const surface = await openChatPublication(page);
+    const details = surface.locator(".chat-pr__publication-outcome");
     await expectText(details, "Publish as @alice-tools");
     await expectText(details, "team/demo → main");
     await expectText(details, "alice/demo · feature/original");
@@ -626,7 +717,7 @@ suite.define(() => {
     expect(await gateway.getRequests("sessions.github.publish")).toHaveLength(0);
     expect(await gateway.getRequests("sessions.github.confirm")).toHaveLength(0);
 
-    await page.getByRole("button", { name: "Confirm original publication" }).click();
+    await publicationAction(surface, "Publish as @alice-tools").click();
     const confirmed = await gateway.waitForRequest("sessions.github.confirm");
     expect(confirmed.params).toEqual({
       sessionKey: "agent:main:main",
@@ -696,9 +787,7 @@ suite.define(() => {
     await gateway.waitForRequest("sessions.github.options", { after: previousOptions });
     await openPr.waitFor({ state: "hidden" });
     expect(await publicationAction(page, "Create PR").count()).toBe(0);
-    expect(await page.getByRole("button", { name: "Confirm original publication" }).count()).toBe(
-      0,
-    );
+    expect(await publicationAction(page, "Publish as @alice-tools").count()).toBe(0);
     expect(await publicationAction(page, "Publication account").count()).toBe(0);
     expect(await gateway.getRequests("sessions.github.publish")).toHaveLength(0);
     expect(await gateway.getRequests("sessions.github.confirm")).toHaveLength(0);

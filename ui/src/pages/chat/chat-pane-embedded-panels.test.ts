@@ -97,22 +97,6 @@ function element(root: ParentNode, selector: string): HTMLElement {
   return expectDefined(root.querySelector<HTMLElement>(selector), selector);
 }
 
-function videoAttachment(
-  url: string,
-  overrides: Partial<AttachmentItem["attachment"]> = {},
-): AttachmentItem {
-  return {
-    type: "attachment",
-    attachment: {
-      kind: "video",
-      label: "recording.mp4",
-      mimeType: "video/mp4",
-      url,
-      ...overrides,
-    },
-  };
-}
-
 afterEach(() => {
   document.body.replaceChildren();
 });
@@ -182,7 +166,9 @@ it("renders and updates the shared workspace catalog inside the Files panel", as
   await vi.waitFor(() => expect(createSessionWorkspaceProps(state).loading).toBe(false));
   await renderPanels();
   const rail = element(mount, "openclaw-chat-files-panel .workspace-desktop");
-  expect(rail.querySelector('button[aria-label="notes.txt"]')).not.toBeNull();
+  await waitForSolid(() =>
+    expect(rail.querySelector('button[aria-label="notes.txt"]')).not.toBeNull(),
+  );
   getSessionWorkspace(state).browserSearch = "notes";
   await renderPanels();
   expect(query(".workspace-desktop")).toBe(rail);
@@ -387,11 +373,18 @@ it.each(["ready", "unavailable", "error"] as const)(
     const pending = createDeferred<{ url: string } | null>();
     const secondResolver = vi.fn(() => pending.promise);
     const firstResolver = vi.fn(async () => ({ url: `${source}?mediaTicket=first` }));
-    const attachment = videoAttachment(source, {
-      sizeBytes: 574_000,
-      artifactId: `artifact_${attachmentId}`,
-      playback: "native",
-    });
+    const attachment: AttachmentItem = {
+      type: "attachment",
+      attachment: {
+        kind: "video",
+        label: "recording.mp4",
+        mimeType: "video/mp4",
+        url: source,
+        sizeBytes: 574_000,
+        artifactId: `artifact_${attachmentId}`,
+        playback: "native",
+      },
+    };
     let rerender = () => {};
     mountSolid(
       () => {
@@ -634,10 +627,24 @@ it.each(["Files", "minimized"] as const)(
         ),
       );
     }
-    state.sessionWorkspaceState!.activePreviewId = `file:${preview.file.path}`;
     state.updateSidebarLayout(openSlot(state.sidebarLayout, "workspace"));
     await renderPanels();
+    const previewTabs = () =>
+      [...document.querySelectorAll<HTMLElement>('[role="tab"]')].filter(
+        (tab) => tab.textContent?.trim() === preview.file.name,
+      );
+    const tab = await waitForSolid(() => {
+      const tabs = previewTabs();
+      expect(tabs).toHaveLength(1);
+      return tabs[0]!;
+    });
+    tab.click();
+    await renderPanels();
     await waitForSolid(() => expect(previewAlt()).toBe("preview.png"));
+    expect(previewTabs()).toHaveLength(1);
+    expect(
+      state.sessionWorkspaceState!.previews.filter((entry) => entry.label === preview.file.name),
+    ).toHaveLength(1);
   },
 );
 

@@ -12,6 +12,7 @@ import { recordDiagnosticToolExecutionDeadline } from "../infra/diagnostic-tool-
 import {
   createChildDiagnosticTraceContext,
   freezeDiagnosticTraceContext,
+  runWithDiagnosticTraceContext,
 } from "../infra/diagnostic-trace-context.js";
 import { captureDiagnosticToolProgress } from "../logging/diagnostic-run-activity.js";
 import {
@@ -33,6 +34,7 @@ import {
 import {
   buildToolContentPrivateData,
   emitToolBlockedSecurityEvent,
+  findSkillReadMatch,
   findSkillUsageMatch,
   observeToolOutcome,
   prepareToolTerminalPresentation,
@@ -86,6 +88,7 @@ import {
   reconcileCodeModeExecBeforeHookParams,
 } from "./code-mode-control-tools.js";
 import { createGatewayToolPolicyAssertion } from "./gateway-tool-policy.js";
+import { rebindHeldParticipationTool } from "./participation-access-hold.js";
 import { captureAgentPluginRuntimeRefresh } from "./plugin-runtime-refresh.js";
 import { DEFAULT_AGENT_TIMEOUT_MS } from "./timeout.js";
 import { prepareToolAttempt } from "./tool-attempt-events.js";
@@ -232,10 +235,13 @@ export function wrapToolWithBeforeToolCallHook(
   options: Partial<BeforeToolCallDiagnosticOptions> = {},
   metadataScope = getBeforeToolCallMetadataScope(tool),
 ): AnyAgentTool {
-  if (
-    (metadataScope && !metadataScope.entries) ||
-    readToolExecutionRefusal(tool.execute)?.pureGate === true
-  ) {
+  if (metadataScope && !metadataScope.entries) {
+    return tool;
+  }
+  if (readToolExecutionRefusal(tool.execute)?.pureGate === true) {
+    rebindHeldParticipationTool(tool, (source) =>
+      wrapToolWithBeforeToolCallHook(source, inputContext, options, metadataScope),
+    );
     return tool;
   }
   const execute = tool.execute;
@@ -445,7 +451,10 @@ export function wrapToolWithBeforeToolCallHook(
       }
       let onImplementationStart: (() => void) | undefined;
       if (prepareControl) {
-        const decision = await prepareControl.pause(executeParams);
+        const decision = await prepareControl.pause(executeParams, {
+          input: hookParams,
+          output: outcome.params,
+        });
         if (!decision.launch) {
           recordGenericToolActionDecision(tool, toolCallId, "suppressed");
           return INTERNAL_DISPOSED_RESULT;
@@ -497,8 +506,10 @@ export function wrapToolWithBeforeToolCallHook(
                 ctx?.watchdogAttempt,
               );
               recordAdjustedParamsForToolCall(toolCallId, executeParams, ctx?.runId);
-              const skillUseScope = createToolSkillUseRecorder((match) =>
-                recordSkillUsed({ ctx, match, toolName: normalizedToolName, toolCallId }),
+              const skillUseScope = createToolSkillUseRecorder(
+                (match) =>
+                  recordSkillUsed({ ctx, match, toolName: normalizedToolName, toolCallId }),
+                (filePath) => findSkillReadMatch(filePath, ctx),
               );
               skillUse = skillUseScope;
               return liveness.run(() => {
@@ -515,7 +526,10 @@ export function wrapToolWithBeforeToolCallHook(
                 }
                 return skillUseScope.run(() => {
                   attempt?.start();
-                  return (execute as ForwardedToolExecution)(...args);
+                  const run = () => (execute as ForwardedToolExecution)(...args);
+                  return trace && diagnosticIdentity.toolSource === "mcp"
+                    ? runWithDiagnosticTraceContext(trace, run)
+                    : run();
                 });
               });
             });
@@ -544,6 +558,7 @@ export function wrapToolWithBeforeToolCallHook(
             getInternalToolResultContentSource(result) ?? tool.resultContentSource,
           toolCallOrdinal,
           terminalPresentation: preparedTerminalPresentation?.project?.(result),
+          completed: { params: executeParams, result },
         });
         if (!signal?.aborted) {
           rememberPendingTerminalPresentation(preparedTerminalPresentation, ctx?.runId, toolCallId);
@@ -674,10 +689,13 @@ export function rewrapToolWithBeforeToolCallHook(
   metadataScope?: BeforeToolCallMetadataScope,
 ): AnyAgentTool {
   const sourceScope = getBeforeToolCallMetadataScope(tool);
-  if (
-    (sourceScope && !sourceScope.entries) ||
-    readToolExecutionRefusal(tool.execute)?.pureGate === true
-  ) {
+  if (sourceScope && !sourceScope.entries) {
+    return tool;
+  }
+  if (readToolExecutionRefusal(tool.execute)?.pureGate === true) {
+    rebindHeldParticipationTool(tool, (source) =>
+      rewrapToolWithBeforeToolCallHook(source, ctx, options, metadataScope),
+    );
     return tool;
   }
   const scope = metadataScope ?? sourceScope;

@@ -7,7 +7,9 @@ import type { WorkspaceSkillSources } from "./workspace-skill-sources.types.js";
 
 const MAX_SKILL_SOURCE_ORIGIN_BYTES = 16 * 1024;
 
-function readSourceInstallSkillKey(skillDir: string): string | undefined {
+export type SkillSourceInstall = { slug?: string; name?: string };
+
+export function readSkillSourceInstall(skillDir: string): SkillSourceInstall | undefined {
   try {
     const sourceOriginPath = path.join(skillDir, ".openclaw/source-origin.json");
     const parentRealPath = tryRealpath(path.dirname(sourceOriginPath));
@@ -29,7 +31,12 @@ function readSourceInstallSkillKey(skillDir: string): string | undefined {
       rejectHardlinks: false,
       maxBytes: MAX_SKILL_SOURCE_ORIGIN_BYTES,
     });
-    return result.ok ? normalizeOptionalString(result.value.slug) : undefined;
+    return result.ok
+      ? {
+          slug: normalizeOptionalString(result.value.slug),
+          name: normalizeOptionalString(result.value.name),
+        }
+      : undefined;
   } catch {
     return undefined;
   }
@@ -39,13 +46,13 @@ export function createSkillEntry(
   record: Pick<
     WorkspaceSkillSources["entries"][number],
     "skill" | "frontmatter" | "sourceOrder" | "syncSourceDir" | "syncDirName"
-  >,
+  > & { sourceInstall?: SkillSourceInstall },
 ): WorkspaceSkillSources["entries"][number] {
   const { skill, frontmatter } = record;
   const invocation = resolveSkillInvocationPolicy(frontmatter);
   let metadata = resolveSkillManifestMetadata(frontmatter);
   if (!metadata?.skillKey) {
-    const skillKey = readSourceInstallSkillKey(skill.baseDir);
+    const skillKey = record.sourceInstall?.slug;
     if (skillKey) {
       metadata = { ...metadata, skillKey };
     }

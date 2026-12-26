@@ -53,6 +53,7 @@ enum PrimaryGatewayControlConfiguration: Sendable {
     func replacingRoot(
         _ current: [String: Any],
         effectiveLocalPort: Int,
+        preservingReferences: Set<GatewayEndpointStore.Credential> = [],
         reservedLocalPort: Int? = nil) throws -> Replacement
     {
         var root = current
@@ -120,6 +121,12 @@ enum PrimaryGatewayControlConfiguration: Sendable {
             remote["token"] = Self.nonempty(token)
             remote["password"] = Self.nonempty(password)
             gateway["mode"] = "remote"
+            gateway["remote"] = remote
+        }
+        if !preservingReferences.isEmpty, var remote = gateway["remote"] as? [String: Any] {
+            for kind in preservingReferences {
+                remote[kind.rawValue] = previousRemote[kind.rawValue]
+            }
             gateway["remote"] = remote
         }
         if gateway.isEmpty {

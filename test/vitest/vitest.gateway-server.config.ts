@@ -1,12 +1,9 @@
 import { defineConfig, type ViteUserConfig } from "vitest/config";
 import { resolveLocalVitestScheduling } from "../../scripts/lib/vitest-local-scheduling.mts";
-import { databaseWorkerCoreTestFiles } from "./vitest.database-worker-core-paths.mjs";
 import {
-  gatewayDatabaseWorkerTestFiles,
-  gatewayServerBackedHttpTestFiles,
-  gatewayServerExcludedTestFiles,
-  gatewayServerIsolatedTestFiles,
   gatewayServerSerialTestFiles,
+  gatewayServerTestExclude,
+  gatewayServerTestInclude,
 } from "./vitest.gateway-server-paths.mjs";
 import { relativizeScopedPatterns } from "./vitest.pattern-file.ts";
 import { createScopedVitestConfig } from "./vitest.scoped-config.ts";
@@ -18,23 +15,14 @@ export function createGatewayServerVitestConfig(
   const options = {
     dir: "src/gateway",
     env,
-    exclude: [
-      ...databaseWorkerCoreTestFiles,
-      ...gatewayDatabaseWorkerTestFiles,
-      "src/gateway/server-methods/**/*.test.ts",
-      ...gatewayServerExcludedTestFiles,
-      ...gatewayServerIsolatedTestFiles,
-    ],
+    exclude: gatewayServerTestExclude,
     fileParallelism: resolveLocalVitestScheduling(env).fileParallelism,
     intersectIncludeFile: true,
     isolate: false,
     pool: "forks" as const,
     name: "gateway-server",
   };
-  const config = createScopedVitestConfig(
-    ["src/gateway/**/*server*.test.ts", ...gatewayServerBackedHttpTestFiles],
-    options,
-  );
+  const config = createScopedVitestConfig(gatewayServerTestInclude, options);
   if (!phaseContainer) {
     return defineConfig({
       ...config,

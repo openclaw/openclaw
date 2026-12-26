@@ -33,14 +33,13 @@ import {
 import type { AnyAgentTool } from "./agent-tools.types.js";
 import type { ApplyPatchContainmentSource } from "./apply-patch-containment-hint.js";
 import { createApplyPatchTool } from "./apply-patch.js";
-import type { ExecToolDefaults } from "./bash-tools.exec-types.js";
+import type { RunnerExecToolDefaults } from "./bash-tools.exec-types.js";
 import type { ProcessToolDefaults } from "./bash-tools.process.js";
 import { createBashSandboxConfig } from "./bash-tools.shared.js";
 import type { HostFileMutationPreparer } from "./host-file-write.js";
 import type { ImageSanitizationLimits } from "./image-sanitization.js";
 import { createLazyExecTool } from "./lazy-exec-tool.js";
 import { createLazyProcessTool } from "./lazy-process-tool.js";
-import type { MemoryWriteProvenanceObserver } from "./memory-write-provenance.js";
 import { relativePathInsideSandboxRoot, resolvePathFromInput } from "./path-policy.js";
 import { buildSandboxFsMounts } from "./sandbox/fs-paths.js";
 import { resolveSandboxHostPathViaExistingAncestor } from "./sandbox/host-paths.js";
@@ -185,12 +184,12 @@ type CoreCodingToolsOptions = {
   modelContextWindowTokens?: number;
   imageSanitization?: ImageSanitizationLimits;
   modelHasVision?: boolean;
-  memoryWriteProvenance?: MemoryWriteProvenanceObserver;
+  onReadAudio?: import("./sessions/tools/read.js").ReadToolOptions["onReadAudio"];
   prepareHostFileMutation?: HostFileMutationPreparer;
   applyPatchEnabled: boolean;
   applyPatchWorkspaceOnly: boolean;
   applyPatchContainmentSource?: ApplyPatchContainmentSource;
-  execDefaults: ExecToolDefaults;
+  execDefaults: RunnerExecToolDefaults;
   processDefaults: ProcessToolDefaults;
   recordToolPrepStage?: (name: string) => void;
 };
@@ -332,6 +331,7 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
           modelContextWindowTokens: options.modelContextWindowTokens,
           imageSanitization: options.imageSanitization,
           modelHasVision: options.modelHasVision,
+          onReadAudio: options.onReadAudio,
         })
       : createSkillRootReadTool(
           options.codingRoot,
@@ -339,6 +339,7 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
             maxBytes: resolveAdaptiveReadMaxBytes(options),
             modelBudget: resolveToolResultBudget(options.modelContextWindowTokens),
             modelHasVision: options.modelHasVision,
+            onReadAudio: options.onReadAudio,
           },
           resolveSelectedSkillRead,
         );
@@ -404,7 +405,6 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
     const toolOptions = {
       root: sandboxRoot,
       bridge: sandboxFsBridge!,
-      memoryWriteProvenance: options.memoryWriteProvenance,
       abortSignal: options.abortSignal,
     };
     for (const createTool of [createSandboxedEditTool, createSandboxedWriteTool]) {
@@ -435,7 +435,6 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
         workspaceOnly: options.applyPatchWorkspaceOnly,
         strictWorkspaceRoot: options.strictWorkspaceRoot,
         containmentSource: options.applyPatchContainmentSource,
-        memoryWriteProvenance: options.memoryWriteProvenance,
         prepareHostFileMutation: options.prepareHostFileMutation,
         abortSignal: options.abortSignal,
       }),

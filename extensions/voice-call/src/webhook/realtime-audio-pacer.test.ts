@@ -79,6 +79,50 @@ describe("RealtimeAudioPacer", () => {
     expect(sent).toHaveLength(13);
   });
 
+  it("keeps the carrier clock across small packets, preserves voiced frames and acknowledges their mark in order", async () => {
+    const { pacer, sent } = createPlaybackPacer({ getOutputAudioTargetMs: () => 250 });
+    const payload = Buffer.alloc(160, 0xfe);
+    for (let i = 0; i < 120; i++) {
+      pacer.sendAudio(payload);
+    }
+    pacer.sendMark("voiced");
+    pacer.sendAudio(Buffer.alloc(19_200, 0xff));
+    pacer.sendMark("quiet");
+    expect(sent).toHaveLength(8);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(sent).toHaveLength(58);
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(sent).toEqual([
+      ...Array<string>(120).fill(payload.toString("base64")),
+      "mark:voiced",
+      "mark:quiet",
+    ]);
+    pacer.sendAudio(Buffer.alloc(19_200, 0x7f));
+    await vi.advanceTimersByTimeAsync(300);
+    expect(sent.slice(122)).toHaveLength(12);
+    pacer.close();
+  });
+
+  it("retains paced audio and sheds only excess digital silence in a mixed burst", async () => {
+    const { pacer, sent } = createPlaybackPacer({ getOutputAudioTargetMs: () => 250 });
+    const voice = Buffer.alloc(320, 0xfe);
+    for (let i = 0; i < 50; i++) {
+      pacer.sendAudio(voice);
+      await vi.advanceTimersByTimeAsync(40);
+    }
+    expect(sent).toHaveLength(100);
+    pacer.sendAudio(Buffer.concat([voice, Buffer.alloc(19_200, 0xff), voice]));
+    pacer.sendMark("mixed");
+    await vi.advanceTimersByTimeAsync(500);
+    const compressed = sent.slice(100);
+    expect(compressed).toHaveLength(15);
+    expect(
+      compressed.filter((frame) => frame === voice.subarray(0, 160).toString("base64")),
+    ).toHaveLength(4);
+    expect(compressed.at(-1)).toBe("mark:mixed");
+    pacer.close();
+  });
+
   it("stops instead of buffering unbounded realtime audio", async () => {
     const { pacer, sent, onBackpressure } = createPlaybackPacer();
 

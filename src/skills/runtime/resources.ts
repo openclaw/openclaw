@@ -36,16 +36,18 @@ import {
   prepareSkillBundle,
   readSkillBundleTree,
   readSkillLibraryManifestTree,
-  skillLibraryRevisionDir,
   SkillTreeDirectoryError,
 } from "../library/bundle.js";
+import { skillLibraryRevisionDir } from "../library/paths.js";
 import { readSkillLibrarySelectionManifests } from "../library/selection-read.js";
 import {
   captureSkillLibraryPreparation,
   prepareSkillLibrarySelection,
 } from "../library/selection.js";
+import { CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS } from "../lifecycle/clawhub-store.js";
 import { loadSingleSkillDirectory } from "../loading/local-loader.js";
 import { createSyntheticSourceInfo, type Skill } from "../loading/skill-contract.js";
+import { readSkillSourceInstall } from "../loading/skill-entry-metadata.js";
 import { shouldSyncSkillPath } from "../loading/skill-paths.js";
 import { mapSkillsPromptCatalog } from "../loading/skill-prompt-catalog.js";
 import { formatSkillsForPromptBounded } from "../loading/skill-prompt-limits.js";
@@ -82,14 +84,16 @@ export async function resolveExplicitSkillResource(
 ): Promise<Skill | null> {
   const skillDir = path.dirname(selection.path);
   const rootRealPath = await fs.realpath(skillDir);
-  return (
-    loadSingleSkillDirectory({
-      skillDir,
-      rootRealPath,
-      source: "openclaw-resources",
-      maxBytes: SKILL_LIBRARY_MAX_FILE_BYTES,
-    })?.skill ?? null
-  );
+  const skill = loadSingleSkillDirectory({
+    skillDir,
+    rootRealPath,
+    fileName: CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS.find(
+      (name) => name === path.basename(selection.path),
+    ),
+    source: "openclaw-resources",
+    maxBytes: SKILL_LIBRARY_MAX_FILE_BYTES,
+  })?.skill;
+  return skill ? { ...skill, name: readSkillSourceInstall(skillDir)?.name ?? skill.name } : null;
 }
 
 function allowsShippedSkillHardlinks(skill: Skill, rootRealPath: string): boolean {
@@ -329,6 +333,16 @@ export async function prepareSkillResourceDelivery(
       }
       continue;
     }
+    if (!files.some((file) => file.path === "SKILL.md")) {
+      const marker = path.win32.basename(skill.filePath);
+      if (CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS.some((name) => name === marker)) {
+        files = files.map((file) =>
+          (marker === "SKILL.md" ? file.path.toLowerCase() === "skill.md" : file.path === marker)
+            ? { ...file, path: "SKILL.md" }
+            : file,
+        );
+      }
+    }
     let bundle: ReturnType<typeof prepareSkillBundle>;
     try {
       bundle = prepareSkillBundle(files);
@@ -499,7 +513,7 @@ export async function materializeSkillResources(
       for (const source of skill.sourcePath ? [virtualPath, skill.sourcePath] : [virtualPath]) {
         pathMappings.push(
           [source, filePath, skill.name],
-          [source.slice(0, -"SKILL.md".length), `${baseDir}${path.sep}`],
+          [source.slice(0, -path.win32.basename(source).length), `${baseDir}${path.sep}`],
         );
       }
       resolvedSkills.push({

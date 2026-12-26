@@ -11,6 +11,7 @@ import {
   resolveAutoMediaKeyProviders,
   resolveDefaultMediaModel,
 } from "../../media-understanding/defaults.js";
+import { DEFAULT_MEDIA_TOTAL_TIMEOUT_MS } from "../../media/fetch.js";
 import { decodeDataUrl } from "../../media/image-data-url.js";
 import {
   classifyMediaReferenceSource,
@@ -23,6 +24,7 @@ import type { AuthProfileStore } from "../auth-profiles/types.js";
 import { resolveImageSanitizationLimits } from "../image-sanitization.js";
 import { isMinimaxVlmProvider } from "../minimax-vlm.js";
 import type { PreparedModelRuntimeSnapshot } from "../prepared-model-runtime.js";
+import { retryMissingFileAfterEarlierCalls } from "../retry-missing-file.js";
 import type { AgentToolResult } from "../runtime/index.js";
 import { createSandboxBridgeReadFile } from "../sandbox-media-paths.js";
 import { optionalFiniteNumberSchema, optionalPositiveIntegerSchema } from "../schema/typebox.js";
@@ -32,6 +34,7 @@ import { readPositiveIntegerParam, type AnyAgentTool } from "./common.js";
 import {
   coerceImageModelConfig,
   type ImageModelConfig,
+  resolveCatalogVisionDefaultModel,
   resolveConfiguredImageModelRefs,
   resolveProviderVisionModelFromConfig,
 } from "./image-tool.helpers.js";
@@ -162,6 +165,10 @@ function resolveImageModelConfigForTool(params: {
     return decision.kind === "keep" ? decision.ref : null;
   };
 
+  const primaryVisionModelId = resolveCatalogVisionDefaultModel(
+    params.cfg,
+    params.preparedModelRuntime,
+  )?.model;
   const providerVisionFromConfig =
     primary &&
     resolveProviderVisionModelFromConfig({
@@ -179,17 +186,20 @@ function resolveImageModelConfigForTool(params: {
           capability: "image",
           includeConfiguredImageModels: !isMinimaxVlmProvider(primary.provider),
         });
+  const resolvePrimaryCandidate = (modelId: string, configuredRef?: string | null) =>
+    primary?.provider === "openai"
+      ? resolveImplicitOpenAiImageCandidate(modelId)
+      : (configuredRef ?? `${primary?.provider}/${modelId}`);
   const primaryCandidates = !primary
     ? []
-    : providerVisionFromConfig || primaryModelId
-      ? [
-          primary.provider === "openai"
-            ? resolveImplicitOpenAiImageCandidate(primaryModelId ?? "")
-            : (providerVisionFromConfig ?? `${primary.provider}/${primaryModelId}`),
-        ]
-      : isMinimaxVlmProvider(primary.provider)
-        ? [`${primary.provider}/MiniMax-VL-01`]
-        : [];
+    : [
+        ...(primaryVisionModelId ? [resolvePrimaryCandidate(primaryVisionModelId)] : []),
+        ...(providerVisionFromConfig || primaryModelId
+          ? [resolvePrimaryCandidate(primaryModelId ?? "", providerVisionFromConfig)]
+          : isMinimaxVlmProvider(primary.provider)
+            ? [`${primary.provider}/MiniMax-VL-01`]
+            : []),
+      ];
 
   const rawAutoCandidates = resolveAutoMediaKeyProviders({
     cfg: params.cfg,
@@ -446,24 +456,31 @@ export function createImageTool(options?: {
                 maxBytes,
                 imageCompression,
               })
-            : await imageWebMedia.loadWebMedia(resolvedImage, {
-                maxBytes,
-                imageCompression,
-                ...(sandboxConfig
-                  ? {
-                      sandboxValidated: true,
-                      readFile: createSandboxBridgeReadFile({ sandbox: sandboxConfig }),
-                    }
-                  : {
-                      localRoots: mediaLocalRoots,
-                      inboundRoots: mediaInboundRoots,
-                      ssrfPolicy: remoteMediaSsrfPolicy,
-                      ...(isHttpUrl
-                        ? { readIdleTimeoutMs: REMOTE_MEDIA_READ_IDLE_TIMEOUT_MS }
-                        : {}),
-                      ...(signal ? { requestInit: { signal } } : {}),
-                    }),
-              });
+            : await retryMissingFileAfterEarlierCalls(
+                () =>
+                  imageWebMedia.loadWebMedia(resolvedImage, {
+                    maxBytes,
+                    imageCompression,
+                    ...(sandboxConfig
+                      ? {
+                          sandboxValidated: true,
+                          readFile: createSandboxBridgeReadFile({ sandbox: sandboxConfig }),
+                        }
+                      : {
+                          localRoots: mediaLocalRoots,
+                          inboundRoots: mediaInboundRoots,
+                          ssrfPolicy: remoteMediaSsrfPolicy,
+                          ...(isHttpUrl
+                            ? {
+                                readIdleTimeoutMs: REMOTE_MEDIA_READ_IDLE_TIMEOUT_MS,
+                                bodyTimeoutMs: DEFAULT_MEDIA_TOTAL_TIMEOUT_MS,
+                              }
+                            : {}),
+                          ...(signal ? { requestInit: { signal } } : {}),
+                        }),
+                  }),
+                signal,
+              );
           signal?.throwIfAborted();
           if (media.kind !== "image") {
             throw new Error(`Unsupported media type: ${media.kind}`);

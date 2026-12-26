@@ -7,9 +7,10 @@ import {
   resolveOpenClawReleaseCohortVersion,
 } from "../infra/npm-registry-spec.js";
 import type { PluginMetadataSnapshotScopeRunner } from "../plugins/current-plugin-metadata-snapshot.js";
+import { formatOfflinePluginUpdateHint } from "../plugins/offline-plugin-update-hint.js";
 import {
   resolvePluginVersionDriftRegistryLag,
-  resolvePluginVersionDriftUpdateCommand,
+  resolvePluginVersionDriftUpdateTarget,
   type PluginVersionRestartReadiness,
 } from "../plugins/plugin-version-drift.js";
 import { formatPluginCompatibilityNotice } from "../plugins/status-compatibility.js";
@@ -104,9 +105,7 @@ function pluginVersionReadinessToHealthFindings(
           "No plugin repair is available. Keep the current plugin and check its official registry for a compatible release before changing versions.",
       };
     }
-    const updateCommand = resolvePluginVersionDriftUpdateCommand(entry);
-    // The shipped updater owns official npm plugin convergence after the core swap.
-    // Its earlier Doctor receipt must not ask the operator to repeat a pending upgrade.
+    const updateTarget = resolvePluginVersionDriftUpdateTarget(entry);
     const pendingCohortUpgrade =
       deferPluginVersionDrift &&
       entry.source === "npm" &&
@@ -123,14 +122,14 @@ function pluginVersionReadinessToHealthFindings(
       docsUrl: PLUGIN_DIAGNOSTICS_DOCS,
       message: pendingCohortUpgrade
         ? `Plugin ${entry.pluginId} is ${entry.installedVersion}; the current update will check it against OpenClaw ${drift.gatewayVersion} during post-core plugin convergence.${targetResolution?.status === "unresolved" ? ` Current target lookup failed: ${targetError}.` : ""}`
-        : `Plugin ${entry.pluginId} is ${entry.installedVersion}, but a Gateway restart will load OpenClaw ${drift.gatewayVersion}.${targetResolution?.status === "resolved" ? ` The confirmed plugin target is ${targetResolution.version}.` : ""}${runningGatewayVersion ? ` The running Gateway is ${runningGatewayVersion}.` : ""}${updateCommand ? "" : ` Repair target resolution failed: ${targetError}.`}`,
+        : `Plugin ${entry.pluginId} is ${entry.installedVersion}, but a Gateway restart will load OpenClaw ${drift.gatewayVersion}.${targetResolution?.status === "resolved" ? ` The confirmed plugin target is ${targetResolution.version}.` : ""}${runningGatewayVersion ? ` The running Gateway is ${runningGatewayVersion}.` : ""}${updateTarget ? "" : ` Repair target resolution failed: ${targetError}.`}`,
       path: `plugins.entries.${entry.pluginId}`,
       target: entry.pluginId,
       requirement: "plugin-version-drift",
       fixHint: pendingCohortUpgrade
         ? undefined
-        : updateCommand
-          ? `${formatCliCommand("openclaw gateway stop")} && ${formatCliCommand(updateCommand)} && ${formatCliCommand("openclaw gateway start")}`
+        : updateTarget
+          ? formatOfflinePluginUpdateHint([updateTarget])
           : `No install command generated; retry openclaw doctor after checking registry availability (${targetError}).`,
     };
   });
@@ -240,7 +239,7 @@ export function collectWorkspaceStatusHealthFindings(
           category: "recommended",
           requirement: "plugin-compatibility",
           fixHint: sdk
-            ? "If you have the latest plugin release, no action is needed. The plugin maintainer needs to migrate these APIs."
+            ? "Check for a plugin update. If the plugin still fails, contact its maintainer."
             : "Update or replace the plugin so it no longer depends on legacy compatibility paths.",
         });
       }

@@ -3,9 +3,14 @@ import path from "node:path";
 import { withTempHome } from "openclaw/plugin-sdk/test-env";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { writeFixtureJson } from "../cli/cli-fixtures.test-support.js";
+import { expectedCliError } from "../cli/expected-cli-error.js";
+import * as installation from "../cli/install-completeness.js";
+import * as stateOwner from "../cli/local-state-owner.js";
 import { readConfigFileSnapshot } from "../config/config.js";
 import { replaceConfigFile } from "../config/mutate.js";
 import type { OpenClawConfig } from "../config/types.js";
+import * as gatewayLock from "../infra/gateway-lock.js";
+import { withUserPathBaseDirectory } from "../infra/home-dir.js";
 import { setupCommand } from "./setup.js";
 import { createTestRuntime } from "./test-runtime-config-helpers.js";
 
@@ -73,6 +78,193 @@ afterEach(() => {
 });
 
 describe("setupCommand", () => {
+  it("reports the missing npx helper before acquiring the offline setup lock", async () => {
+    await withSetupHome(async (home, { runtime, writeConfig, readConfig }) => {
+      const original = await writeConfig({ gateway: { mode: "local" } });
+      const missing = expectedCliError("npm cache npx rm 3f9c1a2b4d5e6789");
+      vi.spyOn(installation, "assertNpxSetupReady").mockRejectedValue(missing);
+      const acquire = vi
+        .spyOn(gatewayLock, "acquireGatewayLock")
+        .mockRejectedValue(
+          new gatewayLock.GatewayLockError("native fs-safe helper is unavailable"),
+        );
+      const effects = await observeSetupOwners();
+
+      await expect(setupCommand(undefined, runtime)).rejects.toBe(missing);
+
+      expect(acquire).not.toHaveBeenCalled();
+      expect(await readConfig()).toBe(original);
+      expectNoSetupEffects(effects, home);
+    });
+  });
+
+  it("routes baseline setup to the running Gateway without checking the local helper", async () => {
+    await withSetupHome(async (home, { runtime, configPath, writeConfig, readConfig }) => {
+      const original = await writeConfig({
+        agents: { defaults: { workspace: path.join(home, "ws") }, entries: { main: {} } },
+        gateway: { mode: "local" },
+      });
+      const check = vi
+        .spyOn(installation, "assertNpxSetupReady")
+        .mockRejectedValue(new Error("missing helper"));
+      vi.spyOn(gatewayLock, "readActiveGatewayLockIdentity").mockResolvedValue({
+        pid: process.pid,
+        ownerId: "setup-owner",
+        createdAt: new Date().toISOString(),
+        port: 18789,
+      });
+      const request = vi
+        .spyOn(await import("../gateway/call.js"), "callGateway")
+        .mockResolvedValue({ path: configPath });
+
+      await setupCommand(undefined, runtime);
+
+      expect(request).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ method: "config.get", localPortOverride: 18789 }),
+      );
+      expect(check).not.toHaveBeenCalled();
+      expect(await readConfig()).toBe(original);
+    });
+  });
+
+  it.each([false, true])(
+    "creates a missing link target only for the first agent (nested: %s)",
+    async (nested) => {
+      await withSetupHome(async (home, { runtime, readConfig }) => {
+        const linkType = process.platform === "win32" ? "junction" : "dir";
+        const target = path.join(home, "target");
+        const alias = path.join(home, "alias");
+        await fs.symlink(target, alias, linkType);
+        const workspace = nested ? path.join(alias, "child") : alias;
+        await setupCommand({ workspace }, runtime);
+        expect(runtime.exit).not.toHaveBeenCalled();
+        const expected = nested ? path.join(target, "child") : target;
+        expect(await fs.realpath(workspace)).toBe(await fs.realpath(expected));
+        const original = await readConfig();
+        expect(JSON.parse(original)).toMatchObject({ agents: { defaults: { workspace } } });
+
+        const missing = path.join(home, "missing");
+        await fs.symlink(path.join(home, "absent"), missing, linkType);
+        const owner = vi.spyOn(stateOwner, "runWithLocalStateOwner");
+        await setupCommand({ workspace: nested ? path.join(missing, "child") : missing }, runtime);
+        expect(runtime.exit).toHaveBeenCalledWith(1);
+        expect(owner).not.toHaveBeenCalled();
+        expect(await readConfig()).toBe(original);
+      });
+    },
+  );
+
+  it.each([
+    { nested: false, json: false },
+    { nested: true, json: true },
+  ])("rejects an impossible workspace before setup (nested: $nested)", async ({ nested, json }) => {
+    await withSetupHome(async (home, { runtime, writeConfig, readConfig }) => {
+      const blocker = path.join(home, "blocker");
+      await fs.writeFile(blocker, "");
+      const workspace = nested ? path.join(blocker, "nested") : blocker;
+      const original = await writeConfig({ gateway: { mode: "local" } });
+      const owner = vi.spyOn(stateOwner, "runWithLocalStateOwner");
+
+      await setupCommand({ workspace, json }, runtime);
+
+      expect(runtime.exit).toHaveBeenCalledWith(1);
+      const message = expect.stringContaining(`Invalid --workspace: "${blocker}"`);
+      expect(runtime.error).toHaveBeenCalledWith(message);
+      if (json) {
+        expect(JSON.parse(String(runtime.log.mock.calls[0]?.[0]))).toMatchObject({
+          ok: false,
+          phase: "options",
+          error: { type: "cli_error", message },
+        });
+      }
+      expect(owner).not.toHaveBeenCalled();
+      expect(await readConfig()).toBe(original);
+    });
+  });
+
+  it.each([
+    { prior: "previous", shared: "previous", selection: "./notes", separate: false },
+    { prior: "./notes", shared: "shared", selection: "./notes", separate: true },
+    { prior: "./notes", shared: "notes", selection: "absolute", separate: false },
+    { prior: "absolute", shared: "shared", selection: "alternate", separate: true },
+  ])(
+    "anchors $selection with agent $prior and shared $shared",
+    async ({ prior, shared, selection, separate }) => {
+      await withSetupHome(async (home, { runtime, writeConfig, readConfig }) => {
+        const expected = path.join(home, "notes");
+        const workspace = prior === "absolute" ? expected : prior;
+        const picked =
+          selection === "absolute"
+            ? expected
+            : selection === "alternate"
+              ? home + path.sep + "." + path.sep + "notes"
+              : selection;
+        const root = separate ? path.join(home, shared) : shared;
+        await writeConfig({
+          agents: {
+            ownership: "explicit",
+            defaults: { workspace: root, systemAgent: { agentId: "ops" } },
+            entries: { ops: { workspace }, support: {} },
+          },
+        });
+        await withUserPathBaseDirectory(home, () => setupCommand({ workspace: picked }, runtime));
+        expect(runtime.error.mock.calls).toEqual([]);
+        expect(JSON.parse(await readConfig()).agents).toMatchObject({
+          defaults: { workspace: separate ? root : expected },
+          entries: {
+            ops: { workspace: separate && selection === "alternate" ? picked : expected },
+          },
+        });
+        const other = path.join(home, "other");
+        await withUserPathBaseDirectory(other, () => setupCommand({ json: true }, runtime));
+        expect(JSON.parse(String(runtime.log.mock.calls.at(-1)?.[0]))).toMatchObject({
+          configStatus: "unchanged",
+          workspaceDir: expected,
+        });
+        await expect(fs.stat(path.join(other, "notes"))).rejects.toMatchObject({ code: "ENOENT" });
+      });
+    },
+  );
+
+  it.each(["project ", "${UNSET_PROJECT:-other}"])(
+    "rejects a workspace that would resolve differently when read back (%s)",
+    async (folder) => {
+      await withSetupHome(async (home, { runtime, writeConfig, readConfig }) => {
+        const original = await writeConfig({ gateway: { mode: "local" } });
+        const owner = vi.spyOn(stateOwner, "runWithLocalStateOwner");
+        await withUserPathBaseDirectory(path.join(home, folder), () =>
+          setupCommand({ workspace: ".", json: true }, runtime),
+        );
+        expect(owner).not.toHaveBeenCalled();
+        expect(runtime.exit).toHaveBeenCalledWith(1);
+        expect(JSON.parse(String(runtime.log.mock.calls[0]?.[0]))).toMatchObject({
+          ok: false,
+          phase: "options",
+          message: expect.stringContaining("Invalid --workspace"),
+        });
+        expect(await readConfig()).toBe(original);
+      });
+    },
+  );
+
+  it("keeps the working config when workspace creation fails", async () => {
+    await withSetupHome(async (home, { runtime, writeConfig, readConfig }) => {
+      const prior = { workspace: path.join(home, "working") };
+      const original = await writeConfig({ agents: { defaults: prior, entries: { main: prior } } });
+      const workspace = path.join(home, "denied");
+      const mkdir = fs.mkdir;
+      vi.spyOn(fs, "mkdir").mockImplementation(async (dir, options) => {
+        if (dir === workspace) {
+          throw Object.assign(new Error("permission denied"), { code: "EACCES" });
+        }
+        return mkdir(dir, options);
+      });
+
+      await expect(setupCommand({ workspace }, runtime)).rejects.toMatchObject({ code: "EACCES" });
+      expect(await readConfig()).toBe(original);
+    });
+  });
+
   it.each([
     { json: false, skipBootstrap: false },
     { json: true, skipBootstrap: false },
@@ -90,6 +282,8 @@ describe("setupCommand", () => {
           agents: { defaults: { workspace }, entries: { main: {} } },
           gateway: { mode: "local" },
         });
+        expect(raw.agents?.entries?.main).not.toHaveProperty("name");
+        expect(raw.agents?.entries?.main).not.toHaveProperty("identity");
         expect(raw.messages?.queue).toBeUndefined();
         const snapshot = await readConfigFileSnapshot();
         expect(snapshot.valid).toBe(true);

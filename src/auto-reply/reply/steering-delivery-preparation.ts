@@ -13,11 +13,33 @@ import {
   resolveSessionEntryCandidates,
 } from "../../config/sessions/store-entry.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
+import { readAutomationDisplayState } from "../../infra/agent-run-registry.automation.js";
+import { getAgentRunContext } from "../../infra/agent-run-registry.js";
+import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
+import { hasScheduledReplyOwner } from "../../sessions/session-controller.steer.js";
 import { registerOpenClawAgentDatabaseAsyncResource } from "../../state/openclaw-agent-db-resources.js";
+import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel-constants.js";
+import { isDeliverableMessageChannel } from "../../utils/message-channel-normalize.js";
 import {
   MessageInjectionPolicyMismatchError,
   MessageInjectionTargetUnavailableError,
 } from "./message-injection-authority.js";
+
+export function shouldWaitForAutomation(
+  runId: string | undefined,
+  channel: string | undefined,
+  owner?: ReplyOperation,
+): boolean {
+  if (channel === INTERNAL_MESSAGE_CHANNEL) {
+    return readAutomationDisplayState(runId) !== "ordinary" || hasScheduledReplyOwner(owner);
+  }
+  return Boolean(
+    runId &&
+    channel &&
+    getAgentRunContext(runId)?.sessionEventDelivery === false &&
+    isDeliverableMessageChannel(channel),
+  );
+}
 
 function prepareCurrentSteeringRead(assertCurrent: () => void) {
   return {

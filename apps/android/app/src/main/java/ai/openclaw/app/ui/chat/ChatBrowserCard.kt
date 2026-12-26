@@ -1,6 +1,6 @@
 package ai.openclaw.app.ui.chat
 
-import ai.openclaw.app.NodeRuntime
+import ai.openclaw.app.GatewayControlPage
 import ai.openclaw.app.chat.ChatBrowserTab
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.ControlUiWebView
@@ -63,7 +63,7 @@ internal fun ChatBrowserLayout(
 internal fun ChatBrowserCard(
   tab: ChatBrowserTab,
   sessionKey: String,
-  page: NodeRuntime.GatewayControlPage?,
+  page: GatewayControlPage?,
   connected: Boolean,
   canControl: Boolean,
   availableHeight: Dp,

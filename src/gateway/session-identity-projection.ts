@@ -22,7 +22,7 @@ import type {
   SessionProfileInvolvement,
 } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { normalizeAgentId } from "../routing/session-key.js";
+import { normalizeAgentId, parseSessionDeliveryRoute } from "../routing/session-key.js";
 import { looksLikeAvatarPath } from "../shared/avatar-policy.js";
 import { SESSIONS_LIST_OWNER_LIMIT } from "../shared/session-list-limits.js";
 import type { SessionOwnerFacetIdentity } from "../shared/session-types.js";
@@ -108,6 +108,7 @@ export function createSessionIdentityProjection() {
 }
 
 export function projectSessionRowProfiles(input: {
+  key: string;
   entry: SessionEntry | undefined;
   cfg: OpenClawConfig;
   userProfileIdentityById: Map<string, SessionActorProfileIdentity | undefined>;
@@ -131,12 +132,7 @@ export function projectSessionRowProfiles(input: {
     key === ownerKey ? [] : [participant],
   );
   return {
-    createdActor: projectSessionActor(
-      resolveSessionCreatorActor(entry?.createdActor),
-      userProfileIdentityById,
-      cfg,
-      Boolean(sessionCreatorProfileId(entry?.createdActor)),
-    ),
+    createdActor: projectSessionCreator(input, participants),
     owner,
     participants: participants.length
       ? participants.slice(0, SESSION_PARTICIPANT_LIMIT)
@@ -146,6 +142,36 @@ export function projectSessionRowProfiles(input: {
       : undefined,
     participantCount: participants.length || undefined,
     archivedBy: projectSessionActor(entry?.archivedBy, userProfileIdentityById, cfg),
+  };
+}
+
+function projectSessionCreator(
+  input: Parameters<typeof projectSessionRowProfiles>[0],
+  participants: readonly SessionParticipant[],
+): SessionCreatedActor | undefined {
+  const creator = resolveSessionCreatorActor(input.entry?.createdActor);
+  const projected = projectSessionActor(
+    creator,
+    input.userProfileIdentityById,
+    input.cfg,
+    Boolean(sessionCreatorProfileId(creator)),
+  );
+  if (!projected?.id || creator?.type !== "human" || creator.source !== "channel") {
+    return projected;
+  }
+  const label = normalizeOptionalString(creator.label);
+  const creatorId = projected.id.toLowerCase();
+  const channel = parseSessionDeliveryRoute(input.key)?.channel;
+  const [sender, ...others] = participants.filter(
+    ({ identity }) =>
+      (identity.type === "remote" || identity.type === "observation") &&
+      identity.pluginId === channel &&
+      identity.id.toLowerCase() === creatorId,
+  );
+  return {
+    ...projected,
+    ...(label ? { label } : {}),
+    ...(sender && others.length === 0 ? { identity: sender.identity } : {}),
   };
 }
 
@@ -398,19 +424,23 @@ export function projectSessionPeople(
   return [...people.values()];
 }
 
+export function sessionProfileReferencePrefix(reference: string): RegExp | undefined {
+  return /^[0-9a-f]{8,32}$/.test(reference)
+    ? new RegExp(`^-*${reference.split("").join("-*")}`, "i")
+    : undefined;
+}
+
 export function resolveSessionListProfileReference(
   reference: string,
-  entries: readonly SessionEntryPair[],
+  entries: Iterable<SessionEntryPair>,
   identities: Map<string, SessionActorProfileIdentity | undefined>,
-  allowedProfileIds: ReadonlySet<string> | undefined,
+  allowedProfileIds: Pick<ReadonlySet<string>, "has"> | undefined,
 ): Result<string | undefined, "ambiguous"> {
   const exact = resolveSessionProfileId(reference, identities);
   if (identities.get(reference) && (!allowedProfileIds || allowedProfileIds.has(exact))) {
     return ok(exact);
   }
-  const prefix = /^[0-9a-f]{8,32}$/.test(reference)
-    ? new RegExp(`^-*${reference.split("").join("-*")}`, "i")
-    : undefined;
+  const prefix = sessionProfileReferencePrefix(reference);
   const matches = new Set<string>();
   const matchesReference = (id: string | undefined) => {
     if (id && prefix?.test(id)) {

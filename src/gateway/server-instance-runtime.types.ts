@@ -56,6 +56,8 @@ export type GatewayLifecycleSessionMethod = "chat.history" | "chat.abort" | "ses
 export type GatewayLifecycleTypingParams = {
   agentId?: string;
   runId: string;
+  key?: string;
+  onStop?: () => void;
   channel: string;
   to: string;
   accountId?: string;
@@ -67,7 +69,13 @@ export type GatewayLifecycleRuntime = {
   dispatchSessionMethod: <T = unknown>(
     method: GatewayLifecycleSessionMethod,
     params: unknown,
-    options?: { timeoutMs?: number; signal?: AbortSignal; assertCurrent?: () => void },
+    options?: {
+      timeoutMs?: number;
+      signal?: AbortSignal;
+      assertCurrent?: () => void;
+      onDispatch?: () => void;
+      expectedSessionMutationTarget?: import("./session-sharing-authorization.js").ExpectedSessionMutationTarget;
+    },
   ) => Promise<T>;
   startTyping?: (params: GatewayLifecycleTypingParams) => () => void;
   dispatchAgent: <T = unknown>(

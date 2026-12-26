@@ -29,7 +29,11 @@ import {
   takeWizardTerminalResult,
 } from "../server-wizard-sessions.js";
 import { formatForLog } from "../ws-log.js";
-import { startGatewayWizard, whenAdmittedWizardSessionSettled } from "./setup-admission.js";
+import {
+  noteWizardExternalUrlHandoff,
+  startGatewayWizard,
+  whenAdmittedWizardSessionSettled,
+} from "./setup-admission.js";
 import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
 import { prepareUserProfileAdministration } from "./users-profile-access.js";
 import { assertValidParams, defineValidatedGatewayHandler, type Validator } from "./validation.js";
@@ -51,16 +55,6 @@ export type ChannelSetupWizardRunner = (
   runtime: RuntimeEnv,
   prompter: WizardPrompter,
 ) => Promise<void>;
-
-export const runDefaultSetupWizard: SetupWizardRunner = async (...args) => {
-  const { runSetupWizard } = await import("../../wizard/setup.js");
-  return runSetupWizard(...args);
-};
-
-export const runDefaultChannelSetupWizard: ChannelSetupWizardRunner = async (...args) => {
-  const { runChannelsSetupWizard } = await import("../../commands/channels/add-wizard.js");
-  return runChannelsSetupWizard(...args);
-};
 
 async function resolveChannelSetupOperatorProfile(
   request: GatewayRequestHandlerOptions,
@@ -229,6 +223,9 @@ export const wizardHandlers: GatewayRequestHandlers = {
         context.purgeWizardSession(sessionId);
       }
       respond(true, result, undefined);
+      if (result.step?.externalUrl) {
+        noteWizardExternalUrlHandoff(session);
+      }
     },
   ),
   "wizard.cancel": wizardSessionHandler(

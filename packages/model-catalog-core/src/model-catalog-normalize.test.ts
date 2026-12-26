@@ -510,7 +510,8 @@ it("preserves canonical task facts on v3 and keeps chat references chat-only", (
     chat: false,
     decision: {
       protocol: "fixture.decisions",
-      input: ["text"],
+      input: ["text", "image"],
+      mediaInput: { audio: true, video: true, document: true },
       questions: { boolean: { probabilities: "boolean", abstention: true } },
       limits: { maxQuestions: 32 },
       billing: { unit: "requests", source: "provider-catalog" },
@@ -525,6 +526,11 @@ it("preserves canonical task facts on v3 and keeps chat references chat-only", (
     models: [native, dual],
   };
   expect(parseV3(bundle).models).toEqual([native, dual]);
+  const futureMedia = { ...inference.decision.mediaInput, futureModality: true };
+  const future = { ...inference, decision: { ...inference.decision, mediaInput: futureMedia } };
+  expect(
+    sanitizeV3({ ...bundle, models: [{ ...native, inference: future }, dual] }).models,
+  ).toEqual([native, dual]);
   for (const provider of [
     { defaultModel: "native" },
     { defaultUtilityModel: "missing" },

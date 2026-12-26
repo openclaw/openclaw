@@ -4,6 +4,7 @@
 
 - Prove changes on the simulator with [iOS E2E](../../.agents/skills/ios-e2e/SKILL.md).
 - Swift checks: `scripts/lint-swift.sh ios`; `scripts/format-swift.sh ios`. Changed non-Swift files (including TypeScript): `node scripts/run-format.mts --check --no-error-on-unmatched-pattern -- <files>`.
+- Follow the [source-comment rule](../../AGENTS.md#design) for Swift. Preserve the translator context passed to `String(localized:comment:)`.
 - String changes, including new-file reuse of `String(localized:)`: run `pnpm native:i18n:baseline`, then require `changed=false` from `pnpm native:i18n:verify`. Commit only `apps/.i18n/native-source.json`. Locale refresh owns generated translations.
 
 ## UI / Typography
@@ -34,7 +35,7 @@
 - The planner derives the gateway version from root `package.json`. App Store staging reuses the one editable revision for that gateway, retries an unreleased revision found in App Store Connect build-upload history, and allocates the next revision only after released history. Historical exact gateway versions consume revision zero.
 - Do not infer release identity from the current date, mobile-release refs, or generated local files.
 - If `pnpm ios:release:upload` exits non-zero, stop immediately and report the failing step.
-- After a failed `pnpm ios:release:upload`, do not continue with a lower-level upload path. For an already processed upload whose notes, build selection, or TestFlight distribution failed, use `node scripts/mobile-release.mjs stage --platform ios --recovery-dir DIR` with its saved artifacts; this must never reupload or regenerate notes. Otherwise inspect and reconcile App Store Connect state before another upload attempt.
+- After a failed `pnpm ios:release:upload`, do not continue with a lower-level upload path. For a confirmed upload with a recorded source whose processing, notes, build selection, or TestFlight distribution failed, use `node scripts/mobile-release.mjs stage --platform ios --recovery-dir DIR` with its saved artifacts; this must never reupload or regenerate notes. Otherwise inspect and reconcile App Store Connect state before another upload attempt.
 - Daily TestFlight runs use the `ios-testflight` environment, the configured external group ID, and existing beta metadata. Submit for TestFlight beta review when required and enable automatic tester notification; preserve pending reviews and use saved-artifact recovery for partially completed distribution. See [TestFlight distribution](VERSIONING.md#testflight-distribution).
 - Do not submit an iOS App Store version for App Review. App Review submission stays manual unless the user explicitly asks to submit a specific already-prepared version after the failed state has been reported.
 - `pnpm ios:release:archive` is for local archive validation only. It is not a fallback release path after screenshot, metadata, or upload-lane failure.

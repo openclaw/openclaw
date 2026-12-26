@@ -1,13 +1,26 @@
 import { filterStringEntries } from "@openclaw/normalization-core/string-normalization";
+import {
+  getHistoryLimitFromSessionKey,
+  limitHistoryTurns,
+} from "../../agents/embedded-agent-runner/history.js";
+import { resolveEmbeddedSessionContextLimits } from "../../agents/embedded-agent-runner/run/session-context-limits.js";
+import { readRuntimeContextFragments } from "../../agents/internal-runtime-context.js";
 import { isSessionBoundaryCommandText } from "../../auto-reply/command-detection.js";
 import type { HistoryEntry } from "../../auto-reply/reply/history.types.js";
 import { normalizeInboundTextNewlines } from "../../auto-reply/reply/inbound-text.js";
 import type { FinalizedMsgContext } from "../../auto-reply/templating.js";
+import { isSessionTranscriptProjectionUnavailableError } from "../../config/sessions/session-accessor.js";
+import { withSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
+import { captureSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
 import {
   readRecentUserAssistantTextForSession,
   readRecentUserAssistantTurnsForSession,
 } from "../../config/sessions/transcript.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
+import { projectRecordedModelPrompt } from "../../sessions/user-turn-transcript.message.js";
+import { extractFirstTextBlock } from "../../shared/chat-message-content.js";
+import { projectTranscriptForModel } from "../../shared/transcript-model-context.js";
 import { stripInlineDirectiveTagsForDelivery } from "../../utils/directive-tags.js";
 
 type PromptMessage = Record<string, unknown>;
@@ -54,6 +67,81 @@ function mergeableChatWindowEntries(ctx: FinalizedMsgContext) {
 }
 
 const RECENT_HISTORY_CLOCK_SKEW_MS = 10 * 60_000;
+
+export async function shouldRecoverSessionContextRecord(params: {
+  agentId: string;
+  sessionKey: string;
+  storePath: string;
+  record: string;
+  timestamp: number;
+  cfg?: OpenClawConfig;
+  accountId?: string;
+  signal?: AbortSignal;
+}): Promise<boolean> {
+  const record = params.record.trim();
+  if (!record || !Number.isFinite(params.timestamp)) {
+    return false;
+  }
+  const contains = (value: string | undefined) => value?.includes(record) ?? false;
+  return withSessionEntryReadOnlyInWorker(
+    { agentId: params.agentId, sessionKey: params.sessionKey, storePath: params.storePath },
+    () => {},
+    async (read, owner) => {
+      if (!read.ok) {
+        throw read.error;
+      }
+      if (!read.value?.sessionId) {
+        return false;
+      }
+      const { SessionManager } = await import("../../agents/sessions/session-manager.js");
+      let manager: Awaited<ReturnType<typeof SessionManager.openModelContextAsync>>;
+      try {
+        const target = captureSessionTranscriptTargetBinding({
+          agentId: params.agentId,
+          sessionKey: params.sessionKey,
+          sessionId: read.value.sessionId,
+          storePath: owner.source?.path ?? owner.scope?.storePath ?? params.storePath,
+          env: owner.scope?.env,
+        });
+        manager = await SessionManager.openModelContextAsync(target, {
+          limits: resolveEmbeddedSessionContextLimits({}),
+          signal: params.signal,
+        });
+      } catch (error) {
+        if (error instanceof RangeError || isSessionTranscriptProjectionUnavailableError(error)) {
+          return false;
+        }
+        throw error;
+      }
+      owner.assertCurrent();
+      const boundary = manager
+        .getBranch()
+        .findLast((entry) => entry.type === "reset" || entry.type === "compaction");
+      if (
+        boundary?.type !== "reset" ||
+        (boundary.reason !== "new" && boundary.reason !== "reset") ||
+        (boundary.firstKeptEntryId !== undefined && boundary.firstKeptEntryId !== boundary.id) ||
+        !(params.timestamp < Date.parse(boundary.timestamp))
+      ) {
+        return false;
+      }
+      const projected = projectTranscriptForModel(manager.buildSessionContext().messages);
+      const historyLimit = getHistoryLimitFromSessionKey(params.sessionKey, params.cfg, {
+        accountId: params.accountId,
+      });
+      const messages = historyLimit ? limitHistoryTurns([...projected], historyLimit) : projected;
+      return !messages.some((stored) => {
+        const message = projectRecordedModelPrompt(stored);
+        return (
+          (message.role === "user" && contains(extractFirstTextBlock(message))) ||
+          readRuntimeContextFragments(message).some(
+            (fragment) => fragment.kind === "conversation-data" && contains(fragment.text),
+          )
+        );
+      });
+    },
+  );
+}
 
 export async function filterAnsweredChannelHistory(params: {
   agentId: string;

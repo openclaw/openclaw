@@ -13,7 +13,7 @@ export function startOpenClawIdPeopleEvents(params: {
   log: { warn: (message: string) => void };
 }): { stop: () => void } {
   let stopped = false;
-  const publish = async () => {
+  const publish = async (payload: { activityOnly?: true }) => {
     const candidates = await Promise.all(
       [...params.clients].map(async (client) => ({
         client,
@@ -42,18 +42,19 @@ export function startOpenClawIdPeopleEvents(params: {
         .map(({ client }) => client.connId),
     );
     if (connIds.size > 0) {
-      params.broadcastToConnIds(GATEWAY_EVENT_ID_PEOPLE_CHANGED, {}, connIds);
+      params.broadcastToConnIds(GATEWAY_EVENT_ID_PEOPLE_CHANGED, payload, connIds);
     }
   };
-  const changed = () => {
-    void publish().catch((error: unknown) =>
+  const changed = (payload: { activityOnly?: true }) => () => {
+    void publish(payload).catch((error: unknown) =>
       params.log.warn(`openclaw-id: People invalidation failed: ${String(error)}`),
     );
   };
+  const activityChanged = changed({ activityOnly: true });
   const unsubscribe = [
-    params.service.onPeopleChanged(changed),
-    params.clients.subscribeChanges(changed),
-    onGatewayWorkMetricsChanged(changed),
+    params.service.onPeopleChanged(changed({})),
+    params.clients.subscribeChanges(activityChanged),
+    onGatewayWorkMetricsChanged(activityChanged),
   ];
   return {
     stop: () => {

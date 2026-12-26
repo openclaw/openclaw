@@ -231,15 +231,22 @@ it.each(["no private owner target", "private delivery failure"])(
     deliverOutboundPayloads.mockRejectedValue(new Error("private route unavailable"));
     const result = await runMcp("/mcp show billing-server", { group: true });
     const groupText = result.reply?.text ?? "";
-    expect(groupText).toContain("Run /mcp show from an owner DM");
-    expect(groupText).not.toContain("billing-server");
-    expect(groupText).not.toContain("/tmp/openclaw.json");
-    expect(groupText).not.toContain(secret);
+    expect(groupText).toBe(
+      route === "no private owner target"
+        ? "OpenClaw couldn’t find a private chat with an owner for the MCP configuration. If you’re an owner, run /mcp show in a direct chat with OpenClaw."
+        : "OpenClaw couldn’t send the MCP configuration to an owner privately. If you’re an owner, run /mcp show in a direct chat with OpenClaw.",
+    );
+    expect(deliverOutboundPayloads).toHaveBeenCalledTimes(
+      route === "no private owner target" ? 0 : 1,
+    );
   },
 );
 
 it.each([
-  ["adapter_returned_no_identity", "pending"],
+  [
+    "adapter_returned_no_identity",
+    "MCP server configuration is sensitive. OpenClaw can’t confirm private delivery to the owner yet.",
+  ],
   [
     "cancelled_by_reply_payload_sending_hook",
     "Private delivery was suppressed; no details were sent",
@@ -314,7 +321,9 @@ it.each([
     expectPrivateReply(
       await showGroupMcpConfig(),
       released ? ["owner-1", "owner-2"] : ["owner-1"],
-      released ? "sent the details to the owner privately" : "pending",
+      released
+        ? "sent the details to the owner privately"
+        : "MCP server configuration is sensitive. OpenClaw can’t confirm private delivery to the owner yet.",
       released ? ["billing-server", "private-billing-mcp"] : ["sent the details", "billing-server"],
     );
   },

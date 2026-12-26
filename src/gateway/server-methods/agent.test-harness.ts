@@ -107,8 +107,6 @@ export type AgentHandlerArgs = Parameters<AgentHandler>[0];
 
 export type AgentParams = AgentHandlerArgs["params"];
 
-export type AgentCommandCall = Record<string, unknown>;
-
 type AgentIdentityGetHandler = NonNullable<(typeof agentIdentityHandlers)["agent.identity.get"]>;
 
 type AgentIdentityGetHandlerArgs = Parameters<AgentIdentityGetHandler>[0];
@@ -248,17 +246,13 @@ export function primeMainAgentRun(params?: { sessionId?: string; cfg?: Record<st
   mockSuccessfulAgentCommand();
 }
 
+export function mainAgentParams(message: string, idempotencyKey: string) {
+  return { message, agentId: "main", sessionKey: "agent:main:main", idempotencyKey };
+}
+
 export async function runMainAgent(message: string, idempotencyKey: string) {
   const respond = vi.fn();
-  await invokeAgent(
-    {
-      message,
-      agentId: "main",
-      sessionKey: "agent:main:main",
-      idempotencyKey,
-    },
-    { respond, reqId: idempotencyKey },
-  );
+  await invokeAgent(mainAgentParams(message, idempotencyKey), { respond, reqId: idempotencyKey });
   return respond;
 }
 
@@ -280,10 +274,10 @@ export async function runMainAgentAndCaptureEntry(idempotencyKey: string) {
   return requireValue(capturedEntry, "updated session entry missing");
 }
 
-function readLastAgentCommandCall(): AgentCommandCall | undefined {
+function readLastAgentCommandCall() {
   const calls = mocks.agentCommand.mock.calls;
   const call = calls[calls.length - 1];
-  return call?.[0] as AgentCommandCall | undefined;
+  return call?.[0];
 }
 
 export function backendGatewayClient(): NonNullable<AgentHandlerArgs["client"]> {
@@ -365,20 +359,16 @@ export function localOwnerCliClient(): NonNullable<AgentHandlerArgs["client"]> {
   };
 }
 
-export async function waitForAgentCommandCall<
-  T extends AgentCommandCall = AgentCommandCall,
->(): Promise<T> {
+export async function waitForAgentCommandCall() {
   await waitForAssertion(() => expect(mocks.agentCommand).toHaveBeenCalled());
   const call = readLastAgentCommandCall();
   if (!call) {
     throw new Error("expected agentCommand call");
   }
-  return call as T;
+  return call;
 }
 
-export async function waitForAgentCommandCallAfter<T extends AgentCommandCall = AgentCommandCall>(
-  commandCallCount: number,
-): Promise<T> {
+export async function waitForAgentCommandCallAfter(commandCallCount: number) {
   if (mocks.agentCommand.mock.calls.length <= commandCallCount) {
     await new Promise<void>((resolve) => {
       const onCommand = () => {
@@ -396,7 +386,7 @@ export async function waitForAgentCommandCallAfter<T extends AgentCommandCall = 
   if (!call) {
     throw new Error(`expected agentCommand call ${commandCallCount}`);
   }
-  return call[0] as unknown as T;
+  return call[0];
 }
 
 export function mockSessionResetSuccess(params: {

@@ -254,6 +254,7 @@ export type GatewayLockOwnerIdentity = Omit<GatewayLockIdentity, "port"> &
   Pick<LockPayload, "port" | "role">;
 type GatewayStateOwnerObservationOptions = GatewayLockObservationOptions & {
   includeEmbedded?: boolean;
+  includeMaintenance?: boolean;
 };
 
 export async function readActiveGatewayLockPort(
@@ -263,7 +264,7 @@ export async function readActiveGatewayLockPort(
 }
 
 export function readActiveGatewayLockIdentity(
-  opts: GatewayLockObservationOptions & { includeEmbedded: true },
+  opts: GatewayLockObservationOptions & { includeEmbedded: true; includeMaintenance?: boolean },
 ): Promise<GatewayLockOwnerIdentity | undefined>;
 export function readActiveGatewayLockIdentity(
   opts?: GatewayLockObservationOptions & { includeEmbedded?: false },
@@ -304,7 +305,12 @@ async function readVerifiedGatewayLockIdentity(
     !payload ||
     (payload.role &&
       payload.role !== "gateway" &&
-      !(opts.includeEmbedded && payload.role === "agent-embedded"))
+      !(opts.includeEmbedded && payload.role === "agent-embedded") &&
+      !(
+        opts.includeMaintenance &&
+        payload.role === "sqlite-maintenance" &&
+        payload.stateOwnerKind !== "schema"
+      ))
   ) {
     return undefined;
   }
@@ -482,6 +488,7 @@ export async function acquireGatewayLock(
           await assertHistoricalGatewayOwnerStopped(paths, opts, (contended) => {
             contendedLockPath = contended;
           });
+          opts.assertCurrent?.();
           const owner = acquireGatewayStateOwner({
             databasePath,
             payload,
@@ -504,6 +511,9 @@ export async function acquireGatewayLock(
             await assertHistoricalGatewayOwnerStopped(paths, opts, (contended) => {
               contendedLockPath = contended;
             });
+            if (opts.assertCurrent) {
+              owner.run(opts.assertCurrent);
+            }
             await postgres.acquire((contended) => {
               contendedLockPath = contended;
             });

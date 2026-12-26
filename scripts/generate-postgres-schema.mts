@@ -25,11 +25,16 @@ import {
   assertPostgresCatalog,
   expectedPostgresCatalog,
   postgresCatalogQuery,
+  postgresCatalogTables,
   readPostgresCatalog,
 } from "../src/infra/database-engine/postgres-catalog.ts";
 import { withLegacyPostgresIndexOrdering } from "../src/infra/database-engine/postgres-index-ordering.ts";
 import { extractSqliteTableSchema } from "../src/infra/sqlite-schema-sql.ts";
 import { AGENT_TRANSCRIPT_SEARCH_POSTGRES_SQL } from "../src/state/openclaw-agent-search-schema.ts";
+import {
+  OPENCLAW_AGENT_SCHEMA_VERSION,
+  OPENCLAW_STATE_SCHEMA_VERSION,
+} from "../src/state/openclaw-schema-versions.ts";
 import { DOCTOR_OWNED_STATE_TABLES } from "../src/state/openclaw-state-db-contract.ts";
 import {
   TASK_RUN_INDEX_RETIREMENT_V24_SQL,
@@ -44,8 +49,10 @@ import {
   WORKSPACE_CAS_TABLES,
 } from "../src/state/openclaw-state-db-schema-v35-workspace-cas.ts";
 import { listOpenClawStateFeatureSchemas } from "../src/state/openclaw-state-feature-schema.ts";
+import { withLegacySubagentMaintenanceProtected } from "../src/state/openclaw-state-schema-runtime.ts";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { formatGeneratedModule } from "./lib/format-generated-module.mts";
+import { projectAgentCache } from "./lib/postgres-agent-cache-projection.mts";
 import { checkAgentPostgresBehavior } from "./lib/postgres-agent-conformance.mts";
 import { generatePostgresRuntimeSource } from "./lib/postgres-runtime-source.mts";
 import {
@@ -249,8 +256,18 @@ export async function generatePostgresSchemas(
   for (const name of ["state", "agent"]) {
     const db = new DatabaseSync(":memory:");
     try {
-      db.exec(fs.readFileSync(path.join(root, `src/state/openclaw-${name}-schema.sql`), "utf8"));
+      const rawSchemaSql = fs.readFileSync(
+        path.join(root, `src/state/openclaw-${name}-schema.sql`),
+        "utf8",
+      );
+      const stateSchemaVersion: number = OPENCLAW_STATE_SCHEMA_VERSION;
+      db.exec(
+        name === "state" && stateSchemaVersion <= 43
+          ? withLegacySubagentMaintenanceProtected(rawSchemaSql)
+          : rawSchemaSql,
+      );
       if (name === "state") {
+        db.exec("DROP INDEX IF EXISTS idx_state_leases_expiry");
         for (const fragment of fragments) {
           db.exec(fragment.sql());
         }
@@ -261,8 +278,34 @@ export async function generatePostgresSchemas(
       db.close();
     }
     const data = catalogs[name]!;
+    let v48CacheIndexes: ReturnType<typeof projectAgentCache> | undefined;
     if (name === "agent") {
+      // The cache-only v49 migration leaves unrelated SQLite additions deferred.
+      if (OPENCLAW_AGENT_SCHEMA_VERSION <= 49) {
+        for (const item of data.objects) {
+          if (
+            item.kind === "index" &&
+            item.name === "idx_agent_session_nodes_optional_references"
+          ) {
+            item.sql = null;
+            item.category = "same-version SQLite index";
+            item.reason =
+              "Additive SQLite partial index on session_nodes(has_optional_references, session_key) WHERE has_optional_references = 1; PostgreSQL adoption waits for the next agent migration so existing v48 catalog seals remain compatible.";
+            data.tables.find((table) => table.name === item.table)!.indexes--;
+          }
+          if (item.table === "session_transcript_cold_cleanup_marks") {
+            item.sql = null;
+            item.category = "same-version SQLite table";
+            item.reason =
+              "First-use SQLite cache of verified cold-archive cleanup scans; PostgreSQL cold cleanup never reads it, and adoption waits for the next agent migration so existing v48 catalog seals remain compatible.";
+          }
+        }
+        data.tables = data.tables.filter(
+          (table) => table.name !== "session_transcript_cold_cleanup_marks",
+        );
+      }
       translatePostgresTriggers(data);
+      v48CacheIndexes = projectAgentCache(data);
       const sources = data.tables.find((table) => table.name === "memory_index_sources");
       if (sources) {
         sources.indexes += MEMORY_PATH_POSTGRES_INDEXES.length;
@@ -290,6 +333,9 @@ export async function generatePostgresSchemas(
         } else if (
           item.table !== "sqlite_sequence" &&
           !item.pendingCapability &&
+          item.category !== "SQLite-only cache index" &&
+          item.category !== "same-version SQLite index" &&
+          item.category !== "same-version SQLite table" &&
           [
             "table",
             "column",
@@ -418,20 +464,23 @@ export async function generatePostgresSchemas(
       }
       if (!options.reportOnly) {
         files["runtime.ts"] = formatGeneratedModule(
-          generatePostgresRuntimeSource("statePostgresRuntime", {
-            eagerSql: files["state.postgres.sql"],
-            operatorRecoveryV25Sql: files["state-v24-v25.postgres.sql"],
-            preWriteIndexesV27Sql,
-            writeIndexesV27Sql,
-            clientCredentialV29Sql: files["state-v28-v29.postgres.sql"],
-            workspaceCasV35Sql: files["state-v34-v35.postgres.sql"],
-            clientCredentialSource: await generateClientCredentialSource(),
-            fragments: manifest.map(({ file, ...fragment }) => ({
-              ...fragment,
-              sql: files[file],
-            })),
-            expectedCatalog: expectedPostgresCatalog(data),
-          }),
+          generatePostgresRuntimeSource(
+            "statePostgresRuntime",
+            {
+              eagerSql: files["state.postgres.sql"],
+              operatorRecoveryV25Sql: files["state-v24-v25.postgres.sql"],
+              preWriteIndexesV27Sql,
+              writeIndexesV27Sql,
+              clientCredentialV29Sql: files["state-v28-v29.postgres.sql"],
+              workspaceCasV35Sql: files["state-v34-v35.postgres.sql"],
+              clientCredentialSource: await generateClientCredentialSource(),
+              fragments: manifest.map(({ file, ...fragment }) => ({
+                ...fragment,
+                sql: files[file],
+              })),
+            },
+            postgresCatalogTables(data),
+          ),
           { repoRoot: ROOT, outputPath: "runtime.ts", errorLabel: "state runtime" },
         );
       }
@@ -445,10 +494,14 @@ export async function generatePostgresSchemas(
       `${["-- Generated runtime DDL; the owner supplies search_path and the transaction.", ...tableStatements(data)].join("\n\n")}\n`;
     if (name === "agent" && !options.reportOnly) {
       files["agent-runtime.ts"] = formatGeneratedModule(
-        generatePostgresRuntimeSource("agentPostgresRuntime", {
-          sql: files["agent.postgres.sql"],
-          expectedCatalog: expectedPostgresCatalog(data),
-        }),
+        generatePostgresRuntimeSource(
+          "agentPostgresRuntime",
+          {
+            sql: files["agent.postgres.sql"],
+            v48CacheIndexes,
+          },
+          postgresCatalogTables(data),
+        ),
         { repoRoot: ROOT, outputPath: "agent-runtime.ts", errorLabel: "agent runtime" },
       );
       files["agent-port.json"] =

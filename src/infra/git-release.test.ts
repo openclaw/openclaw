@@ -626,9 +626,12 @@ describe.skipIf(process.platform === "win32" || Boolean(process.versions.bun))(
       const { stateDir, prefix } = await setup();
       await publishFixture(prefix, "2.0.0", "", false);
       await writeGitReleaseLauncher(prefix);
-      const other = await setup();
-      await publishFixture(other.prefix, "3.0.0", "", false);
-      await writeGitReleaseLauncher(other.prefix);
+      const other =
+        layout === "forwards to another state directory's launcher" ? await setup() : null;
+      if (other) {
+        await publishFixture(other.prefix, "3.0.0", "", false);
+        await writeGitReleaseLauncher(other.prefix);
+      }
       const checkout = path.join(stateDir, "checkout");
       const linked = layout === "is a linked worktree forwarding to this launcher";
       await fs.mkdir(path.join(checkout, "dist"), { recursive: true });
@@ -650,10 +653,7 @@ describe.skipIf(process.platform === "win32" || Boolean(process.versions.bun))(
         const launcher =
           layout === "forwards to a missing launcher"
             ? path.join(stateDir, "gone", "openclaw-launcher.mjs")
-            : path.join(
-                layout === "forwards to another state directory's launcher" ? other.prefix : prefix,
-                "openclaw-launcher.mjs",
-              );
+            : path.join(other?.prefix ?? prefix, "openclaw-launcher.mjs");
         const marker =
           linked || layout === "is a package forwarding to this launcher"
             ? path.join(checkout, ".openclaw-launcher")

@@ -136,7 +136,10 @@ export function SidebarAutomations(props: {
     const defaultAgentId = app.agents.state.agentsList?.defaultId;
     return inventory().jobs.filter(
       (job) =>
-        agentId === null || normalizeAgentId(job.agentId ?? defaultAgentId ?? agentId) === agentId,
+        agentId === null ||
+        ("effectiveAgentId" in job
+          ? job.effectiveAgentId === agentId
+          : normalizeAgentId(job.agentId ?? defaultAgentId ?? agentId) === agentId),
     );
   });
   const listed = createMemo(
@@ -300,7 +303,12 @@ export function SidebarAutomations(props: {
               {row.job.displayName ?? row.job.name}
             </span>
             <span class="sidebar-automations__byline sidebar-row-byline text-ellipsis">
-              {automationByline(row.job, row.group)}
+              {[
+                row.job.reauthorizationRequired && t("cron.attention.reauthorizationRequired"),
+                automationByline(row.job, row.group),
+              ]
+                .filter(Boolean)
+                .join(" · ")}
             </span>
           </span>
           <Show

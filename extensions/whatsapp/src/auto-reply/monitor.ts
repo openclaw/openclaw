@@ -39,6 +39,7 @@ import {
   resolveReconnectPolicy,
   sleepWithAbort,
 } from "../reconnect.js";
+import { isWhatsApp5xx, setupFailureDetail } from "../session-errors.js";
 import { formatError, getWebAuthAgeMs, readWebSelfId } from "../session.js";
 import { resolveWhatsAppSocketTiming } from "../socket-timing.js";
 import { getRuntimeConfig } from "./config.runtime.js";
@@ -223,6 +224,7 @@ export async function monitorWebChannel(
               groupMetadataCache,
               recentMessageKeys,
               baileysGroupMetaCache,
+              receiveGroupRevokes: true,
               onMessage: async (msg: WebInboundCallbackMessage) => {
                 const inboundAt = Date.now();
                 controller.noteInbound(inboundAt);
@@ -302,25 +304,36 @@ export async function monitorWebChannel(
         }
         const decision = setupDecision ?? controller.consumeReconnectAttempt();
         const normalized = setupDecision?.normalized;
+        const setup5xx = isWhatsApp5xx(normalized?.statusCode);
+        const detail = setup5xx ? setupFailureDetail(error) : undefined;
+        const setupStatus = `status ${normalized?.statusLabel}${detail ? `: ${detail}` : ""}`;
         statusController.noteReconnectAttempts(decision.reconnectAttempts);
         statusController.noteClose({
           ...(normalized ? { statusCode: normalized.statusCode } : {}),
-          error: setupDecision ? formatError(error) : authError?.message,
+          error: detail ?? (setupDecision ? formatError(error) : authError?.message),
           reconnectAttempts: decision.reconnectAttempts,
           healthState: decision.healthState,
         });
         const logData = {
           connectionId,
           ...(normalized ? { status: normalized.statusLabel } : {}),
+          ...(detail ? { error: detail } : {}),
           reconnectAttempts: decision.reconnectAttempts,
         };
         if (decision.action === "stop") {
-          reconnectLogger.warn(
-            { ...logData, maxAttempts: reconnectPolicy.maxAttempts },
-            normalized
-              ? "web reconnect: setup status error; max attempts reached"
-              : "web reconnect: auth state stayed unstable; max attempts reached",
-          );
+          if (decision.healthState === "stopped") {
+            reconnectLogger.warn(
+              { ...logData, maxAttempts: reconnectPolicy.maxAttempts },
+              normalized
+                ? "web reconnect: setup status error; max attempts reached"
+                : "web reconnect: auth state stayed unstable; max attempts reached",
+            );
+          } else {
+            reconnectLogger.warn(
+              logData,
+              "web reconnect: non-retryable setup status; stopping monitor",
+            );
+          }
           if (!normalized) {
             runtime.error(
               `WhatsApp auth state is still stabilizing after ${decision.reconnectAttempts}/${reconnectPolicy.maxAttempts} attempts. Stopping web monitoring.`,
@@ -335,7 +348,10 @@ export async function monitorWebChannel(
             );
           } else {
             runtime.error(
-              `WhatsApp Web connection closed during setup (status ${normalized.statusLabel}) after ${decision.reconnectAttempts}/${reconnectPolicy.maxAttempts} attempts. Relink with \`${formatCliCommand("openclaw channels login --channel whatsapp")}\` if the issue persists.`,
+              `WhatsApp Web connection closed during setup (${setupStatus}) after ${decision.reconnectAttempts}/${reconnectPolicy.maxAttempts} attempts. ` +
+                (setup5xx
+                  ? "Restart the channel and check the disconnect reason if it fails again."
+                  : `Relink with \`${formatCliCommand("openclaw channels login --channel whatsapp")}\` if the issue persists.`),
             );
           }
           await controller.shutdown();
@@ -349,7 +365,7 @@ export async function monitorWebChannel(
         );
         runtime.error(
           normalized
-            ? `WhatsApp Web connection closed during setup (status ${normalized.statusLabel}). Retry ${decision.reconnectAttempts}/${reconnectPolicy.maxAttempts || "∞"} in ${formatDurationPrecise(decision.delayMs ?? 0)}.`
+            ? `WhatsApp Web connection closed during setup (${setupStatus}). Retry ${decision.reconnectAttempts}/${reconnectPolicy.maxAttempts || "∞"} in ${formatDurationPrecise(decision.delayMs ?? 0)}.`
             : `WhatsApp auth state is still stabilizing. Retry ${decision.reconnectAttempts}/${reconnectPolicy.maxAttempts || "∞"} for inbox attach in ${formatDurationPrecise(decision.delayMs ?? 0)}.`,
         );
         try {
@@ -415,7 +431,10 @@ export async function monitorWebChannel(
             match:
               entry.channel === "whatsapp" &&
               normalizeReconnectAccountId(entry.accountId) === normalizedAccountId,
-            bypassBackoff: mode === "reconnect" && isNoListenerReconnectError(entry.lastError),
+            bypassBackoff:
+              mode === "reconnect" &&
+              (entry.connectionRetryAt !== undefined ||
+                isNoListenerReconnectError(entry.lastError)),
           }),
         }).catch((err: unknown) => {
           reconnectLogger.warn(

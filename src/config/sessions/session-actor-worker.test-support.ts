@@ -116,13 +116,14 @@ export function createSessionActorWorkerFixture<Database extends OpenClawAgentDa
     options: { agentId: "main", path: database.path },
     admit(stage, facts) {
       hooks.admit?.(stage, facts);
+      const preimage = isRecord(facts) ? (facts.preimage ?? facts.snapshot) : undefined;
       if (
-        stage === "transaction" &&
         isRecord(facts) &&
-        isRecord(facts.snapshot) &&
-        "writeToken" in facts.snapshot
+        (facts.preimage !== undefined || stage === "transaction") &&
+        isRecord(preimage) &&
+        "writeToken" in preimage
       ) {
-        admissionReference = structuredClone(facts.snapshot) as SessionActorEntryReference;
+        admissionReference ??= structuredClone(preimage) as SessionActorEntryReference;
       }
       if (
         isRecord(facts) &&
@@ -134,6 +135,9 @@ export function createSessionActorWorkerFixture<Database extends OpenClawAgentDa
     },
     writeTransaction(operationLabel, _owner, write, diagnosticContext, singleStatement) {
       hooks.transactions += 1;
+      if (!singleStatement) {
+        context.admit("transaction");
+      }
       const result =
         singleStatement && !hooks.withCommit && !hooks.transactionOptions
           ? runSqliteSingleStatementSync(database.db, () => write(database))

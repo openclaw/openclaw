@@ -1,5 +1,4 @@
 import { parseStrictNonNegativeInteger } from "@openclaw/normalization-core/number-coercion";
-import { modelKey } from "./model-ref-shared.js";
 
 const DEFAULT_FALLBACK_SKIP_TTL_MS = 0;
 const FALLBACK_SKIP_TTL_ENV = "OPENCLAW_FALLBACK_SKIP_TTL_MS";
@@ -42,7 +41,7 @@ function getState(): SkipCacheState {
 }
 
 function candidateKey(provider: string, model: string, authScope?: string): string {
-  return JSON.stringify([modelKey(provider, model), authScope?.trim() || null]);
+  return JSON.stringify([provider, model, authScope?.trim() || null]);
 }
 
 function pruneExpired(bucket: Map<string, SkipEntry>, now: number): void {
@@ -124,8 +123,16 @@ function getFallbackCandidateSkipEntry(params: SkipLookup): SkipEntry | undefine
   return bucket.get(candidateKey(params.provider, params.model, params.authScope));
 }
 
-export function isFallbackCandidateSkipped(params: SkipLookup): boolean {
-  return getFallbackCandidateSkipEntry(params) !== undefined;
+export function isFallbackCandidateSkipped(
+  params: SkipLookup,
+  onExpiry?: (at: number) => void,
+): boolean {
+  const entry = getFallbackCandidateSkipEntry(params);
+  if (!entry) {
+    return false;
+  }
+  onExpiry?.(entry.expiresAtMs);
+  return true;
 }
 
 export function getFallbackCandidateSkipReason(params: SkipLookup): string | undefined {

@@ -255,6 +255,14 @@ function emitAgentHarnessRunCompleted(params: {
       ...agentHarnessDiagnosticBase(harness, attemptParams, trace ?? result.diagnosticTrace),
       durationMs: Date.now() - startedAt,
       outcome,
+      ...(outcome === "error"
+        ? {
+            errorCategory:
+              completion.outcome === "blocked"
+                ? "hook_block"
+                : diagnosticErrorCategory(terminal.promptError),
+          }
+        : {}),
       ...(result.agentHarnessResultClassification
         ? { resultClassification: result.agentHarnessResultClassification }
         : {}),
@@ -419,6 +427,14 @@ export async function runAgentHarnessLifecycleAttempt(
   } finally {
     diagnostics.unsubscribe();
     transcriptOwner?.declarePromptProjection(undefined);
+  }
+
+  if (
+    result.terminal.kind === "failed" &&
+    result.replayMetadata?.replaySafe &&
+    !result.replayMetadata.hadPotentialSideEffects
+  ) {
+    recordAgentHarnessPreflightOwner(result.terminal.error, harness.id);
   }
 
   diagnostics.complete({

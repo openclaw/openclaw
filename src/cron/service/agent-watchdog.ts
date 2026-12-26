@@ -71,12 +71,14 @@ export function createCronAgentWatchdog(params: {
   let preExecutionTimeoutId: NodeJS.Timeout | undefined;
   let activeExecution: CronAgentExecutionStarted | undefined;
   let waitingForLane = false;
+  let executionDeadlineExceeded = false;
 
-  const setTimedOut = (reason: string) => {
+  const setTimedOut = (reason: string, executionDeadline = false) => {
     if (state === "timed_out" || state === "disposed") {
       return;
     }
     state = "timed_out";
+    executionDeadlineExceeded = executionDeadline;
     params.triggerTimeout(reason);
   };
   const startTimeout = () => {
@@ -85,7 +87,14 @@ export function createCronAgentWatchdog(params: {
     }
     timeoutStartedAt = monotonicNow();
     timeoutId = setTimeout(() => {
-      setTimedOut(timeoutErrorMessage(activeExecution));
+      const phase = activeExecution?.phase;
+      setTimedOut(
+        timeoutErrorMessage(activeExecution),
+        state === "executing" &&
+          params.executionKind !== "command" &&
+          phase !== undefined &&
+          CRON_AGENT_PHASE_WATCHDOG_STAGE[phase] === "execution",
+      );
     }, remainingTimeoutMs);
   };
   const clearSetupTimeout = () => {
@@ -222,8 +231,11 @@ export function createCronAgentWatchdog(params: {
       noteExecutionProgress(info);
     },
     activeExecution: () => activeExecution,
+    executionDeadlineExceeded: () => executionDeadlineExceeded,
     setupTimeoutMs: () => setupTimeoutMs,
     observedLaneWait: () => waitingForLane,
+    remainingTimeoutMs: () =>
+      Math.max(0, remainingTimeoutMs - (timeoutId ? monotonicNow() - timeoutStartedAt : 0)),
     dispose: () => {
       state = "disposed";
       if (timeoutId) {

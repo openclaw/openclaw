@@ -4,6 +4,10 @@ import {
   missingScopeErrorShape,
   type ErrorShape,
 } from "../../../packages/gateway-protocol/src/index.js";
+import {
+  gatewayStartupUnavailableDetails,
+  GATEWAY_STARTUP_RETRY_AFTER_MS,
+} from "../../../packages/gateway-protocol/src/startup-unavailable.js";
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
 import {
@@ -39,6 +43,14 @@ import { isRoleAuthorizedForMethod, parseGatewayRole } from "../role-policy.js";
 import { isDirectCronOwnerClient, isHumanCronMutation } from "./cron-human-owner.js";
 import { resolveAuthenticatedPersonalGatewayProfileId } from "./gateway-personal-caller.js";
 import type { GatewayRequestContext, GatewayRequestOptions } from "./shared-types.js";
+
+export function gatewayStartupUnavailableError(method: string): ErrorShape {
+  return errorShape(ErrorCodes.UNAVAILABLE, `${method} unavailable during gateway startup`, {
+    retryable: true,
+    retryAfterMs: GATEWAY_STARTUP_RETRY_AFTER_MS,
+    details: { ...gatewayStartupUnavailableDetails(), method },
+  });
+}
 
 function authorizeGatewayMethodScopes(
   method: string,
@@ -143,6 +155,7 @@ export function authorizeGatewayMethod(
     params,
     client,
     manager: context.execApprovalManager,
+    pluginManager: context.pluginApprovalManager,
   });
   if (participationApproval !== undefined) {
     return {
@@ -153,6 +166,9 @@ export function authorizeGatewayMethod(
             "Only the session creator or an administrator may review this participation approval.",
           ),
     };
+  }
+  if (context.unavailableGatewayMethods?.size && !methodRegistry.getHandler(method)) {
+    return { error: gatewayStartupUnavailableError(method) };
   }
   if (scopes.includes(ADMIN_SCOPE)) {
     return { error: null };

@@ -1,15 +1,15 @@
-import { selectLiveRuntimeConfig } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { isAgentToolExecutionAvailable } from "./agent-tool-availability.js";
 import { applyCodeModeCatalog } from "./code-mode.js";
 import { isLocalModelLeanEnabled } from "./local-model-lean.js";
+import { BASE_COMPACT_TOOL_SEARCH_DEFAULTS } from "./model-profiles/base.generated.js";
 import type { EmbeddedRunTrigger } from "./run-trigger.js";
 import type { AgentRuntimePlan } from "./runtime-plan/types.js";
-import type { ToolSearchConfig } from "./tool-search-protocol.js";
+import { TOOL_CALL_RAW_TOOL_NAME, type ToolSearchConfig } from "./tool-search-protocol.js";
+import type { CatalogTool } from "./tool-search-types.js";
 import { applyToolSchemaDirectoryCatalog, applyToolSearchCatalog } from "./tool-search.js";
-import type { AnyAgentTool } from "./tools/common.js";
 
 export type AgentToolSurfacePlanParams = {
   runtimePlan?: Pick<AgentRuntimePlan, "modelProfile">;
@@ -33,52 +33,87 @@ export type AgentToolSurfacePlanParams = {
 export function selectAgentToolSurfaceRuntimeConfig(
   params: AgentToolSurfacePlanParams,
   privateMessageOnly: boolean,
-) {
-  const runtimeConfig = selectLiveRuntimeConfig(params.config);
-  const selectedToolConfig: OpenClawConfig | undefined =
+  runtimeConfig: OpenClawConfig | undefined,
+  compactCatalog: boolean,
+): OpenClawConfig | undefined {
+  if (
     privateMessageOnly ||
     runtimeConfig?.tools?.toolSearch !== undefined ||
-    (params.model?.toolSearchMode !== "tools" &&
+    (!compactCatalog &&
+      params.model?.toolSearchMode !== "tools" &&
       !isLocalModelLeanEnabled({ ...params, config: runtimeConfig }))
-      ? runtimeConfig
-      : {
-          ...runtimeConfig,
-          tools: {
-            ...runtimeConfig?.tools,
-            toolSearch: { enabled: true, mode: "tools", searchDefaultLimit: 5, maxSearchLimit: 10 },
-          },
-        };
-  return { runtimeConfig, selectedToolConfig };
+  ) {
+    return runtimeConfig;
+  }
+  return {
+    ...runtimeConfig,
+    tools: {
+      ...runtimeConfig?.tools,
+      toolSearch: {
+        ...BASE_COMPACT_TOOL_SEARCH_DEFAULTS,
+        // Select every eligible tool for deferral. This travels with the worker presentation,
+        // skips optional direct schemas and never grants a tool filtered out by policy.
+        ...(compactCatalog ? { include: [{ name: "*" }] } : {}),
+      },
+    },
+  };
 }
 
 const PLUGIN_ALWAYS_LOADED_TOOL_BYTES = 13_000;
 const log = createSubsystemLogger("agents/tool-surface");
 let lastOverBudgetWarning: string | undefined;
 
-function selectAlwaysLoadedPluginToolNames(tools: readonly AnyAgentTool[]): string[] {
-  const requests = new Map<string, { name: string; bytes: number; rank: number }[]>();
+export function selectAlwaysLoadedPluginToolNames(
+  tools: readonly CatalogTool[],
+  directMcp?: ReadonlySet<string>,
+): string[] {
+  const requests = new Map<
+    string,
+    { queue: { name: string; bytes: number; rank: number }[]; used: number; bytes: number }
+  >();
   for (const tool of tools) {
     const meta = getPluginToolMeta(tool);
-    if (meta?.alwaysLoadedRank !== undefined) {
-      const { name, description, parameters } = tool;
-      const bytes = Buffer.byteLength(JSON.stringify({ name, description, parameters }));
-      const request = { name, bytes, rank: meta.alwaysLoadedRank };
-      requests.set(meta.pluginId, [...(requests.get(meta.pluginId) ?? []), request]);
+    if (meta?.alwaysLoadedRank === undefined || (meta.mcp && !directMcp)) {
+      continue;
+    }
+    const { name, description, parameters } = tool;
+    const bytes = Buffer.byteLength(JSON.stringify({ name, description, parameters }));
+    const pluginId = meta.alwaysLoadedPluginId ?? meta.pluginId;
+    let owner = requests.get(pluginId);
+    if (!owner) {
+      owner = { queue: [], used: 0, bytes: 0 };
+      requests.set(pluginId, owner);
+    }
+    owner.bytes += bytes;
+    if (directMcp?.has(name)) {
+      owner.used += bytes;
+    } else {
+      owner.queue.push({ name, bytes, rank: meta.alwaysLoadedRank });
     }
   }
-  const queues = [...requests]
-    .map(([pluginId, queue]) => ({
-      pluginId,
-      queue: queue.toSorted((a, b) => a.rank - b.rank),
-      bytes: queue.reduce((sum, request) => sum + request.bytes, 0),
-    }))
-    .toSorted((a, b) => a.bytes - b.bytes || (a.pluginId < b.pluginId ? -1 : 1));
   const loaded: string[] = [];
   const skipped: { name: string; bytes: number }[] = [];
   let remaining = PLUGIN_ALWAYS_LOADED_TOOL_BYTES;
-  for (const [index, { queue }] of queues.entries()) {
-    let share = remaining / (queues.length - index);
-    for (const request of queue) {
+  const reserved = new Set(
+    [...requests.values()].filter((owner) => owner.used > 0).toSorted((a, b) => b.used - a.used),
+  );
+  const queues = [...requests].toSorted(
+    ([a, left], [b, right]) => left.bytes - right.bytes || (a < b ? -1 : 1),
+  );
+  for (const [index, [, owner]] of queues.entries()) {
+    let available = remaining;
+    let count = queues.length - index;
+    for (const pending of reserved) {
+      if (pending.used <= available / count) {
+        break;
+      }
+      available -= pending.used;
+      count--;
+    }
+    let share = count ? available / count - owner.used : 0;
+    reserved.delete(owner);
+    remaining -= owner.used;
+    for (const request of owner.queue.toSorted((a, b) => a.rank - b.rank)) {
       if (request.bytes <= share) {
         share -= request.bytes;
         remaining -= request.bytes;
@@ -125,8 +160,21 @@ export function applyAgentToolSurfaceCatalog({
     : toolSearchConfig.mode === "directory"
       ? applyToolSchemaDirectoryCatalog
       : applyToolSearchCatalog;
-  const directToolNames = codeModeControlsEnabled ? ["message"] : ["message", "progress_card"];
-  if (!codeModeControlsEnabled && catalogParams.config?.tools?.toolSearch === undefined) {
+  const directToolNames = codeModeControlsEnabled
+    ? ["message", "ask_user"]
+    : ["message", "ask_user", "progress_card"];
+  // Policy can admit search without dispatch. Don't hide direct tools behind
+  // a compact profile when the model would have no way to invoke them.
+  const deferOptional =
+    toolSearchConfig.include &&
+    (toolSearchConfig.mode === "directory" ||
+      catalogParams.tools.some(
+        (tool) => tool.name === TOOL_CALL_RAW_TOOL_NAME && isAgentToolExecutionAvailable(tool),
+      ));
+  const keepLocalDefaults = toolSearchConfig.include
+    ? !deferOptional
+    : catalogParams.config?.tools?.toolSearch === undefined;
+  if (!codeModeControlsEnabled && keepLocalDefaults) {
     if (
       catalogParams.tools.some(
         (tool) => tool.name === "web_search" && isAgentToolExecutionAvailable(tool),
@@ -139,8 +187,9 @@ export function applyAgentToolSurfaceCatalog({
     }
   }
   if (
-    codeModeControlsEnabled ||
-    (toolSearchConfig.enabled && !toolSearchConfig.include && !toolSearchConfig.exclude)
+    !catalogParams.catalogRef?.sessionPinnedToolNames &&
+    (codeModeControlsEnabled ||
+      (toolSearchConfig.enabled && !deferOptional && !toolSearchConfig.exclude))
   ) {
     directToolNames.push(...selectAlwaysLoadedPluginToolNames(catalogParams.tools));
   }

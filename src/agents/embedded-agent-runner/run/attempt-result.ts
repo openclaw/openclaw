@@ -6,6 +6,7 @@ import {
   extractAssistantTextForPhase,
   extractAssistantTranscriptSourceText,
 } from "../../../shared/chat-message-content.js";
+import type { UltrafastFallback } from "../../../shared/fast-mode.js";
 import { findCodeRegions, isInsideCode } from "../../../shared/text/code-regions.js";
 import { readAccessProgramFallback } from "../../access-program-fallback.js";
 import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
@@ -69,8 +70,10 @@ export function createAttemptCarryover() {
 
 export type EmbeddedRunAttemptWithReceiptEvidence = EmbeddedRunAttemptResult & {
   answerSegments?: EmbeddedAttemptSubscription["answerSegments"];
+  lastAssistantMessageStartIndex?: number;
   keptAnswer?: CompletedAssistantAnswer;
   successfulNestedToolNames?: string[];
+  ultrafastFallback?: UltrafastFallback;
 };
 
 function resolveSettledTurnFinalizationContext(params: {
@@ -177,6 +180,7 @@ export function completeEmbeddedAttemptResult(
   };
   const terminal = projectAgentRunAttemptTerminal(state.terminal);
   const { assistantTexts, setTerminalLifecycleMeta } = subscription;
+  const assistant = resolveCurrentAttemptAssistant(state);
   const evidence = readSubscriptionCompletionEvidence(subscription);
 
   const deferCompletionHooksForSupersededRuntime = shouldDeferHooksForSupersededPreparedRuntime({
@@ -224,7 +228,7 @@ export function completeEmbeddedAttemptResult(
             ? { harnessId: attempt.runtimePlan.observability.harnessId }
             : {}),
           assistantTexts,
-          lastAssistant: state.lastAssistant,
+          lastAssistant: assistant,
           usage: state.attemptUsage,
         },
         {
@@ -270,7 +274,6 @@ export function completeEmbeddedAttemptResult(
   const finalPresentation = input.preparedStreamRuntime.stream.getFinalPresentation(
     keptAnswer?.assistant ?? terminalAssistant,
   );
-  const assistant = resolveCurrentAttemptAssistant(state);
   let textToolCall: ReturnType<typeof classifyPlainTextToolCall>;
   if (
     state.terminal.kind === "ok" &&
@@ -337,6 +340,9 @@ export function completeEmbeddedAttemptResult(
     accessProgram === "daybreak_red"
       ? { cyberAccessProgram: accessProgram }
       : {}),
+    ...(sessionRuntime.transport.ultrafastFallback
+      ? { ultrafastFallback: sessionRuntime.transport.ultrafastFallback }
+      : {}),
     ...(textToolCall ? { textToolCallAttempt: true, textToolCallName: textToolCall.name } : {}),
     ...state,
     ...evidence,
@@ -353,6 +359,7 @@ export function completeEmbeddedAttemptResult(
     bootstrapPromptWarningSignaturesSeen: bootstrapPromptWarning.warningSignaturesSeen,
     bootstrapPromptWarningSignature: bootstrapPromptWarning.signature,
     answerSegments: subscription.answerSegments,
+    lastAssistantMessageStartIndex: subscription.getLastAssistantMessageStartIndex(),
     latestMcpAppChannelView: subscription.getLatestMcpAppChannelView(),
     latestMcpConnectAction: subscription.getLatestMcpConnectAction(),
     lastAssistantTextMessageIndex: subscription.getLastAssistantTextMessageIndex(),

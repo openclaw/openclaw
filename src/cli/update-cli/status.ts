@@ -18,6 +18,7 @@ import { validateConfigObjectRaw } from "../../config/validation-core.js";
 import {
   auditGatewayServiceConfig,
   reportableDefinitionError,
+  SERVICE_AUDIT_CODES,
   type ServiceDefinitionDrift,
 } from "../../daemon/service-audit.js";
 import { resolveGatewayService } from "../../daemon/service.js";
@@ -56,7 +57,7 @@ import { withArtifactPreservingStateSnapshot } from "../../state/openclaw-state-
 import { canWriteUpdatePackage } from "../../update/package-write-access.js";
 import { resolveSafeTimeoutDelayMs } from "../../utils/timer-delay.js";
 import { VERSION } from "../../version.js";
-import { formatCliCommand } from "../command-format.js";
+import { formatCliCommand, formatRecoveryCommand } from "../command-format.js";
 import { parseUpdateTimeoutMs, resolveUpdateRoot, type UpdateStatusOptions } from "./shared.js";
 import { readUpdateRecoverySetStatus } from "./status-recovery.js";
 import { inspectUpdateReleaseStatus } from "./status-releases.js";
@@ -66,7 +67,7 @@ import { resolveRefusedRestartRecovery } from "./update-refused-restart-recovery
 
 export async function updateStatusCommand(opts: UpdateStatusOptions): Promise<void> {
   const checkTimeoutMs = parseUpdateTimeoutMs(opts.timeout);
-  const timeoutMs = resolveSafeTimeoutDelayMs(Math.max(30_000, checkTimeoutMs ?? 0));
+  const timeoutMs = resolveSafeTimeoutDelayMs(Math.max(30_000, (checkTimeoutMs ?? 0) + 10_000));
   const scope = new AsyncWorkScope();
   const timer = setTimeout(
     () => scope.beginClose(new Error(`Update status timed out after ${timeoutMs / 1000} seconds`)),
@@ -105,6 +106,8 @@ async function inspectUpdateStatus(
   };
   const deadline = performance.now() + timeoutMs;
   const remainingMs = () => Math.max(1, Math.ceil(deadline - performance.now()));
+  const checkBudgetMs = () =>
+    Math.min(checkTimeoutMs ?? Infinity, Math.max(remainingMs() - 8000, remainingMs() / 2));
   const inspect = async <T>(
     section: string,
     operation: () => T | Promise<T>,
@@ -136,8 +139,8 @@ async function inspectUpdateStatus(
   const migrationWarningErrors: string[] = [];
   const databaseInspectionPromise = inspect(
     "state database",
-    () =>
-      withUpdateDatabaseEngine(process.env, async () => ({
+    () => {
+      return withUpdateDatabaseEngine(process.env, async () => ({
         status: Promise.all([
           inspect<RunStatus>("update history", readRunStatus, {
             runStatusError: "Update history inspection unavailable",
@@ -194,7 +197,8 @@ async function inspectUpdateStatus(
           ]),
           warnings: Promise.resolve([[], undefined] as const),
         };
-      }),
+      });
+    },
     undefined,
     (message) => {
       migrationWarningErrors[0] = message;
@@ -215,7 +219,7 @@ async function inspectUpdateStatus(
     () =>
       checkUpdateStatus({
         root,
-        timeoutMs: Math.min(checkTimeoutMs ?? Infinity, remainingMs()),
+        timeoutMs: checkBudgetMs(),
         signal,
         fetchGit: true,
         useDetachedDevUpstream: configChannel === "dev",
@@ -246,7 +250,7 @@ async function inspectUpdateStatus(
                   root: git.root,
                   sha: currentSha,
                   channel: gitTargetChannel,
-                  timeoutMs: Math.min(checkTimeoutMs ?? Infinity, remainingMs()),
+                  timeoutMs: checkBudgetMs(),
                 }),
             ),
           undefined,
@@ -310,7 +314,7 @@ async function inspectUpdateStatus(
     ? []
     : [
         ...formatConfigIssueLines(configValidation.issues, "", { normalizeRoot: true }),
-        "Run openclaw doctor --fix to repair the configuration.",
+        `Run ${formatRecoveryCommand("openclaw doctor --fix")} to repair the configuration.`,
       ].map(safeMessage);
   const lastGatewayInstallationReplacement = replacement
     ? { ...replacement, reason: safeMessage(replacement.reason) }
@@ -339,11 +343,15 @@ async function inspectUpdateStatus(
       : undefined;
     if (audit) {
       const definitionError = reportableDefinitionError(audit);
+      const hostShutdownLimit = audit.issues.find(
+        (issue) => issue.code === SERVICE_AUDIT_CODES.systemdUserManagerStopTimeout,
+      );
       serviceDefinition = {
         drift: audit.definitionDrift ?? [],
         warnings: [
           ...(audit.definitionDrift ?? []).map((fact) => fact.message),
           ...(definitionError ? [definitionError] : []),
+          ...(hostShutdownLimit ? [hostShutdownLimit.message] : []),
         ].map(safeMessage),
       };
     }
@@ -408,9 +416,10 @@ async function inspectUpdateStatus(
   const packageRoot = update.root ?? root;
   const packageNotWritable =
     packageRoot !== null && !(await canWriteUpdatePackage(packageRoot, update.installKind));
-  const automaticUpdateHint = packageNotWritable
-    ? `Automatic core updates cannot apply: the package is not writable by the service account. Run: sudo openclaw update --yes --tag ${channelToNpmTag(channelInfo.channel)}`
-    : null;
+  const automaticUpdateHint =
+    packageNotWritable && !releaseStatus?.releaseOwner
+      ? `Automatic core updates cannot apply: the package is not writable by the service account. Run: sudo openclaw update --yes --tag ${channelToNpmTag(channelInfo.channel)}`
+      : null;
 
   const displayedRun = activeRun ?? ("lastRun" in runStatus ? runStatus.lastRun : undefined);
   const currentRunHealth =
@@ -592,6 +601,15 @@ async function inspectUpdateStatus(
               "refused restart recovery",
               () => resolveRefusedRestartRecovery({ run, activeRoot: update.root }),
               undefined,
+              (message) => {
+                if (
+                  !inspectionErrors.some(
+                    (error) => error.section === "service command" && error.message === message,
+                  )
+                ) {
+                  printWarning(`OpenClaw couldn’t check how to restart the Gateway: ${message}`);
+                }
+              },
             )
           : undefined;
       const summary = renderUpdateRunSummary(
@@ -643,7 +661,7 @@ async function inspectUpdateStatus(
 
   const updateHint =
     automaticUpdateHint ??
-    (activeRun || progressUnavailable || releaseStatus?.notice
+    (activeRun || progressUnavailable || releaseStatus?.notice || releaseStatus?.releaseOwner
       ? null
       : formatUpdateAvailableHint(update));
   if (updateHint) {

@@ -7,7 +7,6 @@ import { pathToFileURL } from "node:url";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { requireOptionArgument } from "./lib/arg-utils.mts";
 import {
-  assertCompatibleCliStartupExecutionModes,
   assertCompatibleCliStartupMemoryMetrics,
   cliStartupExecutionMode,
   cliStartupMemoryMetric,
@@ -627,10 +626,6 @@ function buildCliMemoryDeltaRows(current: JsonValue, baseline: JsonValue) {
   if (!current || !baseline) {
     return [];
   }
-  assertCompatibleCliStartupExecutionModes(
-    valueAt(baseline, "primary"),
-    valueAt(current, "primary"),
-  );
   assertCompatibleCliStartupMemoryMetrics(
     valueAt(baseline, "primary"),
     valueAt(current, "primary"),
@@ -848,13 +843,19 @@ function buildObservationRows(summary: JsonValue) {
 
 export function buildMarkdown(sourceDir: string, baselineSourceDir: string | null) {
   const current = loadSourceArtifacts(sourceDir, { required: true });
-  const baseline = loadSourceArtifacts(baselineSourceDir ?? null);
+  const publishedBaseline = loadSourceArtifacts(baselineSourceDir);
   const gatewaySummaryPath = path.join(sourceDir, "gateway-cpu", "summary.json");
   const gatewaySummary = readRequiredJson(gatewaySummaryPath, "gateway observation summary");
   if (!current) {
     throw new Error(`[source-performance] missing required source dir: ${sourceDir}`);
   }
   validateGatewaySummaryArtifact(gatewaySummary, gatewaySummaryPath);
+  const currentMode = cliStartupExecutionMode(valueAt(current.cli, "primary"));
+  const baselineMode = publishedBaseline?.cli
+    ? cliStartupExecutionMode(valueAt(publishedBaseline.cli, "primary"))
+    : null;
+  const incompatibleModes = baselineMode !== null && baselineMode !== currentMode;
+  const baseline = incompatibleModes ? null : publishedBaseline;
   const memoryDeltaRows = buildMemoryDeltaRows(current, baseline);
 
   const lines = [
@@ -881,9 +882,11 @@ export function buildMarkdown(sourceDir: string, baselineSourceDir: string | nul
     ),
     "## Memory Trend",
     "",
-    baseline
-      ? "Compared with the latest published mock-provider source probe for this tested ref."
-      : "No published source baseline was available for this tested ref.",
+    incompatibleModes
+      ? `No compatible published source baseline for this tested ref: CLI execution modes differ (baseline: ${baselineMode}; current: ${currentMode}). Showing current measurements only.`
+      : baseline
+        ? "Compared with the latest published mock-provider source probe for this tested ref."
+        : "No published source baseline was available for this tested ref.",
     "",
     ...table(
       [

@@ -9,6 +9,7 @@ import type {
 import type { HistoryEntry } from "openclaw/plugin-sdk/reply-history";
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-runtime";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
+import type { SignalTextStyleRange } from "../format.js";
 import type { SignalSender } from "../identity.js";
 
 export type SignalIngressLifecycle = Omit<ChannelIngressMonitorLifecycle, "admission">;
@@ -44,6 +45,7 @@ export type SignalDataMessage = {
   remoteDelete?: (SignalDeleteTarget & { timestamp?: number | null }) | null;
   adminDelete?: SignalDeleteTarget | null;
   mentions?: Array<SignalMention> | null;
+  textStyles?: SignalTextStyleRange[] | null;
   groupInfo?: {
     groupId?: string | null;
     groupName?: string | null;

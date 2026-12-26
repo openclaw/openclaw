@@ -570,6 +570,39 @@ describe("sessions view", () => {
     expect(queryAll(".session-subagent .session-row__error")).toHaveLength(1);
   });
 
+  it.each([25, 100, 500])(
+    "updates one of %i siblings without recopying earlier children",
+    async (count) => {
+      const parent = createRow("agent:main:parent");
+      const children = Array.from({ length: count }, (_, index) =>
+        createRow("agent:main:subagent:" + index, {
+          spawnedBy: parent.key,
+          label: "Child " + index,
+        }),
+      );
+      await renderSettled([parent, ...children]);
+      const toggle = expectDefined(getButton(".session-subagents-toggle"), "subagent toggle");
+      for (const index of [count - 1, count - 2]) {
+        children[index] = { ...children[index]!, label: "Updated " + index };
+        const rows = [parent, ...children];
+        using writes = vi.spyOn(Map.prototype, "set");
+        renderView(rows);
+        const childBuckets = writes.mock.calls.filter(
+          ([key, bucket]) =>
+            key === parent.key && Array.isArray(bucket) && bucket[0] === children[0],
+        );
+        expect(childBuckets.length).toBeLessThanOrEqual(1);
+        expect(getButton(".session-subagents-toggle")).toBe(toggle);
+      }
+      toggle.click();
+      flush();
+      expectTexts(
+        ".session-subagent .session-row__title",
+        children.map((row) => row.label!),
+      );
+    },
+  );
+
   it("selects in place and acts on the selection", async () => {
     document.body.append(container);
     const props = {
@@ -622,13 +655,14 @@ describe("sessions view", () => {
     expect(query(".sessions-search")).not.toBeNull();
   });
 
-  it("filters by group and person and counts active filters on the trigger", async () => {
+  it("filters by group, person and device and counts active filters on the trigger", async () => {
     const onFiltersChange = vi.fn();
     const filters = {
       activeMinutes: "",
       limit: "50",
       includeGlobal: true,
       includeUnknown: false,
+      deviceFilter: null,
       groupFilter: null,
       ownerFilter: null,
     };
@@ -640,12 +674,22 @@ describe("sessions view", () => {
     });
     const trigger = expectDefined(getButton(".sessions-filter-popover__trigger"), "filters");
     expect(trigger.textContent?.trim()).toBe("Filters");
-    const [group, person] = [...queryAll<HTMLSelectElement>("#sessions-filter-popover select")];
+    const [group, person, device] = [
+      ...queryAll<HTMLSelectElement>("#sessions-filter-popover select"),
+    ];
     expect([...group!.options].map((option) => option.textContent)).toEqual([
       "All groups",
       "Research",
       "Release",
     ]);
+    expect(device!.labels?.[0]?.textContent).toBe("Device");
+    expect([...device!.options].map((option) => option.textContent)).toEqual([
+      "All devices",
+      "Gateway",
+      "No device",
+    ]);
+    choose(device!, "gateway");
+    expect(onFiltersChange).toHaveBeenLastCalledWith({ ...filters, deviceFilter: "gateway" });
     choose(group!, "Research");
     expect(onFiltersChange).toHaveBeenLastCalledWith({ ...filters, groupFilter: "Research" });
     choose(person!, "profile-ada");
@@ -654,11 +698,13 @@ describe("sessions view", () => {
     await renderSettled([], {
       ...filters,
       groupFilter: "Research",
+      deviceFilter: "node:removed",
       ownerFilter: "profile-ada",
       ownerOptions: [{ type: "human", id: "profile-ada", label: "Ada" }],
     });
-    expect(text(".sessions-filter-popover__count")).toBe("2");
-    expect(trigger.getAttribute("aria-label")).toBe("Filters, 2 active");
+    expect(device!.value).toBe("node:removed");
+    expect(text(".sessions-filter-popover__count")).toBe("3");
+    expect(trigger.getAttribute("aria-label")).toBe("Filters, 3 active");
     expect(query(".sessions-empty")?.textContent).toContain("No sessions match your filters.");
   });
 
@@ -814,4 +860,16 @@ describe("sessions view at phone width", () => {
     expect(onSortChange).toHaveBeenLastCalledWith("updated", "asc");
     expect(text("#sessions-filter-popover .oc-sheet__title")).toBe("Filters");
   });
+});
+
+it("keeps the age of an idle session current without a list refresh", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+  onTestFinished(() => void vi.useRealTimers());
+  vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  renderView(createRow("quiet", { updatedAt: Date.now() - 2 * 60_000 }));
+  const age = query(".session-row__time");
+  expect(age?.textContent).toBe("2m");
+
+  await vi.advanceTimersByTimeAsync(6 * 60_000);
+  expect(age?.textContent).toBe("8m");
 });

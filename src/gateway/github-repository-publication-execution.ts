@@ -19,6 +19,7 @@ import { publicationParticipantDisplayName } from "./github-publication-content.
 import {
   GitHubPublicationKnownFailure,
   GitHubPublicationRecoveryPendingError,
+  GitHubPublicationUnconfirmedError,
   GitHubPublicationRequesterUnavailableError,
   GitHubPublicationWorkspaceChangedError,
   resolveGitHubPublicationFailure,
@@ -325,19 +326,19 @@ export function createRepositoryGitHubPublicationExecution(params: {
           const host = identity.host ?? resolveGitHubHost();
           const dir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-publication-"));
           try {
-            const materialized = await materializeRepositoryCheckpoint({
-              dir,
-              row,
-              snapshot: prepared.snapshot,
-              snapshotRoot: prepared.snapshotRoot,
-              identity,
-              host,
-            });
             const actor = action ? undefined : getRequester().snapshot.actor;
             const published = await publishGitHubWorktree({
               row,
               cwd: dir,
-              materialized,
+              materialize: () =>
+                materializeRepositoryCheckpoint({
+                  dir,
+                  row,
+                  snapshot: prepared.snapshot,
+                  snapshotRoot: prepared.snapshotRoot,
+                  identity,
+                  host,
+                }),
               storePath: loaded.storePath,
               readCurrentEntry: () => assertReceiptOwner(row, preparedOwner).loaded.entry,
               identity,
@@ -383,6 +384,9 @@ export function createRepositoryGitHubPublicationExecution(params: {
         params.disk && { ...params.disk, captureRequestIds: context.captureRequestIds },
       );
     } catch (error) {
+      if (execution && error instanceof GitHubPublicationUnconfirmedError) {
+        return projectGitHubPublicationResult(await execution.interrupt());
+      }
       if (
         isAbortError(error) ||
         error instanceof GitHubPublicationRecoveryPendingError ||

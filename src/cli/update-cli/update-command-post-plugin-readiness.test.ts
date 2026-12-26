@@ -198,7 +198,7 @@ it("reports final version mismatches once, not ones a later Doctor repaired", as
   expect(collectPostCorePluginAdvisories(result)).toEqual([
     unavailable.message,
     migration.message,
-    'Plugin "tokenjuice" could not be updated. Fix: `openclaw gateway stop` && `openclaw plugins update tokenjuice` && `openclaw gateway start`.',
+    'Plugin "tokenjuice" could not be updated. Stop the Gateway, run `openclaw plugins update tokenjuice`, then start the Gateway again, even if the update fails.',
   ]);
   const finalDoctorDrift =
     "core/doctor/workspace-status: Plugin tokenjuice is 2026.10.10, but a Gateway restart will load OpenClaw 2026.11.10.";

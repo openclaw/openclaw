@@ -1,159 +1,92 @@
 import fs from "node:fs/promises";
-import { createRequire } from "node:module";
 import path from "node:path";
-import { runInNewContext } from "node:vm";
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import {
-  createNoisyPngBuffer,
-  createSolidPngBuffer,
-} from "../../../test/helpers/image-fixtures.js";
-import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
+  installSessionPlacementAdmissionProvider,
+  withSessionPlacementTurnAdmission,
+} from "../../agents/session-placement-admission.js";
 import {
   claimAgentRunDelegatedAuthority,
   releaseAgentRunDelegatedAuthority,
   rotateAgentRunRegistryLifecycleGeneration,
 } from "../../infra/agent-run-registry.js";
-import { listDirectoryTreeStrict } from "../../infra/directory-walk.js";
-import * as rootLogger from "../../logger.js";
-import * as localMediaAccess from "../../media/local-media-access.js";
+import { MediaReferenceError } from "../../media/inbound-media-uri.js";
 import { readPersistedMediaFacts } from "../../media/media-facts.js";
-import * as mediaReferences from "../../media/media-reference.js";
-import { cleanOldMedia, getMediaDir, saveMediaBuffer } from "../../media/store.js";
+import { saveMediaBuffer } from "../../media/store.js";
 import { waitForSessionRunEnd } from "../../sessions/session-controller.native-runtime.js";
-import type { UserTurnInput } from "../../sessions/user-turn-input.types.js";
-import {
-  buildPersistedUserTurnMessage,
-  createUserTurnTranscriptRecorder,
-} from "../../sessions/user-turn-transcript.js";
+import type {
+  PersistedUserTurnMessage,
+  UserTurnInput,
+} from "../../sessions/user-turn-input.types.js";
+import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
-import type { WorkerLaunchPlan } from "../../worker/launch-descriptor.js";
-import { NODE_WORKER_WORKSPACE_STDOUT_MAX_BYTES } from "../../worker/node-workspace-protocol.js";
-import { parseMessageWithAttachments } from "../chat-attachments.js";
-import { result as processResult } from "./bootstrap.test-support.js";
-import { projectWorkerSessionTurnClaim } from "./placement-record.js";
-import { createWorkerSessionPlacementGate } from "./placement-worker-gate.js";
-import type { WorkerTurnTunnelHandle } from "./tunnel-contract.js";
+import { projectPlacementTurnClaim } from "./placement-record.js";
+import type { WorkerTunnelHandle } from "./tunnel-contract.js";
 import {
   environmentForTunnel,
   expectUncalled,
   runIdentity,
 } from "./worker-turn-launcher-flow.test-support.js";
 import {
-  createWorkerTurnTunnel,
-  reconcileUnchangedLocalWorkspace,
   SESSION_ID,
   attachedEnvironment,
   cleanupWorkerTurnLauncherTest,
+  createRemoteExecTunnel,
   createWorkerSessionTurnPlacementProvider,
   openSessionManager,
   placements,
   root,
+  runWorkspaceCommandIn,
   seedActivePlacement,
   sessionTarget,
   setupWorkerTurnLauncherTest,
   turn,
 } from "./worker-turn-launcher.test-support.js";
+import { WORKER_ATTACHMENT_DIRECTORY_PREFIX } from "./workspace-path-exclusions.js";
 
 afterAll(closeStateDatabaseForTest);
 
-function recordInput(input: Parameters<typeof createUserTurnTranscriptRecorder>[0]["input"]) {
+type Input = UserTurnInput;
+type Command = Parameters<WorkerTunnelHandle["runWorkspaceCommand"]>[0];
+
+function recordInput(input: Input) {
   return createUserTurnTranscriptRecorder({
     target: { ...sessionTarget, sessionEntry: undefined },
     input,
   });
 }
 
-type Input = UserTurnInput;
-type Prompt = WorkerLaunchPlan["assignment"]["prompt"];
-function parts(prompt: Prompt) {
-  if (!Array.isArray(prompt)) {
-    throw new Error("missing multimodal prompt");
-  }
-  return prompt;
-}
-const imageData = (prompt: Prompt) =>
-  parts(prompt)
-    .filter((part) => part.type === "image")
-    .map((part) => part.data);
-const urls = (message: Parameters<typeof readPersistedMediaFacts>[0]) =>
-  readPersistedMediaFacts(message)?.map((fact) => fact.url);
-const save = (bytes: Buffer, type = "image/png") => saveMediaBuffer(bytes, type, "inbound");
-const ref = ({ id }: { id: string }, contentType = "image/png", hydrationSuppressed = false) => ({
+const save = (bytes: Buffer, type = "image/png", name?: string) =>
+  saveMediaBuffer(bytes, type, "inbound", bytes.length, name);
+const ref = ({ id }: { id: string }, contentType = "image/png") => ({
   url: `media://inbound/${id}`,
   contentType,
-  ...(hydrationSuppressed ? { hydrationSuppressed } : {}),
 });
-const workerPath = (file: string) =>
-  path.posix.join("/worker/workspace", file.split(path.sep).join("/"));
-const inlineImage = () => ({
-  type: "image" as const,
-  data: createSolidPngBuffer(2, 2, { r: 255, g: 0, b: 0 }).toString("base64"),
-  mimeType: "image/png",
-});
-const messages = async () => (await openSessionManager()).buildSessionContext().messages;
+const attachmentOperation = (command: Command) =>
+  command.argv[4]?.startsWith(WORKER_ATTACHMENT_DIRECTORY_PREFIX) ? command.argv[5] : undefined;
+const stagedName = (index: number, { id }: { id: string }) => {
+  const parsed = path.parse(id);
+  return `${index}-${parsed.name}${parsed.ext}`;
+};
 const users = async () =>
   (await openSessionManager())
     .getBranch()
     .flatMap((entry) =>
       entry.type === "message" && entry.message.role === "user" ? [entry.message] : [],
     );
-const appendInput = async (input: Input) =>
-  (await openSessionManager()).appendMessageAsync(buildPersistedUserTurnMessage(input));
-const silentWarning = () => vi.spyOn(rootLogger, "logWarn").mockImplementation(() => {});
 
-async function imagePair(png: Buffer) {
-  const image = await save(png);
-  const described = await save(png);
-  const media = [ref(image), ref(described, "image/png", true)];
-  return { image, described, media };
-}
-
-async function harness(assistantText = "image received", workspace?: string) {
-  await seedActivePlacement("worker-turn", workspace);
-  const launches: WorkerLaunchPlan[] = [];
-  const remoteFiles = new Map<string, Buffer>();
+async function harness() {
+  const remote = path.join(await fs.realpath(root), "remote");
+  await fs.mkdir(remote);
+  await seedActivePlacement("remote-exec", remote);
   const environment = attachedEnvironment();
-  const tunnel: WorkerTurnTunnelHandle = createWorkerTurnTunnel({
-    syncWorkspace: vi.fn(async () => {
-      throw new Error("must not resync active workspace");
-    }),
-    stageAttachments: vi.fn(async (request) => {
-      expect(request.isAuthorized()).toBe(true);
-      for (const file of (await listDirectoryTreeStrict(request.localPath)).map(
-        (walkEntry) => walkEntry.relativePath,
-      )) {
-        const source = path.join(request.localPath, file);
-        if ((await fs.stat(source)).isFile() && !remoteFiles.has(file)) {
-          remoteFiles.set(file, await fs.readFile(source));
-        }
-      }
-    }),
-    quiesceWorkspace: vi.fn(async () => ({ assertActive: async () => {}, resume: async () => {} })),
-    reconcileWorkspace: vi.fn(reconcileUnchangedLocalWorkspace),
-    launchTurn: vi.fn<WorkerTurnTunnelHandle["launchTurn"]>(async (request) => {
-      launches.push(structuredClone(request.plan));
-      request.onDispatchReady?.();
-      const leaf = await (
-        await openSessionManager()
-      ).appendMessageAsync(
-        makeAgentAssistantMessage({
-          content: [{ type: "text", text: assistantText }],
-          timestamp: Date.now(),
-        }),
-      );
-      const seq = request.plan.assignment.transcript.nextSeq;
-      await createWorkerSessionPlacementGate(placements).updateAckCursors({
-        claim: request.turnClaim,
-        transcriptSeq: seq,
-        liveSeq: request.plan.assignment.liveEvents.nextSeq,
-      });
-      return processResult({
-        stdout: JSON.stringify({
-          status: "completed",
-          transcriptLeafId: leaf,
-          transcriptNextSeq: seq + 1,
-        }),
-      });
+  const run = runWorkspaceCommandIn(remote);
+  const intercept = vi.fn(async (_command: Command) => {});
+  const tunnel = createRemoteExecTunnel({
+    runWorkspaceCommand: vi.fn(async (command: Command) => {
+      await intercept(command);
+      return await run(command);
     }),
   });
   const provider = createWorkerSessionTurnPlacementProvider({
@@ -164,31 +97,56 @@ async function harness(assistantText = "image received", workspace?: string) {
       destroy: async () => environment,
     }),
   });
-  const runLocal = vi.fn(async () => ({ meta: { durationMs: 0 } }));
-  const execute = async (input: Parameters<typeof provider.executeTurn>[1]) =>
-    await provider.executeTurn(runIdentity(input.runId), input, runLocal);
-  const inputFiles = () =>
-    new Map([...remoteFiles].filter(([file]) => path.basename(file) !== ".gitignore"));
-  const record = (
-    runId: string,
-    input: Input,
-    overrides: Partial<Parameters<typeof execute>[0]> = {},
-  ) => execute({ ...turn(runId), userTurnTranscriptRecorder: recordInput(input), ...overrides });
-  const assignment = (index = 0) => launches[index]!.assignment;
-  return {
-    launches,
-    remoteFiles,
-    inputFiles,
-    tunnel,
-    environment,
-    execute,
-    record,
-    assignment,
-    runLocal,
+  onTestFinished(installSessionPlacementAdmissionProvider(provider));
+  const observed: Array<{
+    prompt: string;
+    transcriptPrompt?: string;
+    files: Map<string, Buffer>;
+    transcriptMessage?: PersistedUserTurnMessage;
+  }> = [];
+  const readStaged = async (prompt: string) => {
+    const files = new Map<string, Buffer>();
+    const match = /"(openclaw-inbound-[^"/]+)\/"/u.exec(prompt);
+    if (!match) {
+      return files;
+    }
+    const directory = path.join(remote, match[1]!);
+    for (const name of (await fs.readdir(directory)).toSorted()) {
+      files.set(name, await fs.readFile(path.join(directory, name)));
+    }
+    return files;
   };
+  const execute = async (input: Parameters<typeof provider.executeTurn>[1]) => {
+    const runLocal = vi.fn(async () => {
+      const transcriptMessage = await input.userTurnTranscriptRecorder?.resolveMessage();
+      observed.push({
+        prompt: input.prompt,
+        transcriptPrompt: input.transcriptPrompt,
+        files: await readStaged(input.prompt),
+        ...(transcriptMessage ? { transcriptMessage } : {}),
+      });
+      return { payloads: [{ text: "attachments received" }], meta: { durationMs: 1 } };
+    });
+    try {
+      if (!input.admittedRunContext && input.preparedRunAdmission) {
+        input.admittedRunContext = await input.preparedRunAdmission.admit("embedded");
+      }
+      return {
+        result: await withSessionPlacementTurnAdmission(runIdentity(input.runId), input, runLocal),
+        runLocal,
+      };
+    } catch (error) {
+      return { error, runLocal };
+    }
+  };
+  const stagedDirectories = async () =>
+    (await fs.readdir(remote)).filter((entry) =>
+      entry.startsWith(WORKER_ATTACHMENT_DIRECTORY_PREFIX),
+    );
+  return { remote, environment, tunnel, intercept, execute, observed, stagedDirectories };
 }
 
-describe("cloud turn media boundary", () => {
+describe("remote-exec turn media boundary", () => {
   beforeEach(async () => {
     await setupWorkerTurnLauncherTest();
     const bin = path.join(root, "bin");
@@ -197,362 +155,122 @@ describe("cloud turn media boundary", () => {
     vi.stubEnv("PATH", `${bin}${path.delimiter}${process.env.PATH ?? ""}`);
   });
   afterEach(async () => {
-    vi.useRealTimers();
     vi.restoreAllMocks();
     await cleanupWorkerTurnLauncherTest({ reuseReadWorkers: true });
     vi.unstubAllEnvs();
   });
 
-  it("stages relative worker reply bytes before post-turn reconciliation without using the Gateway copy", async () => {
-    const remoteRoot = path.join(root, "remote-output");
-    const remotePath = path.join(remoteRoot, "reply.txt");
-    const bytes = Buffer.from("worker-only output\n".repeat(5_000));
-    await fs.mkdir(remoteRoot);
-    await fs.writeFile(remotePath, bytes);
-    await fs.writeFile(path.join(root, "reply.txt"), "stale Gateway copy");
-    const text = "MEDIA:./reply.txt";
-    const rig = await harness(text, remoteRoot);
-    vi.mocked(rig.tunnel.runWorkspaceCommand).mockImplementation(async ({ argv }) => {
-      let stdout = "";
-      let stderr = "";
-      const commandProcess = {
-        argv: [process.execPath, path.resolve(remoteRoot, argv[4]!), ...argv.slice(5)],
-        platform: process.platform,
-        exitCode: 0,
-        stdout: { write: (value: string) => (stdout += value) },
-        stderr: { write: (value: string) => (stderr += value) },
-      };
-      runInNewContext(argv[2]!, {
-        Buffer,
-        process: commandProcess,
-        require: createRequire(import.meta.url),
-      });
-      return processResult({
-        stdout: stdout.slice(0, NODE_WORKER_WORKSPACE_STDOUT_MAX_BYTES),
-        stderr,
-        code: commandProcess.exitCode,
-      });
-    });
-    vi.mocked(rig.tunnel.reconcileWorkspace)
-      .mockImplementationOnce(reconcileUnchangedLocalWorkspace)
-      .mockImplementationOnce(async (request) => {
-        await fs.rm(remotePath);
-        return await reconcileUnchangedLocalWorkspace(request);
-      });
-
-    const result = await rig.execute(turn("outbound-relative"));
-    await waitForSessionRunEnd(SESSION_ID, null);
-    const mediaUrl = result.payloads?.[0]?.mediaUrl;
-    expect(mediaUrl).toBeTypeOf("string");
-    expect(path.dirname(mediaUrl!)).toBe(path.join(getMediaDir(), "outbound"));
-    await expect(fs.readFile(mediaUrl!)).resolves.toEqual(bytes);
-    await expect(fs.stat(remotePath)).rejects.toMatchObject({ code: "ENOENT" });
-    const branch = (await openSessionManager()).getBranch();
-    expect(branch.findLast((entry) => entry.type === "message")).toMatchObject({
-      type: "message",
-      message: { role: "assistant", content: [{ type: "text", text }] },
-    });
-  });
-
-  it("preserves ordered managed image input, follow-up files, replay and canonical paths", async () => {
-    const rig = await harness();
-    const png = createNoisyPngBuffer(256, 256);
-    expect(png.length).toBeGreaterThan(64 * 1024);
-    const small = createSolidPngBuffer(2, 2, { r: 255, g: 0, b: 0 });
-    const saved = await save(png);
-    const media = [ref(saved), ref(await save(small))];
-    const input = {
-      text: "compare in order",
-      media,
-      mediaImageLayout: {
-        slots: [
-          { kind: "offloaded", factIndex: 0 },
-          { kind: "inline", factIndex: 1 },
-        ],
-      },
-    } satisfies Input;
-    const {
-      images: [inline],
-    } = await parseMessageWithAttachments("compare in order", [
-      { content: small.toString("base64"), mimeType: "image/png", fileName: "inline.png" },
-    ]);
-    expect(inline).toEqual({
-      type: "image",
-      data: small.toString("base64"),
-      mimeType: "image/png",
-    });
-    if (!inline) {
-      throw new Error("missing parsed inline image");
-    }
-    const wireInline = { type: "image" as const, data: inline.data, mimeType: inline.mimeType };
-    await rig.record("images-first", input, {
-      prompt: "compare in order",
-      images: [inline],
-      imageOrder: ["offloaded", "inline"],
-    });
-    const content = parts(rig.assignment().prompt);
-    expect(imageData(content)).toEqual([png.toString("base64"), inline.data]);
-    expect(rig.inputFiles().size).toBe(2);
-    const promptText = content
-      .filter((part) => part.type === "text")
-      .map((part) => part.text)
-      .join("\n");
-    for (const file of rig.inputFiles().keys()) {
-      expect(promptText).toContain(workerPath(file));
-    }
-    const preservedPath = [...rig.inputFiles().keys()][0]!;
-    rig.remoteFiles.set(preservedPath, Buffer.from("worker edit"));
-
-    const document = await save(Buffer.from("second turn document"), "text/plain");
-    await rig.record(
-      "images-followup",
-      {
-        text: "read the file",
-        media: [ref(document, "text/plain")],
-      },
-      { prompt: "read the file" },
-    );
-    expect(rig.inputFiles().size).toBe(3);
-    expect(rig.remoteFiles.get(preservedPath)?.toString()).toBe("worker edit");
-    expect(
-      [...rig.inputFiles().values()].some((data) => data.toString() === "second turn document"),
-    ).toBe(true);
-    const replay = rig.assignment(1).initialMessages.find((message) => message.role === "user");
-    expect(replay?.content).toEqual(content);
-    const userMessages = await users();
-    expect(userMessages).toHaveLength(2);
-    expect(readPersistedMediaFacts(userMessages[0]!)).toMatchObject(media);
-    expect(JSON.stringify(userMessages)).not.toContain("/worker/workspace");
-    await expect(fs.readFile(saved.path)).resolves.toEqual(png);
-    await rig.execute({ ...turn("image-only"), prompt: "", images: [inline] });
-    const imageOnly = rig.assignment(2).prompt;
-    expect(imageOnly).toEqual(expect.arrayContaining([wireInline]));
-    expect(rig.inputFiles().size).toBe(4);
-    expect(await users()).toHaveLength(3);
-    expectUncalled(rig.runLocal, rig.tunnel.syncWorkspace);
-  });
-
-  it("restores ordered mixed input without a recorder", async () => {
-    const rig = await harness();
-    vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(new Date("2026-11-21T05:24:59Z"));
-    const stageAttachments = vi.mocked(rig.tunnel.stageAttachments!).getMockImplementation()!;
-    vi.mocked(rig.tunnel.stageAttachments!).mockImplementation(async (request) => {
-      await stageAttachments(request);
-      vi.setSystemTime(new Date("2026-11-21T05:25:01Z"));
-    });
-    const offloaded = createSolidPngBuffer(3, 3, { r: 0, g: 0, b: 255 });
-    const inline = inlineImage();
-    const saved = await save(offloaded);
-    await rig.execute({
-      ...turn("raw-mixed"),
-      prompt: "compare",
-      images: [inline],
-      imageOrder: ["inline", "offloaded"],
-      media: [ref(saved)],
-    });
-    const prompt = parts(rig.assignment().prompt);
-    expect(imageData(prompt)).toEqual([inline.data, offloaded.toString("base64")]);
-    await rig.execute(turn("raw-mixed-replay"));
-    expect(
-      rig.assignment(1).initialMessages.find((message) => message.role === "user")?.content,
-    ).toEqual(prompt);
-  });
-
-  it("honors a text-only selected model for current and replay images while staging attachments", async () => {
-    const rig = await harness();
-    const rawImage = inlineImage();
-    await rig.execute({ ...turn("raw-history"), prompt: "raw image", images: [rawImage] });
-    const png = createSolidPngBuffer(2, 2, { r: 0, g: 255, b: 0 });
-    const {
-      image: historical,
-      described: describedHistory,
-      media: historyMedia,
-    } = await imagePair(png);
-    await rig.record("structured-history", { text: "structured images", media: historyMedia });
-    const canonicalHistory = structuredClone(await messages());
-    const rawHistory = canonicalHistory[0];
-    if (rawHistory?.role !== "user") {
-      throw new Error("missing raw user history");
-    }
-    expect(readPersistedMediaFacts(rawHistory) ?? []).toHaveLength(0);
-    expect(rawHistory.content).toContainEqual(rawImage);
-    expect(rig.inputFiles().size).toBe(3);
-
-    const { image: current, described: describedCurrent, media } = await imagePair(png);
-    vi.mocked(rig.tunnel.stageAttachments!).mockClear();
-    await rig.record(
-      "text-only",
-      { text: "read attachment files", media },
-      {
-        modelHasVision: false,
-        prompt: "read attachment files",
-        images: [rawImage],
-      },
-    );
-
-    const assignment = rig.assignment(2);
-    expect(rig.tunnel.stageAttachments).toHaveBeenCalledTimes(1);
-    expect(rig.inputFiles().size).toBe(5);
-    for (const saved of [historical, describedHistory, current, describedCurrent]) {
-      const file = [...rig.inputFiles().keys()].find((key) =>
-        key.endsWith(`input-${path.basename(saved.path)}`),
-      );
-      expect(file).toBeDefined();
-      expect(rig.inputFiles().get(file!)).toEqual(png);
-      expect(JSON.stringify([assignment.prompt, assignment.initialMessages])).toContain(
-        workerPath(file!),
-      );
-    }
-    const currentParts = typeof assignment.prompt === "string" ? [] : assignment.prompt;
-    expect.soft(currentParts.filter((part) => part.type === "image")).toEqual([]);
-    const replayUsers = assignment.initialMessages.filter((message) => message.role === "user");
-    expect(replayUsers).toHaveLength(2);
-    expect
-      .soft(replayUsers.flatMap((message) => message.content).some((part) => part.type === "image"))
-      .toBe(false);
-    expect(replayUsers[0]?.content).toEqual([
-      { type: "text", text: expect.stringMatching(/^\[[^\]]+\] raw image$/u) },
-    ]);
-    const canonical = await messages();
-    expect(canonical.slice(0, canonicalHistory.length)).toEqual(canonicalHistory);
-    expect(urls(canonical.at(-2)!)).toEqual(media.map((fact) => fact.url));
-    expect(JSON.stringify(canonical)).not.toContain("/worker/workspace");
-    expect(rig.runLocal).not.toHaveBeenCalled();
-  });
-
-  it("continues plaintext replay after a recent canonical image expires while private input survives", async () => {
+  it("stages each turn's managed originals for its local run and restores the canonical prompt", async () => {
     const rig = await harness();
     const png = createSolidPngBuffer(2, 2, { r: 255, g: 0, b: 0 });
-    const { image: expired, described, media } = await imagePair(png);
-    await rig.record("before-expiry", { text: "inspect the image", media });
-    const canonical = structuredClone((await messages())[0]);
-    expect(urls(canonical!)).toEqual(media.map((fact) => fact.url));
-    const privateInputs = rig.inputFiles();
-    expect(privateInputs.size).toBe(2);
-    await rig.execute(turn("plaintext-one"));
-    await rig.execute(turn("plaintext-two"));
-    expect(rig.launches).toHaveLength(3);
-
-    await fs.utimes(expired.path, 0, 0);
-    await cleanOldMedia(60 * 60_000, { recursive: true, pruneEmptyDirs: true });
-    await expect(fs.stat(expired.path)).rejects.toMatchObject({ code: "ENOENT" });
-    await expect(fs.readFile(described.path)).resolves.toEqual(png);
-    expect(rig.inputFiles()).toEqual(privateInputs);
-    vi.mocked(rig.tunnel.stageAttachments!).mockClear();
-    const warning = silentWarning();
-
-    await rig.execute({ ...turn("after-expiry"), prompt: "What is two plus two?" });
-
-    expect(rig.launches).toHaveLength(4);
-    expect(rig.assignment(3).prompt).toMatch(/^\[[^\]]+\] What is two plus two\?$/u);
-    const firstUser = rig.assignment(3).initialMessages.find((message) => message.role === "user");
-    expect(firstUser?.content).toEqual([
-      { type: "text", text: expect.stringContaining("inspect the image") },
+    const image = await save(png, "image/png", "photo.png");
+    const document = await save(Buffer.from("first document"), "text/plain", "notes.txt");
+    const media = [ref(image), ref(document, "text/plain")];
+    const first = turn("media-first");
+    const firstInput = {
+      ...first,
+      prompt: "compare these",
+      userTurnTranscriptRecorder: recordInput({ text: "compare these", media }),
+    };
+    const firstRun = await rig.execute(firstInput);
+    expect(firstRun.error).toBeUndefined();
+    expect(firstRun.result).toMatchObject({ payloads: [{ text: "attachments received" }] });
+    expect(rig.observed[0]?.prompt).toMatch(
+      /^compare these\n\nCurrent attachment originals are available in this execution workspace at "openclaw-inbound-[^"]+\/"/u,
+    );
+    expect(rig.observed[0]?.transcriptPrompt).toBe("compare these");
+    expect([...rig.observed[0]!.files.values()]).toEqual([png, Buffer.from("first document")]);
+    expect([...rig.observed[0]!.files.keys()]).toEqual([
+      stagedName(1, image),
+      stagedName(2, document),
     ]);
-    expect(firstUser?.content[0]).toMatchObject({
-      text: expect.stringContaining("/worker/workspace/media/inbound/openclaw-staged-"),
+    expect(firstInput.prompt).toBe("compare these");
+    expect(Reflect.get(firstInput, "transcriptPrompt")).toBeUndefined();
+
+    const followup = await save(Buffer.from("second document"), "text/plain", "next.txt");
+    const second = turn("media-second");
+    const secondRun = await rig.execute({
+      ...second,
+      prompt: "read the next file",
+      userTurnTranscriptRecorder: recordInput({
+        text: "read the next file",
+        media: [ref(followup, "text/plain")],
+      }),
     });
-    expect(firstUser?.content[0]).toMatchObject({
-      text: expect.stringContaining(`input-${path.basename(described.path)}`),
+    expect(secondRun.error).toBeUndefined();
+    expect([...rig.observed[1]!.files.values()]).toEqual([Buffer.from("second document")]);
+    expect(rig.observed[1]!.prompt).not.toContain(
+      /"(openclaw-inbound-[^"/]+)\/"/u.exec(rig.observed[0]!.prompt)![1]!,
+    );
+
+    const plain = turn("media-none");
+    const plainRun = await rig.execute(plain);
+    expect(plainRun.error).toBeUndefined();
+    expect(rig.observed[2]).toEqual({
+      prompt: plain.prompt,
+      transcriptPrompt: undefined,
+      files: new Map(),
     });
-    expect(rig.tunnel.stageAttachments).toHaveBeenCalledTimes(1);
-    expect(rig.inputFiles()).toEqual(privateInputs);
-    expect((await messages())[0]).toEqual(canonical);
-    expect(warning.mock.calls).toEqual([
-      ["worker-media: Omitted an unavailable historical attachment source"],
+
+    await waitForSessionRunEnd(SESSION_ID, null);
+    expect(await users()).toEqual([]);
+    const runnerMessages = rig.observed.slice(0, 2).map(({ transcriptMessage }) => {
+      expect(transcriptMessage).toBeDefined();
+      return transcriptMessage!;
+    });
+    expect(readPersistedMediaFacts(runnerMessages[0]!)).toMatchObject(media);
+    expect(readPersistedMediaFacts(runnerMessages[1]!)).toMatchObject([
+      ref(followup, "text/plain"),
     ]);
-    expect(rig.runLocal).not.toHaveBeenCalled();
+    expect(JSON.stringify(runnerMessages)).not.toContain("openclaw-inbound-");
+    await expect(fs.readFile(image.path)).resolves.toEqual(png);
+    expect(placements.get(SESSION_ID)).toMatchObject({ state: "active", turnClaim: null });
+    for (const input of [first, second, plain]) {
+      input.preparedRunAdmission.close();
+    }
   });
 
   it.each([
-    ["image/png", false, /could not load 1 image/],
-    ["text/plain", true, /media ID does not resolve/],
-  ] as const)(
-    "rejects unavailable current %s input (suppressed=%s)",
-    async (contentType, hydrationSuppressed, error) => {
-      const rig = await harness();
-      await expect(
-        rig.execute({
-          ...turn("missing-current"),
-          modelHasVision: true,
-          media: [{ url: "media://inbound/missing", contentType, hydrationSuppressed }],
-        }),
-      ).rejects.toThrow(error);
-      expect(rig.launches).toHaveLength(0);
-      expectUncalled(rig.tunnel.stageAttachments, rig.runLocal);
+    {
+      label: "an original outside managed storage",
+      fact: { path: "/unmanaged/missing.png", contentType: "image/png" },
+      error: expect.objectContaining({
+        message: expect.stringContaining("unavailable in managed media storage"),
+      }),
     },
-  );
-
-  it.each(["cancellation", "admission", "placement"] as const)(
-    "does not omit %s loss while loading a historical source",
-    async (failure) => {
-      const rig = await harness();
-      const input = turn("expired-authority");
-      const controller = new AbortController();
-      await appendInput({
-        text: "described image",
-        media: [ref({ id: "missing" }, "image/png", true)],
-      });
-      const loseAuthority = async () => {
-        if (failure === "cancellation") {
-          controller.abort(new Error("cancelled during source loading"));
-        } else if (failure === "admission") {
-          input.preparedRunAdmission.close();
-        } else {
-          rig.environment.ownerEpoch++;
-        }
-        throw new Error("source unavailable");
-      };
-      if (failure === "placement") {
-        vi.spyOn(mediaReferences, "resolveMediaReferenceLocalPath").mockImplementationOnce(
-          loseAuthority,
-        );
-      } else {
-        vi.spyOn(mediaReferences, "resolveMediaReferenceLocalPath").mockResolvedValueOnce(
-          path.join(root, "source.png"),
-        );
-        vi.spyOn(localMediaAccess, "readLocalMediaFile").mockImplementationOnce(loseAuthority);
-      }
-      const warning = silentWarning();
-      await expect(rig.execute({ ...input, abortSignal: controller.signal })).rejects.toThrow(
-        failure === "cancellation"
-          ? /cancelled during source loading/
-          : /placement|claim|authority/,
-      );
-      expect(rig.launches).toHaveLength(0);
-      expectUncalled(warning, rig.tunnel.stageAttachments);
+    {
+      label: "a missing managed original",
+      fact: { url: "media://inbound/missing-document.txt", contentType: "text/plain" },
+      error: expect.any(MediaReferenceError),
     },
-  );
+  ])("rejects $label before the local run", async ({ fact, error: expected }) => {
+    const rig = await harness();
+    const input = { ...turn("missing-current"), media: [fact] };
+    try {
+      const { error, runLocal } = await rig.execute(input);
+      expect(error).toEqual(expected);
+      expectUncalled(runLocal);
+    } finally {
+      input.preparedRunAdmission.close();
+    }
+    expect(rig.intercept.mock.calls.map(([command]) => attachmentOperation(command))).not.toContain(
+      "init",
+    );
+    expect(await rig.stagedDirectories()).toEqual([]);
+    expect(placements.get(SESSION_ID)).toMatchObject({ state: "active", turnClaim: null });
+    expect(await placements.listPendingWorkspaceResultsAsync()).toEqual([]);
+  });
 
-  it.each([
-    "caller",
-    "admission",
-    "replacement",
-    "lifecycle",
-    "claim",
-    "dispatch",
-    "unrelated",
-  ] as const)(
-    "cancels in-flight attachments on %s closure without launching an abandoned turn",
+  it.each(["caller", "admission", "replacement", "lifecycle", "claim", "unrelated"] as const)(
+    "cancels in-flight attachment staging on %s closure without starting the local run",
     async (closure) => {
       const rig = await harness();
       const input = turn("in-flight-media");
-      let cancelledAtBoundary: boolean | undefined;
-      let launchCancelled: boolean | undefined;
-      let transferSignal: AbortSignal | undefined;
-      const launchMock = vi.spyOn(rig.tunnel, "launchTurn");
-      const launch = launchMock.getMockImplementation()!;
-      launchMock.mockImplementation(async (request) => {
-        launchCancelled = request.signal?.aborted;
-        request.signal?.throwIfAborted();
-        return await launch(request);
-      });
       const controller = new AbortController();
-      const saved = await save(Buffer.from("document"), "text/plain");
-      vi.mocked(rig.tunnel.stageAttachments!).mockImplementationOnce(async (request) => {
-        transferSignal = request.signal;
-        expect(request.isAuthorized()).toBe(true);
+      const saved = await save(Buffer.from("document"), "text/plain", "document.txt");
+      let closedAtBoundary: boolean | undefined;
+      let closureError: unknown;
+      const close = async () => {
         if (closure === "caller") {
           controller.abort(new Error("caller cancelled"));
         } else if (closure === "admission") {
@@ -565,131 +283,61 @@ describe("cloud turn media boundary", () => {
           releaseAgentRunDelegatedAuthority(other);
         } else if (closure === "lifecycle") {
           rotateAgentRunRegistryLifecycleGeneration();
-        } else if (closure === "claim") {
-          const placement = placements.get(SESSION_ID);
-          const claim = placement && projectWorkerSessionTurnClaim(placement);
+        } else {
+          const placement = await placements.getAsync(SESSION_ID);
+          const claim =
+            placement?.state === "active" ? projectPlacementTurnClaim(placement) : undefined;
           if (!claim) {
             throw new Error("missing active claim");
           }
           await placements.releaseTurn(claim);
         }
-        cancelledAtBoundary = request.signal?.aborted;
-        request.signal?.throwIfAborted();
+      };
+      rig.intercept.mockImplementation(async (command) => {
+        if (attachmentOperation(command) !== "write" || closedAtBoundary !== undefined) {
+          return;
+        }
+        try {
+          await close();
+        } catch (error) {
+          closureError = error;
+          throw error;
+        }
+        let closed = false;
+        try {
+          command.assertCurrent?.();
+          command.signal?.throwIfAborted();
+        } catch {
+          closed = true;
+        }
+        closedAtBoundary = closed;
       });
-      const operation = rig.execute({
+      const { error, runLocal } = await rig.execute({
         ...input,
         abortSignal: controller.signal,
-        onExecutionPhase: ({ phase }) => {
-          if (closure === "dispatch" && phase === "attempt_dispatch") {
-            input.preparedRunAdmission.close();
-          }
-        },
         media: [ref(saved, "text/plain")],
       });
       if (closure === "unrelated") {
-        await operation;
-        expect(rig.launches).toHaveLength(1);
+        expect(error).toBeUndefined();
+        expect(runLocal).toHaveBeenCalledOnce();
+        expect(rig.observed[0]?.files).toEqual(
+          new Map([[stagedName(1, saved), Buffer.from("document")]]),
+        );
         await waitForSessionRunEnd(SESSION_ID, null);
-        expect(transferSignal?.aborted).toBe(true);
         input.preparedRunAdmission.close();
       } else {
-        await expect(operation).rejects.toThrow();
-        expect(rig.launches).toHaveLength(0);
+        expect(error).toBeInstanceOf(Error);
+        expectUncalled(runLocal);
+        if (closure !== "claim") {
+          expect(await rig.stagedDirectories()).toEqual([]);
+        }
+        input.preparedRunAdmission.close();
       }
-      expect(cancelledAtBoundary).toBe(closure !== "unrelated" && closure !== "dispatch");
-      if (closure === "dispatch") {
-        expect(launchCancelled).toBe(true);
-      }
-      expect(rig.tunnel.stageAttachments).toHaveBeenCalledTimes(1);
-      expect(rig.runLocal).not.toHaveBeenCalled();
+      expect(closureError).toBeUndefined();
+      expect(closedAtBoundary).toBe(closure !== "unrelated");
+      expect(
+        rig.intercept.mock.calls.filter(([command]) => attachmentOperation(command) === "write"),
+      ).toHaveLength(1);
     },
   );
-
-  it.each(["staging write", "transfer"] as const)(
-    "propagates historical attachment %s failures",
-    async (failure) => {
-      const rig = await harness();
-      const saved = await save(Buffer.from("document"), "text/plain");
-      await appendInput({ text: "read the document", media: [ref(saved, "text/plain")] });
-      const error = new Error(`historical ${failure} failed`);
-      if (failure === "transfer") {
-        vi.mocked(rig.tunnel.stageAttachments!).mockRejectedValueOnce(error);
-      } else {
-        const writeFile = fs.writeFile;
-        vi.spyOn(fs, "writeFile").mockImplementation(async (...args) => {
-          const destination = args[0];
-          if (
-            typeof destination === "string" &&
-            destination.includes("worker-attachments-") &&
-            path.basename(destination).startsWith("input-")
-          ) {
-            throw error;
-          }
-          return await writeFile(...args);
-        });
-      }
-      const warning = silentWarning();
-      await expect(rig.execute(turn("failed-staging"))).rejects.toBe(error);
-      expect(rig.launches).toHaveLength(0);
-      expectUncalled(warning, rig.runLocal);
-    },
-  );
-
-  it("stages described image sources without reinjection or pruned history and rejects a retired turn before transfer", async () => {
-    const rig = await harness();
-    const unavailable = { path: path.join(root, "missing.png"), contentType: "image/png" };
-    const manager = await openSessionManager();
-    const append = (input: Input) =>
-      manager.appendMessageAsync(buildPersistedUserTurnMessage(input));
-    await append({ text: "old", media: [unavailable] });
-    for (let index = 0; index < 4; index++) {
-      await manager.appendMessageAsync(
-        makeAgentAssistantMessage({ content: [{ type: "text", text: "processed" }] }),
-      );
-      await append({ text: "next" });
-    }
-    const png = createSolidPngBuffer(2, 2, { r: 0, g: 255, b: 0 });
-    const saved = await save(png);
-    const prompt = `described [media attached: ${saved.path}]`;
-    await rig.record(
-      "suppressed",
-      {
-        text: prompt,
-        media: [{ path: saved.path, contentType: "image/png", hydrationSuppressed: true }],
-        mediaImageLayout: {
-          slots: [{ kind: "offloaded", factIndex: 0 }],
-          suppressedFactIndexes: [0],
-        },
-      },
-      { prompt },
-    );
-    expect(
-      rig
-        .assignment()
-        .initialMessages.some(
-          (message) =>
-            typeof message.content !== "string" &&
-            message.content.some((part) => part.type === "image"),
-        ),
-    ).toBe(false);
-    expect(rig.tunnel.stageAttachments).toHaveBeenCalledTimes(1);
-    expect([...rig.inputFiles().values()]).toEqual([png]);
-    const remotePath = workerPath([...rig.inputFiles().keys()][0]!);
-    expect(rig.assignment().prompt).toEqual(
-      expect.stringContaining(`described [media attached: ${remotePath}]`),
-    );
-
-    const invalidRecorder = createUserTurnTranscriptRecorder({
-      target: { ...sessionTarget, sessionEntry: undefined },
-      resolveInput: async () => {
-        rig.environment.ownerEpoch++;
-        return { text: "stale", media: [unavailable] };
-      },
-    });
-    await expect(
-      rig.execute({ ...turn("stale"), userTurnTranscriptRecorder: invalidRecorder }),
-    ).rejects.toThrow(/placement|claim|authority|environment/);
-    expect(rig.launches).toHaveLength(1);
-    expect(rig.tunnel.stageAttachments).toHaveBeenCalledTimes(1);
-  });
 });
