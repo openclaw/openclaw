@@ -41,7 +41,9 @@ Override in `~/.openclaw/openclaw.json`:
 }
 ```
 
-To set it for one agent, use `agents.entries.*.workspace`. When you add a second agent, set `agents.entries.main.workspace` to keep `main` in its current folder. See [Agent roster migration](/gateway/doctor/config-migrations#agent-roster-migration).
+An agent's own `agents.entries.<agentId>.workspace` takes precedence over `agents.defaults.workspace`, even for a single agent. Onboarding can set this path for `main`. Run `openclaw agents list` to check the effective paths.
+
+When you add a second agent, set `agents.entries.main.workspace` to keep `main` in its current folder. See [Agent roster migration](/gateway/doctor/config-migrations#agent-roster-migration).
 
 `openclaw onboard`, `openclaw configure`, and `openclaw setup` create the workspace and any missing bootstrap files. They do not overwrite existing files.
 
@@ -230,7 +232,7 @@ Suggested `.gitignore` starter:
     Clone the repo to the desired path (default `~/.openclaw/workspace`).
   </Step>
   <Step title="Update config">
-    In `~/.openclaw/openclaw.json`, set `agents.entries.<agentId>.workspace` to the cloned path. With only one agent, you can set `agents.defaults.workspace` instead.
+    In `~/.openclaw/openclaw.json`, set `agents.entries.<agentId>.workspace` to the cloned path.
   </Step>
   <Step title="Verify the workspace">
     Before you start the Gateway, run `openclaw agents list` and check the path. You do not need to run onboarding again.

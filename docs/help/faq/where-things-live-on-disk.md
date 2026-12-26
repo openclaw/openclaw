@@ -34,19 +34,20 @@ read_when:
 
     Older installs can also have `auth-profiles.json`, `auth.json`, `credentials/oauth.json`, or `agents/<agentId>/sessions/`. Run `openclaw doctor --fix` to import them.
 
-    The **workspace** holds AGENTS.md, memory files, and the agent's own skills. Set it with `agents.defaults.workspace` (default: `~/.openclaw/workspace`).
+    The **workspace** holds AGENTS.md, memory files, and the agent's own skills. Run `openclaw agents list` to see which folder each agent uses.
 
   </Accordion>
 
   <Accordion title="Where should AGENTS.md / SOUL.md / USER.md / MEMORY.md live?">
     In the root of the **agent workspace**. Daily notes go in `memory/YYYY-MM-DD.md`. If you have an old lowercase `memory.md`, `openclaw doctor --fix` can merge it into `MEMORY.md`.
 
-    The default workspace is `~/.openclaw/workspace`. To change it:
+    The default workspace is `~/.openclaw/workspace`. Onboarding can save a separate path for `main`. That path takes precedence over `agents.defaults.workspace`, even if you have only one agent.
 
-    ```json5
-    {
-      agents: { defaults: { workspace: "~/.openclaw/workspace" } },
-    }
+    To point `main` at a different folder, copy any files you want to keep there, then run these commands on the Gateway host.
+
+    ```bash
+    openclaw config set agents.entries.main.workspace ~/my-workspace
+    openclaw agents list
     ```
 
     If the bot "forgets" after a restart, check that the Gateway uses the same workspace each time. In remote mode, that is the workspace on the **Gateway host**.
@@ -85,16 +86,10 @@ read_when:
   </Accordion>
 
   <Accordion title="Can agents work outside the workspace?">
-    Yes. The workspace is only the **default folder**. Without a sandbox, an agent can use absolute paths anywhere on the host. To prevent that, use [sandboxing](/gateway/sandboxing). To work in a repo by default, set it as the workspace:
+    Yes. The workspace is only the **default folder**. Without a sandbox, an agent can use absolute paths anywhere on the host. To prevent that, use [sandboxing](/gateway/sandboxing). To use a repo as the workspace for `main`, run:
 
-    ```json5
-    {
-      agents: {
-        defaults: {
-          workspace: "~/path/to/my-repo",
-        },
-      },
-    }
+    ```bash
+    openclaw config set agents.entries.main.workspace ~/path/to/my-repo
     ```
 
   </Accordion>
