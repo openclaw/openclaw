@@ -909,6 +909,26 @@ describe("sidebar projection memo", () => {
     }
   });
 
+  it("keeps the newest active root first while waiting for the roster to catch up", async () => {
+    const active = session("new-chat", { createdAt: 3, updatedAt: 3 });
+    const recent = session("recent", { createdAt: 2, updatedAt: 2 });
+    const older = session("older");
+    const { sidebar, publish } = await mount([recent, older]);
+    const owner = getAppSidebarOwner(sidebar.hostElement)!;
+    const keys = () =>
+      sidebar.selectedAgentSessionRows(sidebar.getSessionNavigationState()).map((row) => row.key);
+    await update(sidebar, () => {
+      owner.sessionData.activeSessionLineageRoot = active;
+      owner.sessionData.activeSessionLineageSelectedRow = active;
+      sidebar.activeRouteId = "chat";
+      sidebar.sessionKey = active.key;
+      owner.invalidate();
+      expect(keys()).toEqual([active.key, recent.key, older.key]);
+    });
+    await update(sidebar, () => publish([active, recent, older]));
+    expect(keys()).toEqual([active.key, recent.key, older.key]);
+  });
+
   it("retires a hidden automation parent when leaving its selected child", async () => {
     const parent = session("cron:job");
     const child = session("child", { parentSessionKey: parent.key, spawnedBy: parent.key });
