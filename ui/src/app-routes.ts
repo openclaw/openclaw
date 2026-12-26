@@ -359,8 +359,8 @@ export async function startApplicationRouter(
           // SAFETY: This branch accepts only session routes loaded by loadChatRoute.
           const data = target.data as ChatRouteData | undefined;
           if (
-            data?.kind === "session" &&
-            data.sessionResolutionFromCache &&
+            (data?.kind === "preview" ||
+              (data?.kind === "session" && data.sessionResolutionFromCache)) &&
             !revalidatedCache.has(target.abortController)
           ) {
             revalidatedCache.add(target.abortController);

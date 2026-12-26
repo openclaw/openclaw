@@ -40,7 +40,11 @@ export async function loadFocusDashboard(
   };
   try {
     const { loadChatRoute } = await import("../pages/chat/route-loader.ts");
-    const result = await loadChatRoute(context, target.route, "dashboard", signal);
+    const loaded = await loadChatRoute(context, target.route, "dashboard", signal);
+    const result =
+      !isRouteNotFound(loaded) && loaded.kind === "preview"
+        ? await loadChatRoute(context, target.route, "dashboard", signal, {})
+        : loaded;
     if (signal.aborted) {
       return { kind: "loading" };
     }

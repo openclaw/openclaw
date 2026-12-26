@@ -2,6 +2,7 @@ import type { RouteLocation } from "@openclaw/uirouter";
 import type { SessionCatalogProfileRelation } from "../../../../packages/gateway-protocol/src/index.js";
 import type { BoardFace } from "../../lib/board/settings.ts";
 import type { MissingSessionRouteData } from "./route-loader-session-reference.ts";
+import type { ChatSessionSnapshot } from "./session-message-cache.ts";
 
 export type SessionRouteCandidate = ({ agentId: string } | { catalogLabel: string }) & {
   displayName: string;
@@ -23,7 +24,7 @@ export type ChatRouteData =
       face: BoardFace;
       shortId?: string;
       routeLoadingSkeleton?: true;
-      sessionResolutionFromCache?: "roster" | "snapshot" | "snapshot-prefix";
+      sessionResolutionFromCache?: "roster" | "snapshot";
       canonicalLocation?: RouteLocation;
       canonicalLocationReady?: Promise<RouteLocation | null>;
       canonicalLocationSource?: RouteLocation;
@@ -33,6 +34,13 @@ export type ChatRouteData =
       shortId: string;
       candidates: SessionRouteCandidate[];
       truncated: boolean;
+      face: BoardFace;
+    }
+  | {
+      kind: "preview";
+      sessionKey: string;
+      cacheKey: string;
+      snapshot: ChatSessionSnapshot;
       face: BoardFace;
     }
   | { kind: "unavailable-home"; agentId: string; face: BoardFace }

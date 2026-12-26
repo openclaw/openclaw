@@ -5,7 +5,7 @@ import {
 } from "../../lib/sessions/route-navigation.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 
-type RouteDraftData = { sessionKey: string; draft?: string; sessionResolutionFromCache?: string };
+type RouteDraftData = { sessionKey: string; draft?: string };
 
 export function sessionRouteHints(location: RouteLocation) {
   const search = new URLSearchParams(location.search);
@@ -38,10 +38,7 @@ export function routeDraft(
   consumed: RouteDraftData | null,
   sessionKey = data?.sessionKey,
 ): string | undefined {
-  return !data ||
-    !areUiSessionKeysEquivalent(sessionKey, data.sessionKey) ||
-    consumed === data ||
-    data.sessionResolutionFromCache === "snapshot-prefix"
+  return !data || !areUiSessionKeysEquivalent(sessionKey, data.sessionKey) || consumed === data
     ? undefined
     : data.draft;
 }

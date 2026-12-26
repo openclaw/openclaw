@@ -11,7 +11,6 @@ export const chatPaneProperties = {
   catalogProfileRelation: { default: undefined },
   routeLoadingSkeleton: { default: false },
   routeResolutionPending: { default: false },
-  routeIdentityProvisional: { default: false },
   agentId: { default: undefined },
   inputRegion: { default: "page" as const },
   compact: { default: false },

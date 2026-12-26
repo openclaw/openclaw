@@ -171,7 +171,6 @@ function ChatPageSession(props: { options: ChatPagePaneRenderOptions; sessionKey
   const retainedRoute = createMemo<SessionChatRouteData | undefined>(
     (previous) => routeData() ?? previous,
   );
-  const provisional = () => retainedRoute()?.sessionResolutionFromCache === "snapshot-prefix";
   const routeLoadingSkeleton = createMemo<boolean>(
     (previous) => routeData()?.routeLoadingSkeleton ?? previous ?? false,
   );
@@ -231,7 +230,7 @@ function ChatPageSession(props: { options: ChatPagePaneRenderOptions; sessionKey
         class={className()}
         data-mcp-app-owner-key={JSON.stringify([props.options.ownerKey, props.sessionKey])}
         aria-hidden={presented() ? "false" : "true"}
-        inert={!presented() || provisional()}
+        inert={!presented()}
         paneId={props.options.pane.id}
         paneLabel={t("chat.splitView.panePosition", {
           column: String(props.options.panePosition.column),
@@ -248,7 +247,6 @@ function ChatPageSession(props: { options: ChatPagePaneRenderOptions; sessionKey
         }
         routeLoadingSkeleton={routeLoadingSkeleton()}
         routeResolutionPending={Boolean(retainedRoute()?.sessionResolutionFromCache)}
-        routeIdentityProvisional={provisional()}
         presented={presented()}
         visuallyPresented={presented()}
         active={active()}

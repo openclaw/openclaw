@@ -357,10 +357,6 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
       return;
     }
     void resumeStoredChatOutboxes(state);
-    if (this.readDeferredUntilRouteConfirmed) {
-      this.readDeferredUntilRouteConfirmed = false;
-      this.markSessionRead(selectedChatSessionRow(state));
-    }
   }
 
   protected observedParentSessionRow(): GatewaySessionRow | null {

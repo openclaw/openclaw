@@ -226,10 +226,6 @@ export async function loadChatRoute(
   revalidation?: {
     sessionKey?: string;
     catalogProfileRelation?: Extract<ChatRouteData, { kind: "session" }>["catalogProfileRelation"];
-    sessionResolutionFromCache?: Extract<
-      ChatRouteData,
-      { kind: "session" }
-    >["sessionResolutionFromCache"];
   },
 ): Promise<ChatRouteData | ReturnType<typeof notFound>> {
   const { client, hello } = context.gateway.snapshot;
@@ -274,7 +270,6 @@ export async function loadChatRoute(
     );
   const revalidatedResolution =
     revalidation?.sessionKey &&
-    revalidation.sessionResolutionFromCache !== "snapshot-prefix" &&
     (target.kind === "short" || (target.kind === "literal" && target.slugCandidate))
       ? await resolveReference(revalidation.sessionKey)
       : undefined;
@@ -468,6 +463,15 @@ export async function loadChatRoute(
   if (!localRow && !preferenceDerived && !revalidation) {
     const snapshot = await findSnapshotSessionReference(context, target);
     signal.throwIfAborted();
+    if (snapshot && !linkNamesSession(target, snapshot.key)) {
+      return {
+        kind: "preview",
+        sessionKey: snapshot.key,
+        cacheKey: snapshot.cacheKey,
+        snapshot: snapshot.snapshot,
+        face,
+      };
+    }
     if (snapshot) {
       return {
         kind: "session",
@@ -475,9 +479,7 @@ export async function loadChatRoute(
         agentId: snapshot.agentId,
         ...sessionRouteHints(routeLocation),
         face,
-        sessionResolutionFromCache: linkNamesSession(target, snapshot.key)
-          ? "snapshot"
-          : "snapshot-prefix",
+        sessionResolutionFromCache: "snapshot",
       };
     }
   }
@@ -587,7 +589,13 @@ export async function loadSessionPage(
     location,
     face,
     signal,
-    cause === "revalidate" && data?.kind === "session" ? data : undefined,
+    cause !== "revalidate"
+      ? undefined
+      : data?.kind === "session"
+        ? data
+        : data?.kind === "preview"
+          ? {}
+          : undefined,
   );
   if ("kind" in result && result.kind === "session") {
     const creation = context.chatSubmissions.creationFor(result.sessionKey);
@@ -615,6 +623,10 @@ export async function verifyChatSessionRoute(
     return;
   }
   if (verifySession && data?.kind === "unavailable-home") {
+    await revalidate();
+    return;
+  }
+  if (data?.kind === "preview") {
     await revalidate();
     return;
   }

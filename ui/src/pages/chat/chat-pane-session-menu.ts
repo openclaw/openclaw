@@ -216,9 +216,6 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
   captureHeaderSessionActionScope(
     allowDeferred = false,
   ): (SidebarSessionMutationScope & { signal: AbortSignal }) | null {
-    if (this.routeIdentityProvisional) {
-      return null;
-    }
     return captureSessionMutationScope(this.context, {
       epoch: this.connectionGeneration,
       allowDeferred,

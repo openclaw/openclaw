@@ -101,9 +101,6 @@ export function navigateChatPage(
       isUiGlobalSessionKey(sessionKey) ? agentId : undefined,
       data.agentId,
     );
-  if (sameSession && data.sessionResolutionFromCache === "snapshot-prefix") {
-    return;
-  }
   let face = explicitFace ?? data?.face ?? "chat";
   if (explicitFace === undefined && !sameSession) {
     face = resolveSessionPreferredFaceForKey(context, sessionKey, targetAgentId ?? data?.agentId);

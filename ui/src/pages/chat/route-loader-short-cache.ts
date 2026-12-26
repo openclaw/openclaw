@@ -19,6 +19,7 @@ import {
 } from "../../lib/sessions/session-key.ts";
 import { peekPrewarmedChatSnapshot } from "./chat-snapshot-prewarm.ts";
 import type { SessionRouteContext as ApplicationContext } from "./route-loader-context.ts";
+import type { ChatSessionSnapshot } from "./session-message-cache.ts";
 import { resolveChatSnapshotKey } from "./session-snapshot-key.ts";
 
 export function sessionKeyUuid(sessionKey: string): string | null {
@@ -46,7 +47,9 @@ export function linkNamesSession(
 export async function findSnapshotSessionReference(
   context: ApplicationContext,
   target: Extract<SessionPathTarget, { kind: "short" }>,
-): Promise<{ key: string; agentId: string } | undefined> {
+): Promise<
+  { key: string; agentId: string; cacheKey: string; snapshot: ChatSessionSnapshot } | undefined
+> {
   const reference = fullSessionId(target) ?? target.shortId;
   const entry = peekPrewarmedChatSnapshot();
   if (!entry) {
@@ -78,7 +81,7 @@ export async function findSnapshotSessionReference(
   return admitted &&
     scopeKey() === entry.cacheKey &&
     context.gateway.connectionRevision === revision
-    ? { key, agentId: target.agentId }
+    ? { key, agentId: target.agentId, cacheKey: entry.cacheKey, snapshot: admitted }
     : undefined;
 }
 

@@ -10,6 +10,7 @@ import "./chat-page.tsx";
 import type { ElementProperties } from "../../types/solid-elements.d.ts";
 import type { ChatPageProps } from "./chat-page-types.ts";
 import type { ChatRouteData } from "./route-loader.ts";
+import { SavedChatPreview } from "./saved-chat-preview.tsx";
 import { SessionRouteChoices } from "./session-route-choices.tsx";
 
 registerEnglishCatalog(registerSessionNavigationEnglish);
@@ -44,8 +45,12 @@ export function ChatRouteView(props: { data?: unknown; presented?: boolean }) {
     const value = routeData();
     return value?.kind === "session" ? value : undefined;
   };
+  const preview = () => {
+    const value = routeData();
+    return value?.kind === "preview" ? value : undefined;
+  };
   const terminalDraft = () => {
-    const textarea = routeData() && !session() ? bootComposerElement() : null;
+    const textarea = routeData() && !session() && !preview() ? bootComposerElement() : null;
     if (textarea?.value) {
       return textarea;
     }
@@ -108,6 +113,7 @@ export function ChatRouteView(props: { data?: unknown; presented?: boolean }) {
       <Match when={unavailableHome()}>
         {(data) => <HomeSessionUnavailable agentId={data().agentId} />}
       </Match>
+      <Match when={preview()}>{(data) => <SavedChatPreview data={data()} />}</Match>
       <Match when={session()}>
         {(data) => (
           <openclaw-chat-page prop:data={data()} prop:presented={props.presented !== false} />

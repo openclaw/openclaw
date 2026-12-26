@@ -69,14 +69,23 @@ it("keeps cached roster admission ahead of a prewarmed full-UUID snapshot", asyn
 });
 
 it.each([
-  [sessionRouteUuid, "snapshot"],
-  [sessionRouteUuid.replaceAll("-", ""), "snapshot"],
-  [`remembered-transcript-${sessionRouteUuid.replaceAll("-", "")}`, "snapshot"],
-  ["12345678", "snapshot-prefix"],
-  ["remembered-transcript-12345678", "snapshot-prefix"],
+  [sessionRouteUuid, { kind: "session", sessionResolutionFromCache: "snapshot" }],
+  [
+    sessionRouteUuid.replaceAll("-", ""),
+    { kind: "session", sessionResolutionFromCache: "snapshot" },
+  ],
+  [
+    `remembered-transcript-${sessionRouteUuid.replaceAll("-", "")}`,
+    { kind: "session", sessionResolutionFromCache: "snapshot" },
+  ],
+  ["12345678", { kind: "preview", cacheKey: prefix + sessionRouteKey, snapshot }],
+  [
+    "remembered-transcript-12345678",
+    { kind: "preview", cacheKey: prefix + sessionRouteKey, snapshot },
+  ],
 ])(
-  "admits an off-roster address %s from the scoped snapshot as %s and leaves it for the pane",
-  async (id, source) => {
+  "admits an off-roster address %s from the scoped snapshot and leaves it for the pane",
+  async (id, expected) => {
     const { context, request } = await setup();
     const resolving = createDeferred<"waiting for resolve">();
     request.mockImplementation(() => {
@@ -92,11 +101,7 @@ it.each([
       ),
       resolving.promise,
     ]);
-    expect(result).toMatchObject({
-      kind: "session",
-      sessionKey: sessionRouteKey,
-      sessionResolutionFromCache: source,
-    });
+    expect(result).toMatchObject({ sessionKey: sessionRouteKey, ...expected });
     expect(result).not.toHaveProperty("canonicalLocation");
     expect(request).not.toHaveBeenCalled();
     const prewarmed = await readPrewarmedChatSnapshot(prefix + sessionRouteKey);
@@ -305,7 +310,7 @@ it.each([
     expected: { kind: "ambiguous", shortId: "12345678" },
   },
 ])(
-  "confirms a snapshot-admitted $link link by the link itself, not the saved chat",
+  "opens a $link link previewed from the saved chat only once the Gateway names it",
   async ({ link, hint, answer, expected }) => {
     const { context, request } = await setup();
     const resolved = createDeferred<unknown>();
@@ -325,8 +330,8 @@ it.each([
     );
     await vi.dynamicImportSettled();
     expect(router.getState().matches[0]?.data).toMatchObject({
+      kind: "preview",
       sessionKey: sessionRouteKey,
-      sessionResolutionFromCache: "snapshot-prefix",
     });
     const resolves = request.mock.calls.filter(([method]) => method === "sessions.resolve");
     expect(resolves).toHaveLength(1);
