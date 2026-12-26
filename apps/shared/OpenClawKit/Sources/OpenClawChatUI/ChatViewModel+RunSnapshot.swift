@@ -119,6 +119,11 @@ extension OpenClawChatViewModel {
         self.clearStreamingActivity()
     }
 
+    func adoptRunReportingStatus(_ runID: String) {
+        self.settleRunsHeldAcrossGap(liveRunID: runID)
+        if self.pendingRuns.isEmpty { self.adoptRun(runId: runID, bufferedText: "") }
+    }
+
     func adoptRun(runId: String, bufferedText: String) {
         // A terminal ID stays retired until an authoritative session snapshot
         // explicitly removes it; late deltas/history cannot resurrect the run.

@@ -75,6 +75,11 @@ extension OpenClawChatViewModel {
         return nil
     }
 
+    /// Catches up after a reconnect whose gap event has not arrived, keeping a visible reply on screen.
+    public func recoverAfterReconnect() {
+        self.handleTransportEvent(.seqGap)
+    }
+
     private func handleTransportRecoveryEvent(_ evt: OpenClawChatTransportEvent) -> Task<Void, Never> {
         self.forgetActivityChildrenOnRouteChange(evt)
         self.resetSessionPresence()
@@ -144,7 +149,8 @@ extension OpenClawChatViewModel {
         self.transportRecoveryCount &+= 1
         return Task { [context] in
             let requestsPage = context.outboxReceiptIDs.isEmpty
-            let subscription = self.transport.bundlesHistoryWithSubscription ? Task {
+            let canBundle = await self.transport.subscriptionCanReturnHistory(sessionKey: context.session.key)
+            let subscription = canBundle ? Task {
                 await self.syncActiveSessionSubscription(
                     startingWith: context.session.key,
                     requestingOpeningPage: requestsPage,
@@ -704,9 +710,7 @@ extension OpenClawChatViewModel {
                // A retry without its sequence cannot be ordered against what is already shown.
                chat.retry == nil || chat.seq != nil
             {
-                if matchesCurrentSession, self.pendingRuns.isEmpty {
-                    self.adoptRun(runId: runID, bufferedText: "")
-                }
+                if matchesCurrentSession { self.adoptRunReportingStatus(runID) }
                 self.reconcileRunStartup(ChatRunStartup(runID: runID, state: state, seq: chat.seq))
             }
             return nil

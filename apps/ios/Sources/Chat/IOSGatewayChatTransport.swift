@@ -160,8 +160,8 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
         await self.gateway.currentRoute() != nil
     }
 
-    var bundlesHistoryWithSubscription: Bool {
-        true
+    func subscriptionCanReturnHistory(sessionKey: String) async -> Bool {
+        await self.subscriptions.needsAttach(self.sessionTarget(for: sessionKey), gateway: self.gateway)
     }
 
     func subscribeWithOpeningPage(sessionKey: String) async throws -> OpenClawChatOpeningPage? {

@@ -654,6 +654,21 @@ struct IOSGatewayChatTransportTests {
         }
     }
 
+    @Test func `history waits for a subscription only when that chat still has to subscribe`() async throws {
+        let gateway = GatewayNodeSession()
+        let transport = IOSGatewayChatTransport(gateway: gateway)
+        let active = "agent:reviewer:active"
+        for _ in 0..<2 {
+            #expect(await transport.subscriptionCanReturnHistory(sessionKey: active) == false)
+            try await self.withSessionTransport(gateway: gateway) { _, _ in
+                #expect(await transport.subscriptionCanReturnHistory(sessionKey: active))
+                try await transport.setActiveSessionKey(active)
+                #expect(await transport.subscriptionCanReturnHistory(sessionKey: active) == false)
+                #expect(await transport.subscriptionCanReturnHistory(sessionKey: "agent:reviewer:next"))
+            }
+        }
+    }
+
     @Test @MainActor func `reconnecting subscribes only the active chat on the replacement socket`() async throws {
         let gateway = GatewayNodeSession()
         let transport = IOSGatewayChatTransport(gateway: gateway)

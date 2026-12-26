@@ -15,6 +15,12 @@ actor IOSChatMessageSubscriptions {
         let cursor: String?
     }
 
+    /// Answers without waiting for queued cleanup, so a slow release cannot hold a history read.
+    func needsAttach(_ target: OpenClawChatSessionTarget, gateway: GatewayNodeSession) async -> Bool {
+        guard let current = await gateway.currentRoute() else { return false }
+        return self.route != current || !self.subscribed.contains(target)
+    }
+
     @discardableResult
     func update(
         owner: UUID,

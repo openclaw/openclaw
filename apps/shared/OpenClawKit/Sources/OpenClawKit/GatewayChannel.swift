@@ -316,11 +316,12 @@ public actor GatewayChannelActor {
         self.connectFailureBackoffWaitTask?.cancel()
     }
 
-    public func recoverAfterSuspension(replacing unresponsiveGeneration: UInt64?) async {
-        guard self.shouldReconnect, !self.reconnectPausedForAuthFailure else { return }
+    @discardableResult
+    public func recoverAfterSuspension(replacing unresponsiveGeneration: UInt64?) async -> Bool {
+        guard self.shouldReconnect, !self.reconnectPausedForAuthFailure else { return true }
         if self.connected {
             guard let unresponsiveGeneration,
-                  self.isConnected(connectionGeneration: unresponsiveGeneration) else { return }
+                  self.isConnected(connectionGeneration: unresponsiveGeneration) else { return false }
             let failure = Self.failure(12, "gateway socket unresponsive after returning to the app")
             self.logger.error("gateway socket unresponsive after returning to the app; reconnecting")
             await self.transitionToDisconnected(
@@ -332,6 +333,7 @@ public actor GatewayChannelActor {
             self.recoveryHandshakeDeadline?.cancel()
         }
         self.clearConnectFailureBackoff()
+        return true
     }
 
     private var workerEdgeCredentials: [String: String]?

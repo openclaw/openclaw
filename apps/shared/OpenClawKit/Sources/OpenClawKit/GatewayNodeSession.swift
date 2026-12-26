@@ -250,9 +250,11 @@ public actor GatewayNodeSession {
         }
     }
 
-    public func recoverAfterSuspension(replacing route: GatewayNodeSessionRoute? = nil) async {
-        if let route, !self.isCurrentRoute(route) { return }
-        await self.channel?.recoverAfterSuspension(replacing: route?.socketGeneration)
+    /// Returns false when a newer connection already replaced `route`.
+    @discardableResult
+    public func recoverAfterSuspension(replacing route: GatewayNodeSessionRoute? = nil) async -> Bool {
+        if let route, !self.isCurrentRoute(route) { return false }
+        return await self.channel?.recoverAfterSuspension(replacing: route?.socketGeneration) ?? true
     }
 
     private func detachChannel(

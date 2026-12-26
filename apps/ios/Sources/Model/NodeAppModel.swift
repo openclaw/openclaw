@@ -1925,8 +1925,9 @@ final class NodeAppModel {
             for sleep in self.gatewayRetrySleeps.values {
                 sleep.cancel()
             }
-            await self.operatorGateway.recoverAfterSuspension(replacing: unresponsiveRoute)
-            await self.nodeGateway.recoverAfterSuspension(replacing: self.nodeGateway.currentRoute())
+            let nodeRoute = await self.nodeGateway.currentRoute()
+            guard await self.operatorGateway.recoverAfterSuspension(replacing: currentRoute) else { return }
+            await self.nodeGateway.recoverAfterSuspension(replacing: nodeRoute)
         }
     }
 

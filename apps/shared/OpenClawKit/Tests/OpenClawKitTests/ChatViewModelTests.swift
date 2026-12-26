@@ -3921,6 +3921,31 @@ struct ChatViewModelTests {
         #expect(vm.streamingAssistantText == "still writing")
     }
 
+    @Test @MainActor func `the next run shows its status while recovery still holds the one that ended`() async {
+        let gapHistory = SessionSubscribeGate()
+        let gaps = AsyncCounter()
+        let (transport, vm) = await makeViewModel(
+            historyResponses: [
+                historyPayload(inFlightRun: OpenClawChatInFlightRun(runId: "run-a", text: "before the gap")),
+                historyPayload(),
+            ],
+            requestHistoryHook: { _ in if await gaps.current() == 1 { await gapHistory.wait() } })
+        vm.load()
+        await vm.bootstrapTask?.value
+
+        _ = await gaps.increment()
+        vm.recoverAfterReconnect()
+        await gapHistory.waitUntilBlocked()
+        #expect(vm.streamingAssistantText == "before the gap")
+        var status = OpenClawChatEventPayload(
+            runId: "run-b", sessionKey: "main", state: "status", message: nil, errorMessage: nil)
+        status.phase = "starting_model"
+        transport.emit(.chat(status))
+        await waitForObservedState { vm.pendingRuns == ["run-b"] }
+        #expect(vm.runStartup?.runID == "run-b")
+        await gapHistory.release()
+    }
+
     @Test(arguments: [true, false])
     @MainActor func `a chat whose first load was cut off loads or reports after reconnecting`(succeeds: Bool) async {
         let reads = AsyncCounter()
