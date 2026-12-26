@@ -49,6 +49,7 @@ import {
 } from "./session-controller.state.js";
 import { messageAdmissionsByAttachment } from "./session-controller.storage.js";
 import { bindCapturedReplyToolAuthorityCallerRead } from "./session-controller.tool-authority.js";
+import { emitSteeredUserInput } from "./steered-input-events.js";
 import type { NativeSteerInputIdentity } from "./user-turn-transcript.types.js";
 
 type ReplyOperationBackendAuthority = {
@@ -716,6 +717,14 @@ async function beginPreparedReplyMessageInjectionTarget(
             targetRunId,
             nativeInputIdentity,
           );
+        }
+        const provenance = incomingOverlay?.inputProvenance;
+        if (
+          targetRunId &&
+          queueOptions?.isInboundUserMessage &&
+          (!provenance || provenance.kind === "external_user")
+        ) {
+          emitSteeredUserInput(targetRunId);
         }
         return { status: "accepted" };
       })

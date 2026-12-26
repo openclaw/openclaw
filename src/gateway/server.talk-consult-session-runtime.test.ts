@@ -629,7 +629,9 @@ it.each([
   const submitToolResult = vi.fn<RealtimeVoiceBridge["submitToolResult"]>();
   const provider = createIdleRelayProvider();
   const createBridge = provider.createBridge;
-  provider.createBridge = (request) => Object.assign(createBridge(request), { submitToolResult });
+  const sendUserMessage = vi.fn<(text: string) => void>();
+  provider.createBridge = (request) =>
+    Object.assign(createBridge(request), { submitToolResult, sendUserMessage });
   const sessionTarget = await prepareTalkSessionTarget(getRuntimeConfig(), sessionKey);
   const { relaySessionId } = createTalkRealtimeRelaySession({
     context,
@@ -679,6 +681,17 @@ it.each([
         [steered.callId, { result: text }],
       ]),
     );
+    if (!pendingQuestion) {
+      await rpc("chat.send", { sessionKey, message: "Typed", idempotencyKey: randomUUID() });
+      await vi.waitFor(() => expect(cli.writes()).toBe(2));
+      const follower = [...relay.steeredReplies.values()][0];
+      await vi.waitFor(() => expect(follower).toMatchObject({ chatOnly: "now" }));
+      relay.speech.noteOutputCleared();
+      const typed = "TYPED_INTERIM_REPLY";
+      emitAgentEvent({ runId, stream: "assistant", data: { text: typed, delta: typed } });
+      emitAgentEvent({ runId, stream: "tool", data: { phase: "start", name: "read" } });
+      expect(sendUserMessage).not.toHaveBeenCalled();
+    }
   } finally {
     cli.finish();
     await vi.waitFor(() =>

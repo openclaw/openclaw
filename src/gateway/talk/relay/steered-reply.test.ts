@@ -8,6 +8,7 @@ import {
 import { replaceSessionEntry } from "../../../config/sessions/session-accessor.js";
 import { emitAgentEvent } from "../../../infra/agent-events.js";
 import type { RealtimeVoiceProviderPlugin } from "../../../plugins/types.js";
+import { emitSteeredUserInput } from "../../../sessions/steered-input-events.js";
 import { emitSessionTranscriptUpdate } from "../../../sessions/transcript-events.js";
 import { RUN_FAILURE_FALLBACK_SUMMARY } from "../../../shared/run-failure-notice.js";
 import { resolveClientVoiceRunBinding } from "../../../talk/client-voice-session.js";
@@ -34,6 +35,10 @@ const LATER_PREFIX = "OpenClaw sent this while it is still working.";
 const FAILED = { error: `${RUN_FAILURE_FALLBACK_SUMMARY} Please try again.` };
 const PLAYBACK_MS = 1_000;
 const UNHEARD = { error: "The reply could not be spoken. It is in the chat." };
+const unspoken = ({ error }: { error: string }) => ({
+  status: "failed",
+  message: `${error} The caller is told once. Do not repeat it.`,
+});
 const LOST_REPLY = "Realtime provider error. You can read the reply in the chat.";
 
 describe("steered realtime relay consults", () => {
@@ -398,8 +403,13 @@ describe("steered realtime relay consults", () => {
     });
   });
 
-  it.each([true, false])("records each refused answer of a run (bound: %s)", async (bound) => {
+  it.each([
+    { bound: true, suppression: true },
+    { bound: false, suppression: true },
+    { bound: false, suppression: false },
+  ])("records each refused answer and says it once (%j)", async ({ bound, suppression }) => {
     voiceBound(bound);
+    Object.assign(bridge, { supportsToolResultSuppression: suppression });
     for (const callId of ["second", "third"]) {
       steer(callId);
       bridge.submitToolResult.mockImplementationOnce(() => {
@@ -410,7 +420,7 @@ describe("steered realtime relay consults", () => {
     }
     await end();
     expect(results().slice(2)).toEqual([
-      ["second", UNHEARD, silent],
+      ["second", unspoken(UNHEARD), ...(suppression ? [silent] : [])],
       ["third", UNHEARD],
     ]);
   });
@@ -452,7 +462,7 @@ describe("steered realtime relay consults", () => {
   });
 
   it.each([
-    { bound: true, expected: [["second", FAILED, silent]] },
+    { bound: true, expected: [["second", unspoken(FAILED), silent]] },
     { bound: false, expected: [["second", FAILED]] },
   ])("drops an answer that was still waiting when the run fails (%j)", async (testCase) => {
     voiceBound(testCase.bound);
@@ -523,6 +533,44 @@ describe("steered realtime relay consults", () => {
       ["second", { result: "The answer" }],
       ["third", { result: "The other answer" }],
     ]);
+  });
+
+  it("leaves replies to a typed message in the chat until the next spoken question", async () => {
+    steer("second");
+    reply("The answer");
+    await playResponse();
+    reply("Halfway done");
+    await playResponse();
+    emitSteeredUserInput("another-run");
+    emit("assistant", { text: "Checking", delta: "Checking", itemId: "open" });
+    emitSteeredUserInput(runId);
+    emit("assistant", { text: "Checking the rest", delta: " the rest", itemId: "open" });
+    emit("tool", { phase: "start", name: "exec" });
+    reply("Typed answer");
+    emit("item", { kind: "preamble", phase: "end", progressText: "More for the chat" });
+    await playResponse();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(laterTexts()).toEqual(["Halfway done", "Checking the rest"]);
+
+    emitSteeredUserInput(runId);
+    steer("third");
+    reply("The other answer");
+    reply("Almost done");
+    await playResponse();
+    expect(results().slice(1)).toEqual([["third", { result: "The other answer" }]]);
+    expect(laterTexts().slice(2)).toEqual(["Almost done"]);
+  });
+
+  it("still answers a spoken question when a typed message follows it", async () => {
+    steer("second");
+    emit("item", { kind: "preamble", phase: "update", progressText: "Checking" });
+    emitSteeredUserInput(runId);
+    emit("item", { kind: "preamble", phase: "end", progressText: "The answer" });
+    reply("Typed answer");
+    await playResponse();
+    await end();
+    expect(results()).toEqual([["second", { result: "The answer" }]]);
+    expect(laterTexts()).toEqual([]);
   });
 
   it("waits for a response that has started without audio yet", async () => {

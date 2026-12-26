@@ -5,6 +5,7 @@ import {
 } from "../../../agents/agent-run-terminal-outcome.js";
 import { isSilentReplyText } from "../../../auto-reply/tokens.js";
 import { onAgentEventForRun, type AgentEventPayload } from "../../../infra/agent-events.js";
+import { onSteeredUserInput } from "../../../sessions/steered-input-events.js";
 import {
   onSessionTranscriptUpdate,
   type SessionTranscriptUpdate,
@@ -35,6 +36,11 @@ const TIMEOUT_TEXT = "Your request timed out. Try again with a smaller request."
 const UNHEARD_TEXT = "The reply could not be spoken. It is in the chat.";
 const MORE_IN_CHAT_TEXT = "There are more messages in the chat.";
 
+/** Records a failure the caller hears with another call; some providers speak even silent results. */
+function buildUnspokenFailure(text: string): Record<string, string> {
+  return { status: "failed", message: `${text} The caller is told once. Do not repeat it.` };
+}
+
 type SubmitToolResult = (params: {
   callId: string;
   result: unknown;
@@ -60,6 +66,8 @@ export class SteeredReplyFollower implements SteeredReplies {
   private readonly unheardCallIds = new Set<string>();
   private waitingLaterEntries = 0;
   private preambleOpen = false;
+  /** Later texts answer a message that wasn't spoken here: from now on, or after the open text. */
+  private chatOnly: "now" | "next" | undefined;
   private ended = false;
 
   constructor(
@@ -72,6 +80,11 @@ export class SteeredReplyFollower implements SteeredReplies {
     this.unsubscribes = [
       onAgentEventForRun(runId, (event) => this.observe(event)),
       onSessionTranscriptUpdate((update) => this.observeSentReply(update)),
+      onSteeredUserInput((steeredRunId) => {
+        if (steeredRunId === runId) {
+          this.leaveToChat();
+        }
+      }),
     ];
     void runOutsideAsyncWorkScope(() =>
       waitForAgentJob({ runId, timeoutMs: RELAY_SESSION_TTL_MS }),
@@ -88,8 +101,18 @@ export class SteeredReplyFollower implements SteeredReplies {
   add(callId: string): void {
     this.speakCompleted();
     this.callIds.push(callId);
-    const isMidReply = this.preambleOpen || this.openText().trim() !== "";
-    (isMidReply ? this.joinedMidReply : this.unanswered).push(callId);
+    this.chatOnly = undefined;
+    (this.isMidReply() ? this.joinedMidReply : this.unanswered).push(callId);
+  }
+
+  /** Runs for every accepted user message; `add` takes it back when the message is a consult of this call. */
+  private leaveToChat(): void {
+    this.speakCompleted();
+    this.chatOnly ??= this.isMidReply() ? "next" : "now";
+  }
+
+  private isMidReply(): boolean {
+    return this.preambleOpen || this.openText().trim() !== "";
   }
 
   holds(callId: string): boolean {
@@ -133,8 +156,12 @@ export class SteeredReplyFollower implements SteeredReplies {
     } else if (stream === "item" && data.kind === "preamble") {
       if (data.phase === "end" && typeof data.progressText === "string") {
         const joined = this.preambleOpen ? this.joinedMidReply.splice(0) : [];
+        const chatOnly = this.chatOnly;
+        const isLastSpoken = this.preambleOpen && chatOnly === "next";
         this.flush();
+        this.chatOnly = isLastSpoken ? undefined : this.chatOnly;
         this.speak(data.progressText);
+        this.chatOnly = chatOnly && "now";
         this.unanswered.push(...joined);
       } else {
         this.preambleOpen = true;
@@ -205,6 +232,7 @@ export class SteeredReplyFollower implements SteeredReplies {
 
   private admitJoined(): void {
     this.unanswered.push(...this.joinedMidReply.splice(0));
+    this.chatOnly &&= "now";
   }
 
   private restoreWithdrawn(): void {
@@ -219,14 +247,14 @@ export class SteeredReplyFollower implements SteeredReplies {
   private speak(rawText: string): void {
     this.restoreWithdrawn();
     const text = rawText.trim();
-    const isRepeat = text === this.lastReply && this.unanswered.length === 0;
-    if (!text || isRepeat || isSilentReplyText(text)) {
+    const isLater = this.unanswered.length === 0;
+    const isUnwanted = isLater && (text === this.lastReply || this.chatOnly === "now");
+    if (!text || isUnwanted || isSilentReplyText(text)) {
       return;
     }
     this.lastReply = text;
     const callIds = this.unanswered;
     this.unanswered = [];
-    const isLater = callIds.length === 0;
     if (isLater && !this.ended && this.waitingLaterEntries >= MAX_WAITING_LATER_ENTRIES) {
       return;
     }
@@ -314,11 +342,11 @@ export class SteeredReplyFollower implements SteeredReplies {
     const outcome = job
       ? classifyAgentRunTerminalOutcome(buildAgentRunTerminalOutcome(job))
       : "failure";
-    let result: unknown = {
-      error: outcome === "timeout" ? TIMEOUT_TEXT : FAILURE_TEXT,
-    };
+    let failure = outcome === "timeout" ? TIMEOUT_TEXT : FAILURE_TEXT;
+    let result: unknown;
     let silent = this.closingSpokenByCaller;
     if (outcome === "success") {
+      failure = "";
       if (!this.closingSpokenByCaller) {
         this.flush();
       }
@@ -328,6 +356,7 @@ export class SteeredReplyFollower implements SteeredReplies {
     } else {
       this.session.speech.drop(this);
       if (outcome === "cancellation") {
+        failure = "";
         result = buildRealtimeVoiceAgentCancelProviderResult();
         silent = true;
       }
@@ -341,10 +370,11 @@ export class SteeredReplyFollower implements SteeredReplies {
           outcome === "success" && this.unheardCallIds.has(callId);
         const spoken = open.findLast(isUnheard) ?? (silent ? undefined : open.at(-1));
         return open.map((callId) => {
-          const final = isUnheard(callId) ? { error: UNHEARD_TEXT } : result;
-          return callId === spoken
-            ? this.session.speech.speak(() => this.settle(callId, final))
-            : this.settleSilently(callId, final);
+          const error = isUnheard(callId) ? UNHEARD_TEXT : failure;
+          if (callId === spoken) {
+            return this.session.speech.speak(() => this.settle(callId, error ? { error } : result));
+          }
+          return this.settleSilently(callId, error ? buildUnspokenFailure(error) : result);
         });
       },
     });
