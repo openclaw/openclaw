@@ -2,6 +2,7 @@ import { captureExecRequestCancellation } from "../agents/bash-process-control.j
 import { abortControlledSubagents } from "../agents/subagents/cancel-descendants.js";
 import {
   holdWaitingSubagentResults,
+  isUndeliveredSubagentResult,
   listUndeliveredSubagentResults,
 } from "../agents/subagents/registry/subagent-control-drop-results.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
@@ -81,7 +82,11 @@ export function forceKillSession(params: {
         normalizeAgentId(candidate.agentId) !== agentId
       ),
   );
-  if (tree.runs.size === 0 && candidates.length === 0) {
+  if (
+    tree.live.length === 0 &&
+    candidates.length === 0 &&
+    ![...tree.runs].some(isUndeliveredSubagentResult)
+  ) {
     return { found: false, sessionKey };
   }
 
@@ -132,7 +137,11 @@ export function forceKillSession(params: {
     }
   }
 
-  void reap({ cfg: params.cfg, sessionKey, agentId, mark, held });
+  const sessionId = candidates
+    .filter((candidate) => candidate.aliases.has(sessionKey))
+    .flatMap((candidate) => candidate.capture.operations)
+    .find((operation) => operation.key === sessionKey)?.sessionId;
+  void reap({ cfg: params.cfg, sessionKey, agentId, sessionId, mark, held });
 
   return {
     found: true,
@@ -149,25 +158,25 @@ async function reap(params: {
   cfg: OpenClawConfig;
   sessionKey: string;
   agentId?: string;
+  sessionId?: string;
   mark: ReturnType<typeof markSubagentsStopping>;
   held: ReturnType<typeof holdWaitingSubagentResults>;
 }) {
   const startedAt = Date.now();
   try {
-    await params.held.drop();
-    params.held.release();
-  } catch (error) {
-    log.warn(
-      `force-kill could not drop held subagent results for ${params.sessionKey}; they stay held until restart: ${formatErrorMessage(error)}`,
-    );
-  } finally {
-    params.mark.lift();
-  }
-  try {
+    try {
+      await params.held.drop();
+      params.held.release();
+    } catch (error) {
+      log.warn(
+        `force-kill could not drop held subagent results for ${params.sessionKey}; they stay held until restart: ${formatErrorMessage(error)}`,
+      );
+    }
     await abortControlledSubagents({
       cfg: params.cfg,
       sessionKey: params.sessionKey,
       agentId: params.agentId,
+      sessionId: params.sessionId,
       stopSource: "client-session",
     });
     log.info(`force-kill cleanup for ${params.sessionKey} finished in ${Date.now() - startedAt}ms`);
@@ -175,5 +184,7 @@ async function reap(params: {
     log.warn(
       `force-kill cleanup for ${params.sessionKey} is incomplete: ${formatErrorMessage(error)}`,
     );
+  } finally {
+    params.mark.lift();
   }
 }

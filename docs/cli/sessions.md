@@ -449,8 +449,9 @@ answers without waiting for any of them, and cleanup continues in the background
 History that was already saved stays readable.
 
 Unlike Stop, force-kill doesn't wait for saves that are still being written. They
-finish on their own. Until they have, the session can't start new subagents.
-Subagents that you opened as their own chat keep running.
+finish on their own. The session can't start new subagents until the background
+cleanup has finished. Subagents that you opened as their own chat keep running. Like
+Stop, the cleanup tells the agent on its next turn how many subagents were stopped.
 
 | Flag                             | Description                                              |
 | -------------------------------- | -------------------------------------------------------- |
