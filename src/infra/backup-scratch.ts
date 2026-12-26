@@ -35,19 +35,24 @@ export type BackupScratchReport = {
 };
 
 export async function createBackupScratchDirectory(root: string): Promise<BackupScratch> {
-  try {
-    return await claimBackupScratchDirectory(root);
-  } catch (error) {
-    if (!isSqliteLockError(error) && !(error instanceof SqliteStagingRetiredError)) {
-      throw error;
-    }
-    // A concurrent repair can claim a visible directory before the creator does.
-    // Leave that directory with its owner and try one fresh allocation before staging any data.
-    return await claimBackupScratchDirectory(root);
+  // A concurrent repair can claim a visible directory before the creator does.
+  // Leave that directory with its owner and try one fresh allocation before staging any data.
+  let claim = await claimBackupScratchDirectory(root);
+  if ("lost" in claim) {
+    claim = await claimBackupScratchDirectory(root);
   }
+  if ("lost" in claim) {
+    throw new Error(
+      "Couldn't create a temporary folder for the backup because another backup or Doctor was cleaning up. Wait for it to finish, then try again.",
+      { cause: claim.lost },
+    );
+  }
+  return claim;
 }
 
-async function claimBackupScratchDirectory(root: string): Promise<BackupScratch> {
+async function claimBackupScratchDirectory(
+  root: string,
+): Promise<BackupScratch | { lost: unknown }> {
   const directory = await createPrivateSqliteTempDirectory(root, ownedPrefix);
   let boundary: Root | undefined;
   try {
@@ -70,13 +75,14 @@ async function claimBackupScratchDirectory(root: string): Promise<BackupScratch>
     };
   } catch (error) {
     // Busy or retired tokens belong to reclamation; leave that owner's cleanup intact.
-    if (isSqliteLockError(error) || error instanceof SqliteStagingRetiredError) {
-      throw error;
+    if (
+      isSqliteLockError(error) ||
+      error instanceof SqliteStagingRetiredError ||
+      (await wasScratchReclaimed(directory))
+    ) {
+      return { lost: error };
     }
-    const cleanup = await cleanupBackupScratchDirectory(directory, boundary);
-    if (isMissingPathError(error) && cleanup.status === "already-reclaimed") {
-      throw new SqliteStagingRetiredError();
-    }
+    await cleanupBackupScratchDirectory(directory, boundary);
     throw error;
   }
 }
