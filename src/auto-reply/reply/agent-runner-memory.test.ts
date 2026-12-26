@@ -230,6 +230,29 @@ describe("runMemoryFlushIfNeeded", () => {
   });
 
   it.each([
+    ["locked", true],
+    ["refresh", true],
+    ["ordinary", false],
+  ] as const)(
+    "keeps both memory flush model resolutions aligned for %s chats",
+    async (kind, locked) => {
+      const entry = createFlushSessionEntry({ modelSelectionLocked: kind === "locked" });
+      const followupRun = createTestFollowupRun();
+      if (kind === "refresh") {
+        followupRun.run.inputProvenance = {
+          kind: "internal_system",
+          sourceTool: "progress_card_refresh",
+        };
+      }
+      await runDefaultMemoryFlush(entry, { compactionPending: true, followupRun });
+      expect(
+        Boolean(runEmbeddedAgentEntryMock.mock.calls[0]?.[0].modelResolve.modelSelectionLocked),
+      ).toBe(locked);
+      expect(Boolean(runEmbeddedAgentMock.mock.calls[0]?.[0].modelSelectionLocked)).toBe(locked);
+    },
+  );
+
+  it.each([
     ["anthropic", undefined, undefined],
     ["anthropic", "openclaw", undefined],
     ["acp-antigravity", undefined, "acp-antigravity"],

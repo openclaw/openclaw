@@ -611,6 +611,7 @@ async function runWithModelFallbackInternal<T>(
     if (
       isKnownFailover &&
       !isPrimary &&
+      !params.firstModelOnly &&
       params.sessionId &&
       (normalized.reason === "auth" || normalized.reason === "auth_permanent")
     ) {

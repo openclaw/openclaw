@@ -1070,6 +1070,25 @@ describe("runWithModelFallback", () => {
     expect(result.result).toBe("backup");
   });
 
+  it("retries a backup after a progress refresh fails authentication", async () => {
+    vi.stubEnv("OPENCLAW_FALLBACK_SKIP_TTL_MS", "60000");
+    const store = apiKeyStore(["primary", "fallback"], {
+      "primary:default": cooldown(Date.now() + 5 * 60_000, "m1"),
+    });
+    const run = recoverAfter(new FailoverError("sign-in failed", { reason: "auth" }));
+    const params = {
+      ...configuredFallback("primary/m1", ["fallback/ok-model", "other/last"]),
+      agentDir: installAuthStore(store),
+      sessionId: crypto.randomUUID(),
+      run,
+    };
+    await expect(runWithModelFallback({ ...params, firstModelOnly: true })).rejects.toThrow(
+      "sign-in failed",
+    );
+    await runWithModelFallback(params);
+    expect(run.mock.calls.map(([provider]) => provider)).toEqual(["fallback", "fallback"]);
+  });
+
   it("skips a primary in cooldown and calls only one backup for a progress refresh", async () => {
     const store = apiKeyStore(["primary", "fallback"], {
       "primary:default": cooldown(Date.now() + 5 * 60_000, "m1"),

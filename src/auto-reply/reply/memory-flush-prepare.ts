@@ -20,6 +20,7 @@ import {
 } from "../../plugins/memory-audience.js";
 import { getMemoryProviderRuntime } from "../../plugins/memory-state.js";
 import { resolvePluginMetadataSnapshotAsync } from "../../plugins/plugin-metadata-snapshot.js";
+import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
 import type { UserTurnTranscriptAdmissionReceipt } from "../../sessions/user-turn-transcript.types.js";
 import { buildEmbeddedRunContext, resolveModelFallbackOptions } from "./agent-runner-utils.js";
 import {
@@ -73,6 +74,10 @@ export async function prepareMemoryFlushAttempt(params: {
     model: selection.model,
     auth: followupRun.run,
   }).run;
+  // The embedded run resolves the model again, so the lock has to be on the run itself.
+  maintenanceRun.modelSelectionLocked =
+    sessionEntry.modelSelectionLocked === true ||
+    isProgressCardRefreshInputProvenance(followupRun.run.inputProvenance);
   if (params.recoveryContextTokenBudget !== undefined) {
     maintenanceRun.sessionUserProfileId = undefined;
   }
