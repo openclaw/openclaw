@@ -124,22 +124,6 @@ describe("Telegram transcript-backed answer recovery through HTTP", () => {
     expect(entries.map(({ message }) => message.role)).toEqual(["user"]);
   });
 
-  it("names the file when the delivery error is held back by the once policy", async () => {
-    http.respondToCall = ({ fields }) =>
-      fields.text === recoveredAnswer
-        ? { error_code: 400, description: "Bad Request: reply rejected" }
-        : undefined;
-    for (const turn of [1, 2]) {
-      const { context, dispatch } = await transcriptCase(`once-${turn}`);
-      context.mediaDownloadNotice = { text: warning, replyToId: String(context.msg.message_id) };
-      await dispatch(async () => undefined, {
-        allowErrors: true,
-        telegramCfg: { errorPolicy: "once" },
-      });
-    }
-    expect(sentTexts()).toEqual(["I couldn't deliver my reply. Please ask again.", warning]);
-  });
-
   it.each([
     { name: "retries a transcript-correlated final", controls: undefined },
     {
