@@ -766,7 +766,7 @@ it.each([
   }, true);
 });
 
-const validBearer = { expiresInMs: 3_600_000 };
+const validBearer: { expiresInMs: number; accessToken?: string } = { expiresInMs: 3_600_000 };
 const rejectedBearer = { expiresInMs: 3_600_000, accessToken: "fixture-revoked-access-token" };
 const expiredBearer = { expiresInMs: -1_000, accessToken: "fixture-expired-access-token" };
 const refused = "ECONNREFUSED";
@@ -845,9 +845,12 @@ it("keeps the app secret and the grant away from an unverified server when sslVe
     const redirectUrl = `${issuer.replace("https:", "http:")}/occupied`;
     const oauth = { clientId, issuer, redirectUrl };
     const server = {
-      ...oauthServer(url, { ...oauth, clientSecret: secretRef }),
+      url,
+      transport: "streamable-http",
+      auth: "oauth",
+      oauth: { ...oauth, clientSecret: secretRef },
       sslVerify: false,
-    };
+    } as const;
     const identity = operatorMcpOAuthIdentity("fixture", url);
     const saved: Parameters<typeof seedMcpOAuthStoreForTest>[1] = {
       preRegisteredClient: true,
@@ -900,11 +903,14 @@ it("keeps the app secret and the grant away from an unverified server when sslVe
       expect(error).toHaveBeenCalledWith(expect.stringMatching(certificateRefusal));
 
       const unavailable: string[] = [];
+      const { config: cfg } = await prepareSecretsRuntimeSnapshot({
+        config: { mcp: { servers: { fixture: server } } },
+        includeAuthStoreRefs: false,
+      });
+      await buildCodexUserMcpServersThreadConfigPatchForRuntime(cfg, {
+        onServerUnavailable: (_name, failure) => unavailable.push(formatErrorMessage(failure)),
+      });
       const config = { ...oauth, clientSecret };
-      await buildCodexUserMcpServersThreadConfigPatchForRuntime(
-        { mcp: { servers: { fixture: { ...oauthServer(url, config), sslVerify: false } } } },
-        { onServerUnavailable: (_name, failure) => unavailable.push(formatErrorMessage(failure)) },
-      );
       await resolveMcpOAuthAccessToken({ identity, config }).catch((failure: unknown) =>
         unavailable.push(formatErrorMessage(failure)),
       );
