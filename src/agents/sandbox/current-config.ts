@@ -1,17 +1,12 @@
 import { formatCliCommand } from "../../cli/command-format.js";
-import { quoteCliArg } from "../../cli/quote-cli-arg.js";
 import { defaultRuntime } from "../../runtime.js";
 import { resolveSandboxAgentId } from "./shared.js";
 import type { SandboxScope } from "./types.js";
 
-export function formatSandboxRecreateHint(params: {
-  browser?: boolean;
-  scope: SandboxScope;
-  sessionKey: string;
-}) {
+function formatSandboxRecreateHint(params: Parameters<typeof handleHotSandboxConfigMismatch>[0]) {
   const command = `openclaw sandbox recreate${params.browser ? " --browser" : ""}`;
   if (params.scope === "session") {
-    return formatCliCommand(`${command} --session ${quoteCliArg(params.sessionKey)}`);
+    return formatCliCommand(`${command} --session ${params.sessionKey}`);
   }
   if (params.scope === "agent") {
     const agentId = resolveSandboxAgentId(params.sessionKey) ?? "main";

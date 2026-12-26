@@ -7,7 +7,6 @@ import { resolveSandboxBrowserDockerCreateConfig } from "./config.js";
 import { DOCKER_SANDBOX_ENGINE, SandboxContainerEngineNotFoundError } from "./container-engine.js";
 import { isDockerDaemonUnavailable } from "./container-image.js";
 import { containerState } from "./container-inspect.js";
-import { formatSandboxRecreateHint } from "./current-config.js";
 import { bindDockerEndpoint, resolveLocalDockerEndpoint } from "./docker-persistent-target.js";
 import { resolveSandboxDockerUser } from "./docker-user.js";
 import { compareSandboxMountPlan, prepareSandboxMountPlan } from "./mount-plan.js";
@@ -36,15 +35,10 @@ function describeDockerFailure(causes: unknown[]): string | undefined {
     : undefined;
 }
 
-function outdatedBrowserError(scopeKey: string) {
-  // The registry keeps each browser under its scope key, so this selects only this browser.
-  const recreate = formatSandboxRecreateHint({
-    browser: true,
-    scope: "session",
-    sessionKey: scopeKey,
-  });
+function outdatedBrowserError() {
+  // The browser tool replaces an outdated browser itself once it is no longer in recent use.
   return new SandboxBrowserLookupError(
-    `The running sandbox browser does not match the current sandbox settings, so Desktop cannot show it. To replace it, stop the Gateway, run \`${recreate}\`, and start the Gateway again. Then let the agent open a page and reopen Desktop.`,
+    "The running sandbox browser does not match the current sandbox settings, so Desktop cannot show it. Leave the agent idle for more than five minutes, then let it open a page and reopen Desktop. The agent then gets a new browser.",
   );
 }
 
@@ -92,10 +86,9 @@ export async function readSandboxBrowserObserverTarget(params: {
     ) {
       return undefined;
     }
-    const outdated = () => outdatedBrowserError(scopeKey);
     const bindings = state.ports?.[`${cfg.browser.noVncPort}/tcp`];
     if (!Array.isArray(bindings) || bindings.length === 0) {
-      throw outdated();
+      throw outdatedBrowserError();
     }
     const published = [];
     for (const binding of bindings) {
@@ -105,11 +98,11 @@ export async function readSandboxBrowserObserverTarget(params: {
         typeof binding.HostPort !== "string" ||
         !/^\d{1,5}$/u.test(binding.HostPort)
       ) {
-        throw outdated();
+        throw outdatedBrowserError();
       }
       const port = Number(binding.HostPort);
       if (port < 1 || port > 65535) {
-        throw outdated();
+        throw outdatedBrowserError();
       }
       published.push({ host: binding.HostIp, port } as const);
     }
@@ -119,7 +112,7 @@ export async function readSandboxBrowserObserverTarget(params: {
       ?.find((value) => value.startsWith(passwordPrefix))
       ?.slice(passwordPrefix.length);
     if (!address || !password) {
-      throw outdated();
+      throw outdatedBrowserError();
     }
     const docker = resolveSandboxBrowserDockerCreateConfig({
       docker: await resolveSandboxDockerUser({
@@ -156,7 +149,7 @@ export async function readSandboxBrowserObserverTarget(params: {
         plan: mountPlan,
       })) !== "match"
     ) {
-      throw outdated();
+      throw outdatedBrowserError();
     }
     return { containerId: state.id, noVncHost: address.host, noVncPort: address.port, password };
   } catch (error) {

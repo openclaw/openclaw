@@ -314,9 +314,7 @@ it("discovers and observes an existing sandbox browser through the session opera
     const expectOutdated = async () => {
       await expectOffered();
       expect(context.logGateway.warn).not.toHaveBeenCalled();
-      await expectObserveRefused(
-        `\`openclaw sandbox recreate --browser --session ${layout.scopeKey}\``,
-      );
+      await expectObserveRefused("Leave the agent idle for more than five minutes");
       vi.mocked(context.logGateway.warn).mockClear();
     };
     const bindings = inspect.Ports[`${cfg.browser.noVncPort}/tcp`]!;
