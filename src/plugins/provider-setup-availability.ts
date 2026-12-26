@@ -87,14 +87,17 @@ export async function probeSetupProviderChoices<T>(
         ),
       ),
     );
-  return await (params.metadataSnapshot
-    ? withPluginMetadataSnapshotScope(params.metadataSnapshot, runProbes, {
-        cache,
-        config: discovery.config,
-        env,
-        workspaceDir: params.workspaceDir,
-      })
-    : withPluginCache(cache, runProbes));
+  return await withPluginCache(cache, () =>
+    params.metadataSnapshot
+      ? withPluginMetadataSnapshotScope(params.metadataSnapshot, runProbes, {
+          cache,
+          config: params.config,
+          compatibleConfigs: [discovery.config],
+          env,
+          workspaceDir: params.workspaceDir,
+        })
+      : runProbes(),
+  );
 }
 
 export async function detectAvailableSetupProviderIds(params: {
