@@ -32,15 +32,20 @@ export function isHiddenChatCommentary(
   );
 }
 
+export function isChatHistoryEntryVisible(message: unknown): boolean {
+  return (
+    asOptionalRecord(asOptionalRecord(message)?.["__openclaw"])?.silentTurnActivity !== true &&
+    !isAssistantHeartbeatAckForDisplay(message)
+  );
+}
+
 export function displayChatHistory(props: {
   messages: unknown[];
+  messagesInDisplayOrder?: boolean;
   persistCommentary?: boolean;
 }): unknown[] {
-  return composeTranscriptDisplay(
-    props.messages.filter(
-      (message) =>
-        asOptionalRecord(asOptionalRecord(message)?.["__openclaw"])?.silentTurnActivity !== true &&
-        !isAssistantHeartbeatAckForDisplay(message),
-    ),
-  );
+  if (props.messagesInDisplayOrder) {
+    return props.messages;
+  }
+  return composeTranscriptDisplay(props.messages.filter(isChatHistoryEntryVisible));
 }

@@ -42,6 +42,8 @@ export type RealtimeTalkTranscriptItem =
     }
   | { type: "settled"; itemId: string };
 
+export type RealtimeTalkTranscriptOrder = { itemId: string; order: number; transcriptId?: string };
+
 export type RealtimeTalkCallbacks = {
   onStatus?: (status: RealtimeTalkStatus, detail?: string) => void;
   onConsultRun?: (run: { runId: string; sessionKey: string }) => void;
@@ -49,7 +51,7 @@ export type RealtimeTalkCallbacks = {
   onVideoCapability?: (capable: boolean) => void;
   onInputLevel?: (level: number) => void;
   onTranscript?: (entry: RealtimeTalkTranscript) => void;
-  onTranscriptOrder?: (items: ReadonlyArray<{ itemId: string; order: number }>) => void;
+  onTranscriptOrder?: (items: ReadonlyArray<RealtimeTalkTranscriptOrder>) => void;
   onTranscriptItem?: (item: RealtimeTalkTranscriptItem) => void;
   onTalkEvent?: (
     event: { type: "session.ready" } | { type: "session.closed"; outcome?: "completed" },

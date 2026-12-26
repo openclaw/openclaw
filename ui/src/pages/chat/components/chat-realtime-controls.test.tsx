@@ -1,8 +1,13 @@
 /* @vitest-environment jsdom */
 import { expect, it } from "vitest";
 import { mountSolid } from "../../../test-helpers/solid-render.tsx";
-import type { RealtimeTalkConversationEntry } from "../talk/conversation-state.ts";
+import {
+  createRealtimeTalkConversationState,
+  type RealtimeTalkConversationEntry,
+} from "../talk/conversation-state.ts";
+import { placeTalkCaptions } from "./chat-realtime-controls.ts";
 import { RealtimeTalkConversation } from "./chat-realtime-controls.tsx";
+import { getTranscriptState } from "./chat-thread-interactions.ts";
 
 it("keeps voice rows keyed through streaming updates and reordered speaker turns", () => {
   const user: RealtimeTalkConversationEntry = {
@@ -17,12 +22,23 @@ it("keeps voice rows keyed through streaming updates and reordered speaker turns
     text: "Checking",
     isStreaming: true,
   };
-  const props = { assistantName: "Scout", userName: "  Mira  ", entries: [user, assistant] };
+  const props = {
+    assistantName: "Scout",
+    avatar: { show: true, assistant: { name: "Scout", agentId: "main", avatar: null } },
+    userName: "  Mira  ",
+    entries: [user, assistant],
+  };
   const view = mountSolid(RealtimeTalkConversation, props);
   const rows = Array.from(view.container.querySelectorAll(".agent-chat__voice-turn"));
   expect(
     rows.map((row) => row.querySelector(".agent-chat__voice-turn-speaker")?.textContent),
   ).toEqual(["Mira", "Scout"]);
+
+  const avatar = rows[1]?.querySelector('[role="img"][aria-label="Scout"]');
+  expect(avatar?.getAttribute("aria-hidden")).toBe("true");
+  expect(
+    rows[1]?.querySelector(".agent-chat__voice-turn-speaker")?.closest('[aria-hidden="true"]'),
+  ).toBeNull();
 
   view.update({
     ...props,
@@ -41,4 +57,81 @@ it("keeps voice rows keyed through streaming updates and reordered speaker turns
   expect(updated[1]?.querySelector(".agent-chat__voice-turn-stream")).toBeNull();
   expect(updated[0]?.querySelector(".agent-chat__voice-turn-stream")).not.toBeNull();
   expect(view.container.querySelector("strong")).toBeNull();
+});
+
+it("trims caption text like the saved message it becomes", () => {
+  const view = mountSolid(RealtimeTalkConversation, {
+    assistantName: "Scout",
+    entries: [{ id: "a", role: "assistant", text: " No problem.\n\n", isStreaming: false }],
+  });
+  expect(view.container.querySelector(".agent-chat__voice-turn-text")?.textContent).toBe(
+    "No problem.",
+  );
+});
+
+it.each(["saved", "reset", "other session"])(
+  "retires finalized End Talk placements after %s",
+  (outcome) => {
+    const state = getTranscriptState("retire-old-captions-" + outcome);
+    const caption = {
+      id: "one",
+      role: "user" as const,
+      text: "Old question.",
+      isStreaming: false,
+      afterMessageId: null,
+      transcriptId: "voice:q:1",
+    };
+    const live = [caption, { ...caption, id: "two", isStreaming: true, transcriptId: "voice:q:2" }];
+    placeTalkCaptions(
+      { sessionKey: "main", messages: [], readRealtimeTalkConversation: () => live },
+      state,
+    );
+    const ended = createRealtimeTalkConversationState(live, "main");
+    const readRealtimeTalkConversation = () => ended.entries;
+    placeTalkCaptions({ sessionKey: "main", messages: [], readRealtimeTalkConversation }, state);
+    const messages = live.map(({ transcriptId, text }) => ({
+      role: "user",
+      __openclaw: { id: transcriptId },
+      content: text,
+    }));
+    const read =
+      outcome === "reset"
+        ? () => createRealtimeTalkConversationState().entries
+        : readRealtimeTalkConversation;
+    const sessionKey = outcome === "other session" ? "other" : "main";
+    placeTalkCaptions({ sessionKey, messages, readRealtimeTalkConversation: read }, state);
+    expect([...state.talkCaptionAnchors!.keys()]).toEqual(outcome === "saved" ? ["voice:q:1"] : []);
+    placeTalkCaptions({ sessionKey, messages: [], readRealtimeTalkConversation: read }, state);
+    expect(state.talkCaptionAnchors?.size).toBe(0);
+  },
+);
+
+it("keeps consecutive captions together after an earlier saved caption moved", () => {
+  const state = getTranscriptState("sibling-captions");
+  const row = (id: string, role = "user") => ({ role, content: id, __openclaw: { id } });
+  const prompt = row("prompt");
+  const reply = row("reply", "assistant");
+  const followUp = row("follow-up");
+  const first = row("voice:q:1");
+  const second = row("voice:q:2");
+  const third = row("voice:q:3");
+  const messages = [prompt, reply, first, followUp, second, third];
+  const captions = [first, second, third].map(({ content }, index) => ({
+    id: content,
+    role: "user" as const,
+    text: content,
+    isStreaming: false,
+    afterMessageId: index ? first.content : prompt.content,
+    transcriptId: content,
+  }));
+  const expected = [prompt, first, reply, second, third, followUp];
+  expect(
+    placeTalkCaptions(
+      { sessionKey: "main", messages, readRealtimeTalkConversation: () => captions },
+      state,
+    ).messages,
+  ).toEqual(expected);
+  expect(
+    placeTalkCaptions({ sessionKey: "main", messages: [...messages] }, state).messages,
+  ).toEqual(expected);
 });

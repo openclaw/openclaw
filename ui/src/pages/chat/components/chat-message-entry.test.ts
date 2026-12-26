@@ -100,6 +100,32 @@ function bubbles(container: HTMLElement) {
 describe("chat transcript entry lifecycle", () => {
   useTranscriptDom();
 
+  it("keeps a saved voice turn still when it replaces its live caption", async () => {
+    const view = await setupEntryTranscript([
+      saved("user", "existing prompt", 1_000, { id: "m-1" }),
+    ]);
+    view.set({
+      readRealtimeTalkConversation: () => [
+        {
+          id: "rt-1",
+          role: "user",
+          text: "Spoken question",
+          isStreaming: false,
+          transcriptId: "voice:call:1",
+          afterMessageId: "m-1",
+        },
+      ],
+    });
+    view.set({
+      messages: [
+        ...view.props.messages,
+        saved("user", "Spoken question", 2_000, { id: "voice:call:1" }),
+      ],
+    });
+    expect(bubbles(view.container)).toHaveLength(2);
+    expect(entering(view.container)).toHaveLength(0);
+  });
+
   it.each(["animationend", "animationcancel", "disconnect"])(
     "retires a new prompt on %s without disturbing existing bubbles",
     async (eventType) => {

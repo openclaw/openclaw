@@ -20,7 +20,7 @@ import {
 import { isHandoffBoundaryItem } from "../chat-sessions-yield.ts";
 import type { SystemEventRenderItem } from "../chat-system-event-grouping.ts";
 import { coalesceSystemEvents } from "../chat-system-event-grouping.ts";
-import { persistedMessageEntryId } from "../chat-thread-items.ts";
+import { persistedMessageEntryId, talkInputKey } from "../chat-thread-item-identity.ts";
 import {
   type buildCachedChatItems,
   findLiveStreamIndex,
@@ -137,7 +137,8 @@ function coalesceInterSessionUpdates(items: ChatRenderItem[]): ChatRenderItem[] 
     const first = pending[0];
     if (
       first &&
-      (first.senderSession?.sessionKey !== item.senderSession.sessionKey ||
+      (item.startsActivityGroup ||
+        first.senderSession?.sessionKey !== item.senderSession.sessionKey ||
         first.senderSession?.agentId !== item.senderSession.agentId ||
         first.senderSession?.label !== item.senderSession.label)
     ) {
@@ -164,6 +165,9 @@ export function projectTranscriptChain(
     searchActive: boolean;
     showToolCalls?: boolean;
     bubbleMode?: boolean;
+    consultRunId?: string;
+    standaloneStatusRunId?: string;
+    attachedStatusKey?: string;
     messages?: readonly unknown[];
     activeRunId?: string | null;
     activeRunIds?: readonly string[];
@@ -184,6 +188,9 @@ export function projectTranscriptChain(
     options.searchActive,
     options.showToolCalls,
     options.bubbleMode,
+    options.consultRunId,
+    options.standaloneStatusRunId,
+    options.attachedStatusKey,
     options.messages,
     options.activeRunId,
     JSON.stringify(options.activeRunIds),
@@ -236,7 +243,7 @@ export function projectTranscriptChain(
     } else if (item.kind === "divider") {
       recordTransition(item);
     }
-    if (isHandoffBoundaryItem(item)) {
+    if (isHandoffBoundaryItem(item) || (item.kind === "notice" && item.captionBoundary)) {
       return false;
     }
     const activity =
@@ -266,7 +273,6 @@ export function projectTranscriptChain(
           ))
       );
     }
-    const previous = collapsedItems[index - 1];
     const activeStatusParts =
       item.kind === "stream-run" && item.parts.every((part) => part.kind === "reading-indicator")
         ? item.parts
@@ -275,7 +281,15 @@ export function projectTranscriptChain(
           : undefined;
     const activeStatusRunId =
       item.kind === "stream-run" || item.kind === "agent-run-frame" ? item.runId : undefined;
+    // Tool rows may arrive between the original reply and its Working indicator.
+    const previous =
+      activeStatusParts && options.attachedStatusKey && activeStatusRunId === options.consultRunId
+        ? (collapsedItems.find((candidate) => candidate.key === options.attachedStatusKey) ??
+          collapsedItems[index - 1])
+        : collapsedItems[index - 1];
     if (
+      (options.standaloneStatusRunId !== undefined &&
+        activeStatusRunId === options.standaloneStatusRunId) ||
       previous?.kind !== "group" ||
       !activeStatusParts ||
       !assistantGroupCanOwnActiveRunStatus(previous) ||
@@ -487,7 +501,12 @@ export function projectTranscriptIndex(
           rows.push(row(group, `${item.key}:${group.key}`));
         }
       }
-      const parts = item.kind === "agent-run-frame" ? item.parts : [item];
+      const parts =
+        item.kind === "agent-run-frame"
+          ? item.parts
+          : item.kind === "system-event-group"
+            ? item.events
+            : [item];
       const groups = chatItemGroups(item);
       const firstGroup = groups.find((group) => group.role === "assistant") ?? groups[0];
       const senderLabel = firstGroup
@@ -508,7 +527,9 @@ export function projectTranscriptIndex(
         }
       }
       for (const part of parts) {
-        if (part.kind === "stream-run") {
+        if ((part.kind === "notice" || part.kind === "divider") && part.entryId) {
+          messageRowKeysById.set(part.entryId, item.key);
+        } else if (part.kind === "stream-run") {
           for (const stream of part.parts) {
             if (stream.kind === "stream") {
               transcriptMessageKeys.set(stream.key, item.key);
@@ -522,6 +543,10 @@ export function projectTranscriptIndex(
             item.kind === "work-group" && expandedToolCards.get(item.key)
               ? item.key + ":" + group.key
               : item.key;
+          // Compactions have a saved entry ID but no message bodies to index.
+          if (group.compaction?.entryId) {
+            messageRowKeysById.set(group.compaction.entryId, rowKey);
+          }
           for (const source of group.messages) {
             const sourceRowKey = fragmentKeys.get(source.key) ?? rowKey;
             transcriptMessageKeys.set(source.key, sourceRowKey);
@@ -535,6 +560,10 @@ export function projectTranscriptIndex(
               });
             } else if (group.role === "user") {
               unpersistedUsers.push(source);
+              const pending = talkInputKey(source.message);
+              if (pending) {
+                messageRowKeysById.set(pending, sourceRowKey);
+              }
             }
           }
         }

@@ -1788,6 +1788,21 @@ button.chat-reply-attribution__target:disabled {
   color: var(--text);
 }
 
+.chat-confirm-popover__preview {
+  max-width: 32ch;
+  margin-bottom: 12px;
+  max-height: 42dvh;
+  overflow: auto;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+
+.chat-confirm-popover__preview strong {
+  display: block;
+  margin: 8px 0 2px;
+}
+
 .chat-confirm-popover__remember {
   display: flex;
   align-items: center;

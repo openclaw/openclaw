@@ -1,10 +1,17 @@
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { page } from "vitest/browser";
 import "../../styles.css";
 import "../../styles/chat.ts";
+import { createGatewayBrowserClientFixture } from "./chat-application-context.test-support.ts";
 import { createComposerContainer } from "./chat-composer.test-support.ts";
+import { createRefreshChatPane } from "./chat-pane-history.test-support.ts";
+import { stopChatRealtimeTalk } from "./chat-realtime.ts";
+import { nativeMessage, toolResult } from "./chat-thread-fixtures.test-support.ts";
+import { compileTranscriptSearch } from "./chat-transcript-query.ts";
 import { createChatProps, disposeChatView, renderChatPropsInto } from "./chat-view.test-helpers.ts";
+import { getTranscriptState } from "./components/chat-thread-interactions.ts";
 import { createChatTranscript } from "./components/chat-transcript-controller.ts";
+import { RealtimeTalkSession } from "./talk/session.ts";
 
 let fixture: HTMLElement | undefined;
 afterEach(() => {
@@ -25,6 +32,7 @@ it("reconciles persisted voice while preserving the live tail", async () => {
   const props = createChatProps({
     transcript,
     paneId: "talk-reconciliation",
+    chatBubbleMode: true,
     assistantName: "Assistant",
     realtimeTalkActive: true,
     messages: [],
@@ -48,6 +56,12 @@ it("reconciles persisted voice while preserving the live tail", async () => {
   });
   renderChatPropsInto(fixture, props);
   await expect.poll(() => fixture!.querySelectorAll(".agent-chat__voice-turn").length).toBe(3);
+  const firstCorners = () => [
+    getComputedStyle(fixture!.querySelector(".chat-group.user .chat-bubble")!).borderTopRightRadius,
+    getComputedStyle(fixture!.querySelector(".chat-group.assistant .chat-bubble")!)
+      .borderTopLeftRadius,
+  ];
+  const liveCorners = firstCorners();
   props.messages = [
     {
       role: "user",
@@ -64,6 +78,10 @@ it("reconciles persisted voice while preserving the live tail", async () => {
   transcript.scrollToEnd();
   await expect.poll(() => fixture!.querySelectorAll(".chat-text").length).toBe(2);
   expect(fixture.querySelectorAll(".agent-chat__voice-turn")).toHaveLength(1);
+  // The rounded theme can override the user corner. Both speakers must match their saved row.
+  const savedCorners = firstCorners();
+  expect(savedCorners[1]).toBe("4px");
+  expect(liveCorners).toEqual(savedCorners);
   const renderedMessages = [...fixture.querySelectorAll(".chat-text")]
     .map((element) => element.textContent)
     .join("\n");
@@ -119,4 +137,325 @@ it("keeps an unsaved voice caption above messages typed after it", async () => {
     "Spoken answer.",
     "Typed follow-up.",
   ]);
+});
+
+async function mobileTalk(paneId: string, overrides: Parameters<typeof createChatProps>[0]) {
+  await page.viewport(440, 956);
+  const root = createComposerContainer();
+  fixture = root;
+  root.style.cssText = "display:block;height:956px;width:100%";
+  document.body.append(root);
+  const props = createChatProps({
+    transcript: createChatTranscript(() => paneId, { canFollowEnd: () => true }),
+    paneId,
+    realtimeTalkActive: true,
+    ...overrides,
+  });
+  const order = () =>
+    Array.from(
+      root.querySelectorAll(".chat-text, .chat-activity-group, .agent-chat__voice-turn-text"),
+      (row) => (row.matches(".chat-activity-group") ? "Search" : row.textContent?.trim()),
+    );
+  return { props, root, order, render: () => renderChatPropsInto(root, props) };
+}
+
+it("keeps the mobile voice reply in place while the first user caption is saved", async () => {
+  const question = "Fetch me all news items";
+  const { props, render, root } = await mobileTalk("mobile-voice", {
+    chatBubbleMode: true,
+    realtimeTalkConsultRunId: "consult",
+    runId: null,
+    runActive: true,
+    streamStartedAt: Date.now(),
+    readRealtimeTalkConversation: () => [
+      {
+        id: "rt-1",
+        role: "user",
+        text: question,
+        isStreaming: false,
+        transcriptId: "voice:call:1",
+        afterMessageId: null,
+      },
+      {
+        id: "rt-2",
+        role: "assistant",
+        text: "Sure, I’ll gather",
+        isStreaming: true,
+        afterMessageId: null,
+      },
+    ],
+  });
+  render();
+  const positions = () =>
+    Array.from(root.querySelectorAll(".chat-group"), (group) =>
+      Math.round(group.getBoundingClientRect().top),
+    );
+  await expect.poll(() => root.querySelectorAll(".agent-chat__voice-turn").length).toBe(2);
+  await expect.poll(() => root.querySelector(".chat-group--working")).not.toBeNull();
+  const indicator = () => root.querySelector(".chat-group--working .chat-working-indicator");
+  const working = indicator();
+  expect(working).not.toBeNull();
+  const captions = Array.from(root.querySelectorAll(".agent-chat__voice-turn"));
+  props.loading = true;
+  render();
+  expect(
+    captions.every((caption) => caption.isConnected && caption.getBoundingClientRect().height > 0),
+  ).toBe(true);
+  expect(indicator() === working, "through initial refresh").toBe(true);
+  props.loading = false;
+  props.runId = "consult";
+  render();
+  await expect.poll(() => root.querySelector(".chat-group--working")).not.toBeNull();
+  expect(indicator() === working, "through run id adoption").toBe(true);
+  const before = positions();
+  props.messages = [
+    { role: "user", content: question, __openclaw: { id: "voice:call:1", seq: 1 } },
+  ];
+  render();
+  // A later ResizeObserver pass can hide a one-frame jump during the handoff.
+  expect(root.querySelectorAll(".agent-chat__voice-turn")).toHaveLength(1);
+  expect(root.querySelectorAll(".chat-group.user")).toHaveLength(1);
+  expect(positions()).toEqual(before);
+  expect(indicator() === working, "through first persisted row").toBe(true);
+
+  const startedAt = Date.now();
+  props.messages = [
+    ...props.messages,
+    nativeMessage("assistant", "Looking up the headlines.", startedAt, {
+      id: "progress",
+      runId: "consult",
+    }),
+  ];
+  render();
+  await expect
+    .poll(() => root.querySelector(".chat-group.assistant .chat-text")?.textContent)
+    .toContain("Looking up the headlines.");
+  expect(indicator()).toBe(working);
+  props.toolMessages = [
+    toolResult("news", "web_search", "Latest headlines.", startedAt + 1, { runId: "consult" }),
+  ];
+  render();
+  await expect.poll(() => root.querySelector(".chat-activity-group")).not.toBeNull();
+  expect(indicator()).toBe(working);
+
+  props.runId = "typed";
+  props.messages = [
+    nativeMessage("assistant", "Checking.", startedAt + 2, {
+      id: "typed-progress",
+      runId: "typed",
+    }),
+  ];
+  props.toolMessages = [];
+  render();
+  expect(indicator()).toBeNull();
+  expect(
+    root.querySelector(".chat-working-indicator")?.closest(".chat-group")?.textContent,
+  ).toContain("Checking.");
+});
+
+it("keeps an interruption between the reply and later typing through both saves", async () => {
+  const saved = [
+    { role: "assistant", content: "Typed answer.", __openclaw: { id: "m-1" } },
+    { role: "user", content: "Spoken question.", __openclaw: { id: "voice:call:1" } },
+  ];
+  const { props, render, root, order } = await mobileTalk("talk-interrupt", {
+    messages: saved,
+    readRealtimeTalkConversation: () => [
+      {
+        id: "rt-1",
+        role: "user",
+        text: "Spoken question.",
+        isStreaming: false,
+        transcriptId: "voice:call:1",
+        afterMessageId: "m-1",
+      },
+      {
+        id: "rt-2",
+        role: "assistant",
+        text: "Interrupted answer.",
+        isStreaming: false,
+        transcriptId: "voice:call:2",
+        afterMessageId: "m-1",
+      },
+      {
+        id: "rt-3",
+        role: "user",
+        text: "Wait, shorter please.",
+        isStreaming: false,
+        transcriptId: "voice:call:3",
+        afterMessageId: "voice:call:1",
+      },
+    ],
+  });
+  const expected = [
+    "Typed answer.",
+    "Spoken question.",
+    "Interrupted answer.",
+    "Wait, shorter please.",
+  ];
+  render();
+  await expect.poll(order).toEqual(expected);
+  props.messages = [...saved, { role: "user", content: "Add links.", __openclaw: { id: "typed" } }];
+  const withTyping = [...expected, "Add links."];
+  render();
+  await expect.poll(order).toEqual(withTyping);
+  props.messages = [
+    ...props.messages,
+    { role: "assistant", content: "Interrupted answer.", __openclaw: { id: "voice:call:2" } },
+  ];
+  render();
+  await expect.poll(() => root.querySelectorAll(".chat-text").length).toBe(4);
+  expect(order()).toEqual(withTyping);
+  props.messages = [
+    ...props.messages,
+    { role: "user", content: "Wait, shorter please.", __openclaw: { id: "voice:call:3" } },
+  ];
+  render();
+  await expect.poll(() => root.querySelectorAll(".chat-text").length).toBe(5);
+  expect(order()).toEqual(withTyping);
+});
+
+it("keeps a recorded search at dispatch and captions in call order when the second call saves first", async () => {
+  const { state } = createRefreshChatPane(createGatewayBrowserClientFixture());
+  const start = vi.spyOn(RealtimeTalkSession.prototype, "start").mockResolvedValue(undefined);
+  onTestFinished(() => {
+    start.mockRestore();
+    stopChatRealtimeTalk(state);
+  });
+  const meta = (rawSeq: number, id: string) => ({
+    id,
+    seq: rawSeq + 1,
+    transcriptPosition: { source: "snapshot", rawSeq },
+  });
+  state.chatMessages = [
+    nativeMessage("user", "Fetch the news.", 1, meta(1, "first")),
+    nativeMessage("assistant", "Here are the headlines.", 2, meta(2, "second")),
+    toolResult("news", "web_search", "Headlines", 3, {
+      __openclaw: {
+        ...meta(3, "news"),
+        transcriptPosition: {
+          source: "snapshot",
+          rawSeq: 3,
+          activity: { afterRawSeq: 1, scopeId: "news", startOrder: 0 },
+        },
+      },
+    }),
+  ];
+  const speak = (text: string, transcriptId: string) =>
+    state.realtimeTalk.snapshot.realtimeTalkSession!["callbacks"].onTranscript?.({
+      role: "user",
+      text,
+      itemId: "question",
+      transcriptId,
+      final: true,
+    });
+  await state.toggleRealtimeTalk();
+  speak("Which story?", "voice:call:1");
+  const { props, render, order, root } = await mobileTalk("talk-recorded-activity", {
+    messages: state.chatMessages,
+    sessionKey: state.sessionKey,
+    readRealtimeTalkConversation: () =>
+      state.realtimeTalk.snapshot.realtimeTalkConversationState.entries,
+  });
+  const before = ["Fetch the news.", "Search", "Here are the headlines."];
+  render();
+  await expect.poll(order).toEqual([...before, "Which story?"]);
+  props.messages = [...props.messages, nativeMessage("user", "Summarize it.", 5, meta(5, "typed"))];
+  state.chatMessages = props.messages;
+  render();
+  await expect.poll(order).toEqual([...before, "Which story?", "Summarize it."]);
+
+  await state.toggleRealtimeTalk();
+  props.realtimeTalkActive = state.realtimeTalk.snapshot.realtimeTalkActive;
+  render();
+  await expect.poll(order).toEqual([...before, "Summarize it."]);
+  await state.toggleRealtimeTalk();
+  props.realtimeTalkActive = state.realtimeTalk.snapshot.realtimeTalkActive;
+  speak("Read the links.", "voice:next:1");
+  props.messages = [
+    ...props.messages,
+    nativeMessage("user", "Read the links.", 6, meta(6, "voice:next:1")),
+  ];
+  render();
+  await expect.poll(order).toEqual([...before, "Summarize it.", "Read the links."]);
+  props.messages = [
+    ...props.messages,
+    nativeMessage("user", "Which story?", 7, meta(7, "voice:call:1")),
+  ];
+  render();
+  await expect.poll(order).toEqual([...before, "Which story?", "Summarize it.", "Read the links."]);
+  expect(root.querySelector(".agent-chat__voice-turn")).toBeNull();
+});
+
+it("previews the saved order before rewinding from Find across a late voice save", async () => {
+  const question = "Focus on Europe.";
+  const progress = "Checking the latest headlines.";
+  const rewind = vi.fn<(entryId: string) => boolean>(() => true);
+  const { props, render, root } = await mobileTalk("talk-cut", {
+    chatBubbleMode: true,
+    onRewindMessage: rewind,
+    messages: [
+      { role: "user", content: "Earlier question.", __openclaw: { id: "earlier" } },
+      { role: "assistant", content: "Earlier news.", __openclaw: { id: "news" } },
+      {
+        role: "assistant",
+        content: "Hidden activity",
+        __openclaw: { id: "quiet", silentTurnActivity: true },
+      },
+      {
+        role: "assistant",
+        stopReason: "toolUse",
+        content: [
+          { type: "text", text: progress },
+          { type: "toolCall", id: "news-search", name: "web_search", arguments: {} },
+        ],
+        __openclaw: { id: "checking" },
+      },
+      { role: "user", content: question, __openclaw: { id: "voice:call:1" } },
+    ],
+    readRealtimeTalkConversation: () => [
+      {
+        id: "rt-1",
+        role: "user",
+        text: question,
+        isStreaming: false,
+        transcriptId: "voice:call:1",
+        afterMessageId: "quiet",
+      },
+    ],
+  });
+  render();
+  const texts = () =>
+    Array.from(root.querySelectorAll(".chat-text"), (el) => el.textContent?.trim());
+  await expect.poll(texts).toEqual(["Earlier question.", "Earlier news.", question, progress]);
+  const search = getTranscriptState(props.paneId).search;
+  search.toggle();
+  search.setQuery(compileTranscriptSearch(question));
+  render();
+  await expect.poll(texts).toEqual([question]);
+  root
+    .querySelector(".chat-text")!
+    .closest(".chat-bubble")!
+    .dispatchEvent(
+      new MouseEvent("contextmenu", {
+        bubbles: true,
+        composed: true,
+        cancelable: true,
+        clientX: 150,
+        clientY: 300,
+      }),
+    );
+  const action = () =>
+    [...document.querySelectorAll<HTMLButtonElement>(".chat-reply-context-menu button")].find(
+      (e) => e.textContent?.trim() === "Rewind to here",
+    );
+  await expect.poll(action).toBeTruthy();
+  action()!.click();
+  const dialog = document.querySelector<HTMLElement>(".chat-confirm-popover")!;
+  expect(dialog.textContent).not.toContain("Hidden activity");
+  expect(dialog.textContent).toContain(progress);
+  expect(dialog.textContent).toContain(question);
+  expect(rewind).not.toHaveBeenCalled();
+  dialog.querySelector<HTMLButtonElement>(".chat-confirm-popover__yes")!.click();
+  expect(rewind).toHaveBeenCalledExactlyOnceWith("voice:call:1");
 });

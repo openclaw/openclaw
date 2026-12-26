@@ -120,6 +120,42 @@ describe("browser Talk provider item ordering", () => {
 
   it.each([
     {
+      name: "public Live turns",
+      speak: (peer: Peer) => {
+        emit(peer, { type: "turn.done", turn: { id: "t-1", role: "user", transcript: "Hi Tars" } });
+        emit(peer, {
+          type: "turn.done",
+          turn: { id: "t-2", role: "assistant", transcript: "Hi there." },
+        });
+      },
+    },
+    {
+      name: "provider items",
+      speak: (peer: Peer) => {
+        item(peer, "u-1", "user", null);
+        item(peer, "a-1", "assistant", "u-1");
+        final(peer, "u-1", "user", "Hi Tars");
+        final(peer, "a-1", "assistant", "Hi there.");
+      },
+    },
+  ])("tags $name captions with the id of their persisted message", async ({ speak }) => {
+    const { peer, entryStates, writes } = await start();
+    speak(peer);
+    await waitForFast(() => expect(writes()).toHaveLength(2));
+    const persistedIds = new Map(
+      writes().map(({ params }) => [
+        params.text,
+        `voice:${String(params.voiceSessionId)}:${String(params.entryId)}`,
+      ]),
+    );
+    expect(entryStates().map(({ text, transcriptId }) => ({ text, transcriptId }))).toEqual([
+      { text: "Hi Tars", transcriptId: persistedIds.get("Hi Tars") },
+      { text: "Hi there.", transcriptId: persistedIds.get("Hi there.") },
+    ]);
+  });
+
+  it.each([
+    {
       name: "repeated fragments",
       user: ["ha", "ha"],
       assistant: ["no", "no"],
@@ -357,6 +393,17 @@ describe("browser Talk provider item ordering", () => {
       ];
       await waitForFast(() => expect(call.saved()).toEqual(expected));
       expect(call.texts()).toEqual(expected);
+      const persistedIds = new Map(
+        call
+          .writes()
+          .map(({ params }) => [
+            params.text,
+            `voice:${String(params.voiceSessionId)}:${String(params.entryId)}`,
+          ]),
+      );
+      expect(call.entryStates().map(({ text, transcriptId }) => [text, transcriptId])).toEqual(
+        expected.map((text) => [text, persistedIds.get(text)]),
+      );
       expect(call.close).not.toHaveBeenCalled();
     },
   );
@@ -372,6 +419,10 @@ describe("browser Talk provider item ordering", () => {
     void call.session.stop();
     await waitForFast(() => expect(call.requests.at(-1)?.method).toBe("talk.client.close"));
     expect(call.saved()).toEqual(["known answer", "next answer"]);
+    expect(call.entryStates().map(({ text, transcriptId }) => [text, transcriptId])).toEqual([
+      ["known answer", "voice:voice-1:1"],
+      ["next answer", "voice:voice-1:2"],
+    ]);
     expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("unfinished transcript"));
     item(call.peer, "missing-user", "user", null);
     final(call.peer, "missing-user", "user", "too late");

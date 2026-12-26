@@ -557,6 +557,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       queue: state.chatQueue,
       getQueue: () => state.chatQueue,
       realtimeTalkActive: state.realtimeTalk.snapshot.realtimeTalkActive,
+      realtimeTalkConsultRunId: state.realtimeTalk.snapshot.realtimeTalkConsultRunId,
       realtimeTalkStatus: state.realtimeTalk.snapshot.realtimeTalkStatus,
       realtimeTalkDetail: state.realtimeTalk.snapshot.realtimeTalkDetail,
       realtimeTalkInputNotice: state.realtimeTalk.snapshot.realtimeTalkInputNotice,
