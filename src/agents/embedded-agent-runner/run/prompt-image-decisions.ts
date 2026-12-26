@@ -38,6 +38,7 @@ function imageHash(image: ImageContent): string {
 
 export async function resolvePromptImageDecisions(params: {
   sessionKey: string;
+  responsesHeic?: boolean;
   message: UserMessage;
   messageIndex: number;
   media: readonly MediaFact[];
@@ -49,6 +50,7 @@ export async function resolvePromptImageDecisions(params: {
   ) => Promise<ImageResolution>;
 }): Promise<ImageResolution> {
   const key = JSON.stringify([
+    params.responsesHeic === true,
     Reflect.get(params.message, "idempotencyKey") ?? [
       params.message.timestamp ?? params.messageIndex,
       params.media.map((fact) => fact.url ?? fact.path ?? null),

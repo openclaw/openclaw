@@ -310,6 +310,14 @@ async function loadMediaFromRef(
 
 type PromptImageFailureReason = ImageOmissionReason | "no image available from source";
 
+function usesResponsesImages(api?: string) {
+  return api === "openai-chatgpt-responses" || api === "openai-responses";
+}
+
+function isHeic(type?: string) {
+  return /^image\/hei[cf](?:-sequence)?$/i.test(normalizeMimeType(type) ?? "");
+}
+
 export async function detectAndLoadPromptImages(
   params: Omit<PromptMediaOptions, "provider" | "signal" | "onCurrentTurnImageFailure"> & {
     prompt: string;
@@ -471,9 +479,9 @@ export async function detectAndLoadPromptImages(
     counts.loadedCount++;
     return image;
   };
-  const convertHeic =
-    params.model.api === "openai-chatgpt-responses" || params.model.api === "openai-responses";
-  const derivativeVariant = `${params.maxDimensionPx ?? DEFAULT_IMAGE_MAX_DIMENSION_PX}x${params.maxBytes ?? DEFAULT_IMAGE_MAX_BYTES}${convertHeic ? "-responses" : ""}`;
+  const convertHeic = usesResponsesImages(params.model.api);
+  const derivativeVariant = `${params.maxDimensionPx ?? DEFAULT_IMAGE_MAX_DIMENSION_PX}x${params.maxBytes ?? DEFAULT_IMAGE_MAX_BYTES}`;
+  const heicVariant = `${derivativeVariant}-heic-v2`;
   const promptImages: PromptImageEntry[] = [];
   const failedMediaReasons = new Set<PromptImageFailureReason>();
   for (const slot of slots) {
@@ -481,9 +489,14 @@ export async function detectAndLoadPromptImages(
     const ref = slot.factIndex === undefined ? undefined : refsByFact.get(slot.factIndex);
     const managedId =
       ref?.hydrate && ref.type === "media-uri" ? managedInboundMediaId(ref.resolved) : undefined;
-    const derivative = managedId
-      ? await readInboundImageDerivative(managedId, derivativeVariant).catch(() => undefined)
-      : undefined;
+    const heicSource = ref && isHeic(media[ref.factIndex]?.contentType);
+    let derivative =
+      managedId && !heicSource
+        ? await readInboundImageDerivative(managedId, derivativeVariant).catch(() => undefined)
+        : undefined;
+    if (!derivative && managedId && convertHeic) {
+      derivative = await readInboundImageDerivative(managedId, heicVariant).catch(() => undefined);
+    }
     const existing = takeExisting(slot.factIndex, slot.kind === "inline");
     if (derivative && ref) {
       const image: ImageContent = {
@@ -548,7 +561,7 @@ export async function detectAndLoadPromptImages(
       if (entry.managedId && image.mimeType === "image/jpeg" && image.data !== entry.image.data) {
         await writeInboundImageDerivative(
           entry.managedId,
-          derivativeVariant,
+          isHeic(entry.image.mimeType) ? heicVariant : derivativeVariant,
           Buffer.from(image.data, "base64"),
         ).catch((error: unknown) => {
           log.warn(`Native image: could not store a resized copy: ${String(error)}`);
@@ -777,6 +790,13 @@ async function materializePromptMediaMessages(
           (existingImages.length > 0 || resolvedMedia.some(isImageMediaFact))
         ? await resolvePromptImageDecisions({
             sessionKey: options.imageSessionKey,
+            responsesHeic:
+              usesResponsesImages(options.model.api) &&
+              (existingImages.some((image) => isHeic(image.mimeType)) ||
+                resolvedMedia.some(
+                  (fact) =>
+                    isHeic(fact.contentType) || /\.hei[cf]$/i.test(fact.path ?? fact.url ?? ""),
+                )),
             message,
             messageIndex: index,
             media: resolvedMedia,

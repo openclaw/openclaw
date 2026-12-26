@@ -213,8 +213,8 @@ export async function sanitizeContentBlocksImages(
       const mimeType = inferredMimeType ?? block.mimeType;
       const fileName = inferImageFileName({ block, label });
       const verifyDecodability = opts.verifyDecodability;
-      const requiresJpeg =
-        opts.convertHeic === true && /^image\/hei[cf](?:-sequence)?(?:\s*;|$)/i.test(mimeType);
+      const heic = /^image\/hei[cf](?:-sequence)?(?:\s*;|$)/i.test(mimeType);
+      const requiresJpeg = opts.convertHeic === true && heic;
       const resized = await (async (): Promise<{ base64: string; mimeType: string }> => {
         const cacheKey = verifyDecodability
           ? `${(prepared.digest ??= createHash("sha256").update(canonicalData).digest("base64url"))}:${maxDimensionPx}:${maxBytes}:${requiresJpeg}`
@@ -243,6 +243,50 @@ export async function sanitizeContentBlocksImages(
           };
         }
 
+        let resizeSource: Buffer = buf;
+        if (heic) {
+          // A resize can stretch a single grid tile to the expected dimensions.
+          // Decode at the source size first, then resize only that verified frame.
+          let decoded: Buffer;
+          try {
+            decoded = await imageOps.convertHeicToJpeg(buf);
+          } catch (err) {
+            if (
+              requiresJpeg &&
+              imageOps.isImageProcessorUnavailableError(err) &&
+              imageWithinLimits(
+                buf,
+                meta,
+                maxDimensionPx,
+                maxBytes,
+                imageOps.MAX_IMAGE_INPUT_PIXELS,
+              )
+            ) {
+              return { base64: canonicalData, mimeType };
+            }
+            throw err;
+          }
+          const frame = readImageMetadataFromHeader(decoded);
+          if (!meta || !frame || frame.width !== meta.width || frame.height !== meta.height) {
+            throw new Error("Incomplete HEIC conversion");
+          }
+          if (
+            imageWithinLimits(
+              decoded,
+              frame,
+              maxDimensionPx,
+              maxBytes,
+              imageOps.MAX_IMAGE_INPUT_PIXELS,
+            )
+          ) {
+            const base64 = decoded.toString("base64");
+            if (cacheKey !== undefined) {
+              verifiedImageOutcomes.set(cacheKey, base64);
+            }
+            return { base64, mimeType: "image/jpeg" };
+          }
+          resizeSource = decoded;
+        }
         const maxDim = meta ? Math.max(meta.width, meta.height) : maxDimensionPx;
         const sideStart = maxDim > 0 ? Math.min(maxDimensionPx, maxDim) : maxDimensionPx;
         const sideGrid = imageOps.buildImageResizeSideGrid(maxDimensionPx, sideStart);
@@ -260,38 +304,13 @@ export async function sanitizeContentBlocksImages(
         let smallestSize: number | undefined;
         for (const side of sideGrid) {
           for (const quality of imageOps.IMAGE_REDUCE_QUALITY_STEPS) {
-            let candidateBuffer: Buffer;
-            try {
-              candidateBuffer = await imageOps.resizeToJpeg({
-                buffer: buf,
-                maxSide: side,
-                quality,
-                withoutEnlargement: true,
-                maxInputPixels: MAX_IMAGE_DOWNSCALE_SOURCE_PIXELS,
-              });
-            } catch (err) {
-              if (
-                requiresJpeg &&
-                imageOps.isImageProcessorUnavailableError(err) &&
-                imageWithinLimits(
-                  buf,
-                  meta,
-                  maxDimensionPx,
-                  maxBytes,
-                  imageOps.MAX_IMAGE_INPUT_PIXELS,
-                )
-              ) {
-                return { base64: canonicalData, mimeType };
-              }
-              throw err;
-            }
-            // Some decoders return a single tile from a HEIF grid as a valid JPEG.
-            if (requiresJpeg && meta && side >= maxDim) {
-              const decoded = readImageMetadataFromHeader(candidateBuffer);
-              if (decoded?.width !== meta.width || decoded.height !== meta.height) {
-                throw new Error("Incomplete HEIC conversion");
-              }
-            }
+            const candidateBuffer = await imageOps.resizeToJpeg({
+              buffer: resizeSource,
+              maxSide: side,
+              quality,
+              withoutEnlargement: true,
+              maxInputPixels: MAX_IMAGE_DOWNSCALE_SOURCE_PIXELS,
+            });
             if (smallestSize === undefined || candidateBuffer.byteLength < smallestSize) {
               smallestSize = candidateBuffer.byteLength;
             }
