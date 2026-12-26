@@ -529,6 +529,11 @@ it.each([true, false])(
           ],
           recording: { supported: audio },
         });
+        const turnModel = { provider, model: host.id, pinnedRuntime: "openclaw" };
+        const readScope = { agentId: "main", sessionKey: "agent:main:saved", turnModel };
+        const saved = await prepareModelsListResult({ ...params, readScope });
+        const agentRuntime = { id: "openclaw" };
+        expect(saved.read().models[0]).toMatchObject({ agentRuntime, input: host.input });
       },
       { agentEnv: "main" },
     );

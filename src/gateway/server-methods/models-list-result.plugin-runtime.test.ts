@@ -459,18 +459,20 @@ describe("models.list plugin metadata handoff", () => {
           readPreparedModelsList: async () => result,
         });
         const options = { context, client: null };
-        const selected = async (model: string) => {
-          const turnModel = { provider: "claude-cli", model };
+        const selected = async (model: string, unsupportedChat?: true) => {
+          const turnModel = { provider: "claude-cli", model, unsupportedChat };
           const scope = { agentId: "main", sessionKey: "agent:main:composer", turnModel };
           const read = await prepareChatComposerMetadata(options, scope, () => {});
-          return read(cfg).currentModel;
+          return read(cfg);
         };
         const id = "claude-opus-5";
         const expected = { provider: "anthropic", id, agentRuntime: { id: "claude-cli" } };
-        expect(await selected(id)).toMatchObject(expected);
-        expect(await selected("missing")).toBeNull();
+        expect((await selected(id)).currentModel).toMatchObject(expected);
+        const absent = { currentModel: null, recording: { supported: false } };
+        expect(await selected("missing")).toMatchObject(absent);
+        expect(await selected(id, true)).toMatchObject(absent);
         expectDefined(result.models[0], "canonical model").agentRuntime = undefined;
-        expect(await selected(id)).toBeNull();
+        expect(await selected(id)).toMatchObject(absent);
       }
     },
   );

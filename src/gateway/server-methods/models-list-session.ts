@@ -28,7 +28,6 @@ export async function prepareSessionModelsList({
   context,
   client,
   request: input,
-  composer,
   authority,
   recovery,
   audioInput,
@@ -36,7 +35,6 @@ export async function prepareSessionModelsList({
   assertCurrent,
 }: Pick<GatewayRequestHandlerOptions, "context" | "client"> & {
   request: PreparedModelsListRequest;
-  composer?: true;
   authority?: AdmittedRunOperatorAuthority;
   recovery?: Promise<void>;
   audioInput?: "file" | "clip" | "legacy";
@@ -49,7 +47,7 @@ export async function prepareSessionModelsList({
     readScope && params.view !== "provider-config"
       ? await readSessionRuntimeOwnershipAsync({ ...readScope, config, assertCurrent })
       : undefined;
-  const modelRef = runtimeOwnership?.modelRef ?? (composer ? readScope?.turnModel : undefined);
+  const modelRef = runtimeOwnership ? runtimeOwnership.modelRef : readScope?.turnModel;
   const changed = readScope?.turnModel?.replacedOverride ? modelRef : undefined;
   const route = changed && { cfg: config, provider: changed.provider };
   const pinnedRuntime = modelRef && resolveSessionCatalogRuntime(readScope?.sessionEntry, route);
@@ -129,7 +127,7 @@ export async function prepareSessionModelsList({
         currentConfig.gateway?.controlUi?.experimental?.audioRecordings)
     ) {
       const { recording, target, pending } = recordingDecision({
-        waiting: composer && projected.pendingProviders,
+        waiting: projected.pendingProviders,
         discovered,
         cfg: currentConfig,
         agentId,
@@ -139,13 +137,9 @@ export async function prepareSessionModelsList({
         result,
         catalog,
       });
-      return {
-        catalog: { ...catalog, recording },
-        restricted: Boolean(policy),
-        pending,
-        target,
-        bindings: preparedRecordingCatalog.get(result.models)?.projector.cliRuntimeBindings,
-      };
+      const bindings = preparedRecordingCatalog.get(result.models)?.projector.cliRuntimeBindings;
+      const models = { ...catalog, recording };
+      return { catalog: models, restricted: Boolean(policy), target, pending, bindings };
     }
     return { catalog, restricted: Boolean(policy) };
   };
@@ -153,26 +147,20 @@ export async function prepareSessionModelsList({
 
 export async function prepareChatComposerMetadata(
   { client, context }: Pick<GatewayRequestHandlerOptions, "client" | "context">,
-  scope: ChatMetadataReadParams,
+  readScope: ChatMetadataReadParams,
   assertCurrent: () => void,
 ) {
-  const { agentId, sessionKey, requesterProfileId } = scope;
+  const { agentId, sessionKey, requesterProfileId } = readScope;
   assertCurrent();
   const recovery = ensureGatewayPreparedModelRuntimeReady({ agentId });
   void recovery.catch(() => undefined);
+  const params = { agentId, sessionKey, view: "configured", preparedOnly: true } as const;
   const read = await prepareSessionModelsList({
     context,
     client,
     recovery,
-    composer: true,
-    request: {
-      agentId,
-      requesterProfileId,
-      readScope: scope,
-      includeManualSelection: true,
-      params: { agentId, sessionKey, view: "configured", preparedOnly: true },
-    },
-    publicationScope: scope,
+    request: { agentId, requesterProfileId, readScope, includeManualSelection: true, params },
+    publicationScope: readScope,
     assertCurrent,
   });
   return (cfg: OpenClawConfig): ChatComposerMetadataResult => {
@@ -180,7 +168,7 @@ export async function prepareChatComposerMetadata(
     const owner = getPublishedPreparedModelCatalogOwnerSnapshot({ agentId, config: cfg });
     void owner?.recheckNativeLogin?.();
     const { models, modelSelectionPolicy } = catalog;
-    const locked = scope.sessionEntry?.modelSelectionLocked;
+    const locked = readScope.sessionEntry?.modelSelectionLocked;
     let row = target && findSelectedCatalogEntry({ catalog: models, ...target });
     const cli = row ? undefined : bindings?.find((binding) => binding.runtime === target?.provider);
     if (cli && target) {
@@ -191,9 +179,7 @@ export async function prepareChatComposerMetadata(
     if (row && !isDefaultAgentRuntimeId(runtime) && base !== runtime) {
       const match = row.runtimeChoices?.find((item) => item.agentRuntime.id === runtime);
       const { id, provider, name, alias, tags, providerName, providerIcon } = row;
-      row = match
-        ? { id, provider, name, alias, tags, providerName, providerIcon, ...match }
-        : undefined;
+      row = match && { id, provider, name, alias, tags, providerName, providerIcon, ...match };
     }
     const active = row && projectModelFastModeCatalog({ models: [row] }, client);
     return {

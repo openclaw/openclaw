@@ -129,7 +129,12 @@ it("retains unchanged providers during discovery and immediately applies auth an
     mocks.preparedAuthStore = { version: 1, profiles };
     expect((await preview()).pending).toBe(true);
     mocks.preparedAuthStore = { version: 1, profiles: { "openai:default": rotated } };
-    expect(await preview()).toMatchObject({ currentModel: null, hasChoices: false, pending: true });
+    const pending = { currentModel: null, hasChoices: false, pending: true };
+    expect(await preview()).toMatchObject(pending);
+    activeConfig = structuredClone(config);
+    expectDefined(activeConfig.agents, "agents").entries = { main: {}, other: { name: "Other" } };
+    expect(await preview()).toMatchObject(pending);
+    activeConfig = config;
     mocks.preparedAuthStore = { version: 1, profiles: {} };
     vi.stubEnv("OPENAI_API_KEY", "fixture-fallback");
     expect((await preview()).pending).toBe(true);

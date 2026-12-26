@@ -159,7 +159,7 @@ Check `hello-ok.features.capabilities` before you use these on older Gateways:
 session's `sessionModelRevision` changes when its model, account, or runtime changes.
 
 For composer controls, call `chat.metadata` with `sessionKey` and `mode: "composer"`. Omit `includeModels`, `ifRevision`, and `authProfileId`.
-The reply gives `currentModel` (one permitted model or `null`), recording support and revision, `pending`, and `hasChoices` (manual selection is unlocked and a choice is available).
+The reply gives `currentModel` (one permitted model or `null`), recording support and revision, and `pending`. `hasChoices` means the unlocked picker has visible options, including disabled ones. Check `currentModel.available` separately.
 It omits other models, accounts, and commands. An authorized unsaved chat previews the agent default without confirming a session.
 
 ## Skill registry details
