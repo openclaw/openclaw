@@ -20,6 +20,7 @@ import { useBundledProviderPolicyArtifactsForTest } from "../plugin-sdk/test-hel
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { defaultRuntime } from "../runtime.js";
 import { startSessionControllerInterruption } from "../sessions/session-controller.lifecycle.js";
+import { SessionWatchdogError } from "../sessions/session-controller.watchdog-error.js";
 import { createUserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.js";
 import { createSqliteTranscriptTarget } from "../sessions/user-turn-transcript.test-support.js";
 import type { SkillSnapshot } from "../skills/types.js";
@@ -1855,6 +1856,34 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
     expectLifecycleError({ aborted: true, stopReason: "restart" });
     expect(state.deliverAgentCommandResultMock).not.toHaveBeenCalled();
   });
+
+  it.each([
+    {
+      name: "watchdog stall",
+      reason: () => new SessionWatchdogError("Reply operation stalled", "no_activity", []),
+      errorNotice:
+        "⚠️ This turn was interrupted because it stopped making progress. Please try again.",
+    },
+    { name: "user Stop", reason: () => createAgentRunDirectAbortError("user-stop") },
+    { name: "Gateway restart", reason: () => createAgentRunRestartAbortError() },
+  ])(
+    "reports a stalled turn only after a watchdog stop: $name",
+    async ({ reason, errorNotice }) => {
+      setupSingleAttemptFallback();
+      const controller = new AbortController();
+      const error = reason();
+      state.runAgentAttemptMock.mockImplementationOnce(async () => {
+        controller.abort(error);
+        throw error;
+      });
+
+      await expect(runBasicAgentCommand({ abortSignal: controller.signal })).rejects.toThrow();
+
+      expectLifecycleError({ aborted: true });
+      const notices = agentLifecycleEvents().map((event) => event.data?.errorNotice);
+      expect(notices.filter(Boolean)).toEqual(errorNotice ? [errorNotice] : []);
+    },
+  );
 
   it.each([
     ["restart abort", "agent run aborted for restart"],

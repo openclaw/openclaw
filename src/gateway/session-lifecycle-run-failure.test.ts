@@ -60,6 +60,10 @@ import {
   captureAgentRunTerminalPersistence,
   drainAgentRunTerminalWrites,
 } from "../infra/agent-run-terminal-writes.js";
+import {
+  readSessionStallFields,
+  SessionWatchdogError,
+} from "../sessions/session-controller.watchdog-error.js";
 import { rpcSourceTesting } from "../sessions/session-lifecycle-admission.test-support.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -870,6 +874,38 @@ describe("durable pre-reply run failure", () => {
             details: { runId, error: reason },
           },
         ]);
+      });
+    },
+  );
+
+  it.each(["end", "error"] as const)(
+    "shows and saves one notice when the watchdog stops a turn on lifecycle %s",
+    async (phase) => {
+      await withOpenClawTestState({ scenario: "minimal" }, async () => {
+        setRuntimeConfigSnapshot({});
+        await seed();
+        const { h, deliver, persisted } = terminalHarness(runId);
+        const stall = new SessionWatchdogError("Reply operation stalled", "no_activity", []);
+        const notice =
+          "⚠️ This turn was interrupted because it stopped making progress. Please try again.";
+        deliver({
+          stream: "lifecycle",
+          data: {
+            ...event.data,
+            phase,
+            aborted: true,
+            stopReason: "aborted",
+            ...readSessionStallFields(stall),
+          },
+        });
+        await persisted();
+        expect(h.chat().map(([, payload]) => payload)).toMatchObject([
+          { runId, state: "aborted", errorMessage: notice },
+        ]);
+        expect(await reports()).toMatchObject([
+          { content: notice, display: true, excludeFromContext: true, details: { runId } },
+        ]);
+        expect(loadSessionEntry(target)).toMatchObject({ status: "killed" });
       });
     },
   );

@@ -53,11 +53,14 @@ export function describeWatchdogStop(
 
 export const SESSION_STALL_ERROR = "the agent made no progress, so OpenClaw stopped it";
 
+export const STALLED_TURN_SUMMARY = "This turn was interrupted because it stopped making progress.";
+export const STALLED_TURN_NOTICE_TEXT = `⚠️ ${STALLED_TURN_SUMMARY} Please try again.`;
+
 export const readSessionStallFields = (reason: unknown) =>
   reason instanceof SessionWatchdogError &&
   reason.staleReason === "no_activity" &&
   reason.assessment?.state !== "closed"
-    ? { error: SESSION_STALL_ERROR }
+    ? { error: SESSION_STALL_ERROR, errorNotice: STALLED_TURN_NOTICE_TEXT }
     : {};
 
 export function readSessionWatchdogFailure(error: unknown) {

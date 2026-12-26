@@ -17,6 +17,7 @@ import {
   ModelSelectionLockedError,
   isModelSelectionLocked,
 } from "../../sessions/model-overrides.js";
+import { readSessionStallFields } from "../../sessions/session-controller.watchdog-error.js";
 import { createTrajectoryRuntimeRecorder } from "../../trajectory/runtime.js";
 import { resolveMessageChannel } from "../../utils/message-channel.js";
 import { buildAgentRunTerminalOutcomeFromLifecycleEvent } from "../agent-run-terminal-outcome.js";
@@ -791,6 +792,7 @@ async function runCommandAttempts(
       lifecycle.emitBasicError(err instanceof Error ? err : new Error("Agent run failed"), {
         ...resolveAgentRunErrorLifecycleFields(err, params.opts.abortSignal),
         ...(!executionStarted ? { executionStarted: false, providerStarted: false } : {}),
+        errorNotice: readSessionStallFields(params.opts.abortSignal?.reason).errorNotice,
         ...resolveAgentRunFailureNotice(err, cfg),
       });
       await fallbackTrajectoryRecorder?.flush();
