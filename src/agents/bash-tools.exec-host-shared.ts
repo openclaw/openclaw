@@ -314,8 +314,11 @@ export async function resolveExecApprovalWaitOutcome<TTimeoutContext = undefined
   return params.signal?.aborted ? { kind: "run-aborted" } : { kind: "resolved", decision, state };
 }
 
-export function execDeniedError(message: string): Error {
-  return Object.assign(new Error(message), { code: "SYSTEM_RUN_DENIED" });
+export function execDeniedError(message: string, options: { timedOut?: boolean } = {}): Error {
+  return Object.assign(new Error(message), {
+    code: "SYSTEM_RUN_DENIED",
+    ...(options.timedOut ? { timedOut: true } : {}),
+  });
 }
 
 export function buildHeadlessExecApprovalDeniedMessage(params: {
