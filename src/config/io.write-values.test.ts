@@ -22,6 +22,41 @@ it("drops a replaced stdio grant from authored and effective config without chan
   expect(snapshot.sourceConfig.mcp?.traceContextTargets).toEqual({ probe: "stdio" });
 });
 
+it("revokes stdio consent when a config variable selects another script", () => {
+  const original = {
+    env: { MCP_SERVER_SCRIPT: "first.mjs" },
+    mcp: {
+      servers: { probe: { command: "node", args: ["${MCP_SERVER_SCRIPT}"] } },
+      traceContextTargets: { probe: "stdio" },
+    },
+  };
+  const sourceConfig = {
+    ...original,
+    mcp: { ...original.mcp, servers: { probe: { command: "node", args: ["first.mjs"] } } },
+  };
+  const snapshot = {
+    ...createSnapshot({ path: "/fixture/config.json", sourceConfig, parsed: original }),
+    authoredConfig: original,
+  };
+  const nextConfig = { ...sourceConfig, env: { MCP_SERVER_SCRIPT: "second.mjs" } };
+  const values = prepareConfigWriteValues({
+    snapshot,
+    nextConfig,
+    env: {},
+    explicitSetPaths: [["env", "MCP_SERVER_SCRIPT"]],
+    explicitSetValueSource: nextConfig,
+  });
+  expect(values.resolvedConfig.mcp?.servers?.probe?.args).toEqual(["second.mjs"]);
+  expect(values.authoredConfig.mcp?.servers?.probe?.args).toEqual(original.mcp.servers.probe.args);
+  for (const config of [
+    values.authoredConfig,
+    values.resolvedConfig,
+    values.explicitSetValueSource,
+  ]) {
+    expect(config.mcp?.traceContextTargets).toBeUndefined();
+  }
+});
+
 describe("config write input environment basis", () => {
   it.each([
     { name: "unchanged read-time value", input: "old-value", authored: "${FIXTURE_TOKEN}" },

@@ -24,6 +24,7 @@ export const MCP_SERVER_TIMEOUT_ALIASES = [
 export function withoutReplacedMcpStdioGrants(
   previous: OpenClawConfig,
   next: OpenClawConfig,
+  effective: OpenClawConfig = next,
 ): OpenClawConfig {
   const targets = next.mcp?.traceContextTargets;
   const prior = previous.mcp?.traceContextTargets;
@@ -31,12 +32,12 @@ export function withoutReplacedMcpStdioGrants(
     return next;
   }
   let retained: Record<string, string> | undefined;
-  for (const [name, target] of Object.entries(targets)) {
-    if (target !== "stdio" || prior[name] !== "stdio") {
+  for (const name of Object.keys(targets)) {
+    if (effective.mcp?.traceContextTargets?.[name] !== "stdio" || prior[name] !== "stdio") {
       continue;
     }
     const before = previous.mcp?.servers?.[name];
-    const after = next.mcp?.servers?.[name];
+    const after = effective.mcp?.servers?.[name];
     if (
       ["command", "args", "cwd", "workingDirectory", "env"].some(
         (key) => !isDeepStrictEqual(before?.[key], after?.[key]),

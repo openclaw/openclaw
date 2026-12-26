@@ -73,23 +73,25 @@ export function prepareProjectedConfigWriteValues(
     isOpenClawIdEnabled(params.nextConfig.gateway?.openclawId)
       ? withMissingMemberRolePresets(params.nextConfig)
       : params.nextConfig;
-  const authoredConfig = restore(
-    withoutReplacedMcpStdioGrants(snapshot.sourceConfig, nextConfig),
-    params.explicitSetPaths,
-    inputSource,
-  );
+  const restored = restore(nextConfig, params.explicitSetPaths, inputSource);
   const resolution = resolveConfigForRead(
-    authoredConfig,
+    restored,
     createConfigRuntimeEnvBase(source, params.env),
     params.lowerPrecedenceEnv,
   );
-  const resolvedConfig = coerceConfig(resolution.resolvedConfigRaw);
+  const candidate = coerceConfig(resolution.resolvedConfigRaw);
+  const keepCurrentGrants = (config: OpenClawConfig) =>
+    withoutReplacedMcpStdioGrants(snapshot.sourceConfig, config, candidate);
+  const authoredConfig = keepCurrentGrants(restored);
+  const resolvedConfig = keepCurrentGrants(candidate);
   setConfigResolutionFacts(resolvedConfig, resolution.resolutionFacts);
   return {
     authoredConfig,
     resolutionEnv: resolution.envSnapshotForRestore,
     explicitSetValueSource: params.explicitSetValueSource
-      ? restore(params.explicitSetValueSource, params.explicitSetPaths, inputSource)
+      ? keepCurrentGrants(
+          restore(params.explicitSetValueSource, params.explicitSetPaths, inputSource),
+        )
       : authoredConfig,
     resolvedConfig,
     authoredSourceConfig: restore(snapshot.sourceConfig),
