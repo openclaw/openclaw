@@ -34,7 +34,7 @@ For `Invalid service_tier argument`, the model does not support the selected spe
 
 ## Connection to the AI service failed
 
-Check the connection to the provider. For a local model, check that its server is running at the configured URL. Before you retry, check the conversation: some work may already be done. For details, use `openclaw logs --follow`.
+Check the connection to the provider. When OpenClaw knows which model it called, the reply starts with its name, for example `⚠️ ollama/llama3.3 request failed:`. For a local model, check that its server is running at the configured URL. Before you retry, check the conversation: some work may already be done. For details, use `openclaw logs --follow`.
 
 ## Unreadable conversation history
 
