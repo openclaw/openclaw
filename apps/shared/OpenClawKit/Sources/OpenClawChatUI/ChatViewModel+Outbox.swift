@@ -393,8 +393,13 @@ extension OpenClawChatViewModel {
               let commandID = self.outboxCommandIDsByMessageID[messageID] else { return }
         let origin = self.sessionKey
         self.removeOutboxMessage(messageID, commandID: commandID) { [weak self] in
-            guard let command = await outbox.loadCommandsIfAvailable()?.first(where: { $0.id == commandID }),
-                  let self else { return .unavailable }
+            guard let self else { return .unavailable }
+            guard let command = await outbox.loadCommandsIfAvailable()?.first(where: { $0.id == commandID }) else {
+                if self.sessionKey == origin {
+                    self.errorText = String(localized: "Couldn’t delete the message. Try again.")
+                }
+                return .unavailable
+            }
             guard case let .available(route) = await self.transport.acquireOutboxRouteLease() else {
                 if self.sessionKey == origin {
                     self.errorText = String(localized: "Couldn’t delete the message. Try again.")
@@ -415,7 +420,11 @@ extension OpenClawChatViewModel {
                 }
                 return .unavailable
             }
-            return await outbox.confirmCancellation(id: commandID, attemptVersion: command.attemptVersion)
+            let result = await outbox.confirmCancellation(id: commandID, attemptVersion: command.attemptVersion)
+            if result == .unavailable, self.sessionKey == origin {
+                self.errorText = String(localized: "Deleted. It will disappear when the chat refreshes.")
+            }
+            return result
         }
     }
 
@@ -841,7 +850,7 @@ extension OpenClawChatViewModel {
                     continue
                 }
                 let visible = commands.filter { self.commandMatchesTarget($0, session: session) }
-                self.presentOutboxCommands(visible)
+                self.presentOutboxCommands(visible, restoring: true)
                 // The FIFO send gate assumes a backlog until this point.
                 self.hasRestoredOutboxMessages = true
                 self.restoreRejectedOutboxMessageIfProven()
@@ -953,7 +962,7 @@ extension OpenClawChatViewModel {
     /// Appends bubbles for commands in the current session, adopting rows
     /// that already carry the command's user idempotency key from an earlier
     /// restore, and refreshes their display states.
-    private func presentOutboxCommands(_ commands: [OpenClawChatOutboxCommand]) {
+    private func presentOutboxCommands(_ commands: [OpenClawChatOutboxCommand], restoring: Bool = false) {
         // Queue custody is Gateway-wide; a web pane only retires this window's
         // native transcript projection, not delivery for other conversations.
         guard !self.usesWebConversation else { return }
@@ -978,7 +987,7 @@ extension OpenClawChatViewModel {
             }
             let message = Self.outboxUserMessage(for: command)
             next.append(message)
-            if command.status == .queued || command.status == .sending {
+            if restoring, command.status == .queued || command.status == .sending {
                 self.outboxSendContextByMessageID[message.id] = (command.queueMode, true)
             }
             self.mapOutboxCommand(command, to: message.id)

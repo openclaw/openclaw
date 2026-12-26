@@ -211,10 +211,37 @@ struct ChatMessageQueueViewModelTests {
         let command = outboxTestCommand(
             id: UUID().uuidString, text: "Here is the clip", createdAt: Date().timeIntervalSince1970)
         #expect(await store.enqueueCommand(command))
-        model.flushOutboxIfNeeded()
+        await model.restoreOutboxMessages(session: model.currentSessionSnapshot())?.value
         await gate.waitUntilStarted()
         let message = try #require(model.messages.first { $0.idempotencyKey == "\(command.id):user" })
         #expect(model.outboxSendContextByMessageID[message.id]?.waitsForReply == true)
+        try await finishOutboxFlush(model, at: gate)
+    }
+
+    @Test func `a fresh send the outbox adopts in an idle chat does not wait`() async throws {
+        let (store, databases, directory) = try makeOutboxStore()
+        defer {
+            try? databases.close()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let transport = OutboxTestTransport(healthy: true)
+        let model = await makeOutboxViewModel(transport: transport, outbox: store)
+        defer { model.detachTransport() }
+        let gate = OutboxTestGate()
+        await transport.state.update {
+            $0.sendGate = gate
+            $0.staleHistoryRows = []
+        }
+        model.load()
+        await model.bootstrapTask?.value
+        await waitForObservedState { model.hasRestoredOutboxMessages && model.healthOK }
+        let fresh = outboxTestCommand(
+            id: UUID().uuidString, text: "Voice note", createdAt: Date().timeIntervalSince1970)
+        #expect(await store.enqueueCommand(fresh))
+        model.flushOutboxIfNeeded()
+        await gate.waitUntilStarted()
+        let message = try #require(model.messages.first { $0.idempotencyKey == "\(fresh.id):user" })
+        #expect(model.outboxSendContextByMessageID[message.id]?.waitsForReply != true)
         try await finishOutboxFlush(model, at: gate)
     }
 
@@ -297,6 +324,38 @@ struct ChatMessageQueueViewModelTests {
         model.flushOutboxIfNeeded()
         await gate.waitUntilStarted()
         #expect(model.outboxSendContextByMessageID[optimistic.id]?.waitsForReply == true)
+        try await finishOutboxFlush(model, at: gate)
+    }
+
+    @Test func `a send behind messages still leaving the outbox waits from the tap`() async throws {
+        let (store, databases, directory) = try makeOutboxStore()
+        defer {
+            try? databases.close()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let transport = OutboxTestTransport(healthy: true)
+        let model = await makeOutboxViewModel(transport: transport, outbox: store)
+        defer { model.detachTransport() }
+        let gate = OutboxTestGate()
+        await transport.state.update {
+            $0.sendGate = gate
+            $0.staleHistoryRows = []
+        }
+        model.load()
+        await model.bootstrapTask?.value
+        await waitForObservedState { model.hasRestoredOutboxMessages && model.healthOK }
+        let earlier = outboxTestCommand(
+            id: UUID().uuidString, text: "Sent while offline", createdAt: Date().timeIntervalSince1970)
+        #expect(await store.enqueueCommand(earlier))
+        model.flushOutboxIfNeeded()
+        await gate.waitUntilStarted()
+
+        model.input = "One more thing"
+        let send = try #require(model.send())
+        let next = try #require(model.messages.first { $0.content.first?.text == "One more thing" })
+        #expect(model.messageQueue.held.map(\.id).contains(next.id))
+        await send.value
+        #expect(model.messageQueue.held.map(\.id).contains(next.id))
         try await finishOutboxFlush(model, at: gate)
     }
 
