@@ -194,7 +194,7 @@ smallest static config that matches it.
 | `imageArg` / `imageMode`                                  | Image path flag and how to pass multiple images (`repeat` or `list`)                                   |
 | `imagePathScope`                                          | Where staged image files live before handoff: `temp` or `workspace`                                    |
 | `serialize`                                               | Keep same-backend runs ordered                                                                         |
-| `reseedFromRawTranscriptWhenUncompacted`                  | Opt in to bounded raw-transcript reseed before compaction for safe session resets                      |
+| `reseedFromRawTranscriptWhenUncompacted`                  | Opt in to bounded raw-transcript reseed before compaction for safe resets and single-use sessions      |
 | `freshSessionRecovery`                                    | Fresh recovery policy after a recoverable resumed-session failure                                      |
 | `reliability.watchdog`                                    | No-output timeout tuning, separate for fresh vs resumed runs. Omit it to inherit the standard profiles |
 
