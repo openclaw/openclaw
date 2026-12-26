@@ -230,12 +230,6 @@ export function applyJobResult(
       return undefined;
     }
   };
-  const alertConfig = resolveFailureAlert(
-    state,
-    job,
-    result.delivery?.resolved,
-    result.triggerEval?.fired !== false,
-  );
   if (result.status === "error") {
     if (runFailed && !opts.replacedOneShot) {
       job.state.consecutiveErrors = previousConsecutiveErrors + 1;
@@ -316,7 +310,17 @@ export function applyJobResult(
     if (!result.parentUnavailable) {
       finalizeCronFailureNotifications(state, {
         job,
-        alertConfig,
+        alertConfig: resolveFailureAlert(
+          state,
+          job,
+          result.delivery?.resolved,
+          result.triggerEval?.fired !== false &&
+            !(
+              terminalOneShot &&
+              result.status === "error" &&
+              primaryDelivery.status === "not-requested"
+            ),
+        ),
         result,
         completionStatus,
         terminalOneShot,

@@ -763,6 +763,27 @@ it.each([
   expect(deferredNotifications.some((notice) => notice.kind === "failure-alert")).toBe(alert);
 });
 
+it.each(["not-requested", "delivered"] as const)(
+  "alerts a shared webhook on terminal one-shot failure only if primary was suppressed (%s)",
+  (status) => {
+    const route = { mode: "webhook", to: "https://example.invalid/report" } as const;
+    const { job, apply, deferredNotifications } = outcomeFixture(startedAt, {
+      schedule: { kind: "at", at: new Date(startedAt).toISOString() },
+      delivery: route,
+      failureAlert: { ...route, after: 1 },
+    });
+    apply({
+      status: "error",
+      error: "publication rejected",
+      deliveryState: { status, failureNotification: { status: "not-requested" } },
+    });
+    expect(job.enabled).toBe(false);
+    expect(deferredNotifications.filter((notice) => notice.kind === "failure-alert")).toHaveLength(
+      status === "delivered" ? 0 : 1,
+    );
+  },
+);
+
 it.each([true, false])("schedules a skipped one-shot with a saved provider reset: %s", (saved) => {
   const { job, apply } = outcomeFixture(startedAt, {
     schedule: { kind: "at", at: new Date(startedAt).toISOString() },
