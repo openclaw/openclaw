@@ -1,5 +1,18 @@
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  claudeBlockStart,
+  claudeMessageStart,
+  claudeMessageStop,
+  claudeTextDelta,
+  createClaudeParser,
+  joinJsonlFrames,
+} from "../../../agents/cli-output.test-helpers.js";
+import { createCliEventHandlers } from "../../../agents/cli-runner/execute-events.js";
+import {
+  buildContext,
+  buildToolTracking,
+} from "../../../agents/cli-runner/execute-events.tool-result-args.test-support.js";
 import { createMessageTool } from "../../../agents/tools/message-tool-execution.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -310,6 +323,32 @@ describe("steered realtime relay consults", () => {
     emit("assistant", { completedText: "The answer" });
     emit("tool", { phase: "start", name: "exec" });
     expect(results()).toEqual([["second", { result: "The answer" }]]);
+  });
+
+  it("leaves the finished CLI reply out of the next one", () => {
+    const events = createCliEventHandlers({
+      context: buildContext(runId),
+      toolTracking: buildToolTracking(),
+      getRunState: () => ({ failed: false, error: undefined }),
+    });
+    const parser = createClaudeParser({
+      onAssistantDelta: events.emitCliAssistantDelta,
+      onCompletedReply: events.emitCliCompletedReply,
+    });
+    const push = (...frames: unknown[]) => parser.push(joinJsonlFrames(...frames, ""));
+    push(claudeMessageStart("first"), claudeTextDelta("Disk one is fine"), claudeMessageStop(), {
+      type: "result",
+      result: "Disk one is fine",
+      openclaw_interim_result: true,
+    });
+    steer("second");
+    push(
+      claudeMessageStart("next"),
+      claudeTextDelta("Blue Pelican"),
+      claudeBlockStart({ type: "tool_use", id: "check", name: "Bash", input: {} }, 1),
+    );
+    emit("tool", { phase: "start", name: "Bash" });
+    expect(results()).toEqual([["second", { result: "Blue Pelican" }]]);
   });
 
   it("speaks completed CLI replies and preambles once", async () => {

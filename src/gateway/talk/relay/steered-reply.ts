@@ -198,7 +198,10 @@ export class SteeredReplyFollower implements SteeredReplies {
       const earlier = delta ? text.slice(0, -delta.length) : "";
       this.segmentStart = earlier.length;
       this.startedBeforeSteer =
-        earlier.trim() !== "" && !earlier.endsWith("\n\n") && !delta.startsWith("\n\n");
+        data.startsReply !== true &&
+        earlier.trim() !== "" &&
+        !earlier.endsWith("\n\n") &&
+        !delta.startsWith("\n\n");
     } else if (!text.startsWith(this.seenText.slice(0, this.segmentStart))) {
       this.segmentStart = 0;
     }

@@ -763,15 +763,20 @@ describe("CLI prepared live output", () => {
     },
   );
 
-  it("marks completed replies whose text was already streamed", () => {
+  it("marks streamed replies and where the next one starts", () => {
     const { handlers, events } = eventFixture(buildContext("cli-streamed-reply"));
     handlers.emitCliAssistantDelta({ text: "Checking. Done.", delta: "Checking. Done." });
     handlers.emitCliCompletedReply("Done.", 0);
-    handlers.emitCliAssistantDelta({ text: "Checking.", delta: "Checking." });
-    handlers.emitCliCompletedReply("The answer.", 1);
-    expect(events.map(({ data }) => data).filter((data) => "completedText" in data)).toEqual([
+    handlers.emitCliCompletedReply("Done.", 1);
+    handlers.emitCliAssistantDelta({ text: "Checking. Done.Next", delta: "Next" });
+    handlers.emitCliAssistantDelta({ text: "Checking. Done.Next one", delta: " one" });
+    const itemId = "cli-assistant:cli-streamed-reply";
+    expect(events.map(({ data }) => data)).toEqual([
+      { itemId, text: "Checking. Done.", delta: "Checking. Done." },
       { assistantMessageIndex: 0, completedText: "Done.", wasStreamed: true },
-      { assistantMessageIndex: 1, completedText: "The answer." },
+      { assistantMessageIndex: 1, completedText: "Done." },
+      { itemId, text: "Checking. Done.Next", delta: "Next", startsReply: true },
+      { itemId, text: "Checking. Done.Next one", delta: " one" },
     ]);
   });
 

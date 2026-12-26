@@ -107,6 +107,8 @@ export function createCliEventHandlers(params: {
   };
   let commentaryCounter = 0;
   let assistantVisibleText = "";
+  let replyStart = 0;
+  let startsReply = false;
   const toolSummaryById = new Map<string, { failed: boolean; terminalObserved?: boolean }>();
   const toolArgsByCallId = new Map<
     string,
@@ -572,6 +574,11 @@ export function createCliEventHandlers(params: {
       ? sourceText.slice(assistantVisibleText.length)
       : sourceText;
     assistantVisibleText = sourceText;
+    replyStart = Math.min(replyStart, sourceText.length);
+    const opensReply = startsReply && !replace;
+    if (opensReply) {
+      startsReply = false;
+    }
     const preparedText = applyPluginTextReplacements(
       sourceText,
       context.backendResolved.textTransforms?.output,
@@ -588,6 +595,7 @@ export function createCliEventHandlers(params: {
               context.backendResolved.textTransforms?.output,
             ),
         ...(replace ? { replace } : {}),
+        ...(opensReply ? { startsReply: true } : {}),
       }),
       assistantSource,
     );
@@ -600,8 +608,11 @@ export function createCliEventHandlers(params: {
       runParams.diagnosticOwner?.watchdogAttempt?.progress("semantic", "cli:completed_reply");
       observedCliActivity = true;
     }
-    const wasStreamed = Boolean(text) && assistantVisibleText.trimEnd().endsWith(text.trimEnd());
-    assistantVisibleText = "";
+    const wasStreamed =
+      Boolean(text) && assistantVisibleText.slice(replyStart).trimEnd().endsWith(text.trimEnd());
+    // Later deltas still carry this reply in their cumulative text.
+    replyStart = assistantVisibleText.length;
+    startsReply = true;
     const prepared = prepareAgentRunTerminalReply({ rawText: text });
     const visibleText = applyPluginTextReplacements(
       prepared.text,
