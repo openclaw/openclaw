@@ -787,6 +787,8 @@ export async function executeCliProcess(params: {
         Boolean(params.cliSessionIdToUse) &&
         Boolean(params.resolvedSessionId) &&
         Boolean(context.openClawHistoryPrompt) &&
+        (context.preparedBackend.backend.freshSessionRecovery !== "invalidated-only" ||
+          Boolean(context.preparedBackend.backend.forkArg)) &&
         Boolean(runParams.sessionKey) &&
         runParams.timeoutMs - (performance.now() - context.startedMonotonicMs) > 0;
       if (runParams.sessionKey && params.events.emitLiveEvents && !deferNotice) {

@@ -775,6 +775,16 @@ it.each<{
   copied: string[];
 }>([
   {
+    name: "a compaction that kept an old system prompt first",
+    events: [
+      custom("prompt", "openclaw.system-prompt", { renderedPrefix: "old" }),
+      ...turn("kept"),
+      compaction("cut", "prompt"),
+      ...turn("later"),
+    ],
+    copied: ["pruned", "kept-user", "kept-reply", "cut", "later-user", "later-reply"],
+  },
+  {
     name: "the latest compaction",
     events: [...turn("kept"), compaction("cut", "kept-user"), ...turn("later")],
     copied: ["pruned", "kept-user", "kept-reply", "cut", "later-user", "later-reply"],

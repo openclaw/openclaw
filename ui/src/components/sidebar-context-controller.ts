@@ -3,6 +3,11 @@ import { elementRef } from "../lib/reactive/element-ref.ts";
 import type { AppSidebarBase } from "./app-sidebar-base.ts";
 import type { SidebarSessionsScrollState } from "./app-sidebar-session-types.ts";
 import { observeScrollState } from "./scroll-state-observer.ts";
+import { trackSidebarPointer, type SidebarOrderHold } from "./sidebar-session-order.ts";
+
+export const SidebarOrderScope = createContext<
+  ((update: (current: SidebarOrderHold | undefined) => SidebarOrderHold | undefined) => void) | null
+>(null);
 
 export const SidebarScrollContext = createContext<{
   element(): HTMLElement | undefined;
@@ -14,19 +19,24 @@ export const SidebarScrollContext = createContext<{
   readAnchor(): { key: string; offset: number } | undefined;
   captureAnchor(anchor: { key: string; offset: number }): void;
   subscribeScroll(listener: (delta: number) => void): () => void;
+  pointerHold(): SidebarOrderHold | undefined;
 } | null>(null);
 
 export function createSidebarScroll(
   host: Pick<
     AppSidebarBase,
     "isConnected" | "navigationView" | "contextualSidebar" | "sidebarSnapshot"
-  > & { readonly snapshot: { capture(): void } },
+  > & {
+    readonly snapshot: { capture(): void };
+    effectiveSessionSortMode(): string;
+  },
 ) {
   const positions = new Map<string, number>();
   const anchors = new Map<string, { key: string; offset: number }>();
   const scrollListeners = new Set<(delta: number) => void>();
   const windows = new Set<() => readonly string[] | undefined>();
   let rowFloor: number | undefined;
+  const [pointerHold, setPointerHold] = createSignal<SidebarOrderHold>();
   const [state, setState] = createSignal<SidebarSessionsScrollState>("none");
   let presentedKey = "sessions";
   let scroller: HTMLElement | undefined;
@@ -92,6 +102,7 @@ export function createSidebarScroll(
         scrollListeners.delete(listener);
       };
     },
+    pointerHold,
     createRef() {
       return elementRef((element: HTMLElement) => {
         scroller = element;
@@ -101,7 +112,10 @@ export function createSidebarScroll(
           ),
         );
         observation = bound;
+        const lifetime = new AbortController();
+        trackSidebarPointer(element, pointerHold, setPointerHold, host, lifetime.signal);
         return () => {
+          lifetime.abort();
           bound.disconnect();
           if (observation === bound) {
             observation = undefined;

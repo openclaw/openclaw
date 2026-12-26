@@ -407,6 +407,30 @@ it("binds Claude image prompts to the persisted local transcript turn", async ()
   expect(prompt).toContain(hashCliImageTurnEntryId(entryId));
 });
 
+it.each([
+  {
+    limited: true,
+    text: "ask bob\\@example.com about \\@notes.txt and \\@done.txt, a @ b, @! or @.",
+  },
+  { limited: false, text: "ask bob@example.com about @notes.txt and \\@done.txt, a @ b, @! or @." },
+])("sends prompt file references as text when tools are limited: $limited", async (row) => {
+  const context = buildPreparedCliRunContext({ output: "text", provider: "google-gemini-cli" });
+  if (row.limited) {
+    context.params.cliToolAvailability = { native: [], openClaw: [] };
+  }
+  context.params.prompt = "ask bob@example.com about @notes.txt and \\@done.txt, a @ b, @! or @.";
+  context.preparedBackend.backend.imageArg = "@";
+  context.params.images = [{ type: "image", data: "aW1hZ2U=", mimeType: "image/png" }];
+  mockOutput(["done"]);
+  await executePreparedCliRun(context);
+  const spawnInput = requireSupervisorSpawnInput();
+  if (!("input" in spawnInput)) {
+    throw new Error("expected direct CLI process input");
+  }
+  expect(spawnInput.input).toContain(row.text);
+  expect(spawnInput.input).toMatch(/(?<!\\)@\S+\.png/);
+});
+
 it("ignores stdout from a closed owner after a same-id owner replacement", async () => {
   await withDiagnosticsEnabled(async ({ time, owner, hold, run }) => {
     const firstContext = buildPreparedCliRunContext({ output: "text", provider: "fixture-cli" });

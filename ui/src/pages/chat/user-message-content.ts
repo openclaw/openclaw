@@ -34,6 +34,7 @@ type LocalUserMessageInput = {
   mentions?: readonly HumanMention[];
   createdAt: number;
   pending?: {
+    reconciling?: boolean;
     error?: string;
     id?: string;
     state?: string;
@@ -148,6 +149,7 @@ export function buildLocalUserMessage(
             ...(pending.id ? { id: pending.id } : {}),
             ...(pending.state ? { state: pending.state } : {}),
             ...(pending.error ? { error: pending.error } : {}),
+            ...(pending.reconciling ? { reconciling: true } : {}),
           }
         : {}),
       ...(input.replyToId ? { replyToId: input.replyToId } : {}),

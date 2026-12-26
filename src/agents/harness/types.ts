@@ -115,6 +115,7 @@ type AgentHarnessAttemptParamsBase = Omit<
   | "inputAttachmentMedia"
   | "supportsTurnScopedToolRestrictions"
   | "onSettledTurn"
+  | "typedInChatWindow"
 > & {
   onSettledTurn?: (
     attempt: AgentHarnessCanonicalAttemptResult,
