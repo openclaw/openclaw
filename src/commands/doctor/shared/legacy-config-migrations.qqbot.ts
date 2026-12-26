@@ -303,7 +303,7 @@ function migrateGroupTools(params: QQBotConfigMigrationParams): void {
       const reason = isUnusableToolPolicy(group.tools)
         ? `${groupPath}.tools isn't a usable tool policy`
         : "Tencent QQBot 2.0 can't block single tools or senders";
-      notice = `Tools are now off for messages in ${groupPath}, because ${reason}. Scheduled runs may still use them. toolPolicy "full" allows all tools.`;
+      notice = `Tools are now off for messages in ${groupPath}, because ${reason}. toolPolicy "full" allows all tools.`;
     }
     group.toolPolicy =
       group.toolPolicy === undefined
@@ -344,6 +344,9 @@ function migrateGroupTools(params: QQBotConfigMigrationParams): void {
     if (notice) {
       params.changes.push(notice);
     }
+    params.changes.push(
+      `Automations created in ${params.path}.groups.${groupId} fail while its tools are off, even ones that only send text. To keep them, recreate them in another chat or set toolPolicy "full" (under both IDs if the ID has uppercase letters).`,
+    );
   }
 }
 

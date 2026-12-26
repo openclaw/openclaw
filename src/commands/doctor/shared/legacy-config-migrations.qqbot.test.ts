@@ -326,8 +326,21 @@ describe("Tencent QQBot 2.0 config migrations", () => {
   it("says that every tool is off when a deny list becomes none", () => {
     const { changes } = migrateChannel({ groups: { G1: { tools: { deny: ["exec"] } } } });
     expect(changes).toContain(
-      'Tools are now off for messages in channels.qqbot.groups.G1, because Tencent QQBot 2.0 can\'t block single tools or senders. Scheduled runs may still use them. toolPolicy "full" allows all tools.',
+      'Tools are now off for messages in channels.qqbot.groups.G1, because Tencent QQBot 2.0 can\'t block single tools or senders. toolPolicy "full" allows all tools.',
     );
+  });
+
+  it.each([
+    ["one denied tool", { tools: { deny: ["exec"] } }, true],
+    ["everything denied", { tools: { deny: ["*"] } }, true],
+    ["no limit", { tools: {} }, false],
+  ])("says that the group's automations fail after migrating %s", (_name, group, fails) => {
+    const { changes } = migrateChannel({ groups: { G1: group } });
+    expect(
+      changes.filter((change) =>
+        change.startsWith("Automations created in channels.qqbot.groups.G1 fail"),
+      ),
+    ).toHaveLength(fails ? 1 : 0);
   });
 
   it.each<[string, Record<string, unknown>, Record<string, unknown>, boolean, RegExp]>([
