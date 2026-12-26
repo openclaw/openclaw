@@ -1551,7 +1551,7 @@ class ChatComposerLayoutTest {
   @Test
   fun helperActivityStaysVisibleAfterTheParentFinishesAndClearsWhenItSettles() {
     showChat(viewportHeight = { 640.dp })
-    val waiting = composeRule.onNodeWithText(nativeString("Waiting for helpers"))
+    val waiting = composeRule.onNodeWithText(nativeString("Waiting for subagents"))
     composeRule.runOnIdle {
       controller.handleGatewayEvent(
         "sessions.changed",
