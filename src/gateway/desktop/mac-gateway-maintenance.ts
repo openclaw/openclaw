@@ -1,3 +1,7 @@
+import { isMemoryPressureHigh } from "../../infra/host-memory.js";
+import { getQueueSize } from "../../process/command-queue.js";
+import { getActiveGatewayRootWorkCount } from "../../process/gateway-work-admission.js";
+import { CommandLane } from "../../process/lanes.js";
 import { scheduleGatewayIdleTask } from "../server-idle-task.js";
 import type { GatewayComputerService } from "./computer-service.js";
 
@@ -16,6 +20,12 @@ export function scheduleMacGatewayMaintenance({ service, ...options }: Maintenan
     retryDelayMs: options.delayMs,
     repeatDelayMs: () => delay,
     isClosing: () => finished || options.isClosing(),
+    isBusy: () =>
+      options.isBusy() ||
+      getQueueSize(CommandLane.Background) > 0 ||
+      getQueueSize(CommandLane.RestartRecovery) > 0 ||
+      getActiveGatewayRootWorkCount({ excludeCurrent: true }) > 0 ||
+      isMemoryPressureHigh(),
     run: async (signal) => {
       const result = await service.provisionDesktop(signal);
       if (result === "retryDownload") {

@@ -1,6 +1,10 @@
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import * as memory from "../../infra/host-memory.js";
+import * as queue from "../../process/command-queue.js";
+import { tryBeginGatewayIndependentRootWorkAdmission } from "../../process/gateway-work-admission.js";
+import { CommandLane } from "../../process/lanes.js";
 import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
@@ -348,6 +352,7 @@ function releaseFixture(url = releaseUrl, body: string | ReadableStream<Uint8Arr
 const bundled = "/Applications/OpenClaw.app/Contents/Helpers/OpenClawGatewayDesktop.app";
 
 function maintenanceFixture() {
+  const pressure = vi.spyOn(memory, "isMemoryPressureHigh").mockReturnValue(false);
   const clock = createGatewaySchedulerClock();
   const scheduler = createTestGatewayScheduler(clock.clock);
   const id = "cua-computer";
@@ -378,8 +383,40 @@ function maintenanceFixture() {
     isBusy: () => false,
     log: { warn },
   });
-  return { clock, scheduler, service, config, warn, task };
+  return { clock, scheduler, service, config, warn, task, pressure };
 }
+
+it.each(["foreground", CommandLane.Background, CommandLane.RestartRecovery, "pressure"])(
+  "defers Mac provisioning until idle: %s",
+  async (busy) => {
+    using capture = vi.spyOn(consent, "captureComputerConsent").mockResolvedValue(async () => true);
+    using lanes = vi
+      .spyOn(queue, "getQueueSize")
+      .mockImplementation((lane) => Number(lane === busy));
+    const { clock, scheduler, service, pressure } = maintenanceFixture();
+    pressure.mockReturnValue(busy === "pressure");
+    const work = busy === "foreground" ? tryBeginGatewayIndependentRootWorkAdmission() : null;
+    releaseFixture();
+    mac.verify.mockResolvedValueOnce(true);
+    try {
+      try {
+        await clock.advanceBy(10);
+      } finally {
+        work?.release();
+      }
+      expect(capture).not.toHaveBeenCalled();
+      expect(mac.fetch).not.toHaveBeenCalled();
+      pressure.mockReturnValue(false);
+      lanes.mockReturnValue(0);
+      await clock.advanceBy(10);
+      expect(mac.rename).toHaveBeenCalledOnce();
+      expect(scheduler.nextWakeAtMs).toBeNull();
+    } finally {
+      await scheduler.stop();
+      await service.close();
+    }
+  },
+);
 
 it.each([
   "ready",

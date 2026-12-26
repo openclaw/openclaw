@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadPairedComputerUseAvailabilityForSurface } from "../../agents/computer-use-node-capabilities.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import * as memory from "../../infra/host-memory.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import {
   createGatewaySchedulerClock,
@@ -576,6 +577,8 @@ describe("Gateway computer service", () => {
     async (mode) => {
       selectInteractive();
       const platform = mockProcessPlatform("darwin");
+      using pressure = vi.spyOn(memory, "isMemoryPressureHigh");
+      pressure.mockReturnValue(false);
       using capture = vi
         .spyOn(consent, "captureComputerConsent")
         .mockResolvedValue(async () => true);
