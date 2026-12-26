@@ -1746,6 +1746,7 @@ export async function evaluateShellAllowlistWithAuthorization(
   params: {
     command: string;
     shellArgv?: string[];
+    prepareDirectShellEnv?: () => void;
     unknownInheritedEnv?: boolean;
     env?: NodeJS.ProcessEnv;
   } & ExecAllowlistContext,
@@ -1760,6 +1761,9 @@ export async function evaluateShellAllowlistWithAuthorization(
       env: params.env,
       remote: params.remotePaths !== undefined,
     }));
+  if (authorizeArgv) {
+    params.prepareDirectShellEnv?.();
+  }
   if (windows || authorizeArgv) {
     const analysis =
       authorizeArgv && params.shellArgv

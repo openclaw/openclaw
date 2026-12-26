@@ -35,6 +35,7 @@ import {
   resolveExecAutoReviewDecision,
 } from "../infra/exec-auto-review.js";
 import { hasPosixShellStartupBeforeInlineCommand } from "../infra/exec-wrapper-resolution.js";
+import { getGatewayAgentGitHubBinDir } from "../infra/openclaw-cli-shim.js";
 import { extractShellWrapperInlineCommand } from "../infra/shell-wrapper-resolution.js";
 import {
   prepareSystemRunMutableFileBinding,
@@ -85,7 +86,7 @@ import {
 } from "./bash-tools.exec-host-shared.js";
 import { inlineEvalFact, opaqueProgramAsk } from "./bash-tools.exec-interpreter-approval.js";
 import { ExecShellDriftError } from "./bash-tools.exec-launch.js";
-import { createApprovalSlug, runExecProcess } from "./bash-tools.exec-runtime.js";
+import { applyPathPrepend, createApprovalSlug, runExecProcess } from "./bash-tools.exec-runtime.js";
 import { abortable } from "./embedded-agent-runner/run/abortable.js";
 import { resolveExecLifetime } from "./exec-tool-timeout.js";
 import { hasObservedExit, isShellCleanupCertain } from "./shell-call-receipt.js";
@@ -129,6 +130,12 @@ export async function processGatewayAllowlist(
       : buildShellCommandInvocation(params.command, await getShellConfig()).argv;
   const allowlistEval = await evaluateShellAllowlistWithAuthorization({
     shellArgv,
+    prepareDirectShellEnv() {
+      const githubBinDir = params.githubProfileDir && getGatewayAgentGitHubBinDir();
+      if (githubBinDir) {
+        applyPathPrepend(params.env, [githubBinDir]);
+      }
+    },
     command: params.command,
     enforcePlannedArgv: shouldPrepareAllowlistExecution,
     allowlist: approvals.allowlist,

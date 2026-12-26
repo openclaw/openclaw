@@ -65,7 +65,8 @@ export async function prepareHostExecSpawn(params: {
     if (
       expected &&
       (shellArgv.length !== expected.length ||
-        shellArgv.some((arg, index) => arg !== expected[index]))
+        shellArgv.some((arg, index) => arg !== expected[index]) ||
+        (githubBinDir && env[findPathKey(env)]?.split(path.delimiter, 1)[0] !== githubBinDir))
     ) {
       throw new ExecShellDriftError("shell");
     }
