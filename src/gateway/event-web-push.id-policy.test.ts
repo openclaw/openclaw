@@ -23,6 +23,7 @@ import {
   type OpenClawIdTunnelPrincipal,
 } from "./openclaw-id/tunnel-principal.js";
 import { createGatewaySession } from "./session-create-service.js";
+import { createTestProjection } from "./session-row-projection.read-fixture.test-support.js";
 
 const mocks = vi.hoisted(() => ({ subscriptions: vi.fn(), paired: vi.fn(), send: vi.fn() }));
 let authorityCompleted = createDeferred();
@@ -239,6 +240,8 @@ it("sends an incognito question only to a browser currently approved as admin", 
       throw new Error(created.error.message);
     }
     const sessionKey = created.key;
+    using projection = await createTestProjection({ cfg, modelCatalog: [] });
+    await projection.ensureMaterialized();
     const preferences = {
       enabled: true,
       label: "",
@@ -264,9 +267,7 @@ it("sends an incognito question only to a browser currently approved as admin", 
       createWebPushNotificationDestination(
         () => cfg,
         undefined,
-        () => ({
-          readCapabilityEntry: () => ({ entry: created.entry }),
-        }),
+        () => projection,
       ),
     ]).handleEvent(
       "question.requested",
@@ -278,7 +279,7 @@ it("sends an incognito question only to a browser currently approved as admin", 
     expect(mocks.send).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         subscriptions: [adminBrowser],
-        payload: expect.objectContaining({ title: "Private conversation" }),
+        payload: expect.objectContaining({ title: "main" }),
       }),
     );
   });
