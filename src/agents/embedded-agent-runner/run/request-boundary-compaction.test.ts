@@ -1490,6 +1490,15 @@ describe("warm text compaction at the request boundary", () => {
     },
   );
 
+  it("still asks for an optional summary after an unrelated decline without fallbacks", async () => {
+    const f = await oversizedHistory({ model: { ...model, contextWindow: 32_000 } });
+    declineEngineCompaction("warm-run");
+    replies = ["billing-error", "billing-error"];
+
+    await expect(f.prepareRequest()).resolves.toBeUndefined();
+    expect(requests.map(isSummaryRequest)).toEqual([true, true]);
+  });
+
   it.each<{ refusal: string; reply: Reply; allowed: boolean; asked: number }>([
     { refusal: "a summary refused as too long", reply: "too-long", allowed: true, asked: 0 },
     {

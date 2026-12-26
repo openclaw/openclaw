@@ -581,15 +581,19 @@ export async function runEmbeddedAttemptPromptPhase(
                 onCompacted: () => {
                   requestBoundaryCompacted = true;
                 },
-                onFallbackRequested: (failure: FailoverError) => {
-                  if (!attempt.summaryFallbackAllowed?.(failure.reason)) {
-                    return false;
-                  }
-                  requestBoundaryCompacted = true;
-                  engineCompactionRequested = true;
-                  promptState.boundarySummaryFailure = failure;
-                  return true;
-                },
+                ...(attempt.summaryFallbackAllowed
+                  ? {
+                      onFallbackRequested: (failure: FailoverError) => {
+                        if (!attempt.summaryFallbackAllowed?.(failure.reason)) {
+                          return false;
+                        }
+                        requestBoundaryCompacted = true;
+                        engineCompactionRequested = true;
+                        promptState.boundarySummaryFailure = failure;
+                        return true;
+                      },
+                    }
+                  : {}),
               }),
             }
           : {}),

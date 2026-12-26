@@ -541,7 +541,8 @@ export function createRequestBoundaryCompaction(params: {
     if (!overWindow && !boundarySafe) {
       return undefined;
     }
-    const fallbackDeclined = isEngineCompactionDeclined(params.runId);
+    const fallbackDeclined =
+      params.onFallbackRequested !== undefined && isEngineCompactionDeclined(params.runId);
     if (fallbackDeclined && !historyGuard.shouldCompact && !overWindow) {
       return undefined;
     }
