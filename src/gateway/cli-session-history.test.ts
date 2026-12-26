@@ -1228,15 +1228,17 @@ describe("reconciles covered attachment-owning CLI assistant aggregates", () => 
     expect(JSON.stringify(errorAssistants)).not.toContain("MEDIA:");
 
     const inlineImage = { type: "image", mimeType: "image/png", data: "aW5saW5lLWltYWdl" };
-    const inlineAgg = makeAgg("local-agg-inline", "Checking.\n\nDone.", {
+    const inlineAgg = makeAgg("local-agg-inline", "Checking.\n\nDone.\nMEDIA:/tmp/inline.png", {
       displayContent: [{ type: "text", text: "Checking.\n\nDone." }, inlineImage],
+      mediaUrls: ["/tmp/inline.png"],
       openclaw: { transcriptPosition: { source: "src-1", rawSeq: 2 } },
     });
     const inlineAssistants = reconcileAssistants("Show inline", inlineAgg, [
       seg("i0", "Checking.", 1_001),
-      seg("i1", "Done.", 1_002),
+      seg("i1", "Done.\nMEDIA:/tmp/inline.png", 1_002),
     ]);
     expect(collectTexts(inlineAssistants)).toEqual(["Checking.", "Done."]);
+    expect(JSON.stringify(inlineAssistants)).not.toContain("MEDIA:");
     const artifactId = collectBlocks(inlineAssistants, "image")[0]?.artifactId;
     expect(typeof artifactId).toBe("string");
     expect(parseTranscriptImageArtifactId(artifactId as string)).toEqual({

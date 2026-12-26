@@ -342,8 +342,9 @@ export function inspectCliAssistantAggregate(
   let rawMediaKeys: Set<string> | undefined;
   const mediaBlocks =
     display ?? (Array.isArray(record.content) ? (record.content as readonly unknown[]) : undefined);
-  for (const block of mediaBlocks ?? []) {
-    const item = asOptionalRecord(block);
+  let projectedInlineBlocks: readonly unknown[] | undefined;
+  for (let index = 0; index < (mediaBlocks?.length ?? 0); index += 1) {
+    const item = asOptionalRecord(mediaBlocks?.[index]);
     if (!item) {
       continue;
     }
@@ -364,6 +365,25 @@ export function inspectCliAssistantAggregate(
     }
     const url = savedMediaUrl(item);
     if (!url) {
+      if (item.type === "image") {
+        const source = asOptionalRecord(item.source);
+        const hasData = [item.data, source?.data].some(
+          (value) => typeof value === "string" && value.length > 0,
+        );
+        if (hasData) {
+          if (projectedInlineBlocks === undefined) {
+            const projected = asOptionalRecord(projectTranscriptImageArtifacts(message));
+            const projectedField = display ? ASSISTANT_DISPLAY_CONTENT_FIELD : "content";
+            projectedInlineBlocks = Array.isArray(projected?.[projectedField])
+              ? (projected[projectedField] as readonly unknown[])
+              : [];
+          }
+          const projectedItem = asOptionalRecord(projectedInlineBlocks[index]);
+          if (typeof projectedItem?.artifactId === "string" && projectedItem.artifactId) {
+            managedCounts.set("image", (managedCounts.get("image") ?? 0) + 1);
+          }
+        }
+      }
       continue;
     }
     const visible = asOptionalRecord(sanitizeChatHistoryContentBlock(item).block);
