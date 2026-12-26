@@ -393,6 +393,15 @@ it("finishes an interrupted text backfill below the rows of newer chats", async 
   );
   expect(readSessionColdTranscript(fixture.database(), historicalId)).toBeDefined();
   expect(Math.max(...rowIds("= ?"))).toBeLessThan(Math.min(...rowIds("!= ?")));
+  expect(
+    fixture
+      .database()
+      .prepare(
+        "SELECT message_id FROM session_transcript_fts_rows WHERE session_id = ? AND message_id LIKE 'event-%' ORDER BY id",
+      )
+      .all(historicalId)
+      .map((row) => row.message_id),
+  ).toEqual(Array.from({ length: 12 }, (_, index) => `event-${index}`));
 });
 
 it("refills a chat whose text an earlier version only partly cleared", async () => {

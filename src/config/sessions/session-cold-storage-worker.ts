@@ -386,6 +386,7 @@ function writeSessionColdTextInTransaction(
       database.db,
       plan.sessionId,
       256,
+      plan.archive.event_count,
     );
   } else if (unit.phase === "rows") {
     insertOlderSessionTranscriptTextInTransaction(

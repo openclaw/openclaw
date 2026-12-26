@@ -39,7 +39,7 @@ empty.
 - Query words are literal text. Punctuation is not query syntax.
 - Pass `sessionKey` to search one session.
 - A search without `sessionKey` can match the question you just asked. If all hits come from the current session, use more distinctive words, or find the session with `sessions_list`.
-- When more than 20,000 messages contain the words, only the newest 20,000 are ranked. Add a distinctive word to reach older ones.
+- With SQLite storage, when more than 20,000 messages contain the words, only the newest 20,000 are ranked, unless you may see too few of them. Add a distinctive word to reach older ones.
 - If the search times out, narrow it. A timeout does not mean that nothing matches.
 - `indexing: true`, or a completeness warning, means that results may be incomplete. Retry shortly.
 
@@ -69,7 +69,7 @@ Excerpts are not masked and can contain credentials.
 - In the command palette, exact titles come first, followed by the newest match. When the list is full, one older, shorter title can appear next.
 - If no active chat or message matches, the command palette checks a limited set of titles and excerpts for partial words and common typos. Try `court dep` for **courtyard deposit** or `tram deposit` for words in separate messages in the same chat. Select an excerpt to open that message.
 - The command palette includes sessions that an agent created and that you put in a sidebar group. It leaves out ungrouped spawned sessions and subagent runs.
-- Chats in [cold storage](/reference/session-management-compaction/maintenance#cold-transcript-storage) are searched too. After an upgrade, chats moved there by an earlier version are added in the background. Until then, search reports how many it left out. If that count stays the same, run `openclaw doctor --fix`. Some chats stored by older versions can be added only after Doctor updates them.
+- Chats in [cold storage](/reference/session-management-compaction/maintenance#cold-transcript-storage) are searched too. After an upgrade, chats moved there by an earlier version are added in the background. Until then, message search on the Sessions page and the `sessions_search` tool report how many chats they left out. The command palette does not. If that count stays the same, run `openclaw doctor --fix`. Some chats stored by older versions can be added only after Doctor updates them.
 
 <a id="index-lifecycle" />
 
