@@ -449,6 +449,7 @@ function readExecApprovalUnavailableDetails(
 
 export async function emitToolResultOutput(params: {
   ctx: ToolHandlerContext;
+  nested: boolean;
   toolName: string;
   rawToolName: string;
   meta?: string;
@@ -490,12 +491,12 @@ export async function emitToolResultOutput(params: {
       const payload = approvalPending
         ? replies.buildTypedExecApprovalPendingReplyPayload(approval)
         : replies.buildExecApprovalUnavailableReplyPayload(approval);
-      if (!state.approvalDelivery) {
-        state.approvalDelivery = delivery;
-        state.watchTerminalApproval?.(delivery.settled.promise);
-      }
+      state.approvalDelivery = delivery;
       const kind = approvalPending ? "prompts" : "notices";
       delivery[kind] += 1;
+      if (params.nested || state.waitingForTerminal) {
+        state.boundApprovalWait(ctx.params.runAbortSignal);
+      }
       try {
         const sent = ctx.params.onToolResult(payload);
         if (sent) {

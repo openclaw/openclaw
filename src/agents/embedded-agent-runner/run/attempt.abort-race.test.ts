@@ -135,7 +135,9 @@ const approvalCases = [
   ["abort", "aborted"],
   ["abort before end", "aborted"],
   ["awaited agent_end", "ok"],
+  ["nested before agent_end", "ok"],
   ["deadline", "failed"],
+  ["deadline after answer", "failed"],
   ["budget deadline", "timeout"],
   ["budget grace", "timeout"],
   ["nested budget deadline", "timeout"],
@@ -178,12 +180,23 @@ function approvalSession(
         parentToolCallId: "outer",
         execute: async () => ({ content: [], details }),
       });
-      await aborted.promise;
+      if (mode === "nested before agent_end") {
+        await nested;
+      } else {
+        await aborted.promise;
+      }
       for (const receive of listeners) {
         await receive({ type: "agent_end", messages: [], willRetry: false });
       }
       await nested;
       return;
+    }
+    if (mode === "deadline after answer") {
+      const message = makeAgentAssistantMessage({
+        content: [{ type: "text", text: "Already answered." }],
+      });
+      emit({ type: "message_start", message });
+      emit({ type: "message_end", message });
     }
     if (mode === "abort before end") {
       emit({
@@ -194,7 +207,7 @@ function approvalSession(
     }
     emit({ type: "tool_execution_start", ...tool, args: {} });
     emit({ type: "tool_execution_end", ...tool, isError: unavailable, result: { details } });
-    if (mode === "deadline") {
+    if (mode === "deadline" || mode === "deadline after answer") {
       throw new Error("Prompt failed before agent_end");
     }
     if (mode === "abort before end") {
@@ -269,7 +282,7 @@ it.each(approvalCases)(
     );
     const budget = 10_000;
     const grace = mode.endsWith("grace");
-    const emitsEnd = mode !== "deadline";
+    const emitsEnd = terminal !== "failed";
     const timed = terminal !== "aborted";
     const budgetExpires = terminal === "timeout";
     if (timed) {
@@ -325,8 +338,10 @@ it.each(approvalCases)(
       const result = await attempt;
       expect(onAttemptTimeout).toHaveBeenCalledTimes(budgetExpires ? 1 : 0);
       expect(result.terminal.kind).toBe(terminal);
-      const recovered = mode === "budget deadline" || mode === "abort";
-      const answer = "queued answer".padEnd(128, ".");
+      const recovered =
+        mode === "budget deadline" || mode === "abort" || mode === "deadline after answer";
+      const answer =
+        mode === "deadline after answer" ? "Already answered." : "queued answer".padEnd(128, ".");
       expect(result.assistantTexts).toEqual(recovered ? [answer] : []);
       if (recovered) {
         expect(onBlockReply).toHaveBeenCalledExactlyOnceWith(

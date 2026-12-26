@@ -15,6 +15,7 @@ import type {
 } from "./embedded-agent-messaging.types.js";
 import type { BlockReplyPayload } from "./embedded-agent-payloads.js";
 import { createEmbeddedRunReplayState } from "./embedded-agent-runner/replay-state.js";
+import { joinWithRunLivenessDeadline } from "./embedded-agent-runner/run/abortable.js";
 import type { EmbeddedRunAttemptResult } from "./embedded-agent-runner/run/types.js";
 import type { EmbeddedRunLivenessState } from "./embedded-agent-runner/types.js";
 import type { SubscribeEmbeddedAgentSessionParams } from "./embedded-agent-subscribe.types.js";
@@ -196,8 +197,13 @@ export class EmbeddedAgentSubscribeState {
   declare terminalAborted?: boolean;
   hadDeterministicSideEffect?: boolean = false;
   pendingEventChain: Promise<void> | null = null;
-  declare approvalDelivery?: { prompts: number; notices: number; settled: Deferred };
-  declare watchTerminalApproval?: (settled: Promise<void>) => void;
+  declare approvalDelivery?: {
+    prompts: number;
+    notices: number;
+    settled: Deferred;
+    deadlineArmed?: true;
+  };
+  waitingForTerminal = false;
   declare approvalCutoff?: { scope: "input" | "attempt"; pendingPrompt: boolean };
   approvalDeliveryUnconfirmed = false;
   unreportedApprovalDelivery = false;
@@ -227,6 +233,43 @@ export class EmbeddedAgentSubscribeState {
   deterministicApprovalPromptPending = false;
   deterministicApprovalPromptSent = false;
   declare lastAssistant?: AssistantHistoryMessage;
+
+  interruptApprovalDelivery(scope: "input" | "attempt" = "attempt") {
+    if (this.approvalCutoff) {
+      if (scope === "attempt") {
+        this.approvalCutoff.scope = "attempt";
+      }
+      return undefined;
+    }
+    const delivery = this.approvalDelivery;
+    this.approvalCutoff = {
+      scope,
+      pendingPrompt: this.deterministicApprovalPromptPending || (delivery?.prompts ?? 0) > 0,
+    };
+    this.approvalDeliveryUnconfirmed ||= delivery !== undefined;
+    this.unreportedApprovalDelivery ||= delivery !== undefined;
+    this.approvalDelivery = undefined;
+    this.deterministicApprovalPromptPending = false;
+    delivery?.settled.resolve();
+    return delivery ? (this.pendingEventChain ?? undefined) : undefined;
+  }
+
+  boundApprovalWait(runAbortSignal?: AbortSignal) {
+    const delivery = this.approvalDelivery;
+    if (!delivery || delivery.deadlineArmed || runAbortSignal?.aborted) {
+      return;
+    }
+    delivery.deadlineArmed = true;
+    void joinWithRunLivenessDeadline({
+      joinWork: () => delivery.settled.promise,
+      runAbortSignal,
+      onTimeout: () => {
+        if (this.approvalDelivery === delivery) {
+          void this.interruptApprovalDelivery("input");
+        }
+      },
+    });
+  }
 
   setTerminalLifecycleMeta(meta: {
     replayInvalid?: boolean;

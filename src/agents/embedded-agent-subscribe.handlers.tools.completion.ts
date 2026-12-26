@@ -641,6 +641,7 @@ export async function prepareToolExecutionEnd(
     if (!planUpdate) {
       await emitToolResultOutput({
         ctx,
+        nested: nestedToolUsageId !== undefined,
         toolName,
         rawToolName: evt.toolName,
         meta,

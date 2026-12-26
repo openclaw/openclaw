@@ -152,7 +152,12 @@ export function createEmbeddedAgentSessionEventHandler(ctx: EmbeddedAgentSubscri
         void scheduleEvent(evt, () => handleCompactionEnd(ctx, evt));
         return;
       case "agent_end":
-        return scheduleEvent(evt, () => handleAgentEnd(ctx, evt));
+        ctx.state.waitingForTerminal = true;
+        ctx.state.boundApprovalWait(ctx.params.runAbortSignal);
+        return scheduleEvent(evt, () => {
+          ctx.state.waitingForTerminal = false;
+          return handleAgentEnd(ctx, evt);
+        });
       default:
     }
   };

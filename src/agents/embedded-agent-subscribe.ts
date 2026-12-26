@@ -8,7 +8,6 @@ import { EmbeddedBlockChunker } from "./embedded-agent-block-chunker.js";
 import { MAX_MESSAGING_HISTORY_ENTRIES } from "./embedded-agent-messaging-history.js";
 import { hasCommittedMessagingToolDeliveryEvidence } from "./embedded-agent-runner/delivery-evidence.js";
 import { mergeEmbeddedRunReplayState } from "./embedded-agent-runner/replay-state.js";
-import { joinWithRunLivenessDeadline } from "./embedded-agent-runner/run/abortable.js";
 import { installToolAuthoredSourceReplyTerminalHook } from "./embedded-agent-runner/run/message-tool-terminal.js";
 import { consumeEmbeddedToolReceipt } from "./embedded-agent-runner/tool-send-receipts.js";
 import { runBestEffortCallback } from "./embedded-agent-subscribe.callback.js";
@@ -375,55 +374,7 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
       state.messagingToolSourceReplyPayloads.push(...payloads);
     },
   });
-  const interruptApprovalDelivery = (scope: "input" | "attempt" = "attempt") => {
-    if (state.approvalCutoff) {
-      if (scope === "attempt") {
-        state.approvalCutoff.scope = "attempt";
-      }
-      return undefined;
-    }
-    const delivery = state.approvalDelivery;
-    state.approvalCutoff = {
-      scope,
-      pendingPrompt: state.deterministicApprovalPromptPending || (delivery?.prompts ?? 0) > 0,
-    };
-    state.approvalDeliveryUnconfirmed ||= delivery !== undefined;
-    state.unreportedApprovalDelivery ||= delivery !== undefined;
-    state.approvalDelivery = undefined;
-    state.deterministicApprovalPromptPending = false;
-    delivery?.settled.resolve();
-    return delivery ? (state.pendingEventChain ?? undefined) : undefined;
-  };
-
-  const watchTerminalApproval = (settled: Promise<void>) => {
-    void joinWithRunLivenessDeadline({
-      joinWork: () => settled,
-      runAbortSignal: params.runAbortSignal,
-      onTimeout: () => {
-        if (state.approvalDelivery?.settled.promise === settled) {
-          void interruptApprovalDelivery("input");
-        }
-      },
-    });
-  };
-  const handleEvent = createEmbeddedAgentSessionEventHandler(ctx);
-  const sessionUnsubscribe = params.session.subscribe((event) => {
-    if (
-      event.type !== "agent_end" ||
-      !params.onToolResult ||
-      params.runAbortSignal?.aborted ||
-      (!state.pendingEventChain && !state.approvalDelivery)
-    ) {
-      return handleEvent(event);
-    }
-    state.watchTerminalApproval = watchTerminalApproval;
-    if (state.approvalDelivery) {
-      watchTerminalApproval(state.approvalDelivery.settled.promise);
-    }
-    return Promise.resolve(handleEvent(event)).finally(() => {
-      state.watchTerminalApproval = undefined;
-    });
-  });
+  const sessionUnsubscribe = params.session.subscribe(createEmbeddedAgentSessionEventHandler(ctx));
   setSessionModelUsageSink(params.session.sessionManager, recordAuxiliaryUsage);
 
   const getLastToolError = (): ToolErrorSummary | undefined => {
@@ -444,8 +395,7 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
       return;
     }
     state.unsubscribed = true;
-    state.watchTerminalApproval = undefined;
-    void interruptApprovalDelivery();
+    void state.interruptApprovalDelivery();
     removeSourceReplyTerminalHook();
     clearAssistantStream();
     cleanupRunToolStartData(params.runId);
@@ -507,7 +457,9 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
     getLastCompactionTokensAfter: () => state.lastCompactionTokensAfter,
     getAssistantTurnCount: () => state.assistantTurnCount,
     waitForPendingEvents: replyDelivery.waitForPendingEvents,
-    ...(params.onToolResult && { interruptApprovalDelivery }),
+    ...(params.onToolResult && {
+      interruptApprovalDelivery: () => state.interruptApprovalDelivery(),
+    }),
     flushPartialAssistantText,
     getItemLifecycle: () => ({
       startedCount: state.itemStartedCount,
