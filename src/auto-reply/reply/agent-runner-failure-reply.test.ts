@@ -28,6 +28,7 @@ import {
 import { resolvePreparedRuntimeAuthAttempts } from "../../agents/runtime-plan/resolve-auth.js";
 import { WorkerTaskError } from "../../infra/worker-task-pool.js";
 import { ProviderAuthFailure } from "../../plugins/provider-auth-failure.js";
+import { HISTORY_SUMMARY_FAILED_MESSAGE } from "../../shared/run-failure-notice.js";
 import { SkillResourceDeliveryLimitError } from "../../skills/runtime/resource-delivery-error.js";
 import { SkillLibraryError } from "../../skills/skill-library-error.js";
 import type { TemplateContext } from "../templating.js";
@@ -449,6 +450,30 @@ const fallbackSummary = (requested: FallbackAttempt, order: "requested-first" | 
   }
   throw new Error("expected a fallback summary");
 };
+it("explains a missing history summary after every fallback model failed", () => {
+  const text = `⚠️ ${HISTORY_SUMMARY_FAILED_MESSAGE}`;
+  const requested = { provider: "demo", model: "one" };
+  const attempts: FallbackAttempt[] = [];
+  appendFailedCandidateAttempt({
+    attempts,
+    candidate: requested,
+    error: new FailoverError(text, {
+      ...requested,
+      reason: "unknown",
+      rawError: HISTORY_SUMMARY_FAILED_MESSAGE,
+    }),
+  });
+  const error = fallbackSummary(attempts[0]!, "requested-first");
+  for (const shouldSurfaceToControlUi of [true, false]) {
+    expect(
+      buildExternalRunFailureReply(
+        { message: "All models failed", error },
+        { shouldSurfaceToControlUi },
+      ),
+    ).toEqual({ text, isGenericRunnerFailure: false, summaryAsTitle: true });
+  }
+});
+
 const modelNotFound = expect.stringContaining("This model was not found");
 
 const weeklyReset = Date.parse("2026-12-23T20:00:00Z");
