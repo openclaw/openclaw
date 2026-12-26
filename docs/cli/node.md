@@ -243,7 +243,11 @@ it, node startup stops and asks you to use `wss://`, an SSH tunnel, or
 Tailscale. This is a process-environment opt-in, not an `openclaw.json` config
 key.
 `openclaw node install` persists it into the supervised node service when it is
-present in the install command environment.
+present in the install command environment. It keeps
+this variable for the service on later reinstalls to the same Gateway URL. A node
+pointed at a different Gateway must set it again. To remove it, reinstall with it set to an empty
+value; in PowerShell or Command Prompt use a single space, as for `OPENCLAW_WRAPPER` below. If you
+added it to the node's `node.systemd.env` file yourself, it stays there until you remove it.
 
 ## Service (background)
 
