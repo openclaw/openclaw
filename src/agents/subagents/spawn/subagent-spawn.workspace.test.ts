@@ -175,6 +175,7 @@ it.each([false, true])("inherits sender tools/root (sandboxed=%s)", async (sandb
     {
       ...context,
       inheritedToolPolicySource: "sender",
+      readInheritedToolPolicyScope: () => "conversation",
       inheritedToolAllowlist: ["read", "sessions_spawn", ""],
       inheritedToolDenylist: ["bash", "exec", "read", ""],
       sessionPermissionPolicy: { mode: "read-only", root: "/tmp/requester-workspace/project" },
@@ -191,10 +192,22 @@ it.each([false, true])("inherits sender tools/root (sandboxed=%s)", async (sandb
     inheritedToolDeny: ["exec", "read"],
     inheritedToolPolicyVersion: 1,
   });
+  expect(store[result.childSessionKey!]).not.toHaveProperty("inheritedToolPolicyScope");
   if (sandboxed) {
     expect(store[result.childSessionKey!]).not.toHaveProperty("spawnedCwd");
   }
   expect(request("agent")?.params.sessionKey).toBe(result.childSessionKey);
+});
+
+it("records that the helper's limits came from a chat turn", async () => {
+  const result = await spawn(
+    { agentId: "main" },
+    { ...context, readInheritedToolPolicyScope: () => "restricted-conversation" },
+  );
+  expect(result.status).toBe("accepted");
+  expect(store[result.childSessionKey!]).toMatchObject({
+    inheritedToolPolicyScope: "restricted-conversation",
+  });
 });
 
 it.each([{ agentId: "ops" }, { cwd: "/tmp" }, { worktree: true }])(

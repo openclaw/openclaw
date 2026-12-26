@@ -30,6 +30,7 @@ export async function preparePluginHarnessParams<
   setToolPolicyScope?: (
     scope: "conversation" | "turn" | undefined,
     sessionEventSteerEligible?: boolean,
+    nativeToolsRestricted?: boolean,
   ) => void,
   setToolPolicies?: (policies: ResolvedPluginHarnessToolPolicies) => void,
 ): Promise<T> {
@@ -78,6 +79,7 @@ export async function preparePluginHarnessParams<
     effectiveParams.pluginHarnessToolPolicyScope === "conversation" &&
       effectiveParams.toolsAllow === policyParams.toolsAllow &&
       policies.sessionEventSteerEligible,
+    policies.toolPolicyRestricted,
   );
   setInputAttachmentReadAllowed(
     (effectiveParams.exactToolGrant
