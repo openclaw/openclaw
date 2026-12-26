@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import path from "node:path";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/channel-plugin-common";
 import { logError } from "openclaw/plugin-sdk/logging-core";
 import {
@@ -176,7 +177,10 @@ export function registerDiscordActivities(api: OpenClawPluginApi): void {
     () => api.runtime.config.current() as typeof api.config,
   );
   setDiscordActivitiesRuntime(runtime);
-  const vendorAssetPath = api.resolvePath("assets/embedded-app-sdk.mjs");
+  const sdkAsset = "assets/embedded-app-sdk.mjs";
+  const vendorAssetPath = api.runtimeSource
+    ? path.join(path.dirname(api.runtimeSource), sdkAsset)
+    : api.resolvePath(sdkAsset);
   const limiter = new TokenRateLimiter();
   // The OAuth code body is unauthenticated and tiny. Reuse the pre-auth webhook budget so a
   // stalled upload cannot retain a Gateway handler indefinitely.
