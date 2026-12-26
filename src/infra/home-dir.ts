@@ -106,9 +106,33 @@ function notADirectory(target: string): Error {
   });
 }
 
+function assertDirectoryIfPresent(target: string): void {
+  const fs = process.getBuiltinModule("fs");
+  try {
+    if (!fs.statSync(target).isDirectory()) {
+      throw notADirectory(target);
+    }
+  } catch (error) {
+    if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") {
+      return;
+    }
+    throw error;
+  }
+}
+
 export function resolveFilesystemPath(input: string): string {
-  if (process.platform === "win32" || !input.split("/").includes("..")) {
+  if (process.platform === "win32") {
     return resolveAgainstUserBase(input);
+  }
+  const inputSegments = input.split("/");
+  const last = inputSegments.at(-1);
+  const requiresDirectory = input !== "" && (last === "" || last === ".");
+  if (!inputSegments.includes("..")) {
+    const resolved = resolveAgainstUserBase(input);
+    if (requiresDirectory) {
+      assertDirectoryIfPresent(resolved);
+    }
+    return resolved;
   }
   const unfolded = path.isAbsolute(input)
     ? input
@@ -127,12 +151,8 @@ export function resolveFilesystemPath(input: string): string {
       current = path.join(current, segment);
     }
   }
-  const last = segments.at(-1);
-  if (last === "" || last === ".") {
-    const stat = fs.statSync(current, { throwIfNoEntry: false });
-    if (stat && !stat.isDirectory()) {
-      throw notADirectory(current);
-    }
+  if (requiresDirectory) {
+    assertDirectoryIfPresent(current);
   }
   return current;
 }

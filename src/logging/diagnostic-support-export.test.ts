@@ -956,6 +956,32 @@ describe("diagnostic support export", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32")(
+    "rejects trailing directory suffixes on an existing file without overwriting it",
+    async () => {
+      const existingFile = path.join(tempDir, "test.zip");
+      const existingDir = path.join(tempDir, "out-dir");
+      fs.writeFileSync(existingFile, "original-content\n");
+      fs.mkdirSync(existingDir);
+
+      for (const suffix of ["/", "/."]) {
+        await expect(
+          writeDiagnosticSupportExport({ outputPath: `${existingFile}${suffix}` }),
+        ).rejects.toThrow("ENOTDIR");
+        expect(fs.readFileSync(existingFile, "utf8")).toBe("original-content\n");
+      }
+
+      const dirResult = await writeDiagnosticSupportExport({ outputPath: `${existingDir}/` });
+      expect(path.dirname(dirResult.path)).toBe(existingDir);
+      expect(fs.existsSync(dirResult.path)).toBe(true);
+
+      const newBundle = path.join(existingDir, "bundle.zip");
+      const fileResult = await writeDiagnosticSupportExport({ outputPath: newBundle });
+      expect(fileResult.path).toBe(newBundle);
+      expect(fs.existsSync(newBundle)).toBe(true);
+    },
+  );
+
   it("treats a blank output path as omitted and writes to the default support directory", async () => {
     const result = await writeDiagnosticSupportExport({ outputPath: "   " });
 
