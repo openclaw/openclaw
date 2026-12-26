@@ -27,6 +27,21 @@ it("fixture is present and bounded by the old slicing threshold", () => {
   }
 });
 
+// A trailing `key=value` carried its mask past the message: in the serialized record the
+// value ran through the closing quote into the next field, and `"level":"info"` came back
+// as `"***":"***"`, losing the severity every log consumer reads. `token` and
+// `client_secret` reached that boundary before spelling variants did.
+it("keeps the following log field when masking a trailing assignment", () => {
+  for (const key of ["token", "client_secret", "jclient%5Fsecret"]) {
+    expect(
+      redactLogRecordForTransport({
+        message: `visit https://example.test/x?${key}=opaquevalue12345`,
+        level: "info",
+      }),
+    ).toStrictEqual({ message: `visit https://example.test/x?${key}=***`, level: "info" });
+  }
+});
+
 it("redacts short texts byte-identically to the pre-fix implementation", () => {
   for (let index = 0; index < fixture.samples.length; index++) {
     const sample = restoreSchemes(fixture.samples[index]!);
