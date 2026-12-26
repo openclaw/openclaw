@@ -676,11 +676,9 @@ it.each([
       runCodexAppServerAttempt({ ...params, runId: "codex-read-fails" }),
     ).rejects.toThrow("FULL_READ_FAILED");
     fullRead.fails = false;
-    if (by === "full") {
-      expect((await readCodexAppServerBinding(params.sessionFile))?.threadId).toBe(
-        "thread-selected-1",
-      );
-    }
+    expect((await readCodexAppServerBinding(params.sessionFile))?.threadId).toBe(
+      "thread-selected-1",
+    );
     const offset = harness.requests.length;
     const next = runCodexAppServerAttempt({ ...params, runId: "codex-after-failure" });
     await next.waitForTurnAccepted();
