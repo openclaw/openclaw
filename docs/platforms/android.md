@@ -14,7 +14,7 @@ The official Android app is available on [Google Play](https://play.google.com/s
 
 ## Support snapshot
 
-The app is a companion node. It needs a running Gateway on macOS, Linux, or Windows (WSL2). Start with [Getting Started](/start/getting-started) for the Gateway, then connect the phone below.
+The app is a companion node for Android 12 or newer (API level 31+). It needs a running Gateway on macOS, Linux, or Windows (WSL2). Start with [Getting Started](/start/getting-started) for the Gateway, then connect the phone below.
 
 ## Install outside Google Play
 
