@@ -34,24 +34,21 @@ function fail(message: string): never {
   process.exit(1);
 }
 
-function stepError(stdout: string, stderr: string): string {
+function stepError(text: string): string | undefined {
   try {
-    const output: unknown = JSON.parse(stdout);
+    const output: unknown = JSON.parse(text);
     if (
       output &&
       typeof output === "object" &&
       "error" in output &&
       typeof output.error === "string"
     ) {
-      return output.error;
+      return output.error.trim().split("\n")[0];
     }
   } catch {
-    const message = stdout.match(/^❌ (.+)$/m)?.[1];
-    if (message) {
-      return message;
-    }
+    return text.match(/^(?:❌ |Error: )(.+)$/m)?.[1];
   }
-  return stderr;
+  return undefined;
 }
 
 function run(command: string, args: string[], step?: string): string {
@@ -63,9 +60,7 @@ function run(command: string, args: string[], step?: string): string {
   });
   if (result.error || result.status !== 0) {
     const detail = step
-      ? stepError(result.stdout ?? "", result.stderr ?? "")
-          .trim()
-          .split("\n")[0]
+      ? stepError(result.stdout ?? "") || stepError(result.stderr ?? "")
       : result.stderr || result.stdout;
     const cause = result.error?.message || detail || `exit ${result.status ?? result.signal}`;
     const safeCause = setupCode ? cause.replaceAll(setupCode, "[redacted]") : cause;

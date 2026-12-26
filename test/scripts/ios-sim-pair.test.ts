@@ -21,7 +21,9 @@ afterEach(() => {
   vi.resetModules();
 });
 
-function pairing(destination: "direct" | "success" | "offline" | "noIntro" | "typeError") {
+function pairing(
+  destination: "direct" | "success" | "offline" | "noIntro" | "typeError" | "rawOutput",
+) {
   vi.stubEnv("IOS_SIM", undefined);
   nodeProcess.argv = ["node", "pair", "--app", "."];
   vi.spyOn(process, "exit").mockImplementation(() => {
@@ -53,10 +55,13 @@ function pairing(destination: "direct" | "success" | "offline" | "noIntro" | "ty
       return ok();
     }
     uiTmpDirs.add((opts?.env ?? process.env).TMPDIR);
+    if (args[1] === "wait-for-ui" && destination === "rawOutput") {
+      return { status: 1, stderr: JSON.stringify({ data: { capture: "private-screen" } }) };
+    }
     if (args[1] === "type-text" && destination === "typeError") {
       return {
         status: 1,
-        stderr: `Cannot type ${args[args.indexOf("--text") + 1]}\nprivate-screen`,
+        stderr: `Error: Cannot type ${args[args.indexOf("--text") + 1]}\nprivate-screen`,
       };
     }
     if (args[1] === "tap") {
@@ -177,5 +182,13 @@ it("redacts the setup code from a tool error", async () => {
   await expect(pair.run()).rejects.toThrow("pair failed");
   expect(pair.error).toHaveBeenCalledWith(
     "ios:sim:pair: mobilebuildmcp ui-automation type-text failed at Enter setup code: Cannot type [redacted]",
+  );
+});
+
+it("keeps an unrecognized one-line snapshot out of the failed step", async () => {
+  const pair = pairing("rawOutput");
+  await expect(pair.run()).rejects.toThrow("pair failed");
+  expect(pair.error).toHaveBeenCalledWith(
+    "ios:sim:pair: mobilebuildmcp ui-automation wait-for-ui failed at Continue: exit 1",
   );
 });
