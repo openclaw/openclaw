@@ -484,14 +484,17 @@ export function registerModelsCli(program: Command) {
         .command(action)
         .description(`${action === "add" ? "Add" : "Remove"} ${article} ${noun} model`)
         .argument("<model>", "Model id or alias")
-        .action(async (model: string, _opts: unknown, command: Command) => {
+        .option("--json", "Output JSON", false)
+        .action(async (model: string, opts: { json?: boolean }, command: Command) => {
           await withGlobalModelsRuntime(
             command,
             `${name} ${action}`,
             async ({ defaultRuntime }) => {
               const { changeFallbacksCommand } =
                 await import("../commands/models/fallbacks-shared.js");
-              await changeFallbacksCommand({ ...params, action }, model, defaultRuntime);
+              await changeFallbacksCommand({ ...params, action }, model, defaultRuntime, {
+                json: hasJsonOutput(opts),
+              });
             },
           );
         });
@@ -500,10 +503,11 @@ export function registerModelsCli(program: Command) {
     group
       .command("clear")
       .description(`Clear all ${noun} models`)
-      .action(async (_opts: unknown, command: Command) => {
+      .option("--json", "Output JSON", false)
+      .action(async (opts: { json?: boolean }, command: Command) => {
         await withGlobalModelsRuntime(command, `${name} clear`, async ({ defaultRuntime }) => {
           const { clearFallbacksCommand } = await import("../commands/models/fallbacks-shared.js");
-          await clearFallbacksCommand(params, defaultRuntime);
+          await clearFallbacksCommand(params, defaultRuntime, { json: hasJsonOutput(opts) });
         });
       });
   }

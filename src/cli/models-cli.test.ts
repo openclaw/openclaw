@@ -15,6 +15,9 @@ const mocks = vi.hoisted(() => ({
   modelsAliasesListCommand: vi.fn().mockResolvedValue(undefined),
   modelsAliasesAddCommand: vi.fn().mockResolvedValue(undefined),
   modelsAliasesRemoveCommand: vi.fn().mockResolvedValue(undefined),
+  listFallbacksCommand: vi.fn().mockResolvedValue(undefined),
+  changeFallbacksCommand: vi.fn().mockResolvedValue(undefined),
+  clearFallbacksCommand: vi.fn().mockResolvedValue(undefined),
   modelsAuthListCommand: vi.fn().mockResolvedValue(undefined),
   modelsAuthLoginCommand: vi.fn().mockResolvedValue(undefined),
   modelsAuthLogoutCommand: vi.fn().mockResolvedValue(undefined),
@@ -57,6 +60,12 @@ vi.mock("../commands/models/aliases.js", () => ({
   modelsAliasesListCommand: mocks.modelsAliasesListCommand,
   modelsAliasesAddCommand: mocks.modelsAliasesAddCommand,
   modelsAliasesRemoveCommand: mocks.modelsAliasesRemoveCommand,
+}));
+// mock-isolation: Observe fallback command routing without changing stored model configuration.
+vi.mock("../commands/models/fallbacks-shared.js", () => ({
+  listFallbacksCommand: mocks.listFallbacksCommand,
+  changeFallbacksCommand: mocks.changeFallbacksCommand,
+  clearFallbacksCommand: mocks.clearFallbacksCommand,
 }));
 // mock-isolation: Observe CLI routing without changing stored model configuration.
 vi.mock("../commands/models/set.js", () => ({ modelsSetCommand: mocks.modelsSetCommand }));
@@ -351,4 +360,51 @@ describe("models cli", () => {
       json,
     });
   });
+
+  it.each([
+    {
+      args: ["models", "fallbacks", "add", "openai/gpt-5.4", "--json"],
+      command: "changeFallbacksCommand" as const,
+      expectedArgs: [expect.objectContaining({ action: "add" }), "openai/gpt-5.4"],
+      json: true,
+    },
+    {
+      args: ["models", "image-fallbacks", "remove", "openai/gpt-image-1", "--json"],
+      command: "changeFallbacksCommand" as const,
+      expectedArgs: [expect.objectContaining({ action: "remove" }), "openai/gpt-image-1"],
+      json: true,
+    },
+    {
+      args: ["models", "fallbacks", "clear", "--json"],
+      command: "clearFallbacksCommand" as const,
+      expectedArgs: [expect.objectContaining({ name: "fallbacks" })],
+      json: true,
+    },
+    {
+      args: ["models", "--json", "image-fallbacks", "clear"],
+      command: "clearFallbacksCommand" as const,
+      expectedArgs: [expect.objectContaining({ name: "image-fallbacks" })],
+      json: true,
+    },
+    {
+      args: ["models", "--json", "fallbacks", "add", "openai/gpt-5.4"],
+      command: "changeFallbacksCommand" as const,
+      expectedArgs: [expect.objectContaining({ action: "add" }), "openai/gpt-5.4"],
+      json: true,
+    },
+    {
+      args: ["models", "fallbacks", "clear"],
+      command: "clearFallbacksCommand" as const,
+      expectedArgs: [expect.objectContaining({ name: "fallbacks" })],
+      json: false,
+    },
+  ])(
+    "forwards JSON mode for fallback write $args",
+    async ({ args, command, expectedArgs, json }) => {
+      await runModelsCommand(args);
+      expect(mocks[command]).toHaveBeenCalledExactlyOnceWith(...expectedArgs, expect.any(Object), {
+        json,
+      });
+    },
+  );
 });
