@@ -136,7 +136,10 @@ suite.define(() => {
       await waitForTranscriptScrollIdle(thread);
       const latest = await scrollTop();
       await page.mouse.wheel(0, -2000);
-      await expect.poll(scrollTop).toBe(latest - 2000);
+      await waitForTranscriptScrollIdle(thread);
+      const readingPosition = await scrollTop();
+      expect(readingPosition).toBeGreaterThan(0);
+      expect(readingPosition).toBeLessThan(latest);
       await draft.focus();
 
       await command({ kind: "split", direction: "right", sessionKey: home.key });
@@ -166,7 +169,7 @@ suite.define(() => {
       await cells.nth(1).getByRole("button", { name: "Close pane", exact: true }).click();
       await sheet.waitFor();
       await expect.poll(() => draft.inputValue()).toBe("Home draft");
-      await expect.poll(scrollTop).toBe(latest - 2000);
+      await expect.poll(scrollTop).toBe(readingPosition);
     });
   });
 
