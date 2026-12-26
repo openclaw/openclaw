@@ -346,7 +346,21 @@ describe("Tencent QQBot 2.0 config migrations", () => {
       { G1: { tools: { deny: ["exec"] } }, g1: { toolPolicy: "full" } },
       { G1: { toolPolicy: "none" }, g1: { toolPolicy: "full" } },
       false,
-      /groups\.g1\.toolPolicy is already set and decides which tools channels\.qqbot\.groups\.G1 can use/,
+      /groups\.g1 already exists and decides which tools channels\.qqbot\.groups\.G1 can use/,
+    ],
+    [
+      "keeps an unreadable lowercase entry",
+      { G1: { tools: { deny: ["exec"] } }, g1: "synthetic-value" },
+      { G1: { toolPolicy: "none" }, g1: "synthetic-value" },
+      false,
+      /groups\.g1 already exists and decides/,
+    ],
+    [
+      "keeps the lowercase entry's own converted limit",
+      { G1: { tools: { deny: ["exec"] } }, g1: { tools: {} } },
+      { G1: { toolPolicy: "none" }, g1: { toolPolicy: "full" } },
+      false,
+      /groups\.g1 already exists and decides/,
     ],
     [
       "fills a missing policy and keeps the lowercase entry's name",
