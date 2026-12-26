@@ -81,7 +81,8 @@ describe("session approval projection", () => {
       throw new Error("Expected a live exec approval");
     }
     const select = (queue: ExecApprovalRequest[]) =>
-      currentInlineSessionApproval(state, "main", queue, (request) => request.sessionKey === host);
+      currentInlineSessionApproval(state, "main", queue, (request) => request.sessionKey === host)
+        .inlineApproval;
     const pending = {
       ...event(),
       ...(source !== host ? { sourceSessionKey: source } : {}),
@@ -279,7 +280,7 @@ describe("session approval projection", () => {
           },
         ],
         (request) => request.agentId === "main",
-      )?.request.envKeys;
+      ).inlineApproval?.request.envKeys;
     expect(select("other")).toBeUndefined();
     expect(select("main")).toEqual(["TZ"]);
   });

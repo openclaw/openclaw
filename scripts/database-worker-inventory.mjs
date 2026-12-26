@@ -3829,6 +3829,7 @@ const workerModules = new Set([
 
   "extensions/knowledge/src/identity-store.ts",
   "extensions/knowledge/src/recent-activity.ts",
+  "extensions/knowledge/src/recent-index.ts",
   "extensions/knowledge/src/registry-schema.ts",
   "extensions/knowledge/src/retrieval.ts",
   "extensions/knowledge/src/storage-base.ts",

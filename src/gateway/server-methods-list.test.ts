@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { authorizeOperatorScopesForMethod } from "./method-scopes.js";
 import {
   createCoreGatewayMethodDescriptors,
@@ -6,6 +6,7 @@ import {
 } from "./methods/core-method-policy.js";
 import { listGatewayMethods } from "./server-methods-list.js";
 import { LEGACY_ADVERTISED_GATEWAY_METHODS } from "./server-methods-list.test-fixtures.js";
+import { sendAuthorizationRequest } from "./server-methods.authorization.test-support.js";
 import { coreGatewayHandlers } from "./server-methods.js";
 
 const descriptors = createCoreGatewayMethodDescriptors(coreGatewayHandlers);
@@ -20,6 +21,7 @@ it.each([
       description: expect.stringContaining("empty titles map with disabled=true"),
     },
   ],
+  ["health.ping", "operator.read", { since: "2026.12" }],
   ["skills.categories mcp.authStatus", "operator.read", { since: "2026.11" }],
   ["projects.rename", "operator.admin", { since: "2026.11" }],
   ["session.members.setAccess", "operator.write", { since: "2026.11" }],
@@ -75,6 +77,20 @@ it.each([
       expect(methods).toContain(name);
     }
   }
+});
+
+it("acknowledges authorized pings without reading or refreshing health", async () => {
+  const context = { getHealthCache: vi.fn(), refreshHealthSnapshot: vi.fn() };
+  const ping = (scopes: string[]) =>
+    sendAuthorizationRequest("health.ping", {}, { scopes, context });
+  expect(await ping(["operator.read"])).toHaveBeenCalledExactlyOnceWith(true);
+  expect(await ping([])).toHaveBeenCalledExactlyOnceWith(
+    false,
+    undefined,
+    expect.objectContaining({ code: "FORBIDDEN", message: "missing scope: operator.read" }),
+  );
+  expect(context.getHealthCache).not.toHaveBeenCalled();
+  expect(context.refreshHealthSnapshot).not.toHaveBeenCalled();
 });
 
 it("keeps read-only methods outside the control-plane write budget", () => {

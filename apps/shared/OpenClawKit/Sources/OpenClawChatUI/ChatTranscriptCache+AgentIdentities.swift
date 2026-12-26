@@ -18,33 +18,56 @@ extension OpenClawChatSQLiteTranscriptCache {
     /// Synchronous so the first frame after a cold start can draw the last known agent.
     public nonisolated func loadAgentIdentities() -> [OpenClawChatCachedAgentIdentity] {
         do {
-            return try self.databases.cacheQueue.read { db in
-                try Row.fetchAll(
-                    db,
-                    sql: """
-                    SELECT agent_id, payload_json, avatar
-                    FROM cached_agent_identities WHERE gateway_id = ? ORDER BY position
-                    """,
-                    arguments: [self.gatewayID]).compactMap { row in
-                    let agentID: String = row["agent_id"]
-                    let json: String = row["payload_json"]
-                    guard let payload = try? JSONDecoder().decode(AgentIdentityPayload.self, from: Data(json.utf8))
-                    else {
-                        cacheLogger.error("agent identity cache row skipped: payload does not decode")
-                        return nil
-                    }
-                    return OpenClawChatCachedAgentIdentity(
-                        agentID: agentID,
-                        rosterName: payload.rosterName,
-                        identityName: payload.identityName,
-                        emoji: payload.emoji,
-                        isDefault: payload.isDefault ?? false,
-                        avatar: row["avatar"])
-                }
+            return try self.databases.cacheQueue.read { [gatewayID] db in
+                try Self.readAgentIdentities(in: db, gatewayID: gatewayID)
             }
         } catch {
             cacheLogger.error("agent identity cache read failed: \(error.localizedDescription, privacy: .public)")
             return []
+        }
+    }
+
+    /// Cancelling the task interrupts the query and frees the cache queue.
+    nonisolated func loadCancellableAgentIdentities() async -> [OpenClawChatCachedAgentIdentity] {
+        do {
+            return try await self.databases.cacheQueue.read { [gatewayID] db in
+                try Self.readAgentIdentities(in: db, gatewayID: gatewayID, beforeRow: Task.checkCancellation)
+            }
+        } catch is CancellationError {
+            return []
+        } catch {
+            cacheLogger.error("agent identity cache read failed: \(error.localizedDescription, privacy: .public)")
+            return []
+        }
+    }
+
+    private static func readAgentIdentities(
+        in db: Database,
+        gatewayID: String,
+        beforeRow: () throws -> Void = {}) throws -> [OpenClawChatCachedAgentIdentity]
+    {
+        try Row.fetchAll(
+            db,
+            sql: """
+            SELECT agent_id, payload_json, avatar
+            FROM cached_agent_identities WHERE gateway_id = ? ORDER BY position
+            """,
+            arguments: [gatewayID]).compactMap { row in
+            try beforeRow()
+            let agentID: String = row["agent_id"]
+            let json: String = row["payload_json"]
+            guard let payload = try? JSONDecoder().decode(AgentIdentityPayload.self, from: Data(json.utf8))
+            else {
+                cacheLogger.error("agent identity cache row skipped: payload does not decode")
+                return nil
+            }
+            return OpenClawChatCachedAgentIdentity(
+                agentID: agentID,
+                rosterName: payload.rosterName,
+                identityName: payload.identityName,
+                emoji: payload.emoji,
+                isDefault: payload.isDefault ?? false,
+                avatar: row["avatar"])
         }
     }
 

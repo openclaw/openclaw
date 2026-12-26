@@ -1,3 +1,4 @@
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { isAgentLifecycleYieldedWaiting } from "../agents/agent-lifecycle-parent-state.js";
 import { isDefinitiveRunLifecycle } from "../agents/agent-run-terminal-outcome.js";
 import { onBackgroundProcessesChanged } from "../agents/bash-process-registry.js";
@@ -14,6 +15,7 @@ import { onTrustedMessageAuditEvent } from "../audit/message-audit-events.js";
 import { configureRuntimeActionDecisionSink } from "../audit/runtime-action-decision.js";
 import { createChannelAdmissionAudit } from "../channels/message-access/admission-evidence.js";
 import { getRuntimeConfig } from "../config/io.js";
+import { runWithoutSessionActorStorage } from "../config/sessions/session-actor-storage-binding.js";
 import { resolveSessionLifecycleTerminal } from "../config/sessions/session-run-lifecycle-projection.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -46,6 +48,7 @@ import { parseCronRunScopeSuffix } from "../sessions/session-key-utils.js";
 import {
   onSessionIdentityMutation,
   onSessionLifecycleEvent,
+  type SessionLifecycleEvent,
 } from "../sessions/session-lifecycle-events.js";
 import { onInternalSessionTranscriptUpdate } from "../sessions/transcript-events.js";
 import {
@@ -86,8 +89,19 @@ import {
   tryResolveSessionCompatibilityOwnerAgentId,
   resolveSessionEventAgentScope,
 } from "./session-request-agent.js";
+import {
+  captureIncognitoEventOwner,
+  type IncognitoEventOwner,
+} from "./session-row-projection-access.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 import { captureRuntimeSessionTarget } from "./session-runtime-scope.js";
+
+function matchesAgentSession(
+  event: { sessionId?: string } | undefined,
+  sessionId: string | undefined,
+) {
+  return !event?.sessionId || event.sessionId === sessionId;
+}
 
 export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionParams) {
   const getScopedRpcSource = (runId: string) =>
@@ -198,7 +212,11 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
   const agentEventDispatches = new Set<Promise<void>>();
   const eventRowOwners = new WeakMap<
     AgentEventRuntimePayload,
-    { projection: SessionRowProjection; record: ReturnType<SessionRowProjection["capture"]> }
+    {
+      projection: SessionRowProjection;
+      record: ReturnType<SessionRowProjection["capture"]>;
+      incognito?: IncognitoEventOwner;
+    }
   >();
   const {
     trackedRunIds,
@@ -209,6 +227,15 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
   } = createGatewayTerminalTracking({
     getScopedRpcSource,
   });
+  const getLifecycleEventRow = (event: AgentEventRuntimePayload) => {
+    const owner = eventRowOwners.get(event);
+    return owner?.record &&
+      owner.projection === params.getSessionRowProjection?.() &&
+      owner.projection.isCurrent(owner.record) &&
+      (!owner.incognito || matchesAgentSession(event, owner.record.entry?.sessionId))
+      ? owner.record
+      : undefined;
+  };
   const getSessionKeyModule = createLazyRuntimeModule(() => import("./server-session-key.js"));
   const agentEventHandlerLoader = createLazyPromiseLoader(
     () =>
@@ -231,15 +258,13 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
             sessionEventSubscribers: params.sessionEventSubscribers,
             sessionMessageSubscribers: params.sessionMessageSubscribers,
             getSessionRowProjection: params.getSessionRowProjection,
+            getIncognitoRowReader: (event) =>
+              eventRowOwners.get(event)?.incognito ? () => getLifecycleEventRow(event) : undefined,
             loadGatewaySessionLifecycleSnapshotForEvent: (key, options) => {
               const event = options?.ownerEvent;
-              const owner = event ? eventRowOwners.get(event) : undefined;
               const projection = params.getSessionRowProjection?.();
-              if (
-                event
-                  ? !owner?.record || !owner.projection.isCurrent(owner.record)
-                  : projection?.needsMaterialization
-              ) {
+              const captured = event ? getLifecycleEventRow(event) : undefined;
+              if (event ? !captured : projection?.needsMaterialization) {
                 return { row: null };
               }
               const scope = resolveSessionEventAgentScope(
@@ -256,14 +281,14 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
               if (row && !row.materialized && !row.privateSource) {
                 return { row: null };
               }
-              const prepared = read?.describe(query);
-              const record = read ? prepared : (owner?.record ?? row);
+              const prepared = read?.describe(query, captured);
+              const record = read ? prepared : (captured ?? row);
               const snapshot = read
                 ? prepared
                   ? { row: read.present(prepared), lifecycleRunId: prepared.entry.lifecycleRunId }
                   : { row: null }
                 : (projection?.snapshot(query) ?? { row: null });
-              return event?.sessionId && snapshot.row?.sessionId !== event.sessionId
+              return !matchesAgentSession(event, snapshot.row?.sessionId)
                 ? { row: null }
                 : {
                     ...snapshot,
@@ -345,27 +370,6 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
     evt: AgentEventRuntimePayload,
     isDeliveryCurrent = isNonLifecycleDeliveryCurrent,
   ) => {
-    if (evt.stream === "lifecycle") {
-      const projection = params.getSessionRowProjection?.();
-      if (projection) {
-        const link = params.chatRunState.registry.peek(evt.runId);
-        const run = getAgentRunContext(evt.runId);
-        const key = link?.sessionKey ?? evt.deliverySessionKey ?? evt.sessionKey ?? run?.sessionKey;
-        const scope = key
-          ? resolveSessionEventAgentScope(
-              getRuntimeConfig(),
-              key,
-              link?.agentId ?? evt.agentId ?? run?.agentId,
-            )
-          : undefined;
-        if (key && scope?.[1]) {
-          eventRowOwners.set(evt, {
-            projection,
-            record: projection.capture({ key, agentId: scope[1] }),
-          });
-        }
-      }
-    }
     let failedDispatchCleanup: (() => void) | undefined;
     let terminalPreparation: Promise<void> | undefined;
     let terminalEntries: Map<string, RpcSourceRef> | undefined;
@@ -568,34 +572,42 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
     const terminalDispatch: Pick<ChatAbortTerminalDispatch, "failure"> | undefined = terminalEntries
       ? {}
       : undefined;
-    const dispatch = dispatchEventHandler<AgentEventRuntimePayload>({
-      loadHandler: terminalPreparation
-        ? () => terminalPreparation.then(agentEventHandlerLoader.load)
-        : agentEventHandlerLoader.load,
-      isDeliveryCurrent,
-      event: evt,
-      log: params.log,
-      failureMessage: "Agent event dispatch failed",
-      context: { runId: evt.runId, stream: evt.stream },
-      onFailure:
-        lifecyclePhase === "end" || lifecyclePhase === "error"
-          ? (error) => {
-              if (terminalDispatch) {
-                terminalDispatch.failure = { error };
-                for (const [runId, entry] of terminalEntries ?? []) {
-                  if (
-                    isCurrentChatAbortTerminalDispatch(entry, terminalDispatch) &&
-                    entry.adapter.projectSessionTerminalPending === true &&
-                    !entry.adapter.projectSessionTerminalPersistence
-                  ) {
-                    settleTrackedTerminalEntry(runId, entry, false, error);
+    // Lifecycle publication outlives input admission. A retired model event may
+    // be dropped, but a terminal event still has to settle its run.
+    const sender = eventRowOwners.get(evt)?.incognito;
+    const deliver = () =>
+      dispatchEventHandler<AgentEventRuntimePayload>({
+        loadHandler: terminalPreparation
+          ? () => terminalPreparation.then(agentEventHandlerLoader.load)
+          : agentEventHandlerLoader.load,
+        isDeliveryCurrent:
+          lifecyclePhase === "model" && sender
+            ? () => isDeliveryCurrent() && Boolean(getLifecycleEventRow(evt))
+            : isDeliveryCurrent,
+        event: evt,
+        log: params.log,
+        failureMessage: "Agent event dispatch failed",
+        context: { runId: evt.runId, stream: evt.stream },
+        onFailure:
+          lifecyclePhase === "end" || lifecyclePhase === "error"
+            ? (error) => {
+                if (terminalDispatch) {
+                  terminalDispatch.failure = { error };
+                  for (const [runId, entry] of terminalEntries ?? []) {
+                    if (
+                      isCurrentChatAbortTerminalDispatch(entry, terminalDispatch) &&
+                      entry.adapter.projectSessionTerminalPending === true &&
+                      !entry.adapter.projectSessionTerminalPersistence
+                    ) {
+                      settleTrackedTerminalEntry(runId, entry, false, error);
+                    }
                   }
                 }
+                failedDispatchCleanup?.();
               }
-              failedDispatchCleanup?.();
-            }
-          : undefined,
-    });
+            : undefined,
+      });
+    const dispatch = sender ? runWithoutSessionActorStorage(deliver) : deliver();
     bindChatAbortTerminalDispatch(
       terminalEntries ? [...terminalEntries.values()] : undefined,
       dispatch,
@@ -610,6 +622,29 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
     }
     const runId = evt.runId;
     const chatLink = params.chatRunState.registry.peek(runId);
+    const projection = params.getSessionRowProjection?.();
+    if (projection) {
+      const link = evt.contextClaimId ? undefined : chatLink;
+      const run = getAgentRunContext(evt.runId);
+      const key =
+        link?.sessionKey ??
+        evt.deliverySessionKey ??
+        normalizeOptionalString(evt.sessionKey) ??
+        run?.sessionKey;
+      const cfg = getRuntimeConfig();
+      const agentId = key
+        ? resolveSessionEventAgentScope(cfg, key, link?.agentId ?? evt.agentId)?.[1]
+        : undefined;
+      if (key && agentId) {
+        const query = { key, agentId };
+        const incognito = captureIncognitoEventOwner(cfg, projection, query);
+        eventRowOwners.set(evt, {
+          projection,
+          record: incognito ? incognito.record : projection.capture(query),
+          incognito,
+        });
+      }
+    }
     const isRegistrationCurrent = captureChatAbortRegistrationGuard(
       trackedRunIds(runId, chatLink?.clientRunId ?? runId).map((candidateRunId) => ({
         runId: candidateRunId,
@@ -721,6 +756,36 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
       params.sessionEventSubscribers.getAll(),
     );
   });
+  const dispatchLifecycle = (event: SessionLifecycleEvent, failureMessage: string) => {
+    const cfg = getRuntimeConfig();
+    const agentId = resolveSessionEventAgentScope(
+      cfg,
+      event.sessionKey,
+      normalizeOptionalString(event.agentId),
+      true,
+    )?.[1];
+    const incognito =
+      agentId && event.reason !== "delete"
+        ? captureIncognitoEventOwner(cfg, params.getSessionRowProjection?.(), {
+            key: event.sessionKey,
+            agentId,
+          })
+        : undefined;
+    const dispatch = runWithoutSessionActorStorage(() =>
+      dispatchEventHandler<SessionLifecycleEvent>({
+        loadHandler: async () => {
+          const handler = await getLifecycleEventHandler();
+          return (evt) => handler(evt, incognito);
+        },
+        event,
+        log: params.log,
+        failureMessage,
+        context: { sessionKey: event.sessionKey },
+      }),
+    );
+    agentEventDispatches.add(dispatch);
+    void dispatch.then(() => agentEventDispatches.delete(dispatch));
+  };
   const unsubscribeLifecycle = onSessionLifecycleEvent((evt) => {
     sessionActivitySummaries.handleLifecycle(evt);
     if (evt.reason === "progress-card-reset" && evt.agentId) {
@@ -731,15 +796,7 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
       );
       return;
     }
-    const dispatch = dispatchEventHandler({
-      loadHandler: getLifecycleEventHandler,
-      event: evt,
-      log: params.log,
-      failureMessage: "Lifecycle event dispatch failed",
-      context: { sessionKey: evt.sessionKey },
-    });
-    agentEventDispatches.add(dispatch);
-    void dispatch.then(() => agentEventDispatches.delete(dispatch));
+    dispatchLifecycle(evt, "Lifecycle event dispatch failed");
   });
   const unsubscribeSuspension = onGatewaySuspendAdmissionChange((phase) => {
     params.broadcast("gateway.suspension", { phase });
@@ -767,15 +824,10 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
           },
         );
       }
-      const dispatch = dispatchEventHandler({
-        loadHandler: getLifecycleEventHandler,
-        event: { ...target, reason: "background-processes", scope: "runtime" },
-        log: params.log,
-        failureMessage: "Background process row dispatch failed",
-        context: { sessionKey: target.sessionKey },
-      });
-      agentEventDispatches.add(dispatch);
-      void dispatch.then(() => agentEventDispatches.delete(dispatch));
+      dispatchLifecycle(
+        { ...target, reason: "background-processes", scope: "runtime" },
+        "Background process row dispatch failed",
+      );
     }
   });
 

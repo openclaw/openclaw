@@ -47,6 +47,11 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
     let composerDraftWrites = ComposerDraftWriteChain()
     public let watchMessages: OpenClawWatchMessageJournal
     private let legacyDirectoryURLs: [URL]
+    private let unreadLegacyDatabase = OSAllocatedUnfairLock(initialState: false)
+    public var hasUnreadLegacyDatabase: Bool {
+        self.unreadLegacyDatabase.withLock { $0 }
+    }
+
     private let requestWatchImportIfNeeded: @Sendable () -> Bool
 
     public init(
@@ -800,6 +805,7 @@ extension OpenClawClientDatabases {
                     Self.removeDatabaseFiles(at: legacyURL)
                 }
             } catch {
+                self.unreadLegacyDatabase.withLock { $0 = true }
                 // The new stores remain usable, but unknown/corrupt durable
                 // bytes stay untouched for a future compatible importer.
                 let filename = legacyURL.lastPathComponent

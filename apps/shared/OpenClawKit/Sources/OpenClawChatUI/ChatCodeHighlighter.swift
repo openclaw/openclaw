@@ -323,6 +323,12 @@ enum ChatCodeSyntaxPalette {
         }
     }
 
+    #if os(iOS)
+    static func uiColor(for kind: ChatCodeTokenKind) -> UIColor? {
+        self.attributes(for: kind)?.foregroundColor.map { UIColor($0) }
+    }
+    #endif
+
     private static let keyword = Self.adaptive(light: (0.68, 0.24, 0.64), dark: (1.00, 0.48, 0.70))
     private static let string = Self.adaptive(light: (0.82, 0.18, 0.11), dark: (1.00, 0.51, 0.44))
     private static let number = Self.adaptive(light: (0.15, 0.16, 0.85), dark: (0.85, 0.79, 0.49))

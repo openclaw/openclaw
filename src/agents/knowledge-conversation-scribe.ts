@@ -1,7 +1,11 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { parseCronRunScopeSuffix } from "../sessions/session-key-utils.js";
 import { prepareAgentRunTerminalReply } from "./agent-run-terminal-reply.js";
-import { conversationReadActivity, scribeStatusLine } from "./knowledge-scribe-scope.js";
+import {
+  conversationReadActivity,
+  learningProgress,
+  scribeStatusLine,
+} from "./knowledge-scribe-scope.js";
 
 type ConversationWindow = {
   updatedAt: number | undefined;
@@ -30,6 +34,7 @@ export class ConversationScribeWork {
   private readonly windows = new Map<string, ConversationWindow>();
   private published = 0;
   private learned = 0;
+  private refreshed = 0;
   private planned = false;
   private remaining?: number;
   private snapshot?: {
@@ -360,6 +365,8 @@ export class ConversationScribeWork {
         this.published++;
         if (!data.alreadyPublished) {
           this.learned++;
+        } else if (asOptionalRecord(data.checkpointReceipt)?.state === "published") {
+          this.refreshed++;
         }
       }
     }
@@ -562,13 +569,28 @@ export class ConversationScribeWork {
       /^scribe status\s*:\s*needs[ -]attention\b/i.test(status)
         ? "needs attention"
         : "on";
+    const remaining =
+      this.remaining === undefined
+        ? undefined
+        : this.remaining + unfinished + this.deferred.size + released;
     const deferred = this.uncertain
       ? ", remaining unknown — the list changed during paging; retry next run"
-      : this.remaining === undefined
+      : remaining === undefined
         ? ""
-        : `, ${this.remaining + unfinished + this.deferred.size + released} remaining`;
+        : `, ${remaining} remaining`;
     const scope = this.visibility ? ` (visibility: ${this.visibility})` : "";
-    return `Scribe status: ${state} — ${this.learned} learned, ${skipped} skipped, ${incomplete} incomplete${deferred}${scope}`;
+    const refresh = this.refreshed ? `, ${this.refreshed} refreshed` : "";
+    const report = `Scribe status: ${state} — ${this.learned} learned, ${skipped} skipped, ${incomplete} incomplete${deferred}${refresh}${scope}`;
+    const progress = learningProgress.getStore();
+    if (progress) {
+      Object.assign(progress, {
+        report,
+        advanced: this.learned + this.refreshed > 0,
+        remaining: this.uncertain ? undefined : remaining,
+        incomplete,
+      });
+    }
+    return report;
   };
 
   checkReply(finalText: string) {

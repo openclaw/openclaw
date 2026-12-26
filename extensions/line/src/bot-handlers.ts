@@ -60,6 +60,7 @@ import {
 import { resolveLineGroupConfigEntry } from "./group-keys.js";
 import { hasAnyLineMention, isLineBotMentioned } from "./mentions.js";
 import { quotesLineBotMessage } from "./outbound-message-log.js";
+import { deliverLinePushBatches } from "./push-recovery.js";
 import {
   isLineQuestionPostbackData,
   parseLineQuestionPostbackData,
@@ -67,7 +68,13 @@ import {
 } from "./question-postback.js";
 import { getLineRuntime } from "./runtime.js";
 import { lineReplyFailureAction } from "./send-retry.js";
-import { getLineGroupName, getUserDisplayName, pushMessageLine, replyMessageLine } from "./send.js";
+import {
+  getLineGroupName,
+  getUserDisplayName,
+  pushMessagesLine,
+  replyMessageLine,
+} from "./send.js";
+import { boundLineTextMessages, resolveLineTextLimit } from "./text-limit.js";
 import type { ResolvedLineAccount } from "./types.js";
 import type { LineWebhookTurnAdoptionLifecycle } from "./webhook-spool.js";
 
@@ -124,13 +131,16 @@ async function sendLineHandlerText(params: {
     channelAccessToken: context.account.channelAccessToken,
     ...(params.authorize ? { authorize: params.authorize } : {}),
   };
+  const textLimit = resolveLineTextLimit(sendOptions);
+  let pending = boundLineTextMessages([{ type: "text", text }], textLimit);
   if (params.replyToken) {
     if (params.authorize && !(await params.authorize())) {
       return;
     }
     try {
-      await replyMessageLine(params.replyToken, [{ type: "text", text }], sendOptions);
-      return;
+      const batch = pending.slice(0, 5);
+      await replyMessageLine(params.replyToken, batch, sendOptions);
+      pending = pending.slice(batch.length);
     } catch (err) {
       logVerbose(`${logLabel}: ${String(err)}`);
       if (lineReplyFailureAction(err) !== "push") {
@@ -138,11 +148,15 @@ async function sendLineHandlerText(params: {
       }
     }
   }
-  if (params.authorize && !(await params.authorize())) {
+  if (pending.length === 0 || (params.authorize && !(await params.authorize()))) {
     return;
   }
   try {
-    await pushMessageLine(params.pushTarget, text, sendOptions);
+    await deliverLinePushBatches({
+      messages: pending,
+      textLimit,
+      push: (batch) => pushMessagesLine(params.pushTarget, batch, sendOptions),
+    });
   } catch (err) {
     logVerbose(`${logLabel}: ${String(err)}`);
   }

@@ -105,7 +105,7 @@ Profile data is published as a NIP-01 `kind:0` event. You can manage it from the
 
 - **pairing** (default): unknown senders get a pairing code.
 - **allowlist**: only pubkeys in `allowFrom` can DM.
-- **open**: public inbound DMs (requires `allowFrom: ["*"]`).
+- **open**: public inbound DMs with `allowFrom: ["*"]`; otherwise that list decides who can DM.
 - **disabled**: ignore inbound DMs.
 
 See [Pairing](/channels/pairing#dm-policies) for the shared rules.
