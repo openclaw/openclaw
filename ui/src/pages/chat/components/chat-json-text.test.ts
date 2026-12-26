@@ -194,7 +194,7 @@ describe("tool JSON details", () => {
     return panel;
   }
 
-  it.each([
+  it.each<{ name: string; text: string; size?: number }>([
     jsonSources[0]!,
     {
       name: "oversized JSON",
@@ -205,7 +205,7 @@ describe("tool JSON details", () => {
     { name: "invalid JSON", text: '{"count": }' },
   ])("preserves $name after opening tool details", async (scenario) => {
     const { text } = scenario;
-    if ("size" in scenario) {
+    if (scenario.size !== undefined) {
       expect(text).toHaveLength(scenario.size);
     }
     const panel = await openToolDetails(text);
