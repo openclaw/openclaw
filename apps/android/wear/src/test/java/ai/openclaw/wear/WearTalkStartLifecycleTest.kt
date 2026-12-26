@@ -2,6 +2,8 @@ package ai.openclaw.wear
 
 import ai.openclaw.wear.shared.WearEventType
 import ai.openclaw.wear.shared.WearRealtimeTalkCodec
+import ai.openclaw.wear.shared.WearRealtimeTalkEntry
+import ai.openclaw.wear.shared.WearRealtimeTalkRole
 import ai.openclaw.wear.shared.WearRealtimeTalkSnapshot
 import ai.openclaw.wear.shared.WearRealtimeTalkStatus
 import android.Manifest
@@ -212,6 +214,30 @@ class WearTalkStartLifecycleTest {
     }
 
   @Test
+  fun relayCloseBeforeLateSuccessShowsFailureWithoutCapture() =
+    assertStartDoesNotCapture { vm, id ->
+      vm.receiveTalkSnapshot(WearRealtimeTalkSnapshot(attemptId = id))
+      WearRealtimeTalkSnapshot(attemptId = id, active = true)
+    }
+
+  @Test
+  fun failedRetryKeepsPreviousThreadThroughConnecting() {
+    val previous = listOf(WearRealtimeTalkEntry("prior", WearRealtimeTalkRole.ASSISTANT, "Earlier reply"))
+    withPendingStart(WearRealtimeTalkSnapshot(status = WearRealtimeTalkStatus.ERROR, conversation = previous)) { vm, fixture, id, reply ->
+      vm.receiveTalkSnapshot(WearRealtimeTalkSnapshot(attemptId = id, active = true, status = WearRealtimeTalkStatus.CONNECTING))
+      val connecting = vm.state.value.realtimeTalk
+      fixture.rpcReply.complete(Unit)
+      reply.resumeWith(Result.failure(WearProxyException("rejected", "Real-Time Talk is unavailable")))
+      idle()
+      assertEquals(WearRealtimeTalkStatus.CONNECTING, connecting.status)
+      assertEquals(previous, connecting.conversation)
+      assertEquals(WearRealtimeTalkStatus.ERROR, vm.state.value.realtimeTalk.status)
+      assertEquals(previous, vm.state.value.realtimeTalk.conversation)
+      assertEquals(0, CountingTalkStartAudioRecord.starts)
+    }
+  }
+
+  @Test
   fun inactiveStartReplyCannotStartCapture() = assertStartDoesNotCapture { _, id -> WearRealtimeTalkSnapshot(attemptId = id) }
 
   @Test
@@ -254,40 +280,44 @@ class WearTalkStartLifecycleTest {
       assertEquals("", vm.state.value.realtimeTalk.statusText)
     }
 
-  private fun withPendingStart(test: (WearViewModel, WearTalkTestFixture, String, Continuation<WearRealtimeTalkSnapshot>) -> Unit) =
-    withActivity { controller, vm ->
-      val client = vm.talkTestField("realtimeTalkClient") as WearRealtimeTalkClient
-      lateinit var reply: Continuation<WearRealtimeTalkSnapshot>
-      lateinit var attemptId: String
-      val fixture =
-        WearTalkTestFixture(controller.get(), client) { id ->
-          attemptId = id
-          suspendCoroutine { reply = it }
-        }
-      try {
-        (vm.talkTestField("eventSourceTracker") as WearEventSourceTracker).adopt("phone-a")
-        (vm.talkTestField("eventSequenceTracker") as WearEventSequenceTracker).adoptSnapshot(null, 0L)
-        vm.startRealtimeTalk()
-        idle()
-        assertTrue(vm.state.value.talkBusy)
-        test(vm, fixture, attemptId, reply)
-      } finally {
-        fixture.rpcReply.complete(Unit)
-        client.shutdown()
+  private fun withPendingStart(
+    initial: WearRealtimeTalkSnapshot = WearRealtimeTalkSnapshot(),
+    test: (WearViewModel, WearTalkTestFixture, String, Continuation<WearRealtimeTalkSnapshot>) -> Unit,
+  ) = withActivity(initial) { controller, vm ->
+    val client = vm.talkTestField("realtimeTalkClient") as WearRealtimeTalkClient
+    lateinit var reply: Continuation<WearRealtimeTalkSnapshot>
+    lateinit var attemptId: String
+    val fixture =
+      WearTalkTestFixture(controller.get(), client) { id ->
+        attemptId = id
+        suspendCoroutine { reply = it }
       }
+    try {
+      (vm.talkTestField("eventSourceTracker") as WearEventSourceTracker).adopt("phone-a")
+      (vm.talkTestField("eventSequenceTracker") as WearEventSequenceTracker).adoptSnapshot(null, 0L)
+      vm.startRealtimeTalk()
+      idle()
+      assertTrue(vm.state.value.talkBusy)
+      test(vm, fixture, attemptId, reply)
+    } finally {
+      fixture.rpcReply.complete(Unit)
+      client.shutdown()
     }
+  }
 
   private fun WearViewModel.receiveTalkError(
     attemptId: String,
     message: String,
-  ) {
+  ) = receiveTalkSnapshot(WearRealtimeTalkSnapshot(attemptId = attemptId, status = WearRealtimeTalkStatus.ERROR, statusText = message))
+
+  private fun WearViewModel.receiveTalkSnapshot(snapshot: WearRealtimeTalkSnapshot) {
     callTalkTestMethod(
       "handleEvent",
       WearInboundEvent(
         sourceNodeId = "phone-a",
         sequence = 1L,
         event = WearEventType.Talk,
-        payload = WearRealtimeTalkCodec.encode(WearRealtimeTalkSnapshot(attemptId = attemptId, status = WearRealtimeTalkStatus.ERROR, statusText = message)),
+        payload = WearRealtimeTalkCodec.encode(snapshot),
       ),
     )
     idle()
@@ -329,7 +359,10 @@ class WearTalkStartLifecycleTest {
       }
     }
 
-  private fun withActivity(test: (ActivityController<MainActivity>, WearViewModel) -> Unit) {
+  private fun withActivity(
+    initial: WearRealtimeTalkSnapshot = WearRealtimeTalkSnapshot(),
+    test: (ActivityController<MainActivity>, WearViewModel) -> Unit,
+  ) {
     val app = RuntimeEnvironment.getApplication() as WearApplication
     val scale = Settings.Global.getFloat(app.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
     Settings.Global.putFloat(app.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 0f)
@@ -343,7 +376,14 @@ class WearTalkStartLifecycleTest {
       (vm.talkTestField("loadJob") as? Job)?.cancel()
       @Suppress("UNCHECKED_CAST")
       val state = vm.talkTestField("mutableState") as kotlinx.coroutines.flow.MutableStateFlow<WearUiState>
-      state.value = WearUiState(loading = false, connected = true, phoneNodeId = "phone-a", selectedSession = WearSession("agent:main:proof", "Proof", null, false, "phone-a"))
+      state.value =
+        WearUiState(
+          loading = false,
+          connected = true,
+          phoneNodeId = "phone-a",
+          selectedSession = WearSession("agent:main:proof", "Proof", null, false, "phone-a"),
+          realtimeTalk = initial,
+        )
       val client = vm.talkTestField("realtimeTalkClient") as WearRealtimeTalkClient
       (client.talkTestField("scope") as CoroutineScope).cancel()
       // Audio workers do not race lifecycle assertions; real startCapture still owns AudioRecord.

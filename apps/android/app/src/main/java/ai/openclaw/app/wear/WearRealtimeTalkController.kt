@@ -134,6 +134,7 @@ internal class WearRealtimeTalkController(
     owner: WearRealtimeAttemptOwner,
     sessionKey: String,
     language: String?,
+    watchLanguage: String? = null,
     onSessionActivated: () -> Unit = {},
   ): Boolean =
     lifecycleMutex.withLock {
@@ -196,7 +197,7 @@ internal class WearRealtimeTalkController(
               fail(
                 err.message ?: "Unable to start Real-Time Talk",
                 expectedOwner = owner,
-                statusText = if (requiresProvider) nativeString("Set up a Talk provider on the Gateway.") else "",
+                statusText = if (requiresProvider) nativeString("Set up a Talk provider on the Gateway.", language = watchLanguage) else "",
               )
             }
           }

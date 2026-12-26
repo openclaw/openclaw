@@ -2342,7 +2342,7 @@ class NodeRuntime internal constructor(
   ): WearRealtimeTalkSnapshot? {
     fun phoneAvailable(): Boolean {
       if (talkModeEnabled.value) {
-        throw WearProxyGatewayException("action_rejected", nativeString("Stop Talk on your phone."))
+        throw WearProxyGatewayException("action_rejected", nativeString("Stop Talk on your phone.", language = language))
       }
       return !micEnabled.value && !micCooldown.value
     }
@@ -2370,6 +2370,7 @@ class NodeRuntime internal constructor(
                 owner = owner,
                 sessionKey = sessionKey,
                 language = resolvedLanguage,
+                watchLanguage = language,
                 onSessionActivated = onSessionActivated,
               )
             },

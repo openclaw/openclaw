@@ -311,6 +311,16 @@ internal fun WearUiState.containsModelRef(modelRef: String): Boolean =
   models.any { model -> model.ref == modelRef } ||
     modelSearchResults.any { model -> model.ref == modelRef }
 
+private fun WearRealtimeTalkSnapshot.startFailure(
+  attemptId: String?,
+  recovery: String? = null,
+) = WearRealtimeTalkSnapshot(
+  attemptId = attemptId,
+  status = WearRealtimeTalkStatus.ERROR,
+  statusText = recovery.orEmpty(),
+  conversation = conversation,
+)
+
 internal fun shouldAcceptWearTalkSnapshot(
   snapshot: WearRealtimeTalkSnapshot,
   attemptId: String?,
@@ -747,13 +757,7 @@ internal class WearViewModel(
               talkBusy = false,
               talkStopping = false,
               failure = err.toWearConversationFailure(),
-              realtimeTalk =
-                WearRealtimeTalkSnapshot(
-                  attemptId = attemptId,
-                  status = WearRealtimeTalkStatus.ERROR,
-                  statusText = recovery.orEmpty(),
-                  conversation = it.realtimeTalk.conversation,
-                ),
+              realtimeTalk = it.realtimeTalk.startFailure(attemptId, recovery),
             )
           }
         } finally {
@@ -1765,7 +1769,8 @@ internal class WearViewModel(
             if (!shouldAcceptWearTalkSnapshot(snapshot, talkAttemptId)) return@let
             if (mutableState.value.talkStopping && snapshot.active) return@let
             val failed = snapshot.status == WearRealtimeTalkStatus.ERROR
-            if (failed && talkStartJob?.isActive == true) {
+            val starting = talkStartJob?.isActive == true
+            if (failed && starting) {
               talkAttemptId = null
               return@let
             }
@@ -1774,8 +1779,14 @@ internal class WearViewModel(
             }
             mutableState.update {
               it.copy(
-                realtimeTalk = if (failed) snapshot.copy(statusText = "") else snapshot,
-                talkBusy = talkStartJob?.isActive == true,
+                realtimeTalk =
+                  when {
+                    starting && !snapshot.active -> it.realtimeTalk.startFailure(snapshot.attemptId)
+                    starting -> snapshot.copy(conversation = it.realtimeTalk.conversation)
+                    failed -> snapshot.copy(statusText = "")
+                    else -> snapshot
+                  },
+                talkBusy = starting && snapshot.active,
                 talkStopping = false,
               )
             }

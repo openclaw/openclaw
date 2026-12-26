@@ -198,8 +198,12 @@ internal object NativeStringResources {
   fun resolve(
     source: String,
     vararg formatArgs: Any,
+    language: String? = null,
   ): String {
     val context = applicationContext ?: return formatNativeSource(source, formatArgs)
+    if (language != null) {
+      return context.localizedContext(LocaleListCompat.forLanguageTags(language)).nativeString(source, *formatArgs)
+    }
     val localized =
       localizedContext
         ?: synchronized(this) {
@@ -245,7 +249,8 @@ private fun Context.readStoredAppLocales(): LocaleListCompat {
 internal fun nativeString(
   source: String,
   vararg formatArgs: Any,
-): String = NativeStringResources.resolve(source, *formatArgs)
+  language: String? = null,
+): String = NativeStringResources.resolve(source, *formatArgs, language = language)
 
 @Composable
 internal fun nativeStringResource(
