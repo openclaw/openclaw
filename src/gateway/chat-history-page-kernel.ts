@@ -229,6 +229,7 @@ export async function readChatHistoryPageKernel(
     readScope,
     effectiveMaxChars,
     max,
+    maxRows: offset === undefined ? max * 2 - 1 : max,
     toolResultMaxChars: params.toolResultMaxChars,
     includePluginSteering: params.includePluginSteering,
     includeCommentaryLineRanges: params.includeCommentaryLineRanges,

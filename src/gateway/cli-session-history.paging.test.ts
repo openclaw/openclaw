@@ -250,6 +250,34 @@ it.each([
   },
 );
 
+it("does not count empty Claude thinking steps towards a page or send their signatures", async () => {
+  await withPagingHistory("cli-empty-thinking", async (fixture) => {
+    const step = (uuid: string, ...content: Record<string, unknown>[]) =>
+      JSON.stringify({
+        type: "assistant",
+        uuid,
+        timestamp: new Date(1000).toISOString(),
+        message: { role: "assistant", content },
+      });
+    const rows = [
+      native("older"),
+      step("thought", { type: "thinking", thinking: "Check.", signature: "opaque" }),
+      step(
+        "empty",
+        { type: "thinking", thinking: "", signature: "opaque" },
+        { type: "redacted_thinking", data: "opaque" },
+      ),
+      native("answer", undefined, 2000),
+    ];
+    await fs.writeFile(fixture.filePath, rows.join("\n"));
+    const { messages } = await fixture.owner.run(fixture.target.database, () =>
+      readNativePage(historyParams(fixture, fixture.homeDir, 2), fixture.readers),
+    );
+    expect(messages.map(readChatHistoryMessageId)).toEqual(["thought", "empty", "answer"]);
+    expect(JSON.stringify(messages)).not.toContain("opaque");
+  });
+});
+
 it("pages past native interrupts without consuming an identical canonical human turn", async () => {
   await withPagingHistory("cli-interrupts", async (fixture) => {
     const { scope, entry, readers, filePath, homeDir } = fixture;

@@ -397,8 +397,8 @@ answers that are only `NO_REPLY` are removed. User text is never hidden.
 `chat.inject` (`operator.admin`) adds a message to the transcript. `chat.startup` opens a conversation. If
 it has no model details, load `models.list` separately.
 
-Pages hold up to 512 KiB of messages by default. `maxBytes` can lower that or raise it to 6 MiB. Send one of these as
-`cursor`, instead of `offset` or `messageId`:
+Pages hold up to 512 KiB of messages by default. `maxBytes` can lower that or raise it to 6 MiB. On the
+newest page, read without `offset`, empty thinking steps can add up to `limit` - 1 rows. Send one of these as `cursor`, instead of `offset` or `messageId`:
 
 | Cursor                       | Use                                                                                                                                                                                                                                                          |
 | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
