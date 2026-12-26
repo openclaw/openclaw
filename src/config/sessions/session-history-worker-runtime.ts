@@ -19,6 +19,7 @@ import {
   toDatabaseOptions,
 } from "./session-accessor.sqlite-scope.js";
 import { prepareSessionTranscriptReadTargetCore } from "./session-accessor.transcript-read-target.js";
+import { retainSessionActorAccounting } from "./session-actor-replica.js";
 import { readRestoredSessionTranscript } from "./session-cold-storage-read.js";
 import type {
   SessionHistoryDelta,
@@ -288,13 +289,17 @@ export async function readSessionHistoryPageInWorker(
       agentId: databaseOptions.agentId,
       path: resolveOpenClawAgentSqlitePath(databaseOptions),
     };
-    if (capturedRequest.kind === "active-accounting" && !admission && normalizedSessionKey) {
+    const accountingTarget =
+      capturedRequest.kind === "active-accounting" && !admission && normalizedSessionKey
+        ? {
+            path: currentSource.path,
+            sessionKey: normalizedSessionKey,
+            sessionId: resolved.sessionId,
+          }
+        : undefined;
+    if (capturedRequest.kind === "active-accounting" && accountingTarget) {
       const accounting = readSessionTranscriptAccountingFromReplica(
-        {
-          path: currentSource.path,
-          sessionKey: normalizedSessionKey,
-          sessionId: resolved.sessionId,
-        },
+        accountingTarget,
         capturedRequest.params.options,
       );
       if (accounting) {
@@ -497,6 +502,9 @@ export async function readSessionHistoryPageInWorker(
     }
     if (result.kind === "transcript-binding") {
       return result.binding;
+    }
+    if (accountingTarget && result.kind === "active-accounting" && result.seed) {
+      retainSessionActorAccounting(accountingTarget, result.seed);
     }
     if ("result" in result) {
       return result.result;

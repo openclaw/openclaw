@@ -40,10 +40,11 @@ export async function readSessionHistoryRequest(
     };
   }
   if (request.kind === "active-accounting") {
-    return {
-      kind: "active-accounting",
-      result: options.readers.readTranscriptAccounting(request.params.options),
-    };
+    let seed: Extract<SessionHistoryWorkerResult, { kind: "active-accounting" }>["seed"];
+    const result = options.readers.readTranscriptAccounting(request.params.options, (value) => {
+      seed = value;
+    });
+    return { kind: "active-accounting", result, seed };
   }
   if (request.kind === "bounded-tail") {
     return {
