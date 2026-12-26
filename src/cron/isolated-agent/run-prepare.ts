@@ -440,6 +440,7 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
             ? { pluginGeneration: publishedRuntime.pluginGeneration }
             : { pluginMetadataSnapshot: modelOwner.metadataSnapshot }),
           abortSignal: input.abortSignal ?? input.signal,
+          waitForReplacement: input.waitForReplacement,
         },
       );
       const admittedRuntimeLease = preparedModelRuntimeLease;
