@@ -203,6 +203,7 @@ class ChatControllerCommandControlsTest {
       assertTrue(create.second.orEmpty().contains("\"parentSessionKey\":\"main\""))
       assertTrue(create.second.orEmpty().contains("\"emitCommandHooks\":true"))
       assertTrue(create.second.orEmpty().contains("\"succeedsParent\":false"))
+      assertTrue(create.second.orEmpty().contains("\"sidebarRoot\":true"))
       assertFalse(create.second.orEmpty().contains("\"label\""))
       assertEquals("agent:main:dashboard:fresh", controller.sessionKey.value)
       assertEquals("fresh-session", controller.sessionId.value)
@@ -313,43 +314,51 @@ class ChatControllerCommandControlsTest {
     }
 
   @Test
-  fun startNewChatRetriesWithoutParentLifecycleAgainstOlderGateway() =
+  fun startNewChatRetriesWithoutFieldsOlderGatewayLacks() =
     runTest {
-      var createCalls = 0
-      val (controller, requests) =
-        chatControllerTestSetup {
-          respond("sessions.create") { paramsJson ->
-            createCalls += 1
-            if (createCalls == 1) {
-              throw GatewayRequestRejected(
-                ErrorShape(
-                  code = "INVALID_REQUEST",
-                  message =
-                    "invalid sessions.create params: at root: unexpected property 'succeedsParent'",
-                ),
-              )
+      for ((unsupported, dropped) in listOf(
+        setOf("succeedsParent", "sidebarRoot") to
+          setOf("succeedsParent", "parentSessionKey", "emitCommandHooks", "sidebarRoot"),
+        setOf("sidebarRoot") to setOf("sidebarRoot"),
+      )) {
+        val (controller, requests) =
+          chatControllerTestSetup {
+            respond("sessions.create") { paramsJson ->
+              val firstUnsupported =
+                json
+                  .parseToJsonElement(paramsJson.orEmpty())
+                  .jsonObject.keys
+                  .firstOrNull { it in unsupported }
+              if (firstUnsupported != null) {
+                throw GatewayRequestRejected(
+                  ErrorShape(
+                    code = "INVALID_REQUEST",
+                    message = "invalid sessions.create params: at root: unexpected property '$firstUnsupported'",
+                  ),
+                )
+              }
+              """{"ok":true,"key":"agent:main:dashboard:fresh"}"""
             }
-            """{"ok":true,"key":"agent:main:dashboard:fresh"}"""
+            respond("chat.history", """{"sessionId":"fresh-session","messages":[]}""")
+            respond("health", "{}")
+            respond("sessions.list", """{"sessions":[]}""")
           }
-          respond("chat.history", """{"sessionId":"fresh-session","messages":[]}""")
-          respond("health", "{}")
-          respond("sessions.list", """{"sessions":[]}""")
-        }
-      controller.handleGatewayEvent("health", null)
-      controller.load("main")
-      advanceUntilIdle()
+        controller.handleGatewayEvent("health", null)
+        controller.load("main")
+        advanceUntilIdle()
 
-      assertTrue(controller.startNewChatAwait())
+        assertTrue(controller.startNewChatAwait())
 
-      val creates = requests.filter { it.first == "sessions.create" }
-      assertEquals(2, creates.size)
-      assertTrue(creates[0].second.orEmpty().contains("\"succeedsParent\":false"))
-      assertEquals(false, creates[1].second.orEmpty().contains("\"succeedsParent\""))
-      assertEquals(false, creates[1].second.orEmpty().contains("\"parentSessionKey\""))
-      assertEquals(false, creates[1].second.orEmpty().contains("\"emitCommandHooks\""))
-      assertTrue(creates[1].second.orEmpty().contains("\"agentId\":\"main\""))
-      assertFalse(creates.any { it.second.orEmpty().contains("\"label\"") })
-      assertEquals("agent:main:dashboard:fresh", controller.sessionKey.value)
+        val creates =
+          requests
+            .filter { it.first == "sessions.create" }
+            .map { json.parseToJsonElement(it.second.orEmpty()).jsonObject }
+        assertEquals(2, creates.size)
+        assertEquals(setOf("agentId", "parentSessionKey", "emitCommandHooks", "succeedsParent", "sidebarRoot"), creates[0].keys)
+        assertEquals(JsonPrimitive("main"), creates[0]["agentId"])
+        assertEquals(creates[0].filterKeys { it !in dropped }, creates[1].toMap())
+        assertEquals("agent:main:dashboard:fresh", controller.sessionKey.value)
+      }
     }
 
   @Test
@@ -399,6 +408,7 @@ class ChatControllerCommandControlsTest {
 
       val create = requests.first { it.first == "sessions.create" }
       assertTrue(create.second.orEmpty().contains("\"worktree\":true"))
+      assertFalse(create.second.orEmpty().contains("sidebarRoot"))
     }
 
   @Test
@@ -970,6 +980,7 @@ class ChatControllerCommandControlsTest {
       assertTrue(create.second.orEmpty().contains("\"agentId\":\"main\""))
       assertEquals(false, create.second.orEmpty().contains("\"parentSessionKey\""))
       assertEquals(false, create.second.orEmpty().contains("\"emitCommandHooks\""))
+      assertFalse(create.second.orEmpty().contains("sidebarRoot"))
       assertEquals("agent:main:dashboard:first", controller.sessionKey.value)
     }
 
