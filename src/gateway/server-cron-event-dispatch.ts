@@ -1,5 +1,6 @@
 import { canonicalizeMainSessionAlias } from "../config/sessions/main-session.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { tryResolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import { buildCronCommandSummary } from "../cron/command-output-summary.js";
 import { resolveCronStoredDeliveryContext } from "../cron/delivery-context.js";
 import type { CronService } from "../cron/service.js";
@@ -28,7 +29,7 @@ export async function admitGatewayCronOccurrence(
   job: CronStoredJob,
   resolveAgent: (requested?: string | null) => { agentId: string; cfg: OpenClawConfig },
 ) {
-  const { agentId, cfg } = resolveAgent(job.agentId);
+  const { agentId, cfg } = resolveAgent(tryResolveCronJobEffectiveAgentId(job));
   const { admitScheduledOccurrence } = await import("../cron/execution-context-admission.js");
   return await admitScheduledOccurrence({ cfg, job, agentId, trigger: "cron" });
 }
