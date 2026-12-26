@@ -74,16 +74,18 @@ export function reconcileQueuedInputs(
     }
   }
   const updates = new Map(page.items.map((input) => [input.id, input]));
-  const ordered = (completePage ? [] : queued).flatMap((input) => {
-    const updated = updates.get(input.id);
-    return updated ? (updated.queued ? [updated] : []) : [input];
-  });
+  const ordered: ChatPendingInputView["queuedInputs"] = (completePage ? [] : queued).flatMap(
+    (input) => {
+      const updated = updates.get(input.id);
+      return updated ? (updated.queued ? [updated] : []) : [input];
+    },
+  );
   let insertAt =
     source === "older"
       ? ordered.findLastIndex((input) => updates.has(input.id)) + 1
       : ordered.length;
   let updateWaitingFor = !merge;
-  for (const input of [...updates.values()].reverse()) {
+  for (const input of [...updates.values()].toReversed()) {
     if (!input.queued) {
       continue;
     }

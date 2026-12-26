@@ -452,7 +452,7 @@ describe("server-owned pending input pagination", () => {
       expect(reads[1]?.[1]).toMatchObject({ pendingBefore: 2, inputRunIds: ["run-B"] });
     }
 
-    const onQueueSteer = vi.fn((id: string) => steerQueuedChatMessage(host, id));
+    const steers: Promise<void>[] = [];
     const onSend = vi.fn();
     const pane = renderChatView({
       sessionKey,
@@ -464,7 +464,9 @@ describe("server-owned pending input pagination", () => {
       canAbort: true,
       canSteerNow: true,
       mobileComposer: false,
-      onQueueSteer,
+      onQueueSteer: (id) => {
+        steers.push(steerQueuedChatMessage(host, id));
+      },
       onSend,
     });
     await vi.dynamicImportSettled();
@@ -474,8 +476,9 @@ describe("server-owned pending input pagination", () => {
       .soft(Array.from(rows, (row) => row.getAttribute("data-chat-queue-item")))
       .toEqual(["pending-input:z-first", "pending-input:a-second"]);
     expect(keydownComposer(pane, "Enter").defaultPrevented).toBe(true);
-    await onQueueSteer.mock.results[0]?.value;
+    await Promise.all(steers);
     expect(onSend).not.toHaveBeenCalled();
+    expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
     expect(requestCalls(host.request, "chat.steerNow").map(([, params]) => params)).toEqual([
       expect.objectContaining({ sessionKey, sessionId, runId: "run-A", retryQueued: true }),
     ]);
