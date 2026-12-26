@@ -38,7 +38,7 @@ const HTTP_METHODS = new Set([
 
 export function createDiagnosticsTraceRuntime(
   tracer: Tracer,
-  runtimeOptions: { captureContent?: boolean } = {},
+  runtimeOptions: { captureContent?: boolean; sdkPreloaded?: boolean } = {},
 ) {
   const activeTrustedSpans = new Map<string, ReturnType<typeof tracer.startSpan>>();
   const activeGatewayHttpSpans = new Map<string, ReturnType<typeof tracer.startSpan>>();
@@ -172,7 +172,10 @@ export function createDiagnosticsTraceRuntime(
     const traceContext = trustedTraceContext(evt, metadata);
     const parentSpanId = traceContext?.parentSpanId;
     if (!parentSpanId) {
-      return traceContext ? ROOT_CONTEXT : undefined;
+      const preloadedStart =
+        runtimeOptions.sdkPreloaded &&
+        (evt.type === "tool.execution.started" || evt.type === "model.call.started");
+      return traceContext && !preloadedStart ? ROOT_CONTEXT : undefined;
     }
     const owner = trustedSpanAliasOwner(evt);
     const activeParentSpan =

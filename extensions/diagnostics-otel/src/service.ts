@@ -550,7 +550,10 @@ export function createDiagnosticsOtelService(
       const tracer = active.traceProvider
         ? active.traceProvider.getTracer("openclaw")
         : trace.getTracer("openclaw");
-      const diagnosticsTrace = createDiagnosticsTraceRuntime(tracer, { captureContent });
+      const diagnosticsTrace = createDiagnosticsTraceRuntime(tracer, {
+        captureContent,
+        sdkPreloaded,
+      });
       const diagnosticMetrics = createDiagnosticsMetrics(meter, otel.metricNamePrefix);
 
       const diagnosticsLogs = createDiagnosticsLogExporter({
