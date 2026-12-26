@@ -283,6 +283,71 @@ describe("agent-runner-utils", () => {
     );
   });
 
+  it.each([
+    {
+      name: "an inherited session user pin",
+      job: {
+        inferenceBinding: { provider: "openai", profileId: "profile-openai", source: "auto" },
+      },
+      expected: undefined,
+    },
+    {
+      name: "a user-sourced job inference binding",
+      job: {
+        inferenceBinding: { provider: "openai", profileId: "profile-openai", source: "user" },
+      },
+      expected: false,
+    },
+    {
+      name: "a transferred owner account",
+      job: { useTransferredOwnerAccount: true },
+      expected: false,
+    },
+    {
+      name: "a transferred owner account with an auto-selected profile",
+      job: { useTransferredOwnerAccount: true },
+      authProfileIdSource: "auto",
+      expected: undefined,
+    },
+    {
+      name: "a user-sourced job binding for another profile",
+      job: { inferenceBinding: { provider: "openai", profileId: "profile-other", source: "user" } },
+      expected: undefined,
+    },
+    {
+      name: "an explicit payload model profile",
+      job: {
+        payload: { kind: "agentTurn", message: "wake", model: "openai/gpt-4.1@profile-openai" },
+      },
+      expected: false,
+    },
+  ] as const)("sets scheduled auth fallback strictness from $name", async (row) => {
+    const { job, expected } = row;
+    const run = makeRun({
+      authProfileId: "profile-openai",
+      authProfileIdSource: "authProfileIdSource" in row ? row.authProfileIdSource : "user",
+      scheduledAutomation: {
+        job: {
+          id: "job-1",
+          name: "Wake",
+          enabled: true,
+          createdAtMs: 1,
+          updatedAtMs: 1,
+          schedule: { kind: "every", everyMs: 60_000 },
+          sessionTarget: "session:main",
+          wakeMode: "now",
+          payload: { kind: "agentTurn", message: "wake" },
+          state: {},
+          ...job,
+        },
+        assertCurrent: () => {},
+      } as unknown as FollowupRun["run"]["scheduledAutomation"],
+    });
+    const resolved = await buildExecution({ run });
+    expect(resolved.jobId).toBe("job-1");
+    expect(resolved.allowAuthProfileFallback).toBe(expected);
+  });
+
   it("hydrates the queued route before resolving channel threading policy", async () => {
     hoisted.getChannelPluginMock.mockReturnValue({
       threading: {
