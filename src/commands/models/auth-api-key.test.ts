@@ -1041,7 +1041,7 @@ it.each([
 it.each([
   "=",
   "= OTHER=synthetic-key",
-  " = synthetic",
+  " =synthetic",
   '="<your-sample-api-key>" # pragma: allowlist secret',
   "=<sample-api-key>",
   "=sk-<key>",
