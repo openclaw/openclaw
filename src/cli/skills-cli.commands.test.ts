@@ -201,6 +201,7 @@ describe("skills cli commands", () => {
       await fs.symlink(skillDir, installed, "junction");
       await fs.writeFile(path.join(path.dirname(installed), "installed.md"), "");
       await fs.writeFile(path.join(skillDir, "guide#v2.md"), "");
+      await fs.writeFile(path.join(skillDir, "既存.md"), "");
       await fs.mkdir(path.join(skillDir, "directory.md"));
       await fs.mkdir(path.join(peer, "scripts"), { recursive: true });
       await fs.mkdir(path.join(workspace, "src"));
@@ -226,6 +227,15 @@ describe("skills cli commands", () => {
           "![icon][assets]",
           "",
           "[assets]: directory.md/",
+          "",
+          "Read `./既存.md`, `./資料/手順.md`, `{baseDir}/cafe\u0301.md`, and `src/résumé.ts`.",
+          "Save the output to `./結果.md` or `./report.md`.",
+          "请阅读 ./SKILL.md中的说明",
+          "詳細は ./既存.mdを参照してください",
+          "次に src/present.tsを参照",
+          "Read `./手順-v2.md`, then `./手順.md日本語`.",
+          "请阅读 ./SKILL.md中的Node.js 和 src/present.ts中的utils/helpers.js",
+          "Read `./SKILL.md中的Node.js` and [guide](./資料/例.md).",
         ].join("\r\n"),
       );
       await expectFailure(["lint", "--agent", "reader", "--json"]);
@@ -242,6 +252,13 @@ describe("skills cli commands", () => {
           { skill: "sample", file, line: 13, target: "gone/" },
           { skill: "sample", file, line: 13, target: "SKILL.md/" },
           { skill: "sample", file, line: 16, target: "directory.md/" },
+          { skill: "sample", file, line: 18, target: "./資料/手順.md" },
+          { skill: "sample", file, line: 18, target: "{baseDir}/cafe\u0301.md" },
+          { skill: "sample", file, line: 18, target: "src/résumé.ts" },
+          { skill: "sample", file, line: 23, target: "./手順-v2.md" },
+          { skill: "sample", file, line: 23, target: "./手順.md日本語" },
+          { skill: "sample", file, line: 25, target: "./SKILL.md中的Node.js" },
+          { skill: "sample", file, line: 25, target: "./資料/例.md" },
         ],
       });
     });
