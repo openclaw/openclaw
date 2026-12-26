@@ -7,7 +7,7 @@ import { filterStringEntries } from "@openclaw/normalization-core/string-normali
 import { redactSensitiveArgv } from "../config/redact-argv.js";
 import { isExecutableFile, resolveExecutableFromPathEnv } from "../infra/executable-path.js";
 import { mergeProcessEnv } from "../infra/process-env.js";
-import { resolveWindowsExecutablePath } from "../plugin-sdk/windows-spawn.js";
+import { resolveWindowsSpawnProgramCandidate } from "../plugin-sdk/windows-spawn.js";
 import { toMcpEnvRecord } from "./mcp-config-shared.js";
 import { parseMcpDockerCommand } from "./mcp-docker-command.js";
 
@@ -92,9 +92,14 @@ export function mcpStdioTraceTarget(
       mergeProcessEnv([{ PATH: process.env.PATH, PATHEXT: process.env.PATHEXT }, launch.env]);
     let executable: string | undefined;
     if (process.platform === "win32") {
-      executable = resolveWindowsExecutablePath(command, env, cwd);
-      if (!path.isAbsolute(executable) || !/\.(exe|com)$/iu.test(executable)) {
+      const candidate = resolveWindowsSpawnProgramCandidate({ command, env });
+      if (candidate.resolution !== "direct" || !/\.(exe|com)$/iu.test(candidate.command)) {
         return undefined;
+      }
+      if (path.isAbsolute(candidate.command)) {
+        executable = candidate.command;
+      } else if (command.includes("/") || command.includes("\\")) {
+        executable = path.resolve(cwd, command);
       }
     } else if (command.includes("/")) {
       executable = path.isAbsolute(command) ? command : cwd + "/" + command;

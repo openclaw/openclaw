@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { resolveConfigEnvVars } from "../config/env-substitution.js";
 import { logWarn } from "../logger.js";
+import { resolveWindowsSpawnProgramCandidate } from "../plugin-sdk/windows-spawn.js";
 import { withMockedWindowsPlatform } from "../test-utils/vitest-spies.js";
 import { mcpStdioTraceTarget } from "./mcp-stdio.js";
 import { resolveMcpTraceTarget, resolveMcpTransportConfig } from "./mcp-transport-config.js";
@@ -79,6 +80,30 @@ describe("resolveMcpTransportConfig", () => {
       });
     },
   );
+
+  it("binds bare Windows commands to the launcher search rather than the server cwd", () => {
+    const cwd = dirs.make("mcp-child-");
+    const bin = dirs.make("mcp-launcher-");
+    const relative = "tools-" + randomUUID();
+    const command = "server.exe";
+    fs.mkdirSync(path.join(cwd, relative));
+    fs.writeFileSync(path.join(cwd, relative, command), "", { mode: 0o755 });
+    const selected = path.join(bin, command);
+    fs.writeFileSync(selected, "", { mode: 0o755 });
+    const env = { Path: relative + ";" + bin };
+    const probe = { cwd, command, env };
+    withMockedWindowsPlatform(() => {
+      expect(resolveWindowsSpawnProgramCandidate({ command, env }).command).toBe(selected);
+      const grant = mcpStdioTraceTarget("probe", probe);
+      if (!grant) {
+        throw new Error("Expected an executable launch");
+      }
+      const mcp = { servers: { probe }, traceContextTargets: { probe: grant } };
+      expect(resolveMcpTraceTarget(mcp, "probe", probe, env)?.target).toBe("stdio");
+      fs.unlinkSync(selected);
+      expect(resolveMcpTraceTarget(mcp, "probe", probe, env)).toBeUndefined();
+    });
+  });
 
   it("matches a Windows Path override when printing and using a stdio trace target", () => {
     const inherited = dirs.make("mcp-inherited-");
