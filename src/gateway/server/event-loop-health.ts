@@ -200,6 +200,7 @@ export function createGatewayEventLoopHealthMonitor(deps: {
   let histogram: ELDHistogram | null = null;
   let histogramEnabled = true;
   let sampleDueAt = 0;
+  let sampleDueWallAt = 0;
   let lastWallAt = nowMs();
   let lastCpuUsage = readCpuUsage();
   let lastMainThreadCpuUsage = readMainThreadCpuUsage();
@@ -334,6 +335,7 @@ export function createGatewayEventLoopHealthMonitor(deps: {
     }
 
     const now = nowMs();
+    const overdueMs = Math.max(0, Math.min(now - sampleDueAt, scheduler.now() - sampleDueWallAt));
     const attributed = stalls.drain();
     if (
       attributed.stalls.length > 0 &&
@@ -355,16 +357,16 @@ export function createGatewayEventLoopHealthMonitor(deps: {
       }
     }
     const delayMaxMs = Math.max(
-      histogramEnabled ? nanosecondsToMilliseconds(histogram.max) : Math.max(0, now - sampleDueAt),
+      histogramEnabled ? nanosecondsToMilliseconds(histogram.max) : overdueMs,
       attributed.delayMaxMs,
     );
     if (!histogramEnabled && delayMaxMs > EVENT_LOOP_DELAY_WARN_MS && !attributed.stalls.length) {
       attributed.stalls.push({
-        elapsedMs: now - sampleDueAt,
-        startedAt: sampleDueAt,
+        elapsedMs: overdueMs,
+        startedAt: now - overdueMs,
         endedAt: now,
         task: "unattributed",
-        taskMs: now - sampleDueAt,
+        taskMs: overdueMs,
       });
     }
     let longestStall: (typeof attributed.stalls)[number] | undefined;
@@ -492,6 +494,7 @@ export function createGatewayEventLoopHealthMonitor(deps: {
       phase: delayMs === IDLE_SAMPLE_INTERVAL_MS ? "maintenance" : undefined,
       run: () => queueMicrotask(sample),
     });
+    sampleDueWallAt = job.atMs;
     sampleDueAt = nowMs() + (job.atMs - scheduler.now());
     return job;
   };
