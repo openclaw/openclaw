@@ -599,10 +599,9 @@ async function notifyOnExit(
               return undefined;
             }
           };
-          const readGateway =
-            getGatewayContextResolver(target) ?? resolveGatewayContext()?.resolveGatewayContext;
+          const context = resolveGatewayContext();
           const admitRequester = (source: unknown, assertCurrent = () => {}) =>
-            captureOwedRequesterTarget(owed.to, source, readGateway?.(), assertCurrent);
+            captureOwedRequesterTarget(owed.to, source, context, assertCurrent);
           const wake: OwedWake = {
             owed,
             sessionId: target.sessionId,

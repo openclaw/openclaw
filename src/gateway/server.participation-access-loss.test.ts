@@ -1502,6 +1502,7 @@ it.skipIf(process.platform === "win32").for([
         { agentId: "main" },
         { signal },
       );
+      await fixture.gateway.server.startupSettled;
       await startHeld(fixture, signal, "sender", other, "hold-other-chat");
       await until(() => replies.held("hold-other-chat"), "a run to read the Gateway from");
       const [source] = listRpcSourceEntries();

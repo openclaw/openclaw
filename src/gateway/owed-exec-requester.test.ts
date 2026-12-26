@@ -952,7 +952,6 @@ describe("a running command's result", () => {
         }),
       );
     }
-    const gatewayReady = vi.fn(() => true);
     const start = async (senderId?: string) => {
       const process = createProcessSessionFixture({ id: randomUUID(), backgrounded: true });
       Object.assign(process, {
@@ -968,7 +967,6 @@ describe("a running command's result", () => {
             sessionKey,
             sessionEventDelivery: options.publicReply ? undefined : false,
             sessionEventModel: runModel,
-            gatewayContextResolver: () => (gatewayReady() ? exec.context : undefined),
           },
           () =>
             handoff.captureSessionEventTargetForHost(agentId, sessionKey, {
@@ -981,7 +979,7 @@ describe("a running command's result", () => {
       addSession(process);
       return process;
     };
-    const processes = [];
+    const processes: Awaited<ReturnType<typeof start>>[] = [];
     for (const senderId of options.linked ?? [undefined]) {
       processes.push(await start(senderId));
     }
@@ -992,7 +990,6 @@ describe("a running command's result", () => {
     }
     return {
       target: exec.target,
-      gatewayReady,
       requester,
       setRole: async (scopes: Role["scopes"], more: Partial<Role> = options.role ?? {}) => {
         const next = role(scopes, more);
@@ -1076,16 +1073,19 @@ describe("a running command's result", () => {
       }),
     );
 
-    it("stays saved until the Gateway can check their rights", () =>
+    it("stays saved while their rights cannot be checked", () =>
       withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
         const exec = await runningExec(stateDir, { requester: true, linked: ["222"] });
-        const before: ReturnType<typeof rows>[] = [];
-        exec.gatewayReady.mockImplementationOnce(() => {
-          before.push(rows(exec));
-          return false;
-        });
+        let saved: Awaited<ReturnType<typeof rows>> = [];
+        using check = vi
+          .spyOn(execNotify, "captureOwedRequesterTarget")
+          .mockImplementationOnce(async () => {
+            saved = await rows(exec);
+            throw new GatewayOperatorAccessUnavailableError();
+          });
         const [wake, ...others] = await exec.finish();
-        expect(await Promise.all(before)).toEqual([[{ state: "queued", endCause: undefined }]]);
+        expect(saved).toEqual([{ state: "queued", endCause: undefined }]);
+        expect(check).toHaveBeenCalledTimes(2);
         expect(others).toEqual([]);
         expect(authorityOf(wake)?.scopes).toEqual(["operator.write"]);
       }));
@@ -1110,24 +1110,26 @@ describe("a running command's result", () => {
       }),
     );
 
-    it.each([{ linked: ["222"] }, { linked: undefined }])(
-      "uses the models allowed now ($linked)",
-      ({ linked }) =>
-        withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
-          const allow = (...models: string[]) => ({ modelPolicy: { allow: models } });
-          const exec = await runningExec(stateDir, {
-            requester: true,
-            linked,
-            reset: false,
-            role: allow("test-provider/run-override", "test-provider/other"),
-          });
-          await exec.setRole(["operator.write"], allow("test-provider/other"));
-          const wakes = await exec.finish();
-          expect(wakes).toHaveLength(1);
-          const models = authorityOf(wakes[0])?.modelPolicy;
-          expect(models?.allows(runModel)).toBe(false);
-          expect(models?.allows({ provider: "test-provider", model: "other" })).toBe(true);
-        }),
+    it.each([
+      { now: ["run-override", "other"], turns: 1 },
+      { now: ["other"], turns: 0 },
+    ])("never runs with a model that is no longer allowed (allowed: $now)", ({ now, turns }) =>
+      withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+        const allow = (models: string[]) => ({
+          modelPolicy: { allow: models.map((model) => `test-provider/${model}`) },
+        });
+        const exec = await runningExec(stateDir, {
+          requester: true,
+          linked: ["222"],
+          reset: false,
+          role: allow(["run-override", "other"]),
+        });
+        await exec.setRole(["operator.write"], allow(now));
+        const wakes = await exec.finish();
+        expect(wakes.map((wake) => authorityOf(wake)?.modelPolicy?.allows(runModel))).toEqual(
+          Array.from({ length: turns }, () => true),
+        );
+      }),
     );
 
     it.each([{ reset: undefined }, { reset: false as const }])(
