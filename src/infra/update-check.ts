@@ -581,9 +581,15 @@ async function prepareNpmTagLookup(
   if (runNpm) {
     const runCommand: typeof runNpm = (argv, runOptions) =>
       withInstallWorkspace("openclaw-update-check-", (cache) =>
-        runNpm([...argv, "--fetch-retries=0", `--logs-dir=${cache}`], {
+        runNpm([...argv, "--fetch-retries=0"], {
           ...runOptions,
-          env: { ...runOptions.env, npm_config_cache: cache, NPM_CONFIG_CACHE: cache },
+          env: {
+            ...runOptions.env,
+            npm_config_cache: cache,
+            NPM_CONFIG_CACHE: cache,
+            npm_config_logs_dir: cache,
+            NPM_CONFIG_LOGS_DIR: cache,
+          },
         }),
       );
     const timeoutMs = options.timeoutMs ?? UPDATE_NETWORK_TIMEOUT_MS;
