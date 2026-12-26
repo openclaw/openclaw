@@ -222,6 +222,14 @@ it.each(["anyOf", "oneOf"])("keeps a required reference beside a root %s", (keyw
   expect(() => validate(parameters, { ...weather, extra: true })).toThrow();
 });
 
+it.each(["anyOf", "oneOf"])("ignores false when counting required %s fields", (keyword) => {
+  const parameters = normalize({
+    [keyword]: [false, required({ city: { type: "string" } })],
+  });
+  expect(validate(parameters, { city: "Oslo" })).toEqual({ city: "Oslo" });
+  expect(() => validate(parameters, {})).toThrow(/city/);
+});
+
 it("keeps the root requirements when a union has an empty alternative", () => {
   const parameters = normalize({
     ...reference("place"),
@@ -296,6 +304,15 @@ it("keeps unevaluatedProperties scoped to the definition that declared it", () =
   const input = { weather: { city: "Paris", unit: "C" } };
   expect(closedDefinition.Check({ weather: { city: "Paris" } })).toBe(true);
   expect(closedDefinition.Check(input)).toBe(false);
+  for (const target of [
+    { ...place, additionalProperties: false },
+    { ...place, unevaluatedProperties: false, anyOf: [{ required: ["city"] }] },
+  ]) {
+    const closedBoth = project(target, { ...weather, unevaluatedProperties: false });
+    expect(closedBoth.Check({ weather: { city: "Paris" } })).toBe(true);
+    expect(closedBoth.Check(input)).toBe(false);
+    expect(closedBoth.Check({ weather: { unit: "C" } })).toBe(false);
+  }
   expect(extended.Check(input)).toBe(true);
   expect(extended.Check({ weather: { unit: "C" } })).toBe(false);
 });
@@ -566,6 +583,33 @@ describe("schema depth", () => {
     expect(normalized.enum).toBe(schema.enum);
     expect(normalized.properties.short).toBe(shared);
     expectLeaf(normalized.properties.long, MAX_TOOL_SCHEMA_DEPTH, {}, true);
+  });
+
+  it("shares the expansion limit across references in targets and siblings", () => {
+    const group = { ...reference("pair"), properties: { right: reference("data") } };
+    const groups = Object.fromEntries(Array.from({ length: 100 }, (_, i) => [i, group]));
+    let expansions = 0;
+    const data = {
+      ...detail,
+      get properties() {
+        expansions++;
+        return fields;
+      },
+    };
+    const schema = {
+      ...object({ ...groups, label: { type: "string" } }),
+      $defs: { pair: object({ left: reference("data") }), data },
+    };
+    const options = { toolName: "grouped" };
+    const parameters = normalize(schema, options);
+    expect(parameters).toHaveProperty("properties.0.properties.left", detail);
+    expect(parameters).toHaveProperty("properties.0.properties.right", detail);
+    expect(parameters).toHaveProperty("properties.label.type", "string");
+    expect(expansions).toBeLessThan(2 * Object.keys(groups).length);
+    expect(schemaDepth.wasToolSchemaTruncated(parameters)).toBe(true);
+    expect(normalize(schema, options)).toBe(parameters);
+    expect(logWarn).toHaveBeenCalledTimes(1);
+    expect(logWarn.mock.calls[0]?.[1]).toContain('Tool "grouped"');
   });
 
   it("bounds flat reference expansion and reports the named tool once", () => {

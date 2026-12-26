@@ -1145,47 +1145,82 @@ describe("OpenAI completions compatibility and tools", () => {
     },
   );
 
-  it.each(["managed llama.cpp", "Responses without allOf"])(
-    "exposes both required fields of a referenced object to %s",
-    (route) => {
-      const context = toolContext(
-        objectSchema(
-          {
-            weather: {
-              $ref: "#/$defs/place",
-              properties: { unit: { type: "string", enum: ["C", "F"] } },
-              required: ["unit"],
-            },
-          },
-          {
-            required: ["weather"],
-            $defs: { place: objectSchema({ city: { type: "string" } }, { required: ["city"] }) },
-          },
-        ),
-      );
-      const llama = {
-        ...proxy,
-        compat: { supportsStrictMode: false, toolSchemaProfile: "llamacpp" },
-      };
-      const responses = {
+  describe.each(["managed llama.cpp", "Responses without allOf"])("%s tool schemas", (route) => {
+    const city = { type: "string" };
+    const unit = { type: "string", enum: ["C", "F"] };
+    const place = (properties: Record<string, unknown>, extra?: Record<string, unknown>) =>
+      objectSchema(properties, { required: Object.keys(properties), ...extra });
+
+    function project(parameters: Record<string, unknown>) {
+      const context = toolContext(parameters);
+      if (route === "managed llama.cpp") {
+        const model = {
+          ...proxy,
+          compat: { supportsStrictMode: false, toolSchemaProfile: "llamacpp" },
+        };
+        return requestMode("managed", model, undefined, context).tools?.[0]?.function.parameters;
+      }
+      const model = {
         ...proxy,
         api: "openai-responses" as const,
         compat: { supportsStrictMode: true, unsupportedToolSchemaKeywords: ["allOf"] },
       };
-      const parameters =
-        route === "managed llama.cpp"
-          ? requestMode("managed", llama, undefined, context).tools?.[0]?.function.parameters
-          : buildOpenAIResponsesParams(responses, context, undefined).tools?.[0]?.parameters;
+      return buildOpenAIResponsesParams(model, context, undefined).tools?.[0]?.parameters;
+    }
+
+    it("exposes both required fields of a referenced object", () => {
+      const weather = { $ref: "#/$defs/place", properties: { unit }, required: ["unit"] };
+      const parameters = project(place({ weather }, { $defs: { place: place({ city }) } }));
       expect(parameters).toMatchObject({
         properties: {
           weather: {
-            properties: { city: { type: "string" }, unit: { enum: ["C", "F"] } },
+            properties: { city, unit },
             required: expect.arrayContaining(["city", "unit"]),
           },
         },
       });
-    },
-  );
+    });
+
+    it("retains the referenced fields when a sibling closes the object and tightens its size", () => {
+      const country = { type: "string" };
+      const weather = {
+        $ref: "#/$defs/place",
+        properties: { unit },
+        minProperties: 2,
+        unevaluatedProperties: false,
+      };
+      const parameters = project(
+        place({ weather }, { $defs: { place: place({ city, country }, { minProperties: 1 }) } }),
+      );
+      expect(parameters).toMatchObject({
+        properties: {
+          weather: {
+            properties: { city, country, unit },
+            required: ["city", "country"],
+            minProperties: 2,
+            unevaluatedProperties: false,
+          },
+        },
+      });
+    });
+
+    it("intersects a boolean property with the required fields of the union", () => {
+      const parameters = project(
+        objectSchema(
+          { city: true, unit: { type: "string" } },
+          {
+            additionalProperties: false,
+            anyOf: ["C", "F"].map((value) => place({ city, unit: { const: value } })),
+          },
+        ),
+      );
+      expect(parameters).toMatchObject({
+        properties: { city, unit },
+        required: ["city", "unit"],
+        additionalProperties: false,
+      });
+    });
+  });
 
   it("normalizes projected schemas according to strictness and compatibility", () => {
     const cases = [

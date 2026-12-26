@@ -123,10 +123,13 @@ function mergePropertySchemas(
   incoming: unknown,
   allowUnconstrainedString: boolean,
 ): unknown {
-  if (!existing) {
+  if (existing === true || incoming === true) {
+    return true;
+  }
+  if (existing === undefined || existing === false) {
     return incoming;
   }
-  if (!incoming) {
+  if (incoming === false) {
     return existing;
   }
 
@@ -384,7 +387,12 @@ function normalizeToolParameterSchemaForPolicy(
       Object.keys(schemaRecord).length === 0 ? { type: "object", properties: {} } : inlinedSchema,
     );
   }
-  const variants = schemaRecord[flattenableVariantKey] as unknown[];
+  const variants = (schemaRecord[flattenableVariantKey] as unknown[]).filter(
+    (entry) => entry !== false,
+  );
+  if (variants.length === 0) {
+    return applyProviderCleaning(schemaRecord);
+  }
   const { [flattenableVariantKey]: _, ...base } = schemaRecord;
   const rootProperties = isSchemaRecord(base.properties) ? base.properties : {};
   const root = { additionalProperties: true, ...base, type: "object", properties: rootProperties };

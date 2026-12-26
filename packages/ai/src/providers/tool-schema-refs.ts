@@ -12,6 +12,7 @@ import {
 } from "./schema-walk.js";
 import {
   MAX_TOOL_SCHEMA_DEPTH,
+  MAX_TOOL_SCHEMA_REF_NODES,
   inheritToolSchemaTruncation,
   reportToolSchemaTruncation,
   truncateToolSchemaDepth,
@@ -205,6 +206,8 @@ function flattenRefSiblings(target: Record<string, unknown>, siblings: Record<st
     }
     if (key === "required" && isStringArray(original) && isStringArray(value)) {
       merged.required = uniqueValues([...original, ...value]);
+    } else if (key === "allOf" && Array.isArray(original) && Array.isArray(value)) {
+      merged.allOf = [...original, ...value];
     } else if (key === "enum" && isStringArray(original) && isStringArray(value)) {
       const allowed = new Set(value);
       const common = original.filter((item) => allowed.has(item));
@@ -213,11 +216,14 @@ function flattenRefSiblings(target: Record<string, unknown>, siblings: Record<st
       }
       merged.enum = common;
     } else if (
-      (key === "minLength" || key === "maxLength") &&
+      (key === "minLength" ||
+        key === "maxLength" ||
+        key === "minProperties" ||
+        key === "maxProperties") &&
       typeof original === "number" &&
       typeof value === "number"
     ) {
-      merged[key] = key === "minLength" ? Math.max(original, value) : Math.min(original, value);
+      merged[key] = key.startsWith("min") ? Math.max(original, value) : Math.min(original, value);
     } else if (key === "properties" && isSchemaRecord(original) && isSchemaRecord(value)) {
       const properties = { ...original, ...value };
       for (const [name, property] of Object.entries(value)) {
@@ -225,10 +231,16 @@ function flattenRefSiblings(target: Record<string, unknown>, siblings: Record<st
           continue;
         }
         const base = original[name];
-        if (!isSchemaRecord(base) || !isSchemaRecord(property)) {
+        if (base === true || property === false) {
+          continue;
+        }
+        if (property === true || base === false) {
+          setOwnSchemaProperty(properties, name, base);
+        } else if (isSchemaRecord(base) && isSchemaRecord(property)) {
+          setOwnSchemaProperty(properties, name, intersectToolSchemas(base, property));
+        } else {
           return undefined;
         }
-        setOwnSchemaProperty(properties, name, intersectToolSchemas(base, property));
       }
       merged.properties = properties;
     } else {
@@ -277,11 +289,31 @@ export function intersectToolSchemas(
     return flat;
   }
 
-  // Keep the target visible if a provider drops allOf. Unevaluated keywords must
-  // observe annotations in the original direction, from the reference to its siblings.
-  const keepOrder = hasUnevaluatedKeyword(target) || hasUnevaluatedKeyword(siblings);
-  const [outer, inner] = keepOrder ? [siblings, target] : [target, siblings];
-  const result = { ...outer, allOf: [...(Array.isArray(outer.allOf) ? outer.allOf : []), inner] };
+  const result = { ...target };
+  const inner = { ...siblings };
+  if (hasUnevaluatedKeyword(target)) {
+    // Keep each name evaluated in its original scope, with the actual property
+    // schema visible only once for llama.cpp and providers that omit allOf.
+    const scope = { ...target };
+    if (isSchemaRecord(scope.properties)) {
+      scope.properties = Object.fromEntries(
+        Object.keys(scope.properties).map((key) => [key, true]),
+      );
+    }
+    for (const key of Object.keys(result)) {
+      if (key !== "type" && key !== "required" && key !== "properties") {
+        delete result[key];
+      }
+    }
+    result.allOf = [scope];
+  }
+  for (const key of ["unevaluatedProperties", "unevaluatedItems"]) {
+    if (Object.hasOwn(inner, key)) {
+      result[key] = inner[key];
+      delete inner[key];
+    }
+  }
+  result.allOf = [...(Array.isArray(result.allOf) ? result.allOf : []), inner];
   copySchemaMeta(target, result);
   copySchemaMeta(siblings, result);
   return result;
@@ -291,11 +323,11 @@ function inlineLocalSchemaRefsWithDefs(
   schema: unknown,
   defs: SchemaDefs | undefined,
   refStack: Set<string> | undefined,
-  state: { unresolvedLocalRefs: boolean; truncated: boolean },
+  state: { unresolvedLocalRefs: boolean; truncated: boolean; remainingRefNodes: number },
   rootDocument: unknown,
   depth = 0,
 ): unknown {
-  if (depth > MAX_TOOL_SCHEMA_DEPTH) {
+  if (depth > MAX_TOOL_SCHEMA_DEPTH || (refStack && state.remainingRefNodes-- <= 0)) {
     state.truncated = true;
     return {};
   }
@@ -395,7 +427,11 @@ function inlineLocalSchemaRefsWithDefs(
 }
 
 export function inlineLocalToolSchemaRefs(schema: unknown, toolName?: string): unknown {
-  const state = { unresolvedLocalRefs: false, truncated: false };
+  const state = {
+    unresolvedLocalRefs: false,
+    truncated: false,
+    remainingRefNodes: MAX_TOOL_SCHEMA_REF_NODES,
+  };
   // SAFETY: Objects, including legacy array roots, can carry definition-table keys.
   const schemaRecord = schema as Record<string, unknown>;
   const normalized = inlineLocalSchemaRefsWithDefs(
