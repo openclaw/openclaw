@@ -1110,6 +1110,7 @@ class ChatControllerStreamReplayTest {
     runTest {
       withPendingRunReplay {
         assertTrue(send("local"))
+        assertTrue(send("second"))
         tool("local", "shared")
         controller.handleGatewayEvent("sessions.changed", """{"session":{"key":"${owner.sessionKey}","agentId":"main","activeRunIds":["remote"],"hasActiveRun":true}}""")
         val start = """{"sessionKey":"${owner.sessionKey}","agentId":"main","runId":"remote","stream":"tool","data":{"phase":"start","name":"exec","toolCallId":"shared"}}"""
@@ -1120,7 +1121,13 @@ class ChatControllerStreamReplayTest {
             .map { it.runId }
             .toSet(),
         )
+        controller.handleGatewayEvent("agent", """{"stream":"assistant","data":{"text":"Legacy reply"}}""")
+        controller.handleGatewayEvent("agent", """{"stream":"tool","data":{"phase":"start","name":"read","toolCallId":"legacy"}}""")
+        terminal("second", "lifecycle-end")
+        assertEquals("Legacy reply", controller.streamingAssistant.value?.text)
+        assertEquals(3, controller.pendingToolCalls.value.size)
         terminal("local", "lifecycle-end")
+        assertNull(controller.streamingAssistant.value)
         assertEquals(
           "remote",
           controller.pendingToolCalls.value

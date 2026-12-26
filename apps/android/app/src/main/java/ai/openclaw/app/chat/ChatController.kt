@@ -8087,9 +8087,8 @@ class ChatController internal constructor(
     // legacy output after navigation or a delayed acknowledgement.
     if (owner == null || owner != currentChatComposerRoutingOwner()) return
     if (synchronized(pendingRuns) { pendingRuns.isNotEmpty() }) return
-    val advertised = currentSelectedSession()?.activeRunIds.orEmpty()
-    if (advertised.isNotEmpty() && turnToolCallsById.keys.any { it.first?.runId?.let(advertised::contains) == true }) return
-    clearLiveRunUi()
+    streamingAssistantState.value = null
+    if (turnToolCallsById.keys.removeAll { it.first == null }) publishPendingToolCalls()
   }
 
   private fun clearPendingRuns(
