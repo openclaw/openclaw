@@ -487,7 +487,10 @@ extension OpenClawSnapshotUITests {
         app.buttons["chat-model-picker-all"].tap()
         XCTAssertEqual(settles(isFull), .completed, "\(picker.frame)")
 
+        let otherProvider = app.buttons["chat-model-picker-model-openai/gpt-5.6-sol"]
+        XCTAssertTrue(otherProvider.exists)
         _ = self.pickerModelRow("anthropic/claude-opus-4-1", provider: "anthropic", in: app)
+        XCTAssertTrue(otherProvider.waitForNonExistence(timeout: 3))
         XCTAssertTrue(isFull.evaluate(with: nil), "Changing tabs keeps the height: \(picker.frame)")
 
         picker.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.015)).press(
