@@ -1,6 +1,7 @@
 import { json } from "node:stream/consumers";
+import { sendDurableMessageBatch } from "openclaw/plugin-sdk/channel-outbound";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
-import { withServer } from "openclaw/plugin-sdk/test-env";
+import { withServer, withStateDirEnv } from "openclaw/plugin-sdk/test-env";
 import { afterEach, expect, it, vi } from "vitest";
 import { linePlugin } from "../extensions/line/api.js";
 import { setLineRuntime } from "../extensions/line/runtime-api.js";
@@ -20,6 +21,7 @@ async function deliverToLoopback(
   text: string,
   chunkMode: "length" | "newline" = "length",
   textChunkLimit?: number,
+  formatting?: { textLimit?: number; chunkMode?: "length" | "newline" },
 ) {
   const cfg = {
     channels: {
@@ -65,8 +67,23 @@ async function deliverToLoopback(
         }),
       );
       const params = { cfg, channel: "line" as const, to: target, payloads: [{ text }] };
-      const preparedBatch = await prepareOutboundPayloadBatch(params);
-      const results = await deliverOutboundPayloadsCore({ ...params, preparedBatch });
+      const results = formatting
+        ? await withStateDirEnv("openclaw-line-formatting-", async () => {
+            const result = await sendDurableMessageBatch({
+              ...params,
+              formatting,
+              durability: "required",
+            });
+            if (result.status === "failed" || result.status === "partial_failed") {
+              throw result.error;
+            }
+            expect(result.status).toBe("sent");
+            return result.results;
+          })
+        : await deliverOutboundPayloadsCore({
+            ...params,
+            preparedBatch: await prepareOutboundPayloadBatch(params),
+          });
       expect(paths).toEqual(["POST /v2/bot/message/push"]);
       expect(results.map((result) => result.receipt?.platformMessageIds)).toEqual(
         batches.map(({ messages }) => messages.map((_, index) => String(index + 1))),
@@ -198,3 +215,40 @@ it.each(["~", "`"])("does not add %s fence markers when chunking rendered text",
   expect([lines[0], lines.at(-1)]).toEqual([marker.repeat(3), marker.repeat(3)]);
   expect(lines.slice(1, -1).join("")).toBe(body);
 });
+
+it.each([
+  {
+    source: "x".repeat(11),
+    configured: undefined,
+    mode: "length",
+    formatting: { textLimit: 7 },
+    expected: ["xxxxxxx", "xxxx"],
+  },
+  {
+    source: "abcdefghijk",
+    configured: 5,
+    mode: "length",
+    formatting: { textLimit: 7 },
+    expected: ["abcde", "fghij", "k"],
+  },
+  {
+    source: "abcdefgh\n\nZ",
+    configured: 20,
+    mode: "length",
+    formatting: { textLimit: 7, chunkMode: "newline" },
+    expected: ["abcdefg", "h", "Z"],
+  },
+  {
+    source: "a\u2028b",
+    configured: 20,
+    mode: "newline",
+    formatting: { chunkMode: "length" },
+    expected: ["a\u2028b"],
+  },
+] as const)(
+  "applies durable formatting $formatting within configured limit $configured to $source",
+  async ({ source, configured, mode, formatting, expected }) => {
+    const batches = await deliverToLoopback(source, mode, configured, formatting);
+    expect(batches).toEqual([expected.map((text) => ({ type: "text", text }))]);
+  },
+);

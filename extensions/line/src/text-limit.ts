@@ -45,12 +45,19 @@ export const LINE_TEXT_LIMIT = 5000;
 export function resolveLineTextLimit({
   cfg,
   accountId,
+  formatting,
 }: {
   cfg: OpenClawConfig;
   accountId?: string | null;
+  formatting?: { textLimit?: number };
 }) {
   const configured = resolveTextChunkLimit(cfg, "line", accountId, {
     fallbackLimit: LINE_TEXT_LIMIT,
   });
-  return Math.min(configured, LINE_TEXT_LIMIT);
+  const requested = formatting?.textLimit;
+  return Math.min(
+    configured,
+    LINE_TEXT_LIMIT,
+    requested !== undefined && requested >= 1 ? Math.floor(requested) : LINE_TEXT_LIMIT,
+  );
 }

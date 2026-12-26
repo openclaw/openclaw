@@ -42,6 +42,7 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
     payload,
     accountId,
     cfg,
+    formatting,
     mediaAccess,
     mediaLocalRoots,
     mediaReadFile,
@@ -101,9 +102,9 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
       richMessages.push(location);
     }
 
-    const mode = resolveChunkMode(cfg, "line", accountId);
+    const mode = formatting?.chunkMode ?? resolveChunkMode(cfg, "line", accountId);
     const processed = payload.text ? outboundRuntime.processLineMessage(payload.text, mode) : [];
-    const chunkLimit = resolveLineTextLimit({ cfg, accountId });
+    const chunkLimit = resolveLineTextLimit({ cfg, accountId, formatting });
 
     const orderedMessages = processed.flatMap<messagingApi.FlexMessage | messagingApi.TextMessage>(
       (segment) => {
@@ -120,6 +121,7 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
     const mediaUrls = resolveOutboundMediaUrls(payload);
     const mediaOptions = {
       ...sendOptions,
+      textLimit: chunkLimit,
       mediaKind: lineData.mediaKind,
       previewImageUrl: lineData.previewImageUrl,
       durationMs: lineData.durationMs,

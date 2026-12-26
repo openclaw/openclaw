@@ -16,6 +16,7 @@ type ResolveLineOutboundMediaOpts = {
   cfg?: OpenClawConfig;
   accountId?: string;
   mediaAccess?: OutboundMediaLoadOptions["mediaAccess"];
+  textLimit?: number;
   mediaKind?: LineOutboundMediaKind;
   previewImageUrl?: string;
   durationMs?: number;
@@ -145,7 +146,7 @@ export async function buildLineMediaMessage(
   const attachmentLink = () =>
     createLineAttachmentLink(
       trimmedUrl,
-      resolveLineTextLimit({ cfg: opts.cfg ?? {}, accountId: opts.accountId }),
+      opts.textLimit ?? resolveLineTextLimit({ cfg: opts.cfg ?? {}, accountId: opts.accountId }),
     );
   switch (mediaKind) {
     case "unsupported":
