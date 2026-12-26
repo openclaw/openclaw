@@ -32,6 +32,7 @@ import {
 } from "../../shared/provider-run-failure-presentation.js";
 import {
   formatRunFailurePresentationText,
+  HISTORY_SUMMARY_FAILED_MESSAGE,
   RUNNER_OFFLINE_PRESENTATION,
 } from "../../shared/run-failure-notice.js";
 import { escapeMarkdownText } from "../../shared/text/escape-markdown.js";
@@ -804,6 +805,7 @@ export function renderRecordedAssistantFailureCopy(
     MODEL_REQUEST_POLICY_DENIED_TEXT,
     API_KEY_EXPIRED_USER_TEXT,
     MODEL_MEMORY_FAILURE_COPY,
+    HISTORY_SUMMARY_FAILED_MESSAGE,
     ...ASSISTANT_REQUEST_FAILURE_COPY,
   ]) {
     if (copy && (raw === copy || raw === `⚠️ ${copy}`)) {

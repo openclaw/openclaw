@@ -133,6 +133,7 @@ export type SessionEventOptions = {
   sourceTurnId?: string;
   internalPluginId?: string;
   sourceRunId?: string;
+  resumesRunId?: string;
   execResultStored?: boolean;
   completedToolCall?: InputProvenance["completedToolCall"];
   mcpTask?: true;
@@ -169,6 +170,7 @@ export type SessionEventOptions = {
   replyExpectation?: "optional";
   assertCurrent?: () => void;
   recoverScriptWake?: { row: SessionPendingInputRow; origin: ScriptWakeOrigin };
+  recoverQueuedInput?: SessionPendingInputRow;
 };
 
 export type SessionEventSourcePolicy = Readonly<
@@ -229,6 +231,7 @@ export type ScheduledSessionAutomation = {
 export type SessionEventExecution = {
   handoffLane?: ReplyRunLane;
   execSourceRunId?: string;
+  resumesRunId?: string;
   requiredQueuedStartScope?: SessionEventTarget["requiredQueuedStartScope"];
   scheduledOrigin?: true;
   producingRunModel?: ModelRef;

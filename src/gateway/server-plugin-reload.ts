@@ -279,6 +279,7 @@ export async function reloadGatewayPlugins(
             config: params.sourceConfig,
             env: params.env,
             allowCurrent: false,
+            resolved: params.pluginLifecycle?.metadata,
           }),
         );
         await checkpoint();

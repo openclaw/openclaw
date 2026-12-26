@@ -1,5 +1,5 @@
 import { stripVTControlCharacters } from "node:util";
-import { type Component, Container } from "@earendil-works/pi-tui";
+import { type Component, Container, CURSOR_MARKER } from "@earendil-works/pi-tui";
 
 type ComposerLayoutOptions = {
   composerStart: Component;
@@ -13,7 +13,9 @@ function fitSuggestionRows(rows: string[], available: number): string[] {
   if (rows.length <= available) {
     return rows;
   }
-  const selected = rows.findIndex((row) => stripVTControlCharacters(row).startsWith("→ "));
+  const selected = rows.findIndex(
+    (row) => row.includes(CURSOR_MARKER) || stripVTControlCharacters(row).startsWith("→ "),
+  );
   const start = Math.max(0, selected - available + 1);
   return rows.slice(start, start + available);
 }

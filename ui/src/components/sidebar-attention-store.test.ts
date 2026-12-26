@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import type { ModelAuthStatusResult } from "../api/types.ts";
+import { createApplicationConfigCapability } from "../app/config.ts";
 import { createConnectionBootstrapCoordinator } from "../app/connection-bootstrap.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { client as mockClient, createGatewayHarness } from "../app/overlays-access.test-support.ts";
@@ -28,7 +29,11 @@ import {
   loadDismissals,
   resolveSidebarAttentionKey,
 } from "./sidebar-attention-dismissals.ts";
-import { sidebarInboxTabCounts } from "./sidebar-attention-entries.ts";
+import {
+  inboxSeenId,
+  isNewInboxEntry,
+  sidebarInboxTabCounts,
+} from "./sidebar-attention-entries.ts";
 import {
   createStore,
   cronPage,
@@ -364,6 +369,43 @@ describe("sidebar attention source publication", () => {
     expectLabels();
   });
 
+  it("keeps the recurring Gateway, automation and credential warnings new after a visit", async () => {
+    const request = respond({
+      "system.info": () => ({}),
+      health: () => healthSnapshot({ eventLoop: { degraded: true, degradedSinceMs: 80_000 } }),
+      "cron.list": () => cronPage(),
+      "cron.listSuspended": () => ({
+        jobs: [{ id: "digest", name: "Morning digest", revision: "rev1", wasEnabled: true }],
+      }),
+      "models.authStatus": () => missingAuth(1),
+    });
+    const harness = gateway(request, true);
+    harness.update({
+      phase: "connected",
+      hello: {
+        ...harness.gateway.snapshot.hello!,
+        auth: { role: "operator", scopes: ["operator.admin"] },
+        features: { methods: ["system.info", "health"], events: ["health"] },
+      },
+    });
+    const config = createApplicationConfigCapability({ resourceBasePath: "" });
+    store = createStore(harness.gateway, undefined, undefined, {
+      current: { ...config.current, openclawIdEnabled: true },
+      subscribe: () => () => undefined,
+    });
+    store.activate(SidebarAttentionStoreOwner);
+    const warnings = () =>
+      store!.entries.filter(
+        (entry) =>
+          entry.type === "attention" &&
+          ["gatewayOverload", "automationReset", "modelAuthExpired"].includes(entry.kind),
+      );
+    await waitForFast(() => expect(warnings()).toHaveLength(3));
+
+    const visited = new Set(store.entries.flatMap((entry) => inboxSeenId(entry) ?? []));
+    expect(warnings().map((entry) => isNewInboxEntry(entry, visited))).toEqual([true, true, true]);
+  });
+
   it("prefers a live health event to the late passive read and ignores incomplete samples", async () => {
     const initial = pending(healthSnapshot());
     const harness = runtimeGateway(
@@ -383,6 +425,31 @@ describe("sidebar attention source publication", () => {
     harness.emitEvent("health", healthSnapshot({ eventLoop: { degraded: false } }));
     expectLabels();
   });
+
+  it.each([true, false])(
+    "uses health received while connecting in a hidden tab on return (complete: %s)",
+    async (complete) => {
+      const visibility = visibilityControl();
+      visibility("hidden");
+      const fallback = pending(healthSnapshot());
+      const harness = runtimeGateway(
+        () => ({}),
+        "operator.admin",
+        () => fallback.promise,
+      );
+      const overloaded = healthSnapshot({ eventLoop: { degraded: true, degradedSinceMs: 80_000 } });
+      harness.emitEvent("health", complete ? overloaded : { ok: true });
+      expectCalls(harness.request, 0, ["health", "system.info"]);
+      visibility("visible");
+      await settleRefresh();
+      expectLabels(...(complete ? ["Gateway overload"] : []));
+      expectCalls(harness.request, complete ? 0 : 1, ["health"]);
+      expectCalls(harness.request, 1, ["system.info"]);
+      fallback.resolve(overloaded);
+      await settleRefresh();
+      expectLabels("Gateway overload");
+    },
+  );
 
   it("samples only the state volume on visible ticks and waits for disk headroom before clearing", async () => {
     vi.useFakeTimers();

@@ -71,8 +71,8 @@ const PROVIDER_LEGACY_MISALIGNMENT_NOTICE =
   "The provider stopped this request as a safety precaution (misalignment).";
 export const PROVIDER_CYBER_POLICY_NOTICE =
   "The provider stopped this reply under its cybersecurity policy. Check any tool results first.";
-const PROVIDER_REFUSAL_NOTICE_RE =
-  /^The provider refused this request(?: \(category: [a-zA-Z0-9_-]{1,64}\))?\. Revise the request and try again\.$/u;
+const PROVIDER_REFUSAL_NOTICE =
+  "The AI model declined to answer. This can happen with ordinary requests, so please try again.";
 
 export function withToolSideEffectsNotice(text: string): string {
   const suffix = ` ${POSSIBLE_TOOL_SIDE_EFFECTS_NOTE}`;
@@ -86,7 +86,7 @@ export function isProviderRefusalNoticeText(text: string): boolean {
     notice === PROVIDER_CYBER_POLICY_NOTICE ||
     notice === PROVIDER_PRECAUTION_NOTICE ||
     notice === PROVIDER_LEGACY_MISALIGNMENT_NOTICE ||
-    PROVIDER_REFUSAL_NOTICE_RE.test(notice)
+    notice === PROVIDER_REFUSAL_NOTICE
   );
 }
 
@@ -158,13 +158,9 @@ export function formatProviderRefusalText(message: {
       ? PROVIDER_LEGACY_MISALIGNMENT_NOTICE
       : undefined;
   }
-  const category = asOptionalRecord(asOptionalRecord(refusal)?.details)?.category;
-  const safeCategory =
-    typeof category === "string" && /^[a-z0-9_-]{1,64}$/i.test(category) ? category : undefined;
-  if (safeCategory === "misalignment") {
-    return PROVIDER_PRECAUTION_NOTICE;
-  }
-  return `The provider refused this request${safeCategory ? ` (category: ${safeCategory})` : ""}. Revise the request and try again.`;
+  return asOptionalRecord(asOptionalRecord(refusal)?.details)?.category === "misalignment"
+    ? PROVIDER_PRECAUTION_NOTICE
+    : PROVIDER_REFUSAL_NOTICE;
 }
 
 export function isCloudflareOrHtmlErrorPage(raw: string): boolean {

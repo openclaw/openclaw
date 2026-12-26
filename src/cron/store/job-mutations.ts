@@ -453,6 +453,10 @@ export function planCronJobMutation(
         nextJob,
         now,
         schedulingInputsRequested:
+          mutation.patch.sessionTarget !== undefined ||
+          "sessionKey" in mutation.patch ||
+          "agentId" in mutation.patch ||
+          mutation.patch.payload !== undefined ||
           mutation.patch.schedule !== undefined ||
           options.streamSandbox !== undefined ||
           mutation.patch.enabled !== undefined ||

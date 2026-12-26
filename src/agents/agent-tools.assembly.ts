@@ -231,6 +231,7 @@ export function* assembleOpenClawCodingTools(
             abortSignal: options?.abortSignal,
             spillOwner,
             prepareHostFileMutation: options?.prepareHostFileMutation,
+            onReadAudio: options?.onReadAudio,
             attachmentReadRoot,
             codingRoot,
             containmentRoot,

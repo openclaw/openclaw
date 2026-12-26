@@ -17,7 +17,11 @@ import { GatewayClientRequestError, isGatewayProtocolResponseError } from "../..
 import { operatorRefusalText } from "../../gateway/operator-refusal.js";
 import { DEFAULT_EXEC_APPROVAL_TIMEOUT_MS } from "../../infra/exec-approvals-core.js";
 import { normalizeAccountId } from "../../routing/account-id.js";
-import { isSubagentSessionKey, parseAgentSessionKey } from "../../sessions/session-key-utils.js";
+import {
+  isCronSessionKey,
+  isSubagentSessionKey,
+  parseAgentSessionKey,
+} from "../../sessions/session-key-utils.js";
 import { isRecord } from "../../utils.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import {
@@ -42,6 +46,7 @@ import {
   readCronToolJob,
   stripCronCreateNullClears,
 } from "./cron-tool-canonicalize.js";
+import { postChatAutomationChangeNotice } from "./cron-tool-change-notice.js";
 import {
   buildReminderContextLines,
   REMINDER_CONTEXT_MARKER,
@@ -294,13 +299,11 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
           assertCurrent: assertCurrentRun,
           onEffectsStart,
         });
-        const readTargetRevision = async (id: string) => {
-          const agentCreatedOnly = action === "remove" && params.agentCreatedOnly === true;
-          const sessionKey = getGatewayToolCallerIdentity()?.sessionKey;
-          if (agentCreatedOnly && !sessionKey) {
-            throw new Error("Removing an agent-created schedule requires a conversation.");
-          }
-          if (!sessionKey || (!agentCreatedOnly && readCronSelfRemoveOnlyJobId(opts) === id)) {
+        const readTarget = async (id: string) => {
+          if (
+            !getGatewayToolCallerIdentity()?.sessionKey ||
+            readCronSelfRemoveOnlyJobId(opts) === id
+          ) {
             return undefined;
           }
           const target = await callGateway("cron.get", gatewayOpts, { id });
@@ -311,19 +314,29 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
               "Automation target has no current revision. Inspect it again before retrying.",
             );
           }
-          const policy = target.scheduledToolPolicy;
+          return { job: target, configRevision: target.configRevision };
+        };
+        const readTargetRevision = async (id: string) => (await readTarget(id))?.configRevision;
+        const noticeChat = async (
+          job: unknown,
+          id: string,
+          change: "off" | "changed" | "deleted",
+        ) => {
           if (
-            agentCreatedOnly &&
-            (target.createdByAgent !== true ||
-              !isRecord(policy) ||
-              policy.mode !== "account" ||
-              policy.ownerSessionKey !== sessionKey)
+            !activeRun &&
+            callerAgentId &&
+            callerSessionKey &&
+            !isCronSessionKey(callerSessionKey)
           ) {
-            throw new Error(
-              "Only schedules this agent created in this conversation can be removed on this turn.",
-            );
+            await postChatAutomationChangeNotice({
+              config: runtimeConfig,
+              agentId: callerAgentId,
+              sessionKey: callerSessionKey,
+              name: isRecord(job) && typeof job.name === "string" ? job.name : id,
+              change,
+              replyTo: opts?.currentChatType === "direct" ? opts.currentDeliveryContext : undefined,
+            });
           }
-          return target.configRevision;
         };
         return await withGatewayToolCallerIdentity(callerIdentity, async () => {
           switch (action) {
@@ -401,13 +414,15 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
             }
             case "remove": {
               const id = requireCronJobIdParam(params);
-              const expectedConfigRevision = await readTargetRevision(id);
-              return jsonResult(
-                await callGateway("cron.remove", gatewayOpts, {
-                  id,
-                  ...(expectedConfigRevision ? { expectedConfigRevision } : {}),
-                }),
-              );
+              const target = await readTarget(id);
+              const removed = await callGateway("cron.remove", gatewayOpts, {
+                id,
+                ...(target ? { expectedConfigRevision: target.configRevision } : {}),
+              });
+              if (isRecord(removed) && removed.removed === true) {
+                await noticeChat(target?.job, id, "deleted");
+              }
+              return jsonResult(removed);
             }
             case "get":
             case "runs":
@@ -616,34 +631,35 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
                 }
               }
               const update = async (expectedConfigRevision?: string) =>
-                mutationResult(
-                  await updateCronJobFromAgentTool({
-                    id,
-                    expectedConfigRevision,
-                    patch,
-                    assertCommandEdit,
-                    creatorToolAllowlist: creatorOptions?.creatorToolAllowlist,
-                    creatorToolAllowlistCaptureRef: creatorOptions?.creatorToolAllowlistCaptureRef,
-                    resolveCreatorToolAuthority: creatorOptions?.resolveCreatorToolAuthority,
-                    withCreatorAuthorityProvenance,
-                    gatewayOpts,
-                    callGateway,
-                    operationSignal,
-                    creatorAuthorityUnavailableReason:
-                      creatorOptions?.creatorAuthorityUnavailableReason,
-                    prepareStreamExecAuthority: async (creatorTools) => {
-                      assertCronCreatorAuthorityResolutionAvailable({
-                        required: creatorOptions === undefined,
-                        creatorToolAllowlistCaptureRef: opts?.creatorToolAllowlistCaptureRef,
-                        unavailableReason: opts?.creatorAuthorityUnavailableReason,
-                      });
-                      await prepareStreamExecAuthority(creatorTools ?? opts?.creatorToolAllowlist);
-                    },
-                  }),
-                );
-              return patch.enabled === false
-                ? await update(await readTargetRevision(id))
-                : await update();
+                await updateCronJobFromAgentTool({
+                  id,
+                  expectedConfigRevision,
+                  patch,
+                  assertCommandEdit,
+                  creatorToolAllowlist: creatorOptions?.creatorToolAllowlist,
+                  creatorToolAllowlistCaptureRef: creatorOptions?.creatorToolAllowlistCaptureRef,
+                  resolveCreatorToolAuthority: creatorOptions?.resolveCreatorToolAuthority,
+                  withCreatorAuthorityProvenance,
+                  gatewayOpts,
+                  callGateway,
+                  operationSignal,
+                  creatorAuthorityUnavailableReason:
+                    creatorOptions?.creatorAuthorityUnavailableReason,
+                  prepareStreamExecAuthority: async (creatorTools) => {
+                    assertCronCreatorAuthorityResolutionAvailable({
+                      required: creatorOptions === undefined,
+                      creatorToolAllowlistCaptureRef: opts?.creatorToolAllowlistCaptureRef,
+                      unavailableReason: opts?.creatorAuthorityUnavailableReason,
+                    });
+                    await prepareStreamExecAuthority(creatorTools ?? opts?.creatorToolAllowlist);
+                  },
+                });
+              const saved =
+                patch.enabled === false
+                  ? await update(await readTargetRevision(id))
+                  : await update();
+              await noticeChat(saved, id, patch.enabled === false ? "off" : "changed");
+              return mutationResult(saved);
             }
             case "run": {
               const id = requireCronJobIdParam(params);

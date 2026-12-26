@@ -1,4 +1,7 @@
+import { isDeepStrictEqual } from "node:util";
+import { keepsLearning } from "../../agents/knowledge-scribe-scope.js";
 import { resolveCronTriggerMinIntervalMs } from "../../config/cron-limits.js";
+import { ACTIVE_WINDOW_LOOKAHEAD_MS, firstCronActiveTimeInRange } from "../active-hours.js";
 import type { CronActiveJobMarker } from "../active-jobs.js";
 import { resolveAdmittedCronCompletionStatus } from "../completion-status.js";
 import { STARTUP_INTERRUPTED_ERROR } from "../execution-error-constants.js";
@@ -93,7 +96,7 @@ export function applyJobResult(
   result: CronJobRunResult &
     Pick<
       CronRunFinalizationOutcome,
-      "errorReason" | "hasNoticeOverflow" | "onceDisarmBlocked" | "triggerEval"
+      "errorReason" | "hasNoticeOverflow" | "onceDisarmBlocked" | "triggerEval" | "ifEnabledRun"
     >,
   opts: {
     eventPlan?: CronRunEventPlan;
@@ -101,6 +104,7 @@ export function applyJobResult(
     scheduleMode?: "advance" | "preserve";
     scheduleOwnership?: CronScheduleOwnership;
     scheduleOwnershipAtMs?: number;
+    replacedOneShot?: boolean;
     replay?: boolean;
     replaySchedule?: { nextRunAtMs?: number };
     onExitWatcherCompletion?: boolean;
@@ -203,6 +207,11 @@ export function applyJobResult(
     result.status === "error" &&
     !result.interruptedByRestart &&
     result.errorClassification?.kind !== "aborted";
+  const learning =
+    keepsLearning(job) &&
+    !opts.replaySchedule &&
+    !result.parentUnavailable &&
+    !result.admissionDeferred;
   const previousConsecutiveErrors = normalizeConsecutiveErrors(job.state.consecutiveErrors);
   const computeNaturalNext = (
     restartInterval: boolean,
@@ -229,7 +238,7 @@ export function applyJobResult(
     result.triggerEval?.fired !== false,
   );
   if (result.status === "error") {
-    if (runFailed) {
+    if (runFailed && !opts.replacedOneShot) {
       job.state.consecutiveErrors = previousConsecutiveErrors + 1;
     }
     job.state.consecutiveSkipped = 0;
@@ -247,15 +256,19 @@ export function applyJobResult(
   const preserveOneShotSchedule = oneShotOccurrenceAtMs !== undefined;
   const ownsSchedule = opts.scheduleOwnership !== "stale";
   const isOneShotSchedule = job.schedule.kind === "at" || job.schedule.kind === "on-exit";
+  const stopRequested = result.nextCheck?.delayMs === Infinity;
+  const nextCheck = stopRequested ? undefined : result.nextCheck;
+  const stopsAfterRun = stopRequested && completionStatus === "succeeded" && Boolean(result.result);
   const oneShotNextCheck =
     ownsSchedule &&
+    !stopsAfterRun &&
     !result.hasNoticeOverflow &&
     !preserveOneShotSchedule &&
     !opts.replaySchedule &&
     isJobEnabled(job) &&
     isCronOneShotContinuationJob(job) &&
     result.status === "ok"
-      ? result.nextCheck
+      ? nextCheck
       : undefined;
   const restartRetryAtMs =
     opts.scheduleMode !== "preserve" &&
@@ -300,6 +313,7 @@ export function applyJobResult(
     if (
       ownsSchedule &&
       result.status === "error" &&
+      !learning &&
       previousScheduleState.pacedNextRunAtMs !== undefined
     ) {
       job.state.pacedNextRunAtMs = job.state.nextRunAtMs;
@@ -368,7 +382,23 @@ export function applyJobResult(
       job.schedule.kind === "at"
         ? permanentFailure?.recovery !== undefined
         : isRecurringTimeSchedule(job.schedule) && permanentFailure?.recovery === "schedule";
-    if (permanentFailure && (isPluginCommandCronJob(job) || (job.operatorSource && !canRecover))) {
+    if (
+      stopsAfterRun &&
+      (job.schedule.kind !== "at" || preserveOneShotSchedule) &&
+      isJobEnabled(job)
+    ) {
+      job.enabled = false;
+      job.state.nextRunAtMs = undefined;
+      opts.deferredNotifications.push({
+        kind: "auto-disabled",
+        skipRepairAfterPost: true,
+        job: cronNotificationJob(job),
+        text: `Automation "${job.name || job.id}" is finished and now off. Its last run in Automations says why.\nTo start it again, ask here or turn it back on in Automations.`,
+      });
+    } else if (
+      permanentFailure &&
+      (isPluginCommandCronJob(job) || (job.operatorSource && !canRecover))
+    ) {
       job.enabled = false;
       job.state.nextRunAtMs = undefined;
       job.state.startupCatchupAtMs = undefined;
@@ -405,6 +435,35 @@ export function applyJobResult(
       } else {
         scheduleNextRun(computeNaturalNext(true));
       }
+    } else if (
+      learning &&
+      runFailed &&
+      (job.state.lastErrorReason === "rate_limit" ||
+        result.rateLimitResetAt !== undefined ||
+        previousConsecutiveErrors >= 2)
+    ) {
+      job.enabled = false;
+      job.state.nextRunAtMs = undefined;
+      job.state.lastError =
+        job.state.lastErrorReason === "rate_limit" || result.rateLimitResetAt !== undefined
+          ? "Paused: provider limit reached. Resume when capacity is available."
+          : "Paused after three unsuccessful batches. " + (result.error ?? "Check Recent runs.");
+    } else if (
+      learning &&
+      isJobEnabled(job) &&
+      ((result.nextCheck && result.status === "ok") ||
+        (result.admissionDeferredReason === "active-hours" &&
+          (result.ifEnabledRun || previousScheduleState.pacedNextRunAtMs !== undefined)))
+    ) {
+      const due = result.endedAt + (result.nextCheck?.delayMs ?? MIN_REFIRE_GAP_MS);
+      job.state.pacedNextRunAtMs = scheduleNextRun(
+        firstCronActiveTimeInRange(
+          job.activeHours,
+          due,
+          due + ACTIVE_WINDOW_LOOKAHEAD_MS,
+          state.deps.resolveUserTimezone?.(),
+        ) ?? computeNaturalNext(true),
+      );
     } else if (oneShotNextCheck) {
       job.state.pacedNextRunAtMs = scheduleNextRun(
         result.endedAt + Math.max(MIN_REFIRE_GAP_MS, oneShotNextCheck.delayMs),
@@ -524,7 +583,7 @@ export function applyJobResult(
       let normalNextComputed = false;
       const computeNormalNext = () => {
         if (!normalNextComputed) {
-          const paced = previousScheduleState.pacedNextRunAtMs;
+          const paced = learning ? undefined : previousScheduleState.pacedNextRunAtMs;
           normalNext =
             paced !== undefined &&
             paced >= retryFloorMs &&
@@ -615,11 +674,11 @@ export function applyJobResult(
       result.status === "ok" &&
       !result.onceDisarmBlocked &&
       job.pacing !== undefined &&
-      result.nextCheck !== undefined
+      nextCheck !== undefined
     ) {
       const pacedNextRunAtMs = resolvePacedNextRunAtMs({
         nowMs: result.endedAt,
-        delayMs: result.nextCheck.delayMs,
+        delayMs: nextCheck.delayMs,
         pacing: job.pacing,
       });
       const nextRunAtMs = scheduleNextRun(
@@ -823,13 +882,24 @@ export function applyOutcomeToAuthoritativeJob(
     (scheduleOwnership === "current" ||
       (result.onceIntervalChangeId !== undefined &&
         result.onceIntervalChangeId === job.state.runningScheduleChangeId));
-  const shouldDelete = applyJobResult(state, job, result, {
+  const editedDuringRun = !isDeepStrictEqual(
+    [result.job.payload, result.job.description],
+    [job.payload, job.description],
+  );
+  const runResult =
+    editedDuringRun && result.nextCheck?.delayMs === Infinity
+      ? { ...result, nextCheck: undefined }
+      : result;
+  const shouldDelete = applyJobResult(state, job, runResult, {
     eventPlan: opts.eventPlan,
     primaryDelivery: opts.primaryDelivery,
     scheduleMode:
-      opts.request?.preserveCadence && scheduleOwnership === "current" ? "preserve" : "advance",
+      opts.request?.preserveCadence && scheduleOwnership === "current" && !keepsLearning(job)
+        ? "preserve"
+        : "advance",
     scheduleOwnership,
     scheduleOwnershipAtMs: opts.request?.scheduleOwnershipAtMs,
+    replacedOneShot: result.activeJobMarker?.oneShotMoved === true && job.schedule.kind === "at",
     onExitWatcherCompletion: opts.request?.onExitWatcherCompletion,
     deferredNotifications: opts.deferredNotifications,
   });
