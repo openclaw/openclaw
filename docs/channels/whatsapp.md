@@ -342,6 +342,8 @@ WhatsApp shows a typing indicator while an automatic turn runs, unless typing is
 
 ## Troubleshooting
 
+If a DM goes unanswered after a restart or reconnect, run `openclaw channels logs --channel whatsapp --json`. Search for `Skipped WhatsApp DM` and match the `messageId`. The log shows whether the DM arrived outside the [catch-up window](#runtime-model) or lacked a valid timestamp.
+
 Access denials appear in Gateway logs as `Inbound message blocked (reason=...)`, at most once per reason per minute.
 
 <AccordionGroup>

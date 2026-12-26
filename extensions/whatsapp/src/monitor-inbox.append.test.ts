@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { whatsappInboundLog } from "./auto-reply/loggers.js";
 import {
   getSock,
   installWebMonitorInboxUnitTestHooks,
@@ -85,20 +86,33 @@ describe("append upsert handling (#20952)", () => {
     await listener.close();
   });
 
-  it("answers recent offline appends once across listener restarts", async () => {
+  it("answers recent DMs and logs expired DMs once across listener restarts", async () => {
+    using log = vi.spyOn(whatsappInboundLog, "info");
     getSock().authState.creds.accountSyncCounter = 1;
     const onMessage = vi.fn<InboxOnMessage>(async (msg) => {
       await msg.platform.reply("caught up");
     });
-    const timestamp = Math.floor(Date.now() / 1000) - 5 * 60;
+    const now = Math.floor(Date.now() / 1000);
+    const expired = now - 25 * 60;
     for (let restart = 0; restart < 3; restart++) {
       resetWebInboundDedupeForTests();
       const { listener, sock } = await startInboxMonitor(onMessage);
       try {
-        emitUpsert(sock, { id: "offline-restart", timestamp });
+        emitUpsert(sock, { id: "expired", timestamp: expired, body: "private text" });
+        emitUpsert(sock, { id: "offline-restart", timestamp: now - 5 * 60 });
         await waitForInboundWorkDrained();
         expect(onMessage).toHaveBeenCalledTimes(1);
+        expect(onMessage.mock.calls[0]?.[0].event.id).toBe("offline-restart");
         expect(sock.sendMessage).toHaveBeenCalledTimes(1);
+        expect(log).toHaveBeenCalledExactlyOnceWith(
+          "Skipped WhatsApp DM outside the catch-up window",
+          {
+            messageId: "expired",
+            timestamp: expired * 1000,
+            receivedAt: expect.any(Number),
+            consoleMessage: false,
+          },
+        );
       } finally {
         await listener.close();
       }
