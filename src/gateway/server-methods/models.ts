@@ -149,19 +149,11 @@ export const modelsHandlers: GatewayRequestHandlers = {
               requesterProfileId: preparedScope.requesterProfileId,
               readScope: scope,
             };
-            const retained =
-              params.refresh !== true
-                ? await context.readPreparedModelsList?.(request, { retainedOnly: true })
-                : undefined;
-            if (!retained) {
-              await recovery;
-              assertCurrent();
-            }
             const readModels = await prepareSessionModelsList({
               context,
               client,
               request,
-              retained,
+              recovery,
               publicationScope: preparedScope,
               assertCurrent,
             });

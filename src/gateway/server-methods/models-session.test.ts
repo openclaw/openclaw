@@ -510,6 +510,9 @@ it("shares native selection revisions with rows without borrowing host auth", as
     ] satisfies AgentHarnessSessionRuntimeOwnership[]) {
       ownership = next;
       const current = await read();
+      if (next.modelRef && next.modelRef.model === f.snapshot.entries[0]?.id) {
+        expect(current.payload).toHaveProperty("models.0.agentRuntime.id", "catalog-native");
+      }
       expect(current.revision).not.toBe(revision);
       revision = current.revision;
     }

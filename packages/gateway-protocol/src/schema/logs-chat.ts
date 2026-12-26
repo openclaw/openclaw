@@ -16,6 +16,7 @@ import {
 } from "./chat-history-constants.js";
 import { closedObject } from "./closed-object.js";
 import { HumanMentionsSchema } from "./human-mentions.js";
+import type { ModelChoice, ModelsListResult } from "./model-catalog.js";
 import { ChatSendSessionKeyString, InputProvenanceSchema, NonEmptyString } from "./primitives.js";
 import { SessionGoalSchema } from "./sessions-goal.js";
 import { SessionPermissionModeSchema, SessionToolOverridesSchema } from "./sessions-row.js";
@@ -230,6 +231,7 @@ export const ChatHistoryCursorResultSchema = Type.Union([
 export const ChatMetadataParamsSchema = Object.assign(
   closedObject({
     agentId: Type.Optional(NonEmptyString),
+    mode: Type.Optional(Type.Literal("composer")),
     includeModels: Type.Optional(
       Type.Boolean({
         description:
@@ -258,8 +260,26 @@ export const ChatMetadataParamsSchema = Object.assign(
       }),
     ),
   }),
-  { not: { required: ["sessionKey", "authProfileId"] } },
+  {
+    not: { required: ["sessionKey", "authProfileId"] },
+    anyOf: [
+      { not: { required: ["mode"] } },
+      {
+        required: ["sessionKey"],
+        not: { anyOf: [{ required: ["includeModels"] }, { required: ["ifRevision"] }] },
+      },
+    ],
+  },
 );
+
+export type ChatComposerMetadataResult = Pick<
+  ModelsListResult,
+  "modelSelectionPolicy" | "recording" | "sessionModelRevision" | "refreshFailed"
+> & {
+  currentModel: ModelChoice | null;
+  hasChoices: boolean;
+  pending: boolean;
+};
 
 export const ChatPredictParamsSchema = closedObject({
   sessionKey: NonEmptyString,

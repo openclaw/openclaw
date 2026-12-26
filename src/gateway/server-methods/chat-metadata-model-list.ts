@@ -2,10 +2,15 @@ import { isDeepStrictEqual } from "node:util";
 import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { ModelsListResult } from "../../../packages/gateway-protocol/src/schema/model-catalog.js";
+import { resolveEffectiveAgentDir } from "../../agents/agent-scope-config.js";
 import type { AuthProfileStore } from "../../agents/auth-profiles.js";
+import { resolveProviderEnvAuthLookupMaps } from "../../agents/model-auth-env-vars.js";
+import { parseConfiguredModelVisibilityEntries } from "../../agents/model-selection-shared.js";
 import { resolveAdditionalConfiguredModelRefs } from "../../agents/model-visibility-policy.js";
+import { getPendingPreparedModelRuntimeReplacement } from "../../agents/prepared-model-catalog.js";
 import { getPreparedModelRuntimeAuthMaterializations } from "../../agents/prepared-model-runtime-auth.js";
 import { PreparedModelRuntimePublicationSupersededError } from "../../agents/prepared-model-runtime.errors.js";
+import { collectConfigRuntimeEnvVars } from "../../config/config-env-values.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
 import type { CurrentReadAuthority } from "../../shared/current-read-authority.js";
@@ -13,6 +18,7 @@ import { captureOpenClawStateReadContext } from "../../state/openclaw-state-work
 import { isUserModelAuthProfileId } from "../../state/user-model-account-id.js";
 import { listUserProfileAuthLinksAsync } from "../../state/user-model-accounts.js";
 import { captureUserProfileModelAccountLinksAuthority } from "../../state/user-profile-events.js";
+import { normalizeOptionalSecretInput } from "../../utils/normalize-secret-input.js";
 import type { PreparedGenerationFacts } from "./chat-metadata-facts.js";
 import {
   preparedRecordingCatalog,
@@ -115,8 +121,9 @@ export function retainPublishedModelsList(
     config.agents?.defaults?.modelPolicy,
     config.agents?.entries?.[agentId]?.modelPolicy,
   ];
+  const changed = !isDeepStrictEqual(selection(previous), selection(current));
   if (
-    !isDeepStrictEqual(selection(previous), selection(current)) ||
+    changed ||
     (fallback &&
       !retained.some(({ provider, id }) => buildModelCatalogRef(provider, id) === fallback))
   ) {
@@ -131,7 +138,36 @@ export function retainPublishedModelsList(
     ...(providerOutcomes && {
       providerOutcomes: providerOutcomes.filter((outcome) => keep(outcome.provider)),
     }),
-    ...(pendingProviders && { pendingProviders: pendingProviders.filter(keep) }),
+    get pendingProviders() {
+      const pending = pendingProviders?.filter(keep);
+      const { config, agentId, authStore } = current;
+      const scope = (cfg: OpenClawConfig) => [cfg.plugins, cfg.models?.mode];
+      if (!recording || changed || !isDeepStrictEqual(scope(config), scope(previous.config))) {
+        return pending;
+      }
+      const agentDir = resolveEffectiveAgentDir(config, agentId);
+      const replacement = getPendingPreparedModelRuntimeReplacement({ config, agentId, agentDir });
+      if (!replacement) {
+        return pending;
+      }
+      void replacement.catch(() => undefined);
+      const configured = config.models?.providers ?? {};
+      const keys = Object.keys(configured).filter((id) => configured[id]?.apiKey);
+      const profiles = Object.values(authStore.profiles).map(({ provider }) => provider);
+      const env = collectConfigRuntimeEnvVars(config);
+      const present = (key: string) => normalizeOptionalSecretInput(process.env[key]) ?? env[key];
+      const { envCandidateMap: vars } = resolveProviderEnvAuthLookupMaps({
+        config,
+        metadataSnapshot: recording.projector.metadataSnapshot,
+        includeUntrustedWorkspacePlugins: false,
+      });
+      const supplied = Object.keys(vars).filter((id) => vars[id]?.some(present));
+      const candidates = keys.concat(profiles, supplied).map(normalizeProviderId);
+      const policy = parseConfiguredModelVisibilityEntries({ cfg: config, agentId });
+      const added = (id: string) => !policy.hasEntries || policy.providerWildcards.has(id);
+      const rotating = candidates.filter((id) => (kept.has(id) || added(id)) && !keep(id));
+      return rotating.length ? [...new Set([...(pending ?? []), ...rotating])] : pending;
+    },
   };
 }
 

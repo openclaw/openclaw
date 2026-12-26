@@ -1,10 +1,12 @@
 import { acceptsAudioBlocks } from "@openclaw/ai/provider-types";
+import { parseProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import type {
   ModelsListParams,
   ModelsListResult,
 } from "../../../packages/gateway-protocol/src/schema/model-catalog.js";
 import { isDefaultAgentRuntimeId } from "../../agents/agent-runtime-id.js";
 import { resolveEffectiveAgentDir } from "../../agents/agent-scope-config.js";
+import { DEFAULT_PROVIDER } from "../../agents/defaults.js";
 import { createModelCatalogDecisions } from "../../agents/model-catalog-decisions.js";
 import { findSelectedCatalogEntry } from "../../agents/model-catalog-lookup.js";
 import type { ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
@@ -28,7 +30,10 @@ import {
   allowsStoredModelOverride,
   createModelVisibilityPolicy,
 } from "../../agents/model-visibility-policy.js";
-import { resolveOperatorModelDefault } from "../../agents/operator-model-policy.js";
+import {
+  captureOperatorModelPolicySnapshot,
+  resolveOperatorModelDefault,
+} from "../../agents/operator-model-policy.js";
 import type { PreparedOperatorModelPolicy } from "../../agents/operator-model-policy.types.js";
 import { ToolAuthorizationError } from "../../agents/tool-input-error.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -37,9 +42,11 @@ import { resolveSessionCatalogRuntime } from "./chat-metadata-session-projection
 import { preparedRecordingCatalog } from "./models-list-context.js";
 
 type Recording = NonNullable<ModelsListResult["recording"]>;
-const unavailable: Recording = { supported: false, revision: "unavailable" };
+type Target = ChatMetadataReadParams["turnModel"];
+type Decision = { recording: Recording; target?: Target; pending?: boolean };
 
 export function recordingDecision(input: {
+  waiting?: readonly string[];
   cfg: OpenClawConfig;
   agentId: string;
   scope?: ChatMetadataReadParams;
@@ -48,16 +55,10 @@ export function recordingDecision(input: {
   discovered?: ModelCatalogSnapshot;
   result: ModelsListResult;
   catalog: ModelsListResult;
-}): Recording {
+}): Decision {
   const { cfg, agentId, scope, draft, operatorModelPolicy, result, catalog } = input;
   const session = scope?.sessionEntry;
-  if (
-    cfg.cloudWorkers?.requiredProfile ||
-    scope?.workerInference === "worker" ||
-    scope?.turnModel?.unsupportedChat
-  ) {
-    return unavailable;
-  }
+  const unavailable: Decision = { recording: { supported: false, revision: "unavailable" } };
   const facts = preparedRecordingCatalog.get(result.models);
   const normalization = {
     cfg,
@@ -74,15 +75,25 @@ export function recordingDecision(input: {
       ? turn.probeFallback
       : turn) ??
     primary;
-  if (!initial) {
-    return unavailable;
-  }
   const visibility = createModelVisibilityPolicy({
     ...normalization,
-    defaultProvider: primary?.provider ?? initial.provider,
+    defaultProvider: primary?.provider ?? initial?.provider ?? DEFAULT_PROVIDER,
     defaultModel: primary,
     catalog: facts?.projector.snapshot.entries ?? result.models,
   });
+  const { waiting, operatorModelPolicy: role } = input;
+  if (role && waiting?.length) {
+    const rules = captureOperatorModelPolicySnapshot(role);
+    const agent = visibility.allowAny ? [] : visibility.allowedKeys;
+    const keys = [...agent, ...(rules?.allowed.wildcards ?? [])];
+    const refs = [...role.models, ...keys.map(parseProviderModelRef)];
+    unavailable.pending = refs.some(
+      (ref) => ref && waiting.includes(ref.provider) && visibility.allows(ref) && role.allows(ref),
+    );
+  }
+  if (!initial || turn?.unsupportedChat) {
+    return unavailable;
+  }
   const locked = session?.modelSelectionLocked;
   let requested = { provider: initial.provider, model: initial.model };
   if (!locked && !allowsStoredModelOverride(visibility, requested, session)) {
@@ -133,6 +144,11 @@ export function recordingDecision(input: {
         ? { cfg, provider }
         : undefined,
     );
+  const pinnedRuntime = runtimeFor(requested.provider, requested.model);
+  unavailable.target = { ...requested, pinnedRuntime };
+  if (cfg.cloudWorkers?.requiredProfile || scope?.workerInference === "worker") {
+    return unavailable;
+  }
   const attempt = previewModelFallbackAttempt({
     cfg,
     agentId,
@@ -260,5 +276,5 @@ export function recordingDecision(input: {
     api: evaluation?.selectedRoute?.api ?? entry?.api,
     baseUrl: evaluation?.selectedRoute?.baseUrl ?? entry?.baseUrl,
   });
-  return { supported: true, revision };
+  return { ...unavailable, recording: { supported: true, revision } };
 }

@@ -693,7 +693,11 @@ export async function prepareModelsListResult({
         }),
       };
     }
+    const turn = scope?.turnModel;
+    const saved = turn?.probeFallback;
+    const fallbackRef = saved && buildModelCatalogRef(saved.provider, saved.model);
     const evaluations = new Map<string, ModelAuthAvailabilityEvaluation>();
+    const variantsByKey = new Map<string, ModelCatalogEntry>();
     const projectRuntimes = new Map<string, (row: ModelChoice) => void>();
     const twinRoutes = new Map<string, CliRuntimeTwinRoute>();
     const selectionPolicies =
@@ -741,11 +745,16 @@ export async function prepareModelsListResult({
             twinRoutes.set(key, twin);
           }
           const ref = buildModelCatalogRef(entry.provider, entry.id);
+          const selected = turn?.provider === entry.provider && turn.model === entry.id;
+          const fallback = ref === fallbackRef ? profiles.runtimeOverride : undefined;
+          const pin = selected ? turn.pinnedRuntime : fallback;
+          const pinned = pin ? projector.prepareRuntimeVariant(entry, pin, variants) : undefined;
           const { host, project } = prepareModelPickerRuntimeProjection({
             cfg,
             agentId,
             entry,
             variants,
+            pinnedRuntime: pin,
             requestedRuntimes: configuredEntriesByKey.get(ref)?.pickerRuntimes,
             defaultRuntimes: defaultEntriesByKey?.get(ref)?.pickerRuntimes,
             previewDefaultBase,
@@ -757,7 +766,11 @@ export async function prepareModelsListResult({
             projectRuntimes.set(key, project);
           }
           return () => {
-            const evaluation = evaluateNative(entry, host);
+            const variant = pinned?.();
+            if (variant) {
+              variantsByKey.set(key, variant.entry);
+            }
+            const evaluation = variant?.evaluation ?? evaluateNative(entry, host);
             evaluations.set(key, evaluation);
             const syntheticLocal =
               evaluation.routeResolution === null &&
@@ -788,7 +801,7 @@ export async function prepareModelsListResult({
               if (!evaluation) {
                 throw new Error("Model catalog publication omitted prepared auth evaluation");
               }
-              const projected = projectPublic(entry, evaluation);
+              const projected = projectPublic(variantsByKey.get(key) ?? entry, evaluation);
               projectRuntimes.get(key)?.(projected);
               if (recommendationRank(entry) !== undefined) {
                 projected.recommended = true;

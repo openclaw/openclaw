@@ -1,3 +1,4 @@
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import { Check } from "typebox/value";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -24,10 +25,12 @@ import {
 import { createGatewayRequestContext } from "../server-request-context.js";
 import { makeContextParams } from "../server-request-context.test-support.js";
 import {
+  createModelsListTestContext,
   listModels,
   providerCatalogEntry,
   requestModelsList,
 } from "./models-list-result.openai-routes.test-support.js";
+import { prepareChatComposerMetadata } from "./models-list-session.js";
 
 function catalogEntry(id: string): ModelCatalogEntry {
   return { id, name: id, provider: "custom", api: "openai-responses" };
@@ -449,6 +452,25 @@ describe("models.list plugin metadata handoff", () => {
       expect(
         result.models.find((model) => `${model.provider}/${model.id}` === CLAUDE_MODEL)?.available,
       ).toBe(true);
+      if (view === "configured" && !cliOnly) {
+        const cfg: OpenClawConfig = { agents: { entries: { main: { models: claudeModels() } } } };
+        const context = createModelsListTestContext({ cfg, catalog: [] });
+        context.readPreparedModelsList = async () => result;
+        const options = { context, client: null };
+        const selected = async (model: string, unsupportedChat?: true) => {
+          const turnModel = { provider: "claude-cli", model, unsupportedChat };
+          const scope = { agentId: "main", sessionKey: "agent:main:composer", turnModel };
+          return (await prepareChatComposerMetadata(options, scope, () => {}))(cfg);
+        };
+        const id = "claude-opus-5";
+        const expected = { provider: "anthropic", id, agentRuntime: { id: "claude-cli" } };
+        expect((await selected(id)).currentModel).toMatchObject(expected);
+        const absent = { currentModel: null, recording: { supported: false } };
+        expect(await selected("missing")).toMatchObject(absent);
+        expect(await selected(id, true)).toMatchObject(absent);
+        expectDefined(result.models[0], "canonical model").agentRuntime = undefined;
+        expect(await selected(id)).toMatchObject(absent);
+      }
     },
   );
 

@@ -529,6 +529,16 @@ it.each([true, false])(
           ],
           recording: { supported: audio },
         });
+        const probeFallback = { provider, model: host.id };
+        const direct = { ...probeFallback, pinnedRuntime: "openclaw" };
+        const sessionEntry = { agentRuntimeOverride: "openclaw", providerOverride: provider };
+        const scope = { agentId: "main", sessionKey: "agent:main:saved", sessionEntry };
+        const expected = { agentRuntime: { id: "openclaw" }, input: host.input };
+        for (const turnModel of [direct, { provider, model: "probe", probeFallback }]) {
+          const readScope = { ...scope, turnModel };
+          const { read } = await prepareModelsListResult({ ...params, readScope });
+          expect(read().models[0]).toMatchObject(expected);
+        }
       },
       { agentEnv: "main" },
     );

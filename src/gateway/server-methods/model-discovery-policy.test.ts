@@ -3,6 +3,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { describe, expect, it, vi } from "vitest";
 import type { ModelsListResult } from "../../../packages/gateway-protocol/src/index.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import * as sessionRuntime from "../../agents/harness/session-runtime-ownership.js";
 import { modelDefinition } from "../../agents/model-auth.fixtures.test-support.js";
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
@@ -142,6 +143,86 @@ function onlyRecord(value: unknown) {
 }
 
 describe("operator model discovery at registered reads", () => {
+  const cases = ["user", "auto", "alternate", "native", "role"] as const;
+  it.each(cases)("presents only the selected model and recording decision (%s)", async (source) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const f = createFixture();
+      const primary = { provider: "example", id: "primary", name: "Default" };
+      const scope = { agentId: "main", sessionKey: "agent:main:recording" };
+      f.client.connect.caps = ["model-selection-policy"];
+      const extra = source === "alternate" ? "aux/a*" : source === "user" ? "aux/b*" : "aux/a1";
+      const allow = ["example/primary", "custom-choice", extra];
+      f.role.modelPolicy = { sourceAgent: "main", allow };
+      const defaults = expectDefined(f.cfg.agents?.defaults, "agent defaults");
+      defaults.modelPolicy = { allow: ["example/*", "aux/a*"] };
+      if (source === "role") {
+        const model = { primary: "example/custom", fallbacks: ["example/primary"] };
+        expectDefined(f.cfg.agents?.entries, "agents").voice = { model };
+        f.role.modelPolicy = { sourceAgent: "voice" };
+        defaults.model = { primary: "example/primary", fallbacks: ["example/custom"] };
+      }
+      if (source === "auto") {
+        const fallbacks = ["example/primary", "example/custom"];
+        defaults.model = { primary: "example/restricted-model", fallbacks };
+      }
+      await state.writeConfig(f.cfg);
+      setRuntimeConfigSnapshot(f.cfg);
+      const native = source === "native";
+      const runtime = source === "alternate" ? "openclaw" : undefined;
+      using ownership = vi.spyOn(sessionRuntime, "readSessionRuntimeOwnershipAsync");
+      if (native) {
+        const modelRef = { provider: "example", model: "custom" };
+        ownership.mockResolvedValue({ model: "native", auth: "host", modelRef });
+      }
+      await upsertSessionEntryCore(scope, {
+        sessionId: "recording",
+        updatedAt: 1,
+        createdActor: { type: "human", source: "profile", id: f.person.id },
+        providerOverride: "example",
+        modelOverride: native ? "primary" : source === "role" ? "restricted-model" : "custom",
+        modelSelectionLocked: native,
+        modelOverrideSource: source === "auto" ? "auto" : "user",
+        agentRuntimeOverride: runtime,
+        modelOverrideFallbackOriginProvider: source === "auto" ? "example" : undefined,
+        modelOverrideFallbackOriginModel: source === "auto" ? "restricted-model" : undefined,
+      });
+      const voice: ModelsListResult["models"][number] = { ...primary, id: "custom", name: "Voice" };
+      if (source === "alternate") {
+        voice.available = false;
+        voice.agentRuntime = { id: "other", source: "model" };
+        const agentRuntime = { id: "openclaw", source: "model" } as const;
+        voice.runtimeChoices = [{ agentRuntime, available: true, input: ["text", "audio"] }];
+      } else {
+        voice.input = ["text", "audio"];
+      }
+      const accountSelection = { kind: "automatic", label: "Automatic" } as const;
+      f.context.readPreparedModelsList = async ({ readScope }) => {
+        expect(readScope?.turnModel?.pinnedRuntime).toBe(runtime);
+        if (native) {
+          expect(readScope?.turnModel).toEqual({ provider: "example", model: "custom" });
+        }
+        if (source === "auto") {
+          const probe = { model: "restricted-model", probeFallback: { model: "custom" } };
+          expect(readScope?.turnModel).toMatchObject(probe);
+        }
+        return { models: [primary, voice], accountSelection, pendingProviders: ["aux"] };
+      };
+      const full = response(await f.request("models.list", { ...scope, view: "configured" }));
+      expect(full.models).toContainEqual(expect.objectContaining({ id: "custom" }));
+      const composer = response(await f.request("chat.metadata", { ...scope, mode: "composer" }));
+      expect(composer.modelSelectionPolicy).toMatchObject({ defaultModel: "example/primary" });
+      const currentModel = { provider: "example", id: "custom", input: ["text", "audio"] };
+      expect(composer.recording).toEqual({ supported: true, revision: expect.any(String) });
+      expect(composer).toMatchObject({ currentModel, hasChoices: !native });
+      expect(composer.pending).toBe(source !== "role" && source !== "user");
+      expect(composer.recording).toEqual(full.recording);
+      expect(composer.sessionModelRevision).toEqual(full.sessionModelRevision);
+      expect(composer).not.toHaveProperty("accountSelection");
+      expect(composer).not.toHaveProperty("models");
+      expect(f.readChatMetadata).not.toHaveBeenCalled();
+    });
+  });
+
   it.each([
     { policy: { allow: [] }, defaultModel: null, acceptsReset: false },
     {
@@ -178,6 +259,13 @@ describe("operator model discovery at registered reads", () => {
       expect(models.mock.calls[0]?.[1]).toMatchObject({
         modelSelectionPolicy: { restricted: true, defaultModel: expected.defaultModel },
       });
+      const composer = response(await f.request("chat.metadata", { ...scope, mode: "composer" }));
+      expect(composer).toMatchObject({
+        currentModel: expected.defaultModel ? { id: "fallback", provider: "example" } : null,
+        modelSelectionPolicy: { restricted: true, defaultModel: expected.defaultModel },
+        hasChoices: expected.acceptsReset,
+      });
+      expect(JSON.stringify(composer)).not.toContain("restricted-model");
       const reset = await f.request("sessions.patch", { key: scope.sessionKey, model: null });
       expect(reset.mock.calls).toHaveLength(1);
       expect(reset.mock.calls[0]?.[0]).toBe(expected.acceptsReset);

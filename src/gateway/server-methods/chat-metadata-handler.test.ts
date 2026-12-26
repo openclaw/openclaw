@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { PreparedModelRuntimePublicationSupersededError as SupersededError } from "../../agents/prepared-model-runtime.errors.js";
+import * as runtime from "../../agents/prepared-model-runtime.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
@@ -268,6 +269,35 @@ async function publishFixture(
 }
 
 describe("chat metadata ownership", () => {
+  it("rejects invalid composer selectors before preparation and retries unavailable catalogs", () =>
+    withMetadataFixture(async ({ context, request }) => {
+      const sessionKey = "agent:main:composer";
+      const load = vi.fn<NonNullable<GatewayRequestContext["readPreparedModelsList"]>>();
+      context.readPreparedModelsList = load;
+      const invalid = expect.objectContaining({ code: "INVALID_REQUEST" });
+      for (const params of [
+        {},
+        { sessionKey, includeModels: false },
+        { sessionKey, ifRevision: "previous" },
+        { sessionKey, authProfileId: "example:other" },
+      ]) {
+        const reply = await request({ ...params, mode: "composer" });
+        expect(reply).toHaveBeenCalledExactlyOnceWith(false, undefined, invalid);
+      }
+      expect(load).not.toHaveBeenCalled();
+      const read = () => request({ mode: "composer", sessionKey });
+      load.mockRejectedValueOnce(new runtime.PreparedModelRuntimeOwnerNotPublishedError("Busy"));
+      const starting = expect.objectContaining({ code: "UNAVAILABLE", retryable: true });
+      expect(await read()).toHaveBeenCalledExactlyOnceWith(false, undefined, starting);
+      using recover = vi.spyOn(runtime, "ensureGatewayPreparedModelRuntimeReady");
+      recover.mockRejectedValueOnce(new Error("Retry later"));
+      load.mockResolvedValue({ models: [] });
+      const empty = expect.objectContaining({ currentModel: null });
+      expect(await read()).toHaveBeenCalledWith(true, empty);
+      expect(load).toHaveBeenLastCalledWith(expect.anything(), { retainedOnly: true });
+      expect(recover).toHaveBeenCalledWith({ agentId: "main" });
+    }));
+
   it.for([
     { includeModels: false, first: "response" },
     { includeModels: true, first: "placement" },
@@ -547,6 +577,9 @@ describe("chat metadata dispatch authority", () => {
                 message: expect.stringContaining("not found"),
               }),
             );
+            const compact = fixture.dispatch({ sessionKey, mode: "composer" });
+            await compact.pending;
+            expect(compact.respond.mock.calls).toEqual(respond.mock.calls);
             expect(fixture.readChatMetadata).not.toHaveBeenCalled();
           }
         },
