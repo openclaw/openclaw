@@ -52,6 +52,9 @@ pairing).
 | Probe window                 | 10 s or three times the last probe round trip, whichever is longer |
 | First reply                  | 60 s from the earliest unanswered request on this connection       |
 
+A missing reply to a presence or viewer update does not disconnect an otherwise
+responsive tab. The browser still checks for a silent connection.
+
 Any event or reply on this connection ends the silence check. The browser sends
 one confirmation halfway through the probe window and reconnects after another
 full window of silence. The window cannot exceed the longer of 10 seconds and
