@@ -730,12 +730,17 @@ describe("CommandPalette search", () => {
   });
 
   it.each(["typo retry", "archive refresh", "title refresh"])(
-    "keeps completed results available during a %s",
+    "keeps completed results available during %s",
     async (pending) => {
       const refresh = pending !== "typo retry";
       const delayed = createDeferred<unknown>();
       const trip = createSessionResult("agent:main:trip", "Island trip");
       trip.sessions[0]!.archived = true;
+      const other = createSessionResult("agent:main:boat", "Boat trip");
+      other.sessions[0]!.archived = true;
+      const page = transcriptResult(trip, "Last ferry");
+      const second = transcriptResult(other, "Last ferry");
+      const live = createDeferred<unknown>();
       let refreshing = false;
       const { palette, context } = await mountSearch({
         methods: ["sessions.search"],
@@ -744,7 +749,15 @@ describe("CommandPalette search", () => {
             return { models: [] };
           }
           if (isRecord(params.scope) && params.scope.archived) {
-            return refreshing ? delayed.promise : transcriptResult(trip, "Last ferry");
+            return refreshing
+              ? delayed.promise
+              : {
+                  results: [...page.results, ...second.results],
+                  sessions: [...trip.sessions, ...other.sessions],
+                };
+          }
+          if (refreshing) {
+            return live.promise;
           }
           return params.query === "last ferry" ? { results: [], sessions: [] } : delayed.promise;
         },
@@ -766,8 +779,13 @@ describe("CommandPalette search", () => {
           refreshing = true;
           setInputValue(input, "last ferry ");
           await settlePalette(palette);
+          pressKey(input, "ArrowDown");
+          await palette.updateComplete;
+          expectActive(palette, findPaletteOption(palette, "Boat trip")!);
+          live.resolve({ results: [], sessions: [] });
+          await settlePalette(palette, 0);
         }
-        expectActive(palette, findPaletteOption(palette, "Island trip")!);
+        expectActive(palette, findPaletteOption(palette, refresh ? "Boat trip" : "Island trip")!);
         if (pending === "title refresh") {
           palette.querySelector<HTMLButtonElement>(".cmd-palette__filter:nth-child(2)")!.click();
           await settlePalette(palette, 0);
@@ -776,9 +794,10 @@ describe("CommandPalette search", () => {
           return;
         }
         pressKey(input, "Enter");
+        const key = refresh ? "boat" : "trip";
         expect(palette.onNavigate).toHaveBeenCalledWith("chat", {
-          pathname: "/chat/main/trip",
-          search: "?message=message&transcript=trip",
+          pathname: `/chat/main/${key}`,
+          search: `?message=message&transcript=${key}`,
           hash: "#hit=entry",
         });
       } finally {

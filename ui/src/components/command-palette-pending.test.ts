@@ -212,7 +212,7 @@ describe("CommandPalette pending searches", () => {
   }
 
   it.each([
-    ["partial", "OpenClaw couldn’t search all messages. Try again."],
+    ["partial", "OpenClaw couldn’t search all messages. Edit your search to try again."],
     ["model failure", "OpenClaw couldn’t load the model list. Edit your search to try again."],
   ] as const)("does not announce empty success for %s transcript results", async (name, notice) => {
     const { palette, query } = await emptyTranscriptSearch((method) => {
