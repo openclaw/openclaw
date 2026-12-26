@@ -147,7 +147,7 @@ export function restoreFinalizedStartupRun(params: {
     entry.status === "ok" &&
     entry.nextRunAtMs === undefined;
   job.state.startupCatchupAtMs = undefined;
-  if (entry.status !== "error" && params.triggerEval?.fired === false) {
+  if (params.triggerEval?.fired === false) {
     applyTriggerNoFireResult(
       state,
       job,

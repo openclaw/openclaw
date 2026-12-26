@@ -46,7 +46,6 @@ import type {
   CronFailureNotificationDetail,
   CronJob,
   CronJobPatch,
-  CronTriggerEvalOutcome,
   CronMessageChannel,
   CronRunErrorClassification,
   CronStoredJob,
@@ -539,7 +538,7 @@ export function retargetFailureDelivery(
 }
 
 type FailureAlertIncident = NonNullable<CronJob["state"]["failureAlertIncident"]>;
-type FailureAlertSignal = Required<Pick<FailureAlertIncident, "signature" | "scope">>;
+type FailureAlertSignal = Required<FailureAlertIncident>;
 
 const AGENT_SESSION_NOTICE: ResolvedFailureAlert = {
   channel: "last",
@@ -751,7 +750,6 @@ function startFailureAlertCycle(job: CronJob, incident: FailureAlertSignal, now:
   job.state.failureAlertIncident = {
     signature: streak ? `${incident.signature}~${streak}` : incident.signature,
     scope: current?.scope === "run" ? "run" : incident.scope,
-    countBeforeTrigger: current?.countBeforeTrigger,
   };
 }
 
@@ -783,31 +781,24 @@ function requestFailureNotification(
 }
 
 function failureRecoveryScope(
-  job: CronJob,
-  detail: CronFailureNotificationDetail | undefined,
-  triggerEval: CronTriggerEvalOutcome | undefined,
+  detail?: CronFailureNotificationDetail,
 ): FailureAlertIncident["scope"] {
-  return triggerEval?.fired === false ||
-    (detail?.kind === "script-failure" && detail.source === "trigger") ||
-    (job.trigger && detail?.kind === "human-owner-unavailable")
-    ? "trigger"
-    : "run";
+  return detail?.kind === "script-failure" && detail.source === "trigger" ? "trigger" : "run";
 }
 
 function recordUnresolvedFailure(
   job: CronJob,
-  scope: FailureAlertIncident["scope"],
+  detail?: CronFailureNotificationDetail,
 ): FailureAlertIncident {
+  const scope = failureRecoveryScope(detail);
   const incident = (job.state.failureAlertIncident ??= { scope });
   if (scope === "run") {
     incident.scope = "run";
-    incident.countBeforeTrigger = job.trigger ? job.state.consecutiveErrors : undefined;
   }
   return incident;
 }
 
 function failureIncident(params: {
-  scope: FailureAlertIncident["scope"];
   status: "error" | "skipped" | "delivery";
   error?: string;
   errorReason?: FailoverReason;
@@ -816,7 +807,7 @@ function failureIncident(params: {
 }): FailureAlertSignal {
   const cause =
     params.errorReason ?? params.failureNotificationDetail ?? cronFailureHashInput(params.error);
-  const { scope } = params;
+  const scope = failureRecoveryScope(params.failureNotificationDetail);
   return {
     signature: sha256Hex(
       JSON.stringify([
@@ -863,12 +854,8 @@ function recordErrorStreak(
   incident: FailureAlertIncident,
   job: CronJob,
   result: { error?: string; failureNotificationDetail?: CronFailureNotificationDetail },
-  scope: FailureAlertIncident["scope"],
 ): number {
   const count = job.state.consecutiveErrors ?? 0;
-  if (scope === "trigger" && incident.countBeforeTrigger !== undefined) {
-    incident.countBeforeTrigger = Math.min(incident.countBeforeTrigger, count - 1);
-  }
   const [notified = "", streak = ""] = (incident.signature ?? "").split("~");
   const [streakCause, streakStart] = streak.split("@");
   const cause = sha256Hex(
@@ -985,7 +972,6 @@ function maybeEmitFailureAlert(
   state: CronJobPolicyContext,
   params: {
     job: CronJob;
-    scope: FailureAlertIncident["scope"];
     alertConfig: ResolvedFailureAlert | null;
     status: "error" | "skipped";
     error?: string;
@@ -1087,7 +1073,7 @@ function maybeEmitFailureAlert(
     !isSignInFailure(params.errorReason) &&
     (terminal || params.job.state.lastFailureAlertAtMs === undefined);
   const incident = repair
-    ? { signature: REPAIR_SIGNATURE, scope: params.scope }
+    ? { signature: REPAIR_SIGNATURE, scope: failureRecoveryScope(params.failureNotificationDetail) }
     : failureIncident({ ...params, route: alertConfig });
   if (terminal || (repairPending && !repair)) {
     startFailureAlertCycle(params.job, incident, state.deps.nowMs());
@@ -1159,27 +1145,13 @@ function maybeEmitFailureAlert(
   params.deferredNotifications.push(alert);
 }
 
-export function resolveFailureIncident(job: CronJob): void {
-  if (!job.state.failureAlertIncident) {
+export function resolveFailureIncident(job: CronJob, opts?: { triggerOnly?: boolean }): void {
+  const incident = job.state.failureAlertIncident;
+  if (!incident || (opts?.triggerOnly && incident.scope !== "trigger")) {
     return;
   }
   delete job.state.failureAlertIncident;
   job.state.lastFailureAlertAtMs = undefined;
-}
-
-/**
- * A healthy trigger check ends trigger failures and keeps an unresolved job failure.
- * A count saved before `countBeforeTrigger` existed cannot be split, so it clears once.
- */
-export function resolveTriggerFailures(job: CronJob): void {
-  const incident = job.state.failureAlertIncident;
-  job.state.consecutiveErrors = Math.min(
-    job.state.consecutiveErrors ?? 0,
-    incident?.countBeforeTrigger ?? 0,
-  );
-  if (incident?.scope === "trigger") {
-    resolveFailureIncident(job);
-  }
 }
 
 export function finalizeCronFailureNotifications(
@@ -1190,7 +1162,6 @@ export function finalizeCronFailureNotifications(
     result: {
       status: "ok" | "error" | "skipped";
       error?: string;
-      triggerEval?: CronTriggerEvalOutcome;
       failureNotificationDetail?: CronFailureNotificationDetail;
       errorClassification?: CronRunErrorClassification;
       interruptedByRestart?: boolean;
@@ -1215,19 +1186,14 @@ export function finalizeCronFailureNotifications(
   if (aborted && !params.result.hadPotentialSideEffects) {
     return;
   }
-  const scope = failureRecoveryScope(
-    params.job,
-    params.result.failureNotificationDetail,
-    params.result.triggerEval,
-  );
   let streakCount: number | undefined;
   if (params.result.status !== "skipped") {
-    const incident = recordUnresolvedFailure(params.job, scope);
+    const incident = recordUnresolvedFailure(params.job, params.result.failureNotificationDetail);
     if (params.result.status === "error") {
       streakCount =
         aborted || params.result.interruptedByRestart
           ? 1
-          : recordErrorStreak(incident, params.job, params.result, scope);
+          : recordErrorStreak(incident, params.job, params.result);
     }
   }
   if (params.replay) {
@@ -1238,7 +1204,6 @@ export function finalizeCronFailureNotifications(
     !params.pendingTransientRetry
   ) {
     maybeEmitFailureAlert(state, {
-      scope,
       job: params.job,
       alertConfig: params.alertConfig,
       status: params.result.status,
@@ -1271,7 +1236,6 @@ export function finalizeCronFailureNotifications(
       params.job,
       params.alertConfig,
       failureIncident({
-        scope,
         status: "delivery",
         error: params.job.state.lastDeliveryError,
         errorReason: params.job.state.lastErrorReason,

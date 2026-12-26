@@ -21,7 +21,6 @@ import { settleLearningReport } from "../conversation-learning.js";
 import type { CronCompletionDeliveryFence } from "../delivery-attempt-fence.js";
 import { resolveCronDeliveryPlan } from "../delivery-plan.js";
 import { createCronRunDiagnosticsFromError } from "../run-diagnostics.js";
-import { cronScriptFailureMetadata } from "../script-failure.js";
 import type { CronRunReceiptHandle } from "../store/run-receipt.types.js";
 import type { CronAgentExecutionStarted, CronJob, CronRunErrorClassification } from "../types.js";
 import {
@@ -248,7 +247,6 @@ async function executeJobCoreWithTimeoutUnfinalized(
   const runAbortController = new AbortController();
   const progress: CronRunProgress = {};
   let hadPotentialSideEffects = false;
-  let conditionFired = false;
   let reportEffect: (() => void) | undefined;
   let committedReminder: CronCoreRunOutcome | undefined;
   let commandSettlement: Promise<CronCoreRunOutcome> | undefined;
@@ -348,9 +346,6 @@ async function executeJobCoreWithTimeoutUnfinalized(
       ...(isolatedAgentSetupTimeout ? { isolatedAgentSetupTimeout } : {}),
       ...(interruption !== "cancelled" && watchdog?.executionDeadlineExceeded()
         ? { failureNotificationDetail: { kind: "scheduler-execution-deadline" } as const }
-        : {}),
-      ...(interruption !== "cancelled" && job.trigger && !conditionFired
-        ? cronScriptFailureMetadata("trigger", "timeout")
         : {}),
       diagnostics: createCronRunDiagnosticsFromError("cron-setup", error, {
         nowMs: state.deps.nowMs,
@@ -459,10 +454,7 @@ async function executeJobCoreWithTimeoutUnfinalized(
             }
           : undefined,
       assertRunCurrent,
-      onConditionFired: async (wait) => {
-        conditionFired = true;
-        return (await opts?.onConditionFired?.(wait)) ?? "taken";
-      },
+      onConditionFired: opts?.onConditionFired,
       providerRunSlot: providerRunSlot && {
         tryStart: providerRunSlot.tryStart,
         wait: async (provider, signal) => {

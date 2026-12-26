@@ -24,7 +24,7 @@ import type {
 import {
   finalizeAutomationChecks,
   finalizeCronFailureNotifications,
-  resolveTriggerFailures,
+  resolveFailureIncident,
   resolveFailureAlert,
 } from "./failure-alerts.js";
 import {
@@ -240,6 +240,11 @@ export function applyJobResult(
   if (result.status === "error") {
     if (runFailed && !opts.replacedOneShot) {
       job.state.consecutiveErrors = previousConsecutiveErrors + 1;
+      // Without proof that the trigger fired, the failure belongs to the check.
+      const jobFailed = !job.trigger || result.triggerEval?.fired === true;
+      job.state.consecutiveJobErrors =
+        Math.min(job.state.consecutiveJobErrors ?? 0, previousConsecutiveErrors) +
+        (jobFailed ? 1 : 0);
     }
     job.state.consecutiveSkipped = 0;
   } else if (result.status === "skipped") {
@@ -759,8 +764,13 @@ export function applyTriggerNoFireResult(
   delete job.state.admissionDeferred;
   job.updatedAtMs = result.endedAt;
   if (opts.triggerOwnership !== "stale") {
+    job.state.consecutiveErrors = Math.min(
+      job.state.consecutiveErrors ?? 0,
+      job.state.consecutiveJobErrors ?? 0,
+    );
+    job.state.scheduleErrorCount = 0;
     applyTriggerEvaluationState(job, result.triggerEval, result.endedAt);
-    resolveTriggerFailures(job);
+    resolveFailureIncident(job, { triggerOnly: true });
   }
   if (opts.scheduleMode === "immediate-preserve" || opts.scheduleMode === "stale-preserve") {
     job.state.nextRunAtMs = previousNextRunAtMs;
@@ -788,9 +798,6 @@ export function applyTriggerNoFireResult(
           naturalNext === undefined ? undefined : Math.max(naturalNext, result.endedAt + floorMs),
         deferredNotifications: opts.deferredNotifications,
       });
-    }
-    if (job.state.nextRunAtMs !== undefined) {
-      job.state.scheduleErrorCount = 0;
     }
   } catch (err) {
     recordScheduleComputeError({

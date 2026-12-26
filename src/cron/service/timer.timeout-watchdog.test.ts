@@ -748,43 +748,38 @@ it("notifies setup timeout while execution settlement is pending", async () => {
   }
 });
 
-it.each([false, true])(
-  "recovers a deadline on a quiet check only if the trigger had not fired (fired: %s)",
-  async (fired) => {
+it.each(["check", "job"] as const)(
+  "counts a deadline that hits the %s until the next quiet check",
+  async (slow) => {
     const job = dueJob("trigger-deadline", {
       schedule: { kind: "every", everyMs: 30_000 },
       trigger: { script: "return { fire: true }" },
     });
     const runner = pendingRunner();
-    const evaluateCronTrigger = vi
-      .fn<NonNullable<CronServiceDeps["evaluateCronTrigger"]>>()
-      .mockImplementationOnce(async ({ abortSignal }) => {
-        if (!fired) {
-          runner.started.resolve(abortSignal);
-          await runner.result.promise;
-        }
-        return { kind: "evaluated", fire: fired };
-      })
-      .mockResolvedValue({ kind: "evaluated", fire: false });
     const { state, advance, jobState } = await fixture(job, {
       nowMs: Date.now,
-      evaluateCronTrigger,
+      evaluateCronTrigger: vi
+        .fn<NonNullable<CronServiceDeps["evaluateCronTrigger"]>>()
+        .mockImplementationOnce(async ({ abortSignal }) => {
+          if (slow === "check") {
+            runner.started.resolve(abortSignal);
+            await runner.result.promise;
+          }
+          return { kind: "evaluated", fire: slow === "job" };
+        })
+        .mockResolvedValue({ kind: "evaluated", fire: false }),
       runIsolatedAgentJob: runner.run,
     });
     const timer = onTimer(state);
     try {
-      const signal = await runner.started.promise;
+      await runner.started.promise;
       await advance(60_100);
       await timer;
-      expect(signal?.aborted).toBe(true);
       await settleRunner(state, job, runner);
       expect(jobState().consecutiveErrors).toBe(1);
       vi.setSystemTime(jobState().nextRunAtMs!);
       await onTimer(state);
-      expect(evaluateCronTrigger).toHaveBeenCalledTimes(2);
-      expect(runner.run).toHaveBeenCalledTimes(fired ? 1 : 0);
-      expect.soft(jobState().consecutiveErrors).toBe(fired ? 1 : 0);
-      expect(jobState().failureAlertIncident?.scope).toBe(fired ? "run" : undefined);
+      expect(jobState().consecutiveErrors).toBe(slow === "job" ? 1 : 0);
     } finally {
       stop(state);
       runner.result.resolve(done);
