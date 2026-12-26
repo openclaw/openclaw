@@ -992,6 +992,7 @@ class ChatControllerCommandControlsTest {
           cacheScope = { ChatCacheScope("gateway-a", 1) },
           captureRequestLease = { synchronized(connectionLock) { null } },
         )
+      controller.setChatVisible(true)
       controller.handleGatewayEvent(
         "sessions.changed",
         """{"sessionKey":"agent:main:other","session":{"key":"agent:main:other","agentId":"main","unread":true}}""",
