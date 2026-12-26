@@ -171,7 +171,7 @@ struct OnboardingStagedGatewaySetupSection: View {
                         .font(OpenClawType.subheadSemiBold)
                 }
             }
-            .font(OpenClawType.subheadSemiBold)
+            .buttonStyle(OpenClawPrimaryActionButtonStyle())
             .accessibilityIdentifier("Onboarding.SetupLink.Connect")
             .disabled(self.isBusy)
 
