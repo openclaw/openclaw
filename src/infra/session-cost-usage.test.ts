@@ -427,6 +427,49 @@ it("prices and aggregates usage with each row's agent-local registry", async () 
   }
 });
 
+it("uses the caller's state directory for both session usage and pricing", async () => {
+  const provider = "fixture";
+  const model = "trial";
+  const callerStateDir = path.join(root, "caller-state");
+  for (const [stateDir, inputPrice] of [
+    [root, 1],
+    [callerStateDir, 9],
+  ] as const) {
+    const agentDir = path.join(stateDir, "agents", "main", "agent");
+    await fs.mkdir(agentDir, { recursive: true });
+    await fs.writeFile(
+      path.join(agentDir, "models.json"),
+      JSON.stringify({
+        providers: pricingConfig(provider, model, breakdown(inputPrice, 2 * inputPrice)).models
+          .providers,
+      }),
+    );
+  }
+  const callerSessionsDir = path.join(callerStateDir, "agents", "main", "sessions");
+  await fs.mkdir(callerSessionsDir, { recursive: true });
+  await writeTranscript(
+    "priced-session",
+    assistant(
+      new Date().toISOString(),
+      { input: 1_000_000, output: 1_000_000, totalTokens: 2_000_000 },
+      { provider, model },
+    ),
+    callerSessionsDir,
+  );
+
+  const summary = await loadCostUsageSummary({
+    agentId: "main",
+    config: {},
+    env: { ...process.env, OPENCLAW_STATE_DIR: callerStateDir },
+  });
+  expect(summary.totals).toMatchObject({
+    totalTokens: 2_000_000,
+    totalCost: 27,
+    missingCostEntries: 0,
+  });
+  expect(summary.cacheStatus?.status).toBe("fresh");
+});
+
 it("excludes untimestamped entries from direct bounded session ranges", async () => {
   const assistantEntry = (timestamp: string | undefined, tokens: number, model = "gpt-5.5") =>
     modelMessage(timestamp, tokens, { model, content: [{ type: "tool_use", name: "weather" }] });
