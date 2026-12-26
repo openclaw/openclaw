@@ -59,4 +59,6 @@ export const COMMAND_ARG_FORMATTERS: Record<string, CommandArgsFormatter> = {
   debug: (values) => formatActionArgs(values, []),
   queue: (values) => formatNamedArgs(values, ["mode", "debounce", "cap", "drop"], ":", "mode"),
   exec: (values) => formatNamedArgs(values, ["host", "security", "ask", "node"], "="),
+  approve: ({ id, decision }) =>
+    [decision, id].map(normalizeArgValue).filter(Boolean).join(" ") || undefined,
 };

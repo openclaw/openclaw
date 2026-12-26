@@ -201,6 +201,14 @@ describe("handleApproveCommand", () => {
     expect(resolveApprovalOverGatewayMock).not.toHaveBeenCalled();
   });
 
+  it("keeps a leading decision when the approval id ends in another one", async () => {
+    await approveTelegram(createTelegramApproveCfg(), "/approve deny abc12345 allow-once");
+    expect(approvalResolverRequest()).toMatchObject({
+      approvalId: "abc12345 allow-once",
+      decision: "deny",
+    });
+  });
+
   it("accepts forwarded Telegram plugin approvals from approvers when native delivery is disabled", async () => {
     const result = await approveTelegram(
       createTelegramApproveCfg(false),
