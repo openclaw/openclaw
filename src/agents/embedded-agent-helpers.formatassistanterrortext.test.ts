@@ -524,6 +524,30 @@ describe("formatAssistantErrorText", () => {
     }
   });
 
+  it.each(["HTTP 503", "RESOURCE_EXHAUSTED", { status: 429 }])(
+    "distinguishes received data %j from the validation error",
+    (received) => {
+      const message = JSON.stringify({ error: "validation failed", received });
+      for (const diagnostic of [message, JSON.stringify({ error: { message } })]) {
+        const error = new APIError(
+          400,
+          { type: "invalid_request_error", message: diagnostic },
+          undefined,
+          new Headers(),
+        );
+        const assistant = makeAssistantMessageFixture(projectProviderError(error));
+        expect(classifyAssistantFailoverReason(assistant)).toBe("format");
+        expect(isRateLimitAssistantError(assistant)).toBe(false);
+        expect(
+          shouldRetryFailoverSignal({
+            signal: buildAssistantFailoverSignal(assistant),
+            classification: null,
+          }),
+        ).toBe(false);
+      }
+    },
+  );
+
   it.each(["", ". Supported values are: low."])(
     "recognizes a named field across proxy encodings (%s)",
     (suffix) => {
@@ -532,7 +556,12 @@ describe("formatAssistantErrorText", () => {
         JSON.stringify({ value: "café", message: "too many requests" }) +
         suffix;
       const encoded = JSON.stringify({ error: { message } }).replace("é", "\\u00e9");
-      for (const errorMessage of [message, "400 " + encoded]) {
+      const indexed = message.replace("reasoning.effort", "messages[0].content");
+      const wrapper = JSON.stringify({
+        message: indexed,
+        attempts: [{ status: 422, details: { error: { message: "Invalid input." } } }],
+      });
+      for (const errorMessage of [message, indexed, "400 " + encoded, "400 " + wrapper]) {
         const assistant = makeAssistantMessageFixture({ stopReason: "error", errorMessage });
         expect(isRateLimitAssistantError(assistant)).toBe(false);
         expect(
@@ -550,13 +579,15 @@ describe("formatAssistantErrorText", () => {
     'Invalid value: {"error":{"message":"too many requests"}}. Supported values are: low.',
     'Invalid choice {"attempts":[{"status":429,"details":"too many requests"}]}. Supported values are: low.',
     'Invalid choice {"broken":"too many requests"',
+    '{"error":"Upstream response","received":"too many requests"}',
+    '{"error":"validation failed","received":"bad","message":"too many requests"}',
   ])("preserves ambiguous or incomplete failure evidence %s", (errorMessage) => {
     const assistant = makeAssistantMessageFixture({ stopReason: "error", errorMessage });
     expect(isRateLimitAssistantError(assistant)).toBe(true);
   });
 
-  it("keeps transient markers inside rejected values separate from service errors", () => {
-    fc.assert(
+  it("keeps transient markers inside rejected values separate from service errors", async () => {
+    await fc.assert(
       fc.property(
         fc.constantFrom(
           "Invalid request: ",

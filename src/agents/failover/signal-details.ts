@@ -2,25 +2,66 @@ import { extractBalancedJsonFragments } from "@openclaw/normalization-core";
 import { safeParseJson, safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { parseApiErrorInfo } from "../../shared/assistant-error-format.js";
 
 const REJECTED_VALUE =
   /\b(?:invalid (?:choice|value)|unsupported value)(?:\s+for\s+["'`]?[\w.[\]-]+["'`]?)?\s*:?\s*$/iu;
 const REJECTED_REQUEST = /\b(?:invalid request|param(?:eter)? incorrect)\s*:?\s*$/iu;
 
+function cleanDiagnostic(json: string, depth: number): string {
+  const envelope = safeParseJsonRecord(json);
+  if (!envelope) {
+    return json;
+  }
+  let changed = false;
+  try {
+    const cleaned = JSON.stringify(envelope, function (this: unknown, key, field: unknown) {
+      if (key === "received") {
+        const parent = asOptionalRecord(this);
+        const label = parent?.error ?? parent?.message;
+        if (
+          typeof label === "string" &&
+          /^(?:input )?validation (?:failed|error)[.!:]?$/iu.test(label.trim())
+        ) {
+          changed = true;
+          return "(omitted)";
+        }
+      }
+      if (
+        typeof field !== "string" ||
+        (key !== "message" && key !== "details" && key !== "error")
+      ) {
+        return field;
+      }
+      const prose = withoutRejectedInput(field, depth + 1);
+      changed ||= prose !== field;
+      return prose;
+    });
+    return changed ? cleaned : json;
+  } catch {
+    return json;
+  }
+}
+
 export function withoutRejectedInput(raw: string, depth = 0): string {
-  if (depth > 4 || !raw.includes('"') || !/\b(?:invalid|unsupported|incorrect)\b/iu.test(raw)) {
+  if (
+    depth > 4 ||
+    !raw.includes('"') ||
+    !/\b(?:invalid|unsupported|incorrect|validation)\b/iu.test(raw)
+  ) {
     return raw;
   }
   let text = "";
   let offset = 0;
   for (const { json, startIndex, endIndex } of extractBalancedJsonFragments(raw)) {
+    if (!json.includes('"')) {
+      continue;
+    }
     const prefix = raw.slice(offset, startIndex);
-    let value = json;
     const echoed =
       REJECTED_VALUE.test(prefix) ||
       (REJECTED_REQUEST.test(prefix) &&
         /^\s*[.,;]?\s*supported values(?: are)?:/iu.test(raw.slice(endIndex + 1)));
+    let value = json;
     if (echoed) {
       const data = safeParseJson(json);
       const record = asOptionalRecord(data);
@@ -33,22 +74,7 @@ export function withoutRejectedInput(raw: string, depth = 0): string {
         value = "(omitted)";
       }
     } else {
-      const message = parseApiErrorInfo(json, "rejection")?.message;
-      if (message) {
-        const prose = withoutRejectedInput(message, depth + 1);
-        if (prose !== message) {
-          const envelope = safeParseJsonRecord(json);
-          if (envelope) {
-            value = JSON.stringify(envelope, (key, field: unknown) =>
-              (key === "message" || key === "details" || key === "error") &&
-              typeof field === "string" &&
-              field.trim() === message
-                ? prose
-                : field,
-            );
-          }
-        }
-      }
+      value = cleanDiagnostic(json, depth);
     }
     text += prefix + value;
     offset = endIndex + 1;
