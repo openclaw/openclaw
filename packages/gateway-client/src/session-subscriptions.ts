@@ -421,7 +421,6 @@ export class GatewaySessionMessageSubscriptionCoordinator {
         return { key: entry.key };
       }
       const historyOwner = options.waiter ?? replay?.find((waiter) => waiter.initialHistory);
-      const initialHistory = historyOwner?.initialHistory;
       const includeApprovals =
         replay !== undefined ||
         (entry.includeApprovals && (entry.admission === "active" || entry.handles.size > 0));
@@ -445,7 +444,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       const mode = hasFullOwner ? undefined : "narration";
       if (
         !replay &&
-        !initialHistory &&
+        !historyOwner?.initialHistory &&
         entry.admission === "active" &&
         entry.mode === mode &&
         entry.includeLiveToolOutput === includeLiveToolOutput
@@ -456,8 +455,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
         mode,
         includeApprovals,
         includeLiveToolOutput,
-        initialHistory,
-        initialHistoryTimeoutMs: historyOwner?.initialHistoryTimeoutMs,
+        historyOwner,
       });
       const response = result ?? null;
       const responseKey = response && "key" in response ? response.key : undefined;
@@ -500,11 +498,11 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       mode?: "narration";
       includeApprovals: boolean;
       includeLiveToolOutput: boolean;
-      initialHistory?: GatewaySessionMessageSubscriptionOptions["initialHistory"];
-      initialHistoryTimeoutMs?: number;
+      historyOwner?: PendingSubscription;
     },
   ) {
     const agentId = entry.key === "global" ? (entry.ownerAgentId ?? entry.agentId) : entry.agentId;
+    const history = subscription?.historyOwner;
     return this.#client.request<
       SessionMessageSubscriptionResponse & {
         agentId?: string | null;
@@ -519,14 +517,14 @@ export class GatewaySessionMessageSubscriptionCoordinator {
         mode: subscription?.mode,
         includeApprovals: subscription?.includeApprovals || undefined,
         includeLiveToolOutput: subscription?.includeLiveToolOutput || undefined,
-        initialHistory: subscription?.initialHistory,
+        initialHistory: history?.initialHistory,
       },
-      subscription?.initialHistory
+      history?.initialHistory
         ? {
             timeoutMs: Math.min(
               INITIAL_HISTORY_TIMEOUT_MS,
               resolveFiniteTimeoutDelayMs(
-                subscription.initialHistoryTimeoutMs,
+                history.initialHistoryTimeoutMs,
                 INITIAL_HISTORY_TIMEOUT_MS,
               ),
             ),

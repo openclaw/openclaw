@@ -261,6 +261,7 @@ async function synchronizeSelectedSessionMessageSubscription(
   let initialHistoryReceipt: InitialChatHistoryReceipt | undefined;
   const subscribe = async () => {
     let attempt = 0;
+    let initialHistoryTimeoutMs: number | undefined;
     while (isCurrent()) {
       try {
         let run: ReturnType<typeof captureChatHistoryRun>;
@@ -313,7 +314,7 @@ async function synchronizeSelectedSessionMessageSubscription(
               state.connected &&
               canSubscribeSessionApprovals(state.hello, state.client?.instanceId, state.selfUser),
             initialHistory: params ? initialHistory : undefined,
-            initialHistoryTimeoutMs: attempt > 0 ? remainingMonotonicMs(retryDeadline) : undefined,
+            initialHistoryTimeoutMs,
             signal,
           },
           opts?.beforeHello ? { beforeHello: true } : undefined,
@@ -346,7 +347,8 @@ async function synchronizeSelectedSessionMessageSubscription(
         if (!isCurrent()) {
           return null;
         }
-        if (remainingMonotonicMs(retryDeadline) <= 0) {
+        initialHistoryTimeoutMs = remainingMonotonicMs(retryDeadline);
+        if (initialHistoryTimeoutMs <= 0) {
           throw error;
         }
       }
