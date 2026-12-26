@@ -277,7 +277,10 @@ function tokenizeSandboxGlobPattern(pattern: string): SandboxGlobToken[] {
       flushLiteral();
       const compiledClass = compileSandboxGlobCharacterClass(pattern, index);
       const classPattern = new RegExp(compiledClass.source, "u");
-      tokens.push({ kind: "single", matches: (targetChar) => classPattern.test(targetChar) });
+      tokens.push({
+        kind: "single",
+        matches: (targetChar) => targetChar !== "/" && classPattern.test(targetChar),
+      });
       index = compiledClass.endIndex;
     } else {
       literal += char ?? "";
@@ -599,8 +602,13 @@ function compileSandboxGlobCharacterClass(
   for (; index < pattern.length; index += 1) {
     const char = pattern[index];
     if (char === "]" && body) {
+      const source = `[${negated ? "^" : ""}${body}]`;
+      // Reject positive classes whose range implicitly includes "/".
+      if (!negated && new RegExp(source, "u").test("/")) {
+        throw new Error("fs sandbox glob character class cannot match path separators.");
+      }
       return {
-        source: `[${negated ? "^" : ""}${body}]`,
+        source,
         endIndex: index,
       };
     }

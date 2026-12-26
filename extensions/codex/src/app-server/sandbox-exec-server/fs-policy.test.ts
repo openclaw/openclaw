@@ -65,6 +65,12 @@ it.each<[string, string[], string[]]>([
   ["/work/[ab].txt", ["/work/a.txt", "/work/b.txt"], ["/work/c.txt"]],
   ["/work/[!ab].txt", ["/work/c.txt"], ["/work/a.txt"]],
   ["/work/[a-b].txt", ["/work/b.txt"], ["/work/c.txt"]],
+  [
+    "/work/public[!.]*.txt",
+    ["/work/public_note.txt"],
+    ["/work/public.note.txt", "/work/public/secret.txt"],
+  ],
+  ["/work/public[^x]secret.txt", ["/work/public_secret.txt"], ["/work/public/secret.txt"]],
   ["/work/[]].txt", ["/work/].txt"], ["/work/a.txt"]],
   ["/?", ["/😀"], []],
   ["/*😀", ["/a😀"], ["/a😀b"]],
@@ -84,6 +90,7 @@ it.each<[string, string[], string[]]>([
 it.each([
   ["/work/[ab", "fs sandbox glob character class must be closed"],
   ["/work/[a/b]", "fs sandbox glob character class cannot match path separators"],
+  ["/work/a[.-0]b", "fs sandbox glob character class cannot match path separators"],
 ])("fails closed for unsupported character class %s", (pattern, message) => {
   expect(() => createGlobReadMatcher(pattern)).toThrow(message);
 });
