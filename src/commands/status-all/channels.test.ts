@@ -103,6 +103,16 @@ beforeEach(() => {
 });
 
 describe("buildChannelsTable", () => {
+  it.each([
+    { entries: ["a", "b", "c"], expected: "allow:a,b,c" },
+    { entries: ["a", "b", "c", "d"], expected: "allow:a,b,c (+1 more)" },
+    { entries: ["a", "b", "c", "d", "e"], expected: "allow:a,b,c (+2 more)" },
+  ])("marks only omitted allow entries in $expected", async ({ entries, expected }) => {
+    inspect({ allowFrom: entries });
+    const table = await buildChannelsTable(discordConfig);
+    expect(table.details[0]?.rows[0]?.Notes).toBe(expected);
+  });
+
   it("keeps a live gateway-backed account OK when local status cannot resolve the token", async () => {
     const table = await buildChannelsTable(discordConfig, {
       liveChannelStatus: {

@@ -11,8 +11,8 @@ sidebarTitle: "Control UI"
 The Knowledge page and chat panel. Part of the
 [Knowledge plugin](/plugins/knowledge) guide.
 
-You cannot edit records here. **Ask** starts a new session with the selected agent and
-sends your request with the record attached. The Scribes tab starts and controls scribes.
+Apart from restoring an earlier version of a page, you cannot edit records here. **Ask**
+starts a new session with the selected agent and sends your request with the record attached. The Scribes tab starts and controls scribes.
 The page does not need the **Custom plugin UI** Labs setting.
 
 ## Knowledge page
@@ -23,8 +23,13 @@ Open **Knowledge** from the Control UI sidebar.
 - **Browse** counts current pages, claims, and connections.
 - **Scribes** lists, starts, and controls [scribes](/plugins/knowledge/scribes).
 - Entity pages show a **Timeline** with one row per dated source, linked claims with
-  evidence, connections, backlinks, original files under **File details**, and revision
-  history.
+  evidence, connections, backlinks, and original files under **File details**.
+- The clock button on a page, claim, or connection with more than one version opens its
+  earlier versions. On an active page, **Restore** brings back the title and text of the
+  version you are reading. Open **Changes** in the confirmation to see what will be removed
+  and what will come back, and check for facts corrected since. The replaced version stays
+  in the list. Aliases, fields, sources, and linked claims stay as they are now. Restoring
+  needs `operator.write`.
 - **Activity & issues** shows validation findings and local Git checkpoint state.
 - The agent selector chooses whose store to view.
 

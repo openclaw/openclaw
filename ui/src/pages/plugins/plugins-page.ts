@@ -727,8 +727,11 @@ export function createPluginsPage(options: {
     };
   }
 
-  function selectDiscovery(selection: PluginDiscoverySelection) {
-    context.navigate("plugins", discoveryListLocation(selection));
+  function selectDiscovery(
+    update: (current: PluginDiscoverySelection) => PluginDiscoverySelection,
+  ) {
+    const current = pluginDiscoverySelectionFromSearch(context.router.getState().location.search);
+    context.navigate("plugins", discoveryListLocation(update(current)));
   }
 
   function updateDiscoveryQuery(query: string) {

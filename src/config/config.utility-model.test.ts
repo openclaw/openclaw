@@ -26,11 +26,12 @@ it("accepts string and primary/fallback forms without changing their authored sh
   const agents = {
     ownership: "explicit",
     defaults: {
+      activityRecapTimeoutSeconds: 60,
       utilityModel: { primary: "helper", fallbacks: ["local/backup", "remote/small"] },
     },
     entries: {
       inherited: {},
-      shorthand: { utilityModel: "local/small" },
+      shorthand: { utilityModel: "local/small", activityRecapTimeoutSeconds: 30 },
       disabled: { utilityModel: "" },
       primaryOnly: { utilityModel: { primary: "other" } },
       fallbackOnly: { utilityModel: { fallbacks: [] } },
@@ -38,6 +39,15 @@ it("accepts string and primary/fallback forms without changing their authored sh
   };
 
   expect(OpenClawSchema.parse({ agents }).agents).toEqual(agents);
+});
+
+it("rejects invalid and overflowing recap timers", () => {
+  for (const activityRecapTimeoutSeconds of [0, -1, 1.5, 3_000_000]) {
+    const setting = { activityRecapTimeoutSeconds };
+    for (const agents of [{ defaults: setting }, { entries: { worker: setting } }]) {
+      expect(OpenClawSchema.safeParse({ agents }).success).toBe(false);
+    }
+  }
 });
 
 it.each([{ fallbacks: "local/backup" }, { fallbacks: [false] }, { timeoutMs: 1000 }])(

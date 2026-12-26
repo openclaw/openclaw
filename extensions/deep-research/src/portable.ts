@@ -105,7 +105,7 @@ const verificationSchema = Type.Object(
             Type.Literal("unsupported"),
             Type.Literal("contradicted"),
           ]),
-          reason: Type.String({ maxLength: 500 }),
+          reason: Type.String(),
         },
         { additionalProperties: false },
       ),

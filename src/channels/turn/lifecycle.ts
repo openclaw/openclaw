@@ -180,14 +180,15 @@ function resolveAssembledReplyPipeline(
 }
 
 function markChannelDeliveryErrorVisible(error: unknown): unknown {
+  const mark = { sentBeforeError: true, visibleReplySent: true, deliveredInFull: true };
   if (isRecord(error)) {
     try {
-      Object.assign(error, { sentBeforeError: true, visibleReplySent: true });
+      Object.assign(error, mark);
       return error;
     } catch {}
   }
   const visibleError = new Error("visible channel reply delivery failed", { cause: error });
-  Object.assign(visibleError, { sentBeforeError: true, visibleReplySent: true });
+  Object.assign(visibleError, mark);
   return visibleError;
 }
 
@@ -312,7 +313,11 @@ async function settleChannelDeliveryAttempt(
     await settleReplyPendingFinalDelivery(
       attempt.payload,
       pending ? "unknown" : finalized?.visibleReplySent === false ? "suppressed" : "delivered",
-    );
+    ).catch((error: unknown) => {
+      throw pending || finalized?.visibleReplySent === false
+        ? error
+        : markChannelDeliveryErrorVisible(error);
+    });
     await runChannelDeliveryObserver({
       onDelivered,
       payload: attempt.payload,

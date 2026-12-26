@@ -2,9 +2,22 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import type { PluginHookRunStoppedEvent } from "../plugins/hook-run-stopped.types.js";
 import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
+import { resolveGlobalSet } from "../shared/global-singleton.js";
+import { notifyListeners, registerListener } from "../shared/listeners.js";
 import type { SessionStopSource } from "./session-controller.stop.js";
 
 const log = createSubsystemLogger("sessions/stop");
+
+type SessionRunStoppedListener = (event: PluginHookRunStoppedEvent) => void;
+
+const SESSION_RUN_STOPPED_LISTENERS = resolveGlobalSet<SessionRunStoppedListener>(
+  Symbol.for("openclaw.sessionRunStoppedListeners"),
+  "close-and-restart",
+);
+
+export function onSessionRunStopped(listener: SessionRunStoppedListener): () => void {
+  return registerListener(SESSION_RUN_STOPPED_LISTENERS, listener);
+}
 
 const EXPLICIT_RUN_STOP_SOURCES = new Set<SessionStopSource>([
   "channel-user",
@@ -39,6 +52,9 @@ export function notifySessionRunStopped(params: {
     sessions: [...sessions.values()],
     runIds: [...new Set([...params.runIds].map((runId) => runId.trim()).filter(Boolean))],
   };
+  notifyListeners(SESSION_RUN_STOPPED_LISTENERS, event, (error) => {
+    log.warn(`run stopped listener failed: ${formatErrorMessage(error)}`);
+  });
   const runner = getGlobalHookRunner();
   if (!runner?.hasHooks("run_stopped")) {
     return;

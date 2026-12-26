@@ -107,7 +107,7 @@ export function resolveSessionToolPolicyDigest(
             },
           ]
         : []),
-      ...(orchestrator ? ["session-orchestrator"] : []),
+      ...(orchestrator ? ["session-orchestrator-projects"] : []),
       ...(advertisedLimits ? [advertisedLimits] : []),
     ]),
   );

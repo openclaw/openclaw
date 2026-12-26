@@ -764,18 +764,23 @@ final class ChatViewModelAttachmentTests: XCTestCase {
         }
 
         defer { try? FileManager.default.removeItem(at: fileURL) }
+        let pick = ChatMentionPick(profileID: "sam", name: "Sam", start: 10)
         let other = await MainActor.run {
             let attachment = OpenClawPendingAttachment(
                 url: nil, data: Data([1]), fileName: "other.pdf", mimeType: "application/pdf", preview: nil)
-            viewModel.input = "Keep this draft"
+            viewModel.input = "Keep this @Sam"
+            viewModel.sessionPresence.mentionPicks = [pick]
             viewModel.attachments = [attachment]
             return attachment.id
         }
         let accepted = await viewModel.sendVoiceNote(.init(fileURL: fileURL, durationSeconds: 1860))
         guard accepted else { return XCTFail("Expected the long voice note to be queued") }
-        let draft = await MainActor.run { (viewModel.input, viewModel.attachments.map(\.id)) }
-        XCTAssertEqual(draft.0, "Keep this draft")
+        let draft = await MainActor.run {
+            (viewModel.input, viewModel.attachments.map(\.id), viewModel.composerMentionPicks)
+        }
+        XCTAssertEqual(draft.0, "Keep this @Sam")
         XCTAssertEqual(draft.1, [other])
+        XCTAssertEqual(draft.2, [pick])
         await capture.sent.waitUntilEntered()
         let attachmentCount = await capture.count()
         XCTAssertEqual(attachmentCount, 1)

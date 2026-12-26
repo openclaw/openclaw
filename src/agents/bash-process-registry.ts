@@ -69,6 +69,8 @@ export interface ProcessSession {
   id: string;
   command: string;
   title?: string;
+  mcpTask?: true;
+  mcpTaskImages?: string;
   scopeKey?: string;
   sessionKey?: string;
   sandboxContainerName?: string;
@@ -79,7 +81,7 @@ export interface ProcessSession {
     observe: (resumeTaskCleanup?: () => Promise<void>) => Promise<void>;
     setTaskRunId?: (taskRunId: string | undefined) => Promise<void>;
     setWakeRetired?: (retired: boolean) => Promise<void>;
-    cancel: (assertCurrent?: () => void) => void;
+    cancel: (assertCurrent?: () => void) => Promise<void>;
     remove: () => void;
     finalize: () => Promise<void>;
     drain: () => Promise<void>;
@@ -99,6 +101,7 @@ export interface ProcessSession {
   stallNotice?: SessionEventReceipt | null;
   operatorSource?: QueuedOperatorRecoverySource;
   exitWakeAfterYield?: true;
+  parentAwaitsReply?: () => boolean;
   resumesYieldedRun?: boolean;
   yieldWaiterRunId?: string;
   yieldWakeListeners?: Set<(adopted: boolean) => void>;
@@ -106,6 +109,7 @@ export interface ProcessSession {
   notifyOnExit?: boolean;
   notifyOnExitEmptySuccess?: boolean;
   exitNotified?: boolean;
+  exitNoticeStored?: boolean;
   terminalPollObserved?: boolean;
   notifyOnExitRemoval?: NotifyOnExitRemoval;
   child?: ChildProcessWithoutNullStreams;
@@ -211,6 +215,10 @@ function hasPendingExitWake(chat: { agentId: string; sessionKey: string }): bool
   return exitWakeRecorder?.hasPendingWake?.(chat) === true;
 }
 
+export function recordsExitWakes(): boolean {
+  return exitWakeRecorder !== undefined;
+}
+
 type ExecChat = { agentId: string; sessionKey: string };
 const execChatKey = (chat: ExecChat) => `${chat.agentId}\0${chat.sessionKey}`;
 const processChat = (session: ProcessSession) =>
@@ -270,6 +278,16 @@ export function listYieldAwaitableExecs(chat: ExecChat | undefined): ProcessSess
           session.notifyOnExit === true &&
           session.notifyOnExitEmptySuccess === true &&
           session.notifySessionTarget !== undefined)),
+  );
+}
+
+export function listRunningYieldedCommands(
+  chat: ExecChat,
+  matches: (session: ProcessSession) => boolean,
+): ProcessSession[] {
+  return listYieldAwaitableExecs(chat).filter(
+    (session) =>
+      session.resumesYieldedRun === true && !session.independentService && matches(session),
   );
 }
 
@@ -780,7 +798,7 @@ export function acknowledgeNotifyOnExitFrom(
   session: ProcessSession,
   reader: Pick<ProcessSession, "agentId" | "sessionKey"> | undefined,
 ): void {
-  if (matchesProcessOwner(session, reader)) {
+  if (!session.mcpTask && matchesProcessOwner(session, reader)) {
     session.terminalPollObserved = true;
     removeNotifyOnExit(session);
   }
@@ -886,6 +904,22 @@ function pruneFinishedSessions(): void {
   scheduleSweeper();
 }
 
+function owesExitNotice(session: ProcessSession): boolean {
+  return (
+    session.backgrounded &&
+    !session.independentService &&
+    !session.cancellationRequested &&
+    !session.requestCancelled &&
+    !session.terminalPollObserved &&
+    !session.cleanupUncertain &&
+    !session.finalizationFailed &&
+    (session.exited
+      ? session.notifyOnExitRemoval !== undefined ||
+        (session.finalizing === true && hasExitWake(session))
+      : hasExitWake(session))
+  );
+}
+
 export function hasPendingOrdinaryExecResult(owner: ExecRequestOwner): boolean {
   if (!owner.identity.runId || owner.signal.aborted) {
     return false;
@@ -896,27 +930,38 @@ export function hasPendingOrdinaryExecResult(owner: ExecRequestOwner): boolean {
       owners?.length === 1 &&
       owners[0] === owner &&
       matchesExecRequestTurn({ runId: session.startedByRunId }, { runId: owner.identity.runId }) &&
-      session.backgrounded &&
-      !session.independentService &&
       !session.durable &&
       session.resumesYieldedRun === undefined &&
       !session.requiredSubagentHandoff &&
-      !session.cancellationRequested &&
-      !session.requestCancelled &&
-      !session.terminalPollObserved &&
-      !session.cleanupUncertain &&
-      !session.finalizationFailed &&
       !owner.signal.aborted &&
-      ((!session.exited && hasExitWake(session)) ||
-        (session.exited &&
-          (session.notifyOnExitRemoval !== undefined ||
-            (session.finalizing === true && hasExitWake(session)))))
+      owesExitNotice(session)
     );
   });
 }
 
+export function hasPendingExecResultFromRun(runId: string): boolean {
+  return [...runningSessions.values(), ...finishedSessions.values()].some(
+    (session) =>
+      matchesExecRequestTurn({ runId: session.startedByRunId }, { runId }) &&
+      owesExitNotice(session),
+  );
+}
+
 export function listRunningSessions() {
   return Array.from(runningSessions.values()).filter((s) => s.backgrounded);
+}
+
+export function hasRunningCommandFromRun(runId: string): boolean {
+  for (const session of runningSessions.values()) {
+    if (
+      session.backgrounded &&
+      !session.independentService &&
+      matchesExecRequestTurn({ runId: session.startedByRunId }, { runId })
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function listFinishedSessions() {

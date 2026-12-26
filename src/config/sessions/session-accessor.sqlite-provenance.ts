@@ -3,6 +3,7 @@ import type { DB as OpenClawAgentKyselyDatabase } from "../../state/openclaw-age
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { hasStoredTranscriptEvents } from "./session-accessor.sqlite-transcript-presence.js";
 import { readSessionActorTransactionState } from "./session-actor-transaction.js";
+import { isDeletedSessionStateKey } from "./session-deleted-state-key.js";
 import {
   sessionEntryWindowColumns,
   type SessionEntryWindowFacts,
@@ -101,6 +102,11 @@ export function prepareSessionEntryWindowRow<
             .select(sessionEntryWindowColumns)
             .where("session_id", "=", params.entry.sessionId),
         );
+  if (existingRoot && isDeletedSessionStateKey(existingRoot.session_key, params.entry.sessionId)) {
+    throw new Error(
+      `Session ${params.entry.sessionId} was deleted and its history is still being removed. Try again in a few minutes.`,
+    );
+  }
   const transcriptUpdatedAt =
     existingRoot && !actor && params.stagedTranscriptUpdatedAt !== undefined
       ? Math.max(existingRoot.transcript_updated_at ?? 0, params.stagedTranscriptUpdatedAt)

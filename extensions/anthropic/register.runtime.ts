@@ -541,7 +541,7 @@ export function buildAnthropicProvider(): ProviderPlugin {
         normalizeLowercaseStringOrEmpty(provider) === PROVIDER_ID),
     resolveReasoningOutputMode: () => "native",
     classifyFailoverReason: ({ code, errorType, errorMessage }) =>
-      /"error_code"\s*:\s*"credits_required"/.test(errorMessage)
+      /"error_code"\s*:\s*"(?:credits_required|enforced_spend_limit_reached)"/.test(errorMessage)
         ? "billing"
         : (classifyAnthropicFailoverDescriptor(errorType) ??
           classifyAnthropicFailoverDescriptor(code)),
