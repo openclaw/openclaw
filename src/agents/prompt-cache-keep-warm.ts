@@ -18,6 +18,7 @@ import { withSessionEntryReadOnlyInWorker } from "../config/sessions/session-ent
 import { readPromptCacheRecoveryKeysInWorker } from "../config/sessions/session-prompt-cache-recovery.js";
 import { resolveSessionStorePathForScope } from "../config/sessions/session-store-path.js";
 import { readActiveTranscriptEntryAnchorAsync } from "../config/sessions/session-transcript-anchor-read.js";
+import { transcriptEventContextEligibility } from "../config/sessions/session-transcript-projection-append.js";
 import { isSessionTranscriptReplayMetadataType } from "../config/sessions/session-transcript-replay.types.js";
 import { resolveAllAgentSessionStoreTargetsAsync } from "../config/sessions/targets-runtime.js";
 import type { TranscriptEntryAnchor } from "../config/sessions/transcript-entry-anchor.js";
@@ -974,8 +975,9 @@ async function summarizeIdleSession(params: {
           .slice(cut)
           .find(
             (entry) =>
-              entry.type !== "custom" ||
-              !isSessionTranscriptReplayMetadataType(entry.type, entry.customType),
+              transcriptEventContextEligibility(entry) === 1 &&
+              (entry.type !== "custom" ||
+                !isSessionTranscriptReplayMetadataType(entry.type, entry.customType)),
           );
   return {
     ok: true,
@@ -983,7 +985,7 @@ async function summarizeIdleSession(params: {
     ...(result
       ? {
           summary: {
-            // Ordinary history reads omit custom metadata, so a summary must not start there.
+            // Ordinary history reads omit metadata and excluded entries, so a summary must not start there.
             result: firstKept ? { ...result, firstKeptEntryId: firstKept.id } : result,
             endedAt,
             expiresAt,
