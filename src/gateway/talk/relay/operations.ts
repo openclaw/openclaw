@@ -349,9 +349,11 @@ function submitQueuedToolResult(session: RelaySession, params: RelayToolResult):
     owner: session,
     run: () => {
       const send = () => submitRelayToolResult(session, params);
+      const isSilent =
+        params.options?.suppressResponse === true || session.toolCalls.isStopped(params.callId);
       const submit = async () => {
         try {
-          await (params.options?.suppressResponse === true ? send() : session.speech.speak(send));
+          await (isSilent ? send() : session.speech.speak(send));
           settled.resolve();
         } catch (error) {
           if (!isWaiting) {

@@ -54,6 +54,11 @@ export class RelayLateResults {
         this.discard();
         this.stopped = true;
         stopRelayToolCalls(session, keptQueued);
+        if (wholeChat) {
+          for (const replies of session.steeredReplies.values()) {
+            session.speech.drop(replies);
+          }
+        }
       }
     },
   );

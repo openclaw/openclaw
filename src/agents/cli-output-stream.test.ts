@@ -717,6 +717,25 @@ it.each([
   expect(completed).toEqual([expect.stringMatching(/^Disk one[^:]*Done\.$/), undefined]);
 });
 
+it("does not report open text as finished when a held result is empty", () => {
+  const completed: Array<string | undefined> = [];
+  const parser = createClaudeParser({
+    onCompletedReply: (_text, _index, streamedText) => completed.push(streamedText),
+  });
+  const held = (text: string) => result(text, { openclaw_interim_result: true });
+  finishFrames(
+    parser,
+    init("open-text"),
+    ...message("Blue"),
+    held(""),
+    " Pelican",
+    messageStop,
+    held("Blue Pelican"),
+    result("Done"),
+  );
+  expect(completed).toEqual(["", "Blue Pelican"]);
+});
+
 it.each(["Checking.\n\n", "MEDIA:/tmp/chart.png\n\n"])(
   "does not redeliver a bare repeat of an answer that followed %j",
   (note) => {
@@ -747,6 +766,7 @@ it.each([
   { held: "Yes.", streamed: false, expected: ["Yes."] },
   { held: "Yes.", streamed: true, expected: [] },
   { held: "No.", streamed: false, expected: [] },
+  { held: "Backup incomplete. Yes.", streamed: false, expected: [] },
   { held: undefined, streamed: false, expected: [] },
 ])("reports an unstreamed final result that repeats an earlier one (%j)", (testCase) => {
   const final: string[] = [];

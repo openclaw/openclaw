@@ -22,6 +22,7 @@ import {
 import { replaceSessionEntry } from "../../../config/sessions/session-accessor.js";
 import { emitAgentEvent } from "../../../infra/agent-events.js";
 import type { RealtimeVoiceProviderPlugin } from "../../../plugins/types.js";
+import { notifySessionRunStopped } from "../../../sessions/session-run-stopped.js";
 import { emitSteeredUserInput } from "../../../sessions/steered-input-events.js";
 import { emitSessionTranscriptUpdate } from "../../../sessions/transcript-events.js";
 import { RUN_FAILURE_FALLBACK_SUMMARY } from "../../../shared/run-failure-notice.js";
@@ -504,6 +505,32 @@ describe("steered realtime relay consults", () => {
       expect(laterTexts()).toEqual(progress ? [progress] : []);
     },
   );
+
+  it("keeps an open CLI reply whole when an empty result arrives", async () => {
+    voiceBound(false);
+    const push = streamCli();
+    steer("second");
+    push(claudeMessageStart("next"), claudeTextDelta("Blue"), interimResult(""));
+    expect(results()).toEqual([]);
+    push(claudeTextDelta(" Pelican"), claudeMessageStop(), interimResult("Blue Pelican"));
+    await playResponse();
+    expect(results()).toEqual([["second", { result: "Blue Pelican" }]]);
+    expect(laterTexts()).toEqual([]);
+  });
+
+  it("speaks a last CLI reply that only shares its ending with the one before", async () => {
+    voiceBound(false);
+    const push = streamCli();
+    steer("second");
+    push(interimResult("Backup incomplete."));
+    await playResponse();
+    push({ type: "result", result: "complete." });
+    emit("assistant", { text: "complete.", itemId: cliAssistantItemId(runId) });
+    await end();
+    await playResponse();
+    expect(results()).toEqual([["second", { result: "Backup incomplete." }]]);
+    expect(laterTexts()).toEqual(["complete."]);
+  });
 
   it("leaves out an open CLI reply from before the steer when another one completes", () => {
     const push = streamCli();
@@ -1262,6 +1289,38 @@ describe("steered realtime relay consults", () => {
     expect(laterTexts()).toEqual([]);
     expect(results().slice(1)).toEqual([
       ["third", expect.objectContaining({ status: "cancelled" }), silent],
+    ]);
+  });
+
+  it("after Stop in its chat, stays quiet but speaks a lookup kept in the queue", async () => {
+    startConsult("first");
+    steer("second");
+    reply("The answer");
+    reply("Halfway done");
+    steer("third");
+    startConsult("kept");
+    void submit("first", { result: "All done" });
+    notifySessionRunStopped({
+      source: "client-session",
+      sessions: [{ agentId: "main", sessionKey: "agent:main:main" }],
+      runIds: [runId],
+      keptQueued: true,
+    });
+    await playResponse();
+    expect(laterTexts()).toEqual(["The answer"]);
+    expect(results().slice(1)).toEqual([["first", { result: "All done" }, silent]]);
+
+    relay.toolCalls.clearStopped("kept");
+    void submit("kept", { result: "42 tests passed" });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(results().at(-1)).toEqual(["kept", { result: "42 tests passed" }]);
+    await end({ phase: "end", aborted: true, stopReason: "stop" });
+    await playResponse();
+    expect(laterTexts()).toEqual(["The answer"]);
+    expect(results().at(-1)).toEqual([
+      "third",
+      expect.objectContaining({ status: "cancelled" }),
+      silent,
     ]);
   });
 

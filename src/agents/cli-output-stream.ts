@@ -347,6 +347,9 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
 
   /** The next reply may have begun before this one is reported, even with the same words. */
   const takeStreamedReply = (reply: string): string | undefined => {
+    if (!reply && messageOpen) {
+      return assistantText.slice(0, reportedThrough);
+    }
     const latest = { starts: replyStarts, end: assistantText.length };
     const candidates = messageOpen ? finishedReplies : [...finishedReplies, latest];
     // A result without text of its own stands for everything streamed so far.
@@ -588,7 +591,8 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         }
       }
       const finalReply = result.text.trim();
-      const repeatsEarlierReply = output?.text.trimEnd().endsWith(finalReply) ?? false;
+      const repeatsEarlierReply =
+        !completedText || `\n\n${output?.text.trim()}`.endsWith(`\n\n${finalReply}`);
       output = withCliRawFinalText(settled, finalMessageText);
       if (!interim && !result.errorText && !streamedText && finalReply && repeatsEarlierReply) {
         params.onRepeatedFinalReply?.(finalReply);
