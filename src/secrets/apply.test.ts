@@ -31,7 +31,9 @@ import {
 } from "../agents/auth-profiles/store-runtime.js";
 import { getRuntimeAuthProfileStoreSnapshot } from "../agents/auth-profiles/store.js";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
+import { createConfigIO } from "../config/config.js";
 import { resolveSecretInputRef, type SecretRef } from "../config/types.secrets.js";
+import { loadGlobalRuntimeDotEnvFiles } from "../infra/dotenv-global.js";
 import * as pluginManifestRegistry from "../plugins/manifest-registry.js";
 import {
   closeOpenClawAgentDatabasesAsync,
@@ -697,6 +699,59 @@ describe("secrets apply", () => {
       ).resolves.toBe(credential);
     },
   );
+
+  it("preserves dotenv values used by inline env substitutions after migration", async () => {
+    const credential = "sk-inline-env-reference"; // pragma: allowlist secret
+    const configDir = path.join(fixture.rootDir, "config");
+    const configPath = path.join(configDir, "openclaw.json");
+    const configEnvPath = path.join(configDir, ".env");
+    const secretPath = path.join(configDir, "secrets.json");
+    await fs.mkdir(configDir, { recursive: true });
+    await writeJsonFile(secretPath, { openai: credential });
+    fixture.env.OPENCLAW_CONFIG_PATH = configPath;
+    fixture.env.OPENAI_API_KEY = credential;
+    await writeJsonFile(configPath, {
+      models: { providers: { openai: createOpenAiProviderConfig(credential) } },
+      mcp: {
+        servers: {
+          docs: {
+            url: "https://mcp.example.test/mcp",
+            headers: { Authorization: `Bearer \${OPENAI_API_KEY}` },
+          },
+        },
+      },
+    });
+    await writeProfiles({});
+    const envFile = `OPENAI_API_KEY=${credential}\nUNRELATED=value\n`;
+    await fs.writeFile(fixture.envPath, envFile, "utf8");
+    await fs.writeFile(configEnvPath, envFile, "utf8");
+    const plan = createPlan({
+      providerUpserts: { filemain: { source: "file", path: secretPath, mode: "json" } },
+      targets: [
+        createOpenAiProviderTarget({
+          ref: { source: "file", provider: "filemain", id: "/openai" },
+        }),
+      ],
+      options: SCRUB_OPTIONS,
+    });
+
+    await expect(apply(plan)).resolves.toMatchObject({ mode: "write", changed: true });
+
+    expect(await readText(fixture.envPath)).toBe(envFile);
+    expect(await readText(configEnvPath)).toBe(envFile);
+    const freshEnv: NodeJS.ProcessEnv = {
+      HOME: fixture.rootDir,
+      OPENCLAW_STATE_DIR: fixture.stateDir,
+      OPENCLAW_CONFIG_PATH: configPath,
+    };
+    loadGlobalRuntimeDotEnvFiles({ env: freshEnv, stateEnvPath: fixture.envPath });
+    expect(freshEnv.OPENAI_API_KEY).toBe(credential);
+    const fresh = await createConfigIO({ env: freshEnv }).readConfigFileSnapshot();
+    expect(fresh.valid).toBe(true);
+    expect(fresh.sourceConfig.mcp?.servers?.docs?.headers?.Authorization).toBe(
+      `Bearer ${credential}`,
+    );
+  });
 
   it.each([
     "config",

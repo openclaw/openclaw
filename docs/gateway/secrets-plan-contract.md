@@ -121,10 +121,10 @@ without that flag skips the exec checks.
 After it writes the refs, `apply` removes the old plaintext. Both options are on by default.
 Turn one off inside `options`, for example `"options": { "scrubEnv": false }`.
 
-| Option                                | Removes                                                                                                                                                                                           |
-| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `scrubEnv`                            | Migrated values from `.env` files in the state and config directories. Values that an `env` SecretRef or an exec provider's `passEnv` still uses stay, and `secrets audit` can still report them. |
-| `scrubAuthProfilesForProviderTargets` | Plaintext in auth profiles for the migrated providers, if the profile has a `keyRef` or `tokenRef`. Other profiles keep their credentials and cause a warning; add a target for each account.     |
+| Option                                | Removes                                                                                                                                                                                                                                                                                                |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `scrubEnv`                            | Migrated values from `.env` files in the state and config directories. Values that an `env` SecretRef, an active `${VAR}` inline substitution, or an exec provider's `passEnv` still uses stay; escaped `$${VAR}` templates are not references, and `secrets audit` can still report surviving values. |
+| `scrubAuthProfilesForProviderTargets` | Plaintext in auth profiles for the migrated providers, if the profile has a `keyRef` or `tokenRef`. Other profiles keep their credentials and cause a warning; add a target for each account.                                                                                                          |
 
 `scrubLegacyAuthJson` is deprecated and has no effect. Use `openclaw doctor --fix` for old
 `auth.json` files.

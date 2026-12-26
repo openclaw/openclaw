@@ -8,6 +8,8 @@ import {
   getConfigResolutionFacts,
   getResolvedConfigEnvSecretRef,
   hasUnresolvedConfigPath,
+  restoreConfigResolutionFacts,
+  serializeConfigResolutionFacts,
   setConfigResolutionFacts,
 } from "./resolution-facts.js";
 
@@ -114,6 +116,47 @@ describe("resolution facts through config rewrites", () => {
       expect(collectEnvSecretRefIds(source)).toEqual(new Set(["KEEP", "DROP", "STRUCTURED"]));
     },
   );
+
+  it("tracks inline env template references through rewrites and serialization", () => {
+    const authored = {
+      headers: {
+        authorization: "Bearer ${INLINE_KEY} and ${FALLBACK_KEY:-fallback}",
+        escaped: "$${ESCAPED_KEY}",
+        kept: "Token ${KEPT_KEY}",
+      },
+    };
+    const resolution = resolveConfigForRead(authored, {
+      INLINE_KEY: "inline-value",
+      FALLBACK_KEY: "fallback-value",
+      KEPT_KEY: "kept-value",
+    });
+    const source = resolution.resolvedConfigRaw as typeof authored;
+    setConfigResolutionFacts(source, resolution.resolutionFacts);
+    expect(source.headers.escaped).toBe("${ESCAPED_KEY}");
+    expect(collectEnvSecretRefIds(source)).toEqual(
+      new Set(["INLINE_KEY", "FALLBACK_KEY", "KEPT_KEY"]),
+    );
+    expect(collectEnvSecretRefIds(authored)).toEqual(
+      new Set(["INLINE_KEY", "FALLBACK_KEY", "KEPT_KEY"]),
+    );
+
+    const changed = structuredClone(source);
+    changed.headers.authorization = "Bearer rotated";
+    copyConfigResolutionFactsThroughRewrite(source, changed);
+    expect(collectEnvSecretRefIds(changed)).toEqual(new Set(["KEPT_KEY"]));
+
+    const unchanged = structuredClone(source);
+    copyConfigResolutionFactsThroughRewrite(source, unchanged);
+    expect(collectEnvSecretRefIds(unchanged)).toEqual(
+      new Set(["INLINE_KEY", "FALLBACK_KEY", "KEPT_KEY"]),
+    );
+
+    const restored = structuredClone(source);
+    restoreConfigResolutionFacts(restored, serializeConfigResolutionFacts(source));
+    expect(collectEnvSecretRefIds(restored)).toEqual(
+      new Set(["INLINE_KEY", "FALLBACK_KEY", "KEPT_KEY"]),
+    );
+  });
 
   it("clears target facts when the source has no authoritative resolution", () => {
     const target = { key: "value" };
