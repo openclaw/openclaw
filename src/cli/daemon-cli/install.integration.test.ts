@@ -217,15 +217,11 @@ describe("runDaemonInstall integration", () => {
     expect(serviceMock.install).not.toHaveBeenCalled();
   });
 
-  it("repairs a non-executable Node in the Linux service definition", async () => {
-    const { execPath: testNodeExecPath } = stubNodeRuntime();
+  async function refreshSystemdNode(oldNode: string) {
     vi.spyOn(process, "platform", "get").mockReturnValue("linux");
     const entry = path.join(tempHome, "dist", "index.js");
     await fs.mkdir(path.dirname(entry), { recursive: true });
     await fs.writeFile(entry, "");
-    const oldNode = path.join(accountHome, ".hermes-non-executable", "node", "bin", "node");
-    await fs.mkdir(path.dirname(oldNode), { recursive: true });
-    await fs.writeFile(oldNode, "not executable\n", { mode: 0o600 });
     const definitionPath = path.join(tempHome, "gateway.service");
     const readDefinition = async (): Promise<GatewayServiceCommandConfig> => {
       const unit = await fs.readFile(definitionPath, "utf8");
@@ -261,64 +257,38 @@ describe("runDaemonInstall integration", () => {
     if (!nodePath) {
       throw new Error("Missing repaired runtime");
     }
-    expect(await fs.realpath(nodePath)).toBe(await fs.realpath(testNodeExecPath));
     expect(repaired.programArguments).toContain(entry);
     expect(await fs.readFile(definitionPath, "utf8")).not.toContain(oldNode);
+    return nodePath;
+  }
+
+  it("repairs a non-executable Node in the Linux service definition", async () => {
+    const { execPath: testNodeExecPath } = stubNodeRuntime();
+    const oldNode = path.join(accountHome, ".hermes-non-executable", "node", "bin", "node");
+    await fs.mkdir(path.dirname(oldNode), { recursive: true });
+    await fs.writeFile(oldNode, "not executable\n", { mode: 0o600 });
+
+    const nodePath = await refreshSystemdNode(oldNode);
+
+    expect(await fs.realpath(nodePath)).toBe(await fs.realpath(testNodeExecPath));
     expect(runtimeLogs.join("\n")).toContain(`Replacing missing Gateway service Node (${oldNode})`);
   });
 
-  it("resolves a recorded shell-scoped Node link before refreshing the service", async () => {
-    const hostPlatform = process.platform;
-    const { execPath: testNodeExecPath } = stubNodeRuntime();
-    vi.spyOn(process, "platform", "get").mockReturnValue("linux");
-    const entry = path.join(tempHome, "dist", "index.js");
-    await fs.mkdir(path.dirname(entry), { recursive: true });
-    await fs.writeFile(entry, "");
+  it("keeps the refreshed service executable after its fnm shell link disappears", async () => {
+    const { execPath } = stubNodeRuntime();
     const shellScoped = path.join(accountHome, "fnm_multishells", "4242_1764918000000");
     await fs.mkdir(path.dirname(shellScoped), { recursive: true });
-    // A version-manager shell keeps one link per shell next to the selected installation.
     await fs.symlink(
-      path.dirname(testNodeExecPath),
+      path.dirname(execPath),
       shellScoped,
-      hostPlatform === "win32" ? "junction" : "dir",
+      process.platform === "win32" ? "junction" : "dir",
     );
-    const shellNode = path.join(shellScoped, path.basename(testNodeExecPath));
-    const definitionPath = path.join(tempHome, "gateway.service");
-    const readDefinition = async (): Promise<GatewayServiceCommandConfig> => {
-      const unit = await fs.readFile(definitionPath, "utf8");
-      const execStart = unit.split("\n").find((line) => line.startsWith("ExecStart="));
-      if (!execStart) {
-        throw new Error("Missing systemd command");
-      }
-      return {
-        programArguments: parseSystemdExecStart(execStart.slice("ExecStart=".length)),
-        sourcePath: definitionPath,
-      };
-    };
-    await fs.writeFile(
-      definitionPath,
-      buildSystemdUnit({ programArguments: [shellNode, entry, "gateway"] }),
-    );
-    serviceMock.isLoaded.mockResolvedValue(true);
-    serviceMock.readCommand.mockImplementation(readDefinition);
-    serviceMock.install.mockImplementationOnce(async (plan) => {
-      if (!plan) {
-        throw new Error("Missing install plan");
-      }
-      await fs.writeFile(
-        definitionPath,
-        buildSystemdUnit({ programArguments: plan.programArguments }),
-      );
-    });
 
-    process.argv = [process.execPath, entry];
-    await runDaemonInstall({ json: true, force: true });
+    const nodePath = await refreshSystemdNode(path.join(shellScoped, path.basename(execPath)));
+    await fs.unlink(shellScoped);
 
-    expect(serviceMock.install).toHaveBeenCalledOnce();
-    const refreshed = await readDefinition();
-    // The recorded link still works while its shell lives; the service must record what survives it.
-    expect(refreshed.programArguments[0]).toBe(await fs.realpath(shellNode));
-    expect(await fs.readFile(definitionPath, "utf8")).not.toContain("fnm_multishells");
+    expect(nodePath).toBe(await fs.realpath(execPath));
+    await expect(fs.realpath(nodePath)).resolves.toBe(nodePath);
   });
 
   it.each([
