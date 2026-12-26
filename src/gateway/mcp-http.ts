@@ -636,10 +636,12 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
                     handleRequest,
                   ),
                 );
+              const handleInGroupThread = () =>
+                boundClientGrant?.withGroupThreadTurn?.(handleAsCaller) ?? handleAsCaller();
               const handleInRequestScope = () =>
                 runRequestScope
-                  ? runInMcpGrantRequestScope(runRequestScope, handleAsCaller)
-                  : handleAsCaller();
+                  ? runInMcpGrantRequestScope(runRequestScope, handleInGroupThread)
+                  : handleInGroupThread();
               response = await (boundClientGrant?.withExecRequestTurn
                 ? boundClientGrant.withExecRequestTurn(handleInRequestScope)
                 : handleInRequestScope());

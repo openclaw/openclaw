@@ -63,6 +63,7 @@ Nothing is exported until `diagnostics.otel.enabled` is `true`.
 | `metricNamePrefix`                                  | string  | `openclaw.`     | Replaces the prefix of OpenClaw metrics.                                                                                                                        |
 | `captureContent`                                    | boolean | `false`         | Exports prompt, reply and tool content. Read [Privacy and content capture](/gateway/opentelemetry/privacy-and-trace-context#privacy-and-content-capture) first. |
 | `controlUi`                                         | boolean | `false`         | [Traces the Control UI](#trace-the-control-ui) in the browser.                                                                                                  |
+| `postgresTraceComment`                              | boolean | `false`         | Adds the [trace parent](/gateway/opentelemetry/spans-and-events#gateway-spans) to sampled PostgreSQL store queries.                                             |
 
 `metricNamePrefix` includes the separator: `"acme."` exports `openclaw.tokens` as `acme.tokens`, and `""` exports `tokens`. It must start with an ASCII letter, use only letters, digits, underscores, dots, hyphens and slashes, and have at most 128 characters. `gen_ai.*` metrics keep their names. Changing the prefix renames your metric series, so update dashboards and alerts.
 

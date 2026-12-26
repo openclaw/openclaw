@@ -216,6 +216,43 @@ describe("channelsCapabilitiesCommand", () => {
     );
   });
 
+  it.each([
+    [false, true, "not configured, enabled"],
+    [true, false, "configured, disabled"],
+  ] as const)(
+    "skips probe formatting for configured=%s enabled=%s",
+    async (configured, enabled, status) => {
+      const plugin = selectPlugin({
+        status: {
+          probeAccount: async () => ({ ok: true }),
+          formatCapabilitiesProbe: () => [{ text: "Check: ok" }],
+        },
+      });
+      plugin.config.isConfigured = () => configured;
+      plugin.config.isEnabled = () => enabled;
+
+      await channelsCapabilitiesCommand({ channel: "slack" }, runtime);
+
+      expectReport(`Status: ${status}`);
+    },
+  );
+
+  it.each([
+    ["probeAccount returns undefined", { probeAccount: async () => undefined }],
+    ["probeAccount is omitted", {}],
+  ] as const)("formats active accounts when %s", async (_label, status) => {
+    selectPlugin({
+      status: {
+        ...status,
+        formatCapabilitiesProbe: () => [{ text: "Check: local configuration verified" }],
+      },
+    });
+
+    await channelsCapabilitiesCommand({ channel: "slack" }, runtime);
+
+    expectReport("Check: local configuration verified");
+  });
+
   it("probes prepared accounts and reports their names", async () => {
     const account = { accountId: "default", name: "Prepared account" };
     const probeAccount = vi.fn(async () => ({ ok: true }));
