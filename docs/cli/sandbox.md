@@ -68,8 +68,9 @@ preparation before moving files or stopping an old container and can finish
 starting while work continues. During a managed update, preparation waits until
 the new version is confirmed so the previous workspace stays available if the update rolls back.
 
-Settings → Updates and `openclaw gateway call status --admin --json` show active
-or blocked preparation. Updates refreshes while work is active and checks blocked
+Settings → Updates and `openclaw gateway call status --admin --json` show pending,
+active, or blocked preparation. Updates follows discovery when the page opens during
+startup, refreshes while work is active, and checks blocked
 workspaces once a minute while the page is visible. Opening the page or checking
 for updates refreshes the status immediately. The live section disappears when
 preparation finishes. Managed updates record progress in their update details.

@@ -26,6 +26,52 @@ function createProgress(publish: SharedWorkspaceProgressReporter) {
 }
 
 describe("shared workspace preparation progress", () => {
+  it("exposes discovery to status without publishing an empty update step", async () => {
+    const publish = vi.fn().mockResolvedValue(undefined);
+    using progress = createProgress(publish);
+    expect(progress.snapshot()).toEqual({
+      state: "pending",
+      completed: 0,
+      remaining: 0,
+      warnings: [],
+    });
+    await progress.republish();
+    expect(publish).not.toHaveBeenCalled();
+    await progress.plan([], []);
+    expect(progress.snapshot()).toBeUndefined();
+    expect(publish).toHaveBeenCalledExactlyOnceWith({
+      state: "completed",
+      completed: 0,
+      remaining: 0,
+      warnings: [],
+    });
+  });
+
+  it("exposes deferred roots without publishing until activation", async () => {
+    const publish = vi.fn().mockResolvedValue(undefined);
+    using progress = createProgress(publish);
+    await progress.plan(["old"], [], new Map(), true);
+    expect(progress.snapshot()).toMatchObject({ state: "pending", completed: 0, remaining: 1 });
+    await progress.republish();
+    expect(publish).not.toHaveBeenCalled();
+    await progress.plan(["old"], []);
+    expect(publish).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ state: "pending", completed: 0, remaining: 1 }),
+    );
+  });
+
+  it("publishes direct preparation admitted before deferred housekeeping resumes", async () => {
+    const publish = vi.fn().mockResolvedValue(undefined);
+    using progress = createProgress(publish);
+    await progress.plan(["old"], [], new Map(), true);
+    const finish = await progress.begin("old", "Preparing workspace files");
+    expect(publish).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ state: "running", remaining: 1 }),
+    );
+    await finish({ completed: true });
+    expect(progress.snapshot()).toMatchObject({ state: "completed", remaining: 0 });
+  });
+
   it("publishes before mutation and counts roots across overlapping operations", async () => {
     const published: SandboxWorkspacePreparation[] = [];
     using progress = createProgress(async (status) => {
