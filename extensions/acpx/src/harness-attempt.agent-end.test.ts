@@ -6321,4 +6321,41 @@ describe("runAcpHarnessAttempt before_agent_finalize", () => {
     expect(onPartialReply).not.toHaveBeenCalled();
     expect(onAgentEvent.mock.calls.filter(([event]) => event.stream === "assistant")).toEqual([]);
   });
+
+  it.each([
+    { cause: "nothing", timeoutMs: 5_000, stop: false, kind: "ok", nextRuns: 1 },
+    { cause: "a Stop", timeoutMs: 5_000, stop: true, kind: "aborted", nextRuns: 0 },
+    { cause: "the run time limit", timeoutMs: 500, stop: false, kind: "timeout", nextRuns: 0 },
+  ])(
+    "starts the next finalize hook only while the attempt is active: $cause ends it",
+    async ({ timeoutMs, stop, kind, nextRuns }) => {
+      replyStream("Draft answer.");
+      const verdict = createDeferred<Record<string, unknown>>();
+      const first = vi.fn(() => verdict.promise);
+      const next = vi.fn(async () => ({ action: "continue" }));
+      initializeGlobalHookRunner(
+        createMockPluginRegistry([
+          { hookName: "before_agent_finalize", handler: first },
+          { hookName: "before_agent_finalize", handler: next },
+        ]),
+      );
+      const controller = new AbortController();
+      const attempt = runAttempt(makeInput({ timeoutMs, abortSignal: controller.signal }));
+      await vi.waitFor(() => expect(first, "hook is pending").toHaveBeenCalled(), 30_000);
+      if (stop) {
+        controller.abort();
+      }
+      if (nextRuns) {
+        verdict.resolve({ action: "continue" });
+      }
+      const result = await attempt;
+      verdict.resolve({ action: "continue" });
+      await new Promise((resolve) => {
+        setImmediate(resolve);
+      });
+
+      expect(result.terminal.kind).toBe(kind);
+      expect(next).toHaveBeenCalledTimes(nextRuns);
+    },
+  );
 });

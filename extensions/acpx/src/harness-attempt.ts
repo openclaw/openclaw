@@ -2295,6 +2295,7 @@ export async function runAcpHarnessAttempt(params: {
             },
             ctx: hookContext,
             hookRunner: finalizeHookRunner,
+            assertActive,
           }),
         signal,
       );
