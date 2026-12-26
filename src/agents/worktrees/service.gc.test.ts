@@ -1616,7 +1616,7 @@ describe("ManagedWorktreeService garbage collection", () => {
     expect(await fs.readdir(parent)).toEqual([]);
   });
 
-  const layouts = ["ancestor", "nested", "symlink", "relocated"];
+  const layouts = ["ancestor", "nested", "symlink", "relocated", "mounted"];
   if (process.platform !== "win32") {
     layouts.push("unavailable", "unavailable slash-suffixed", "file above configured");
   }
@@ -1685,6 +1685,14 @@ describe("ManagedWorktreeService garbage collection", () => {
     if (layout === "relocated") {
       worktreeRoot = path.join(root, "new");
     }
+    const mount = path.join(root, "a-mount");
+    using _ = layout === "mounted" ? await mountAlias(path.dirname(parent), mount) : undefined;
+    if (layout === "mounted") {
+      worktreeRoot = mount;
+      await updateRegistryWorktree(env, record.id, {
+        removedAt: Date.now() - SNAPSHOT_RETENTION_MS - 1,
+      });
+    }
     const restarted = new ManagedWorktreeService({ env, getConfig });
     if (layout === "symlink") {
       const offline = await restarted.gc();
@@ -1719,7 +1727,7 @@ describe("ManagedWorktreeService garbage collection", () => {
     }
     try {
       const result = await restarted.gc(
-        brokenParent || withSeparator || layout === "relocated"
+        brokenParent || withSeparator || layout === "relocated" || layout === "mounted"
           ? { retryDeferred: true }
           : undefined,
       );
@@ -1728,6 +1736,13 @@ describe("ManagedWorktreeService garbage collection", () => {
         expect(result.snapshotsPruned).toBe(0);
         expect(getRegistryWorktree(env, record.id)?.snapshotRef).toBeTruthy();
         expect(result.retiredCheckoutPaths).toEqual([unrelated]);
+      }
+      if (layout === "mounted") {
+        expect(result.snapshotsPruned).toBe(1);
+        expect(getRegistryWorktree(env, record.id)).toBeUndefined();
+        expect(result.retiredCheckoutPaths).toEqual([
+          path.join(mount, record.repoFingerprint, path.basename(unrelated)),
+        ]);
       }
       if (withSeparator) {
         expect(result.failedCount).toBe(1);

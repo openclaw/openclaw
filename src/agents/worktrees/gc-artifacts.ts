@@ -138,7 +138,7 @@ export async function collectRetiredWorktreeArtifacts({
   const context = captureWorktreeRunEndContext(env);
   let orphansDeleted = 0;
   let snapshotsPruned = 0;
-  const inspectionPaths = new Set<string>();
+  const inspectionPaths = new Map<string, string | undefined>();
   const pending = await readPendingWorktrees(context.environment);
   const expired = records.filter(
     (record) => record.removedAt !== undefined && record.removedAt < expiresBefore,
@@ -452,7 +452,11 @@ export async function collectRetiredWorktreeArtifacts({
               snapshotsPruned += 1;
               if (recoveredOnFormerStorage.has(record.id)) {
                 for (const sibling of remaining.get(parent)?.get(record.id) ?? []) {
+                  const visiblePath = inspectionPaths.get(sibling);
                   inspectionPaths.delete(sibling);
+                  if (visiblePath) {
+                    inspectionPaths.set(visiblePath, visiblePath);
+                  }
                 }
               }
             }
@@ -485,7 +489,7 @@ export async function collectRetiredWorktreeArtifacts({
   for (const directory of progress.result.retiredCheckoutPaths) {
     inspectionPaths.delete(directory);
   }
-  for (const directory of inspectionPaths) {
+  for (const directory of inspectionPaths.keys()) {
     progress.result.retiredCheckoutPaths.push(directory);
   }
   return { orphansDeleted, snapshotsPruned };
@@ -506,7 +510,7 @@ async function reconcileOrphans(
   }: {
     defaultRoot?: string;
     customRoot?: string;
-    inspectionPaths: Set<string>;
+    inspectionPaths: Map<string, string | undefined>;
     recoveredOnFormerStorage: Set<string>;
     listed: readonly string[];
     complete: boolean;
@@ -545,7 +549,10 @@ async function reconcileOrphans(
   let deleted = 0;
   const remaining = new Map<
     string,
-    { directory: string; reason: string; recordedId?: string } | undefined
+    {
+      visiblePath?: string;
+      notice?: { directory: string; reason: string; recordedId?: string };
+    }
   >();
   const candidates = new Set<string>();
   type Candidate = { path: string; customParent?: string; inventoryKey?: string };
@@ -605,7 +612,11 @@ async function reconcileOrphans(
           const stat = await fs.lstat(candidate.path, { bigint: true });
           if (stat.isDirectory()) {
             const inventoryKey = retiredCheckoutInventoryKey(candidate.path, stat);
-            remaining.set(inventoryKey, undefined);
+            const item = remaining.get(inventoryKey) ?? {};
+            if (!custom || root === customRoot) {
+              item.visiblePath ??= candidate.path;
+            }
+            remaining.set(inventoryKey, item);
             retiredCheckouts.push({ ...candidate, inventoryKey });
           }
         } catch (error) {
@@ -656,18 +667,16 @@ async function reconcileOrphans(
       const alreadyRetired = entry.inventoryKey !== undefined;
       let key = entry.inventoryKey ?? entry.path;
       const skip = (reason: string) => {
-        if (remaining.has(key)) {
-          const notice = remaining.get(key);
+        const item = remaining.get(key);
+        if (item) {
+          const { notice } = item;
           skipped.set(key, notice?.recordedId ? notice.reason : reason);
         }
       };
       const preserve = (reason: string, recordedId?: string) => {
-        const previous = remaining.get(key);
-        if (
-          remaining.has(key) &&
-          (!previous || (!previous.recordedId && (recordedId || !custom)))
-        ) {
-          remaining.set(key, { directory: entry.path, reason, recordedId });
+        const item = remaining.get(key);
+        if (item && (!item.notice || (!item.notice.recordedId && (recordedId || !custom)))) {
+          item.notice = { directory: entry.path, reason, recordedId };
         }
       };
       const forget = () => {
@@ -868,7 +877,7 @@ async function reconcileOrphans(
         if (alreadyRetired) {
           forget();
           key = target;
-          remaining.set(key, undefined);
+          remaining.set(key, {});
         }
         candidates.add(candidate);
         await beforeOrphanRemoval?.(alreadyRetired);
@@ -908,7 +917,7 @@ async function reconcileOrphans(
         if (error === deadlineReached) {
           orphanCleanup.nextRetirement = alreadyRetired ? entry.path : candidate;
           if (!alreadyRetired) {
-            remaining.set(key, undefined);
+            remaining.set(key, {});
           }
           skip("sweep time budget reached");
           progress.result.retiredCheckoutPaths.push(candidate);
@@ -919,7 +928,7 @@ async function reconcileOrphans(
           error instanceof RetiredCheckoutPressureError
         ) {
           if (alreadyRetired) {
-            inspectionPaths.add(candidate);
+            inspectionPaths.set(candidate, candidate);
             skip(
               error instanceof RetiredCheckoutPressureError
                 ? "host I/O pressure"
@@ -964,10 +973,10 @@ async function reconcileOrphans(
     orphanCleanup.nextRetirement = undefined;
   } finally {
     report();
-    for (const preserved of remaining.values()) {
-      if (preserved) {
-        inspectionPaths.add(preserved.directory);
-        progress.record("orphans", "deferred", preserved.reason, preserved.directory);
+    for (const { visiblePath, notice } of remaining.values()) {
+      if (notice) {
+        inspectionPaths.set(notice.directory, visiblePath);
+        progress.record("orphans", "deferred", notice.reason, notice.directory);
       }
     }
   }
