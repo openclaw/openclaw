@@ -567,6 +567,7 @@ export async function admitSandboxWorkspaceLayout(
     guard,
     assertCurrent,
     signal: params.abortSignal,
+    reuseCurrentInventory: true,
   };
   assertCurrent();
   if (cfg.workspaceAccess !== "none") {

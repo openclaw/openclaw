@@ -120,12 +120,12 @@ export function resetSandboxWorkspaceRuntimeAdmissions(context: OpenClawStateWor
   }
 }
 
-export function captureSandboxWorkspaceRuntimeAdmission(params: {
-  config: OpenClawConfig;
-  cfg: SandboxConfig;
-  rootDir: string;
-  workspaceDir: string;
-}) {
+export function captureSandboxWorkspaceRuntimeAdmission(
+  params: { config: OpenClawConfig; cfg: SandboxConfig } & (
+    | { rootDir: string; workspaceDir: string }
+    | { rootDir?: never; workspaceDir?: never }
+  ),
+) {
   const context = captureOpenClawStateReadWorkerContext();
   const facts = factsFor(context.admission.identity.key);
   const env = process.env;
@@ -148,14 +148,24 @@ export function captureSandboxWorkspaceRuntimeAdmission(params: {
     facts.workspaceAdmissions?.selection === selection
       ? facts.workspaceAdmissions
       : (facts.workspaceAdmissions = { selection, verified: new Set<string>() });
-  const key = JSON.stringify([
-    getSandboxHostPathPolicyKey(params.rootDir),
-    getSandboxHostPathPolicyKey(params.workspaceDir),
-    params.cfg.backend,
-    params.cfg.docker.workdir,
-  ]);
+  const key = JSON.stringify(
+    params.rootDir === undefined
+      ? [params.cfg.backend]
+      : [
+          getSandboxHostPathPolicyKey(params.rootDir),
+          getSandboxHostPathPolicyKey(params.workspaceDir),
+          params.cfg.backend,
+          params.cfg.docker.workdir,
+        ],
+  );
   return {
-    verified: admissions.verified.has(key),
+    get verified() {
+      return (
+        facts.workspaceAdmissions === admissions &&
+        context.admission.isCurrent() &&
+        admissions.verified.has(key)
+      );
+    },
     clear() {
       admissions.verified.delete(key);
     },

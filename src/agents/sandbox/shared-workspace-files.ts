@@ -99,13 +99,14 @@ async function isDefaultWorkspaceRoot(rootDir: string, stateDir: string): Promis
     }
     throw error;
   });
+  if (!identity?.isDirectory() || !(await sameSandboxHostPath(rootDir, expected))) {
+    return false;
+  }
+  const stateRoot = resolveSandboxHostPathViaExistingAncestor(stateDir);
+  const expectedRoot = resolveSandboxHostPathViaExistingAncestor(expected);
   return (
-    Boolean(identity?.isDirectory()) &&
-    (await sameSandboxHostPath(rootDir, expected)) &&
-    !(await isSeparateMount(
-      resolveSandboxHostPathViaExistingAncestor(stateDir),
-      resolveSandboxHostPathViaExistingAncestor(expected),
-    ))
+    !(await isSeparateMount(stateRoot, expectedRoot)) &&
+    (rootDir === expectedRoot || !(await isSeparateMount(stateRoot, rootDir)))
   );
 }
 

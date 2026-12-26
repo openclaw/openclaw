@@ -313,6 +313,29 @@ it.skipIf(process.platform !== "linux").each(["source", "destination"] as const)
   },
 );
 
+it.runIf(Boolean(process.env.OPENCLAW_TEST_SANDBOX_BIND_ROOT))(
+  "retains the standard root when its configured path is a separate bind mount",
+  async () => {
+    const testRoot = process.env.OPENCLAW_TEST_SANDBOX_BIND_ROOT!;
+    const stateDir = path.join(testRoot, "state");
+    const rootDir = path.join(testRoot, "alias");
+    const workspaceDir = path.join(rootDir, "shared-a4d26868");
+    vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+    using owner = acquireSandboxGatewayOwner(stateDir);
+    const original = await fs.stat(path.join(stateDir, "sandboxes"), { bigint: true });
+    expect(await fs.stat(rootDir, { bigint: true })).toMatchObject({
+      dev: original.dev,
+      ino: original.ino,
+    });
+    await fs.writeFile(path.join(rootDir, "notes.txt"), "original");
+    const params = { rootDir, workspaceDir, config: {}, assertCurrent: owner.assertCurrent };
+    await migrateSharedWorkspaceFiles(params);
+    expect(await sharedWorkspaceFilesReady(params)).toBe(true);
+    expect(await fs.readdir(workspaceDir)).toEqual([]);
+    expect(await fs.readFile(path.join(rootDir, "notes.txt"), "utf8")).toBe("original");
+  },
+);
+
 it("loads omitted runtime config before deciding whether a shared root is an agent checkout", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);
   const rootDir = path.join(state.root, "sandboxes");
