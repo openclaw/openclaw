@@ -624,17 +624,6 @@ openclaw-pending-session-create {
   initial-value: 0px;
 }
 
-@property --chat-virtual-held-shift {
-  syntax: "<length>";
-  inherits: false;
-  initial-value: 0px;
-}
-
-.chat-virtual-header {
-  position: relative;
-  z-index: 1;
-}
-
 .chat-virtual-sizer {
   position: relative;
   top: var(--chat-follow-offset);
@@ -650,19 +639,15 @@ openclaw-pending-session-create {
 }
 
 .chat-virtual-clip {
-  --chat-virtual-overhang: 64px;
-
   position: absolute;
-  inset: calc(-1 * var(--chat-virtual-overhang)) 0 0;
   overflow-y: clip;
   overflow-clip-margin: 10px;
 }
 
 .chat-virtual-track {
   position: absolute;
-  inset: calc(2 * var(--chat-virtual-overhang) - 100%) 0 calc(var(--chat-virtual-overhang) - 100%);
   display: flex;
-  flex-direction: column;
+  flex-flow: column;
 
   &::before,
   &::after {
@@ -679,7 +664,6 @@ openclaw-pending-session-create {
 
 .chat-virtual-block {
   position: absolute;
-  left: 0;
 }
 
 .chat-virtual-row {

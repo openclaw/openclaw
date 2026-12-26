@@ -118,19 +118,27 @@ function TranscriptRows(props: {
       {}
       <div
         class="chat-virtual-header"
-        style={{ height: `${props.snapshot.headerHeight}px`, "transition-property": "none" }}
+        style={{
+          height: `${props.snapshot.headerHeight}px`,
+          position: "relative",
+          "transition-property": "none",
+          "z-index": 1,
+        }}
       >
         {props.snapshot.header}
       </div>
       <div
         class="chat-virtual-sizer"
         style={{
-          height: `calc(100% - ${props.snapshot.headerHeight}px + var(--chat-virtual-held-shift, 0px))`,
+          height: `calc(100% - ${props.snapshot.headerHeight}px)`,
         }}
         ref={(element) => props.columnRef(element)}
       >
-        <div class="chat-virtual-clip">
-          <div class="chat-virtual-track">
+        <div class="chat-virtual-clip" style={{ inset: "-64px 0 0" }}>
+          <div
+            class="chat-virtual-track"
+            style={{ inset: "calc(128px - 100%) 0 calc(64px - 100%)" }}
+          >
             <div class="chat-virtual-layer" ref={(element) => props.layerRef(element)}>
               <div
                 class="chat-virtual-block"

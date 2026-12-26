@@ -755,7 +755,10 @@ export class TranscriptReadingPosition {
       return;
     }
     column.style.marginTop = margin;
-    column.style.setProperty("--chat-virtual-held-shift", `${this.columnShift}px`);
+    const clip = column.firstElementChild;
+    if (clip instanceof HTMLElement) {
+      clip.style.bottom = `${-this.columnShift}px`;
+    }
     if (this.host.scrollElement) {
       stickTranscriptBlock(this.host.scrollElement, this.host.renderer);
     }
