@@ -3075,6 +3075,83 @@ it.skipIf(!connection)(
 );
 
 it.skipIf(!connection)(
+  "reports every confirmed legacy ID as not attempted during an active update",
+  () =>
+    withSeededAgent(async (seeded) => {
+      const { state, client, config, agentPath, namespaces } = seeded;
+      await state.writeConfig({
+        database: {
+          ...config.database,
+          postgres: { ...config.database?.postgres, recoveryCaptures: "server" },
+        },
+      });
+      const selected = [
+        await legacyAgentCapture(seeded, "2000-01-01T00:00:00.000Z"),
+        await legacyAgentCapture(seeded, "2000-02-01T00:00:00.000Z"),
+      ];
+      const keep = await captureDoctorServer({ anchorPath: agentPath, namespaces });
+      const remove = selected.map((copy) => copy.id);
+      const ledger = { env: state.env };
+      const { runId } = createUpdateRun({ trigger: "cli" }, ledger);
+      await closeOpenClawStateDatabaseAsync();
+      for (const json of [true, false]) {
+        const runtime = createTestRuntime();
+        const result = await backupPostgresCleanupCommand(
+          runtime,
+          { yes: true, remove, json },
+          state.env,
+        );
+        expect(result).toMatchObject({
+          dryRun: false,
+          complete: false,
+          removedBytes: 0,
+          error: expect.stringContaining("update or recovery"),
+        });
+        expect(result.copies.filter((copy) => copy.status === "removed")).toHaveLength(0);
+        expect(
+          result.copies
+            .filter((copy) => copy.status === "not-attempted")
+            .map((copy) => copy.captureId)
+            .toSorted(),
+        ).toEqual(remove.toSorted());
+        for (const copy of selected) {
+          expect(result.copies.find((item) => item.captureId === copy.id)).toMatchObject({
+            reason: "update-or-recovery-pending",
+            nextStep: expect.stringContaining("preview"),
+          });
+          expect(await present(copy.directory)).toBe(true);
+          expect(await schemaExists(client, copy.schema)).toBe(true);
+        }
+        expect(runtime.log).toHaveBeenCalledWith(
+          expect.stringContaining("update-or-recovery-pending"),
+        );
+        expect(runtime.exit).toHaveBeenCalledWith(1);
+      }
+      recordUpdateRunVerification(
+        runId,
+        {
+          serviceRunning: true,
+          versionMatch: true,
+          settled: true,
+          coreReady: true,
+          pluginErrors: [],
+        },
+        ledger,
+      );
+      finishUpdateRun(runId, { status: "succeeded" }, ledger);
+      await closeOpenClawStateDatabaseAsync();
+      const retry = await backupPostgresCleanupCommand(
+        createTestRuntime(),
+        { yes: true, remove },
+        state.env,
+      );
+      expect(retry.complete).toBe(true);
+      expect(retry.copies.filter((copy) => copy.status === "removed")).toHaveLength(2);
+      expect(await schemaExists(client, keep.schema)).toBe(true);
+    }),
+);
+
+it.skipIf(!connection)(
   "previews legacy PostgreSQL copies and retires only confirmed, verified IDs",
   () =>
     withSeededAgent(async (seeded) => {
@@ -3122,24 +3199,6 @@ it.skipIf(!connection)(
       await expect(cleanup({ yes: true })).rejects.toThrow("--remove");
       await expect(cleanup({ remove: [old.id] })).rejects.toThrow("--yes");
       await expect(cleanup({ yes: true, remove: [old.id, keep.id] })).rejects.toThrow("protected");
-      const ledger = { env: state.env };
-      const { runId } = createUpdateRun({ trigger: "cli" }, ledger);
-      await closeOpenClawStateDatabaseAsync();
-      await expect(cleanup({ yes: true, remove: [old.id] })).rejects.toThrow("protected");
-      expect(await present(old.directory)).toBe(true);
-      recordUpdateRunVerification(
-        runId,
-        {
-          serviceRunning: true,
-          versionMatch: true,
-          settled: true,
-          coreReady: true,
-          pluginErrors: [],
-        },
-        ledger,
-      );
-      finishUpdateRun(runId, { status: "succeeded" }, ledger);
-      await closeOpenClawStateDatabaseAsync();
       const pending = path.join(old.directory, ".pending");
       await fs.writeFile(pending, "");
       await expect(cleanup({ yes: true, remove: [old.id] })).rejects.toThrow("protected");

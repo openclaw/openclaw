@@ -326,6 +326,20 @@ async function inventory(
   );
 }
 
+const pendingUpdateAdvice = "Settle the update or recovery before previewing again with --dry-run.";
+
+type ReportCopy = Omit<Copy, "store" | "directory" | "schema"> &
+  Partial<Pick<Copy, "store" | "directory" | "schema">>;
+
+function pendingUpdateOutcome(captureId: string): ReportCopy {
+  return {
+    captureId,
+    status: "not-attempted",
+    reason: "update-or-recovery-pending",
+    nextStep: pendingUpdateAdvice,
+  };
+}
+
 const retrySelection = "Preview again, then retry the explicit --remove selection with --yes.";
 
 function markNotAttempted(copy: Copy) {
@@ -354,7 +368,17 @@ async function removeSelected(
       if (!targets.length) {
         continue;
       }
-      if (await recoveryBlock(env)) {
+      const block = await recoveryBlock(env);
+      if (block === "update-or-recovery-pending") {
+        for (const copy of selected) {
+          if (copy.status === "not-attempted") {
+            copy.reason = block;
+            copy.nextStep = pendingUpdateAdvice;
+          }
+        }
+        return pendingUpdateAdvice;
+      }
+      if (block) {
         return "Update recovery must be settled before removing historical copies.";
       }
       const assertCurrent = async () => {
@@ -509,12 +533,24 @@ export async function backupPostgresCleanupCommand(
     );
   }
   return withDatabaseEngineSelection(selection, async () => {
-    const run = async (authority?: { assertCurrent(): void }) => {
+    const cleanup = async (authority?: { assertCurrent(): void }) => {
       authority?.assertCurrent();
-      const scope = await readStores(config, env);
       const block = selection.postgres?.serverRecoveryCaptures
         ? await recoveryBlock(env)
         : "server-captures-disabled";
+      if (authority && block === "update-or-recovery-pending") {
+        return {
+          stateDir,
+          excludedStores: [],
+          dryRun: false,
+          complete: false,
+          error: pendingUpdateAdvice,
+          reclaimableBytes: 0,
+          removedBytes: 0,
+          copies: Array.from(ids, pendingUpdateOutcome),
+        };
+      }
+      const scope = await readStores(config, env);
       const copies = await inventory(config, scope, block, signal);
       const selected = copies.filter((copy) => ids.has(copy.captureId));
       let refusal: string | undefined;
@@ -560,7 +596,7 @@ export async function backupPostgresCleanupCommand(
       );
       const complete =
         !error && (!authority || selected.every((copy) => copy.status === "removed"));
-      const report = {
+      return {
         stateDir,
         excludedStores: scope.excludedStores,
         dryRun: !authority,
@@ -570,16 +606,19 @@ export async function backupPostgresCleanupCommand(
         removedBytes,
         copies,
       };
+    };
+    const run = async (authority?: { assertCurrent(): void }) => {
+      const report = await cleanup(authority);
       if (options.json) {
         writeRuntimeJson(runtime, report);
       } else {
         runtime.log(sanitizeTerminalText("PostgreSQL recovery copies: " + stateDir));
-        for (const file of scope.excludedStores) {
+        for (const file of report.excludedStores) {
           runtime.log(
             sanitizeTerminalText("Excluded store outside the selected state directory: " + file),
           );
         }
-        for (const copy of copies) {
+        for (const copy of report.copies) {
           runtime.log(
             sanitizeTerminalText(
               [
@@ -597,15 +636,14 @@ export async function backupPostgresCleanupCommand(
           );
         }
         runtime.log(
-          (authority
-            ? "Removed copies: " + removedBytes
-            : "Estimated reclaimable space: " + reclaimableBytes) +
-            " bytes. Actual space can differ.",
+          (report.dryRun
+            ? "Estimated reclaimable space: " + report.reclaimableBytes
+            : "Removed copies: " + report.removedBytes) + " bytes. Actual space can differ.",
         );
-        if (error) {
-          runtime.error(sanitizeTerminalText(error));
+        if (report.error) {
+          runtime.error(sanitizeTerminalText(report.error));
         }
-        if (!authority) {
+        if (report.dryRun) {
           runtime.log(
             "Nothing removed. Legacy copies may be rollback points. Keep an independent backup. To permanently remove a reviewed copy, stop the Gateway and use --remove <capture-id> --yes.",
           );
