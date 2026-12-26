@@ -188,7 +188,8 @@ function claimSessionEventOccurrenceInput(params: {
         ),
         {
           occurrenceId:
-            (options.recoverScriptWake?.row ?? options.recoverQueuedInput)?.run_id ??
+            options.recoverScriptWake?.row.run_id ??
+            (options.source === "exec" ? undefined : options.recoverQueuedInput?.run_id) ??
             (options.source === "plugin" ? options.sourceTurnId : undefined),
           allowDuplicate:
             (options.source === "plugin" && Boolean(options.sourceTurnId)) ||

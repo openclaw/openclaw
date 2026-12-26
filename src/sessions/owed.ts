@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { SessionPendingInputCustodyError } from "../config/sessions/session-pending-input-custody-error.js";
 import type { SessionPendingInputEndCause } from "../config/sessions/session-pending-input-end-cause.types.js";
@@ -130,8 +131,11 @@ export async function fold(first: Owed, others: readonly Owed[]): Promise<void> 
 export async function readPendingOwed(item: Owed): Promise<Owed | undefined> {
   const opened = await openOwed(item);
   await opened?.store.release();
-  const content = opened?.pending && JSON.parse(opened.pending.message_json).content;
-  return typeof content === "string" ? { ...item, text: content } : undefined;
+  const message = opened?.pending && asOptionalRecord(JSON.parse(opened.pending.message_json));
+  if (message?.execWritePrepared === true || Array.isArray(message?.content)) {
+    return item;
+  }
+  return typeof message?.content === "string" ? { ...item, text: message.content } : undefined;
 }
 
 export async function retireOwedOutput(

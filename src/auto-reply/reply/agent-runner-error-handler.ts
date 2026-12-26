@@ -152,6 +152,11 @@ export async function handleAgentExecutionError(params: {
     params.state.pendingLifecycleTerminal = undefined;
     return terminal;
   };
+  // A retry that failed to start again adds nothing to the notice the chat already has.
+  const retryNotice =
+    run.internalEventExecution?.suppressErrorNotice && !params.nativeWorkStarted
+      ? { suppressErrorNotice: true }
+      : {};
   const currentExpectation = () =>
     resolveReplyExpectation({
       ...run,
@@ -199,7 +204,7 @@ export async function handleAgentExecutionError(params: {
               : {}),
           }),
       ...terminalMetadata,
-      ...(suppressErrorNotice ? { suppressErrorNotice: true } : {}),
+      ...(suppressErrorNotice ? { suppressErrorNotice: true } : retryNotice),
     });
     turn.replyOperation?.fail("run_failed", err);
     await failModelPatch();
@@ -410,7 +415,7 @@ export async function handleAgentExecutionError(params: {
     return await settleFailure(buildExternalRunFailureReply({ message, error: err }));
   }
   if (isCompactionFailure) {
-    takePendingLifecycleTerminal().emit("error", err);
+    takePendingLifecycleTerminal().emit("error", err, retryNotice);
     defaultRuntime.error(
       `Auto-compaction failed (${message}). Preserving existing session mapping for ${turn.sessionKey ?? turn.followupRun.run.sessionId}.`,
     );

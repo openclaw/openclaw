@@ -43,6 +43,8 @@ export type SessionEventOutcome = {
   executionStarted: boolean;
   previouslyCommitted?: true;
   delivered: boolean;
+  /** The run's failure is visible in the chat history, on any channel. */
+  errorNoticeShown?: true;
   conversationResultCommitted?: true;
   summary?: string;
   nextCheckMs?: number;
@@ -166,6 +168,7 @@ export type SessionEventOptions = {
   preserveOccurrenceOnRejection?: true;
   deliver?: boolean;
   suppressErrorDelivery?: true;
+  suppressErrorNotice?: true;
   replyExpectation?: "optional";
   assertCurrent?: () => void;
   recoverScriptWake?: { row: SessionPendingInputRow; origin: ScriptWakeOrigin };
@@ -253,6 +256,8 @@ export type SessionEventExecution = {
     reason: "send-policy" | "room-event" | "silent" | "message-tool-only" | "aborted",
   ) => void;
   onStarted: (runId: string) => void;
+  onNativeWorkStarted?: () => void;
+  suppressErrorNotice?: true;
   onTerminalEvent?: (event: Omit<AgentEventPayload, "seq" | "ts">) => void;
   onTerminal: (
     runId: string,

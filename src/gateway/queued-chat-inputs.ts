@@ -361,12 +361,18 @@ export async function continueSessionQueuedInputs(
     assertCurrent();
     const message = parseSessionPendingInputMessage(row.message_json);
     const owedKind = readOwedKind(row.message_json);
-    const owedText = message.content;
+    const owedText =
+      owedKind && Array.isArray(message.content)
+        ? extractTextFromChatContent(message.content, {
+            joinWith: "\n",
+            normalizeText: (value) => value,
+          })
+        : message.content;
     const originFacts = asOptionalRecord(asOptionalRecord(message)?.originFacts);
     const owedSource = originFacts?.operatorSource;
     if (
       isOwedExecOutputForRetirement(message) &&
-      typeof owedText === "string" &&
+      typeof message.content === "string" &&
       isMissingOwedExecRequester(owedSource) &&
       row.origin_source_json === null &&
       (options.endCause === undefined || options.endCause === "restart-unrecoverable")
@@ -410,6 +416,10 @@ export async function continueSessionQueuedInputs(
           sessionId: target.sessionId,
           requester,
           admit: admitRequester,
+          options:
+            asOptionalRecord(message)?.execWritePrepared === true
+              ? { recoverQueuedInput: row }
+              : undefined,
         });
         return undefined;
       }

@@ -5,12 +5,14 @@ import { setTimeout as quiet } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
 import { isCompletionCheckRequest } from "../../test/helpers/openai-responses-sse.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
+import * as contextWindow from "../agents/context-window-guard.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { compareSessionProviderReview } from "../config/sessions/provider-review-store.js";
 import { loadSessionEntry, patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { listSessionPendingInputs } from "../config/sessions/session-pending-input-history.js";
 import type { SessionConfig } from "../config/types.base.js";
 import { recordSessionProviderReview } from "../sessions/provider-review.js";
+import { readRunFailureNotice } from "../shared/run-failure-notice.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createChatFixture } from "./gateway-chat-fixture.test-support.js";
 import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
@@ -273,7 +275,11 @@ async function withBackgroundCommands(
                 "chat.history",
                 { sessionKey },
               )
-            ).messages.map(({ role, content }) => ({ role, content })),
+            ).messages.map((message) =>
+              readRunFailureNotice(message)
+                ? "error card"
+                : { role: message.role, content: message.content },
+            ),
           pause: async () => {
             const target = {
               ...scope,
@@ -314,6 +320,34 @@ async function withBackgroundCommands(
 
 const eventually = <T>(check: () => T | Promise<T>, timeout = 90_000) =>
   vi.waitFor(check, { timeout, interval: 50 });
+
+it.skipIf(process.platform === "win32")(
+  "shows one WebChat error card after two failed starts, then delivers the result",
+  { timeout: 90_000 },
+  () =>
+    withBackgroundCommands("exec-wake-error-card", 1, async (chat) => {
+      const before = (await chat.shown()).length;
+      const small = { tokens: 1_024, source: "modelsConfig" } as const;
+      using windows = vi
+        .spyOn(contextWindow, "resolveContextWindowInfo")
+        .mockReturnValueOnce(small)
+        .mockReturnValueOnce(small);
+      chat.finish(1);
+      await eventually(() => expect(chat.wakes()).toHaveLength(1));
+      expect(chat.seen(chat.wakes()[0])).toEqual([1]);
+      const history = await eventually(async () => {
+        const messages = (await chat.shown()).slice(before);
+        expect(messages.at(-1)).toMatchObject({
+          role: "assistant",
+          content: [{ type: "text", text: "Noted." }],
+        });
+        return messages;
+      });
+      expect(windows.mock.calls.length).toBeGreaterThanOrEqual(3);
+      expect(await chat.results()).toEqual([]);
+      expect(history.filter((item) => item === "error card")).toHaveLength(1);
+    }),
+);
 
 it.skipIf(process.platform === "win32")(
   "keeps a command result through a provider outage and shows it once",

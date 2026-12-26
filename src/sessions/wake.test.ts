@@ -176,6 +176,27 @@ test("a result stays owed through any number of failed wakes", async () => {
   await expect(result.settled).resolves.toBe(true);
 });
 
+test("a failure the chat already shows is not sent again on every retry", async () => {
+  mocks.enqueue
+    .mockImplementationOnce(() =>
+      turn({ status: "failed", executionStarted: false, delivered: false, errorNoticeShown: true }),
+    )
+    .mockImplementationOnce(notStarted)
+    .mockImplementation(readsRow);
+  owed("a");
+  await vi.advanceTimersByTimeAsync(7_000);
+  expect(
+    mocks.enqueue.mock.calls.map(([, options]) => [
+      options.suppressErrorDelivery,
+      options.suppressErrorNotice,
+    ]),
+  ).toEqual([
+    [undefined, undefined],
+    [undefined, true],
+    [true, true],
+  ]);
+});
+
 test("a result keeps the Gateway busy until its turn takes over, but not between retries", async () => {
   const busyWith = gatewayWork.getActiveGatewayRootWorkHolders;
   const running = createDeferredCore<SessionEventOutcome>();

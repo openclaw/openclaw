@@ -41,6 +41,8 @@ import {
   restoreActivePluginRegistrySnapshot,
   setActivePluginRegistry,
 } from "../../plugins/runtime.js";
+import { chatRef } from "../../sessions/chat-ref.js";
+import { owe } from "../../sessions/owed.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { drainGlobalSingletonLifecycleState } from "../../shared/global-singleton.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
@@ -431,10 +433,9 @@ it("finalizes a failed-before-reply event after its visitor policy scope closes"
   );
 });
 
-it.for([
-  "published-deny",
-  "retained-ceiling",
-  "allow-control",
+const execScenarios = ["published-deny", "retained-ceiling", "allow-control"] as const;
+const readmissionScenarios = [
+  ...execScenarios,
   "revoked-producer",
   "publication-storm",
   "scheduled-control",
@@ -449,9 +450,14 @@ it.for([
   "scheduled-failure-transport",
   "scheduled-failure-agent",
   "scheduled-failure-context-overflow",
-] as const)(
-  "re-admits accepted deferred work after a config publication: %s",
-  async (scenario, { signal }) => {
+] as const;
+
+it.for([
+  ...readmissionScenarios.map((scenario) => ({ scenario, stored: false })),
+  ...execScenarios.map((scenario) => ({ scenario, stored: true })),
+])(
+  "re-admits accepted deferred work after a config publication: $scenario (stored: $stored)",
+  async ({ scenario, stored }, { signal }) => {
     await withOpenClawTestState(
       { label: "session-event-config-readmission", env: { OPENCLAW_TEST_FAST: "0" } },
       async (state) => {
@@ -637,11 +643,21 @@ it.for([
             ...(explicitScheduledModel ? { model: `${scheduledProvider}/gpt-5.6-sol` } : {}),
             ...(scenario === "scheduled-model-malformed" ? { model: "openai/" } : {}),
           };
-          completion = enqueueSessionEventForHost("Background exec completed", {
+          const resultId = "exec:readmission-process";
+          if (stored) {
+            await owe({
+              id: resultId,
+              to: chatRef({ ...scope, storePath: expectDefined(target.storePath, "store path") }),
+              kind: "exec",
+              text: payload.message,
+            });
+          }
+          completion = enqueueSessionEventForHost(payload.message, {
             ...scope,
             source: failure ? "cron" : "exec",
             deliver: failure ? transport : undefined,
-            sourceTurnId: failure ? undefined : "exec:readmission-process",
+            sourceTurnId: failure ? undefined : resultId,
+            execResultStored: stored || undefined,
             deliveryContext: failure ? route : undefined,
             expectedTarget:
               scenario === "retained-ceiling" ? { ...target, toolsAllow: ["read"] } : target,
@@ -827,10 +843,10 @@ it.for([
           );
           if (scenario === "allow-control") {
             await fs.writeFile(filePath, "retained after completion\n");
-            replay = enqueueSessionEventForHost("Background exec completed", {
+            replay = enqueueSessionEventForHost(payload.message, {
               ...scope,
               source: "exec",
-              sourceTurnId: "exec:readmission-process",
+              sourceTurnId: resultId,
               expectedTarget: await captureSessionEventTargetForHost(
                 scope.agentId,
                 scope.sessionKey,
