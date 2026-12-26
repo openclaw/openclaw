@@ -236,6 +236,7 @@ function mockCommandYield(
 const resumedRun = (runId: string, text: string) => ({
   runId,
   status: "ok",
+  payloads: [{ text }],
   terminalReply: { disposition: "visible", text },
 });
 
@@ -339,6 +340,26 @@ it("follows the command's resumed run when the turn also started a subagent", as
 
   expect(request).toHaveBeenCalledTimes(2);
   expect(vi.mocked(runtime.log).mock.calls).toEqual([["Waiting for the build."], ["RESULT=42"]]);
+  expect(process.exitCode).toBe(0);
+});
+
+it("asks the named run again when its reply was not attached yet", async () => {
+  const summary = { disposition: "visible", text: "RESULT=42 (shortened)" };
+  const request = mockCommandYield([
+    { runId: "wake-1", status: "ok", terminalReply: summary },
+    resumedRun("wake-1", "RESULT=42 with the full report"),
+  ]);
+
+  await runTo();
+
+  expect(request.mock.calls.map(([, params]) => params)).toEqual([
+    { runId: "turn-1", resumed: true, timeoutMs: 0 },
+    { runId: "wake-1", resumed: true, timeoutMs: 600_000 },
+  ]);
+  expect(vi.mocked(runtime.log).mock.calls).toEqual([
+    ["Waiting for the build."],
+    ["RESULT=42 with the full report"],
+  ]);
   expect(process.exitCode).toBe(0);
 });
 

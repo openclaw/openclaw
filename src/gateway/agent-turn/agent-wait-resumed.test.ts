@@ -8,7 +8,7 @@ import {
 import { createProcessSessionFixture } from "../../agents/bash-process-registry.test-helpers.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
-import { recordResumedAgentRunReply } from "./agent-job.js";
+import { recordResumedAgentRunReply } from "../../infra/resumed-agent-run-replies.js";
 import { prepareExactAgentTurnWait } from "./agent-wait.js";
 
 const chat = { sessionKey: "agent:main:main", sessionId: "main-session", agentId: "main" };
@@ -24,6 +24,9 @@ const runIds = [
   "long-wake",
   "reused-run",
   "earlier-wake",
+  "unrelated",
+  "slow-yield",
+  "slow-wake",
 ];
 
 afterEach(() => {
@@ -145,7 +148,7 @@ it("returns the resumed run's full reply and media, not the shortened summary", 
   }
 });
 
-it("still finds the running command when a wait starts after the run cache lifetime", async () => {
+it("still finds the running command after another turn evicts the yielded run from the cache", async () => {
   vi.useFakeTimers();
   const command = awaitedCommand("resumed-wait-long-build");
   try {
@@ -158,6 +161,7 @@ it("still finds the running command when a wait starts after the run cache lifet
     await expect(firstSlice).resolves.toMatchObject({
       result: { runId: "long-yield", status: "timeout" },
     });
+    runTurn("unrelated", { terminalReply: { disposition: "visible", text: "Other work." } })();
 
     const secondSlice = waitResumed(10 * 60_000, "long-yield");
     await vi.advanceTimersByTimeAsync(60_000);
@@ -182,4 +186,53 @@ it("forgets which run resumed a run id once that id starts a new run", async () 
   await expect(waitResumed(5_000, "reused-run")).resolves.toMatchObject({
     result: { runId: "reused-run", status: "ok", yielded: true },
   });
+});
+
+it("returns the full reply when the wait names the resuming run itself", async () => {
+  const command = awaitedCommand("resumed-wait-slow-build");
+  try {
+    const endYield = runTurn("slow-yield", { yielded: true });
+    await markProcessAwaitedByYield(command, "slow-yield");
+    endYield();
+    const endWake = runTurn("slow-wake", {}, "slow-yield");
+
+    await expect(waitResumed(0, "slow-yield")).resolves.toMatchObject({
+      result: { runId: "slow-wake", status: "timeout" },
+    });
+    const waiting = waitResumed(5_000, "slow-wake");
+    endWake();
+    recordResumedAgentRunReply("slow-wake", [{ text: "RESULT=42 with the full report" }]);
+
+    await expect(waiting).resolves.toMatchObject({
+      result: {
+        runId: "slow-wake",
+        status: "ok",
+        payloads: [{ text: "RESULT=42 with the full report" }],
+      },
+    });
+  } finally {
+    markExited(command, 0, null, "completed");
+    deleteSession(command.id);
+  }
+});
+
+it("does not hold a zero-timeout wait for a reply that is not recorded yet", async () => {
+  const command = awaitedCommand("resumed-wait-probe");
+  try {
+    const endYield = runTurn("yielded-run", { yielded: true });
+    await markProcessAwaitedByYield(command, "yielded-run");
+    endYield();
+    runTurn(
+      "wake",
+      { terminalReply: { disposition: "visible", text: "RESULT=42" } },
+      "yielded-run",
+    )();
+
+    const { result } = await waitResumed(0);
+    expect(result).toMatchObject({ runId: "wake", status: "ok" });
+    expect(JSON.parse(JSON.stringify(result))).not.toHaveProperty("payloads");
+  } finally {
+    markExited(command, 0, null, "completed");
+    deleteSession(command.id);
+  }
 });

@@ -4,6 +4,10 @@ import { waitForExecYieldWake } from "../../agents/bash-process-registry.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import {
+  onResumedAgentRunReply,
+  readResumedAgentRunReply,
+} from "../../infra/resumed-agent-run-replies.js";
+import {
   getRpcSourceForGateway,
   getRpcSourceIdentity,
   isEnqueuedRpcSource,
@@ -16,20 +20,34 @@ import { resolveAgentWaitSource } from "./agent-dedupe.js";
 import {
   captureAgentJobSession,
   getAgentJobSession,
+  isResumingAgentRun,
   onAgentRunResume,
-  onResumedAgentRunReply,
   projectAgentJobObservation,
   readAgentRunResume,
-  readResumedAgentRunReply,
-  retainAgentJob,
   waitForAgentJob,
 } from "./agent-job.js";
-import type { AgentJobObservation } from "./types.js";
+import type { AgentJobObservation, AgentJobSession } from "./types.js";
 
 type AgentWaitContext = Pick<GatewayRequestContext, "dedupe"> &
   Partial<Pick<GatewayRequestContext, "resolveGatewayContext">>;
 
 export const AGENT_WAIT_DEFAULT_TIMEOUT_MS = 30_000;
+const RESUMED_WAIT_SESSION_TTL_MS = 10 * 60_000;
+const resumedWaitSessions = new Map<string, { session: Readonly<AgentJobSession>; at: number }>();
+
+function keepResumedWaitSession(runId: string, session: Readonly<AgentJobSession> | undefined) {
+  const at = Date.now();
+  for (const [key, entry] of resumedWaitSessions) {
+    if (at - entry.at > RESUMED_WAIT_SESSION_TTL_MS) {
+      resumedWaitSessions.delete(key);
+    }
+  }
+  const kept = session ?? resumedWaitSessions.get(runId)?.session;
+  if (kept) {
+    resumedWaitSessions.set(runId, { session: kept, at });
+  }
+  return kept;
+}
 
 type ReadRestoredCompletion = (
   runId: string,
@@ -49,9 +67,9 @@ function prepareResumedAgentTurnWait(context: AgentWaitContext, params: AgentWai
     const startedAt = Date.now();
     const remainingMs = () => Math.max(0, timeoutMs - (Date.now() - startedAt));
     let runId = params.runId;
-    let session = yielded.session;
+    let session = keepResumedWaitSession(params.runId, yielded.session);
     let checkedAfterEnd = false;
-    retainAgentJob(runId);
+    let finished = false;
     try {
       for (;;) {
         const known = readAgentRunResume(runId);
@@ -61,16 +79,21 @@ function prepareResumedAgentTurnWait(context: AgentWaitContext, params: AgentWai
         if (resumed === "timeout") {
           return { session, result: { runId, status: "timeout" as const } };
         }
+        const followedRunId = resumed?.runId ?? runId;
         const observation = await prepareAgentWaitForTurn(
           context,
-          { runId: resumed?.runId ?? runId, timeoutMs: remainingMs() },
+          { runId: followedRunId, timeoutMs: remainingMs() },
           { exactTurnSource: true },
         ).wait(readRestoredCompletion);
         const { result } = observation;
         if (result.status === "ok" && !("yielded" in result && result.yielded === true)) {
-          return resumed ? await withResumedReply(observation, resumed.runId) : observation;
+          finished = true;
+          return isResumingAgentRun(followedRunId)
+            ? await withResumedReply(observation, followedRunId, remainingMs())
+            : observation;
         }
         if (result.status !== "ok" || (!resumed && checkedAfterEnd) || remainingMs() <= 0) {
+          finished = result.status !== "timeout";
           return observation;
         }
         checkedAfterEnd = true;
@@ -78,22 +101,32 @@ function prepareResumedAgentTurnWait(context: AgentWaitContext, params: AgentWai
         session = observation.session ?? session;
       }
     } finally {
-      retainAgentJob(params.runId);
-      retainAgentJob(runId);
+      if (finished) {
+        resumedWaitSessions.delete(params.runId);
+      } else {
+        keepResumedWaitSession(params.runId, session);
+      }
     }
   };
   return { session: yielded.session, wait };
 }
 
-async function withResumedReply<T extends { result: object }>(observation: T, runId: string) {
-  const payloads = await waitForResumedReply(runId);
+async function withResumedReply<T extends { result: object }>(
+  observation: T,
+  runId: string,
+  timeoutMs: number,
+) {
+  const payloads = await waitForResumedReply(runId, timeoutMs);
   return payloads ? { ...observation, result: { ...observation.result, payloads } } : observation;
 }
 
-async function waitForResumedReply(runId: string) {
+async function waitForResumedReply(runId: string, timeoutMs: number) {
   const reply = Promise.withResolvers<unknown[] | undefined>();
   const stop = onResumedAgentRunReply(runId, () => reply.resolve(readResumedAgentRunReply(runId)));
-  const timer = setSafeTimeout(() => reply.resolve(undefined), AGENT_RUN_TERMINAL_RETRY_GRACE_MS);
+  const timer = setSafeTimeout(
+    () => reply.resolve(undefined),
+    Math.min(timeoutMs, AGENT_RUN_TERMINAL_RETRY_GRACE_MS),
+  );
   timer.unref?.();
   const closed = getAsyncWorkSignal();
   const onClose = () => reply.resolve(undefined);

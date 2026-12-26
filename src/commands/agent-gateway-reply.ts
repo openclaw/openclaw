@@ -296,7 +296,11 @@ export function createYieldFollower(params: {
                 resumedOnce = true;
               }
               run = await readResumed(RESUME_WAIT_SLICE_MS);
-            } else if (run.status === "ok" && run.yielded === true && !asked.has(runId)) {
+            } else if (
+              run.status === "ok" &&
+              !asked.has(runId) &&
+              (run.yielded === true || !Array.isArray(run.payloads))
+            ) {
               resumeRunId = runId;
               resumedOnce = true;
               run = await readResumed(RESUME_WAIT_SLICE_MS);

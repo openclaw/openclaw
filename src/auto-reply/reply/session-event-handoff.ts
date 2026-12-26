@@ -25,12 +25,12 @@ import { SessionWorkStartChangedError } from "../../config/sessions/work-start-e
 import { resolveCronCreatorActor } from "../../cron/creator-actor.js";
 import { resolveCronAuthRecovery } from "../../cron/run-auth-recovery.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
-import { recordResumedAgentRunReply } from "../../gateway/agent-turn/agent-job.js";
 import { hasInternalHookListeners } from "../../hooks/internal-hooks.js";
 import { sha256Base64Url } from "../../infra/crypto-digest.js";
 import { setExecRequestOwnersUnansweredUserReply } from "../../infra/exec-request-context.js";
 import { isOperatorAuthorityUnavailable } from "../../infra/operator-authority-error.js";
 import type { SourceDeliveryOutcome } from "../../infra/outbound/source-delivery-plan.types.js";
+import { recordResumedAgentRunReply } from "../../infra/resumed-agent-run-replies.js";
 import {
   scheduledNoticePreparations,
   scheduledNoticeStarts,
