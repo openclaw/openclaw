@@ -932,7 +932,6 @@ describe("message tool group thread replies", () => {
         topLevel ? "**Reviewer**\nTop-level send" : "Top-level send",
         "**Reviewer**\nSource-thread send",
         "**Reviewer**\nRedirected reply",
-        "**Reviewer**\nNO_REPLY",
         "**Reviewer**\n",
         "**Reviewer**\nEdited final",
         "Unplaced edit",
@@ -943,7 +942,6 @@ describe("message tool group thread replies", () => {
         [{ text: `**Reviewer**\n${"a".repeat(3_986)}` }],
         ...(topLevel ? [[{ text: "Top-level send" }]] : []),
         [{ text: "Source-thread send" }],
-        [{ text: "NO_REPLY" }],
         [{ mediaUrl: "https://example.com/group-thread.png" }],
         [{ text: "Edited final" }],
       ]);
