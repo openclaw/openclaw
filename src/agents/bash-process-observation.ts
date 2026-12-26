@@ -19,6 +19,8 @@ import {
   hasDeliveredExit,
   listExecSessionsForCancellation,
   listFinishedSessions,
+  listPrunedTaskExits,
+  type TaskCommandOwner,
   listRunningSessions,
   processSessionInstanceId,
   tail,
@@ -160,8 +162,9 @@ export function readBackgroundProcesses(
 }
 
 export function describeEndedTaskCommands(
-  matches: (session: ProcessSession) => boolean,
+  matches: (session: TaskCommandOwner) => boolean,
   endedAt: number,
+  childSessionKey: string,
 ): string | undefined {
   const sessions = listExecSessionsForCancellation()
     .filter(matches)
@@ -182,10 +185,14 @@ export function describeEndedTaskCommands(
       !session.requestCancelled &&
       !hasDeliveredExit(session),
   );
-  const section = (
+  const unread = [
+    ...results.filter((session) => !session.durable?.restoredResult),
+    ...listPrunedTaskExits(childSessionKey).filter(matches),
+  ].toSorted((a, b) => -compareProcessSessionStartOrder(a, b));
+  const section = <T extends { command: string } | { label: string }>(
     heading: string,
-    rows: ProcessSession[],
-    detail: (s: ProcessSession) => string,
+    rows: T[],
+    detail: (s: T) => string,
   ) =>
     rows.length === 0
       ? undefined
@@ -193,7 +200,10 @@ export function describeEndedTaskCommands(
           heading,
           ...rows
             .slice(0, MAX_ENDED_TASK_COMMANDS)
-            .map((session) => `- ${formatProcessListLabel(session.command)} (${detail(session)})`),
+            .map(
+              (session) =>
+                `- ${"label" in session ? session.label : formatProcessListLabel(session.command)} (${detail(session)})`,
+            ),
           ...(rows.length > MAX_ENDED_TASK_COMMANDS
             ? [`- ${rows.length - MAX_ENDED_TASK_COMMANDS} more not shown`]
             : []),
@@ -215,7 +225,7 @@ export function describeEndedTaskCommands(
     }),
     section(
       "Commands that exited; the worker never received the result:",
-      results.filter((session) => !session.durable?.restoredResult),
+      unread,
       renderExecExitLabel,
     ),
     section(
