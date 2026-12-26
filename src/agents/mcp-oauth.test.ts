@@ -116,7 +116,10 @@ function multiIssuerNetwork(advertised: string[]) {
   return { fetchFn, requests };
 }
 
-function seedExpiredRegisteredClient(oauth: ReturnType<typeof registeredClient>): void {
+function seedExpiredRegisteredClient(
+  oauth: ReturnType<typeof registeredClient>,
+  authorizationServerUrl = oauth.issuer,
+): void {
   seedMcpOAuthStoreForTest(REMOTE_IDENTITY.storeKey, {
     preRegisteredClient: true,
     clientInformation: { client_id: oauth.clientId, issuer: oauth.issuer },
@@ -126,7 +129,7 @@ function seedExpiredRegisteredClient(oauth: ReturnType<typeof registeredClient>)
       token_type: "Bearer",
       issuer: oauth.issuer,
     },
-    tokensAuthorizationServerUrl: oauth.issuer,
+    tokensAuthorizationServerUrl: authorizationServerUrl,
     tokenExpiresAt: Date.now() - 1_000,
   });
 }
@@ -1084,7 +1087,7 @@ describe("MCP OAuth provider", () => {
   });
 
   itWithHome(
-    "selects the exact configured issuer from multiple advertised authorization servers",
+    "selects the configured issuer from the advertised authorization servers",
     async () => {
       const { auth: realAuth } = await vi.importActual<
         typeof import("@modelcontextprotocol/client")
@@ -1094,40 +1097,57 @@ describe("MCP OAuth provider", () => {
         ...registeredClient("registered-app", SELECTED_ISSUER),
         clientSecret: "synthetic",
       };
-      const { fetchFn, requests } = multiIssuerNetwork([OTHER_ADVERTISED_ISSUER, SELECTED_ISSUER]);
-      seedExpiredRegisteredClient(oauth);
+      const withSlash = `${SELECTED_ISSUER}/`;
+      for (const { advertised, selected } of [
+        { advertised: [OTHER_ADVERTISED_ISSUER, SELECTED_ISSUER], selected: SELECTED_ISSUER },
+        { advertised: [withSlash], selected: withSlash },
+        { advertised: [OTHER_ADVERTISED_ISSUER, withSlash], selected: withSlash },
+        { advertised: [withSlash, SELECTED_ISSUER], selected: SELECTED_ISSUER },
+      ]) {
+        const { fetchFn, requests } = multiIssuerNetwork(advertised);
+        seedExpiredRegisteredClient(oauth, selected);
 
-      await expect(resolveRemoteToken({ config: oauth, fetchFn })).resolves.toBe("selected-access");
-      expect(requests).toEqual([
-        "GET https://mcp.example.com/.well-known/oauth-protected-resource/mcp",
-        "GET https://configured.example/.well-known/oauth-authorization-server/tenant",
-        "POST https://configured.example/token",
-      ]);
-      expect(await readStore()).toMatchObject({
-        discoveryState: {
-          authorizationServerUrl: SELECTED_ISSUER,
-          authorizationServerMetadata: { issuer: SELECTED_ISSUER },
-        },
-        tokens: { access_token: "selected-access", issuer: SELECTED_ISSUER },
-      });
+        await expect(resolveRemoteToken({ config: oauth, fetchFn })).resolves.toBe(
+          "selected-access",
+        );
+        expect(requests).toEqual([
+          "GET https://mcp.example.com/.well-known/oauth-protected-resource/mcp",
+          "GET https://configured.example/.well-known/oauth-authorization-server/tenant",
+          "POST https://configured.example/token",
+        ]);
+        expect(await readStore()).toMatchObject({
+          discoveryState: {
+            authorizationServerUrl: selected,
+            authorizationServerMetadata: { issuer: SELECTED_ISSUER },
+          },
+          tokens: { access_token: "selected-access", issuer: SELECTED_ISSUER },
+        });
+      }
     },
   );
 
-  itWithHome("rejects an explicitly unadvertised configured issuer at discovery", async () => {
+  itWithHome("sends no grant or secret when the configured issuer is not advertised", async () => {
     const { auth: realAuth } = await vi.importActual<typeof import("@modelcontextprotocol/client")>(
       "@modelcontextprotocol/client",
     );
     authMock.mockImplementation(realAuth);
-    const oauth = registeredClient("registered-app", SELECTED_ISSUER);
-    const { fetchFn, requests } = multiIssuerNetwork([OTHER_ADVERTISED_ISSUER]);
-    seedExpiredRegisteredClient(oauth);
+    for (const { issuer, advertised } of [
+      { issuer: SELECTED_ISSUER, advertised: OTHER_ADVERTISED_ISSUER },
+      { issuer: `${SELECTED_ISSUER}/`, advertised: SELECTED_ISSUER },
+    ]) {
+      const oauth = { ...registeredClient("registered-app", issuer), clientSecret: "synthetic" };
+      const { fetchFn, requests } = multiIssuerNetwork([advertised]);
+      seedExpiredRegisteredClient(oauth);
 
-    await expect(resolveRemoteToken({ config: oauth, fetchFn })).rejects.toThrow(
-      "does not advertise the configured OAuth issuer",
-    );
-    expect(requests).toEqual([
-      "GET https://mcp.example.com/.well-known/oauth-protected-resource/mcp",
-    ]);
+      await expect(resolveRemoteToken({ config: oauth, fetchFn })).rejects.toThrow(
+        loginInstruction,
+      );
+      expect(requests).toEqual([
+        "GET https://mcp.example.com/.well-known/oauth-protected-resource/mcp",
+        `GET ${new URL(advertised).origin}/.well-known/oauth-authorization-server/tenant`,
+      ]);
+      expect((await readStore()).tokens?.refresh_token).toBe("saved-refresh");
+    }
   });
 
   itWithHome("keeps saved sign-ins for plugin servers that declare their own client", async () => {

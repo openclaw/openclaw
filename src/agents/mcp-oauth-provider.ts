@@ -67,17 +67,13 @@ export function withConfiguredMcpOAuthAuthorizationServer(
     }
     const parsed = OAuthProtectedResourceMetadataSchema.safeParse(document);
     const advertised = parsed.success ? parsed.data.authorization_servers : undefined;
-    if (!advertised || advertised.length === 0) {
+    if (!advertised) {
       return response;
     }
-    const selected = advertised.indexOf(client.issuer);
-    if (selected < 0) {
-      const error = new McpOAuthClientConfigError(
-        "The MCP server does not advertise the configured OAuth issuer. Check oauth.issuer against the client registration.",
-      );
-      throw new TypeError(error.message, { cause: error });
-    }
-    if (selected === 0) {
+    const selected = advertised.includes(client.issuer)
+      ? client.issuer
+      : advertised.find((url) => isMcpOAuthIssuerUrl(url, client.issuer));
+    if (selected === undefined || selected === advertised[0]) {
       return response;
     }
     const headers = new Headers(response.headers);
@@ -86,10 +82,7 @@ export function withConfiguredMcpOAuthAuthorizationServer(
     return new Response(
       JSON.stringify({
         ...parsed.data,
-        authorization_servers: [
-          client.issuer,
-          ...advertised.filter((_, index) => index !== selected),
-        ],
+        authorization_servers: [selected, ...advertised.filter((url) => url !== selected)],
       }),
       {
         status: response.status,
@@ -164,13 +157,17 @@ function canReuseStoredTokens(store: McpOAuthStore): boolean {
   );
 }
 
+function isMcpOAuthIssuerUrl(url: string | undefined, issuer: string): boolean {
+  return url === issuer || url === `${issuer}/`;
+}
+
 export function isMcpOAuthDiscoveryStateForClient(
   discoveryState: McpOAuthStore["discoveryState"],
   client: McpOAuthClientBinding,
 ): boolean {
   const discoveredUrl = discoveryState?.authorizationServerUrl;
   return (
-    (discoveredUrl === client.issuer || discoveredUrl === `${client.issuer}/`) &&
+    isMcpOAuthIssuerUrl(discoveredUrl, client.issuer) &&
     (discoveryState?.authorizationServerMetadata?.issuer ?? discoveredUrl) === client.issuer
   );
 }
