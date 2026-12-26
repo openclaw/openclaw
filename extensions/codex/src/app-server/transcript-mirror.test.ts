@@ -39,6 +39,7 @@ import {
   projectBoundedCodexThreadHistory,
   projectBoundedCodexVisibleSessionHistory,
 } from "./transcript-history-projection.js";
+import { fingerprintCodexMirrorSourceMessage } from "./transcript-mirror-attestation.js";
 import {
   codexTranscriptMirrorRuntime,
   createCodexAppServerUserMessagePersistenceNotifier,
@@ -361,8 +362,23 @@ describe("mirrorTranscript", () => {
     expect(await readTranscriptMessages(target)).toEqual(published);
   });
 
-  it("saves reply tags as delivery facts without changing the source or its dedupe identity", async () => {
+  it("saves and publishes a clean reply with its target as a delivery fact", async () => {
     const target = await createTarget("openclaw-codex-mirror-reply-tag-");
+    await settleSnapshot(target, [
+      mirroredUser("Is it confirmed?", "turn-1:prompt"),
+      mirroredAssistant("[[reply_to:message-7]] The delivery is confirmed.", "turn-1:assistant"),
+    ]);
+
+    const saved = {
+      content: fixture.text("The delivery is confirmed."),
+      openclawDelivery: { replyToId: "message-7" },
+    };
+    expect((await readTranscriptMessages(target))[1]).toMatchObject(saved);
+    expect(publishTranscript.mock.calls[1]?.[0].update.message).toMatchObject(saved);
+  });
+
+  it("keeps the tagged source fingerprint and replay identity when saving a clean reply", async () => {
+    const target = await createTarget("openclaw-codex-mirror-reply-fingerprint-");
     const sourceText = "[[reply_to:message-7]] The delivery is confirmed.";
     const hookTexts: unknown[] = [];
     beforeMessageWrite((event) => {
@@ -376,21 +392,22 @@ describe("mirrorTranscript", () => {
       mirroredAssistant(sourceText, "turn-1:assistant"),
     ];
     const source = structuredClone(messages);
+    const sourceFingerprint = fingerprintCodexMirrorSourceMessage(
+      mirroredAssistant(sourceText, "turn-1:assistant"),
+    );
 
     const first = await settleSnapshot(target, messages);
     const replay = await settleSnapshot(target, messages);
 
     expect(messages).toEqual(source);
     expect(hookTexts).toEqual([fixture.text(sourceText)]);
-    const saved = {
-      content: fixture.text("The delivery is confirmed."),
-      openclawDelivery: { replyToId: "message-7" },
-    };
     const persisted = await readTranscriptMessages(target);
     expect(persisted).toHaveLength(2);
-    expect(persisted[1]).toMatchObject(saved);
+    expect(persisted[1]).toMatchObject({
+      content: fixture.text("The delivery is confirmed."),
+      __openclaw: { mirrorSourceFingerprint: sourceFingerprint },
+    });
     expect(publishTranscript).toHaveBeenCalledTimes(2);
-    expect(publishTranscript.mock.calls[1]?.[0].update.message).toMatchObject(saved);
     for (const outcome of [first, replay]) {
       expect(outcome.assistantTranscriptOwned).toBe(true);
       expect(outcome.mirroredMessages).toHaveLength(2);
