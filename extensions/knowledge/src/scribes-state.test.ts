@@ -255,7 +255,7 @@ describe("scribes catalog", () => {
     }
   });
 
-  it("recognizes the previous generated prompts after adding save-only recovery", () => {
+  it("preserves settings and learning mode for previous generated prompts", () => {
     const messages = [
       ...editableChoices.map(({ id, options }) => {
         const setup = scribeSetup(id, "ongoing", options as never, "UTC");
@@ -267,30 +267,28 @@ describe("scribes catalog", () => {
           expect(prompt).toContain("accepted-request recovery, partial saves and save-only");
           expect(prompt).toContain("Never bypass authority, store or evidence refusals");
         }
-        const previous = message.split("\n").slice(0, -1).join("\n");
-        const saveOnly =
-          previous +
-          "\nA retirement denial that explicitly says this attempt published nothing and offers a save-only retry is recoverable: follow that action without replaces, leave existing claims unchanged and report skipped retirement. Complete the window only after its ordinary publication succeeds. Other failures still stop the run.";
-        for (const prompt of [saveOnly, previous]) {
-          if ("since" in options && options.since === "all") {
-            expect(checkRunMessage(id, prompt)).toEqual({ state: "current", options });
-            expect(checkRunMessage(id, prompt, undefined, true)).toEqual({
-              state: "differs",
-              current: ongoingPrompt(setup),
-              options,
-            });
-          } else {
-            expect(checkRunMessage(id, prompt)).toEqual({
-              state: "outdated",
-              current: message,
-              options,
-            });
+        const allTime = "since" in options && options.since === "all";
+        for (const generated of allTime ? [message, ongoingPrompt(setup)] : [message]) {
+          const previous = generated.split("\n").slice(0, -1).join("\n");
+          const saveOnly =
+            previous +
+            "\nA retirement denial that explicitly says this attempt published nothing and offers a save-only retry is recoverable: follow that action without replaces, leave existing claims unchanged and report skipped retirement. Complete the window only after its ordinary publication succeeds. Other failures still stop the run.";
+          const expected = allTime
+            ? { state: "current", options }
+            : { state: "outdated", current: generated, options };
+          for (const prompt of [previous, saveOnly]) {
+            expect(checkRunMessage(id, prompt)).toEqual(expected);
+            expect(checkRunMessage(id, prompt, undefined, true)).toEqual(
+              allTime && generated === message
+                ? { state: "differs", current: ongoingPrompt(setup), options }
+                : expected,
+            );
           }
         }
         expect(checkRunMessage(id, message + "\nKeep my custom scope.")).toEqual({
           state: "custom",
         });
-        return previous;
+        return message.split("\n").slice(0, -1).join("\n");
       }),
       ...([REVIEW_WEEKLY_SCHEDULE, REVIEW_NIGHTLY_SCHEDULE] as const).map((schedule) =>
         runPrompt(scribeSetup("claim-consolidation", "ongoing", { schedule }, "UTC")),

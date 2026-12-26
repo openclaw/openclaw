@@ -470,39 +470,24 @@ const EARLIER_WORDINGS: readonly RunWording[] = [
   },
 ];
 
-const BATCH_WORDING: RunWording = {
-  ...EARLIER_WORDINGS.at(-1)!,
-  work: {
-    conversations:
-      "Read references/learning.md from knowledge-ingest with skills_read. List every selected page with sessions_list (limit 200). If sessions_list says batchInventory, follow nextOffset to the end, then call knowledge_plan_conversations with an empty sources array. Otherwise submit each visible page explicitly as the skill directs. Learn pending chats with sessions_history and knowledge_finish_conversation. Finish the batch including refills; report on even when remaining is positive.",
-  },
-  counts: {
-    conversations:
-      "conversations learned, skipped, incomplete and remaining, claims and pages written",
-  },
-};
 const SAVE_ONLY_RECOVERY =
   "A retirement denial that explicitly says this attempt published nothing and offers a save-only retry is recoverable: follow that action without replaces, leave existing claims unchanged and report skipped retirement. Complete the window only after its ordinary publication succeeds. Other failures still stop the run.";
 const CONVERSATION_RECOVERY =
   "Follow recovery actions documented by the conversation skill or returned by its tools, including accepted-request recovery, partial saves and save-only retirement retries. Never bypass authority, store or evidence refusals. Complete a window only after its required publication succeeds. Stop if no recovery applies or recovery fails.";
-const recoveryWording = (wording: RunWording, recovery: string): RunWording => ({
-  ...wording,
-  rules: {
-    ...wording.rules,
-    conversations: [wording.rules?.conversations, recovery].filter(Boolean).join("\n"),
-  },
-});
-const SAVE_ONLY_WINDOW_WORDING = recoveryWording(EARLIER_WORDINGS.at(-1)!, SAVE_ONLY_RECOVERY);
-const SAVE_ONLY_BATCH_WORDING = recoveryWording(BATCH_WORDING, SAVE_ONLY_RECOVERY);
-const CURRENT_WINDOW_WORDING = recoveryWording(EARLIER_WORDINGS.at(-1)!, CONVERSATION_RECOVERY);
-const CURRENT_WORDING = recoveryWording(BATCH_WORDING, CONVERSATION_RECOVERY);
+
 const RUN_WORDINGS: readonly RunWording[] = [
   ...EARLIER_WORDINGS,
-  BATCH_WORDING,
-  SAVE_ONLY_WINDOW_WORDING,
-  SAVE_ONLY_BATCH_WORDING,
-  CURRENT_WINDOW_WORDING,
-  CURRENT_WORDING,
+  {
+    ...EARLIER_WORDINGS.at(-1)!,
+    work: {
+      conversations:
+        "Read references/learning.md from knowledge-ingest with skills_read. List every selected page with sessions_list (limit 200). If sessions_list says batchInventory, follow nextOffset to the end, then call knowledge_plan_conversations with an empty sources array. Otherwise submit each visible page explicitly as the skill directs. Learn pending chats with sessions_history and knowledge_finish_conversation. Finish the batch including refills; report on even when remaining is positive.",
+    },
+    counts: {
+      conversations:
+        "conversations learned, skipped, incomplete and remaining, claims and pages written",
+    },
+  },
 ];
 
 const wordingParts = (id: ScribeId, wording: RunWording) => [
@@ -511,6 +496,7 @@ const wordingParts = (id: ScribeId, wording: RunWording) => [
   wording.counts?.[id] ?? COUNTS[id],
   wording.rules?.[id] ?? "",
 ];
+const CURRENT_WORDING = RUN_WORDINGS.at(-1)!;
 const accessStep = (fix: string, wording = CURRENT_WORDING) => `${wording.access} ${fix}`;
 
 const endStep = (state: "on" | "done", what: string) =>
@@ -541,14 +527,9 @@ export function runPrompt(
   const scribe = scribeById(setup.scribe)!;
   const batch =
     setup.scribe === "conversations" && "since" in setup.options && setup.options.since === "all";
-  const wording = version ?? (batch ? CURRENT_WORDING : CURRENT_WINDOW_WORDING);
+  const wording = version ?? (batch ? CURRENT_WORDING : EARLIER_WORDINGS.at(-1)!);
   const settings = workSettings(setup, wording, amounts);
-  if (
-    batch &&
-    (wording === CURRENT_WORDING ||
-      wording === SAVE_ONLY_BATCH_WORDING ||
-      wording === BATCH_WORDING)
-  ) {
+  if (batch && wording === CURRENT_WORDING) {
     settings.push(`${EACH_RUN} learn up to 8 pending conversations.`);
     if (keepCaughtUp && setup.mode === "ongoing" && "scope" in setup.options) {
       settings.push(
@@ -573,6 +554,7 @@ export function runPrompt(
     "",
     FAILED,
     ...(wording.rules?.[scribe.id] ? ["", wording.rules[scribe.id]!] : []),
+    ...(scribe.id === "conversations" && version === undefined ? [CONVERSATION_RECOVERY] : []),
   ].join("\n");
 }
 
@@ -602,6 +584,7 @@ export function setupPrompt(setup: ScribeSetup) {
     "",
     FAILED,
     ...(CURRENT_WORDING.rules?.[scribe.id] ? ["", CURRENT_WORDING.rules[scribe.id]!] : []),
+    ...(scribe.id === "conversations" ? [CONVERSATION_RECOVERY] : []),
   ].join("\n");
 }
 
@@ -698,8 +681,18 @@ export function checkRunMessage(
     schedule !== undefined &&
     (schedule.kind !== "cron" || (schedule.expr !== undefined && !scheduled));
   const amounts = !(id === "claim-consolidation" && custom);
+  const keepCaughtUp = id === "conversations" && isLearningPrompt(message);
+  const historical =
+    id === "conversations" && message.endsWith("\n" + SAVE_ONLY_RECOVERY)
+      ? message.slice(0, -SAVE_ONLY_RECOVERY.length - 1)
+      : message;
   const generate = (options: ScribeOptions[ScribeId], wording?: RunWording) =>
-    runPrompt({ scribe: id, mode: "ongoing", options, timezone: "UTC" }, wording, amounts);
+    runPrompt(
+      { scribe: id, mode: "ongoing", options, timezone: "UTC" },
+      wording,
+      amounts,
+      keepCaughtUp,
+    );
   for (const options of choices) {
     if (id === "conversations" && "since" in options && options.since === "all") {
       const current = ongoingPrompt({ scribe: id, mode: "ongoing", options, timezone: "UTC" });
@@ -708,9 +701,9 @@ export function checkRunMessage(
       }
       if (
         message === generate(options) ||
-        RUN_WORDINGS.some((wording) => message === generate(options, wording))
+        RUN_WORDINGS.some((wording) => historical === generate(options, wording))
       ) {
-        return offerLearning
+        return offerLearning && !keepCaughtUp
           ? { state: "differs", current, options }
           : { state: "current", options };
       }
@@ -718,7 +711,7 @@ export function checkRunMessage(
     if (message === generate(options)) {
       return { state: "current", options };
     }
-    if (RUN_WORDINGS.some((wording) => message === generate(options, wording))) {
+    if (RUN_WORDINGS.some((wording) => historical === generate(options, wording))) {
       return { state: "outdated", current: generate(options), options };
     }
   }
@@ -731,9 +724,12 @@ export function checkRunMessage(
   const current = wordingParts(
     id,
     id === "conversations" && !("since" in target && target.since === "all")
-      ? CURRENT_WINDOW_WORDING
+      ? EARLIER_WORDINGS.at(-1)!
       : CURRENT_WORDING,
   );
+  if (id === "conversations") {
+    current[3] = [current[3], CONVERSATION_RECOVERY].filter(Boolean).join("\n");
+  }
   const replaced = RUN_WORDINGS.some((wording) =>
     wordingParts(id, wording).some(
       (text, part) =>
