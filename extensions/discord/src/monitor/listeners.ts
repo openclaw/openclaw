@@ -1,5 +1,6 @@
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { isPluginOwnedSessionBindingRecord } from "openclaw/plugin-sdk/conversation-binding-runtime";
 import { enqueueKeyedTask } from "openclaw/plugin-sdk/keyed-async-queue";
 import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
 import { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
@@ -42,6 +43,7 @@ import { isThreadArchived } from "./thread-bindings.discord-api.js";
 import { getThreadBindingManager } from "./thread-bindings.manager.js";
 import { resolveFetchedDiscordThreadLikeChannelContext } from "./thread-channel-context.js";
 import { closeDiscordThreadSessions } from "./thread-session-close.js";
+import { renameDiscordThreadSessions } from "./thread-session-rename.js";
 export { DiscordReactionListener, DiscordReactionRemoveListener } from "./listeners.reactions.js";
 
 type Logger = ReturnType<typeof import("openclaw/plugin-sdk/runtime-env").createSubsystemLogger>;
@@ -591,6 +593,7 @@ export class DiscordThreadUpdateListener {
 
   constructor(
     private cfg: OpenClawConfig,
+    private accountId?: string,
     private logger?: Logger,
   ) {}
 
@@ -620,19 +623,41 @@ export class DiscordThreadUpdateListener {
           }
           return;
         }
-        if (this.rejoinClaims.has(threadId)) {
-          return;
-        }
-
-        this.rejoinClaims.set(threadId, true);
-        pruneMapToMaxSize(this.rejoinClaims, DISCORD_THREAD_REJOIN_CLAIM_MAX_ENTRIES);
-        try {
-          await client.rest.put(`/channels/${threadId}/thread-members/@me`);
-          logger.info("Discord active thread — rejoined thread", { threadId });
-        } catch (err) {
-          this.rejoinClaims.delete(threadId);
-          logger.warn(danger(`discord thread rejoin failed: ${String(err)}`), { threadId });
-        }
+        const threadName = "name" in data && typeof data.name === "string" ? data.name : undefined;
+        const binding = this.accountId
+          ? getThreadBindingManager(this.accountId)?.getByThreadId?.(threadId)
+          : undefined;
+        const boundSessionKey =
+          binding && !isPluginOwnedSessionBindingRecord(binding)
+            ? binding.targetSessionKey
+            : undefined;
+        const renamePromise = threadName
+          ? renameDiscordThreadSessions({
+              cfg: this.cfg,
+              threadId,
+              threadName,
+              ...(boundSessionKey ? { boundSessionKey, boundAgentId: binding?.agentId } : {}),
+            }).catch((err: unknown) => {
+              logger.warn(danger(`discord thread title update failed: ${String(err)}`), {
+                threadId,
+              });
+            })
+          : undefined;
+        const rejoinPromise = (async () => {
+          if (this.rejoinClaims.has(threadId)) {
+            return;
+          }
+          this.rejoinClaims.set(threadId, true);
+          pruneMapToMaxSize(this.rejoinClaims, DISCORD_THREAD_REJOIN_CLAIM_MAX_ENTRIES);
+          try {
+            await client.rest.put(`/channels/${threadId}/thread-members/@me`);
+            logger.info("Discord active thread — rejoined thread", { threadId });
+          } catch (err) {
+            this.rejoinClaims.delete(threadId);
+            logger.warn(danger(`discord thread rejoin failed: ${String(err)}`), { threadId });
+          }
+        })();
+        await Promise.all([renamePromise, rejoinPromise]);
       },
       onError: (err) => {
         const logger = this.logger ?? discordEventQueueLog;

@@ -162,6 +162,24 @@ it("resolveDiscordAutoThreadContext: returns null without a created thread and r
   }
 });
 
+it("resolveDiscordAutoThreadContext: keeps the thread name off the shared main session", () => {
+  const base = {
+    agentId: "agent",
+    channel: "discord",
+    parentSessionKey: sessionKey("parent"),
+    createdThreadId: "thread",
+    createdThreadName: "Slow nightly backup",
+  };
+  expect(resolveDiscordAutoThreadContext(base)?.createdThreadName).toBe("Slow nightly backup");
+  expect(
+    resolveDiscordAutoThreadContext({
+      ...base,
+      groupScope: "main",
+      parentSessionKey: "agent:agent:work",
+    })?.createdThreadName,
+  ).toBeUndefined();
+});
+
 it("resolveDiscordReplyDeliveryPlan: applies delivery targets and reply reference behavior across thread modes", () => {
   const cases = [
     ["original target", "parent", "all", null, null, "parent", ["1001"]],
@@ -241,7 +259,7 @@ it("maybeCreateDiscordAutoThread: reuses existing threads and handles creation f
     } as unknown as Client;
 
     const result = await maybeCreateDiscordAutoThread(createAutoThreadParams(client));
-    expect(result, testCase.name).toBe(testCase.expected);
+    expect(result?.threadId, testCase.name).toBe(testCase.expected);
   }
 });
 

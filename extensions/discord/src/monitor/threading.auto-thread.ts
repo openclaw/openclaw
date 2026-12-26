@@ -11,6 +11,7 @@ import {
 import { truncateWithMarker } from "openclaw/plugin-sdk/string-normalization-runtime";
 import { ChannelType, createThread, getChannelMessage } from "../internal/discord.js";
 import { resolveDiscordMessageChannelId } from "./message-channel-info.js";
+import { renameDiscordThreadSessions } from "./thread-session-rename.js";
 import { resolveDiscordReplyDeliveryPlan, sanitizeDiscordThreadName } from "./threading.starter.js";
 import type {
   DiscordAutoThreadContext,
@@ -84,6 +85,7 @@ export function resolveDiscordAutoThreadContext(params: {
   channel: string;
   parentSessionKey: string;
   createdThreadId?: string | null;
+  createdThreadName?: string;
   groupScope?: "main" | "per-group";
   parentInheritanceEnabled?: boolean;
 }): DiscordAutoThreadContext | null {
@@ -108,6 +110,9 @@ export function resolveDiscordAutoThreadContext(params: {
 
   return {
     createdThreadId,
+    ...(inheritsDistinctParent && normalizeOptionalString(params.createdThreadName)
+      ? { createdThreadName: normalizeOptionalString(params.createdThreadName) }
+      : {}),
     From: `${params.channel}:channel:${createdThreadId}`,
     To: `channel:${createdThreadId}`,
     OriginatingTo: `channel:${createdThreadId}`,
@@ -130,10 +135,11 @@ export async function resolveDiscordAutoThreadReplyPlan(
   const messageChannelId = resolveTrimmedDiscordMessageChannelId(params);
   const targetChannelId = params.threadChannel?.id ?? (messageChannelId || "unknown");
   const originalReplyTarget = `channel:${targetChannelId}`;
-  const createdThreadId = await maybeCreateDiscordAutoThread({
+  const createdThread = await maybeCreateDiscordAutoThread({
     ...params,
     messageChannelId: messageChannelId || undefined,
   });
+  const createdThreadId = createdThread?.threadId;
   const deliveryPlan = resolveDiscordReplyDeliveryPlan({
     replyTarget: originalReplyTarget,
     replyToMode: params.replyToMode,
@@ -145,6 +151,7 @@ export async function resolveDiscordAutoThreadReplyPlan(
     ? resolveDiscordAutoThreadContext({
         ...params,
         createdThreadId,
+        createdThreadName: createdThread?.threadName,
         parentInheritanceEnabled: params.threadParentInheritanceEnabled,
       })
     : null;
@@ -153,7 +160,7 @@ export async function resolveDiscordAutoThreadReplyPlan(
 
 export async function maybeCreateDiscordAutoThread(
   params: MaybeCreateDiscordAutoThreadParams,
-): Promise<string | undefined> {
+): Promise<{ threadId: string; threadName?: string } | undefined> {
   if (!params.isGuildMessage || !params.channelConfig?.autoThread || params.threadChannel) {
     return undefined;
   }
@@ -177,9 +184,9 @@ export async function maybeCreateDiscordAutoThread(
         messageChannelId,
         params.message.id,
       );
-      const existingThreadId = message?.thread?.id;
-      if (existingThreadId) {
-        return existingThreadId;
+      const existingThread = message?.thread;
+      if (existingThread?.id) {
+        return { threadId: existingThread.id, threadName: existingThread.name };
       }
     } catch {}
     return undefined;
@@ -289,12 +296,24 @@ export async function maybeCreateDiscordAutoThread(
           await client.rest.patch(Routes.channel(createdId), {
             body: { name: nextName },
           });
+          if (params.groupScope !== "main") {
+            await renameDiscordThreadSessions({
+              cfg,
+              threadId: createdId,
+              threadName: nextName,
+              onlyReplaceNames: [threadName, fallbackName],
+            }).catch((err: unknown) => {
+              logVerbose(
+                `discord: autoThread session rename failed for ${createdId}: ${String(err)}`,
+              );
+            });
+          }
         } catch (err) {
           logVerbose(`discord: autoThread rename failed for ${createdId}: ${String(err)}`);
         }
       })();
     }
-    return createdId || undefined;
+    return createdId ? { threadId: createdId, threadName } : undefined;
   } catch (err) {
     logVerbose(
       `discord: autoThread creation failed for ${messageChannelId}/${params.message.id}: ${String(err)}`,

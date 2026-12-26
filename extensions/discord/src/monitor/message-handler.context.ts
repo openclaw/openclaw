@@ -49,6 +49,7 @@ import type { DiscordMediaInfo } from "./message-media.js";
 import { formatDiscordMessageHistoryText, resolveDiscordMessageText } from "./message-text.js";
 import { buildDirectLabel, buildGuildLabel, resolveReplyContext } from "./reply-context.js";
 import { buildDiscordRoutePeer } from "./route-resolution.js";
+import { consumePendingDiscordThreadName } from "./thread-session-rename.js";
 import { resolveDiscordAutoThreadReplyPlan, resolveDiscordThreadStarter } from "./threading.js";
 import {
   DISCORD_ATTACHMENT_IDLE_TIMEOUT_MS,
@@ -417,6 +418,11 @@ export async function buildDiscordMessageProcessContext(params: {
   const originatingTo = autoThreadContext?.OriginatingTo ?? dmConversationTarget ?? replyTarget;
   const effectiveSessionKey =
     boundSessionKey ?? autoThreadContext?.SessionKey ?? threadKeys.sessionKey;
+  const pendingThreadName = autoThreadContext?.createdThreadName
+    ? consumePendingDiscordThreadName(autoThreadContext.createdThreadId)
+    : threadChannel && route.groupScope !== "main"
+      ? consumePendingDiscordThreadName(threadChannel.id)
+      : undefined;
   const effectivePreviousTimestamp =
     effectiveSessionKey === route.sessionKey
       ? previousTimestamp
@@ -569,6 +575,10 @@ export async function buildDiscordMessageProcessContext(params: {
       ...(preflightAudioTranscript !== undefined ? { Transcript: preflightAudioTranscript } : {}),
       GroupSubject: isDirectMessage ? undefined : groupChannel,
       GroupChannel: groupChannel,
+      TopicName:
+        pendingThreadName ??
+        autoThreadContext?.createdThreadName ??
+        (threadChannel && route.groupScope !== "main" ? (threadName ?? undefined) : undefined),
       ...(isGuildMessage ? { GroupRequireMention: ctx.groupRequireMention } : {}),
       ChannelStructuredContext: channelStructuredContext,
       OwnerAllowFrom: ownerAllowFrom,
