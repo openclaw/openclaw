@@ -252,6 +252,9 @@ export function resolveChatType(ctx: {
     ) {
       const provider = (ctx.messageProvider ?? "").trim().toLowerCase();
       const channelId = (ctx.channelId ?? "").trim();
+      if (provider === "telegram" && /^-\d+(?::(?:direct-)?topic:\d+)?$/i.test(channelId)) {
+        return "group";
+      }
       if (provider && provider !== "webchat" && channelId) {
         return "direct";
       }
@@ -264,57 +267,68 @@ export function resolveChatType(ctx: {
   return undefined;
 }
 
-function resolveConversationId(ctx: {
+type ChatFilterContext = {
   sessionKey?: string;
+  channelId?: string;
   messageProvider?: string;
-}): string | undefined {
-  const rawSessionKey = ctx.sessionKey?.trim();
-  if (!rawSessionKey) {
-    return undefined;
-  }
-  const { baseSessionKey } = parseThreadSessionSuffix(rawSessionKey);
-  const baseKey = (baseSessionKey ?? rawSessionKey).trim();
-  if (!baseKey) {
-    return undefined;
-  }
-  const parsed = parseAgentSessionKey(baseKey);
-  if (!parsed) {
-    return undefined;
-  }
-  const restParts = parsed.rest.split(":").filter(Boolean);
-  for (let index = 0; index < restParts.length - 1; index += 1) {
-    const token = restParts[index];
-    if (token === "direct" || token === "dm" || token === "group" || token === "channel") {
-      const tail = restParts
-        .slice(index + 1)
-        .join(":")
-        .trim();
-      return tail || undefined;
+};
+
+function resolveChatFilterIds(ctx: ChatFilterContext) {
+  const rawSessionKey = ctx.sessionKey?.trim().toLowerCase();
+  const { baseSessionKey, threadId: rawThreadId } = parseThreadSessionSuffix(rawSessionKey);
+  const baseKey = (baseSessionKey ?? rawSessionKey)?.trim();
+  const threadId = rawThreadId?.trim();
+  const parts = parseAgentSessionKey(baseKey)?.rest.split(":").filter(Boolean) ?? [];
+  const kindIndex = parts.findIndex(
+    (part) => part === "direct" || part === "dm" || part === "group" || part === "channel",
+  );
+  const embeddedId =
+    kindIndex < 0
+      ? undefined
+      : parts
+          .slice(kindIndex + 1)
+          .join(":")
+          .trim();
+  const id = embeddedId || ctx.channelId?.trim().toLowerCase() || undefined;
+  const kind = embeddedId ? parts[kindIndex] : undefined;
+  const provider =
+    embeddedId && kindIndex > 0 ? parts[0] : ctx.messageProvider?.trim().toLowerCase();
+  const telegramDm = provider === "telegram" && (!kind || kind === "direct" || kind === "dm");
+  const dmUserId = telegramDm && id ? /^(\d+):topic:\d+$/.exec(id)?.[1] : undefined;
+  if (telegramDm && !dmUserId && threadId) {
+    const thread = /^(?:(\d+):)?(\d+)$/.exec(threadId);
+    const userId = thread?.[1] ?? id;
+    if (thread && userId && /^\d+$/.test(userId)) {
+      return {
+        id: `${userId}:topic:${thread[2]}`,
+        dmUserId: userId,
+        dmPeerId: embeddedId || undefined,
+      };
     }
   }
-  return undefined;
+  if (!embeddedId && provider === "telegram" && id && /^-\d+$/.test(id)) {
+    return { id: `${id}:topic:1`, forumGroupId: id };
+  }
+  const forumGroupId =
+    id && provider === "telegram" && (!kind || kind === "group" || kind === "channel")
+      ? /^(-\d+):(?:direct-)?topic:\d+$/.exec(id)?.[1]
+      : undefined;
+  return { id, forumGroupId, dmUserId };
 }
 
 export function isAllowedChatId(
   config: ResolvedActiveRecallPluginConfig,
-  ctx: {
-    sessionKey?: string;
-    messageProvider?: string;
-    channelId?: string;
-  },
+  ctx: ChatFilterContext,
 ): boolean {
-  const hasAllowlist = config.allowedChatIds.length > 0;
-  const hasDenylist = config.deniedChatIds.length > 0;
-  if (!hasAllowlist && !hasDenylist) {
+  const { allowedChatIds, deniedChatIds } = config;
+  if (!allowedChatIds.length && !deniedChatIds.length) {
     return true;
   }
-  const conversationId =
-    (resolveConversationId(ctx) ?? ctx.channelId?.trim())?.toLowerCase() || undefined;
-  if (hasAllowlist && (!conversationId || !config.allowedChatIds.includes(conversationId))) {
-    return false;
+  const { id, forumGroupId, dmUserId, dmPeerId } = resolveChatFilterIds(ctx);
+  if (!id) {
+    return allowedChatIds.length === 0;
   }
-  if (hasDenylist && conversationId && config.deniedChatIds.includes(conversationId)) {
-    return false;
-  }
-  return true;
+  const matches = (entry: string) =>
+    entry === id || entry === forumGroupId || entry === dmUserId || entry === dmPeerId;
+  return !deniedChatIds.some(matches) && (!allowedChatIds.length || allowedChatIds.some(matches));
 }

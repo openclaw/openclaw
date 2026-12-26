@@ -88,6 +88,15 @@ channel ID, or a Feishu `chat_id` or `open_id`. Matching ignores case. If
 `allowedChatIds` is set and OpenClaw cannot find the conversation's ID, recall
 does not run.
 
+Use bare IDs for Telegram: neither list strips a `telegram:` or
+`telegram:group:` prefix. For forums, either list accepts a group ID such as
+`-1001234567890` (the group and all its topics, including future topics) or
+an exact topic ID such as `-1001234567890:topic:42` (only that topic).
+You can allow a group and deny individual topics. Allowing a topic does not
+override a denial of its group. In a Telegram DM, allowing or denying user `123`
+or a linked peer ID also covers that peer's topics. To allow just one DM
+topic, list its exact ID (for example, `123:topic:42`).
+
 For WebChat, use the exact session key, shown as **Key** in the Control UI's
 session details. `agent:main:main` is the default Home chat for `main`. Add each
 dashboard chat's full `agent:main:dashboard:<id>` key separately. The name

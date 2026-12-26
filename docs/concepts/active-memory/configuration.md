@@ -36,6 +36,11 @@ All keys live under `plugins.entries.active-memory`.
 | `config.persistTranscripts`  | `boolean`                                                                                            | `false`                                                 | Saves [recall transcripts](/concepts/active-memory/advanced-options#transcript-persistence) as JSONL                                |
 | `config.transcriptDir`       | `string`                                                                                             | `"active-memory"`                                       | Directory name for saved transcripts                                                                                                |
 
+Use bare Telegram IDs in either list, without `telegram:` or `telegram:group:`.
+Use `-1001234567890` for a forum group and all its topics, or
+`-1001234567890:topic:42` for one topic. In DMs, a user ID or linked peer ID covers all
+of that peer's topics. Use `123:topic:42` for just one. A denial always wins.
+
 ### Tuning keys
 
 | Key                                | Type     | Default | Range       | Meaning                                                               |
