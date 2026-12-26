@@ -1,4 +1,3 @@
-import { createSignal, flush } from "solid-js";
 import { beforeAll, afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { page } from "vitest/browser";
 import "../../styles.css";
