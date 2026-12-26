@@ -280,6 +280,78 @@ suite.define(() => {
     await pollCount(pills).toBe(0);
   });
 
+  it.each(["categorized child", "selected session"] as const)(
+    "reveals a saved PR from the %s without a checkout or sidebar focus",
+    async (source) => {
+      const context = await newBrowserContext();
+      const page = await context.newPage();
+      const parent = createControlUiSessionRow("agent:main:planning", "Release planning", 3);
+      const child = createControlUiSessionRow("agent:main:review", "Review the patch", 2, {
+        category: "Engineering",
+        parentSessionKey: parent.key,
+      });
+      const delegated = source === "categorized child";
+      const gateway = await installMockGateway(page, {
+        sessionKey: parent.key,
+        sessions: [
+          parent,
+          ...(delegated ? [child] : []),
+          createControlUiSessionRow("agent:main:notes", "Notes", 1),
+        ],
+        workspaceGit: false,
+        featureMethods: subscriptionMethods,
+        methodResponses: subscriptionResponses,
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, parent.key));
+      const row = page.locator(`.sidebar-recent-session[data-session-key="${parent.key}"]`);
+      await row.waitFor();
+      if (delegated) {
+        await page
+          .locator(
+            `[data-session-section="category:Engineering"] [data-session-key="${child.key}"]`,
+          )
+          .waitFor();
+      }
+      const trigger = page.locator(".chat-details-toggle");
+      await trigger.waitFor({ state: "attached" });
+      expect(await trigger.isVisible()).toBe(false);
+      await expect
+        .poll(async () =>
+          (await gateway.getRequests(SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD)).map(
+            (request) => request.params,
+          ),
+        )
+        .toEqual([{ sessionKeys: [], passiveSessionKeys: [parent.key] }]);
+      const pr = pullRequest(17, { title: "Fix release notes" });
+      await emitPullRequests(gateway, parent.key, {
+        branchRead: false,
+        pullRequests: [],
+        taskPullRequestCount: 1,
+        taskPullRequests: [
+          {
+            owner: pr.owner,
+            repo: pr.repo,
+            number: pr.number,
+            url: pr.url,
+            branch: pr.branch,
+            title: pr.title,
+            sourceSessionKey: delegated ? child.key : parent.key,
+            sourceAgentId: "main",
+          },
+        ],
+        rateLimited: false,
+        status: "ready",
+      });
+      await row.locator(".session-row-badge--pull-request").waitFor();
+      await trigger.waitFor({ state: "visible" });
+      expect(await trigger.getAttribute("aria-expanded")).toBe("false");
+      const group = await openDetailsPullRequests(page);
+      await group.locator(`a.chat-pr__link[href="${pr.url}"]`).waitFor();
+      await closeChatDetails(page);
+      await trigger.waitFor({ state: "visible" });
+    },
+  );
+
   it.each(["direct", "delegated"] as const)(
     "reveals Details for a %s workspace PR below docking width without sidebar focus",
     async (source) => {

@@ -24,7 +24,12 @@ import { listen } from "../lib/reactive/listener.ts";
 import { createParkedProjection } from "../lib/reactive/parked-projection.ts";
 import { projectOwner, projectSource } from "../lib/reactive/projection.ts";
 import { createTimeout } from "../lib/reactive/timers.ts";
-import { areUiSessionKeysEquivalent } from "../lib/sessions/session-key.ts";
+import { existingPullRequests, observePullRequests } from "../lib/session-pull-request-source.ts";
+import {
+  areUiSessionKeysEquivalent,
+  resolveUiSessionNavigationParentKey,
+  scopedSessionArtifactKey,
+} from "../lib/sessions/session-key.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../lib/solid-bridge.ts";
 import { PluginSurface } from "../plugins/control-ui-view.solid.tsx";
 import { navigationSectionForPage, pluginPageKeyForRoute } from "../plugins/navigation-sections.ts";
@@ -435,14 +440,44 @@ function AppSidebarContent(
     owner.sidebarMenus.bindCatalogMenuView(owner.sidebarMenus.catalogMenu.createView(hostView)),
   );
   [owner.sessionData, owner.sessionOrganizer, owner.people].forEach(observe);
-  const watchableRows = createMemo(() =>
-    prepared()
-      .readSessionPullRequestRows()
-      .filter(
-        (row) =>
-          row.pullRequest || row.worktreeId || row.workspaceKind || row.childLoadParentKeys?.length,
-      ),
-  );
+  const receipts = projectSource(context.gateway, {
+    read: existingPullRequests,
+    subscribe: observePullRequests,
+    equality: "revision",
+  });
+  const selectedReceipt = createMemo(() => {
+    if (!props.navigationVisible || props.activeRouteId !== "chat" || !props.sessionKey) {
+      return undefined;
+    }
+    const key = scopedSessionArtifactKey(props.sessionKey, prepared().selectedAgentIdForSessions());
+    return receipts.read()?.get(key)?.taskPullRequests?.length ? key : undefined;
+  });
+  const watchableRows = createMemo(() => {
+    const sidebar = prepared();
+    const rows = sidebar.readSessionPullRequestRows();
+    const parents = new Set<string>();
+    if (props.navigationVisible) {
+      for (const row of sidebar.selectedAgentSessionResult()?.sessions ?? []) {
+        const parent = resolveUiSessionNavigationParentKey(row);
+        if (parent) {
+          parents.add(parent);
+        }
+        if (row.childSessions?.length) {
+          parents.add(row.key);
+        }
+      }
+    }
+    const selected = selectedReceipt();
+    return rows.filter(
+      (row) =>
+        row.pullRequest ||
+        row.worktreeId ||
+        row.workspaceKind ||
+        row.childLoadParentKeys?.length ||
+        parents.has(row.key) ||
+        (selected && areUiSessionKeysEquivalent(row.key, selected)),
+    );
+  });
   const needsIndicators = createMemo(
     () => props.connected && prepared().isConnected && watchableRows().length > 0,
   );

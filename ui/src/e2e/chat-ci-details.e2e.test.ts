@@ -222,16 +222,21 @@ async function setup(
   }
   await page.getByText("The implementation is ready for CI review.", { exact: true }).waitFor();
   const watches = () => gateway.getRequests(SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD);
-  expect(await watches()).toHaveLength(0);
   const mobile = await page.locator(".mobile-header__title").isVisible();
+  const discovery = mobile ? [] : [{ sessionKeys: [], passiveSessionKeys: [automationSessionKey] }];
   if (mobile) {
+    expect(await watches()).toHaveLength(0);
     await openChatDetails(page);
   } else {
+    await expect
+      .poll(async () => (await watches()).map((request) => request.params))
+      .toEqual(discovery);
     await focusSessionForPullRequests(page, automationSessionKey);
   }
   const sessionKey = await waitForWatchedSessionKey(gateway, automationSessionKey);
   const expectSelectedWatch = async () => {
     expect((await watches()).map((request) => request.params)).toEqual([
+      ...discovery,
       { sessionKeys: [automationSessionKey] },
     ]);
   };

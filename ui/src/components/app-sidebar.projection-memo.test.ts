@@ -578,6 +578,39 @@ describe("sidebar projection memo", () => {
     );
     publish(rows);
     await waitForSolid(() => expect(subscriptions().at(-1)).toEqual({ sessionKeys: [] }));
+    const planning = session("planning", { updatedAt: 153 });
+    const task = session("task", {
+      category: "Engineering",
+      parentSessionKey: planning.key,
+      updatedAt: 152,
+    });
+    publish([planning, task, ...rows]);
+    await waitForSolid(() => expect(row(task.key)).not.toBeNull());
+    const parentRow = sidebar
+      .readSessionPullRequestRows()
+      .find((item) => item.key === planning.key);
+    expect(parentRow?.childLoadParentKeys).toEqual([]);
+    await waitForSolid(() =>
+      expect(subscriptions().at(-1)).toEqual({
+        sessionKeys: [],
+        passiveSessionKeys: [planning.key],
+      }),
+    );
+    publish(rows);
+    await waitForSolid(() => expect(subscriptions().at(-1)).toEqual({ sessionKeys: [] }));
+    publish([
+      { ...planning, childSessions: [task.key] },
+      { ...task, parentSessionKey: undefined },
+      ...rows,
+    ]);
+    await waitForSolid(() =>
+      expect(subscriptions().at(-1)).toEqual({
+        sessionKeys: [],
+        passiveSessionKeys: [planning.key],
+      }),
+    );
+    publish(rows);
+    await waitForSolid(() => expect(subscriptions().at(-1)).toEqual({ sessionKeys: [] }));
     const summaryKey = key("plain-1");
     sessions.sessions.setPullRequestSummary(summaryKey, { numbers: [7], state: "open" });
     await waitForSolid(() =>
