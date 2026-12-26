@@ -329,10 +329,14 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       entry.pending.delete(waiter);
       const cleanup = entry.cleanupRequired;
       const cleanupByCaller = entry.handles.size && cleanup?.opening?.cleanupByCaller;
+      const fallback = entry.plainFallback && entry.admission === "active";
       if (signal?.aborted && entry.admission === "active" && !this.#retired) {
         await this.#cleanup(entry, waiter.retainFailedCleanup, Boolean(opening));
-      } else if (cleanup && !cleanupByCaller && !entry.pending.size) {
-        void this.#cleanup(entry, cleanup.retainFailedCleanup).catch(() => undefined);
+      } else if (!entry.pending.size && (fallback || (cleanup && !cleanupByCaller))) {
+        entry.plainFallback = null;
+        void this.#cleanup(entry, cleanup?.retainFailedCleanup ?? waiter.retainFailedCleanup).catch(
+          () => undefined,
+        );
       } else if (
         entry.admission === "pending" &&
         !entry.pending.size &&
