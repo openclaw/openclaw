@@ -167,9 +167,9 @@ export class GatewaySessionMessageSubscriptionCoordinator {
     const narration = waiter.mode === "narration";
     const includeApprovals = waiter.includeApprovals === true;
     const includeLiveToolOutput = waiter.includeLiveToolOutput === true;
-    const joinDeadline = performance.now() + DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS;
-    const timeout = () =>
-      openingTimeout(opening ? 0 : DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS, waiter.sent);
+    const now = performance.now();
+    const joinDeadline = now + DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS;
+    const timeout = () => openingTimeout(Math.max(0, (waiter.deadline ?? now) - now), waiter.sent);
     const bounded = <T>(work: Promise<T>) =>
       waiter.deadline === undefined
         ? racePromiseWithAbortSignal(work, signal)
@@ -387,7 +387,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       if (reset && entry.release) {
         await entry.release.catch(() => undefined);
       }
-      if (!reset || entry.pending.size || !this.#entries.has(entry)) {
+      if (!reset || entry.wireRequest || entry.pending.size || !this.#entries.has(entry)) {
         entry.backgroundCleanup = recovery;
         return this.#release(entry);
       }
