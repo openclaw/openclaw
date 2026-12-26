@@ -6,7 +6,10 @@ import {
   runWithDiagnosticTraceContext,
 } from "../infra/diagnostic-trace-context.js";
 import { startDiagnosticGatewayHttpSpan } from "../infra/diagnostic-trace-propagation.js";
-import { observeHttpResponseCompletion } from "../infra/http-request-lifecycle.js";
+import {
+  isHttpConnectionClosing,
+  observeHttpResponseCompletion,
+} from "../infra/http-request-lifecycle.js";
 import { observeWebSocketUpgrade } from "../shared/websocket-upgrade-reject.js";
 
 export async function runWithGatewayHttpTrace(
@@ -32,7 +35,13 @@ export async function runWithGatewayHttpTrace(
   try {
     await runWithDiagnosticTraceContext(trace, run);
   } finally {
-    if (res === "upgrade" || res.destroyed || req.socket?.destroyed || res.writableFinished) {
+    if (
+      res === "upgrade" ||
+      res.destroyed ||
+      res.writableFinished ||
+      !req.socket ||
+      isHttpConnectionClosing(req.socket)
+    ) {
       complete();
     }
   }

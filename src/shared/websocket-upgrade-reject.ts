@@ -22,20 +22,21 @@ export function observeWebSocketUpgrade(
   const observer: UpgradeObserver = {
     finish(status, failed) {
       if (upgrades.delete(socket)) {
+        socket.off("finish", onFinish);
         socket.off("close", onClose);
         finish(status, failed);
       }
     },
   };
-  const onClose = () => observer.finish(observer.rejection, true);
+  const onFinish = () =>
+    observer.finish(observer.rejection, !observer.rejection && socket.bytesWritten === before);
+  const onClose = () => observer.finish(undefined, true);
   upgrades.set(socket, observer);
+  socket.once("finish", onFinish);
   socket.once("close", onClose);
   return () => {
-    if (!observer.rejection) {
-      observer.finish(
-        undefined,
-        (socket.destroyed || socket.writableEnded) && socket.bytesWritten === before,
-      );
+    if (!observer.rejection && !socket.writableEnded) {
+      observer.finish(undefined, socket.destroyed);
     }
   };
 }
@@ -66,10 +67,7 @@ export function rejectWebSocketUpgrade(
     observer.rejection = params.status;
   }
   try {
-    socket.end(response, () => {
-      observer?.finish(params.status, false);
-      socket.destroy();
-    });
+    socket.end(response, () => socket.destroy());
   } catch (error) {
     socket.destroy();
     throw error;

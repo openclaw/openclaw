@@ -126,6 +126,25 @@ describe("rejectWebSocketUpgrade", () => {
     expect(socket.destroyed).toBe(true);
   });
 
+  it("does not report delivery when a rejection fails to flush", async () => {
+    const socket = new Duplex({
+      read() {},
+      write(_chunk, _encoding, callback) {
+        callback(new Error("interrupted"));
+      },
+    });
+    const finish = vi.fn();
+    const complete = observeWebSocketUpgrade(socket, finish);
+    const closed = new Promise<void>((resolve) => {
+      socket.once("close", resolve);
+    });
+    socket.once("error", () => socket.destroy());
+    rejectWebSocketUpgrade(socket, { status: 401 });
+    complete();
+    await closed;
+    expect(finish.mock.calls).toEqual([[undefined, true]]);
+  });
+
   it("destroys the socket when writing throws", () => {
     const socket = new Duplex({ read() {} });
     vi.spyOn(socket, "end").mockImplementation(() => {
