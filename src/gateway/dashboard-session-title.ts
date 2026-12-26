@@ -550,7 +550,14 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
     let fallbackReady = entry.titleFallbackReady === true;
     const publishFallback = async () => {
       if (!fallbackReady) {
-        await finish(entry, null, false);
+        try {
+          await finish(entry, null, false);
+        } catch (error) {
+          if (deferred || memory || params.commitGuard || params.withSource) {
+            throw error;
+          }
+          return;
+        }
         fallbackReady = true;
       }
       markStarted(false);
