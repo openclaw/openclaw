@@ -36,11 +36,14 @@ it("keeps only indexed notes that indexing would still pick up", async () => {
   }
 });
 
+const scanError = (message: string) =>
+  Object.assign(new Error(message), { name: "MemorySourceScanError", code: "EACCES" });
+
 it("keeps indexed notes in scope when one configured folder cannot be listed", async () => {
   const workspaceDir = path.resolve("memory-scope-workspace");
   const listFiles = vi.fn(async (_workspace: string, extraPaths?: unknown[]) => {
     if (extraPaths?.includes("locked")) {
-      throw Object.assign(new Error("permission denied"), { code: "EACCES" });
+      throw scanError("permission denied");
     }
     return [
       path.join(workspaceDir, "memory/day.md"),
@@ -59,7 +62,11 @@ it("keeps indexed notes in scope when one configured folder cannot be listed", a
   expect(inScope("notes/one.md")).toBe(true);
   expect(inScope("removed/one.md")).toBe(false);
 
-  const original = Object.assign(new Error("permission denied"), { code: "EACCES" });
-  listFiles.mockRejectedValueOnce(original).mockRejectedValue(new Error("memory dir unreadable"));
+  const original = scanError("permission denied");
+  listFiles.mockRejectedValueOnce(original).mockRejectedValue(scanError("memory dir unreadable"));
   await expect(scope(["notes"])).rejects.toBe(original);
+
+  listFiles.mockReset().mockRejectedValue(new Error("workspace listing timed out"));
+  await expect(scope(["notes", "locked"])).rejects.toThrow("workspace listing timed out");
+  expect(listFiles).toHaveBeenCalledTimes(1);
 });
