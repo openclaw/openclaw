@@ -24,6 +24,9 @@ function describeDockerFailure(causes: unknown[]): string | undefined {
   ) {
     return "Docker refused access, so the Gateway cannot check for a sandbox browser. Give the Gateway's user access to Docker, then reopen Desktop.";
   }
+  if (messages.some((text) => /authorization denied by plugin/iu.test(text))) {
+    return "Docker's authorization policy refused the check, so the Gateway cannot check for a sandbox browser. Ask the Docker administrator to allow the Gateway to inspect containers, then reopen Desktop.";
+  }
   if (
     messages.some(isDockerDaemonUnavailable) ||
     causes.some((cause) => cause instanceof SandboxContainerEngineNotFoundError)
@@ -35,11 +38,35 @@ function describeDockerFailure(causes: unknown[]): string | undefined {
     : undefined;
 }
 
-function outdatedBrowserError() {
-  // The browser tool replaces an outdated browser itself once it is no longer in recent use.
-  return new SandboxBrowserLookupError(
-    "The running sandbox browser does not match the current sandbox settings, so Desktop cannot show it. Leave the agent idle for more than five minutes, then let it open a page and reopen Desktop. The agent then gets a new browser.",
-  );
+type RunningBrowser = Extract<Awaited<ReturnType<typeof containerState>>, { exists: true }>;
+
+function readPublishedViewer(state: RunningBrowser, noVncPort: number) {
+  const bindings = state.ports?.[`${noVncPort}/tcp`];
+  if (!Array.isArray(bindings)) {
+    return undefined;
+  }
+  const published = [];
+  for (const binding of bindings) {
+    if (
+      !isRecord(binding) ||
+      (binding.HostIp !== "127.0.0.1" && binding.HostIp !== "::1") ||
+      typeof binding.HostPort !== "string" ||
+      !/^\d{1,5}$/u.test(binding.HostPort)
+    ) {
+      return undefined;
+    }
+    const port = Number(binding.HostPort);
+    if (port < 1 || port > 65535) {
+      return undefined;
+    }
+    published.push({ host: binding.HostIp, port } as const);
+  }
+  const address = published.find(({ host }) => host === "127.0.0.1") ?? published[0];
+  const passwordPrefix = `${NOVNC_PASSWORD_ENV_KEY}=`;
+  const password = state.env
+    ?.find((value) => value.startsWith(passwordPrefix))
+    ?.slice(passwordPrefix.length);
+  return address && password ? { ...address, password } : undefined;
 }
 
 export async function readSandboxBrowserObserverTarget(params: {
@@ -86,34 +113,6 @@ export async function readSandboxBrowserObserverTarget(params: {
     ) {
       return undefined;
     }
-    const bindings = state.ports?.[`${cfg.browser.noVncPort}/tcp`];
-    if (!Array.isArray(bindings) || bindings.length === 0) {
-      throw outdatedBrowserError();
-    }
-    const published = [];
-    for (const binding of bindings) {
-      if (
-        !isRecord(binding) ||
-        (binding.HostIp !== "127.0.0.1" && binding.HostIp !== "::1") ||
-        typeof binding.HostPort !== "string" ||
-        !/^\d{1,5}$/u.test(binding.HostPort)
-      ) {
-        throw outdatedBrowserError();
-      }
-      const port = Number(binding.HostPort);
-      if (port < 1 || port > 65535) {
-        throw outdatedBrowserError();
-      }
-      published.push({ host: binding.HostIp, port } as const);
-    }
-    const address = published.find(({ host }) => host === "127.0.0.1") ?? published[0];
-    const passwordPrefix = `${NOVNC_PASSWORD_ENV_KEY}=`;
-    const password = state.env
-      ?.find((value) => value.startsWith(passwordPrefix))
-      ?.slice(passwordPrefix.length);
-    if (!address || !password) {
-      throw outdatedBrowserError();
-    }
     const docker = resolveSandboxBrowserDockerCreateConfig({
       docker: await resolveSandboxDockerUser({
         backend: cfg.backend,
@@ -140,7 +139,15 @@ export async function readSandboxBrowserObserverTarget(params: {
       docker,
       managedMounts: mountPlan.binds,
     });
+    // The browser tool replaces an unused browser only when its settings hash differs.
+    if (state.configHash && state.configHash !== expectedHash) {
+      throw new SandboxBrowserLookupError(
+        "The running sandbox browser does not match the current sandbox settings, so Desktop cannot show it. Leave every agent that shares this browser idle for more than five minutes. Then let the agent open a page, which starts a new browser, and reopen Desktop.",
+      );
+    }
+    const viewer = readPublishedViewer(state, cfg.browser.noVncPort);
     if (
+      !viewer ||
       state.configHash !== expectedHash ||
       (await compareSandboxMountPlan({
         engine,
@@ -149,9 +156,16 @@ export async function readSandboxBrowserObserverTarget(params: {
         plan: mountPlan,
       })) !== "match"
     ) {
-      throw outdatedBrowserError();
+      throw new SandboxBrowserLookupError(
+        "The running sandbox browser was not started the way Desktop needs, and the agent keeps using it. Stop the Gateway, find the browser's session key with `openclaw sandbox list --browser`, and run `openclaw sandbox recreate --browser --session <key>`, which lists what it removes and asks first. Then start the Gateway, let the agent open a page, and reopen Desktop.",
+      );
     }
-    return { containerId: state.id, noVncHost: address.host, noVncPort: address.port, password };
+    return {
+      containerId: state.id,
+      noVncHost: viewer.host,
+      noVncPort: viewer.port,
+      password: viewer.password,
+    };
   } catch (error) {
     if (error instanceof SandboxBrowserLookupError) {
       throw error;

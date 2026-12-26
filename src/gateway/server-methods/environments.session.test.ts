@@ -311,25 +311,25 @@ it("discovers and observes an existing sandbox browser through the session opera
         true,
         { sandboxBrowser: { environment: { id: `sandbox:${identity.sessionKey}` } } },
       ]);
-    const expectOutdated = async () => {
+    const expectReason = async (reason: string) => {
       await expectOffered();
       expect(context.logGateway.warn).not.toHaveBeenCalled();
-      await expectObserveRefused("Leave the agent idle for more than five minutes");
+      await expectObserveRefused(reason);
       vi.mocked(context.logGateway.warn).mockClear();
     };
     const bindings = inspect.Ports[`${cfg.browser.noVncPort}/tcp`]!;
     bindings.push({ HostIp: "0.0.0.0", HostPort: viewer.port });
-    await expectOutdated();
+    await expectReason("openclaw sandbox recreate --browser --session <key>");
     bindings.pop();
-    // A browser started before noVNC was turned on publishes no viewer port.
+    // The settings match, but the container publishes no viewer port.
     inspect.Ports = {};
-    await expectOutdated();
+    await expectReason("openclaw sandbox recreate --browser --session <key>");
     inspect.Ports = { [`${cfg.browser.noVncPort}/tcp`]: bindings };
     inspect.Labels["openclaw.configHash"] = "stale";
-    await expectOutdated();
+    await expectReason("Leave every agent that shares this browser idle");
     inspect.Labels["openclaw.configHash"] = configHash;
     const [mount] = inspect.Mounts.splice(0);
-    await expectOutdated();
+    await expectReason("openclaw sandbox recreate --browser --session <key>");
     if (mount) {
       inspect.Mounts.push(mount);
     }
@@ -347,7 +347,8 @@ it("discovers and observes an existing sandbox browser through the session opera
         "permission denied while trying to connect to the Docker daemon socket at unix:///example.sock",
         "Docker refused access",
       ],
-      ["authorization denied by plugin example-policy", "The cause is in the Gateway log"],
+      ["authorization denied by plugin example-policy", "Docker's authorization policy refused"],
+      ["example daemon failure", "The cause is in the Gateway log"],
     ] as const) {
       dockerFailure = failure;
       await expectOffered();
