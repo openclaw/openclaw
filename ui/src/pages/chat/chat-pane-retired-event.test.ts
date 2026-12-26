@@ -1,7 +1,8 @@
 /* @vitest-environment jsdom */
 
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { listQuestionPrompts } from "../../app/question-prompt.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
@@ -13,6 +14,7 @@ import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { createMountedPanes, refreshPane } from "./chat-pane-mounted.test-support.ts";
 import * as chatSendActions from "./chat-send-actions.ts";
 import { selectedChatSessionRow } from "./chat-state-route.ts";
+import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 import { buildItems } from "./chat-thread.test-support.ts";
 import {
   installTranscriptDomMocks,
@@ -51,11 +53,10 @@ it.each([
     const successor = { ...session("retained-background", 20, true), label: "Current successor" };
     const foreground = session("foreground", 1);
     const successorTranscript = [
-      {
-        role: "assistant",
-        content: "Only the successor's accepted transcript belongs here",
-        __openclaw: { id: "successor-history", seq: 1 },
-      },
+      untimedMessage("assistant", "Only the successor's accepted transcript belongs here", {
+        id: "successor-history",
+        seq: 1,
+      }),
     ];
     const runId = "persisted-successor-input";
     const history = vi.fn<GatewayRequestHandler>((_method, raw): ChatHistoryResult => {
@@ -66,7 +67,10 @@ it.each([
         sessionInfo: row,
       };
     });
-    const send = vi.fn<GatewayRequestHandler>(() => ({ status: "ok", runId, messageSeq: 1 }));
+    const acknowledgment = createDeferred<{ status: string; runId: string; messageSeq: number }>();
+    const accepted = { status: "ok", runId, messageSeq: 1 };
+    onTestFinished(() => acknowledgment.resolve(accepted));
+    const send = vi.fn<GatewayRequestHandler>(() => acknowledgment.promise);
     const fixture = createMountedPanes([foreground, successor], "main", undefined, {
       "chat.history": history,
       "chat.send": send,
@@ -129,17 +133,20 @@ it.each([
         ? {
             messageId: "retired-predecessor-message",
             messageSeq: 99,
-            message: {
-              role: "user",
-              content: "Retired predecessor content",
-              __openclaw: { id: "retired-predecessor-message", seq: 99 },
-            },
+            message: untimedMessage("user", "Retired predecessor content", {
+              id: "retired-predecessor-message",
+              seq: 99,
+            }),
           }
         : { reason: "reset" }),
     });
 
     expect(state.chatMessages).toBe(messagesBefore);
     expectCurrentSession();
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    // The retired frame cannot refresh history; an accepted successor send may.
+    expect(history).not.toHaveBeenCalled();
+    acknowledgment.resolve(accepted);
     await Promise.all(
       resume.mock.results.flatMap((result) => (result.type === "return" ? [result.value] : [])),
     );
@@ -154,7 +161,16 @@ it.each([
       }),
       expect.anything(),
     );
-    expect(history).not.toHaveBeenCalled();
+    if (targetMounted) {
+      await vi.waitFor(() => expect(history).toHaveBeenCalled());
+      expect(
+        history.mock.calls.every(
+          ([, params]) => asOptionalRecord(params)?.sessionKey === successor.key,
+        ),
+      ).toBe(true);
+    } else {
+      expect(history).not.toHaveBeenCalled();
+    }
     expectCurrentSession();
     expect(visiblePane.state.chatMessages).toEqual([]);
   },

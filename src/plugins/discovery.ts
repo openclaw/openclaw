@@ -39,7 +39,10 @@ import type {
   PluginDirectoryDiscoveryParams,
   PluginDiscoveryResult,
 } from "./discovery.types.js";
-import { shouldRejectHardlinkedPluginFiles } from "./hardlink-policy.js";
+import {
+  isTrustedNixStorePluginRoot,
+  shouldRejectHardlinkedPluginFiles,
+} from "./hardlink-policy.js";
 import { hashStableJson } from "./installed-plugin-index-hash.js";
 import type { PluginBundleFormat, PluginDiagnostic, PluginFormat } from "./manifest-types.js";
 import {
@@ -67,7 +70,7 @@ import {
   readPluginCacheFile,
 } from "./plugin-cache-files.js";
 import type { PluginDirectoryEntry } from "./plugin-cache-files.types.js";
-import { getPluginCache } from "./plugin-cache.js";
+import { getPluginCache, type PluginCache } from "./plugin-cache.js";
 import { tracePluginLifecyclePhase } from "./plugin-lifecycle-trace.js";
 import type { PluginOrigin } from "./plugin-origin.types.js";
 import { groupPluginRecords } from "./record-groups.js";
@@ -118,6 +121,7 @@ function checkSourceEscapesRoot(params: {
 }
 
 function checkPathStatAndPermissions(params: {
+  env: NodeJS.ProcessEnv;
   source: string;
   rootDir: string;
   origin: PluginOrigin;
@@ -178,7 +182,8 @@ function checkPathStatAndPermissions(params: {
       params.uid !== null &&
       typeof stat.uid === "number" &&
       stat.uid !== params.uid &&
-      stat.uid !== 0
+      stat.uid !== 0 &&
+      !isTrustedNixStorePluginRoot({ rootDir: params.rootDir, env: params.env })
     ) {
       return {
         source: targetPath,
@@ -545,6 +550,7 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
       const issue =
         getPluginCache().discoveryPermissionPolicy === "preserve"
           ? checkPathStatAndPermissions({
+              env,
               source: manifest.manifestPath,
               rootDir: params.rootRealPath ?? params.dir,
               origin: params.origin,
@@ -609,6 +615,7 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
     const issue =
       checkSourceEscapesRoot({ source: resolved, rootDir: resolvedRoot }) ??
       checkPathStatAndPermissions({
+        env,
         source: resolved,
         rootDir: resolvedRoot,
         origin: params.origin,
@@ -711,6 +718,10 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
         inspectingPreviousArtifact,
         origin: params.origin,
         packageManifest: packageMetadata,
+        packageName: manifest?.name,
+        packageVersion: manifest?.version,
+        rootRealPath,
+        rejectHardlinks,
         pluginId: pluginIdHint,
         packageDir: dir,
         env,
@@ -1101,6 +1112,18 @@ export function discoverConfiguredPluginLoadPaths(
   const result = params.deduplicate ? scanner.finish() : scanner.result;
   cache.set(key, result);
   return result;
+}
+
+export function adoptSharedPluginDiscovery(source: PluginCache): void {
+  const target = getPluginCache();
+  if (source === target || source.discoveryPermissionPolicy !== target.discoveryPermissionPolicy) {
+    return;
+  }
+  for (const [key, result] of source.metadata.sharedDiscovery) {
+    if (!target.metadata.sharedDiscovery.has(key)) {
+      target.metadata.sharedDiscovery.set(key, result);
+    }
+  }
 }
 
 function discoverSharedPluginRoots(params: {

@@ -6,6 +6,7 @@ import { captureThrown } from "../../test/helpers/capture-thrown.js";
 import { withTestTimeout } from "../../test/helpers/promise.js";
 import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 import {
+  registerNodeSqliteDisposeGuard,
   registerNodeSqliteKyselyQueryErrorHandler,
   sampleMainThreadSqliteCachedStatements,
 } from "./kysely-sync-cache-state.js";
@@ -406,7 +407,8 @@ describe("kysely sync helpers", () => {
       { id: 2, name: "Grace" },
       { id: 3, name: "Lin" },
     ]);
-    expect(prepares()).toBe(4);
+    // Outer reuses the cached statement from the two warmup reads; overlapping inner prepares one.
+    expect(prepares()).toBe(3);
     database.exec("drop table items");
   });
 
@@ -561,7 +563,10 @@ describe("kysely sync helpers", () => {
     }
     const checkRows = cachedRows();
     checkRows(itemRows("Ada"), 2, 3);
+    const guard = vi.fn();
+    registerNodeSqliteDisposeGuard(database, guard);
     database.deserialize(replacementBytes);
+    expect(guard.mock.calls).toEqual([["native"]]);
     checkRows([{ id: 2, name: "Grace" }], 3);
   });
 

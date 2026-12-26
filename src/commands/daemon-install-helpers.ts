@@ -1,4 +1,5 @@
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
+import { resolveRetainedNodeExtraCaCerts } from "../bootstrap/node-startup-env.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { resolveConfigWidePluginManifestRegistry } from "../config/io.plugin-metadata.js";
 import { collectEnvSecretRefIds, resolveConfigSecretRef } from "../config/resolution-facts.js";
@@ -9,6 +10,7 @@ import { resolveGatewayLaunchAgentLabel } from "../daemon/constants.js";
 import { resolveLaunchAgentLabel } from "../daemon/launchd-label.js";
 import { resolveLaunchAgentEnvWrapperPath } from "../daemon/launchd-service-files.js";
 import { repairLinuxGatewayRuntimePath } from "../daemon/linux-gateway-runtime-path.js";
+import { resolveMacosAppCliBinDir } from "../daemon/macos-app-cli.js";
 import { resolveGatewayStateDir, resolveGatewayTaskScriptPath } from "../daemon/paths.js";
 import {
   OPENCLAW_WRAPPER_ENV_KEY,
@@ -16,6 +18,7 @@ import {
   resolveOpenClawWrapperPath,
 } from "../daemon/program-args.js";
 import { buildServiceEnvironment } from "../daemon/service-env.js";
+import { summarizeGatewayServiceLayout } from "../daemon/service-layout.js";
 import {
   formatManagedServiceEnvKeys,
   isProcessLocalServiceEnv,
@@ -25,7 +28,11 @@ import {
   readManagedServiceEnvKeysFromEnvironment,
   writeManagedServiceEnvKeysToEnvironment,
 } from "../daemon/service-managed-env.js";
-import { mergeServicePath, normalizeServicePathForCompare } from "../daemon/service-path-policy.js";
+import {
+  mergeServicePath,
+  normalizeServicePathForCompare,
+  resolveAppPathBootstrap,
+} from "../daemon/service-path-policy.js";
 import {
   resolveManagedGatewayServiceCommand,
   type GatewayServiceCommandConfig,
@@ -36,7 +43,6 @@ import {
   isDangerousHostEnvVarName,
   normalizeEnvVarKey,
 } from "../infra/host-env-security.js";
-import { resolveEnvironmentValue } from "../infra/process-env.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
 import {
   isPluginIntegrationSecretProviderConfig,
@@ -163,6 +169,7 @@ async function buildGatewayInstallEnvironment(params: {
   authStore?: AuthProfileStore;
   warn?: DaemonInstallWarnFn;
   serviceEnvironment: Record<string, string | undefined>;
+  appCli?: { bin: string; runtime: string; bootstrap?: string };
   existingEnvironment?: Record<string, string | undefined>;
   existingEnvironmentValueSources?: Record<
     string,
@@ -559,6 +566,7 @@ async function buildGatewayInstallEnvironment(params: {
     params.existingEnvironment?.PATH,
     params.serviceEnvironment.TMPDIR,
     params.platform,
+    params.appCli,
   );
   if (mergedPath) {
     environment.PATH = mergedPath;
@@ -601,9 +609,7 @@ export async function buildGatewayInstallPlan(params: {
     params.existingEnvironment ?? {},
     platform,
   );
-  env.NODE_EXTRA_CA_CERTS =
-    resolveEnvironmentValue(env, "NODE_EXTRA_CA_CERTS", platform) ??
-    resolveEnvironmentValue(existingEnvironment, "NODE_EXTRA_CA_CERTS", platform);
+  env.NODE_EXTRA_CA_CERTS = resolveRetainedNodeExtraCaCerts(env, existingEnvironment, platform);
   const wrapperInput = params.wrapperPath ?? env[OPENCLAW_WRAPPER_ENV_KEY];
   const generatedWrapperPath =
     platform === "win32"
@@ -661,6 +667,16 @@ export async function buildGatewayInstallPlan(params: {
     warn: params.warn,
     title: "Gateway runtime",
   });
+  const [executable] = programArguments;
+  const appBinDir =
+    platform !== "darwin" || wrapperPath
+      ? undefined
+      : await resolveMacosAppCliBinDir({
+          root:
+            (await summarizeGatewayServiceLayout({ programArguments, workingDirectory }))
+              ?.packageRootReal ?? null,
+          env: serviceInputEnv,
+        });
   const serviceEnvironment = buildServiceEnvironment({
     env: serviceInputEnv,
     execPath: params.serviceCli?.executable,
@@ -685,23 +701,38 @@ export async function buildGatewayInstallPlan(params: {
     }),
   });
 
+  const previous = resolveManagedGatewayServiceCommand(params.existingCommand);
+  const bootstrap =
+    appBinDir && executable
+      ? resolveAppPathBootstrap(
+          serviceEnvironment.PATH?.split(":") ?? [],
+          appBinDir,
+          executable,
+          previous?.environment?.OPENCLAW_WRAPPER ? undefined : previous?.programArguments[0],
+          existingEnvironment.OPENCLAW_PATH_BOOTSTRAPPED,
+        )
+      : undefined;
+  if (bootstrap) {
+    serviceEnvironment.OPENCLAW_PATH_BOOTSTRAPPED = bootstrap;
+  }
   const { environment, environmentValueSources } = await buildGatewayInstallEnvironment({
     env: serviceInputEnv,
     config: params.config,
     authStore: params.authStore,
     warn: params.warn,
     serviceEnvironment,
+    appCli:
+      appBinDir && executable ? { bin: appBinDir, runtime: executable, bootstrap } : undefined,
     existingEnvironment,
     existingEnvironmentValueSources: params.existingEnvironmentValueSources,
     platform,
   });
 
   if (platform === "linux" && environment.PATH) {
-    environment.PATH = repairLinuxGatewayRuntimePath(
-      environment.PATH,
-      resolveManagedGatewayServiceCommand(params.existingCommand),
-      { programArguments, environment },
-    );
+    environment.PATH = repairLinuxGatewayRuntimePath(environment.PATH, previous, {
+      programArguments,
+      environment,
+    });
   }
 
   return {

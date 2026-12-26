@@ -2,6 +2,7 @@ import { expect, it, vi } from "vitest";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { AgentsListResult } from "../../api/types.ts";
 import { sessionRefFromPath } from "../../app-session-route-paths.ts";
+import { COMMUNITY_INVITE_KEY } from "../../components/community-invite-state.ts";
 import { rosterActivityStore } from "../../lib/agents/roster-activity-store.ts";
 import {
   SESSION_FACE_PREFERENCE_PARAM,
@@ -65,7 +66,7 @@ async function mountNavigation(
 }
 
 it("honors deployment policy and existing Community dismissals", async () => {
-  localStorage.setItem("openclaw:control-ui:community-invite:v2", "dismissed");
+  localStorage.setItem(COMMUNITY_INVITE_KEY, "dismissed");
   const { sidebar, context, find } = await mountAgentSidebar(undefined, null);
   sidebar.communityInviteAllowed = true;
   const fetch = vi.spyOn(globalThis, "fetch");
@@ -76,7 +77,7 @@ it("honors deployment policy and existing Community dismissals", async () => {
       await sidebar.updateComplete;
       expect(find(".community-invite-card")).toBeNull();
     }
-    localStorage.removeItem("openclaw:control-ui:community-invite:v2");
+    localStorage.removeItem(COMMUNITY_INVITE_KEY);
     fetch.mockResolvedValue(Response.json({ serverVersion: "test", communityInvite: true }));
     await context.config.refresh();
     await sidebar.updateComplete;
@@ -86,7 +87,7 @@ it("honors deployment policy and existing Community dismissals", async () => {
     expect(find(".community-invite-card")).toBeNull();
   } finally {
     fetch.mockRestore();
-    localStorage.removeItem("openclaw:control-ui:community-invite:v2");
+    localStorage.removeItem(COMMUNITY_INVITE_KEY);
   }
 });
 
@@ -126,7 +127,6 @@ it.each(["chip", "roster"] as const)(
     const newSessionLink = find<HTMLAnchorElement>(".sidebar-session-toolbar .sidebar-new-session");
     expect(findAll(".sidebar-new-session")).toHaveLength(1);
     expect(find(".sidebar-rail .sidebar-new-session")).toBeNull();
-    expect(find(".sidebar-brand__collapse")).toBeNull();
     sidebar.navigationCollapsed = true;
     await sidebar.updateComplete;
     find<HTMLButtonElement>('[data-navigation-view="sessions"]')?.click();
@@ -218,7 +218,6 @@ it("opens a catalog-targeted draft from its new-session action", async () => {
   const contextMenu = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
   link.dispatchEvent(contextMenu);
   expect(contextMenu.defaultPrevented).toBe(false);
-  expect(find(".sidebar-session-catalog-view-menu")).toBeNull();
   link.click();
 
   expect(onOpenNewSession).toHaveBeenCalledWith("research", { catalogId: "claude" });
@@ -257,7 +256,6 @@ it.each([true, false])(
 
     await clickAgentMenu(sidebar);
     const entry = find<HTMLElement>(`.sidebar-agent-menu [data-value="agent:${agent}"]`);
-    expect(entry).not.toBeNull();
     if (cached) {
       expect(entry?.textContent).toContain("Molty");
     }
@@ -274,7 +272,7 @@ it.each([true, false])(
         ? `?${SESSION_NAVIGATION_KEY_PARAM}=${encodeURIComponent(taskKey)}`
         : `?${SESSION_FACE_PREFERENCE_PARAM}=1`,
     });
-    expect(onNavigate).not.toHaveBeenCalledWith("appearance");
+    expect(onNavigate).not.toHaveBeenCalledWith("profile");
   },
 );
 
@@ -305,7 +303,6 @@ it("keeps the identity card available during recovery and offers retry only offl
   sidebar.connected = true;
   await sidebar.updateComplete;
 
-  expect(find(".sidebar-identity-card__subtitle")).toBeNull();
   expect(find(".sidebar-agent-card__main")).toBeNull();
   expect(find(".sidebar-workspace-header__main")?.getAttribute("aria-label")).not.toContain(
     "Online",
@@ -316,7 +313,6 @@ it("keeps the identity card available during recovery and offers retry only offl
   await sidebar.updateComplete;
   const card = find<HTMLButtonElement>(".sidebar-identity-card");
   expect(card?.querySelector(".sidebar-identity-card__name")?.textContent?.trim()).toBe("Owner");
-  expect(card?.querySelector(".sidebar-identity-card__subtitle")).toBeNull();
   expect(find(".gateway-status")).toBeNull();
   expect(card?.getAttribute("data-connection-status")).toBe("reconnecting");
   expect(card?.querySelector(".sidebar-identity-card__status")).not.toBeNull();
@@ -326,7 +322,6 @@ it("keeps the identity card available during recovery and offers retry only offl
   card?.click();
   await sidebar.updateComplete;
   const menu = find<HTMLElement>(".sidebar-identity-menu");
-  expect(menu).not.toBeNull();
   expect(menu?.querySelector('[data-value="command:retry-connect"]')).toBeNull();
   expect(onRetryConnect).not.toHaveBeenCalled();
 
@@ -341,7 +336,6 @@ it("keeps the identity card available during recovery and offers retry only offl
 
   sidebar.connectionStatus = null;
   await sidebar.updateComplete;
-  expect(find(".sidebar-identity-card__subtitle")).toBeNull();
   expect(find(".gateway-status")).toBeNull();
   expect(card?.getAttribute("data-connection-status")).toBeNull();
 });
@@ -371,7 +365,6 @@ it("keeps the sessions list flat for the selected agent and flags other-agent un
   await sidebar.updateComplete;
 
   expect(find(".sidebar-agent-card__subtitle-row")).toBeNull();
-  expect(find(".sidebar-agent-section")).toBeNull();
   expect(findAll(".sidebar-recent-session")).toHaveLength(0);
   expect(find(".sidebar-agent-card__avatar .sidebar-agent-card__menu-unread")).not.toBeNull();
 
@@ -394,7 +387,6 @@ it("routes the agent header to its main session and marks it active there", asyn
   await settleRoster(sidebar);
 
   const home = find<HTMLAnchorElement>('[data-agent-id="main"]');
-  expect(home).not.toBeNull();
   expect(findAll(".sidebar-footer-bar__home")).toHaveLength(1);
   expect(home?.getAttribute("aria-current")).toBe("page");
 

@@ -282,9 +282,10 @@ function createRedirectMap(docsConfig: Record<string, unknown>): Map<string, str
       continue;
     }
     const source = normalizeRoute(typeof item.source === "string" ? item.source : "");
-    const destination = normalizeRoute(
-      typeof item.destination === "string" ? item.destination : "",
-    );
+    const rawDestination = typeof item.destination === "string" ? item.destination : "";
+    const destination = /^https?:\/\//u.test(rawDestination)
+      ? rawDestination
+      : normalizeRoute(rawDestination);
     redirects.set(source, destination);
   }
   return redirects;
@@ -348,7 +349,11 @@ function resolveRoute(
 
   const seen = new Set([current]);
   while (redirects.has(current)) {
-    current = normalizeRoute(redirects.get(current) ?? "");
+    const destination = redirects.get(current) ?? "";
+    if (/^https?:\/\//u.test(destination)) {
+      return { ok: true, terminal: destination };
+    }
+    current = normalizeRoute(destination);
     if (seen.has(current)) {
       return { ok: false, terminal: current, loop: true };
     }

@@ -1,6 +1,6 @@
 import { access, readFile } from "node:fs/promises";
 import path from "node:path";
-import type { CliBackendExecuteContext } from "openclaw/plugin-sdk/cli-backend";
+import type { CliBackendExecuteContextV2 } from "openclaw/plugin-sdk/cli-backend";
 import { formatErrorMessageForDisplay } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { OwnedStdioProcess } from "openclaw/plugin-sdk/process-runtime";
@@ -113,7 +113,7 @@ function expectDiagnostic(error: unknown, included: string[], excluded: string[]
 }
 
 async function transportFor(
-  context: CliBackendExecuteContext,
+  context: CliBackendExecuteContextV2,
   options: Partial<Parameters<typeof createClaudeCliTransport>[0]> = {},
 ) {
   const request = withClaudeCliTestDeadline(context);
@@ -160,7 +160,7 @@ function observeChild(
   });
 }
 
-function attachLiveSession(context: CliBackendExecuteContext) {
+function attachLiveSession(context: CliBackendExecuteContextV2) {
   const liveSession = harness.liveSession();
   context.liveSession = liveSession;
   return () => liveSession.current();
@@ -679,6 +679,7 @@ it("discovers native models without a turn, resolving aliases and retaining unma
     }),
     expect.objectContaining({
       id: "claude-zzz-9-9",
+      params: { claudeCodeFastMode: false, nativeModelAliases: [] },
       thinkingLevelMap: expect.objectContaining({ off: "off", low: "low", max: null }),
     }),
     expect.objectContaining({ id: "claude-hidden", name: "Default (recommended)" }),
@@ -721,10 +722,10 @@ it("keeps Claude Code's alias selectors on the models its menu resolves them to"
   );
   expect(aliasesById).toEqual({
     "claude-opus-5-5": ["opus"],
-    "claude-fable-5-2": undefined,
+    "claude-fable-5-2": [],
     "claude-sonnet-5-5": ["sonnet"],
     "claude-haiku-5-5": ["haiku"],
     "claude-fable-5-1": ["fable"],
-    "claude-opus-5": undefined,
+    "claude-opus-5": [],
   });
 });

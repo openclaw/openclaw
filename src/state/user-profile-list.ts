@@ -147,6 +147,7 @@ export function captureResidentUserProfileAccess(
         emails: [...(bindings.emailsByProfile.get(profile.id) ?? [])].toSorted(),
         ...projectUserProfileGitHubFacts(profile),
         ...(profile.hasOpenClawIdIdentity ? { hasOpenClawIdIdentity: true } : {}),
+        ...(profile.hasOtherIdentity ? { hasOtherIdentity: true } : {}),
         ...(profile.openclawIdAccountIds
           ? { openclawIdAccountIds: profile.openclawIdAccountIds }
           : {}),
@@ -154,6 +155,24 @@ export function captureResidentUserProfileAccess(
         githubLogin: profile.githubLogin ?? null,
       };
     },
+  };
+}
+
+/** Reports whether every profile link is still as captured. Pending or uncertain writes count as changes. */
+export function captureResidentProfileLinks(options: OpenClawStateDatabaseOptions = {}) {
+  const pathname = profileCatalogPath(options);
+  const rows = requireResidentProfileCatalog(options);
+  const revision = profileSharingRevisions.get(rows);
+  return () => {
+    const catalog = profileCatalogs.get(pathname);
+    return (
+      catalog?.valid === true &&
+      catalog.rows === rows &&
+      profileSharingRevisions.get(rows) === revision &&
+      ![...profileMutationPublications].some(
+        (pending) => pending.identity.key === catalog.identity.key,
+      )
+    );
   };
 }
 

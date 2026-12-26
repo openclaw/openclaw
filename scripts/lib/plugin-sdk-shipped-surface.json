@@ -1,5 +1,5 @@
 {
-  "commit": "15f856ab7c63f5817ca790b51c387292725127cb",
+  "commit": "65b513ad40242d1357f02104f3d2a30d1681f6d6",
   "entrypoints": {
     "account-core": [
       "DEFAULT_ACCOUNT_ID",
@@ -236,6 +236,7 @@
       "disposeRegisteredAgentHarnesses",
       "embeddedAgentLog",
       "emitAgentEvent",
+      "emitAgentEventWithAssistantSourceIfCurrent",
       "emptyAgentHarnessUserInputAnswers",
       "estimateRenderedLlmBoundaryTokenPressure",
       "execPolicy",
@@ -478,6 +479,7 @@
     ],
     "agent-workspace-runtime": [
       "AgentWorkspaceAccess",
+      "AgentWorkspaceMemoryResourceV1",
       "WorkspaceAccessUnavailableError",
       "createWorkspaceAttachmentPreparer",
       "createWorkspaceBootstrapFilePolicy",
@@ -661,7 +663,9 @@
       "parseExecApprovalCommandText",
       "resolveExecApprovalAllowedDecisions",
       "resolveExecApprovalCommandDisplay",
-      "resolveExecApprovalRequestAllowedDecisions"
+      "resolveExecApprovalRequestAllowedDecisions",
+      "resolveExecApprovalReviewUrl",
+      "truncateExecApprovalCommand"
     ],
     "approval-runtime": [
       "ApprovalRequestFilterInput",
@@ -2614,9 +2618,12 @@
       "writeQrPngTempFile"
     ],
     "media-store": [
+      "ChannelMediaLimit",
       "SavedMedia",
+      "formatChannelMediaLimitExceeded",
       "normalizeMediaReferenceForComparison",
       "readMediaBuffer",
+      "resolveChannelMediaLimit",
       "resolveMediaBufferPath",
       "saveMediaBuffer",
       "saveMediaSource",
@@ -3750,6 +3757,7 @@
       "resolveGroupSessionKey",
       "resolveSendPolicy",
       "resolveSessionKey",
+      "resolveSessionMaintenanceConfig",
       "resolveSessionResetPolicy",
       "resolveSessionResetType",
       "resolveSessionStoreBackupPaths",
@@ -4236,6 +4244,6 @@
       "isCompleteHtmlDocument"
     ]
   },
-  "release": "v2026.12.11",
+  "release": "v2026.12.21",
   "schema": "openclaw.plugin-sdk-shipped-surface/v1"
 }

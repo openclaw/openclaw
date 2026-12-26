@@ -83,10 +83,10 @@ describe("one-shot cron run background work", () => {
       }),
     );
     await waitFor(() => {
-      const failures = logs()
+      const refusals = logs()
         .split("\n")
-        .filter((line) => line.includes("[exec] completion delivery failed"));
-      expect(failures).toEqual([
+        .filter((line) => /\[exec\] completion (was not admitted|delivery failed)/.test(line));
+      expect(refusals).toEqual([
         expect.stringContaining(
           "normal session; cron run has ended; inspect the result in its run record",
         ),

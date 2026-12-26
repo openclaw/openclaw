@@ -3,6 +3,7 @@ import { Icon } from "../../components/solid/icon.tsx";
 import { StrokeIcon } from "../../components/solid/stroke-icon.tsx";
 import { resolveMacFormFactorFromName } from "../../lib/mac-form-factor.ts";
 import type { DevicePlacementOption } from "./device-placement.ts";
+import type { NewSessionTerminalHost } from "./terminal-start.ts";
 
 export function DevicePoolIcon() {
   return (
@@ -34,7 +35,9 @@ function MacDeviceIcon(props: { form: "laptop" | "mini" | "studio" }) {
     </StrokeIcon>
   );
 }
-export function EnvironmentDeviceIcon(props: { device?: DevicePlacementOption }) {
+export function EnvironmentDeviceIcon(props: {
+  device?: Pick<DevicePlacementOption, "label" | "platform">;
+}) {
   const form = () => {
     const platform = props.device?.platform?.trim();
     if (platform && !/^(?:darwin|macos|mac os(?: x)?)\b/i.test(platform)) {
@@ -50,6 +53,16 @@ export function EnvironmentDeviceIcon(props: { device?: DevicePlacementOption })
           <MacDeviceIcon form={current()} />
         </span>
       )}
+    </Show>
+  );
+}
+export function TerminalHostIcon(props: { host?: NewSessionTerminalHost }) {
+  return (
+    <Show
+      when={props.host?.hostId === "gateway:local"}
+      fallback={<EnvironmentDeviceIcon device={props.host} />}
+    >
+      <Icon name="home" />
     </Show>
   );
 }

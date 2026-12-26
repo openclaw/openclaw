@@ -30,7 +30,11 @@ export async function prepareOpenClawIdMemberConnect(
     role !== "operator" ||
     authMethod !== "trusted-proxy" ||
     principal?.kind !== "member" ||
-    !(state.isBrowserOperatorUi || state.isWebchat)
+    !(
+      state.isBrowserOperatorUi ||
+      state.isWebchat ||
+      (state.isNativeAppUi && principal.authority && "v" in principal.authority)
+    )
   ) {
     return null;
   }
@@ -61,6 +65,12 @@ export async function prepareOpenClawIdMemberConnect(
       scopes: [...roleScopes],
       upgradeReq: context.handler.upgradeReq,
     });
+    if (principal.authority && "v" in principal.authority) {
+      if (!isConnectAuthorizationCurrent() || authority?.isCurrent() === false) {
+        throw new DevicePairingAuthorityRefusedError("OpenClaw ID member role changed");
+      }
+      return scopes;
+    }
     const paired = device && devicePublicKey ? await getPairedDevice(device.id) : null;
     const change =
       device && devicePublicKey

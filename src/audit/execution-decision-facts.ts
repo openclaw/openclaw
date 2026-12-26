@@ -45,6 +45,7 @@ const EXECUTION_DECISION_FACT_MAX_ROWS = 250_000;
 const EXECUTION_DECISION_FACT_PRUNE_BATCH_ROWS = 1_024;
 const EXECUTION_DECISION_FACT_SUMMARY_MAX_ROWS = 128;
 const EXECUTION_DECISION_SELECTOR_PREFIX = "decision-fact:";
+const EXECUTION_DECISION_CURSOR_RETAINED_ERROR = "execution decision cursor is no longer retained";
 
 const ensureExecutionDecisionFactSchema = createOpenClawStateSchemaEnsurer({
   table: "execution_decision_facts",
@@ -205,7 +206,9 @@ function deleteOverflowDecisionFacts(db: EngineConnection, limit: number) {
     .limit(limit);
   return executeSqliteQuerySync(
     db,
-    kysely.deleteFrom("execution_decision_facts").where("receipt_id", "in", overflowIds),
+    kysely
+      .deleteFrom("execution_decision_facts")
+      .where("receipt_id", limit === 1 ? "=" : "in", overflowIds),
   );
 }
 
@@ -219,9 +222,37 @@ const decisionFactRetentionPruner = createAuditRetentionPruner({
     Number(deleteOverflowDecisionFacts(db, limit).numAffectedRows ?? 0n),
 });
 
+export function pruneExecutionDecisionFactsAfterBatchInDatabase(
+  db: EngineConnection,
+  insertedCount: number,
+  minOccurredAt: number,
+  options: Pick<ExecutionDecisionFactOptions, "now" | "limits"> = {},
+): void {
+  if (insertedCount <= 0) {
+    return;
+  }
+  const baseLimits = options.limits ?? {
+    maxRows: EXECUTION_DECISION_FACT_MAX_ROWS,
+    pruneBatchRows: EXECUTION_DECISION_FACT_PRUNE_BATCH_ROWS,
+  };
+  decisionFactRetentionPruner.pruneAfterInsert(
+    db,
+    options.now ?? Date.now(),
+    minOccurredAt,
+    {
+      maxRows: baseLimits.maxRows,
+      pruneBatchRows: baseLimits.pruneBatchRows * insertedCount,
+    },
+    insertedCount,
+  );
+}
+
 export function recordExecutionDecisionFactInDatabase(
   receipt: unknown,
-  options: ExecutionDecisionFactOptions & { database: OpenClawStateDatabase },
+  options: ExecutionDecisionFactOptions & {
+    database: OpenClawStateDatabase;
+    deferPrune?: boolean;
+  },
 ): "inserted" | "existing" {
   if (!validateDecisionReceiptV1(receipt)) {
     throw new Error("execution decision fact must match DecisionReceiptV1");
@@ -282,15 +313,17 @@ export function recordExecutionDecisionFactInDatabase(
           receipt_json: receiptJson,
         })),
       );
-      decisionFactRetentionPruner.pruneAfterInsert(
-        db,
-        options.now ?? Date.now(),
-        receipt.occurredAt,
-        options.limits ?? {
-          maxRows: EXECUTION_DECISION_FACT_MAX_ROWS,
-          pruneBatchRows: EXECUTION_DECISION_FACT_PRUNE_BATCH_ROWS,
-        },
-      );
+      if (!options.deferPrune) {
+        decisionFactRetentionPruner.pruneAfterInsert(
+          db,
+          options.now ?? Date.now(),
+          receipt.occurredAt,
+          options.limits ?? {
+            maxRows: EXECUTION_DECISION_FACT_MAX_ROWS,
+            pruneBatchRows: EXECUTION_DECISION_FACT_PRUNE_BATCH_ROWS,
+          },
+        );
+      }
       return "inserted" as const;
     },
     options,
@@ -337,7 +370,7 @@ function retainedDecisionFactMetadata(params: {
       )
     : undefined;
   if (params.after && !boundary) {
-    throw new Error("execution decision cursor is no longer retained");
+    throw new Error(EXECUTION_DECISION_CURSOR_RETAINED_ERROR);
   }
   return executeSqliteQuerySync(
     params.db,
@@ -513,6 +546,9 @@ export function pageExecutionDecisionFactsForContextInDatabase(
   },
 ): ExecutionDecisionFactPage {
   if (!tableExists(db, "execution_decision_facts")) {
+    if (params.after) {
+      throw new Error(EXECUTION_DECISION_CURSOR_RETAINED_ERROR);
+    }
     return { entries: [], receipts: [] };
   }
   const metadataRows = retainedDecisionFactMetadata({

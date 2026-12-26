@@ -11,13 +11,17 @@ import {
   preserveDeferredPluginMigrationConfig,
   setDeferredPluginMigrationConfigFacts,
 } from "../../../config/deferred-plugin-migration-config.js";
+import { resolveFutureConfigActionBlock } from "../../../config/future-version-guard.js";
 import { isImplicitPrimaryEraConfig } from "../../../config/implicit-primary-era.js";
+import { isConfigReadFailure } from "../../../config/io.invalid-config.js";
 import { stampConfigWriteMetadata } from "../../../config/io.meta.js";
 import { containsConfigIncludeDirective } from "../../../config/io.read-helpers.js";
 import { createConfigValidationFailedError } from "../../../config/io.write-errors.js";
 import { prepareConfigWriteTopology } from "../../../config/io.write-topology.js";
 import { inheritLegacyDefaultAgentId } from "../../../config/legacy.default-agent-owner.js";
 import { findLegacyConfigIssues } from "../../../config/legacy.js";
+import { configRepairMountRefusal } from "../../../config/mutate.js";
+import { resolveIsConfigReadOnly } from "../../../config/paths.js";
 import { copyConfigResolutionFactsThroughRewrite } from "../../../config/resolution-facts.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../../../config/types.js";
 import {
@@ -35,6 +39,7 @@ import {
   prepareDoctorConfigReferenceSource,
   restoreDoctorConfigReferences,
 } from "./config-flow-steps.js";
+import { repairGoogleAdaptiveConfig } from "./google-adaptive-config-repair.js";
 import { preserveImplicitOpenAIPrimary } from "./implicit-openai-primary.js";
 import { applyLegacyDoctorMigrations } from "./legacy-config-compat.js";
 import { findDoctorLegacyConfigIssues } from "./legacy-config-issues.js";
@@ -46,12 +51,16 @@ export type AutomaticConfigRepairPlan = {
   snapshot: ConfigFileSnapshot;
   changes: string[];
   writeConfig: OpenClawConfig;
+  googleAdaptiveConfigMigrated?: boolean;
+  env?: NodeJS.ProcessEnv;
 };
 
 export function canPlanAutomaticConfigRepair(snapshot: ConfigFileSnapshot): boolean {
   return (
     snapshot.exists &&
     snapshot.raw !== null &&
+    !isConfigReadFailure(snapshot) &&
+    !snapshot.issues.some((issue) => issue.errorCode === "CONFIG_SOURCE_INVALID") &&
     !findRetiredConfigUpgradeRequirement(
       snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig,
     ) &&
@@ -138,9 +147,12 @@ async function planConfigRepair(
     pluginContracts && preserveImplicitPrimary
       ? await preserveImplicitOpenAIPrimary(normalized, { env })
       : { config: normalized, changes: [] };
+  const googleAdaptive = pluginContracts
+    ? await repairGoogleAdaptiveConfig(primary.config, { env })
+    : { config: primary.config, changes: [] };
   const config = backupDiscovery
-    ? tryProjectRetiredHeartbeatConfig(primary.config)
-    : primary.config;
+    ? tryProjectRetiredHeartbeatConfig(googleAdaptive.config)
+    : googleAdaptive.config;
   if (!config) {
     return null;
   }
@@ -202,7 +214,14 @@ async function planConfigRepair(
   return {
     config,
     writeConfig,
-    changes: [...(additionalMigration?.changes ?? []), ...migration.changes, ...primary.changes],
+    ...(googleAdaptive.changes.length > 0 ? { googleAdaptiveConfigMigrated: true } : {}),
+    ...(env ? { env } : {}),
+    changes: [
+      ...(additionalMigration?.changes ?? []),
+      ...migration.changes,
+      ...primary.changes,
+      ...googleAdaptive.changes,
+    ],
     snapshot: {
       ...snapshot,
       sourceConfig: config,
@@ -294,6 +313,17 @@ export async function commitAutomaticConfigRepair(
         snapshot: currentSnapshot,
         nextConfig: plan.writeConfig,
       });
+      if (plan.googleAdaptiveConfigMigrated) {
+        const { maybeRepairCodexSessionRoutes } = await import("./codex-route-session-repair.js");
+        const sessionRepair = await maybeRepairCodexSessionRoutes({
+          cfg: plan.config,
+          preMigrationCfg: currentSnapshot.sourceConfig,
+          env: plan.env,
+          shouldRepair: true,
+          googleAdaptiveInheritedOnly: true,
+        });
+        changes.push(...sessionRepair.changes);
+      }
       if (changes.length > 0) {
         const { note } = await import("../../../../packages/terminal-core/src/note.js");
         note(changes.join("\n"), "Doctor changes");
@@ -312,4 +342,23 @@ export async function commitAutomaticConfigRepair(
       persistCanonicalAgentRoster: true,
     },
   });
+}
+
+export async function repairNodeStartupConfig(
+  snapshot: ConfigFileSnapshot,
+): Promise<AutomaticConfigRepairPlan | null> {
+  if (
+    snapshot.sourceConfig.gateway?.mode === "local" ||
+    resolveIsConfigReadOnly() ||
+    configRepairMountRefusal(snapshot.path) ||
+    resolveFutureConfigActionBlock({ action: "normalize legacy config", snapshot })
+  ) {
+    return null;
+  }
+  // Startup policy without writer evidence: never pin a model the user did not choose.
+  const plan = await planAutomaticConfigRepair(snapshot, undefined, undefined, {});
+  if (plan) {
+    await commitAutomaticConfigRepair(plan, snapshot);
+  }
+  return plan;
 }

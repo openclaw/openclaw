@@ -9,6 +9,23 @@ import {
 import { cronRpc } from "./cron-rpc.test-support.ts";
 
 describe("CronPage lifecycle", () => {
+  it("waits for attachment before checking for automations paused by a reset", async () => {
+    const request = cronRpc({ "cron.listSuspended": () => ({ jobs: [] }) });
+    const gateway = createGateway(createTestGatewayClient(request), true);
+    const page = createPage(createContext(gateway), { render: true, attach: false });
+    try {
+      expect(request).not.toHaveBeenCalled();
+      document.body.append(page);
+      await waitForCronPage(() =>
+        expect(
+          request.mock.calls.filter(([method]) => method === "cron.listSuspended"),
+        ).toHaveLength(1),
+      );
+    } finally {
+      page.remove();
+    }
+  });
+
   it("loads catalog choices after a detached route mount is attached", async () => {
     const request = cronRpc({
       "models.list": () => ({

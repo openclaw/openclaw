@@ -2,7 +2,7 @@ import path from "node:path";
 import { expect, it } from "vitest";
 import { listGitTrackedFiles } from "../src/test-utils/repo-files.js";
 import { findSourceImportBackedges } from "./helpers/source-import-closure.js";
-import { uiNodeDrivenBrowserTestFiles } from "./vitest/vitest.ui-paths.mjs";
+import { getUiNodeDrivenBrowserTestFiles } from "./vitest/vitest.ui-paths.mjs";
 
 const repoRoot = path.resolve(import.meta.dirname, "..");
 
@@ -11,13 +11,14 @@ it("keeps Control UI runtime imports off the state database", () => {
   if (!files) {
     throw new Error("Cannot list Control UI import boundary sources");
   }
+  const nodeDrivenBrowserFiles = getUiNodeDrivenBrowserTestFiles(repoRoot);
   const entries = files.filter(
     (file) =>
       file.startsWith("ui/src/") &&
       /\.tsx?$/u.test(file) &&
       !file.startsWith("ui/src/e2e/") &&
       !/\.(?:e2e|node)\.test\.tsx?$/u.test(file) &&
-      !uiNodeDrivenBrowserTestFiles.includes(file),
+      !nodeDrivenBrowserFiles.includes(file),
   );
   const forbidden = files.filter((file) =>
     /^src\/state\/openclaw-state-(?:db.*|schema)\.ts$/u.test(file),

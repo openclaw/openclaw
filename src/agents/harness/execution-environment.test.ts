@@ -5,6 +5,10 @@ import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import {
+  createOperationalRunInstanceRef,
+  prepareAgentRunAdmission,
+} from "../admitted-run-context.js";
+import {
   assertAgentHarnessExecutionEnvironment,
   resolveAgentHarnessSessionExecutionRestriction,
   resolvePluginHarnessPolicyToolsAllow,
@@ -14,7 +18,7 @@ import type { AgentHarness } from "./types.js";
 
 const input = { sessionId: "policy-session", provider: "fixture", modelId: "fixture-model" };
 type PolicyParams = Partial<Parameters<typeof preparePluginHarnessToolPolicies>[0]>;
-const prepare = (params: PolicyParams = {}) =>
+const prepare = (params: PolicyParams) =>
   preparePluginHarnessToolPolicies({ ...input, ...params, preparedSessionEntry: null });
 const denyExec = { tools: { deny: ["exec"] } };
 const grant = { pluginId: "fixture", toolNames: ["fixture_lookup"] };
@@ -172,6 +176,56 @@ it.each([true, false])(
   },
 );
 
+it("keeps a placing group's exec deny on a native voice run without its member's grant", async () => {
+  const policies = await preparePluginHarnessToolPolicies({
+    ...input,
+    preparedSessionEntry: null,
+    sessionKey: "agent:main:voice:15550001111",
+    messageProvider: "voice",
+    config: {
+      channels: {
+        signal: {
+          groups: { g1: { toolsBySender: { "*": { deny: ["exec"] }, "id:+15550002222": {} } } },
+        },
+      },
+    },
+    toolPolicyCeilingOrigin: {
+      sessionKey: "agent:main:signal:group:g1",
+      messageProvider: "signal",
+      chatType: "group",
+      groupId: "g1",
+      senderId: "+15550002222",
+    },
+  });
+  expect(policies.groupPolicy).toEqual({ deny: ["exec"] });
+  expect(policies.toolPolicyRestricted).toBe(true);
+});
+
+it("classifies a sender alias deny-all group rule as sender-specific", async () => {
+  const policies = await preparePluginHarnessToolPolicies({
+    ...input,
+    preparedSessionEntry: null,
+    config: {
+      channels: {
+        signal: { groups: { g1: { toolsBySender: { "id:uuid:abc": { deny: ["*"] } } } } },
+      },
+    },
+    requesterOrigin: {
+      sessionKey: "agent:main:signal:group:g1",
+      messageProvider: "signal",
+      chatType: "group",
+      groupId: "g1",
+      senderId: "+15550001111",
+      senderAliases: ["uuid:abc"],
+    },
+  });
+  expect(policies).toMatchObject({
+    groupPolicy: { deny: ["*"] },
+    senderScopedGroupPolicy: { deny: ["*"] },
+    toolPolicyScope: "turn",
+  });
+});
+
 it.each([
   ["an owner chat with unset modes", {}, true, true],
   ["a guest chat with unset modes", {}, false, false],
@@ -225,3 +279,43 @@ it.each([
     expect(restriction).toBeUndefined();
   });
 });
+
+it.each([true, false])(
+  "explains a Full access refusal for a scheduling owner restriction: %s",
+  async (ownerRestricted) => {
+    const runId = "scheduled-runtime-guidance";
+    const admission = prepareAgentRunAdmission({
+      cfg: {},
+      operationalRunInstance: createOperationalRunInstanceRef(runId),
+      executionGrant: {
+        permissionMode: "read-only",
+        scheduledOwnerReadOnly: ownerRestricted ? true : undefined,
+      },
+      facts: {
+        runId,
+        agentId: "main",
+        ingress: { kind: "system", boundary: "test", state: "present" },
+      },
+    });
+    await using resources = new AsyncDisposableStack();
+    resources.defer(() => admission.close());
+    const harness = {
+      id: "fixture",
+      label: "Fixture",
+      executionEnvironment: "host-only",
+      conversationToolPolicySupport: "exact",
+    } as const;
+    const check = assertAgentHarnessExecutionEnvironment(harness, {
+      sessionId: "fixture",
+      agentId: "main",
+      config: {},
+      permissionMode: "read-only",
+      preparedRunAdmission: admission,
+    });
+    await expect(check).rejects.toThrow(
+      ownerRestricted
+        ? /Fixture requires Full access, but the scheduling conversation is Read only.*openclaw automations edit <jobId> --model <provider\/model>/
+        : /requires Full access. Change this chat's permissions explicitly/,
+    );
+  },
+);

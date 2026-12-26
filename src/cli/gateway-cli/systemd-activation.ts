@@ -9,6 +9,8 @@ import {
 } from "../../infra/startup-maintenance-required.js";
 import { DoctorMaintenanceRefusalError } from "../../infra/update-doctor-result.js";
 import type { RuntimeEnv } from "../../runtime.js";
+import { isAgentDatabaseCorruptionRefusal } from "../../state/agent-database-admission.js";
+import { OpenClawDatabaseSchemaPreflightError } from "../../state/openclaw-database-preflight.messages.js";
 import type { OpenClawDatabaseSchemaPreflight } from "../../state/openclaw-database-preflight.types.js";
 import { isOpenClawStateWriteContentionError } from "../../state/openclaw-state-ownership.js";
 import { readOwnGatewayServiceCommand } from "../run-main-service-installation.js";
@@ -37,7 +39,9 @@ function isTransientStateContention(error: unknown): boolean {
 function assertRepairable(schemas: OpenClawDatabaseSchemaPreflight): void {
   const problems = [
     ...schemas.indeterminate.map((entry) => `${entry.path}: ${entry.reason}`),
-    ...(schemas.agentRefusals ?? []).map((entry) => entry.reason),
+    ...(schemas.agentRefusals ?? [])
+      .filter((entry) => !isAgentDatabaseCorruptionRefusal(entry))
+      .map((entry) => entry.reason),
   ];
   if (problems.length) {
     throw new StartupMaintenanceRequiredError(
@@ -60,8 +64,17 @@ export async function prepareSystemdGatewayActivation(params: {
     return;
   }
   try {
-    const initial = await prepareDoctorDatabasePreflight();
-    if (!initial.pendingMigrations?.length) {
+    // Doctor refuses any newer schema; ordinary startup admits one whose reader floor this
+    // build supports (a rolled-back update trial) and refuses the rest itself.
+    const initial = await prepareDoctorDatabasePreflight({ skipCorruptAgentStores: true }).catch(
+      (error: unknown) => {
+        if (error instanceof OpenClawDatabaseSchemaPreflightError) {
+          return undefined;
+        }
+        throw error;
+      },
+    );
+    if (!initial?.pendingMigrations?.length) {
       return;
     }
     assertRepairable(initial);
@@ -99,7 +112,7 @@ export async function prepareSystemdGatewayActivation(params: {
     });
     try {
       await maintenance.run(async () => {
-        const schemas = await prepareDoctorDatabasePreflight();
+        const schemas = await prepareDoctorDatabasePreflight({ skipCorruptAgentStores: true });
         assertRepairable(schemas);
         if (!schemas.pendingMigrations?.length) {
           return;

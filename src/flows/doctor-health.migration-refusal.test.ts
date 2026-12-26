@@ -31,6 +31,7 @@ import { createDeferredCore } from "../shared/deferred.js";
 import { claimOpenClawAgentDatabaseLease } from "../state/openclaw-agent-db-lease.js";
 import { closeOpenClawStateDatabaseByPath } from "../state/openclaw-state-db-cache.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { writeDoctorGatewayConfig } from "./doctor-health-contribution-runners.gateway.js";
 import { runDoctorHealthFlow } from "./doctor-health.js";
 const { mocks, createDoctorRuntime, withDoctorState } =
@@ -70,10 +71,7 @@ beforeEach(() => {
     resultWriter.writeUpdatePostInstallDoctorResult,
   );
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 describe("Doctor refused-migration maintenance outcome", () => {
   it.each([false, true])(
@@ -183,9 +181,12 @@ describe("Doctor refused-migration maintenance outcome", () => {
         retainedRuntime.cleanupRetainedUpdateRuntimesBeforeMaintenance,
       ).mockRejectedValueOnce(cleanupFailure);
       const runtime = createDoctorRuntime();
-      await runDoctorHealthFlow(runtime, repairOptions);
+      await runDoctorHealthFlow(runtime, { ...repairOptions, integrityCheck: "quick" });
       expect(runtime.error).toHaveBeenCalledWith(cleanupFailure.message);
-      expect(doctorMaintenance.beginDoctorMaintenance).toHaveBeenCalledOnce();
+      // The flow hands the caller's live integrity scope to maintenance unchanged.
+      expect(doctorMaintenance.beginDoctorMaintenance).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ integrityCheck: "quick" }),
+      );
       expect(mocks.runContributions).toHaveBeenCalledOnce();
       expect(maintenance.finish).toHaveBeenCalledOnce();
     });

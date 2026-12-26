@@ -21,6 +21,10 @@ const enPluginManagement = {
     customize: "Customize UI",
     selectionScope: "Choose views for this browser window. Built-in views are always available.",
     builtin: "Built-in view",
+    keepView: "Keep on reload",
+    keepViewFor: "Keep on reload for {surface}",
+    viewKept: "Your choice takes priority over plugin defaults on reload.",
+    messageActions: en.pluginUi.messageActions,
     retryView: en.pluginUi.retryView,
     inlineLoading: en.pluginUi.inlineLoading,
     inlineUnavailable: en.pluginUi.inlineUnavailable,
@@ -133,10 +137,10 @@ const enPluginManagement = {
       },
     },
     nudge: {
-      configReload: "Configuration reload stopped — ask me what happened",
-      channelAuth: "{channel} authentication degraded — ask me what happened",
-      channelDisconnected: "{channel} just disconnected — ask me what happened",
-      channelDegraded: "{channel} is degraded — ask me what happened",
+      configReload: "Automatic configuration reload is off. Ask what happened.",
+      channelAuth: "{channel} has an unavailable credential. Ask what happened.",
+      channelDisconnected: "{channel} disconnected. Ask what happened.",
+      channelDegraded: "There’s a problem with {channel}. Ask what happened.",
       channelFallback: "A channel",
       dismiss: "Dismiss this update",
       channelSetupTitle: "Reach OpenClaw outside this app",
@@ -164,8 +168,7 @@ const enPluginManagement = {
     },
     compatibilityDeprecatedDated:
       "Uses older OpenClaw APIs. Migration date: {date}. Check for a plugin update.",
-    compatibilityDeprecatedUndated:
-      "Uses older OpenClaw APIs. It keeps working for now; check for a plugin update.",
+    compatibilityDeprecatedUndated: "Uses older OpenClaw APIs. Check for a plugin update.",
     compatibilityDetails: "Details",
     compatibilityApis: "APIs to update",
     installProgress: {
@@ -429,8 +432,25 @@ const enPluginManagement = {
     discoveryOffline: "Reconnect to browse plugins from ClawHub.",
     discoveryDisconnectedTitle: "Plugin catalog unavailable",
     discoveryDisconnectedHint: "Results load when the Gateway reconnects.",
-    noDiscoveryResults: "No plugins match your search.",
+    noDiscoveryResults: "No plugins found.",
     noDiscoveryResultsHint: "Try a different search or choose another filter.",
+    filters: {
+      label: "Filter plugins",
+      labelActive: "Filter plugins, {count} active",
+      capabilities: "Capabilities",
+      matchAll: "Matches all selected",
+      searchCapabilities: "Search capabilities",
+      noCapabilities: "No capabilities match “{query}”.",
+      officialOnly: "Official only",
+      clear: "Clear filters",
+    },
+    capabilityVerificationUnavailable:
+      "Results may be incomplete. ClawHub could not verify every plugin’s capabilities.",
+    retryCapabilityCheck: "Retry capability check",
+    publishedOnlyCapabilityMatch:
+      "Only the published release is verified to match these capabilities, not the installed copy.",
+    capabilityFilterUnsupported:
+      "Results may be incomplete. This registry does not support every selected capability filter. Remove a filter to see more plugins.",
     allDiscoveryInstalled: "Everything here is already installed.",
     allDiscoveryInstalledHint: "Installed plugins are listed under Installed.",
     searchPlugins: "Search plugins",

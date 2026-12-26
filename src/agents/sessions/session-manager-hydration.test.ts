@@ -50,7 +50,7 @@ function canonicalTarget(
 
 async function seedHistory(target: ReturnType<typeof canonicalTarget>, text: string) {
   await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
-  return SessionManager.open(target).appendMessage(makeUserMessage(text, 1));
+  await SessionManager.open(target).appendMessageAsync(makeUserMessage(text, 1));
 }
 
 function expectMessages(manager: SessionManager, ...messages: unknown[]) {
@@ -368,6 +368,10 @@ it("pairs current-turn entries with the complete hydrated version and captured p
     await expect(reader.readCurrentTurnEntry(request)).rejects.toThrow(
       "changed before replay admission",
     );
+    const afterAppend = await reader.readCurrentTurnEntry({ ...request, allowLaterAppends: true });
+    expect(afterAppend.anchor).toEqual(current.anchor);
+    expect(afterAppend.event).toEqual(source.getEntry(entryId));
+    expect(afterAppend.event).not.toEqual(source.getEntry(laterEntryId));
     const fencedReader = runWithSessionTranscriptReadFence(
       { ...current.anchor, logicalTurnId: "current-turn-prefix", role: "user" },
       () => prepareSessionTranscriptHydration(target, { maxBytes: 4096, maxEvents: 5 }),

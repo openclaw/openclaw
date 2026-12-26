@@ -20,7 +20,8 @@ export function createProgressSpinner(
   const { output } = options;
   const readColumns = () =>
     Number.isFinite(output.columns) && output.columns > 0 ? Math.floor(output.columns) : undefined;
-  let columns = readColumns();
+  const initialColumns = readColumns();
+  let columns = initialColumns;
   let label = "";
   let finished = false;
   let releaseSignalObserver: (() => void) | undefined;
@@ -38,10 +39,16 @@ export function createProgressSpinner(
   };
   const resize = () => {
     const next = readColumns();
-    if (columns === undefined || next === undefined || next >= columns) {
+    if (initialColumns === undefined || next === undefined) {
       return;
     }
-    columns = next;
+    // The spinner captures its width at construction, so labels may recover
+    // when the terminal widens again but never past that initial width.
+    const effective = Math.min(next, initialColumns);
+    if (effective === columns) {
+      return;
+    }
+    columns = effective;
     if (columns <= decorationColumns) {
       spin.clear();
     } else {

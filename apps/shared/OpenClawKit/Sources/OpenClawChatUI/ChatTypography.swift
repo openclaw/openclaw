@@ -22,6 +22,10 @@ public enum OpenClawChatTypography {
     static let composerAttachmentGlyph = Font.system(size: 17, weight: .medium)
     static let composerPrimaryGlyph = Font.system(size: 17, weight: .semibold)
 
+    #if os(iOS)
+    static let phoneSlashCommand = mono(size: 14, weight: .medium, relativeTo: .subheadline)
+    #endif
+
     /// Chat text reads at the system text styles, like Messages: body is 17 pt at the default Dynamic
     /// Type size and follows every setting, up and down. Each role names its style; `readable` keeps a
     /// size from rendering under 11 pt at the smallest setting.
@@ -172,6 +176,14 @@ public enum OpenClawChatTypography {
     }
 
     #if os(iOS)
+    static var mentionUIFont: UIFont {
+        let body = self.bodyUIFont
+        let descriptor = body.fontDescriptor.addingAttributes([
+            kCTFontVariationAttribute as UIFontDescriptor.AttributeName: [NSNumber(value: 2_003_265_652): 600],
+        ])
+        return UIFont(descriptor: descriptor, size: body.pointSize)
+    }
+
     static var bodyUIFont: UIFont {
         let base = UIFont(name: self.bodyPostScriptName, size: self.bodySize) ??
             UIFont.systemFont(ofSize: self.bodySize)
@@ -235,6 +247,14 @@ public enum OpenClawChatTypography {
 
     static var settingsFootnote: Font {
         settings(size: 13, weight: 400, relativeTo: .footnote)
+    }
+
+    static var settingsBodyEmphasized: Font {
+        settings(size: 17, weight: 500, relativeTo: .body)
+    }
+
+    static var settingsControl: Font {
+        settings(size: 15, weight: 500, relativeTo: .subheadline)
     }
 
     static var settingsSectionHeader: Font {

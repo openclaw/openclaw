@@ -3,7 +3,6 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createManagedHandoffTestBinding } from "../../test/helpers/managed-handoff-isolation.js";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { writeFixtureJson } from "../cli/cli-fixtures.test-support.js";
 import { createCliTtyMock } from "../cli/test-runtime-capture.js";
 import { writeOpenClawConfig } from "../config/test-helpers.js";
@@ -23,6 +22,7 @@ import { storeDeviceAuthToken } from "../infra/device-auth-store.js";
 import { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";
 import { StateDatabaseOfflineMaintenanceError } from "../infra/gateway-state-owner-errors.js";
 import { tryAcquireGatewayStateOwner } from "../infra/gateway-state-owner.js";
+import * as hostMemory from "../infra/host-memory.js";
 import * as processAncestry from "../infra/restart-stale-pids.js";
 import * as sqliteSnapshotSource from "../infra/sqlite-snapshot-source.js";
 import { migrateDaemonRuntimePins } from "../infra/state-migrations.daemon-runtime-pins.js";
@@ -40,6 +40,7 @@ import {
 } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { useStateDatabaseTempDirs } from "../test-utils/state-database-temp-dirs.js";
 import { maybeRepairGatewayServiceConfig } from "./doctor-gateway-services.js";
 import { prepareWriterContext } from "./doctor-gateway-services.writer-order.test-support.js";
 import { doctorMaintenanceTestEnv } from "./doctor-maintenance.admission.test-support.js";
@@ -150,7 +151,7 @@ vi.mock("../cli/daemon-cli/restart-health.js", async (importOriginal) => ({
 }));
 vi.mock("../../packages/terminal-core/src/note.js", () => ({ note: mocks.note }));
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useStateDatabaseTempDirs();
 let handoffBinding: ReturnType<typeof createManagedHandoffTestBinding>;
 useDoctorMaintenanceRuntimeDirectory(() => {
   const runtimeDirectory = realpathSync(tempDirs.make("openclaw-doctor-installation-runtime-"));
@@ -165,6 +166,7 @@ const ttyMock = createCliTtyMock([process.stdin]);
 beforeEach(() => {
   handoffBinding.assertPath(resolveManagedUpdateLeaseDatabasePath());
   vi.clearAllMocks();
+  vi.spyOn(hostMemory, "readProcessMemoryLimitBytes").mockReturnValue(8 * 1024 ** 3);
   vi.spyOn(processAncestry, "inspectSelfAndAncestorPidsSync").mockReturnValue({
     pids: new Set([process.pid, process.ppid, 1]),
     complete: true,
@@ -175,8 +177,6 @@ beforeEach(() => {
 });
 afterEach(() => {
   ttyMock.restore();
-  closeOpenClawStateDatabaseForTest();
-  vi.restoreAllMocks();
   vi.unstubAllEnvs();
 });
 

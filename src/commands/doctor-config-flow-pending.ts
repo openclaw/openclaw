@@ -10,7 +10,7 @@ import type {
 
 export type DoctorConfigFlowPendingParams = {
   env: NodeJS.ProcessEnv;
-  integrityCheck: "quick" | "full";
+  integrityCheck?: "quick" | "full";
   agentDatabaseMigrationDiscovery?: PreparedAgentDatabaseMigrationDiscovery;
 };
 
@@ -334,6 +334,14 @@ function doctorConfigFlowPendingInputs(
             }),
           ),
         );
+      },
+    },
+    {
+      id: "legacy-state-steps.worker-placement-execution-mode",
+      check: async () => {
+        const { hasWorkerPlacementExecutionModeWork } =
+          await import("./doctor-worker-placement-execution-mode.js");
+        return decideLive([], async () => decided(await hasWorkerPlacementExecutionModeWork(env)));
       },
     },
     {

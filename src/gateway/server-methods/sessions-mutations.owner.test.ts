@@ -9,6 +9,8 @@ import {
   registerTestEmbeddedRun as setActiveEmbeddedRun,
   createEmbeddedRunHandle,
 } from "../../agents/embedded-agent-runner/runs.test-support.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
+import { createAgentPatchedSessionModelRunGuard } from "../../agents/session-model-auto-revert.js";
 import { createDashboardTool } from "../../agents/tools/dashboard-tool.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { callInProcessGatewayTool } from "../../agents/tools/in-process-gateway.js";
@@ -41,6 +43,7 @@ import {
   resolveSessionSharingRole,
   resolveSessionSharingTargetAsync,
 } from "../session-sharing.js";
+import { expectRpcError } from "./rpc-response.test-support.js";
 import { flushPendingSessionsChangedEvents } from "./session-change-event.js";
 import { sessionMutationHandlers } from "./sessions-mutations.js";
 import {
@@ -219,6 +222,64 @@ describe("sessions.patch", () => {
       });
     }));
 
+  it("preserves independent clears when an earlier model validates late", () =>
+    withSessionMutationState(async (state) => {
+      const sessionKey = "agent:main:late-validation";
+      const scope = { agentId: "main", env: state.env, sessionKey };
+      const guard = () =>
+        createAgentPatchedSessionModelRunGuard({
+          cfg: {},
+          agentId: "main",
+          sessionKey,
+          storePath: resolveSessionStorePathCore(undefined, scope),
+        });
+      const marker = {
+        prevProvider: "openai",
+        prevModel: "original",
+        prevThinkingLevel: "high",
+        prevContextWindow: "extended",
+        source: "agent-patch",
+      } as const;
+      await seedEntry(state.env, sessionKey, {
+        sessionId: "late-validation",
+        providerOverride: "openai",
+        modelOverride: "working",
+        thinkingLevel: "high",
+        contextWindow: "extended",
+        fastMode: false,
+        modelFallback: { ...marker, ts: 10 },
+      });
+      const earlier = await guard();
+      await patchSessionEntryCore(scope, () => ({
+        modelOverride: "pending",
+        modelFallback: { ...marker, ts: 20 },
+      }));
+      const later = await guard();
+      expectSuccess(
+        await mutate("sessions.patch", {
+          key: sessionKey,
+          thinkingLevel: null,
+          contextWindow: null,
+          fastMode: true,
+        }),
+        expect.any(Object),
+      );
+      expect(loadSessionEntry(scope)?.fastMode).toBe(true);
+      await earlier.finish(true);
+      expect(loadSessionEntry(scope)?.modelFallback).toMatchObject({
+        prevModel: "working",
+        ts: 20,
+        lastValidatedPatchTs: 10,
+      });
+      await later.fail(new Error("missing"), "model_not_found");
+      const entry = loadSessionEntry(scope);
+      expect(entry?.modelOverride).toBe("working");
+      expect(entry?.thinkingLevel).toBeUndefined();
+      expect(entry?.contextWindow).toBeUndefined();
+      expect(entry?.fastMode).toBe(false);
+      expect(entry?.modelFallback).toBeUndefined();
+    }));
+
   it("persists preference clears with an agent model rollback marker", () =>
     withSessionMutationState(async (state) => {
       const sessionKey = "agent:main:rollback-preferences";
@@ -336,11 +397,7 @@ describe("sessions.patch", () => {
           permissionMode: "read-only",
           label: "Updated session",
         });
-        expect(respond).toHaveBeenCalledWith(
-          false,
-          undefined,
-          expect.objectContaining({ message: expect.stringContaining("Permissions were saved") }),
-        );
+        expectRpcError(respond, { message: expect.stringContaining("Permissions were saved") });
         expect(abort).toHaveBeenCalledOnce();
         expect(readEntry(state.env, sessionKey)).toMatchObject({
           permissionMode: "read-only",
@@ -673,17 +730,13 @@ describe("sessions.assignOwner", () => {
         if (!target) {
           throw new Error("expected lifecycle assignment target");
         }
-        const entered = createDeferredCore();
-        const release = createDeferredCore();
+        const enteredGate = createEnteredGate();
         const lifecycle = runSessionMutation({
           scope: target.storePath,
           identities: [target.storeKey, sessionId],
-          run: async () => {
-            entered.resolve();
-            await release.promise;
-          },
+          run: enteredGate.wait,
         });
-        await entered.promise;
+        await enteredGate.entered;
         let requesterCurrent = true;
         const assignment = invoke(
           { key: sessionKey, owner: researchAgent() },
@@ -714,7 +767,7 @@ describe("sessions.assignOwner", () => {
             requesterCurrent = false;
           }
         } finally {
-          release.resolve();
+          enteredGate.release();
           await lifecycle;
         }
         if (revokeRequester) {

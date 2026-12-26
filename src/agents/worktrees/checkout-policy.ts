@@ -6,10 +6,12 @@ import {
 } from "../../config/sessions/session-actor-storage-binding.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isContainerEnvironment } from "../../infra/container-environment.js";
+import { isMissingPathError } from "../../infra/errors.js";
 import { readGitMetadataDirectories } from "../../infra/git-root.js";
 import { resolveUserPath } from "../../infra/home-dir.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { withWorktreeGitConfig, type WorktreeGitPolicy } from "./checkout-git-config.js";
+import { isCliNativeWorktreeOwner, withManagedWorktreeOwnerGit } from "./owner.js";
 import type { ManagedWorktreeRecord } from "./types.js";
 
 type SandboxHostMount = { hostRoot: string | null; containerRoot: string; writable: boolean };
@@ -17,7 +19,12 @@ type SandboxHostLayout = { mounts: SandboxHostMount[]; containerOnlyMounts: stri
 
 async function physicalPath(target: string): Promise<string> {
   const resolved = path.resolve(target);
-  return await fs.realpath(resolved).catch(() => resolved);
+  return await fs.realpath(resolved).catch((error: unknown) => {
+    if (isMissingPathError(error)) {
+      return resolved;
+    }
+    throw error;
+  });
 }
 
 async function sandboxHostLayouts(
@@ -61,16 +68,19 @@ async function sandboxHostLayouts(
     agentScopedWorkspaceOwners.set(sandboxWorkspaceDir, agentId);
   }
   for (const { agentId, sandbox } of agents) {
-    if (sandbox.mode === "off" || !isLocalSandboxWorkspaceBackend(sandbox.backend)) {
+    if (!isLocalSandboxWorkspaceBackend(sandbox.backend)) {
       continue;
     }
+    const requiredOnly = sandbox.mode === "off";
+    const workspaceAccess =
+      requiredOnly && sandbox.workspaceAccess === "rw" ? "ro" : sandbox.workspaceAccess;
     const agentWorkspaceDir = resolveAgentWorkspaceDir(cfg, agentId, env);
     const workspaceDirs = new Set<string>();
-    if (sandbox.workspaceAccess === "rw") {
+    if (workspaceAccess === "rw") {
       workspaceDirs.add(agentWorkspaceDir);
     } else {
       const workspaceRoot = await physicalPath(resolveUserPath(sandbox.workspaceRoot, env));
-      if (sandbox.scope === "shared") {
+      if (sandbox.scope === "shared" && !requiredOnly) {
         workspaceDirs.add(workspaceRoot);
       } else {
         for (const target of targets) {
@@ -92,7 +102,7 @@ async function sandboxHostLayouts(
         workspaceDir,
         agentWorkspaceDir,
         workdir: docker.workdir,
-        workspaceAccess: sandbox.workspaceAccess,
+        workspaceAccess,
       };
       return resolveSandboxMountSelection({
         ...params,
@@ -151,13 +161,17 @@ export async function isSandboxWritableWorktreeSource(
   source: { repoRoot: string; commonDir?: string },
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv,
-): Promise<false | "writable" | "unmapped-bind"> {
+): Promise<false | "writable" | "unmapped-bind" | "unknown"> {
   const metadata = readGitMetadataDirectories(source.repoRoot);
-  const repoRoot = metadata?.physicalRoot ?? (await physicalPath(source.repoRoot));
-  const gitDir = await physicalPath(
-    source.commonDir ?? metadata?.commonDir ?? path.join(source.repoRoot, ".git"),
-  );
-  const { layouts, visibleMount } = await sandboxHostLayouts(cfg, env, [repoRoot, gitDir]);
+  if (!metadata) {
+    return "unknown";
+  }
+  const repoRoot = metadata.physicalRoot;
+  const gitDirs = new Set([metadata.gitDir, metadata.commonDir]);
+  if (source.commonDir) {
+    gitDirs.add(await physicalPath(source.commonDir));
+  }
+  const { layouts, visibleMount } = await sandboxHostLayouts(cfg, env, [repoRoot, ...gitDirs]);
   const writableAt = (layout: SandboxHostLayout, mount: SandboxHostMount, target: string) =>
     mount.writable &&
     mount.hostRoot !== null &&
@@ -166,12 +180,21 @@ export async function isSandboxWritableWorktreeSource(
     layouts.some((layout) =>
       layout.mounts.some((mount) => {
         const { hostRoot } = mount;
-        return (
-          hostRoot !== null &&
-          ((isPathInside(hostRoot, repoRoot) && writableAt(layout, mount, repoRoot)) ||
+        if (hostRoot === null) {
+          return false;
+        }
+        if (isPathInside(hostRoot, repoRoot) && writableAt(layout, mount, repoRoot)) {
+          return true;
+        }
+        for (const gitDir of gitDirs) {
+          if (
             (isPathInside(hostRoot, gitDir) && writableAt(layout, mount, gitDir)) ||
-            (isPathInside(gitDir, hostRoot) && writableAt(layout, mount, hostRoot)))
-        );
+            (isPathInside(gitDir, hostRoot) && writableAt(layout, mount, hostRoot))
+          ) {
+            return true;
+          }
+        }
+        return false;
       }),
     )
   ) {
@@ -194,6 +217,9 @@ export async function usesSourceOnlyWorktreeGit(
   env: NodeJS.ProcessEnv,
   getConfig: () => OpenClawConfig,
 ): Promise<boolean> {
+  if (isCliNativeWorktreeOwner(record)) {
+    return true;
+  }
   if (record.ownerKind !== "session") {
     return false;
   }
@@ -254,5 +280,7 @@ export async function withManagedWorktreeGit<T>(
 ): Promise<T> {
   const sourceOnly = await usesSourceOnlyWorktreeGit(params.record, params.env, params.getConfig);
   params.beforeRun?.();
-  return await withWorktreeGitConfig(params.record.path, sourceOnly, params, operation);
+  return await withManagedWorktreeOwnerGit(params.record, () =>
+    withWorktreeGitConfig(params.record.path, sourceOnly, params, operation),
+  );
 }

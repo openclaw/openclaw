@@ -10,7 +10,6 @@ export function projectSidebarSession(
   options: {
     preparedWorkSession?: boolean;
     routeSessionKey?: string;
-    highlightCurrentSession?: boolean;
     hasComposerDraft?: boolean;
   } = {},
 ): SidebarRecentSession {
@@ -40,7 +39,6 @@ export function projectSidebarSession(
     showSystem: false,
     statusFilter: "active",
     compareSessions: () => 0,
-    highlightCurrentSession: options.highlightCurrentSession === true,
     rowProjection: new SidebarSessionRowProjection(),
     loadingChildSessionKeys: new Set(),
     outboxAttentionCountForSessionKey: () => 0,

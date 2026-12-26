@@ -1,5 +1,6 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { awaitGateBeforeSettlement as beforeReply } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { loadSessionEntry } from "../../config/sessions/session-accessor.js";
 import * as categories from "../../config/sessions/session-group-categories.js";
@@ -36,19 +37,17 @@ test.each(["create", "patch"] as const)(
     if (operation === "patch") {
       await expectOk("sessions.create", { agentId: "main", key });
     }
-    const entered = createDeferredCore();
-    const release = createDeferredCore();
+    const gate = createEnteredGate();
     const order: string[] = [];
     const register = groups.ensureSessionGroupRegistered;
     vi.spyOn(groups, "ensureSessionGroupRegistered").mockImplementation(async (...args) => {
-      entered.resolve();
-      await release.promise;
+      await gate.hold();
       const changed = await register(...args);
       order.push("registered");
       return changed;
     });
     const writing = expectOk(`sessions.${operation}`, { agentId: "main", key, category: "Race" });
-    await beforeReply(entered.promise, writing, "write did not enter registration");
+    await beforeReply(gate.entered, writing, "write did not enter registration");
     const queued = createDeferredCore();
     const sweep = categories.updateSessionGroupCategoriesInWorker;
     vi.spyOn(categories, "updateSessionGroupCategoriesInWorker").mockImplementation((params) => {
@@ -63,7 +62,7 @@ test.each(["create", "patch"] as const)(
     try {
       await beforeReply(queued.promise, deleting, "delete did not enqueue its member sweep");
     } finally {
-      release.resolve();
+      gate.release();
       await Promise.all([writing, deleting]);
     }
     expect(order).toEqual(["registered", "deleted"]);

@@ -33,21 +33,24 @@ import {
 import type { AnyAgentTool } from "./agent-tools.types.js";
 import type { ApplyPatchContainmentSource } from "./apply-patch-containment-hint.js";
 import { createApplyPatchTool } from "./apply-patch.js";
-import type { ExecToolDefaults } from "./bash-tools.exec-types.js";
+import type { RunnerExecToolDefaults } from "./bash-tools.exec-types.js";
 import type { ProcessToolDefaults } from "./bash-tools.process.js";
 import { createBashSandboxConfig } from "./bash-tools.shared.js";
 import type { HostFileMutationPreparer } from "./host-file-write.js";
 import type { ImageSanitizationLimits } from "./image-sanitization.js";
 import { createLazyExecTool } from "./lazy-exec-tool.js";
 import { createLazyProcessTool } from "./lazy-process-tool.js";
-import type { MemoryWriteProvenanceObserver } from "./memory-write-provenance.js";
 import { relativePathInsideSandboxRoot, resolvePathFromInput } from "./path-policy.js";
 import { buildSandboxFsMounts } from "./sandbox/fs-paths.js";
 import { resolveSandboxHostPathViaExistingAncestor } from "./sandbox/host-paths.js";
 import type { SandboxContext } from "./sandbox/types.js";
 import { resolveReadOnlyWorkspaceSkillMounts } from "./sandbox/workspace-mounts.js";
 import { createLsTool, type LsOperations } from "./sessions/tools/ls.js";
-import { resolveOwnSpillFile, type SpillOwner } from "./sessions/tools/private-temp-file.js";
+import {
+  readOwnSpillExpiry,
+  resolveOwnSpillFile,
+  type SpillOwner,
+} from "./sessions/tools/private-temp-file.js";
 import { createReadTool, createSkillRootReadTool } from "./sessions/tools/read.js";
 import type { ReadToolDetails } from "./sessions/tools/tool-contracts.js";
 import { SANDBOX_SUBAGENT_ATTACHMENTS_MOUNT } from "./subagents/subagent-attachment-paths.js";
@@ -185,12 +188,12 @@ type CoreCodingToolsOptions = {
   modelContextWindowTokens?: number;
   imageSanitization?: ImageSanitizationLimits;
   modelHasVision?: boolean;
-  memoryWriteProvenance?: MemoryWriteProvenanceObserver;
+  onReadAudio?: import("./sessions/tools/read.js").ReadToolOptions["onReadAudio"];
   prepareHostFileMutation?: HostFileMutationPreparer;
   applyPatchEnabled: boolean;
   applyPatchWorkspaceOnly: boolean;
   applyPatchContainmentSource?: ApplyPatchContainmentSource;
-  execDefaults: ExecToolDefaults;
+  execDefaults: RunnerExecToolDefaults;
   processDefaults: ProcessToolDefaults;
   recordToolPrepStage?: (name: string) => void;
 };
@@ -332,6 +335,7 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
           modelContextWindowTokens: options.modelContextWindowTokens,
           imageSanitization: options.imageSanitization,
           modelHasVision: options.modelHasVision,
+          onReadAudio: options.onReadAudio,
         })
       : createSkillRootReadTool(
           options.codingRoot,
@@ -339,6 +343,7 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
             maxBytes: resolveAdaptiveReadMaxBytes(options),
             modelBudget: resolveToolResultBudget(options.modelContextWindowTokens),
             modelHasVision: options.modelHasVision,
+            onReadAudio: options.onReadAudio,
           },
           resolveSelectedSkillRead,
         );
@@ -360,7 +365,13 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
                 resolutionCwd: options.codingRoot,
                 normalizeGuardedPathParams: true,
                 ownFile: spillOwner
-                  ? (filePath) => resolveOwnSpillFile(spillOwner, filePath)
+                  ? async (filePath) => {
+                      const expired = await readOwnSpillExpiry(spillOwner, filePath);
+                      if (expired) {
+                        throw new Error(expired);
+                      }
+                      return resolveOwnSpillFile(spillOwner, filePath);
+                    }
                   : undefined,
               },
         )
@@ -404,7 +415,6 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
     const toolOptions = {
       root: sandboxRoot,
       bridge: sandboxFsBridge!,
-      memoryWriteProvenance: options.memoryWriteProvenance,
       abortSignal: options.abortSignal,
     };
     for (const createTool of [createSandboxedEditTool, createSandboxedWriteTool]) {
@@ -435,7 +445,6 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
         workspaceOnly: options.applyPatchWorkspaceOnly,
         strictWorkspaceRoot: options.strictWorkspaceRoot,
         containmentSource: options.applyPatchContainmentSource,
-        memoryWriteProvenance: options.memoryWriteProvenance,
         prepareHostFileMutation: options.prepareHostFileMutation,
         abortSignal: options.abortSignal,
       }),

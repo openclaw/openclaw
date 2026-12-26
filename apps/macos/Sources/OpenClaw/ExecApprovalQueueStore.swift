@@ -342,7 +342,13 @@ final class ExecApprovalQueueStore {
         }
         guard delivery.isCurrent else { return }
         // The short hello admission can let current events precede the ordinary snapshot.
-        if self.admit(serverLease) {
+        var mustReconcile = self.admit(serverLease)
+        if case .seqGap = push {
+            // Approval events were lost: re-list, and make an in-flight list read again.
+            self.refreshGeneration &+= 1
+            mustReconcile = true
+        }
+        if mustReconcile {
             _ = self.reconcile(serverLease)
         }
         guard case let .event(event) = push, let payload = event.payload else { return }

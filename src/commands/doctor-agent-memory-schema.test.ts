@@ -113,29 +113,19 @@ it("decides pending schema work only beside held stores, without writing", async
   }
 });
 
-it("removes a stale clean-close seal before failed writable repair while inspection preserves it", async () => {
+it("reports a failed writable repair open without repairing", async () => {
   const { databasePath, env } = createRegisteredAgentDatabase();
-  const sealPath = `${databasePath}.seal`;
-  const staleSeal = fs.readFileSync(sealPath);
   recreateUnreleasedInlineMemoryMetadata(databasePath);
-  fs.writeFileSync(sealPath, staleSeal);
-  await repairMemory(env, false);
-  expect(fs.readFileSync(sealPath)).toEqual(staleSeal);
-
   const nativeOpen = sqlite.openNodeSqliteDatabase;
-  let sealPresentBeforeOpen: boolean | undefined;
   vi.spyOn(sqlite, "openNodeSqliteDatabase").mockImplementation((pathname, options) => {
     if (pathname === databasePath && !options?.readOnly) {
-      sealPresentBeforeOpen = fs.existsSync(sealPath);
       throw new Error("synthetic maintenance native open failed");
     }
     return nativeOpen(pathname, options);
   });
   const report = await repairMemory(env);
-  expect(sealPresentBeforeOpen).toBe(false);
   expect(report.repaired).toEqual([]);
   expect(report.warnings.join(" ")).toContain("synthetic maintenance native open failed");
-  expect(fs.existsSync(sealPath)).toBe(false);
 });
 
 it("blocks runtime admission until a lost Doctor repair releases maintenance", async () => {

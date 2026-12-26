@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { resolveStateDir } from "../config/paths.js";
+import { isMissingPathError } from "./errno.js";
 import {
   packageReleaseGlobalRoot,
   packageReleasePrefixOfRoot,
@@ -12,6 +13,20 @@ const GIT_RELEASE_DIR = "git-install";
 
 export const GIT_RELEASE_LAUNCHER = "openclaw-launcher.mjs";
 export const GIT_RELEASE_TRIAL = ".trial";
+
+export function appLauncherNeedsRepair(prefix: string): Promise<boolean> {
+  const launcher = path.join(prefix, GIT_RELEASE_LAUNCHER);
+  return fs.promises
+    .lstat(launcher)
+    .then(
+      (file) =>
+        file.isFile() &&
+        file.size === 0 &&
+        file.nlink === 1 &&
+        (!process.getuid || file.uid === process.getuid()),
+      isMissingPathError,
+    );
+}
 
 export function gitReleaseForwardingEntry(launcher: string): string {
   return `#!/usr/bin/env node\n// Starts the OpenClaw Git release that ${launcher} selects.\nawait import(${JSON.stringify(pathToFileURL(launcher).href)});\n`;
@@ -54,6 +69,15 @@ export function resolveGitReleasePrefix(env: NodeJS.ProcessEnv = process.env): s
   return path.join(resolveStateDir(env), GIT_RELEASE_DIR);
 }
 
+export function activeGitReleaseLauncherPrefix(): string | undefined {
+  const launcher: unknown = Reflect.get(globalThis, Symbol.for("openclaw.gitReleaseLauncher"));
+  return typeof launcher === "string" &&
+    path.isAbsolute(launcher) &&
+    path.basename(launcher) === GIT_RELEASE_LAUNCHER
+    ? path.dirname(launcher)
+    : undefined;
+}
+
 export function gitReleaseSlot(prefix: string): string {
   return path.join(prefix, "openclaw");
 }
@@ -68,17 +92,32 @@ export function servingGitReleaseSlot(prefix: string, checkDeadline?: () => void
   return readPackageReleaseSlotSync(legacy, checkDeadline) ? legacy : slot;
 }
 
-export function resolveServingGitReleasePrefix(root: string): string | null {
+export function resolveGitReleasePrefixForRoot(root: string): string | null {
   const releasePrefix = packageReleasePrefixOfRoot(root);
   if (!releasePrefix) {
     return null;
   }
   const prefix = path.dirname(path.dirname(releasePrefix));
-  if (path.basename(prefix) !== GIT_RELEASE_DIR) {
+  return path.basename(prefix) === GIT_RELEASE_DIR ? prefix : null;
+}
+
+export function resolveServingGitReleasePrefix(root: string): string | null {
+  const prefix = resolveGitReleasePrefixForRoot(root);
+  if (!prefix) {
     return null;
   }
   const slot = readPackageReleaseSlotSync(servingGitReleaseSlot(prefix));
   return slot?.releaseRoot === root ? slot.prefix : null;
+}
+
+/** OpenClaw.app copies its package to `<state>/runtime/<build>`; returns that state's Git release prefix. */
+export function resolveAppRuntimeGitReleasePrefix(root: string): string | null {
+  const build = path.resolve(root, "../../..");
+  const runtimeDir = path.dirname(build);
+  return path.basename(runtimeDir) === "runtime" &&
+    root === path.join(packageReleaseGlobalRoot(build), "openclaw")
+    ? path.join(path.dirname(runtimeDir), GIT_RELEASE_DIR)
+    : null;
 }
 
 export function resolveGitReleaseLauncherForEntrypoint(entrypoint: string): string | null {

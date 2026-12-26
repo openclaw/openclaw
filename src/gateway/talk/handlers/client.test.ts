@@ -222,6 +222,41 @@ function expectErrorResponse(respond: ReturnType<typeof vi.fn>, message: unknown
   expect(respond).toHaveBeenLastCalledWith(false, undefined, expect.objectContaining({ message }));
 }
 
+it("mints a provider-specific WebRTC session only for clients supporting its signaling", async () => {
+  const fixture = browserFixture(true);
+  const protocol = "fixture-webrtc-signaling";
+  voiceMocks.resolveConfiguredRealtimeVoiceProviderAsync.mockReturnValue({
+    provider: fixture.provider,
+    providerConfig: {},
+    capabilities: { ...fixture.provider.capabilities, browserSessionProtocol: protocol },
+  });
+  const result = { ...browserSession, protocol, providerSessionId: "fixture-interaction" };
+  fixture.createBrowserSession.mockResolvedValue(result);
+  await fixture.create({ transport: "webrtc" });
+  expect(fixture.createBrowserSession).not.toHaveBeenCalled();
+  expect(fixture.respond).toHaveBeenCalledWith(
+    false,
+    undefined,
+    expect.objectContaining({
+      message: expect.stringContaining("gateway-relay"),
+    }),
+  );
+  Object.assign(fixture.client.connect, { caps: [protocol] });
+  const pinned = {
+    ...fixture.context.getRuntimeConfig(),
+    talk: { realtime: { transport: "gateway-relay" } },
+  };
+  const policy = vi.spyOn(fixture.context, "getRuntimeConfig").mockReturnValue(pinned);
+  await fixture.create();
+  policy.mockRestore();
+  expect(fixture.createBrowserSession).not.toHaveBeenCalled();
+  expectErrorResponse(fixture.respond, expect.stringContaining("talk.session.create"));
+  await fixture.create();
+  expect(fixture.createBrowserSession).toHaveBeenCalledOnce();
+  expectBrowserResponse(fixture.respond, { protocol, providerSessionId: "fixture-interaction" });
+  ownedVoiceSessionId = fixture.respond.mock.calls.at(-1)?.[1].voiceSessionId;
+});
+
 function expectBrowserResponse(
   respond: ReturnType<typeof vi.fn>,
   extra: Record<string, unknown> = {},
@@ -313,6 +348,30 @@ function toolBrowser(dynamicVoice = false) {
     );
   return { ...fixture, createBrowserSession, create, attempt, control };
 }
+
+it("admits Gateway-owned camera sessions only when the provider supports video", async () => {
+  const fixture = toolBrowser();
+  Object.assign(fixture.provider.capabilities, {
+    supportsWebRTCVideo: true,
+    supportsVideoFrames: false,
+  });
+  const launch = {
+    model: "gpt-live-1.2",
+    capabilities: ["gateway-control-v1", "camera-frame"],
+  };
+  await fixture.create(undefined, launch);
+  expect(fixture.createBrowserSession).toHaveBeenCalledWith(
+    expect.objectContaining({ model: "gpt-live-1.2", clientControl: { owner: "gateway" } }),
+  );
+  fixture.createBrowserSession.mockClear();
+  Object.assign(fixture.provider.capabilities, {
+    supportsWebRTCVideo: false,
+    supportsVideoFrames: true,
+  });
+  await fixture.attempt(undefined, launch);
+  expectErrorResponse(fixture.respond, expect.stringContaining("does not support browser video"));
+  expect(fixture.createBrowserSession).not.toHaveBeenCalled();
+});
 
 beforeEach(async () => {
   vi.clearAllMocks();

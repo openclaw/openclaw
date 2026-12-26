@@ -12,7 +12,16 @@ const LINUX_BTRFS_SUPER_MAGIC = 0x9123683e;
 const PROC_MOUNTINFO_PATH = "/proc/self/mountinfo";
 const MOUNT_COMMAND_TIMEOUT_MS = 1_000;
 const NETWORK_FILESYSTEM_TYPES = new Set(["cifs", "smbfs", "smb2", "smb3"]);
-const CROSS_VM_FILESYSTEM_TYPES = new Set(["virtiofs", "fuse.virtiofs", "9p", "9p2000.l"]);
+const CROSS_VM_FILESYSTEM_TYPES = new Set([
+  "virtiofs",
+  "fuse.virtiofs",
+  "9p",
+  "9p2000.l",
+  // Docker Desktop for Mac bind mounts: the ownership layer, then its older gRPC FUSE and osxfs modes.
+  "fakeowner",
+  "fuse.grpcfuse",
+  "fuse.osxfs",
+]);
 
 const log = createSubsystemLogger("infra/sqlite-wal");
 let warnedNoCow = false;

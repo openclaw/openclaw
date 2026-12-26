@@ -16,6 +16,7 @@ import { readToolValidationErrorSummary } from "../agents/tool-error-summary.js"
 import { normalizeVerboseLevel } from "../auto-reply/thinking.js";
 import { normalizeAgentPlanSteps } from "../channels/streaming.js";
 import { getRuntimeConfig } from "../config/io.js";
+import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { AgentEventPayload, AgentEventRuntimePayload } from "../infra/agent-events.js";
 import { getAgentRunContext, getAgentRunContextOwnerStatus } from "../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -23,6 +24,11 @@ import { boundedJsonUtf8Bytes } from "../infra/json-utf8-bytes.js";
 import { logError, logWarn } from "../logger.js";
 import type { InternalSessionTranscriptUpdate } from "../sessions/transcript-events.js";
 import { resolvePublicLifecycleErrorNotice } from "../shared/assistant-error-format.js";
+import {
+  isProviderErrorDetailsEnabled,
+  renderProviderErrorWithoutDetails,
+  stripProviderErrorDetails,
+} from "../shared/provider-run-failure-presentation.js";
 import { setSafeTimeout } from "../utils/timer-delay.js";
 import { resolveAssistantTextInput } from "./agent-event-assistant-text.js";
 import {
@@ -125,6 +131,7 @@ export type AgentEventHandlerOptions = {
   sessionMessageSubscribers: SessionMessageSubscriberRegistry;
   loadGatewaySessionLifecycleSnapshotForEvent?: SessionEventSnapshotDependencies["loadGatewaySessionLifecycleSnapshotForEvent"];
   getSessionRowProjection?: () => SessionRowProjection | undefined;
+  getIncognitoRowReader?: (event: AgentEventRuntimePayload) => ChatDelivery["readIncognitoRow"];
   persistGatewaySessionLifecycleEventForEvent?: typeof persistGatewaySessionLifecycleEvent;
   lifecycleErrorRetryGraceMs?: number;
   delegateChatError?: (
@@ -174,7 +181,14 @@ type ChatDelivery = {
   seq: number;
   controlUiVisible?: boolean;
   firstAssistantTimingEntry?: ChatRunEntry;
+  readIncognitoRow?: () => ReturnType<SessionRowProjection["capture"]>;
 };
+
+// A terminal event must settle the run even if its original session is gone.
+// Only the captured private occurrence may receive the buffered text or final.
+function canPublishToSession(delivery?: Pick<ChatDelivery, "readIncognitoRow">): boolean {
+  return !delivery?.readIncognitoRow || Boolean(delivery.readIncognitoRow());
+}
 
 export function createAgentEventHandler({
   broadcast,
@@ -190,6 +204,7 @@ export function createAgentEventHandler({
   sessionMessageSubscribers,
   loadGatewaySessionLifecycleSnapshotForEvent = () => ({ row: null }),
   getSessionRowProjection,
+  getIncognitoRowReader,
   persistGatewaySessionLifecycleEventForEvent = persistGatewaySessionLifecycleEvent,
   lifecycleErrorRetryGraceMs = AGENT_RUN_TERMINAL_RETRY_GRACE_MS,
   delegateChatError = () => false,
@@ -245,6 +260,7 @@ export function createAgentEventHandler({
           sourceRunId: evt.runId,
           seq: evt.seq,
           controlUiVisible: isControlUiVisible,
+          readIncognitoRow: evt.stream === "lifecycle" ? getIncognitoRowReader?.(evt) : undefined,
         }
       : undefined;
     return {
@@ -266,8 +282,15 @@ export function createAgentEventHandler({
     };
   };
 
+  const terminalOutcomeFor = (evt: AgentEventRuntimePayload, phase: "end" | "error") =>
+    buildAgentRunTerminalOutcomeFromLifecycleEvent({
+      phase,
+      data: evt.data,
+      endedAt: evt.data.endedAt ?? evt.ts,
+    });
   type TerminalLifecycleOptions = {
     publishLifecycle: boolean;
+    terminalOutcome?: ReturnType<typeof terminalOutcomeFor>;
     skipChatErrorFinal?: boolean;
     failureNotice?: Promise<string | null | undefined>;
   };
@@ -380,13 +403,14 @@ export function createAgentEventHandler({
       return;
     }
     clearPendingTerminalLifecycleError(evt.runId, evt.lifecycleGeneration);
+    const shouldPublish = () => opts.publishLifecycle && canPublishToSession(chatDelivery);
     const terminalPersistence =
       sessionKey && projectSessionLifecycle
-        ? persistGatewaySessionLifecycleEventForEvent({
+        ? sessionLifecyclePublisher.persist({
             sessionKey,
             agentId: sessionAgentId,
             event: evt,
-            ...(clientRunId !== evt.runId ? { clientRunId } : {}),
+            clientRunId,
           })
         : undefined;
     if (!replyDispatchOwnsCompletion) {
@@ -394,7 +418,7 @@ export function createAgentEventHandler({
         chatRunState.registry.shift(evt.runId);
       }
       if (
-        opts.publishLifecycle &&
+        shouldPublish() &&
         !isAborted &&
         chatDelivery &&
         (isControlUiVisible || (projectSessionMessages && hasMessageSubscribers(chatDelivery)))
@@ -404,11 +428,7 @@ export function createAgentEventHandler({
           clientRunId: terminalRunId,
           agentId: terminalAgentId,
         } = chatDelivery;
-        const terminalOutcome = buildAgentRunTerminalOutcomeFromLifecycleEvent({
-          phase: lifecyclePhase,
-          data: evt.data,
-          endedAt: evt.data.endedAt ?? evt.ts,
-        });
+        const terminalOutcome = opts.terminalOutcome ?? terminalOutcomeFor(evt, lifecyclePhase);
         const yieldedWaiting = isAgentLifecycleYieldedWaiting({
           phase: lifecyclePhase,
           yielded: evt.data.yielded,
@@ -425,6 +445,12 @@ export function createAgentEventHandler({
           const terminalDelivery = {
             ...chatDelivery,
             firstAssistantTimingEntry: chatLink,
+            readTerminalParent: () =>
+              resolveChatSessionSpawnedBy(
+                terminalSessionKey,
+                getSessionRowProjection,
+                chatDelivery.readIncognitoRow,
+              ),
             ...(notificationRun ? { notificationRun } : {}),
           };
           const terminalError = terminalOutcome.error ?? evt.data.error;
@@ -472,10 +498,6 @@ export function createAgentEventHandler({
             canvasBlocks.length > 0 &&
             !(run?.rawBuffer ?? run?.buffer ?? "").trim();
           const timestamp = Date.now();
-          const spawnedBy = resolveChatSessionSpawnedBy(
-            terminalSessionKey,
-            getSessionRowProjection,
-          );
           broadcastBufferedChatDelta(terminalDelivery);
           const publishTerminal = (targetConnIds?: ReadonlySet<string>) => {
             const terminalBuffer = readBuffer();
@@ -486,7 +508,6 @@ export function createAgentEventHandler({
               runId: terminalRunId,
               sessionKey: terminalSessionKey,
               ...(terminalAgentId ? { agentId: terminalAgentId } : {}),
-              ...(spawnedBy && { spawnedBy }),
               seq: terminalDelivery.seq,
             };
             const message =
@@ -529,6 +550,13 @@ export function createAgentEventHandler({
             const errorDetail = projectLifecycleChatErrorDetail(evt.data, publicNotice);
             const errorMessage =
               publicNotice?.text ?? (terminalError ? formatForLog(terminalError) : undefined);
+            const showProviderDetails = isProviderErrorDetailsEnabled(
+              getRuntimeConfigSnapshot() ?? undefined,
+              "direct",
+            );
+            if (!showProviderDetails && errorDetail) {
+              delete errorDetail.providerErrorMessagePreview;
+            }
             const payload = {
               ...terminalPayload,
               state: "error" as const,
@@ -540,7 +568,14 @@ export function createAgentEventHandler({
                   }
                 : {}),
               errorMessage: errorMessage
-                ? (renderCodexAppServerFailureCopy(errorMessage) ?? errorMessage)
+                ? (renderCodexAppServerFailureCopy(errorMessage) ??
+                  (showProviderDetails
+                    ? errorMessage
+                    : publicNotice
+                      ? stripProviderErrorDetails(errorMessage)
+                      : typeof evt.data.errorNotice === "string"
+                        ? stripProviderErrorDetails(evt.data.errorNotice)
+                        : renderProviderErrorWithoutDetails(errorMessage, errorDetail)))
                 : undefined,
               ...(terminalErrorKind && { errorKind: terminalErrorKind }),
               ...(terminalSuppressErrorNotice ? { suppressErrorNotice: true } : {}),
@@ -579,7 +614,9 @@ export function createAgentEventHandler({
                 return;
               }
               if (notice !== undefined) {
-                payload.errorMessage = notice;
+                payload.errorMessage = showProviderDetails
+                  ? notice
+                  : stripProviderErrorDetails(notice);
                 delete payload.errorDetail?.providerErrorMessagePreview;
               }
               sendLivePayload("chat", terminalSessionKey, payload, terminalDelivery);
@@ -640,7 +677,7 @@ export function createAgentEventHandler({
           clientRunId,
           persistence: terminalPersistence,
           projection,
-          publishLifecycle: opts.publishLifecycle,
+          shouldPublish,
         });
       } else {
         settleTrackedTerminal?.({
@@ -678,6 +715,9 @@ export function createAgentEventHandler({
   };
 
   const broadcastChatDelta = (delivery: ChatDelivery, text: string) => {
+    if (!canPublishToSession(delivery)) {
+      return;
+    }
     const { sessionKey, agentId, clientRunId, sourceRunId, seq } = delivery;
     cancelPendingLiveTextFlush(chatRunState.runs.get(clientRunId), "chat");
     const run = chatRunState.getOrCreate(clientRunId);
@@ -696,8 +736,13 @@ export function createAgentEventHandler({
       return;
     }
     const now = Date.now();
+    const first = run.deltaSentAt === undefined;
     run.deltaSentAt = now;
-    const spawnedBy = resolveChatSessionSpawnedBy(sessionKey, getSessionRowProjection);
+    const spawnedBy = resolveChatSessionSpawnedBy(
+      sessionKey,
+      getSessionRowProjection,
+      delivery.readIncognitoRow,
+    );
     const deliveryKey = JSON.stringify([
       "chat",
       sessionKey,
@@ -728,7 +773,7 @@ export function createAgentEventHandler({
       liveText: liveTextDelivery(
         chatRunState,
         clientRunId,
-        broadcastDelta.replace
+        first || !text
           ? undefined
           : {
               key: deliveryKey,
@@ -768,19 +813,27 @@ export function createAgentEventHandler({
   const sendLivePayload = (
     event: "agent" | "chat",
     sessionKey: string | undefined,
-    payload: ChatEvent | AgentEventPayload,
-    opts?: LivePayloadOptions,
+    pending: ChatEvent | AgentEventPayload,
+    opts?: LivePayloadOptions &
+      Pick<ChatDelivery, "readIncognitoRow"> & { readTerminalParent?: () => string | null },
   ) => {
-    const state = event === "chat" && "state" in payload ? payload.state : undefined;
+    const state = event === "chat" && "state" in pending ? pending.state : undefined;
     const settle = state === "final" || state === "error";
     if (
       (settle || state === "aborted") &&
-      transcriptPublication.holdTerminal(payload.runId, () =>
-        sendLivePayload(event, sessionKey, payload, opts),
+      transcriptPublication.holdTerminal(pending.runId, () =>
+        sendLivePayload(event, sessionKey, pending, opts),
       )
     ) {
       return;
     }
+    // Persistence, transcript publication or a failure notice can outlive the
+    // original session. Recheck the recipient when the frame can actually go out.
+    if (!canPublishToSession(opts)) {
+      return;
+    }
+    const spawnedBy = opts?.readTerminalParent?.();
+    const payload = spawnedBy ? { ...pending, spawnedBy } : pending;
     const visible = opts?.controlUiVisible ?? true;
     const deliverySessionKeys = sessionKey
       ? resolveSessionDeliveryKeys(sessionKey, opts?.agentId)
@@ -880,6 +933,10 @@ export function createAgentEventHandler({
     nodeSendToSession,
   });
 
+  const preambleClears = new WeakMap<
+    ReturnType<typeof chatRunState.getOrCreate>,
+    { event: AgentEventRuntimePayload; sessionKey: string; agentId?: string }
+  >();
   const handleEvent = (evt: AgentEventRuntimePayload) => {
     const isCurrent = shouldProcessOwnedEvent.bind(
       null,
@@ -905,7 +962,54 @@ export function createAgentEventHandler({
     } = resolveEventSession(evt);
     const generation = lifecyclePhase !== null && resolveActiveLifecycleGenerationForRun(evt.runId);
     transcriptPublication.observeAgentEvent(evt, clientRunId, isCurrent);
-    const eventForClients = prepareAgentWirePayload(evt, clientRunId, chatRunState, isCurrent);
+    const eventForClients = prepareAgentWirePayload(
+      evt,
+      clientRunId,
+      chatRunState,
+      isCurrent,
+      evt.stream !== "lifecycle" ||
+        isProviderErrorDetailsEnabled(getRuntimeConfigSnapshot() ?? undefined, "direct"),
+    );
+    if (
+      evt.stream === "item" &&
+      evt.data.kind === "preamble" &&
+      evt.data.source === "codex-app-server" &&
+      evt.assistantSource?.itemId &&
+      !evt.assistantProjection &&
+      isControlUiVisible &&
+      !isAborted
+    ) {
+      const run = chatRunState.runs.get(clientRunId);
+      const clear = run && preambleClears.get(run);
+      if (run && clear) {
+        preambleClears.delete(run);
+        const occurrence = evt.assistantSource.itemId;
+        if (
+          clear.event.seq + 1 === evt.seq &&
+          clear.event.runId === evt.runId &&
+          clear.event.contextClaimId === evt.contextClaimId &&
+          clear.event.lifecycleGeneration === evt.lifecycleGeneration &&
+          clear.sessionKey === sessionKey &&
+          clear.agentId === sessionAgentId &&
+          clear.event.data.occurrenceId === occurrence &&
+          run.assistantOccurrenceId === occurrence &&
+          run.assistantScope?.itemId === evt.data.itemId &&
+          run.assistantSnapshot === "" &&
+          !run.rawOffset &&
+          !run.managedMediaUrls?.size &&
+          !run.canvasBlocks?.length &&
+          !run.liveTextGroup?.signal.aborted &&
+          run.bufferIsCurrent?.() !== false &&
+          isCurrent() &&
+          !run.assistantItems?.get(occurrence)?.committed
+        ) {
+          const retained = chatRunState.resolveBuffer(clientRunId);
+          if (!retained.suppress || run.rawBuffer === "") {
+            eventForClients.preamble = { retainedText: retained.suppress ? "" : retained.text };
+          }
+        }
+      }
+    }
     const recordsInFlightProgress = chatLink
       ? isControlUiVisible
       : isActiveEmbeddedRunId(evt.runId);
@@ -917,7 +1021,8 @@ export function createAgentEventHandler({
     if (lifecyclePhase !== null && lifecyclePhase !== "error") {
       clearPendingTerminalLifecycleError(evt.runId);
     }
-    const publishLifecycle = evt.admitLifecyclePublication?.() ?? true;
+    const publishLifecycle =
+      (evt.admitLifecyclePublication?.() ?? true) && canPublishToSession(chatDelivery);
     const last = unownedStatus ? 0 : (agentRunSeq.get(evt.runId) ?? 0);
     const hasSequenceGap = publishLifecycle && last > 0 && evt.seq !== last + 1;
     const isToolEvent = evt.stream === "tool";
@@ -926,10 +1031,19 @@ export function createAgentEventHandler({
 
     const spawnedBy =
       sessionKey && (!outputOnly || hasSequenceGap)
-        ? resolveChatSessionSpawnedBy(sessionKey, getSessionRowProjection)
+        ? resolveChatSessionSpawnedBy(
+            sessionKey,
+            getSessionRowProjection,
+            chatDelivery?.readIncognitoRow,
+          )
         : null;
     const agentPayload = {
       ...eventForClients,
+      ...(evt.stream === "compaction" &&
+        evt.data.phase === "context_bounded" &&
+        runContext?.webchatCompactionNotices && {
+          data: { ...eventForClients.data, webchatNotice: true },
+        }),
       ...(!isControlUiVisible && {
         sessionId: eventForClients.sessionId ?? runContext?.sessionId,
       }),
@@ -1030,8 +1144,36 @@ export function createAgentEventHandler({
         !suppressAssistant && !evt.assistantProjection ? evt.assistantAppendBase : undefined;
       const run = chatRunState.getOrCreate(clientRunId);
       const hadRawText = Boolean(run.rawBuffer);
+      preambleClears.delete(run);
+      const clearing =
+        isControlUiVisible &&
+        evt.stream === "assistant" &&
+        !evt.assistantProjection &&
+        !evt.assistantSource &&
+        input.replace &&
+        input.text === "" &&
+        input.delta === "" &&
+        input.itemId &&
+        run.assistantScope?.itemId === input.itemId &&
+        input.occurrenceId &&
+        run.assistantOccurrenceId === input.occurrenceId &&
+        run.assistantItems?.get(input.occurrenceId);
+      const hadPreview =
+        clearing &&
+        !clearing.committed &&
+        typeof clearing.start === "number" &&
+        clearing.start < (clearing.end ?? 0) &&
+        clearing.end === run.rawBuffer?.length &&
+        !run.rawOffset &&
+        run.display?.textScope === run.assistantScope &&
+        run.display?.current.suppress === false &&
+        run.display.current.text.length > 0 &&
+        run.display.sentText === run.display.current.text;
       const hasRawText =
         chatRunState.updateBuffer(clientRunId, input, evt.assistantSource, appendBase) > 0;
+      if (hadPreview && sessionKey && input.itemId && input.occurrenceId && hasAudience) {
+        preambleClears.set(run, { event: evt, sessionKey, agentId: sessionAgentId });
+      }
       if (!hasAudience) {
         run.bufferIsCurrent = isCurrent;
         return;
@@ -1148,9 +1290,13 @@ export function createAgentEventHandler({
     }
 
     if (lifecyclePhase === "error") {
-      const delegate = delegateChatError(evt.runId, evt, Boolean(chatLink));
+      const terminalOutcome = terminalOutcomeFor(evt, lifecyclePhase);
+      const delegate =
+        classifyAgentRunTerminalOutcome(terminalOutcome) !== "cancellation" &&
+        delegateChatError(evt.runId, evt, Boolean(chatLink));
       const options = {
         publishLifecycle,
+        terminalOutcome,
         skipChatErrorFinal: !chatLink && delegate === true,
         failureNotice: typeof delegate === "boolean" ? undefined : delegate,
       };

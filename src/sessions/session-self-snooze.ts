@@ -2,13 +2,19 @@ import { resolveGlobalSet } from "../shared/global-singleton.js";
 import { chatRef } from "./chat-ref.js";
 import type { PersistedUserTurnMessage } from "./user-turn-input.types.js";
 
-export function isOriginalVisibleUserInput(message: PersistedUserTurnMessage) {
+export function isVisibleUserInput(message: PersistedUserTurnMessage) {
   return (
     message.display !== false &&
     message.excludeFromContext !== true &&
-    (!message.provenance || message.provenance.kind === "external_user") &&
     message["__openclaw"]?.lateMedia !== true &&
     message["__openclaw"]?.beforeAgentRunBlocked === undefined
+  );
+}
+
+export function isOriginalVisibleUserInput(message: PersistedUserTurnMessage) {
+  return (
+    isVisibleUserInput(message) &&
+    (!message.provenance || message.provenance.kind === "external_user")
   );
 }
 

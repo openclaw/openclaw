@@ -107,27 +107,19 @@ const ProcessControlCompletedSchema = Type.Object(
   { status: Type.Literal("completed"), name: Type.Optional(Type.String()) },
   closed,
 );
-const cancellationProperties = {
-  status: Type.Literal("completed"),
-  ...sessionProperties,
-  cancellationRequested: Type.Literal(true),
-  terminationConfirmed: Type.Literal(false),
-};
 const ProcessKillOutputSchema = Type.Union([
   ProcessFailureSchema,
   Type.Object({ status: terminalStatus, ...sessionProperties, ...exitProperties }, closed),
   Type.Object(
     {
-      ...cancellationProperties,
+      status: Type.Literal("completed"),
+      ...sessionProperties,
+      cancellationRequested: Type.Literal(true),
+      terminationConfirmed: Type.Literal(false),
       followUp: Type.Object({ action: Type.Literal("poll"), sessionId: Type.String() }, closed),
     },
     closed,
   ),
-]);
-const ProcessRemoveOutputSchema = Type.Union([
-  ProcessFailureSchema,
-  ProcessControlCompletedSchema,
-  Type.Object(cancellationProperties, closed),
 ]);
 const ProcessControlOutputSchema = Type.Union([
   ProcessFailureSchema,
@@ -146,6 +138,5 @@ export const ProcessToolOutputSchema = defineToolOutputSchema({
     paste: ProcessInputOutputSchema,
     kill: ProcessKillOutputSchema,
     clear: ProcessControlOutputSchema,
-    remove: ProcessRemoveOutputSchema,
   },
 });

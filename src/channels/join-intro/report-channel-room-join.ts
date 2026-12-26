@@ -182,6 +182,8 @@ export async function reportChannelRoomJoin(
         trigger: "event",
         deliveryAttemptFence: null,
         message,
+        // The turn has no tools, so its reply cannot attach files from the host either.
+        dropReplyMedia: true,
         sessionKey: params.route.sessionKey,
         agentId: params.route.agentId,
       });

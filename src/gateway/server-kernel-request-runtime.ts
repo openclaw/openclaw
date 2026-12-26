@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { channel } from "node:diagnostics_channel";
 import { listAgentIds } from "../agents/agent-scope-config.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -8,6 +9,7 @@ import type { createSubsystemLogger } from "../logging/subsystem.js";
 import { bindLegacyPluginSdkResourceHost } from "../plugins/legacy-sdk-resource-host.js";
 import { bindGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
+import { getAgentDatabaseStartupAdmission } from "../state/agent-database-startup.js";
 import { closeGatewayDeviceRevocation } from "./device-revocation.js";
 import { shouldUseGatewayOwnerProfile } from "./gateway-owner-profile.js";
 import { isNamedOperatorRoleEnforcementEnabled } from "./operator-role-enforcement.js";
@@ -18,6 +20,8 @@ import { attachInitialGatewayLifetimeSidecars } from "./server-lifetime-sidecars
 import { readPreparedServerMethodModelCatalogs } from "./server-methods/optional-model-catalog.js";
 import type { GatewayHostLifecycle } from "./server-public.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
+
+const projectionWork = channel("openclaw.session.projection");
 
 type GatewayCoreRuntime = Awaited<ReturnType<typeof startGatewayCoreRuntime>>;
 type GatewayLogger = ReturnType<typeof createSubsystemLogger>;
@@ -67,7 +71,7 @@ export async function prepareGatewayKernelRequestRuntime(params: {
     });
   });
   gatewayRequestContext.restartResumeWindows = runtime.opts.restartResumeWindows;
-  const orchestrator = runtime.opts.dangerouslyAllowSessionsAsUser;
+  const orchestrator = runtime.opts.dangerouslyAllowWorkerMessagesAsUser;
   if (orchestrator !== undefined) {
     const { bindAgentLifecycleMatcher, captureAgentLifecycleBinding } =
       await import("../agents/agent-lifecycle-binding.js");
@@ -78,12 +82,13 @@ export async function prepareGatewayKernelRequestRuntime(params: {
       (binding.provenance && binding.provenance.createdVia !== "operator")
     ) {
       throw new Error(
-        "Choose an existing agent for --dangerously-allow-sessions-as-user. Agents recorded as created by another agent or a template are ineligible.",
+        "Choose an existing agent for --dangerously-allow-worker-messages-as-user. Agents recorded as created by another agent or a template are ineligible.",
       );
     }
     log.warn(
-      `Dangerous permission enabled: ${orchestrator} can start sessions as you. Workers use their own permissions.`,
+      `Dangerous permission enabled: ${orchestrator} can send messages as you to its independent workers.`,
     );
+    gatewayRequestContext.startupRequiredAgentId = orchestrator;
     const matches = bindAgentLifecycleMatcher(binding);
     gatewayRequestContext.isSessionOrchestrator = (agentId) =>
       agentId === orchestrator && matches(getRuntimeConfig());
@@ -111,6 +116,7 @@ export async function prepareGatewayKernelRequestRuntime(params: {
   });
   const initializeRequestRuntime = AsyncLocalStorage.bind(async () => {
     runtime.connectionWork.signal.throwIfAborted();
+    let projectionStart: number | undefined;
     projectionReady = runtime.opts.updateCanary
       ? undefined
       : startupTrace.measure("sessions.projection", async () => {
@@ -118,6 +124,9 @@ export async function prepareGatewayKernelRequestRuntime(params: {
             "sessions.projection-import",
             () => import("./session-row-projection.js"),
           );
+          if (projectionWork.hasSubscribers) {
+            projectionStart = performance.now();
+          }
           return createSessionRowProjection({
             cfg: getRuntimeConfig(),
             getConfig: getRuntimeConfig,
@@ -157,7 +166,15 @@ export async function prepareGatewayKernelRequestRuntime(params: {
           log.warn(`Gateway owner profile preparation failed: ${formatErrorMessage(error)}`);
         }
       }
+      const waitStart = projectionStart === undefined ? undefined : performance.now();
       await startupTrace.measure("sessions.materialize", () => projection.ensureMaterialized());
+      if (projectionStart !== undefined && waitStart !== undefined) {
+        const end = performance.now();
+        projectionWork.publish({
+          projectionWallMs: end - projectionStart,
+          materializeBarrierMs: end - waitStart,
+        });
+      }
       if (projectionLifetime.closing) {
         throw new Error("Gateway closed during session projection startup");
       }
@@ -196,6 +213,8 @@ export async function prepareGatewayKernelRequestRuntime(params: {
       }
     }
     if (!runtime.opts.updateCanary) {
+      const admissions = getAgentDatabaseStartupAdmission()?.pendingAdmissions;
+      const lean = getResourceProfile() === "lean" ? params.waitForPostReadyWork?.() : undefined;
       await startupTrace.measure("gateway.lifetime-sidecars", () =>
         attachInitialGatewayLifetimeSidecars({
           scheduler: runtime.scheduler,
@@ -204,8 +223,8 @@ export async function prepareGatewayKernelRequestRuntime(params: {
           flushPendingSessionsChangedEvents: shutdownRuntime.flushPendingSessionsChangedEvents,
           minimalTestGateway,
           canStartUsageBackfill:
-            getResourceProfile() === "lean"
-              ? params.waitForPostReadyWork?.().then(() => !runtime.lifecycle.closePreludeStarted)
+            admissions || lean
+              ? Promise.all([admissions, lean]).then(() => !runtime.lifecycle.closePreludeStarted)
               : undefined,
           logWarning: (message) => log.warn(message),
           ...(!workerPlacementRuntime && githubPublicationRuntime

@@ -55,6 +55,7 @@ export function commitSessionEntryReplacementsInDatabase(
   const transactionRows = new Map<string, ResolvedSessionEntryRow>();
   const windows = new Map<string, SessionEntryWindowRow | null>();
   const writtenPostimages: SessionEntryWritePostimages = postimages ?? new Map();
+  const changed = new Set<string>();
   let readValidation: ReturnType<typeof prepareExactSessionEntryRowReads> | undefined;
   for (const sessionKey of input.validationKeys) {
     readValidation ??= prepareExactSessionEntryRowReads(
@@ -77,6 +78,10 @@ export function commitSessionEntryReplacementsInDatabase(
       : transactionRow?.row.entry_json === expectedRow?.row.entry_json &&
         sqliteSessionEntriesEqual(transactionRow?.entry, expectedRow?.entry);
     if (!unchanged) {
+      if (input.skipChangedExactRows) {
+        changed.add(sessionKey);
+        continue;
+      }
       throw new Error(`SQLite session entry changed before replacement for ${sessionKey}`);
     }
     if (transactionRow) {
@@ -100,6 +105,9 @@ export function commitSessionEntryReplacementsInDatabase(
   const current = new Map<string, SessionEntry>();
   const membershipInvalidatedKeys: string[] = [];
   for (const replacement of input.replacements) {
+    if (changed.has(replacement.sessionKey)) {
+      continue;
+    }
     const sourceEntries = [
       replacement.sessionKey,
       ...(replacement.previousSessionKeys ?? []),

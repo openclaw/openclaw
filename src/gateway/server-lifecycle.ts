@@ -5,6 +5,7 @@ import { prepareWorktreeRunEndClose } from "../agents/worktrees/run-end-lifecycl
 import { listLoadedChannelPluginsForRegistry } from "../channels/plugins/registry-loaded.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { isTruthyEnvValue } from "../infra/env.js";
+import { gatewaySubsystems } from "../infra/gateway-subsystems.js";
 import { markGatewaySuspendExiting } from "../infra/gateway-suspend-coordinator.js";
 import { commitPresence, upsertPresence } from "../infra/system-presence.js";
 import { stopGatewayDiagnosticHeartbeat } from "../logging/diagnostic.js";
@@ -137,96 +138,108 @@ export async function prepareGatewayLifecycle(params: {
       },
     });
   const { nodeRegistry, nodeUnsubscribeAll } = nodeRuntime;
-  const stopNodeConnectionNotifications = startNodeConnectionNotifications(
-    nodeRegistry,
-    runtime.scheduler,
-  );
-  const nodeDesktopService = (await import("./desktop/node-source.js")).createNodeDesktopService({
-    getConfig: getRuntimeConfig,
-    nodeRegistry,
-    desktopRegistry: desktopSessionRegistry,
-    streamBroker: nodeDesktopStreamBroker,
-  });
+  const stopNodeConnectionNotifications = gatewaySubsystems.nodes
+    ? startNodeConnectionNotifications(nodeRegistry, runtime.scheduler)
+    : undefined;
+  const nodeDesktopService = nodeDesktopStreamBroker
+    ? (await import("./desktop/node-source.js")).createNodeDesktopService({
+        getConfig: getRuntimeConfig,
+        nodeRegistry,
+        desktopRegistry: desktopSessionRegistry,
+        streamBroker: nodeDesktopStreamBroker,
+      })
+    : undefined;
   nodeDesktopServiceRef.current = nodeDesktopService;
-  workerPlacementRuntime?.bindNodeWorkerAvailability((nodeId, options) =>
-    waitForNodeWorkerSupervisor(nodeRegistry, nodeId, options),
-  );
-  bindDeviceNodeControl?.(nodeWorkerSupervisorTransport);
-  bindWorkerNodeDesktopControl?.(nodeWorkerSupervisorTransport);
-  const { createWatchNodeHttpRuntime } = await import("./watch-node-http.js");
-  const watchNodeHttpRuntime = createWatchNodeHttpRuntime({
-    nodeRegistry,
-    getConfig: getRuntimeConfig,
-    broadcast,
-    rateLimiter: authRateLimiter,
-    nodeReapprovalCoordinator,
-    onDeviceTokensReplaced: (deviceId, roles) => {
-      const context = runtime.resolvePluginGatewayContext();
-      if (!context) {
-        throw new Error("Gateway request context is unavailable during device setup");
-      }
-      retireDeviceTokenClients(context, deviceId, roles, "device-token-rotated");
-    },
-    onNodeConnected: (session) => {
-      upsertPresence(
-        session.nodeId,
-        {
-          connectionId: session.connId,
-          host: session.displayName ?? session.clientId ?? session.nodeId,
-          clientId: session.clientId,
-          ip: session.remoteIp,
-          version: session.version,
-          platform: session.platform,
-          deviceFamily: session.deviceFamily,
-          modelIdentifier: session.modelIdentifier,
-          mode: session.clientMode,
-          deviceId: session.nodeId,
-          roles: ["node"],
-          scopes: [],
-          instanceId: session.nodeId,
-          reason: "connect",
+  if (gatewaySubsystems.nodes) {
+    workerPlacementRuntime?.bindNodeWorkerAvailability((nodeId, options) =>
+      waitForNodeWorkerSupervisor(nodeRegistry, nodeId, options),
+    );
+    bindDeviceNodeControl?.(nodeWorkerSupervisorTransport);
+    bindWorkerNodeDesktopControl?.(nodeWorkerSupervisorTransport);
+  }
+  const watchNodeHttpRuntime = gatewaySubsystems.nodes
+    ? (await import("./watch-node-http.js")).createWatchNodeHttpRuntime({
+        nodeRegistry,
+        getConfig: getRuntimeConfig,
+        broadcast,
+        rateLimiter: authRateLimiter,
+        nodeReapprovalCoordinator,
+        onDeviceTokensReplaced: (deviceId, roles) => {
+          const context = runtime.resolvePluginGatewayContext();
+          if (!context) {
+            throw new Error("Gateway request context is unavailable during device setup");
+          }
+          retireDeviceTokenClients(context, deviceId, roles, "device-token-rotated");
         },
-        { pending: false },
-      );
-      runtime.publishPresence();
-      recordRemoteNodeInfo({
-        nodeId: session.nodeId,
-        connId: session.connId,
-        displayName: session.displayName,
-        platform: session.platform,
-        deviceFamily: session.deviceFamily,
-        commands: session.commands,
-        remoteIp: session.remoteIp,
-        pairingGeneration: session.pairingGeneration,
-      });
-    },
-    onNodeDisconnected: (nodeId) => {
-      upsertPresence(nodeId, { reason: "disconnect" });
-      runtime.publishPresence();
-      removeRemoteNodeInfo(nodeId);
-      nodeUnsubscribeAll(nodeId);
-      clearNodeWakeState(nodeId);
-    },
-    onError: (message, error) => log.warn(`${message}: ${String(error)}`),
-  });
+        onNodeConnected: (session) => {
+          upsertPresence(
+            session.nodeId,
+            {
+              connectionId: session.connId,
+              host: session.displayName ?? session.clientId ?? session.nodeId,
+              clientId: session.clientId,
+              ip: session.remoteIp,
+              version: session.version,
+              platform: session.platform,
+              deviceFamily: session.deviceFamily,
+              modelIdentifier: session.modelIdentifier,
+              mode: session.clientMode,
+              deviceId: session.nodeId,
+              roles: ["node"],
+              scopes: [],
+              instanceId: session.nodeId,
+              reason: "connect",
+            },
+            { pending: false },
+          );
+          runtime.publishPresence();
+          recordRemoteNodeInfo({
+            nodeId: session.nodeId,
+            connId: session.connId,
+            displayName: session.displayName,
+            platform: session.platform,
+            deviceFamily: session.deviceFamily,
+            commands: session.commands,
+            remoteIp: session.remoteIp,
+            pairingGeneration: session.pairingGeneration,
+          });
+        },
+        onNodeDisconnected: (nodeId) => {
+          upsertPresence(nodeId, { reason: "disconnect" });
+          runtime.publishPresence();
+          removeRemoteNodeInfo(nodeId);
+          nodeUnsubscribeAll(nodeId);
+          clearNodeWakeState(nodeId);
+        },
+        onError: (message, error) => log.warn(`${message}: ${String(error)}`),
+      })
+    : {
+        handleRequest: undefined,
+        invalidateSessionsForDevice: () => {},
+        disconnectSessionsForDevice: () => {},
+        close: async () => {},
+      };
   watchNodeRequestHandler.current = watchNodeHttpRuntime.handleRequest;
-  const { TerminalSessionManager, DEFAULT_TERMINAL_DETACH_SECONDS } =
+  const { createGatewayTerminalSessions, DEFAULT_TERMINAL_DETACH_SECONDS } =
     await import("./terminal/session-manager.js");
   const { TERMINAL_EVENT_DATA } = await import("./terminal/session-types.js");
-  const terminalSessions = new TerminalSessionManager({
-    disableGatewayLocalTerminals: isTruthyEnvValue(
-      process.env.OPENCLAW_DISABLE_GATEWAY_LOCAL_TERMINALS,
-    ),
-    withOpenAdmission: withAgentTerminalOpenAdmission,
-    emit: (connId: string, event: string, payload: unknown) =>
-      broadcastToConnIds(event, payload, new Set([connId]), {
-        dropIfSlow: event === TERMINAL_EVENT_DATA,
-      }),
-    getBufferedAmount,
-    detachGraceMs:
-      (cfgAtStart.gateway?.terminal?.detachedSessionTimeoutSeconds ??
-        DEFAULT_TERMINAL_DETACH_SECONDS) * 1000,
-  });
+  const terminalSessions = createGatewayTerminalSessions(
+    {
+      disableGatewayLocalTerminals: isTruthyEnvValue(
+        process.env.OPENCLAW_DISABLE_GATEWAY_LOCAL_TERMINALS,
+      ),
+      withOpenAdmission: withAgentTerminalOpenAdmission,
+      emit: (connId: string, event: string, payload: unknown) =>
+        broadcastToConnIds(event, payload, new Set([connId]), {
+          dropIfSlow: event === TERMINAL_EVENT_DATA,
+        }),
+      getBufferedAmount,
+      detachGraceMs:
+        (cfgAtStart.gateway?.terminal?.detachedSessionTimeoutSeconds ??
+          DEFAULT_TERMINAL_DETACH_SECONDS) * 1000,
+    },
+    runtime.terminalLaunchPolicy.isEnabled,
+  );
   applyGatewayLaneConcurrency(resolveGatewayLaneConcurrency(cfgAtStart), { gatewayStart: true });
 
   runtimeStateRef.current = createGatewayServerLiveState({
@@ -371,9 +384,6 @@ export async function prepareGatewayLifecycle(params: {
     port,
     workspaceDir: defaultWorkspaceDir,
     isClosing: () => lifecycle.closePreludeStarted,
-    getConfig: getRuntimeConfig,
-    getPluginRegistry: () => pluginRuntime.registry,
-    logger: logCron,
     runHook: async (event, ctx) => {
       try {
         const hookRunner = (await import("../plugins/hooks.js")).createHookRunner(
@@ -457,12 +467,12 @@ export async function prepareGatewayLifecycle(params: {
     try {
       await step("talk-persistence", () => talkClose.drain());
     } finally {
-      stopNodeConnectionNotifications();
+      stopNodeConnectionNotifications?.();
       await watchNodeHttpRuntime.close();
       await shutdownRuntime.runGatewayClosePrelude({
         stopDiagnostics: stopGatewayDiagnosticHeartbeat,
         skillsChangeUnsub: () => runtimeState.skillsChangeUnsub({ exitAfterClose }),
-        disposeNodeReapproval: () => nodeReapprovalCoordinator.dispose(),
+        disposeNodeReapproval: () => nodeReapprovalCoordinator?.dispose(),
         stopChannelHealthMonitor: async () => {
           const monitor = runtimeState?.channelHealthMonitor;
           monitor?.shutdown();

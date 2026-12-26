@@ -11,6 +11,7 @@ import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
 } from "../../state/openclaw-state-db.js";
+import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { createQueuedDeliveryOwner } from "./deliver-queue-state.js";
 import { failPendingDelivery } from "./delivery-queue-ack.js";
 import { awaitCustodyReply } from "./delivery-queue-custody.test-support.js";
@@ -29,10 +30,7 @@ import { acceptedPreparedOutboundEntries } from "./prepared-batch.js";
 
 describe("pending delivery failure worker", () => {
   const { tmpDir } = installDeliveryQueueTmpDirHooks();
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.unstubAllEnvs();
-  });
+  afterEach(restoreMocksAndEnvs);
 
   async function fixture() {
     const stateDir = tmpDir();

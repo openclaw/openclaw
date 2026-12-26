@@ -7,6 +7,7 @@ import { expectDefined as required } from "@openclaw/normalization-core";
 import * as processIdentity from "@openclaw/proc-safe/identity";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { migrationStepInput } from "../infra/state-migrations.step.test-support.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 const { mocks, createDoctorRuntime, stubDoctorEnv } =
   await import("./doctor-health.test-support.js");
 {
@@ -80,10 +81,7 @@ beforeEach(() => {
   mocks.runContributions.mockResolvedValue(undefined);
 });
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 function readCapturedConfig(directory: string, sourcePath: string) {
   const manifestPath = path.join(directory, "manifest.json");

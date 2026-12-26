@@ -8,6 +8,7 @@ import {
 } from "../../../packages/gateway-protocol/src/index.js";
 import { validateAgentIdInput } from "../../agents/agent-create.js";
 import { AgentSharedStoreOwnerError } from "../../agents/agent-delete-databases.js";
+import { resolveAgentIdForDeletion } from "../../agents/agent-delete-safety.js";
 import { resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
 import {
   createAgentIdentityConfig,
@@ -33,7 +34,7 @@ import {
   captureGatewayRootWorkAdmissionContinuationScope,
   runWithGatewayDetachedWorkContinuation,
 } from "../../process/gateway-work-admission.js";
-import { normalizeAgentIdStrict } from "../../routing/session-key.js";
+import { normalizeAgentIdSelectorStrict } from "../../routing/session-key.js";
 import { resolveUserPath } from "../../utils.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import { reviveAgentDatabasesAfterConfigCommit } from "../server-reload-agent-databases.js";
@@ -73,9 +74,10 @@ function respondAgentNotFound(respond: RespondFn, agentId: string): void {
   respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, `agent "${agentId}" not found`));
 }
 
-function createAgentConfigApplication(respond: RespondFn) {
+function createAgentConfigApplication(respond: RespondFn, allowDeferredAcknowledgement = false) {
   const application = createRuntimeConfigWriteApplication(
     captureGatewayRootWorkAdmissionContinuationScope()?.run,
+    { allowDeferredAcknowledgement },
   );
   return {
     attach: <T extends object>(options: T) =>
@@ -156,7 +158,7 @@ export const agentsHandlers: GatewayRequestHandlers = {
         return;
       }
     }
-    const application = createAgentConfigApplication(respond);
+    const application = createAgentConfigApplication(respond, !preparation);
     try {
       diagnostics?.mark("persistAgent");
       const result = await createAgentConfigEntry(
@@ -187,7 +189,17 @@ export const agentsHandlers: GatewayRequestHandlers = {
         application.attach({}),
       );
       if (result.status === "error") {
-        respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, result.message));
+        respond(
+          false,
+          undefined,
+          errorShape(
+            ErrorCodes.INVALID_REQUEST,
+            result.message,
+            result.reason === "invalid-workspace"
+              ? { details: { mutationAccepted: false } }
+              : undefined,
+          ),
+        );
         return;
       }
       diagnostics?.mark("reviveDatabases");
@@ -312,7 +324,7 @@ export const agentsHandlers: GatewayRequestHandlers = {
       }
     };
     const cfg = context.getRuntimeConfig();
-    const normalized = normalizeAgentIdStrict(params.agentId);
+    const normalized = normalizeAgentIdSelectorStrict(params.agentId);
     if (!normalized.ok) {
       respondAgentNotFound(respond, params.agentId);
       return;
@@ -446,12 +458,11 @@ export const agentsHandlers: GatewayRequestHandlers = {
       return;
     }
 
-    const normalized = normalizeAgentIdStrict(params.agentId);
-    if (!normalized.ok) {
+    const agentId = resolveAgentIdForDeletion(params.agentId);
+    if (!agentId) {
       respondAgentNotFound(respond, params.agentId);
       return;
     }
-    const agentId = normalized.value;
 
     const requestedDeleteFiles = params.deleteFiles ?? true;
     const application = createAgentConfigApplication(respond);

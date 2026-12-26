@@ -4,6 +4,7 @@ import {
 } from "@openclaw/gateway-client/browser";
 import type { TemplatesAddApplyResult } from "@openclaw/gateway-protocol";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import type { RouteLocation } from "@openclaw/uirouter";
 import { readClawHubRiskAcknowledgementRequiredError } from "../../../../packages/gateway-protocol/src/clawhub-trust-error-details.js";
 import {
   selectNextTemplateAgentId,
@@ -32,36 +33,42 @@ import {
   type TemplateCatalogSource,
 } from "./templates-catalog-client.ts";
 
-export type TemplateAddFailure = {
+export type TemplateAddConsent = {
   entry: TemplateCatalogEntry;
-  message: string;
-  catalogShelf?: string;
-  trustWarning?: string;
+  trustWarning: string;
 };
 
-type FailureReceiver = (failure: TemplateAddFailure) => boolean;
-type FailureMailbox = { waiting?: TemplateAddFailure; receivers: Set<FailureReceiver> };
-const failureMailboxes = new WeakMap<ApplicationContext, FailureMailbox>();
+type ConsentReceiver = (consent: TemplateAddConsent) => boolean;
+type PendingConsent = { location: RouteLocation; scopeKey: number; consent: TemplateAddConsent };
+const pendingConsent = new WeakMap<ApplicationContext, PendingConsent>();
+const consentReceivers = new WeakMap<ApplicationContext, Set<ConsentReceiver>>();
 
-function failureMailbox(context: ApplicationContext): FailureMailbox {
-  let mailbox = failureMailboxes.get(context);
-  if (!mailbox) {
-    mailbox = { receivers: new Set() };
-    failureMailboxes.set(context, mailbox);
+export function dismissTemplateAddConsent(
+  context: ApplicationContext,
+  consent: TemplateAddConsent,
+) {
+  if (pendingConsent.get(context)?.consent === consent) {
+    pendingConsent.delete(context);
   }
-  return mailbox;
 }
 
-export function receiveTemplateAddFailures(
-  context: ApplicationContext,
-  receive: FailureReceiver,
-): () => void {
-  const mailbox = failureMailbox(context);
-  mailbox.receivers.add(receive);
-  if (mailbox.waiting && receive(mailbox.waiting)) {
-    mailbox.waiting = undefined;
+export function receiveTemplateAddConsent(context: ApplicationContext, receive: ConsentReceiver) {
+  let receivers = consentReceivers.get(context);
+  if (!receivers) {
+    receivers = new Set();
+    consentReceivers.set(context, receivers);
   }
-  return () => mailbox.receivers.delete(receive);
+  receivers.add(receive);
+  const pending = pendingConsent.get(context);
+  if (
+    pending &&
+    (pending.location !== context.router.getState().location ||
+      pending.scopeKey !== gatewayPresentationScope(context.gateway).key ||
+      receive(pending.consent))
+  ) {
+    pendingConsent.delete(context);
+  }
+  return () => receivers.delete(receive);
 }
 
 export async function addTemplateAgent(
@@ -69,7 +76,6 @@ export async function addTemplateAgent(
   template: {
     entry: TemplateCatalogEntry;
     source: TemplateCatalogSource;
-    catalogShelf?: string;
     agentId: string;
     agentName?: string;
     resolveAgent?: () => Promise<{ agentId: string }>;
@@ -342,16 +348,7 @@ export async function addTemplateAgent(
           !acknowledgeClawHubRisk && rejected
             ? readClawHubRiskAcknowledgementRequiredError(error)?.warning
             : undefined;
-        const failure: TemplateAddFailure = {
-          entry: template.entry,
-          message: formatUiError(error),
-          catalogShelf: template.catalogShelf,
-          ...(trustWarning ? { trustWarning } : {}),
-        };
         if (foreground) {
-          const mailbox = failureMailbox(context);
-          const shown = [...mailbox.receivers].filter((receive) => receive(failure));
-          mailbox.waiting = shown.length > 0 ? undefined : failure;
           context.replace(
             "templates",
             initialRoute === "templates"
@@ -362,8 +359,19 @@ export async function addTemplateAgent(
                   hash: "",
                 },
           );
+        }
+        if (foreground && trustWarning) {
+          const consent = { entry: template.entry, trustWarning };
+          pendingConsent.set(context, {
+            location: context.router.getState().location,
+            scopeKey,
+            consent,
+          });
+          for (const receive of consentReceivers.get(context) ?? []) {
+            receive(consent);
+          }
         } else {
-          showToast({ severity: "error", message: failure.message });
+          showToast({ severity: "error", message: formatUiError(error) });
         }
       } else if (isCurrent() && !observation.signal.aborted) {
         const message = formatUiError(error);

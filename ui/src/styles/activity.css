@@ -375,10 +375,6 @@ openclaw-activity-page {
   outline-offset: 2px;
 }
 
-.activity-feed__session-source {
-  white-space: nowrap;
-}
-
 .activity-feed__session-headline[data-health="grinding"] {
   color: var(--accent);
 }
@@ -1453,6 +1449,17 @@ openclaw-activity-page {
   line-height: 16px;
 }
 
+.activity-feed__recap[data-state="unavailable"] .activity-feed__note {
+  min-width: 0;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+}
+
+.activity-feed__recap[data-state="unavailable"] .activity-feed__note span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .activity-feed .activity-feed__recap > .activity-feed__note:first-child {
   margin-top: 0;
 }
@@ -1508,7 +1515,6 @@ openclaw-activity-page {
 
   .activity-feed > .activity-feed__toolbar {
     position: relative;
-    flex-wrap: nowrap;
     gap: 4px;
   }
 
@@ -1517,7 +1523,7 @@ openclaw-activity-page {
   }
 
   .activity-feed > .activity-feed__toolbar .activity-feed__search {
-    flex: 1 1 0;
+    flex: 1 1 6rem;
     order: 0;
     min-width: 0;
   }

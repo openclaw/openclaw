@@ -253,19 +253,17 @@ it("reports committed close-state transitions without repeating unchanged peer r
   claimOpenClawAgentDatabaseLease(params, planner);
   claimOpenClawAgentDatabaseLease(params, writer);
   recordOpenClawAgentDatabaseAdmission(writer, params);
-  const publishSeal = vi.fn(() => true);
   const close = (id: string, checkpoint = true) => {
     claimOpenClawAgentDatabaseLease(params, id);
     releaseOpenClawAgentDatabaseLease(
       id,
       { env: params.env },
-      checkpoint ? { path: params.path, publishSeal } : "uncheckpointed",
+      checkpoint ? { path: params.path } : "uncheckpointed",
     );
   };
   for (let iteration = 0; iteration < 3; iteration += 1) {
     close(`warm-${iteration}`);
   }
-  expect(publishSeal).not.toHaveBeenCalled();
   expectRows(state.db, "SELECT lease_id FROM agent_database_leases ORDER BY lease_id", [
     { lease_id: planner },
     { lease_id: writer },
@@ -287,24 +285,8 @@ it("reports committed close-state transitions without repeating unchanged peer r
   close("incomplete", false);
   close("incomplete-again", false);
   close("active-again");
-  releaseOpenClawAgentDatabaseLease(
-    planner,
-    { env: params.env },
-    {
-      path: params.path,
-      publishSeal,
-    },
-  );
-  expect(publishSeal).not.toHaveBeenCalled();
-  releaseOpenClawAgentDatabaseLease(
-    writer,
-    { env: params.env },
-    {
-      path: params.path,
-      publishSeal,
-    },
-  );
-  expect(publishSeal).toHaveBeenCalledOnce();
+  releaseOpenClawAgentDatabaseLease(planner, { env: params.env }, { path: params.path });
+  releaseOpenClawAgentDatabaseLease(writer, { env: params.env }, { path: params.path });
   expectRows(state.db, "SELECT lease_id FROM agent_database_leases", []);
   expect(
     logger.info.mock.calls
@@ -316,7 +298,7 @@ it("reports committed close-state transitions without repeating unchanged peer r
     ["main", "checkpoint-incomplete"],
     ["main", "active-leases"],
     ["main", "active-leases"],
-    ["main", "written"],
+    ["main", "clean"],
   ]);
   const blocked = logger.info.mock.calls.filter(
     ([, detail]) => detail?.receipt === "active-leases",

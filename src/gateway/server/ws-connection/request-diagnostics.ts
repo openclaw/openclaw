@@ -23,6 +23,7 @@ import {
   runWithDiagnosticTraceContext,
 } from "../../../infra/diagnostic-trace-context.js";
 import { runWithMainThreadTask } from "../../../infra/main-thread-stall.js";
+import { getChatHistoryResetReason } from "../../chat-history-diagnostics.js";
 import { isCoreGatewayMethodClassified } from "../../methods/core-method-policy.js";
 import type { GatewayMethodRegistry } from "../../methods/registry.js";
 import type { GatewayRequestHandlers } from "../../server-methods/types.js";
@@ -81,6 +82,7 @@ export class GatewayRpcDiagnostics {
   private deliveryFailureRecorded = false;
   private dispatchFinished = false;
   private responseState: Extract<RpcEvent, { phase: "dispatch" }>["response"] = "none";
+  private handlerReply: Extract<RpcEvent, { phase: "handler" }>["reply"];
 
   constructor(
     private readonly method: string,
@@ -171,7 +173,12 @@ export class GatewayRpcDiagnostics {
                     : "tail",
         limitBucket: limit <= 20 ? "<=20" : limit <= 80 ? "<=80" : limit <= 200 ? "<=200" : ">200",
         outcome: result.kind === "delta" ? "delta" : result.kind === "reset" ? "reset" : "page",
+        ...(result.kind === "reset" ? { resetReason: getChatHistoryResetReason(result) } : {}),
       };
+    }
+    const replyType = outcome === "error" ? "error" : chatHistory?.outcome;
+    if (this.chatHistoryClient && replyType) {
+      this.handlerReply = { type: replyType, bytes: responseBytes };
     }
     const rowsOutcome =
       this.sessionsList?.rowMode !== "sidebar" && params?.ifRowsRevision === undefined
@@ -239,6 +246,7 @@ export class GatewayRpcDiagnostics {
         durationMs: performance.now() - startedAt,
         admissionMs: startedAt - diagnostics.startedAt,
         heapDeltaBytes,
+        ...(diagnostics.handlerReply ? { reply: diagnostics.handlerReply } : {}),
       });
     }
   }

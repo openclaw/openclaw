@@ -27,6 +27,7 @@ import type { ResolvedGatewayAuth } from "./auth.js";
 import { authorizeGatewayHttpRequestOrReply } from "./http-auth-utils.js";
 import { finishGatewayHttpAuthorityError } from "./http-request-authority.js";
 import { invalidateOperatorRolePolicy } from "./operator-role-policy.js";
+import { gatewayWithRole } from "./operator-role.test-support.js";
 import { resolveSharedGatewaySessionGeneration } from "./server/ws-shared-generation.js";
 import { handleUserProfileAvatarHttpRequest } from "./user-profiles-http.js";
 
@@ -400,12 +401,7 @@ describe("personal avatar HTTP authentication", () => {
   it("fails closed for unbound device identities when profile roles are configured", async () => {
     const { token } = await pairDevice();
     cfg = {
-      gateway: {
-        roles: {
-          default: "denied",
-          definitions: { denied: { agents: [], scopes: [], sessions: { others: "none" } } },
-        },
-      },
+      gateway: gatewayWithRole("denied", { agents: [], scopes: [], sessions: { others: "none" } }),
     };
     expect((await request(token)).status).toBe(401);
     expect((await request("test-shared-secret")).status).toBe(200);

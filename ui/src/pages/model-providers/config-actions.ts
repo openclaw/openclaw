@@ -32,7 +32,6 @@ export function createModelProviderConfigActions(deps: {
   refresh: () => Promise<void>;
   setBusy: (key: string, busy: boolean) => void;
   setMessage: (key: string, message: ModelProviderRowMessage | null) => void;
-  setAddProviderOpen: (open: boolean | ((open: boolean) => boolean)) => void;
 }) {
   const {
     context,
@@ -46,7 +45,6 @@ export function createModelProviderConfigActions(deps: {
     refresh,
     setBusy,
     setMessage,
-    setAddProviderOpen,
   } = deps;
   function closeKeyEditor() {
     state.keyEditorProvider = null;
@@ -133,6 +131,9 @@ export function createModelProviderConfigActions(deps: {
       return null;
     }
     setProbeResult(params.provider, result);
+    if (result.status === "skipped") {
+      return null;
+    }
     if (result.status === "ok") {
       return {
         kind: "success",
@@ -165,11 +166,14 @@ export function createModelProviderConfigActions(deps: {
     provider: string,
     configKey: string,
     apiKey: string,
-    action: "edit" | "add" = "edit",
-    activate = false,
+    profileId?: string,
+    target: ModelProvidersState["addProvider"] = null,
+    modelRequired = false,
   ) {
     const client = gateway.client;
-    const key = action === "add" ? "add" : `key:${provider}`;
+    const adding = target !== null && !target.profileId;
+    const activate = adding && modelRequired;
+    const key = target ? "add" : `key:${provider}`;
     if (!client || !canMutate() || state.busy[key] || apiKey === "") {
       return;
     }
@@ -223,7 +227,7 @@ export function createModelProviderConfigActions(deps: {
                   agentId,
                   provider,
                   configKey,
-                  action,
+                  action: adding ? "add" : "edit",
                   profileId: receipt.profileId,
                   activate,
                   ownsProbe: () => isCurrent() && isLatestProbe(),
@@ -249,7 +253,7 @@ export function createModelProviderConfigActions(deps: {
             setBusy: (busy) => setBusy(key, busy),
             setMessage: (message) => {
               setMessage(provider, message);
-              if (action === "add") {
+              if (target) {
                 setMessage("add", message);
               }
             },
@@ -258,15 +262,15 @@ export function createModelProviderConfigActions(deps: {
             client,
             agentId,
             provider: configKey,
+            profileId,
             apiKey,
-            success: t(
-              action === "add" ? "modelProviders.add.saved" : "modelProviders.apiKey.saved",
-              { provider },
-            ),
+            success: t(adding ? "modelProviders.add.saved" : "modelProviders.apiKey.saved", {
+              provider,
+            }),
           },
         ),
       (error) =>
-        setMessage(action === "add" ? "add" : provider, {
+        setMessage(target ? "add" : provider, {
           kind: "error",
           text: modelProviderErrorMessage(error),
         }),
@@ -277,15 +281,14 @@ export function createModelProviderConfigActions(deps: {
     if (result.rejected) {
       return;
     }
-    if (action === "add") {
+    if (target) {
       if (state.addStartChat) {
         state.addProviderKey = "";
         return;
       }
-      if (state.addProviderId === provider && state.addProviderKey.trim() === apiKey) {
-        setAddProviderOpen(Boolean(result.warning));
+      if (state.addProvider === target && state.addProviderKey.trim() === apiKey) {
         if (!result.warning) {
-          state.addProviderId = "";
+          state.addProvider = null;
         }
         state.addProviderKey = "";
       }
@@ -324,16 +327,23 @@ export function createModelProviderConfigActions(deps: {
 
   const addProviderActions = {
     onAddProviderToggle: () => {
-      setAddProviderOpen((open) => !open);
+      state.addProvider = null;
       state.addProviderKey = "";
       state.addStartChat = null;
       setMessage("add", null);
     },
     onAddProviderKeyChange: (value: string) => (state.addProviderKey = value),
-    onAddProvider: (activate: boolean) => {
-      const provider = state.addProviderId;
-      if (provider) {
-        void mutateApiKey(provider, provider, state.addProviderKey.trim(), "add", activate);
+    onAddProvider: (modelRequired: boolean, profileId?: string) => {
+      const target = state.addProvider;
+      if (target) {
+        void mutateApiKey(
+          target.provider,
+          target.provider,
+          state.addProviderKey.trim(),
+          profileId,
+          target,
+          modelRequired,
+        );
       }
     },
     onAddStartChat: async () => {
@@ -362,8 +372,7 @@ export function createModelProviderConfigActions(deps: {
           return;
         }
         state.addStartChat = null;
-        state.addProviderId = "";
-        setAddProviderOpen(false);
+        state.addProvider = null;
       } finally {
         setBusy("add", false);
       }

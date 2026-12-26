@@ -2,7 +2,7 @@ import "../helpers/postgres-pool-roots.ts";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ViteUserConfig } from "vitest/config";
-import { resolveTsxImport } from "../../scripts/lib/tsx-cli-shim.mjs";
+import { resolveTsxImport } from "../../scripts/lib/local-check-runtime.mts";
 import {
   isCiLikeEnv,
   resolveLocalVitestScheduling,
@@ -109,6 +109,7 @@ export const nodeVitestConfig = {
     dir: repoRoot,
     root: repoRoot,
     environment: "node",
+    tags: [{ name: "postgres-backup", description: "Backup tests requiring a PostgreSQL backend" }],
     reporters: ["verbose", ...(process.env.GITHUB_ACTIONS === "true" ? ["github-actions"] : [])],
     testTimeout: DEFAULT_VITEST_TEST_TIMEOUT_MS,
     clearMocks: false,

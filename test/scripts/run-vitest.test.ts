@@ -6,13 +6,16 @@ import { createInterface } from "node:readline";
 import { finished } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { parseCLI } from "vitest/node";
+import { createCLI, parseCLI } from "vitest/node";
+import { renderVitestCliOptions } from "../../scripts/generate-vitest-cli-options.mts";
 import { resolveVitestCliEntry } from "../../scripts/lib/vitest-build-prerequisites.mts";
 import {
   DEFAULT_LONG_RUNNING_VITEST_NO_OUTPUT_TIMEOUT_MS,
   resolveDefaultVitestNoOutputTimeoutMs,
   resolveRunVitestSpawnEnv,
   resolveSharedVitestCompilerEnv,
+  resolveVitestNativeWorkerEnv,
+  withVitestNativeWorkers,
 } from "../../scripts/lib/vitest-process-env.mts";
 import * as testRuntime from "../../scripts/lib/vitest-test-runtime.mts";
 import {
@@ -32,7 +35,10 @@ import {
   spawnWatchedVitestProcess,
   shouldSuppressVitestStderrLine,
 } from "../../scripts/run-vitest.mts";
-import { parseTestProjectsArgs } from "../../scripts/test-projects.test-support.mts";
+import {
+  createVitestRunSpecs,
+  parseTestProjectsArgs,
+} from "../../scripts/test-projects.test-support.mts";
 import { forceKillVitestProcessGroup } from "../../scripts/vitest-process-group.mts";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { isProcessAlive } from "../helpers/process-wait.js";
@@ -40,6 +46,45 @@ import { awaitGateBeforeSettlement, withinTest } from "../helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { testRunnerFixtureEnv } from "./prepared-script-wrapper.test-support.js";
 import { captureWatchdog, childTermination } from "./run-vitest.test-support.js";
+
+it("keeps pre-bootstrap option metadata aligned with native Vitest", () => {
+  expect(
+    fs.readFileSync(nodePath.resolve("scripts/lib/vitest-cli-mode.mts"), "utf8"),
+    "Run node scripts/generate-vitest-cli-options.mts after updating Vitest",
+  ).toContain(renderVitestCliOptions(createCLI()));
+});
+
+it("checks generated option metadata without writing", () => {
+  const root = tempDirs.make("vitest-options-check-");
+  fs.mkdirSync(nodePath.join(root, "scripts/lib"), { recursive: true });
+  const generator = nodePath.join(root, "scripts/generate-vitest-cli-options.mts");
+  const output = nodePath.join(root, "scripts/lib/vitest-cli-mode.mts");
+  fs.copyFileSync(nodePath.resolve("scripts/generate-vitest-cli-options.mts"), generator);
+  fs.copyFileSync(nodePath.resolve("scripts/lib/vitest-cli-mode.mts"), output);
+  fs.symlinkSync(
+    nodePath.resolve("node_modules"),
+    nodePath.join(root, "node_modules"),
+    process.platform === "win32" ? "junction" : "dir",
+  );
+  for (const stale of [false, true]) {
+    if (stale) {
+      fs.writeFileSync(
+        output,
+        fs.readFileSync(output, "utf8").replace('["--allowOnly", false]', '["--allowOnly", true]'),
+      );
+    }
+    const before = fs.readFileSync(output);
+    const mtime = fs.statSync(output, { bigint: true }).mtimeNs;
+    const result = spawnSync(resolveTestNodeExecPath(), [generator, "--check"], {
+      cwd: root,
+      encoding: "utf8",
+      env: testRunnerFixtureEnv(),
+    });
+    expect(result.status, result.stderr).toBe(stale ? 1 : 0);
+    expect(fs.readFileSync(output)).toEqual(before);
+    expect(fs.statSync(output, { bigint: true }).mtimeNs).toBe(mtime);
+  }
+});
 
 const posixIt = process.platform === "win32" ? it.skip : it;
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -226,6 +271,69 @@ describe("scripts/run-vitest", () => {
         env: { OPENCLAW_VITEST_RUNTIME: "deno" },
       }),
     ).toThrow("Invalid OPENCLAW_VITEST_RUNTIME: deno; expected node or bun");
+  });
+
+  it("keeps native launch arguments instead of generated config-loader options", async () => {
+    const directory = tempDirs.make("oc-native-launch-");
+    const entry = nodePath.join(directory, "capture.mjs");
+    fs.writeFileSync(entry, "console.log(JSON.stringify(process.argv.slice(2)));");
+    const config = "test/vitest/vitest.ui-e2e.config.ts";
+    const nativeArgs = [
+      "ui/src/pages/logs/filter-status.e2e.test.ts",
+      "--configLoader=runner",
+      "-ut",
+      "selected test",
+    ];
+    const env = testRunnerFixtureEnv({ OPENCLAW_VITEST_RUNTIME: "node" });
+    const watched = spawnWatchedVitestProcess({
+      pnpmArgs: [
+        "exec",
+        "node",
+        resolveVitestCliEntry(),
+        "run",
+        "--config",
+        config,
+        "--configLoader",
+        "runner",
+      ],
+      cliLaunch: {
+        entry,
+        createArgs: (defaults) => [
+          "runner",
+          "profiles",
+          "--profile-defaults",
+          String(defaults.length),
+          ...defaults,
+          "run",
+          ...nativeArgs,
+        ],
+      },
+      spawnParams: { ...resolveVitestSpawnParams(env), stdio: ["ignore", "pipe", "pipe"] },
+      env,
+      homeMode: "hermetic",
+    });
+    const output = readyLine(watched.child, (line) => {
+      expect(JSON.parse(line)).toEqual([
+        "runner",
+        "profiles",
+        "--profile-defaults",
+        "5",
+        "run",
+        "--config",
+        config,
+        "--configLoader",
+        "runner",
+        "run",
+        ...nativeArgs,
+      ]);
+    });
+    try {
+      await output.ready;
+      expect((await watched.completion).code).toBe(0);
+    } finally {
+      output.lines.close();
+      await watched.completion;
+    }
   });
 
   it.each([
@@ -484,6 +592,17 @@ registerHooks({resolve(specifier, context, nextResolve) {
     expect(await resolveExplicitTestFileNoPassArgs(argv)).toBe(argv);
   });
 
+  it("preserves the native tail after consecutive wrapper separators", () => {
+    const args = ["--", "--", "--maxWorkers=1", "--", "--watch"];
+    const parsed = parseTestProjectsArgs(args);
+    expect(parsed.forwardedArgs).toEqual(["--maxWorkers=1", "--", "--watch"]);
+    expect(parsed.watchMode).toBe(false);
+    expect(resolveVitestNativeWorkerEnv({}, args, "projects")).toEqual({
+      RAYON_NUM_THREADS: "1",
+      TOKIO_WORKER_THREADS: "1",
+    });
+  });
+
   it("round-trips repeated native options through delegation", () => {
     const flags = ["--passWithNoTests", "--passWithNoTests"];
     const parse = (args: string[]) => {
@@ -504,16 +623,28 @@ registerHooks({resolve(specifier, context, nextResolve) {
     }
   });
 
+  it("preserves a delegated file-first watch in a non-watching environment", () => {
+    const target = "src/commands/models.set.e2e.test.ts";
+    const args = [target, "--watch"];
+    expect(resolveTestProjectsDelegationArgs(args)).toEqual(args);
+    const [spec] = createVitestRunSpecs(args, { baseEnv: { CI: "1" } });
+    const parsed = nativeCLI(
+      spec!.pnpmArgs.slice(spec!.pnpmArgs.indexOf(resolveVitestCliEntry()) + 1),
+    );
+    expect(parsed.options).toMatchObject({ config: e2eConfig, watch: true });
+    expect(parsed.filter).toContain(target);
+  });
+
   it.each<[string[], string[] | null]>([
     [
       ["--reporter=verbose", "run", file, "--", "--watch"],
-      [file, "--", "--reporter=verbose", "--watch"],
+      ["--reporter=verbose", "run", file, "--", "--watch"],
     ],
     [["extensions/telegram/src/format"], ["extensions/telegram/src/format"]],
     [["extensions/codex"], ["extensions/codex"]],
     [
       [agentDir, "--sequence.shuffle", "--sequence.seed", "3"],
-      [agentDir, "--", "--sequence.shuffle", "--sequence.seed", "3"],
+      [agentDir, "--sequence.shuffle", "--sequence.seed", "3"],
     ],
     [["extensions/codex/src"], null],
     [
@@ -523,6 +654,23 @@ registerHooks({resolve(specifier, context, nextResolve) {
     [["--run", "false", file], null],
   ])("preserves ownership and operands when delegating %j", (argv, expected) => {
     expect(resolveTestProjectsDelegationArgs(argv)).toEqual(expected);
+  });
+
+  it.each(["extensions", "src"])(
+    "leaves the %s directory on the native profile path",
+    (directory) => {
+      expect(resolveTestProjectsDelegationArgs(["run", directory], process.cwd(), true)).toBeNull();
+    },
+  );
+
+  it("leaves source-file expansion outside explicit test-file routing", () => {
+    expect(
+      resolveTestProjectsDelegationArgs(
+        ["run", "src/commands/health-format.ts"],
+        process.cwd(),
+        true,
+      ),
+    ).toBeNull();
   });
 
   it("defers missing-file preflight to Vitest with explicit path owners", () => {
@@ -705,6 +853,120 @@ registerHooks({resolve(specifier, context, nextResolve) {
       ...expected,
       ...PINNED_LOCALE,
     });
+  });
+
+  it.each([
+    { args: ["--maxWorkers=1"], expected: "1" },
+    { args: ["--max-workers", "2"], expected: "2" },
+    { args: ["--maxWorkers", "8"], expected: "4" },
+    { args: ["--maxWorkers=50%"], expected: undefined },
+    { args: ["--maxWorkers=2x"], expected: undefined },
+    { args: ["--maxWorkers=1", "--maxWorkers=2"], expected: undefined },
+    { args: ["--", "--maxWorkers=1"], expected: undefined },
+  ])("sets native limits before the parser loads for $args", ({ args, expected }) => {
+    expect(resolveVitestNativeWorkerEnv({}, args)).toEqual(
+      expected ? { RAYON_NUM_THREADS: expected, TOKIO_WORKER_THREADS: expected } : {},
+    );
+  });
+
+  it("respects native overrides and the lower project or CLI budget", () => {
+    expect(
+      resolveVitestNativeWorkerEnv(
+        { RAYON_NUM_THREADS: "6", OPENCLAW_TEST_WORKERS: "3" },
+        ["file.test.ts", "--", "--maxWorkers=1"],
+        "projects",
+      ),
+    ).toEqual({ RAYON_NUM_THREADS: "6", TOKIO_WORKER_THREADS: "1" });
+    expect(
+      resolveVitestNativeWorkerEnv({ OPENCLAW_TEST_PROJECTS_SERIAL: "1" }, ["--maxWorkers=2"]),
+    ).toEqual({ RAYON_NUM_THREADS: "1", TOKIO_WORKER_THREADS: "1" });
+  });
+
+  it("forwards the extension batch separator but respects Vitest's own separator", () => {
+    const args = ["fixture", "--", "--maxWorkers=1"];
+    expect(resolveVitestNativeWorkerEnv({}, args, "extensions")).toEqual({
+      RAYON_NUM_THREADS: "1",
+      TOKIO_WORKER_THREADS: "1",
+    });
+    expect(resolveVitestNativeWorkerEnv({}, args)).toEqual({});
+    expect(
+      resolveVitestNativeWorkerEnv({}, ["fixture", "--", "--", "--maxWorkers=1"], "extensions"),
+    ).toEqual({});
+  });
+
+  it.each([
+    [
+      "test/vitest/vitest.unit-fast-isolated.config.ts",
+      "--",
+      "--maxWorkers=1",
+      "--",
+      "--maxWorkers=4",
+    ],
+    [
+      "--",
+      "test/vitest/vitest.unit-fast-isolated.config.ts",
+      "--",
+      "--maxWorkers=1",
+      "--",
+      "--maxWorkers=4",
+    ],
+    ["list", "--maxWorkers=1", "--", "--maxWorkers=4"],
+  ])("ignores project worker flags after the native separator: %j", (...args) => {
+    expect(resolveVitestNativeWorkerEnv({}, args, "projects")).toEqual({
+      RAYON_NUM_THREADS: "1",
+      TOKIO_WORKER_THREADS: "1",
+    });
+  });
+
+  it("only treats the direct wrapper separator as options for delegated tests", async () => {
+    vi.stubEnv("RAYON_NUM_THREADS", undefined);
+    vi.stubEnv("TOKIO_WORKER_THREADS", undefined);
+    vi.stubEnv("OPENCLAW_TEST_WORKERS", undefined);
+    vi.stubEnv("OPENCLAW_VITEST_MAX_WORKERS", undefined);
+    vi.stubEnv("OPENCLAW_TEST_PROJECTS_SERIAL", undefined);
+    try {
+      const args = ["run", "test/scripts/run-vitest.test.ts", "--", "--maxWorkers=1"];
+      await withVitestNativeWorkers(args, "profile", async () => {
+        expect(process.env.RAYON_NUM_THREADS).toBeUndefined();
+        expect(process.env.TOKIO_WORKER_THREADS).toBeUndefined();
+      });
+      await withVitestNativeWorkers(args, "vitest", async () => {
+        expect(process.env.RAYON_NUM_THREADS).toBe("1");
+        expect(process.env.TOKIO_WORKER_THREADS).toBe("1");
+      });
+      await withVitestNativeWorkers(
+        ["--config", "vitest.config.ts", ...args],
+        "vitest",
+        async () => {
+          expect(process.env.RAYON_NUM_THREADS).toBeUndefined();
+          expect(process.env.TOKIO_WORKER_THREADS).toBeUndefined();
+        },
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("lowers only CLI defaults for narrower child shards and restores the environment", async () => {
+    vi.stubEnv("RAYON_NUM_THREADS", "4");
+    vi.stubEnv("TOKIO_WORKER_THREADS", undefined);
+    vi.stubEnv("OPENCLAW_TEST_WORKERS", undefined);
+    vi.stubEnv("OPENCLAW_VITEST_MAX_WORKERS", undefined);
+    vi.stubEnv("OPENCLAW_TEST_PROJECTS_SERIAL", undefined);
+    try {
+      await withVitestNativeWorkers(["--maxWorkers=4"], "projects", async () => {
+        expect(process.env.TOKIO_WORKER_THREADS).toBe("4");
+        const shard = resolveVitestSpawnParams(
+          { ...process.env, OPENCLAW_VITEST_MAX_WORKERS: "1" },
+          "linux",
+        );
+        expect(shard.env).toMatchObject({ RAYON_NUM_THREADS: "4", TOKIO_WORKER_THREADS: "1" });
+      });
+      expect(process.env.RAYON_NUM_THREADS).toBe("4");
+      expect(process.env.TOKIO_WORKER_THREADS).toBeUndefined();
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("suppresses only plugin timing noise on stderr", () => {

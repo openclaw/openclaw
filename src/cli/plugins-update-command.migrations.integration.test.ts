@@ -62,6 +62,8 @@ function interceptLeaseRead(
 
 it.each([
   "updated",
+  "cleanup-warning",
+  "accepted-update-cleanup-warning",
   "non-channel-config-repair",
   "legacy-contract-ready",
   "legacy-contract-no-config",
@@ -94,6 +96,7 @@ it.each([
   "rules-only-no-pending",
   "rules-only-ready",
   "rules-only-pending-ready",
+  "rules-only-review",
   "transform-failure",
   "state-migration",
   "state-migration-install",
@@ -103,7 +106,13 @@ it.each([
   await withOpenClawTestState(
     {
       label: "plugin-update-migration",
-      env: { LISTENER_HOST: "127.0.0.1", OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" },
+      env: {
+        LISTENER_HOST: "127.0.0.1",
+        OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
+        ...(scenario.endsWith("cleanup-warning")
+          ? { OPENCLAW_PROFILE: "work", OPENCLAW_CONTAINER_HINT: undefined }
+          : {}),
+      },
     },
     async (state) => {
       const env = state.env;
@@ -143,6 +152,7 @@ it.each([
         "artifact-free",
         "rules-only-ready",
         "rules-only-pending-ready",
+        "rules-only-review",
       );
       const settled =
         ready && !is("rules-only-pending-ready", "legacy-contract-no-config", "artifact-free");
@@ -221,7 +231,10 @@ it.each([
           is("wrong-doctor-surface", "declared-unrelated-surface", "legacy-contract-no-config")
             ? "export function resolveSessionStoreAgentIds() { return []; }"
             : scenario === "missing-normalizer" || scenario.startsWith("rules-only-")
-              ? 'export const legacyConfigRules = [{ path: ["plugins", "entries", "listener-fixture", "config", "oldPort"], message: "Legacy listener requires repair." }];'
+              ? `export const legacyConfigRules = [
+                   { path: ["plugins", "entries", "listener-fixture", "config", "oldPort"], message: "Legacy listener requires repair." },
+                   ${is("rules-only-review", "rules-only-no-pending") ? '{ path: ["plugins", "entries", "listener-fixture", "config", "label"], message: "Review the listener label.", reviewOnly: true },' : ""}
+                 ];`
               : `
         ${scenario === "constructor-failure" || scenario === "legacy-contract-failure" ? 'throw new Error("fixture constructor refused");' : ""}
         ${scenario === "unrelated-core-legacy" ? 'export const legacyConfigRules = [{ path: ["plugins", "entries", "listener-fixture", "config", "oldPort"], message: "Legacy listener requires repair." }];' : ""}
@@ -329,9 +342,17 @@ it.each([
       const newerRecords = {
         [pluginId]: { ...nextRecords[pluginId], installedAt: "2026-09-02T00:00:00.000Z" },
       };
-      const payload = { commit: vi.fn(async () => {}), rollback: vi.fn(async () => {}) };
+      const cleanupWarning = scenario.endsWith("cleanup-warning");
+      const payload = {
+        commit: vi.fn(async () => {
+          if (cleanupWarning) {
+            throw new Error("fixture package cleanup failed");
+          }
+        }),
+        rollback: vi.fn(async () => {}),
+      };
       vi.mocked(updateNpmInstalledPlugins).mockImplementation(async (params) => {
-        if (acceptedFailure) {
+        if (acceptedFailure || cleanupWarning) {
           const sink = resolvePluginInstallTransactionRequest(params)?.transactionSink;
           if (!sink) {
             throw new Error("Fixture requires the real deferred install request.");
@@ -582,6 +603,11 @@ it.each([
         if (!(configError instanceof ConfigWritePostCommitError)) {
           throw new Error("Expected published config failure");
         }
+        if (cleanupWarning) {
+          expect(log.mock.calls.flat().join("\n")).toContain(
+            "Plugin update was retained, but cleanup failed. Run openclaw --profile work plugins doctor.",
+          );
+        }
         expect(configError.cause).toBe(auditFailure);
         expect(auditRefused).toBe(true);
         expect(savedSettings()).toEqual({ listener: { port: 57597 }, label: "kept" });
@@ -601,6 +627,9 @@ it.each([
       }
       if (failure) {
         await expect(command).rejects.toThrow(reason);
+        if (scenario === "rules-only-no-pending") {
+          await expect(command).rejects.not.toThrow("Review the listener label");
+        }
         if (scenario === "rollback-generation-conflict") {
           expect(savedSettings()).toEqual({ listener: { port: 57597 }, label: "kept" });
         } else {
@@ -632,6 +661,11 @@ it.each([
         await expect(command).rejects.toThrow("unexpected CLI exit 1");
       } else {
         await command;
+        if (cleanupWarning) {
+          expect(log.mock.calls.flat().join("\n")).toContain(
+            "Plugin update committed, but cleanup failed. Run openclaw --profile work plugins doctor.",
+          );
+        }
       }
       expect(gateway.call).not.toHaveBeenCalled();
       const saved = readJson(state.configPath);

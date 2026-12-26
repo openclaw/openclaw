@@ -1,3 +1,4 @@
+import { GrammyError } from "grammy";
 import {
   collectErrorGraphCandidates,
   extractErrorCode,
@@ -266,7 +267,11 @@ export function isTelegramMessageNotModifiedError(err: unknown): boolean {
 }
 
 export function isTelegramTopicNotModifiedError(err: unknown): boolean {
-  return TOPIC_NOT_MODIFIED_RE.test(formatErrorMessage(err));
+  return (
+    err instanceof GrammyError &&
+    err.error_code === 400 &&
+    TOPIC_NOT_MODIFIED_RE.test(err.description)
+  );
 }
 
 export function isTelegramMessageHasNoTextError(err: unknown): boolean {
@@ -279,6 +284,10 @@ export function isTelegramEditTargetMissingError(err: unknown): boolean {
 
 export function isTelegramClientRejection(err: unknown): boolean {
   return hasTelegramErrorCode(err, (code) => code >= 400 && code < 500);
+}
+
+export function isTelegramFileRejection(err: unknown): boolean {
+  return isRecord(err) && (err.error_code === 400 || err.error_code === 413);
 }
 
 export function isTelegramBadRequestError(err: unknown): boolean {

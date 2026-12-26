@@ -7,6 +7,7 @@ import { resolveCanvasNodeCapability } from "../canvas/constants.js";
 import type { CliDeps } from "../cli/deps.types.js";
 import type { DeferredHookWake } from "../cron/wake-contract.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
+import { gatewaySubsystems } from "../infra/gateway-subsystems.js";
 import { closeHttpServers } from "../infra/http-server-lifecycle.js";
 import { captureSqliteReadOnlyWorkerScope } from "../infra/sqlite-readonly-worker-context.js";
 import type { GatewayTlsRuntime } from "../infra/tls/gateway.js";
@@ -317,7 +318,7 @@ export async function createGatewayHttpTransport(params: {
   const httpServers: HttpServer[] = [];
   const gatewayHttpServers: HttpServer[] = [];
   const httpBindHosts: string[] = [];
-  const portalService = createGatewayPortalService({
+  const portalService = createPortalServiceForTransport({
     httpBindHosts,
     httpServers,
     getGatewayIdentityHeaders: () => {
@@ -642,5 +643,48 @@ export async function createGatewayHttpTransport(params: {
     ensureSandboxHostPort,
     dispatchHookAgentTurn: async (pluginId, hookParams) =>
       await (await getHookDispatcher()).dispatchHookAgentTurn(hookParams, pluginId),
+  };
+}
+
+function createPortalServiceForTransport(
+  options: Parameters<typeof createGatewayPortalService>[0],
+): ReturnType<typeof createGatewayPortalService> {
+  if (
+    gatewaySubsystems.portals &&
+    (options.ingress || Object.keys(options.permanent ?? {}).length > 0)
+  ) {
+    return createGatewayPortalService(options);
+  }
+  let service: GatewayPortalService | undefined;
+  let closed = !gatewaySubsystems.portals;
+  return {
+    startIngress: () => Promise.resolve(),
+    startPermanent: () => undefined,
+    isPermanentPort: () => false,
+    listClosedPermanent: () => [],
+    list: () => service?.list() ?? [],
+    listWorkerPortals: (...args) => service?.listWorkerPortals(...args) ?? [],
+    async open(input) {
+      if (closed && !service) {
+        await input.onClose?.();
+        throw new Error("portals unavailable");
+      }
+      service ??= createGatewayPortalService(options);
+      return service.open(input);
+    },
+    async close(id, assertCurrent) {
+      if (!service) {
+        assertCurrent?.();
+        return;
+      }
+      await service.close(id, assertCurrent);
+    },
+    async closeWorkerPortals(...args) {
+      await service?.closeWorkerPortals(...args);
+    },
+    async closeAll() {
+      closed = true;
+      await service?.closeAll();
+    },
   };
 }

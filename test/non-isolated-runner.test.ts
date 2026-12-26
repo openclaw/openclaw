@@ -52,6 +52,10 @@ function childEnv(): NodeJS.ProcessEnv {
   env.NO_COLOR = "1";
   delete env.OPENCLAW_SKIP_CHANNELS;
   delete env.OPENCLAW_SKIP_CRON;
+  delete env.OPENCLAW_TEST_MINIMAL_GATEWAY;
+  delete env.OPENCLAW_GATEWAY_TOKEN;
+  delete env.OPENCLAW_SKIP_PROVIDERS;
+  delete env.OPENCLAW_DISABLE_BUNDLED_PLUGINS;
   return env;
 }
 
@@ -267,6 +271,32 @@ it("clears restored agent selectors before the next file", () => {
   expect(process.env.HOME).toBe(process.env.OPENCLAW_TEST_HOME);
   expect(process.env.OPENCLAW_AGENT_DIR).toBeUndefined();
   expect(process.env.PI_CODING_AGENT_DIR).toBeUndefined();
+});
+`,
+    "02-e-gateway-suite-env.test.ts": `import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { installGatewayTestHooks } from ${sourcePath("gateway/test-helpers.server.ts")};
+beforeAll(() => vi.stubEnv("OPENCLAW_GATEWAY_TOKEN", "outer-fixture-token"));
+afterAll(() => {
+  expect(process.env.OPENCLAW_GATEWAY_TOKEN).toBe("outer-fixture-token");
+});
+describe("Gateway suite", () => {
+  installGatewayTestHooks({ scope: "suite", prepareServer: false });
+  it("temporarily overrides the Gateway suite modes", () => {
+    for (const key of ["OPENCLAW_TEST_MINIMAL_GATEWAY", "OPENCLAW_SKIP_PROVIDERS", "OPENCLAW_DISABLE_BUNDLED_PLUGINS"]) {
+      expect(process.env[key]).toBe("1");
+      vi.stubEnv(key, "0");
+    }
+  });
+});
+`,
+    "02-f-gateway-suite-env.test.ts": `import { expect, it } from "vitest";
+it("restores the environment before the next file after a Gateway suite override", () => {
+  expect(process.env.OPENCLAW_TEST_MINIMAL_GATEWAY).toBeUndefined();
+  expect(process.env.OPENCLAW_GATEWAY_TOKEN).toBeUndefined();
+  expect(process.env.OPENCLAW_SKIP_PROVIDERS).toBeUndefined();
+  expect(process.env.OPENCLAW_DISABLE_BUNDLED_PLUGINS).toBeUndefined();
+  expect(process.env.OPENCLAW_SKIP_CHANNELS).toBeUndefined();
+  expect(process.env.OPENCLAW_SKIP_CRON).toBeUndefined();
 });
 `,
     "03-a-runtime-store.test.ts": `import { createPluginRuntimeStore } from ${sourcePath("plugin-sdk/runtime-store.ts")};
@@ -613,9 +643,9 @@ async function assertCompletion(
 
   expect(report.testResults.map((file) => file.name).toSorted()).toEqual(expected.files);
   expect(report).toMatchObject({
-    numTotalTests: 87,
-    numPassedTests: 85,
-    numPendingTests: 1,
+    numTotalTests: 90,
+    numPassedTests: process.platform === "win32" ? 87 : 88,
+    numPendingTests: process.platform === "win32" ? 2 : 1,
     numFailedTests: 1,
     numTodoTests: 0,
   });
@@ -627,7 +657,9 @@ async function assertCompletion(
     const mockedMcpDisposer = name === "98-mcp-a-direct-disposer.test.ts";
     const failedRunCancellation = name === "97-mcp-a-cancel-failure.test.ts";
     const failedControllerWrite = name === "96-a-controller-write-failure.test.ts";
-    const skipped = name === "09-f-test-api-skipped.test.ts";
+    const skipped =
+      name === "09-f-test-api-skipped.test.ts" ||
+      (process.platform === "win32" && name === "11-c-removed-reader.test.ts");
     const lifecycle = ["09-d-test-api-producer.test.ts", "09-e-test-api-observer.test.ts"].includes(
       name,
     );

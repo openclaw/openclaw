@@ -23,7 +23,9 @@ export type DevicePairingStoreState = {
 export type OpenClawIdNodePairingProvenance = {
   approvedVia: "openclaw-id-node";
   peerKey: string;
-  authority: { clawId: string; rootPub: string; listedSeq: number };
+  authority:
+    | { clawId: string; rootPub: string; listedSeq: number }
+    | { v: 2; clawId: string; generation: string; grantId: string };
 };
 
 export type DeviceAuthToken = {

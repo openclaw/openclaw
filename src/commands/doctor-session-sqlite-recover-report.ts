@@ -4,6 +4,7 @@ import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import type { SessionStoreTarget } from "../config/sessions/targets.js";
 import { hasDeferredPluginSessionImport } from "../infra/deferred-plugin-session-sources.js";
+import { readErrorName } from "../infra/errors.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import {
   readMigrationArtifactIdentity,
@@ -21,6 +22,7 @@ import {
   resolveTargetSqliteOptions,
   resolveTargetSqlitePath,
 } from "../infra/session-sqlite-migration-readers.js";
+import { isSqliteCorruptionError } from "../infra/sqlite-error-diagnostics.js";
 import {
   assertSqliteIntegrity,
   classifySqliteFtsIntegrityFindings,
@@ -329,7 +331,13 @@ async function recoverCorruptSqliteTargets(
     if (inspection.ok) {
       continue;
     }
-    if (hasDatabase && !isSqliteCorruptionError(inspection.error)) {
+    if (
+      hasDatabase &&
+      !isSqliteCorruptionError(inspection.error) &&
+      !["SqliteIntegrityError", "SqliteRepairableForeignKeyError"].includes(
+        readErrorName(inspection.error),
+      )
+    ) {
       reports.push(
         createRecoverInspectionFailureTargetReport(target, sqlitePath, inspection.error),
       );
@@ -366,8 +374,9 @@ async function repairCanonicalIndexesForRecovery(
   maintenance: OpenClawStateLeaseContext,
 ): Promise<{ ok: true } | { error: unknown; ok: false }> {
   try {
+    // Index drift (rows missing from an index) is only found and repaired by a full integrity check.
     await migrateOpenClawAgentDatabaseForMaintenance(
-      { agentId: databaseOptions.agentId, pathname: sqlitePath },
+      { agentId: databaseOptions.agentId, pathname: sqlitePath, integrityCheck: "full" },
       maintenance,
     );
     maintenance.assertOwned();
@@ -464,21 +473,6 @@ function createRecoverInspectionFailureTargetReport(
     message: `${sqlitePath}: ${String(error)}`,
   });
   return report;
-}
-
-function isSqliteCorruptionError(error: unknown): boolean {
-  const code = error && typeof error === "object" ? (error as { code?: unknown }).code : undefined;
-  if (code === "SQLITE_CORRUPT" || code === "SQLITE_NOTADB") {
-    return true;
-  }
-  const message = String(error).toLowerCase();
-  return (
-    message.includes("database disk image is malformed") ||
-    message.includes("not a database") ||
-    message.includes("sqlite quick_check failed") ||
-    message.includes("sqlite integrity_check failed") ||
-    message.includes("sqlite foreign_key_check failed")
-  );
 }
 
 function isCanonicalAgentIndexCorruptionError(error: unknown): boolean {

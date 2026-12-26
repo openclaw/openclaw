@@ -40,7 +40,10 @@ import { requireWorkspaceResultGit } from "./workspace-result-git.js";
 
 describe("runtime image reserve repository dispatch", () => {
   support.setupWorkerEnvironmentServiceSuite((config) => {
-    config.gateway = { repositoryIntegration: "image-policy" };
+    config.gateway = {
+      repositoryIntegration: "image-policy",
+      nodes: { commands: { allow: ["codex.exec-server.stdio.v1"] } },
+    };
   });
   afterEach(() => {
     resetPluginRuntimeStateForTest();
@@ -158,7 +161,7 @@ describe("runtime image reserve repository dispatch", () => {
       inspect: async ({ leaseId }) => ({
         status: lostLeases.has(leaseId) ? "destroyed" : "active",
       }),
-      supportedExecutionModes: ["worker-turn"],
+      supportedExecutionModes: ["worker-turn", "remote-exec"],
       requiresNodeEnrollment: true,
       supportsProjectPreparation: () => true,
       resolvePreparationTarget: () => ({ machineClass: "small", platform: "linux" }),
@@ -274,6 +277,7 @@ describe("runtime image reserve repository dispatch", () => {
       available: true,
       node: createNodeWorkerBundleTestNode({
         nodeId: deviceId,
+        commands: ["codex.exec-server.stdio.v1"],
         workerHost: {
           enabled: true,
           environmentSession: 1,
@@ -518,9 +522,10 @@ describe("runtime image reserve repository dispatch", () => {
     ["app-installation", false],
     ["oauth", true],
     ["oauth", false],
+    ["oauth", true, "without remote-exec"],
   ] as const)(
-    "recovers image checkout with a fresh %s repository caller (allowed=%s)",
-    async (kind, allowed) => {
+    "recovers image checkout with a fresh %s repository caller (allowed=%s) %s",
+    async (kind, allowed, provider?: "without remote-exec") => {
       const f = await fixture(true, kind);
       const reader = repositoryDispatchCredentialReader({
         ...REQUEST,
@@ -559,6 +564,9 @@ describe("runtime image reserve repository dispatch", () => {
       if (failed.state !== "failed") {
         throw new Error("Expected recoverable provider loss");
       }
+      if (provider) {
+        Object.assign(f.provider, { supportedExecutionModes: ["worker-turn"] });
+      }
       const recovery = withRepositoryChatDispatch(
         {
           client: recoveredClient,
@@ -570,6 +578,23 @@ describe("runtime image reserve repository dispatch", () => {
         },
         () => redispatch(failed, { assertCurrent() {} }),
       );
+      if (provider) {
+        await expect(recovery).rejects.toThrow(
+          "Worker provider fake does not support remote-exec placement",
+        );
+        expect((await f.placements.getAsync(REQUEST.sessionId))?.state).toBe("failed");
+        Object.assign(f.provider, { supportedExecutionModes: ["remote-exec"] });
+        const active = await f.harness.service.dispatch({
+          ...REQUEST,
+          executionMode: "remote-exec",
+          devicePlacement: requirement,
+          readNativeCredential: reader,
+        });
+        expect(
+          await fs.readFile(path.join(active.remoteWorkspaceDir!, "session.txt"), "utf8"),
+        ).toBe("accepted image claim change\n");
+        return;
+      }
       if (allowed) {
         const active = await recovery;
         expect(active.environmentId).not.toBe(initial.environmentId);

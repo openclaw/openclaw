@@ -8,6 +8,10 @@ import {
   type AmbientTranscriptWatermarkUpdate,
 } from "./ambient-transcript-watermark-projection.js";
 import {
+  applySettledSessionGoalUsage,
+  type SessionGoalBudgetAdmission,
+} from "./goals-transitions.js";
+import {
   projectLastRoutePatch,
   projectSessionMetaPatch,
   type PreparedSessionMetaPatch,
@@ -37,9 +41,24 @@ import { createSessionWorkStartChangedError } from "./work-start-error.js";
 type ExpectedSession = Pick<SessionEntry, "sessionId"> &
   Partial<Pick<SessionEntry, "lifecycleRevision" | "activeWriterRunId">>;
 
+export function resumableCronRun(row: SessionEntry | undefined, id: string) {
+  return row?.sessionId === id &&
+    row.archivedAt === undefined &&
+    row.cronRunContinuation?.phase === "ready" &&
+    !row.cronRunContinuation.ownerRunId
+    ? row
+    : undefined;
+}
+
 export type SessionEntryBookkeepingReducer =
   | { kind: "activity"; updatedAt: number }
   | { kind: "usage"; update: SessionEntryUsageUpdate; updatedAt: number }
+  | {
+      kind: "goal-usage";
+      admitted: SessionGoalBudgetAdmission;
+      tokens: number | undefined;
+      updatedAt: number;
+    }
   | { kind: "goal-continuation"; goalId: string }
   | { kind: "group-intro"; needsSystemIntro: boolean }
   | { kind: "fallback-notice"; notice: SessionEntry["fallbackNotice"] }
@@ -156,7 +175,10 @@ export function projectCronSessionEntry(
   if (
     current ? current.sessionId !== (initial?.sessionId ?? next.sessionId) : initial !== undefined
   ) {
-    throw createSessionWorkStartChangedError(operation.sessionKey);
+    throw createSessionWorkStartChangedError(
+      operation.sessionKey,
+      !current ? "session removed" : initial ? "session replaced" : "session created",
+    );
   }
   const merged =
     current && initial
@@ -227,6 +249,15 @@ export function reduceSessionBookkeeping(
         : { updatedAt: Math.max(entry.updatedAt, reducer.updatedAt) };
     case "usage":
       return projectSessionEntryUsageUpdate(entry, reducer.update, reducer.updatedAt);
+    case "goal-usage": {
+      const goal = applySettledSessionGoalUsage(
+        entry.goal,
+        reducer.admitted,
+        reducer.tokens,
+        reducer.updatedAt,
+      );
+      return goal ? { goal } : null;
+    }
     case "goal-continuation":
       return entry.goal?.id === reducer.goalId
         ? { goal: { ...entry.goal, continuationTurns: entry.goal.continuationTurns + 1 } }
@@ -353,16 +384,21 @@ export function reduceSessionEntryPatch(
           ? existingEntry.cronRunContinuation?.lifecycleRevision !== continuation.lifecycleRevision
           : !operation.create
       ) {
-        throw createSessionWorkStartChangedError(sessionKey);
+        throw createSessionWorkStartChangedError(sessionKey, "cron run state changed");
       }
-      if (existingEntry && existingEntry.cronRunContinuation?.phase !== "running") {
+      if (
+        existingEntry &&
+        (operation.create
+          ? !resumableCronRun(existingEntry, source.sessionId)
+          : existingEntry.cronRunContinuation?.phase !== "running")
+      ) {
         if (
           continuation.phase === "ready" &&
           existingEntry.cronRunContinuation?.phase === "ready"
         ) {
           return null;
         }
-        throw createSessionWorkStartChangedError(sessionKey);
+        throw createSessionWorkStartChangedError(sessionKey, "cron run state changed");
       }
       return {
         ...existingEntry,
@@ -376,7 +412,7 @@ export function reduceSessionEntryPatch(
         cliSessionBindings: source.cliSessionBindings,
         cliSessionIds: source.cliSessionIds,
         claudeCliSessionId: source.claudeCliSessionId,
-        ...(!existingEntry ? operation.creation : {}),
+        ...(operation.create ? operation.creation : {}),
         ...(operation.thinkingLevel ? { thinkingLevel: operation.thinkingLevel } : {}),
         scheduledMemoryParent: operation.scheduledMemoryParent,
         cronRunContinuation: continuation,

@@ -6,6 +6,7 @@ import { expectDefined } from "../packages/normalization-core/src/expect.ts";
 import { compareAscii as compareText } from "./lib/canonical-json.mjs";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import {
+  expandNativeTranslations,
   type NativeI18nInventoryEntry,
   parseNativeI18nInventory,
 } from "./native-i18n-inventory.ts";
@@ -1026,8 +1027,11 @@ async function readArtifacts(): Promise<Map<string, NativeTranslations>> {
       NATIVE_I18N_LOCALES.map(async (locale) => {
         const parsed = JSON.parse(
           await readFile(path.join(ARTIFACT_ROOT, `${locale}.json`), "utf8"),
-        ) as { translations?: NativeTranslations };
-        return [locale, parsed.translations ?? {}] as const;
+        ) as { version?: number; translations?: NativeTranslations };
+        return [
+          locale,
+          expandNativeTranslations(locale, parsed.version, parsed.translations ?? {}),
+        ] as const;
       }),
     ),
   );

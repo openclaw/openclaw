@@ -535,6 +535,7 @@ export class AgentHarnessProjectionSettlement<
 }
 
 export { buildCurrentInboundPrompt } from "../agents/embedded-agent-runner/run/runtime-context-prompt.js";
+export { buildModelProfileReport } from "../agents/system-prompt-profile-report.js";
 
 export {
   NativeToolOutputAccumulator,
@@ -547,3 +548,4 @@ export {
 export { makeZeroUsageSnapshot } from "../agents/usage.js";
 export { resolveStoredSessionPermissionPolicy } from "../agents/tool-fs-policy.js";
 export { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
+export { emitAgentEventWithAssistantSourceIfCurrent } from "../infra/agent-events.js";

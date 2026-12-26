@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import { ServerResponse } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
@@ -11,6 +12,7 @@ import type { SessionActorStorageWrites } from "../config/sessions/session-actor
 import { resolveSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import { emitSessionTranscriptUpdate } from "../sessions/transcript-events.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import type { DB as OpenClawAgentKyselyDatabase } from "../state/openclaw-agent-db.generated.js";
 import { runOpenClawAgentWriteTransaction } from "../state/openclaw-agent-db.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
@@ -45,6 +47,50 @@ const cleanupDirs: string[] = [];
 
 const AGENT_ID = "main";
 const SESSION_KEY = "agent:main:main";
+
+function holdHistoryStreamWrites() {
+  // oxlint-disable-next-line typescript/unbound-method -- call below preserves the intercepted response receiver.
+  const write = ServerResponse.prototype.write;
+  const responses = new Set<ServerResponse>();
+  let held = true;
+  let events = 0;
+  const spy = vi.spyOn(ServerResponse.prototype, "write").mockImplementation(function (
+    this: ServerResponse,
+    ...args: Parameters<ServerResponse["write"]>
+  ) {
+    const result = write.call(this, ...args);
+    const chunk = args[0];
+    if (responses.size === 0 && typeof chunk === "string" && chunk.startsWith("event: history\n")) {
+      responses.add(this);
+    }
+    if (responses.has(this)) {
+      if (typeof chunk === "string" && chunk.startsWith("event: ")) {
+        events++;
+      }
+      if (held) {
+        return false;
+      }
+    }
+    return result;
+  });
+  return {
+    get response() {
+      return expectDefined(responses.values().next().value, "history response");
+    },
+    get events() {
+      return events;
+    },
+    resume() {
+      held = false;
+      responses.forEach((response) => response.emit("drain"));
+    },
+    restore() {
+      held = false;
+      responses.forEach((response) => response.emit("drain"));
+      spy.mockRestore();
+    },
+  };
+}
 
 async function createSessionStoreFile(): Promise<string> {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-session-history-"));
@@ -454,6 +500,119 @@ describe("session history HTTP endpoints", () => {
       await appendText(storePath, "after startup");
       await stream.expectTexts(["during startup", "after startup"]);
     });
+  });
+
+  test("coalesces history updates while the response waits for drain", async () => {
+    const { storePath } = await seedSession({ text: "initial history" });
+    const held = holdHistoryStreamWrites();
+    const refresh = vi.spyOn(sessionHistoryState.SessionHistorySseState.prototype, "refreshAsync");
+    try {
+      await withGatewayHistoryStream(async (stream) => {
+        await stream.expectTexts(["initial history"]);
+        refresh.mockClear();
+        for (let index = 0; index < 8; index++) {
+          await appendText(storePath, `queued history ${index}`);
+        }
+        await new Promise<void>((resolve) => {
+          setImmediate(resolve);
+        });
+        expect(held.events).toBe(1);
+        expect(refresh).not.toHaveBeenCalled();
+
+        held.resume();
+        await stream.expectTexts([
+          "initial history",
+          ...Array.from({ length: 8 }, (_, index) => `queued history ${index}`),
+        ]);
+        expect(refresh).toHaveBeenCalledTimes(1);
+        expect(held.events).toBe(2);
+      });
+    } finally {
+      held.restore();
+      refresh.mockRestore();
+    }
+  });
+
+  test("keeps writable history updates incremental without full-history refreshes", async () => {
+    const { storePath } = await seedSession({ text: "initial history" });
+    const refresh = vi.spyOn(sessionHistoryState.SessionHistorySseState.prototype, "refreshAsync");
+    try {
+      await withGatewayHistoryStream(async (stream) => {
+        const initial = await stream.next();
+        const lastSeq = expectDefined(
+          initial.messages?.at(-1)?.["__openclaw"]?.seq,
+          "history sequence",
+        );
+        refresh.mockClear();
+        const ids: string[] = [];
+        for (let index = 0; index < 3; index++) {
+          ids.push(await appendText(storePath, `incremental history ${index}`));
+        }
+        for (let index = 0; index < ids.length; index++) {
+          await stream.expectMessage(
+            `incremental history ${index}`,
+            lastSeq + index + 1,
+            ids[index],
+          );
+        }
+        expect(refresh).not.toHaveBeenCalled();
+      });
+    } finally {
+      refresh.mockRestore();
+    }
+  });
+
+  test("coalesces a backlog while an inline history update is being prepared", async () => {
+    const { storePath } = await seedSession({ text: "initial history" });
+    const entered = createDeferredCore();
+    const release = createDeferredCore();
+    using _ = vi
+      .spyOn(sessionHistoryState.SessionHistorySseState.prototype, "prepareInlineMessage")
+      .mockImplementationOnce(async function (
+        this: sessionHistoryState.SessionHistorySseState,
+        update,
+      ) {
+        entered.resolve();
+        await release.promise;
+        return await this.prepareInlineMessage(update);
+      });
+
+    await withGatewayHistoryStream(async (stream) => {
+      await stream.expectTexts(["initial history"]);
+      const texts = Array.from({ length: 40 }, (_value, index) => `queued history ${index}`);
+      try {
+        await appendText(storePath, "held history message");
+        await entered.promise;
+        for (const text of texts) {
+          await appendText(storePath, text);
+        }
+      } finally {
+        release.resolve();
+      }
+
+      await stream.expectMessage("held history message", 2);
+      await stream.expectTexts(["initial history", "held history message", ...texts]);
+      await appendText(storePath, "live after recovery");
+      await stream.expectMessage("live after recovery", 43);
+    });
+  });
+
+  test("releases a history stream closed while waiting for drain", async () => {
+    const { storePath } = await seedSession({ text: "initial history" });
+    const held = holdHistoryStreamWrites();
+    try {
+      await withGatewayHistoryStream(async (stream) => {
+        await stream.expectTexts(["initial history"]);
+        await appendText(storePath, "queued before disconnect");
+        await new Promise<void>((resolve) => {
+          setImmediate(resolve);
+        });
+        await stream.reader.cancel();
+        await vi.waitFor(() => expect(held.response.listenerCount("drain")).toBe(0));
+      });
+    } finally {
+      held.restore();
+    }
   });
 
   test("serves complete history and live updates beyond the SSE retention window", async () => {

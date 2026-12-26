@@ -1,13 +1,13 @@
 /* @vitest-environment jsdom */
-import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
+import { assert, beforeEach, expect, it, vi } from "vitest";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import { GatewayBrowserClient } from "../../api/gateway.ts";
 import * as durableStore from "../../lib/chat/composer-draft-store.runtime.ts";
 import {
   captureChatOutboxRecoveryDestination as destinationFor,
-  readChatOutboxRecovery as recovery,
   restoreChatOutboxRecovery as restore,
-} from "../../lib/chat/outbox-recovery.ts";
+} from "../../lib/chat/outbox-recovery-mutations.runtime.ts";
+import { readChatOutboxRecovery as recovery } from "../../lib/chat/outbox-recovery.ts";
 import { listStoredChatOutboxes as outboxes } from "../../lib/chat/outbox-store-projection.ts";
 import {
   captureChatOutboxAdmission as capture,
@@ -17,6 +17,7 @@ import {
   storedChatOutboxScopeKey,
   subscribeStoredChatOutboxChanges,
 } from "../../lib/chat/outbox-store.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { makeChatHost, requestCalls } from "./chat-host.test-support.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
@@ -37,10 +38,7 @@ import {
 } from "./composer-queue-persistence.ts";
 
 beforeEach(() => vi.stubGlobal("sessionStorage", createStorageMock()));
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+useMockCleanup({ unstubGlobals: true });
 const legacy = { id: "legacy", text: "legacy private input", createdAt: 1 };
 function fixture(requestHandlers: Record<string, unknown> = {}) {
   const host = makeChatHost({
@@ -123,7 +121,7 @@ it.each(["recovery", "direct"])(
       return;
     }
     await resume(host);
-    await retry(host, "legacy");
+    await retry(host, "legacy", { source: "user" });
     expect(requestCalls(host.request, "chat.send")).toEqual([]);
     expect(recovery(host).entries).toEqual([]);
     expect(recoveredIds).toEqual(["legacy"]);
@@ -183,7 +181,7 @@ it("delivers a stored v4 input that predates failure retirement markers", async 
   await resume(host);
   expect(host.chatQueue).toMatchObject([{ id: legacy.id, text: legacy.text, sendState: "failed" }]);
   expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
-  await retry(host, legacy.id);
+  await retry(host, legacy.id, { source: "user" });
   expect(requestCalls(host.request, "chat.send")).toEqual([
     ["chat.send", expect.objectContaining({ message: legacy.text }), expect.anything()],
   ]);
@@ -263,7 +261,7 @@ it("keeps legacy run IDs and admitted inline facts readable after the queue sett
       captured.scope.agentId,
       true,
     ),
-  ).toBe(true);
+  ).toBe("committed");
   const reopened = fixture().host;
   expect(loadChatComposerState(reopened, reopened.sessionKey).snapshot?.queue ?? []).toEqual([]);
   expect(readStoredFacts()).toEqual({ [scopeKey]: expected, [otherKey]: ["other-rich"] });

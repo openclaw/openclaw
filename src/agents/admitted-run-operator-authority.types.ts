@@ -28,6 +28,7 @@ export type AdmittedRunOperatorAuthority = Readonly<{
   device?: Readonly<{ deviceId: string; key: string }>;
   deviceScopeCeiling?: readonly string[];
   authPolicy?: GatewayAuthPolicyFacts;
+  roleOnly?: true;
   sharedGeneration?: string;
   ingress?: Readonly<
     RemoteIngressPrincipalIdentity & {
@@ -40,6 +41,8 @@ export type AdmittedRunOperatorAuthority = Readonly<{
   channelRecoverySource?: Readonly<{
     reference: import("../state/user-profiles.types.js").UserChannelAuthorizationReference;
     modelPolicy?: PreparedOperatorModelPolicy;
+    /** The linked channel sender, resolved when a saved source is restored. */
+    sender?: Readonly<UserChannelIdentity>;
   }>;
   channelOwner?: Readonly<UserChannelIdentity>;
   localOwner?: true;
