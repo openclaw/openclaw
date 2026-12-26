@@ -64,7 +64,7 @@ export const HISTORY_SUMMARY_FAILED_PRESENTATION = {
   recoveries: ["retry"],
 } satisfies RunFailurePresentation;
 
-export const HISTORY_SUMMARY_FAILED_MESSAGE = formatRunFailurePresentationText(
+export const HISTORY_SUMMARY_FAILED_MESSAGE = /* @__PURE__ */ formatRunFailurePresentationText(
   HISTORY_SUMMARY_FAILED_PRESENTATION,
 );
 

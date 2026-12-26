@@ -193,7 +193,7 @@ async function synchronizeSelectedSessionMessageSubscription(
     return false;
   }
   const sessions = state.sessions;
-  const retryDeadline = monotonicDeadlineAfter(CHAT_HISTORY_RETRY_WINDOW_MS);
+  let retryDeadline = monotonicDeadlineAfter(CHAT_HISTORY_RETRY_WINDOW_MS);
   const previousRequestedKey = normalizeNullableString(
     state.chatSessionMessageSubscriptionRequestedKey,
   );
@@ -267,6 +267,9 @@ async function synchronizeSelectedSessionMessageSubscription(
         let observation: InitialChatHistoryReceipt["observation"] | undefined;
         const admit = () => {
           if (state.connected && opts?.initialHistory && !observation) {
+            if (opts.beforeHello && attempt === 0) {
+              retryDeadline = monotonicDeadlineAfter(CHAT_HISTORY_RETRY_WINDOW_MS);
+            }
             observation = { owner: sessions, reconcile: sessions.captureReconcile() };
             run = captureChatHistoryRun(state, isCurrent);
           }

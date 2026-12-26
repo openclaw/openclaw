@@ -246,13 +246,79 @@ it("counts approval replay against the retained byte bound", async () => {
   expect(socket.readyState).toBe(3);
 });
 
-it.each(["route", "timeout", "overflow"])(
+it.each(["late", "lost", "overflow", "closed"])(
+  "hands an in-flight history request to its owner without losing buffered events: %s",
+  async (outcome) => {
+    const connection = await handshake();
+    const { socket } = connection;
+    const send = socket.send.bind(socket);
+    let sentAt = 0;
+    vi.spyOn(socket, "send").mockImplementationOnce((frame) => {
+      sentAt = Date.now();
+      send(frame);
+    });
+    const request = await acceptHello(connection);
+    const events: unknown[] = [];
+    expect(boot.adopt({ ...options, onEvent: (event) => events.push(event.payload) })).toBe(
+      boot.client,
+    );
+    const pending = takeEarlyGatewaySubscription(boot.client, key, { initialHistory });
+    expect(pending).toBeDefined();
+    void pending?.catch(() => undefined);
+    const emit = (seq: number) =>
+      socket.emitMessage({ type: "event", event: "boot-proof", payload: seq, seq });
+    for (let seq = 1; seq <= 7; seq++) {
+      await vi.advanceTimersByTimeAsync(4_500);
+      emit(seq);
+    }
+    expect(socket.lastClose).toBeNull();
+    expect(events).toEqual([]);
+    expect(socket.sent.map((frame) => JSON.parse(frame).method)).toEqual([
+      "connect",
+      "sessions.messages.subscribe",
+    ]);
+    if (outcome === "overflow" || outcome === "closed") {
+      if (outcome === "overflow") {
+        for (let seq = 8; seq <= 257; seq++) {
+          emit(seq);
+        }
+        expect(socket.lastClose).not.toBeNull();
+      }
+      socket.emitClose(1006, "retired");
+      await expect(pending).rejects.toBeDefined();
+      expect(events).toEqual([]);
+    } else {
+      const history = { ok: true, payload: { messages: ["late snapshot"] } };
+      await vi.advanceTimersByTimeAsync(sentAt + 44_999 - Date.now());
+      expect(events).toEqual([]);
+      if (outcome === "lost") {
+        await vi.advanceTimersByTimeAsync(1);
+        await expect(pending).rejects.toMatchObject({ code: "CLIENT_TIMEOUT", timeoutMs: 45_000 });
+      }
+      socket.emitMessage(gatewaySuccessFrame(request.id, { key, initialHistory: history }));
+      if (outcome === "late") {
+        expect((await pending)?.initialHistory).toEqual(history);
+      }
+      await vi.advanceTimersByTimeAsync(0);
+      emit(8);
+      expect(events).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+      expect(socket.lastClose).toBeNull();
+      expect(wsInstances).toHaveLength(1);
+    }
+    expect(takeEarlyGatewaySubscription(boot.client, key, { initialHistory })).toBeUndefined();
+  },
+);
+
+it.each(["route", "timeout", "unclaimed history", "overflow"])(
   "retires the early socket on %s before normal startup adopts it",
   async (reason) => {
     const { socket, connect } = await handshake();
     if (reason === "route") {
       vi.stubGlobal("location", { href: `${href}-other` });
-    } else if (reason === "timeout") {
+    } else if (reason === "timeout" || reason === "unclaimed history") {
+      if (reason === "unclaimed history") {
+        await acceptHello({ socket, connect });
+      }
       await vi.advanceTimersByTimeAsync(10_000);
     } else {
       socket.emitMessage(

@@ -25,7 +25,7 @@ function wireCall(action: "subscribe" | "unsubscribe", params: Record<string, un
     `sessions.messages.${action}`,
     { ...params, subscriptionId: expect.any(String) },
     params.initialHistory
-      ? { ...subscriptionRequestOptions, initialHistoryResponseWindow: true }
+      ? { timeoutMs: 45_000, initialHistoryResponseWindow: true }
       : subscriptionRequestOptions,
   ];
 }

@@ -209,6 +209,9 @@ export class EarlyGateway {
       return null;
     }
     const historyMatches = JSON.stringify(options.initialHistory) === JSON.stringify(this.history);
+    if (this.owner && options.initialHistory && historyMatches) {
+      clearTimeout(this.timeout);
+    }
     try {
       const subscription = await pending;
       const runtime = this.subscriptionRuntime;
