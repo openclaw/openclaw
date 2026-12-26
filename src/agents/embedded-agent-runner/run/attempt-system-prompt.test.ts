@@ -1270,9 +1270,10 @@ describe("embedded session prompt delivery", () => {
       return (prepared.runtimeContextFragments ?? []).map((fragment) => fragment.text).join("\n");
     };
     const typed = { currentInboundContext: { text: "context", typedInChatWindow: true as const } };
-    expect(await turnText(typed)).toContain(offer);
+    expect(await turnText(typed)).toMatch(/apply only to this turn[\s\S]*offer reminders/u);
     expect(await turnText({ currentInboundContext: { text: "context" } })).not.toContain(offer);
     expect(await turnText(typed, ["ask_user"])).not.toContain(offer);
+    expect(await turnText(typed, ["automations"])).not.toContain(offer);
     expect(await turnText({ ...typed, messageChannel: "telegram" })).not.toContain(offer);
     expect(
       await turnText({ ...typed, sessionKey: "agent:main:dashboard:incognito-private" }),

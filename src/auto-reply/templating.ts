@@ -200,6 +200,7 @@ export type MsgContext = Partial<CanonicalInboundText> & {
   MediaTypes?: string[];
   media?: MediaFact[];
   SourceModality?: InboundSourceModality;
+  TypedInChatWindow?: true;
   /** @deprecated Use each media fact's `workspaceDir`. */
   MediaWorkspaceDir?: string;
   /** @deprecated Use each media fact's `transcribed` field. */

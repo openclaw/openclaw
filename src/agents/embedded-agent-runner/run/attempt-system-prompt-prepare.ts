@@ -438,9 +438,15 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
   phases.mark("attempt.system-prompt.render");
   const renderStartedAt = Date.now();
   const extraPrompt = splitExtraSystemPrompt(attempt);
+  const turnText = joinPresentTextSegments([
+    extraPrompt.turn,
+    offersReminders
+      ? "If this message is about the user's own trip, deadline or price goal, offer reminders in one multiSelect `ask_user`, unless you already offered them for it or the user doesn't want them; save only those chosen."
+      : undefined,
+  ]);
   const turnInstructions: RuntimeContextFragment[] =
-    !params.isRawModelRun && extraPrompt.turn
-      ? [buildCurrentTurnInstructions(extraPrompt.turn, params.supportsTurnInstructionReferences)]
+    !params.isRawModelRun && turnText
+      ? [buildCurrentTurnInstructions(turnText, params.supportsTurnInstructionReferences)]
       : [];
   const extraSystemPrompt = joinPresentTextSegments([
     await withSubagentStandingInstructions({
@@ -628,12 +634,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
         }),
         ...turnInstructions,
       );
-      if (offersReminders) {
-        fragments.push({
-          kind: "runtime-instruction",
-          text: "Once per trip, deadline or price goal of the user's own, offer reminders in one multiSelect `ask_user`; save only those chosen. Never re-offer.",
-        });
-      }
+
       const participationCeiling = readRunOperatorAuthority(attempt)?.participationCeiling;
       if (participationCeiling) {
         fragments.push({

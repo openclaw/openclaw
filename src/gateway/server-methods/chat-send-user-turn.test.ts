@@ -183,6 +183,16 @@ describe("prepareChatSendUserTurn", () => {
 
   it.each([
     { name: "typed in the Control UI", request: {}, typed: true },
+    {
+      name: "typed in the Android app",
+      request: {
+        clientInfo: createClientInfo({
+          id: GATEWAY_CLIENT_IDS.ANDROID_APP,
+          mode: GATEWAY_CLIENT_MODES.UI,
+        }),
+      },
+      typed: true,
+    },
     { name: "spoken in Talk", request: { p: { useTalkSettings: true } }, typed: false },
     {
       name: "from a live Talk consult",
@@ -192,22 +202,21 @@ describe("prepareChatSendUserTurn", () => {
       typed: false,
     },
     { name: "sent by the CLI", request: { clientInfo: createClientInfo() }, typed: false },
-  ] as const)("marks a message $name as typed only when it was", ({ request, typed }) => {
-    const inputText = "When does my flight leave?";
-    const prepared = prepareTurn({
-      inputText,
-      request: {
-        clientInfo: createClientInfo({
-          id: GATEWAY_CLIENT_IDS.CONTROL_UI,
-          mode: GATEWAY_CLIENT_MODES.UI,
-        }),
-        ...request,
-      },
-      attachments: { parsedMessage: inputText },
-    });
-    const context = buildInboundUserContext(finalizeInboundContext(prepared.ctx)).text;
-    expect(/"source_modality":\s*"text"/u.test(context)).toBe(typed);
-  });
+  ] as const)(
+    "marks a message $name as typed in a chat window only when it was",
+    ({ request, typed }) => {
+      const prepared = prepareTurn({
+        request: {
+          clientInfo: createClientInfo({
+            id: GATEWAY_CLIENT_IDS.CONTROL_UI,
+            mode: GATEWAY_CLIENT_MODES.UI,
+          }),
+          ...request,
+        },
+      });
+      expect(prepared.ctx.TypedInChatWindow).toBe(typed ? true : undefined);
+    },
+  );
 
   it("includes only the live guest requester’s verified GitHub identity in turn context", () =>
     withOpenClawTestState({ scenario: "minimal" }, async () => {

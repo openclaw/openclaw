@@ -1,6 +1,7 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   GATEWAY_CLIENT_IDS,
+  isControlUiClient,
   isNativeAppUiClient,
 } from "../../../packages/gateway-protocol/src/client-info.js";
 import { resolveAgentDir, resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
@@ -329,12 +330,10 @@ export function prepareChatSendUserTurn(params: {
   const sandbox = session.cfg ? resolveCreatorSandbox(session.cfg, creation) : undefined;
   const typedInChatWindow =
     (isWebchatClient(request.clientInfo) ||
-      isOperatorUiClient(request.clientInfo) ||
-      isNativeAppUiClient(request.clientInfo)) &&
+      isControlUiClient(request.clientInfo) ||
+      request.clientInfo?.id === GATEWAY_CLIENT_IDS.TUI) &&
     request.p.useTalkSettings !== true &&
-    (!request.systemInputProvenance || request.systemInputProvenance.kind === "external_user") &&
-    attachments.parsedImages.length === 0 &&
-    attachments.offloadedRefs.length === 0;
+    (!request.systemInputProvenance || request.systemInputProvenance.kind === "external_user");
   const ctx: MsgContext = {
     ...buildTextContext(commandBody),
     SenderTimeZone: userTurn.baseInput.transport?.senderTimeZone,
@@ -342,7 +341,7 @@ export function prepareChatSendUserTurn(params: {
       ? { Timestamp: userTurn.baseInput.timestamp }
       : {}),
     InputProvenance: request.systemInputProvenance,
-    ...(typedInChatWindow ? { SourceModality: "text" as const } : {}),
+    ...(typedInChatWindow ? { TypedInChatWindow: true as const } : {}),
     ...(isProgressCardRefreshInputProvenance(request.systemInputProvenance)
       ? { InternalTurnSource: "progress-card-refresh" as const }
       : {}),
