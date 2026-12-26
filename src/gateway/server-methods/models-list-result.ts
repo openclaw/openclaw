@@ -800,20 +800,17 @@ export async function prepareModelsListResult({
           ...readOutcomeProjection(),
         };
         if (view === "configured" && !providerFilter) {
-          const project = ({ id, name, provider }: ModelChoice, runtime: string) => {
-            const matches = snapshotEntries.filter(
-              (row) => row.id === id && row.provider === provider,
-            );
-            const donor = matches[0] ?? { id, name, provider };
-            const variants = routeVariants.length ? undefined : matches;
-            const read = projector.prepareRuntimeVariant(donor, runtime, variants);
-            const { entry, evaluation } = read();
-            return projectPublic(entry, evaluation, runtime);
-          };
           preparedRecordingCatalog.set(result.models, {
             projector,
             params: projectorParams,
-            project,
+            project({ id, name, provider }, runtime) {
+              const rows = snapshotEntries.filter((m) => m.id === id && m.provider === provider);
+              const donor = rows[0] ?? { id, name, provider };
+              const variants = routeVariants.length ? undefined : rows;
+              const read = projector.prepareRuntimeVariant(donor, runtime, variants);
+              const { entry, evaluation } = read();
+              return projectPublic(entry, evaluation, runtime);
+            },
           });
         }
         return result;

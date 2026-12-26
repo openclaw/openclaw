@@ -154,6 +154,9 @@ it("retains unchanged providers during discovery and immediately applies auth an
     };
     expect(await read()).not.toContain("openai/gpt-5.4");
     expect((await preview()).pending).toBe(false);
+    mocks.preparedAuthStore = { version: 1, profiles: { "openai:default": rotated } };
+    expect((await preview()).pending).toBe(true);
+    mocks.preparedAuthStore = structuredClone(signedIn);
     activeConfig = { ...config, env: { vars: { OPENAI_API_KEY: "" } } };
     expect(await read()).not.toContain("openai/gpt-5.4");
   } finally {
