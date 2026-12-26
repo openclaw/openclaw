@@ -141,6 +141,26 @@ test("validates model source, scoped aliases, empty membership and future-family
   });
 });
 
+test("resolves role model aliases from a mixed-case source agent", () => {
+  const models = {
+    "fixture/fallback": { alias: "backup" },
+    "fixture/blocked": { alias: "blocked" },
+  };
+  const validate = (alias: string) => {
+    const modelPolicy = { sourceAgent: "Shared", allow: [alias], deny: ["blocked"] };
+    return validateConfigObject({
+      agents: { entries: { Shared: { models } } },
+      ...rolesConfig({ definitions: { guest: { ...validRole, modelPolicy } } }),
+    });
+  };
+  const result = validate("backup");
+  expect(result.ok ? [] : result.issues).toEqual([]);
+  expect(validate("nonexistent-alias")).toMatchObject({
+    ok: false,
+    issues: [{ path: "gateway.roles.definitions.guest.modelPolicy.allow.0" }],
+  });
+});
+
 test("accepts only explicit nonstandard Access grants independently of model policy", () => {
   const config = validated(
     rolesConfig({
