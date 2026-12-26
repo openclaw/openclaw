@@ -27,7 +27,7 @@ type Step = {
 async function runLocal(params: {
   steps: Array<(step: Step) => void>;
   rest?: (step: Step) => void;
-  child?: (reply: (text: string) => void) => Promise<void>;
+  child?: (reply: (text: string) => void, input: string) => Promise<void>;
   timeoutSeconds?: number;
   plain?: boolean;
 }) {
@@ -57,7 +57,7 @@ async function runLocal(params: {
       if (input.includes(childTask) && !input.includes(parentTask)) {
         childRequests++;
         childRequestTimesMs.push(Math.round(performance.now() - firstProviderRequestAt));
-        await (params.child ?? (async (send) => send(childResult)))(reply);
+        await (params.child ?? (async (send) => send(childResult)))(reply, input);
         return;
       }
       if (!input.includes(parentTask)) {
@@ -276,22 +276,27 @@ it.each([
   async (_mode, plain) => {
     const release = createDeferredCore();
     const provisionalAnswer = createDeferredCore();
-    let childStarts = 0;
+    const hungTask = `${childTask}: wait for release.`;
+    let hungChildStarted = false;
+    let siblingReplied = false;
     try {
       const run = await runLocal({
         plain,
         timeoutSeconds: 30,
-        child: async (reply) => {
-          if (++childStarts === 2) {
+        child: async (reply, input) => {
+          if (input.includes(hungTask)) {
+            hungChildStarted = true;
             await release.promise;
-          } else {
-            await provisionalAnswer.promise;
+            reply(childResult);
+            return;
           }
+          await provisionalAnswer.promise;
           reply(childResult);
+          siblingReplied = true;
         },
         steps: [
           (step) => spawnChild(step, { label: "sibling-a" }),
-          (step) => spawnChild(step, { label: "sibling-b" }),
+          (step) => spawnChild(step, { label: "sibling-b", task: hungTask }),
           (step) => {
             step.reply("provisional answer");
             provisionalAnswer.resolve();
@@ -301,9 +306,15 @@ it.each([
       });
       expect(run.outputs.length, run.diagnostics).toBeGreaterThanOrEqual(3);
       expect(run.result.code, run.diagnostics).toBe(1);
-      expect(run.result.stderr, run.diagnostics).toMatch(
-        /Stopped unfinished work this run started: .*sibling-[ab] \(cancelled\)/,
-      );
+      expect(hungChildStarted, run.diagnostics).toBe(true);
+      expect(siblingReplied, run.diagnostics).toBe(true);
+      const stopped = run.result.stderr
+        .split("\n")
+        .filter((line) => line.includes("Stopped unfinished work this run started:"))
+        .join("\n");
+      expect(stopped.match(/sibling-[ab] \([^)]+\)/g), run.diagnostics).toEqual([
+        "sibling-b (cancelled)",
+      ]);
       if (!plain) {
         const output = JSON.parse(run.result.stdout);
         expect(output, run.diagnostics).toMatchObject({ ok: false });
