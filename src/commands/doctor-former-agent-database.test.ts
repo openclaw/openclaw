@@ -107,8 +107,12 @@ async function archive(cfg: OpenClawConfig) {
   }
 }
 
-const config = (entries: Record<string, { agentDir?: string; cwd?: string; workspace?: string }>) =>
-  ({ agents: { ownership: "explicit", entries } }) as OpenClawConfig;
+const config = (
+  entries: Record<
+    string,
+    { agentDir?: string; cwd?: string; identity?: { avatar: string }; workspace?: string }
+  >,
+) => ({ agents: { ownership: "explicit", entries } }) as OpenClawConfig;
 
 function sessionKeys(pathname: string) {
   const database = new DatabaseSync(pathname, { readOnly: true });
@@ -207,7 +211,8 @@ it("keeps the registration when the moved database has no readable owner", async
     const moved = path.join(target, "agent", "openclaw-agent.sqlite");
     fs.writeFileSync(`${moved}.empty`, "");
     fs.renameSync(`${moved}.empty`, moved);
-    await archive(config({ scribe: {} }));
+    const result = await archive(config({ scribe: {} }));
+    expect(result.warnings.join("\n")).toContain("owner could not be read");
     expect(registeredPaths()).toContain(former);
   });
 });
@@ -262,6 +267,77 @@ it.each(["archive", path.join("archive", "agents")])(
     });
   },
 );
+
+it("retries a move that failed before the database left its folder", async () => {
+  await withFormerStore(async ({ stateDir, former }) => {
+    await closeOpenClawAgentDatabasesAsync();
+    recordMove(stateDir, former);
+    seedClaim({ databaseAgentId: "scribe", databasePath: former, key: "agent:scribe:later" });
+    await archive(config({ scribe: {} }));
+    const moved = path.join(archiveOf(stateDir, 1), "agent", "openclaw-agent.sqlite");
+    expect(fs.existsSync(former)).toBe(false);
+    expect(
+      JSON.parse(fs.readFileSync(path.join(archiveOf(stateDir, 1), "archive.json"), "utf8")),
+    ).toMatchObject({
+      sha256: createHash("sha256").update(fs.readFileSync(moved)).digest("hex"),
+      state: "archived",
+    });
+  });
+});
+
+it("does not archive a database put back over an interrupted move", async () => {
+  await withFormerStore(async ({ stateDir, former }) => {
+    await closeOpenClawAgentDatabasesAsync();
+    const target = recordMove(stateDir, former);
+    fs.renameSync(path.dirname(former), path.join(target, "agent"));
+    seedClaim({ databaseAgentId: "scribe", databasePath: former, key: "agent:scribe:other" });
+    const result = await archive(config({ scribe: {} }));
+    expect(result.warnings.join("\n")).toContain("changed after it was copied");
+    expect(fs.existsSync(former)).toBe(true);
+    expect(registeredPaths()).toContain(former);
+  });
+});
+
+it("leaves a folder used by a setting relative to a workspace", async () => {
+  await withFormerStore(async ({ former }) => {
+    const cfg = config({ scribe: { workspace: path.join(path.dirname(former), "../../../ws") } });
+    cfg.memory = { search: { extraPaths: ["../agents/former/sessions"] } };
+    await archive(cfg);
+    expect(fs.existsSync(former)).toBe(true);
+  });
+});
+
+it.each(["configured", "written in IDENTITY.md"])(
+  "leaves a folder holding the avatar %s relative to a parent workspace",
+  async (source) => {
+    await withFormerStore(async ({ stateDir, former }) => {
+      const workspace = path.dirname(stateDir);
+      const avatar = ".openclaw/agents/former/agent/avatar.png";
+      fs.writeFileSync(path.join(workspace, avatar), "x");
+      if (source !== "configured") {
+        fs.writeFileSync(path.join(workspace, "IDENTITY.md"), `- Avatar: ${avatar}\n`);
+      }
+      const identity = source === "configured" ? { avatar } : undefined;
+      await archive(config({ scribe: { workspace, identity } }));
+      expect(fs.existsSync(former)).toBe(true);
+    });
+  },
+);
+
+it("keeps repairing when an archive record points through a file", async () => {
+  await withFormerStore(async ({ stateDir, former }) => {
+    const blocked = databaseAt(stateDir, "gone");
+    fs.mkdirSync(path.dirname(path.dirname(blocked)), { recursive: true });
+    fs.writeFileSync(path.dirname(blocked), "x");
+    fs.mkdirSync(archiveOf(stateDir, 1), { recursive: true });
+    fs.writeFileSync(
+      path.join(archiveOf(stateDir, 1), "archive.json"),
+      JSON.stringify({ agentId: "scribe", from: blocked, state: "moving" }),
+    );
+    await archive(config({ scribe: {} }));
+    expect(fs.existsSync(former)).toBe(false);
+  });
+});
 
 it("leaves a database whose owner cannot be read", async () => {
   await withFormerStore(async ({ former }) => {

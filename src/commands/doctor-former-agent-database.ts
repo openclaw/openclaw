@@ -4,6 +4,7 @@ import path from "node:path";
 import { normalizeAgentId } from "@openclaw/normalization-core/agent-id";
 import { listAgentIds } from "../agents/agent-roster.js";
 import { resolveAgentRunCwd, resolveAgentWorkspaceDir } from "../agents/agent-scope-config.js";
+import { resolveAgentAvatar } from "../agents/identity-avatar.js";
 import { resolveStateDir } from "../config/paths.js";
 import { resolveConfiguredAgentDatabaseCandidatePaths } from "../config/sessions/targets.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -12,7 +13,7 @@ import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { resolveIdentityPathViaExistingAncestorSync } from "../infra/path-existence.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { createRetainedAgentDatabaseMatcher } from "../state/agent-deletion-discovery.js";
-import { disposeOpenClawAgentDatabaseByPath } from "../state/openclaw-agent-db-disposal.js";
+import { closeOpenClawAgentDatabaseByPathAsync } from "../state/openclaw-agent-db-lifecycle.js";
 import { readExistingAgentSchemaMeta } from "../state/openclaw-agent-db-metadata.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
 import {
@@ -98,7 +99,11 @@ function findInterrupted(env: NodeJS.ProcessEnv): Candidate[] {
 
 const movedDatabase = (target: string) => path.join(target, "agent", DATABASE_NAME);
 
-function findCandidates(cfg: OpenClawConfig, env: NodeJS.ProcessEnv): Candidate[] {
+function findCandidates(
+  cfg: OpenClawConfig,
+  env: NodeJS.ProcessEnv,
+  warnings: string[] = [],
+): Candidate[] {
   const agentIds = new Set(listAgentIds(cfg).map((id) => normalizeAgentId(id)));
   const isFormer = ({ agentId, path: databasePath }: FormerDatabase) => {
     const directory = normalizeAgentId(formerName(databasePath));
@@ -116,12 +121,20 @@ function findCandidates(cfg: OpenClawConfig, env: NodeJS.ProcessEnv): Candidate[
   });
   const candidates = new Map<string, Candidate>();
   for (const row of registered) {
-    if (isFormer(row) && fs.existsSync(row.path)) {
+    if (fs.existsSync(row.path) && isFormer(row)) {
       candidates.set(row.path, { agentId: row.agentId, path: row.path });
     }
   }
-  for (const move of findInterrupted(env).filter(isFormer)) {
-    candidates.set(move.path, move);
+  for (const move of findInterrupted(env)) {
+    try {
+      if (isFormer(move)) {
+        candidates.set(move.path, move);
+      }
+    } catch (error) {
+      warnings.push(
+        `Ignored the archive record in ${move.interrupted}: ${formatErrorMessage(error)}`,
+      );
+    }
   }
   return [...candidates.values()];
 }
@@ -170,10 +183,15 @@ function findHolder(
   }
   const stateDir = resolveStateDir(env);
   const agentIds = listAgentIds(cfg);
+  const workspaces = agentIds.map((agentId) => resolveAgentWorkspaceDir(cfg, agentId, env));
   const configured = [
     ...resolveConfiguredAgentDatabaseCandidatePaths(cfg, { env }),
-    ...agentIds.map((agentId) => resolveAgentWorkspaceDir(cfg, agentId, env)),
+    ...workspaces,
     ...agentIds.flatMap((agentId) => resolveAgentRunCwd(cfg, agentId) ?? []),
+    ...agentIds.flatMap((agentId) => {
+      const avatar = resolveAgentAvatar(cfg, agentId);
+      return avatar.kind === "local" ? [avatar.filePath] : [];
+    }),
     ...collectStrings(cfg)
       .filter((value) => value.startsWith("~") || value.includes("/") || value.includes(path.sep))
       .flatMap((value) =>
@@ -181,17 +199,17 @@ function findHolder(
           ? agentIds.map((agentId) => value.replaceAll("{agentId}", agentId))
           : [value],
       )
-      .map((value) =>
-        value.startsWith("~") ? resolveUserPath(value, env) : path.resolve(stateDir, value),
+      .flatMap((value) =>
+        value.startsWith("~")
+          ? [resolveUserPath(value, env)]
+          : [stateDir, process.cwd(), ...workspaces].map((base) => path.resolve(base, value)),
       ),
   ];
   const agentsDir = identity(path.join(stateDir, "agents"));
-  const enclosing = agentIds
-    .map((agentId) => resolveAgentWorkspaceDir(cfg, agentId, env))
-    .find((workspace) => {
-      const resolved = identity(workspace);
-      return isPathInside(agentsDir, resolved) && isPathInside(resolved, identity(agentRoot));
-    });
+  const enclosing = workspaces.find((workspace) => {
+    const resolved = identity(workspace);
+    return isPathInside(agentsDir, resolved) && isPathInside(resolved, identity(agentRoot));
+  });
   if (enclosing) {
     return `the workspace ${enclosing} contains it`;
   }
@@ -226,15 +244,18 @@ function findOwnerProblem(candidate: Candidate, env: NodeJS.ProcessEnv): string 
     return undefined;
   }
   try {
-    if (database !== candidate.path && hashFile(database) !== candidate.sha256) {
-      return "the archived database is not the one recorded for this move";
-    }
     const read = withOpenClawAgentDatabaseReadOnly(({ db }) => readExistingAgentSchemaMeta(db), {
       agentId: candidate.agentId,
       path: database,
       env,
     });
-    return read.found && read.value?.agentId ? undefined : "its owner could not be read";
+    if (!read.found || !read.value?.agentId) {
+      return "its owner could not be read";
+    }
+    const moved = candidate.interrupted && movedDatabase(candidate.interrupted);
+    return moved && fs.existsSync(moved) && hashFile(moved) !== candidate.sha256
+      ? "the archived database is not the one recorded for this move"
+      : undefined;
   } catch (error) {
     return formatErrorMessage(error);
   }
@@ -351,7 +372,7 @@ function writeManifest(target: string, manifest: Manifest): void {
 export async function archiveFormerAgentDatabases(cfg: OpenClawConfig, env: NodeJS.ProcessEnv) {
   const changes: string[] = [];
   const warnings: string[] = [];
-  const candidates = findCandidates(cfg, env);
+  const candidates = findCandidates(cfg, env, warnings);
   const maintenance = getOpenClawDatabaseMaintenanceScope();
   if (candidates.length === 0 || !maintenance?.ownsSchemaMaintenance) {
     return { changes, warnings };
@@ -373,17 +394,17 @@ export async function archiveFormerAgentDatabases(cfg: OpenClawConfig, env: Node
         continue;
       }
       if (fs.existsSync(candidate.path)) {
-        await disposeOpenClawAgentDatabaseByPath(candidate.path);
+        await closeOpenClawAgentDatabaseByPathAsync(candidate.path);
         checkpoint(candidate.path);
       }
+      const resumed = Boolean(archived && fs.existsSync(archived));
       const manifest = {
         agentId: candidate.agentId,
         from: candidate.path,
-        sha256: candidate.sha256 ?? (candidate.interrupted ? undefined : hashFile(candidate.path)),
+        sha256: resumed ? candidate.sha256 : hashFile(candidate.path),
       };
-      let target = candidate.interrupted;
-      if (!target) {
-        target = createArchiveVersion(env, candidate);
+      const target = candidate.interrupted ?? createArchiveVersion(env, candidate);
+      if (!resumed) {
         writeManifest(target, { ...manifest, state: "moving" });
       }
       for (const name of ARCHIVED_DIRECTORIES) {
