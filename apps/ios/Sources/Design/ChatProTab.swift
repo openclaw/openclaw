@@ -27,6 +27,7 @@ private struct ChatIdentityButtonStyle: ButtonStyle {
 
 struct ChatProTab: View {
     @Environment(NodeAppModel.self) private var appModel
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openClawChatIsObscured) private var isChatObscured
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -69,6 +70,7 @@ struct ChatProTab: View {
     @State private var infoVisit: ChatInfoVisit?
     @State private var showsPeople = false
     @State private var showsShare = false
+    @State private var showsChatTextSize = false
     @State private var showsVideoCall = false
     @State private var hasOpenedVideoCall = false
     @State private var sideChat: ChatSideChatVisit?
@@ -270,7 +272,7 @@ struct ChatProTab: View {
         self.isCurrentRoute && self.isChatVisible && !self.isChatObscured &&
             self.scenePhase == .active && self.gatewayConnected && !self.isGatewayTransitionPending &&
             self.infoVisit == nil && self.linkedAutomation == nil && self.linkedSession == nil &&
-            !self.showsPeople && !self.showsShare && !self.showsVideoCall &&
+            !self.showsPeople && !self.showsShare && !self.showsChatTextSize && !self.showsVideoCall &&
             self.sideChat == nil && self.sideChatRequest == nil
     }
 
@@ -536,6 +538,11 @@ struct ChatProTab: View {
                 return .handled
             })
             .task(id: self.linkedSession) { await self.openLinkedSession() }
+            .sheet(isPresented: self.$showsChatTextSize) {
+                ChatTextSizeSettingsView()
+                    .presentationDetents(self.dynamicTypeSize.isAccessibilitySize ? [.large] : [.medium])
+                    .presentationDragIndicator(.visible)
+            }
             .sheet(item: self.$linkedAutomation) { link in
                 NavigationStack {
                     AutomationsScreen(gatewayID: link.gatewayID, initialJobID: link.id)
@@ -820,6 +827,7 @@ struct ChatProTab: View {
                 .environment(\.openClawChatPluginTile) { id, name in
                     AnyView(ChatPluginRecommendationTile(id: id, fallbackName: name))
                 }
+                .modifier(NativeChatTextSizing())
                 .environment(
                     \.openClawEmbeddedBrowserUnavailableReason,
                     self.appModel.activeGatewayConnectConfig?.ingressAuthorization == nil ? nil :
@@ -1202,6 +1210,7 @@ struct ChatProTab: View {
             isMainChat: self.isMainChat,
             hasInfoPage: self.childKey == nil && self.viewModel?.isNewChatDraft == false,
             isDisabled: self.areSessionActionsDisabled,
+            showTextSize: { self.showsChatTextSize = true },
             newChat: {
                 guard !self.areSessionActionsDisabled else { return }
                 self.appModel.requestNewChat()
