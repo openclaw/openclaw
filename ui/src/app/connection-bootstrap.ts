@@ -9,14 +9,13 @@ const INITIAL_TRANSCRIPT_GRACE_MS = 250;
 const MAX_INITIAL_TRANSCRIPT_WAIT_MS = 30_000;
 type InitialTranscript = {
   ready: Promise<boolean>;
-  discovery?: ReturnType<typeof createDeferredCore<boolean>>;
-  discoveryReleased?: boolean;
+  discovery?: ReturnType<typeof createDeferredCore<boolean>> | null;
 };
 const initialTranscripts = new WeakMap<object, InitialTranscript>();
 
 export function pendingInitialTranscript(client: object, priority?: "discovery") {
   const initial = initialTranscripts.get(client);
-  if (initial && priority === "discovery" && !initial.discoveryReleased) {
+  if (initial && priority === "discovery" && initial.discovery !== null) {
     initial.discovery ??= createDeferredCore<boolean>();
     return initial.discovery.promise;
   }
@@ -145,14 +144,21 @@ export function createConnectionBootstrapCoordinator() {
       gate.discovery?.resolve(resume);
       barrier.resolve(resume);
     };
-    let timer = setTimeout(() => finish(true), MAX_INITIAL_TRANSCRIPT_WAIT_MS);
-    let resting = false;
-    const release = () => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let resting: boolean | undefined;
+    const schedule = () => {
+      clearTimeout(timer);
       const remaining = until - Date.now();
-      if (resting && gate.discovery && !gate.discoveryReleased && remaining > 0) {
-        gate.discoveryReleased = true;
+      timer = setTimeout(
+        release,
+        resting ? Math.min(remaining, INITIAL_TRANSCRIPT_GRACE_MS) : remaining,
+      );
+    };
+    const release = () => {
+      if (resting && gate.discovery && Date.now() < until) {
         gate.discovery.resolve(true);
-        timer = setTimeout(() => finish(true), Math.min(remaining, INITIAL_TRANSCRIPT_GRACE_MS));
+        gate.discovery = null;
+        schedule();
       } else {
         finish(true);
       }
@@ -172,12 +178,7 @@ export function createConnectionBootstrapCoordinator() {
           !foregroundPane.transcriptPending;
         if (settled !== resting) {
           resting = settled;
-          clearTimeout(timer);
-          const remaining = Math.max(0, until - Date.now());
-          timer = setTimeout(
-            release,
-            resting ? Math.min(remaining, INITIAL_TRANSCRIPT_GRACE_MS) : remaining,
-          );
+          schedule();
         }
       },
     };

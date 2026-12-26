@@ -552,23 +552,41 @@ it("restores across a fresh module graph from serialized storage, not after a de
     replaced.client.stop();
   }
 });
-it("binds a stored model hint to the early negotiated target before adoption", async () => {
-  const first = await open();
-  await first.reply();
-  const { saveModelRevision } = await import("../app/gateway-model-revision.ts");
-  const revision = "b".repeat(43);
-  saveModelRevision(first.client, target, revision);
-  first.client.stop();
-  await boot();
-  const next = await open();
-  expect(next.params.knownModelCatalogRevision).toBe(revision);
+
+it("never offers a cold model revision when reusing features without model rows", async () => {
+  const full = await seed();
+  const next = await open({ knownModelCatalogRevision: "" });
+  expect(next.offered).toBe(full.catalogRevision);
+  expect(next.params.modelCatalog).toEqual(target);
+  expect(next.params.knownModelCatalogRevision).toBe("");
   await next.reply();
-  next.client.stop();
-  const legacy = await open({}, ["model-catalog-snapshot"]);
-  expect(legacy.params.knownModelCatalogRevision).toBeUndefined();
-  await legacy.reply();
-  legacy.client.stop();
-  const switched = await open({ modelCatalog: { ...target, sessionKey: "agent:main:other" } });
-  expect(switched.params.knownModelCatalogRevision).toBeUndefined();
-  switched.client.stop();
+  expect(next.client.hello?.features).toEqual(full);
+});
+
+it("falls back to a full hello if restoring a saved feature list stalls", async () => {
+  const full = await seed();
+  const loading = Promise.withResolvers<void>();
+  const requested = Promise.withResolvers<void>();
+  vi.doMock("./gateway-hello-feature-catalog.ts", async (original) => {
+    requested.resolve();
+    await loading.promise;
+    return original();
+  });
+  try {
+    const opening = open();
+    await requested.promise;
+    const ws = getLatestWebSocket();
+    expect(ws.sent).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(100);
+    const next = await opening;
+    expect(next.offered).toBe("");
+    const changed = projectHelloFeatures(next.offered, { ...catalog, methods: ["health"] });
+    expect(changed.catalogRevision).not.toBe(full.catalogRevision);
+    loading.resolve();
+    await next.reply(changed);
+    expect(next.client.hello?.features).toEqual(changed);
+  } finally {
+    loading.resolve();
+    vi.doUnmock("./gateway-hello-feature-catalog.ts");
+  }
 });

@@ -9,7 +9,10 @@ import type { GatewaySessionRow } from "../../api/types.ts";
 import * as assistantIdentity from "../../app/assistant-identity.ts";
 import { createConnectionBootstrapCoordinator } from "../../app/connection-bootstrap.ts";
 import { invalidateChatMetadataStore } from "../../lib/chat/chat-metadata-cache.ts";
-import { revalidateChatMetadata } from "../../lib/chat/chat-metadata-store.ts";
+import {
+  beginChatMetadataPublication,
+  revalidateChatMetadata,
+} from "../../lib/chat/chat-metadata-store.ts";
 import { buildFallbackSlashCommands, replaceSlashCommands } from "../../lib/chat/commands.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
 import {
@@ -45,6 +48,7 @@ import { createPageState } from "./chat-state-page.ts";
 import {
   applySelectedChatAgent,
   applyChatModelCatalogSnapshot,
+  readChatRequiredWorkerInferenceProfileId,
   refreshChatMetadata,
   refreshChatModelCatalogOnDemand,
   refreshChatModelAuthStatus,
@@ -1916,23 +1920,49 @@ describe("refreshChatMetadata", () => {
     }) as unknown as ChatPageHost;
   }
 
-  it("refreshes models without fetching deferred startup commands on invalidation", async () => {
-    const request = vi.fn(async (method: string) =>
-      method === "models.list" ? { models: [] } : { commands: [] },
-    );
+  it("refreshes models and worker policy without fetching deferred startup commands on invalidation", async () => {
+    const request = vi.fn(async (method: string, params?: unknown) => {
+      if (method === "chat.startup" && asOptionalRecord(params)?.knownState) {
+        return { messages: [], metadata: { requiredWorkerInferenceProfileId: "coding" } };
+      }
+      return method === "models.list" ? { models: [] } : { commands: [] };
+    });
     const state = createMetadataState(request);
     const client = state.client!;
     Object.assign(client, {
       hello: { features: { capabilities: ["chat-startup-commands-on-demand"] } },
     });
     try {
+      const scope = { agentId: "work", sessionKey: state.sessionKey };
       await refreshChatMetadata(state, { startup: true });
-      invalidateChatMetadataStore(client);
+      beginChatMetadataPublication(client, scope).publishWorkerProfile("previous");
       await refreshChatMetadata(state);
+      expect(readChatRequiredWorkerInferenceProfileId(state)).toBe("previous");
+      expect(requestCalls(request, "chat.startup")).toHaveLength(0);
+      invalidateChatMetadataStore(client);
+      expect(readChatRequiredWorkerInferenceProfileId(state)).toBeUndefined();
+      await refreshChatMetadata(state);
+      expect(readChatRequiredWorkerInferenceProfileId(state)).toBe("coding");
+      await refreshChatMetadata(state);
+      expect(requestCalls(request, "chat.startup")).toEqual([
+        [
+          "chat.startup",
+          {
+            ...scope,
+            knownState: {},
+            limit: 1,
+            maxBytes: 1024,
+            maxChars: 1,
+            toolResultMaxChars: 1,
+          },
+        ],
+      ]);
       expect(requestCalls(request, "models.list")).toHaveLength(2);
       expect(requestCalls(request, "chat.metadata")).toHaveLength(0);
-      await revalidateChatMetadata(client, { agentId: "work", sessionKey: state.sessionKey });
+      expect(state.chatSessionCommandCatalog).toBeUndefined();
+      await revalidateChatMetadata(client, scope);
       expect(requestCalls(request, "chat.metadata")).toHaveLength(1);
+      expect(readChatRequiredWorkerInferenceProfileId(state)).toBe("coding");
     } finally {
       retireChatMetadataRequests(state);
       state.sessions.dispose();

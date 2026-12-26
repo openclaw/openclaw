@@ -685,6 +685,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
           modelSettingsAgentId:
             !catalogKey &&
             !cachedSessionStatePending &&
+            state.modelAuthStatusResult !== null &&
             selectedAgent &&
             selectedAgent.kind !== "system"
               ? currentAgentId

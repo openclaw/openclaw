@@ -63,7 +63,6 @@ import {
   summarizeSessionListForWsLog,
 } from "../../ws-log.js";
 import type { GatewayFrameWriteObserver } from "../connection-transport.js";
-import { noteInitialPresenceSubscription } from "../initial-presence.js";
 import {
   hasCurrentGatewayPolicyClientSource,
   invalidateGatewayPolicyClient,
@@ -180,9 +179,9 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
     if (sendResponse === send && client.internal?.openclawIdPrincipal) {
       recordOpenClawIdTunnelActivity(client.internal.openclawIdPrincipal);
     }
-    const presenceWrite =
+    const presenceSubscription =
       req.method === "sessions.messages.subscribe" && sendResponse === send && clients.has(client)
-        ? noteInitialPresenceSubscription(client, req.params)
+        ? clients.initialPresence.prepareSubscription(client, req.params)
         : undefined;
     const upstreamTrace = parseDiagnosticTraceparent(req.traceparent);
     const requestTrace = upstreamTrace
@@ -411,6 +410,7 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
         meta?: Record<string, unknown>,
         downstream?: GatewayFrameWriteObserver,
       ) => {
+        const presenceWrite = presenceSubscription?.observeResponse(initialPayload);
         const observeWrite: GatewayFrameWriteObserver | undefined =
           !presenceWrite || !downstream
             ? (presenceWrite ?? downstream)
@@ -636,7 +636,12 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
                 requestEntry: entry,
                 onSessionQueueClearApplied: browserStart?.onQueueClearApplied,
                 onSessionLabelCommitted: browserStart?.onLabelCommitted,
-                onSessionMessageSubscriptionApplied: browserStart?.onMessageSubscriptionApplied,
+                onSessionMessageSubscriptionApplied: presenceSubscription
+                  ? () => {
+                      browserStart?.onMessageSubscriptionApplied?.();
+                      presenceSubscription.applied();
+                    }
+                  : browserStart?.onMessageSubscriptionApplied,
                 takeSessionInterventionDecision: browserStart?.takeSessionInterventionDecision,
                 preparationSignal: req.method === "chat.send" ? client.connectionSignal : undefined,
                 prepareDispatchCurrent:
@@ -733,6 +738,7 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
         } finally {
           browserStart?.release?.();
           mutationCompletion?.resolve();
+          presenceSubscription?.settle();
         }
       }
     }

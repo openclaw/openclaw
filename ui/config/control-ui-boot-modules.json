@@ -278,7 +278,7 @@
   "ui/src/api/gateway-connect-errors.ts",
   "ui/src/api/gateway-connect-plan.ts",
   "ui/src/api/gateway-heartbeat-policy.ts",
-  "ui/src/api/gateway-hello-feature-catalog.ts",
+  "ui/src/api/gateway-hello-cache.ts",
   "ui/src/api/gateway-request-trace.ts",
   "ui/src/api/gateway-session-row-events.ts",
   "ui/src/api/gateway-talk-catalog.ts",

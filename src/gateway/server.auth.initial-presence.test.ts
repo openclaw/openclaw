@@ -28,7 +28,7 @@ function waitForPresencePing(socket: WebSocket): Promise<Buffer> {
   });
 }
 
-test("holds only the joining browser's roster through the initial history drain", async () => {
+test("releases the roster on refusal and holds only the joining browser through a successful history drain", async () => {
   await withGatewayServer(async ({ port }) => {
     const origin = `http://127.0.0.1:${port}`;
     const join = (instanceId: string, caps: string[] = []) => ({
@@ -42,6 +42,20 @@ test("holds only the joining browser's roster through the initial history drain"
       prePairDevice: true,
       caps,
     });
+    const caps = ["hello-presence-self", "presence-deltas", "chat-startup-commands-on-demand"];
+    const rejected = await openWs(port, { origin });
+    try {
+      const roster = onceMessage(rejected, (frame) => frame.event === "presence");
+      expect((await connectReq(rejected, join("rejected", caps))).ok).toBe(true);
+      const refused = await rpcReq(rejected, "sessions.messages.subscribe", {
+        key: "agent:main:main",
+        initialHistory: { limit: 0 },
+      });
+      expect(refused).toMatchObject({ ok: false, error: { code: "INVALID_REQUEST" } });
+      expect(await roster).toMatchObject({ payload: { reset: true } });
+    } finally {
+      rejected.close();
+    }
     const peer = await openWs(port, { origin });
     const browser = await openWs(port, { origin });
     try {
@@ -70,10 +84,7 @@ test("holds only the joining browser's roster through the initial history drain"
       using pong = vi.spyOn(browser, "pong").mockImplementation(() => {});
       const ping = waitForPresencePing(browser);
       expect(pong).not.toHaveBeenCalled();
-      const hello = await connectReq(
-        browser,
-        join("joining", ["hello-presence-self", "presence-deltas"]),
-      );
+      const hello = await connectReq(browser, join("joining", caps));
       expect(hello.ok).toBe(true);
       const subscription = await rpcReq(browser, "sessions.messages.subscribe", {
         key: "agent:main:main",

@@ -60,7 +60,6 @@ import { createChatSubmissions } from "./chat-submissions.ts";
 import { createApplicationConfigCapability } from "./config.ts";
 import {
   createConnectionBootstrapCoordinator,
-  pendingInitialTranscript,
   pendingReconnectReply,
 } from "./connection-bootstrap.ts";
 import type { MountedApplicationShell } from "./context-types.ts";
@@ -318,12 +317,8 @@ export function bootstrapApplication(
         : null;
     },
     subscribe: config.subscribe,
-    scheduleBackground: async (task) => {
+    scheduleBackground: (task) => {
       const client = gateway.snapshot.client;
-      const transcript = client && pendingInitialTranscript(client);
-      if (transcript && !(await transcript)) {
-        return;
-      }
       return client && pendingReconnectReply(client)
         ? connectionBootstrap.run(task, task, { background: true })
         : task();

@@ -1,11 +1,11 @@
 import type { GATEWAY_CLIENT_CAPS } from "@openclaw/gateway-protocol/client-info";
-import type { RevisionClient } from "../app/gateway-model-revision.ts";
 import type {
   ConnectPlan,
   GatewayBrowserClientOptions,
   GatewayHelloOk,
 } from "./gateway-connect-plan.ts";
-import type { GatewayHelloStorage } from "./gateway-hello-storage.ts";
+import { eligibleHelloTarget } from "./gateway-hello-cache.ts";
+import { GatewayHelloStorage } from "./gateway-hello-storage.ts";
 const CAPABILITY =
   "hello-feature-catalog-v1" satisfies typeof GATEWAY_CLIENT_CAPS.HELLO_FEATURE_CATALOG;
 const PREFIX = `${CAPABILITY}:`;
@@ -13,42 +13,24 @@ type Features = NonNullable<GatewayHelloOk["features"]>;
 
 type Target = ConnectPlan["params"]["modelCatalog"];
 
-export function loadGatewayHelloStorage() {
-  return import("./gateway-hello-storage.ts");
-}
-
 export class GatewayHelloFeatureCatalog {
-  constructor(private cached?: Features) {}
-  private storage?: GatewayHelloStorage;
-  private setup?: () => Promise<GatewayHelloStorage | undefined>;
-  private target?: Target;
   private cold = false;
-
-  static async open(
-    options: GatewayBrowserClientOptions,
-    params: ConnectPlan["params"],
-    connection: RevisionClient,
+  constructor(
+    private cached?: Features,
+    private storage?: GatewayHelloStorage,
   ) {
-    const catalog = new GatewayHelloFeatureCatalog();
-    const setup = () =>
-      loadGatewayHelloStorage()
-        .then(({ GatewayHelloStorage }) => GatewayHelloStorage.open(options, params, connection))
-        .catch(() => undefined);
-    if (options.offlineRecoveryScope) {
-      catalog.storage = await setup();
-      catalog.cached = catalog.storage?.cached;
-      catalog.cold = Boolean(catalog.cached);
-    } else {
-      catalog.setup = setup;
-    }
-    return catalog;
+    this.cold = Boolean(storage?.cached);
+  }
+
+  static open(options: GatewayBrowserClientOptions, params: ConnectPlan["params"], raw: string) {
+    const storage = GatewayHelloStorage.open(options, params, raw);
+    return new GatewayHelloFeatureCatalog(storage.cached, storage);
   }
 
   disabled = false;
 
   offer(caps: readonly string[] | undefined, target?: Target): string[] {
-    this.target = target;
-    if (this.cold && !this.storage?.eligible(target)) {
+    if (this.cold && !eligibleHelloTarget(target)) {
       this.cold = false;
       this.cached = undefined;
     }
@@ -62,7 +44,12 @@ export class GatewayHelloFeatureCatalog {
     return result;
   }
 
-  accept(hello: GatewayHelloOk, offered: readonly string[] | undefined): void {
+  accept(
+    hello: GatewayHelloOk,
+    params: ConnectPlan["params"],
+    options?: GatewayBrowserClientOptions,
+  ): void {
+    const offered = params.caps;
     const cold = this.cold;
     this.cold = false;
     const features = hello.features;
@@ -91,18 +78,8 @@ export class GatewayHelloFeatureCatalog {
       return;
     }
     this.cached = features && revision ? structuredClone(features) : undefined;
-    const cached = this.cached;
-    const target = this.target;
-    const save = (storage: GatewayHelloStorage | undefined) => {
-      if (storage?.eligible(target) && cached === this.cached) {
-        storage.persist(hello.auth, cached);
-      }
-    };
-    if (this.setup) {
-      void this.setup().then((storage) => save((this.storage = storage)));
-      this.setup = undefined;
-    } else {
-      save(this.storage);
+    if (options && (params.modelCatalog || options.offlineRecoveryScope)) {
+      GatewayHelloStorage.open(options, params).persist(hello.auth, this.cached);
     }
   }
 }

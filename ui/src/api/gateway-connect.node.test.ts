@@ -45,49 +45,79 @@ async function acceptConnect(
 describe("GatewayBrowserClient shared-auth handshake", () => {
   let client: GatewayBrowserClient;
 
-  it("publishes a cold hello and releases held requests while catalog code is still loading", async () => {
-    const loading = Promise.withResolvers<void>();
-    vi.doMock("./gateway-hello-feature-catalog.ts", async (original) => {
-      await loading.promise;
-      return original();
-    });
-    try {
-      const onHello = vi.fn(() => getLatestWebSocket().sent.length);
-      client = createClient({ onHello });
-      const first = await startConnect(client);
-      const held = client.request("sessions.list").catch(() => undefined);
-      first.ws.emitMessage(
-        gatewaySuccessFrame(first.connectFrame.id, {
-          type: "hello-ok",
-          protocol: PROTOCOL_VERSION,
-          features: { methods: ["sessions.list"], events: [], catalogRevision: "a".repeat(43) },
-        }),
-      );
-      await vi.advanceTimersByTimeAsync(0);
-      expect(onHello).toHaveReturnedWith(1);
-      expect(first.ws.sent.map((frame) => JSON.parse(frame).method)).toEqual([
-        "connect",
-        "sessions.list",
-      ]);
-      first.ws.emitClose(1006, "disconnected");
-      await held;
-      await vi.advanceTimersByTimeAsync(2_000);
-      const legacy = await challengeConnect(client, "legacy-while-loading");
-      await acceptConnect(legacy, { role: "operator", scopes: [] });
-      expect(onHello).toHaveBeenCalledTimes(2);
-      loading.resolve();
-      await vi.dynamicImportSettled();
-      legacy.ws.emitClose(1006, "disconnected");
-      await vi.advanceTimersByTimeAsync(2_000);
-      const next = await challengeConnect(client, "after-legacy");
-      expect(
-        next.connectFrame.params.caps?.filter((cap) => cap.startsWith("hello-feature-catalog-v1")),
-      ).toEqual(["hello-feature-catalog-v1"]);
-    } finally {
-      loading.resolve();
-      vi.doUnmock("./gateway-hello-feature-catalog.ts");
-    }
-  });
+  it.each([undefined, "a".repeat(43)])(
+    "publishes a cold hello without waiting for catalog code (recovery: %s)",
+    async (offlineRecoveryScope) => {
+      const loading = Promise.withResolvers<void>();
+      vi.doMock("./gateway-hello-feature-catalog.ts", async (original) => {
+        await loading.promise;
+        return original();
+      });
+      try {
+        const onHello = vi.fn(() => getLatestWebSocket().sent.length);
+        client = createClient({
+          onHello,
+          offlineRecoveryScope,
+          modelCatalog: { agentId: "main", sessionKey: "agent:main:main" },
+        });
+        client.start();
+        const ws = getLatestWebSocket();
+        ws.emitOpen();
+        ws.emitConnectChallenge({
+          nonce: "cold",
+          ts: 1_800_000_000_000,
+          capabilities: ["model-catalog-snapshot", "model-catalog-revision"],
+        });
+        expect(await client.connectSent).toBe(true);
+        const first: Awaited<ReturnType<typeof startConnect>> = {
+          ws,
+          connectFrame: JSON.parse(ws.sent[0]!),
+        };
+        expect(first.connectFrame.params.modelCatalog).toEqual({
+          agentId: "main",
+          sessionKey: "agent:main:main",
+        });
+        expect(
+          first.connectFrame.params.caps?.filter((cap) =>
+            cap.startsWith("hello-feature-catalog-v1"),
+          ),
+        ).toEqual(["hello-feature-catalog-v1"]);
+        const held = client.request("sessions.list").catch(() => undefined);
+        first.ws.emitMessage(
+          gatewaySuccessFrame(first.connectFrame.id, {
+            type: "hello-ok",
+            protocol: PROTOCOL_VERSION,
+            features: { methods: ["sessions.list"], events: [], catalogRevision: "a".repeat(43) },
+          }),
+        );
+        await vi.advanceTimersByTimeAsync(0);
+        expect(onHello).toHaveReturnedWith(1);
+        expect(first.ws.sent.map((frame) => JSON.parse(frame).method)).toEqual([
+          "connect",
+          "sessions.list",
+        ]);
+        first.ws.emitClose(1006, "disconnected");
+        await held;
+        await vi.advanceTimersByTimeAsync(2_000);
+        const legacy = await challengeConnect(client, "legacy-while-loading");
+        await acceptConnect(legacy, { role: "operator", scopes: [] });
+        expect(onHello).toHaveBeenCalledTimes(2);
+        loading.resolve();
+        await vi.dynamicImportSettled();
+        legacy.ws.emitClose(1006, "disconnected");
+        await vi.advanceTimersByTimeAsync(2_000);
+        const next = await challengeConnect(client, "after-legacy");
+        expect(
+          next.connectFrame.params.caps?.filter((cap) =>
+            cap.startsWith("hello-feature-catalog-v1"),
+          ),
+        ).toEqual(["hello-feature-catalog-v1"]);
+      } finally {
+        loading.resolve();
+        vi.doUnmock("./gateway-hello-feature-catalog.ts");
+      }
+    },
+  );
 
   it("retries an unusable compact hello without negotiation after the catalog import failed", async () => {
     // mock-isolation: The catalog import itself must fail before any exports are available.

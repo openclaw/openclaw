@@ -1,36 +1,28 @@
+import { sha256 } from "@noble/hashes/sha2.js";
 import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { isIncognitoSessionKey } from "../../../src/shared/incognito-session-key.js";
 import { operatorScopeSatisfied } from "../../../src/shared/operator-scope-compat.js";
-import { sessionRefFromPath } from "../app-session-route-paths.ts";
 import { readBootRecord } from "../app/boot-record.ts";
-import { readModelRevision, type RevisionClient } from "../app/gateway-model-revision.ts";
 import { getSafeLocalStorage } from "../local-storage.ts";
 import type {
   ConnectPlan,
   GatewayBrowserClientOptions,
   GatewayHelloOk,
 } from "./gateway-connect-plan.ts";
+import { eligibleHelloTarget, encodeHelloDigest, helloStorageKey } from "./gateway-hello-cache.ts";
 
-export { saveModelRevision } from "../app/gateway-model-revision.ts";
+function digest(fields: unknown[]) {
+  return sha256(new TextEncoder().encode(JSON.stringify(fields)));
+}
+function helloDigest(fields: unknown[]) {
+  return encodeHelloDigest(digest(fields));
+}
 
 type Features = NonNullable<GatewayHelloOk["features"]>;
 
 const MAX_SIZE = 64 * 1024;
 const MAX_AGE = 30 * 24 * 60 * 60 * 1000;
 const revisionPattern = /^[A-Za-z0-9_-]{43}$/;
-type Target = ConnectPlan["params"]["modelCatalog"];
-
-function eligible(target: Target): boolean {
-  if (target) {
-    return !("shortId" in target) && !isIncognitoSessionKey(target.sessionKey);
-  }
-  const route = sessionRefFromPath(globalThis.location?.pathname ?? "");
-  return (
-    route?.kind === "main" ||
-    (route?.kind === "literal" && !isIncognitoSessionKey(route.sessionKey))
-  );
-}
 
 function identifiers(value: unknown): value is string[] {
   return (
@@ -59,16 +51,6 @@ function project(value: unknown): Features | undefined {
   return { methods, events, ...(capabilities ? { capabilities } : {}), catalogRevision };
 }
 
-async function digest(fields: unknown[]): Promise<string> {
-  const bytes = new TextEncoder().encode(JSON.stringify(fields));
-  const result = await crypto.subtle.digest("SHA-256", bytes);
-  let binary = "";
-  for (const byte of new Uint8Array(result)) {
-    binary += String.fromCharCode(byte);
-  }
-  return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/[=]+$/u, "");
-}
-
 function authenticatedOwner(auth?: GatewayHelloOk["auth"]): string | undefined {
   return auth?.role === "operator" &&
     Array.isArray(auth.scopes) &&
@@ -91,21 +73,14 @@ export class GatewayHelloStorage {
   matches(auth: GatewayHelloOk["auth"]) {
     return !this.coldOwner || this.coldOwner === authenticatedOwner(auth);
   }
-  eligible(target: Target) {
-    return eligible(target);
-  }
 
-  static async open(
-    options: GatewayBrowserClientOptions,
-    params: ConnectPlan["params"],
-    connection: RevisionClient,
-  ) {
+  static open(options: GatewayBrowserClientOptions, params: ConnectPlan["params"], raw?: string) {
     const catalog = new GatewayHelloStorage();
     const { client, device, modelCatalog } = params;
     const storage = getSafeLocalStorage();
     if (
       !storage ||
-      !eligible(modelCatalog) ||
+      !eligibleHelloTarget(modelCatalog) ||
       !globalThis.location?.origin ||
       location.origin === "null" ||
       !operatorScopeSatisfied("operator.read", params.scopes ?? []) ||
@@ -128,26 +103,22 @@ export class GatewayHelloStorage {
       ) {
         return catalog;
       }
-      const [key, binding] = await Promise.all([
-        digest([location.origin, endpoint.href]),
-        digest([
-          location.origin,
-          endpoint.href,
-          client.id,
-          client.mode,
-          client.version,
-          client.buildId,
-          client.platform,
-          device?.id,
-        ]),
+      catalog.key = helloStorageKey(digest([location.origin, endpoint.href]));
+      const binding = helloDigest([
+        location.origin,
+        endpoint.href,
+        client.id,
+        client.mode,
+        client.version,
+        client.buildId,
+        client.platform,
+        device?.id,
       ]);
-      catalog.key = "openclaw.control.helloFeatures.v1:" + key;
       catalog.binding = binding;
       const owner = options.offlineRecoveryScope;
       if (!owner || !revisionPattern.test(owner)) {
         return catalog;
       }
-      const raw = storage.getItem(catalog.key);
       if (!raw || raw.length > MAX_SIZE) {
         return catalog;
       }
@@ -193,21 +164,10 @@ export class GatewayHelloStorage {
       if (
         features &&
         features.catalogRevision ===
-          (await digest([features.methods, features.events, features.capabilities]))
+          helloDigest([features.methods, features.events, features.capabilities])
       ) {
         catalog.cached = features;
         catalog.coldOwner = owner;
-        if (
-          connection.offlineRecoveryScope === owner &&
-          modelCatalog &&
-          "knownModelCatalogRevision" in params &&
-          !params.knownModelCatalogRevision
-        ) {
-          const hint = readModelRevision(connection, modelCatalog);
-          if (hint) {
-            params.knownModelCatalogRevision = hint;
-          }
-        }
       }
     } catch {}
     return catalog;

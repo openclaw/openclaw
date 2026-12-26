@@ -1,37 +1,62 @@
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { GATEWAY_CLIENT_CAPS } from "../../../packages/gateway-protocol/src/client-info.js";
 import { FIRST_REPLY_TIMEOUT_MS } from "../../../packages/gateway-protocol/src/long-operation-receipts.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import type { GatewayClient } from "../server-methods/client-types.js";
 import type { GatewayFrameWriteObserver } from "./connection-transport.js";
 import type { GatewayWsClient } from "./ws-types.js";
 
 const log = createSubsystemLogger("gateway/presence");
-const PIPELINE_GRACE_MS = 500;
 const CHAT_BOOT_GRACE_MS = 5_000;
 const INITIAL_PRESENCE_RETIRE_MS = 2 * FIRST_REPLY_TIMEOUT_MS;
 const PRESENCE_DRAIN = "presence-drain";
-const claims = new WeakMap<GatewayClient, () => GatewayFrameWriteObserver>();
-
-export function noteInitialPresenceSubscription(client: GatewayClient, params: unknown) {
-  if (
-    isRecord(params) &&
-    typeof params.key === "string" &&
-    params.key &&
-    isRecord(params.initialHistory)
-  ) {
-    return claims.get(client)?.();
-  }
-  return undefined;
-}
+type HeldPresence = {
+  refresh?: (client: GatewayWsClient) => void;
+  finish: () => void;
+  claim?: () => ReturnType<GatewayFrameWriteObserver>;
+};
 
 export class InitialPresence {
-  readonly #held = new Map<GatewayWsClient, { refresh?: (client: GatewayWsClient) => void }>();
+  readonly #held = new Map<GatewayWsClient, HeldPresence>();
+
+  prepareSubscription(client: GatewayWsClient, params: unknown) {
+    const state = this.#held.get(client);
+    if (!state?.claim || !isRecord(asOptionalRecord(params)?.initialHistory)) {
+      return undefined;
+    }
+    let drain: ReturnType<GatewayFrameWriteObserver> | undefined;
+    let writing = false;
+    return {
+      applied: () => {
+        drain ??= state.claim?.();
+      },
+      observeResponse(payload: unknown): GatewayFrameWriteObserver | undefined {
+        const result = asOptionalRecord(payload);
+        const onWritten = drain;
+        if (
+          !onWritten ||
+          result?.subscribed !== true ||
+          asOptionalRecord(result.initialHistory)?.ok !== true
+        ) {
+          return undefined;
+        }
+        return () => {
+          writing = true;
+          return onWritten;
+        };
+      },
+      settle: () => {
+        if (!writing && (drain || state.claim)) {
+          state.finish();
+        }
+      },
+    };
+  }
 
   hold(client: GatewayWsClient) {
     const { connectionSignal: signal } = client;
     if (
       client.presenceDeferred !== false ||
+      !client.connect.caps?.includes(GATEWAY_CLIENT_CAPS.CHAT_STARTUP_COMMANDS_ON_DEMAND) ||
       !client.webSocket ||
       !signal ||
       signal.aborted ||
@@ -39,7 +64,6 @@ export class InitialPresence {
     ) {
       return undefined;
     }
-    const state: { refresh?: (client: GatewayWsClient) => void } = {};
     let timer: ReturnType<typeof setTimeout> | undefined;
     let removePong = () => {};
     const finish = () => {
@@ -47,7 +71,7 @@ export class InitialPresence {
         return;
       }
       this.#held.delete(client);
-      claims.delete(client);
+      state.claim = undefined;
       signal.removeEventListener("abort", finish);
       clearTimeout(timer);
       removePong();
@@ -55,10 +79,11 @@ export class InitialPresence {
         state.refresh?.(client);
       }
     };
+    const state: HeldPresence = { finish };
     this.#held.set(client, state);
     signal.addEventListener("abort", finish, { once: true });
-    claims.set(client, () => {
-      claims.delete(client);
+    state.claim = () => {
+      state.claim = undefined;
       clearTimeout(timer);
       timer = setTimeout(() => {
         log.warn("releasing initial presence after subscription drain timeout");
@@ -66,13 +91,13 @@ export class InitialPresence {
       }, INITIAL_PRESENCE_RETIRE_MS);
       timer.unref();
       let observed = false;
-      return () => (error) => {
+      return (error) => {
         if (observed || signal.aborted || this.#held.get(client) !== state) {
           return;
         }
         observed = true;
         if (error) {
-          log.warn("initial presence remains held after a failed subscription response write");
+          finish();
           return;
         }
         const socket = client.webSocket;
@@ -102,15 +127,10 @@ export class InitialPresence {
           log.warn("initial presence remains held after a failed drain ping");
         }
       };
-    });
+    };
     return () => {
-      if (claims.has(client)) {
-        timer = setTimeout(
-          finish,
-          client.connect.caps?.includes(GATEWAY_CLIENT_CAPS.CHAT_STARTUP_COMMANDS_ON_DEMAND)
-            ? CHAT_BOOT_GRACE_MS
-            : PIPELINE_GRACE_MS,
-        );
+      if (state.claim) {
+        timer = setTimeout(finish, CHAT_BOOT_GRACE_MS);
         timer.unref();
       }
     };
