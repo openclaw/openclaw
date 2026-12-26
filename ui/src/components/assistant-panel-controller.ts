@@ -102,6 +102,7 @@ export function createAssistantPanel(
   let returnFocus: (() => void) | undefined;
   let targetScope = "";
   let refreshing = false;
+  let splitRestored = false;
   let homeDefaults: {
     agentsList?: ApplicationContext["agents"]["state"]["agentsList"];
     hello?: ApplicationContext["gateway"]["snapshot"]["hello"];
@@ -125,6 +126,8 @@ export function createAssistantPanel(
     refreshing = true;
     try {
       const wasOpen = dockLayout.open;
+      splitRestored ||=
+        !isSessionRouteId(props.pageRouteId) || Boolean(props.getPresentedChatPanes?.().length);
       const hadFocus = wasOpen && element.contains(document.activeElement);
       const scope = getContext()?.gateway.connection.gatewayUrl ?? "";
       if (scope !== targetScope) {
@@ -251,6 +254,7 @@ export function createAssistantPanel(
       initialized = mounted = true;
       stops = [
         listen(narrowDock, "change", refresh),
+        listen(narrowSplit, "change", refresh),
         listen(document, CHAT_ROUTE_READY_EVENT, refresh),
         listen(document, CHAT_TRANSCRIPT_LOADING_CHANGED_EVENT, refresh),
         listen(document, CHAT_PANE_LIFECYCLE_CHANGED_EVENT, inputsChanged, { capture: true }),
@@ -434,9 +438,8 @@ export function createAssistantPanel(
     const layout = splitLayout();
     return (
       layout !== undefined &&
-      isSessionRouteId(props.pageRouteId) &&
+      !splitRestored &&
       !props.pageRouteFailed &&
-      props.getPresentedChatPanes?.().length === 0 &&
       layout.columns.some((column) =>
         column.panes.some(
           (pane) =>

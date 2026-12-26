@@ -18,6 +18,7 @@ import {
 } from "../pages/chat/chat-history-events.ts";
 import type { ChatPaneElement } from "../pages/chat/chat-pane-elements.ts";
 import { publishChatWorkContext } from "../pages/chat/chat-work-context.ts";
+import { CHAT_SPLIT_NARROW_QUERY } from "../pages/chat/split-layout-persistence.ts";
 import { createContext } from "../pages/custodian/custodian-page.test-harness.ts";
 import { CustodianSessionStore } from "../pages/custodian/custodian-session-store.ts";
 import {
@@ -392,8 +393,41 @@ describe("assistant panel", () => {
     Object.assign(context, { theme: { settings: { chatSplitLayout: homeSplit } } });
     await update(panel, { getPresentedChatPanes: () => [] });
     expect(panel.assistantPanelOpen).toBe(false);
-    await update(panel, { pageRouteId: "appearance" });
+    const work = Object.assign(document.createElement("div"), { sessionKey: "agent:main:task" });
+    await update(panel, { getPresentedChatPanes: () => [work] });
     expect(panel.assistantPanelOpen).toBe(true);
+    await update(panel, { getPresentedChatPanes: () => [] });
+    expect(panel.assistantPanelOpen).toBe(true);
+  });
+
+  it("restores Home when the window widens into a split whose Main pane hides its chat", async () => {
+    const narrow = Object.assign(new EventTarget(), { matches: true });
+    const wide = Object.assign(new EventTarget(), { matches: false });
+    vi.stubGlobal("matchMedia", (query: string) =>
+      query === CHAT_SPLIT_NARROW_QUERY ? narrow : wide,
+    );
+    const { context, panel } = await mountPanel({
+      homeAvailable: true,
+      pageRouteId: "chat",
+      pageSessionKey: "agent:main:task",
+      pageAgentId: "main",
+    });
+    Object.assign(context, { theme: { settings: { chatSplitLayout: homeSplit } } });
+    await openHome(panel);
+    const main = Object.assign(document.createElement("div"), {
+      sessionKey: "agent:main:home",
+      conversationHidden: true,
+    });
+    await update(panel, {
+      pageSessionKey: main.sessionKey,
+      getPresentedChatPanes: () => [main],
+      getPrimaryChatPane: () => main,
+    });
+    expect(home(panel)).toBeNull();
+    narrow.matches = false;
+    narrow.dispatchEvent(new Event("change"));
+    await panel.updateComplete;
+    expect(home(panel)?.sessionKey).toBe(main.sessionKey);
   });
 
   it("replaces the custodian with an activation-owned session and follows navigation without restoring closed docks", async () => {

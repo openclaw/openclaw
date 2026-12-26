@@ -28,7 +28,9 @@ export function homePaneSelection(params: {
       return false;
     }
     chatInputOwnerForContext(context).claim(region);
-    focusComposerInput(pane.composerElement, { preventScroll: true });
+    if (pane.focusComposerInput?.() === false) {
+      focusComposerInput(pane.composerElement, { preventScroll: true });
+    }
     return true;
   };
 }

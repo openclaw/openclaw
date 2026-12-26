@@ -7,6 +7,7 @@ export type ChatPaneElement = HTMLElement & {
   active?: boolean;
   agentId?: string;
   readonly conversationHidden?: boolean;
+  focusComposerInput?: () => boolean;
   adoptPrefetchedHistory?: (history: PrefetchedChatHistory, requestedCursor?: string) => void;
   readonly composerElement?: HTMLTextAreaElement | null;
   readonly composerRestored?: Promise<void>;
