@@ -137,6 +137,15 @@ public final class OpenClawChatViewModel {
     public internal(set) var isSubmittingDraft = false
     /// The user message shown at the Send tap while its send is still checked, prepared and saved.
     var optimisticSendMessageID: UUID?
+    /// That message takes the outbox route offline or behind another reply (`prepareLiveRoute`), so it shows in
+    /// the queue from the tap.
+    var optimisticSendWaitsForReply = false
+    /// Sends the Gateway reported holding for a later turn on the last outbox confirmation read.
+    var gatewayHeldInputRunIDs = Set<String>()
+    /// Held sends the Gateway already withdrew while the outbox still has to record it.
+    var withdrawnQueuedCommandIDs = Set<String>()
+    /// Outbox commands whose `chat.send` has started. Before that a send may still be uploading its attachments.
+    var outboxDispatchedCommandIDs = Set<String>()
     /// Attachments and preparing tiles that send took. They stay in `attachments`, `preparingAttachments`
     /// and the stored draft, hidden from the composer, until the send takes them or gives them back.
     var heldAttachmentIDs: Set<UUID> = []

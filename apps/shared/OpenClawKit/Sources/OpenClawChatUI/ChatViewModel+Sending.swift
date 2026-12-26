@@ -477,6 +477,11 @@ extension OpenClawChatViewModel {
                     durationSeconds: tile.durationSeconds)
             }
         self.optimisticSendMessageID = messageID
+        let mode = draft.queueMode?.rawValue ?? self.currentSessionEntry()?.effectiveQueueMode
+        let outboxBacklog = mode != "steer" && mode != "interrupt" &&
+            self.outboxStatesByMessageID.values.contains { !$0.isFailed }
+        self.optimisticSendWaitsForReply = outbox != nil &&
+            (!healthOK || outboxBacklog || self.sendWaitsForReply(runID: draft.sendID, queueMode: draft.queueMode))
         appendMessage(OpenClawChatMessage(
             id: messageID,
             role: "user",
@@ -521,6 +526,7 @@ extension OpenClawChatViewModel {
             return
         }
         self.optimisticSendMessageID = nil
+        self.optimisticSendWaitsForReply = false
         self.heldAttachmentIDs = []
     }
 
@@ -538,6 +544,7 @@ extension OpenClawChatViewModel {
     private func giveBackOptimisticSend(_ draft: SendDraft) {
         guard let messageID = draft.optimisticMessageID, self.optimisticSendMessageID == messageID else { return }
         self.optimisticSendMessageID = nil
+        self.optimisticSendWaitsForReply = false
         self.heldAttachmentIDs = []
         self.removeMessage(id: messageID)
         if !draft.isDraftStored, self.visibleComposerKey == draft.composerSessionKey,

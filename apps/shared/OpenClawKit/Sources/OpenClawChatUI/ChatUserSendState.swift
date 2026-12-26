@@ -6,7 +6,8 @@ struct ChatUserSendPresentation {
     enum Phase: Equatable {
         /// Leaving the device (saved, sending, or waiting for history to confirm it): dimmed, no time.
         case sending
-        /// Saved but held behind a running reply or a closed connection: dimmed, "Queued".
+        /// Saved but held behind a running reply or a closed connection. It waits above the composer, not in
+        /// the transcript (`ChatQueuedMessagesStrip`).
         case queued
         /// Uploading its attachments right now.
         case uploading
@@ -32,11 +33,10 @@ struct ChatUserSendPresentation {
             return
         }
         guard let state = viewModel.outboxState(for: message.id) else { return nil }
-        let pending: Phase = viewModel.outboxSendContextByMessageID[message.id]?
-            .waitsForReply == true ? .queued : .sending
+        let pending: Phase = viewModel.messageQueue.holds(message.id) ? .queued : .sending
         switch state {
         case .queued:
-            self.phase = viewModel.healthOK ? pending : .queued
+            self.phase = pending
         case .sending:
             self.phase = viewModel.healthOK && message.content.contains(where: \.isInlineAttachment)
                 ? .uploading : pending
