@@ -77,6 +77,7 @@ type BuildCodexPluginThreadConfigParams = {
   request: CodexPluginRuntimeRequest;
   configCwd?: string;
   threadId?: string;
+  freshInventory?: boolean;
   appCache?: CodexAppInventoryCache;
   appCacheKey: string;
   metadataCache?: CodexPluginMetadataCache;
@@ -184,7 +185,7 @@ export async function buildCodexPluginThreadConfig(
   const appInventoryRefreshDeferredForActivation = activationRequired && appInventoryMissing;
   if (!activationRequired && appInventoryMissing) {
     await refreshInventory({
-      forceRefetch: false,
+      forceRefetch: params.freshInventory === true,
       reason: "initial_missing",
     });
   }

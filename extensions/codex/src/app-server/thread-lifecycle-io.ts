@@ -101,6 +101,21 @@ export type CodexStartThreadContext = CodexThreadRequestContext & {
   replacementPredecessor?: CodexAppServerThreadBinding;
 };
 
+function lostAdmittedApps(
+  previous: CodexAppServerThreadBinding | undefined,
+  current: CodexPluginThreadConfig,
+): boolean {
+  return (
+    !current.diagnostics.some((item) => item.code === "plugin_config_timeout") &&
+    Object.entries(previous?.pluginAppPolicyContext?.apps ?? {}).some(
+      ([id, app]) =>
+        !Object.hasOwn(current.policyContext.apps, id) &&
+        (app.source === "account" ||
+          current.policyContext.pluginAppIds[app.configKey]?.includes(id)),
+    )
+  );
+}
+
 export async function resumeExistingCodexThread(
   params: CodexStartOrResumeThreadParams,
   context: CodexResumeThreadContext,
@@ -257,14 +272,17 @@ export async function resumeExistingCodexThread(
       );
     }
     const loadedPluginThreadConfig = await context.buildLoadedPluginThreadConfig?.(resumeBinding);
+    const ordinaryResume =
+      resumeBinding.connectionScope !== "supervision" && !resumeBinding.pendingResumeConfiguration;
     if (
       loadedPluginThreadConfig &&
-      loadedPluginThreadConfig.fingerprint !==
-        (pluginThreadConfig?.fingerprint ?? resumeBinding.pluginAppsFingerprint)
+      (loadedPluginThreadConfig.fingerprint !==
+        (pluginThreadConfig?.fingerprint ?? resumeBinding.pluginAppsFingerprint) ||
+        (ordinaryResume &&
+          !resumeBinding.preserveNativeModel &&
+          lostAdmittedApps(resumeBinding, loadedPluginThreadConfig)))
     ) {
-      ordinaryAppConfigChanged =
-        resumeBinding.connectionScope !== "supervision" &&
-        !resumeBinding.pendingResumeConfiguration;
+      ordinaryAppConfigChanged = ordinaryResume;
       throw new Error("Codex thread app policy changed; a fresh thread configuration is required");
     }
     const provisionalAppIds =
@@ -525,10 +543,7 @@ export async function startFreshCodexThread(
   } = context;
   const lostApps =
     prebuiltPluginThreadConfig &&
-    !prebuiltPluginThreadConfig.diagnostics.some((item) => item.code === "plugin_config_timeout") &&
-    Object.keys(replacementPredecessor?.pluginAppPolicyContext?.apps ?? {}).some(
-      (id) => !Object.hasOwn(prebuiltPluginThreadConfig.policyContext.apps, id),
-    );
+    lostAdmittedApps(replacementPredecessor, prebuiltPluginThreadConfig);
   const provider = params.pluginThreadConfig;
   let pluginThreadConfig = provider?.enabled ? prebuiltPluginThreadConfig : undefined;
   if (provider?.enabled && (!pluginThreadConfig || lostApps)) {

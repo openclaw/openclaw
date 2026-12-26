@@ -211,6 +211,7 @@ export function prepareCodexPluginThreadConfigStartupProvider(prepared: {
           policy,
           appCacheKey,
           threadId: buildOptions?.threadId,
+          freshInventory: buildOptions?.freshInventory,
           appCache: inventory,
           metadataCache,
           failClosedOnTimeout: Boolean(params.scheduledRuntimeAuthority),

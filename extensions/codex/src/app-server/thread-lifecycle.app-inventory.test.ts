@@ -142,11 +142,13 @@ describe("Codex app inventory across physical process restart", () => {
       const abort = new AbortController();
       const faults: {
         missingInventoryThreadId?: string;
+        accountSnapshotCallable: boolean;
+        beforeAccountRefresh?: () => Promise<void>;
         beforeInventory?: () => Promise<void>;
         beforeMcpAttestation?: () => Promise<void>;
         activeInheritedMcp?: boolean;
         unsubscribe?: Error;
-      } = {};
+      } = { accountSnapshotCallable: !accountRevoked };
       let closeError: Error | undefined;
       const appCache = new CodexAppInventoryCache();
       const metadataCache = new CodexPluginMetadataCache();
@@ -234,8 +236,13 @@ describe("Codex app inventory across physical process restart", () => {
               : currentConfig;
             const apps = isJsonObject(effective?.apps) ? effective.apps : {};
             const app = isJsonObject(apps[appId]) ? apps[appId] : {};
+            if (!threadId && method === "app/installed" && requestParams.forceRefresh === true) {
+              await faults.beforeAccountRefresh?.();
+              faults.accountSnapshotCallable = !accountRevoked;
+            }
+            const callable = threadId ? !accountRevoked : faults.accountSnapshotCallable;
             const row = {
-              ...appInfo(appId, !accountRevoked),
+              ...appInfo(appId, !threadId || !accountRevoked),
               isEnabled:
                 effective?.["features.apps"] !== false &&
                 app.enabled === true &&
@@ -259,7 +266,7 @@ describe("Codex app inventory across physical process restart", () => {
                 {
                   forceRefresh: requestParams.forceRefresh === true,
                 },
-                { callableByAppId: { [appId]: !accountRevoked && row.isEnabled } },
+                { callableByAppId: { [appId]: callable && row.isEnabled } },
               );
             }
             return codexAppInventoryResponse(method, rows, {
@@ -622,19 +629,27 @@ describe("Codex app inventory across physical process restart", () => {
   );
 
   it.each([
-    { lifecycle: "cold", scheduled: false },
-    { lifecycle: "warm", scheduled: true },
+    { lifecycle: "cold", scheduled: false, scope: "thread" },
+    { lifecycle: "warm", scheduled: true, scope: "thread" },
+    { lifecycle: "warm", scheduled: false, scope: "replacement" },
   ])(
-    "contains $lifecycle ask inventory timeouts, scheduled=$scheduled",
-    async ({ lifecycle, scheduled }) => {
+    "contains $lifecycle $scope inventory timeouts, scheduled=$scheduled",
+    async ({ lifecycle, scheduled, scope }) => {
       const f = await continuation(
         scheduled,
         lifecycle,
-        codexPluginConfig({ allow_all_plugins: true, allow_destructive_actions: "ask" }),
+        scope === "replacement"
+          ? pluginConfig
+          : codexPluginConfig({ allow_all_plugins: true, allow_destructive_actions: "ask" }),
       );
       const binding = f.readBinding();
       const release = createDeferred<void>();
-      f.process.faults.beforeInventory = () => release.promise;
+      if (scope === "replacement") {
+        f.process.faults.missingInventoryThreadId = f.first.threadId;
+        f.process.faults.beforeAccountRefresh = () => release.promise;
+      } else {
+        f.process.faults.beforeInventory = () => release.promise;
+      }
       f.appServer.requestTimeoutMs = 400;
       vi.spyOn(Date, "now").mockReturnValue(Date.now());
       const boundary = f.calls.length;
@@ -650,6 +665,15 @@ describe("Codex app inventory across physical process restart", () => {
           return;
         }
         const second = await f.process.run();
+        const refreshes = f.calls
+          .slice(boundary)
+          .filter(
+            (call) =>
+              call.method === "app/installed" && !call.params.threadId && call.params.forceRefresh,
+          );
+        if (scope === "replacement") {
+          expect(refreshes).toHaveLength(1);
+        }
         expect(second.threadId).not.toBe(f.first.threadId);
         expect(f.readBinding()?.threadId).toBe(second.threadId);
         expect(f.readBinding()?.pluginAppPolicyContext?.apps).toEqual({});
@@ -672,39 +696,44 @@ describe("Codex app inventory across physical process restart", () => {
     },
   );
 
-  it.each(["warm", "cold"])(
-    "checks the account when only the %s predecessor has lost its app inventory",
-    async (lifecycle) => {
+  it.each([
+    { lifecycle: "warm", account: "restored" },
+    { lifecycle: "cold", account: "restored" },
+    { lifecycle: "warm", account: "revoked" },
+    { lifecycle: "cold", account: "revoked" },
+  ])(
+    "forces a fresh account snapshot on $lifecycle replacement: $account",
+    async ({ lifecycle, account }) => {
       const f = await continuation(false, lifecycle);
-      f.process.faults.missingInventoryThreadId = f.first.threadId;
+      if (account === "revoked") {
+        f.revokeAccount();
+      } else {
+        f.process.faults.missingInventoryThreadId = f.first.threadId;
+        f.process.faults.accountSnapshotCallable = false;
+      }
       const boundary = f.calls.length;
       const second = await f.process.run();
       expect(second.threadId).not.toBe(f.first.threadId);
-      expect(f.readBinding()?.pluginAppPolicyContext?.apps[appId]).toBeDefined();
-      expect(f.process.loadedThreads.get(second.threadId)).toMatchObject({
-        apps: { [appId]: { enabled: true } },
-      });
-      const reads = f.calls.slice(boundary).filter((call) => call.method === "app/installed");
-      expect(reads.some((call) => !call.params.threadId)).toBe(true);
-      expect(reads.some((call) => call.params.threadId === second.threadId)).toBe(true);
-    },
-  );
-
-  it.each(["cold", "warm"])(
-    "keeps revoked account apps unavailable on %s recovery",
-    async (lifecycle) => {
-      const f = await continuation(false, lifecycle);
-      f.revokeAccount();
-      const boundary = f.calls.length;
-      const second = await f.process.run();
-      expect(second.pluginAppPolicyContext?.apps).not.toHaveProperty(appId);
-      expect(f.readBinding()?.pluginAppPolicyContext?.apps).not.toHaveProperty(appId);
+      expect(f.readBinding()?.threadId).toBe(second.threadId);
       const reads = f.calls
         .slice(boundary)
         .filter((call) => ["app/installed", "app/read"].includes(call.method));
-      expect(reads.length).toBeGreaterThan(0);
-      expect(reads.some((call) => call.params.threadId && call.loaded)).toBe(true);
+      const installed = reads.filter((call) => call.method === "app/installed");
+      expect(
+        installed.filter((call) => !call.params.threadId).map((call) => call.params.forceRefresh),
+      ).toEqual(lifecycle === "cold" ? [false, true] : [true]);
+      expect(installed.some((call) => call.params.threadId === f.first.threadId)).toBe(true);
       expect(reads.every((call) => !call.params.threadId || call.loaded)).toBe(true);
+      const config = f.process.loadedThreads.get(second.threadId);
+      if (account === "restored") {
+        expect(f.readBinding()?.pluginAppPolicyContext?.apps[appId]).toBeDefined();
+        expect(config).toMatchObject({ apps: { [appId]: { enabled: true } } });
+        expect(installed.some((call) => call.params.threadId === second.threadId)).toBe(true);
+      } else {
+        expect(second.pluginAppPolicyContext?.apps).toEqual({});
+        expect(f.readBinding()?.pluginAppPolicyContext?.apps).toEqual({});
+        expect(config?.["features.apps"]).toBe(false);
+      }
     },
   );
 
