@@ -7,7 +7,7 @@ import { getOptionalWhatsAppChannelRuntime } from "./runtime.js";
 export const WHATSAPP_CONNECTION_CONTROLLER_CAPABILITY = "connection-controller";
 export const WHATSAPP_CONNECTION_OWNER_PENDING_CAPABILITY = "connection-owner-pending";
 
-type WhatsAppConnectionControllerHandle = {
+export type WhatsAppConnectionControllerHandle = {
   getActiveListener(): ActiveWebListener | null;
   getCurrentSock(): WASocket | null;
   getSelfIdentity(): WhatsAppSelfIdentity | null;
