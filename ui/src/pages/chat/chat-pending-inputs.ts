@@ -58,8 +58,9 @@ export function reconcileQueuedInputs(
   page: ChatPendingInputsPage,
   receipts?: ChatInputReceipts,
   queriedRunIds: readonly string[] = [],
-  merge = false,
+  source: "latest" | "older" | "delta" = "latest",
 ): ChatPendingInputView["queuedInputs"] {
+  const merge = source === "delta";
   if (!merge && page.queuedCount === 0) {
     return [];
   }
@@ -72,18 +73,30 @@ export function reconcileQueuedInputs(
       inactive.add(receipt.runId);
     }
   }
-  const current = new Map((completePage ? [] : queued).map((input) => [input.id, input]));
+  const updates = new Map(page.items.map((input) => [input.id, input]));
+  const ordered = (completePage ? [] : queued).flatMap((input) => {
+    const updated = updates.get(input.id);
+    return updated ? (updated.queued ? [updated] : []) : [input];
+  });
+  let insertAt =
+    source === "older"
+      ? ordered.findLastIndex((input) => updates.has(input.id)) + 1
+      : ordered.length;
   let updateWaitingFor = !merge;
-  for (const input of page.items) {
-    if (input.queued) {
-      updateWaitingFor = true;
-      current.set(input.id, input);
-    } else {
-      current.delete(input.id);
+  for (const input of [...updates.values()].reverse()) {
+    if (!input.queued) {
+      continue;
+    }
+    updateWaitingFor = true;
+    const heldAt = ordered.findIndex((held) => held.id === input.id);
+    if (heldAt < 0) {
+      ordered.splice(insertAt, 0, input);
+    } else if (!merge) {
+      insertAt = heldAt;
     }
   }
   const retained: ChatPendingInputView["queuedInputs"] = [];
-  for (const input of current.values()) {
+  for (const input of ordered) {
     if (input.runId && inactive.has(input.runId)) {
       continue;
     }

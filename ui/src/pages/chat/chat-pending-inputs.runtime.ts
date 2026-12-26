@@ -276,7 +276,7 @@ function mergePendingInputs(
     displayPage,
     receipts,
     undefined,
-    true,
+    "delta",
   );
   const unchanged = !page && queuedInputs.length === previous.length;
   const selected = view?.page;
@@ -559,6 +559,7 @@ export async function fetchPendingInputPage(
         page,
         receipts,
         inputRunIds,
+        request.before === undefined ? "latest" : "older",
       );
       view.queuedCount = page.queuedCount ?? view.queuedCount;
       recordPendingInputUpdate(state, view, inputRunIds);
