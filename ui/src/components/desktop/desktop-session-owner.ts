@@ -143,7 +143,6 @@ export class DesktopSessionOwner {
                 resolution.isCurrent() &&
                 target !== undefined &&
                 (target === null || target !== current) &&
-                // A sandbox view closes with its browser; a failed lookup must not close it.
                 !(target === "gateway" && current && sandboxDesktopSource(current))
               ) {
                 this.onTargetChange(findOtherSource ? undefined : target);

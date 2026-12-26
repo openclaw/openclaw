@@ -2,6 +2,7 @@ import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { isAbortError } from "../../infra/abort-signal.js";
 import { hasErrnoCode } from "../../infra/errno.js";
+import { shellEscape } from "../../shared/shell-quote.js";
 import {
   computeSandboxBrowserRuntimeHash,
   SANDBOX_BROWSER_AGENT_WORKSPACE_LABEL,
@@ -77,6 +78,8 @@ export async function readSandboxBrowserObserverTarget(params: {
   scopeKey: string;
   workspaceDir: string;
   agentWorkspaceDir: string;
+  /** Workspaces of all agents that can share this browser. */
+  sharedAgentWorkspaceDirs: readonly string[];
   skillsWorkspaceDir: string;
   workspaceSource?: "managed-worktree";
 }) {
@@ -125,7 +128,6 @@ export async function readSandboxBrowserObserverTarget(params: {
       browser: cfg.browser,
     });
     const mountPlan = await prepareSandboxMountPlan({
-      // The browser tool plans with this engine, so both share its cached Gateway mounts.
       engine: DOCKER_SANDBOX_ENGINE,
       inspectOnly: true,
       workspaceDir: params.workspaceDir,
@@ -138,18 +140,24 @@ export async function readSandboxBrowserObserverTarget(params: {
       tmpfs: docker.tmpfs,
     });
     const startedBy = state.labels[SANDBOX_BROWSER_AGENT_WORKSPACE_LABEL];
-    const expectedHash = computeSandboxBrowserRuntimeHash({
-      ...params,
-      // Agents can share a browser that mounts none of their workspaces, so any of them can have started it.
-      agentWorkspaceDir:
-        cfg.workspaceAccess === "none" && typeof startedBy === "string"
-          ? startedBy
-          : params.agentWorkspaceDir,
-      docker,
-      managedMounts: mountPlan.binds,
-    });
-    // The browser tool replaces an unused browser only when its settings hash differs.
-    if (state.configHash && state.configHash !== expectedHash) {
+    const creatorWorkspaceDirs =
+      cfg.workspaceAccess !== "none"
+        ? [params.agentWorkspaceDir]
+        : typeof startedBy === "string"
+          ? [startedBy]
+          : [params.agentWorkspaceDir, ...params.sharedAgentWorkspaceDirs];
+    const settingsMatch = creatorWorkspaceDirs.some(
+      (agentWorkspaceDir) =>
+        state.configHash ===
+        computeSandboxBrowserRuntimeHash({
+          cfg,
+          docker,
+          workspaceDir: params.workspaceDir,
+          agentWorkspaceDir,
+          managedMounts: mountPlan.binds,
+        }),
+    );
+    if (state.configHash && !settingsMatch) {
       throw new SandboxBrowserLookupError(
         "The running sandbox browser does not match the current sandbox settings, so Desktop cannot show it. Leave every agent that shares this browser idle for more than five minutes. Then let the agent open a page, which starts a new browser, and reopen Desktop.",
       );
@@ -157,7 +165,7 @@ export async function readSandboxBrowserObserverTarget(params: {
     const viewer = readPublishedViewer(state, cfg.browser.noVncPort);
     if (
       !viewer ||
-      state.configHash !== expectedHash ||
+      !settingsMatch ||
       (await compareSandboxMountPlan({
         engine,
         containerName: state.id,
@@ -166,7 +174,7 @@ export async function readSandboxBrowserObserverTarget(params: {
       })) !== "match"
     ) {
       throw new SandboxBrowserLookupError(
-        `The running sandbox browser was not started the way Desktop needs, and the agent keeps using it. To replace only this browser, stop the Gateway and remove its container with \`docker rm --force ${name}\`. Then start the Gateway, let the agent open a page, and reopen Desktop.`,
+        `The running sandbox browser was not started the way Desktop needs, and the agent keeps using it. To replace only this browser, stop the Gateway and, on its host, run \`docker --host ${shellEscape(endpoint)} rm --force ${state.id}\`. Then start the Gateway, let the agent open a page, and reopen Desktop.`,
       );
     }
     return {
@@ -181,7 +189,6 @@ export async function readSandboxBrowserObserverTarget(params: {
     }
     const causes = collectNestedErrorCandidates(error);
     const reason = describeDockerFailure(causes);
-    // A workspace that is gone has no matching browser.
     if (!reason && causes.some((cause) => hasErrnoCode(cause, "ENOENT"))) {
       return undefined;
     }

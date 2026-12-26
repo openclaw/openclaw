@@ -16,11 +16,7 @@ import {
 } from "../../agents/sandbox/config.js";
 import * as containerEngine from "../../agents/sandbox/container-engine.js";
 import * as dockerMountSource from "../../agents/sandbox/docker-mount-source.js";
-import {
-  buildSandboxContainerName,
-  resolveSandboxWorkspaceLayoutPaths,
-  slugifySessionKey,
-} from "../../agents/sandbox/shared.js";
+import { resolveSandboxWorkspaceLayoutPaths } from "../../agents/sandbox/shared.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import {
   createPersonalToolParticipant as participant,
@@ -116,6 +112,8 @@ function fixture() {
 }
 
 it("discovers and observes an existing sandbox browser through the session operator surface", async () => {
+  vi.stubEnv("DOCKER_CONTEXT", undefined);
+  vi.stubEnv("DOCKER_HOST", undefined);
   const config = support.testState.config;
   const workspace = path.resolve("sandbox-observer-fixture");
   const skillLibrarySelections = [
@@ -241,8 +239,9 @@ it("discovers and observes an existing sandbox browser through the session opera
           }
         : undefined,
   });
+  let runtimeConfig = config;
   const context = createDirectChatContext({
-    getRuntimeConfig: () => config,
+    getRuntimeConfig: () => runtimeConfig,
     desktopSessionRegistry,
     workerEnvironmentService: { ...service, startTunnel: vi.fn(), stopTunnel: vi.fn() },
   });
@@ -279,7 +278,6 @@ it("discovers and observes an existing sandbox browser through the session opera
     expect(unreachable).toBe(false);
     expect(unreachableError.message).toMatch(/viewer did not answer/);
     binding!.HostPort = viewer.port;
-    // The browser tool caches the Gateway's own mounts under this engine.
     expect(namespace).toHaveBeenLastCalledWith(containerEngine.DOCKER_SANDBOX_ENGINE);
     closedAtMs = null;
     execute.mockClear();
@@ -324,47 +322,22 @@ it("discovers and observes an existing sandbox browser through the session opera
       await expectObserveRefused(reason);
       vi.mocked(context.logGateway.warn).mockClear();
     };
-    const browserName = buildSandboxContainerName(
-      cfg.browser.containerPrefix,
-      slugifySessionKey(layout.scopeKey),
-    );
+    const removal = `docker --host 'unix:///var/run/docker.sock' rm --force ${id}`;
     const bindings = inspect.Ports[`${cfg.browser.noVncPort}/tcp`]!;
     bindings.push({ HostIp: "0.0.0.0", HostPort: viewer.port });
-    await expectReason(`docker rm --force ${browserName}`);
+    await expectReason(removal);
     bindings.pop();
-    // The settings match, but the container publishes no viewer port.
     inspect.Ports = {};
-    await expectReason(`docker rm --force ${browserName}`);
+    await expectReason(removal);
     inspect.Ports = { [`${cfg.browser.noVncPort}/tcp`]: bindings };
     inspect.Labels["openclaw.configHash"] = "stale";
     await expectReason("Leave every agent that shares this browser idle");
     inspect.Labels["openclaw.configHash"] = configHash;
     const [mount] = inspect.Mounts.splice(0);
-    await expectReason(`docker rm --force ${browserName}`);
+    await expectReason(removal);
     if (mount) {
       inspect.Mounts.push(mount);
     }
-    // Another agent, with a workspace of its own, started the browser that both share.
-    const otherWorkspace = path.join(workspace, "other-agent");
-    inspect.Labels["openclaw.configHash"] = computeSandboxBrowserRuntimeHash({
-      ...layout,
-      agentWorkspaceDir: otherWorkspace,
-      cfg,
-      docker,
-      managedMounts: [`${layout.workspaceDir}:${docker.workdir}:z`],
-    });
-    await expectReason("Leave every agent that shares this browser idle");
-    inspect.Labels[SANDBOX_BROWSER_AGENT_WORKSPACE_LABEL] = otherWorkspace;
-    const [shared] = await invokeEnvironment(
-      "desktop.observe",
-      { source: { kind: "sandbox", sessionKey: identity.sessionKey } },
-      context,
-      client,
-    );
-    expect(shared).toBe(true);
-    delete inspect.Labels[SANDBOX_BROWSER_AGENT_WORKSPACE_LABEL];
-    inspect.Labels["openclaw.configHash"] = configHash;
-
     const inspectDocker = execute.getMockImplementation()!;
     let dockerFailure = "";
     execute.mockImplementation(async (engine, args, options) =>
@@ -469,6 +442,53 @@ it("discovers and observes an existing sandbox browser through the session opera
     expect(execute).not.toHaveBeenCalled();
 
     config.agents.defaults!.sandbox!.browser!.enabled = true;
+
+    const agentWorkspace = path.join(workspace, "this-agent");
+    const otherWorkspace = path.join(workspace, "other-agent");
+    runtimeConfig = structuredClone(config);
+    runtimeConfig.agents!.defaults!.sandbox!.scope = "shared";
+    runtimeConfig.agents!.entries = {
+      [identity.agentId]: { workspace: agentWorkspace },
+      other: { workspace: otherWorkspace },
+    };
+    const sharedCfg = resolveSandboxConfigForAgent(runtimeConfig, identity.agentId);
+    const sharedLayout = resolveSandboxWorkspaceLayoutPaths({
+      cfg: sharedCfg,
+      rawSessionKey: identity.sessionKey,
+      agentId: identity.agentId,
+      workspaceDir: agentWorkspace,
+    });
+    const startedIn = (agentWorkspaceDir: string) =>
+      computeSandboxBrowserRuntimeHash({
+        ...sharedLayout,
+        agentWorkspaceDir,
+        cfg: sharedCfg,
+        docker,
+        managedMounts: [`${sharedLayout.workspaceDir}:${docker.workdir}:z`],
+      });
+    const formerWorkspace = path.join(workspace, "former-agent");
+    inspect.Labels["openclaw.sessionKey"] = sharedLayout.scopeKey;
+    inspect.Mounts = [
+      { Type: "bind", Source: sharedLayout.workspaceDir, Destination: docker.workdir, RW: true },
+    ];
+    const expectShown = async () =>
+      expect(
+        await invokeEnvironment(
+          "desktop.observe",
+          { source: { kind: "sandbox", sessionKey: identity.sessionKey } },
+          context,
+          client,
+        ),
+      ).toMatchObject([true, { control: false }]);
+    inspect.Labels["openclaw.configHash"] = startedIn(otherWorkspace);
+    await expectShown();
+    inspect.Labels["openclaw.configHash"] = startedIn(formerWorkspace);
+    await expectObserveRefused("Leave every agent that shares this browser idle");
+    inspect.Labels[SANDBOX_BROWSER_AGENT_WORKSPACE_LABEL] = formerWorkspace;
+    await expectShown();
+    runtimeConfig = config;
+    execute.mockClear();
+
     replaceSessionEntrySync(
       { ...identity, storePath: config.session!.store },
       {

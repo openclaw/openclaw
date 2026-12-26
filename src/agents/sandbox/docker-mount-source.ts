@@ -175,7 +175,6 @@ export async function resolveDockerSourceNamespace(
   if (engine.id !== "docker" || process.platform !== "linux") {
     return undefined;
   }
-  // Only the daemon selects the answer; a caller's own state guard does not.
   const { DOCKER_HOST, DOCKER_CONTEXT } = engine.baseEnv ?? process.env;
   const key = JSON.stringify([engine.globalArgs, DOCKER_HOST, DOCKER_CONTEXT]);
   if (sourceNamespace?.key === key) {

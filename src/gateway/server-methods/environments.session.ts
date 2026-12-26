@@ -43,7 +43,6 @@ export function warnSandboxBrowserLookupFailed(
   context: Pick<GatewayRequestHandlerOptions["context"], "logGateway">,
   error: unknown,
 ) {
-  // A log line is short, so it holds the cause and not the text that the operator already sees.
   const cause = error instanceof Error ? (error.cause ?? error) : error;
   context.logGateway.warn(`sandbox browser lookup failed: ${formatForLog(cause)}`);
 }
@@ -313,7 +312,6 @@ export const environmentsSessionHandlers: GatewayRequestHandlers = {
               placementService: context.workerSessionPlacementService,
               assertCurrent: caller.assertCurrent,
             }).catch((error: unknown) => {
-              // It stays on offer, because opening it gives the operator the reason.
               if (error instanceof SandboxBrowserLookupError) {
                 if (error.cause) {
                   warnSandboxBrowserLookupFailed(context, error);

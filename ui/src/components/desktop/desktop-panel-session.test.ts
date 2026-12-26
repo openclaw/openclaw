@@ -270,7 +270,6 @@ describe("session desktop connection", () => {
     expect(rpcCalls(request, "desktop.observe")).toEqual([
       ["desktop.observe", { source: { kind: "host" }, control: false }],
     ]);
-    // The controls keep a place for the choice, so a late answer moves nothing.
     const reserved = sandboxToggle();
     expect(reserved?.disabled).toBe(true);
     lookup.resolve({
@@ -308,7 +307,6 @@ describe("session desktop connection", () => {
       source: { kind: "host" },
       control: false,
     });
-    // Back on the chat's own source, a new window gets the choice too.
     expect(onFocusTargetChange).toHaveBeenLastCalledWith({
       kind: "desktop",
       session: sessionKey,

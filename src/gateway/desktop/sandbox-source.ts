@@ -2,7 +2,7 @@ import type {
   DesktopObserveResult,
   EnvironmentSummary,
 } from "../../../packages/gateway-protocol/src/index.js";
-import { resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
+import { listAgentIds, resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
 import {
   readSandboxBrowserObserverTarget,
   type SandboxBrowserObserverTarget,
@@ -118,6 +118,10 @@ export async function resolveSandboxDesktopTarget(params: {
   const target = await readSandboxBrowserObserverTarget({
     ...layout,
     cfg,
+    sharedAgentWorkspaceDirs:
+      cfg.scope === "shared"
+        ? listAgentIds(config).map((id) => resolveAgentWorkspaceDir(config, id))
+        : [],
     workspaceSource: localWorkspace ? "managed-worktree" : undefined,
   });
   params.assertCurrent();

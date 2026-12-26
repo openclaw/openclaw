@@ -96,7 +96,6 @@ export function projectDesktopPanelView(facts: DesktopViewFacts, actions: Deskto
       ? sandboxDesktopSource(host.requestedSource) !== undefined
       : host.requestedSource !== null);
   return {
-    // Any session can get a sandbox browser, so its controls keep a place from the first frame.
     sandboxChoice: sessionScoped
       ? {
           available: otherSource !== undefined,

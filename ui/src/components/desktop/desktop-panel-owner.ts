@@ -410,7 +410,6 @@ export function createDesktopPanel(
   }
 
   function reconnect(): void {
-    // The sandbox viewer can belong to a new browser, so control is asked for again.
     void connectEnvironment(currentId, controlling && currentSource?.kind !== "sandbox");
   }
 
@@ -701,7 +700,6 @@ export function createDesktopPanel(
             void connectEnvironment(environmentId, false);
           },
           onSandboxToggle: (environmentId) => {
-            // The other source is the chat's own default, so the view follows the chat again.
             selection = sandboxDesktopSource(environmentId) ? "explicit" : "resolved";
             notify();
             void connectEnvironment(environmentId, false);

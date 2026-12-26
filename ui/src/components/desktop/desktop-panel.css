@@ -816,6 +816,7 @@ openclaw-desktop-panel {
     justify-content: center;
     text-align: center;
     color: var(--muted);
+    overflow-wrap: anywhere;
   }
   .desktop-credentials {
     display: flex;

@@ -174,7 +174,8 @@ The browser opens view-only. Choose **Take control** to use the keyboard and poi
   browsers at once, stop the Gateway and run
   [`openclaw sandbox recreate --browser --all`](/cli/sandbox#openclaw-sandbox-recreate).
 - A browser that matches the settings but lacks the viewer or the mounts that Desktop expects is not
-  replaced by itself. Desktop then names its container and the command that removes only that one.
+  replaced by itself. Desktop then gives the command that removes only that container, from the Docker
+  daemon that the Gateway uses.
 - Desktop reaches the browser only when the Gateway uses Docker through a local Unix socket. With a
   remote `DOCKER_HOST` or Docker context, or when Docker does not answer, Desktop shows the reason
   instead of the browser.
