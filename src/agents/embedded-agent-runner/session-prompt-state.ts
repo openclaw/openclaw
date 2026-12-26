@@ -154,6 +154,7 @@ export function parseSystemPromptRouteKey(routeKey: unknown): SystemPromptRoute 
 }
 
 type ActivePromptModel = {
+  exactGrant?: boolean;
   provider: string;
   modelId: string;
   model: { id?: string; wireModelId?: string; api: string; baseUrl?: string };
@@ -786,7 +787,12 @@ export function readSessionSentTools(
   // a model change. Only reuse routed definitions on the original transport.
   if (active && pin?.routeKey !== undefined) {
     const route = parseSystemPromptRouteKey(pin.routeKey);
-    if (!route || !matchesSystemPromptModel(route, active)) {
+    if (
+      !route ||
+      !matchesSystemPromptModel(route, active) ||
+      (active.exactGrant &&
+        !["direct", "exact-grant"].includes(String(route.surface).split(":", 1)[0]!))
+    ) {
       return undefined;
     }
   }
@@ -894,11 +900,8 @@ export function detachSessionPromptState(params: {
   fallbackActive?: boolean;
 }): EmbeddedSessionPromptState {
   const { state, entries, historyBoundaryCount, route, chatSurfaces, fallbackActive } = params;
-  const marker = entries.findLast(
-    (entry) => entry.type === "custom" && entry.customType === "openclaw.system-prompt",
-  );
-  const data = marker?.type === "custom" && isRecord(marker.data) ? marker.data : undefined;
-  const savedRouteKey = state.systemPrompt?.routeKey ?? data?.routeKey;
+  const savedRouteKey =
+    state.systemPrompt?.routeKey ?? readToolSurfaceCheckpoint(entries)?.routeKey;
   const surface = parseSystemPromptRouteKey(savedRouteKey)?.surface;
   if (
     typeof savedRouteKey !== "string" ||

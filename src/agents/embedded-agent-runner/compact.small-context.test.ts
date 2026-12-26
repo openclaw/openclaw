@@ -9,6 +9,7 @@ import {
   requestBody,
   sseResponse,
 } from "../../../packages/ai/src/transports/openai-responses-prompt-observer.test-support.js";
+import { exactToolGrant } from "../../shared/tool-grant.js";
 import { providerResponse } from "../embedded-agent-runner.wire.test-support.js";
 import {
   createAssistant,
@@ -87,7 +88,9 @@ async function compactWithSentTools(
     failOver = false,
     rejection,
     checkpoint = "current",
+    grantedOver,
   }: {
+    grantedOver?: string;
     checkpoint?: "current" | "primary" | "routed" | "absent";
     failOver?: boolean;
     rejection?: RetryCase;
@@ -247,6 +250,7 @@ async function compactWithSentTools(
       model: checkpoint === "primary" ? primary : model.id,
       api: model.api,
       baseUrl: model.baseUrl,
+      surface: grantedOver,
     });
     const scope = {
       state: lease.state,
@@ -309,6 +313,7 @@ async function compactWithSentTools(
       : {}),
     trigger,
     disableTools,
+    toolsAllow: grantedOver ? exactToolGrant([sent.name]) : undefined,
     force: trigger === "manual",
     tokenBudget: 512,
   });
@@ -378,8 +383,9 @@ async function compactWithSentTools(
     expect(input.length / 4).toBeLessThan(model.contextWindow);
   }
   expect(body).toMatchObject({ model: model.id, stream: true, tool_choice: "none" });
+  const deferredChat = grantedOver === "code-mode" || grantedOver === "tools";
   expect(body.tools).toEqual(
-    supportsTools === false || checkpoint === "primary" || checkpoint === "absent"
+    supportsTools === false || checkpoint === "primary" || checkpoint === "absent" || deferredChat
       ? []
       : [expect.objectContaining({ name: sent.name })],
   );
@@ -908,6 +914,13 @@ it.each(["manual", "overflow"] as const)(
 it("keeps the matching route's pinned schemas during recovery", async () => {
   await compactWithSentTools("overflow", { failOver: true, checkpoint: "routed" });
 });
+
+it.each(["code-mode", "tools", "direct:project-move", "exact-grant"])(
+  "sends an exact grant's recovery no deferred chat listing (%s)",
+  async (grantedOver) => {
+    await compactWithSentTools("overflow", { checkpoint: "routed", grantedOver });
+  },
+);
 
 it("skips the primary's schemas and the deferred registry after a preparation failure", async () => {
   await compactWithSentTools("overflow", { failOver: true, checkpoint: "primary" });

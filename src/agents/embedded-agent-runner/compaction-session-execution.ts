@@ -15,6 +15,7 @@ import { getCurrentPluginMetadataSnapshot } from "../../plugins/current-plugin-m
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { SESSION_WATCHDOG_MAINTENANCE_GRACE_MS } from "../../sessions/session-controller.watchdog-state.js";
 import { captureApiRejection } from "../../shared/assistant-error-format.js";
+import { isExactToolGrant } from "../../shared/tool-grant.js";
 import { persistAccessProgramFallbackNotice } from "../access-program-notice.js";
 import { createPreparedEmbeddedAgentSettingsManager } from "../agent-project-settings.js";
 import { toToolDefinitions } from "../agent-tool-definition-adapter.js";
@@ -204,6 +205,7 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
           provider,
           modelId,
           model: effectiveModel,
+          exactGrant: isExactToolGrant(params.toolsAllow),
         })
       : [];
     const customTools = toToolDefinitions(

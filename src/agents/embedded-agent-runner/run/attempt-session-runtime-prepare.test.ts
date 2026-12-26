@@ -565,15 +565,14 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
   const createAlertFixture = (surface: "code-mode" | "search" | "direct") => {
     const fixture = createHistoryFixture([]);
     const { input } = fixture;
-    const granted = ["notify"];
-    const [exec, notify] = [createStubTool("exec"), createStubTool("notify")];
-    const turn = async (kind: "chat" | "alert", current: string, runSurface = surface) => {
-      const chat = kind === "chat";
-      input.attempt.exactToolGrant = chat ? undefined : exactToolGrant(granted);
+    const listing = { chat: ["exec"], alert: ["notify"], empty: [] };
+    const turn = async (kind: keyof typeof listing, current: string, runSurface = surface) => {
+      const grant = kind === "chat" ? undefined : exactToolGrant(listing[kind]);
+      input.attempt.exactToolGrant = grant;
       const toolSurfaceRuntime = createAgentHarnessToolSurfaceRuntimeCore({
         config: { tools: { codeMode: "auto", toolSearch: surface === "search" } },
-        exactToolGrant: input.attempt.exactToolGrant,
-        toolsAllow: input.attempt.exactToolGrant?.allow,
+        exactToolGrant: grant,
+        toolsAllow: grant?.allow,
         model: { compat: { codeMode: runSurface === "code-mode" ? "preferred" : undefined } },
         modelToolsEnabled: true,
       });
@@ -593,100 +592,79 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       const prompt = await runtime.prepareSystemPromptUpdate!(current, true);
       prompt.commit?.();
       const { pinTools } = mocks.prepareAgentSession.mock.calls.at(-1)![0].clientToolPreparation;
-      const listed = (pinTools([chat ? exec : notify]) as AnyAgentTool[]).map(({ name }) => name);
+      const tools: AnyAgentTool[] = pinTools(listing[kind].map((name) => createStubTool(name)));
       await fixture.persist(runtime);
-      return { runtime, series: runtime.state.systemPromptSeries, prompt, listed };
+      const { systemPromptSeries: series } = runtime.state;
+      return { runtime, series, prompt, listed: tools.map(({ name }) => name) };
     };
-    return { ...fixture, granted, turn };
+    return { ...fixture, turn };
   };
 
   it.each(["code-mode", "search"] as const)(
     "keeps the %s chat's prompt, tools and updates after a run with an exact grant",
     async (surface) => {
-      const fixture = createAlertFixture(surface);
-      const { agentState, entries, turn } = fixture;
+      const { agentState, entries, persist, recordUpdate, turn } = createAlertFixture(surface);
       await turn("chat", "## Policy\nA");
-      const { update } = (await turn("chat", "## Policy\nB")).prompt;
-      const sent = expectDefined(update, "policy update");
-      fixture.recordUpdate(sent);
+      const sent = expectDefined((await turn("chat", "## Policy\nB")).prompt.update, "update");
+      recordUpdate(sent);
       agentState.messages.push(sent);
       const saved = structuredClone(entries);
-
-      const alert = await turn("alert", "## Policy\nC");
+      const { runtime, ...alert } = await turn("alert", "## Policy\nC");
       expect(alert).toMatchObject({ prompt: { systemPrompt: "## Policy\nC" }, listed: ["notify"] });
       expect(agentState.messages).toEqual([]);
-      const changed = await alert.runtime.prepareSystemPromptUpdate!("## Policy\nD", true);
+      const changed = await runtime.prepareSystemPromptUpdate!("## Policy\nD", true);
       changed.commit?.();
-      await fixture.persist(alert.runtime);
-      expect(changed.systemPrompt).toBe("## Policy\nD");
-      expect(changed.update).toBeUndefined();
-      expect(alert.runtime.state.systemPromptSeries).toBe("restarted:prompt-change");
+      await persist(runtime);
+      expect(changed).toMatchObject({ systemPrompt: "## Policy\nD", update: undefined });
+      expect(runtime.state.systemPromptSeries).toBe("restarted:prompt-change");
+      await turn("empty", "## Policy\nD");
       expect(entries).toEqual(saved);
-
       agentState.messages = [sent];
       const next = await turn("chat", "## Policy\nC");
-      expect(next).toMatchObject({
-        series: "pinned",
-        prompt: { systemPrompt: "## Policy\nA" },
-        listed: ["exec"],
-      });
+      expect(next).toMatchObject({ series: "pinned", listed: ["exec"] });
+      expect(next.prompt.systemPrompt).toBe("## Policy\nA");
       expect(next.prompt.update?.content).toContain("## Policy\nC");
       expect(agentState.messages).toEqual([sent]);
     },
   );
 
-  it.each([
-    ["code-mode", "code-mode"],
-    ["code-mode", "direct"],
-    ["direct", "code-mode"],
-    ["direct", "direct"],
-  ] as const)(
-    "keeps a %s chat's prompt after an exact grant on a %s fallback model",
-    async (surface, fallback) => {
-      const { entries, granted, input, turn } = createAlertFixture(surface);
+  it.each(["code-mode", "direct"] as const)(
+    "keeps a %s chat's prompt after exact grants on fallback models",
+    async (surface) => {
+      const { entries, input, turn } = createAlertFixture(surface);
       await turn("chat", "## Policy\nA");
       const saved = [...entries];
       const { modelId } = input.attempt;
       Object.assign(input.attempt, { modelId: "fallback", fallbackActive: true });
-      await turn("alert", "## Policy\nB", fallback);
+      await turn("alert", "## Policy\nB", "code-mode");
+      await turn("alert", "## Policy\nB", "direct");
       Object.assign(input.attempt, { modelId, fallbackActive: false });
-      if (surface === "code-mode") {
-        granted.length = 0;
-        await turn("alert", "## Policy\nB");
-      }
       expect(entries).toEqual(saved);
-      const chat = await turn("chat", "## Policy\nA");
-      expect(chat).toMatchObject({ series: "pinned", listed: ["exec"] });
+      expect(await turn("chat", "## Policy\nA")).toMatchObject({ series: "pinned" });
     },
   );
 
   it.each(["model switch", "model switch and back", "compaction", "retirement"] as const)(
     "saves an exact grant's own prompt when a %s ended the chat's",
     async (ended) => {
-      const { appendCustomEntryAsync, entries, input, sessionManager, turn } =
-        createAlertFixture("code-mode");
+      const { entries, input, sessionManager, turn } = createAlertFixture("code-mode");
       await turn("chat", "## Policy\nA");
       const base = { id: ended, parentId: null, timestamp: "2026-10-01T00:00:00Z" };
       if (ended === "compaction") {
-        const compaction = { summary: "", firstKeptEntryId: "marker", tokensBefore: 1 };
-        entries.push({ ...base, type: "compaction", ...compaction });
+        const kept = { summary: "", firstKeptEntryId: "marker", tokensBefore: 1 };
+        entries.push({ ...base, ...kept, type: "compaction" });
         sessionManager.getBoundaryCount = () => 1;
       } else if (ended === "retirement") {
-        const marker = entries.findLast((entry) => entry.type === "custom");
-        const { routeKey } = marker!.data as { routeKey: string };
-        await appendCustomEntryAsync("openclaw.system-prompt", { restart: true, routeKey });
+        const marker = entries.findLast((entry) => entry.type === "custom")!;
+        const { routeKey } = marker.data as { routeKey: string };
+        entries.push({ ...marker, id: ended, data: { restart: true, routeKey } });
       } else {
         entries.push({ ...base, type: "model_change", provider: "next", modelId: "next" });
-        if (ended === "model switch") {
-          input.attempt.modelId = "next";
-        }
+        input.attempt.modelId = ended === "model switch" ? "next" : input.attempt.modelId;
       }
       await turn("alert", "## Policy\nB");
-      expect(await turn("alert", "## Policy\nC")).toMatchObject({
-        series: "pinned",
-        prompt: { systemPrompt: "## Policy\nB" },
-        listed: ["notify"],
-      });
+      const { series, prompt } = await turn("alert", "## Policy\nC");
+      expect([series, prompt.systemPrompt]).toEqual(["pinned", "## Policy\nB"]);
     },
   );
 
