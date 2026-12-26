@@ -29,7 +29,7 @@ import {
 } from "./vitest-isolated-source.mts";
 
 export const isolatedControlUiImage =
-  "mcr.microsoft.com/playwright@sha256:47b510dd9230bf0b9bfc9b20102241e577ea7a99334ab4c3ca19f19770e9b8ea";
+  "mcr.microsoft.com/playwright@sha256:34fd38488e4367bb217f88795119f8f07eb2822ee8684d7f24d3430945319bbe";
 
 const LABEL = "io.openclaw.vitest-isolated";
 const CONTAINER_ENV = {
