@@ -594,6 +594,16 @@ describe("Mistral provider", () => {
     });
   });
 
+  it.each([
+    ["git status", "git_status"],
+    ["m".repeat(201), "m".repeat(201)],
+  ])("replays a Mistral call and result with the same name: %j", async (name, expected) => {
+    const ctx = makeMistralToolResultContext(name, [], { includeToolResultName: true });
+    await runMistralFixture(ctx);
+    expect(payload().messages[1]).toMatchObject({ toolCalls: [{ function: { name: expected } }] });
+    expect(toolMessage()?.name).toBe(expected);
+  });
+
   it("preserves tool-result boundary whitespace in the request payload", async () => {
     await runMistralFixture(
       makeMistralToolResultContext("read_file", [{ type: "text", text: "  indented\n" }]),

@@ -1,5 +1,14 @@
 import type { ToolCall } from "./types.js";
 
+export function replayName(name: unknown, tools?: { name: string }[], limit = 128): string {
+  const label = typeof name === "string" ? name : "";
+  if ((label.length <= limit && /^[\w:.-]+$/.test(label)) || tools?.some((t) => t.name === label)) {
+    return label;
+  }
+  const short = label.trim().slice(0, 64) || "unknown";
+  return short.replace(/^[^a-z_]|[^\w-]/gi, "_");
+}
+
 const MAX_REPLAY_ARGUMENT_CHARS = 1_048_576;
 const OMITTED_ARGUMENTS = {
   _openclaw_omitted_arguments:

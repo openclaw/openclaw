@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { buildOpenAICompletionsParams } from "@openclaw/ai/transports";
+import { createAiTransportHost, runWithAiTransportHost } from "@openclaw/ai";
+import { buildOpenAICompletionsParams, projectGoogleMessages } from "@openclaw/ai/transports";
 import {
   createAssistantMessageEventStream,
   type AssistantMessage,
@@ -24,7 +25,12 @@ import {
   makeMissingToolResult,
 } from "../../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
+import { buildGoogleInteractionsParams } from "../../../../packages/ai/src/providers/google-interactions-request.js";
+import { makeProviderModel } from "../../../../packages/ai/src/providers/provider-model.test-support.js";
+import { buildAnthropicRequest } from "../../../../packages/ai/src/transports/anthropic-messages.js";
+import { convertResponsesMessages } from "../../../../packages/ai/src/transports/openai-responses-replay-messages-internal.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
+import { transformTransportMessages } from "../../transport-message-transform.js";
 import { estimateMessageTokenPressure } from "../context-token-pressure.js";
 import type { SessionEntry } from "../session-manager-types.js";
 import {
@@ -907,7 +913,7 @@ describe("checkpoint compaction", () => {
   async function sendCold(
     messages: AgentMessage[],
     options: {
-      api?: "openai-completions" | "anthropic-messages";
+      api?: Model["api"];
       compat?: Record<string, unknown>;
       tools?: string[];
       parameters?: Record<string, Record<string, unknown>>;
@@ -987,6 +993,71 @@ describe("checkpoint compaction", () => {
     content: [{ type: "text", text }],
     isError: false,
     timestamp,
+  });
+
+  it.each([
+    ["x".repeat(201), "x".repeat(64)],
+    ["", "unknown"],
+    ["git status --short", "git_status_--short"],
+    ["functions.exec", "functions.exec"],
+    ["repo/天気", "repo/天気"],
+    ["a".repeat(65), "a".repeat(65)],
+    ["b".repeat(128), "b".repeat(128)],
+    ["read", "read"],
+  ])("projects saved tool name %j only on the wire", async (name, expected) => {
+    const history: AgentMessage[] = [
+      { role: "user", content: "Check status.", timestamp: 1 },
+      toolCall(name, 2),
+      toolOutput(name, "STATUS", 3),
+    ];
+    const stored = structuredClone(history);
+    const tools = name === "repo/天気" ? [{ name, description: name, parameters: {} }] : undefined;
+    const host = createAiTransportHost({ transformTransportMessages });
+    for (const cold of [true, false]) {
+      const context = async (api: Model["api"]) => ({
+        tools,
+        messages: convertToLlm(cold ? await sendCold(history, { api }) : history),
+      });
+      await runWithAiTransportHost(host, async () => {
+        const claude = makeProviderModel("anthropic-messages", "anthropic", "claude");
+        const ctx = await context(claude.api);
+        for (const oauth of [false, true]) {
+          const req = await buildAnthropicRequest(claude, ctx, {}, "transport", oauth, false);
+          const sent = req.params.messages;
+          const wireName = oauth && name === "read" ? "Read" : expected;
+          expect.soft(sent[1]?.content).toMatchObject([{ type: "tool_use", name: wireName }]);
+          expect.soft(JSON.stringify(sent[2])).toContain("STATUS");
+        }
+        const model = makeProviderModel("openai-responses", "openai", "test-model");
+        const responses = await context(model.api);
+        const input = convertResponsesMessages(model, responses, new Set(["openai"]));
+        expect.soft(input[1]).toMatchObject({ type: "function_call", name: expected });
+        expect.soft(input[2]).toMatchObject({ type: "function_call_output", output: "STATUS" });
+        for (const api of ["google-generative-ai", "google-vertex"] as const) {
+          const google = makeProviderModel(api, "google", "gemini");
+          const contents = projectGoogleMessages({
+            model: google,
+            tools,
+            messages: transformTransportMessages((await context(google.api)).messages, google),
+            replay: "managed",
+            requiresToolCallSignature: true,
+          });
+          expect.soft(contents[1]?.parts).toMatchObject([{ functionCall: { name: expected } }]);
+          expect.soft(contents[2]?.parts).toMatchObject([{ functionResponse: { name: expected } }]);
+        }
+        const interactions = makeProviderModel("google-interactions", "google", "gemini");
+        const interaction = await context(interactions.api);
+        const steps = buildGoogleInteractionsParams(interactions, interaction).input;
+        expect.soft(steps.slice(1, 3)).toMatchObject([
+          { type: "function_call", name: name ? expected : "tool" },
+          { type: "function_result", name: name ? expected : "tool" },
+        ]);
+        const chat = makeProviderModel("openai-completions", "openai", "gpt");
+        const { messages } = buildOpenAICompletionsParams(chat, await context(chat.api), undefined);
+        expect.soft(messages[1]).toMatchObject({ tool_calls: [{ function: { name: expected } }] });
+      });
+    }
+    expect(history).toEqual(stored);
   });
 
   function coldPayload(messages: AgentMessage[]) {

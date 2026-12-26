@@ -25,6 +25,7 @@ import {
   formatReplayToolResult,
   formatReplayToolResults,
 } from "./providers/tool-result-text.js";
+import { replayName } from "./tool-arguments-replay.js";
 import {
   allowsNativeToolReplay,
   resolveCompletionsReasoningField,
@@ -223,7 +224,8 @@ export function convertMessages(
             Reflect.get(block, NATIVE_HISTORICAL_TOOL_CALL) === true;
           nativeToolCalls.set(block.id, native);
           if (nativeToolProtocol && native) {
-            toolCalls.push(block);
+            const name = replayName(block.name, context.tools);
+            toolCalls.push(name === block.name ? block : { ...block, name });
           } else {
             appendText(formatReplayToolCall(block));
           }
@@ -351,7 +353,8 @@ export function convertMessages(
               : toolMsg.toolCallId,
           };
           if (compat.requiresToolResultName && toolMsg.toolName) {
-            (toolResultMsg as typeof toolResultMsg & { name?: string }).name = toolMsg.toolName;
+            const name = replayName(toolMsg.toolName, context.tools);
+            (toolResultMsg as typeof toolResultMsg & { name?: string }).name = name;
           }
           params.push(toolResultMsg);
         } else {

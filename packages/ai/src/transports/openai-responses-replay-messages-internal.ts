@@ -38,6 +38,7 @@ import {
   extractToolResultBlockText,
   extractToolResultText,
 } from "../providers/tool-result-text.js";
+import { replayName } from "../tool-arguments-replay.js";
 import { transformMessages as transformTranscriptMessages } from "../transcript-transform.js";
 import { shortHash } from "../utils/hash.js";
 import { prepareSystemPrompt } from "../utils/system-prompt-cache-boundary.js";
@@ -575,11 +576,12 @@ function convertResponsesMessagesWithStyle(
             providerStyle,
             msg.model === model.id && msg.provider === model.provider && msg.api === model.api,
           );
+          const name = replayName(block.name, context.tools);
           output.push({
             type: "function_call",
-            ...(itemId && !args.rewritten ? { id: itemId } : {}),
+            ...(itemId && !args.rewritten && name === block.name ? { id: itemId } : {}),
             call_id: replayCallId(callId),
-            name: block.name,
+            name,
             ...(block.async ? { async: true } : {}),
             arguments: args.value,
           });
@@ -685,9 +687,13 @@ function convertResponsesMessagesWithStyle(
       (projections ||
         (immutable.isDeeplyFrozenPlainData(msg) &&
           (typeof msg.content === "string" || !msg.content.some(isMediaBlock))));
-    const key = recoveryAnchor
-      ? `${projectionKey}:${msgIndex}:${recoveryAnchor}`
-      : `${projectionKey}:${msgIndex}`;
+    const names =
+      msg.role === "assistant"
+        ? msg.content.map(
+            (block) => block.type === "toolCall" && replayName(block.name, context.tools),
+          )
+        : [];
+    const key = `${projectionKey}:${msgIndex}:${recoveryAnchor ?? ""}:${names.join(",")}`;
     let output = reusable ? projections?.get(key) : undefined;
     if (!output) {
       output = convertMessage(msg, msgIndex);
