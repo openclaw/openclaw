@@ -59,7 +59,7 @@ internal fun SessionReferenceList(
   val title = { session: ChatSessionEntry -> sessionPresentationTitle(session) { nativeString("Main thread") } }
   val matches =
     remember(sessions, search.entries, currentSessionKey, query) {
-      matchingSessionReferences(sessions + search.entries, currentSessionKey, query, title)
+      matchingSessionReferences(search.entries + sessions, currentSessionKey, query, title)
     }
   if (matches.isEmpty()) return
   ClawListPanel(items = matches) { session ->
