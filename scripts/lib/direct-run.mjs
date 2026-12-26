@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -30,9 +31,18 @@ export function isDirectRunPath(directPath, modulePath, platform = process.platf
  * @returns {boolean}
  */
 export function isDirectRunUrl(directPath, moduleUrl, platform = process.platform) {
-  return isDirectRunPath(
-    directPath,
-    fileURLToPath(moduleUrl, { windows: platform === "win32" }),
-    platform,
-  );
+  const modulePath = fileURLToPath(moduleUrl, { windows: platform === "win32" });
+  if (isDirectRunPath(directPath, modulePath, platform)) {
+    return true;
+  }
+  if (!directPath) {
+    return false;
+  }
+  try {
+    // The module loader resolves symlinks by default, but argv retains the authored path.
+    return isDirectRunPath(realpathSync(directPath), modulePath, platform);
+  } catch {
+    // Importers can have an argv entry with no corresponding file.
+    return false;
+  }
 }

@@ -1,4 +1,3 @@
-import { realpathSync } from "node:fs";
 import { isDirectRunUrl } from "./direct-run.mjs";
 
 function parseTimeoutMs(value) {
@@ -112,21 +111,7 @@ export async function runWatchdog(kind, timeoutValue, [command, ...args]) {
   });
 }
 
-function isDirectInvocation(directPath) {
-  if (isDirectRunUrl(directPath, import.meta.url)) {
-    return true;
-  }
-  if (!directPath) {
-    return false;
-  }
-  try {
-    return isDirectRunUrl(realpathSync(directPath), import.meta.url);
-  } catch {
-    return false;
-  }
-}
-
-if (isDirectInvocation(process.argv[1])) {
+if (isDirectRunUrl(process.argv[1], import.meta.url)) {
   const [kind, timeoutValue, ...args] = process.argv.slice(2);
   await runWatchdog(kind, timeoutValue, args);
 }
