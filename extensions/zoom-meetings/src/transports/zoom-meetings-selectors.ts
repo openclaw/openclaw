@@ -46,6 +46,17 @@ export const ZOOM_MEETING_SELECTORS = {
     "[data-sitekey]",
     '[class*="captcha" i]',
   ],
+  cloudflareInterstitial: [
+    'link[href*="/cdn-cgi/styles/challenges.css"]',
+    ".cf-browser-verification",
+    'iframe[src*="challenges.cloudflare.com" i]',
+  ],
+  cloudflareChallengeContainer: [
+    "form#challenge-form",
+    "#challenge-stage",
+    "#challenge-running",
+    "#challenge-error-text",
+  ],
   permissionPrompt: [".pepc-permission-dialog"],
   moreActions: ["button.more-button", ".footer-more-button button"],
   captions: [
