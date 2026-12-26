@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { captureRuntimeConfigAsyncReader } from "../config/config.js";
 import { setAppliedRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { defaultRuntime } from "../runtime.js";
 import { openExistingOpenClawStateDatabaseReadOnly } from "../state/openclaw-state-db.js";
@@ -18,6 +19,18 @@ vi.mock("./prompt.js", () => prompt);
 
 describe("templates release", () => {
   const fixture = useLocalStateOwnerFixture();
+
+  async function readTemplateInstallAgentIds(): Promise<unknown[]> {
+    const database = await openExistingOpenClawStateDatabaseReadOnly({ env: process.env });
+    if (!database) {
+      throw new Error("Expected an existing Template state database.");
+    }
+    try {
+      return database.db.prepare("SELECT agent_id FROM template_installs ORDER BY agent_id").all();
+    } finally {
+      database.walMaintenance.close();
+    }
+  }
 
   async function editedManagedAgent() {
     const root = path.dirname(process.env.OPENCLAW_STATE_DIR!);
@@ -62,6 +75,60 @@ describe("templates release", () => {
     await expect(resolveConsentAfterRestart()).resolves.toEqual({ frozen: false });
   });
 
+  it("reviews the retained tool settings of a configured mixed-case agent", async () => {
+    const root = path.dirname(process.env.OPENCLAW_STATE_DIR!);
+    const { plan } = await makeProvenancePlan(root, {
+      schemaVersion: 1,
+      agent: { id: "lead" },
+    });
+    seedLegacyTemplateInstall(plan, { env: process.env });
+    const config = {
+      ...fixture.config,
+      agents: { entries: { Lead: { tools: { profile: "coding" } } } },
+    };
+    await fs.writeFile(process.env.OPENCLAW_CONFIG_PATH!, JSON.stringify(config));
+    await captureRuntimeConfigAsyncReader()();
+
+    const exit = vi.spyOn(defaultRuntime, "exit").mockImplementation(() => undefined as never);
+    const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+    const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+    await runTemplatesReleaseCommand("Lead", {});
+    expect(exit).toHaveBeenCalledWith(1);
+    expect(error).toHaveBeenCalledWith(expect.stringContaining("Release not confirmed"));
+    expect(log).toHaveBeenCalledWith('Tool settings it keeps: {"profile":"coding"}');
+    expect(log).toHaveBeenCalledWith(
+      "Its settings changed after the Template consent was recorded.",
+    );
+    expect(log).not.toHaveBeenCalledWith(expect.stringContaining("no longer configured"));
+    await expect(readTemplateInstallAgentIds()).resolves.toEqual([{ agent_id: "lead" }]);
+
+    log.mockClear();
+    await runTemplatesReleaseCommand("Lead", { yes: true });
+    expect(log).toHaveBeenCalledWith(
+      "Released lead. It is now an ordinary agent; start the Gateway to use it.",
+    );
+    await expect(readTemplateInstallAgentIds()).resolves.toEqual([]);
+    await expect(fs.readFile(process.env.OPENCLAW_CONFIG_PATH!, "utf8")).resolves.toBe(
+      JSON.stringify(config),
+    );
+  });
+
+  it("keeps the configured-agent review for the implicit main agent", async () => {
+    const root = path.dirname(process.env.OPENCLAW_STATE_DIR!);
+    const { plan } = await makeProvenancePlan(root, { schemaVersion: 1, agent: { id: "main" } });
+    seedLegacyTemplateInstall(plan, { env: process.env });
+    await captureRuntimeConfigAsyncReader()();
+
+    const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+    await runTemplatesReleaseCommand("main", { yes: true });
+
+    expect(log).toHaveBeenCalledWith("Tool settings it keeps: {}");
+    expect(log).toHaveBeenCalledWith(
+      "Released main. It is now an ordinary agent; start the Gateway to use it.",
+    );
+    await expect(readTemplateInstallAgentIds()).resolves.toEqual([]);
+  });
+
   it("releases an orphaned Template install without removing ordinary resources", async () => {
     const root = path.dirname(process.env.OPENCLAW_STATE_DIR!);
     const { plan } = await makeProvenancePlan(root, { schemaVersion: 1, agent: { id: "lead" } });
@@ -97,15 +164,7 @@ describe("templates release", () => {
 
     await runTemplatesReleaseCommand("lead", { yes: true });
 
-    const database = await openExistingOpenClawStateDatabaseReadOnly({ env: process.env });
-    expect(database).toBeDefined();
-    try {
-      expect(
-        database?.db.prepare("SELECT agent_id FROM template_installs ORDER BY agent_id").all(),
-      ).toEqual([{ agent_id: "other" }]);
-    } finally {
-      database?.walMaintenance.close();
-    }
+    await expect(readTemplateInstallAgentIds()).resolves.toEqual([{ agent_id: "other" }]);
     await expect(fs.readFile(workspaceFile, "utf8")).resolves.toBe("Keep this note.");
   });
 

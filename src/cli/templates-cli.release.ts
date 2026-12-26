@@ -1,9 +1,9 @@
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
-import { listAgentEntries } from "../agents/agent-scope-config.js";
+import { readAgentConfigEntry } from "../agents/agent-scope-config.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { createSqliteWorkerWriteAdmission } from "../infra/sqlite-worker-store.js";
-import { normalizeAgentIdStrict } from "../routing/session-key.js";
+import { normalizeAgentId, normalizeAgentIdStrict } from "../routing/session-key.js";
 import { defaultRuntime as runtime } from "../runtime.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { runOpenClawStateWorkerOperation } from "../state/openclaw-state-worker-store.js";
@@ -35,7 +35,7 @@ export async function runTemplatesReleaseCommand(
     onForeignOwner: "refuse",
     runLocal: async ({ env, assertCurrent }) => {
       const config = getRuntimeConfig();
-      const agent = listAgentEntries(config).find((entry) => entry.id === agentId);
+      const agent = readAgentConfigEntry(config, agentId);
       const context = captureOpenClawStateWorkerContext({ env });
       const rows = await runOpenClawStateWorkerOperation(
         context,
@@ -57,7 +57,7 @@ export async function runTemplatesReleaseCommand(
       }
 
       const candidate = collectTemplateToolPolicyCandidates(config).find(
-        (entry) => entry.agentId === agentId,
+        (entry) => normalizeAgentId(entry.agentId) === agentId,
       );
       runtime.log(`Agent: ${agentId}`);
       if (candidate) {
