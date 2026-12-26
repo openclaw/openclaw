@@ -45,8 +45,6 @@ const CLI = "build/src/bin/chrome-devtools-mcp.js";
 const ESM_ERROR = "bundled chrome-devtools-mcp must be ESM version 1.12.0";
 const ASSETS = [
   "build/src/third_party/devtools-formatter-worker.js",
-  "build/src/third_party/devtools-heap-snapshot-worker.js",
-  "build/src/third_party/lighthouse-devtools-mcp-bundle.js",
   "build/src/third_party/bundled-packages.json",
   "build/src/third_party/issue-descriptions/example.md",
 ];

@@ -735,16 +735,19 @@ it("packs repeated core files together without changing any file", () => {
   expect(prepared.tarballSha256).toBe(hash(readFileSync(path)));
 });
 
-it("trims only unlisted third-party development files even when recompression is larger", () => {
+it("trims only unlisted third-party development and unused tooling files even when recompression is larger", () => {
   const fixture = packageSourceFixture("2026.8.33");
   const files = [
     "dist/index.d.ts",
     "node_modules/@openclaw/ai/dist/index.d.mts",
+    "node_modules/chrome-devtools-mcp/build/src/third_party/index.js",
+    "node_modules/chrome-devtools-mcp/build/src/third_party/lighthouse-devtools-mcp-bundle.js",
     "node_modules/dep/index.js",
     "node_modules/dep/index.d.ts",
     "node_modules/dep/index.js.map",
     "node_modules/dep/node_modules/nested/index.d.mts",
     "node_modules/listed/index.d.ts",
+    "node_modules/playwright-core/lib/vite/traceViewer/index.html",
   ];
   const prepared = npm.prepareNpmPackageBundle({
     ...fixture,
@@ -784,6 +787,7 @@ it("trims only unlisted third-party development files even when recompression is
     "package/dist/bundled-content-inventory.json",
     "package/dist/index.d.ts",
     "package/node_modules/@openclaw/ai/dist/index.d.mts",
+    "package/node_modules/chrome-devtools-mcp/build/src/third_party/index.js",
     "package/node_modules/dep/index.js",
     "package/node_modules/listed/index.d.ts",
   ]);
