@@ -78,4 +78,5 @@ it("leaves a pasted export line for the Gateway to read and masks its key", asyn
     ).resolves.toMatchObject({ apiKey: pasted });
   });
   expect(redactRegisteredSecretValues("saved synthetic-1", () => "***")).toBe("saved ***");
+  expect(redactRegisteredSecretValues(pasted, () => "***")).toBe("***");
 });

@@ -32,6 +32,7 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { redactSensitiveText } from "../../logging/redact.js";
+import { redactRegisteredSecretValues } from "../../logging/secret-redaction-registry.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
@@ -1068,12 +1069,14 @@ it.each([
   expect(normalizePastedApiKey(`export SAMPLE_API_KEY${assignment}`)).toBeUndefined();
 });
 
-it("keeps the saved key when a pasted export line has only a placeholder", async () => {
-  await save("synthetic-saved");
-  await expect(save('export SAMPLE_API_KEY="<your-sample-api-key>"')).rejects.toThrow(
+it("keeps and masks the saved key when a pasted export line has only a placeholder", async () => {
+  await save('export SAMPLE_API_KEY="synthetic-exported"');
+  await expect(save('export SAMPLE_API_KEY="<your-sample-\r\napi-key>"')).rejects.toThrow(
     "Paste only the key",
   );
-  expect(savedProfile()).toEqual(keyCredential("synthetic-saved"));
+  expect(savedProfile()).toEqual(keyCredential("synthetic-exported"));
+  const logged = 'synthetic-exported export SAMPLE_API_KEY="<your-sample-api-key>"';
+  expect(redactRegisteredSecretValues(logged, () => "***")).toBe("*** ***");
 });
 
 it("reports saved key material separately from failed config application and redacts it", async () => {

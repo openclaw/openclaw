@@ -47,6 +47,7 @@ import { captureGatewayRootWorkAdmissionContinuationScope } from "../../process/
 import { LEGACY_IMPLICIT_AGENT_ID } from "../../routing/session-key.js";
 import { AuthProfileCredentialPublicationPendingError } from "../../state/user-model-account-authority.js";
 import { isUserModelAuthProfileId } from "../../state/user-model-account-id.js";
+import { normalizeSecretInput } from "../../utils/normalize-secret-input.js";
 import {
   normalizeManualAuthProvider,
   normalizePastedApiKey,
@@ -101,6 +102,7 @@ export async function saveModelProviderApiKey(params: {
   modelAccess?: string;
 }> {
   const provider = normalizeManualAuthProvider(params.provider);
+  registerSecretValueForRedaction(normalizeSecretInput(params.apiKey));
   const key = normalizePastedApiKey(params.apiKey);
   if (key === undefined) {
     throw new ProviderKeySetInConfigError(

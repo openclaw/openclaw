@@ -27,13 +27,15 @@ export async function readGatewayApiKeyParams(
   }
   signal.throwIfAborted();
   const apiKey = input.trim();
-  if (!normalizeSecretInput(apiKey)) {
+  const cleaned = normalizeSecretInput(apiKey);
+  if (!cleaned) {
     throw new Error(
       "No API key was supplied. Rerun this command and paste a non-empty API key, or pipe one to stdin.",
     );
   }
   registerSecretValueForRedaction(apiKey);
-  registerSecretValueForRedaction(normalizePastedApiKey(apiKey) ?? apiKey);
+  registerSecretValueForRedaction(cleaned);
+  registerSecretValueForRedaction(normalizePastedApiKey(apiKey) ?? cleaned);
   if (!opts.provider) {
     throw new Error("Missing --provider.");
   }

@@ -7,6 +7,7 @@ import {
   type GatewayRequestFunction,
 } from "../../gateway/call.js";
 import { GatewayTransportError } from "../../gateway/transport-error.js";
+import { redactRegisteredSecretValues } from "../../logging/secret-redaction-registry.js";
 import { resolveManifestDeclaredProviderAuthChoices } from "../../plugins/provider-auth-choices.js";
 import { ExitError, type RuntimeEnv } from "../../runtime.js";
 import { WizardCancelledError } from "../../wizard/prompts.js";
@@ -102,13 +103,15 @@ async function expectRefresh(
   });
 }
 
-it.each(['"', ""])("leaves an export line ending in %j to the provider", async (end) => {
+it.each(['"', ""])("leaves an export line ending in %j to the provider, masked", async (end) => {
   vi.spyOn(process, "stdin", "get").mockReturnValue(
     Readable.from([`export SAMPLE_API_KEY="tenant=\r\nsynthetic${end}\r\n`]) as never,
   );
   const h = gateway([step({ id: "key", type: "text", sensitive: true }), done]);
   await h.run();
-  expect(h.calls).toContainEqual(next("key", `export SAMPLE_API_KEY="tenant=synthetic${end}`));
+  const answer = `export SAMPLE_API_KEY="tenant=synthetic${end}`;
+  expect(h.calls).toContainEqual(next("key", answer));
+  expect(redactRegisteredSecretValues(answer, () => "***")).toBe("***");
 });
 
 it("maps normalized API-key method and agent to the exact plugin choice", async () => {
