@@ -63,6 +63,7 @@ export type NotificationIntent = {
   sessionScoped?: true;
   urgency: "normal" | "high";
   canReceive: (access: NotificationRecipientAccess) => boolean;
+  shownInReplyOnly?: true;
   replyOrigin?: NotificationRunFacts["replyOrigin"];
   iosCompletion?: NotificationRunFacts["iosCompletion"];
   detail?: string;
@@ -167,6 +168,7 @@ export function resolveEventNotificationIntent(
       isRecord(question) && typeof question.question === "string" ? [question.question] : [],
     );
     const questionText = questions.join("\n").trim();
+    const replyOrigin = opts?.notificationRun?.replyOrigin;
     return {
       category: "agent-question",
       title: "Agent question",
@@ -180,6 +182,8 @@ export function resolveEventNotificationIntent(
       urgency: "normal",
       sessionScoped: true,
       ...routing,
+      ...(opts?.ordinaryQuestionNotice ? { shownInReplyOnly: true } : {}),
+      ...(replyOrigin?.to ? { replyOrigin } : {}),
       ...(opts?.questionPending ? { questionPending: opts.questionPending } : {}),
       ...(sessionKey &&
       questionText &&

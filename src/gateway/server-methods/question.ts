@@ -25,6 +25,7 @@ import {
   SecretStoreValidationError,
 } from "../../secrets/store/secret-store.js";
 import { QUESTION_COMPOSER_REPLACEMENT } from "../../shared/question-composer-replacement.js";
+import { captureNotificationRunFacts } from "../notification-run-facts.js";
 import { OperatorRefusalError } from "../operator-refusal.js";
 import { isNamedOperatorRoleEnforcementEnabled } from "../operator-role-enforcement.js";
 import { authorizeGatewaySessionCreation, hasOperatorBoundary } from "../operator-role-policy.js";
@@ -326,6 +327,10 @@ export function createQuestionHandlers(
             });
             const questionRequesterSessionKey =
               expectedRecord && prepareQuestionRequester(context, observation, current);
+            const notificationRun =
+              observation?.ordinary && expectedRecord?.runId
+                ? captureNotificationRunFacts(expectedRecord.runId)
+                : undefined;
             try {
               if (scoped || retained || questionRequesterSessionKey || expectedRecord) {
                 context.broadcast(event, payload, {
@@ -335,6 +340,7 @@ export function createQuestionHandlers(
                     ? {
                         questionPending: () => manager.isPending(expectedRecord),
                         ...(observation?.ordinary ? { ordinaryQuestionNotice: true } : {}),
+                        ...(notificationRun ? { notificationRun } : {}),
                       }
                     : {}),
                   ...(questionRequesterSessionKey ? { questionRequesterSessionKey } : {}),

@@ -9,6 +9,7 @@ import type { ExecApprovalRecord } from "./exec-approval-manager.js";
 import { createNotificationDelivery } from "./notification-delivery.js";
 import { openclawIdAttentionIntent, type NotificationIntent } from "./notification-intent.js";
 import { setOpenClawIdMemberAccountLookup } from "./openclaw-id/tunnel-principal.js";
+import type { GatewayBroadcastOpts } from "./server-broadcast-types.js";
 import { startPeerApprovalForNotification } from "./session-communication-approval.test-support.js";
 
 const mocks = vi.hoisted(() => ({
@@ -161,6 +162,60 @@ function finishedIntent(overrides: Partial<NotificationIntent> = {}): Notificati
 }
 
 const agentFinishedOn = { agentFinished: true };
+const THREAD = "agent:research:thread.1";
+
+const memberConfig: OpenClawConfig = {
+  gateway: {
+    publicOrigin: "https://claw.example",
+    roles: {
+      definitions: {
+        member: {
+          sessions: { others: "invited" },
+          agents: "*",
+          scopes: ["operator.read", "operator.questions"],
+        },
+      },
+    },
+  },
+};
+
+function signInMembers() {
+  const memberAccountId = "synthetic-member";
+  mocks.memberAccountId = memberAccountId;
+  setOpenClawIdMemberAccountLookup((id) => id === memberAccountId);
+  onTestFinished(() => setOpenClawIdMemberAccountLookup(undefined));
+}
+
+function shareThread(members: string[], delivery?: Record<string, unknown>) {
+  mocks.sessions.set(THREAD, {
+    target: {
+      agentId: "research",
+      storePath: "/sessions",
+      canonicalKey: THREAD,
+      entry: { sessionId: "s1", ...(delivery ? { delivery } : {}) },
+    },
+    membership: new Set(members),
+  });
+}
+
+const askQuestion = (
+  delivery: ReturnType<typeof createNotificationDelivery>,
+  question: string,
+  opts: GatewayBroadcastOpts = {},
+) =>
+  delivery.handleEvent(
+    "question.requested",
+    { id: "q1", agentId: "research", sessionKey: THREAD, questions: [{ question }] },
+    { ordinaryQuestionNotice: true, questionPending: () => true, ...opts },
+  );
+
+async function settle() {
+  for (let turn = 0; turn < 20; turn += 1) {
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 0);
+    });
+  }
+}
 
 function labelSession(label: string) {
   mocks.sessionLabel = label;
@@ -191,11 +246,7 @@ async function deliver(
       }) as never,
   });
   void destination.deliver(intent);
-  for (let turn = 0; turn < 20; turn += 1) {
-    await new Promise<void>((resolve) => {
-      setTimeout(resolve, 0);
-    });
-  }
+  await settle();
 }
 
 describe("channel notification destination", () => {
@@ -256,10 +307,7 @@ describe("channel notification destination", () => {
     "only hands off a detailed peer approval DM if it is still pending ($state)",
     async ({ send }) => {
       link("alice", SLACK);
-      const memberAccountId = "synthetic-peer-approver";
-      mocks.memberAccountId = memberAccountId;
-      setOpenClawIdMemberAccountLookup((id) => id === memberAccountId);
-      onTestFinished(() => setOpenClawIdMemberAccountLookup(undefined));
+      signInMembers();
       enable("alice", [
         [
           SLACK,
@@ -273,22 +321,8 @@ describe("channel notification destination", () => {
       ]);
       const preparing = createDeferred();
       const summary = createDeferred<string>();
-      const questionConfig: OpenClawConfig = {
-        gateway: {
-          publicOrigin: "https://claw.example",
-          roles: {
-            definitions: {
-              member: {
-                sessions: { others: "none" },
-                agents: "*",
-                scopes: ["operator.read", "operator.questions"],
-              },
-            },
-          },
-        },
-      };
       const delivery = createNotificationDelivery(
-        [createChannelNotificationDestination({ getRuntimeConfig: () => questionConfig })],
+        [createChannelNotificationDestination({ getRuntimeConfig: () => memberConfig })],
         () => {
           preparing.resolve();
           return summary.promise;
@@ -302,13 +336,10 @@ describe("channel notification destination", () => {
       if (!send) {
         await answer();
       }
-      // The destination awaits this same promise first and hands off synchronously on resume.
-      const afterSummaryHandoff = summary.promise.then(() =>
-        mocks.send.mock.calls.map(([params]) => params),
-      );
       summary.resolve("Pick a drink.");
+      await settle();
 
-      expect(await afterSummaryHandoff).toEqual(
+      expect(mocks.send.mock.calls.map(([params]) => params)).toEqual(
         send
           ? [
               expect.objectContaining({
@@ -388,6 +419,125 @@ describe("channel notification destination", () => {
     expect(
       mocks.send.mock.calls.map(([call]) => call.channel).toSorted((a, b) => a.localeCompare(b)),
     ).toEqual(["slack", "telegram"]);
+  });
+
+  it.each([
+    {
+      asked: "in a group on the same bot",
+      replyOrigin: { channel: "telegram", accountId: "default", to: "telegram:-1001" },
+      sent: ["telegram"],
+    },
+    {
+      asked: "in the person's own direct chat",
+      replyOrigin: { channel: "telegram", accountId: "default", to: "telegram:42" },
+      sent: [],
+    },
+    {
+      asked: "in another person's direct chat",
+      replyOrigin: { channel: "telegram", accountId: "default", to: "telegram:77" },
+      sent: ["telegram"],
+    },
+    {
+      asked: "in an unknown conversation",
+      replyOrigin: { channel: "telegram", accountId: "default" },
+      sent: ["telegram"],
+    },
+    { asked: "in the Control UI", replyOrigin: undefined, sent: ["telegram"] },
+  ])("skips a question only in the direct chat that shows it: $asked", async (test) => {
+    signInMembers();
+    link("alice", TELEGRAM);
+    enable("alice", [
+      [TELEGRAM, { enabled: true, categories: { agentQuestion: true }, sessionScope: "all" }],
+    ]);
+    shareThread(["alice"], {
+      kind: "external",
+      context: { channel: "telegram", accountId: "default", to: "telegram:42" },
+    });
+
+    askQuestion(
+      createNotificationDelivery([
+        createChannelNotificationDestination({ getRuntimeConfig: () => memberConfig }),
+      ]),
+      "Which one?",
+      {
+        notificationRun: {
+          automation: false,
+          ...(test.replyOrigin ? { replyOrigin: test.replyOrigin } : {}),
+        },
+      },
+    );
+    await settle();
+
+    expect(mocks.send.mock.calls.map(([call]) => call.channel)).toEqual(test.sent);
+  });
+
+  describe("while a summary is written", () => {
+    const detailed = (sessionScope: "all" | "involving-me") => ({
+      enabled: true,
+      categories: { agentQuestion: true, agentFinished: true },
+      detailLevel: "detailed",
+      sessionScope,
+    });
+    const leaveChat = () => shareThread(["bob"]);
+    const narrowScope = () => enable("alice", [[SLACK, detailed("involving-me")]]);
+    const ask = (delivery: ReturnType<typeof createNotificationDelivery>) =>
+      askQuestion(delivery, "Which of these should I deploy first? ".repeat(6));
+    const finish = (delivery: ReturnType<typeof createNotificationDelivery>) =>
+      delivery.handleEvent(
+        "chat",
+        {
+          state: "final",
+          runId: "run-1",
+          sessionKey: THREAD,
+          message: { role: "assistant", content: "Done." },
+        },
+        { agentId: "research", sessionKeys: [THREAD], notificationRun: { automation: false } },
+      );
+
+    it.each([
+      {
+        news: "question",
+        change: "nothing",
+        publish: ask,
+        apply: () => {},
+        sent: ["slack", "telegram"],
+      },
+      { news: "question", change: "access", publish: ask, apply: leaveChat, sent: ["telegram"] },
+      { news: "question", change: "scope", publish: ask, apply: narrowScope, sent: ["telegram"] },
+      { news: "reply", change: "access", publish: finish, apply: leaveChat, sent: ["telegram"] },
+    ])("sends a $news only to people who may still get it ($change changed)", async (test) => {
+      signInMembers();
+      link("alice", SLACK);
+      link("bob", TELEGRAM);
+      enable("alice", [[SLACK, detailed("all")]]);
+      enable("bob", [[TELEGRAM, detailed("all")]]);
+      shareThread(["alice", "bob"]);
+      const writing = createDeferred();
+      const summary = createDeferred<string>();
+      const summarize = vi.fn(() => {
+        writing.resolve();
+        return summary.promise;
+      });
+
+      test.publish(
+        createNotificationDelivery(
+          [createChannelNotificationDestination({ getRuntimeConfig: () => memberConfig })],
+          summarize,
+        ),
+      );
+      await writing.promise;
+      test.apply();
+      summary.resolve("Pick a service.");
+      await settle();
+
+      expect(
+        mocks.send.mock.calls
+          .map(([call]) => call.channel)
+          .toSorted((left, right) => left.localeCompare(right)),
+      ).toEqual(test.sent);
+      expect(mocks.send.mock.lastCall?.[0].payloads[0].text).toContain("Pick a service.");
+      expect(summarize).toHaveBeenCalledOnce();
+    });
   });
 
   it("skips a person who is viewing the session", async () => {

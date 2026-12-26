@@ -10,6 +10,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   claimAgentRunDelegatedAuthority,
   getAgentRunContext,
+  registerAgentRunContext,
   releaseAgentRunDelegatedAuthority,
   rotateAgentRunRegistryLifecycleGeneration,
   type AgentRunDelegatedAuthority,
@@ -245,7 +246,12 @@ it.each([
       expect(broadcast).toHaveBeenCalledWith(
         "question.requested",
         expect.objectContaining({ id, sessionKey: requestParams.sessionKey }),
-        { ...sessionScope, ...requestPublicationOptions, ordinaryQuestionNotice: true },
+        {
+          ...sessionScope,
+          ...requestPublicationOptions,
+          ordinaryQuestionNotice: true,
+          notificationRun: { automation: false },
+        },
       );
 
       const guestOptions = { cfg, client: guestClient.client };
@@ -334,6 +340,8 @@ it("rejects duplicate ids and admits a bounded rich single-option question at th
   expect(duplicate[0]).toBe(false);
   expect((duplicate[2] as { message: string }).message).toContain("duplicate question id");
 
+  const replyOrigin = { channel: "telegram", accountId: "default", to: "telegram:-1001" };
+  registerAgentRunContext(requestParams.runId, { replyOrigin });
   const oneOption = await call("question.request", {
     ...requestParams,
     id: "rich-question",
@@ -355,10 +363,11 @@ it("rejects duplicate ids and admits a bounded rich single-option question at th
   expect(broadcast).toHaveBeenCalledWith("question.requested", richQuestion, {
     ...requestPublicationOptions,
     ordinaryQuestionNotice: true,
+    notificationRun: { automation: false, replyOrigin },
   });
   const [event, payload, options] = broadcast.mock.lastCall ?? [];
   const notice = event ? resolveEventNotificationIntent(event, payload, options) : null;
-  expect(notice?.sessionKeys).toEqual([requestParams.sessionKey]);
+  expect(notice).toMatchObject({ sessionKeys: [requestParams.sessionKey], replyOrigin });
   expect(notice?.questionPending?.()).toBe(true);
   expect(await call("question.get", { id: "rich-question" })).toEqual([
     true,

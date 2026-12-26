@@ -99,6 +99,9 @@ function sessionOrigin(
   intent: NotificationIntent,
   snapshot: NotificationAuthoritySnapshot,
 ): ChannelRoute | undefined {
+  if (intent.shownInReplyOnly) {
+    return undefined;
+  }
   const sessionKey = intent.sessionKeys.length === 1 ? intent.sessionKeys[0] : undefined;
   const context = sessionKey
     ? deliveryContextFromSession(snapshot.sessions.get(sessionKey)?.target?.entry)
@@ -245,13 +248,13 @@ export function createChannelNotificationDestination(params: {
     return candidates;
   };
 
-  const deliverIntent = async (
+  const prepareMessages = async (
     intent: NotificationIntent,
-    approval?: ApprovalDelivery & { isCurrent: () => boolean },
-  ): Promise<number> => {
+    approval: ApprovalDelivery | undefined,
+  ) => {
     const listed = await listCandidates(intent, approval);
     if (listed.length === 0) {
-      return 0;
+      return undefined;
     }
     const linked = await Promise.all(
       listed.map(
@@ -262,10 +265,10 @@ export function createChannelNotificationDestination(params: {
     );
     const candidates = listed.filter((_, index) => linked[index]);
     if (candidates.length === 0) {
-      return 0;
+      return undefined;
     }
-    const { sendDurableMessageBatchCore } = await import("../channels/message/runtime.js");
-    const prepared = await withNotificationSessionFacts(
+    const { sendDurableMessageBatchCore: send } = await import("../channels/message/runtime.js");
+    return withNotificationSessionFacts(
       { getRuntimeConfig, sessionKeys: intent.sessionKeys, agentId: intent.agentId },
       async (facts) => {
         const catalog = await prepareUserProfileCatalog();
@@ -357,20 +360,32 @@ export function createChannelNotificationDestination(params: {
             }
             messages.push({ ...candidate, sessionLabel: sessionLabel?.value });
           }
-          return { cfg, url, messages };
+          return { cfg, url, messages, send };
         } finally {
           catalog.release();
         }
       },
     );
+  };
+
+  const deliverIntent = async (
+    intent: NotificationIntent,
+    approval?: ApprovalDelivery & { isCurrent: () => boolean },
+  ): Promise<number> => {
+    let prepared = await prepareMessages(intent, approval);
+    let summary: string | undefined;
+    if (
+      intent.readSummary &&
+      prepared?.messages.some((message) => message.detailLevel === "detailed")
+    ) {
+      summary = await intent.readSummary();
+      prepared = await prepareMessages(intent, approval);
+    }
     if (!prepared || prepared.messages.length === 0) {
       return 0;
     }
-    const { cfg, url, messages } = prepared;
+    const { cfg, url, messages, send } = prepared;
     const agentName = readNotificationAgentName(intent, cfg);
-    const summary = messages.some((message) => message.detailLevel === "detailed")
-      ? await intent.readSummary?.()
-      : undefined;
     if (
       intent.questionPending?.() === false ||
       (intent.recipient && !intent.recipient.isCurrent()) ||
@@ -380,7 +395,7 @@ export function createChannelNotificationDestination(params: {
     }
     const sends = messages.map((message) => ({
       message,
-      result: sendDurableMessageBatchCore({
+      result: send({
         cfg,
         channel: message.identity.channelId,
         to: message.target.to,
