@@ -22,6 +22,7 @@ import {
   McpOAuthClientConfigError,
   type McpOAuthConfig,
   type McpOAuthLoginLifecycle,
+  withConfiguredMcpOAuthAuthorizationServer,
   withMcpOAuthLeaseSignal,
 } from "./mcp-oauth-provider.js";
 import { createMcpOAuthRefreshBoundary } from "./mcp-oauth-refresh-boundary.js";
@@ -219,6 +220,7 @@ export async function resolveMcpOAuthAccessToken(
           resourceUrl: params.identity.serverUrl,
           oauth: params.config,
         });
+      const discoveryFetchFn = withConfiguredMcpOAuthAuthorizationServer(fetchFn, config);
       let result: Awaited<ReturnType<typeof auth>>;
       try {
         result = await auth(provider, {
@@ -232,7 +234,7 @@ export async function resolveMcpOAuthAccessToken(
             params.scope ??
             normalizeOptionalString(pendingChallenge?.scope) ??
             normalizeOptionalString(config?.scope),
-          fetchFn: boundary.wrap(withMcpOAuthLeaseSignal(fetchFn, lease.signal)),
+          fetchFn: boundary.wrap(withMcpOAuthLeaseSignal(discoveryFetchFn, lease.signal)),
         });
       } finally {
         await boundary.finish();
@@ -397,6 +399,10 @@ async function runMcpOAuthAuthorizationAttempt(
   params.login?.assertCurrent();
   let result: Awaited<ReturnType<typeof auth>> | undefined;
   try {
+    const discoveryFetchFn = withConfiguredMcpOAuthAuthorizationServer(
+      params.fetchFn,
+      params.config,
+    );
     result = await auth(provider, {
       serverUrl: params.identity.serverUrl,
       authorizationCode: normalizeOptionalString(params.authorizationCode),
@@ -404,7 +410,7 @@ async function runMcpOAuthAuthorizationAttempt(
       resourceMetadataUrl: params.resourceMetadataUrl,
       scope: normalizeOptionalString(params.scope) ?? normalizeOptionalString(params.config?.scope),
       fetchFn: boundary.wrap(
-        withMcpOAuthLeaseSignal(params.fetchFn, lease.signal, params.login?.assertCurrent),
+        withMcpOAuthLeaseSignal(discoveryFetchFn, lease.signal, params.login?.assertCurrent),
       ),
     });
   } finally {

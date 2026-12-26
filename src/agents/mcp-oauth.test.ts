@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import type { OAuthClientProvider } from "@modelcontextprotocol/client";
+import type { FetchLike, OAuthClientProvider } from "@modelcontextprotocol/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { readRequestText as readOAuthBody } from "../../test/helpers/gateway-integration-fixtures.js";
 import type { McpServerConfig } from "../config/types.mcp.js";
@@ -54,6 +54,8 @@ const registeredClient = (clientId: string, issuer = "https://issuer.example") =
 const ROTATED_ACCESS = "gateway-token";
 // The MCP SDK stamps every credential it saves with its issuer.
 const ISSUER = "https://auth.example.com";
+const SELECTED_ISSUER = "https://configured.example/tenant";
+const OTHER_ADVERTISED_ISSUER = "https://other.example/tenant";
 const REMOTE_IDENTITY = operatorMcpOAuthIdentity("Remote Docs", "https://mcp.example.com/mcp");
 const CALENDLY_IDENTITY = operatorMcpOAuthIdentity("Calendly", "https://mcp.calendly.com/");
 const metadataUrl = () => new URL("https://mcp.example.com/.well-known/oauth-protected-resource");
@@ -70,6 +72,64 @@ const startAuthorization = () =>
 
 const completeAuthorization = (code: string) =>
   completeMcpOAuthAuthorization(REMOTE_IDENTITY, resolvedOAuthConfig(REMOTE_IDENTITY), { code });
+
+function multiIssuerNetwork(advertised: string[]) {
+  const requests: string[] = [];
+  const fetchFn: FetchLike = async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    requests.push(`${init?.method ?? "GET"} ${url.href}`);
+    if (url.pathname.startsWith("/.well-known/oauth-protected-resource")) {
+      return Response.json({
+        resource: REMOTE_IDENTITY.serverUrl,
+        authorization_servers: advertised,
+      });
+    }
+    if (url.href === "https://configured.example/.well-known/oauth-authorization-server/tenant") {
+      return Response.json({
+        issuer: SELECTED_ISSUER,
+        authorization_endpoint: "https://configured.example/authorize",
+        token_endpoint: "https://configured.example/token",
+        response_types_supported: ["code"],
+        grant_types_supported: ["authorization_code", "refresh_token"],
+        token_endpoint_auth_methods_supported: ["client_secret_basic"],
+        code_challenge_methods_supported: ["S256"],
+      });
+    }
+    if (url.href === "https://configured.example/token") {
+      return Response.json({
+        access_token: "selected-access",
+        refresh_token: "selected-refresh",
+        token_type: "Bearer",
+        expires_in: 3600,
+      });
+    }
+    if (url.origin === new URL(OTHER_ADVERTISED_ISSUER).origin) {
+      return Response.json({
+        issuer: OTHER_ADVERTISED_ISSUER,
+        authorization_endpoint: `${OTHER_ADVERTISED_ISSUER}/authorize`,
+        token_endpoint: `${OTHER_ADVERTISED_ISSUER}/token`,
+        response_types_supported: ["code"],
+      });
+    }
+    throw new Error("unexpected request");
+  };
+  return { fetchFn, requests };
+}
+
+function seedExpiredRegisteredClient(oauth: ReturnType<typeof registeredClient>): void {
+  seedMcpOAuthStoreForTest(REMOTE_IDENTITY.storeKey, {
+    preRegisteredClient: true,
+    clientInformation: { client_id: oauth.clientId, issuer: oauth.issuer },
+    tokens: {
+      access_token: "expired-access",
+      refresh_token: "saved-refresh",
+      token_type: "Bearer",
+      issuer: oauth.issuer,
+    },
+    tokensAuthorizationServerUrl: oauth.issuer,
+    tokenExpiresAt: Date.now() - 1_000,
+  });
+}
 
 async function runGatewayOAuthCallback(params: {
   server: McpServerConfig;
@@ -1021,6 +1081,53 @@ describe("MCP OAuth provider", () => {
     } finally {
       await fixture.close();
     }
+  });
+
+  itWithHome(
+    "selects the exact configured issuer from multiple advertised authorization servers",
+    async () => {
+      const { auth: realAuth } = await vi.importActual<
+        typeof import("@modelcontextprotocol/client")
+      >("@modelcontextprotocol/client");
+      authMock.mockImplementation(realAuth);
+      const oauth = {
+        ...registeredClient("registered-app", SELECTED_ISSUER),
+        clientSecret: "synthetic",
+      };
+      const { fetchFn, requests } = multiIssuerNetwork([OTHER_ADVERTISED_ISSUER, SELECTED_ISSUER]);
+      seedExpiredRegisteredClient(oauth);
+
+      await expect(resolveRemoteToken({ config: oauth, fetchFn })).resolves.toBe("selected-access");
+      expect(requests).toEqual([
+        "GET https://mcp.example.com/.well-known/oauth-protected-resource/mcp",
+        "GET https://configured.example/.well-known/oauth-authorization-server/tenant",
+        "POST https://configured.example/token",
+      ]);
+      expect(await readStore()).toMatchObject({
+        discoveryState: {
+          authorizationServerUrl: SELECTED_ISSUER,
+          authorizationServerMetadata: { issuer: SELECTED_ISSUER },
+        },
+        tokens: { access_token: "selected-access", issuer: SELECTED_ISSUER },
+      });
+    },
+  );
+
+  itWithHome("rejects an explicitly unadvertised configured issuer at discovery", async () => {
+    const { auth: realAuth } = await vi.importActual<typeof import("@modelcontextprotocol/client")>(
+      "@modelcontextprotocol/client",
+    );
+    authMock.mockImplementation(realAuth);
+    const oauth = registeredClient("registered-app", SELECTED_ISSUER);
+    const { fetchFn, requests } = multiIssuerNetwork([OTHER_ADVERTISED_ISSUER]);
+    seedExpiredRegisteredClient(oauth);
+
+    await expect(resolveRemoteToken({ config: oauth, fetchFn })).rejects.toThrow(
+      "does not advertise the configured OAuth issuer",
+    );
+    expect(requests).toEqual([
+      "GET https://mcp.example.com/.well-known/oauth-protected-resource/mcp",
+    ]);
   });
 
   itWithHome("keeps saved sign-ins for plugin servers that declare their own client", async () => {

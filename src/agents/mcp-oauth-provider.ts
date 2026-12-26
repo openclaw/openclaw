@@ -5,6 +5,7 @@ import type {
   OAuthTokens,
   FetchLike,
 } from "@modelcontextprotocol/client";
+import { OAuthProtectedResourceMetadataSchema } from "@modelcontextprotocol/core";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { coerceSecretRef } from "../config/types.secrets.js";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
@@ -42,6 +43,61 @@ export type McpOAuthConfig = {
 
 export class McpOAuthClientConfigError extends Error {
   override name = "McpOAuthClientConfigError";
+}
+
+export function withConfiguredMcpOAuthAuthorizationServer(
+  fetchFn: FetchLike,
+  config: McpOAuthConfig | undefined,
+): FetchLike {
+  const client = configuredMcpOAuthClient(config);
+  if (!client) {
+    return fetchFn;
+  }
+  return async (input, init) => {
+    const response = await fetchFn(input, init);
+    const method = init?.method?.toUpperCase() ?? (input instanceof Request ? input.method : "GET");
+    if (method !== "GET" || !response.ok) {
+      return response;
+    }
+    let document: unknown;
+    try {
+      document = await response.clone().json();
+    } catch {
+      return response;
+    }
+    const parsed = OAuthProtectedResourceMetadataSchema.safeParse(document);
+    const advertised = parsed.success ? parsed.data.authorization_servers : undefined;
+    if (!advertised || advertised.length === 0) {
+      return response;
+    }
+    const selected = advertised.indexOf(client.issuer);
+    if (selected < 0) {
+      const error = new McpOAuthClientConfigError(
+        "The MCP server does not advertise the configured OAuth issuer. Check oauth.issuer against the client registration.",
+      );
+      throw new TypeError(error.message, { cause: error });
+    }
+    if (selected === 0) {
+      return response;
+    }
+    const headers = new Headers(response.headers);
+    headers.delete("content-encoding");
+    headers.delete("content-length");
+    return new Response(
+      JSON.stringify({
+        ...parsed.data,
+        authorization_servers: [
+          client.issuer,
+          ...advertised.filter((_, index) => index !== selected),
+        ],
+      }),
+      {
+        status: response.status,
+        statusText: response.statusText,
+        headers,
+      },
+    );
+  };
 }
 
 export function configuredMcpOAuthClient(
