@@ -280,7 +280,7 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
     const onReconnectScheduled = vi.fn();
     vi.spyOn(Math, "random").mockReturnValue(0);
     vi.spyOn(console, "warn").mockImplementation(() => {});
-    client = createClient({ onClose, onReconnectScheduled });
+    client = createClient({ clientName: "openclaw-control-ui", onClose, onReconnectScheduled });
     client.start();
     const ws = getLatestWebSocket();
     const close = vi.spyOn(ws, "close").mockImplementationOnce(() => {

@@ -95,6 +95,7 @@ type SilenceProbe = {
 
 export class GatewayBrowserClient {
   readonly #client: GatewayProtocolClient<ConnectPlan>;
+  readonly #controlUiHandshake: boolean;
   #pendingOwner: ReturnType<typeof Promise.withResolvers<void>> | undefined;
   #connectDispatch = Promise.withResolvers<boolean>();
   readonly #initialConnectDispatch = this.#connectDispatch.promise.then(() => undefined);
@@ -140,10 +141,11 @@ export class GatewayBrowserClient {
         scopes: [],
       });
     }
-    const timeoutMs =
-      !opts.nativeConnectAuth && browserGatewayClientName(opts) === GATEWAY_CLIENT_NAMES.CONTROL_UI
-        ? CONTROL_UI_HANDSHAKE_TIMEOUT_MS
-        : DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS;
+    this.#controlUiHandshake =
+      !opts.nativeConnectAuth && opts.clientName === GATEWAY_CLIENT_NAMES.CONTROL_UI;
+    const timeoutMs = this.#controlUiHandshake
+      ? CONTROL_UI_HANDSHAKE_TIMEOUT_MS
+      : DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS;
     this.#client = new GatewayProtocolClient<ConnectPlan>({
       createSocket: (handlers) => {
         this.#openingStartedAt = watchTime();
@@ -314,7 +316,7 @@ export class GatewayBrowserClient {
   }
 
   static preconnect(url: string) {
-    const client = new GatewayBrowserClient({ url });
+    const client = new GatewayBrowserClient({ url, clientName: GATEWAY_CLIENT_NAMES.CONTROL_UI });
     if (client.#remoteIngress) {
       return undefined;
     }
@@ -401,6 +403,10 @@ export class GatewayBrowserClient {
 
   get hello() {
     return this.#connectionHello;
+  }
+
+  get awaitingControlUiUpgrade() {
+    return this.#controlUiHandshake && !this.#retrying && this.#client.opening;
   }
 
   get needsWakeReconnect() {

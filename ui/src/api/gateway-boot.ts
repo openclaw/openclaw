@@ -41,6 +41,7 @@ export class EarlyGateway {
     const currentOptions = () => this.owner ?? options;
     this.client = new GatewayBrowserClient({
       ...options,
+      clientName: options.clientName ?? "openclaw-control-ui",
       get knownModelCatalogRevision() {
         return currentOptions().knownModelCatalogRevision;
       },
