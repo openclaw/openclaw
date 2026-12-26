@@ -68,6 +68,9 @@ function modelFromStaticCatalogRow(row: NormalizedModelCatalogRow): ProviderRunt
     ...(row.parameterCount !== undefined ? { parameterCount: row.parameterCount } : {}),
     ...(row.family ? { family: row.family } : {}),
     maxTokens: row.maxTokens ?? DEFAULT_CONTEXT_TOKENS,
+    ...(row.api === "anthropic-messages" && row.maxTokens === undefined
+      ? { maxTokensSource: "discovered-default" as const }
+      : {}),
     thinkingLevelMap: row.thinkingLevelMap ? { ...row.thinkingLevelMap } : undefined,
     headers: row.headers,
     compat: row.compat,

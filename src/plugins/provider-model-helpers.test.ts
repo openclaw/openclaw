@@ -1,5 +1,7 @@
 import type { ModelRegistry } from "openclaw/plugin-sdk/agent-sessions";
 import { expect, it } from "vitest";
+import { resolveAnthropicTransportOptions } from "../../packages/ai/src/transports/anthropic-transport-options.js";
+import { captureProviderSource } from "../agents/sessions/model-registry-sources.js";
 import {
   cloneFirstTemplateModel,
   matchesExactOrPrefix,
@@ -30,6 +32,39 @@ function input(models: ProviderRuntimeModel[]) {
   };
 }
 const transport = { api: "anthropic-messages", baseUrl: "https://models.example" } as const;
+
+it.each([undefined, 65_536])(
+  "preserves synthesized output limits through catalog capture (%s)",
+  (limit) => {
+    const model = resolveFamilyForwardCompatModel({
+      ...input([]),
+      cases: [{ match: () => true }],
+      synthesize: true,
+      patch: { ...transport, provider, reasoning: true, input: ["text"], maxTokens: limit },
+    });
+    if (!model) {
+      throw new Error("Expected a synthesized model");
+    }
+    const captured = captureProviderSource(
+      {
+        ...transport,
+        models: [{ ...model, api: "anthropic-messages" }],
+      },
+      "static",
+    );
+    const projected = {
+      ...model,
+      maxTokensSource: captured.models?.[0]?.maxTokensSource,
+      api: "anthropic-messages" as const,
+    };
+    expect(resolveAnthropicTransportOptions(projected, { reasoning: "off" }).maxTokens).toBe(
+      limit ?? 32_000,
+    );
+    expect(resolveAnthropicTransportOptions(projected, { reasoning: "max" }).maxTokens).toBe(
+      limit ?? 48_384,
+    );
+  },
+);
 
 it.each([false, true])("clones and normalizes the first available template (found=%s)", (found) => {
   const original = template("template-a", { name: "Template A" });

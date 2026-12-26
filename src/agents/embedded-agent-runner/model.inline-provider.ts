@@ -4,6 +4,7 @@ import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/s
 import { MODEL_APIS } from "../../config/model-config-vocabulary.js";
 import { resolveMergedModelProviderModels } from "../../config/model-provider-config.js";
 import {
+  hasDefaultedMaxTokens,
   hasDefaultedReasoning,
   projectModelThinkingDefaults,
 } from "../../config/model-provider-rows.js";
@@ -154,6 +155,9 @@ export function buildInlineProviderModels(
               ...configuredRow,
               ...(hasDefaultedReasoning(model) ? { reasoningSource: "default" as const } : {}),
               ...(maxTokens !== undefined ? { maxTokens } : {}),
+              ...(api === "anthropic-messages" && hasDefaultedMaxTokens(model)
+                ? { maxTokensSource: "configured-default" as const }
+                : {}),
               ...(normalizeProviderId(trimmed) === "omlx" && input === undefined
                 ? {}
                 : {
@@ -195,6 +199,9 @@ export function completeInlineProviderModel(
     ...(model.contextWindow === undefined ? { contextWindowSource: "synthetic" as const } : {}),
     contextTokens: model.contextTokens,
     maxTokens: model.maxTokens ?? DEFAULT_CONTEXT_TOKENS,
+    ...((model.api ?? providerConfig.api) === "anthropic-messages" && model.maxTokens === undefined
+      ? { maxTokensSource: "discovered-default" as const }
+      : {}),
     ...(providerConfig.authHeader !== undefined ? { authHeader: providerConfig.authHeader } : {}),
   };
 }

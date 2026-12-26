@@ -95,11 +95,20 @@ export function buildFamilyForwardCompatModel(
         templateId,
       );
       if (template) {
+        const patch = resolvePatch(template);
+        const declaredSource =
+          template.maxTokensSource === "configured-default" ? "configured" : "discovered";
         return normalizeConstructedModel({
           ...template,
           id: modelId,
           name: modelId,
-          ...resolvePatch(template),
+          ...patch,
+          ...(patch.maxTokens !== undefined &&
+          patch.maxTokensSource === undefined &&
+          (template.maxTokensSource === "configured-default" ||
+            template.maxTokensSource === "discovered-default")
+            ? { maxTokensSource: declaredSource }
+            : {}),
         });
       }
     }
@@ -116,6 +125,9 @@ export function buildFamilyForwardCompatModel(
     cost: patch.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow: patch.contextWindow ?? DEFAULT_CONTEXT_TOKENS,
     maxTokens: patch.maxTokens ?? DEFAULT_CONTEXT_TOKENS,
+    ...(patch.api === "anthropic-messages" && patch.maxTokens === undefined
+      ? { maxTokensSource: "discovered-default" as const }
+      : {}),
     // SAFETY: Synthesis patches supply api/provider/baseUrl/reasoning/input; defaults above are host-owned.
   } as ProviderRuntimeModel);
 }
