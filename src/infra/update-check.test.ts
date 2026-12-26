@@ -74,7 +74,8 @@ it.each([
       (await checkUpdateStatus({ root: null, includeRegistry: true })).registry?.latestVersion,
   },
 ])("allows slow registry metadata for $name", async ({ run }) => {
-  vi.spyOn(executablePath, "isExecutableFile").mockReturnValue(false);
+  vi.spyOn(processExec, "runCommandWithTimeout").mockRejectedValue(new Error("spawn npm ENOENT"));
+  const requested = Promise.withResolvers<void>();
   vi.useFakeTimers();
   vi.stubGlobal(
     "fetch",
@@ -93,10 +94,12 @@ it.each([
           resolve(Response.json({ version: "2026.8.33" }));
         }, 299_000);
         signal.addEventListener("abort", abort, { once: true });
+        requested.resolve();
       });
     }),
   );
   const result = run();
+  await requested.promise;
   await vi.advanceTimersByTimeAsync(598_000);
   await expect(result).resolves.toBe("2026.8.33");
 });
@@ -616,7 +619,7 @@ it("formats branch, detached tag, and non-git installs", () => {
 it.each(["beta", "latest"])(
   "uses the available beta-channel target when %s fails",
   async (failedTag) => {
-    vi.spyOn(executablePath, "isExecutableFile").mockReturnValue(false);
+    vi.spyOn(processExec, "runCommandWithTimeout").mockRejectedValue(new Error("spawn npm ENOENT"));
     const selectedTag = failedTag === "beta" ? "latest" : "beta";
     for (const tag of ["beta", "latest"]) {
       registryReply(
