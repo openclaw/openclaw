@@ -367,7 +367,7 @@ export function beginPromptCacheObservation(
   if (violation) {
     changes.push(violation);
   }
-  const dedupedChanges = [...new Map(changes.map((change) => [change.code, change])).values()];
+  const pendingChanges = [...new Map(changes.map((change) => [change.code, change])).values()];
   const carriedChanges = previous?.unmeasuredChanges ?? [];
   const declaredOnly = (
     codes: readonly string[],
@@ -391,26 +391,6 @@ export function beginPromptCacheObservation(
     previous?.systemPromptRebuilt,
     previous?.declaredSystemPromptChange,
   );
-  const pendingChanges = dedupedChanges.map((change) => {
-    const mark =
-      change.code === "tools" && declaredToolsChange
-        ? " (declared repin)"
-        : (change.code === "systemPrompt" || change.code === "systemPromptSuffix") &&
-            declaredSystemPromptChange
-          ? " (declared rebuild)"
-          : "";
-    if (mark) {
-      return change.detail.endsWith(mark)
-        ? change
-        : { ...change, detail: `${change.detail}${mark}` };
-    }
-    const staleMark = change.detail.endsWith(" (declared rebuild)")
-      ? " (declared rebuild)"
-      : change.detail.endsWith(" (declared repin)")
-        ? " (declared repin)"
-        : "";
-    return staleMark ? { ...change, detail: change.detail.slice(0, -staleMark.length) } : change;
-  });
   const prefixUnchanged =
     previous !== undefined &&
     divergence < 0 &&
@@ -482,7 +462,7 @@ export function beginPromptCacheObservation(
     requestGapMs: previous ? Math.max(0, requestedAt - previous.requestedAt) : undefined,
     baselineGapMs:
       previous?.lastMeasuredRequestedAt !== undefined &&
-      previous.lastMeasuredRequestedAt < previous.requestedAt
+      previous.snapshot !== previous.lastCacheReadSnapshot
         ? Math.max(0, requestedAt - previous.lastMeasuredRequestedAt)
         : undefined,
   };
@@ -545,20 +525,11 @@ function describeDropFacts(
   }
   return changes.map((change) => {
     const facts: string[] = [];
-    const declaredMark = change.detail.endsWith(" (declared rebuild)")
-      ? " (declared rebuild)"
-      : change.detail.endsWith(" (declared repin)")
-        ? " (declared repin)"
-        : "";
-    const baseDetail = declaredMark ? change.detail.slice(0, -declaredMark.length) : change.detail;
     if (change.code === "systemPromptSuffix") {
       const beforeSource = promptFactSources.get(previous);
       const afterSource = promptFactSources.get(next);
       if (beforeSource === undefined || afterSource === undefined) {
-        return {
-          ...change,
-          detail: `${baseDetail}; facts: unavailable (source size bound)${declaredMark}`,
-        };
+        return { ...change, detail: `${change.detail}; facts: unavailable (source size bound)` };
       }
       facts.push(...describePromptCacheSectionChanges(beforeSource, afterSource));
     } else if (change.code === "tools") {
@@ -592,9 +563,29 @@ function describeDropFacts(
     return facts.length
       ? {
           ...change,
-          detail: `${baseDetail}; facts: ${facts.slice(0, MAX_NAMED_SECTION_CHANGES).join(", ")}${facts.length > MAX_NAMED_SECTION_CHANGES ? ", remaining" : ""}${declaredMark}`,
+          detail: `${change.detail}; facts: ${facts.slice(0, MAX_NAMED_SECTION_CHANGES).join(", ")}${facts.length > MAX_NAMED_SECTION_CHANGES ? ", remaining" : ""}`,
         }
       : change;
+  });
+}
+
+function markDeclaredDropChanges(
+  changes: PromptCacheChange[] | null,
+  declaredToolsChange: boolean | undefined,
+  declaredSystemPromptChange: boolean | undefined,
+): PromptCacheChange[] | null {
+  if (!changes || (!declaredToolsChange && !declaredSystemPromptChange)) {
+    return changes;
+  }
+  return changes.map((change) => {
+    const mark =
+      change.code === "tools" && declaredToolsChange
+        ? " (declared repin)"
+        : (change.code === "systemPrompt" || change.code === "systemPromptSuffix") &&
+            declaredSystemPromptChange
+          ? " (declared rebuild)"
+          : "";
+    return mark ? { ...change, detail: `${change.detail}${mark}` } : change;
   });
 }
 
@@ -645,6 +636,8 @@ export function completePromptCacheObservation(
   tracker.lastCacheReadSnapshot = tracker.snapshot;
   tracker.lastProviderPrompt = params.providerPrompt;
   tracker.lastMeasuredRequestedAt = tracker.requestedAt;
+  const declaredToolsChange = tracker.declaredToolsChange;
+  const declaredSystemPromptChange = tracker.declaredSystemPromptChange;
   tracker.declaredToolsChange = undefined;
   tracker.declaredSystemPromptChange = undefined;
 
@@ -665,7 +658,11 @@ export function completePromptCacheObservation(
         previousCacheRead,
         previousReusable,
         cacheRead,
-        changes: describeDropFacts(changes, previousSnapshot, tracker.snapshot),
+        changes: markDeclaredDropChanges(
+          describeDropFacts(changes, previousSnapshot, tracker.snapshot),
+          declaredToolsChange,
+          declaredSystemPromptChange,
+        ),
         ...(previousProviderPrompt?.wire || params.providerPrompt?.wire
           ? {
               requests: {

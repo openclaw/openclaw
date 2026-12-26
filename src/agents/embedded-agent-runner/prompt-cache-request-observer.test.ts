@@ -6,6 +6,7 @@ import {
 } from "@openclaw/ai/internal/anthropic";
 import { mapResponsesTerminalUsage } from "@openclaw/ai/internal/openai";
 import { SYSTEM_PROMPT_CACHE_BOUNDARY } from "@openclaw/ai/internal/shared";
+import { Type } from "typebox";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runNodeScript } from "../../../test/helpers/run-node-script.js";
 import { latestRunCacheHitRate } from "../../shared/prompt-cache-hit-rate.js";
@@ -45,7 +46,11 @@ const requestContext = (observer: Observer, systemPrompt = "original system") =>
 const requestWithTools = (observer: Observer, systemPrompt: string, toolNames: string[]) =>
   observer.onModelRequest(model, {
     systemPrompt,
-    tools: toolNames.map((name) => ({ name })) as never,
+    tools: toolNames.map((name) => ({
+      name,
+      description: `Use ${name}`,
+      parameters: Type.Object({}),
+    })),
     messages: [],
   });
 
@@ -190,8 +195,25 @@ describe("prompt cache request observer", () => {
       /\(declared repin\)$/,
     );
     expect(changes.find((change) => change.code === "systemPromptSuffix")?.detail).toMatch(
-      /\(declared rebuild\)$/,
+      /facts:.*Runtime.*\(declared rebuild\)$/,
     );
+  });
+
+  it("reports the baseline age when measured and unmeasured requests share a timestamp", async () => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1_000);
+    const observer = createObserver(scopedKey("baseline-equal-timestamps"));
+    await requestContext(observer);
+    observer.onModelUsage({ cacheRead: 9_000 });
+    await requestContext(observer);
+    observer.onModelUsage(undefined);
+    clock.mockReturnValue(1_100);
+    await requestContext(observer);
+    observer.onModelUsage({ cacheRead: 2_000 });
+    expect(observer.getObservation()).toMatchObject({
+      broke: true,
+      requestGapMs: 100,
+      baselineGapMs: 100,
+    });
   });
 
   it("keeps a declared mark across an unmeasured request with no further change", async () => {
