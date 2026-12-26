@@ -562,6 +562,24 @@ describe("cron trigger evaluation", () => {
     expect(sendCronFailureAlert).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(webhook));
   });
 
+  it("keeps a thrown job failure through a quiet check", async () => {
+    const h = await createHarness({
+      evaluateCronTrigger: vi
+        .fn<Evaluator>()
+        .mockResolvedValueOnce(evaluated(true))
+        .mockResolvedValue(evaluated(false)),
+      runIsolatedAgentJob: vi.fn().mockRejectedValue(new Error("job crashed")),
+    });
+    const job = await h.cron.add(watcher({ delivery: { mode: "none" } }));
+    await runWhenDue(h.cron, job.id);
+    await runWhenDue(h.cron, job.id);
+    expect((await readStoredJob(h.storePath, job.id))?.state).toMatchObject({
+      lastError: expect.stringContaining("job crashed"),
+      triggerEvalCount: 2,
+      consecutiveErrors: 1,
+    });
+  });
+
   it.each(["attach", "renew"])("disarms after interval and label edits (%s)", async (source) => {
     const operatorSource = {
       version: 1,

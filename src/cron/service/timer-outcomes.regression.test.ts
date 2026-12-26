@@ -43,7 +43,11 @@ import { update } from "./ops-mutations.js";
 import type { CronServiceDeps, DeferredCronNotifications } from "./state.js";
 import { runPostPersistCronNotifications } from "./store.js";
 import { executeJobCore } from "./timer-execution.js";
-import { applyJobResult, applyOutcomeToAuthoritativeJob } from "./timer-outcomes.js";
+import {
+  applyJobResult,
+  applyOutcomeToAuthoritativeJob,
+  applyTriggerNoFireResult,
+} from "./timer-outcomes.js";
 import { isRunnableJob } from "./timer-runnable.js";
 import { onTimer, runMissedJobs } from "./timer.test-support.js";
 
@@ -528,6 +532,65 @@ function restartFailure() {
     endedAt: startedAt + 1,
   } as const;
 }
+
+it.each([
+  // J job fails, C check fails, O owner refused before the check, Q quiet check, S success,
+  // K skipped, D delivery fails, R restart during the job, L failure saved by an older release.
+  ["J Q J", [1, 1, 2], "run"],
+  ["J C Q C Q", [1, 2, 1, 2, 1], "run"],
+  ["C J Q C", [1, 2, 1, 2], "run"],
+  ["J C J Q", [1, 2, 3, 2], "run"],
+  ["C C Q C", [1, 2, 0, 1], "trigger"],
+  ["O O Q C", [1, 2, 0, 1], "run"],
+  ["J J S C Q", [1, 2, 0, 1, 0], undefined],
+  ["J J K C Q", [1, 2, 0, 1, 0], "run"],
+  ["J D C Q", [1, 0, 1, 0], "run"],
+  ["J R Q J", [1, 1, 1, 2], "run"],
+  ["C R Q", [1, 1, 0], undefined],
+  ["L Q J", [1, 0, 1], "run"],
+] as const)("counts only job failures after a quiet check: %s", (order, counts, incident) => {
+  const { state, job, apply, deferredNotifications } = outcomeFixture(startedAt, {
+    trigger: { script: "return { fire: false }" },
+    failureAlert: { after: 2 },
+  });
+  const failed = { status: "error", error: "failed" } as const;
+  const quiet = { fired: false, stateChanged: false };
+  const fired = { triggerEval: { fired: true, stateChanged: false } };
+  const steps: Record<string, () => unknown> = {
+    J: () => apply({ ...failed, ...fired }),
+    C: () =>
+      apply({
+        ...failed,
+        ...cronScriptFailureMetadata("trigger", "timeout"),
+        triggerEval: quiet,
+      }),
+    O: () =>
+      apply({
+        ...failed,
+        failureNotificationDetail: { kind: "human-owner-unavailable", catalogUnavailable: false },
+      }),
+    Q: () =>
+      applyTriggerNoFireResult(
+        state,
+        job,
+        { startedAt, endedAt: startedAt + 10, triggerEval: quiet },
+        { deferredNotifications },
+      ),
+    S: () => apply({ status: "ok", completionStatus: "succeeded", ...fired }),
+    K: () => apply({ status: "skipped", ...fired }),
+    D: () => apply({ status: "ok", completionStatus: "failed", ...fired }),
+    R: () => apply({ ...restartFailure(), ...fired }),
+    L: () =>
+      Object.assign(job.state, { consecutiveErrors: 1, failureAlertIncident: { scope: "run" } }),
+  };
+  const seen = order.split(" ").map((step) => {
+    steps[step]!();
+    return job.state.consecutiveErrors;
+  });
+  expect(seen).toEqual(counts);
+  expect(job.state.failureAlertIncident?.scope).toBe(incident);
+  expect(deferredNotifications.length > 0).toBe(counts.some((count) => count >= 2));
+});
 
 it("preserves a deferred one-shot restart retry through schedule maintenance", () => {
   const { state, job, apply, deferredNotifications } = outcomeFixture(startedAt, {

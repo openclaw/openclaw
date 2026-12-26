@@ -240,6 +240,11 @@ export function applyJobResult(
   if (result.status === "error") {
     if (runFailed && !opts.replacedOneShot) {
       job.state.consecutiveErrors = previousConsecutiveErrors + 1;
+      // Without proof that the trigger fired, the failure belongs to the check.
+      const jobFailed = !job.trigger || result.triggerEval?.fired === true;
+      job.state.consecutiveJobErrors =
+        Math.min(job.state.consecutiveJobErrors ?? 0, previousConsecutiveErrors) +
+        (jobFailed ? 1 : 0);
     }
     job.state.consecutiveSkipped = 0;
   } else if (result.status === "skipped") {
@@ -759,7 +764,10 @@ export function applyTriggerNoFireResult(
   delete job.state.admissionDeferred;
   job.updatedAtMs = result.endedAt;
   if (opts.triggerOwnership !== "stale") {
-    job.state.consecutiveErrors = 0;
+    job.state.consecutiveErrors = Math.min(
+      job.state.consecutiveErrors ?? 0,
+      job.state.consecutiveJobErrors ?? 0,
+    );
     job.state.scheduleErrorCount = 0;
     applyTriggerEvaluationState(job, result.triggerEval, result.endedAt);
     resolveFailureIncident(job, { triggerOnly: true });
