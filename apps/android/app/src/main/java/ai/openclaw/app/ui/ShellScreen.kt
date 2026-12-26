@@ -20,6 +20,7 @@ import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.i18n.nativeText
 import ai.openclaw.app.i18n.resolveNativeTextResource
 import ai.openclaw.app.i18n.verbatimText
+import ai.openclaw.app.ui.chat.rememberChatOfflineNotice
 import ai.openclaw.app.ui.design.AgentAvatarSource
 import ai.openclaw.app.ui.design.ClawAgentAvatar
 import ai.openclaw.app.ui.design.ClawDesignTheme
@@ -167,6 +168,8 @@ fun ShellScreen(
       val chatSessions by viewModel.chatSessions.collectAsState()
       val chatSessionKey by viewModel.chatSessionKey.collectAsState()
       val gatewayConnectionDisplay by viewModel.gatewayConnectionDisplay.collectAsState()
+      val activeGatewayStableId by viewModel.activeGatewayStableId.collectAsState()
+      val offlineNotice = key(activeGatewayStableId) { rememberChatOfflineNotice(gatewayConnectionDisplay) }
 
       LaunchedEffect(requestedHomeDestination) {
         val destination = requestedHomeDestination ?: return@LaunchedEffect
@@ -308,6 +311,7 @@ fun ShellScreen(
 
             Tab.Chat -> {
               UnifiedChatShellScreen(
+                offlineNotice = offlineNotice,
                 viewModel = viewModel,
                 tabletopPanes = foldBounds.tabletop,
                 features = features,

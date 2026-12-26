@@ -375,6 +375,7 @@ internal fun ChatScreen(
   allowDesktopHandoffPresentation: Boolean = true,
   tabletopPanes: TabletopPaneBounds? = null,
   features: List<DisplayFeature> = emptyList(),
+  shellOfflineNotice: ChatOfflineNoticeKind? = null,
 ) {
   var liveCameraTarget by remember { mutableStateOf<SelectedTalkTarget?>(null) }
   var talkStarting by remember { mutableStateOf(false) }
@@ -504,7 +505,7 @@ internal fun ChatScreen(
   val gatewayProblemMessage = gatewayConnectionDisplay.problem?.message?.takeIf { it.isNotBlank() }
   val offlineStatus = gatewayConnectionStatusForDisplay(gatewayProblemMessage ?: gatewayConnectionDisplay.statusText)
   val gatewayOffline = !gatewayConnectionDisplay.isConnected
-  val offlineNotice = key(activeGatewayStableId) { rememberChatOfflineNotice(gatewayConnectionDisplay) }
+  val offlineNotice = shellOfflineNotice ?: key(activeGatewayStableId) { rememberChatOfflineNotice(gatewayConnectionDisplay) }
   val effectiveGatewayDefaultAgentId =
     resolveGatewayDefaultAgentId(activeGatewayStableId, gatewayDefaultAgentId, gatewayComposerDefaultAgentOwner)
   val sessionAgentId = resolveAgentIdFromMainSessionKey(sessionKey) ?: sessionOwnerAgentId ?: effectiveGatewayDefaultAgentId ?: "main"
@@ -1653,7 +1654,7 @@ internal fun resolveChatOfflineNotice(
   }
 
 @Composable
-private fun rememberChatOfflineNotice(display: GatewayConnectionDisplay): ChatOfflineNoticeKind {
+internal fun rememberChatOfflineNotice(display: GatewayConnectionDisplay): ChatOfflineNoticeKind {
   var wasConnected by rememberSaveable { mutableStateOf(display.isConnected) }
   if (display.isConnected || display.statusText == "Offline") {
     SideEffect { wasConnected = display.isConnected }

@@ -1,6 +1,7 @@
 package ai.openclaw.app.ui
 
 import ai.openclaw.app.MainViewModel
+import ai.openclaw.app.ui.chat.ChatOfflineNoticeKind
 import ai.openclaw.app.ui.chat.ChatScreen
 import ai.openclaw.app.ui.chat.rememberChatRealtimeTalkLauncher
 import ai.openclaw.app.ui.design.ClawScaffold
@@ -25,6 +26,7 @@ internal fun UnifiedChatShellScreen(
   allowDesktopHandoffPresentation: Boolean,
   tabletopPanes: TabletopPaneBounds? = null,
   features: List<DisplayFeature> = emptyList(),
+  offlineNotice: ChatOfflineNoticeKind? = null,
 ) {
   val talkModeEnabled by viewModel.talkModeEnabled.collectAsState()
   val startTalk = rememberChatRealtimeTalkLauncher(viewModel)
@@ -36,6 +38,7 @@ internal fun UnifiedChatShellScreen(
   ) {
     ChatScreen(
       viewModel = viewModel,
+      shellOfflineNotice = offlineNotice,
       talkActive = talkModeEnabled,
       showSidebarButton = showSidebarButton,
       onOpenSidebar = onOpenSidebar,
