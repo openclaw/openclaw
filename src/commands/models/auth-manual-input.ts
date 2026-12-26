@@ -9,8 +9,6 @@ import { normalizeSecretInput } from "../../utils/normalize-secret-input.js";
 
 const MODELS_AUTH_STDIN_MAX_BYTES = 1024 * 1024;
 
-export const EXPORT_LINE = /^export .*=/;
-
 export async function readPipedStdin(
   stream: AsyncIterable<unknown> = process.stdin,
 ): Promise<string> {
@@ -21,10 +19,11 @@ export async function readPipedStdin(
   return decodeUtf8Input(bytes, "Piped auth input");
 }
 
-export function normalizePastedSecret(input: string): string {
-  const secret = normalizeSecretInput(input);
-  const spaced = normalizeSecretInput(input.replaceAll(/\s/g, " "));
-  return EXPORT_LINE.test(spaced) ? secret.replace(/^export\s?/, "export ") : secret;
+export function validateApiKeyPaste(input: string): string | undefined {
+  const text = normalizeSecretInput(input.replaceAll(/\s/g, " "));
+  return /^export +[A-Za-z_][\w ]*=/.test(text)
+    ? "Nothing was saved. This is an export line, not an API key. Paste only the key"
+    : undefined;
 }
 
 export function resolveManualTokenExpiryMs(expiresIn: string | undefined): number | undefined {

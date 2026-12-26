@@ -1035,7 +1035,7 @@ it("reports saved key material separately from failed config application and red
 
 it.each([
   'export SAMPLE_API_KEY="synthetic-exported"',
-  "\u200bexport\u00a0SAMPLE_API_KEY = synthetic-\r\nexported # note",
+  "\u200bexport\u00a0 SAMPLE_API\r\n_KEY = synthetic-exported # note",
   "export\t_SAMPLE_API_KEY=",
 ])("keeps the saved key when %j is pasted", async (pasted) => {
   await save("synthetic-working-key");
@@ -1043,13 +1043,14 @@ it.each([
   expect(savedProfile()).toEqual(keyCredential("synthetic-working-key"));
 });
 
-it.each(["tenant=export synthetic=", "export synthetic;", "exportSynthetic="])(
-  "saves the literal key %j",
-  async (key) => {
-    await save(key);
-    expect(savedProfile()).toEqual(keyCredential(key));
-  },
-);
+it.each([
+  ["tenant=export synthetic=", "tenant=export synthetic="],
+  ["exportSynthetic=", "exportSynthetic="],
+  ["export\nsynthetic-key==", "exportsynthetic-key=="],
+])("saves %j as a key", async (pasted, key) => {
+  await save(pasted);
+  expect(savedProfile()).toEqual(keyCredential(key));
+});
 
 it.each(["concurrent token", "concurrent reference", "durable token"])(
   "preserves a %s despite a stale API-key snapshot during removal",

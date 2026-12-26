@@ -46,6 +46,7 @@ import {
   ProviderCredentialsSavedError,
 } from "../../shared/provider-auth-result.js";
 import { isRecord } from "../../utils.js";
+import { normalizeSecretInput } from "../../utils/normalize-secret-input.js";
 import { createClackPrompter } from "../../wizard/clack-prompter.js";
 import { validateAnthropicSetupToken } from "../auth-token.js";
 import {
@@ -74,7 +75,6 @@ import type {
 import {
   looksLikeOpenAIApiKey,
   normalizeManualAuthProvider,
-  normalizePastedSecret,
   readPipedStdin,
   resolveManualTokenExpiryMs,
 } from "./auth-manual-input.js";
@@ -435,13 +435,12 @@ async function pasteManualAuthCredential(
     mode === "token"
       ? normalizeOptionalString(opts.profileId) || resolveDefaultTokenProfileId(provider)
       : undefined;
-  const input = normalizePastedSecret(
-    process.stdin.isTTY
-      ? await password({
-          message: `Paste ${mode === "token" ? "token" : "API key"} for ${provider}`,
-        })
-      : await readPipedStdin(),
-  );
+  const pasted = process.stdin.isTTY
+    ? await password({
+        message: `Paste ${mode === "token" ? "token" : "API key"} for ${provider}`,
+      })
+    : await readPipedStdin();
+  const input = normalizeSecretInput(pasted);
   const invalid = !input.trim()
     ? "Required"
     : mode === "api_key"
@@ -481,7 +480,7 @@ async function pasteManualAuthCredential(
     ({ profileId, warning, modelAccess } = await saveModelProviderApiKey({
       config,
       provider,
-      apiKey: input,
+      apiKey: pasted,
       agentId,
       agentDir,
       profileId: normalizeOptionalString(opts.profileId),

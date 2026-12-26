@@ -47,10 +47,10 @@ import { captureGatewayRootWorkAdmissionContinuationScope } from "../../process/
 import { LEGACY_IMPLICIT_AGENT_ID } from "../../routing/session-key.js";
 import { AuthProfileCredentialPublicationPendingError } from "../../state/user-model-account-authority.js";
 import { isUserModelAuthProfileId } from "../../state/user-model-account-id.js";
+import { normalizeSecretInput } from "../../utils/normalize-secret-input.js";
 import {
-  EXPORT_LINE,
   normalizeManualAuthProvider,
-  normalizePastedSecret,
+  validateApiKeyPaste,
   validateOpenAICodexApiKeyInput,
 } from "./auth-manual-input.js";
 import { allowProviderModelsInConfig } from "./auth-model-policy.js";
@@ -102,12 +102,11 @@ export async function saveModelProviderApiKey(params: {
   modelAccess?: string;
 }> {
   const provider = normalizeManualAuthProvider(params.provider);
-  const key = normalizePastedSecret(params.apiKey);
+  const key = normalizeSecretInput(params.apiKey);
   registerSecretValueForRedaction(key);
-  if (EXPORT_LINE.test(key)) {
-    throw new ProviderKeySetInConfigError(
-      "Nothing was saved. This is an export line, not an API key. Paste only the key",
-    );
+  const pasteError = validateApiKeyPaste(params.apiKey);
+  if (pasteError) {
+    throw new ProviderKeySetInConfigError(pasteError);
   }
   const validationError = !key
     ? "API key is required"

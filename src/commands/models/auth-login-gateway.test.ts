@@ -1,3 +1,4 @@
+import { Readable } from "node:stream";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { GatewayClientRequestError } from "../../../packages/gateway-client/src/request-error.js";
 import type { WizardNextResult, WizardStep } from "../../../packages/gateway-protocol/src/index.js";
@@ -344,6 +345,15 @@ it("keeps the line breaks of multi-line login steps while stripping terminal con
     "Enter this code.\nCode: ABCD-1234\n\nxAI OAuth complete",
     "xAI OAuth",
   );
+});
+
+it("passes a piped export line on to the sign-in", async () => {
+  vi.spyOn(process, "stdin", "get").mockReturnValue(
+    Readable.from(["export\tSAMPLE_API_KEY=synthetic-key\n"]) as typeof process.stdin,
+  );
+  const session = gateway([step({ id: "key", type: "text", sensitive: true }), done]);
+  await session.run();
+  expect(session.calls[1]).toEqual(next("key", "exportSAMPLE_API_KEY=synthetic-key"));
 });
 
 it("closes the admitted session when a terminal prompt is cancelled", async () => {
