@@ -1,4 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
+import * as updateStatusState from "../../infra/update-status-state.js";
+import * as durableExec from "../bash-process-durable.js";
 import { buildCliSessionDriftNote } from "../cli-session-drift.js";
 import * as media from "../media-generation-task-status.js";
 import { buildCliCurrentPrompt, prepareCliTurnPromptContext } from "./prompt-context.js";
@@ -152,3 +154,31 @@ it.each([undefined, "  Replacement.  "])(
     expect(warm.systemPrompt).toBe(turn.systemPrompt);
   },
 );
+
+it("appends the pending-update background hint per turn without changing systemPrompt", async () => {
+  const now = Date.parse("2026-12-17T22:00:00Z");
+  vi.spyOn(updateStatusState, "getUpdateSchedule").mockReturnValue({
+    campaign: {
+      id: "c1",
+      state: "waiting-for-idle",
+      announcedAtMs: now,
+      forceAtMs: now + 900_000,
+      updatedAtMs: now,
+    },
+  } as ReturnType<typeof updateStatusState.getUpdateSchedule>);
+  vi.spyOn(durableExec, "canStartDurableExecProcess").mockResolvedValue(true);
+  const base = {
+    sessionKey: "agent:main:main",
+    capabilityToolNames: new Set(["exec", "process"]),
+  };
+
+  const needle = "A Gateway update restart is pending.";
+  const active = await prepare(base);
+  expect(active.systemPrompt).toBe(stable);
+  expect(active.promptContext?.appendContext).toContain(needle);
+  expect(active.promptContext?.appendContext).toContain("timeoutSeconds");
+
+  const onNode = await prepare({ ...base, sessionEntry: { execHost: "node" } });
+  expect(onNode.systemPrompt).toBe(stable);
+  expect(onNode.promptContext?.appendContext).not.toContain(needle);
+});

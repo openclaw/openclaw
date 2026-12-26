@@ -10,6 +10,7 @@ import {
 import type { ParticipationCeiling } from "../../participation-ceiling.js";
 import type { ToolSearchConfig } from "../../tool-search-protocol.js";
 import type { AgentToolSurfacePlanParams } from "../../tool-surface-plan.js";
+import { getInProcessGatewayToolContext } from "../../tools/in-process-gateway.js";
 import { resolveSessionToolPolicyDigest } from "../session-tool-checkpoint.js";
 
 type ParticipationCodeModeAttempt = {
@@ -100,9 +101,19 @@ export function selectSessionToolPolicyDigest(
     }
   }
   const limits = prepared?.toolSearchControlsEnabled
-    ? { toolSearchDefaultLimit: prepared.toolSearchConfig.searchDefaultLimit }
+    ? {
+        toolSearchDefaultLimit: prepared.toolSearchConfig.searchDefaultLimit,
+        // Two presentations can advertise the same limits but expose different schemas.
+        // Authored selectors are already in the policy. Keep ordinary pin bytes stable.
+        ...(config?.tools?.toolSearch === undefined && prepared.toolSearchConfig.include
+          ? { toolSearchInclude: prepared.toolSearchConfig.include }
+          : {}),
+      }
     : budget && { codeModeExecBudget: budget };
-  const shared = resolveSessionToolPolicyDigest(config, agentId, toolBindings, undefined, limits);
+  const orchestrator = getInProcessGatewayToolContext()?.startupRequiredAgentId === agentId;
+  const digest = (ceiling?: ParticipationCeiling) =>
+    resolveSessionToolPolicyDigest(config, agentId, toolBindings, ceiling, limits, orchestrator);
+  const shared = digest();
   if (!participationCeiling) {
     return shared;
   }
@@ -112,11 +123,5 @@ export function selectSessionToolPolicyDigest(
   if (!ownerOnlyCodeMode && hasPin(shared)) {
     return shared;
   }
-  return resolveSessionToolPolicyDigest(
-    config,
-    agentId,
-    toolBindings,
-    participationCeiling,
-    limits,
-  );
+  return digest(participationCeiling);
 }

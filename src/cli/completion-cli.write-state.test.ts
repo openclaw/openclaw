@@ -6,6 +6,7 @@ import { Command, Option } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createInvalidConfigError } from "../config/io.invalid-config.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { expectInstalledCompletionProfile } from "./completion-profile.test-support.js";
 import {
   COMPLETION_SHELLS,
@@ -156,10 +157,7 @@ describe("completion-cli write-state", () => {
     }) as typeof process.stderr.write);
   });
 
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.unstubAllEnvs();
-  });
+  afterEach(restoreMocksAndEnvs);
 
   it.each([
     ["bash", false],

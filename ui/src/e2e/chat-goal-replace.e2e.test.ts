@@ -234,7 +234,7 @@ suite.define(() => {
           });
           await gateway.emitGatewayEvent("sessions.changed", { ...row, goal, reason: "goal" });
           await expect.poll(() => input.inputValue()).toBe("");
-          await card.getByText("Pursuing goal", { exact: true }).waitFor();
+          await card.getByText("Goal active", { exact: true }).waitFor();
           expect(await card.locator(".agent-chat__goal-objective").textContent()).toBe(
             "Write the rollout notes",
           );
@@ -360,7 +360,7 @@ suite.define(() => {
         await expect
           .poll(() => card.locator(".agent-chat__goal-objective").textContent())
           .toBe(proposal);
-        await card.getByText("Pursuing goal", { exact: true }).waitFor();
+        await card.getByText("Goal active", { exact: true }).waitFor();
         await exactButton(page, "Stop").waitFor();
         expect(await gateway.getRequests("chat.abort")).toHaveLength(0);
         expect(await gateway.getRequests("chat.send")).toHaveLength(0);

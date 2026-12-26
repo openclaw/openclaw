@@ -32,18 +32,11 @@ import type {
 } from "./session-actor-storage-contract.js";
 import type { TranscriptTurnBoundary } from "./transcript-entry-anchor.js";
 
-vi.mock("node:sqlite", async (original) => ({
-  ...(await original<typeof import("node:sqlite")>()),
-  DatabaseSync: vi.fn(function () {
-    throw new Error("Memory side data opened SQLite");
-  }),
-}));
-vi.mock("node:worker_threads", async (original) => ({
-  ...(await original<typeof import("node:worker_threads")>()),
-  Worker: vi.fn(function () {
-    throw new Error("Memory side data allocated a worker");
-  }),
-}));
+const memoryIO = await vi.hoisted(
+  () => import("../../test-utils/memory-session-io-guard.test-support.js"),
+);
+vi.mock("node:sqlite", memoryIO.sqlite("Memory side data opened SQLite"));
+vi.mock("node:worker_threads", memoryIO.worker("Memory side data allocated a worker"));
 
 const env = { OPENCLAW_STATE_DIR: "/synthetic/side-data" };
 const location = {
@@ -240,6 +233,7 @@ describe("memory session side-data consumers", () => {
       now: 1,
     });
     assert(appended?.anchor, "Expected production transcript anchor");
+    expect(appended.anchor.displaySeq).toBe(appended.anchor.activeMessagePosition + 1);
     const boundary: TranscriptTurnBoundary = {
       admission: { ...appended.anchor, logicalTurnId: "unbound-turn", role: "user" },
       terminal: appended.anchor,

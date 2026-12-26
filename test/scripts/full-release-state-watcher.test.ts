@@ -7,7 +7,7 @@ const { provision, watch, startup, cleanup } = watcher.jobs;
 const context = {
   eventName: "workflow_dispatch" as const,
   workflowRef: "openclaw/openclaw/.github/workflows/full-release-validation.yml@refs/heads/main",
-  inputs: { mode: "decision", source_admitted: true },
+  inputs: { mode: "decision", source_admitted: true, runner_label: "boat" },
   boatReleaseRunnerGroup: "boat-watchers",
   additionalNeeds: {
     provision: {
@@ -24,6 +24,22 @@ it("runs the twelve-hour watcher on its own managed Boat runner", () => {
   });
   expect(watch.needs).toEqual(["provision"]);
   expect(watch["timeout-minutes"]).toBe(720);
+  const collect = workflow.requiredWorkflowStep(watch.steps, "Evaluate release state");
+  const provisionResult = workflow.evaluateWorkflow(collect.env.PROVISION_RESULT, {
+    ...context,
+    inputs: { ...context.inputs, runner_label: "BOAT" },
+  });
+  const result = workflow.runWorkflowShellScript(collect.run, {
+    env: {
+      ...process.env,
+      PROVISION_RESULT: String(provisionResult),
+      HOSTED_DEADLINE: "",
+      RELEASE_STATE_SCRIPT: "--version",
+      FULL_RELEASE_STATE_MODE: "decision",
+    },
+  });
+  expect(result.status).toBe(0);
+  expect(result.stdout).toMatch(/^v\d+\./u);
   expect(provision["runs-on"]).toBe("ubuntu-24.04");
   expect(cleanup["runs-on"]).toBe("ubuntu-24.04");
   expect(cleanup.needs).toEqual(["provision", "watch"]);
@@ -33,7 +49,7 @@ it.each(["decision", "drain"])("preserves %s admission and cleanup after failure
   const admits = (job: typeof watch, overrides = {}) =>
     workflow.evaluateWorkflow(`\${{ ${job.if} }}`, {
       ...context,
-      inputs: { mode, source_admitted: true },
+      inputs: { ...context.inputs, mode },
       ...overrides,
     });
   expect(admits(provision)).toBe(true);
@@ -49,7 +65,7 @@ it.each(["decision", "drain"])("preserves %s admission and cleanup after failure
     { repository: "fork/openclaw" },
     { eventName: "pull_request" },
     { workflowRef: "openclaw/openclaw/.github/workflows/other.yml@refs/heads/main" },
-    { inputs: { mode: "unknown", source_admitted: true } },
+    { inputs: { ...context.inputs, mode: "unknown" } },
   ]) {
     expect(admits(provision, overrides)).toBe(false);
     expect(admits(watch, overrides)).toBe(false);
@@ -57,17 +73,66 @@ it.each(["decision", "drain"])("preserves %s admission and cleanup after failure
   }
 });
 
+it.each(["decision", "drain"])("runs hosted %s without a Boat allocation", (mode) => {
+  const hosted = {
+    ...context,
+    inputs: { ...context.inputs, mode, runner_label: "ubuntu-24.04" },
+    additionalNeeds: { provision: { result: "skipped" as const, outputs: {} } },
+  };
+  const admits = (job: typeof watch, overrides = {}) =>
+    workflow.evaluateWorkflow(`\${{ ${job.if} }}`, { ...hosted, ...overrides });
+  for (const job of [provision, startup, cleanup]) {
+    expect(admits(job)).toBe(false);
+  }
+  expect(admits(watch)).toBe(true);
+  expect(workflow.evaluateWorkflow(watch["runs-on"], hosted)).toBe("ubuntu-24.04");
+  expect(workflow.evaluateWorkflow(`\${{ ${watch.steps[0].if} }}`, hosted)).toBe(false);
+  expect(admits(watch, { cancelled: true })).toBe(false);
+  expect(admits(watch, { repository: "fork/openclaw" })).toBe(false);
+  expect(admits(watch, { inputs: { ...hosted.inputs, source_admitted: false } })).toBe(false);
+  expect(admits(watch, { additionalNeeds: context.additionalNeeds })).toBe(false);
+  for (const runner_label of ["boat", "self-hosted"]) {
+    expect(admits(watch, { inputs: { ...hosted.inputs, runner_label } })).toBe(false);
+  }
+});
+
+it("reserves hosted upload time even after a long setup and reports incomplete collection", () => {
+  const budget = workflow.requiredWorkflowStep(watch.steps, "Set hosted collection deadline");
+  const collect = workflow.requiredWorkflowStep(watch.steps, "Evaluate release state");
+  const result = workflow.runWorkflowShellScript(
+    `date() { echo 1000; }
+     GITHUB_OUTPUT="$TMPDIR/budget"
+     ${budget.run}
+     source "$GITHUB_OUTPUT"
+     HOSTED_DEADLINE="$deadline"
+     date() { echo 1600; }
+     timeout() { echo "$*"; return 124; }
+     ${collect.run}`,
+    {
+      env: {
+        ...process.env,
+        PROVISION_RESULT: "skipped",
+        RELEASE_STATE_SCRIPT: "collector.mjs",
+        FULL_RELEASE_STATE_MODE: "drain",
+      },
+    },
+  );
+  expect(result.status).toBe(124);
+  expect(result.stdout).toContain("19200s node collector.mjs drain");
+  expect(result.stdout).toContain("12-hour Boat");
+});
+
 it("does not allocate a runner for rejected tooling", () => {
   expect(
     workflow.evaluateWorkflow(`\${{ ${provision.if} }}`, {
       ...context,
-      inputs: { mode: "decision", source_admitted: false },
+      inputs: { ...context.inputs, source_admitted: false },
     }),
   ).toBe(false);
   expect(
     workflow.evaluateWorkflow(`\${{ ${watch.if} }}`, {
       ...context,
-      inputs: { mode: "decision", source_admitted: false },
+      inputs: { ...context.inputs, source_admitted: false },
     }),
   ).toBe(false);
 });

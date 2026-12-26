@@ -299,9 +299,20 @@ function verifyForkRecoveryReader(provenance, intent) {
 
 function qualifyProviderRejection(recordJson, outcome, source) {
   const record = JSON.parse(recordJson);
+  const graphql =
+    record?.version === 2 &&
+    record.phase === "intent" &&
+    record.accepted === false &&
+    record.landed === null &&
+    record.route === "immediate" &&
+    record.method === "squash" &&
+    !Object.hasOwn(record, "transport") &&
+    record.retention?.remote?.head === record.head &&
+    oid.test(record.head ?? "") &&
+    attemptId.test(record.attempt ?? "");
   requireEvidence(
-    oid.test(outcome ?? "") && isUnacceptedPriorCiRestSquash(record),
-    "provider rejection requires an unaccepted exact-head prior-CI admin REST squash intent",
+    oid.test(outcome ?? "") && (graphql || isUnacceptedPriorCiRestSquash(record)),
+    "provider rejection requires an unaccepted retained GraphQL or prior-CI admin REST squash intent",
   );
   requireEvidence(
     git(["cat-file", "-t", outcome]).toString("utf8").trim() === "commit" &&
@@ -323,7 +334,9 @@ function qualifyProviderRejection(recordJson, outcome, source) {
   // The request reached GitHub. This exact response qualifies provider rejection,
   // never a claim that dispatch did not happen or permission for an automatic retry.
   const response = Buffer.from(
-    '{"message":"Base branch was modified. Review and try the merge again.","documentation_url":"https://docs.github.com/rest/pulls/pulls#merge-a-pull-request","status":"405"}gh: Base branch was modified. Review and try the merge again. (HTTP 405)\n',
+    graphql
+      ? '{"data":{"mergePullRequest":null},"errors":[{"type":"UNPROCESSABLE","path":["mergePullRequest"],"locations":[{"line":1,"column":58}],"message":"Base branch was modified. Review and try the merge again."}]}gh: Base branch was modified. Review and try the merge again.\n'
+      : '{"message":"Base branch was modified. Review and try the merge again.","documentation_url":"https://docs.github.com/rest/pulls/pulls#merge-a-pull-request","status":"405"}gh: Base branch was modified. Review and try the merge again. (HTTP 405)\n',
   );
   const files = qualifyCaptureSet(
     source,
@@ -332,14 +345,20 @@ function qualifyProviderRejection(recordJson, outcome, source) {
     (name, bytes, blob) => {
       requireEvidence(
         name !== capture || bytes.equals(response),
-        "require the complete exact GitHub base-modified HTTP 405 rejection",
+        graphql
+          ? "require the complete exact GitHub base-modified GraphQL rejection"
+          : "require the complete exact GitHub base-modified HTTP 405 rejection",
       );
       const prior = priorCaptures.find((entry) => entry.name === name);
       requireEvidence(!prior || prior.oid === blob, "inherited provider-rejection capture changed");
     },
     source !== ".local",
   );
-  return { kind: "github-base-modified-405", capture, files };
+  return {
+    kind: graphql ? "github-base-modified-graphql" : "github-base-modified-405",
+    capture,
+    files,
+  };
 }
 
 function qualifyStaleHeadRetirement(recordJson, outcome, replacementHead, source) {

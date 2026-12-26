@@ -3,39 +3,140 @@ import {
   readCapturedSessionActorEntry,
 } from "../../config/sessions/session-actor-storage-binding.js";
 import { listSessionTranscriptInstancesInWorker } from "../../config/sessions/session-history.js";
+import { resolvePersistedSessionStoreOwnerForKey } from "../../config/sessions/session-store-owner.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { resolveScheduledPrincipal } from "../../cron/execution-context.js";
+import type { CronServiceContract } from "../../cron/service-contract.js";
 import { resolveGatewaySessionStoreTargetInWorker } from "../../gateway/session-utils-store-worker.js";
-import { isIncognitoSessionKey, parseAgentSessionKey } from "../../routing/session-key.js";
+import {
+  isCronSessionKey,
+  isIncognitoSessionKey,
+  parseAgentSessionKey,
+} from "../../routing/session-key.js";
 import type { CommunicationEndpoint } from "../../sessions/communication-admission.js";
+import { resolveSessionCommunicationPolicy } from "../../sessions/communication-policy.js";
+import { parseCronRunScopeSuffix } from "../../sessions/session-key-utils.js";
 
 export async function readSessionCommunicationLineage(
   endpoint: CommunicationEndpoint,
   read: (endpoint: CommunicationEndpoint) => Promise<CommunicationEndpoint>,
   assertCurrent: () => void,
+  options: {
+    config: OpenClawConfig;
+    includeScheduled: boolean;
+    cron?: Pick<CronServiceContract, "readJob">;
+  },
 ): Promise<CommunicationEndpoint[]> {
-  const chain = [endpoint];
-  while (chain.at(-1)?.entry?.spawnedBy) {
-    const child = chain.at(-1)!;
-    const key = child.entry!.spawnedBy!;
-    if (chain.length >= 32 || chain.some((entry) => entry.sessionKey === key)) {
+  const root: CommunicationEndpoint = { ...endpoint, policyDefaults: undefined };
+  const currentDefaults = resolveSessionCommunicationPolicy({ config: options.config });
+  const explicitOnlyDefaults = { send: "always", receive: "always" } as const;
+  const chain = [root];
+  const visited = new Set([endpoint.sessionKey]);
+  let child = root;
+  let policyChild = root;
+  let automationPolicy = false;
+  while (true) {
+    if (options.includeScheduled && isCronSessionKey(child.sessionKey)) {
+      automationPolicy = true;
+      child.policyDefaults ??= currentDefaults;
+    }
+    const policy = child.entry?.cronRunContinuation?.scheduledToolPolicy;
+    let requiresParent = Boolean(child.entry?.spawnedBy || child.entry?.scheduledMemoryParent);
+    let linkedAgentId: string | undefined;
+    let link = child.entry?.spawnedBy
+      ? { sessionKey: child.entry.spawnedBy, sessionId: child.entry.parentSessionId }
+      : options.includeScheduled
+        ? (child.entry?.scheduledMemoryParent ??
+          (policy?.mode === "account"
+            ? { sessionKey: policy.ownerSessionKey, sessionId: undefined }
+            : undefined))
+        : undefined;
+    const scope = parseCronRunScopeSuffix(child.sessionKey);
+    const jobId = /^cron:([^:]+)$/.exec(parseAgentSessionKey(child.sessionKey)?.rest ?? "")?.[1];
+    if (options.includeScheduled && !link && jobId && options.cron) {
+      const job = await options.cron.readJob(jobId);
+      assertCurrent();
+      const principal =
+        job && resolveScheduledPrincipal(job, { trigger: "cron", agentId: child.agentId });
+      if (principal && "parent" in principal && principal.parent.sessionKey !== child.sessionKey) {
+        link = { sessionKey: principal.parent.sessionKey, sessionId: undefined };
+        linkedAgentId = principal.parent.agentId;
+        requiresParent = principal.kind === "parent";
+      }
+    }
+    const key = link?.sessionKey;
+    let base: CommunicationEndpoint | undefined;
+    if (
+      options.includeScheduled &&
+      scope.runId &&
+      scope.baseSessionKey &&
+      scope.baseSessionKey !== key
+    ) {
+      base = chain.find(
+        (item) => item.agentId === child.agentId && item.sessionKey === scope.baseSessionKey,
+      );
+      if (!base) {
+        base = await read({
+          agentId: child.agentId,
+          sessionKey: scope.baseSessionKey,
+          storePath: "",
+          entry: undefined,
+        });
+        base.policyDefaults = explicitOnlyDefaults;
+        chain.push(base);
+      }
+      child.policyDefaults = {
+        send: base.entry?.communication?.send ? "always" : currentDefaults.send,
+        receive: base.entry?.communication?.receive ? "always" : currentDefaults.receive,
+      };
+    }
+    if (!key) {
+      if (base) {
+        child = base;
+        continue;
+      }
+      break;
+    }
+    if (visited.size >= 32 || visited.has(key)) {
       throw new Error("Session communication ancestry is invalid.");
     }
-    const parent = await read({
-      agentId: parseAgentSessionKey(key)?.agentId ?? child.agentId,
-      sessionKey: key,
-      storePath: "",
-      entry: undefined,
-    });
-    if (
-      !(await matchesSessionCommunicationParent(
-        parent,
-        child.entry?.parentSessionId,
-        assertCurrent,
-      ))
-    ) {
+    visited.add(key);
+    const owner = resolvePersistedSessionStoreOwnerForKey(options.config, key);
+    const agentId =
+      parseAgentSessionKey(key)?.agentId ??
+      (owner.kind === "none" ? (linkedAgentId ?? child.agentId) : owner.agentId);
+    const parent =
+      chain.find((item) => item.agentId === agentId && item.sessionKey === key) ??
+      (await read({
+        agentId,
+        sessionKey: key,
+        storePath: "",
+        entry: undefined,
+      }));
+    if (!parent.entry && !requiresParent) {
+      break;
+    }
+    if (!(await matchesSessionCommunicationParent(parent, link?.sessionId, assertCurrent))) {
       throw new Error("The child's parent session lineage changed; re-spawn the child.");
     }
-    chain.push(parent);
+    if (
+      options.includeScheduled &&
+      (policyChild !== child || scope.runId || !child.entry?.spawnedBy)
+    ) {
+      policyChild.policyDefaults = explicitOnlyDefaults;
+    }
+    if (automationPolicy) {
+      parent.policyDefaults = currentDefaults;
+    }
+    if (
+      !chain.some(
+        (item) => item.agentId === parent.agentId && item.sessionKey === parent.sessionKey,
+      )
+    ) {
+      chain.push(parent);
+    }
+    child = parent;
+    policyChild = parent;
   }
   return chain;
 }

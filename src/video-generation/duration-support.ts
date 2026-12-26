@@ -11,6 +11,9 @@ export function resolveVideoGenerationSupportedDurations(params: {
   inputVideoCount?: number;
 }): number[] | undefined {
   const { capabilities: caps } = resolveVideoGenerationModeCapabilities(params);
+  if ((caps?.supportsDuration ?? params.provider?.capabilities.supportsDuration) === false) {
+    return undefined;
+  }
   const model = params.model?.trim();
   const modelSpecific =
     model && caps?.supportedDurationSecondsByModel

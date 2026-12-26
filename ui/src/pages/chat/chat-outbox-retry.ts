@@ -3,10 +3,13 @@ import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 
+export type RetryGuard = { resolveOwner?: () => ChatHost | undefined };
+
 type RetryTimer = {
   timer: ReturnType<typeof setTimeout>;
   connectionEpoch: number | undefined;
   host: ChatHost;
+  guard?: RetryGuard;
 };
 
 type RetryState = {
@@ -44,6 +47,7 @@ export function scheduleChatOutboxRetry(
   key: string,
   delayMs: number,
   wake: (host: ChatHost) => void,
+  guard?: RetryGuard,
 ): void {
   const client = host.client;
   if (!host.connected || !client) {
@@ -62,12 +66,20 @@ export function scheduleChatOutboxRetry(
   const retry: RetryTimer = {
     timer: setTimeout(() => {
       state.timers.delete(key);
-      if (!retryOwnerStale(client, retry)) {
+      if (guard?.resolveOwner) {
+        const owner = guard.resolveOwner();
+        if (owner) {
+          wake(owner);
+        } else {
+          state.attempts.delete(key);
+        }
+      } else if (!retryOwnerStale(client, retry)) {
         wake(retry.host);
       }
     }, retryDelayMs),
     connectionEpoch: host.connectionEpoch,
     host,
+    guard,
   };
   state.timers.set(key, retry);
 }
@@ -86,6 +98,9 @@ export function consumeChatOutboxRetry(
   const retry = state.timers.get(key);
   if (!retry) {
     return false;
+  }
+  if (retry.guard?.resolveOwner && !itemId) {
+    return true;
   }
   const ownerStale = retryOwnerStale(client, retry);
   if (!ownerStale && candidateOwnsScope) {

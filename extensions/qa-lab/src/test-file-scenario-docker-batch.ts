@@ -188,6 +188,19 @@ export async function prepareDockerE2eEnvironment(params: {
   if (manifest.candidate === null) {
     return publish(Object.freeze(env));
   }
+  if (params.scenarios.some((scenario) => !dockerLaneName(scenario))) {
+    const runtime = await runQaScenarioCommandLifecycle({
+      command: process.execPath,
+      args: ["scripts/prepare-vitest-runtime.mjs", "--require-current-head"],
+      cwd: params.repoRoot,
+      env: { ...env, OPENCLAW_BUILD_PRIVATE_QA: "1" },
+    });
+    if (runtime.exitCode !== 0) {
+      throw new Error(
+        `Failed to restore private QA runtime after Docker packaging: ${runtime.stderr.trim() || runtime.failureMessage || runtime.exitCode}`,
+      );
+    }
+  }
   const { package: packageCandidate, registry } = manifest.candidate;
   return publish(
     Object.freeze(

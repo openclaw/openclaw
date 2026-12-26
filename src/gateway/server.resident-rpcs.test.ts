@@ -1,12 +1,10 @@
 import { expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { createTestCheckpoint, createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { createChannelIngressQueue } from "../channels/message/ingress-queue.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
 import * as sessionReaders from "../config/sessions/session-transcript-worker-resources.js";
+import { stopCronMaintenance } from "../cron/maintenance.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import * as stateRead from "../state/openclaw-state-db-readonly.js";
@@ -65,6 +63,7 @@ it("returns passive health, clean session descriptions, and PR subscription ackn
     await gateway.server.startupSettled;
     const maintenance = await withinTest(maintenanceStarted.promise, signal);
     await maintenance.stopPeriodicTasks();
+    await stopCronMaintenance();
     const ws = await gateway.openWs();
     await connectOk(ws, { token, scopes: ["operator.read"] });
     const describe = () => rpcReq(ws, "sessions.describe", { key }, signal);
@@ -76,7 +75,7 @@ it("returns passive health, clean session descriptions, and PR subscription ackn
     const warm = await describe();
     expect(warm).toMatchObject({ ok: true, payload: { session: { key, label: key } } });
 
-    const held = createDeferred();
+    const held = createTestCheckpoint();
     const releaseRows = createDeferred();
     const rowRead = watchRowFacts((owner) => async (input) => {
       if (input.sessionKeys.includes(otherKey)) {
@@ -93,14 +92,7 @@ it("returns passive health, clean session descriptions, and PR subscription ackn
     });
     const dirtyDescribe = rpcReq(ws, "sessions.describe", { key: otherKey }, signal);
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(
-          held.promise,
-          dirtyDescribe,
-          "Dirty session did not read row facts",
-        ),
-        signal,
-      );
+      await held.waitBefore(dirtyDescribe, "Dirty session did not read row facts", signal);
       const inventoryRead = vi.fn();
       const readCandidates = sessionReaders.withSessionHistoryWorkerReadCandidates;
       const inventorySpy = vi
@@ -147,8 +139,7 @@ it("returns passive health, clean session descriptions, and PR subscription ackn
     expect(published.ok, JSON.stringify(published.error)).toBe(true);
     expect(published.payload).toHaveProperty("sessions");
     expect(published.payload?.ts).toBeGreaterThan(0);
-    const reading = createDeferred();
-    const release = createDeferred();
+    const readingGate = createEnteredGate();
     let probeStarted = false;
     let readBeforeProbe = false;
     const execute = stateRead.executeExistingOpenClawStateRead;
@@ -157,8 +148,7 @@ it("returns passive health, clean session descriptions, and PR subscription ackn
       .mockImplementation(async (...args) => {
         if (args[1].type === "channelIngress.health") {
           readBeforeProbe ||= !probeStarted;
-          reading.resolve();
-          await release.promise;
+          await readingGate.hold();
         }
         return execute(...args);
       });
@@ -177,14 +167,7 @@ it("returns passive health, clean session descriptions, and PR subscription ackn
       return health(true);
     })();
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(
-          reading.promise,
-          probe,
-          "Health probe did not read ingress SQLite",
-        ),
-        signal,
-      );
+      await readingGate.waitForEntry(probe, "Health probe did not read ingress SQLite", signal);
       expect(readBeforeProbe, "Expected the explicit health probe").toBe(false);
       const passive = await withinTest(health(), signal);
       expect(passive).toMatchObject({
@@ -194,7 +177,7 @@ it("returns passive health, clean session descriptions, and PR subscription ackn
       expect(passive.payload?.ts).toBeGreaterThan(0);
       expect(passive.payload?.deliveryQueues).toEqual(published.payload?.deliveryQueues);
     } finally {
-      release.resolve();
+      readingGate.release();
       await Promise.allSettled([probe]);
       read.mockRestore();
     }

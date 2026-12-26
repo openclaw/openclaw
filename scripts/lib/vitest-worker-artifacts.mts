@@ -5,6 +5,7 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { observeVitestWork } from "./vitest-work-progress.mts";
 import { vitestWorkerDeclarationEntries } from "./vitest-worker-declarations.mts";
+import { getVitestWorkerDescriptor } from "./vitest-worker-descriptor.mts";
 
 export type VitestWorkerManifest = {
   identity: string;
@@ -137,7 +138,11 @@ export function resolveVitestWorkerDeclaration(id: string, directory: string): s
   const entry = declarations.get(nativeModulePath(id));
   if (entry) {
     const compiled = path.join(directory, "dist", `${entry}.js`);
-    fs.accessSync(compiled);
+    if (!fs.existsSync(compiled)) {
+      throw new Error(
+        `Compiled worker ${entry} is missing from this build. Import it directly in the test or its test-support helper: ${compiled}`,
+      );
+    }
     return compiled.replaceAll("\\", "/");
   }
   return undefined;
@@ -178,6 +183,10 @@ export function requestVitestWorkerArtifacts(
         "type" in message &&
         message.type === VITEST_WORKER_PREPARE_REPLY
       ) {
+        const descriptor = getVitestWorkerDescriptor();
+        if (descriptor && "sourceDependencies" in message && !("error" in message)) {
+          descriptor.sourceDependencies = message.sourceDependencies;
+        }
         finish("error" in message ? new Error(String(message.error)) : undefined);
       }
     };
@@ -189,7 +198,12 @@ export function requestVitestWorkerArtifacts(
       return;
     }
     process.channel?.ref();
-    process.send(VITEST_WORKER_PREPARE_REQUEST, (error) => {
+    const request =
+      process.env.OPENCLAW_VITEST_OBSERVATION_DIR &&
+      process.env.OPENCLAW_VITEST_OBSERVATION_AUDIT_ONLY !== "1"
+        ? { type: VITEST_WORKER_PREPARE_REQUEST, sourceDependencies: true }
+        : VITEST_WORKER_PREPARE_REQUEST;
+    process.send(request, (error) => {
       if (error) {
         finish(error);
       }

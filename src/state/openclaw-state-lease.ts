@@ -302,6 +302,7 @@ async function runStateLeaseOwnerInScope<T>(
       await acquireOpenClawStateLease({
         label: `${validated.leaseLabel} ${validated.scope}/${validated.key}`,
         waitMs: validated.waitMs,
+        onHeld: invocation.options.onHeld,
         signal: validated.signal,
         assertCurrent: () => leaseLost.signal.throwIfAborted(),
         prepare:

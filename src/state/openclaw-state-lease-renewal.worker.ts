@@ -4,14 +4,18 @@ import { runWithSqliteBusyTimeout } from "../infra/sqlite-busy-timeout.js";
 import { withSqliteDatabaseWriteScope } from "../infra/sqlite-database-admission.js";
 import { runSqliteSingleStatementSync } from "../infra/sqlite-transaction.js";
 import type { DB } from "./openclaw-state-db.generated.js";
+import { LEASE_CONTENTION_RETRY_MS } from "./openclaw-state-lease-heartbeat-shared.js";
 import { stateLeaseWriteScope } from "./openclaw-state-lease-store.js";
 import type { OpenClawStateLeaseIdentity } from "./openclaw-state-lease.types.js";
 
-export type StateLeaseRenewalOutcome = { expiresAt: number | undefined } | { error: unknown };
+export type StateLeaseRenewalOutcome =
+  | { expiresAt: number | undefined }
+  | { error: unknown; retryAt: number };
 export type StateLeaseRenewal = {
   identity: OpenClawStateLeaseIdentity;
   leaseMs: number;
   intervalMs: number;
+  isActive(): boolean;
   execute<T>(operation: () => T): T;
   complete(outcome: StateLeaseRenewalOutcome): void;
 };
@@ -21,7 +25,7 @@ function identityKey(identity: OpenClawStateLeaseIdentity): string {
 }
 
 export function createStateLeaseRenewalScheduler(getDatabase: () => EngineConnection) {
-  const pending = new Map<StateLeaseRenewal, number>();
+  const pending = new Map<StateLeaseRenewal, { deadline: number; retry: boolean }>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let running = false;
 
@@ -32,7 +36,11 @@ export function createStateLeaseRenewalScheduler(getDatabase: () => EngineConnec
     clearTimeout(timer);
     timer = undefined;
     if (pending.size > 0) {
-      timer = setTimeout(run, Math.max(1, Math.min(...pending.values()) - Date.now()));
+      let next = Infinity;
+      for (const { deadline } of pending.values()) {
+        next = Math.min(next, deadline);
+      }
+      timer = setTimeout(run, Math.max(1, next - Date.now()));
       timer.unref();
     }
   };
@@ -40,9 +48,14 @@ export function createStateLeaseRenewalScheduler(getDatabase: () => EngineConnec
   function run() {
     timer = undefined;
     const now = Date.now();
-    const due = [...pending].filter(([, deadline]) => deadline <= now).map(([entry]) => entry);
-    for (const entry of due) {
-      pending.delete(entry);
+    const due: StateLeaseRenewal[] = [];
+    for (const [entry, { deadline }] of pending) {
+      if (deadline <= now) {
+        pending.delete(entry);
+        if (entry.isActive()) {
+          due.push(entry);
+        }
+      }
     }
     const first = due[0];
     if (!first) {
@@ -109,8 +122,9 @@ export function createStateLeaseRenewalScheduler(getDatabase: () => EngineConnec
         entry.complete({ expiresAt: expiries.get(identityKey(entry.identity)) });
       }
     } catch (error) {
+      const retryAt = Date.now() + LEASE_CONTENTION_RETRY_MS;
       for (const entry of due) {
-        entry.complete({ error });
+        entry.complete({ error, retryAt });
       }
     } finally {
       running = false;
@@ -119,14 +133,16 @@ export function createStateLeaseRenewalScheduler(getDatabase: () => EngineConnec
   }
 
   return {
-    schedule(entry: StateLeaseRenewal, expiresAt: number) {
-      let deadline = Math.min(expiresAt, expiresAt - entry.leaseMs + entry.intervalMs);
-      for (const [sibling, siblingDeadline] of pending) {
-        if (sibling.intervalMs === entry.intervalMs) {
-          deadline = Math.min(deadline, siblingDeadline);
+    schedule(entry: StateLeaseRenewal, expiresAt: number, retryAt?: number) {
+      let deadline = Math.min(expiresAt, retryAt ?? expiresAt - entry.leaseMs + entry.intervalMs);
+      if (retryAt === undefined) {
+        for (const [sibling, item] of pending) {
+          if (!item.retry && sibling.intervalMs === entry.intervalMs) {
+            deadline = Math.min(deadline, item.deadline);
+          }
         }
       }
-      pending.set(entry, deadline);
+      pending.set(entry, { deadline, retry: retryAt !== undefined });
       arm();
     },
     cancel(entry: StateLeaseRenewal) {

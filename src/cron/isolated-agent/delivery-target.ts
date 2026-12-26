@@ -8,6 +8,7 @@ import {
   stripOutboundTargetKindPrefix,
   stripTargetProviderPrefix,
 } from "../../infra/outbound/channel-target-prefix.js";
+import { MessageActionDeniedError } from "../../infra/outbound/message-action-denial.js";
 import type { OutboundSessionRoute } from "../../infra/outbound/outbound-session.js";
 import { isReservedTargetLiteralError } from "../../infra/outbound/target-errors.js";
 import type { ResolvedMessagingTarget } from "../../infra/outbound/target-resolver.js";
@@ -138,9 +139,10 @@ function routesSharePeer(left?: OutboundSessionRoute | null, right?: OutboundSes
   return Boolean(
     left &&
     right &&
-    left.baseSessionKey === right.baseSessionKey &&
-    left.peer.kind === right.peer.kind &&
-    left.peer.id === right.peer.id,
+    left.peer.id === right.peer.id &&
+    ((left.baseSessionKey === right.baseSessionKey && left.peer.kind === right.peer.kind) ||
+      (left.peer.kind === "group" && right.peer.kind === "channel") ||
+      (left.peer.kind === "channel" && right.peer.kind === "group")),
   );
 }
 
@@ -279,6 +281,8 @@ export async function resolveDeliveryTarget(
   });
 
   let fallbackChannel: string | undefined;
+  let channelInferred: true | undefined =
+    requestedChannel === "last" && preliminary.mode === "implicit" ? true : undefined;
   let channelResolutionError: Error | undefined;
   if (!preliminary.channel) {
     if (preliminary.lastChannel) {
@@ -288,6 +292,7 @@ export async function resolveDeliveryTarget(
         const { resolveMessageChannelSelection } = await channelSelectionRuntimeLoader.load();
         const selection = await resolveMessageChannelSelection({ cfg });
         fallbackChannel = selection.channel;
+        channelInferred = selection.channelInferred;
       } catch (err) {
         const detail = formatErrorMessage(err);
         channelResolutionError = new Error(
@@ -371,8 +376,15 @@ export async function resolveDeliveryTarget(
         accountId,
         mode,
         allowFrom: effectiveAllowFrom,
+        channelInferred,
       });
       if (!currentTargetResolution.ok) {
+        if (
+          currentTargetResolution.error instanceof MessageActionDeniedError &&
+          currentTargetResolution.error.policyRef === "message-target:destination-required"
+        ) {
+          return failTarget(currentTargetResolution.error);
+        }
         toCandidate = allowFromOverride[0];
       }
     }
@@ -411,6 +423,7 @@ export async function resolveDeliveryTarget(
     accountId,
     mode,
     allowFrom: effectiveAllowFrom,
+    channelInferred,
   });
   if (options?.boundConversationKey && mode === "implicit") {
     if (!docked.ok) {
@@ -532,21 +545,33 @@ export async function resolveDeliveryTarget(
     toCandidate = routeTo;
   }
   let canUseSessionThread = false;
-  if (options?.inheritSessionThread !== false && isNonEmptyThreadId(resolved.threadId)) {
-    if (explicitTo) {
-      const lastTo = resolved.lastTo;
-      const lastRoute =
-        lastTo && resolved.lastChannel === channel
+  if (
+    options?.inheritSessionThread !== false &&
+    isNonEmptyThreadId(resolved.threadId) &&
+    resolved.lastChannel === channel
+  ) {
+    const defaultAccountId =
+      !resolved.lastAccountId || !accountId
+        ? deliveryTargetRuntime.resolveChannelDefaultAccountIdForDelivery({ cfg, channel, agentId })
+        : undefined;
+    if (
+      normalizeAccountId(resolved.lastAccountId ?? defaultAccountId) ===
+      normalizeAccountId(accountId ?? defaultAccountId)
+    ) {
+      if (explicitTo) {
+        const lastTo = resolved.lastTo;
+        const lastRoute = lastTo
           ? await resolveRoute({
               accountId: resolved.lastAccountId ?? accountId,
               target: lastTo,
               threadId: resolved.lastThreadId,
             })
           : null;
-      canUseSessionThread = routesSharePeer(route, lastRoute);
-    } else {
-      canUseSessionThread =
-        resolved.channel === resolved.lastChannel && resolved.to === resolved.lastTo;
+        canUseSessionThread = routesSharePeer(route, lastRoute);
+      } else {
+        canUseSessionThread =
+          resolved.channel === resolved.lastChannel && resolved.to === resolved.lastTo;
+      }
     }
   }
   const threadId =

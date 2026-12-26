@@ -307,6 +307,9 @@ export function createRequest(
     if (method === "cron.status") {
       return { ...cronStatus };
     }
+    if (method === "cron.listSuspended") {
+      return { jobs: [] };
+    }
     if (method === "cron.list") {
       return cronListResponse([]);
     }

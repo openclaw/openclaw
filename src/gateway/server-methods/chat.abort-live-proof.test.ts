@@ -6,7 +6,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core";
 import { afterAll, expect, it } from "vitest";
 import { writeOpenAiResponsesText } from "../../../test/helpers/openai-responses-sse.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
-import { clearConfigCache, clearRuntimeConfigSnapshot } from "../../config/config.js";
+import { clearRuntimeConfigSnapshot } from "../../config/config.js";
 import { loadTranscriptEvents } from "../../config/sessions/session-accessor.js";
 import { clearSessionStoreCacheForTest } from "../../config/sessions/store-writer-state.js";
 import { closeOpenClawAgentDatabasesForTest } from "../../state/openclaw-agent-db.js";
@@ -228,7 +228,6 @@ it(
       }
       envSnapshot.restore();
       clearRuntimeConfigSnapshot();
-      clearConfigCache();
       clearSessionStoreCacheForTest();
     }
   },

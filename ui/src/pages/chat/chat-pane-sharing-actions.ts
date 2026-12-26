@@ -1,6 +1,5 @@
 import { buildControlUiSessionPath } from "@openclaw/session-url-contract";
 import type { SessionMemberPermissionLevel } from "../../../../packages/gateway-protocol/src/schema/sessions-sharing.js";
-import type { SessionsCompanionResetResult } from "../../../../packages/gateway-protocol/src/schema/sessions.js";
 import { isIncognitoSessionKey } from "../../../../src/shared/incognito-session-key.js";
 import type {
   GatewaySessionRow,
@@ -221,40 +220,6 @@ export abstract class ChatPaneSharingActions extends ChatPaneSidePanels {
     };
   }
 
-  protected readonly clearSessionCompanion = async (): Promise<boolean> => {
-    const scope = this.captureConnectionScope();
-    const key = scope?.state.sessionKey;
-    if (!scope || !key) {
-      return false;
-    }
-    const agentId = resolveChatAgentId(scope.state);
-    try {
-      await this.sessionCompanionThreads.reset(
-        key,
-        (sessionKey) =>
-          scope.client.request<SessionsCompanionResetResult>("sessions.companion.reset", {
-            sessionKey,
-            ...(agentId ? { agentId } : {}),
-          }),
-        agentId,
-      );
-      return (
-        this.isConnectionScopeCurrent(scope) &&
-        scope.state.sessionKey === key &&
-        resolveChatAgentId(scope.state) === agentId
-      );
-    } catch (error: unknown) {
-      if (
-        this.presented &&
-        this.isConnectionScopeCurrent(scope) &&
-        scope.state.sessionKey === key
-      ) {
-        this.publishHeaderError(error);
-      }
-      return false;
-    }
-  };
-
   protected sessionMentionInvitationProps() {
     return {
       inviteAccessAvailable:
@@ -332,6 +297,9 @@ export abstract class ChatPaneSharingActions extends ChatPaneSidePanels {
     const cached = this.collaboration.sharingStates.get(cacheKey);
     if (cached?.loading && !force) {
       return;
+    }
+    if (currentRow.sessionId) {
+      this.sessionSharingHydrationTargets.set(cacheKey, currentRow.sessionId);
     }
     const current = cached?.sessionId === currentRow.sessionId ? cached : undefined;
     const completion = Promise.withResolvers<void>();

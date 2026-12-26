@@ -8,7 +8,9 @@ import { hasErrnoCode } from "./errno.js";
 import type { FsSafeCopyReply } from "./fs-safe-copy-worker-contract.js";
 import { runtimeProcessEntrypoints } from "./runtime-process-entrypoints.js";
 import { resolveRuntimeWorkerUrl } from "./runtime-worker-url.js";
+import type { SavedOutputRequest } from "./saved-output-files.js";
 import {
+  isScratchInspectionCheckpoint,
   SCRATCH_MAX_ENTRIES,
   SCRATCH_DELETE_BATCH_SIZE,
   type ScratchTreeRequest,
@@ -19,7 +21,7 @@ import { WorkerTaskPool } from "./worker-task-pool.js";
 
 const MAX_TOP_LEVEL_ENTRIES = 256;
 const MAX_TOP_LEVEL_NAMES = 4096;
-const DELETE_BATCH_DELAY_MS = 100;
+export const DELETE_BATCH_DELAY_MS = 100;
 
 export type ScratchCleanupTarget = {
   root: string;
@@ -46,6 +48,32 @@ export type ScratchCleanupCursor = {
   pending?: string;
 };
 
+export function recordScratchError(result: ScratchCleanupResult, error: string) {
+  result.deferred++;
+  if (result.errors.length < 16) {
+    result.errors.push(error);
+  }
+}
+
+export function scratchCleanupPool() {
+  const runtime = resolveGlobalSingleton<{
+    pool?: WorkerTaskPool<ScratchTreeRequest | SavedOutputRequest, FsSafeCopyReply>;
+  }>(
+    Symbol.for("openclaw.scratchCleanupTrees"),
+    () => ({}),
+    async (owned) => {
+      const pool = owned.pool;
+      owned.pool = undefined;
+      await pool?.close();
+    },
+  );
+  return (runtime.pool ??= new WorkerTaskPool({
+    workerUrl: resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.fsSafeCopy),
+    maxWorkers: 1,
+    idleTimeoutMs: 30_000,
+  }));
+}
+
 export async function closeScratchCleanupCursor(cursor: ScratchCleanupCursor, root?: string) {
   if (root !== undefined && cursor.root !== path.resolve(root)) {
     return;
@@ -58,6 +86,8 @@ export async function closeScratchCleanupCursor(cursor: ScratchCleanupCursor, ro
   delete cursor.kind;
   await entries?.return?.();
 }
+
+export class ScratchCleanupPressureError extends Error {}
 
 class ScratchBudgetExhausted extends Error {
   constructor(readonly retry: boolean) {
@@ -94,10 +124,13 @@ export async function cleanScratch(params: {
   let names = 0;
   let removalVisits = 0;
   const cutoff = params.now - SCRATCH_TTL_MS;
-  const recordError = (location: string, error: unknown) => {
-    result.deferred++;
-    if (result.errors.length < 16) {
-      result.errors.push(`${location}: ${String(error)}`);
+  const recordError = (location: string, error: unknown) =>
+    recordScratchError(result, `${location}: ${String(error)}`);
+  const countInspection = async () => {
+    result.scanned++;
+    if (isScratchInspectionCheckpoint(result.scanned)) {
+      await params.pause(0);
+      params.assertCurrent();
     }
   };
   const first = Math.max(
@@ -155,26 +188,11 @@ export async function cleanScratch(params: {
             result.filesRemoved++;
             result.bytesRemoved += stat.isFile ? stat.size : 0;
           } else {
-            result.scanned++;
+            await countInspection();
           }
           return stat.mtimeMs;
         }
-        const runtime = resolveGlobalSingleton<{
-          pool?: WorkerTaskPool<ScratchTreeRequest, FsSafeCopyReply>;
-        }>(
-          Symbol.for("openclaw.scratchCleanupTrees"),
-          () => ({}),
-          async (owned) => {
-            const pool = owned.pool;
-            owned.pool = undefined;
-            await pool?.close();
-          },
-        );
-        const pool = (runtime.pool ??= new WorkerTaskPool({
-          workerUrl: resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.fsSafeCopy),
-          maxWorkers: 1,
-          idleTimeoutMs: 30_000,
-        }));
+        const pool = scratchCleanupPool();
         let visits = 0;
         let files = 0;
         let bytes = 0;
@@ -220,7 +238,7 @@ export async function cleanScratch(params: {
                 progress(value as ScratchTreeResult);
                 checkpoint = (async () => {
                   try {
-                    await params.pause(DELETE_BATCH_DELAY_MS);
+                    await params.pause(remove ? DELETE_BATCH_DELAY_MS : 0);
                   } catch (error) {
                     refusal = { error };
                   }
@@ -260,7 +278,17 @@ export async function cleanScratch(params: {
         let relativePath = cursor.pending;
         let stat: Awaited<ReturnType<Root["stat"]>>;
         if (relativePath !== undefined) {
-          stat = await root.stat(relativePath);
+          try {
+            stat = await root.stat(relativePath);
+          } catch (error) {
+            if (!hasErrnoCode(error, "ENOENT") && !hasErrnoCode(error, "not-found")) {
+              throw error;
+            }
+            // Removed between passes: drop the candidate and keep the cursor's
+            // directory position instead of resetting this target's scan.
+            delete cursor.pending;
+            continue;
+          }
         } else {
           const next = await cursor.entries!.next();
           if (next.done) {
@@ -271,7 +299,7 @@ export async function cleanScratch(params: {
             target.kind === "coverage" &&
             (!next.value.isDirectory || !/^node-coverage-.+/u.test(next.value.name))
           ) {
-            result.scanned++;
+            await countInspection();
             continue;
           }
           relativePath = path.join(
@@ -328,6 +356,9 @@ export async function cleanScratch(params: {
         delete cursor.pending;
       }
     } catch (error) {
+      if (error instanceof ScratchCleanupPressureError && !params.signal?.aborted) {
+        throw error;
+      }
       await closeScratchCleanupCursor(cursor);
       params.assertCurrent();
       if (live) {

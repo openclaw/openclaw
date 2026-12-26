@@ -89,7 +89,6 @@ suite.define(() => {
           const initialRequest = (await gateway.getRequests("models.list"))[0];
           expect(initialRequest?.params).toEqual({
             agentId: "main",
-            preparedOnly: true,
             view: "configured",
           });
           expect(await warning.isVisible().catch(() => false)).toBe(initiallyUnavailable);
@@ -130,12 +129,9 @@ suite.define(() => {
           await expect
             .poll(() => picker.locator(".picker-select__trigger").getAttribute("aria-expanded"))
             .toBe("true");
-          expect(await optionLabels()).toEqual([
-            "Auto (provider default)",
-            "Disabled",
-            "Claude Recovered",
-            "GPT Recovered",
-          ]);
+          await expect
+            .poll(optionLabels)
+            .toEqual(["Auto (provider default)", "Disabled", "Claude Recovered", "GPT Recovered"]);
 
           await picker.locator('[role="option"][data-value="openai/gpt-recovered"]').click();
           const patchRequest = await gateway.waitForRequest("config.patch");

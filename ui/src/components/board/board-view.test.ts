@@ -825,6 +825,30 @@ describe("openclaw-board-view", () => {
     },
   );
 
+  it.each([
+    ["example:board", "xl", 12, 8, "auto"],
+    ["example:board", "lg", 8, 6, "fixed"],
+    ["session:report", "xl", 12, 8, "fixed"],
+  ])(
+    "saves %s resized to %s from the menu",
+    async (pluginKind, preset, sizeW, sizeH, heightMode) => {
+      const applyOps = vi.fn(async () => undefined);
+      const view = await mount({
+        snapshot: snapshot({
+          widgets: [boardWidget({ contentKind: "plugin", pluginKind, presentation: "full-bleed" })],
+        }),
+        callbacks: callbacks({ applyOps }),
+      });
+      const [cell] = cellsOf(view);
+      await openBoardMenu(cell!);
+      cell!.querySelector<HTMLButtonElement>(`[data-value="resize:${preset}"]`)!.click();
+      await settleCells(view);
+      expect(applyOps).toHaveBeenLastCalledWith([
+        { kind: "widget_resize", name: "alpha", sizeW, sizeH, heightMode },
+      ]);
+    },
+  );
+
   it("keeps the acknowledged report move through unrelated geometry edits on the held snapshot", async () => {
     const move = deferred();
     const resize = deferred();

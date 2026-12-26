@@ -4,7 +4,7 @@ import type { GatewayBrowserClient, GatewayEventFrame, GatewayHelloOk } from "..
 import type { SessionsListResult } from "../../api/types.ts";
 import { createAgentSelectionCapability } from "../../app/agent-selection.ts";
 import { createSessionCapability } from "./index.ts";
-import type { SessionGateway } from "./session-capability.ts";
+import type { SessionCacheOptions, SessionGateway } from "./session-capability.ts";
 
 type Snapshot = {
   client: GatewayBrowserClient | null;
@@ -115,6 +115,7 @@ export function createSessionCapabilityHarness(
 export function createSubscriptionHydrationHarness(
   request: (method: string, params?: Record<string, unknown>) => Promise<unknown>,
   savedAgentId: string | null = null,
+  options?: SessionCacheOptions,
 ) {
   const client = { request } as GatewayBrowserClient;
   const h = createGatewayHarness(client, undefined, {
@@ -141,7 +142,7 @@ export function createSubscriptionHydrationHarness(
     },
     { load: () => savedAgentId, save: () => undefined },
   );
-  const sessions = createSessionCapability(gateway, selection);
+  const sessions = createSessionCapability(gateway, selection, options);
   return {
     client,
     gateway,

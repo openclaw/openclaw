@@ -13,6 +13,7 @@ import type {
   MemoryOriginReadInput,
 } from "../memory-entry-origins-task.js";
 import type { ForgetIndexReadInput } from "../memory-forget-index-task.js";
+import type { QuotationCandidate } from "../session-quotation-match.js";
 import type { IndexedMemoryChunk } from "./manager-chunk-writer.js";
 import { memoryCpuProcessEntrypoints } from "./manager-cpu-entrypoints.js";
 import type {
@@ -88,6 +89,18 @@ async function runRetrieval<Kind extends MemorySearchWorkerInput["kind"]>(
   return result;
 }
 
+export async function runIndexedQuotationRead(
+  target: MemoryReadTarget,
+  candidates: readonly QuotationCandidate[],
+) {
+  const result = await runRetrieval(
+    { kind: "indexed-quotations", ...target, candidates },
+    { inputBytes: JSON.stringify(candidates).length * 2 },
+    "indexed quotations",
+  );
+  return result.hashes;
+}
+
 export async function runMemoryForgetIndexPlan(request: ForgetIndexReadInput) {
   let inputBytes =
     2 * (request.agentId.length + request.databasePath.length + request.stateDir.length);
@@ -103,6 +116,7 @@ export async function runMemoryForgetIndexPlan(request: ForgetIndexReadInput) {
       inputBytes += value.length * 2;
     }
   }
+  inputBytes += JSON.stringify(request.quotations).length * 2;
   const result = await runRetrieval(request, { inputBytes }, "Forget index plan");
   return result.plan;
 }
@@ -133,7 +147,10 @@ export async function prewarmMemorySearchWorker(): Promise<void> {
   await retrieval.run({ kind: "prewarm" }, {});
 }
 
-export async function runMemoryIndexState(target: MemoryReadTarget, signal?: AbortSignal) {
+export async function runMemoryIndexState(
+  target: MemoryReadTarget & { checkTriggers?: boolean },
+  signal?: AbortSignal,
+) {
   const result = await runRetrieval({ ...target, kind: "index-state" }, { signal }, "index state");
   return result.state;
 }
@@ -283,12 +300,19 @@ export async function runMemoryVectorFallback(
   return result.rows;
 }
 
-export async function prepareMemoryIndexInWorker(input: MemoryIndexPreparationInput) {
+export async function prepareMemoryIndexInWorker(
+  input: MemoryIndexPreparationInput,
+  signal?: AbortSignal,
+) {
   if (input.source === "sessions") {
     throw new Error("Session sources stream through prepareSessionIndexInWorker");
   }
+  const task: MemoryIndexTask = { kind: "prepare", input };
   const result = await indexing.run(
-    { kind: "prepare", input },
+    () => {
+      signal?.throwIfAborted();
+      return task;
+    },
     { inputBytes: input.content.length * 2 },
   );
   if (result.kind !== "prepared") {
@@ -362,13 +386,16 @@ class SessionIndexPageHandoff {
 export async function prepareSessionIndexInWorker(
   input: SessionIndexPreparation,
   streamExport: (stream: SessionEntryStream) => Promise<SessionEntrySummary | null>,
+  signal?: AbortSignal,
 ): Promise<{ chunks: IndexedMemoryChunk[] } | null> {
+  signal?.throwIfAborted();
   const chunks: IndexedMemoryChunk[] = [];
   const handoff = new SessionIndexPageHandoff();
   let indexed: Promise<void> | undefined;
   const startIndexing = () => {
     if (!indexed) {
-      indexed = chunkSessionPages(input, handoff, chunks).catch((error: unknown) => {
+      signal?.throwIfAborted();
+      indexed = chunkSessionPages(input, handoff, chunks, signal).catch((error: unknown) => {
         handoff.abort(error);
         throw error;
       });
@@ -378,10 +405,12 @@ export async function prepareSessionIndexInWorker(
   };
   const summary = await streamExport({
     onPage: (page) => {
+      signal?.throwIfAborted();
       void startIndexing();
       return handoff.offer(sessionIndexPages(page));
     },
     onReset: () => {
+      signal?.throwIfAborted();
       void startIndexing();
       return handoff.offer([{ lines: [], done: false, reset: true }]);
     },
@@ -400,6 +429,7 @@ export async function prepareSessionIndexInWorker(
     return null;
   }
   await startIndexing();
+  signal?.throwIfAborted();
   return summary ? { chunks } : null;
 }
 
@@ -407,9 +437,13 @@ async function chunkSessionPages(
   input: SessionIndexPreparation,
   handoff: SessionIndexPageHandoff,
   chunks: IndexedMemoryChunk[],
+  signal?: AbortSignal,
 ) {
   const result = await sessionIndexing.run(
-    { kind: "prepare-session", input },
+    () => {
+      signal?.throwIfAborted();
+      return { kind: "prepare-session", input };
+    },
     {
       inputBytes: SESSION_INDEX_PAGE_INPUT_BYTES,
       onRequest: async (value) => {

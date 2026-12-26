@@ -5,23 +5,20 @@ import {
   createNativeShowEarlierPane,
   nativeHistoryMessage,
 } from "./chat-pane-history.test-support.ts";
+import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 import { reduceChatSessionProjection } from "./history-merge.ts";
 import { readChatSessionSnapshot } from "./session-message-cache.ts";
 import * as tasks from "./yield-chat-task.ts";
 
 describe("chat pane history submission reconciliation", () => {
   it("replaces a retained follow-up when its canonical user arrives in older history", async () => {
-    const canonical = {
-      role: "user",
-      content: "land PR",
-      __openclaw: {
-        id: "land-input",
-        seq: 1,
-        idempotencyKey: "land-submission:user",
-        runId: "land-execution",
-        senderName: "Author",
-      },
-    };
+    const canonical = untimedMessage("user", "land PR", {
+      id: "land-input",
+      seq: 1,
+      idempotencyKey: "land-submission:user",
+      runId: "land-execution",
+      senderName: "Author",
+    });
     const peer = {
       ...canonical,
       __openclaw: {
@@ -46,11 +43,10 @@ describe("chat pane history submission reconciliation", () => {
       reduceChatSessionProjection(state, {
         type: "sendPending",
         runId,
-        message: {
-          role: "user",
-          content: "land PR",
-          __openclaw: { idempotencyKey: `${runId}:user`, senderName: "Author" },
-        },
+        message: untimedMessage("user", "land PR", {
+          idempotencyKey: `${runId}:user`,
+          senderName: "Author",
+        }),
       });
     }
     const unrelated = state.chatMessages.at(-1);

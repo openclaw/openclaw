@@ -55,6 +55,27 @@ it.each([
   },
 );
 
+it.each(["sqlite", "artifact"] as const)(
+  "preserves unmeasured input across %s transcript rows",
+  (source) => {
+    const samples = [
+      { input: 100, cacheRead: 0 },
+      { input: 1000 },
+      {
+        input: 200,
+        cacheRead: 900,
+        cacheTelemetry: { state: "unavailable" },
+        cacheUnmeasuredInput: 200,
+      },
+    ];
+    const usage = aggregateSessionTranscriptUsage(
+      samples.map((sample) => ({ role: "assistant", usage: sample })),
+      source,
+    );
+    expect(usage).toMatchObject({ inputTokens: 1300, cacheRead: 900, cacheUnmeasuredInput: 1200 });
+  },
+);
+
 it.each([321, 0, undefined])(
   "reads persisted compaction context %s without changing cumulative billing",
   (tokensAfter) =>
@@ -111,4 +132,29 @@ it.each([321, 0, undefined])(
         totalTokensFresh: true,
       });
     }),
+);
+
+it.each(["sqlite", "artifact"] as const)(
+  "omits a %s transcript cost when any turn has no known price",
+  (source) => {
+    const turn = (cost: Record<string, unknown>) => ({
+      role: "assistant",
+      provider: "fixture",
+      model: "fixture",
+      usage: { input: 10, output: 2, cost },
+    });
+    const priced = turn({ total: 0.25 });
+    const free = turn({ total: 0 });
+    for (const marker of [{ status: "partial" }, { status: "unavailable" }]) {
+      const snapshot = aggregateSessionTranscriptUsage(
+        [turn({ total: 0.1, ...marker }), priced],
+        source,
+      );
+      expect(snapshot).toMatchObject({ inputTokens: 20, costPartial: true });
+      expect(snapshot).not.toHaveProperty("costUsd");
+    }
+    const complete = aggregateSessionTranscriptUsage([priced, free], source);
+    expect(complete?.costUsd).toBe(0.25);
+    expect(complete).not.toHaveProperty("costPartial");
+  },
 );

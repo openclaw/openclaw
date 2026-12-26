@@ -118,6 +118,27 @@ async function readReceipt(home: string, pluginId: string) {
 }
 
 describe("unavailable plugin migration owners", () => {
+  it("waits for registry packages but not an installed archive during a swap", async () => {
+    await withHome(async (home) => {
+      const config = {
+        plugins: { entries: { notes: { enabled: true }, tasks: { enabled: true } } },
+      };
+      await writeOpenClawConfig(home, config);
+      const { installPath } = await installFixture(home, "notes", "@fixture/notes", "1.0.0");
+      const tasks = await installFixture(home, "tasks", "@fixture/tasks", "1.0.0");
+      await seedInstalledPluginIndex(
+        { notes: { source: "archive", installPath }, tasks },
+        { config },
+      );
+      const result = await inspectPluginMigrationAvailability({
+        cfg: config,
+        env: process.env,
+        deferInstallation: true,
+      });
+      expect(result.pending.map((item) => item.pluginId)).toEqual(["tasks"]);
+    });
+  });
+
   it("recognizes an installed mixed-case owner and settles its earlier canonical obligation", async () => {
     await withHome(async (home) => {
       const pluginId = "MiXeD-upgrade-proof";

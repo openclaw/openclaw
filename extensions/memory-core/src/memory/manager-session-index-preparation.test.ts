@@ -74,13 +74,51 @@ function exportOf(source: MemoryIndexPreparationInput, linesPerPage = 97) {
 function prepareSession(
   source: MemoryIndexPreparationInput,
   streamExport: (stream: SessionEntryStream) => Promise<SessionEntrySummary | null>,
+  signal?: AbortSignal,
 ) {
   const { content: _content, source: _source, entry, ...settings } = source;
   return prepareSessionIndexInWorker(
     { ...settings, entry: { path: entry.path, mtimeMs: entry.mtimeMs } },
     streamExport,
+    signal,
   );
 }
+
+it.each([false, true])(
+  "stops session pages and permits retry (consumer started: %s)",
+  async (started) => {
+    const controller = new AbortController();
+    const entered = createDeferred<void>();
+    const resume = createDeferred<void>();
+    const source = input("User: retry content");
+    const pending = prepareSession(
+      source,
+      async (stream) => {
+        if (started) {
+          await pagedExport(2, () => "User: interrupted content")(stream);
+        }
+        entered.resolve();
+        await resume.promise;
+        return await exportOf(source)(stream);
+      },
+      controller.signal,
+    );
+    const observed = pending.catch((error: unknown) => error);
+    try {
+      await Promise.race([entered.promise, pending]);
+      controller.abort(new Error("Session pages cancelled"));
+      resume.resolve();
+      await expect(pending).rejects.toThrow("Session pages cancelled");
+      const retried = await prepareSession(source, exportOf(source));
+      expect({ contentHash: undefined, chunks: retried!.chunks }).toEqual(
+        prepareMemoryIndexChunks(source),
+      );
+    } finally {
+      resume.resolve();
+      await observed;
+    }
+  },
+);
 
 it("prepares an oversized high-cardinality transcript through the bounded production worker", async () => {
   const count = 7_000_002;

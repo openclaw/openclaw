@@ -31,11 +31,11 @@ For review or validation only, inspect the existing contract and resources, run 
    - Repository-owned skill source: use the repository's normal edit and review workflow.
    - **Done when:** the proposal or source diff implements every branch from step 1 and contains every resource from step 3.
 
-5. Validate.
-   - Run `python {baseDir}/scripts/quick_validate.py <skill-directory>` and execute every touched helper's focused test.
+5. Validate with Python 3. Substitute `py -3` on Windows or `python` if it runs Python 3.
+   - Run `python3 "{baseDir}/scripts/quick_validate.py" <skill-directory>` and execute every touched helper's focused test.
    - **Done when:** frontmatter passes, resource pointers resolve, and every touched helper passes its focused test.
 
-For a requested distributable archive, run `python "{baseDir}/scripts/package_skill.py" <skill-directory> [output-directory]` and check the resulting `.skill` file.
+For a requested distributable archive, run `python3 "{baseDir}/scripts/package_skill.py" <skill-directory> [output-directory]` and check the resulting `.skill` file.
 
 ## Frontmatter
 

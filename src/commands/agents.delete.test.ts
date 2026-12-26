@@ -227,6 +227,71 @@ describe("agents delete command", () => {
     expectNoLocalMutation();
   });
 
+  it.for(["local", "shared", "remote"] as const)(
+    "describes configured deletion without a Gateway lookup (%s)",
+    async (shape, { state }) => {
+      const cfg = config(state.stateDir);
+      const workspace = path.join(state.stateDir, "workspace-ops");
+      if (shape === "shared") {
+        cfg.agents = { ...cfg.agents, entries: { main: { workspace }, ops: { workspace } } };
+      } else if (shape === "remote") {
+        cfg.gateway = { mode: "remote", remote: { url: "wss://gateway.example.test" } };
+      }
+      await state.setup({ cfg });
+      const confirm = vi.fn(async (_options: { message: string }) => {
+        expect(gatewayMocks.callGateway).not.toHaveBeenCalled();
+        return false;
+      });
+      wizardMocks.createClackPrompter.mockReturnValue({ confirm });
+      await agentsDeleteCommand({ id: "ops" });
+      expect(confirm).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message:
+            'Delete agent "ops"? Its state and transcripts will move to Trash, and so will its workspace unless another agent uses it.' +
+            (shape === "remote" ? "" : `\nWorkspace in this machine's config: ${workspace}`),
+        }),
+      );
+      expect(gatewayMocks.callGateway).not.toHaveBeenCalled();
+      expectNoLocalMutation();
+    },
+  );
+
+  it("keeps an unconfigured journal-resume prompt unchanged", async ({ state }) => {
+    await state.setup();
+    beginAgentDeletionJournal({
+      agentId: "retired",
+      operationId: "unfinished",
+      agentDir: path.join(state.stateDir, "agents", "retired", "agent"),
+      workspaceDir: path.join(state.stateDir, "recorded-workspace"),
+      sessionsDir: path.join(state.stateDir, "agents", "retired", "sessions"),
+      deleteFiles: true,
+    });
+    expect(registeredAgentIds()).not.toContain("retired");
+    const confirm = vi.fn(async () => false);
+    wizardMocks.createClackPrompter.mockReturnValue({ confirm });
+    await agentsDeleteCommand({ id: "retired" });
+    expect(confirm).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'Delete agent "retired" and prune workspace/state?' }),
+    );
+    expect(gatewayMocks.callGateway).not.toHaveBeenCalled();
+    expectNoLocalMutation();
+  });
+
+  it("does not delete a different agent when given a display name", async ({ state }) => {
+    const cfg = agentConfig({
+      entries: { main: {}, ops: {}, "ops-cn": { name: "Ops 中文" } },
+    });
+    const sessions = { "agent:ops:main": session("ops") };
+    await state.setup({ cfg, sessions });
+
+    await removeAgent({ id: "Ops 中文", json: true });
+
+    expectJsonFailure(expect.stringContaining('Agent "Ops 中文" not found'));
+    expect(gatewayMocks.callGateway).not.toHaveBeenCalled();
+    expectNoLocalMutation();
+    expectSessionStore(cfg, sessions);
+  });
+
   it.for(["invalid id", "sole agent", "inherited-auth owner"] as const)(
     "rejects deletion of %s before mutation",
     async (kind, { state }) => {
@@ -741,7 +806,11 @@ describe("agents delete command", () => {
     expectNoLocalMutation();
     await agentsDeleteCommand({ id: "ops" });
     expect(confirm).toHaveBeenLastCalledWith(
-      expect.objectContaining({ message: 'Delete agent "ops" and prune workspace/state?' }),
+      expect.objectContaining({
+        message:
+          'Delete agent "ops"? Its state and transcripts will move to Trash, and so will its workspace unless another agent uses it.' +
+          `\nWorkspace in this machine's config: ${path.join(state.stateDir, "workspace-ops")}`,
+      }),
     );
     await removeAgent({ id: "retired", json: true });
     expect(runtime.error).toHaveBeenCalledWith(restoreFirst);

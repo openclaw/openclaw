@@ -56,6 +56,11 @@ export async function runPluginUninstallCommand(
       );
     }
     runtime.log(terminalText`Will remove: ${labels.length ? labels.join(", ") : "(nothing)"}`);
+    if (preview.mcpOAuthEndpoints.length > 0) {
+      runtime.log(
+        "Any saved sign-ins for MCP servers removed by this uninstall will also be cleared.",
+      );
+    }
   };
   const executeLocal = async (
     targetPluginId: string,

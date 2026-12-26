@@ -4,10 +4,6 @@ import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import * as sqlite from "../infra/node-sqlite.js";
-import {
-  readSqliteCleanCloseSeal,
-  writeSqliteCleanCloseSeal,
-} from "../infra/sqlite-clean-close-seal.js";
 import { readSqliteDatabaseIntegrityVerification } from "../infra/sqlite-database-admission.js";
 import * as integrityWorker from "../infra/sqlite-integrity-worker.js";
 import { inspectScopedMigrationSnapshot } from "../infra/sqlite-migration-scoped-snapshot.js";
@@ -29,7 +25,6 @@ import { getOpenClawAgentMigrationSchema } from "../state/openclaw-agent-schema-
 import { OPENCLAW_AGENT_SCHEMA_V24_SQL } from "../state/openclaw-agent-schema-v24.test-support.js";
 import { OPENCLAW_AGENT_SCHEMA_V26_SQL } from "../state/openclaw-agent-schema-v25.test-support.js";
 import { preflightOpenClawDatabaseSchemas } from "../state/openclaw-database-preflight.js";
-import { sqliteDatabaseSealSchemaFor } from "../state/openclaw-database-seal-schema.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
 import { ensureGitHubPublicationSchema } from "../state/openclaw-state-db-schema-additive.js";
 import {
@@ -137,16 +132,13 @@ it("attributes version and additive schema preparation before admitting retained
   });
 });
 
-it.each(["sealed", "wal", "expired", "failed", "restored"] as const)(
-  "keeps a clean-close seal's full verification only across a committed Doctor version step (%s)",
+it.each(["committed", "failed", "restored"] as const)(
+  "carries no prior full verification across a Doctor version step (%s)",
   async (source) => {
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-      const donor = openOpenClawAgentDatabase({ agentId: "donor", env: state.env }).path;
+      openOpenClawAgentDatabase({ agentId: "donor", env: state.env });
       closeOpenClawAgentDatabasesForTest();
       await closeOpenClawStateDatabaseAsync();
-      const seal = readSqliteCleanCloseSeal(donor, fs.statSync(donor, { bigint: true }))!;
-      const verifiedAt =
-        source === "expired" ? Date.now() - 8 * 24 * 60 * 60 * 1_000 : seal.verifiedAt;
       const migration = {
         kind: "agent" as const,
         agentId: "main",
@@ -167,27 +159,9 @@ it.each(["sealed", "wal", "expired", "failed", "restored"] as const)(
           database.exec("ALTER TABLE context_engine_turn_outbox DROP COLUMN last_error");
         }
       }
-      writeSqliteCleanCloseSeal(
-        migration.path,
-        "prior",
-        fs.statSync(migration.path, { bigint: true }),
-        {
-          verifiedAt,
-          facts: String(seal.facts)
-            .replace(/"userVersion":\d+/u, '"userVersion":26')
-            .replace(
-              `["sqlite.full-verification",false,${seal.verifiedAt}]`,
-              `["sqlite.full-verification",false,${verifiedAt}]`,
-            ),
-          identity: { ...sqliteDatabaseSealSchemaFor("agent")!.identity, schema: "prior" },
-        },
-      );
-      if (source === "wal") {
-        fs.writeFileSync(`${migration.path}-wal`, "uncheckpointed");
-      }
       await withMaintenance(async () => {
         const prepared = prepareDoctorDatabaseMigrations(migrationParams(state.env, migrations));
-        if (source === "sealed" || source === "wal" || source === "expired") {
+        if (source === "committed") {
           expect((await prepared).warnings).toEqual([]);
         } else {
           await expect(prepared).rejects.toThrow(/context_engine_turn_outbox|last_error/);
@@ -203,9 +177,9 @@ it.each(["sealed", "wal", "expired", "failed", "restored"] as const)(
           env: state.env,
         });
       }
-      expect(readSqliteDatabaseIntegrityVerification(migration.path)).toEqual(
-        source === "sealed" ? { verifiedAt } : undefined,
-      );
+      if (source !== "committed") {
+        expect(readSqliteDatabaseIntegrityVerification(migration.path)).toBeUndefined();
+      }
     });
   },
 );

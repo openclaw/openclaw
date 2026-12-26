@@ -4,10 +4,7 @@ import path from "node:path";
 import { setTimeout as waitForReapTick } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  openFixtureReceiptChannel,
-  type FixtureReceiptChannel,
-} from "../../test/helpers/fixture-receipts.js";
+import { useFixtureReceipts } from "../../test/helpers/fixture-receipts.js";
 import { requireNodeTool } from "../../test/helpers/node-toolchain.js";
 import { withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -107,14 +104,7 @@ describe("runInstallPolicy", () => {
   const tempRoot = process.platform === "win32" ? undefined : realpathSync("/tmp");
   let sourceDir: string;
   let scriptPath: string;
-  let receipts: FixtureReceiptChannel;
-
-  beforeAll(async () => {
-    receipts = await openFixtureReceiptChannel();
-  });
-  afterAll(async () => {
-    await receipts?.close();
-  });
+  const getReceipts = useFixtureReceipts(beforeAll, afterAll, "if-opened");
 
   beforeEach(async () => {
     sourceDir = tempDirs.make("openclaw-install-policy-", tempRoot);
@@ -176,7 +166,7 @@ describe("runInstallPolicy", () => {
   it.runIf(process.platform !== "win32")(
     "kills forked policy command children on no-output timeout",
     async ({ signal }) => {
-      const forkScriptPath = await writeForkingNoOutputScript(sourceDir, receipts.endpoint);
+      const forkScriptPath = await writeForkingNoOutputScript(sourceDir, getReceipts().endpoint);
       const pidPath = path.join(sourceDir, "forked.pid");
       let childPid: number | undefined;
       let resultPromise: ReturnType<typeof runInstallPolicy> | undefined;
@@ -221,7 +211,7 @@ describe("runInstallPolicy", () => {
             }
           },
         );
-        await withinTest(Promise.race([receipts.waitFor(pidPath, "ready"), settled]), signal);
+        await withinTest(Promise.race([getReceipts().waitFor(pidPath, "ready"), settled]), signal);
         childPid = await readPidFile(pidPath);
         expect(isPidAlive(childPid)).toBe(true);
         expectDefined(noOutputTimeout, "no-output timeout")();

@@ -113,13 +113,13 @@ describe("install-cli.sh", () => {
     "rejects invalid methods without switching the active runtime (%s)",
     (args) => {
       const f = makeFixture("invalid-method");
-      f.runtime("prefix/tools/node-v24.22.1/bin");
+      f.runtime("prefix/tools/node-v24.24.0/bin");
       f.runtime("prefix/tools/previous/bin");
       const activeNode = join(f.root, "prefix/tools/node");
       symlinkSync("previous", activeNode);
       const result = f.run(
         `
-        main --json --node-version 24.22.1 --prefix "$ROOT/prefix" ${args}
+        main --json --node-version 24.24.0 --prefix "$ROOT/prefix" ${args}
         `,
         { OPENCLAW_INSTALL_METHOD: "npn" },
       );
@@ -141,7 +141,7 @@ describe("install-cli.sh", () => {
     expect(result.stdout).toBe(method);
   });
 
-  it.each(["24.21.0", "24.22.1", "26.12.0", "26.12.1"])(
+  it.each(["24.22.1", "24.24.0", "26.15.0", "26.15.1"])(
     "reuses compatible private Node %s with one stderr security warning when needed",
     (version) => {
       const f = makeFixture("node-security-warning");
@@ -163,11 +163,12 @@ describe("install-cli.sh", () => {
         { event: "step", name: "node", status: "skip" },
         { event: "step", name: "node", status: "skip" },
       ]);
-      const expectedWarnings = ["24.21.0", "26.12.0"].includes(version) ? 1 : 0;
+      const expectedWarnings = ["24.22.1", "26.15.0"].includes(version) ? 1 : 0;
       expect(result.stderr.match(/SECURITY WARNING:/g) ?? []).toHaveLength(expectedWarnings);
       if (expectedWarnings) {
-        expect(result.stderr).toContain("may trust TLS certificates signed with keys compromised");
-        expect(result.stderr).toContain("Node 24.22.1+ on the 24.x line or Node 26.12.1+");
+        expect(result.stderr.includes("CVE-2026-143945")).toBe(version === "26.15.0");
+        expect(result.stderr).toContain("Restart all affected Node.js processes after upgrading.");
+        expect(result.stderr).toContain("Node 24.24.0+ on the 24.x line or Node 26.15.1+");
       }
     },
   );
@@ -231,17 +232,38 @@ describe("install-cli.sh", () => {
   });
 
   it.each([
-    { id: "T1", args: "", shell: "/bin/bash", pathReady: false },
+    { id: "T1", args: "", shell: "/bin/bash", pathReady: false, profiles: [".bash_profile"] },
     { id: "T2", args: "", shell: "/bin/bash", pathReady: true },
     { id: "T3", args: "--json", shell: "/bin/bash", pathReady: false },
-    { id: "T4", args: "--onboard", shell: "/bin/bash", pathReady: false },
+    { id: "T4", args: "--onboard", shell: "/bin/zsh", pathReady: false },
     { id: "T5", args: "", shell: "/usr/bin/fish", pathReady: false },
-    { id: "T6", args: "--onboard --runtime-only", shell: "/bin/bash", pathReady: false },
-    { id: "T7", args: "--onboard", shell: "/bin/bash", pathReady: false },
+    {
+      id: "T6",
+      args: "--onboard --runtime-only",
+      shell: "/bin/bash",
+      pathReady: false,
+      profiles: [".profile"],
+    },
+    {
+      id: "T7",
+      args: "--onboard",
+      shell: "/bin/bash",
+      pathReady: false,
+      profiles: [".bash_login", ".profile"],
+    },
     { id: "T8", args: "--set-npm-prefix", shell: "/bin/bash", pathReady: false },
-    { id: "T9", args: "--install-method git", shell: "/bin/bash", pathReady: false },
-  ])("$id: verifies the PATH handoff", ({ id, args, shell, pathReady }) => {
+    {
+      id: "T9",
+      args: "--install-method git",
+      shell: "/bin/bash",
+      pathReady: false,
+      profiles: [".bash_profile", ".bash_login", ".profile"],
+    },
+  ])("$id: verifies the PATH handoff", ({ id, args, shell, pathReady, profiles }) => {
     const f = makeFixture(`path-handoff-${id}`);
+    for (const profile of profiles ?? []) {
+      f.write(profile, "");
+    }
     f.shell(
       "cli",
       `
@@ -329,19 +351,22 @@ esac
     expect(lines.at(-1)).toBe("Support: https://community.openclaw.ai/");
     const quotedBinDir = `'${binDir.replaceAll("'", "'\\''")}'`;
     const bashRepair = `    export PATH=${quotedBinDir}:"$PATH"; hash -r`;
-    const futureHint = "  For future shells, check your shell startup file.";
 
     if (id === "T5") {
       expect(pathLines.slice(4, 8)).toEqual([
         "  For this shell, run:",
         `    set -gx PATH "${binDir}" $PATH`,
-        futureHint,
+        "  For future shells, add the same line to ~/.config/fish/config.fish (or $XDG_CONFIG_HOME/fish/config.fish if you set XDG_CONFIG_HOME).",
         expect.stringMatching(/^Run .+ onboard to finish setup\.$/),
       ]);
       expect(result.stdout).not.toContain("export PATH=");
       return;
     }
 
+    const futureHint =
+      id === "T4"
+        ? "  For future shells, add the same line to ~/.zshrc (or $ZDOTDIR/.zshrc if you set ZDOTDIR)."
+        : `  For future shells, add the same line to ~/.bashrc and ~/${profiles?.[0] ?? ".profile"}.`;
     expect(pathLines.slice(4, 7)).toEqual(["  For this shell, run:", bashRepair, futureHint]);
     if (id === "T4") {
       expect(pathLines).toHaveLength(8);
@@ -360,6 +385,20 @@ esac
       });
       expect(repaired.status, repaired.stdout + repaired.stderr).toBe(0);
       expect(repaired.stdout).toBe(`${join(binDir, "openclaw")}\n2026.11.5\n`);
+      const files = pathLines[6]?.match(/~\/\.\w+/g) ?? [];
+      expect(files, result.stdout).toHaveLength(2);
+      for (const file of files) {
+        writeFileSync(join(f.root, file.slice(2)), `${repair}\n`, { flag: "a" });
+      }
+      for (const mode of ["-ic", "-lic"]) {
+        const fresh = spawnSync("/bin/bash", [mode, "command -v openclaw && openclaw --version"], {
+          cwd: f.root,
+          env: { HOME: f.root, PATH: "/usr/bin:/bin", TERM: "dumb" },
+          encoding: "utf8",
+        });
+        expect(fresh.status, fresh.stdout + fresh.stderr).toBe(0);
+        expect(fresh.stdout.endsWith(repaired.stdout), fresh.stdout).toBe(true);
+      }
       const handoff = result.stdout.match(/Run (.+) onboard to finish setup\./)?.[1];
       expect(handoff, result.stdout).toBeTruthy();
       const onboard = runShell(`${handoff} onboard --help`, {
@@ -387,7 +426,7 @@ esac
         writeFileSync(inheritedTemp, "preserve this file");
       }
       const prefix = join(root, "nested", "state");
-      f.shell("node-payload/bin/node", 'if [[ "${1:-}" == "-v" ]]; then printf "v24.22.1\\n"; fi');
+      f.shell("node-payload/bin/node", 'if [[ "${1:-}" == "-v" ]]; then printf "v24.24.0\\n"; fi');
       f.shell("node-payload/bin/npm", "exit 0");
       const archive = join(root, "node.tgz");
       const packed = spawnSync("tar", ["-czf", archive, "-C", root, "node-payload"], {
@@ -425,12 +464,12 @@ fs.writeFileSync(path.join(process.env.ROOT, "temporary-storage.json"), JSON.str
             if [[ "${downloadFails ? 1 : 0}" == 1 ]]; then return 42; fi
             case "$1" in
               */SHASUMS256.txt)
-                printf '%s  node-v24.22.1-%s-%s.tar.gz\\n' "$FIXTURE_SHA" "$(os_detect)" "$(arch_detect)" > "$2"
+                printf '%s  node-v24.24.0-%s-%s.tar.gz\\n' "$FIXTURE_SHA" "$(os_detect)" "$(arch_detect)" > "$2"
                 ;;
               *) cp "$ROOT/node.tgz" "$2" ;;
             esac
           }
-          main --json --node-only --install-method npn --onboard --node-version 24.22.1 --prefix "$ROOT/nested/state"
+          main --json --node-only --install-method npn --onboard --node-version 24.24.0 --prefix "$ROOT/nested/state"
           `,
           {
             HOME: root,
@@ -768,7 +807,7 @@ fi
     ({ tool, method, json }) => {
       const f = makeFixture(`${tool}-output`);
       f.runtime(
-        "prefix/tools/node-v24.22.1/bin",
+        "prefix/tools/node-v24.24.0/bin",
         `
 case "$1" in
   --version) printf '11.15.0\\n' ;;
@@ -783,7 +822,7 @@ case "$1" in
 esac
 `,
       );
-      symlinkSync("node-v24.22.1", join(f.root, "prefix/tools/node"));
+      symlinkSync("node-v24.24.0", join(f.root, "prefix/tools/node"));
       if (method === "git") {
         f.shell(
           "bin/pnpm",
@@ -809,7 +848,7 @@ esac
         git() { return 0; }`
             : ""
         }
-        main ${json ? "--json " : ""}--${method} --runtime-only --node-version 24.22.1 --version latest --prefix "$ROOT/prefix"${method === "git" ? ' --git-dir "$ROOT/repo"' : ""}
+        main ${json ? "--json " : ""}--${method} --runtime-only --node-version 24.24.0 --version latest --prefix "$ROOT/prefix"${method === "git" ? ' --git-dir "$ROOT/repo"' : ""}
       `,
         { HOME: f.root },
       );
@@ -1241,7 +1280,7 @@ esac
       const tilde = input === "literal tilde";
       const prefix = join(tilde ? home : installRoot, "openclaw-local");
       const repo = join(tilde ? home : installRoot, "openclaw-source");
-      const nodeDir = join(prefix, "tools", "node-v24.22.1");
+      const nodeDir = join(prefix, "tools", "node-v24.24.0");
       const legacy = join(home, "openclaw", "Peekaboo", "user.txt");
       for (const dir of [
         dirname(legacy),
@@ -1254,10 +1293,10 @@ esac
       }
       writeFileSync(legacy, "keep this checkout");
       f.runtime(
-        `${tilde ? "home" : "install-root"}/openclaw-local/tools/node-v24.22.1/bin`,
+        `${tilde ? "home" : "install-root"}/openclaw-local/tools/node-v24.24.0/bin`,
         'if [[ "$1" == "--version" ]]; then printf "11.15.0\\n"; elif [[ "$1" == "config" ]]; then printf "null\\n"; fi',
       );
-      symlinkSync("node-v24.22.1", join(prefix, "tools", "node"));
+      symlinkSync("node-v24.24.0", join(prefix, "tools", "node"));
       for (const entry of [
         join(nodeDir, "lib/node_modules/openclaw/dist/entry.js"),
         join(repo, "dist/entry.js"),
@@ -1303,8 +1342,8 @@ esac
 
   it.each([false, true])("replaces an unusable musl runtime (apk required: %s)", (useApk) => {
     const f = makeFixture("alpine");
-    const managedBin = join(f.root, "prefix/tools/node-v24.22.1/bin");
-    f.node("prefix/tools/node-v24.22.1/bin/node", "v24.22.1", 1);
+    const managedBin = join(f.root, "prefix/tools/node-v24.24.0/bin");
+    f.node("prefix/tools/node-v24.24.0/bin/node", "v24.24.0", 1);
     f.node("old-bin/node", "v18.20.0", 1);
     f.shell("old-bin/npm", "exit 0");
     f.shell("bin/npm", "exit 0");
@@ -1321,21 +1360,21 @@ esac
         "bin/node",
         `
         if [[ "\${1:-}" == -v ]]; then
-          if [[ -f "$ROOT/node-state" ]]; then printf 'v24.22.1\\n'; else printf 'v18.20.0\\n'; fi
+          if [[ -f "$ROOT/node-state" ]]; then printf 'v24.24.0\\n'; else printf 'v18.20.0\\n'; fi
         elif [[ "\${1:-}" == -e ]]; then [[ -f "$ROOT/node-state" ]]; exit $?; fi
         exit 0
       `,
       );
     } else {
-      f.node("bin/node", "v24.22.1");
+      f.node("bin/node", "v24.24.0");
     }
     const result = f.run(`
-      export PATH="$ROOT/prefix/tools/node-v24.22.1/bin:$ROOT/old-bin:$ROOT/bin"
+      export PATH="$ROOT/prefix/tools/node-v24.24.0/bin:$ROOT/old-bin:$ROOT/bin"
       is_musl_linux() { return 0; }
       is_root() { return ${useApk ? 0 : 1}; }
       PREFIX="$ROOT/prefix"
       APK_NODE_BIN_DIR="$ROOT/bin"
-      NODE_VERSION=24.22.1
+      NODE_VERSION=24.24.0
       install_node linux x64
     `);
     expect(result.status, result.stdout + result.stderr).toBe(0);
@@ -1377,7 +1416,7 @@ esac
     expect(readFileSync(join(root, "bad.log"), "utf8")).toBe("--version --global\n");
     expect(readFileSync(join(root, "good.log"), "utf8")).toBe("--version --global\n");
     expect(readFileSync(join(root, "node.log"), "utf8")).toContain("npm --version");
-    const bin = join(prefix, "tools", "node-v24.22.1", "bin");
+    const bin = join(prefix, "tools", "node-v24.24.0", "bin");
     for (const directory of [
       join(root, "nested"),
       prefix,
@@ -1426,7 +1465,7 @@ esac
     expect(result.stdout).toContain("Alpine Node package must provide Node >=");
     expect(readlinkSync(join(prefix, "tools", "node"))).toBe(oldRuntime);
     expect(readlinkSync(join(oldRuntime, "bin", "node"))).toBe(nodeExecutable);
-    expect(existsSync(join(prefix, "tools", "node-v24.22.1"))).toBe(false);
+    expect(existsSync(join(prefix, "tools", "node-v24.24.0"))).toBe(false);
   });
 
   it("excludes active runtime aliases reached through an empty PATH entry", () => {
@@ -1514,10 +1553,10 @@ esac
 
   it("does not invent a cwd search after filtering an empty managed PATH entry", () => {
     const f = makeFixture("filtered-path");
-    f.shell("prefix/tools/node-v24.22.1/bin/npm", "exit 0");
+    f.shell("prefix/tools/node-v24.24.0/bin/npm", "exit 0");
     const result = f.run(`
       PREFIX="$ROOT/prefix"
-      cd "$ROOT/prefix/tools/node-v24.22.1/bin"
+      cd "$ROOT/prefix/tools/node-v24.24.0/bin"
       export PATH=""
       command_path_without_node_prefix npm 1
     `);
@@ -1527,12 +1566,12 @@ esac
 
   it("keeps the same-version CLI runnable through failed Node repairs and a clean retry", () => {
     const f = makeFixture("same-version-repair");
-    const runtime = "prefix/tools/node-v24.22.1";
-    const runNode = 'if [[ "$1" == -v ]]; then echo v24.22.1; else exec "$FIXTURE_NODE" "$@"; fi';
+    const runtime = "prefix/tools/node-v24.24.0";
+    const runNode = 'if [[ "$1" == -v ]]; then echo v24.24.0; else exec "$FIXTURE_NODE" "$@"; fi';
     const activeNode = f.shell(`${runtime}/bin/node`, runNode);
     const original = readFileSync(activeNode, "utf8");
     symlinkSync("missing-npm", join(f.root, runtime, "bin/npm"));
-    symlinkSync("node-v24.22.1", join(f.root, "prefix/tools/node"));
+    symlinkSync("node-v24.24.0", join(f.root, "prefix/tools/node"));
     f.write(`${runtime}/lib/node_modules/openclaw/dist/entry.js`, 'console.log("installed-cli");');
     const cli = f.run(`
       publish_executable_wrapper "$ROOT/prefix/bin/openclaw" "$ROOT/prefix/tools/node/bin/node" \
@@ -1566,11 +1605,11 @@ esac
         is_musl_linux() { return 1; }
         download_file() {
           case "$1" in
-            */SHASUMS256.txt) printf '%s  node-v24.22.1-%s-%s.tar.gz\\n' "$DIGEST" "$(os_detect)" "$(arch_detect)" > "$2" ;;
+            */SHASUMS256.txt) printf '%s  node-v24.24.0-%s-%s.tar.gz\\n' "$DIGEST" "$(os_detect)" "$(arch_detect)" > "$2" ;;
             *) cp "$ROOT/node.tgz" "$2" ;;
           esac
         }
-        main --node-only --node-version 24.22.1 --prefix "$ROOT/prefix"
+        main --node-only --node-version 24.24.0 --prefix "$ROOT/prefix"
       `,
         { DIGEST: createHash("sha256").update(archive).digest("hex") },
       );
@@ -1613,7 +1652,7 @@ esac
       require_bin() { :; }
       download_file() {
         case "$1" in
-          */SHASUMS256.txt) printf 'fixture-sha  node-v24.22.1-linux-x64.tar.gz\\n' > "$2" ;;
+          */SHASUMS256.txt) printf 'fixture-sha  node-v24.24.0-linux-x64.tar.gz\\n' > "$2" ;;
           *) printf 'node tarball fixture\\n' > "$2" ;;
         esac
       }
@@ -1629,7 +1668,7 @@ esac
         chmod +x "$dest/bin/npm"
       }
       PREFIX="$ROOT/prefix"
-      NODE_VERSION=24.22.1
+      NODE_VERSION=24.24.0
       install_node linux x64
     `,
       );
@@ -1643,14 +1682,14 @@ esac
     const failed = install();
     expect(failed.status).toBe(1);
     expect(failed.stdout).toContain(
-      "Installed Node 24.22.1 must provide Node >= 24.16.0 with WAL-reset-safe SQLite",
+      "Installed Node 24.24.0 must provide Node >= 24.16.0 with WAL-reset-safe SQLite",
     );
     expect(failed.stdout).toContain("found Node unknown, SQLite unavailable");
     expectActive(oldRuntime, "v22.23.2");
-    f.node("new-node", "v24.22.1");
+    f.node("new-node", "v24.24.0");
     const retried = install();
     expect(retried.status, retried.stdout + retried.stderr).toBe(0);
-    expectActive(join(prefix, "tools", "node-v24.22.1"), "v24.22.1");
+    expectActive(join(prefix, "tools", "node-v24.24.0"), "v24.24.0");
   });
 
   it.each([

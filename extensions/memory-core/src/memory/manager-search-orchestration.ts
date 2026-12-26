@@ -1,7 +1,10 @@
 import { getAgentWorkspaceAccess } from "openclaw/plugin-sdk/agent-workspace-runtime";
 import { formatErrorMessage, readErrorName } from "openclaw/plugin-sdk/error-runtime";
 import { classifyMemoryMultimodalPath } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
-import { createSubsystemLogger } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
+import {
+  createSubsystemLogger,
+  resolveUserPath,
+} from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
 import {
   readMemoryFile,
   MEMORY_SEARCH_DEADLINE_CONTROL,
@@ -15,12 +18,18 @@ import { uniqueValues } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveActiveMemoryRecallSources } from "./active-memory-session-sources.js";
 import { mergeHybridResults, selectHybridSearchResults } from "./hybrid.js";
 import { tokenizeFtsQuery } from "./keyword-query.js";
+import { runMemoryIndexState } from "./manager-cpu-worker-runtime.js";
 import {
   createMemoryEmbeddingOperationError,
   isMemoryEmbeddingOperationError,
 } from "./manager-embedding-errors.js";
 import { acquireMemoryIndexReadGeneration } from "./manager-index-generation-lease.js";
-import type { MemoryIndexIdentityState } from "./manager-reindex-state.js";
+import { createMemoryScopeMatcher } from "./manager-memory-scope.js";
+import {
+  canRepairIndexConfiguration,
+  isScopeOnlyMismatch,
+  type MemoryIndexIdentityState,
+} from "./manager-reindex-state.js";
 import type { MemoryRetrievalIndexState } from "./manager-retrieval-read.js";
 import {
   MemorySearchRetrieval,
@@ -73,8 +82,13 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
           }
           return result;
         });
+    const signal =
+      this.cliSignal && opts?.signal
+        ? AbortSignal.any([this.cliSignal, opts.signal])
+        : (this.cliSignal ?? opts?.signal);
     const results = await this.searchCandidates(normalizedQuery, {
       ...opts,
+      signal,
       maxResults: candidateMaxResults,
       minScore,
       onPartialResults: opts?.onPartialResults
@@ -103,6 +117,31 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
     });
   }
 
+  private async canSkipTriggerBootstrap(): Promise<boolean> {
+    if (this.settings.extraPaths.length || this.memorySourceProvenanceRepairPending) {
+      return false;
+    }
+    const read = this.memoryFiles?.readFile ?? readMemoryFile;
+    const roots = await Promise.all(
+      ["MEMORY.md", "USER.md"].map((relPath) =>
+        read({
+          workspaceDir: this.workspaceDir,
+          relPath,
+          lines: Number.MAX_SAFE_INTEGER,
+          maxChars: Number.MAX_SAFE_INTEGER,
+        }),
+      ),
+    ).catch(() => undefined);
+    return (
+      roots?.every(
+        (file) =>
+          !file.truncated &&
+          !/<!--\s*trigger\s*:/iu.test(file.text) &&
+          (file.path !== "MEMORY.md" || !/<!--\s*project\s*:/iu.test(file.text)),
+      ) ?? false
+    );
+  }
+
   private async searchCandidates(
     normalizedQuery: string,
     opts?: MemoryIndexSearchOptions,
@@ -115,6 +154,10 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
         : undefined;
     const sourceFilterAllowed = !opts?.sources?.length || (searchSources?.length ?? 0) > 0;
     const sourceFilterList = searchSources ?? this.settings.searchSources;
+    const triggerRecall = opts?.purpose === "trigger-recall";
+    if (triggerRecall && !sourceFilterList.includes("memory")) {
+      return [];
+    }
     const hybrid = this.settings.query.hybrid;
     const candidates = Math.min(
       200,
@@ -129,6 +172,7 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
       signal: opts?.signal,
       fuseRecallMetadata,
       excludedSessionPaths: new Array<string>(),
+      excludedMemoryPaths: new Array<string>(),
     };
     const excludedSources = new Map<string, MemorySourceFileStateRow>();
     const database = this.publishedDatabase;
@@ -166,6 +210,16 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
       for (const row of excluded) {
         excludedSources.set(row.path, row);
       }
+      if (triggerRecall) {
+        return runMemoryIndexState(
+          {
+            agentId: this.agentId,
+            databasePath: resolveUserPath(this.settings.store.databasePath),
+            checkTriggers: true,
+          },
+          opts.signal,
+        );
+      }
       if (
         sourceFilterAllowed &&
         this.fts.enabled &&
@@ -196,6 +250,7 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
           { reason: "cli-search" },
           { allowEmbeddingBootstrapFallback: true },
         ).catch((error: unknown) => {
+          this.cliSignal?.throwIfAborted();
           if (shouldPropagateSearchSyncError(error)) {
             throw error;
           }
@@ -206,16 +261,21 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
         await this.ensureProviderInitialized();
         this.assertRequiredProviderAvailable("search");
       }
-      let indexState = await readIndexState();
+      let indexState: MemoryRetrievalIndexState & { hasTriggers?: boolean } =
+        await readIndexState();
       let hasIndexedContent = this.hasIndexedContent(indexState);
       if (!hasIndexedContent) {
         await releaseReadGeneration();
+        if (triggerRecall && (await this.canSkipTriggerBootstrap())) {
+          return [];
+        }
         try {
           await this.syncAdmitted(
             { reason: "search-bootstrap" },
             { allowEmbeddingBootstrapFallback: true },
           );
         } catch (err) {
+          this.cliSignal?.throwIfAborted();
           if (shouldPropagateSearchSyncError(err)) {
             throw err;
           }
@@ -233,6 +293,7 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
             this.markEmbeddingBootstrapFailure(err, { provider: failedProvider });
             await this.syncAdmitted({ reason: "search-bootstrap" }).catch(
               (fallbackErr: unknown) => {
+                this.cliSignal?.throwIfAborted();
                 if (shouldPropagateSearchSyncError(fallbackErr)) {
                   throw fallbackErr;
                 }
@@ -317,15 +378,12 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
           indexIdentity = refreshSearchIdentity();
         }
       }
-      const shouldRepairConfiguredScope =
-        searchSyncEnabled &&
-        indexIdentity.status === "mismatched" &&
-        indexIdentity.owner === "configuration" &&
-        indexIdentity.code === "scope";
+      const shouldRepairConfiguration =
+        searchSyncEnabled && canRepairIndexConfiguration(indexIdentity, indexState.meta);
       const shouldRepairIdentity =
         hasIndexedContent &&
         (indexIdentity.status === "missing" ||
-          shouldRepairConfiguredScope ||
+          shouldRepairConfiguration ||
           (searchSyncEnabled &&
             indexIdentity.status === "mismatched" &&
             indexIdentity.owner === "openclaw" &&
@@ -338,7 +396,14 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
         indexState.meta.providerKey &&
         indexState.meta.providerKey !== this.providerKey &&
         searchSyncEnabled;
-      if (shouldRepairIdentity || shouldUpgradeProviderKey) {
+      const repairInBackground =
+        this.purpose === "default" &&
+        this.sources.has("memory") &&
+        isScopeOnlyMismatch(indexIdentity);
+      if (repairInBackground) {
+        this.recordAutomaticRebuild();
+        this.requestIndexRecovery();
+      } else if (shouldRepairIdentity || shouldUpgradeProviderKey) {
         await releaseReadGeneration();
         if (shouldRepairIdentity) {
           this.recordAutomaticRebuild();
@@ -347,6 +412,7 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
           { reason: "search" },
           { allowEmbeddingBootstrapFallback: true },
         ).catch((err: unknown) => {
+          this.cliSignal?.throwIfAborted();
           if (shouldUpgradeProviderKey || shouldPropagateSearchSyncError(err)) {
             throw err;
           }
@@ -363,7 +429,7 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
         (state.chunkingVersionOnly === true || state.lexicalCompatible === true) &&
         this.fts.enabled &&
         this.fts.available;
-      if (repairedIndexIdentity.status !== "valid") {
+      if (repairedIndexIdentity.status !== "valid" && !isScopeOnlyMismatch(repairedIndexIdentity)) {
         if (!formatUpgradePendingKeywordOnly(repairedIndexIdentity)) {
           return [];
         }
@@ -378,7 +444,11 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
         }
         const leasedIdentity = refreshSearchIdentity();
         effectiveIdentity = leasedIdentity;
-        if (leasedIdentity.status === "valid" || formatUpgradePendingKeywordOnly(leasedIdentity)) {
+        if (
+          leasedIdentity.status === "valid" ||
+          isScopeOnlyMismatch(leasedIdentity) ||
+          formatUpgradePendingKeywordOnly(leasedIdentity)
+        ) {
           break;
         }
         await releaseReadGeneration();
@@ -391,8 +461,24 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
           return [];
         }
       }
-      if (!sourceFilterAllowed) {
+      if (!sourceFilterAllowed || indexState.hasTriggers === false) {
         return [];
+      }
+      if (isScopeOnlyMismatch(effectiveIdentity)) {
+        const inScope = await createMemoryScopeMatcher({
+          workspaceDir: this.workspaceDir,
+          settings: this.settings,
+          files: this.memoryFiles,
+          signal: opts?.signal,
+        });
+        const rows = await database.readSourceState({ source: "memory" });
+        assertReadOwner();
+        keywordOptions.excludedMemoryPaths = rows
+          .filter((row) => !inScope(row.path, row.size))
+          .map((row) => row.path);
+        if (keywordOptions.excludedMemoryPaths.length > 0) {
+          preparedKeyword = undefined;
+        }
       }
       const finalizeKeywords = (results: KeywordSearchHit[]) =>
         this.finalizeKeywordOnlyResults({
@@ -529,7 +615,7 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
             vectorProviderIdentity,
             indexState,
             keywordResults.map((entry) => entry.id),
-            keywordOptions.excludedSessionPaths,
+            keywordOptions,
             opts?.signal,
           ).catch((error: unknown) => ({
             results: this.handleRetrievalError("vector", error, opts?.signal),

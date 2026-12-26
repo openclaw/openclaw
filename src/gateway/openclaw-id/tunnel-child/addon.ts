@@ -17,6 +17,7 @@ export type IrohSendStream = {
 
 export type IrohConnection = {
   remoteId(): string;
+  tlsExporterBinding(): Buffer;
   acceptBi(): Promise<{ send: IrohSendStream; recv: IrohRecvStream }>;
   setMaxConcurrentBiStreams(n: number): void;
   close(code: number, reason: string): void;

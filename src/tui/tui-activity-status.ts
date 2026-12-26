@@ -13,6 +13,10 @@ export function isTuiBusyActivityStatus(status: string): boolean {
   return TUI_BUSY_ACTIVITY_STATUSES.has(status);
 }
 
+export function formatTuiActivityStatusLabel(status: string): string {
+  return status === "streaming" ? "working" : status;
+}
+
 export type TuiProgramState = "idle" | "working" | "done" | "error";
 export type TuiRunOutcome = "completed" | "aborted";
 export type SetTuiActivityStatus = (status: string, runOutcome?: TuiRunOutcome) => void;

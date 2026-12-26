@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { note } from "../../packages/terminal-core/src/note.js";
 import * as diskSpace from "../infra/disk-space.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { collectDiskSpaceHealthFindings, formatBytes, noteDiskSpace } from "./doctor-disk-space.js";
 
 vi.mock("../../packages/terminal-core/src/note.js", () => ({ note: vi.fn() }));
@@ -9,10 +10,7 @@ beforeEach(() => {
   vi.stubEnv("OPENCLAW_STATE_DIR", "/home/test/.openclaw");
   vi.stubEnv("OPENCLAW_HOME", undefined);
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 function mockDiskSpace(availableBytes: number) {
   vi.spyOn(diskSpace, "tryReadDiskSpace").mockReturnValue({

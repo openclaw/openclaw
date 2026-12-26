@@ -81,8 +81,8 @@ async function listPairing(ws: WebSocket) {
   return rpcReq<Awaited<ReturnType<typeof listNodePairing>>>(ws, "node.pair.list", {});
 }
 
-async function findPairedNode(nodeId: string, baseDir?: string) {
-  const pairing = await listNodePairing(baseDir);
+async function findPairedNode(nodeId: string) {
+  const pairing = await listNodePairing();
   return pairing.paired.find((node) => node.nodeId === nodeId) ?? null;
 }
 

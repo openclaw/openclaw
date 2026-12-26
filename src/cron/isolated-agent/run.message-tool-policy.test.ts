@@ -55,7 +55,7 @@ function runJob(...args: Parameters<typeof makeJob>) {
 function mockAnnounce(overrides: Record<string, unknown> = {}) {
   h.resolveCronDeliveryPlanMock.mockReturnValue({ requested: true, ...announce, ...overrides });
 }
-function resolvedTarget(overrides: Record<string, unknown> = {}) {
+function resolvedTarget(overrides: Record<string, unknown>) {
   return {
     ok: true,
     ...target,

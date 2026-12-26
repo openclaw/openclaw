@@ -1,3 +1,4 @@
+import { runSqliteReadSnapshotSync } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { Static } from "typebox";
 import { Check } from "typebox/value";
@@ -15,9 +16,11 @@ import { connections } from "./connections.js";
 import { EvidenceReadInput } from "./evidence-read-contract.js";
 import { VerifyInput, type VerifyOutput } from "./ingestion-contract.js";
 import { buildGateEntries, buildMemoryIndex } from "./memory-index.js";
+import { PublicationFiles } from "./publication-files.js";
 import { GateCandidatesInput } from "./recall-gate.js";
 import { keywordCandidates } from "./recall-keyword.js";
 import { recentActivity } from "./recent-activity.js";
+import { readRecentIndex } from "./recent-index.js";
 import type { RecentInput } from "./recent.js";
 import { withinBudget } from "./response-budget.js";
 import type { SearchInput, LookupInput } from "./retrieval-contract.js";
@@ -102,6 +105,7 @@ export class KnowledgeStorage extends StorageConversations {
     if (!Check(ScribeCheckpointInput, input) || access.scope.visibility !== "private") {
       throw new Error("Scribe progress is kept only in the agent's private store.");
     }
+    this.assertReadable();
     return this.run(access, async () => {
       access.assertCurrent();
       return this.store.withDatabase((db) =>
@@ -300,6 +304,12 @@ export class KnowledgeStorage extends StorageConversations {
     if (!Number.isFinite(input.asOf)) {
       throw new Error("Invalid memory index cutoff.");
     }
+    access.assertCurrent();
+    const recent = this.recentIndex(input.asOf, access);
+    if (recent !== undefined) {
+      access.assertCurrent();
+      return { text: recent };
+    }
     return this.run(access, async (vault) => {
       const data = await vault.scan();
       const records = this.store.withDatabase((db) =>
@@ -308,6 +318,24 @@ export class KnowledgeStorage extends StorageConversations {
       access.assertCurrent();
       return { text: buildMemoryIndex(records, input.asOf) };
     });
+  }
+  private recentIndex(asOf: number, access: VaultAccess): string | undefined {
+    if (!this.config.writesEnabled) {
+      return undefined;
+    }
+    try {
+      return this.store.withDatabase((db) =>
+        runSqliteReadSnapshotSync(db, () => {
+          const files = new PublicationFiles(this.config.root);
+          this.identity(db, files);
+          return this.assertPublishedReadable(db)
+            ? undefined
+            : readRecentIndex(db, files, access.scope, this.retrievalBinding(access), asOf);
+        }),
+      );
+    } catch {
+      return undefined;
+    }
   }
   async gateIndex(access: VaultAccess) {
     return this.run(access, async (vault) => {

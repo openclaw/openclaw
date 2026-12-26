@@ -1,6 +1,7 @@
 import fsSync from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { restoreTimersAndMocks } from "../test-utils/mock-cleanup.js";
 import { withTempDir } from "../test-utils/temp-dir.js";
 import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import {
@@ -52,10 +53,7 @@ function expectBefore(env: NodeJS.ProcessEnv, dir: string, npmConfigPrefix?: str
 }
 
 describe("npm project install env", () => {
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-  });
+  afterEach(restoreTimersAndMocks);
   it("preserves explicit network config without a competing default", () => {
     const key = "NPM_CONFIG_FETCH_RETRIES";
     const env = createNpmProjectInstallEnv({ [key]: "0" });
