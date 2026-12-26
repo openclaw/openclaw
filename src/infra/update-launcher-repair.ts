@@ -1,6 +1,7 @@
 import type { Stats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { MAX_LAUNCHER_SCRIPT_BYTES } from "./launcher-script.js";
 import { pathEntryExists } from "./path-existence.js";
 import {
   relocateRuntimeLauncher,
@@ -9,7 +10,6 @@ import {
 } from "./update-runtime-relocation.js";
 
 const UPDATE_STAGE_DIRECTORY = /^\.[^/\\]+-update-native-[A-Za-z0-9]{6}$/u;
-const MAX_LAUNCHER_SCRIPT_BYTES = 1024 * 1024;
 const CMD_SHIM_TARGET = /^# cmd-shim-target=(.+)$/mu;
 
 export type StagedLauncherRepair =

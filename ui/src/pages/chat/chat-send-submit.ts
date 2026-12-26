@@ -48,6 +48,7 @@ import {
   setChatError,
 } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
+import { chatOutboxItemWaits } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
 import { enqueueChatMessage } from "./chat-queue.ts";
@@ -194,7 +195,10 @@ async function submitChat(
       recordNonTranscriptInputHistory(host, userMessage);
     }
   };
-  const clearComposer = (retainAttachments: ChatComposerRetention = "references") =>
+  const clearComposer = (
+    retainAttachments: ChatComposerRetention = "references",
+    sentReplyTarget = false,
+  ) =>
     fromComposer
       ? clearSubmittedComposerState(
           host,
@@ -203,6 +207,7 @@ async function submitChat(
           previousMentions,
           previousReplyTarget,
           retainAttachments,
+          sentReplyTarget,
         )
       : {};
   const hasAttachments = draft.attachments.length > 0;
@@ -471,7 +476,9 @@ async function submitChat(
             return;
           }
           retirePrivateChatFailure(host, admission.scope, supersededFailureRunId, inlineFailures);
-          scheduleChatScroll(host, true, false, { source: "manual" });
+          if (!chatOutboxItemWaits(host, admission.scope, queued)) {
+            scheduleChatScroll(host, true, false, { source: "manual" });
+          }
           await deliverChatQueueItem(host, queued, { routingSessionKey: host.sessionKey });
         });
         return undefined;
@@ -552,12 +559,13 @@ async function submitChat(
     replyTarget && !replyToId && !intent ? prependReplyQuote(message, replyTarget) : message;
   const acceptsAmbientContext = !recoveryRunId && acceptsChatAmbientContext(userMessage, intent);
   const attachedContext = draft.attachments.find((item) => item.workContext)?.workContext;
+  const ambientContext = acceptsAmbientContext && !inlineEdit ? host.getWorkContext?.() : undefined;
   const context = acceptsAmbientContext
     ? inlineEdit
       ? inlineEdit.source.workContext
       : attachedContext
-        ? { ...host.getWorkContext?.(), ...attachedContext }
-        : host.getWorkContext?.()
+        ? { ...(ambientContext?.selection ? ambientContext : undefined), ...attachedContext }
+        : ambientContext
     : undefined;
   const workContext = context ? captureChatWorkContext(context) : undefined;
   const keepsReference = !(workContext && attachedContext);
@@ -580,6 +588,7 @@ async function submitChat(
     workContext ? `${quotedMessage}\n\n${formatChatWorkContext(workContext)}` : quotedMessage,
     attachmentsToSend,
     effectiveMentions,
+    replyToId,
   );
   const submissionIsCurrent = () =>
     scopeIsCurrent() && (!connectionBound || submittedConnectionIsCurrent());
@@ -712,13 +721,17 @@ async function submitChat(
     }
     queued.sendState = pendingSettings ? "waiting-model" : reconnectSafeQueuedSendState(host);
     const recovery = {
-      ...clearComposer(rawParsedCommand ? "annotations" : keepsReference ? "references" : "none"),
+      ...clearComposer(
+        rawParsedCommand ? "annotations" : keepsReference ? "references" : "none",
+        Boolean(replyTarget),
+      ),
       previousGoalDraftMode,
     };
     recordHistory();
 
     queued = chatOutboxOwner(host).stage(host, admission.scope, queued);
-    if (!inlineEdit) {
+    const joinsActiveRun = allowActiveRunSend && !activeRunQueueMode;
+    if (!inlineEdit && !chatOutboxItemWaits(host, admission.scope, queued, joinsActiveRun)) {
       scheduleChatScroll(host, true, true, { source: "manual" });
     }
     const admissionResult = chatOutboxOwner(host).admit(

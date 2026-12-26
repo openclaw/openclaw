@@ -409,7 +409,7 @@ export async function runSessionsCleanup(params: {
       for (const target of targets) {
         failingTarget = target;
         failingTargetLifecycleCommitted = false;
-        await withSessionCleanupStore(
+        const failure = await withSessionCleanupStore(
           target,
           async (owner) => {
             let missingRemovals: SessionEntryLifecycleRemoval[] = [];
@@ -457,6 +457,7 @@ export async function runSessionsCleanup(params: {
                   params.commitGuard?.();
                 },
                 activeSessionKey: opts.activeKey,
+                captureArtifactCleanupError: "publication",
                 maintenanceOverride: {
                   ...maintenance,
                   mode,
@@ -469,9 +470,10 @@ export async function runSessionsCleanup(params: {
             );
             await yieldToEventLoop();
             owner.assertCurrent();
+            const { maintenanceError } = lifecycleResult;
             const retainedArtifactPaths = new Set<string>();
             const unreferencedArtifacts =
-              mode === "warn"
+              mode === "warn" || maintenanceError
                 ? {
                     scannedFiles: 0,
                     removedFiles: 0,
@@ -493,13 +495,15 @@ export async function runSessionsCleanup(params: {
                   });
             owner.assertCurrent();
             const removedSessionKeys = new Set(lifecycleResult.removedSessionKeys);
-            const appliedDiskBudget = await enforceSqliteSessionHistoryDiskBudget({
-              agentId: target.agentId,
-              storePath: target.storePath,
-              mode,
-              maintenance,
-              reclamationMode: params.reclamationMode,
-            });
+            const appliedDiskBudget = maintenanceError
+              ? null
+              : await enforceSqliteSessionHistoryDiskBudget({
+                  agentId: target.agentId,
+                  storePath: target.storePath,
+                  mode,
+                  maintenance,
+                  reclamationMode: params.reclamationMode,
+                });
             owner.assertCurrent();
             const finalCount =
               (appliedDiskBudget?.removedEntries ?? 0) > 0
@@ -538,13 +542,25 @@ export async function runSessionsCleanup(params: {
                 (appliedDiskBudget?.removedFiles ?? 0) > 0 ||
                 (appliedDiskBudget != null &&
                   appliedDiskBudget.totalBytesAfter < appliedDiskBudget.totalBytesBefore),
-              applied: true,
-              appliedCount: finalCount,
             };
-            appliedSummaries.push(summary);
+            if (maintenanceError) {
+              return {
+                ...createSessionsCleanupFailure(
+                  target,
+                  maintenanceError,
+                  failingTargetLifecycleCommitted,
+                ),
+                summary,
+              };
+            }
+            appliedSummaries.push({ ...summary, applied: true, appliedCount: finalCount });
+            return undefined;
           },
           { assertCurrent: params.assertCurrent },
         );
+        if (failure) {
+          return { mode, previewResults, appliedSummaries, failure };
+        }
       }
     }
   } catch (cause) {

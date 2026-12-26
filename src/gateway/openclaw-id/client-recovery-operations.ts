@@ -14,6 +14,7 @@ import {
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import { emptyRecord, type StoredClaw } from "./claw-store.js";
 import {
+  canRequestEnrollment,
   completeClientRecovery,
   prepareClientRecovery,
   type EnrollmentSelection,
@@ -67,6 +68,13 @@ export type ClientRecoveryTrustSource = {
 export function scheduleLineageOfBinding({ clawId, generation }: Binding): GenerationLineage {
   return { v: 2, clawId, generation };
 }
+
+/** Sent to the browser that asked, so none of these describes another account or device. */
+export type EnrollmentRefusal =
+  | "already_set_up"
+  | "device_limit"
+  | "no_recovery_kit"
+  | "not_available";
 
 function bindingOf({ clawId, generation, rootPin, bindingDigest }: Binding): Binding {
   return { clawId, generation, rootPin, bindingDigest };
@@ -552,44 +560,61 @@ export function createClientRecoveryOperations(owner: {
         return true;
       });
     },
-    prepare(
+    async prepare(connection: object, pair: BrowserDeviceKeys, selection: EnrollmentSelection) {
+      const decided = await this.decide(connection, pair, selection);
+      return "request" in decided ? decided.request : null;
+    },
+    /** Prepares a request, or says why not. A null refusal can still pass without a change to access. */
+    decide(
       connection: object,
       pair: BrowserDeviceKeys,
-      { peerKey, method, askOwner }: EnrollmentSelection,
-    ) {
+      selection: EnrollmentSelection,
+    ): Promise<{ request: ClientRecoveryRequest } | { refusal: EnrollmentRefusal | null }> {
+      const { peerKey, method } = selection;
       const keys = { ed25519: pair.ed25519, mlDsa87: pair.mlDsa87 };
       return serialize(async () => {
         const current = await load();
         const trust = current?.client_trust;
-        if (
-          !current ||
-          !trust ||
-          trust.pendingReset ||
-          !availablePeer(trust, peerKey) ||
-          !available(trust, keys.mlDsa87, keys.ed25519)
-        ) {
-          return null;
+        const registered = trust && registrationFor(trust.binding);
+        if (!current || !trust || trust.pendingReset || !registered) {
+          return { refusal: null };
         }
-        const registered = registrationFor(trust.binding);
-        if (!registered) {
-          return null;
-        }
+        // Accounts can't be told apart until Discovery confirms this Gateway's first publication.
         const id = source?.authenticatedAccount(connection);
+        if (!id) {
+          return { refusal: null };
+        }
         const subject = trust.subjects.find((s) => s.registration.accountId === id);
         if (
-          !subject ||
-          deviceLimitReached(subject) ||
-          (method === "kit" && !subject.registration.recoveryKey)
+          subject?.devices.some(
+            (device) =>
+              device.peerKey === peerKey ||
+              device.keys.ed25519 === keys.ed25519 ||
+              device.keys.mlDsa87 === keys.mlDsa87,
+          )
         ) {
-          return null;
+          return { refusal: "already_set_up" };
+        }
+        if (!subject || !canRequestEnrollment(subject.registration.role, selection)) {
+          return { refusal: "not_available" };
+        }
+        if (deviceLimitReached(subject)) {
+          return { refusal: "device_limit" };
+        }
+        if (method === "kit" && !subject.registration.recoveryKey) {
+          return { refusal: "no_recovery_kit" };
+        }
+        // Checked last, so a blocked account can't learn whether someone else holds these keys.
+        if (!availablePeer(trust, peerKey) || !available(trust, keys.mlDsa87, keys.ed25519)) {
+          return { refusal: "not_available" };
         }
         const pending = prepareClientRecovery(
           readAttempt(trust, connection, subject).authority,
           keys,
-          { peerKey, method, askOwner },
+          selection,
         );
         if (!pending) {
-          return null;
+          return { refusal: null };
         }
         const subjects = trust.subjects.map((s) => (s === subject ? { ...subject, pending } : s));
         await commit({ ...current, client_trust: { ...trust, subjects } }, () => {
@@ -606,7 +631,7 @@ export function createClientRecoveryOperations(owner: {
             throw new Error("Expired recovery request");
           }
         });
-        return structuredClone(pending);
+        return { request: structuredClone(pending) };
       });
     },
     deny(request: ClientRecoveryRequest, guard: () => void) {
