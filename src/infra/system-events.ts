@@ -117,7 +117,11 @@ const turnOwners = resolveGlobalSingleton(
   () =>
     new WeakMap<
       SystemEvent,
-      { cancel: () => void; started: boolean; automation?: AutomationNoticeOwner }
+      {
+        cancel: (abortReason?: Error) => void;
+        started: boolean;
+        automation?: AutomationNoticeOwner;
+      }
     >(),
   (owners) => {
     for (const [key, entry] of queues) {
@@ -133,6 +137,7 @@ function retireSystemEvents(
   events: readonly SystemEvent[],
   entry?: SessionQueue,
   reason: SystemEventDeparture = "retired",
+  abortReason?: Error,
 ): void {
   if (entry?.saturation) {
     recordSystemEventDeparture(entry.saturation, events, wakeEvents, reason);
@@ -141,7 +146,7 @@ function retireSystemEvents(
     settleSystemEventReceipt(event, false);
     const owner = turnOwners.get(event);
     if (owner && !owner.started) {
-      owner.cancel();
+      owner.cancel(abortReason);
     }
   }
 }
@@ -403,7 +408,7 @@ export function enqueueSystemEvent(text: string, options: SystemEventOptions) {
 export function claimSystemEventTurn(
   sessionKey: string,
   occurrences: readonly SystemEvent[],
-  cancel: () => void,
+  cancel: (abortReason?: Error) => void,
   agentId?: string,
 ) {
   const key = requireSessionKey(sessionKey);
@@ -431,10 +436,10 @@ export function claimSystemEventTurn(
   }
   let cancelled = false;
   const owner = {
-    cancel: () => {
+    cancel: (abortReason?: Error) => {
       if (!cancelled) {
         cancelled = true;
-        cancel();
+        cancel(abortReason);
       }
     },
     started: false,
@@ -813,6 +818,11 @@ export function consumeSelectedSystemEventEntries(
   return consumeSelectedSystemEventEntriesCore(sessionKey, consumedEntries, options, "retired");
 }
 
+export function clearSystemEvents(sessionKey: string, abortReason?: Error): void {
+  const events = peekSystemEventEntries(sessionKey);
+  consumeSelectedSystemEventEntriesCore(sessionKey, events, { abortReason }, "retired");
+}
+
 export function adoptSelectedSystemEventEntries(
   sessionKey: string,
   consumedEntries: readonly SystemEvent[],
@@ -823,7 +833,7 @@ export function adoptSelectedSystemEventEntries(
 function consumeSelectedSystemEventEntriesCore(
   sessionKey: string,
   consumedEntries: readonly SystemEvent[],
-  options: { deferredEventIds?: readonly string[] } | undefined,
+  options: { deferredEventIds?: readonly string[]; abortReason?: Error } | undefined,
   reason: "adopted" | "retired" | "cancelled",
 ): SystemEvent[] {
   const key = requireSessionKey(sessionKey);
@@ -852,7 +862,7 @@ function consumeSelectedSystemEventEntriesCore(
     }
   }
   resetQueueState(key, entry);
-  retireSystemEvents(retired, entry, reason);
+  retireSystemEvents(retired, entry, reason, options?.abortReason);
   return selected;
 }
 

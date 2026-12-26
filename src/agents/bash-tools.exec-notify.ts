@@ -8,17 +8,24 @@ import {
   captureSessionEventTargetForHost as captureSessionEventTarget,
   enqueueSessionEventForHost as enqueueSessionEvent,
 } from "../auto-reply/reply/session-event-handoff.js";
-import { readSessionEventTargetOperatorAuthority } from "../auto-reply/reply/session-event-target.js";
+import {
+  readSessionEventTargetOperatorAuthority,
+  renewSessionEventTargetForHost,
+} from "../auto-reply/reply/session-event-target.js";
 import { runWithoutSessionActorStorage } from "../config/sessions/session-actor-storage-binding.js";
 import type { SessionPendingInputEndCause } from "../config/sessions/session-pending-input-end-cause.types.js";
 import { isMissingOwedExecRequester } from "../config/sessions/session-pending-input-value.js";
 import { captureOrdinaryOperatorRecoverySource } from "../gateway/operator-run-recovery-source.js";
-import { restoreGatewayQueuedOperatorRecovery } from "../gateway/operator-run-recovery.js";
+import {
+  restoreGatewayQueuedOperatorRecovery,
+  restoreScheduledAutomationOperator,
+} from "../gateway/operator-run-recovery.js";
 import type {
   GatewayContextResolver,
   GatewayRequestContext,
 } from "../gateway/server-methods/types.js";
 import { isAbortError } from "../infra/abort-signal.js";
+import { cronRunAcceptance } from "../infra/agent-run-registry.automation.js";
 import { sleepWithAbort } from "../infra/backoff.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveEventSessionKeyForPolicy } from "../infra/event-session-routing.js";
@@ -28,7 +35,10 @@ import {
   withExecRequestOwners,
 } from "../infra/exec-request-context.js";
 import { formatDurationCompact } from "../infra/format-time/format-duration.ts";
-import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
+import {
+  GatewayOperatorAccessUnavailableError,
+  isOperatorAuthorityUnavailable,
+} from "../infra/operator-authority-error.js";
 import { withSystemEventOwner } from "../infra/system-event-ownership.js";
 import {
   enqueueSystemEventWithReceipt,
@@ -37,6 +47,7 @@ import {
 import { logInfo, logWarn } from "../logger.js";
 import {
   bindGatewayContextResolver,
+  getGatewayContextResolver,
   getInProcessGatewayRequestContext,
 } from "../plugins/runtime/gateway-request-scope.js";
 import { isIncognitoSessionKey, parseAgentSessionKey } from "../routing/session-key.js";
@@ -52,7 +63,7 @@ import {
   resolvePendingInputEndCause,
   resolveStoppedResultEndCause,
 } from "../sessions/user-turn-transcript-processing.js";
-import { wakeForOwed, type OwedWake } from "../sessions/wake.js";
+import { openAdmissions, wakeForOwed, type OwedWake } from "../sessions/wake.js";
 import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import {
   beginNotifyOnExit,
@@ -377,6 +388,7 @@ export async function captureOwedRequesterTarget(
   source: unknown,
   context: GatewayRequestContext | undefined,
   assertCurrent: () => void,
+  requester?: ReturnType<typeof readSessionEventTargetOperatorAuthority>,
 ): Promise<{ target: SessionEventTarget; release: () => void }> {
   if (!context) {
     throw new GatewayOperatorAccessUnavailableError();
@@ -384,10 +396,15 @@ export async function captureOwedRequesterTarget(
   // Load Gateway sharing policy only for owed wakes, before taking custody of the admission.
   const { prepareSessionPrincipalRunAuthority } =
     await import("../gateway/session-sharing-authorization-async.js");
-  const admitted = await restoreGatewayQueuedOperatorRecovery({
+  const scheduled = requester?.originStartGrant === "operator.cron";
+  const restore = scheduled
+    ? restoreScheduledAutomationOperator
+    : restoreGatewayQueuedOperatorRecovery;
+  const admitted = await restore({
     agentId: to.agentId,
     context,
     source,
+    liveAuthority: requester?.retain ? undefined : requester,
     assertCurrent,
   });
   let assertAuthorized = () => {};
@@ -404,6 +421,10 @@ export async function captureOwedRequesterTarget(
     admitted.release();
     throw error;
   }
+  bindGatewayContextResolver(target, context.resolveGatewayContext);
+  if (scheduled) {
+    return { target, release: admitted.release };
+  }
   const authorized = await prepareSessionPrincipalRunAuthority({
     ...to,
     sessionId: target.sessionId,
@@ -415,7 +436,6 @@ export async function captureOwedRequesterTarget(
     assertCurrent,
   });
   assertAuthorized = authorized.assertCurrent;
-  bindGatewayContextResolver(target, context.resolveGatewayContext);
   return { target, release: authorized.release };
 }
 
@@ -425,7 +445,8 @@ const CRON_RETRY_MS = 1_000;
  * One attempt, right now. For a result that could not be saved, and for a cron run: its chat ends
  * with the run, so there is no later turn to wait for. A saved cron result does try again while the
  * chat's queue is full or its turn is refused for now; the end of the run or a Stop ends that. The
- * command itself never waits: the receipt is returned after the first attempt.
+ * command itself never waits: the receipt is returned after the first attempt. Every attempt checks
+ * permission. Either result tries again while that check isn't possible.
  */
 async function deliverOnce({ owed, admit, options }: OwedWake, stored: boolean) {
   // Does nothing when the turn read the result or the result was never saved.
@@ -442,11 +463,14 @@ async function deliverOnce({ owed, admit, options }: OwedWake, stored: boolean) 
   };
   const withdrawn = new AbortController();
   const stopped = execRequestAbortSignal(readExecRequestOwners(options ?? {}), withdrawn.signal);
-  let release: (() => void) | undefined;
-  let target: SessionEventTarget;
-  /** Returns nothing while the chat's queue is full. */
-  const enqueue = () => {
+  let admissions = openAdmissions();
+  /** Returns nothing while permission can't be checked or the chat's queue is full. */
+  const enqueue = async () => {
+    admissions.release();
+    admissions = openAdmissions();
     try {
+      const target = await admissions.admit(admit);
+      stopped?.throwIfAborted();
       return enqueueSessionEvent(owed.text, {
         ...options,
         agentId: owed.to.agentId,
@@ -460,18 +484,18 @@ async function deliverOnce({ owed, admit, options }: OwedWake, stored: boolean) 
         expectedTarget: target,
       });
     } catch (error) {
-      if (!stored || !(error instanceof SystemEventQueueFullError)) {
+      const queueFull = stored && error instanceof SystemEventQueueFullError;
+      if (!queueFull && !isOperatorAuthorityUnavailable(error)) {
         throw error;
       }
       return undefined;
     }
   };
-  let receipt: ReturnType<typeof enqueue>;
+  let receipt: Awaited<ReturnType<typeof enqueue>>;
   try {
-    ({ target, release } = await admit());
-    receipt = enqueue();
+    receipt = await enqueue();
   } catch (error) {
-    release?.();
+    admissions.release();
     await endUnread(endCause(error));
     throw error;
   }
@@ -483,7 +507,8 @@ async function deliverOnce({ owed, admit, options }: OwedWake, stored: boolean) 
       receipt = undefined;
       await sleepWithAbort(CRON_RETRY_MS, stopped, { ref: false }).catch(() => {});
       stopped?.throwIfAborted();
-      receipt = enqueue();
+      cronRunAcceptance(owed.to.sessionKey, undefined);
+      receipt = await enqueue();
       outcome = await receipt?.settled;
     }
     if (outcome.status === "failed") {
@@ -505,7 +530,7 @@ async function deliverOnce({ owed, admit, options }: OwedWake, stored: boolean) 
       await endUnread(cause);
       return false;
     })
-    .finally(() => release?.());
+    .finally(() => admissions.release());
   const withdraw = () => {
     withdrawn.abort();
     return receipt ? receipt.cancel() : true;
@@ -588,18 +613,38 @@ async function notifyOnExit(
             );
           }
           const { operatorSource: savedSource } = session;
-          const context = savedSource && resolveGatewayContext();
+          const authority = readSessionEventTargetOperatorAuthority(target);
+          const holdRequester = () => {
+            try {
+              return authority?.retain?.();
+            } catch {
+              return undefined;
+            }
+          };
+          const neverHadSource = !authority?.retain && isMissingOwedExecRequester(operatorSource);
+          const context = resolveGatewayContext() ?? getGatewayContextResolver(target)?.();
+          const admitRequester = (
+            source: unknown,
+            assertCurrent = () => {},
+            requester?: typeof authority,
+          ) => captureOwedRequesterTarget(owed.to, source, context, assertCurrent, requester);
           const sourceReplies = new Set<YieldedSourceReply>();
           const wake: OwedWake = {
             owed,
             sessionId: target.sessionId,
             requester: JSON.stringify(operatorSource),
             admit: savedSource
-              ? () =>
-                  captureOwedRequesterTarget(owed.to, savedSource, context, () =>
-                    target.assertCurrent?.(),
-                  )
-              : async () => ({ target }),
+              ? () => admitRequester(savedSource, () => target.assertCurrent?.())
+              : async (share) => {
+                  const release = holdRequester();
+                  if (!authority || release || neverHadSource) {
+                    return { target, release };
+                  }
+                  const requester = await share(authority, () =>
+                    admitRequester(operatorSource, undefined, authority),
+                  );
+                  return { target: renewSessionEventTargetForHost(target, requester.target) };
+                },
             options: {
               ...eventOptions,
               readYieldedSourceReplies: () => {
@@ -608,7 +653,7 @@ async function notifyOnExit(
               },
             },
           };
-          const release = readSessionEventTargetOperatorAuthority(target)?.retain?.();
+          const release = holdRequester();
           session.exitNoticeStored = stored;
           beginNotifyOnExit(session);
           const settle = () => {

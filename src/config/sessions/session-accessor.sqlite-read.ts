@@ -63,6 +63,7 @@ import {
   transcriptEventJsonSql,
   transcriptEventNavigationSql,
   transcriptEventResetNavigationSql,
+  transcriptPredicateSql,
 } from "./transcript-payload.js";
 
 export {
@@ -473,10 +474,12 @@ export function findTranscriptEventInDatabase(
     malformed = "skip",
     diagnostics,
     afterSeq,
+    eventType,
   }: {
     malformed?: "skip" | "throw";
     diagnostics?: SessionTranscriptMatchDiagnostics;
     afterSeq?: number;
+    eventType?: string;
   } = {},
 ): { event: TranscriptEvent } | undefined {
   return readHotSessionTranscriptSnapshot(database, sessionId, "match", () => {
@@ -491,6 +494,14 @@ export function findTranscriptEventInDatabase(
       .select((eb) => eb("navigation_json", "is not", null).as("projected"));
     if (afterSeq !== undefined) {
       query = query.where("seq", ">", afterSeq);
+    }
+    if (eventType) {
+      query = query.where((eb) =>
+        eb.or([
+          eb(transcriptPredicateSql(database.db, "navigation_last_type"), "=", eventType),
+          eb(transcriptPredicateSql(database.db, "navigation_valid"), "=", 0),
+        ]),
+      );
     }
     for (const row of iterateSqliteQuerySync(database.db, query.orderBy("seq", "desc"))) {
       if (diagnostics) {
