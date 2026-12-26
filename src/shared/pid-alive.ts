@@ -115,7 +115,7 @@ export async function isPidDefinitelyDeadAsync(pid: number): Promise<boolean> {
     return true;
   }
   const probe = probePid(pid);
-  if (probe !== "success") {
+  if (probe !== "success" && probe !== "EPERM") {
     return probe === "ESRCH";
   }
   try {
@@ -146,7 +146,10 @@ export function isPidDefinitelyDead(pid: number): boolean {
     return true;
   }
   const probe = probePid(pid);
-  if (probe === "unknown" || (probe === "EPERM" && process.platform !== "win32")) {
+  if (
+    probe === "unknown" ||
+    (probe === "EPERM" && !hasLinuxProcfs() && process.platform !== "win32")
+  ) {
     return false;
   }
   const native = readNativeLiveness(pid, probe);
