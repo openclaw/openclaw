@@ -12,6 +12,7 @@ import ai.openclaw.app.GatewayTalkSetupIssue
 import ai.openclaw.app.GatewayTalkSetupReadiness
 import ai.openclaw.app.GatewayTalkSetupState
 import ai.openclaw.app.GatewayTalkSetupTargetIssue
+import ai.openclaw.app.MainActivity
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.NodeApp
 import ai.openclaw.app.NodeRuntime
@@ -243,6 +244,7 @@ import org.robolectric.shadows.ShadowSpeechRecognizer
 import org.robolectric.util.ReflectionHelpers
 import java.io.File
 import java.io.IOException
+import java.io.RandomAccessFile
 import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -5210,74 +5212,14 @@ class ChatComposerLayoutTest {
 
   @Test
   fun filesPickerExplainsRejectedTypeAndKeepsTheDraftForTheNextPick() {
-    prefs.gatewayRegistry.upsert(
-      GatewayRegistryEntry(stableId = AndroidScreenshotFixture.gatewayId, kind = GatewayRegistryEntryKind.MANUAL, name = "Test gateway"),
-    )
-    prefs.gatewayRegistry.setActive(AndroidScreenshotFixture.gatewayId)
-    val model = showChat(viewportHeight = { 720.dp })
+    val model = showChatForDocumentImport()
     val owner = model.captureChatShareOwner()
     val existing = PendingAttachment("existing", "existing.pdf", "application/pdf", "YQ==")
     val caption = "Keep this draft"
     val directory = File(app.cacheDir, "chat-files").apply { mkdirs() }
     val rejected = File.createTempFile("notes-", ".txt", directory)
     val supported = File.createTempFile("sheet-", ".csv", directory)
-    val pickerAuthority = "ai.openclaw.test.picker-documents"
-    val files = listOf(rejected, supported).associateBy { it.name }
-    val provider =
-      object : ContentProvider() {
-        private fun document(uri: Uri): File = files.getValue(requireNotNull(uri.lastPathSegment))
-
-        override fun onCreate(): Boolean = true
-
-        override fun getType(uri: Uri): String? = MimeTypeMap.getSingleton().getMimeTypeFromExtension(document(uri).extension)
-
-        override fun query(
-          uri: Uri,
-          projection: Array<out String>?,
-          selection: String?,
-          selectionArgs: Array<out String>?,
-          sortOrder: String?,
-        ): MatrixCursor {
-          val file = document(uri)
-          val columns = projection ?: arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
-          return MatrixCursor(columns).apply {
-            addRow(
-              columns.map { column ->
-                when (column) {
-                  OpenableColumns.DISPLAY_NAME -> file.name
-                  OpenableColumns.SIZE -> file.length()
-                  else -> null
-                }
-              },
-            )
-          }
-        }
-
-        override fun openFile(
-          uri: Uri,
-          mode: String,
-        ): ParcelFileDescriptor = ParcelFileDescriptor.open(document(uri), ParcelFileDescriptor.MODE_READ_ONLY)
-
-        override fun insert(
-          uri: Uri,
-          values: ContentValues?,
-        ): Uri = throw UnsupportedOperationException()
-
-        override fun delete(
-          uri: Uri,
-          selection: String?,
-          selectionArgs: Array<out String>?,
-        ): Int = throw UnsupportedOperationException()
-
-        override fun update(
-          uri: Uri,
-          values: ContentValues?,
-          selection: String?,
-          selectionArgs: Array<out String>?,
-        ): Int = throw UnsupportedOperationException()
-      }
-    provider.attachInfo(app, ProviderInfo().apply { authority = pickerAuthority })
-    ShadowContentResolver.registerProviderInternal(pickerAuthority, provider)
+    val documentUri = registerComposerDocuments("ai.openclaw.test.picker-documents", listOf(rejected, supported))
     val warning = nativeString("Unsupported file type. Choose an image, audio file, video, PDF, DOCX, XLSX, PPTX, CSV, or Markdown file.")
 
     fun pick(file: File?) {
@@ -5286,7 +5228,7 @@ class ChatComposerLayoutTest {
       val request = checkNotNull(shadowOf(chatActivity).nextStartedActivityForResult)
       assertEquals(Intent.ACTION_OPEN_DOCUMENT, request.intent.action)
       assertEquals(listOf("*/*"), request.intent.getStringArrayExtra(Intent.EXTRA_MIME_TYPES)?.toList())
-      val data = file?.let { Intent().setData(Uri.parse("content://$pickerAuthority/${it.name}")) }
+      val data = file?.let { Intent().setData(documentUri(it)) }
       composeRule.runOnIdle {
         assertTrue(
           (chatActivity as ComponentActivity).activityResultRegistry.dispatchResult(
@@ -5331,6 +5273,85 @@ class ChatComposerLayoutTest {
     } finally {
       rejected.delete()
       supported.delete()
+    }
+  }
+
+  @Test
+  fun multiDocumentSharesExplainMixedOmissionsAndRecoverWithTwoCsvFiles() {
+    val model = showChatForDocumentImport()
+    val owner = model.captureChatShareOwner()
+    val directory =
+      java.nio.file.Files
+        .createTempDirectory(app.cacheDir.toPath(), "shared-documents-")
+        .toFile()
+    try {
+      val alias = "text/comma-separated-values"
+      val first = File(directory, "first.csv").apply { writeText("1,2") }
+      val second = File(directory, "second.csv").apply { writeText("3,4") }
+      val text = File(directory, "note.txt").apply { writeText("keep") }
+      val pdf = File(directory, "report.pdf")
+      RandomAccessFile(pdf, "rw").use { it.setLength(chatComposerAttachmentDecodedByteLimit("application/pdf") + 1) }
+      val documentUri =
+        registerComposerDocuments("ai.openclaw.test.shared-documents", listOf(first, second, text, pdf)) { file ->
+          if (file.extension == "csv") alias else MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension)
+        }
+
+      fun share(
+        type: String,
+        vararg files: File,
+      ): Intent =
+        Intent(Intent.ACTION_SEND_MULTIPLE)
+          .setType(type)
+          .putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(files.map(documentUri)))
+
+      fun offersOpenClaw(intent: Intent): Boolean =
+        app.packageManager.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY).any {
+          it.activityInfo.packageName == app.packageName && it.activityInfo.name == MainActivity::class.java.name
+        }
+
+      val csvShare = share(alias, first, second)
+      assertTrue(offersOpenClaw(csvShare))
+      assertTrue(offersOpenClaw(share("text/x-csv")))
+      assertTrue(offersOpenClaw(share("text/x-markdown")))
+      assertFalse(offersOpenClaw(share("application/json")))
+      assertFalse(offersOpenClaw(share("text/plain")))
+
+      val caption = "Keep this draft"
+      val existing = PendingAttachment("existing", "existing.pdf", "application/pdf", "YQ==")
+      composerEditor().performTextReplacement(caption)
+      composeRule.runOnIdle {
+        model.chatComposerState.addAttachments(owner, listOf(existing))
+        assertTrue(model.handleShareLaunchIntent(share("*/*", text, pdf)))
+      }
+      val warning =
+        nativeString("Unsupported file type. Choose an image, audio file, video, PDF, DOCX, XLSX, PPTX, CSV, or Markdown file.") +
+          " " + nativeString("Other attachments could not be added.")
+      composeRule.waitUntil {
+        composeRule.runOnIdle { model.chatComposerState.attachmentNotices.value[owner] == ChatComposerAttachmentNotice.MixedOmissions }
+      }
+      composeRule.onNodeWithText(warning).assertIsDisplayed()
+      composerEditor().assertTextEquals(caption)
+      assertEquals(listOf(existing), model.chatComposerState.attachments.value[owner])
+
+      composeRule.onNodeWithContentDescription(nativeString("Dismiss attachment warning")).performClick()
+      composeRule.onNodeWithText(warning).assertDoesNotExist()
+      composeRule.runOnIdle { assertTrue(model.handleShareLaunchIntent(csvShare)) }
+      composeRule.waitUntil {
+        composeRule.runOnIdle {
+          model.chatComposerState.attachments.value[owner]
+            .orEmpty()
+            .size == 3
+        }
+      }
+      val staged = requireNotNull(model.chatComposerState.attachments.value[owner])
+      assertEquals(existing, staged.first())
+      assertEquals(listOf("first.csv", "second.csv"), staged.drop(1).map { it.fileName })
+      assertEquals(listOf("text/csv", "text/csv"), staged.drop(1).map { it.mimeType })
+      assertEquals(listOf("MSwy", "Myw0"), staged.drop(1).map { it.base64 })
+      composerEditor().assertTextEquals(caption)
+      composeRule.onNodeWithText(warning).assertDoesNotExist()
+    } finally {
+      directory.deleteRecursively()
     }
   }
 
@@ -6870,6 +6891,78 @@ class ChatComposerLayoutTest {
         }""",
       ),
     )
+
+  private fun showChatForDocumentImport(): MainViewModel {
+    prefs.gatewayRegistry.upsert(
+      GatewayRegistryEntry(stableId = AndroidScreenshotFixture.gatewayId, kind = GatewayRegistryEntryKind.MANUAL, name = "Test gateway"),
+    )
+    prefs.gatewayRegistry.setActive(AndroidScreenshotFixture.gatewayId)
+    return showChat(viewportHeight = { 720.dp })
+  }
+
+  private fun registerComposerDocuments(
+    pickerAuthority: String,
+    documents: List<File>,
+    mimeType: (File) -> String? = { MimeTypeMap.getSingleton().getMimeTypeFromExtension(it.extension) },
+  ): (File) -> Uri {
+    val files = documents.associateBy { it.name }
+    val provider =
+      object : ContentProvider() {
+        private fun document(uri: Uri): File = files.getValue(requireNotNull(uri.lastPathSegment))
+
+        override fun onCreate(): Boolean = true
+
+        override fun getType(uri: Uri): String? = mimeType(document(uri))
+
+        override fun query(
+          uri: Uri,
+          projection: Array<out String>?,
+          selection: String?,
+          selectionArgs: Array<out String>?,
+          sortOrder: String?,
+        ): MatrixCursor {
+          val file = document(uri)
+          val columns = projection ?: arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
+          return MatrixCursor(columns).apply {
+            addRow(
+              columns.map { column ->
+                when (column) {
+                  OpenableColumns.DISPLAY_NAME -> file.name
+                  OpenableColumns.SIZE -> file.length()
+                  else -> null
+                }
+              },
+            )
+          }
+        }
+
+        override fun openFile(
+          uri: Uri,
+          mode: String,
+        ): ParcelFileDescriptor = ParcelFileDescriptor.open(document(uri), ParcelFileDescriptor.MODE_READ_ONLY)
+
+        override fun insert(
+          uri: Uri,
+          values: ContentValues?,
+        ): Uri = throw UnsupportedOperationException()
+
+        override fun delete(
+          uri: Uri,
+          selection: String?,
+          selectionArgs: Array<out String>?,
+        ): Int = throw UnsupportedOperationException()
+
+        override fun update(
+          uri: Uri,
+          values: ContentValues?,
+          selection: String?,
+          selectionArgs: Array<out String>?,
+        ): Int = throw UnsupportedOperationException()
+      }
+    provider.attachInfo(app, ProviderInfo().apply { authority = pickerAuthority })
+    ShadowContentResolver.registerProviderInternal(pickerAuthority, provider)
+    return { Uri.parse("content://$pickerAuthority/${it.name}") }
+  }
 
   private fun showChat(
     viewportWidth: Dp = 360.dp,

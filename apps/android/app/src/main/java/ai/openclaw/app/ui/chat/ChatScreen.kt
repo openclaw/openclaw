@@ -883,11 +883,14 @@ internal fun ChatScreen(
       }
 
       ChatComposerAttachmentNotice.UnsupportedType -> {
-        nativeText("Unsupported file type. Choose an image, audio file, video, PDF, DOCX, XLSX, PPTX, CSV, or Markdown file.")
+        unsupportedAttachmentTypeGuidance()
       }
 
       ChatComposerAttachmentNotice.MixedOmissions -> {
-        nativeText("Some files have unsupported types. Other attachments could not be added.")
+        joinedNativeText(
+          separator = " ",
+          parts = listOf(unsupportedAttachmentTypeGuidance(), nativeText("Other attachments could not be added.")),
+        )
       }
 
       ChatComposerAttachmentNotice.Image -> {
@@ -3842,6 +3845,8 @@ private fun ChatComposer(
     }
   }
 }
+
+private fun unsupportedAttachmentTypeGuidance(): NativeText = nativeText("Unsupported file type. Choose an image, audio file, video, PDF, DOCX, XLSX, PPTX, CSV, or Markdown file.")
 
 @Composable
 private fun ComposerWarning(
