@@ -389,6 +389,7 @@ async function persistExpectedSessionTranscriptTurn(
           keyFormat: "agent-qualified",
           selectedSessionId,
           selectedLifecycleRevision,
+          expectedRequestedRow: options.expectedRequestedRow,
           resolveRuntimeTarget,
           expectedLifecycleRevision:
             options.expectedLifecycleRevision !== undefined

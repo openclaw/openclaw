@@ -50,6 +50,7 @@ export type SqliteSessionTurnOptions = {
   config?: OpenClawConfig;
   cwd?: string;
   expectedLifecycleRevision?: SessionLifecycleRevisionExpectation;
+  expectedRequestedRow?: SessionTranscriptTurnPersistOptions["expectedRequestedRow"];
   expectedWriterRunId?: SessionTranscriptTurnExpectedState["expectedWriterRunId"];
   expectedOwner?: SessionTranscriptWriteScope["expectedOwner"];
   expectedSessionState?: SessionTranscriptTurnExpectedState;

@@ -63,6 +63,7 @@ type InjectedTranscriptAppendOptions = Pick<
   | "config"
   | "expectedSessionId"
   | "expectedLifecycleRevision"
+  | "expectedRequestedRow"
   | "onMessageCommitted"
 > & {
   storePath: string | undefined;
@@ -208,6 +209,7 @@ export async function appendInjectedAssistantMessageToTranscript(
       ...(params.assertCurrent ? { assertCurrent: params.assertCurrent } : {}),
       expectedSessionId: params.expectedSessionId,
       expectedLifecycleRevision,
+      expectedRequestedRow: params.expectedRequestedRow,
       updateMode: "inline",
       onMessageCommitted: commandMessage
         ? (receipt, accept, committed) => {
