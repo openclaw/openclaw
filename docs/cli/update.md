@@ -210,10 +210,10 @@ openclaw update status --json
 openclaw update status --timeout 10
 ```
 
-| Flag                  | Default | Description                                                                                                                           |
-| --------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `--json`              | `false` | Print machine-readable status JSON.                                                                                                   |
-| `--timeout <seconds>` | Unset   | Cap each update check. The overall limit is 30 seconds, extended by a longer value; shorter values do not shorten history inspection. |
+| Flag                  | Default | Description                                                                                                      |
+| --------------------- | ------- | ---------------------------------------------------------------------------------------------------------------- |
+| `--json`              | `false` | Print machine-readable status JSON.                                                                              |
+| `--timeout <seconds>` | Unset   | Limit for each update check. The whole command takes up to 30 seconds, or 10 seconds more than a value above 20. |
 
 When no update is active, the saved outcome is labeled `Last recorded update`
 with its start time. A past failure whose saved Gateway version or build differs
