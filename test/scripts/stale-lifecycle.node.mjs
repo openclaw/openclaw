@@ -659,6 +659,18 @@ describe("Barnacle maintainer handoffs", () => {
     h.state.timeline.push(statusEvent(DECISION, "2026-09-12T00:00:00Z", "unlabeled"));
     assert.equal((await scan(deadline - 1)).reason, "warning-grace");
     assert.equal((await scan(deadline)).action, "close");
+    const marker = h.state.comments.at(-1);
+    marker.updated_at = "2026-09-12T00:00:00Z";
+    marker.body = marker.body
+      .replace("state:blocked", "state:needs-changes")
+      .replace("2026-09-01T00:00:00Z", marker.updated_at);
+    assert.equal((await scan(deadline - 1)).reason, "warning-grace");
+    assert.equal((await scan(deadline)).action, "close");
+    h.state.pr.labels = [DECISION];
+    const cleanup = h.state.timeline.pop();
+    assert.equal((await scan(deadline)).action, "close");
+    h.state.pr.labels = ["stale"];
+    h.state.timeline.push(cleanup);
     h.state.timeline.push(
       statusEvent(DECISION, "2026-09-13T00:00:00Z"),
       statusEvent(DECISION, "2026-09-15T00:00:00Z", "unlabeled"),
@@ -692,6 +704,9 @@ describe("Barnacle maintainer handoffs", () => {
       "",
       review.body.replace(first, refresh),
     ].join("\n");
+    assert.deepEqual(await scan("2026-09-12T23:59:59Z"), []);
+    assert.equal((await scan("2026-09-13T00:00:00Z"))[0]?.since, first);
+    h.state.workflowRuns = [];
     assert.deepEqual(await scan("2026-09-12T23:59:59Z"), []);
     assert.equal((await scan("2026-09-13T00:00:00Z"))[0]?.since, first);
   });
@@ -1015,6 +1030,12 @@ describe("Barnacle maintainer handoffs", () => {
       since: start,
       priority: "remind",
     });
+    h.job.run_attempt = 1;
+    h.run.run_attempt = 1;
+    actions.listJobsForWorkflowRunAttempt = list;
+    assert.equal((await scan())[0]?.since, start);
+    first.conclusion = "failure";
+    assert.deepEqual(await scan(), []);
     first.conclusion = "cancelled";
     assert.deepEqual(await scan(), []);
     first.conclusion = "action_required";

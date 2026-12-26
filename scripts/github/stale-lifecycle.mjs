@@ -281,7 +281,7 @@ function issueHandoff(snapshot) {
 }
 
 function currentHeadWait(marker, since, headAt) {
-  if (!headAt || headAt <= since || marker.at <= since) {
+  if ((headAt && headAt <= since) || marker.at <= since) {
     return since;
   }
   let first = marker.at;
@@ -293,7 +293,7 @@ function currentHeadWait(marker, since, headAt) {
       if (
         !entry ||
         entry[2] !== marker.head ||
-        time(entry[1]) < headAt ||
+        time(entry[1]) < Math.max(since, headAt ?? 0) ||
         time(entry[1]) >= first ||
         entry[3].startsWith("needs changes")
       ) {
@@ -305,23 +305,28 @@ function currentHeadWait(marker, since, headAt) {
   return first;
 }
 
+function contributorReturn(snapshot, marker, applied, removed = Infinity) {
+  const confirming = marker.state === "needs-changes" && marker.at > applied;
+  const after = confirming ? applied : Math.max(applied, marker.at);
+  const authorAt = labelTime(snapshot, AUTHOR_STATUSES, "labeled");
+  const handbacks = [snapshot.changeRequestedAt, authorAt].filter(
+    (date) => date > after && date <= removed,
+  );
+  if (confirming && marker.at <= removed) {
+    handbacks.push(marker.at);
+  }
+  return Math.min(removed, ...handbacks);
+}
+
 function clearedPrHandoff(snapshot, applied, removed) {
   if (!applied || applied >= removed) {
     return removed;
   }
   const marker = reviewMarker(snapshot);
-  if (!marker || marker.head !== snapshot.pr.head.sha || marker.at >= removed) {
+  if (!marker || marker.head !== snapshot.pr.head.sha) {
     return removed;
   }
-  const at = Math.max(applied, marker.at);
-  const authorAt = labelTime(snapshot, AUTHOR_STATUSES, "labeled");
-  const handbacks = [snapshot.changeRequestedAt, authorAt].filter(
-    (date) => date > at && date < removed,
-  );
-  if (marker.state === "needs-changes" && marker.at > applied) {
-    handbacks.push(marker.at);
-  }
-  return Math.min(removed, ...handbacks);
+  return contributorReturn(snapshot, marker, applied, removed);
 }
 
 function labelHandoff(snapshot, witnesses) {
@@ -366,11 +371,13 @@ function labelHandoff(snapshot, witnesses) {
       return { released: Math.max(released, at) };
     }
   }
+  if (marker.state === "needs-changes") {
+    return marker.at > since
+      ? { released: Math.max(released, contributorReturn(snapshot, marker, since)) }
+      : unknown;
+  }
   if (snapshot.changeRequestedAt > handoffAt) {
     return { released: Math.max(released, snapshot.changeRequestedAt) };
-  }
-  if (marker.state === "needs-changes") {
-    return marker.at > since ? { released: Math.max(released, marker.at) } : unknown;
   }
   if (marker.state !== (status === READY_FOR_MAINTAINER ? "ready" : "blocked")) {
     return unknown;

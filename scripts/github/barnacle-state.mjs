@@ -592,10 +592,7 @@ async function firstExecutionStart(io, run, checkApproval) {
           ),
       )
       .map((job) => time(job.started_at));
-    if (starts.length) {
-      return { firstStartedAt: Math.min(...starts), approvalSince };
-    }
-    if (checkApproval && !approvalSince && attempt < attempts) {
+    if (checkApproval && !approvalSince && (attempt < attempts || starts.length)) {
       try {
         const { data } = await io.call(io.github.rest.actions.getWorkflowRunAttempt, {
           run_id: run.id,
@@ -614,6 +611,9 @@ async function firstExecutionStart(io, run, checkApproval) {
           throw error;
         }
       }
+    }
+    if (starts.length) {
+      return { firstStartedAt: Math.min(...starts), approvalSince };
     }
   }
   return {};
