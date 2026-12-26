@@ -2,7 +2,12 @@ import { afterEach, beforeEach, expect, it, onTestFinished } from "vitest";
 import { page } from "vitest/browser";
 import "../../../styles.css";
 import "../../../styles/chat.ts";
-import { saveChatSessionScrollPosition } from "../scroll.ts";
+import {
+  canAutoFollowChat,
+  type ChatScrollHost,
+  handleChatScrollTakeover,
+  saveChatSessionScrollPosition,
+} from "../scroll.ts";
 import { TranscriptTestHost, renderReadyRows } from "../test-helpers/chat-transcript-native.tsx";
 import { createChatTranscript } from "./chat-transcript-controller.ts";
 import type { TranscriptRow } from "./chat-transcript-layout.ts";
@@ -10,8 +15,12 @@ import { subscribeTranscriptScroll } from "./chat-transcript-scroll-events.ts";
 
 class EndFollowFixture extends TranscriptTestHost {
   followEnabled = true;
+  scrollPolicy?: ChatScrollHost;
   override readonly transcript = createChatTranscript(() => "end-follow-browser", {
-    canFollowEnd: () => this.followEnabled,
+    canFollowEnd: () =>
+      this.followEnabled && (this.scrollPolicy ? canAutoFollowChat(this.scrollPolicy) : true),
+    onReaderScroll: (towardEnd) =>
+      this.scrollPolicy && handleChatScrollTakeover(this.scrollPolicy, towardEnd),
   });
   viewportHeight = 400;
   viewportPadding = 60;
@@ -927,4 +936,241 @@ it("holds the canceled viewport after a smooth journey's automatic final approac
   await expect.poll(() => extent.offsetHeight).toBe(1390);
   await settleFrames();
   expect(thread.scrollTop).toBe(offset);
+});
+
+function attachPaneFollowPolicy(host: EndFollowFixture, thread: HTMLElement): ChatScrollHost {
+  const policy: ChatScrollHost = {
+    renderLifecycle: { afterCommit: () => () => {} },
+    chatScrollElement: () => thread,
+    chatLastScrollTop: thread.scrollTop,
+    chatLastScrollHeight: thread.scrollHeight,
+    chatHasAutoScrolled: true,
+    chatFollowLocked: false,
+    chatReadingHistory: false,
+    chatNewMessagesBelow: false,
+    chatIsProgrammaticScroll: () => host.transcript.isProgrammaticScroll,
+    chatIsMaintenanceScroll: () => host.transcript.isMaintenanceScroll,
+    chatScrollToEnd: (options) => host.transcript.scrollToEnd(options),
+  };
+  host.scrollPolicy = policy;
+  return policy;
+}
+
+it("keeps a reader at an expanded disclosure when stream completion requests automatic scrollToEnd", async () => {
+  const { host, thread, extent, distance } = await mountFollowingFixture();
+  const policy = attachPaneFollowPolicy(host, thread);
+  const details = document.createElement("details");
+  const summary = document.createElement("summary");
+  summary.textContent = "Tool details";
+  summary.style.height = "32px";
+  const body = document.createElement("div");
+  body.style.height = "120px";
+  body.textContent = "Expanded disclosure content";
+  details.append(summary, body);
+  // Place the disclosure at the bottom of the followed row so it is visible while actively following at end.
+  const rowBody = host.querySelector<HTMLElement>('[data-virtual-row-key="growing-run"] > div')!;
+  rowBody.style.display = "flex";
+  rowBody.style.flexDirection = "column";
+  rowBody.style.justifyContent = "flex-end";
+  rowBody.append(details);
+  host.requestRender();
+  await host.settleUpdates();
+  await settleFrames();
+
+  expect(distance()).toBe(0);
+  expect(policy.chatFollowLocked).toBe(false);
+  expect(host.transcript.scrollToEnd({ source: "auto", behavior: "auto" })).toBe(true);
+  summary.click();
+  await settleFrames();
+  expect(policy.chatFollowLocked).toBe(true);
+  expect(host.transcript.scrollToEnd({ source: "auto", behavior: "auto" })).toBe(false);
+  const pinnedOffset = thread.scrollTop;
+
+  // Stream grows and then completes with an automatic scrollToEnd.
+  host.lastRowHeight += 600;
+  host.requestRender();
+  await expect.poll(() => extent.offsetHeight).toBe(1900);
+  await settleFrames();
+  expect(host.transcript.scrollToEnd({ source: "auto", behavior: "auto" })).toBe(false);
+  await settleFrames();
+  expect(thread.scrollTop).toBe(pinnedOffset);
+
+  // Manual scrollToEnd resumes following via the pane policy.
+  policy.chatFollowLocked = false;
+  expect(host.transcript.scrollToEnd({ source: "manual", behavior: "auto" })).toBe(true);
+  await expect.poll(() => thread.scrollHeight - thread.clientHeight - thread.scrollTop).toBe(0);
+  host.lastRowHeight += 80;
+  host.requestRender();
+  await expect.poll(() => extent.offsetHeight).toBe(1980);
+  expect(host.transcript.scrollToEnd({ source: "auto", behavior: "auto" })).toBe(true);
+});
+
+it("keeps live following active when clicking Read aloud or a reaction picker trigger", async () => {
+  const { host, thread, extent, distance } = await mountFollowingFixture();
+  const policy = attachPaneFollowPolicy(host, thread);
+  const readAloud = document.createElement("button");
+  readAloud.type = "button";
+  readAloud.className = "chat-footer-btn";
+  readAloud.setAttribute("aria-pressed", "false");
+  readAloud.textContent = "Read aloud";
+
+  const selectedJsonMode = document.createElement("button");
+  selectedJsonMode.type = "button";
+  selectedJsonMode.className = "code-block-json-mode";
+  selectedJsonMode.setAttribute("aria-pressed", "true");
+  selectedJsonMode.textContent = "Tree";
+
+  const picker = document.createElement("openclaw-message-reaction-picker");
+  const trigger = document.createElement("button");
+  trigger.type = "button";
+  trigger.setAttribute("aria-haspopup", "dialog");
+  trigger.setAttribute("aria-expanded", "false");
+  trigger.textContent = "Add reaction";
+  picker.append(trigger);
+
+  const rowBody = host.querySelector<HTMLElement>('[data-virtual-row-key="growing-run"] > div')!;
+  rowBody.style.display = "flex";
+  rowBody.style.flexDirection = "column";
+  rowBody.style.justifyContent = "flex-end";
+  rowBody.append(readAloud, selectedJsonMode, picker);
+  host.requestRender();
+  await host.settleUpdates();
+  await settleFrames();
+
+  expect(distance()).toBe(0);
+  expect(policy.chatFollowLocked).toBe(false);
+  expect(host.transcript.scrollToEnd({ source: "auto", behavior: "auto" })).toBe(true);
+  readAloud.click();
+  selectedJsonMode.click();
+  trigger.click();
+  await settleFrames();
+  expect(policy.chatFollowLocked).toBe(false);
+  expect(host.transcript.scrollToEnd({ source: "auto", behavior: "auto" })).toBe(true);
+
+  host.lastRowHeight += 200;
+  host.requestRender();
+  await expect.poll(() => extent.offsetHeight).toBe(1500);
+  expect(host.transcript.scrollToEnd({ source: "auto", behavior: "auto" })).toBe(true);
+  await expect.poll(distance).toBe(0);
+});
+
+it("keeps code wrap aria-pressed controls on the pre-resize anchor path", async () => {
+  const { host, thread, extent, distance } = await mountFollowingFixture();
+  const policy = attachPaneFollowPolicy(host, thread);
+  const wrapToggle = document.createElement("button");
+  wrapToggle.type = "button";
+  wrapToggle.className = "code-block-wrap";
+  wrapToggle.setAttribute("aria-pressed", "false");
+  wrapToggle.textContent = "Wrap";
+
+  const rowBody = host.querySelector<HTMLElement>('[data-virtual-row-key="growing-run"] > div')!;
+  rowBody.style.display = "flex";
+  rowBody.style.flexDirection = "column";
+  rowBody.style.justifyContent = "flex-end";
+  rowBody.append(wrapToggle);
+  host.requestRender();
+  await host.settleUpdates();
+  await settleFrames();
+
+  expect(distance()).toBe(0);
+  expect(policy.chatFollowLocked).toBe(false);
+  wrapToggle.click();
+  await settleFrames();
+  expect(policy.chatFollowLocked).toBe(true);
+  const pinnedOffset = thread.scrollTop;
+
+  host.lastRowHeight += 300;
+  host.requestRender();
+  await expect.poll(() => extent.offsetHeight).toBe(1600);
+  await settleFrames();
+  expect(host.transcript.scrollToEnd({ source: "auto", behavior: "auto" })).toBe(false);
+  expect(thread.scrollTop).toBe(pinnedOffset);
+});
+
+it("locks follow on upward wheel at scrollTop 0 before the transcript overflows", async () => {
+  const { host, thread, extent } = await mountEndFollowFixture(0);
+  host.earlierRowHeight = 80;
+  host.lastRowHeight = 120;
+  host.requestRender();
+  await expect.poll(() => extent.offsetHeight).toBe(200);
+  await settleFrames();
+  const policy = attachPaneFollowPolicy(host, thread);
+  expect(thread.scrollTop).toBe(0);
+  expect(thread.scrollHeight - thread.clientHeight).toBeLessThanOrEqual(0);
+  expect(policy.chatFollowLocked).toBe(false);
+
+  thread.dispatchEvent(new WheelEvent("wheel", { deltaY: -40, bubbles: true }));
+  await settleFrames();
+  expect(policy.chatFollowLocked).toBe(true);
+
+  host.lastRowHeight = 900;
+  host.requestRender();
+  await expect.poll(() => extent.offsetHeight).toBe(980);
+  await settleFrames();
+  expect(host.transcript.scrollToEnd({ source: "auto", behavior: "auto" })).toBe(false);
+  expect(thread.scrollTop).toBe(0);
+});
+
+it("declines automatic scrollToEnd after a small upward scroll within the end threshold", async () => {
+  const { host, thread, extent, distance } = await mountFollowingFixture();
+  const policy = attachPaneFollowPolicy(host, thread);
+  const bottom = thread.scrollTop;
+
+  // Native upward scroll of 6 px (within CHAT_TRANSCRIPT_END_THRESHOLD_PX = 8 px).
+  thread.scrollTop = bottom - 6;
+  thread.dispatchEvent(new Event("scroll"));
+  await settleFrames();
+  expect(policy.chatFollowLocked).toBe(true);
+  expect(thread.scrollTop).toBe(bottom - 6);
+
+  // Stream grows and finalizes with scrollToEnd({ source: "auto" }).
+  host.lastRowHeight += 500;
+  host.requestRender();
+  await expect.poll(() => extent.offsetHeight).toBe(1800);
+  await settleFrames();
+  expect(host.transcript.scrollToEnd({ source: "auto", behavior: "auto" })).toBe(false);
+  await settleFrames();
+  expect(thread.scrollTop).toBe(bottom - 6);
+
+  // Scrolling back down to the physical end resumes automatic following via pane policy.
+  thread.scrollTop = thread.scrollHeight - thread.clientHeight;
+  thread.dispatchEvent(new Event("scroll"));
+  await settleFrames();
+  expect(policy.chatFollowLocked).toBe(false);
+  expect(distance()).toBe(0);
+  expect(host.transcript.scrollToEnd({ source: "auto", behavior: "auto" })).toBe(true);
+});
+
+it("declines automatic scrollToEnd after a 1 px native upward scroll from the bottom", async () => {
+  const { host, thread, extent } = await mountFollowingFixture();
+  const policy = attachPaneFollowPolicy(host, thread);
+  const bottom = thread.scrollTop;
+
+  // Native 1 px upward scroll (within the 1 px end tolerance).
+  thread.scrollTop = bottom - 1;
+  thread.dispatchEvent(new Event("scroll"));
+  await settleFrames();
+  expect(policy.chatFollowLocked).toBe(true);
+  expect(thread.scrollTop).toBe(bottom - 1);
+
+  // Stream grows and finalizes with scrollToEnd({ source: "auto" }).
+  host.lastRowHeight += 400;
+  host.requestRender();
+  await expect.poll(() => extent.offsetHeight).toBe(1700);
+  await settleFrames();
+  expect(host.transcript.scrollToEnd({ source: "auto", behavior: "auto" })).toBe(false);
+  await settleFrames();
+  expect(thread.scrollTop).toBe(bottom - 1);
+});
+
+it("still allows automatic scrollToEnd after internal cancelScroll", async () => {
+  const { host, thread, extent, distance } = await mountFollowingFixture();
+  host.transcript.cancelScroll();
+  host.lastRowHeight += 120;
+  host.requestRender();
+  await expect.poll(() => extent.offsetHeight).toBe(1420);
+  await settleFrames();
+  expect(host.transcript.scrollToEnd({ source: "auto", behavior: "auto" })).toBe(true);
+  await expect.poll(distance).toBe(0);
+  expect(thread.scrollTop).toBe(thread.scrollHeight - thread.clientHeight);
 });

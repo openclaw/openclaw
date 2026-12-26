@@ -25,6 +25,7 @@ import {
   clearSessionWorkspacePreviews,
   clearWorkspaceTimer,
 } from "./components/chat-session-workspace-state.ts";
+import { CHAT_TRANSCRIPT_END_THRESHOLD_PX } from "./components/chat-transcript-scroll-events.ts";
 import { draftMetadata, markChatComposerEdit } from "./composer-draft-storage.ts";
 import { goalEditDrafts } from "./composer-draft.ts";
 import {
@@ -647,7 +648,19 @@ export function createChatState<TState extends ChatPageHost>(
     }
     if (!messagesChanged && !loadingChanged && !streamStarted && !streamEnded) {
       if (state.chatFollowLocked) {
-        state.chatNewMessagesBelow = true;
+        const container = state.chatScrollElement?.();
+        const cachedDistance =
+          container && state.chatLastScrollHeight !== undefined
+            ? state.chatLastScrollHeight - state.chatLastScrollTop - container.clientHeight
+            : 0;
+        if (cachedDistance > CHAT_TRANSCRIPT_END_THRESHOLD_PX) {
+          state.chatNewMessagesBelow = true;
+        } else {
+          pendingScroll = {
+            contentChanged: true,
+            force: pendingScroll?.force ?? false,
+          };
+        }
       }
       return;
     }
