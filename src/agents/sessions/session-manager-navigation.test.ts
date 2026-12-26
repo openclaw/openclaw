@@ -68,34 +68,3 @@ it.each(["compaction", "reset"] as const)(
     expect(promptHistory.historyBoundaryCount).toBe(1);
   },
 );
-
-it("stops a stored parent cycle without walking it once per loaded entry", () => {
-  const timestamp = "2026-11-16T00:00:00.000Z";
-  const message = (id: string, parentId: string | null): SessionEntry => ({
-    type: "message",
-    id,
-    parentId,
-    timestamp,
-    message: { role: "user", content: id, timestamp: 0 },
-  });
-  const events = [
-    { type: "session", version: 4, id: "cyclic", cwd: "/synthetic", timestamp },
-    ...Array.from({ length: 1000 }, (_, index) =>
-      message(`unrelated-${index}`, index ? `unrelated-${index - 1}` : null),
-    ),
-    message("first", "second"),
-    message("second", "first"),
-  ];
-  class CountingNavigation extends SessionManagerNavigation {
-    normalized = 0;
-    protected override normalizeEntryParent(entry: SessionEntry): SessionEntry {
-      this.normalized++;
-      return super.normalizeEntryParent(entry);
-    }
-  }
-  const navigation = new CountingNavigation({ events });
-  navigation.normalized = 0;
-  const branch = navigation.getBranch("second");
-  expect(branch.map((entry) => entry.id)).toEqual(["first", "second"]);
-  expect(navigation.normalized).toBeLessThanOrEqual(8);
-});

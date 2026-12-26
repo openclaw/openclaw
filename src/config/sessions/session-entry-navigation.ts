@@ -336,10 +336,9 @@ export class SessionEntryNavigation<T extends SessionNavigationEntry> {
   }
 
   protected resolveEntryParentId(entry: T): string | null {
-    const logicalParentId = this.logicalParentsById.get(entry.id);
-    return logicalParentId === undefined
-      ? this.resolveCanonicalParentId(entry.parentId)
-      : logicalParentId;
+    return this.logicalParentsById.has(entry.id)
+      ? (this.logicalParentsById.get(entry.id) ?? null)
+      : this.resolveCanonicalParentId(entry.parentId);
   }
 
   protected normalizeEntryParent(entry: T): T {
@@ -353,38 +352,7 @@ export class SessionEntryNavigation<T extends SessionNavigationEntry> {
   }
 
   protected projectBranch<R>(fromId: string | undefined, select: (entry: T) => R | undefined): R[] {
-    const startId = fromId ?? this.leafId;
-    const path: R[] = [];
-    let checkpointId: string | null = null;
-    let sinceCheckpoint = 0;
-    let checkpointSpan = 1;
-    let currentId = startId;
-    while (currentId) {
-      if (currentId === checkpointId) {
-        return this.projectCyclicBranch(startId, select);
-      }
-      if (++sinceCheckpoint === checkpointSpan) {
-        checkpointId = currentId;
-        sinceCheckpoint = 0;
-        checkpointSpan *= 2;
-      }
-      const entry = this.byId.get(currentId);
-      if (!entry) {
-        currentId = this.opaqueParentsById.get(currentId) ?? null;
-        continue;
-      }
-      const normalized = this.normalizeEntryParent(entry);
-      const selected = select(normalized);
-      if (selected !== undefined) {
-        path.push(selected);
-      }
-      currentId = normalized.parentId;
-    }
-    return path.toReversed();
-  }
-
-  private projectCyclicBranch<R>(startId: string | null, select: (entry: T) => R | undefined): R[] {
-    return readSessionEntryBranch(startId, (id) => {
+    return readSessionEntryBranch(fromId ?? this.leafId, (id) => {
       const entry = this.byId.get(id);
       const normalized = entry ? this.normalizeEntryParent(entry) : undefined;
       return {
