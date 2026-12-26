@@ -504,7 +504,9 @@ reload does not.
 
 Declare `reload: { configPrefixes: ["myConfig.service"] }` to restart a service
 with the new `ctx.config` after a matching change. Equal or narrower restart or
-no-op policies take precedence.
+no-op policies take precedence. Add `memoryTranscriptReaders: true` to also
+restart it when the config of a plugin that registered a memory transcript reader
+changes.
 
 ```typescript
 let unsubscribeSessionsChanged: (() => void) | undefined;

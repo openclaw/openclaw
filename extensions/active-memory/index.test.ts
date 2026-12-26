@@ -397,6 +397,7 @@ describe("active-memory plugin", () => {
     registerCommand: vi.fn((command) => {
       registeredCommands[command.name] = command;
     }),
+    registerMemoryTranscriptReader: vi.fn(),
     on: vi.fn((hookName: string, handler: Function) => {
       hooks[hookName] = handler;
     }),
@@ -1276,6 +1277,15 @@ describe("active-memory plugin", () => {
     });
     expect(lastRecallParams().conversationRecall).toBeUndefined();
     expect(hoisted.getActiveMemorySearchManager).toHaveBeenCalledTimes(1);
+  });
+
+  it.each<[string, Record<string, unknown>, "all" | string[]]>([
+    ["on", {}, "all"],
+    ["with recall mode off", { mode: "off" }, []],
+    ["paused in its own settings", { enabled: false }, []],
+  ])("declares which agents' chats it reads when %s", (_name, overrides, agentIds) => {
+    registerPluginConfig(overrides);
+    expect(api.registerMemoryTranscriptReader).toHaveBeenLastCalledWith({ agentIds });
   });
 
   it("registers a session-scoped active-memory toggle command", async () => {

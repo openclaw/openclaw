@@ -425,9 +425,8 @@ export default definePluginEntry({
           "plugins.enabled",
           "plugins.allow",
           "plugins.deny",
-          "plugins.entries.active-memory",
-          "plugins.entries.voice-call",
         ],
+        memoryTranscriptReaders: true,
       },
       start({ config, logger }) {
         const agentIds = retainMemoryIndexingAgents(listAgentIds(config));

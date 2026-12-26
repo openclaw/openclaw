@@ -75,6 +75,9 @@ export default definePluginEntry({
       initialConfig,
       resolveSelectedRecallToolNames(initialConfig),
     );
+    api.registerMemoryTranscriptReader({
+      agentIds: config.enabled && config.mode !== "off" ? "all" : [],
+    });
     const warnDeprecatedModelFallbackPolicy = (pluginConfig: unknown) => {
       if (hasDeprecatedModelFallbackPolicy(pluginConfig)) {
         api.logger.warn?.(

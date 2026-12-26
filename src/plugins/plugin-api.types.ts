@@ -94,6 +94,7 @@ import type {
   MemoryPluginCapability,
   MemoryPromptSectionBuilder,
   MemoryPromptSectionParams,
+  MemoryTranscriptReader,
 } from "./registry-contribution-types.js";
 import type { PluginRuntime } from "./runtime/types.js";
 import type { SessionCatalogProvider } from "./session-catalog.js";
@@ -364,6 +365,7 @@ export type OpenClawPluginApi = {
     prepare: (params: MemoryPromptSectionParams) => Promise<readonly string[]>,
   ) => void;
   registerMemoryCorpusSupplement: (supplement: MemoryCorpusSupplement) => void;
+  registerMemoryTranscriptReader: (reader: MemoryTranscriptReader) => void;
   resolvePath: (input: string) => string;
   on: <K extends PluginHookName>(
     hookName: K,

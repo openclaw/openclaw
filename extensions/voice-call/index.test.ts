@@ -726,6 +726,30 @@ it("CLI setup and smoke check readiness without placing a live call", async () =
   expect(runtimeStub.manager["initiateCall"]).not.toHaveBeenCalled();
 });
 
+it.each<[string, Record<string, unknown>, string[]]>([
+  ["fast context with chats", {}, ["voice", "sales"]],
+  ["fast context limited to notes", { fastContext: { enabled: true, sources: ["memory"] } }, []],
+  ["realtime without tools", { toolPolicy: "none" }, []],
+  ["fast context off", { fastContext: { enabled: false } }, []],
+])("declares which agents' chats Voice Call reads with %s", (_name, realtime, agentIds) => {
+  const { transcriptReader } = registerVoiceCall({
+    config: {
+      provider: "mock",
+      agentId: "voice",
+      numbers: { "+15550001111": { agentId: "sales" } },
+      realtime: { enabled: true, fastContext: { enabled: true }, ...realtime },
+    },
+  });
+  expect(transcriptReader).toEqual({ agentIds });
+});
+
+it("declares no chat reader while Voice Call is disabled", () => {
+  const { transcriptReader } = registerVoiceCall({
+    config: { enabled: false, realtime: { enabled: true, fastContext: { enabled: true } } },
+  });
+  expect(transcriptReader).toEqual({ agentIds: [] });
+});
+
 describe("runtime lifecycle", () => {
   const serviceHealth = { reportFailure: vi.fn(), clearFailure: vi.fn() };
   const serviceContext = createVoiceCallServiceContext({ serviceHealth });

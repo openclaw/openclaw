@@ -149,6 +149,15 @@ export type MemoryCorpusSupplementRegistration = {
   supplement: MemoryCorpusSupplement;
 };
 
+export type MemoryTranscriptReader = {
+  agentIds: "all" | readonly string[];
+};
+
+export type MemoryTranscriptReaderRegistration = {
+  pluginId: string;
+  reader: MemoryTranscriptReader;
+};
+
 export type MemoryPromptSupplementRegistration = {
   pluginId: string;
   builder: MemoryPromptSectionBuilder;

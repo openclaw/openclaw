@@ -1,5 +1,4 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawConfig } from "../config/config.js";
 import {
   normalizeConfiguredMemoryExtraPaths,
@@ -9,11 +8,8 @@ import {
   isMemoryMultimodalEnabled,
   normalizeMemoryMultimodalSettings,
 } from "../memory-host-sdk/multimodal.js";
-import {
-  normalizePluginsConfig,
-  resolveEffectivePluginActivationState,
-} from "../plugins/config-state.js";
 import { getMemoryEmbeddingProvider } from "../plugins/memory-embedding-provider-runtime.js";
+import { getActivePluginRegistry } from "../plugins/runtime.js";
 import { assertSecretOwnerAvailable } from "../secrets/runtime-degraded-state.js";
 import { runtimeMemorySecretOwnerId } from "../secrets/runtime-memory-secret-owner.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
@@ -39,25 +35,9 @@ function normalizeSources(
   return normalized.length > 0 ? normalized : [...DEFAULT_SOURCES];
 }
 
-function hasCrossConversationReader(cfg: OpenClawConfig): boolean {
-  const plugins = normalizePluginsConfig(cfg.plugins);
-  const readEnabledConfig = (id: string, origin: "bundled" | "global") =>
-    resolveEffectivePluginActivationState({ id, origin, config: plugins, rootConfig: cfg }).enabled
-      ? (asOptionalRecord(plugins.entries[id]?.config) ?? {})
-      : undefined;
-  const activeMemory = readEnabledConfig("active-memory", "bundled");
-  if (activeMemory && activeMemory.enabled !== false && activeMemory.mode !== "off") {
-    return true;
-  }
-  const voiceCall = readEnabledConfig("voice-call", "global");
-  const realtime = asOptionalRecord(voiceCall?.realtime);
-  const fastContext = asOptionalRecord(realtime?.fastContext);
-  return (
-    voiceCall?.enabled !== false &&
-    realtime?.enabled === true &&
-    realtime.toolPolicy !== "none" &&
-    fastContext?.enabled === true &&
-    (!Array.isArray(fastContext.sources) || fastContext.sources.includes("sessions"))
+function hasMemoryTranscriptReader(agentId: string): boolean {
+  return (getActivePluginRegistry()?.memoryTranscriptReaders ?? []).some(
+    ({ reader }) => reader.agentIds === "all" || reader.agentIds.includes(agentId),
   );
 }
 
@@ -148,7 +128,7 @@ export function resolveMemorySearchSourceConfig(cfg: OpenClawConfig, agentId: st
   const sessionMemory = rememberAcrossConversations || configuredSessionMemory;
   const searchSources = normalizeSources(configuredSources, sessionMemory);
   const sources = normalizeSources(
-    rememberAcrossConversations && hasCrossConversationReader(cfg)
+    rememberAcrossConversations && hasMemoryTranscriptReader(agentId)
       ? [...searchSources, "sessions"]
       : searchSources,
     sessionMemory,

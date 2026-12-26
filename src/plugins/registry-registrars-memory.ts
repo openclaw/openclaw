@@ -122,10 +122,29 @@ export function createMemoryRegistrars(state: PluginRegistryState) {
     registry.memoryCorpusSupplements.push({ pluginId: record.id, supplement });
   };
 
+  const registerMemoryTranscriptReader = (
+    record: PluginRecord,
+    reader: Parameters<OpenClawPluginApi["registerMemoryTranscriptReader"]>[0],
+  ) => {
+    const agentIds = reader?.agentIds;
+    if (agentIds !== "all" && !Array.isArray(agentIds)) {
+      reportRegistrationError(record, "memory transcript reader registration missing agentIds");
+      return;
+    }
+    registry.memoryTranscriptReaders = registry.memoryTranscriptReaders.filter(
+      (entry) => entry.pluginId !== record.id,
+    );
+    registry.memoryTranscriptReaders.push({
+      pluginId: record.id,
+      reader: { agentIds: agentIds === "all" ? "all" : [...agentIds] },
+    });
+  };
+
   return {
     registerMemoryCapability,
     registerMemoryPromptSupplement,
     registerMemoryPromptPreparation,
     registerMemoryCorpusSupplement,
+    registerMemoryTranscriptReader,
   };
 }

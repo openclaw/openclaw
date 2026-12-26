@@ -1,4 +1,7 @@
-import { resolveDefaultAgentId } from "openclaw/plugin-sdk/agent-scope-runtime";
+import {
+  resolveDefaultAgentId,
+  tryResolveDefaultAgentId,
+} from "openclaw/plugin-sdk/agent-scope-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
 import type { VoiceCallConfig } from "./config.js";
@@ -14,6 +17,19 @@ export function resolveVoiceCallAgentId(
         surface: "Voice Call",
         hint: "Set plugins.entries.voice-call.config.agentId to a configured agent ID.",
       });
+}
+
+export function listVoiceCallInboundAgentIds(
+  config: Pick<VoiceCallConfig, "agentId" | "numbers">,
+  coreConfig: OpenClawConfig,
+): string[] {
+  const configured = config.agentId
+    ? normalizeAgentId(config.agentId)
+    : tryResolveDefaultAgentId(coreConfig);
+  const routed = Object.values(config.numbers).flatMap((route) =>
+    route.agentId ? [normalizeAgentId(route.agentId)] : [],
+  );
+  return [...new Set([...(configured ? [configured] : []), ...routed])];
 }
 
 export function resolveCallAgentId(call: Pick<CallRecord, "agentId">): string {

@@ -32,6 +32,7 @@ import {
   validateProviderConfig,
   type VoiceCallConfig,
 } from "./src/config.js";
+import { listVoiceCallInboundAgentIds } from "./src/resolve-call-agent-id.js";
 import { TELEPHONY_DEFAULT_TTS_TIMEOUT_MS } from "./src/telephony-tts.js";
 import { VoiceCallToolSchema } from "./src/tool-schema.js";
 
@@ -84,6 +85,18 @@ export default definePluginEntry({
   register(api: OpenClawPluginApi) {
     const config = resolveVoiceCallConfig(voiceCallConfigSchema.parse(api.pluginConfig));
     const validation = validateProviderConfig(config);
+    const { realtime } = config;
+    api.registerMemoryTranscriptReader({
+      agentIds:
+        config.enabled &&
+        validation.valid &&
+        realtime.enabled &&
+        realtime.toolPolicy !== "none" &&
+        realtime.fastContext.enabled &&
+        realtime.fastContext.sources.includes("sessions")
+          ? listVoiceCallInboundAgentIds(config, api.config)
+          : [],
+    });
 
     const runtimeCoordinator = getVoiceCallRuntimeCoordinator();
     let runtimePromise: Promise<VoiceCallRuntime> | undefined;

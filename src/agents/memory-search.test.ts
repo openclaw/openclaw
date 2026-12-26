@@ -156,85 +156,25 @@ describe("memory search config", () => {
     });
   });
 
-  it.each<[string, NonNullable<OpenClawConfig["plugins"]>, boolean]>([
-    ["a default install", {}, false],
-    ["Active Memory on", { entries: { "active-memory": { enabled: true } } }, true],
-    [
-      "Active Memory paused in its own settings",
-      { entries: { "active-memory": { enabled: true, config: { enabled: false } } } },
-      false,
-    ],
-    [
-      "Active Memory recall mode off",
-      { entries: { "active-memory": { enabled: true, config: { mode: "off" } } } },
-      false,
-    ],
-    [
-      "Active Memory denied",
-      { deny: ["active-memory"], entries: { "active-memory": { enabled: true } } },
-      false,
-    ],
-    [
-      "Voice Call fast context",
-      {
-        entries: {
-          "voice-call": {
-            enabled: true,
-            config: { realtime: { enabled: true, fastContext: { enabled: true } } },
-          },
-        },
-      },
-      true,
-    ],
-    [
-      "Voice Call paused in its own settings",
-      {
-        entries: {
-          "voice-call": {
-            enabled: true,
-            config: {
-              enabled: false,
-              realtime: { enabled: true, fastContext: { enabled: true } },
-            },
-          },
-        },
-      },
-      false,
-    ],
-    [
-      "Voice Call without tools",
-      {
-        entries: {
-          "voice-call": {
-            enabled: true,
-            config: {
-              realtime: { enabled: true, toolPolicy: "none", fastContext: { enabled: true } },
-            },
-          },
-        },
-      },
-      false,
-    ],
-    [
-      "Voice Call fast context limited to notes",
-      {
-        entries: {
-          "voice-call": {
-            enabled: true,
-            config: {
-              realtime: { enabled: true, fastContext: { enabled: true, sources: ["memory"] } },
-            },
-          },
-        },
-      },
-      false,
-    ],
-  ])("indexes chats for recall with %s", (_name, plugins, indexed) => {
-    const resolved = resolveMemorySearchConfig(asConfig({ plugins }), "main");
+  it.each<[string, Array<"all" | string[]>, Record<string, boolean>]>([
+    ["no reader", [], { main: false, work: false }],
+    ["a reader that is off", [[]], { main: false, work: false }],
+    ["a reader for every agent", [[], "all"], { main: true, work: true }],
+    ["a reader for one agent", [["work"]], { main: false, work: true }],
+  ])("indexes chats for recall with %s", (_name, readers, indexed) => {
+    const registry = createEmptyPluginRegistry();
+    registry.memoryTranscriptReaders = readers.map((agentIds, index) => ({
+      pluginId: `reader-${index}`,
+      reader: { agentIds },
+    }));
+    stageActivePluginRegistry(registry, null, "default");
 
-    expect(resolved?.rememberAcrossConversations).toBe(true);
-    expect(resolved?.searchSources).toEqual(["memory"]);
-    expect(resolved?.sources).toEqual(indexed ? ["memory", "sessions"] : ["memory"]);
+    for (const [agentId, chats] of Object.entries(indexed)) {
+      const resolved = resolveMemorySearchConfig(asConfig({}), agentId);
+      expect(resolved?.rememberAcrossConversations, agentId).toBe(true);
+      expect(resolved?.searchSources, agentId).toEqual(["memory"]);
+      expect(resolved?.sources, agentId).toEqual(chats ? ["memory", "sessions"] : ["memory"]);
+    }
   });
 
   it.each<[string, Search, Search, Record<string, unknown>]>([

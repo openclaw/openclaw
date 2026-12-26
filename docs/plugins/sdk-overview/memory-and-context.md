@@ -165,6 +165,15 @@ The selected slot owner can also declare:
 Authorized prompt hooks receive the root note's absolute path in `workspaceMemoryPath`
 when the full note is in scope.
 
+### Chat transcript readers
+
+Memory indexes an agent's chats only while something reads them. A plugin that reads
+chats through memory search calls `api.registerMemoryTranscriptReader({ agentIds })`
+from `register(api)`, based on its own config: `"all"`, a list of agent IDs, or `[]`
+while its reader is off. Register `[]` rather than skipping the call, so a change to
+the plugin's config restarts indexing right away. A search that asks for `sessions`
+still starts chat indexing for that agent without a declaration.
+
 ### Host consumers
 
 | Host consumer                          | Provider runtime use                              | Native provider declaration                                                                                                                                                   |
