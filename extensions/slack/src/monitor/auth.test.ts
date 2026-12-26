@@ -8,6 +8,7 @@ import { setSlackRuntime } from "../runtime.js";
 import type { SlackMonitorContext } from "./context.js";
 import { authorizeSlackDirectMessage } from "./dm-auth.js";
 import { slackIngressIdentity } from "./ingress-identity.js";
+import { createMonitorTestContext } from "./monitor-context.test-support.js";
 
 const upsertChannelPairingRequestMock = vi.hoisted(() => vi.fn());
 
@@ -298,6 +299,71 @@ describe("authorizeSlackSystemEventSender", () => {
       channelName: undefined,
     });
   });
+
+  const named = { "#ops": {} };
+  const unavailable = "channel-metadata-unavailable";
+  const denied = "channel-not-allowed";
+  it.each([
+    ["a name entry could admit the room", { channelsConfig: named }, {}, unavailable],
+    [
+      "a name entry overrides a disabled wildcard",
+      { channelsConfig: { "*": { enabled: false }, "#ops": { enabled: true } } },
+      {},
+      unavailable,
+    ],
+    ["the room has another name", { channelsConfig: named }, { name: "random" }, denied],
+    ["only IDs are listed", { channelsConfig: { C0OTHER: {} } }, {}, denied],
+    [
+      "the room's ID is disabled",
+      { channelsConfig: { ...named, C0ROOM: { enabled: false } } },
+      {},
+      denied,
+    ],
+    [
+      "every name entry is disabled",
+      { channelsConfig: { C0OTHER: {}, "#ops": { enabled: false } } },
+      {},
+      denied,
+    ],
+    [
+      "name entries inherit a disabled wildcard",
+      { channelsConfig: { ...named, "*": { enabled: false } } },
+      {},
+      denied,
+    ],
+    [
+      "the group policy is disabled",
+      { channelsConfig: named, groupPolicy: "disabled" as const },
+      {},
+      denied,
+    ],
+    ["names don't match", { channelsConfig: named, allowNameMatching: false }, {}, denied],
+    ["group DMs are off", { channelsConfig: named }, { channelType: "mpim" }, denied],
+  ])(
+    "separates a missing room name from a final channel denial: %s",
+    async (
+      _case,
+      policy,
+      { name, channelType }: { name?: string; channelType?: string },
+      reason,
+    ) => {
+      const ctx = createMonitorTestContext({ allowNameMatching: true, ...policy });
+      const info = vi.fn(async () => {
+        if (!name) {
+          throw new WebAPIPlatformError({ ok: false, error: "ratelimited" });
+        }
+        return { ok: true, channel: { id: "C0ROOM", name, is_channel: true } };
+      });
+      Object.assign(ctx.app.client, { conversations: { info } });
+      await expect(
+        authorizeSlackSystemEventSender({
+          ctx,
+          channelType,
+          ...interactiveRequest("U_ALLOWED", { channelId: "C0ROOM" }),
+        }),
+      ).resolves.toMatchObject({ allowed: false, reason });
+    },
+  );
 
   it("does not use pairing-store allowFrom for MPIM system events", async () => {
     readChannelIngressStoreAllowFromForDmPolicyMock.mockResolvedValue(["U_ATTACKER"]);

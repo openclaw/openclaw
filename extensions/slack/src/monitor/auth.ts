@@ -290,6 +290,10 @@ export async function resolveSlackCommandIngress(params: {
   });
 }
 
+function isRoomNameKey(key: string): boolean {
+  return key !== "*" && !key.includes(":") && !/^[CDG][A-Z0-9]+$/.test(key);
+}
+
 function needsCurrentRoomName(
   ctx: SlackMonitorContext,
   channelId: string,
@@ -310,10 +314,7 @@ function needsCurrentRoomName(
     allowUnscoped: ctx.installationIdentity?.kind !== "enterprise",
   });
   return (
-    !ids.some((key) => Object.hasOwn(channels, key)) &&
-    ctx.channelsConfigKeys.some(
-      (key) => key !== "*" && !key.includes(":") && !/^[CDG][A-Z0-9]+$/.test(key),
-    )
+    !ids.some((key) => Object.hasOwn(channels, key)) && ctx.channelsConfigKeys.some(isRoomNameKey)
   );
 }
 
@@ -370,9 +371,19 @@ export async function authorizeSlackSystemEventSender(params: {
         channelType,
       })
     ) {
+      const channels = params.ctx.channelsConfig;
+      const nameCouldAdmit =
+        !channelName?.trim() &&
+        channelType !== "mpim" &&
+        params.ctx.groupPolicy !== "disabled" &&
+        needsCurrentRoomName(params.ctx, channelId, channelType, teamId) &&
+        params.ctx.channelsConfigKeys.some(
+          (key) =>
+            isRoomNameKey(key) && (channels?.[key]?.enabled ?? channels?.["*"]?.enabled) !== false,
+        );
       return {
         allowed: false,
-        reason: "channel-not-allowed",
+        reason: nameCouldAdmit ? "channel-metadata-unavailable" : "channel-not-allowed",
         channelType,
         channelName,
       };
