@@ -42,7 +42,8 @@ services:
     labels:
       caddy: openclaw.example.com
       caddy.reverse_proxy: "{{upstreams 1455}}"
-    command: ["node", "openclaw.mjs", "gateway", "--bind", "lan", "--port", "1455"]
+    command:
+      ["node", "openclaw.mjs", "gateway", "--allow-unconfigured", "--bind", "lan", "--port", "1455"]
 
 volumes:
   openclaw-config:
@@ -52,6 +53,10 @@ volumes:
 Replace `openclaw.example.com` with your hostname. Store `OPENCLAW_GATEWAY_TOKEN` in
 EasyRunner's secret manager, not in the app definition.
 
+`--allow-unconfigured` lets the first deploy start before a config file exists. It does
+not turn off Gateway auth. Once the config below is saved, remove the flag to restore
+the startup check.
+
 ## Configure OpenClaw
 
 Inside the persistent config volume, declare the external proxy origin and
@@ -60,6 +65,7 @@ require auth:
 ```json5
 {
   gateway: {
+    mode: "local",
     bind: "lan",
     port: 1455,
     publicOrigin: "https://openclaw.example.com",

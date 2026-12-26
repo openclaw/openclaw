@@ -26,6 +26,7 @@ For a new setup, save this as `~/.openclaw/openclaw.json`. If you already have a
 ```json5
 // ~/.openclaw/openclaw.json
 {
+  gateway: { mode: "local" },
   agents: { defaults: { workspace: "~/.openclaw/workspace" } },
   channels: { whatsapp: { allowFrom: ["+15555550123"] } },
 }
