@@ -405,7 +405,29 @@ let input = ''; process.stdin.on('data', b => input += b); process.stdin.on('end
       const result = await f.execute(
         `Read ${selected.filePath}; run ${selected.baseDir}/scripts/check.sh`,
       );
-      expect(result.result.exitCode).toBe(0);
+      const { reason, durationMs, timedOut, noOutputTimedOut } = result.result;
+      const requests = f.requests.length;
+      expect(
+        result.result.exitCode,
+        JSON.stringify({
+          reason:
+            reason === "no-output-timeout" ||
+            reason === "overall-timeout" ||
+            reason === "manual-cancel"
+              ? reason
+              : undefined,
+          durationMs:
+            Number.isSafeInteger(durationMs) && durationMs >= 0 && durationMs <= 60_000
+              ? durationMs
+              : undefined,
+          timedOut: typeof timedOut === "boolean" ? timedOut : undefined,
+          noOutputTimedOut: typeof noOutputTimedOut === "boolean" ? noOutputTimedOut : undefined,
+          requests:
+            Number.isSafeInteger(requests) && requests >= 0 && requests <= 1_000
+              ? requests
+              : undefined,
+        }),
+      ).toBe(0);
       const actual = JSON.parse(f.output()) as Record<
         "skillPath" | "prompt" | "input" | "instruction" | "readRoot" | "hash" | "executed",
         string
