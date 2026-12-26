@@ -381,7 +381,8 @@ it("finishes an interrupted text backfill below the rows of newer chats", async 
       () => {},
     ),
   ).rejects.toBe(interrupted);
-  expect(find()).toMatchObject({ archivedTranscriptsExcluded: 1 });
+  expect(rowIds("= ?").length).toBeGreaterThan(1);
+  expect(find()).toMatchObject({ hits: [], archivedTranscriptsExcluded: 1 });
 
   await closeOpenClawAgentDatabasesAsync();
   await closeOpenClawStateDatabaseAsync();
@@ -404,7 +405,7 @@ it("finishes an interrupted text backfill below the rows of newer chats", async 
   ).toEqual(Array.from({ length: 12 }, (_, index) => `event-${index}`));
 });
 
-it("refills a chat whose text an earlier version only partly cleared", async () => {
+it("hides and then refills a chat whose text an earlier version only partly cleared", async () => {
   await archive();
   const find = () =>
     searchSessionTranscriptsReadOnlySync(
@@ -417,7 +418,7 @@ it("refills a chat whose text an earlier version only partly cleared", async () 
       "DELETE FROM session_transcript_fts_rows WHERE id IN (SELECT id FROM session_transcript_fts_rows WHERE session_id = ? ORDER BY id LIMIT 7)",
     )
     .run(historicalId);
-  expect(find()).toMatchObject({ hits: { length: 6 }, archivedTranscriptsExcluded: 1 });
+  expect(find()).toMatchObject({ hits: [], archivedTranscriptsExcluded: 1 });
 
   await closeOpenClawAgentDatabasesAsync();
   await closeOpenClawStateDatabaseAsync();

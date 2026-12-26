@@ -330,6 +330,19 @@ function* readSessionTranscriptSearch(
       )
         .where("mapped.id", "=", fullText.identity(textIndex))
         .whereRef("window.session_id", "=", "mapped.session_id")
+        .where((eb) =>
+          eb.not(
+            eb.exists(
+              eb
+                .selectFrom("session_transcript_cold_archives as cold")
+                .select("cold.session_id")
+                .whereRef("cold.session_id", "=", "mapped.session_id")
+                .where((archive) =>
+                  lacksSessionTranscriptText(connection, archive.ref("cold.session_id")),
+                ),
+            ),
+          ),
+        )
         .where(rowMatch)
         .$if(Boolean(params.role), (builder) =>
           isPostgresSqlConnection(database.db)
