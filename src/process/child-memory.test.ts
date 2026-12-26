@@ -316,11 +316,11 @@ it("keeps a slow tree's proportional check due while a durable unit samples", as
 });
 
 it.each([
-  { pss: 48, walks: 8 },
-  { pss: 24, walks: 2 },
+  { pss: 48, seconds: 12, walks: 24 },
+  { pss: 24, seconds: 4, walks: 2 },
 ])(
   "walks shared trees only once per due tick after a false RSS alarm at $pss kB PSS",
-  async ({ pss, walks }) => {
+  async ({ pss, seconds, walks }) => {
     const rollup = `rollup\nPss: ${pss} kB\n`;
     const reads = mockFiles({
       "/proc/100/status": "VmRSS: 80 kB\n",
@@ -333,7 +333,7 @@ it.each([
     await vi.advanceTimersByTimeAsync(1000);
     reads.mockClear();
     procfs.readdir.mockClear();
-    await vi.advanceTimersByTimeAsync(4000);
+    await vi.advanceTimersByTimeAsync(seconds * 1000);
     expect(procfs.readdir).toHaveBeenCalledTimes(walks);
     expect(reads.mock.calls.filter(([file]) => file.endsWith("/smaps_rollup"))).toHaveLength(walks);
     expect(first.onLimit).not.toHaveBeenCalled();

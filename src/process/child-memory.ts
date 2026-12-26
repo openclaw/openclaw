@@ -83,8 +83,7 @@ type Snapshot = { pids: ReadonlyMap<number, SampledMemory>; extra: HostExecMemor
 const emptySnapshot: Snapshot = { pids: new Map(), extra: { memoryBytes: 0, swapBytes: 0 } };
 type Watch = {
   due: number;
-  recheck?: boolean;
-  preferExactUntil?: number;
+  proportional?: "recheck" | "pressure";
   snapshot: Snapshot;
   usage: HostExecMemoryUsage;
   cancelling: boolean;
@@ -408,7 +407,7 @@ function assess() {
       for (const watch of targets) {
         const previousDue = watch.due;
         watch.due = Infinity;
-        watch.preferExactUntil = performance.now() + quietIntervalMs;
+        watch.proportional = "pressure";
         void watch.sample(exact, previousDue).catch(() => {});
       }
     };
@@ -564,15 +563,17 @@ function sample() {
   if (pressure && owner.recheckDue !== undefined && owner.recheckDue <= now) {
     owner.recheckDue = now + quietIntervalMs;
     for (const watch of owner.watches) {
-      watch.recheck = true;
+      watch.proportional ??= "recheck";
     }
   }
   const { regular, exact } = createCensus();
   for (const watch of due) {
-    const proportional = watch.recheck || (watch.preferExactUntil ?? 0) > now;
-    watch.recheck = false;
+    const census = watch.proportional ? exact : regular;
+    if (!pressure || watch.proportional === "recheck") {
+      watch.proportional = undefined;
+    }
     watch.due = Infinity;
-    void watch.sample(proportional ? exact : regular).catch(() => {});
+    void watch.sample(census).catch(() => {});
   }
   owner.sampling = false;
   schedule();
