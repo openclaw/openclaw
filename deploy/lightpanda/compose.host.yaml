@@ -1,4 +1,6 @@
 services:
   lightpanda:
+    # Loopback clients need the default 127.0.0.1 advertisement, not the service name.
+    command: ["/bin/lightpanda", "serve", "--host", "0.0.0.0", "--port", "9222"]
     ports:
       - "127.0.0.1:${LIGHTPANDA_PORT:-9222}:9222"

@@ -98,7 +98,9 @@ When Browserless runs in Docker and OpenClaw runs on the host, set `attachOnly: 
 
 `cdpUrl` must be reachable from the OpenClaw process. Set Browserless `EXTERNAL` to the
 same address, such as `ws://127.0.0.1:3000` or `ws://browserless:3000`. Otherwise the HTTP
-check can pass while the WebSocket connection fails.
+check can pass while the WebSocket connection fails. A Docker service name such as `browserless`
+is a private address that the default browser [SSRF policy](/gateway/config-browser-ui-desktop)
+blocks; add that exact host to `browser.ssrfPolicy.allowedHostnames`.
 
 Without `attachOnly`, OpenClaw may report that the port is in use but not owned by
 OpenClaw.

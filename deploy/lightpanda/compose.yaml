@@ -10,7 +10,20 @@ services:
     environment:
       LIGHTPANDA_DISABLE_TELEMETRY: "1"
       LIGHTPANDA_DISABLE_CORE_DUMP: "1"
-    command: ["/bin/lightpanda", "serve", "--host", "0.0.0.0", "--port", "9222"]
+    # Lightpanda rejects WebSocket upgrades whose Host is a name it does not
+    # advertise, so the container-only variant advertises its service name.
+    # compose.host.yaml drops this for loopback clients.
+    command:
+      [
+        "/bin/lightpanda",
+        "serve",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "9222",
+        "--advertise-host",
+        "lightpanda",
+      ]
     cap_drop:
       - ALL
     security_opt:
