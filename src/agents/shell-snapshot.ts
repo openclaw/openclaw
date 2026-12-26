@@ -271,7 +271,16 @@ async function captureShellSnapshot(opts: ShellSnapshotWrapOptions): Promise<str
       `printf '\\n%s\\n' ${shQuote(ENV_MARKER)}`,
       environmentArgv.map(shQuote).join(" "),
       `} > ${shQuote(captureOutputPath)}`,
-      ...(fallbackOutputPath ? [buildZshFallbackCaptureCommand(fallbackOutputPath)] : []),
+      ...(fallbackOutputPath
+        ? [
+            "case $? in",
+            "  0)",
+            buildZshFallbackCaptureCommand(fallbackOutputPath),
+            "  ;;",
+            "  *) exit 1 ;;",
+            "esac",
+          ]
+        : []),
     ].join("\n");
 
     const captureEnv = buildTrustedSnapshotCaptureEnv(opts);

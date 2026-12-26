@@ -11,6 +11,7 @@ import { getCompletionScript } from "../cli/completion-cli.js";
 import { resolveStateDir } from "../config/paths.js";
 import { resolveExecutablePath } from "../infra/executable-path.js";
 import { sanitizeHostExecEnv } from "../infra/host-env-security.js";
+import * as runtimeWorkerUrl from "../infra/runtime-worker-url.js";
 import { captureEnv, setTestEnvValue } from "../test-utils/env.js";
 import { maybeWrapCommandWithShellSnapshot } from "./shell-snapshot.js";
 import { getBashShellConfig, getShellConfig } from "./shell-utils.js";
@@ -915,5 +916,36 @@ describe("exec shell snapshots", () => {
     );
     const partial = await partialWrap("true");
     expect(partial.wrapped).toBe("true");
+  });
+
+  it("discards zsh snapshots when the environment worker fails, with or without completion", async () => {
+    const zsh = resolveZshForTest();
+    if (!zsh) {
+      return;
+    }
+
+    vi.spyOn(runtimeWorkerUrl, "resolveRuntimeWorkerArgv").mockReturnValue([
+      "-e",
+      "process.exit(1)",
+    ]);
+
+    const { home: plainHome, wrap: plainWrap } = setup(zsh);
+    writeRc(plainHome, "alias short='echo alias-ok'\n", ".zshrc");
+    expect((await plainWrap("true")).wrapped).toBe("true");
+
+    const { home: compHome, wrap: compWrap } = setup(zsh);
+    writeRc(
+      compHome,
+      [
+        "alias short='echo alias-ok'",
+        "_openclaw_root_completion() {",
+        "  _arguments -C \\",
+        '    "--password[Gateway password]:password:"',
+        "}",
+        "",
+      ],
+      ".zshrc",
+    );
+    expect((await compWrap("true")).wrapped).toBe("true");
   });
 });
