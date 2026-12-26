@@ -856,6 +856,10 @@ a.worktree-row__owner:focus-visible {
   height: 16px;
 }
 
+.sessions-empty--page {
+  padding: var(--space-8) 0 0;
+}
+
 .session-row--skeleton::after {
   display: none;
 }
