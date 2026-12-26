@@ -37,6 +37,16 @@ type SessionModelRunOutcome =
   | { success: true }
   | { success: false; error?: unknown; reason?: FailoverReason };
 
+function dropStaleFastRefusal(
+  entry: SessionFastModeFields,
+  routes: Array<{ provider: string; model: string } | undefined>,
+): SessionFastModeFields {
+  const declined = entry._fastModeDeclined;
+  return declined && !routes.some((route) => sameModelRoute(declined, route))
+    ? { _fastModeDeclined: undefined }
+    : {};
+}
+
 export async function createAgentPatchedSessionModelRunGuard(params: {
   cfg: OpenClawConfig;
   agentId: string | undefined;
@@ -164,24 +174,23 @@ export async function createAgentPatchedSessionModelRunGuard(params: {
               ) {
                 return {
                   modelFallback: promoteValidatedModelFallback(validatedFallback, marker),
+                  ...dropStaleFastRefusal(entry, [
+                    resolveSessionModelRef(cfg, entry, agentId),
+                    {
+                      provider: validatedFallback.prevProvider,
+                      model: validatedFallback.prevModel,
+                    },
+                  ]),
                 };
               }
               return null;
             }
             sessionId = entry.sessionId;
             if (outcome.success) {
-              const current: SessionFastModeFields = entry;
-              const declined = current._fastModeDeclined;
-              const settled: SessionFastModeFields & { modelFallback: undefined } = {
+              return {
                 modelFallback: undefined,
+                ...dropStaleFastRefusal(entry, [resolveSessionModelRef(cfg, entry, agentId)]),
               };
-              if (
-                declined &&
-                !sameModelRoute(declined, resolveSessionModelRef(cfg, entry, agentId))
-              ) {
-                settled._fastModeDeclined = undefined;
-              }
-              return settled;
             }
             const failed = resolveSessionModelRef(cfg, entry, agentId);
             note = `System note: model ${failed ? `${failed.provider}/${failed.model}` : "selection"} failed; reverted to ${marker.prevProvider}/${marker.prevModel}.`;

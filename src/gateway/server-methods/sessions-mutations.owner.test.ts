@@ -282,7 +282,7 @@ describe("sessions.patch", () => {
       expect(entry?.modelFallback).toBeUndefined();
     }));
 
-  it.each(["rollback", "validated", "user-model", "user-speed"] as const)(
+  it.each(["rollback", "validated", "user-model", "user-speed", "late-validation"] as const)(
     "settles a declined Fast with a provisional agent model switch (%s)",
     (outcome) =>
       withSessionMutationState(async (state) => {
@@ -333,6 +333,25 @@ describe("sessions.patch", () => {
           sessionKey,
           storePath: resolveSessionStorePathCore(undefined, scope),
         });
+        if (outcome === "late-validation") {
+          await withAgentSessionModelPatchOrigin(() =>
+            patch({ model: "anthropic/claude-haiku-4-5" }),
+          );
+          const second = await createAgentPatchedSessionModelRunGuard({
+            cfg: {},
+            agentId: "main",
+            sessionKey,
+            storePath: resolveSessionStorePathCore(undefined, scope),
+          });
+          await guard.finish(true);
+          await second.fail(new Error("missing"), "model_not_found");
+          await withAgentSessionModelPatchOrigin(() =>
+            patch({ model: `${declined.provider}/${declined.model}` }),
+          );
+          const returned: InternalSessionEntry | undefined = loadSessionEntry(scope);
+          expect(returned?._fastModeDeclined).toBeUndefined();
+          return;
+        }
         if (outcome === "user-model" || outcome === "user-speed") {
           await patch(
             outcome === "user-model" ? { model: "anthropic/claude-haiku-4-5" } : { fastMode: true },
