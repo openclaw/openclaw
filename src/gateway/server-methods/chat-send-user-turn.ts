@@ -334,6 +334,7 @@ export function prepareChatSendUserTurn(params: {
       request.clientInfo?.id === GATEWAY_CLIENT_IDS.TUI) &&
     request.p.useTalkSettings !== true &&
     request.p.widgetPrompt !== true &&
+    !attachments.recordingRevision &&
     (!request.systemInputProvenance || request.systemInputProvenance.kind === "external_user");
   const ctx: MsgContext = {
     ...buildTextContext(commandBody),

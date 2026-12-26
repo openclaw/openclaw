@@ -219,6 +219,19 @@ describe("prepareChatSendUserTurn", () => {
     },
   );
 
+  it("doesn't mark a recording sent from the composer as typed", () => {
+    const prepared = prepareTurn({
+      request: {
+        clientInfo: createClientInfo({
+          id: GATEWAY_CLIENT_IDS.CONTROL_UI,
+          mode: GATEWAY_CLIENT_MODES.UI,
+        }),
+      },
+      attachments: { recordingRevision: "recording-1" },
+    });
+    expect(prepared.ctx.TypedInChatWindow).toBeUndefined();
+  });
+
   it("includes only the live guest requester’s verified GitHub identity in turn context", () =>
     withOpenClawTestState({ scenario: "minimal" }, async () => {
       const email = "guest-private@example.test";
