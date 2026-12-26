@@ -40,6 +40,7 @@ import {
   tryResolveSoleAgentId as trySoleAgent,
   withAgentRosterFactsBatch,
 } from "./agent-scope-config.js";
+import { listAgentWorkspaceDirs } from "./workspace-dirs.js";
 
 vi.unmock("./agent-scope-config.js");
 
@@ -261,6 +262,26 @@ describe("agent roster resolution", () => {
 
     expect(agentConfig(config, "main")?.name).toBe("Primary");
     expect(unrelatedEntry).not.toHaveBeenCalled();
+  });
+
+  it("lists distinct workspaces without rescanning a mutable roster for each agent", () => {
+    const shared = path.resolve("shared");
+    const other = path.resolve("other");
+    const entries = {
+      alpha: { workspace: shared },
+      beta: { workspace: other },
+      gamma: { workspace: shared },
+    };
+    const ownKeys = vi.fn(Reflect.ownKeys);
+    const config = fleet({ entries: new Proxy(entries, { ownKeys }) });
+
+    expect(listAgentWorkspaceDirs(config)).toEqual([shared, other]);
+    expect(ownKeys.mock.calls.length).toBeLessThanOrEqual(2);
+
+    const alternate = legacy([{ id: "alpha", workspace: other }]);
+    expect(listAgentWorkspaceDirs(alternate)).toEqual([other]);
+    entries.alpha.workspace = other;
+    expect(listAgentWorkspaceDirs(config)).toEqual([other, shared]);
   });
 
   it("prepares one published fleet roster per generation", () => {

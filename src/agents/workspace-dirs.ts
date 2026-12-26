@@ -1,14 +1,19 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveUserPath } from "../infra/home-dir.js";
-import { listAgentEntries, listAgentIds, resolveAgentWorkspaceDir } from "./agent-scope-config.js";
+import {
+  listAgentEntries,
+  listAgentIds,
+  resolveAgentWorkspaceDir,
+  withAgentRosterFactsBatch,
+} from "./agent-scope-config.js";
 
 export function listAgentWorkspaceDirs(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv = process.env,
 ): string[] {
-  return [
-    ...new Set(listAgentIds(cfg).map((agentId) => resolveAgentWorkspaceDir(cfg, agentId, env))),
-  ];
+  const ids = listAgentIds(cfg);
+  const resolveDirs = () => ids.map((agentId) => resolveAgentWorkspaceDir(cfg, agentId, env));
+  return ids.length < 2 ? resolveDirs() : [...new Set(withAgentRosterFactsBatch(cfg, resolveDirs))];
 }
 
 export function listExplicitAgentWorkspaceDirs(cfg: OpenClawConfig): string[] {
