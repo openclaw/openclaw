@@ -92,10 +92,23 @@ describe.runIf(process.platform === "linux")("native computer seat", () => {
     { Seat: "seat1" },
     { Type: "tty" },
     { Display: "localhost:10" },
+    { Display: ":3.1" },
   ])("rejects unsuitable login %o", async (change) => {
     Object.assign(fixture().seat, change);
     await expect(prepareNativeComputerLaunch(launch)).rejects.toThrow(
       "COMPUTER_DRIVER_UNAVAILABLE",
+    );
+  });
+
+  it("uses the display socket for Xorg screen zero without rewriting DISPLAY", async () => {
+    const { seat, query } = fixture();
+    seat.Display = ":3.0";
+    const { env } = await prepareNativeComputerLaunch(launch);
+    expect(env.DISPLAY).toBe(":3.0");
+    expect(query).toHaveBeenCalledWith(
+      "/usr/bin/test",
+      ["-S", "/tmp/.X11-unix/X3"],
+      expect.anything(),
     );
   });
 
@@ -255,6 +268,35 @@ it("does not prepare a worker when the Windows launch route is unknown", async (
   vi.spyOn(roots, "getWindowsPowerShellExePath").mockReturnValue("powershell.exe");
   vi.spyOn(commands, "runExec").mockResolvedValue({ stdout: "", stderr: "" });
   await expect(prepareWindowsComputerLaunch(launch)).rejects.toThrow("Could not verify");
+});
+
+it("anchors Windows task paths before the worker changes directory", async () => {
+  vi.spyOn(roots, "getWindowsPowerShellExePath").mockReturnValue("powershell.exe");
+  const env = {
+    HOME: "account",
+    OPENCLAW_HOME: "~/Gateway Home",
+    OPENCLAW_STATE_DIR: "state",
+    OPENCLAW_CONFIG_PATH: "config/openclaw.json",
+    OPENCLAW_INCLUDE_ROOTS: ["shared", "~/extra"].join(path.delimiter),
+  };
+  const { argv } = await windowsRelayPlan({ argv: launch.argv, env });
+  const script = Buffer.from(argv.at(-1) ?? "", "base64").toString("utf16le");
+  expect(windowsLaunchData(script).profile).toEqual({
+    HOME: path.resolve("account"),
+    OPENCLAW_HOME: path.resolve("account", "Gateway Home"),
+    OPENCLAW_STATE_DIR: path.resolve("state"),
+    OPENCLAW_CONFIG_PATH: path.resolve("config", "openclaw.json"),
+    OPENCLAW_INCLUDE_ROOTS: [
+      path.resolve("shared"),
+      path.resolve("account", "Gateway Home", "extra"),
+    ].join(path.delimiter),
+  });
+});
+
+it("does not split one Windows include directory into multiple grants", async () => {
+  vi.spyOn(roots, "getWindowsPowerShellExePath").mockReturnValue("powershell.exe");
+  const env = { HOME: path.resolve(`one${path.delimiter}two`), OPENCLAW_INCLUDE_ROOTS: "~/shared" };
+  await expect(windowsRelayPlan({ argv: launch.argv, env })).rejects.toThrow("path list separator");
 });
 
 it("resolves the Gateway home rather than the Windows worker account directory", async () => {

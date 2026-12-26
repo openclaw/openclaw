@@ -1,5 +1,8 @@
 import { randomUUID } from "node:crypto";
+import path from "node:path";
 import { GATEWAY_CONFIG_SELECTION_ENV_KEYS } from "../../config/gateway-env-selection.js";
+import { resolveConfigPath, resolveIncludeRoots, resolveStateDir } from "../../config/paths.js";
+import { resolveEffectiveHomeDir, resolveOsHomeDir } from "../../infra/home-dir.js";
 import { resolveDiagnosticProcessEnv } from "../../infra/process-env.js";
 import { getWindowsPowerShellExePath } from "../../infra/windows-install-roots.js";
 import { buildEncodedPowerShellArgs } from "../../infra/windows-powershell-spawn.js";
@@ -248,6 +251,27 @@ export async function prepareWindowsComputerLaunch(
     );
   }
   const profile = computerWorkerProfileEnv(env);
+  if (profile.HOME) {
+    profile.HOME = resolveOsHomeDir(env);
+  }
+  if (profile.OPENCLAW_HOME) {
+    profile.OPENCLAW_HOME = resolveEffectiveHomeDir(env);
+  }
+  if (profile.OPENCLAW_STATE_DIR?.trim()) {
+    profile.OPENCLAW_STATE_DIR = resolveStateDir(env);
+  }
+  if (profile.OPENCLAW_CONFIG_PATH?.trim()) {
+    profile.OPENCLAW_CONFIG_PATH = resolveConfigPath(env);
+  }
+  if (profile.OPENCLAW_INCLUDE_ROOTS) {
+    const roots = resolveIncludeRoots(env);
+    if (roots.some((root) => root.includes(path.delimiter))) {
+      throw new Error(
+        "COMPUTER_DRIVER_UNAVAILABLE: Use config include directories without a path list separator.",
+      );
+    }
+    profile.OPENCLAW_INCLUDE_ROOTS = roots.join(path.delimiter);
+  }
   const launch = Buffer.from(
     JSON.stringify({ exe, args: args.map((arg) => `"${arg}"`).join(" "), profile }),
   ).toString("base64");

@@ -151,11 +151,8 @@ async function linuxDesktop(env: NodeJS.ProcessEnv, signal?: AbortSignal) {
   const socket = async (path: string) => (await query("test", "-S", path)) !== undefined;
   if (session.Type === "x11") {
     const display = session.Display;
-    if (
-      !display ||
-      !/^:[0-9]+$/u.test(display) ||
-      !(await socket(`/tmp/.X11-unix/X${display.slice(1)}`))
-    ) {
+    const number = display && /^:([0-9]+)(?:\.0)?$/u.exec(display)?.[1];
+    if (!number || !(await socket(`/tmp/.X11-unix/X${number}`))) {
       unavailable(
         "No local X11 display for this login. Sign in to an Xorg desktop on the Gateway computer and retry.",
       );
