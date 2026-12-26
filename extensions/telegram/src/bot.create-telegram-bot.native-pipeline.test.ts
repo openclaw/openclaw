@@ -827,6 +827,63 @@ describe("client-created DM topic adoption through the inbound handler", () => {
         }),
     );
 
+  it.each(["absent", "stale"] as const)(
+    "keeps an adopted DM and its next topic message in one session when topic metadata is %s",
+    async (metadata) => {
+      harness.replySpy.mockImplementation(async (ctx) => ({ text: `re:${ctx.RawBody}` }));
+      const bot = await createBot(false, true, dmTopicsConfig(false), false);
+      if (metadata === "absent") {
+        expect(Reflect.deleteProperty(bot.botInfo, "has_topics_enabled")).toBe(true);
+      }
+      expect(bot.botInfo.has_topics_enabled).toBe(metadata === "absent" ? undefined : false);
+      const topicId = metadata === "absent" ? 700 : 750;
+      await admitSpooledUpdates(bot, [
+        { update_id: topicId + 2400, message: topicCreated(topicId) },
+        { update_id: topicId + 2401, message: rootText(topicId + 1, "first") },
+        {
+          update_id: topicId + 2402,
+          message: {
+            ...rootText(topicId + 2, "second"),
+            message_thread_id: topicId,
+            is_topic_message: true,
+          },
+        },
+        { update_id: topicId + 2403, message: rootText(topicId + 3, "general") },
+      ]);
+      expect(turns()).toEqual(
+        new Map([
+          ["first", `agent:main:main:thread:${chat.id}:${topicId}`],
+          ["second", `agent:main:main:thread:${chat.id}:${topicId}`],
+          ["general", "agent:main:main"],
+        ]),
+      );
+      expect(sentThreadIds()).toEqual(
+        new Map([
+          ["re:first", topicId],
+          ["re:second", topicId],
+          ["re:general", undefined],
+        ]),
+      );
+    },
+  );
+
+  it("does not admit an unauthorized adopted DM topic message", async () => {
+    const config = dmTopicsConfig(false);
+    config.channels!.telegram!.dmPolicy = "allowlist";
+    config.channels!.telegram!.allowFrom = ["999999"];
+    const bot = await createBot(false, true, config, false);
+    await admitSpooledUpdates(bot, [
+      { update_id: 3200, message: topicCreated(800) },
+      { update_id: 3201, message: rootText(801, "first") },
+      {
+        update_id: 3202,
+        message: { ...rootText(802, "second"), message_thread_id: 800, is_topic_message: true },
+      },
+    ]);
+    expect(harness.replySpy).not.toHaveBeenCalled();
+    expect(apiPayloads("sendMessage")).toEqual([]);
+  });
+
   it("routes the adopted root message into the created topic and a later one to root", async () => {
     harness.replySpy.mockImplementation(async (ctx) => ({ text: `re:${ctx.RawBody}` }));
     const bot = await createBot(false, true, dmTopicsConfig(false), true);
