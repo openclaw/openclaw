@@ -255,6 +255,9 @@ const proxyMax = { supportsReasoningEffort: true, supportedReasoningEfforts: ["m
 const explicitMax = { reasoning_effort: "max" };
 const highOnly = { supportsReasoningEffort: true, supportedReasoningEfforts: ["high"] };
 const maxOnly = { supportedReasoningEfforts: ["max"] };
+const highAndMax = { supportedReasoningEfforts: ["high", "max"] };
+const noEfforts = { supportedReasoningEfforts: [] };
+const disabledMax = { ...maxOnly, supportsReasoningEffort: false };
 const disabledSwitch = { thinking: { type: "disabled" } };
 const binaryTemplate = {
   thinkingFormat: "qwen-chat-template" as const,
@@ -310,6 +313,14 @@ it.each([
   ["qwen", "qwen3.8-flash", "high", clearTemplateEffort, clearEffort, templateOff, null],
   ["zai", "glm-5.3", "high", {}, clearEffort, clearEffort, null],
   ["xiaomi", "mimo-v2.5", "high", highOnly, clearEffort, clearEffort, null],
+  ["xiaomi", "mimo-v2.5-pro", "high", highOnly, explicitMax, {}, "high"],
+  ["xiaomi", "mimo-v2.6-pro-ultraspeed", "off", highOnly, explicitMax, {}, undefined],
+  ["xiaomi-token-plan", "mimo-v2.5", undefined, highOnly, explicitMax, {}, undefined],
+  ["xiaomi-token-plan", "mimo-v2.6-flash", "max", noEfforts, explicitMax, {}, undefined],
+  ["xiaomi-token-plan", "mimo-v2.6-pro", "high", disabledMax, explicitMax, {}, undefined],
+  ["xiaomi", "mimo-v2.5", "high", highAndMax, explicitMax, {}, "max"],
+  ["xiaomi", "mimo-v2.5-pro", "high", {}, explicitMax, {}, "max"],
+  ["xiaomi-token-plan", "mimo-v2.6-pro-ultraspeed", "high", highOnly, explicitMax, {}, "max"],
   ["zai", "glm-5.3", "off", binaryTemplate, clearTemplate, clearTemplate, undefined],
   ["xiaomi", "mimo-v2.5", "off", binaryTemplate, clearTemplate, clearTemplate, undefined],
   ["zai", "glm-5.2", "high", binaryTemplate, {}, templateOff, undefined, undefined, templateOff],
