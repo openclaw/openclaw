@@ -193,7 +193,7 @@ it("keeps offline outbox rows editable across connection and sending updates", a
     ]).toEqual([offline, sending, offline]);
   await waitForSolid(() => expect(query(".chat-queue__item")).not.toBeNull());
   assertState(false, false);
-  renderComposerInto(container, { ...initial, offline: true, sending: true });
+  renderComposerInto(container, { ...initial, draft: "", offline: true, sending: true });
   assertState(true, true);
   await waitForSolid(() =>
     expect(container.querySelectorAll(".chat-queue__badge--reconnect")).toHaveLength(2),

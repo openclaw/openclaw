@@ -52,18 +52,23 @@ export function isPendingInputDismissHidden(view: ChatPendingInputView, id: stri
   return Boolean(view.dismissing?.has(id) || view.dismissed?.has(id));
 }
 
+function isCompletePendingInputPage(page: ChatPendingInputsPage) {
+  return page.nextBefore === undefined && page.items.length === page.total;
+}
+
 export function reconcileQueuedInputs(
   state: ChatState,
   queued: ChatPendingInputView["queuedInputs"],
   page: ChatPendingInputsPage,
   receipts?: ChatInputReceipts,
   queriedRunIds: readonly string[] = [],
-  merge = false,
+  source: "page" | "delta" = "page",
 ): ChatPendingInputView["queuedInputs"] {
+  const merge = source === "delta";
   if (!merge && page.queuedCount === 0) {
     return [];
   }
-  const completePage = !merge && page.nextBefore === undefined && page.items.length === page.total;
+  const completePage = !merge && isCompletePendingInputPage(page);
   const inactive = new Set(receipts && queriedRunIds);
   for (const receipt of receipts ?? []) {
     if (receipt.state === "pending" && receipt.queued) {
@@ -103,6 +108,56 @@ export function reconcileQueuedInputs(
     reconcileChatRunLifecycle(state, { runId: localRunId, clearLocalRun: true });
   }
   return retained;
+}
+
+export function pageOrderedQueuedInputs(
+  view: ChatPendingInputView,
+): ChatPendingInputView["queuedInputs"] {
+  if (!view.queuedInputPageBounds) {
+    return view.queuedInputs;
+  }
+  const byId = new Map(view.queuedInputs.map((input) => [input.id, input]));
+  return [...view.queuedInputPageBounds.keys()].flatMap((id) => byId.get(id) ?? []);
+}
+
+export function setQueuedInputs(
+  view: ChatPendingInputView,
+  queuedInputs: ChatPendingInputView["queuedInputs"],
+  page?: ChatPendingInputsPage,
+  before?: number | "delta",
+) {
+  const ids = new Set(queuedInputs.map((input) => input.id));
+  const bounds = view.queuedInputPageBounds;
+  let order = [...(bounds?.keys() ?? view.queuedInputs.map((input) => input.id))].filter((id) =>
+    ids.has(id),
+  );
+  const pageIds = new Set(
+    page?.items.filter((input) => input.queued && ids.has(input.id)).map((input) => input.id),
+  );
+  if (page) {
+    if (before !== "delta" && isCompletePendingInputPage(page)) {
+      order = [...ids];
+    } else {
+      const newer =
+        typeof before === "number" ? order.findIndex((id) => (bounds?.get(id) ?? 0) >= before) : -1;
+      let at = newer < 0 ? order.length : newer;
+      for (const id of [...pageIds].toReversed()) {
+        const anchor = order.indexOf(id);
+        if (anchor < 0) {
+          order.splice(at, 0, id);
+        } else {
+          at = anchor;
+        }
+      }
+    }
+  }
+  view.queuedInputPageBounds = new Map(
+    [...order, ...ids].map((id) => [
+      id,
+      Math.max(bounds?.get(id) ?? 0, pageIds.has(id) ? (page?.nextBefore ?? 0) : 0),
+    ]),
+  );
+  view.queuedInputs = queuedInputs;
 }
 
 export function getChatPendingInputs(state: ChatState): ChatPendingInputView | undefined {
@@ -255,6 +310,9 @@ export function createPendingInputView(
     page: displayPage,
     revision: pendingInputRevision,
     queuedInputs,
+    queuedInputPageBounds: new Map(
+      queuedInputs.map((input) => [input.id, displayPage.nextBefore ?? 0]),
+    ),
     receiptRunIds: [],
     queuedCount: displayPage.queuedCount ?? 0,
     queueBefore: displayPage.nextBefore,
@@ -306,7 +364,7 @@ export function applyChatPendingInputs(
   if (!view) {
     view = createPendingInputView(state, displayPage, queuedInputs);
   } else {
-    view.queuedInputs = queuedInputs;
+    setQueuedInputs(view, queuedInputs, displayPage);
     view.queuedCount = displayPage.queuedCount ?? 0;
     view.queueBefore = displayPage.nextBefore;
     if (view.request && !ownsPendingInputRequest(state, view, view.request)) {
