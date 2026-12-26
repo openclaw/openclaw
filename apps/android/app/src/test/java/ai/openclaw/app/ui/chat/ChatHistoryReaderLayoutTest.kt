@@ -5,6 +5,7 @@ import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageContent
 import ai.openclaw.app.ui.design.ClawDesignTheme
 import android.app.Application
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -28,17 +29,21 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.test.swipeWithVelocity
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
 import org.junit.Assert.assertEquals
@@ -207,14 +212,35 @@ class ChatHistoryReaderLayoutTest {
   }
 
   @Test
+  fun transcriptFlingCanReachTheOlderPageAfterRelease() {
+    var requested = false
+    composeRule.setContent {
+      ClawDesignTheme {
+        val timeline = prepareChatHistory((1..13).map { row(it) }, "session", "session").buildTimeline(0, emptyList(), null)
+        val reader = rememberChatReaderScrollController("gateway|agent|fling", timeline, false, historyPaging = ChatHistoryPaging(hasOlder = true), onLoadOlderHistory = { requested = true })
+        ReaderList(reader, Modifier.fillMaxWidth().height(300.dp).testTag("transcript")) { messageRows(timeline) }
+      }
+    }
+    val distance = with(composeRule.density) { 48.dp.toPx() }
+    val velocity = with(composeRule.density) { 800.dp.toPx() }
+    composeRule.onNodeWithTag("transcript").performTouchInput {
+      swipeWithVelocity(center, center + Offset(0f, distance), endVelocity = velocity)
+    }
+    composeRule.waitForIdle()
+    assertTrue(requested)
+  }
+
+  @Test
   fun nestedScrollAndLayoutChangesDoNotAutoLoadOlderHistory() {
     var viewportHeight by mutableStateOf(300.dp)
     var loadCalls = 0
     val nestedListState = LazyListState(firstVisibleItemIndex = 10)
+    lateinit var transcript: LazyListState
     composeRule.setContent {
       ClawDesignTheme {
         val timeline = prepareChatHistory((1..8).map { row(it) }, "session", "session").buildTimeline(0, emptyList(), null)
         val reader = rememberChatReaderScrollController("gateway|agent|nested", timeline, false, historyPaging = ChatHistoryPaging(hasOlder = true), onLoadOlderHistory = { loadCalls += 1 })
+        transcript = reader.listState
         ReaderList(reader, Modifier.fillMaxWidth().height(viewportHeight).testTag("transcript")) {
           items(timeline.items, key = ::chatTimelineItemKey) { item ->
             check(item is ChatTimelineItem.Message)
@@ -233,7 +259,7 @@ class ChatHistoryReaderLayoutTest {
                   .single()
                   .text
                   .orEmpty(),
-                modifier = Modifier.height(60.dp),
+                modifier = Modifier.height(60.dp).focusable(),
               )
             }
           }
@@ -241,14 +267,29 @@ class ChatHistoryReaderLayoutTest {
       }
     }
     composeRule.waitForIdle()
+    val focused = composeRule.onNodeWithText("Message 6").assertIsDisplayed()
+    focused.performSemanticsAction(SemanticsActions.RequestFocus) { assertTrue(it()) }
+    focused.assertIsFocused()
     composeRule.runOnIdle { viewportHeight = 240.dp }
     composeRule.waitForIdle()
-    composeRule.onNodeWithTag("command-output").performTouchInput { swipeDown(startY = 20f, endY = 100f) }
+    assertTrue("Resize should scroll the focused row back into view", transcript.firstVisibleItemScrollOffset > 0)
+    assertEquals(0, loadCalls)
+    val output = composeRule.onNodeWithTag("command-output")
+    output.performTouchInput { swipeDown(startY = 20f, endY = 100f) }
     composeRule.waitForIdle()
     composeRule.onNodeWithTag("table").performTouchInput { swipe(Offset(right - 10f, centerY), Offset(left + 10f, centerY + 12f)) }
     composeRule.waitForIdle()
     assertEquals(0, loadCalls)
 
+    composeRule.runOnIdle { nestedListState.requestScrollToItem(0) }
+    composeRule.waitForIdle()
+    val before = output.getUnclippedBoundsInRoot().top
+    output.performTouchInput {
+      swipeWithVelocity(Offset(centerX, 20f), Offset(centerX, 110f), endVelocity = 600f)
+    }
+    composeRule.waitForIdle()
+    assertTrue("The parent must receive motion at the child edge", output.getUnclippedBoundsInRoot().top > before)
+    assertEquals(0, loadCalls)
     composeRule.onNodeWithTag("transcript").performTouchInput { swipeDown(startY = 40f, endY = 220f) }
     composeRule.waitForIdle()
     assertTrue("Expected direct upward scroll on transcript to trigger older load", loadCalls >= 1)

@@ -25,6 +25,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -234,6 +235,7 @@ internal fun rememberChatReaderScrollController(
       mutableStateOf(ChatReaderState(ownerSessionKey = sessionKey))
     }
   var isUserScrolling by remember(sessionKey) { mutableStateOf(false) }
+  var transcriptGesture by remember(listState) { mutableStateOf(false) }
   var restoring by remember(sessionKey) { mutableStateOf(readerState.readingItemKey != null && readerState.followTarget == null) }
 
   val navigation =
@@ -242,6 +244,7 @@ internal fun rememberChatReaderScrollController(
         // Explicit reading replaces the gesture; its idle must not restore following.
         // The viewport still hides Jump while the latest content remains visible.
         isUserScrolling = false
+        transcriptGesture = false
         restoring = false
         readerState = readerState.copy(followTarget = null, hasNewerContent = true)
       }
@@ -255,7 +258,12 @@ internal fun rememberChatReaderScrollController(
   }
   LaunchedEffect(navigation) {
     listState.interactionSource.interactions.collect { interaction ->
-      if (interaction is DragInteraction.Start) navigation.pause()
+      if (interaction is DragInteraction.Start) {
+        navigation.pause()
+        transcriptGesture = true
+      } else if (interaction is DragInteraction.Cancel) {
+        transcriptGesture = false
+      }
     }
   }
 
@@ -276,6 +284,14 @@ internal fun rememberChatReaderScrollController(
             navigation.cancelAutomatic()
           }
           return Offset.Zero
+        }
+
+        override suspend fun onPostFling(
+          consumed: Velocity,
+          available: Velocity,
+        ): Velocity {
+          transcriptGesture = false
+          return Velocity.Zero
         }
       }
     }
@@ -354,11 +370,12 @@ internal fun rememberChatReaderScrollController(
         navigation.anchors.clearReading()
         isUserScrolling = true
         readerState = readerState.copy(followTarget = null)
+        if (!transcriptGesture || !listState.lastScrolledForward) return@collect
         val oldestVisible =
           viewport.layout.visibleItemsInfo
             .lastOrNull()
             ?.index ?: return@collect
-        if (listState.lastScrolledForward && viewport.layout.totalItemsCount - 1 - oldestVisible <= ChatHistoryPrefetchThresholdItems) {
+        if (viewport.layout.totalItemsCount - 1 - oldestVisible <= ChatHistoryPrefetchThresholdItems) {
           currentOnLoadOlderHistory?.invoke()
         }
         return@collect
