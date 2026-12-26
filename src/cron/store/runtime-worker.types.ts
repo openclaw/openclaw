@@ -156,6 +156,7 @@ export type CronRuntimeMutationInputs = {
 };
 
 export type CronRunEventPlan = {
+  pendingTransientRetry?: boolean;
   outcomeIndex: number;
   job: CronJob;
   nextOccurrenceAtMs?: number;

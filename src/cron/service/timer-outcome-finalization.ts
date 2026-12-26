@@ -396,7 +396,7 @@ export async function finalizeCompletedCronRunOutcomes(
           emit(
             state,
             cronRunResultEvent(plan.job, outcome),
-            outcome.executionStarted === false
+            outcome.executionStarted === false && !plan.pendingTransientRetry
               ? { ...eventContext, runNotStarted: true }
               : eventContext,
           );

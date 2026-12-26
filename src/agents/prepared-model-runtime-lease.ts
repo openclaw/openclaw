@@ -47,6 +47,7 @@ import {
   preparedPluginGenerationSupportsSelections,
 } from "./prepared-model-runtime.plugin-generation.js";
 import { createPreparedModelRuntimeLease } from "./prepared-model-runtime.plugin-lifetime.js";
+import { noteCatalogRecoveryJoin } from "./prepared-model-runtime.refresh-scope.js";
 import {
   retirePreparedModelRuntimeOwnerIfUnused,
   type PreparedModelRuntimeOwnerRetention,
@@ -254,9 +255,7 @@ async function acquirePreparedModelRuntimeLeaseAttempt(
     const pending = racePromiseWithAbortSignal(awaited.promise, options.abortSignal);
     if (options.waitForReplacement) {
       const recovery = resolveConfiguredOwner(context.owners, rawInput)?.catalogRecovery;
-      if (recovery?.replacementGateId === awaited.gateId) {
-        recovery.scheduledAttempted = true;
-      }
+      noteCatalogRecoveryJoin(recovery, awaited, true);
       await options.waitForReplacement(pending, options.abortSignal);
     } else {
       await pending;

@@ -210,6 +210,20 @@ export function resolveSafeRefreshAgentIds(
   return agentIds;
 }
 
+export function noteCatalogRecoveryJoin(
+  recovery: PreparedModelRuntimeOwner["catalogRecovery"],
+  replacement: PreparedModelRuntimeReplacement,
+  scheduled: boolean,
+) {
+  if (!recovery || recovery.replacementGateId !== replacement.gateId) {
+    return false;
+  }
+  if (scheduled) {
+    recovery.scheduledAttempted = true;
+  }
+  return true;
+}
+
 export function createPreparedModelRuntimeRecovery(host: {
   owners: Map<string, PreparedModelRuntimeOwner>;
   canRecover: () => boolean;
@@ -334,10 +348,7 @@ export function createPreparedModelRuntimeRecovery(host: {
     const replacement = host.getAdmissionReplacement();
     if (replacement && !replacement.degraded) {
       assertPreparedModelRuntimeAdmissionCanWait();
-      const joinsRecovery = recovery.replacementGateId === replacement.gateId;
-      if (demand === "scheduled" && joinsRecovery) {
-        recovery.scheduledAttempted = true;
-      }
+      const joinsRecovery = noteCatalogRecoveryJoin(recovery, replacement, demand === "scheduled");
       await waitForPublication(replacement.promise);
       assertLifetime();
       if (joinsRecovery) {
