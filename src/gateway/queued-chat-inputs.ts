@@ -455,9 +455,6 @@ export async function continueSessionQueuedInputs(
       // A person's message never waits for older command results: each of those can take a turn.
       const source = decodeQueuedOperatorRecoverySource(JSON.parse(row.origin_source_json));
       const agentRequest = "agentRequest" in source ? source.agentRequest : undefined;
-      if (!agentRequest && !row.request_hash.startsWith("request:")) {
-        throw new Error("Queued input has no saved agent request; submit a new request.");
-      }
       admitted = await restoreGatewayQueuedOperatorRecovery({
         agentId: target.agentId,
         context,

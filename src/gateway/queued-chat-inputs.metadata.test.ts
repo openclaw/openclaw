@@ -222,9 +222,7 @@ it.each(["limited", "revoked", "consumed", "routed", "unsupported", "legacy"] as
     }
     if (mode === "legacy") {
       openOpenClawAgentDatabase({ agentId: fixture.scope.agentId, path: retained.target.storePath })
-        .db.prepare(
-          "UPDATE session_pending_inputs SET origin_source_json = json_remove(origin_source_json, '$.agentRequest') WHERE run_id = ?",
-        )
+        .db.prepare("UPDATE session_pending_inputs SET origin_source_json = NULL WHERE run_id = ?")
         .run(runId);
     }
     using warn = vi.spyOn(fixture.context.logGateway, "warn");
@@ -249,7 +247,7 @@ it.each(["limited", "revoked", "consumed", "routed", "unsupported", "legacy"] as
       if (mode === "legacy") {
         expect(warn).toHaveBeenCalledWith(
           expect.stringContaining(
-            `Queued input ${runId} was not sent after restart: Error: Queued input has no saved agent request`,
+            `Queued input ${runId} was not sent after restart: Error: Queued input has no original operator source`,
           ),
         );
       }
