@@ -111,7 +111,9 @@ import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.AbstractComposeView
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.SoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -2086,6 +2088,47 @@ class ChatComposerLayoutTest {
       awaitChatSendSettlement(viewModel, owner, sendJob, sent)
       assertEquals(JsonPrimitive(edited.substring(0, 13) + " final" + edited.substring(13)), sent.single()["message"])
       editor.assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString("")))
+    }
+  }
+
+  @Test
+  fun acceptedSendHidesKeyboardWhileRejectedSendKeepsItForEditing() {
+    prefs.gatewayRegistry.upsert(
+      GatewayRegistryEntry(stableId = AndroidScreenshotFixture.gatewayId, kind = GatewayRegistryEntryKind.MANUAL, name = "Test gateway"),
+    )
+    prefs.gatewayRegistry.setActive(AndroidScreenshotFixture.gatewayId)
+    val hides = AtomicInteger()
+    val keyboard =
+      object : SoftwareKeyboardController {
+        override fun show() = Unit
+
+        override fun hide() {
+          hides.incrementAndGet()
+        }
+      }
+    val viewModel = showChat(keyboardController = keyboard)
+    val owner = viewModel.captureChatShareOwner()
+    val editor = composerEditor()
+    val rejected = "Fix this rejected draft"
+    composeRule.runOnIdle {
+      viewModel.chatComposerState.textDrafts[owner] = rejected
+      val request = requireNotNull(viewModel.chatComposerState.beginSend(owner).request)
+      viewModel.chatComposerState.completeSend(request, accepted = false)
+    }
+    composeRule.waitForIdle()
+    editor.assertTextEquals(rejected)
+    composeRule.runOnIdle {
+      assertFalse(owner in viewModel.chatComposerState.sendStates.value)
+      assertEquals("A rejected send keeps the keyboard for editing", 0, hides.get())
+    }
+
+    val sendJob = AtomicReference<Job?>(null)
+    withChatSendRequests(onSendJob = sendJob::set) { sent ->
+      editor.performClick().performTextReplacement("Send and read the reply")
+      composeRule.onNodeWithContentDescription(nativeString("Send")).assertIsEnabled().performClick()
+      awaitChatSendSettlement(viewModel, owner, sendJob, sent)
+      editor.assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString("")))
+      composeRule.runOnIdle { assertEquals("An accepted send hides the keyboard", 1, hides.get()) }
     }
   }
 
@@ -6862,6 +6905,7 @@ class ChatComposerLayoutTest {
     restorationTester: StateRestorationTester? = null,
     scene: AndroidScreenshotScene = AndroidScreenshotScene.Chat,
     savedStateHandle: SavedStateHandle = SavedStateHandle(),
+    keyboardController: SoftwareKeyboardController? = null,
   ): MainViewModel {
     val viewModel = MainViewModel(app, prefs, savedStateHandle)
     viewModelStore.put("chat", viewModel)
@@ -6895,6 +6939,7 @@ class ChatComposerLayoutTest {
         CompositionLocalProvider(
           LocalLayoutDirection provides layoutDirection(),
           LocalChatImageDecodeDispatcher provides imageDecodeDispatcher,
+          *listOfNotNull(keyboardController?.let { LocalSoftwareKeyboardController provides it }).toTypedArray(),
         ) {
           ClawDesignTheme {
             renderedCanvasColor = ClawTheme.colors.canvas
