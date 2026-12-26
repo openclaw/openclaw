@@ -106,7 +106,7 @@ async function authorizePhysicalCopySourceReadPath(
       error instanceof Error &&
       error.message.startsWith("Codex fs sandbox denied read access to ")
     ) {
-      throw new Error(`Codex fs sandbox denied read access to ${sourcePath}`);
+      throw new Error(`Codex fs sandbox denied read access to ${sourcePath}`, { cause: error });
     }
     throw error;
   }
