@@ -1349,7 +1349,11 @@ describe("google-interactions provider", () => {
     const controller = new AbortController();
     const cancel = vi.fn();
     const frames =
-      textFrame(0, "first") + textFrame(1, "late") + completedSse() + "data: [DONE]\n\n";
+      `data: ${JSON.stringify({ event_type: "step.start", step: { type: "model_output", content: [] } })}\n\n` +
+      textFrame(0, "first") +
+      textFrame(1, "late") +
+      completedSse() +
+      "data: [DONE]\n\n";
     const body = makeStallingStream([new TextEncoder().encode(frames)], cancel);
     mockSse(body);
     const stream = streamGoogleInteractions(makeInteractionsModel(), basicContext, {
