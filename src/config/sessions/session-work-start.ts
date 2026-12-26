@@ -120,6 +120,12 @@ export function resolveSessionWorkStartBlock(
       true,
     );
   }
+  if (entry?.archivedAt !== undefined) {
+    return new SessionWorkStartError(
+      "archived",
+      `Session "${sessionKey}" is archived. Restore it before starting new work.`,
+    );
+  }
   if (entry?.providerReview && !options?.purpose) {
     try {
       if (!options?.providerReviewAcknowledgment) {
@@ -139,12 +145,6 @@ export function resolveSessionWorkStartBlock(
         `Session "${sessionKey}" provider review changed. Refresh the findings before continuing.`,
       );
     }
-  }
-  if (entry?.archivedAt !== undefined) {
-    return new SessionWorkStartError(
-      "archived",
-      `Session "${sessionKey}" is archived. Restore it before starting new work.`,
-    );
   }
   if (
     !options?.allowPendingWorkspace &&

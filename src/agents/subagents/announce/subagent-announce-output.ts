@@ -25,7 +25,10 @@ import type { SubagentRunReadRecord } from "../registry/subagent-registry-read.t
 import { prepareSubagentRunsSnapshotForRunIds } from "../registry/subagent-registry-state.js";
 import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
 import { isRequesterCompletionCohortCurrent } from "../registry/subagent-requester-settle-identity.js";
-import { recordLatestSubagentRun } from "../registry/subagent-run-generation.js";
+import {
+  isSameSubagentTask,
+  recordLatestSubagentRun,
+} from "../registry/subagent-run-generation.js";
 import type { SubagentRunOutcome } from "../subagent-run-outcome.types.js";
 import {
   prepareChildCompletionFindings,
@@ -469,8 +472,12 @@ export function selectCurrentRequesterCompletionRows(params: {
     filterCurrentDirectChildCompletionRows(params.rows, {
       requesterSessionKey: params.requesterSessionKey,
       requesterAgentId: params.requesterAgentId,
-      getLatestSubagentRunByChildSessionKey: (childSessionKey, childAgentId) =>
-        params.latestForSession(childSessionKey, undefined, childAgentId),
+      getLatestSubagentRunByChildSessionKey: (childSessionKey, childAgentId, task) =>
+        params.latestForSession(
+          childSessionKey,
+          task ? (candidate) => isSameSubagentTask(candidate, task) : undefined,
+          childAgentId,
+        ),
     }),
   );
 }

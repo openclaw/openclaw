@@ -299,7 +299,7 @@ test("periodic vacuum waits for an admitted reclamation to settle", async () => 
   }
 }, 20_000);
 
-test("uses background-worker write mode for maintenance-pages reclamation and worker mode for lifecycle-artifacts", async () => {
+test("uses background-worker write mode for maintenance-finalize reclamation and worker mode for lifecycle-artifacts", async () => {
   const { database, databaseOptions } = createFixture();
   const recordedModes: Array<{ operation: string | undefined; mode: unknown }> = [];
   const realWrite = sessionScope.runExclusiveSqliteSessionWrite;
@@ -312,7 +312,13 @@ test("uses background-worker write mode for maintenance-pages reclamation and wo
   try {
     await agentDb.closeOpenClawAgentDatabasesAsync();
     await runSqliteSessionReclamation({
-      plan: { kind: "maintenance-pages", databaseOptions, materializedPlans: [] },
+      plan: {
+        kind: "maintenance-finalize",
+        agentId: "main",
+        databaseOptions,
+        entries: [],
+        materializedPlans: [],
+      },
     });
     const maintenanceModes = recordedModes.splice(0);
     expect(

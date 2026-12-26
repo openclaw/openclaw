@@ -15,7 +15,7 @@ export type AgentInputRecoveryAdmission = {
 export type AgentDatabasePreparation = {
   readonly hasPendingAgents: boolean;
   registerInputRecovery(agentId: string, recovery: AgentInputRecoveryAdmission): void;
-  isAgentInputRecoveryPending(agentId: string): boolean;
+  isAgentInputRecoveryPending(agentId: string, sessionKey?: string): boolean;
   waitForAgentPreparation(
     this: void,
     agentId: string,

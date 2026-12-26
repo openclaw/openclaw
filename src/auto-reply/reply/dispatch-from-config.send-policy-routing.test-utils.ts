@@ -861,7 +861,7 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
     },
   ] satisfies HarnessDeliveryCase[])("$name", runHarnessDeliveryCase);
 
-  it("records a rejected source delivery after a runtime-derived fallback", async () => {
+  it("tells the person about a rejected runtime-derived fallback when sending is allowed", async () => {
     registerAgentHarness({
       id: "codex",
       label: "Codex",
@@ -899,8 +899,37 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
       expect.objectContaining({ kind: "final" }),
     );
     expect(onError).toHaveBeenCalledWith(deliveryError, expect.objectContaining({ kind: "final" }));
-    expect(dispatcher.getQueuedCounts()).toEqual({ tool: 0, block: 0, final: 1 });
-    expect((await dispatcher.waitForIdle())?.counts.final.failedAfterSend).toBe(1);
+    expect(deliver).toHaveBeenCalledTimes(2);
+    expect(deliver).toHaveBeenLastCalledWith(
+      expect.objectContaining({ text: "Part of my reply may be missing. Please ask again." }),
+      expect.objectContaining({ kind: "final" }),
+    );
+    expect(dispatcher.getQueuedCounts()).toEqual({ tool: 0, block: 0, final: 2 });
+    expect((await dispatcher.waitForIdle())?.counts.final.failedAfterSend).toBe(2);
+  });
+
+  it.each([
+    { sendPolicy: "allow", sends: ["Final", "Part of my reply may be missing. Please ask again."] },
+    { sendPolicy: "deny", sends: [] },
+  ] as const)("sends a failure notice only when allowed ($sendPolicy)", async (testCase) => {
+    sessionStoreMocks.currentEntry = sendPolicySessionEntry(testCase.sendPolicy);
+    const sent: Array<string | undefined> = [];
+    const replyResolver = vi.fn(async () => ({ text: "Final" }) satisfies ReplyPayload);
+
+    await dispatchTestReply(
+      buildTestCtx({ ChatType: "direct", SessionKey: "test:session" }),
+      emptyConfig,
+      createReplyDispatcher({
+        deliver: async ({ text }) => {
+          sent.push(text);
+          throw new Error("source transport rejected final");
+        },
+      }),
+      replyResolver,
+    );
+
+    expect(replyResolver).toHaveBeenCalledOnce();
+    expect(sent).toEqual(testCase.sends);
   });
 
   it("honors parent model overrides before Codex direct source delivery defaults", async () => {

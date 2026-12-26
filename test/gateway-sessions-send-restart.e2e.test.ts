@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
+import { readTranscriptExportSnapshotReadOnlySync } from "../src/config/sessions/session-accessor.sqlite-export-read.js";
 import { writeToolCall } from "../src/gateway/gateway-provider-fixture.test-support.js";
 import { createSubagentModelConfig } from "../src/gateway/server.subagent-stop-settlement.product.test-support.js";
 import { openNodeSqliteDatabase } from "../src/infra/node-sqlite.js";
-import { restartToolNames } from "./gateway-restart.test-support.js";
+import { readRestartSession, restartToolNames } from "./gateway-restart.test-support.js";
 import { connectGatewayStatusClient } from "./helpers/gateway-e2e-harness.js";
 import { readRequestText } from "./helpers/gateway-integration-fixtures.js";
 import { startOpenAiResponsesModelServer } from "./helpers/openai-responses-model-fixture.js";
@@ -166,13 +167,26 @@ it.skipIf(process.platform === "win32").for(["followup", "steer", "steer-global"
     };
     const connect = () => connectGatewayStatusClient(instance, 60_000);
     let client: Awaited<ReturnType<typeof connect>> | undefined;
+    const isNotice = (text: string) => text.includes("did not deliver a message this chat sent");
     const undeliveredNotices = async () => {
       const history = await client!.request<{ messages?: unknown[] }>("chat.history", {
         sessionKey: chat("sender"),
       });
-      return (history.messages ?? [])
-        .map((message) => JSON.stringify(message))
-        .filter((text) => text.includes("did not deliver a message this chat sent"));
+      expect((history.messages ?? []).map((message) => JSON.stringify(message))).toEqual(
+        expect.arrayContaining([expect.stringContaining("SENDER-TASK")]),
+      );
+      expect(
+        (history.messages ?? []).filter((message) => isNotice(JSON.stringify(message))),
+      ).toEqual([]);
+      const agentDir = instance.state.agentDir("main");
+      const session = readRestartSession(agentDir, chat("sender"));
+      const saved = readTranscriptExportSnapshotReadOnlySync({
+        agentId: "main",
+        sessionKey: chat("sender"),
+        sessionId: session!.sessionId as string,
+        storePath: path.join(agentDir, "openclaw-agent.sqlite"),
+      });
+      return (saved?.events ?? []).map((event) => JSON.stringify(event)).filter(isNotice);
     };
     const send = (name: string, message: string) =>
       client!.request("chat.send", {

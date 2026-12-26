@@ -106,6 +106,13 @@ export type SessionProjectionStatusWorkerInput = {
   sessionId: string;
 };
 
+export type SessionProjectionScanWorkerInput = {
+  kind: "projection-scan";
+  database: { agentId: string; path: string };
+  env: NodeJS.ProcessEnv;
+  after: string;
+};
+
 export type SessionTranscriptAnchorsWorkerInput = {
   kind: "transcript-anchors";
   database: { agentId: string; path: string };

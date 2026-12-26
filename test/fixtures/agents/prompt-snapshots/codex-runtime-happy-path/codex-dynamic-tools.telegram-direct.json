@@ -156,7 +156,7 @@
           "type": "string"
         },
         "final": {
-          "description": "Source send: false=progress, true=complete. Defaults: solo=final; direct embedded with a non-message tool=progress. React: true=whole reply, else false/omit. Confirmed final ends turn.",
+          "description": "Source send: false=progress, true=complete. Defaults: solo=final; direct embedded with a non-message tool=progress. React: true=whole reply (if only asked to react, even to an older message, add no text), else false/omit. Confirmed final ends turn.",
           "type": "boolean"
         },
         "forceDocument": {
@@ -211,7 +211,6 @@
           "type": "string"
         },
         "message_id": {
-          "description": "snake_case alias of messageId; same defaults.",
           "type": "string"
         },
         "messageId": {
@@ -608,7 +607,6 @@
           "type": "integer"
         },
         "track_tool_calls": {
-          "description": "snake_case alias of trackToolCalls.",
           "type": "boolean"
         },
         "trackToolCalls": {
@@ -2131,7 +2129,7 @@
       },
       {
         "deferLoading": true,
-        "description": "List visible session metadata and groups; filter ownerId/creatorId, projectId/workspaceDir, group, hasBoard, kind/agent/activity/archive. relationship=owned|created|involving selects the authenticated requesting user's sessions, not the agent's owner. pinned selects the signed-in requester's sidebar; omitted pin state is unknown. Metadata-only by default. limit defaults to 100; larger requests stay valid but limitApplied never exceeds 200. count is this page, not an inventory total. Continue with nextOffset and identical filters while hasMore; truncationReason names a scan/byte budget. Pages are live: deduplicate by agentId/key/sessionId or restart for a fresh inventory. archived=all includes active and archived rows. Preview recent messages inline via includeLastMessage/messageLimit; includeDerivedTitles adds derived titles. enrichmentOmitted means previews exceeded the byte budget; read history separately. hasBoard reports saved dashboard presence without content; omitted means unknown, not empty. Use before history/send target selection. Never loop-poll sessions_list for children; check status only on demand, debug, or intervention.",
+        "description": "List visible session metadata and groups; filter ownerId/creatorId, projectId/workspaceDir, group, hasBoard, kind/agent/activity/archive. relationship=owned|created|involving selects the authenticated requesting user's sessions, not the agent's owner. pinned selects the signed-in requester's sidebar; omitted pin state is unknown. Metadata-only by default. limit defaults to 100; larger requests stay valid but limitApplied never exceeds 200. count is this page, not an inventory total. Continue with nextOffset and identical filters while hasMore; truncationReason names a scan/byte budget. Pages are live: deduplicate by agentId/key/sessionId or restart for a fresh inventory. archived=all includes active and archived rows. Preview recent messages inline via includeLastMessage/messageLimit (up to 20 per session); includeDerivedTitles adds derived titles. enrichmentOmitted means previews exceeded the byte budget; read history separately. hasBoard reports saved dashboard presence without content; omitted means unknown, not empty. Use before history/send target selection. Never loop-poll sessions_list for children; check status only on demand, debug, or intervention.",
         "inputSchema": {
           "properties": {
             "activeMinutes": {
