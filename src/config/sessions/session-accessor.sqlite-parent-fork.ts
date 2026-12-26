@@ -41,7 +41,7 @@ export type ParentForkSourceTranscript = {
   storedFields?: ReadonlyMap<string, Record<string, unknown>>;
   cwd?: string;
   version: number;
-  labelsToWrite: Array<{ targetId: string; label?: string; timestamp: string }>;
+  labelsToWrite: Array<{ targetId: string; label?: string; timestamp?: string }>;
   leafId: string | null;
   preserveLeafControl: boolean;
 };
@@ -316,12 +316,7 @@ export function resolveParentForkSourceTranscript(
 function selectForkLabels(entries: Iterable<TranscriptEvent>, copiedIds: ReadonlySet<string>) {
   const latest = new Map<string, ParentForkSourceTranscript["labelsToWrite"][number]>();
   for (const entry of entries) {
-    if (
-      isIndexedSessionEntry(entry) &&
-      entry.type === "label" &&
-      copiedIds.has(entry.targetId) &&
-      typeof entry.timestamp === "string"
-    ) {
+    if (isIndexedSessionEntry(entry) && entry.type === "label" && copiedIds.has(entry.targetId)) {
       const { targetId, timestamp } = entry;
       const label = entry.label || undefined;
       if (copiedIds.has(entry.id)) {

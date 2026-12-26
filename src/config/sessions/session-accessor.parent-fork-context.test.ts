@@ -365,6 +365,15 @@ it.each<{ name: string; after: Row[]; labels: Record<string, string>; unindexed?
     labels: { e2: "keep" },
   },
   {
+    name: "imported without a timestamp after a removal",
+    after: [
+      mark("m1", "last", "e2"),
+      { ...mark("m2", "last", "e2", "keep"), timestamp: undefined },
+      { ...branch("b"), parentId: "m2" },
+    ],
+    labels: { e2: "keep" },
+  },
+  {
     name: "set and followed by an invalid imported bookmark",
     after: [
       mark("m1", "last", "e2", "keep"),
