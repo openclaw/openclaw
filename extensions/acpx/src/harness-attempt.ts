@@ -2036,6 +2036,7 @@ export async function runAcpHarnessAttempt(params: {
       throw approvalFailure ?? backendError.error;
     }
     if (
+      !cancelled &&
       !answerBeforeRetry &&
       toolStarts > 0 &&
       lastSilentAt === toolStarts &&

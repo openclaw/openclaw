@@ -783,6 +783,7 @@ it.each<{
   trigger: string;
   terminalStatus: "completed" | "cancelled";
   explained: boolean;
+  kept?: string;
   narration?: string;
   status?: "completed" | "failed";
   facts?: Record<string, boolean>;
@@ -808,6 +809,16 @@ it.each<{
     status: "completed",
     explained: false,
   },
+  {
+    ...narratedSilence,
+    narration: "I saved two records.",
+    terminalStatus: "cancelled",
+    facts: {},
+    trigger: "user",
+    status: "completed",
+    explained: false,
+    kept: "I saved two records.",
+  },
 ])(
   "explains a failed tool after a progress post unless a completed interactive turn chose silence (final $final, trigger $trigger, $terminalStatus, narration $narration, tool $status, $facts)",
   async ({
@@ -815,6 +826,7 @@ it.each<{
     trigger,
     terminalStatus,
     explained,
+    kept,
     narration,
     status,
     facts = messagingSent,
@@ -828,6 +840,9 @@ it.each<{
     const text = calls.at(-1)?.[0].message.content.at(-1)?.text;
     if (explained) {
       expect(text).toContain("reported a failed tool operation");
+    } else if (kept) {
+      expect(text).toBe(kept);
+      expect(result.assistantTexts).toEqual([kept]);
     } else {
       expect(text).toBe("NO_REPLY");
       expect(result.assistantTexts).toEqual(["NO_REPLY"]);
