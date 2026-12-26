@@ -25,6 +25,7 @@ export type ChatRunStartupState =
       state: "status";
       runId: string;
       phase: "answer" | "finishing";
+      waitReason?: never;
       fallbackModel?: never;
       fallbackCause?: never;
       seq?: number;
@@ -33,6 +34,7 @@ export type ChatRunStartupState =
       state: "status";
       runId: string;
       phase: "retrying" | "fallback";
+      waitReason?: never;
       fallbackModel?: string;
       fallbackCause?: { route: string; reason: string };
       retryAt?: number;
@@ -54,13 +56,6 @@ export function reconcileChatRunStartup(
     return;
   }
   const current = host.chatRunStartup;
-  const addsDeviceWait =
-    current?.state === "status" &&
-    current.phase === "provisioning_environment" &&
-    next.state === "status" &&
-    next.phase === "provisioning_environment" &&
-    next.waitReason === "device" &&
-    next.seq === current.seq;
   if (current?.runId === next.runId) {
     const nextIsStatus = next.state === "status";
     const currentIsStatus = current.state === "status";
@@ -94,7 +89,9 @@ export function reconcileChatRunStartup(
       (current.seq !== undefined &&
         (next.seq === undefined
           ? nextIsStatus && next.phase !== "answer" && next.phase !== "finishing"
-          : next.seq <= current.seq && !addsDeviceWait))
+          : next.seq < current.seq ||
+            (next.seq === current.seq &&
+              (next.state !== "status" || next.waitReason !== "device"))))
     ) {
       return;
     }
@@ -142,7 +139,7 @@ export function chatStartupStatusLabel(
   placement: ApplicationPlacementStartupStatus | null | undefined,
   environmentStartStatus: WorkerEnvironmentStartStatus | undefined = placement?.startStatus,
 ): string | undefined {
-  if (run?.phase === "provisioning_environment" && run.waitReason === "device") {
+  if (run?.waitReason === "device") {
     return t("chat.startupStatus.waitingForDevice");
   }
   const startStatus = environmentStartStatus;

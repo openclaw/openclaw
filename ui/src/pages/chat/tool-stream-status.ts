@@ -317,7 +317,9 @@ export function handleStreamStatus(host: ToolStreamHost, payload: AgentEventPayl
   }
   if (
     payload.stream === "run_status" &&
-    (payload.data.phase === "waiting_for_model" || payload.data.phase === "starting_model")
+    (payload.data.phase === "waiting_for_model" ||
+      payload.data.phase === "starting_model" ||
+      payload.data.phase === "provisioning_environment")
   ) {
     reconcileChatRunStartup(host, {
       state: "status",
@@ -325,17 +327,9 @@ export function handleStreamStatus(host: ToolStreamHost, payload: AgentEventPayl
       phase: payload.data.phase,
       ...(payload.data.phase === "waiting_for_model"
         ? { waitReason: payload.data.reason === "slot" ? "slot" : "response" }
-        : {}),
-      seq: payload.seq,
-    });
-    return true;
-  }
-  if (payload.stream === "run_status" && payload.data.phase === "provisioning_environment") {
-    reconcileChatRunStartup(host, {
-      state: "status",
-      runId: payload.runId,
-      phase: "provisioning_environment",
-      ...(payload.data.reason === "device" ? { waitReason: "device" as const } : {}),
+        : payload.data.reason === "device"
+          ? { waitReason: "device" as const }
+          : {}),
       seq: payload.seq,
     });
     return true;
