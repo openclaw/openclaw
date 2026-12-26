@@ -8,6 +8,7 @@ import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js"
 import { WorktreeGcProgress } from "../../agents/worktrees/gc-progress.js";
 import { initializeGitFixture } from "../../agents/worktrees/git-fixture.test-support.js";
 import * as registryRead from "../../agents/worktrees/registry-read.js";
+import { WorktreePendingMergeError } from "../../agents/worktrees/removal-errors.js";
 import { managedWorktrees, WorktreeSnapshotError } from "../../agents/worktrees/service.js";
 import type {
   ManagedWorktreeGcResult,
@@ -310,6 +311,20 @@ it("maps snapshot failures onto a structured removed=false result", async () => 
   await expectResult(invoke("remove", { id: record.id }), {
     removed: false,
     snapshotError: "nested gitlink",
+  });
+});
+
+it("refuses removal of a pending integration without admitting a mutation", async () => {
+  const pending = new WorktreePendingMergeError("Workspace integration is pending");
+  vi.spyOn(managedWorktrees, "remove").mockRejectedValue(pending);
+  const response = await requests()("remove", { id: record.id });
+
+  expect(response?.[0]).toBe(false);
+  expect(response?.[2]).toMatchObject({
+    code: "UNAVAILABLE",
+    message: String(pending),
+    retryable: false,
+    details: { code: "WORKSPACE_INTEGRATION_PENDING", mutationAccepted: false },
   });
 });
 

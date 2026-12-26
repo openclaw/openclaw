@@ -27,6 +27,7 @@ import {
   readLiveRegistryWorktreeByPath,
   readRegistryWorktree,
 } from "../../agents/worktrees/registry-read.js";
+import { WorktreePendingMergeError } from "../../agents/worktrees/removal-errors.js";
 import { captureWorktreeRunEndContext } from "../../agents/worktrees/run-end-lifecycle.js";
 import { managedWorktrees, WorktreeSnapshotError } from "../../agents/worktrees/service.js";
 import type { SessionWorktreeRecoveryTarget } from "../../agents/worktrees/session-recovery.js";
@@ -402,7 +403,11 @@ export const worktreesHandlers: GatewayRequestHandlers = {
           ? { details: { snapshotError: error.snapshotError } }
           : !recorded && error instanceof UnstagedWorkspacePathError
             ? { details: { code: "WORKSPACE_STAGE_CURRENT_PATH_UNSAFE" } }
-            : {}),
+            : !recorded && error instanceof WorktreePendingMergeError
+              ? {
+                  details: { code: "WORKSPACE_INTEGRATION_PENDING", mutationAccepted: false },
+                }
+              : {}),
         retryable: false,
       });
       return;

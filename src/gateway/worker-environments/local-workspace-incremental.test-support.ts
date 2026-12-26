@@ -521,3 +521,30 @@ export async function proveWorkerOwnedArchive(owner: LocalWorkspaceOwner) {
   await expectMissing(owner.worktree.path, "");
   expect(parse).not.toHaveBeenCalled();
 }
+
+export async function proveLosslessRemovalKeepsPendingIntegration(owner: LocalWorkspaceOwner) {
+  const { service } = await prepareLocalWorkspaceArchiveFixture(owner);
+  await prepare(owner);
+  // A published, clean branch passes the lossless checks and reaches the archive.
+  await requireGit(owner.worktree.path, ["update-ref", "refs/remotes/origin/main", "HEAD"]);
+  const snapshot = await requireGit(owner.worktree.repoRoot, ["rev-parse", "HEAD"]);
+  const mergePath = path.resolve(
+    owner.worktree.path,
+    await requireGit(owner.worktree.path, ["rev-parse", "--git-path", "MERGE_HEAD"]),
+  );
+  // An interrupted prepare_pr or refresh_base leaves MERGE_HEAD behind.
+  await fs.writeFile(mergePath, `${snapshot}\n`);
+  const read = async () =>
+    (await service.listRegistryRecords()).find((record) => record.id === owner.worktree.id);
+
+  expect(await service.removeIfLossless(owner.worktree.id)).toBe(false);
+  expect((await read())?.runEndCleanup).toMatchObject({ outcome: "retained-busy" });
+  expect((await read())?.removedAt).toBeUndefined();
+  expect((await fs.stat(owner.worktree.path)).isDirectory()).toBe(true);
+  expect(await fs.readFile(mergePath, "utf8")).toBe(`${snapshot}\n`);
+
+  // The refusal releases its removal claim, so a finished merge can be removed.
+  await fs.unlink(mergePath);
+  expect(await service.removeIfLossless(owner.worktree.id)).toBe(true);
+  await expectMissing(owner.worktree.path, "");
+}

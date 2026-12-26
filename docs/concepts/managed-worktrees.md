@@ -412,7 +412,8 @@ These commands always act on this machine, never on a remote Gateway. While a Ga
 - `list` shows missing checkouts as `retirementCandidates`.
 - `list --json` adds `cleanup` for failed removals: `state` (`preserved` or `retrying`), `reason`, `attempts`, and `nextAttemptAt` (or `null`).
 - `remove` on a preserved worktree exits 1 with `{ "removed": false, "preserved": { ... } }`. After fixing the cause, add `--retry-preserved`, which works with `--force` or `--exact-state` but not `--if-lossless`.
-- `remove --if-lossless --json` returns `removed` and `cleanup`. A kept worktree has `removed: false`.
+- `remove --if-lossless --json` returns `removed` and `cleanup`. A kept worktree has `removed: false`. A pending `github_publish` integration also keeps it.
+- `remove` without `--if-lossless` refuses a pending integration with code `WORKSPACE_INTEGRATION_PENDING` and changes nothing.
 - `gc` starts cleanup and prints `openclaw worktrees gc --job <id>` to follow it. It also deletes orphaned `openclaw/*` branches. When the Gateway is stopped, it runs in the foreground and exits nonzero if some cleanup failed.
 
 In the Control UI, **Sessions → Worktrees** creates, removes, restores, and cleans up worktrees. **Cleanup stopped** explains a kept worktree; **Retry cleanup** retries it. **Automatic base** uses the remote default, or `HEAD` without `origin`.
