@@ -15,11 +15,12 @@ import type { DaemonLifecycleOptions } from "./types.js";
 
 const SAFE_RESTART_METADATA_REFRESH_TIMEOUT_MS = 5_000;
 
-function restartFlagConflictError(message: string): ExpectedCliError {
+function restartFlagConflictError(message: string, cause?: unknown): ExpectedCliError {
   return new ExpectedCliError({
     message,
     humanOutput: `${theme.error("Error:")} ${message}`,
     machineOutput: message,
+    ...(cause === undefined ? {} : { cause }),
   });
 }
 
@@ -32,6 +33,9 @@ export function assertNativeRestartFlags(opts: DaemonLifecycleOptions): void {
   if (opts.skipDeferral && !opts.safe) {
     throw restartFlagConflictError("--skip-deferral requires --safe");
   }
+  if (opts.safe) {
+    assertSafeRestartFlags(opts);
+  }
 }
 
 export function resolveGatewayRestartIntentOptions(
@@ -43,13 +47,17 @@ export function resolveGatewayRestartIntentOptions(
   if (opts.force) {
     return { force: true, waitMs: resolveGatewayRestartDeferralTimeoutMs() };
   }
-  return opts.wait === undefined ? undefined : { waitMs: parseDurationMs(opts.wait) };
+  if (opts.wait === undefined) {
+    return undefined;
+  }
+  try {
+    return { waitMs: parseDurationMs(opts.wait) };
+  } catch (error) {
+    throw restartFlagConflictError(formatErrorMessage(error), error);
+  }
 }
 
-export async function runSafeGatewayRestart(
-  opts: DaemonLifecycleOptions,
-  target?: { pid: number; ownerId: string; port: number },
-): Promise<boolean> {
+function assertSafeRestartFlags(opts: DaemonLifecycleOptions): void {
   if (opts.force) {
     throw restartFlagConflictError(
       "--safe cannot be combined with --force; omit --safe to begin a forced restart",
@@ -60,6 +68,13 @@ export async function runSafeGatewayRestart(
       "--safe cannot be combined with --wait; safe restart uses gateway deferral",
     );
   }
+}
+
+export async function runSafeGatewayRestart(
+  opts: DaemonLifecycleOptions,
+  target?: { pid: number; ownerId: string; port: number },
+): Promise<boolean> {
+  assertSafeRestartFlags(opts);
   const skipDeferral = opts.skipDeferral === true;
   const params = {
     reason: "gateway.restart.safe",
