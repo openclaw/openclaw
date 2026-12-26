@@ -284,7 +284,7 @@ export function createRequestBoundaryCompaction(params: {
           sessionFile: params.session.sessionFile ?? "",
         });
       }
-      if (params.runId && !idle) {
+      if (params.runId && (!idle || atTrigger)) {
         getProviderPromptState(params.runId).persistentReasoning?.recordCompaction(
           context.messages,
         );
@@ -360,13 +360,17 @@ export function createRequestBoundaryCompaction(params: {
       early.route.provider === model.provider &&
       early.route.model === model.id
     ) {
-      const waitedFrom = Date.now();
-      await racePromiseWithAbortSignal(early.done, requestOptions.signal);
-      assertActive();
-      log.info("Waited for the early compaction summary", {
-        sessionKey,
-        waitMs: Date.now() - waitedFrom,
-      });
+      if (early.sent) {
+        const waitedFrom = Date.now();
+        await racePromiseWithAbortSignal(early.done, requestOptions.signal);
+        assertActive();
+        log.info("Waited for the early compaction summary", {
+          sessionKey,
+          waitMs: Date.now() - waitedFrom,
+        });
+      } else {
+        early.cancel();
+      }
     }
     const idle = idleKey
       ? promptCacheKeepWarmState.held.get(idleKey, manager.getSessionTarget())

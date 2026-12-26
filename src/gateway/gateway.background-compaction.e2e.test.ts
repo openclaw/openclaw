@@ -390,3 +390,36 @@ it("writes the summary and saves notes at the limit that a larger reply reserve 
   await fill(key, 130_000);
   await until(() => expect(requests.toSorted()).toEqual(["answer", "notes", "summary"]));
 }, 180_000);
+
+it("summarizes in front of the request when the early summary is still queued", async () => {
+  await start();
+  const slow = "agent:main:slow";
+  const key = "agent:main:queued";
+  await fill(slow, ABOVE_EARLY_MARK);
+  await until(() => expect(held).toHaveLength(1));
+  await fill(key, ABOVE_TRIGGER);
+  await until(() => expect(promptCacheKeepWarmState.early.size).toBe(2));
+  summaries = "write";
+  requests.length = 0;
+  await send(key, "Asked at the trigger", 5_000);
+  expect(requests).toEqual(["summary", "answer"]);
+  expect(answers.at(-1)).toContain("carried-by-checkpoint");
+  expect(compactions(key)).toBe(1);
+  held.shift()?.();
+  await settled();
+  expect(stored(slow)?.idleSummary).toBeDefined();
+}, 180_000);
+
+it("saves no early notes for a chat that started over during the summary", async () => {
+  await start("memory");
+  const key = "agent:main:restarted-chat";
+  await fill(key, ABOVE_EARLY_MARK);
+  await until(() => expect(held).toHaveLength(1));
+  await until(() => expect(requests).toContain("notes"));
+  await chat.client.request("sessions.reset", { key });
+  requests.length = 0;
+  await send(key, "A new start", 5_000);
+  await new Promise((resolve) => setTimeout(resolve, 2_000));
+  expect(requests).toEqual(["answer"]);
+  expect(stored(key)?.memoryFlush?.compactionCount).toBeUndefined();
+}, 180_000);

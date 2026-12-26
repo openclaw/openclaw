@@ -95,6 +95,7 @@ import {
   resolvePromptCacheKeepWarmLeadMs,
   type PromptCacheKeepWarmCandidate as Candidate,
   type PromptCacheIdleCompaction,
+  type EarlySummary,
 } from "./prompt-cache-keep-warm-candidates.js";
 import type { CompactionResult } from "./runtime/index.js";
 import type { SessionForkRequester } from "./session-fork-requester.js";
@@ -138,6 +139,9 @@ const PING_TIMEOUT_MS = 60_000;
 const PREWARM_PROMPT = ".";
 const IDLE_COMPACTION_PINGS = 2;
 const MAX_EARLY_SUMMARIES = 4;
+const KEEP_WARM_OWNER = "core:prompt-cache-keep-warm";
+// Summaries take minutes and pings must be on time, so they never share a queue.
+const EARLY_SUMMARY_OWNER = "core:early-compaction-summary";
 const EARLY_SUMMARY_RECHECK_MS = 15_000;
 
 const NOTED_SKIPS = new Set([
@@ -775,6 +779,7 @@ async function summarizeIdleSession(params: {
   expiresAt: number;
   series: Pick<Series, "promptTokens" | "ttlMs" | "nextView" | "windowCovers">;
   signal: AbortSignal;
+  owner?: string;
   onRequest?: () => void;
 }): Promise<SlotOutcome> {
   const { cfg, source, model, compaction, signal } = params;
@@ -872,7 +877,7 @@ async function summarizeIdleSession(params: {
           prompt: instruction,
           tools: [],
           runId: `prompt-cache-keep-warm-${randomUUID()}`,
-          owner: "core:prompt-cache-keep-warm",
+          owner: params.owner ?? KEEP_WARM_OWNER,
           model,
           workspaceDir: params.workspaceDir,
           requester: params.requester,
@@ -1191,7 +1196,7 @@ async function processCandidate(
         prompt: PREWARM_PROMPT,
         tools: [],
         runId: `prompt-cache-keep-warm-${randomUUID()}`,
-        owner: "core:prompt-cache-keep-warm",
+        owner: KEEP_WARM_OWNER,
         model,
         workspaceDir: prepared.workspaceDir,
         requester,
@@ -1451,6 +1456,7 @@ async function writeEarlySummary(
     series,
     expiresAt: touchAt + series.ttlMs,
     signal,
+    owner: EARLY_SUMMARY_OWNER,
     onRequest: started,
   });
   if (!outcome.ok) {
@@ -1520,29 +1526,14 @@ export async function startEarlySummary(
 ): Promise<boolean> {
   const cfg = getRuntimeConfig();
   const key = candidateKey(candidate.agentId, candidate.sessionKey);
-  const running = state.early.get(key);
-  if (running) {
-    return running.started;
-  }
-  if (
-    isIdleSummaryDisabled(cfg) ||
-    state.early.size >= MAX_EARLY_SUMMARIES ||
-    !isPromptCacheKeepWarmSessionKey(candidate.sessionKey)
-  ) {
+  if (isIdleSummaryDisabled(cfg) || !isPromptCacheKeepWarmSessionKey(candidate.sessionKey)) {
     return false;
   }
   const session = await readCandidateSession({ ...candidate, dueAtMs: 0 }, signal);
   const promptTokens = resolveFreshSessionTotalTokens(session?.entry);
   const contextWindow = session?.entry.contextTokens;
-  if (
-    !session ||
-    !contextWindow ||
-    !promptTokens ||
-    promptTokens < MIN_PROMPT_TOKENS ||
-    state.early.has(key) ||
-    state.early.size >= MAX_EARLY_SUMMARIES
-  ) {
-    return (await state.early.get(key)?.started) ?? false;
+  if (!session || !contextWindow || !promptTokens || promptTokens < MIN_PROMPT_TOKENS) {
+    return false;
   }
   const { reserveTokens } = readCompactionSettings(
     cfg,
@@ -1565,17 +1556,31 @@ export async function startEarlySummary(
   if (!model) {
     return false;
   }
+  const running = state.early.get(key);
+  if (running) {
+    return running.sessionId === session.entry.sessionId &&
+      running.route.provider === model.provider &&
+      running.route.model === model.model
+      ? running.started
+      : false;
+  }
+  if (state.early.size >= MAX_EARLY_SUMMARIES) {
+    return false;
+  }
   const planned = Promise.withResolvers<boolean>();
+  const cancelled = new AbortController();
+  const work = AbortSignal.any([signal, cancelled.signal]);
   const done = runWithGatewayIndependentRootWorkAdmission(
     () =>
-      writeEarlySummary(cfg, { ...candidate, dueAtMs: 0 }, session, signal, () =>
-        planned.resolve(true),
-      ),
+      writeEarlySummary(cfg, { ...candidate, dueAtMs: 0 }, session, work, () => {
+        early.sent = true;
+        planned.resolve(true);
+      }),
     "early-compaction-summary",
-    signal,
+    work,
   )
     .catch((error: unknown) => {
-      if (!signal.aborted) {
+      if (!work.aborted) {
         log.warn(
           `Early compaction summary skipped for ${candidate.sessionKey}: ${formatErrorMessage(error)}`,
         );
@@ -1585,12 +1590,15 @@ export async function startEarlySummary(
       state.early.delete(key);
       planned.resolve(false);
     });
-  state.early.set(key, {
+  const early: EarlySummary = {
     sessionId: session.entry.sessionId,
     route: model,
+    sent: false,
+    cancel: () => cancelled.abort(),
     started: planned.promise,
     done,
-  });
+  };
+  state.early.set(key, early);
   return planned.promise;
 }
 

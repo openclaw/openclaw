@@ -80,6 +80,7 @@ import { SettingsManager } from "../../sessions/settings-manager.js";
 import { TOOL_FAILURE_INSTRUCTION } from "../../tool-outcome-instructions.js";
 import { wrapStreamFnWithModelRequestGate } from "../model-request-hook.js";
 import { createPromptCacheRequestObserver } from "../prompt-cache-request-observer.js";
+import { clearProviderPromptState, getProviderPromptState } from "../provider-prompt-state.js";
 import {
   createToolResultPromptProjectionState,
   persistSessionSystemPrompt,
@@ -2599,6 +2600,30 @@ describe("idle summary held by keep-warm", () => {
       expect.objectContaining({ summary: heldSummary }),
     ]);
   });
+
+  it.each([true, false])(
+    "records an active compaction for the running turn only at the trigger: %s",
+    async (atTrigger) => {
+      const recordCompaction = vi.fn();
+      Object.assign(getProviderPromptState("warm-run"), {
+        persistentReasoning: { recordCompaction },
+      });
+      try {
+        const f = await idleSession(atTrigger ? { endedAt: Date.now() } : {});
+        await f.prepareRequest(atTrigger ? 7_000 : undefined);
+        const [applied] = compactionEntries(f.manager);
+        expect(applied).toMatchObject({ summary: heldSummary });
+        expect(recordCompaction).toHaveBeenCalledTimes(atTrigger ? 1 : 0);
+        expect(applied?.type === "compaction" && applied.__openclaw?.idle).toBe(
+          atTrigger ? undefined : true,
+        );
+        expect(applied?.type === "compaction" && applied.tokensBefore === 150_000).toBe(!atTrigger);
+        expect(requests).toHaveLength(0);
+      } finally {
+        clearProviderPromptState("warm-run");
+      }
+    },
+  );
 
   it("keeps the held summary until its replacement is ready", async () => {
     const f = await idleSession();
