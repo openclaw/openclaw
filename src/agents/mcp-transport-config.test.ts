@@ -60,6 +60,26 @@ describe("resolveMcpTransportConfig", () => {
     expect(afterRestart("replacement.mjs")).toBeUndefined();
   });
 
+  it.each(["relative", "absolute"] as const)(
+    "resolves Windows executables against the child directory (%s)",
+    (kind) => {
+      const cwd = dirs.make("mcp-child-bin-");
+      const file = path.join(cwd, "server.exe");
+      fs.writeFileSync(file, "", { mode: 0o755 });
+      const probe = { cwd, command: kind === "relative" ? "." + path.sep + "server.exe" : file };
+      withMockedWindowsPlatform(() => {
+        const grant = mcpStdioTraceTarget("probe", probe);
+        if (!grant) {
+          throw new Error("Expected a trace target for the child executable");
+        }
+        const mcp = { servers: { probe }, traceContextTargets: { probe: grant } };
+        expect(resolveMcpTraceTarget(mcp, "probe", probe, {})?.target).toBe("stdio");
+        fs.unlinkSync(file);
+        expect(resolveMcpTraceTarget(mcp, "probe", probe, {})).toBeUndefined();
+      });
+    },
+  );
+
   it("matches a Windows Path override when printing and using a stdio trace target", () => {
     const inherited = dirs.make("mcp-inherited-");
     const configured = dirs.make("mcp-configured-");

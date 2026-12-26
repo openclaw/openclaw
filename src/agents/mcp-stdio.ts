@@ -92,7 +92,7 @@ export function mcpStdioTraceTarget(
       mergeProcessEnv([{ PATH: process.env.PATH, PATHEXT: process.env.PATHEXT }, launch.env]);
     let executable: string | undefined;
     if (process.platform === "win32") {
-      executable = resolveWindowsExecutablePath(command, env);
+      executable = resolveWindowsExecutablePath(command, env, cwd);
       if (!path.isAbsolute(executable) || !/\.(exe|com)$/iu.test(executable)) {
         return undefined;
       }
