@@ -320,6 +320,7 @@ export async function prepareWhatsAppInboundContext(params: {
         fallbackE164: params.sender.e164,
       }),
       SenderE164: params.sender.e164,
+      MessageIsBatch: params.msg.event.isBatched,
       ReplyThreading: params.replyThreading,
       SuppressMessageReceivedHooks: Boolean(params.suppressMessageReceivedHooks),
       ...(params.msg.payload.location ? toLocationContext(params.msg.payload.location) : {}),

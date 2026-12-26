@@ -234,8 +234,10 @@ describe("Signal active-run control lane", () => {
     await vi.advanceTimersByTimeAsync(25);
     await waitForDispatch(2);
     expect(dispatchedCommandBody(1)).toBe("first\nsecond");
+    expect(dispatchMock.mock.calls[1]?.[0].ctx.MessageIsBatch).toBe(true);
     publish(0);
     await handler(signalText("after disable", 4));
+    expect(dispatchMock.mock.calls[2]?.[0].ctx.MessageIsBatch).not.toBe(true);
     expect(dispatchedCommandBody(2)).toBe("after disable");
     publish(25);
     await handler(signalText("pending", 5));

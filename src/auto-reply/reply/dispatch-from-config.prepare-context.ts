@@ -52,7 +52,7 @@ import type { SourceReplyDeliveryRuntimeOptions } from "./source-reply-delivery-
 import {
   buildChannelSourceTurnId,
   readChannelSourceTurnId,
-  setChannelSourceTurnId,
+  recordReplySourceTurn,
   shouldMintChannelSourceTurnId,
 } from "./source-turn-id.js";
 import {
@@ -317,8 +317,9 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
     };
   };
 
+  const presetSourceTurnId = readChannelSourceTurnId(ctx);
   const durableSourceTurnId =
-    readChannelSourceTurnId(ctx) ??
+    presetSourceTurnId ??
     (shouldMintChannelSourceTurnId(ctx.Provider ?? ctx.Surface)
       ? buildChannelSourceTurnId({
           provider: resolveOriginMessageProvider({
@@ -331,7 +332,7 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
             normalizeOptionalString(ctx.MessageSidFull) ?? normalizeOptionalString(ctx.MessageSid),
         })
       : undefined);
-  setChannelSourceTurnId(ctx, durableSourceTurnId);
+  recordReplySourceTurn(ctx, durableSourceTurnId);
   const sourceRunId = normalizeOptionalString(ctx.MessageSid);
   const recorder = params.replyOptions?.userTurnTranscriptRecorder;
   let reclaimPendingInput: (() => boolean) | undefined;

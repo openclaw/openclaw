@@ -28,6 +28,9 @@ export type PluginHookExecRequestOwner = Readonly<{
 
 export type PluginHookAgentContext = PluginHookContextWindow & {
   runId?: string;
+  readonly sourceTurnId?: string;
+  readonly hookIdempotencyKey?: string;
+  readonly cronOccurrenceId?: string;
   jobId?: string;
   trace?: DiagnosticTraceContext;
   agentId?: string;

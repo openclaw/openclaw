@@ -29,6 +29,7 @@ export type RunCronAgentTurnParams = {
   deps: CliDeps;
   job: CronStoredJob;
   trigger?: "cron" | "event";
+  hookIdempotencyKey?: string;
   deliveryAttemptFence: CronCompletionDeliveryFence | null;
   message: string;
   /** Deliver the reply without agent-attached media; only Gateway-managed media such as TTS audio is sent. */

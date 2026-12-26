@@ -653,7 +653,11 @@ describe("createTelegramBot", () => {
       expect(replySpy.mock.calls.map(([ctx]) => ctx.RawBody)).toEqual([
         "A".repeat(611) + "\n" + "B".repeat(4065) + "C".repeat(3354),
       ]);
-      expect(replySpy.mock.calls.map(([ctx]) => ctx.MessageSid)).toEqual(["305"]);
+      expect(replySpy.mock.calls[0]?.[0]).toMatchObject({
+        MessageSid: "305",
+        MessageIsBatch: true,
+      });
+      expect(replySpy.mock.calls[0]?.[0].MessageSids).toBeUndefined();
       expect(
         replySpy.mock.calls.map(([ctx]) => ctx.SessionTranscriptContext?.beforeTimestampMs),
       ).toEqual([1736380800000]);
@@ -1177,6 +1181,8 @@ describe("createTelegramBot", () => {
       const albums = () => replySpy.mock.calls.filter(([ctx]) => ctx.MessageSid !== "472");
       await vi.waitFor(() => expect(albums()).toHaveLength(1), { timeout: 10_000 });
       expect(albums()[0]?.[0].media).toHaveLength(2);
+      expect(albums()[0]?.[0]).toMatchObject({ MessageSid: "473", MessageIsBatch: true });
+      expect(albums()[0]?.[0].MessageSids).toBeUndefined();
       expect(replySpy.mock.calls[0]?.[0].CommandCancelledQueuedCount).toBeUndefined();
     } finally {
       vi.useRealTimers();
@@ -1656,6 +1662,9 @@ describe("createTelegramBot", () => {
           replySpy.mock.calls[0]?.[0],
           "formatted forwarded batch payload",
         );
+        expect(payload.MessageSid).toBe(multiple ? "562" : "121");
+        expect(payload.MessageSids).toBeUndefined();
+        expect(payload.MessageIsBatch === true).toBe(multiple);
         if (multiple) {
           expect(payload.RawBody).toBe("😀 **bold**\nread [docs](https://docs.example)");
           expect(payload.BodyForAgent).toContain("😀 **bold**");

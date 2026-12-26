@@ -14,6 +14,7 @@ import {
 } from "../auth-rate-limit.js";
 import { applyHookMappings, HOOK_MAPPING_FAN_OUT_MAX_ITEMS } from "../hooks-mapping.js";
 import {
+  buildHookRunSourceKey,
   extractHookToken,
   getHookAgentPolicyError,
   getHookChannelError,
@@ -492,6 +493,7 @@ export function createHooksRequestHandler(
           agentId: target.selectedAgentId,
           externalContentSource: "webhook",
           replayKey,
+          runSourceKey: buildHookRunSourceKey("http", replayKey),
         });
       });
       await sendAgentResult(res, dispatched, undefined, waitForCompletion === true);
@@ -621,6 +623,9 @@ export function createHooksRequestHandler(
                   thinking: action.thinking,
                   timeoutSeconds: action.timeoutSeconds,
                   mappingId: action.mappingId,
+                  ...(idempotencyKey
+                    ? { runSourceKey: buildHookRunSourceKey("http", replayKey) }
+                    : {}),
                   allowUnsafeExternalContent: action.allowUnsafeExternalContent,
                   ...(mapped.fanout ? { admissionMode: "background" as const } : {}),
                   replayKey,

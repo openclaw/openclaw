@@ -46,6 +46,7 @@ export type CronRunExecutionParams = Pick<
     | "cfg"
     | "job"
     | "trigger"
+    | "hookIdempotencyKey"
     | "lane"
     | "onLaneWait"
     | "executionIdentity"

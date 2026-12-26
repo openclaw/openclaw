@@ -91,8 +91,9 @@ import {
   buildChannelSourceTurnId,
   readChannelSourceTurnId,
   resolveReplySourceTurnId,
-  setChannelSourceTurnId,
+  recordReplySourceTurn,
   shouldMintChannelSourceTurnId,
+  carryChannelIngressSourceTurn,
 } from "./source-turn-id.js";
 
 export async function executePreparedReplyRun(
@@ -289,8 +290,9 @@ export async function executePreparedReplyRun(
   const sourceMessageId =
     normalizeOptionalString(sessionCtx.MessageSidFull) ??
     normalizeOptionalString(sessionCtx.MessageSid);
+  const presetSourceTurnId = readChannelSourceTurnId(sessionCtx);
   const sourceTurnId =
-    readChannelSourceTurnId(sessionCtx) ??
+    presetSourceTurnId ??
     (shouldMintChannelSourceTurnId(ctx.Provider ?? ctx.Surface ?? promptSessionCtx.Provider)
       ? buildChannelSourceTurnId({
           provider: messageProvider,
@@ -299,7 +301,7 @@ export async function executePreparedReplyRun(
           messageId: sourceMessageId,
         })
       : undefined);
-  setChannelSourceTurnId(sessionCtx, sourceTurnId);
+  recordReplySourceTurn(sessionCtx, sourceTurnId, ctx);
   const persistChannelSender =
     replyRoute.chatType === "group" ||
     replyRoute.chatType === "channel" ||
@@ -773,6 +775,7 @@ export async function executePreparedReplyRun(
       ctx.SenderIsBot ? undefined : (ctx.Provider ?? ctx.Surface),
     );
   }
+  carryChannelIngressSourceTurn(followupRun, sessionCtx);
   copyChildSessionPublication(sessionCtx, followupRun.run);
   if (channelOwnerAuthority) {
     bindCommandOwnerAuthority(followupRun.run, channelOwnerAuthority);

@@ -1,3 +1,4 @@
+import { readPluginHookRunSource } from "../../../auto-reply/reply/source-turn-id.js";
 import {
   buildAgentHookContextChannelFields,
   buildAgentHookContextIdentityFields,
@@ -54,5 +55,6 @@ export function buildEmbeddedAgentHookContext(
     ...(run.isTurnTainted ? { turnTainted: run.isTurnTainted() } : {}),
     ...buildAgentHookContextChannelFields(run),
     ...buildAgentHookContextIdentityFields(run),
+    ...readPluginHookRunSource(run),
   };
 }

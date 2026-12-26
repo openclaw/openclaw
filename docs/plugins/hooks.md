@@ -155,6 +155,52 @@ Read your plugin's settings from `api.pluginConfig` inside `register`. Typed hoo
 not receive `event.context.pluginConfig`. In hybrid reload mode, editing
 `plugins.entries.<id>.config` runs `register` again with the new settings.
 
+### Run source ids
+
+Agent-run hooks of the built-in agent runtime (such as `before_agent_run`,
+`before_prompt_build`, and `llm_input`), `before_tool_call`, and
+`before_dispatch` can receive an opaque, read-only id for the trigger that
+started a run. Use it to correlate audit entries or recognize retries.
+The id does not grant permission, prove a request is still current, or
+guarantee single use. Keep using the existing authorization, approval,
+and request lifecycle checks. Usually only one field is present.
+
+| Field                    | Set for                                                                                               | Value                                                                        |
+| ------------------------ | ----------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| `ctx.sourceTurnId`       | Runs started by an inbound message on a messaging channel, and that message's `before_dispatch`       | `channel-user:v1:<digest>` of provider, account, conversation and message id |
+| `ctx.hookIdempotencyKey` | Runs started by a [Gateway hook](/automation/cron-jobs/webhooks) request that sent an idempotency key | `hook:v1:<http\|plugin>:<digest>` of the request's replay identity           |
+| `ctx.cronOccurrenceId`   | Isolated [cron](/automation/cron-jobs) runs                                                           | `cron-occurrence:v1:<jobId>:<digest>` of the occurrence's run receipt        |
+
+The host sets these ids itself; message text, tool arguments, and plugin
+return values cannot set them:
+
+- `sourceTurnId` is minted only at channel ingress, from the platform's own
+  message id. Each eligible message has its own id at `before_dispatch`.
+  An immediate or individually queued run keeps that id. A batch combined
+  by the channel adapter or the reply queue has no single `sourceTurnId`.
+  Internal session events have no `sourceTurnId`, even when replies go to
+  a messaging channel.
+  Steering an active run adds input without replacing its starting id.
+  A later tool call can therefore reflect input beyond the original message.
+  Turns from the internal Gateway channel (for example
+  `chat.send` from the Control UI) carry a caller-chosen run id instead, so
+  they never show a `sourceTurnId`, even when they later run as a channel.
+- `hookIdempotencyKey` is a SHA-256 digest of the request's
+  [replay identity](/gateway/config-hooks#hook-retries-and-fan-out): the hook
+  token, path, idempotency key and resolved dispatch fields for HTTP hooks, or
+  the plugin id, idempotency key and dispatch fields for plugin triggers. An
+  identical retry yields the same value; a request whose message, route, path,
+  or token differs, and each fan-out item, gets its own value. Neither the
+  token nor the key can be read back from it.
+- `cronOccurrenceId` names the job and a SHA-256 digest of the run receipt the
+  scheduler claimed when the job fired, so each fired occurrence has its own
+  value and the receipt's contents cannot be read back from it.
+
+Treat the ids as opaque strings. An absent id means the run has no such
+trigger, or the emitting path does not report one yet (for example a CLI
+backend run); it is not proof of a different trigger. Fail closed if your
+policy needs one.
+
 ### Choose a hook
 
 | Task                                               | Hook                                                                        |

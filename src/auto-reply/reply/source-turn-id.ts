@@ -5,6 +5,7 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { normalizeAccountId } from "../../routing/account-id.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
+import type { MsgContext } from "../templating.js";
 
 const CHANNEL_SOURCE_TURN_ID_PREFIX = "channel-user:v1:";
 const CHANNEL_SOURCE_TURN_ID = Symbol.for("openclaw.channelSourceTurnId");
@@ -12,9 +13,18 @@ const CHANNEL_SOURCE_TURN_SAME_THREAD_REQUIRED = Symbol.for(
   "openclaw.channelSourceTurnSameThreadRequired",
 );
 
+const PLUGIN_HOOK_RUN_SOURCE = Symbol.for("openclaw.pluginHookRunSource");
+
+export type PluginHookRunSource = Readonly<{
+  sourceTurnId?: string;
+  hookIdempotencyKey?: string;
+  cronOccurrenceId?: string;
+}>;
+
 type ChannelSourceTurnContext = object & {
   [CHANNEL_SOURCE_TURN_ID]?: string;
   [CHANNEL_SOURCE_TURN_SAME_THREAD_REQUIRED]?: true;
+  [PLUGIN_HOOK_RUN_SOURCE]?: PluginHookRunSource;
 };
 
 export function shouldMintChannelSourceTurnId(ingressProvider: string | undefined): boolean {
@@ -91,4 +101,103 @@ export function readChannelSourceTurnSameThreadRequired(context: object): boolea
 export function copyChannelSourceTurnContext(target: object, source: object): void {
   setChannelSourceTurnId(target, readChannelSourceTurnId(source));
   setChannelSourceTurnSameThreadRequired(target, readChannelSourceTurnSameThreadRequired(source));
+  setPluginHookRunSource(target, readRunSourceCarrier(source));
+}
+
+function setPluginHookRunSource<T extends object>(
+  target: T,
+  source: PluginHookRunSource | undefined,
+): T {
+  // SAFETY: the carrier is a symbol key only this module writes; it never collides with a field.
+  const scoped = target as ChannelSourceTurnContext;
+  if (source?.sourceTurnId || source?.hookIdempotencyKey || source?.cronOccurrenceId) {
+    scoped[PLUGIN_HOOK_RUN_SOURCE] = Object.freeze({ ...source });
+  } else {
+    delete scoped[PLUGIN_HOOK_RUN_SOURCE];
+  }
+  return target;
+}
+
+function readRunSourceCarrier(context: object): PluginHookRunSource | undefined {
+  // SAFETY: only setPluginHookRunSource writes this symbol key, always as a frozen run source.
+  return (context as ChannelSourceTurnContext)[PLUGIN_HOOK_RUN_SOURCE];
+}
+
+export function readPluginHookRunSource(context: object): PluginHookRunSource {
+  const source = readRunSourceCarrier(context);
+  return {
+    ...(source?.sourceTurnId ? { sourceTurnId: source.sourceTurnId } : {}),
+    ...(source?.hookIdempotencyKey ? { hookIdempotencyKey: source.hookIdempotencyKey } : {}),
+    ...(source?.cronOccurrenceId ? { cronOccurrenceId: source.cronOccurrenceId } : {}),
+  };
+}
+
+type ReplyIngress = Pick<MsgContext, "InternalTurnSource" | "MessageSids" | "MessageIsBatch">;
+
+function isSingleChannelInput(ctx: ReplyIngress): boolean {
+  return !ctx.InternalTurnSource && !ctx.MessageIsBatch && (ctx.MessageSids?.length ?? 0) <= 1;
+}
+
+export function recordReplySourceTurn(
+  target: ReplyIngress,
+  sourceTurnId: string | undefined,
+  inbound: ReplyIngress = target,
+): void {
+  const preset = readChannelSourceTurnId(target);
+  setChannelSourceTurnId(target, sourceTurnId);
+  if (!isSingleChannelInput(inbound) || !isSingleChannelInput(target)) {
+    clearChannelIngressSourceTurn(target);
+  } else if (!preset) {
+    markChannelIngressSourceTurn(target, sourceTurnId);
+  }
+}
+
+export function markChannelIngressSourceTurn<T extends object>(
+  ctx: T,
+  mintedSourceTurnId: string | undefined,
+): T {
+  return mintedSourceTurnId
+    ? setPluginHookRunSource(ctx, {
+        ...readRunSourceCarrier(ctx),
+        sourceTurnId: mintedSourceTurnId,
+      })
+    : ctx;
+}
+
+export function clearChannelIngressSourceTurn(ctx: object): void {
+  const { sourceTurnId: _omitted, ...rest } = readPluginHookRunSource(ctx);
+  setPluginHookRunSource(ctx, rest);
+}
+
+export function carryChannelIngressSourceTurn<T extends object>(target: T, source: object): T {
+  return markChannelIngressSourceTurn(target, readRunSourceCarrier(source)?.sourceTurnId);
+}
+
+function buildCronOccurrenceId(jobId: string, runningReceiptId: string | undefined) {
+  return runningReceiptId
+    ? `cron-occurrence:v1:${jobId}:${createHash("sha256").update(runningReceiptId).digest("hex")}`
+    : undefined;
+}
+
+export function setScheduledRunHookSource<T extends object>(
+  runParams: T,
+  run: {
+    trigger?: "cron" | "event";
+    hookIdempotencyKey?: string;
+    job: { id: string; state?: { runningReceiptId?: string } };
+  },
+): T {
+  return setPluginHookRunSource(
+    runParams,
+    run.trigger === "event"
+      ? { hookIdempotencyKey: run.hookIdempotencyKey }
+      : { cronOccurrenceId: buildCronOccurrenceId(run.job.id, run.job.state?.runningReceiptId) },
+  );
+}
+
+export function pluginHookRunSourceOption(context: object): {
+  hookRunSource?: PluginHookRunSource;
+} {
+  const hookRunSource = readPluginHookRunSource(context);
+  return Object.keys(hookRunSource).length > 0 ? { hookRunSource } : {};
 }

@@ -119,6 +119,9 @@ describe("WhatsApp debounce reply quoting boundary", () => {
           await completeFlush();
 
           expect(quoteIds()).toEqual(scenario.expectedQuoteIds);
+          expect(replyResolver.mock.calls.map(([ctx]) => ctx.MessageIsBatch === true)).toEqual(
+            scenario.debounceMs > 858 ? [true] : [false, false],
+          );
           expect(replyResolver.mock.calls.map(([ctx]) => ctx.RawBody)).toEqual(
             scenario.debounceMs > 858
               ? ["first batch input\nsecond batch input"]
@@ -131,6 +134,7 @@ describe("WhatsApp debounce reply quoting boundary", () => {
           await completeFlush();
           expect(quoteIds()).toEqual([...scenario.expectedQuoteIds, undefined]);
           expect(replyResolver.mock.calls.at(-1)?.[0].MessageSid).toBe(laterMessageId);
+          expect(replyResolver.mock.calls.at(-1)?.[0].MessageIsBatch).not.toBe(true);
         } finally {
           vi.useRealTimers();
           dispatchGate.resolve();

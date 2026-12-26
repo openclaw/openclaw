@@ -3,6 +3,7 @@ import {
   resolveAgentAssistantTurnId,
 } from "../../../../packages/agent-core/src/tool-execution-context.js";
 import type { SessionPermissionMode } from "../../../../packages/gateway-protocol/src/schema/sessions-row.js";
+import { pluginHookRunSourceOption } from "../../../auto-reply/reply/source-turn-id.js";
 import { messageToolOwnsVisibleReply } from "../../../auto-reply/source-reply-delivery-mode.js";
 import { captureRuntimeConfig } from "../../../config/runtime-source-projection.js";
 import type { DiagnosticTraceContext } from "../../../infra/diagnostic-trace-context.js";
@@ -413,6 +414,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
     sessionKey: runSessionKey,
     sessionId: attempt.sessionId,
     runId: attempt.runId,
+    ...pluginHookRunSourceOption(attempt),
     approvalReviewerDeviceId: participationCeiling ? undefined : attempt.approvalReviewerDeviceId,
     channelId: attempt.currentChannelId,
     trace: toolRunContext.trace,
@@ -448,6 +450,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
           ? { sessionEventSteerEligible: () => sessionEventSteerEligibility.eligible }
           : {}),
         sessionEventSteerNarrowed: () => sessionEventSteerEligibility.narrowed,
+        ...pluginHookRunSourceOption(attempt),
         ...buildConversationContext(),
         onReadAudio,
         toolBindings: {

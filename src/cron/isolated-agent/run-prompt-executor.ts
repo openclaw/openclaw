@@ -66,7 +66,10 @@ import {
   resolveCronFallbacksOverride,
 } from "./run-fallback-policy.js";
 import { setCronSessionAgentHarnessId, setCronSessionRuntimeModel } from "./run-session-state.js";
-import { resolveSessionRuntimeOverrideForProvider } from "./run.runtime.js";
+import {
+  resolveSessionRuntimeOverrideForProvider,
+  setScheduledRunHookSource,
+} from "./run.runtime.js";
 import type { CronCompletedPromptRun } from "./run.types.js";
 
 type CronEmbeddedRuntime = typeof import("./run-embedded.runtime.js");
@@ -557,7 +560,7 @@ export function createCronPromptExecutor(
         }
         const { runCronEmbeddedAgent } = await cronEmbeddedRuntimeLoader.load();
         const embeddedRunParams: Parameters<CronEmbeddedRuntime["runCronEmbeddedAgent"]>[0] = {
-          ...buildCommonRunParams(),
+          ...setScheduledRunHookSource(buildCommonRunParams(), params),
           ...(keepsLearning(job) ? { retryTransientErrors: false } : {}),
           cleanupBundleMcpOnRunEnd: params.usesDetachedRunSession,
           allowGatewaySubagentBinding: true,

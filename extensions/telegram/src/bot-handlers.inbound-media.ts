@@ -465,6 +465,7 @@ export function createTelegramInboundMedia({
         options: {
           threadSpec: entry.threadSpec,
           preparedCommandSource,
+          isAlbumBatch: entry.messages.length > 1,
           ...(finalIngressMessageId != null
             ? { messageIdOverride: String(finalIngressMessageId) }
             : {}),

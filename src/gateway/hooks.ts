@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { IncomingMessage } from "node:http";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import type { Result } from "@openclaw/normalization-core/result";
 import {
   normalizeBoundedOptionalString,
@@ -343,6 +344,7 @@ export type HookAgentDispatchPayload = Omit<HookAgentPayload, "sessionKey"> & {
   externalContentSource?: HookExternalContentSource;
   mappingId?: string;
   admissionMode?: "bounded" | "background";
+  runSourceKey?: string;
   replayKey?: string;
 };
 
@@ -693,4 +695,11 @@ export function normalizeAgentPayload(
       timeoutSeconds,
     },
   };
+}
+
+export function buildHookRunSourceKey(
+  ingress: "http" | "plugin",
+  replayKey: string | undefined,
+): string | undefined {
+  return replayKey ? `hook:v1:${ingress}:${sha256Hex(replayKey)}` : undefined;
 }

@@ -621,6 +621,7 @@ export async function buildTelegramInboundContextPayload(
     },
     contextVisibility: contextVisibilityMode,
     extra: {
+      MessageIsBatch: hasMultiMessageBatch || options?.isAlbumBatch,
       Transcript,
       CommandInterpretationSuppressed: commandInterpretationSuppressed || undefined,
       GroupThread: groupThread,
