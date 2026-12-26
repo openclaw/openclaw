@@ -5,6 +5,7 @@ import ai.openclaw.wear.shared.WearProxyCapability
 import ai.openclaw.wear.shared.WearRealtimeAudioFrameType
 import ai.openclaw.wear.shared.WearRealtimeAudioFraming
 import ai.openclaw.wear.shared.WearRealtimeTalkSnapshot
+import ai.openclaw.wear.shared.WearRealtimeTalkStatus
 import android.annotation.SuppressLint
 import android.content.Context
 import android.media.AudioFormat
@@ -133,7 +134,7 @@ internal class WearRealtimeTalkClient(
           )
         // A completed startup callback is not authority to capture after cancellation.
         currentCoroutineContext().ensureActive()
-        check(canActivate())
+        check(snapshot.active && snapshot.status != WearRealtimeTalkStatus.ERROR && snapshot.attemptId == attemptId && canActivate())
         activate(attempt)
         activatedAttempt = attempt
         resources = null

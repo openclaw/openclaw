@@ -179,10 +179,31 @@ class WearTalkStartLifecycleTest {
 
   @Test
   fun terminalErrorBeforeLateSuccessCannotStartCapture() =
+    assertStartDoesNotCapture { vm, id ->
+      vm.receiveTalkError(id, "Relay closed")
+      WearRealtimeTalkSnapshot(attemptId = id, active = true)
+    }
+
+  @Test
+  fun inactiveStartReplyCannotStartCapture() = assertStartDoesNotCapture { _, id -> WearRealtimeTalkSnapshot(attemptId = id) }
+
+  @Test
+  fun failedStartReplyCannotStartCapture() =
+    assertStartDoesNotCapture { _, id ->
+      WearRealtimeTalkSnapshot(attemptId = id, status = WearRealtimeTalkStatus.ERROR, statusText = "Relay closed")
+    }
+
+  @Test
+  fun activeErrorReplyCannotStartCapture() = assertStartDoesNotCapture { _, id -> WearRealtimeTalkSnapshot(attemptId = id, active = true, status = WearRealtimeTalkStatus.ERROR) }
+
+  @Test
+  fun anotherAttemptsReplyCannotStartCapture() = assertStartDoesNotCapture { _, _ -> WearRealtimeTalkSnapshot(attemptId = "other", active = true) }
+
+  private fun assertStartDoesNotCapture(snapshot: (WearViewModel, String) -> WearRealtimeTalkSnapshot) =
     withPendingStart { vm, fixture, attemptId, reply ->
-      vm.receiveTalkError(attemptId, "Relay closed")
+      val response = snapshot(vm, attemptId)
       fixture.rpcReply.complete(Unit)
-      reply.resume(WearRealtimeTalkSnapshot(attemptId = attemptId, active = true))
+      reply.resume(response)
       idle()
       assertEquals(0, CountingTalkStartAudioRecord.starts)
       assertTrue(fixture.rpcEntered.isCompleted)
