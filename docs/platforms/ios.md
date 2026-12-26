@@ -138,7 +138,7 @@ Select a session to chat by text or voice. Tap its title for **Dashboard**.
 - **Message actions**: hold for **Add Reaction**, **Copy Message**, **Select Text**, **Reply**, **Listen**, or **Rewind to Here**. **Listen** uses Gateway `tts.speak` with on-device fallback. Talk, push-to-talk, dictation and voice recording stop and disable playback.
 - **Reasoning and tools**: reasoning appears only with `/reasoning on` and **Settings → Chat → Show reasoning & tool activity** enabled. **Interrupted** marks a stopped reply. **Output truncated** means the session catalog supplied only part of an imported message.
 - **Link icons**: the Gateway fetches site icons, not the phone. Set `gateway.controlUi.automaticallyFetchFavicons` to `false` to keep the plain link icon.
-- **Code and diagrams**: long code blocks and large diagrams show their start in the reply; tap one to read all of it. An open JSON block can also be browsed as a tree. Fenced `mermaid` blocks render as diagrams; pinch to zoom an open one. A wide left-to-right flowchart is drawn top to bottom when that makes it larger. Local source builds generate the renderer during `pnpm ios:gen`; run `pnpm install` from the repository root first.
+- **Code and diagrams**: tap a long code block or large `mermaid` diagram to open it. Diagrams zoom, and JSON has a tree view.
 
 ### Attachments
 
