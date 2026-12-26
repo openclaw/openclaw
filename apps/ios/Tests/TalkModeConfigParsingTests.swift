@@ -1485,6 +1485,91 @@ struct TalkConfigRefreshTests {
         await gateway.disconnect()
     }
 
+    @Test(.timeLimit(.minutes(1)))
+    func `only native speech reaches chat during a realtime handoff and fallback`() async throws {
+        let served = ServedTalkConfig(Self.json([:]))
+        let creates = AsyncStream<String>.makeStream()
+        defer { creates.continuation.finish() }
+        let duplicate = XCTestExpectation(description: "Realtime speech reached chat.send")
+        duplicate.isInverted = true
+        let resumed = XCTestExpectation(description: "Native speech reached chat.send after fallback")
+        let realtimeText = "Realtime speech"
+        let fallbackText = "Native speech after fallback"
+        let manager = TalkModeManager(allowSimulatorCapture: true)
+        func partialTranscript(_ text: String) async {
+            await manager._test_handleTranscript(
+                text, isFinal: false, pttCaptureId: nil, recognitionGeneration: manager._test_recognitionGeneration())
+        }
+        let socket = GatewayTestWebSocketTask(sendHook: { socket, message, _ in
+            let method = GatewayWebSocketTestSupport.requestMethod(from: message)
+            guard let id = GatewayWebSocketTestSupport.requestID(from: message) else { return }
+            if method == "talk.config" {
+                try await socket.emitReceiveSuccess(.data(served.response(id: id)))
+            } else if method == "chat.send" {
+                let data: Data = switch message {
+                case let .data(value): value
+                case let .string(value): Data(value.utf8)
+                @unknown default: throw URLError(.badServerResponse)
+                }
+                let frame = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+                let params = try #require(frame["params"] as? [String: Any])
+                let runID = try #require(params["idempotencyKey"] as? String)
+                let prompt = try #require(params["message"] as? String)
+                if prompt.hasSuffix(realtimeText) { duplicate.fulfill() }
+                if prompt.hasSuffix(fallbackText) { resumed.fulfill() }
+                socket.emitReceiveSuccess(.data(GatewayWebSocketTestSupport.okResponseData(
+                    id: id, payload: "{\"runId\":\"\(runID)\",\"status\":\"error\"}")))
+            } else if method == "talk.session.create" {
+                creates.continuation.yield(id)
+            }
+        })
+        let gateway = GatewayNodeSession()
+        defer { manager.stop() }
+        do {
+            _ = try await connectTalkCleanupTestGateway(gateway, socket: socket)
+            manager.attachGateway(gateway)
+            manager.updateGatewayConnected(true)
+            manager.isEnabled = true
+            await manager.start()
+            try #require(manager.isListening)
+            try #require(manager._test_hasRecognitionRequest())
+
+            await served.set(Self.relayTalkConfig(provider: "xai", voice: "ara"))
+            await partialTranscript("What time is it?")
+            let createID = try await AsyncTimeout.withTimeout(
+                seconds: 5,
+                onTimeout: { URLError(.timedOut) },
+                operation: {
+                    var requests = creates.stream.makeAsyncIterator()
+                    return try #require(await requests.next())
+                })
+
+            manager._test_handleRealtimeRelayStatus("Listening (Realtime)")
+            await partialTranscript(realtimeText)
+            let quiet = await XCTWaiter.fulfillment(of: [duplicate], timeout: 2)
+            try #require(quiet == .completed)
+            try #require(manager._test_lastTranscript() == realtimeText)
+
+            let issue = TalkRuntimeIssue(message: "Synthetic realtime failure")
+            try socket.emitReceiveSuccess(.data(GatewayWebSocketTestSupport.errorResponseData(
+                id: createID, code: "UNAVAILABLE", message: issue.message, details: [:])))
+            let deadline = ContinuousClock.now + .seconds(5)
+            while ContinuousClock.now < deadline, manager.statusText != issue.fallbackStatusText {
+                try Task.checkCancellation()
+                await Task.yield()
+            }
+            try #require(manager.isListening && manager.statusText == issue.fallbackStatusText)
+            try #require(manager._test_hasRecognitionRequest())
+            await partialTranscript(fallbackText)
+            let sent = await XCTWaiter.fulfillment(of: [resumed], timeout: 5)
+            #expect(sent == .completed)
+        } catch {
+            await gateway.disconnect()
+            throw error
+        }
+        await gateway.disconnect()
+    }
+
     private static func relayTalkConfig(provider: String, voice: String) -> Data {
         self.json(["talk": ["realtime": [
             "provider": provider, "mode": "realtime", "transport": "gateway-relay", "brain": "agent-consult",
