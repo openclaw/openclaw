@@ -19,7 +19,10 @@ import {
 } from "./session-accessor.js";
 import { writeSessionEntry } from "./session-accessor.sqlite-entry-store.js";
 import { deleteSqliteSessionStateRows } from "./session-accessor.sqlite-lifecycle-state.js";
-import { prepareSessionForkTranscript } from "./session-accessor.sqlite-parent-session.js";
+import {
+  forkSessionEntryFromParentTargetWithPatch,
+  prepareSessionForkTranscript,
+} from "./session-accessor.sqlite-parent-session.js";
 import {
   appendTranscriptEventsInTransaction,
   replaceSqliteTranscriptEventsInTransaction,
@@ -183,8 +186,9 @@ it("forks a long chat automatically without opening its older messages", () =>
       storePath: parent.storePath,
     });
     expect.assert(direct.status === "created");
-    const child = await forkSessionEntryFromParentTarget({
+    const child = await forkSessionEntryFromParentTargetWithPatch({
       agentId: "main",
+      contextOnly: true,
       storePath: parent.storePath,
       parentTarget: { canonicalKey: parent.sessionKey, storeKeys: [parent.sessionKey] },
       sessionTarget: { canonicalKey: "agent:main:sub", storeKeys: ["agent:main:sub"] },
