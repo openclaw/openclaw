@@ -211,7 +211,7 @@ export class EarlyGateway {
       const historyMatches =
         JSON.stringify(options.initialHistory) === JSON.stringify(this.history);
       if (this.owner && options.initialHistory && historyMatches) {
-        this.draining = this.drain();
+        this.draining = this.deliverEvents();
       }
       const subscription = await pending;
       const runtime = this.subscriptionRuntime;
@@ -239,13 +239,17 @@ export class EarlyGateway {
       }
       return subscription;
     } finally {
-      await (this.draining ??= this.drain());
-      this.active = false;
-      this.bytes = 0;
+      await this.drain();
     }
   }
 
   private async drain() {
+    await (this.draining ??= this.deliverEvents());
+    this.active = false;
+    this.bytes = 0;
+  }
+
+  private async deliverEvents() {
     boots.delete(this.client);
     clearTimeout(this.timeout);
     while (this.active) {

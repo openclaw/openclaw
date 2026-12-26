@@ -228,14 +228,7 @@ export function createSessionScopedOperations(host: SessionScopedOperationsHost)
       }
       const normalizedKey = key.trim();
       const agentId = options.agentId?.trim() ? normalizeAgentId(options.agentId) : null;
-      const {
-        mode,
-        includeApprovals,
-        includeLiveToolOutput,
-        initialHistory,
-        initialHistoryTimeoutMs,
-        signal,
-      } = options;
+      const subscriptionOptions = { ...options, agentId, retainFailedCleanup };
       const runtime = subscriptionRuntime ?? (await preloadSessionMessageSubscriptions());
       if (!isCurrent()) {
         throw new Error("Session message subscription completed on a replaced Gateway connection");
@@ -247,16 +240,7 @@ export function createSessionScopedOperations(host: SessionScopedOperationsHost)
           .getGatewaySessionMessageSubscriptionCoordinator(client, {
             keysEquivalent: areUiSessionKeysEquivalent,
           })
-          .acquire(normalizedKey, {
-            agentId,
-            includeApprovals,
-            includeLiveToolOutput,
-            mode,
-            initialHistory,
-            initialHistoryTimeoutMs,
-            signal,
-            retainFailedCleanup,
-          }));
+          .acquire(normalizedKey, subscriptionOptions));
       ownedSubscriptions.add(subscription);
       if (!isCurrent() || (beforeHello && host.gateway.snapshot.phase !== "connected")) {
         void unsubscribeMessages(subscription).catch(() => undefined);

@@ -69,6 +69,21 @@ type SelectedSubscriptionScope = {
   openingDispatch?: Promise<boolean>;
 };
 
+function prepareInitialHistory(state: ChatSessionMessageSubscriptionState, key: string) {
+  const cursor = readChatHistoryCursor(state);
+  const params = chatHistoryRequestParams(
+    "chat.startup",
+    key,
+    isUiSelectedGlobalSessionKey(state, key) ? resolveUiSelectedSessionAgentId(state) : undefined,
+    cursor,
+    readChatInputRunIds(state),
+    readChatHistoryState(state, cursor),
+    shouldRequestCompactOpening(state),
+  );
+  const { sessionKey: _sessionKey, agentId: _agentId, ...initialHistory } = params;
+  return { params, initialHistory };
+}
+
 function warnSubscriptionRelease(error: unknown) {
   console.warn("[chat] Failed to release message subscription:", formatUiError(error));
 }
@@ -281,30 +296,11 @@ async function synchronizeSelectedSessionMessageSubscription(
             return null;
           }
         }
-        const cursor = opts?.initialHistory ? readChatHistoryCursor(state) : undefined;
-        const requestAgentId = isUiSelectedGlobalSessionKey(state, nextKey)
-          ? resolveUiSelectedSessionAgentId(state)
-          : undefined;
-        const params = opts?.initialHistory
-          ? chatHistoryRequestParams(
-              "chat.startup",
-              nextKey,
-              requestAgentId,
-              cursor,
-              readChatInputRunIds(state),
-              readChatHistoryState(state, cursor),
-              shouldRequestCompactOpening(state),
-            )
-          : undefined;
+        const history = opts?.initialHistory ? prepareInitialHistory(state, nextKey) : undefined;
         admit();
         const historyVersion =
           paneRequests.historyVersion +
-          (getChatHistoryLoadState(state).phase === "in-flight" ? 0 : 1);
-        const {
-          sessionKey: _sessionKey,
-          agentId: _agentId,
-          ...initialHistory
-        } = params ?? { sessionKey: nextKey, agentId: requestAgentId };
+          (history && getChatHistoryLoadState(state).phase !== "in-flight" ? 1 : 0);
         const subscribed = await sessions.subscribeMessages(
           nextKey,
           {
@@ -313,15 +309,15 @@ async function synchronizeSelectedSessionMessageSubscription(
             includeApprovals:
               state.connected &&
               canSubscribeSessionApprovals(state.hello, state.client?.instanceId, state.selfUser),
-            initialHistory: params ? initialHistory : undefined,
+            initialHistory: history?.initialHistory,
             initialHistoryTimeoutMs,
             signal,
           },
           opts?.beforeHello ? { beforeHello: true } : undefined,
         );
-        if (params && observation && subscribed.initialHistory) {
+        if (history && observation && subscribed.initialHistory) {
           initialHistoryReceipt = {
-            paramsKey: JSON.stringify(params),
+            paramsKey: JSON.stringify(history.params),
             result: subscribed.initialHistory,
             observation,
             owner: state,

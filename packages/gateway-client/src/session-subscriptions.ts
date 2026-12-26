@@ -2,7 +2,7 @@ import type { ErrorShape, SessionsMessagesSubscribeParams } from "@openclaw/gate
 import { normalizeAgentIdStrict } from "@openclaw/normalization-core/agent-id";
 import { generateUUID } from "@openclaw/normalization-core/uuid";
 import type { GatewayProtocolRequestOptions } from "./protocol-request.js";
-import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS, resolveFiniteTimeoutDelayMs } from "./timeouts.js";
+import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "./timeouts.js";
 
 const INITIAL_HISTORY_TIMEOUT_MS = 45_000;
 
@@ -503,6 +503,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
   ) {
     const agentId = entry.key === "global" ? (entry.ownerAgentId ?? entry.agentId) : entry.agentId;
     const history = subscription?.historyOwner;
+    const remaining = history?.initialHistoryTimeoutMs;
     return this.#client.request<
       SessionMessageSubscriptionResponse & {
         agentId?: string | null;
@@ -521,13 +522,10 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       },
       history?.initialHistory
         ? {
-            timeoutMs: Math.min(
-              INITIAL_HISTORY_TIMEOUT_MS,
-              resolveFiniteTimeoutDelayMs(
-                history.initialHistoryTimeoutMs,
-                INITIAL_HISTORY_TIMEOUT_MS,
-              ),
-            ),
+            timeoutMs:
+              remaining !== undefined && remaining < INITIAL_HISTORY_TIMEOUT_MS
+                ? Math.max(1, remaining)
+                : INITIAL_HISTORY_TIMEOUT_MS,
             initialHistoryResponseWindow: true,
           }
         : { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
