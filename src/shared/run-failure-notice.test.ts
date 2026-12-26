@@ -248,6 +248,15 @@ describe("provider notice presentation", () => {
       },
     ],
     [
+      { code: "invalid_provider_content_type" },
+      {
+        title: "The provider didn't return a model response.",
+        description:
+          "Its address returned something else, such as a web page. Check the provider's base URL. OpenAI-compatible servers usually need /v1 at the end.",
+        recoveries: ["retry", "choose_model"],
+      },
+    ],
+    [
       { code: "api_key_expired", failoverReason: "auth" },
       {
         title: "API key expired",

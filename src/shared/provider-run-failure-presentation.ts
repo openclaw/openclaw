@@ -221,6 +221,12 @@ const REQUEST_FAILURE_COPY: Record<RequestFailureId, RequestFailureCopy> = {
     legacyDescription: "",
     recoveries: ["retry"],
   },
+  invalid_provider_content_type: {
+    title: "The provider didn't return a model response.",
+    description:
+      "Its address returned something else, such as a web page. Check the provider's base URL. OpenAI-compatible servers usually need /v1 at the end.",
+    recoveries: ["retry", "choose_model"],
+  },
   persistent_chain_lost: {
     title: "Persistent lost the response chain",
     description:

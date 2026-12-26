@@ -127,3 +127,12 @@ it("keeps remote network and HTTP failures retryable without trusting upstream d
   );
   expect(isRetryableAssistantError(forged)).toBe(true);
 });
+
+it("points to the base URL when the provider address returns a web page", async () => {
+  await using upstream = await startCompletionServer((_req, res) => {
+    res.writeHead(200, { "content-type": "text/html" }).end("<!doctype html><html></html>");
+  });
+  const result = await stream(model(upstream.origin)).result();
+  expect(formatUserFacingAssistantErrorText(result)).toContain("Check the provider's base URL.");
+  expect(isRetryableAssistantError(result)).toBe(false);
+});

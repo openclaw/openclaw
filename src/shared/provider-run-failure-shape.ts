@@ -6,6 +6,7 @@ export const OVERRIDE_CODES = [
   "free_tier_client_restricted",
   "gateway_credential_missing",
   "gateway_provider_not_in_session",
+  "invalid_provider_content_type",
   "item_conflict",
   "persistent_chain_lost",
 ] as const;
