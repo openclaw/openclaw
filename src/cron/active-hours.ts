@@ -92,8 +92,20 @@ export function firstActiveIntervalRunAtMs(
   let slot = 0;
   for (let i = 0; i < minuteBudget && slot < slots; i++) {
     const at = asDateTimestampMs(firstRunMs + slot * step);
-    if (at === undefined || containsMinute(active, formatter.format(at))) {
+    if (at === undefined) {
+      return undefined;
+    }
+    const minute = formatter.format(at);
+    if (containsMinute(active, minute)) {
       return at;
+    }
+    if (i === 0 && step >= 60_000 && step % 60_000 === 0) {
+      const opening = projectedOpening(active, formatter, at, minute);
+      if (opening !== undefined && opening > at) {
+        slot = Math.ceil((opening - at) / step);
+        i = slot - 1;
+        continue;
+      }
     }
     const nextMinute = (Math.floor(at / 60_000) + 1) * 60_000;
     slot += Math.ceil((nextMinute - at) / step);
@@ -224,6 +236,17 @@ export function firstActiveCronRunAtMs(
   return undefined;
 }
 
+function projectedOpening(
+  active: CronActiveHours,
+  formatter: Intl.DateTimeFormat,
+  fromMs: number,
+  minute: string,
+) {
+  const delay = (clockMs(active.start) - clockMs(minute) + 86_400_000) % 86_400_000;
+  const opening = asDateTimestampMs(fromMs + delay);
+  return opening !== undefined && formatter.format(opening) === active.start ? opening : undefined;
+}
+
 function firstOpening(
   active: CronActiveHours,
   formatter: Intl.DateTimeFormat,
@@ -241,9 +264,8 @@ function firstOpening(
   if (minuteStart + 60_000 > throughMs) {
     return undefined;
   }
-  const delay = (clockMs(active.start) - clockMs(minute) + 86_400_000) % 86_400_000;
-  const opening = asDateTimestampMs(minuteStart + delay);
-  if (opening !== undefined && formatter.format(opening) === active.start) {
+  const opening = projectedOpening(active, formatter, minuteStart, minute);
+  if (opening !== undefined) {
     return opening <= throughMs ? opening : undefined;
   }
   for (let at = minuteStart + 60_000; at <= throughMs; at += 60_000) {

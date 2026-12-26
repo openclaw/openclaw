@@ -212,6 +212,22 @@ describe("wake (cron timer)", () => {
     expect(deferSessionEvent.mock.calls[0]?.[4]).toBe(nextRunAtMs);
   });
 
+  it("keeps the interval phase without checking each minute before opening", async () => {
+    const nextRunAtMs = Date.parse("2026-12-14T23:02:17Z");
+    const job = receiverJob({
+      schedule: { kind: "every", everyMs: 60_000, anchorMs: nextRunAtMs },
+      activeHours: { ...restrictedHours, timezone: "America/New_York" },
+      state: { nextRunAtMs },
+    });
+    const { state, deferSessionEvent } = createState([job]);
+    state.deps.nowMs = () => nextRunAtMs - 60_000;
+    const formatter: { readonly format: unknown } = Intl.DateTimeFormat.prototype;
+    using formats = vi.spyOn(formatter, "format", "get");
+    expect(await wake(state, webhook)).toEqual({ ok: true });
+    expect(deferSessionEvent.mock.calls[0]?.[4]).toBe(Date.parse("2026-12-15T14:00:17Z"));
+    expect(formats.mock.calls.length).toBeLessThan(20);
+  });
+
   it("rejects a settled interval phase outside active hours despite its old anchor", async () => {
     const hour = 3_600_000;
     const lastRunAtMs = 10 * hour + 60_000;
