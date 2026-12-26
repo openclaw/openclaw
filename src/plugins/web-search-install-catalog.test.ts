@@ -6,6 +6,23 @@ import {
 } from "./web-search-install-catalog.js";
 
 describe("web-search install catalog", () => {
+  it("keeps credential-only metadata separate from web search installation choices", () => {
+    const ids = resolveWebSearchInstallCatalogEntries().map(({ pluginId }) => pluginId);
+    expect(ids).not.toContain("codex");
+    expect(ids).toEqual(
+      expect.arrayContaining([
+        "brave",
+        "duckduckgo",
+        "exa",
+        "firecrawl",
+        "parallel",
+        "perplexity",
+        "searxng",
+        "tavily",
+      ]),
+    );
+  });
+
   it("keeps Parallel's keyless provider installable but opt-in", () => {
     const entry = resolveWebSearchInstallCatalogEntry({
       providerId: "parallel-free",
