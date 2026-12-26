@@ -218,6 +218,56 @@ suite.define(() => {
     context = undefined;
   });
 
+  it.each(["sessions", "activity"])(
+    "shows a pending question in %s until resolution",
+    async (route) => {
+      const page = await newPage({ width: 820, height: 700 });
+      const request = questionRecord("waiting");
+      const gateway = await installMockGateway(page, {
+        featureMethods: ["question.list", "question.resolve"],
+        methodResponses: {
+          "question.list": { questions: [request] },
+          "sessions.list": {
+            ts: Date.now(),
+            path: "",
+            count: 1,
+            defaults: { modelProvider: "openai", model: "gpt-5.5", contextTokens: null },
+            sessions: [
+              {
+                key: questionSessionKey,
+                label: "Deployment plan",
+                kind: "direct",
+                updatedAt: Date.now(),
+                hasActiveRun: true,
+                status: "running",
+              },
+            ],
+          } satisfies SessionsListResult,
+        },
+      });
+      await page.goto(suite.server.baseUrl + route);
+      const row = page.locator(
+        route === "sessions"
+          ? `.session-row[data-session-key="${questionSessionKey}"]`
+          : `[data-activity-session="${questionSessionKey}"]`,
+      );
+      const waiting = row.getByRole("img", { name: "Waiting for your answer" });
+      await expectCount(waiting, 1);
+      await expectCount(row.locator(".session-row__spinner"), 0);
+      await gateway.emitGatewayEvent("question.requested", {
+        ...questionRecord("other"),
+        sessionKey: mainSessionKey,
+      });
+      await gateway.emitGatewayEvent("question.resolved", {
+        id: request.id,
+        status: "answered",
+        answers: { answers: { deploy_target: ["Staging"] } },
+      });
+      await expectCount(waiting, 0);
+      await expectCount(row.locator(".session-row__spinner"), 1);
+    },
+  );
+
   defineQuestionMarkdownTests({
     suite,
     openQuestionPage: (message) =>

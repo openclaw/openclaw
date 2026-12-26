@@ -4,16 +4,7 @@ import type { SessionAgentStatus } from "../../../packages/gateway-protocol/src/
 import type { GatewaySessionRow } from "../api/types.ts";
 import { compactApprovalCommand } from "../app/approval-presentation.ts";
 import type { ApplicationContext } from "../app/context.ts";
-import { canUseQuestionPrompts } from "../app/question-prompt-client.ts";
-import {
-  type createQuestionPromptState,
-  disposeQuestionPromptState,
-  handleQuestionPromptEvent,
-  listQuestionPrompts,
-  refreshPendingQuestionsWithRetry,
-  setQuestionPromptClient,
-} from "../app/question-prompt.ts";
-import { isGatewayMethodAdvertised } from "../lib/gateway-methods.ts";
+import { type createQuestionPromptState, listQuestionPrompts } from "../app/question-prompt.ts";
 import { projectGateway, projectOverlays } from "../lib/reactive/application.ts";
 import { projectAgents } from "../lib/reactive/domain-capabilities.ts";
 import { createParkedProjection } from "../lib/reactive/parked-projection.ts";
@@ -25,6 +16,7 @@ import {
   summarizeSidebarSessionAttention,
   type SidebarSessionAttention,
 } from "./app-sidebar-session-types.ts";
+import { observeSessionQuestions } from "./session-questions.tsx";
 import { SidebarProjectionMemo } from "./sidebar-projection-cache.ts";
 
 type SessionAttentionResolver = (
@@ -61,49 +53,10 @@ export function createSessionAttention(
     onSnoozeWake?.();
     invalidateDeadline();
   });
-  onSettled(() => {
-    let client: ApplicationContext["gateway"]["snapshot"]["client"] | undefined;
-    const synchronize = () => {
-      const snapshot = context.gateway.snapshot;
-      const next =
-        snapshot.phase === "connected" &&
-        canUseQuestionPrompts(snapshot) &&
-        isGatewayMethodAdvertised({ hello: snapshot.hello }, "question.list") === true
-          ? snapshot.client
-          : null;
-      if (client === next) {
-        return;
-      }
-      if (client !== undefined) {
-        disposeQuestionPromptState(questions);
-      }
-      client = next;
-      setQuestionPromptClient(questions, next);
-      if (next) {
-        refreshPendingQuestionsWithRetry(
-          questions,
-          next,
-          () =>
-            host.isConnected &&
-            context.gateway.snapshot.phase === "connected" &&
-            context.gateway.snapshot.client === next,
-        );
-      }
-    };
-    const stopGateway = context.gateway.subscribe(synchronize);
-    const stopEvents = context.gateway.subscribeEvents((event) => {
-      if (host.isConnected) {
-        handleQuestionPromptEvent(questions, event);
-      }
-    });
-    synchronize();
-    return () => {
-      stopGateway();
-      stopEvents();
-      disposeQuestionPromptState(questions);
-      globalThis.clearTimeout(agentStatusExpiryTimer);
-      wake([]);
-    };
+  observeSessionQuestions(context, questions, () => host.isConnected);
+  onSettled(() => () => {
+    globalThis.clearTimeout(agentStatusExpiryTimer);
+    wake([]);
   });
 
   function resolveSessionAgentStatus(

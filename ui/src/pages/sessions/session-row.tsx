@@ -1,7 +1,8 @@
 import type { SessionParticipantIdentity } from "@openclaw/gateway-protocol";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { createMemo, For, Show } from "solid-js";
+import { createMemo, For, Show, useContext } from "solid-js";
 import type { AgentIdentityResult, GatewaySessionRow } from "../../api/types.ts";
+import { HasPendingQuestion } from "../../components/session-questions.tsx";
 import { Checkbox } from "../../components/solid/checkbox.tsx";
 import { IconButton } from "../../components/solid/icon-button.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
@@ -133,8 +134,12 @@ export function SessionStateSlot(props: {
   idle: string;
   showQueued?: boolean;
 }) {
+  const hasPendingQuestion = useContext(HasPendingQuestion);
   const state = createMemo(() => {
     const row = props.row;
+    if (hasPendingQuestion(row)) {
+      return "question" as const;
+    }
     if (row.status === "queued" && props.showQueued) {
       return "queued" as const;
     }
@@ -148,6 +153,13 @@ export function SessionStateSlot(props: {
   });
   return (
     <span class="session-row__state">
+      <Show when={state() === "question"}>
+        <Icon
+          name="hand"
+          aria-label={t("sessionsView.waitingForAnswer")}
+          style={{ width: "16px", height: "16px" }}
+        />
+      </Show>
       <Show when={state() === "running"}>
         <span
           class="session-row__spinner"
