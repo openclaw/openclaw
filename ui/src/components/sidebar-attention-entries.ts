@@ -70,7 +70,7 @@ export type SidebarInboxEntry =
       retainedDismissal?: SidebarAttentionDismissal | null;
     });
 
-export function inboxEntryArrivedAt(entry: SidebarInboxEntry): number | undefined {
+function inboxEntryArrivedAt(entry: SidebarInboxEntry): number | undefined {
   switch (entry.type) {
     case "approval":
       return entry.approval.createdAtMs;

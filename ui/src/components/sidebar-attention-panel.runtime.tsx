@@ -353,6 +353,7 @@ export function SidebarAttentionPanel(
   mentionSource: MentionsCapability = context.sidebarAttention.activate(SidebarAttentionStoreOwner),
 ) {
   const [selectedTab, setSelectedTab] = createSignal<IssueTab>("all");
+  const isNew = (entry: SidebarInboxEntry) => props.newIds?.has(inboxEntrySeenId(entry)) ?? false;
   const [overflowAbove, setOverflowAbove] = createSignal(false);
   const [overflowBelow, setOverflowBelow] = createSignal(false);
   let list: HTMLDivElement | null = null;
@@ -708,8 +709,11 @@ export function SidebarAttentionPanel(
                 {(row) => (
                   <div
                     class="sidebar-issues-panel__row"
-                    data-inbox-new={props.newIds?.has(inboxEntrySeenId(row().entry)) ? "" : undefined}
+                    data-inbox-new={isNew(row().entry) ? "" : undefined}
                   >
+                    <Show when={isNew(row().entry)}>
+                      <span class="sr-only">{t("attention.newRow")}</span>
+                    </Show>
                     <SidebarInboxItem
                       entry={row().entry}
                       panel={props}

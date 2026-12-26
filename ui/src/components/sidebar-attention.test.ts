@@ -587,6 +587,7 @@ describe("sidebar attention refresh ownership", () => {
   it("counts only requests that arrived since this profile last opened Notifications", async () => {
     let mentions = [mentionItem("first")];
     let stored: Record<string, unknown> = {};
+    let readsFail = false;
     const request = vi.fn(
       async (method: string, params?: { entries?: Record<string, unknown> }) => {
         switch (method) {
@@ -597,6 +598,9 @@ describe("sidebar attention refresh ownership", () => {
           case "mentions.list":
             return { gatewayInstanceId: "boot-a", revision: mentions.length, items: mentions };
           case "users.prefs.get":
+            if (readsFail) {
+              throw new Error("read timed out");
+            }
             return { status: "ok", entries: stored };
           case "users.prefs.set":
             stored = { ...stored, ...params?.entries };
@@ -658,6 +662,12 @@ describe("sidebar attention refresh ownership", () => {
     desktop.harness.emitEvent("users.prefs.changed", { profileId: "bob", keys: ["ui.inbox.seen"] });
     await waitForFast(() => expect(desktop.count()).toBeNull());
     expect(desktop.waiting()).toBe(true);
+
+    readsFail = true;
+    desktop.harness.emitEvent("users.prefs.changed", { profileId: "bob", keys: ["ui.inbox.seen"] });
+    mentions = [mentionItem("third"), ...mentions];
+    desktop.harness.emitEvent("mentions.changed", { gatewayInstanceId: "boot-a", revision: 3 });
+    await waitForFast(() => expect(desktop.count()).toBe("1"));
   });
 
   it("retains an open panel during a move but resets it after a genuine disconnect", async () => {

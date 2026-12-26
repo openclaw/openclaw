@@ -4,12 +4,12 @@ import type { ApplicationGateway } from "../app/gateway.ts";
 import { invalidateUserPreferences, saveUserPreferences } from "../app/user-prefs-cache.ts";
 import { loadUserPreferences } from "../app/user-prefs-request.ts";
 import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
-import { inboxEntryArrivedAt, type SidebarInboxEntry } from "./sidebar-attention-entries.ts";
+import type { SidebarInboxEntry } from "./sidebar-attention-entries.ts";
 
 const INBOX_SEEN_PREFERENCE_KEY = "ui.inbox.seen";
 const MAX_SEEN_IDS = 300;
 
-export type InboxSeenRecord = { at: number; ids: readonly string[] };
+export type InboxSeenRecord = { ids: readonly string[] };
 
 function inboxSeenId(parts: readonly string[]): string {
   let hash = 0x811c9dc5;
@@ -31,20 +31,17 @@ export function inboxEntrySeenId(entry: SidebarInboxEntry): string {
     case "outbox":
       return inboxSeenId(["outbox", entry.id, entry.sessionKey]);
     case "update":
-      return inboxSeenId(["update", entry.dismissal?.signature ?? ""]);
+      return inboxSeenId(["update"]);
   }
   return entry satisfies never;
 }
 
 function readInboxSeenRecord(value: unknown): InboxSeenRecord | null {
   const record = asNullableRecord(value);
-  if (!record || typeof record.at !== "number" || !Array.isArray(record.ids)) {
+  if (!record || !Array.isArray(record.ids)) {
     return null;
   }
-  return {
-    at: record.at,
-    ids: record.ids.filter((id): id is string => typeof id === "string"),
-  };
+  return { ids: record.ids.filter((id): id is string => typeof id === "string") };
 }
 
 export function newInboxEntryIds(
@@ -52,19 +49,7 @@ export function newInboxEntryIds(
   record: InboxSeenRecord | null,
 ): ReadonlySet<string> {
   const seen = new Set(record?.ids);
-  const truncated = (record?.ids.length ?? 0) >= MAX_SEEN_IDS;
-  const fresh = new Set<string>();
-  for (const entry of entries) {
-    const id = inboxEntrySeenId(entry);
-    const arrivedAt = inboxEntryArrivedAt(entry);
-    if (
-      !seen.has(id) &&
-      !(record && truncated && arrivedAt !== undefined && arrivedAt <= record.at)
-    ) {
-      fresh.add(id);
-    }
-  }
-  return fresh;
+  return new Set(entries.map(inboxEntrySeenId).filter((id) => !seen.has(id)));
 }
 
 export function newInboxEntries(
@@ -93,8 +78,7 @@ export class SidebarInboxSeen {
         if (
           event.event === "users.prefs.changed" &&
           this.#client &&
-          payload?.profileId === this.#profileId &&
-          Array.isArray(payload.keys) &&
+          Array.isArray(payload?.keys) &&
           payload.keys.includes(INBOX_SEEN_PREFERENCE_KEY)
         ) {
           invalidateUserPreferences(this.#client);
@@ -116,7 +100,7 @@ export class SidebarInboxSeen {
     if (current?.ids.length === ids.length && ids.every((id, i) => current.ids[i] === id)) {
       return;
     }
-    const record = { at: Date.now(), ids };
+    const record = { ids };
     this.#record = record;
     this.#generation += 1;
     this.onChange();
@@ -141,13 +125,19 @@ export class SidebarInboxSeen {
   #synchronize(): void {
     const snapshot = this.gateway.snapshot;
     const client = snapshot.phase === "connected" ? snapshot.client : null;
-    const profileId = (client && snapshot.selfUser?.id) || null;
+    if (!client) {
+      this.#client = null;
+      return;
+    }
+    const profileId = snapshot.selfUser?.id ?? null;
     if (client === this.#client && profileId === this.#profileId) {
       return;
     }
+    if (profileId !== this.#profileId) {
+      this.#record = profileId ? undefined : null;
+    }
     this.#client = client;
     this.#profileId = profileId;
-    this.#record = profileId ? undefined : null;
     this.#generation += 1;
     this.onChange();
     void this.#load();
@@ -160,7 +150,7 @@ export class SidebarInboxSeen {
     if (!client || !profileId) {
       return;
     }
-    let record: InboxSeenRecord | null = null;
+    let record: InboxSeenRecord | null | undefined;
     if (canCallGatewayMethod(this.gateway.snapshot, "users.prefs.get", "operator.read")) {
       try {
         const result = await loadUserPreferences(client, profileId, {
@@ -170,9 +160,11 @@ export class SidebarInboxSeen {
           record = readInboxSeenRecord(result.entries[INBOX_SEEN_PREFERENCE_KEY]);
         }
       } catch {}
+    } else {
+      record = null;
     }
     if (generation === this.#generation) {
-      this.#record = record;
+      this.#record = record === undefined ? (this.#record ?? null) : record;
       this.onChange();
     }
   }

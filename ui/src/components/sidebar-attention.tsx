@@ -18,7 +18,7 @@ import "../styles/sidebar-attention-floating.css";
 import { sidebarInboxTabCounts, type SidebarAttentionItem } from "./sidebar-attention-entries.ts";
 import type { SidebarAttentionPanelPosition } from "./sidebar-attention-panel.runtime.tsx";
 import { SidebarAttentionStoreOwner } from "./sidebar-attention-store.ts";
-import { newInboxEntries, newInboxEntryIds } from "./sidebar-inbox-seen.ts";
+import { inboxEntrySeenId, newInboxEntryIds } from "./sidebar-inbox-seen.ts";
 import { Icon } from "./solid/icon.tsx";
 
 registerEnglishCatalog(registerSidebarAttentionEnglish);
@@ -73,16 +73,18 @@ function renderSidebarAttentionContent(props: SidebarAttentionProps, host: HTMLE
     if (seen.read() === undefined) {
       return 0;
     }
-    return newInboxEntries(attention.read(), seen.read() ?? null).filter(
-      (entry) => entry.requiresAction,
-    ).length;
+    return attention
+      .read()
+      .filter((entry) => entry.requiresAction && newIds().has(inboxEntrySeenId(entry))).length;
   });
   const waiting = createMemo(
     () => props.cachedCount === undefined && seen.read() !== undefined && count() === 0 && outstanding() > 0,
   );
   const label = createMemo(() =>
     count() > 0
-      ? t("attention.newCount", { count: String(count()) })
+      ? t(count() === 1 ? "attention.newCount" : "attention.newCountPlural", {
+          count: String(count()),
+        })
       : t(outstanding() === 1 ? "attention.issueCount" : "attention.issueCountPlural", {
           count: String(outstanding()),
         }),
