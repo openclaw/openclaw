@@ -72,8 +72,9 @@ public final class OpenClawVoiceNoteRecorder {
     @ObservationIgnored private var timerTask: Task<Void, Never>?
     @ObservationIgnored private var permissionRequestID: UUID?
     @ObservationIgnored private var captureAdmissionHandler: @MainActor () -> Bool = { true }
-    /// The composer that owned the note being sent is gone: a refused note is deleted, not given back.
-    @ObservationIgnored private var discardsWhenSettled = false
+    /// The composer that owned the note being sent is gone: a refused note is deleted, not given back. No other
+    /// composer offers the recorder meanwhile.
+    public private(set) var discardsWhenSettled = false
 
     /// Creates a recorder backed by the system audio recorder.
     public convenience init() {

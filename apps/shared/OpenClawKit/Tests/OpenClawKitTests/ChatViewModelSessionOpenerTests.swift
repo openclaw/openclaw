@@ -212,6 +212,24 @@ struct ChatViewModelSessionOpenerTests {
         #expect(await recorder.historyKeys.contains(Self.key))
     }
 
+    @Test func `the first send lets go of the keyboard when it is accepted locally`() async throws {
+        let recorder = SessionOpenerRecorder()
+        let (_, vm) = Self.unopenedChat(recorder)
+        defer { vm.detachTransport() }
+        var acceptedBeforeCreate: Bool?
+        var accepted = false
+        vm.opensSessionOnFirstSend { turn in
+            acceptedBeforeCreate = accepted
+            return OpenClawChatSendResponse(runId: turn.idempotencyKey, status: "ok")
+        }
+
+        vm.input = "What changed?"
+        let send = try #require(vm.send(queueMode: nil) { accepted = true })
+        await send.value
+
+        #expect(acceptedBeforeCreate == true)
+    }
+
     @Test func `a failed create keeps the message and the chat stays unopened`() async throws {
         let recorder = SessionOpenerRecorder()
         let (transport, vm) = Self.unopenedChat(recorder)

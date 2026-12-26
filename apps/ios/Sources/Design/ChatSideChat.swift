@@ -24,8 +24,12 @@ enum ChatSideChat {
         return route
     }
 
-    static func creationFailure(_ error: Error) -> String {
+    static func creationFailure(_ error: Error, hasMentions: Bool = false) -> String {
         if let refusal = error as? GatewayResponseError {
+            // The Gateway's mention refusals tell the person what to change, e.g. pick the people again.
+            if hasMentions, refusal.message.localizedCaseInsensitiveContains("mention") {
+                return refusal.message
+            }
             if refusal.isAuthorizationFailure || refusal.code == "FORBIDDEN" {
                 return String(localized: "Side chat needs write access. Ask the session owner for permission.")
             }
@@ -183,9 +187,11 @@ final class ChatSideChatOpening {
             self.unconfirmed = nil
             throw rejected
         } catch {
-            // Once a create may have reached the Gateway, only its answer settles it: a replay that fails, even
-            // before dispatch or with a refusal, is repeated again rather than replaced by a new create.
-            self.unconfirmed = (replay != nil || Self.reachedGateway(error)) ? (request, sent) : nil
+            // Once a create may have reached the Gateway, only its answer settles it. A replay that never arrived is
+            // repeated again; the Gateway refusing it (the key named no session) settles it, so the current draft
+            // goes out as a new create next.
+            let settled = replay != nil ? error is GatewayResponseError : !Self.reachedGateway(error)
+            self.unconfirmed = settled ? nil : (request, sent)
             throw error
         }
         self.unconfirmed = nil

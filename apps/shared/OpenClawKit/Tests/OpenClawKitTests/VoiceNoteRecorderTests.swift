@@ -104,9 +104,11 @@ final class VoiceNoteRecorderTests: XCTestCase {
 
         recorder.discardWhenSettled()
         XCTAssertEqual(recorder.state, .staging(recording: recording))
+        XCTAssertTrue(recorder.discardsWhenSettled)
         recorder.restoreUnsentRecording(recording)
 
         XCTAssertEqual(recorder.state, .idle)
+        XCTAssertFalse(recorder.discardsWhenSettled)
         XCTAssertFalse(recorder.ownsPendingChatAttachment)
         XCTAssertFalse(FileManager.default.fileExists(atPath: recording.fileURL.path))
 

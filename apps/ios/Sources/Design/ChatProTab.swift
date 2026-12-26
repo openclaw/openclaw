@@ -104,6 +104,13 @@ struct ChatProTab: View {
             ? nil : self.voiceNoteControl
     }
 
+    /// The parent chat gets the recorder unless Side chat holds a note in it, including one a closed side chat's
+    /// send still has; the recorder keeps that state, so a rebuilt presenter sees it too.
+    private var parentVoiceNoteControl: OpenClawChatVoiceNoteControl? {
+        self.sideChatOwnsVoiceNote || self.appModel.voiceNoteRecorder.discardsWhenSettled
+            ? nil : self.voiceNoteControl
+    }
+
     private var openSideChat: (() -> Void)? {
         guard let supported = self.sideChatRoute,
               supported.generation == self.sideChatGeneration, let model = self.viewModel else { return nil }
@@ -186,7 +193,8 @@ struct ChatProTab: View {
                 self.appModel.toasts.post(.failure(rejected.message))
                 throw rejected
             } catch {
-                self.appModel.toasts.post(.failure(ChatSideChat.creationFailure(error)))
+                self.appModel.toasts.post(.failure(
+                    ChatSideChat.creationFailure(error, hasMentions: !turn.mentions.isEmpty)))
                 throw error
             }
         }
@@ -902,7 +910,7 @@ struct ChatProTab: View {
                     isCaptureInFlight: self.appModel.isChatDictationPending || self.appModel.isChatDictationActive)
                     ? Self.dictationControl(appModel: self.appModel)
                     : nil,
-                voiceNoteControl: self.sideChatOwnsVoiceNote ? nil : self.voiceNoteControl,
+                voiceNoteControl: self.parentVoiceNoteControl,
                 speech: self.speech,
                 mediaPlaybackAllowed: {
                     !self.appModel.talkMode.isEnabled &&

@@ -217,7 +217,7 @@ struct ChatSideChatTests {
         }
         #expect(sent.last == again.idempotencyKey)
 
-        // A replay that fails, before dispatch or with a refusal, never gives way to a new create.
+        // A replay that never reaches the Gateway, or gets no answer, never gives way to a new create.
         let stuck = ChatSideChatOpening(key: opening.key)
         let first2 = turn("Keep this one")
         await #expect(throws: URLError.self) {
@@ -228,7 +228,7 @@ struct ChatSideChatTests {
         let replayFailures: [any Error] = [
             GatewayNodeSessionRequestError.routeChangedBeforeDispatch,
             OpenClawChatTransportSendError.notDispatched,
-            GatewayResponseError(method: "sessions.create", code: "UNAVAILABLE", message: "busy", details: nil),
+            URLError(.networkConnectionLost),
         ]
         for failure in replayFailures {
             let retry2 = turn("Keep this one")
@@ -245,6 +245,40 @@ struct ChatSideChatTests {
             return created
         }
         #expect(Array(sent.suffix(4)) == Array(repeating: first2.idempotencyKey, count: 4))
+
+        // The Gateway refusing the repeated request (no side chat under the key) settles it: the corrected draft
+        // goes out as a new create.
+        let refusedReplay = ChatSideChatOpening(key: opening.key)
+        let withMention = turn("@Ana what changed?")
+        await #expect(throws: URLError.self) {
+            try await refusedReplay.open(withMention) { request(withMention) } exists: {
+                try await noLookup($0)
+            } send: {
+                _ = record($0)
+                throw URLError(.timedOut)
+            }
+        }
+        let refusal = GatewayResponseError(
+            method: "sessions.create", code: "INVALID_REQUEST", message: "Pick the people to mention again.",
+            details: nil)
+        await #expect(throws: GatewayResponseError.self) {
+            try await refusedReplay.open(withMention) { request(withMention) } exists: {
+                try await noLookup($0)
+            } send: {
+                _ = record($0)
+                throw refusal
+            }
+        }
+        let corrected = turn("What changed?")
+        _ = try await refusedReplay.open(corrected) { request(corrected) } exists: { try await noLookup($0) } send: {
+            _ = record($0)
+            return created
+        }
+        #expect(Array(sent.suffix(3)) == [
+            withMention.idempotencyKey, withMention.idempotencyKey, corrected.idempotencyKey,
+        ])
+        #expect(ChatSideChat.creationFailure(refusal, hasMentions: true) == "Pick the people to mention again.")
+        #expect(ChatSideChat.creationFailure(refusal, hasMentions: false) != refusal.message)
     }
 
     @Test @MainActor func `an unconfirmed create is looked up before it is repeated`() async throws {

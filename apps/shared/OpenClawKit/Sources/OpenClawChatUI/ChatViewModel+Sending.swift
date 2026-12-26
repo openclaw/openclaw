@@ -937,6 +937,8 @@ extension OpenClawChatViewModel {
             mentions: attempt.draft.outgoingMentions,
             attachments: attempt.encodedAttachments,
             idempotencyKey: attempt.runId)
+        // Accepted locally: the editor that sent it lets go of the keyboard, as a regular send does.
+        self.notifyComposerOfAcceptance(attempt.draft, revision: attempt.acceptedComposerRevision)
         do {
             let response = try await open(turn)
             haptics.perform(.messageSent)
