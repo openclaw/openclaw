@@ -777,7 +777,8 @@ describe("private inference WebSocket relay", () => {
         "x-reasoning-included": "true",
         "openai-model": "fixture-model",
       });
-      for (const input of [body.input, []]) {
+      const frames = [{ input: body.input }, { input: [], previous_response_id: "previous" }];
+      for (const frame of frames) {
         const response = Promise.race([
           once(socket, "message"),
           once(socket, "close").then(() => {
@@ -788,8 +789,7 @@ describe("private inference WebSocket relay", () => {
           {
             ...body,
             type: "response.create",
-            input,
-            previous_response_id: "previous",
+            ...frame,
           },
           null,
           2,
@@ -803,10 +803,10 @@ describe("private inference WebSocket relay", () => {
           compose.mockRestore();
         }
       }
-      const expected = { ...body, type: "response.create", previous_response_id: "previous" };
+      const expected = { ...body, type: "response.create" };
       expect(received).toEqual([
-        { ...expected, input: [personaMessage, ...body.input] },
-        { ...expected, input: [] },
+        { ...expected, input: [...body.input, personaMessage] },
+        { ...expected, ...frames[1] },
       ]);
       expect(transport.dials).toEqual(["wss://api.openai.com/v1/responses"]);
       expect(transport.resolve).toHaveBeenCalledTimes(proxied ? 0 : 1);

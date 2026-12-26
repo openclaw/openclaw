@@ -227,9 +227,9 @@ it.each(cases)("forks %j", async ({ completeParent, rebuilt }) => {
     expect(inferenceAdmitted).toBe(true);
     expect(sideRequest?.instructions).toBe(expectedRequest.instructions);
     expect(sideRequest?.tools).toEqual(expectedRequest.tools);
-    const [parentContext] = expectedRequest.input as JsonObject[];
+    const parentContext = (expectedRequest.input as JsonObject[]).at(-1);
     expect(parentContext).toMatchObject({ type: "message", role: "developer" });
-    expect(sideRequest?.input).toEqual([parentContext, ...nativeInput, ...completed, question]);
+    expect(sideRequest?.input).toEqual([...nativeInput, parentContext, ...completed, question]);
     expect(sideRequest?.tool_choice).toBe("none");
     expect(
       await codexNativeSubagentMonitorRuntime.captureModelSource({
