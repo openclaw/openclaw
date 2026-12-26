@@ -1,5 +1,6 @@
 import { channel } from "node:diagnostics_channel";
 import path from "node:path";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { assert, expect, it } from "vitest";
 import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import { observeSqliteReadSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
@@ -7,7 +8,13 @@ import { requireNodeSqlite } from "../../infra/node-sqlite.js";
 import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { replaceSessionEntrySync } from "./session-accessor.sqlite-entry.js";
+import { readTranscriptEventRows } from "./session-accessor.sqlite-read.js";
+import {
+  resolveSqliteTranscriptScope,
+  toDatabaseOptions,
+} from "./session-accessor.sqlite-scope.js";
 import { readActiveTranscriptEntryAnchor } from "./session-accessor.sqlite-transcript-admitted-read.js";
+import { rewriteSqliteTranscriptEventRowsInTransaction } from "./session-accessor.sqlite-transcript-rewrite.js";
 import { appendTranscriptMessageSync } from "./session-accessor.sqlite-transcript-write.kernel.js";
 import { replaceTranscriptEventsSync } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import { collectSessionMemoryEntries } from "./session-memory-entry.worker.test-support.js";
@@ -188,17 +195,97 @@ it("waits for delivery before reading later export batches and retries a failed 
   });
 });
 
-it.each([true, false])("resets a changed sliced export (rendered pages: %s)", async (pages) => {
+const sliceRows = () =>
+  Array.from({ length: 6 }, (_, index) =>
+    userEvent(`row-${index}`, `row${index} `.repeat(200_000)),
+  );
+
+function recordModelPrompt(scope: ReturnType<typeof scopeFor>, eventId: string) {
+  const resolved = resolveSqliteTranscriptScope(scope);
+  const generation = runOpenClawAgentWriteTransaction((database) => {
+    for (const row of readTranscriptEventRows(database, scope.sessionId)) {
+      const event: unknown = JSON.parse(row.eventJson);
+      if (!isRecord(event) || event.id !== eventId) {
+        continue;
+      }
+      assert(isRecord(event.message) && event.message.role === "user");
+      const text = event.message.content;
+      const message = {
+        ...event.message,
+        __openclaw: { modelPromptProjection: { version: 1, text } },
+      };
+      return rewriteSqliteTranscriptEventRowsInTransaction(database, resolved, [
+        { seq: row.seq, event: { ...event, message }, expectedEventJson: row.eventJson },
+      ]);
+    }
+    return assert.fail(`Missing transcript event ${eventId}`);
+  }, toDatabaseOptions(resolved));
+  expect(generation).toBeUndefined();
+}
+
+it("finishes a sliced export while the chat keeps receiving messages", async () => {
+  await withOpenClawTestState({ label: "session-memory-entry-appends" }, async (state) => {
+    const scope = scopeFor(path.join(state.sessionsDir(), "sessions.json"), "appends");
+    replaceSessionEntrySync(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+    replace(scope, sliceRows());
+    const request = { absPath: scope.sessionKey, options: scope, pages: true };
+    let appends = 0;
+    let resets = 0;
+    const [during] = await collectSessionMemoryEntries([request], undefined, (_index, update) => {
+      resets += "reset" in update ? 1 : 0;
+      const question = userEvent(`question-${appends++}`, "Concurrent question.");
+      expect(
+        appendTranscriptMessageSync(scope, { eventId: question.id, message: question.message }),
+      ).toMatchObject({ ok: true });
+      recordModelPrompt(scope, question.id);
+    });
+    assert(during && "entry" in during && during.entry, "Expected a hot export");
+    expect(appends).toBeGreaterThan(1);
+    expect(resets).toBe(0);
+    expect(during.entry.content.startsWith("User: row0 row0")).toBe(true);
+    expect(during.entry.content).not.toContain("Concurrent question.");
+    const [after] = await collectSessionMemoryEntries([request]);
+    assert(after && "entry" in after && after.entry, "Expected a hot export");
+    expect(after.entry.content).toBe(
+      during.entry.content + "\nUser: Concurrent question.".repeat(appends),
+    );
+  });
+});
+
+it("resets a raw message export when a read row gets its model prompt", async () => {
+  await withOpenClawTestState({ label: "session-memory-entry-raw" }, async (state) => {
+    const scope = scopeFor(path.join(state.sessionsDir(), "sessions.json"), "raw");
+    replaceSessionEntrySync(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+    replace(scope, sliceRows());
+    let resets = 0;
+    let messages: unknown[] = [];
+    const request = { absPath: scope.sessionKey, options: scope, pages: false, messages: true };
+    await collectSessionMemoryEntries([request], undefined, (_index, update) => {
+      if ("reset" in update) {
+        resets++;
+        messages = [];
+        return;
+      }
+      messages.push(...(update.page.messages ?? []).map(({ message }) => message));
+      if (resets === 0 && messages.length === 1) {
+        recordModelPrompt(scope, "row-0");
+      }
+    });
+    expect(resets).toBe(1);
+    expect(messages).toHaveLength(6);
+    expect(messages[0]).toHaveProperty("__openclaw.modelPromptProjection.version", 1);
+  });
+});
+
+it.each([true, false])("resets a replaced sliced export (rendered pages: %s)", async (pages) => {
   await withOpenClawTestState({ label: "session-memory-entry-restart" }, async (state) => {
     const scope = scopeFor(path.join(state.sessionsDir(), "sessions.json"), "restart");
     replaceSessionEntrySync(scope, { sessionId: scope.sessionId, updatedAt: 1 });
-    const rows = Array.from({ length: 6 }, (_, index) =>
-      userEvent(`row-${index}`, `row${index} `.repeat(200_000)),
-    );
+    const rows = sliceRows();
     replace(scope, rows);
     const updates: string[] = [];
     const observedMessages: string[] = [];
-    let appended = false;
+    let replaced = false;
     const [exported] = await collectSessionMemoryEntries(
       [{ absPath: scope.sessionKey, options: scope, pages, messages: !pages }],
       undefined,
@@ -214,14 +301,9 @@ it.each([true, false])("resets a changed sliced export (rendered pages: %s)", as
             observedMessages.push(message.content.split(" ")[0]!);
           }
         }
-        if (!appended) {
-          appended = true;
-          expect(
-            appendTranscriptMessageSync(scope, {
-              eventId: "concurrent",
-              message: { role: "assistant", content: "Concurrent answer." },
-            }),
-          ).toMatchObject({ ok: true });
+        if (!replaced) {
+          replaced = true;
+          replace(scope, [...rows, userEvent("concurrent", "Concurrent question.")]);
         }
       },
     );
@@ -229,8 +311,8 @@ it.each([true, false])("resets a changed sliced export (rendered pages: %s)", as
     expect(updates).toContain("reset");
     expect(updates.indexOf("reset")).toBeGreaterThan(0);
     if (pages) {
-      expect(exported.entry.content.endsWith("\nAssistant: Concurrent answer.")).toBe(true);
       expect(exported.entry.content.startsWith("User: row0 row0")).toBe(true);
+      expect(exported.entry.content.endsWith("\nUser: Concurrent question.")).toBe(true);
       expect(exported.entry.lineCount).toBe(exported.entry.content.split("\n").length);
     } else {
       expect(observedMessages).toEqual([
