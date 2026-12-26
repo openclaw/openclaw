@@ -252,7 +252,7 @@ For example, to send one model's unapproved commands to the [exec reviewer](/too
 }
 ```
 
-The reviewer uses `tools.exec.reviewer.model`, or the agent's primary model. If that primary runs on ACP or a CLI, or cannot be resolved, the agent's first eligible fallback reviews; without one, a person is asked. Native Codex sessions use `tools.exec.mode` instead.
+The reviewer uses `tools.exec.reviewer.model`, or the agent's native primary model. For an ACP agent that is `agents.defaults.model.primary`. If there is none, it is unknown, or it runs on a CLI and cannot be prepared, the agent's first usable fallback reviews. Without a native primary, the catalog is the last resort. If nothing can review, a person is asked. Native Codex sessions use `tools.exec.mode` instead.
 
 ## `tools.toolsBySender`
 

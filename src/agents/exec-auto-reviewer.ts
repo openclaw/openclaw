@@ -2,10 +2,8 @@ import { randomBytes } from "node:crypto";
 import { adjustMaxTokensForThinking } from "@openclaw/ai/internal/shared";
 import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { z } from "zod";
-import { resolveAgentModelPrimaryValue } from "../config/model-input.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ToolsConfig } from "../config/types.tools.js";
-import { isAbortError } from "../infra/abort-signal.js";
 import {
   buildExecAutoReviewFailureDecision,
   defaultExecAutoReviewer,
@@ -15,26 +13,14 @@ import {
   type ExecAutoReviewInput,
 } from "../infra/exec-auto-review.js";
 import type { Model } from "../llm/types.js";
-import { logWarn } from "../logger.js";
-import { resolvePluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import { escapeModelSpecialTokensInJson } from "../security/external-content.js";
 import { AsyncWorkScope, captureAsyncWorkTracker } from "../shared/async-work-scope.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
-import { AgentDatabaseAdmissionError } from "../state/agent-database-admission.js";
-import {
-  assertAdmittedRunOperatorAuthority,
-  bindOperatorModelExecution,
-} from "./admitted-run-context.js";
-import {
-  resolveAgentConfig,
-  resolveAgentWorkspaceDir,
-  resolveAmbientOwnerAgentId,
-} from "./agent-scope-config.js";
+import { assertOperatorModelAllowed } from "./admitted-run-context.js";
+import { resolveAmbientOwnerAgentId, resolveNativeModelPrimary } from "./agent-scope-config.js";
 import { collectTextContentBlocks } from "./content-blocks.js";
-import { resolveManifestModelCatalogProviderAliasMetadata } from "./embedded-agent-runner/model.manifest-alias.js";
 import { resolveRunEntryCliRuntime } from "./embedded-agent-runner/run-entry-runtime.js";
 import { abortable } from "./embedded-agent-runner/run/abortable.js";
-import { resolveModelFallbackError } from "./failover-error.js";
 import { resolveIndependentFallbackRoutes } from "./model-fallback-routes.js";
 import type {
   acquireSimpleCompletionModelForAgent as prepareModel,
@@ -315,147 +301,50 @@ async function raceWithReviewerTimeout<T>(
   }
 }
 
-type ReviewerModel = Awaited<ReturnType<typeof prepareModel>>;
-
-type ReviewerPreparation = {
-  prepared: ReviewerModel;
-  signal?: AbortSignal;
-  execution?: ReturnType<typeof bindOperatorModelExecution>;
-};
-
-type PreparedReview = ReviewerPreparation & { complete: typeof complete };
-
-async function releaseReviewer(
-  prepared?: ReviewerModel,
-  execution?: ReviewerPreparation["execution"],
-) {
-  try {
-    if (prepared && !("error" in prepared)) {
-      await prepared[Symbol.asyncDispose]();
+/** Try the native primary, then usable fallbacks. Without a native primary, try the catalog last. */
+async function acquireDefaultReviewer(
+  acquire: typeof prepareModel,
+  request: Parameters<typeof prepareModel>[0],
+): ReturnType<typeof prepareModel> {
+  const { cfg, agentId } = request;
+  const primary = resolveNativeModelPrimary(cfg, agentId) ? await acquire(request) : undefined;
+  if (primary) {
+    if (!("error" in primary)) {
+      return primary;
     }
-  } finally {
-    execution?.release();
-  }
-}
-
-async function acquireDefaultExecReviewer(
-  runtime: typeof import("./simple-completion-runtime.js"),
-  params: Parameters<typeof prepareModel>[0] & { signal: AbortSignal },
-): Promise<ReviewerPreparation> {
-  const { cfg, agentId } = params;
-  const agent = resolveAgentConfig(cfg, agentId);
-  const external = agent?.runtime?.type === "acp" && resolveAgentModelPrimaryValue(agent.model);
-  const isCli = (provider: string, model: string, authProfileId?: string) =>
-    resolveRunEntryCliRuntime({ config: cfg, agentId, provider, model, authProfileId })
-      .useCliExecution;
-  let reason = external ? "ACP runtime primary" : "no native model configured";
-  if (!external) {
-    const skipCli = new Error("CLI runtime cannot review exec");
-    try {
-      const primary = await runtime.acquireSimpleCompletionModelForAgent({
-        ...params,
-        assertSelectionAllowed: ({ provider, modelId, profileId }) => {
-          if (isCli(provider, modelId, profileId)) {
-            reason = `CLI runtime: ${provider}/${modelId}`;
-            throw skipCli;
-          }
-        },
-      });
-      const ref = primary.selection;
-      if (
-        "error" in primary &&
-        (primary.error.startsWith("Unknown model: ") ||
-          primary.error.startsWith("No model configured for agent "))
-      ) {
-        reason = ref ? `unknown model: ${ref.provider}/${ref.modelId}` : primary.error;
-      } else {
-        return { prepared: primary };
-      }
-    } catch (error) {
-      if (error !== skipCli) {
-        throw error;
-      }
+    const { selection, auth, cause } = primary;
+    const isCli =
+      selection &&
+      resolveRunEntryCliRuntime({
+        config: cfg,
+        agentId,
+        provider: selection.provider,
+        model: selection.modelId,
+        authProfileId: selection.profileId,
+      }).useCliExecution;
+    // A known provider model with a credential problem still asks a person.
+    if ((auth || cause) && !isCli) {
+      return primary;
     }
   }
   const authority = getGatewayToolCallerIdentity()?.operatorAuthority;
-  if (authority) {
-    assertAdmittedRunOperatorAuthority(authority);
-  }
-  const signal = authority?.signal
-    ? AbortSignal.any([params.signal, authority.signal])
-    : params.signal;
-  const workspaceDir = resolveAgentWorkspaceDir(cfg, agentId);
-  const manifestPlugins = resolvePluginMetadataSnapshot({
-    config: cfg,
-    workspaceDir,
-    env: process.env,
-    allowWorkspaceScopedCurrent: true,
-  });
-  for (const route of resolveIndependentFallbackRoutes({ cfg, agentId, manifestPlugins })) {
-    signal.throwIfAborted();
-    const { provider } = resolveManifestModelCatalogProviderAliasMetadata({
-      cfg,
-      workspaceDir,
-      provider: route.provider,
-      modelId: route.model,
-    });
-    const logicalRef = { provider, model: route.model };
-    if (
-      (authority?.modelPolicy && !authority.modelPolicy.allows(logicalRef)) ||
-      isCli(provider, route.model, route.configuredFallbackProfileId)
-    ) {
-      continue;
-    }
-    const execution = bindOperatorModelExecution(authority, logicalRef);
-    let candidate: ReviewerModel | undefined;
-    let selected = false;
-    try {
-      candidate = await runtime.acquireSimpleCompletionModelWithSelection(
-        { ...params, signal, profileFailover: true },
-        () => ({
-          selection: {
-            provider: route.provider,
-            modelId: route.model,
-            profileId: route.configuredFallbackProfileId,
-          },
-        }),
-      );
-      if ("error" in candidate) {
-        if (candidate.cause instanceof Error) {
-          throw candidate.cause;
-        }
-        continue;
-      }
-      signal.throwIfAborted();
-      if (
-        route.configuredFallbackProfileId &&
-        candidate.auth.profileId !== route.configuredFallbackProfileId
-      ) {
-        continue;
-      }
-      selected = true;
-      return { prepared: candidate, signal, execution };
-    } catch (error) {
-      signal.throwIfAborted();
-      const { kind } = resolveModelFallbackError(error);
-      if (
-        isAbortError(error) ||
-        error instanceof AgentDatabaseAdmissionError ||
-        kind === "terminal" ||
-        kind === "coordination"
-      ) {
-        throw error;
-      }
-    } finally {
-      if (!selected) {
-        await releaseReviewer(candidate, execution);
-      }
+  const guarded: typeof request = {
+    ...request,
+    assertSelectionAllowed: ({ provider, modelId }) =>
+      assertOperatorModelAllowed(authority, { provider, model: modelId }),
+  };
+  for (const route of resolveIndependentFallbackRoutes({ cfg, agentId })) {
+    request.signal?.throwIfAborted();
+    const profile = route.configuredFallbackProfileId;
+    const modelRef = `${route.provider}/${route.model}${profile ? `@${profile}` : ""}`;
+    // Some providers throw while preparing credentials; the next fallback may still work.
+    const fallback = await acquire({ ...guarded, modelRef }).catch(() => undefined);
+    if (fallback && !("error" in fallback)) {
+      return fallback;
     }
   }
-  signal.throwIfAborted();
-  const error = `${normalizeExecAutoReviewRationale(reason, "unavailable primary")}; no eligible agent fallback could be prepared`;
-  logWarn(`Exec auto-review needs human approval: ${error}.`);
-  return { prepared: { error } };
+  request.signal?.throwIfAborted();
+  return primary ?? (await acquire(guarded));
 }
 
 export function createModelExecAutoReviewer(params: {
@@ -498,30 +387,34 @@ export function createModelExecAutoReviewer(params: {
       const signal = params.signal
         ? AbortSignal.any([completionController.signal, params.signal])
         : completionController.signal;
-      const preparedResult = createDeferredCore<PreparedReview>();
+      const preparedResult = createDeferredCore<{
+        prepared: Awaited<ReturnType<typeof prepareModel>>;
+        complete: typeof complete;
+      }>();
       const finished = createDeferredCore();
       callerFinished = finished;
       const work = new AsyncWorkScope();
       const trackOwner = captureAsyncWorkTracker();
       void trackOwner(async () => {
-        let selected: ReviewerPreparation | undefined;
+        let acquired: Awaited<ReturnType<typeof prepareModel>> | undefined;
         try {
           const runtime = await import("./simple-completion-runtime.js");
           signal.throwIfAborted();
-          const request = {
+          const acquire = runtime.acquireSimpleCompletionModelForAgent;
+          const request: Parameters<typeof prepareModel>[0] = {
             cfg,
             agentId,
             modelRef,
-            allowMissingApiKeyModes: ["aws-sdk"] as const,
+            allowMissingApiKeyModes: ["aws-sdk"],
             signal,
           };
-          selected = await work.track<ReviewerPreparation>(async () =>
+          acquired = await work.track(() =>
             modelRef || "kind" in input
-              ? { prepared: await runtime.acquireSimpleCompletionModelForAgent(request) }
-              : acquireDefaultExecReviewer(runtime, request),
+              ? acquire(request)
+              : acquireDefaultReviewer(acquire, request),
           );
           preparedResult.resolve({
-            ...selected,
+            prepared: acquired,
             complete: runtime.completeWithPreparedSimpleCompletionModel,
           });
           await finished.promise;
@@ -529,7 +422,9 @@ export function createModelExecAutoReviewer(params: {
           preparedResult.reject(error);
         } finally {
           await work.drain();
-          await releaseReviewer(selected?.prepared, selected?.execution);
+          if (acquired && !("error" in acquired)) {
+            await acquired[Symbol.asyncDispose]();
+          }
         }
       }).catch((error: unknown) => preparedResult.reject(error));
       const preparation = await raceWithReviewerTimeout(preparedResult.promise, {
@@ -548,11 +443,9 @@ export function createModelExecAutoReviewer(params: {
         );
       }
 
-      preparation.execution?.assertCurrent();
       const result = await raceWithReviewerTimeout(
         work.track(() =>
           runCompletion({
-            ...(preparation.execution && { assertCurrent: preparation.execution.assertCurrent }),
             model: prepared.model,
             auth: prepared.auth,
             cfg,
@@ -580,20 +473,19 @@ export function createModelExecAutoReviewer(params: {
               ...(params.reviewer?.fastMode !== undefined
                 ? { serviceTier: params.reviewer.fastMode ? "priority" : "default" }
                 : {}),
-              signal: preparation.signal ?? signal,
+              signal,
             },
           }),
         ),
         {
           timeoutMs,
-          signal: preparation.signal ?? params.signal,
+          signal: params.signal,
           onTimeout: () => completionController?.abort(),
         },
       );
       if (result === EXEC_REVIEWER_TIMEOUT) {
         return deferReview(`exec reviewer timed out after ${timeoutMs}ms`);
       }
-      preparation.execution?.assertCurrent();
       const completionFailure = extractCompletionFailure(result);
       if (completionFailure) {
         return buildExecAutoReviewFailureDecision(

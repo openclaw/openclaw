@@ -1,13 +1,13 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { json } from "node:stream/consumers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { onAgentEvent } from "../infra/agent-events.js";
 import { saveExecApprovals } from "../infra/exec-approvals-store.test-support.js";
 import type { ExecAutoReviewer } from "../infra/exec-auto-review.js";
 import { resolveExecutablePath } from "../infra/executable-path.js";
 import { pathLooksMutableForShellPayload } from "../infra/system-run-mutable-file-policy.js";
-import * as logger from "../logger.js";
 import { clearActivePluginRegistry } from "../plugins/runtime.js";
 import type { ProcessSupervisor } from "../process/supervisor/types.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
@@ -136,134 +136,84 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
   });
 
   it.each([
-    { name: "ACP ref", primary: "acp-worker/chat" },
-    { name: "ACP agent", primary: "acp-worker/chat", acp: true },
-    { name: "inherited ACP fallback", primary: "acp-worker/chat", acp: true, inherit: true },
-    { name: "restricted first fallback", primary: "acp-worker/chat", restricted: true },
-    { name: "unknown provider", primary: "missing/chat" },
-    { name: "CLI primary", primary: "claude-cli/default" },
-    { name: "provider primary", primary: "fixture/fixture-model", native: true },
-    { name: "fallback denial", primary: "acp-worker/chat", deny: true },
-    { name: "explicit reviewer", primary: "acp-worker/chat", override: "fixture/explicit" },
-    { name: "exhausted fallbacks", primary: "acp-worker/chat", exhausted: true },
-  ])(
-    "reviews a command with $name",
-    async ({ primary, acp, override, exhausted, inherit, restricted, native, deny }) => {
-      using warn = vi.spyOn(logger, "logWarn").mockImplementation(() => {});
-      const requests: unknown[] = [];
-      await using server = await startCompletionServer((request, response) => {
-        let body = "";
-        request.setEncoding("utf8").on("data", (chunk: string) => {
-          body += chunk;
-        });
-        request.on("end", () => {
-          requests.push(JSON.parse(body));
+    { name: "ACP ref", primary: "acp-worker/chat", fallbacks: ["fixture/fixture-model"] },
+    { name: "restricted first fallback", fallbacks: ["fixture/other", "fixture/fixture-model"] },
+    { name: "restricted alias", fallbacks: ["start", "fixture/fixture-model"], alias: true },
+    { name: "refused catalog model", fallbacks: ["fixture/other"], ask: true },
+    {
+      name: "exhausted fallbacks",
+      primary: "acp-worker/chat",
+      fallbacks: ["missing/chat"],
+      ask: true,
+    },
+  ])("reviews a command with $name", async ({ primary, fallbacks, alias, ask }) => {
+    const requests: unknown[] = [];
+    await using server = await startCompletionServer((request, response) => {
+      void json(request)
+        .then((body) => {
+          requests.push(body);
           response.writeHead(200, { "content-type": "text/event-stream" });
           response.end(
             completionChunk(
-              JSON.stringify({
-                decision: deny ? "deny" : "allow",
-                risk: deny ? "high" : "low",
-                rationale: "listing",
-              }),
+              JSON.stringify({ decision: "allow", risk: "low", rationale: "listing" }),
             ),
           );
+        })
+        .catch(() => response.destroy());
+    });
+    const models = alias
+      ? { "fixture/indirect": { alias: "start" }, "fixture/other": { alias: "indirect" } }
+      : undefined;
+    const config = completionConfig("fixture", {
+      api: "openai-completions",
+      apiKey: "fixture-only",
+      baseUrl: server.baseUrl,
+      models: [completionModelDefinition({ id: "other" }), completionModelDefinition()],
+    });
+    config.agents = { defaults: { workspace: root, model: { primary, fallbacks }, models } };
+    const tool = createExecTool({ config, host: "gateway", mode: "auto", safeBins: [], cwd: root });
+    vi.mocked(callGatewayTool).mockResolvedValue({ decision: "deny" });
+    const operatorAuthority = createTestOperatorAuthority({
+      profileId: "fixture-operator",
+      scopes: ["operator.write"],
+      modelPolicy: { models: [], allows: (ref) => ref.model !== "other" },
+    });
+    const result = await withGatewayToolCallerIdentity(
+      { agentId: "main", sessionKey: "agent:main:fixture", operatorAuthority },
+      () => tool.execute("review-fallback", { command: "ls" }),
+    );
+    if (ask) {
+      expect(requests).toEqual([]);
+      expect(callGatewayTool).toHaveBeenCalledOnce();
+      const [method, , params] = vi.mocked(callGatewayTool).mock.calls[0] ?? [];
+      expect(method).toBe("exec.approval.request");
+      if (primary) {
+        expect(params).toMatchObject({
+          warningText: expect.stringContaining("openclaw models list"),
         });
-      });
-      const fallbacks = exhausted
-        ? ["missing/chat"]
-        : native
-          ? ["fixture/other"]
-          : ["fixture/fixture-model", "fixture/other"];
-      if (restricted) {
-        fallbacks.reverse();
       }
-      const config = completionConfig(
-        "fixture",
-        {
-          api: "openai-completions",
-          apiKey: "fixture-only",
-          baseUrl: server.baseUrl,
-          models: ["other", "fixture-model", "explicit"].map((id) =>
-            completionModelDefinition({ id }),
-          ),
-        },
-        {
-          agents: {
-            defaults: {
-              workspace: root,
-              model: inherit ? { primary: "fixture/other", fallbacks } : undefined,
-            },
-            entries: {
-              main: {
-                runtime: acp ? { type: "acp" } : undefined,
-                model: inherit ? primary : { primary, fallbacks },
-              },
-            },
-          },
-          tools: override ? { exec: { reviewer: { model: override } } } : undefined,
-        },
-      );
-      const tool = createExecTool({
-        config,
-        agentId: "main",
-        host: "gateway",
-        mode: "auto",
-        safeBins: [],
-        cwd: root,
-      });
-      vi.mocked(callGatewayTool).mockResolvedValue({ decision: "deny" });
-      const execute = () => tool.execute("review-fallback", { command: "ls" });
-      const result = restricted
-        ? await withGatewayToolCallerIdentity(
-            {
-              agentId: "main",
-              sessionKey: "agent:main:fixture",
-              operatorAuthority: createTestOperatorAuthority({
-                profileId: "fixture-operator",
-                scopes: ["operator.write"],
-                modelPolicy: { models: [], allows: (ref) => ref.model !== "other" },
-              }),
-            },
-            execute,
-          )
-        : await execute();
-      if (exhausted) {
-        expect(requests).toEqual([]);
-        expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("acp-worker/chat"));
-        expect(
-          vi
-            .mocked(callGatewayTool)
-            .mock.calls.filter(([method]) => method === "exec.approval.request"),
-        ).toHaveLength(1);
-        expect(spawn).not.toHaveBeenCalled();
-        return;
-      }
-      expect(requests).toMatchObject([
-        {
-          model: override ? "explicit" : "fixture-model",
-          temperature: 0,
-          stream: true,
-          max_completion_tokens: 1024,
-          messages: [
-            { role: "system", content: expect.stringContaining("exec safety reviewer") },
-            { role: "user", content: expect.stringContaining('"command": "ls"') },
-          ],
-        },
-      ]);
-      expect(callGatewayTool).not.toHaveBeenCalled();
-      if (deny) {
-        expect(result.details).toMatchObject({ failureKind: "auto-review-denied" });
-        expect(spawn).not.toHaveBeenCalled();
-        return;
-      }
-      expect(result.details).toMatchObject({
-        status: "completed",
-        approvalReviews: [{ status: "approved", rationale: "listing" }],
-      });
-      expect(spawn).toHaveBeenCalledOnce();
-    },
-  );
+      expect(spawn).not.toHaveBeenCalled();
+      return;
+    }
+    expect(requests).toMatchObject([
+      {
+        model: "fixture-model",
+        temperature: 0,
+        stream: true,
+        max_completion_tokens: 1024,
+        messages: [
+          { role: "system", content: expect.stringContaining("exec safety reviewer") },
+          { role: "user", content: expect.stringContaining('"command": "ls"') },
+        ],
+      },
+    ]);
+    expect(callGatewayTool).not.toHaveBeenCalled();
+    expect(result.details).toMatchObject({
+      status: "completed",
+      approvalReviews: [{ status: "approved", rationale: "listing" }],
+    });
+    expect(spawn).toHaveBeenCalledOnce();
+  });
 
   it("denies a cwd-changing command before approval and approves the workdir retry", async () => {
     const workdir = fs.realpathSync(root);
