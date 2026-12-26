@@ -419,6 +419,13 @@ describe("searchMemoryWiki", () => {
     },
   );
 
+  it("keeps an early exact match before a long decomposed suffix", async () => {
+    const { search, writeNote } = await createQueryVault();
+    const line = "needle " + "cafe\u0301 ".repeat(20_000);
+    await writeNote("entities/status.md", "Report", line);
+    expect((await search("needle"))[0]?.snippet).toBe(line.slice(0, 700));
+  });
+
   it("counts decomposed characters against the original preview length", async () => {
     const { search, writeNote } = await createQueryVault();
     const line = `alpha cafe\u0301 ${"x".repeat(684)} beta ${"x".repeat(710)} alpha and beta`;

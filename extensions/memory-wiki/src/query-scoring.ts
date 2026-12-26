@@ -134,19 +134,15 @@ function normalizeWikiSearchText(value: string | undefined): string {
   return normalizeLowercaseStringOrEmpty(value).normalize("NFC");
 }
 
-function snippetOffsets(text: string, normalized: string) {
-  const starts = new Uint32Array(normalized.length);
-  const ends = new Uint32Array(normalized.length);
-  let offset = 0;
+function* snippetOffsets(text: string, starts: number[], ends: number[]) {
   const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
   for (const { index, segment } of segmenter.segment(text)) {
     const lower = segment.toLowerCase();
     const canonical = lower.normalize("NFC");
-    const next = offset + canonical.length;
     if (lower.length === segment.length && canonical === lower) {
       for (let i = 0; i < segment.length; i++) {
-        starts[offset + i] = index + i;
-        ends[offset + i] = index + i + 1;
+        starts.push(index + i);
+        ends.push(index + i + 1);
       }
     } else {
       const sources = new Map<string, { start: number; end: number }[]>();
@@ -160,7 +156,6 @@ function snippetOffsets(text: string, normalized: string) {
         }
         sourceEnd = start;
       }
-      let cursor = offset;
       for (const char of canonical) {
         let first = index + segment.length;
         let end = index;
@@ -169,38 +164,45 @@ function snippetOffsets(text: string, normalized: string) {
           first = Math.min(first, source?.start ?? index);
           end = Math.max(end, source?.end ?? index + segment.length);
         }
-        starts.fill(first, cursor, cursor + char.length);
-        ends.fill(end, cursor, cursor + char.length);
-        cursor += char.length;
+        starts.push(first);
+        ends.push(end);
+        // Keep both UTF-16 units of a supplementary character on the same source span.
+        if (char.length === 2) {
+          starts.push(first);
+          ends.push(end);
+        }
       }
     }
-    offset = next;
+    yield;
   }
-  return { starts, ends };
 }
 
 function findSnippetRange(text: string, phrase: string, tokens: string[], limit: number) {
   const lower = text.toLowerCase();
   const normalized = lower.normalize("NFC");
   const needsMapping = lower.length !== text.length || lower !== normalized;
-  let offsets: ReturnType<typeof snippetOffsets> | undefined;
+  const starts: number[] = [];
+  const ends: number[] = [];
+  const offsets = needsMapping ? snippetOffsets(text, starts, ends) : undefined;
   function findHit(term: string, from: number, minStart = 0) {
     if (!term || (!needsMapping && term.length > limit)) {
       return undefined;
     }
     let index = normalized.indexOf(term, from);
     while (index >= 0) {
-      if (needsMapping) {
-        offsets ??= snippetOffsets(text, normalized);
-      }
       let first = index;
       let end = index + term.length;
       if (offsets) {
+        while (starts.length < end) {
+          if (offsets.next().done) {
+            break;
+          }
+        }
         first = text.length;
         end = 0;
         for (let i = index; i < index + term.length; i++) {
-          first = Math.min(first, offsets.starts[i] ?? index);
-          end = Math.max(end, offsets.ends[i] ?? index + term.length);
+          first = Math.min(first, starts[i] ?? index);
+          end = Math.max(end, ends[i] ?? index + term.length);
           if (end - first > limit) {
             break;
           }
