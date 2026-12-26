@@ -1583,7 +1583,8 @@ prompt_choice() {
         return 1
     fi
     echo -e "$prompt" > /dev/tty
-    read -r answer < /dev/tty || true
+    # End of input is no answer, unlike Enter.
+    read -r answer < /dev/tty || [[ -n "$answer" ]] || return 1
     echo "$answer"
 }
 
@@ -3631,6 +3632,23 @@ has_openclaw_config() {
         ( -f "${state_dir%/*}/.clawdbot/openclaw.json" || -f "${state_dir%/*}/.clawdbot/clawdbot.json" ) ]]
 }
 
+setup_is_pending() {
+    local status
+    # Older CLIs reject this query, so they keep the existing upgrade path.
+    status="$("$OPENCLAW_BIN" onboard --status --json </dev/null 2>/dev/null)" || return 1
+    [[ "$status" =~ \"pending\"[[:space:]]*:[[:space:]]*true ]]
+}
+
+offer_resume_setup() {
+    local answer
+    is_promptable || return 1
+    answer="$(prompt_choice "Setup is not finished. Resume setup? [Y/n]")" || return 1
+    case "$answer" in
+        ""|[Yy]|[Yy][Ee][Ss]) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
 load_install_version_helpers() {
     local source_path="${BASH_SOURCE[0]-}"
     local script_dir=""
@@ -5165,12 +5183,17 @@ main() {
         return 1
     fi
 
-
-    finish_install "$is_upgrade" "$config_present" "$final_git_dir" "$should_open_dashboard"
+    local setup_pending=false
+    if [[ "$config_present" == "true" && "$verify_mode" != stopped && "$verify_mode" != verify ]] && setup_is_pending; then
+        setup_pending=true
+        config_present=false
+        should_open_dashboard=false
+    fi
+    finish_install "$is_upgrade" "$config_present" "$final_git_dir" "$should_open_dashboard" "$setup_pending"
 }
 
 finish_install() {
-    local is_upgrade="$1" config_present="$2" final_git_dir="$3" should_open_dashboard="$4"
+    local is_upgrade="$1" config_present="$2" final_git_dir="$3" should_open_dashboard="$4" setup_pending="${5:-false}"
     local shell_bin="" shell_bin_label=""
     if [[ "$INSTALL_METHOD" == "npm" ]]; then
         shell_bin="$(npm_global_bin_dir || true)"
@@ -5245,6 +5268,10 @@ finish_install() {
             local user_claw
             user_claw="$(openclaw_command_for_user "${OPENCLAW_BIN:-}")"
             ui_info "Skipping onboard (requested); run ${user_claw} onboard later"
+        elif [[ "$setup_pending" == "true" ]] && ! offer_resume_setup; then
+            local user_claw
+            user_claw="$(openclaw_command_for_user "${OPENCLAW_BIN:-}")"
+            ui_info "Setup is not finished; run ${user_claw} onboard to resume"
         else
             ui_info "Starting setup"
             echo ""

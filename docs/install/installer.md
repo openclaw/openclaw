@@ -99,8 +99,8 @@ Recommended for most interactive installs on macOS/Linux/WSL.
   </Step>
   <Step title="Set up or refresh">
     - New install: starts onboarding. With `--no-onboard` or without a terminal, it prints the command to run later.
-    - Existing install: refreshes the Gateway service and runs Doctor. A Doctor failure stops the installer. A plugin update failure is only a warning.
-    - If `openclaw` is not on your `PATH`, prints the line to add to your shell profile. For zsh, that is `${ZDOTDIR:-$HOME}/.zshrc`.
+    - Existing install: refreshes the Gateway service, runs Doctor, then offers to resume unfinished setup. A Doctor failure stops the installer. Plugin update failures only warn.
+    - If `openclaw` is not on your `PATH`, prints the line for your shell profile (zsh: `${ZDOTDIR:-$HOME}/.zshrc`).
 
   </Step>
 </Steps>
@@ -415,7 +415,7 @@ Requires PowerShell 5 or later.
 
   </Step>
   <Step title="Refresh the Gateway and run Doctor">
-    Restarts the Gateway task on its saved port and waits until it is ready. A task you disabled in Task Scheduler stays disabled. On upgrades and Git installs, it runs `openclaw doctor --fix --non-interactive`.
+    Restarts the Gateway task on its saved port and waits until ready. A disabled task stays disabled. Upgrades and Git installs run `openclaw doctor --fix --non-interactive`. Upgrades then offer to resume unfinished setup.
   </Step>
 </Steps>
 

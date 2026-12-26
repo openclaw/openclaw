@@ -186,6 +186,7 @@ it.each([
     true,
   ],
   ["--json --modern --non-interactive", "explicit risk acknowledgement", true],
+  ["--status --reset --json", "--status cannot be combined with: --reset.", true],
   ["--modern --no-install-daemon", "--modern cannot be combined with: --no-install-daemon.", false],
   [["--modern", "--agent-name", ""], "Invalid --agent-name: Agent name is required.", false],
   [
@@ -219,6 +220,94 @@ it.each([
     fallback,
   );
   expect(wizard).not.toHaveBeenCalled();
+});
+
+it.each([
+  {
+    name: "no config",
+    exists: false,
+    sourceConfig: {},
+    status: undefined,
+    pending: true,
+  },
+  {
+    name: "first answers only",
+    exists: true,
+    sourceConfig: { wizard: { securityAcknowledgedAt: "2026-12-23T00:00:00.000Z" } },
+    status: undefined,
+    pending: true,
+  },
+  {
+    name: "first answers after Doctor added defaults",
+    exists: true,
+    sourceConfig: {
+      wizard: { securityAcknowledgedAt: "2026-12-23T00:00:00.000Z", lastRunCommand: "doctor" },
+      agents: { entries: { main: {} } },
+      gateway: { auth: { mode: "token" } },
+    },
+    status: undefined,
+    pending: true,
+  },
+  {
+    name: "first answers and a model without a Gateway mode",
+    exists: true,
+    sourceConfig: {
+      wizard: { securityAcknowledgedAt: "2026-12-23T00:00:00.000Z" },
+      agents: { defaults: { model: "openai/gpt-5.5" } },
+    },
+    status: undefined,
+    pending: false,
+  },
+  {
+    name: "a CLI-only config that never started onboarding",
+    exists: true,
+    sourceConfig: { agents: { defaults: { workspace: "/tmp/work" } } },
+    status: undefined,
+    pending: false,
+  },
+  {
+    name: "interrupted after saving settings",
+    exists: true,
+    sourceConfig: { gateway: { mode: "local" } },
+    status: "pending",
+    pending: true,
+  },
+  {
+    name: "finished setup",
+    exists: true,
+    sourceConfig: { gateway: { mode: "local" } },
+    status: "completed",
+    pending: false,
+  },
+])("reports setup status without starting onboarding: $name", async (testCase) => {
+  config.mockResolvedValue({
+    exists: testCase.exists,
+    valid: true,
+    path: "/tmp/openclaw.json",
+    sourceConfig: testCase.sourceConfig,
+  });
+  onboardingState.mockResolvedValue(testCase.status && { status: testCase.status });
+  await runCli("--status --json");
+  expect(config).toHaveBeenCalledExactlyOnceWith({ observe: false });
+  const call = expectDefined(runtime.log.mock.calls[0], "status output");
+  expect(JSON.parse(call[0])).toEqual({ pending: testCase.pending });
+  expectNoCalls(setup, wizard, systemAgent, runtime.error, runtime.exit);
+});
+
+it("fails the setup status for an invalid config", async () => {
+  config.mockResolvedValue({
+    exists: true,
+    valid: false,
+    path: "/tmp/openclaw.json",
+    sourceConfig: { gateway: { mode: "invalid" } },
+    issues: [{ path: "gateway.mode", message: "Invalid input" }],
+  });
+  await runCli("--status");
+  expect(runtime.error).toHaveBeenCalledExactlyOnceWith(
+    "Invalid config at /tmp/openclaw.json:\n- gateway.mode: Invalid input",
+  );
+  expect(runtime.exit).toHaveBeenCalledExactlyOnceWith(1);
+  expectNoCalls(setup, wizard, systemAgent, runtime.log);
 });
 
 describe("setup routing", () => {

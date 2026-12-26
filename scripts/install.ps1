@@ -2361,6 +2361,30 @@ function Run-Doctor {
     }
 }
 
+function Test-SetupPending {
+    # Windows PowerShell turns redirected native stderr into an error under Stop.
+    $ErrorActionPreference = "Continue"
+    try {
+        # Older CLIs reject this query, so they keep the existing upgrade path.
+        $status = (Invoke-OpenClawCommand onboard --status --json 2>$null | Out-String) | ConvertFrom-Json
+        return $status.pending -eq $true
+    } catch {
+        return $false
+    }
+}
+
+function Confirm-ResumeSetup {
+    if (-not [Environment]::UserInteractive -or [Console]::IsInputRedirected -or [Console]::IsOutputRedirected) {
+        return $false
+    }
+    try {
+        $answer = Read-Host "Setup is not finished. Resume setup? [Y/n]"
+    } catch {
+        return $false
+    }
+    return $answer -match '^\s*(y|yes)?\s*$'
+}
+
 function Refresh-GatewayServiceIfLoaded {
     if (-not (Get-OpenClawCommandPath)) {
         return
@@ -2736,11 +2760,17 @@ function Main {
 
     if ($isUpgrade) {
         Write-Host "Upgrade complete." -ForegroundColor Green
-    } else {
+    }
+    $setupPending = $isUpgrade -and (Test-SetupPending)
+    if (-not $isUpgrade -or $setupPending) {
         if ($NoOnboard) {
             Write-Host "Skipping onboard (requested). Run " -NoNewline
             Write-Host "openclaw onboard" -ForegroundColor Cyan -NoNewline
             Write-Host " later."
+        } elseif ($setupPending -and -not (Confirm-ResumeSetup)) {
+            Write-Host "Setup is not finished. Run " -NoNewline
+            Write-Host "openclaw onboard" -ForegroundColor Cyan -NoNewline
+            Write-Host " to resume."
         } else {
             Write-Host "Starting setup..." -ForegroundColor Cyan
             Write-Host ""

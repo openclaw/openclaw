@@ -7,9 +7,11 @@ import type { RuntimeEnv } from "../../runtime.js";
 import { formatErrorMessage, runCommandWithRuntime } from "../cli-utils.js";
 import { formatCliCommand } from "../command-format.js";
 import { inheritOptionFromParent, listExplicitOptionFlagsExcept } from "../command-options.js";
+import { shouldStartLocalOnboarding } from "../fresh-install-config.js";
 import { parseGatewayPortOption } from "../gateway-port-option.js";
 import { formatDocsHelp } from "../help-format.js";
 
+const ONBOARD_STATUS_OPTION_KEYS = new Set(["status", "json"]);
 const MODERN_ONBOARD_OPTION_KEYS = new Set([
   "modern",
   "workspace",
@@ -18,6 +20,31 @@ const MODERN_ONBOARD_OPTION_KEYS = new Set([
   "nonInteractive",
   "json",
 ]);
+
+async function isLocalSetupPending(): Promise<boolean> {
+  const { readConfigFileSnapshot } = await import("../../config/config.js");
+  const snapshot = await readConfigFileSnapshot({ observe: false });
+  if (!snapshot.valid) {
+    const invalidConfig = await import("../../config/io.invalid-config.js");
+    throw invalidConfig.isConfigReadFailure(snapshot)
+      ? invalidConfig.createConfigReadError(snapshot)
+      : invalidConfig.createInvalidConfigError(
+          snapshot.path,
+          invalidConfig.formatInvalidConfigDetails(snapshot.issues),
+        );
+  }
+  if (await shouldStartLocalOnboarding(snapshot)) {
+    return true;
+  }
+  const config = snapshot.sourceConfig;
+  // Doctor adds defaults to the first answers, but never a Gateway mode or a model.
+  if (!config.wizard?.securityAcknowledgedAt || config.gateway?.mode !== undefined) {
+    return false;
+  }
+  const { listAgentIds, resolveAgentEffectiveModelPrimary } =
+    await import("../../agents/agent-scope.js");
+  return !listAgentIds(config).some((id) => resolveAgentEffectiveModelPrimary(config, id));
+}
 
 async function validateRecommendationParentOptions(
   command: Command,
@@ -301,7 +328,9 @@ export function registerOnboardCommand(program: Command): void {
   );
   registerOnboardRemoteOptions(command);
   registerOnboardRuntimeOptions(command, "onboard");
-  command.option("--json", "Output JSON summary", false);
+  command
+    .option("--status", "Show whether local setup still needs finishing, without starting it")
+    .option("--json", "Output JSON summary", false);
 
   const recommendations = command
     .command("recommendations")
@@ -361,11 +390,32 @@ export function registerOnboardCommand(program: Command): void {
   }
 
   command.action(async (opts, commandRuntime: Command) => {
-    const { defaultRuntime } = await import("../../runtime.js");
+    const { defaultRuntime, writeRuntimeJson } = await import("../../runtime.js");
     await runCommandWithRuntime(defaultRuntime, async () => {
       const { rejectOnboardingOption } = await import("../../commands/onboard-options.js");
       const rejectOption = (message: string) =>
         rejectOnboardingOption({ json: Boolean(opts.json) }, defaultRuntime, message);
+      if (opts.status) {
+        const unsupportedOptions = listExplicitOptionFlagsExcept(
+          commandRuntime,
+          ONBOARD_STATUS_OPTION_KEYS,
+        );
+        if (unsupportedOptions.length > 0) {
+          rejectOption(`--status cannot be combined with: ${unsupportedOptions.join(", ")}.`);
+          return;
+        }
+        const pending = await isLocalSetupPending();
+        if (opts.json) {
+          writeRuntimeJson(defaultRuntime, { pending });
+        } else {
+          defaultRuntime.log(
+            pending
+              ? `Setup is not finished. Run: ${formatCliCommand("openclaw onboard")}`
+              : "No local setup is pending.",
+          );
+        }
+        return;
+      }
       if (opts.modern) {
         const unsupportedOptions = listExplicitOptionFlagsExcept(
           commandRuntime,
