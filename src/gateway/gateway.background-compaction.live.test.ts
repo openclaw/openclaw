@@ -14,9 +14,11 @@ const apiKey = process.env.OPENAI_API_KEY?.trim();
 const describeLive = isLiveTestEnabled() && apiKey ? describe : describe.skip;
 const MODEL = process.env.OPENCLAW_LIVE_BACKGROUND_MODEL || "gpt-6-luna";
 const OTHER_MODEL = process.env.OPENCLAW_LIVE_BACKGROUND_OTHER_MODEL || "gpt-6.1-terra";
-const WINDOW = 100_000;
-const TRIGGER = 80_000;
-const TURN_TIMEOUT_MS = 240_000;
+const WINDOW = Number(process.env.OPENCLAW_LIVE_BACKGROUND_WINDOW || 100_000);
+const TRIGGER = Math.floor(Math.min(WINDOW * 0.85, WINDOW - 20_000));
+const NEAR_TRIGGER = TRIGGER - Math.floor(Math.min(60_000, WINDOW * 0.15) * 0.6);
+const CHUNK = WINDOW > 200_000 ? 1_500 : 500;
+const TURN_TIMEOUT_MS = 600_000;
 const SUMMARY_REQUEST = "Write the context checkpoint for this session now.";
 
 type Sent = {
@@ -231,13 +233,13 @@ const fill = async (key: string, target: number) => {
   fact = 0;
   await say(
     key,
-    `The catalogue number of the blue map is ${OLD_FACT}. Keep it for later. More inventory follows; answer every inventory message only with OK.\n${withFact(500)}`,
+    `The catalogue number of the blue map is ${OLD_FACT}. Keep it for later. More inventory follows; answer every inventory message only with OK.\n${withFact(CHUNK)}`,
   );
   while (size(key) < target) {
     const missing = target - size(key);
     await say(
       key,
-      `Inventory. Answer only with OK.\n${withFact(Math.min(500, Math.ceil(missing / 24) + 10))}`,
+      `Inventory. Answer only with OK.\n${withFact(Math.min(CHUNK, Math.ceil(missing / 24) + 10))}`,
     );
   }
 };
@@ -266,7 +268,7 @@ describeLive("background compaction with a real model", () => {
     async ({ on }) => {
       await start(on);
       const key = "agent:main:swap";
-      await fill(key, 71_000);
+      await fill(key, NEAR_TRIGGER);
       const during = await say(key, "The night guard is called Oswin. Answer only with OK.");
       if (on) {
         await ready(key);
@@ -283,7 +285,13 @@ describeLive("background compaction with a real model", () => {
       );
       report("held", held);
       while (size(key) < TRIGGER + 500 && compactions(key) === 0) {
-        report("grow", await say(key, `Inventory. Answer only with OK.\n${inventory(150)}`));
+        report(
+          "grow",
+          await say(
+            key,
+            `Inventory. Answer only with OK.\n${inventory(Math.ceil(WINDOW * 0.0015))}`,
+          ),
+        );
       }
       const swap = await say(
         key,
@@ -313,7 +321,7 @@ describeLive("background compaction with a real model", () => {
   it("keeps a ready summary over a restart and rewrites one that a restart stopped", async () => {
     await start(true);
     const key = "agent:main:restart";
-    await fill(key, 71_000);
+    await fill(key, NEAR_TRIGGER);
     await until(() => expect(early().size).toBe(1), 20_000);
     await chat.restart();
     observe();
@@ -347,7 +355,7 @@ describeLive("background compaction with a real model", () => {
     async ({ on }) => {
       await start(on);
       const key = "agent:main:tools";
-      await fill(key, 71_000);
+      await fill(key, NEAR_TRIGGER);
       if (on) {
         await ready(key);
       }
@@ -372,10 +380,37 @@ describeLive("background compaction with a real model", () => {
     1_500_000,
   );
 
+  it("answers two quick messages that cross the trigger together", async () => {
+    await start(true);
+    const key = "agent:main:quick";
+    await fill(key, NEAR_TRIGGER);
+    await ready(key);
+    const lines = Math.ceil((TRIGGER - size(key)) / 24) + 60;
+    const both = await Promise.all([
+      say(key, `The night guard is called Oswin. Answer only with OK.\n${inventory(lines)}`),
+      say(
+        key,
+        `The red ladder stands behind the oak panels. Answer only with OK.\n${inventory(60)}`,
+      ),
+    ]);
+    report("quick", { both });
+    const swap = await say(
+      key,
+      "What is the catalogue number of the blue map, who is the night guard, and where is the red ladder? Answer in one line.",
+    );
+    const answer = await reply(key);
+    report("quick swap", { ...swap, reply: answer });
+    expect(compactions(key)).toBe(1);
+    expect(sent.filter(({ kind }) => kind === "summary")).toHaveLength(1);
+    expect(answer).toContain(OLD_FACT);
+    expect(answer).toContain("Oswin");
+    expect(answer).toMatch(/oak panels/iu);
+  }, 1_500_000);
+
   it("switches models while a summary is ready", async () => {
     await start(true);
     const key = "agent:main:switch";
-    await fill(key, 71_000);
+    await fill(key, NEAR_TRIGGER);
     await ready(key);
     await chat.client.request("sessions.patch", { key, model: `openai/${OTHER_MODEL}` });
     const switched = await say(
@@ -394,7 +429,7 @@ describeLive("background compaction with a real model", () => {
   it("writes four summaries side by side and survives a stop", async () => {
     await start(true);
     const keys = [1, 2, 3, 4].map((index) => `agent:main:side-${index}`);
-    await Promise.all(keys.map((key) => fill(key, 71_000)));
+    await Promise.all(keys.map((key) => fill(key, NEAR_TRIGGER)));
     await Promise.all(keys.map((key) => ready(key)));
     expect(sent.filter(({ kind }) => kind === "summary")).toHaveLength(4);
     const [stopped, ...others] = keys as [string, ...string[]];
@@ -436,7 +471,7 @@ describeLive("background compaction with a real model", () => {
       await start(true);
       const key = "agent:main:idle";
       const minute = 60_000;
-      await fill(key, 71_000);
+      await fill(key, NEAR_TRIGGER);
       await ready(key);
       const settledAt = Date.now();
       const pings = () => sent.filter(({ kind }) => kind === "ping");
