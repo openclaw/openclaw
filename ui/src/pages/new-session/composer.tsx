@@ -33,6 +33,7 @@ import {
   recordCompositionEnd,
 } from "../../lib/ime.ts";
 import { createReferenceComposerBinding } from "../../lib/reactive/composer-editor.ts";
+import { useOptionalApplication } from "../../lib/reactive/context.ts";
 import { connectedElementRef } from "../../lib/reactive/element-ref.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { liveValue as createLiveValue } from "../../lib/reactive/live-value.ts";
@@ -319,6 +320,8 @@ function NewSessionComposerInput(props: {
     () => props.options.getMentions?.() ?? props.options.mentions ?? [],
     textarea.mentionMenu.selectedAvatarUrls,
   );
+  const application = useOptionalApplication();
+  textarea.emojiMenu.connectSessions(application && { application });
   let field: HTMLTextAreaElement | undefined;
   let releaseInput: (() => void) | undefined;
   let restoreFocus = false;

@@ -60,7 +60,11 @@ function EmojiPopup(props: {
       <ComposerMenu
         class="emoji-menu"
         id={paneDomId(props.paneId, "emoji-menu-listbox")}
-        label={t("chat.composer.emojiSuggestions")}
+        label={
+          props.menu.state.target?.session
+            ? t("chat.composer.sessionSuggestions")
+            : t("chat.composer.emojiSuggestions")
+        }
         activeId={props.menu.activeId(props.paneId)}
         revision={props.menu.state.items}
       >
@@ -68,9 +72,9 @@ function EmojiPopup(props: {
           fallback={
             <ComposerMenuLoadingRows
               activeId={props.menu.activeId(props.paneId)}
-              rows={props.menu.state.items.map((name, index) => ({
+              rows={props.menu.state.items.map((item, index) => ({
                 id: paneDomId(props.paneId, `emoji-option-${index}`),
-                name: `:${name}:`,
+                name: item.name,
                 select: () => props.menu.select(props.textarea, index),
                 hover: () => props.menu.hover(index),
               }))}

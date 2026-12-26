@@ -9,16 +9,16 @@ export function EmojiMenuOptions(props: {
   textarea: HTMLTextAreaElement;
 }) {
   return (
-    <For each={props.menu.state.items} keyed={(name) => name}>
-      {(name, index) => (
+    <For each={props.menu.state.items} keyed={(item) => item.id}>
+      {(item, index) => (
         <ComposerMenuOption
           id={paneDomId(props.paneId, `emoji-option-${index()}`)}
           active={index() === props.menu.state.index}
           select={() => props.menu.select(props.textarea, index())}
           hover={() => props.menu.hover(index())}
-          icon={props.menu.emojiForShortcode(name())}
+          icon={item().icon}
           iconHidden={true}
-          name={`:${name()}:`}
+          name={item().name}
           description={undefined}
         />
       )}

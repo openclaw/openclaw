@@ -72,6 +72,9 @@ function PaneComposer(props: ChatComposerProps & { questions: ComposerQuestions 
     state.dictation = new ComposerDictationOwner(initialDictationOptions);
   }
   const application = useOptionalApplication();
+  state.emojiMenu.connectSessions(
+    application && { application, currentKey: () => currentProps.sessionKey },
+  );
   const voice = {
     dictation: state.dictation,
     picker: microphonePicker,

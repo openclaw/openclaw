@@ -2,7 +2,6 @@ import type { StoreSetter } from "solid-js";
 import { handleComposerMenuKeydown } from "../../../components/composer-menu.ts";
 import type { Overlay } from "../../../components/overlay-lifecycle.ts";
 import { createTextareaTokenAnchor } from "../../../components/textarea-token-anchor.ts";
-import type { EmojiTarget } from "../../../lib/chat/emoji.ts";
 import {
   composerInputHasFocus,
   focusComposerInput,
@@ -10,20 +9,48 @@ import {
   selectComposerInput,
 } from "../../../lib/composer-input.ts";
 import { paneDomId } from "./chat-composer-dom.ts";
-import type { EmojiMenuState } from "./chat-composer-emoji-state.ts";
+import type { ComposerSuggestionTarget, EmojiMenuState } from "./chat-composer-emoji-state.ts";
+import {
+  createSessionReferences,
+  findSessionTarget,
+  type SessionReferenceSource,
+} from "./chat-composer-session-references.ts";
 
 export function createComposerEmojiEngine(
   state: EmojiMenuState,
   setState: StoreSetter<EmojiMenuState>,
   emoji: typeof import("../../../lib/chat/emoji.ts"),
+  sessionSource: () => SessionReferenceSource | undefined,
 ) {
   const resolver = new emoji.EmojiTargetResolver();
+  const sessions = createSessionReferences(sessionSource, (items) => {
+    setState((draft) => {
+      const listed = new Set(draft.items.map((item) => item.id));
+      draft.items.push(...items.filter((item) => !listed.has(item.id)));
+    });
+  });
+  let dismissedSession: number | null = null;
   let inserting = false;
   let acceptedEnter = false;
   let popup: Overlay | null = null;
   let unsubscribePopup: (() => void) | undefined;
   let textarea: HTMLTextAreaElement | null = null;
   const anchor = createTextareaTokenAnchor(() => dismiss(textarea));
+
+  function find(value: string, caret: number): ComposerSuggestionTarget | null {
+    return resolver.find(value, caret) ?? findSessionTarget(value, caret);
+  }
+
+  function suggest(target: ComposerSuggestionTarget) {
+    if (target.session) {
+      return sessions.suggest(target.query);
+    }
+    sessions.reset();
+    return emoji.suggestEmoji(target.query).map((name) => {
+      const replacement = emoji.emojiForShortcode(name) ?? "";
+      return { id: name, name: `:${name}:`, icon: replacement, replacement };
+    });
+  }
 
   function updatePresentation(target: HTMLTextAreaElement, start: number | null) {
     textarea = target;
@@ -54,6 +81,7 @@ export function createComposerEmojiEngine(
     draft.index = 0;
     draft.dismissed = null;
     resolver.reset();
+    sessions.reset();
     anchor.close();
     textarea = null;
   }
@@ -63,6 +91,7 @@ export function createComposerEmojiEngine(
   }
 
   function dismiss(target: HTMLTextAreaElement | null) {
+    dismissedSession = state.target?.session ? state.target.start : null;
     close();
     setState((draft) => {
       draft.dismissed = target ? { value: target.value, caret: target.selectionStart } : null;
@@ -84,7 +113,12 @@ export function createComposerEmojiEngine(
         !target.disabled &&
         !target.readOnly &&
         target.selectionStart === target.selectionEnd;
-      const next = eligible ? (resolver.find(target.value, target.selectionStart) ?? null) : null;
+      let next = eligible ? find(target.value, target.selectionStart) : null;
+      if (next?.session && next.start === dismissedSession) {
+        next = null;
+      } else {
+        dismissedSession = null;
+      }
       if (
         next?.start === draft.target?.start &&
         next?.query === draft.target?.query &&
@@ -96,14 +130,19 @@ export function createComposerEmojiEngine(
         return;
       }
       draft.target = next;
-      draft.items = next ? emoji.suggestEmoji(next.query) : [];
+      if (next) {
+        draft.items = suggest(next);
+      } else {
+        draft.items = [];
+        sessions.reset();
+      }
       draft.index = 0;
       draft.dismissed = null;
       updatePresentation(target, next?.start ?? null);
     });
   }
 
-  function insert(target: HTMLTextAreaElement, token: EmojiTarget, replacement: string) {
+  function insert(target: HTMLTextAreaElement, token: ComposerSuggestionTarget, replacement: string) {
     if (target.disabled || target.readOnly || inserting) {
       return false;
     }
@@ -162,13 +201,13 @@ export function createComposerEmojiEngine(
   }
 
   function selection(target: HTMLTextAreaElement, draft: EmojiMenuState, index = draft.index) {
-    const token = resolver.find(target.value, target.selectionStart);
-    const replacement = emoji.emojiForShortcode(draft.items[index] ?? "");
+    const token = find(target.value, target.selectionStart);
+    const replacement = draft.items[index]?.replacement;
     return token &&
       replacement &&
       token.start === draft.target?.start &&
       token.query === draft.target.query
-      ? { token, emoji: replacement }
+      ? { token, replacement }
       : null;
   }
 
@@ -178,7 +217,7 @@ export function createComposerEmojiEngine(
       chosen.value = selection(target, draft, index);
     });
     if (chosen.value) {
-      insert(target, chosen.value.token, chosen.value.emoji);
+      insert(target, chosen.value.token, chosen.value.replacement);
     }
   }
 
@@ -215,6 +254,7 @@ export function createComposerEmojiEngine(
         index: draft.index,
         consumeEmpty: false,
         close: () => {
+          dismissedSession = draft.target?.session ? draft.target.start : null;
           reset(draft);
           draft.dismissed = { value: target.value, caret: target.selectionStart };
         },
@@ -228,7 +268,7 @@ export function createComposerEmojiEngine(
       });
     });
     if (chosen.value) {
-      insert(target, chosen.value.token, chosen.value.emoji);
+      insert(target, chosen.value.token, chosen.value.replacement);
     }
     if (handled) {
       acceptedEnter = event.key === "Enter";
@@ -250,10 +290,10 @@ export function createComposerEmojiEngine(
     popupRef,
     dispose() {
       textarea = null;
+      sessions.reset();
       popupRef();
     },
     updatePresentation,
     select,
-    emojiForShortcode: (name: string) => emoji.emojiForShortcode(name),
   };
 }
