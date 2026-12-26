@@ -197,6 +197,7 @@ openclaw automations runs --all --status error --limit 20
 - `show` accepts a job ID, an exact job name, or the full display name from `list`. Name matching ignores case. IDs take precedence. If several jobs match, retry with one of the listed IDs.
 - `show` prints a readable view. `get` prints the stored job as JSON.
 - `list`, `show`, and `scratch` need `--json` for JSON. Most other commands always print JSON.
+- `add` prints the job at the top level, so read `.id`. With `--declaration-key`, it prints `{created, updated?, job}`; read `.job.id`. `created: false` means an existing job was reused. `jq -er '.job.id // .id'` handles both.
 
 ### Manual runs
 
