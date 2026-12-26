@@ -470,6 +470,37 @@ extension OpenClawSnapshotUITests {
         self.attachScreenshot(named: "picker-\(appearance)-clawrouter")
     }
 
+    func testAllModelsOpensPickerAtFullHeight() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Compact model picker sheet")
+        XCUIDevice.shared.orientation = .portrait
+        self.launchApp(for: Self.chatScreenshotTarget, additionalArguments: ["-openclaw.chat.modelFavorites", ""])
+        let app = try XCTUnwrap(self.app)
+        self.inlineModelChip(in: app).tap()
+        let picker = app.descendants(matching: .any)["chat-model-picker"].firstMatch
+        XCTAssertTrue(picker.waitForExistence(timeout: 5), app.debugDescription)
+        let isFull = NSPredicate { _, _ in picker.frame.minY < app.frame.height * 0.15 }
+        let isCompact = NSPredicate { _, _ in picker.exists && picker.frame.minY > app.frame.height * 0.3 }
+        func settles(_ predicate: NSPredicate) -> XCTWaiter.Result {
+            XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: predicate, object: nil)], timeout: 5)
+        }
+        XCTAssertEqual(settles(isCompact), .completed, "\(picker.frame)")
+
+        app.buttons["chat-model-picker-more"].tap()
+        app.buttons["chat-model-picker-all"].tap()
+        XCTAssertEqual(settles(isFull), .completed, "\(picker.frame)")
+
+        let otherProvider = app.buttons["chat-model-picker-model-openai/gpt-5.6-sol"]
+        XCTAssertTrue(otherProvider.exists)
+        _ = self.pickerModelRow("anthropic/claude-opus-4-1", provider: "anthropic", in: app)
+        XCTAssertTrue(otherProvider.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(isFull.evaluate(with: nil), "Changing tabs keeps the height: \(picker.frame)")
+
+        picker.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.015)).press(
+            forDuration: 0.1,
+            thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55)))
+        XCTAssertEqual(settles(isCompact), .completed, "\(picker.frame)")
+    }
+
     func testLongModelPreservesComposerControlsAcrossFirstSend() throws {
         self.launchApp(for: Self.chatScreenshotTarget, additionalArguments: [
             "--openclaw-empty-chat-fixture", "--openclaw-composer-model-layout-fixture",

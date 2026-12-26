@@ -86,7 +86,7 @@ openclaw gateway call node.list --params "{}"
 **Settings → Gateway** lists every paired Gateway. The checkmark marks the focused Gateway; the bolt control on another row keeps its operator session connected too. Only the focused Gateway gets the node session and device commands.
 
 - Credentials, TLS trust, cached chats, and queued messages are stored per Gateway. Swipe a Gateway to **Forget** it and remove all of these.
-- The sidebar footer's Gateway button opens **Add Gateway** or a quick picker. Drafts do not move between Gateways.
+- The sidebar's top-right Gateway button opens **Add Gateway** or a quick picker. Drafts do not move between Gateways.
 - Demo and screenshot mode hide saved Gateways. Scan a QR code or paste a setup code to connect a real Gateway.
 
 ## Discovery paths
