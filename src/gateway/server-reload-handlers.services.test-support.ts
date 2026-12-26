@@ -213,6 +213,7 @@ export function registerGatewayTargetedServiceReloadTests({
     it.each([
       { change: "adds a chat reader", readers: [["reader", "all"]], restarted: ["memory-index"] },
       { change: "keeps the chat readers", readers: [], restarted: [] },
+      { change: "adds a reader of no agents", readers: [["reader", []]], restarted: [] },
     ] as const)(
       "restarts transcript-reader services only when a plugin reload changes the readers ($change)",
       async ({ readers, restarted }) => {

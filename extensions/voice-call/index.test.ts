@@ -748,6 +748,19 @@ it.each<[string, Record<string, unknown>, string[], string?]>([
   },
 );
 
+it("declares no chat reader when several agents leave Voice Call without an owner", () => {
+  const { transcriptReader } = registerVoiceCall({
+    coreConfig: { agents: { entries: { main: {}, sales: {} } } },
+    config: {
+      provider: "mock",
+      inboundPolicy: "open",
+      numbers: { "+15550001111": { agentId: "sales" } },
+      realtime: { enabled: true, fastContext: { enabled: true } },
+    },
+  });
+  expect(transcriptReader).toEqual({ agentIds: [] });
+});
+
 it("declares no chat reader while Voice Call is disabled", () => {
   const { transcriptReader } = registerVoiceCall({
     config: { enabled: false, realtime: { enabled: true, fastContext: { enabled: true } } },
