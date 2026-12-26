@@ -406,12 +406,13 @@ describe("model diagnostic lifecycle", () => {
   );
 
   it.each([
-    { type: "text_delta" },
-    { type: "thinking_delta" },
-    { type: "toolcall_delta" },
+    { type: "text_delta", terminal: true },
+    { type: "thinking_delta", terminal: true },
+    { type: "toolcall_delta", terminal: true },
+    { type: "text_delta", terminal: false },
   ] as const)(
-    "times the first nonempty $type separately from metadata, backoff and settlement",
-    async (kind) => {
+    "times the first nonempty $type separately from metadata, backoff and settlement (terminal=$terminal)",
+    async ({ terminal, ...kind }) => {
       let now = 1_800_000_000_000;
       vi.spyOn(Date, "now").mockImplementation(() => now);
       const partial = makeAssistantMessageFixture({ stopReason: "stop" });
@@ -433,8 +434,10 @@ describe("model diagnostic lifecycle", () => {
             yield { ...kind, contentIndex: 0, delta: "a", partial };
             now += 30;
             yield { ...kind, contentIndex: 0, delta: "b", partial };
-            now += 10;
-            yield { type: "done", reason: "stop", message: partial } as const;
+            if (terminal) {
+              now += 10;
+              yield { type: "done", reason: "stop", message: partial } as const;
+            }
           },
           async result() {
             now += 50;
@@ -449,10 +452,10 @@ describe("model diagnostic lifecycle", () => {
       });
       expect(events[1]).toMatchObject({
         type: "model.call.completed",
-        durationMs: 150,
+        durationMs: terminal ? 150 : 140,
         timeToFirstByteMs: 20,
         timeToFirstTokenMs: 60,
-        generationDurationMs: 40,
+        generationDurationMs: terminal ? 40 : 30,
         retryEvents: [
           { kind: "backoff", timestamp: 1_800_000_000_000, delayMs: 15 },
           { kind: "retry", timestamp: 1_800_000_000_015, status: 429 },
@@ -514,33 +517,44 @@ describe("model diagnostic lifecycle", () => {
     expect(events[1]).not.toHaveProperty("generationDurationMs");
   });
 
-  it("does not treat a buffered JSON reply converted into deltas as a token stream", async () => {
-    let now = 1_800_000_000_000;
-    vi.spyOn(Date, "now").mockImplementation(() => now);
-    const events = await collect(async () => {
-      const observed = await wrap(async (model, _context, options) => {
-        await options?.onResponse?.(
-          { status: 200, headers: { "content-type": "application/json; charset=utf-8" } },
-          model,
-        );
-        const stream = createAssistantMessageEventStream();
-        now += 80;
-        stream.push({ type: "text_delta", contentIndex: 0, delta: "answer" });
-        stream.end(
-          makeAssistantMessageFixture({
-            stopReason: "stop",
-            content: [{ type: "text", text: "answer" }],
-          }),
-        );
-        return stream;
-      })(responsesModel(), { messages: [] });
-      await drain(observed);
-      await observed.result();
-    });
-    expect(events[1]).toMatchObject({ timeToFirstTokenUpperBoundMs: 80 });
-    expect(events[1]).not.toHaveProperty("timeToFirstTokenMs");
-    expect(events[1]).not.toHaveProperty("generationDurationMs");
-  });
+  it.each([
+    "application/json; charset=utf-8",
+    "text/event-stream",
+    "application/vnd.api+json",
+    undefined,
+  ])(
+    "does not treat buffered output converted into deltas as a token stream (%s)",
+    async (contentType) => {
+      let now = 1_800_000_000_000;
+      vi.spyOn(Date, "now").mockImplementation(() => now);
+      const events = await collect(async () => {
+        const observed = await wrap(async (model, _context, options) => {
+          await options?.onResponse?.(
+            { status: 200, headers: contentType ? { "content-type": contentType } : {} },
+            model,
+          );
+          const stream = createAssistantMessageEventStream();
+          now += 80;
+          stream.push({ type: "text_delta", contentIndex: 0, delta: "answer" });
+          stream.end(
+            makeAssistantMessageFixture({
+              stopReason: "stop",
+              content: [{ type: "text", text: "answer" }],
+              diagnostics: contentType?.startsWith("application/json")
+                ? undefined
+                : [{ type: "provider_response_buffered", timestamp: now }],
+            }),
+          );
+          return stream;
+        })(responsesModel(), { messages: [] });
+        await drain(observed);
+        await observed.result();
+      });
+      expect(events[1]).toMatchObject({ timeToFirstTokenUpperBoundMs: 80 });
+      expect(events[1]).not.toHaveProperty("timeToFirstTokenMs");
+      expect(events[1]).not.toHaveProperty("generationDurationMs");
+    },
+  );
 
   it.each([
     [20, 20, 110],

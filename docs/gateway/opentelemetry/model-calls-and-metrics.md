@@ -41,7 +41,7 @@ TTFT includes any observed backoff, queueing and prefill; it cannot separate tho
 without server timing.
 
 A non-streaming response does not expose its first-token time. Buffered JSON
-responses and result-only providers instead get
+responses, replayed context-budget output and result-only providers instead get
 `openclaw.model_call.time_to_first_token_upper_bound_ms`, with no generation-duration
 estimate. When the provider reports processing time, including compatible local
 servers, `openclaw.model_call.provider_processing_ms` and

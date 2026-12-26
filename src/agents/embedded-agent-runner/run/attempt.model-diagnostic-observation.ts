@@ -33,6 +33,7 @@ type ModelCallObservationState = {
   responseStatus?: number;
   responseStreamBytes: number;
   lastProviderActivityAtMs?: number;
+  lastStreamActivityAtMs?: number;
   terminalReason?: "stop" | "length" | "toolUse" | "error" | "aborted";
   timeToFirstByteMs?: number;
   bufferedResponse?: boolean;
@@ -204,6 +205,11 @@ function observeModelCallTerminalMessage(state: ModelCallObservationState, value
       value.diagnostics.some(
         (entry: unknown) => isRecord(entry) && entry.type === "reasoning_suppressed",
       );
+    state.bufferedResponse ||=
+      Array.isArray(value.diagnostics) &&
+      value.diagnostics.some(
+        (entry: unknown) => isRecord(entry) && entry.type === "provider_response_buffered",
+      );
     const timing = Array.isArray(value.diagnostics)
       ? value.diagnostics.findLast(
           (entry: unknown) => isRecord(entry) && entry.type === "provider_timing",
@@ -264,6 +270,9 @@ function observeModelResponse(
   captureByteStats: boolean,
 ): void {
   const now = Date.now();
+  if (kind === "chunk" && !state.terminalEventEmitted) {
+    state.lastStreamActivityAtMs = now;
+  }
   if (!state.terminalEventEmitted && (kind === "chunk" || state.terminalReason === undefined)) {
     state.lastProviderActivityAtMs = now;
   }
@@ -414,21 +423,20 @@ export function createModelObserver(params: {
         : undefined;
     },
     terminalFields(startedAt: number) {
+      const upperBound =
+        state.timeToFirstTokenUpperBoundMs ??
+        (state.bufferedResponse ? state.timeToFirstTokenMs : undefined);
       return {
-        ...(state.timeToFirstTokenMs !== undefined
+        ...(state.timeToFirstTokenMs !== undefined && !state.bufferedResponse
           ? {
               timeToFirstTokenMs: state.timeToFirstTokenMs,
               generationDurationMs: Math.max(
                 0,
-                (state.lastProviderActivityAtMs ?? startedAt) -
-                  startedAt -
-                  state.timeToFirstTokenMs,
+                (state.lastStreamActivityAtMs ?? startedAt) - startedAt - state.timeToFirstTokenMs,
               ),
             }
           : {}),
-        ...(state.timeToFirstTokenUpperBoundMs !== undefined
-          ? { timeToFirstTokenUpperBoundMs: state.timeToFirstTokenUpperBoundMs }
-          : {}),
+        ...(upperBound !== undefined ? { timeToFirstTokenUpperBoundMs: upperBound } : {}),
         ...(state.usage ? { usage: state.usage } : {}),
         ...(state.responseModel ? { responseModel: state.responseModel } : {}),
       };
