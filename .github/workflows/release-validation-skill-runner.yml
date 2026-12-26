@@ -88,7 +88,7 @@ jobs:
           echo "guidance-main-sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
 
       - name: Run release-validation campaign skill
-        uses: openai/codex-action@bdf19a4a223ec2549a3e2274a0cf61556bc07675 # v1.13
+        uses: openai/codex-action@72a8252ca7bc8723ad872daa57b92783c378dc11 # v1.16
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_VALIDATION_ARTIFACT_PATH: .artifacts/release-validation-campaign.json
@@ -104,7 +104,7 @@ jobs:
           safety-strategy: drop-sudo
 
       - name: Setup supported Node runtime
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.24.0"
           package-manager-cache: false
@@ -157,7 +157,7 @@ jobs:
           path: .artifacts
 
       - name: Create Barnacle app token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # zizmor: ignore[github-app] v3
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # zizmor: ignore[github-app] v3
         id: app-token
         continue-on-error: true
         with:
@@ -165,7 +165,7 @@ jobs:
           private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
 
       - name: Create fallback Barnacle app token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # zizmor: ignore[github-app] v3
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # zizmor: ignore[github-app] v3
         id: app-token-fallback
         if: steps.app-token.outcome == 'failure'
         with:
