@@ -11,7 +11,10 @@ import {
   getDatabaseEngineInput,
   withDatabaseEngineSelection,
 } from "../infra/database-engine/context.js";
-import { readBackupEngineInProcess } from "../infra/database-engine/physical-store-inspection.js";
+import {
+  readBackupEngineImage,
+  readBackupEngineInProcess,
+} from "../infra/database-engine/physical-store-inspection.js";
 import {
   assertDatabasePortNamespaceOwner,
   withDatabasePortConnection,
@@ -19,8 +22,11 @@ import {
 import { readPostgresStoreMetadata } from "../infra/database-engine/postgres-store-metadata.js";
 import type { BackupEngine } from "../infra/database-engine/types.js";
 import { ignoreMissingPath } from "../infra/errno.js";
+import { sameFileMutationFingerprint } from "../infra/file-descriptor.js";
 import { formatDurationHuman } from "../infra/format-time/format-duration.js";
+import { resolveImmutableSqliteFileUri } from "../infra/node-sqlite.js";
 import { isPathInside } from "../infra/path-guards.js";
+import { readSourceJournalMode, readSourceSidecars } from "../infra/sqlite-readonly-location.js";
 import { DoctorMaintenanceRefusalError } from "../infra/update-doctor-result.js";
 import { getUpdateRunHistoryStatusAsync } from "../infra/update-run-reader.js";
 import {
@@ -34,6 +40,7 @@ import { type RuntimeEnv, writeRuntimeJson } from "../runtime.js";
 import {
   inspectDoctorPostgresCapture,
   listDoctorPostgresCaptures,
+  PostgresCaptureDependencyError,
   verifyPostgresCaptureOnConnection,
 } from "../snapshot/database-backup-core.worker.js";
 import {
@@ -78,6 +85,15 @@ type Copy = {
   nextStep?: string;
 };
 
+function hasSidecars(file: string) {
+  const sidecars = readSourceSidecars(file);
+  return sidecars.wal || sidecars.shm || sidecars.journal;
+}
+
+function dependencyAdvice(error: PostgresCaptureDependencyError) {
+  return `External object ${sanitizeTerminalText(error.identity)} depends on this copy. Keep the copy or resolve the dependency before retrying.`;
+}
+
 async function readStores(config: OpenClawConfig, env: NodeJS.ProcessEnv) {
   const stateDir = resolveStateDir(env);
   const required = new Set<string>();
@@ -105,7 +121,8 @@ async function readStores(config: OpenClawConfig, env: NodeJS.ProcessEnv) {
   const excludedStores: string[] = [];
   const live = new Set<string>();
   for (const file of new Set([...required, ...candidates])) {
-    if (!(await fs.lstat(file).catch(ignoreMissingPath))) {
+    const before = await fs.lstat(file, { bigint: true }).catch(ignoreMissingPath);
+    if (!before) {
       continue;
     }
     const owned = isPathInside(stateDir, file);
@@ -115,6 +132,23 @@ async function readStores(config: OpenClawConfig, env: NodeJS.ProcessEnv) {
       [owned ? stateDir : path.parse(file).root],
     );
     const requiredAnchor = required.has(file);
+    if (
+      !requiredAnchor &&
+      before.isFile() &&
+      readSourceJournalMode(file) === "wal" &&
+      !hasSidecars(file)
+    ) {
+      const image = readBackupEngineImage(resolveImmutableSqliteFileUri(file), file);
+      if (
+        hasSidecars(file) ||
+        !sameFileMutationFingerprint(before, await fs.lstat(file, { bigint: true }))
+      ) {
+        throwExpectedCliError("Store changed during PostgreSQL recovery discovery. Preview again.");
+      }
+      if (image.engine === "sqlite") {
+        continue;
+      }
+    }
     const anchor = await readBackupEngineInProcess(file, requiredAnchor);
     if (anchor.engine !== "postgres") {
       if (!requiredAnchor) {
@@ -269,8 +303,12 @@ async function inventory(
             copy.reason = legacy ? "newest-verified-copy" : "standalone-doctor";
             newest = Math.max(newest, created);
             verified.push({ copy, created, legacy });
-          } catch {
+          } catch (error) {
             signal.throwIfAborted();
+            if (error instanceof PostgresCaptureDependencyError) {
+              copy.reason = "external-dependency";
+              copy.nextStep = dependencyAdvice(error);
+            }
           }
         }
         for (const { copy, created, legacy } of verified) {
@@ -365,14 +403,19 @@ async function removeSelected(
       }
       return advice;
     }
-    if (error instanceof PostgresRetirementDeferredError) {
+    if (
+      error instanceof PostgresRetirementDeferredError ||
+      error instanceof PostgresCaptureDependencyError
+    ) {
+      const dependent = error instanceof PostgresCaptureDependencyError;
+      const message = dependent ? dependencyAdvice(error) : error.message;
       for (const copy of selected) {
         if (copy.status === "not-removed" && !retired.includes(copy.directory)) {
-          copy.reason = error.reason;
-          copy.nextStep = error.message + ". " + retrySelection;
+          copy.reason = dependent ? "external-dependency" : error.reason;
+          copy.nextStep = dependent ? message : message + ". " + retrySelection;
         }
       }
-      return error.message;
+      return message;
     }
     return "Cleanup stopped. Verify the remaining copies and maintenance ownership before retrying.";
   } finally {
@@ -396,8 +439,12 @@ async function removeSelected(
             await fs.lstat(copy.directory + ".retiring-" + copy.schema).catch(ignoreMissingPath)
           ) {
             copy.status = "pending";
-            copy.reason = "retirement-interrupted";
-            copy.nextStep = "Resolve the cause and run openclaw doctor --fix.";
+            if (copy.reason === "external-dependency") {
+              copy.nextStep += " Run standalone openclaw doctor --fix for the pending retirement.";
+            } else {
+              copy.reason = "retirement-interrupted";
+              copy.nextStep = "Resolve the cause and run openclaw doctor --fix.";
+            }
             continue;
           }
         } catch {
@@ -461,8 +508,17 @@ export async function backupPostgresCleanupCommand(
         : "server-captures-disabled";
       const copies = await inventory(config, scope, block, signal);
       const selected = copies.filter((copy) => ids.has(copy.captureId));
+      let refusal: string | undefined;
       for (const id of ids) {
         const matches = selected.filter((copy) => copy.captureId === id);
+        if (
+          matches.length === 1 &&
+          matches[0]?.reason === "external-dependency" &&
+          matches[0].nextStep
+        ) {
+          refusal = matches[0].nextStep;
+          continue;
+        }
         if (matches.length !== 1 || matches[0]?.status !== "candidate") {
           throwExpectedCliError(
             "Selection is protected, ambiguous or missing. Preview with --dry-run before retrying.",
@@ -477,9 +533,11 @@ export async function backupPostgresCleanupCommand(
             : 0),
         0,
       );
-      const error = authority
-        ? await removeSelected(config, scope, selected, authority, signal, env)
-        : undefined;
+      const error =
+        refusal ??
+        (authority
+          ? await removeSelected(config, scope, selected, authority, signal, env)
+          : undefined);
       const removedBytes = selected.reduce(
         (sum, copy) => sum + (copy.status === "removed" ? (copy.bytes ?? 0) : 0),
         0,
@@ -540,7 +598,11 @@ export async function backupPostgresCleanupCommand(
       return report;
     };
     if (!options.yes) {
-      return withArtifactPreservingStateReads(() => run());
+      const preview = await withArtifactPreservingStateReads(() => run());
+      if (!preview.complete) {
+        runtime.exit(1);
+      }
+      return preview;
     }
     await assertOpenClawStateWriteAllowedAtPath({
       databasePath: resolveOpenClawStateSqlitePath(env),

@@ -2758,9 +2758,9 @@ it.skipIf(!connection)(
     }),
 );
 
-it.skipIf(!connection)(
-  "previews and retires legacy PostgreSQL copies from a registered suffix beside ordinary SQLite",
-  () =>
+it.skipIf(!connection).each(["delete", "wal"] as const)(
+  "previews and retires legacy PostgreSQL copies from a registered suffix beside ordinary SQLite (%s)",
+  (mode) =>
     withSeededAgent(async (seeded) => {
       const { state, config, client, namespaces } = seeded;
       const agentPath = path.join(state.stateDir, "shared.main.sqlite");
@@ -2768,8 +2768,14 @@ it.skipIf(!connection)(
       const sibling = path.join(state.stateDir, "shared.sqlite");
       {
         using db = openNodeSqliteDatabase(sibling);
-        db.exec("CREATE TABLE notes (value TEXT)");
+        db.exec(`PRAGMA journal_mode=${mode}; CREATE TABLE notes (value TEXT)`);
       }
+      expect(readOnly.readSourceJournalMode(sibling)).toBe(mode === "wal" ? "wal" : "rollback");
+      expect(readOnly.readSourceSidecars(sibling)).toEqual({
+        wal: false,
+        shm: false,
+        journal: false,
+      });
       const before = await fs.readFile(sibling);
       registerOpenClawAgentDatabase({
         agentId: "main",
@@ -2817,7 +2823,65 @@ it.skipIf(!connection)(
       expect(await schemaExists(client, keep.schema)).toBe(true);
       expect(snapshots.mock.calls.some(([file]) => file === sibling)).toBe(false);
       expect(await fs.readFile(sibling)).toEqual(before);
+      expect(readOnly.readSourceSidecars(sibling)).toEqual({
+        wal: false,
+        shm: false,
+        journal: false,
+      });
     }),
+);
+
+it.skipIf(!connection)("explains a reporting view protecting a legacy PostgreSQL copy", () =>
+  withSeededAgent(async (seeded) => {
+    const { state, config, client, namespaces, agentPath } = seeded;
+    await state.writeConfig({
+      database: {
+        ...config.database,
+        postgres: { ...config.database?.postgres, recoveryCaptures: "server" },
+      },
+    });
+    const old = await legacyAgentCapture(seeded, "2000-01-01T00:00:00.000Z");
+    const keep = await captureDoctorServer({ anchorPath: agentPath, namespaces });
+    const reporting = `reporting_${randomUUID().replaceAll("-", "")}`;
+    namespaces.add(reporting);
+    const view = `${reporting}.session_history`;
+    await client.query(
+      `CREATE SCHEMA "${reporting}"; CREATE VIEW ${view} AS SELECT main_key FROM "${old.schema}".session_key_contract`,
+    );
+    const selection = { remove: [old.id], yes: true };
+    for (const json of [false, true]) {
+      const runtime = createTestRuntime();
+      const preview = await backupPostgresCleanupCommand(runtime, { json }, state.env);
+      const protectedCopy = preview.copies.find((copy) => copy.captureId === old.id);
+      expect(protectedCopy).toMatchObject({
+        status: "protected",
+        reason: "external-dependency",
+        nextStep: expect.stringContaining(view),
+      });
+      expect(preview.reclaimableBytes).toBe(0);
+      expect(runtime.log).toHaveBeenCalledWith(expect.stringContaining(view));
+      runtime.log.mockClear();
+      const refused = await backupPostgresCleanupCommand(
+        runtime,
+        { ...selection, json },
+        state.env,
+      );
+      expect(refused.complete).toBe(false);
+      expect(refused.error).toContain(view);
+      expect(refused.removedBytes).toBe(0);
+      expect(runtime.log).toHaveBeenCalledWith(expect.stringContaining("resolve the dependency"));
+      expect(runtime.exit).toHaveBeenCalledWith(1);
+    }
+    expect(await present(old.directory)).toBe(true);
+    expect((await client.query(`SELECT main_key FROM ${view}`)).rows).toEqual([
+      { main_key: "main" },
+    ]);
+    await client.query(`DROP VIEW ${view}`);
+    const applied = await backupPostgresCleanupCommand(createTestRuntime(), selection, state.env);
+    expect(applied.complete).toBe(true);
+    expect(await schemaExists(client, old.schema)).toBe(false);
+    expect(await schemaExists(client, keep.schema)).toBe(true);
+  }),
 );
 
 it.skipIf(!connection).each(["directory sync", "active lease"] as const)(

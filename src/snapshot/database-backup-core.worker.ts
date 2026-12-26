@@ -444,6 +444,12 @@ async function matchesDeferredStore(
     : undefined;
 }
 
+export class PostgresCaptureDependencyError extends Error {
+  constructor(readonly identity: string) {
+    super(`Keeping PostgreSQL capture: external object ${identity} depends on it`);
+  }
+}
+
 async function assertCaptureHasNoExternalDependents(client: Client, schema: string) {
   const { rows } = await client.query<{ identity: string }>(
     `WITH sources AS (
@@ -468,9 +474,7 @@ async function assertCaptureHasNoExternalDependents(client: Client, schema: stri
     [schema],
   );
   if (rows[0]) {
-    throw new Error(
-      `Keeping PostgreSQL capture: external object ${rows[0].identity} depends on it`,
-    );
+    throw new PostgresCaptureDependencyError(rows[0].identity);
   }
 }
 
