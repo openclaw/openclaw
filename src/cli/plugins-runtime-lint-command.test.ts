@@ -6,6 +6,7 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { defaultRuntime } from "../runtime.js";
 import { writeFixtureJson } from "./cli-fixtures.test-support.js";
 import { registerPluginsCli } from "./plugins-cli.js";
+import { runPluginsRuntimeLintCommand } from "./plugins-runtime-lint-command.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => vi.restoreAllMocks());
@@ -86,6 +87,21 @@ describe("plugins lint", () => {
     const exit = vi.spyOn(defaultRuntime, "exit");
     expect(await lint(root)).toHaveBeenCalledExactlyOnceWith(incomplete({ file: "invalid.ts" }));
     expect(exit).not.toHaveBeenCalled();
+  });
+
+  it("rejects an empty --root without inspecting the current directory", async () => {
+    const root = tempDirs.make("plugin-runtime-lint-empty-root-");
+    await writeFixtureJson(path.join(root, "package.json"), { name: "cwd-project" });
+    const cwd = vi.spyOn(process, "cwd").mockReturnValue(root);
+    const writeJson = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+    try {
+      await expect(runPluginsRuntimeLintCommand({ root: "", json: true })).rejects.toThrow(
+        "--root must not be empty.",
+      );
+    } finally {
+      cwd.mockRestore();
+    }
+    expect(writeJson).not.toHaveBeenCalled();
   });
 
   it.each(["missing-root", "malformed-dependency"] as const)(
