@@ -1,18 +1,18 @@
-import { FsSafeError } from "openclaw/plugin-sdk/security-runtime";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { FsSafeError, root as fsRoot } from "openclaw/plugin-sdk/security-runtime";
 import { describe, expect, it, vi } from "vitest";
-import { writeGuardedVaultPage } from "./vault-page-write.js";
+import { readWikiPageStat, writeGuardedVaultPage } from "./vault-page-write.js";
 
 type FakeVault = Parameters<typeof writeGuardedVaultPage>[0]["vault"];
-type PageStat = Parameters<typeof writeGuardedVaultPage>[0]["pageStat"];
 
 function fakeVault(write: () => Promise<void>): {
   vault: FakeVault;
   remove: ReturnType<typeof vi.fn>;
-  stat: ReturnType<typeof vi.fn<() => Promise<PageStat>>>;
 } {
   const remove = vi.fn(async () => {});
-  const stat = vi.fn<() => Promise<PageStat>>(async () => null);
-  return { vault: { write: vi.fn(write), remove, stat } as unknown as FakeVault, remove, stat };
+  return { vault: { write: vi.fn(write), remove } as unknown as FakeVault, remove };
 }
 
 const sourcePageOptions = {
@@ -22,20 +22,53 @@ const sourcePageOptions = {
   pageLabel: "imported source page",
 };
 
-const hardlinkStat = (patch: Partial<NonNullable<PageStat>> = {}): NonNullable<PageStat> => ({
-  dev: 1,
-  gid: 0,
-  ino: 1,
-  isDirectory: false,
-  isFile: true,
-  isSymbolicLink: false,
-  mode: 0o100644,
-  mtimeMs: 0,
-  nlink: 2,
-  size: 4,
-  uid: 0,
-  ...patch,
-});
+async function withHardlinkVault<T>(
+  run: (ctx: {
+    vault: Awaited<ReturnType<typeof fsRoot>>;
+    vaultDir: string;
+    pageAbs: string;
+    peerAbs: string;
+    peer2Abs: string;
+    inRootHardlinkAbs: string;
+    outsideAbs: string;
+    pageStat: NonNullable<Awaited<ReturnType<typeof readWikiPageStat>>>;
+  }) => Promise<T>,
+): Promise<T> {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "wiki-page-write-"));
+  try {
+    const vaultDir = path.join(dir, "vault");
+    const pageAbs = path.join(vaultDir, sourcePageOptions.pagePath);
+    const peerAbs = path.join(dir, "peer.md");
+    const peer2Abs = path.join(dir, "peer2.md");
+    const peer3Abs = path.join(dir, "peer3.md");
+    const inRootHardlinkAbs = path.join(vaultDir, "sources", "in-root-hl.md");
+    const outsideAbs = path.join(dir, "outside.md");
+    await fs.mkdir(path.dirname(pageAbs), { recursive: true });
+    await fs.writeFile(peerAbs, "peer\n", "utf8");
+    await fs.writeFile(peer2Abs, "peer2\n", "utf8");
+    await fs.writeFile(peer3Abs, "peer3\n", "utf8");
+    await fs.writeFile(outsideAbs, "outside\n", "utf8");
+    await fs.link(peerAbs, pageAbs);
+    await fs.link(peer3Abs, inRootHardlinkAbs);
+    const vault = await fsRoot(vaultDir);
+    const pageStat = await readWikiPageStat(vault, sourcePageOptions.pagePath);
+    if (!pageStat) {
+      throw new Error("expected initial hardlink stat");
+    }
+    return await run({
+      vault,
+      vaultDir,
+      pageAbs,
+      peerAbs,
+      peer2Abs,
+      inRootHardlinkAbs,
+      outsideAbs,
+      pageStat,
+    });
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+}
 
 describe("writeGuardedVaultPage", () => {
   it("recovers from a transient concurrent-rewrite path-mismatch by retrying", async () => {
@@ -92,35 +125,154 @@ describe("writeGuardedVaultPage", () => {
     );
   });
 
-  const race = new FsSafeError("path-mismatch", "removal ancestor changed");
-  const dirStat = hardlinkStat({ isFile: false, isDirectory: true, ino: 3 });
-  it.each([false, true])("unlinks hardlink once on write retry (%s)", async (alreadyMissing) => {
-    const write = vi.fn(async () => {}).mockRejectedValueOnce(race);
-    const { vault, remove } = fakeVault(write);
-    remove.mockRejectedValue(new FsSafeError("not-found", "file not found"));
-    if (!alreadyMissing) {
-      remove.mockResolvedValueOnce(undefined);
-    }
-    await writeGuardedVaultPage({ vault, ...sourcePageOptions, pageStat: hardlinkStat() });
-    expect(remove.mock.calls).toEqual([
-      ["sources/page.md", { mutationSymlinks: "follow-parents-within-root" }],
-    ]);
-    expect(write).toHaveBeenCalledTimes(2);
-  });
-  it.each<[string, FsSafeError, PageStat, number, number, FsSafeError?]>([
-    ["same hardlink", race, hardlinkStat(), 2, 1],
-    ["regular file", race, hardlinkStat({ ino: 2, nlink: 1 }), 1, 1],
-    ["directory", race, dirStat, 1, 1, new FsSafeError("not-file", "dir")],
-    ["new hardlink", race, hardlinkStat({ ino: 4 }), 1, 1, new FsSafeError("hardlink", "link")],
-    ["symlink", new FsSafeError("symlink", "final symlink"), null, 1, 0],
-  ])("handles remove %s", async (_, rmErr, nextStat, removes, writes, writeErr) => {
-    const write = vi.fn(writeErr ? () => Promise.reject(writeErr) : async () => {});
-    const { vault, remove, stat } = fakeVault(write);
-    remove.mockRejectedValueOnce(rmErr);
-    stat.mockResolvedValueOnce(nextStat);
-    const run = writeGuardedVaultPage({ vault, ...sourcePageOptions, pageStat: hardlinkStat() });
-    const tag = rmErr.code === "symlink" ? "through symlink" : writeErr && `(${writeErr.code})`;
-    await (tag ? expect(run).rejects.toThrow(`${tag}: sources/page.md`) : run);
-    expect([remove.mock.calls.length, write.mock.calls.length]).toEqual([removes, writes]);
+  it.each([false, true])(
+    "unlinks a hardlink once on write retry (alreadyMissing=%s)",
+    async (alreadyMissing) => {
+      await withHardlinkVault(async ({ vault, pageAbs, peerAbs, pageStat }) => {
+        if (alreadyMissing) {
+          await fs.unlink(pageAbs);
+        }
+        const removeSpy = vi.spyOn(vault, "remove");
+        let writeCalls = 0;
+        const origWrite = vault.write.bind(vault);
+        vi.spyOn(vault, "write").mockImplementation(async (...args) => {
+          writeCalls += 1;
+          if (writeCalls === 1) {
+            throw new FsSafeError("path-mismatch", "path changed during write");
+          }
+          return origWrite(...args);
+        });
+        await writeGuardedVaultPage({ vault, ...sourcePageOptions, pageStat });
+        expect(removeSpy).toHaveBeenCalledTimes(1);
+        expect(writeCalls).toBe(2);
+        expect(await fs.readFile(pageAbs, "utf8")).toBe("body");
+        expect((await fs.lstat(pageAbs)).nlink).toBe(1);
+        expect(await fs.readFile(peerAbs, "utf8")).toBe("peer\n");
+      });
+    },
+  );
+
+  it.each(["before-first-remove", "during-backoff-pre", "during-backoff-post"] as const)(
+    "preserves replacement entries %s and reports replacement hardlinks accurately",
+    async (phase) => {
+      for (const kind of [
+        "same",
+        "file",
+        "dir",
+        "hardlink",
+        "symlink-outside",
+        "symlink-in-root-hardlink",
+      ] as const) {
+        if (kind === "same" && phase !== "during-backoff-pre") {
+          continue;
+        }
+        await withHardlinkVault(
+          async ({
+            vault,
+            pageAbs,
+            peerAbs,
+            peer2Abs,
+            inRootHardlinkAbs,
+            outsideAbs,
+            pageStat,
+          }) => {
+            const swap = async () => {
+              if (kind === "same") {
+                return;
+              }
+              await fs.rm(pageAbs, { force: true });
+              if (kind === "file") {
+                await fs.writeFile(pageAbs, "other\n", "utf8");
+              } else if (kind === "dir") {
+                await fs.mkdir(pageAbs);
+              } else if (kind === "hardlink") {
+                await fs.link(peer2Abs, pageAbs);
+              } else if (kind === "symlink-outside") {
+                await fs.symlink(outsideAbs, pageAbs);
+              } else {
+                await fs.symlink(inRootHardlinkAbs, pageAbs);
+              }
+            };
+            if (phase === "before-first-remove") {
+              await swap();
+            } else {
+              let removeCalls = 0;
+              const origRemove = vault.remove.bind(vault);
+              vi.spyOn(vault, "remove").mockImplementation(async (...args) => {
+                removeCalls += 1;
+                if (removeCalls === 1) {
+                  if (phase === "during-backoff-post") {
+                    await origRemove(...args);
+                  }
+                  throw new FsSafeError("path-mismatch", "removal ancestor changed");
+                }
+                if (removeCalls === 2) {
+                  await swap();
+                }
+                return origRemove(...args);
+              });
+            }
+            const run = writeGuardedVaultPage({ vault, ...sourcePageOptions, pageStat });
+            if (kind === "same" || kind === "file") {
+              await expect(run).resolves.toBeUndefined();
+              expect(await fs.readFile(pageAbs, "utf8")).toBe("body");
+            } else if (kind === "dir") {
+              await expect(run).rejects.toThrow(/\(not-file\): sources\/page\.md/u);
+              expect((await fs.lstat(pageAbs)).isDirectory()).toBe(true);
+            } else if (kind === "hardlink") {
+              await expect(run).rejects.toThrow(
+                /Refusing to write imported source page \(hardlink\): sources\/page\.md: destination changed to a hardlinked file; retry the sync/u,
+              );
+              expect((await fs.lstat(pageAbs)).nlink).toBe(2);
+              expect(await fs.readFile(pageAbs, "utf8")).toBe("peer2\n");
+              expect(await fs.readFile(peer2Abs, "utf8")).toBe("peer2\n");
+            } else {
+              await expect(run).rejects.toThrow(/through symlink: sources\/page\.md/u);
+              expect((await fs.lstat(pageAbs)).isSymbolicLink()).toBe(true);
+            }
+            expect(await fs.readFile(peerAbs, "utf8")).toBe("peer\n");
+          },
+        );
+      }
+    },
+  );
+
+  it("refuses hardlink removal through an in-root symlinked parent and keeps symlink refusal on write retry", async () => {
+    await withHardlinkVault(
+      async ({ vault, vaultDir, pageAbs, peerAbs, inRootHardlinkAbs, pageStat }) => {
+        const realDir = path.join(vaultDir, "real-dir");
+        const aliasDir = path.join(vaultDir, "alias-dir");
+        const targetInReal = path.join(realDir, "page.md");
+        await fs.mkdir(realDir, { recursive: true });
+        await fs.link(peerAbs, targetInReal);
+        await fs.symlink(realDir, aliasDir);
+        const realStat = await readWikiPageStat(vault, "real-dir/page.md");
+        expect(realStat?.nlink).toBe(3);
+        await expect(
+          writeGuardedVaultPage({
+            vault,
+            ...sourcePageOptions,
+            pagePath: "alias-dir/page.md",
+            pageStat: realStat,
+          }),
+        ).rejects.toThrow(/through symlink: alias-dir\/page\.md/u);
+        expect((await fs.lstat(targetInReal)).nlink).toBe(3);
+
+        let writeCalls = 0;
+        const origWrite = vault.write.bind(vault);
+        vi.spyOn(vault, "write").mockImplementation(async (...args) => {
+          writeCalls += 1;
+          if (writeCalls === 1) {
+            await fs.symlink(inRootHardlinkAbs, pageAbs);
+            throw new FsSafeError("path-mismatch", "path changed during write");
+          }
+          return origWrite(...args);
+        });
+        await expect(
+          writeGuardedVaultPage({ vault, ...sourcePageOptions, pageStat }),
+        ).rejects.toThrow(/through symlink: sources\/page\.md/u);
+        expect((await fs.lstat(pageAbs)).isSymbolicLink()).toBe(true);
+      },
+    );
   });
 });
