@@ -73,6 +73,32 @@ describe("sidebar attention source publication", () => {
     store.activate(SidebarAttentionStoreOwner);
     return store;
   }
+  it("defers account attention in chat until Inbox opens and catches up on reopen", async () => {
+    let provider = "First provider";
+    const request = inventoryRequest(
+      () => cronPage(),
+      () => missingAuth(1, provider),
+    );
+    const harness = gateway(request, true);
+    store = createStore(harness.gateway);
+    const demand = (active: boolean) => store?.activate(SidebarAttentionStoreOwner, active);
+    demand(false);
+    await settleRefresh();
+    expectCalls(request, 1);
+    expect(modelAuthRequests(request)).toHaveLength(0);
+    demand(true);
+    await waitForFast(() => containsLabel("First provider"));
+    demand(false);
+    provider = "Second provider";
+    invalidateModelAuthStatusRequests(harness.gateway.snapshot.client!);
+    harness.emitEvent("chat.metadata.changed", { authChanged: true });
+    await settleRefresh();
+    expect(modelAuthRequests(request)).toHaveLength(1);
+    demand(true);
+    await waitForFast(() => containsLabel("Second provider"));
+    expect(modelAuthRequests(request)).toHaveLength(2);
+  });
+
   function expectLabels(...labels: string[]) {
     expect(store?.entries).toMatchObject(labels.map((label) => ({ label })));
   }

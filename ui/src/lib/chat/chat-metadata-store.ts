@@ -305,7 +305,7 @@ export function subscribeChatMetadata(
   client: GatewayBrowserClient,
   scope: ChatMetadataParams,
   listener: (update: ChatMetadataUpdate) => void,
-  isActive: () => boolean = () => true,
+  isActive: () => boolean | "commands" = () => true,
 ): () => void {
   const entry = metadataEntryFor(client, scope);
   entry.listeners.set(listener, isActive);
@@ -437,12 +437,12 @@ export function loadChatMetadataRefresh(
         return;
       }
       clearTimeout(debounceTimer);
-      peekModelCatalog(client, scope);
-      const current = entry.refresh === record;
-      const active =
-        current &&
-        !record.controller.signal.aborted &&
-        Array.from(entry.listeners.values()).some((isActive) => isActive());
+      const retained = peekModelCatalog(client, scope, { allowStale: true });
+      const demand =
+        entry.refresh === record && !record.controller.signal.aborted
+          ? Array.from(entry.listeners.values(), (read) => read())
+          : [];
+      const active = demand.some(Boolean);
       const delay = (entry.refreshAfter ?? 0) - Date.now();
       if (active && delay > 0) {
         debounceTimer = setTimeout(record.start, delay);
@@ -468,7 +468,9 @@ export function loadChatMetadataRefresh(
       record.catalogRevision = entry.catalogRevision;
       const catalogRead =
         inheritedCatalog ??
-        loadModelCatalog(client, { ...scope, signal: record.controller.signal });
+        (demand.includes(true)
+          ? loadModelCatalog(client, { ...scope, signal: record.controller.signal })
+          : Promise.resolve(retained));
       const metadataRead = record.metadataRequired
         ? record.revalidateMetadata?.()
           ? revalidateChatMetadata(client, scope)

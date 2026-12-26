@@ -65,7 +65,11 @@ import { activeChatRunStartupStatus } from "./chat-run-startup.ts";
 import { clearChatQueue, resumeChatQueue } from "./chat-send-actions.ts";
 import { chatSendPendingReason } from "./chat-send-support.ts";
 import { readChatSessionCommands, refreshChatCommands } from "./chat-session-commands.ts";
-import { readChatModelCatalogState } from "./chat-state-refresh.ts";
+import {
+  readChatModelCatalogState,
+  refreshChatModelAuthStatus,
+  refreshChatModelCatalogOnDemand,
+} from "./chat-state-refresh.ts";
 import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.ts";
 import type { ChatProps } from "./chat-view.tsx";
 import { sessionWorkspaceFileLinkProps } from "./components/chat-session-workspace.ts";
@@ -134,6 +138,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         : undefined;
     const board = this.resolveBoardView();
     const currentAgentId = resolveChatAgentId(state);
+    const modelControlSessionKey = state.sessionKey;
     const isCurrentAgent = () =>
       this.state === state &&
       this.connectionGeneration === selectionConnectionGeneration &&
@@ -623,6 +628,16 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         : undefined,
       providerUsage: {
         basePath: state.basePath,
+        onOpenChange: (open) => {
+          if (!isCurrentAgent() || state.sessionKey !== modelControlSessionKey) {
+            return;
+          }
+          state.chatUsageOpenSessionKey = open ? modelControlSessionKey : null;
+          if (open) {
+            void refreshChatModelAuthStatus(state);
+            void refreshChatModelCatalogOnDemand(state);
+          }
+        },
         modelAuthStatusResult: state.modelAuthStatusResult,
       },
       composerControls: composerControls?.composerControls,

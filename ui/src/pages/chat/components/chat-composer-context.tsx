@@ -1,4 +1,4 @@
-import { Show, createMemo, createSignal, lazy } from "solid-js";
+import { Show, createMemo, createSignal, lazy, onSettled } from "solid-js";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import { formatCompactTokenCount } from "../../../lib/format.ts";
 import { isMonitoredAuthProvider, providerUsageForAccount } from "../../../lib/model-auth.ts";
@@ -121,17 +121,31 @@ export function ContextNotice(props: ContextNoticeProps) {
   };
   const dashOffset = () => RING_CIRCUMFERENCE * (1 - (model()?.pct ?? 0) / 100);
   return (
-    <Show when={Boolean(model() || quota().status !== "unavailable")}>
+    <Show
+      when={Boolean(
+        model() ||
+        quota().status !== "unavailable" ||
+        (props.connected &&
+          props.providerUsage?.onOpenChange &&
+          props.session?.modelProvider?.trim()),
+      )}
+    >
       {(_visible) => {
         const [open, setOpen] = createSignal(false);
         const [visited, setVisited] = createSignal(false);
         const pickerRef = createChatPickerOverlay((details) => {
           setOpen(details.open);
+          props.providerUsage?.onOpenChange?.(details.open);
           if (details.open) {
             setVisited(true);
           }
         });
         let details!: HTMLDetailsElement;
+        onSettled(() => () => {
+          if (details?.open) {
+            props.providerUsage?.onOpenChange?.(false);
+          }
+        });
         const openContext = () => {
           details.open = false;
           pickerRef.onToggle();

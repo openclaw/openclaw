@@ -245,7 +245,9 @@ function applyPageGatewayEvent(
           }
           if (terminalPayload && sessionMatches) {
             clearPendingQueueItemsForRun(state, terminalPayload.runId);
-            void refreshChatModelAuthStatus(state, terminalPayload.runId);
+            if (state.chatUsageOpenSessionKey === state.sessionKey) {
+              void refreshChatModelAuthStatus(state, terminalPayload.runId);
+            }
           }
           if (shouldRefreshPullRequests && payload) {
             refreshPullRequestsForFinalReply(state, payload.runId, payload.message);

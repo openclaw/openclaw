@@ -184,7 +184,7 @@ async function withChat(
         },
       });
       await page.goto(`${suite.server.baseUrl}chat`);
-      await gateway.waitForRequest("models.authStatus");
+      expect(await gateway.getRequests("models.authStatus")).toHaveLength(0);
       await run(page);
     },
   );
@@ -377,11 +377,11 @@ suite.define(() => {
       async (page) => {
         const contextRing = page.locator(".context-ring");
         await contextRing.waitFor({ state: "visible" });
+        await contextRing.click();
         await page.waitForFunction(() => {
           const pane = document.querySelector<ChatPane>("openclaw-chat-pane");
           return Array.isArray(pane?.state?.modelAuthStatusResult?.providers);
         });
-        await contextRing.click();
         const popover = page.locator(".context-usage__popover");
         await popover.waitFor({ state: "visible" });
         await popover.screenshot({ path: path.join(artifactDir, "04-usage-unavailable.png") });
@@ -482,13 +482,12 @@ suite.define(() => {
       const { client: connectedClient } = connectRequest.params as {
         client: { instanceId: string };
       };
-      await gateway.waitForRequest("models.authStatus", { match: { agentId: "main" } });
-
       expect((await gateway.waitForRequest("chat.startup")).params).toMatchObject({
         sessionKey: "global",
         agentId: "main",
       });
       let popover = await openVisibleQuotaPopover(page);
+      await gateway.waitForRequest("models.authStatus", { match: { agentId: "main" } });
       const visiblePane = page.locator(visiblePaneSelector);
       expect(await visiblePane.locator('[data-chat-provider-usage="true"]').count()).toBe(0);
 
@@ -501,6 +500,9 @@ suite.define(() => {
         }
       }, visiblePaneSelector);
       await setSelectedAgent(page, "Work");
+      await gateway.waitForRequest("chat.startup", { match: { agentId: "work" } });
+      await expect.poll(() => visibleAuthState(page)).toEqual(loadingWorkAuth);
+      await openVisibleQuotaPopover(page);
       await gateway.waitForRequest("models.authStatus", { match: { agentId: "work" } });
       await expect.poll(() => visibleAuthState(page)).toEqual(loadingWorkAuth);
       await gateway.emitGatewayEvent("presence", {

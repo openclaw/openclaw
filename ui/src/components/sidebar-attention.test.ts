@@ -24,7 +24,6 @@ import {
 } from "./sidebar-attention-dismissals.ts";
 import { buildSidebarAttentionEntries } from "./sidebar-attention-items.ts";
 import { cronPage } from "./sidebar-attention-store.test-support.ts";
-import { SidebarAttentionStoreOwner } from "./sidebar-attention-store.ts";
 import { resolveSidebarUpdateAttention } from "./sidebar-attention-update.ts";
 import { inboxMention } from "./sidebar-inbox.test-support.ts";
 import "./sidebar-attention.tsx";
@@ -319,6 +318,7 @@ describe("sidebar attention refresh ownership", () => {
     overrides: Partial<
       Pick<ApplicationContext, "agentSelection" | "settingsAgentSelection" | "gateway" | "overlays">
     > = {},
+    activeRouteId?: string,
   ) {
     const sources = {
       config: { current: { openclawIdEnabled: false }, subscribe: () => () => undefined },
@@ -337,13 +337,13 @@ describe("sidebar attention refresh ownership", () => {
       agents: { state: { agentsList: null }, subscribe: () => () => undefined },
     } as unknown as Parameters<typeof createSidebarAttentionStore>[0];
     const store = createSidebarAttentionStore(sources);
-    store.activate(SidebarAttentionStoreOwner);
     stores.add(store);
     const provider = createApplicationContextProvider({
       ...sources,
       sidebarAttention: store,
     } as unknown as ApplicationContext);
     const element = document.createElement("openclaw-sidebar-attention");
+    Reflect.set(element, "activeRouteId", activeRouteId);
     provider.append(element);
     document.body.append(provider);
 
@@ -351,6 +351,23 @@ describe("sidebar attention refresh ownership", () => {
     const trigger = element.querySelector<HTMLButtonElement>(".sidebar-issues-button")!;
     return { element, provider, store, trigger };
   }
+
+  it.each(["chat", "dashboard"])("loads account attention on Inbox open in %s", async (route) => {
+    const request = respond({ "cron.list": cronResponse(), "models.authStatus": authStatus(1) });
+    const harness = createGatewayHarness(mockClient(request));
+    const { element, trigger } = await mountAttention(
+      { gateway: harness.gateway, agentSelection: selection("main") },
+      route,
+    );
+    expect(request.mock.calls.filter(([method]) => method === "models.authStatus")).toHaveLength(0);
+    await openPanel(element, trigger);
+    await waitForFast(() =>
+      expect(request.mock.calls.filter(([method]) => method === "models.authStatus")).toHaveLength(
+        1,
+      ),
+    );
+    expect(authText(element)).toContain("OpenAI");
+  });
 
   it("prewarms without opening and keeps the attention panel inside its top-layer menu surface", async () => {
     const { element, trigger } = await mountAttention();

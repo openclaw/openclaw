@@ -27,6 +27,7 @@ export type ChatModelControlsProps = {
   renderAccountSection?: (model: string) => ChatModelAccountSection | undefined;
   activeRunId: string | null;
   agentDefaultModel?: string;
+  fallbackModelLabel?: string;
   connected: boolean;
   gatewayAvailable: boolean;
   loading: boolean;

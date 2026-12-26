@@ -14,7 +14,6 @@ import {
 } from "../../lib/chat/chat-metadata-store.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { loadModelAuthStatus } from "../../lib/model-auth.ts";
-import { hasUnrestrictedModelCatalogSnapshot } from "../../lib/model-catalog-cache.ts";
 import {
   loadModelCatalog,
   peekModelCatalog,
@@ -144,9 +143,8 @@ export function applyChatAgentOwnerTransition(
   host.chatAvatarUrl = null;
   host.chatAvatarStatus = null;
   host.chatAvatarReason = null;
-  host.modelAuthStatusResult = null;
   void refreshChatMetadata(host);
-  void refreshChatModelAuthStatus(host);
+  invalidateChatModelAuthStatus(host);
   void host.loadAssistantIdentity();
 }
 
@@ -271,16 +269,25 @@ function bindChatMetadata(host: ChatPageHost): ChatMetadataBinding | undefined {
           }
           if (binding.sessionFactsRetryPending) {
             binding.sessionFactsRetryPending = false;
-            applyChatModelCatalogSnapshot(host);
+            if (!applyChatModelCatalogSnapshot(host) && binding.sessionFactsInvalidated) {
+              void refreshChatSessionFacts(host, binding);
+            }
           }
         }
       },
-      () => binding.isCurrent() && host.chatMetadataIsPresented?.() !== false,
+      () => {
+        if (!binding.isCurrent() || host.chatMetadataIsPresented?.() === false) {
+          return false;
+        }
+        return chatModelControlsOpen(host) ? true : "commands";
+      },
     ),
   };
   projectChatFields(binding, ["requiredWorkerInferenceProfileId"]);
   metadataBindings.set(host, binding);
-  host.chatModelCatalogInitialized ||= hasUnrestrictedModelCatalogSnapshot(client);
+  host.chatModelCatalogInitialized =
+    (host.chatModelCatalogInitialized && host.chatModelCatalog.length > 0) ||
+    Boolean(peekModelCatalog(client, scope, { allowStale: true }));
   const cached = peekChatMetadata(client, scope);
   if (cached) {
     applyChatMetadataCommands(host, cached);
@@ -315,6 +322,7 @@ export async function refreshChatMetadata(
   }
   binding.catalogRequest = undefined;
   host.chatModelsLoading =
+    chatModelControlsOpen(host) &&
     !freshCatalog &&
     (Boolean(host.chatModelCatalogError) ||
       host.chatModelsLoading ||
@@ -325,10 +333,12 @@ export async function refreshChatMetadata(
   const catalog = refresh.catalog
     .then(
       async (result) => {
-        if (!result || !binding.isCurrent() || binding.refreshPending?.refresh !== refresh) {
+        if (!binding.isCurrent() || binding.refreshPending?.refresh !== refresh) {
           return;
         }
-        applyCachedChatModelCatalog(host, binding);
+        if (result) {
+          applyCachedChatModelCatalog(host, binding);
+        }
         if (!ownsRefresh()) {
           return;
         }
@@ -406,6 +416,22 @@ function refreshChatSessionFacts(host: ChatPageHost, binding: ChatMetadataBindin
     });
   binding.sessionFactsRequest = { version, promise };
   return promise;
+}
+
+function chatModelControlsOpen(host: ChatPageHost) {
+  return (
+    host.chatModelPickerOpenSessionKey === host.sessionKey ||
+    host.chatUsageOpenSessionKey === host.sessionKey
+  );
+}
+
+export function invalidateChatModelAuthStatus(host: ChatPageHost) {
+  host.modelAuthStatusResult = null;
+  if (chatModelControlsOpen(host)) {
+    void refreshChatModelAuthStatus(host);
+  } else {
+    host.modelAuthStatusRequestVersion += 1;
+  }
 }
 
 export async function refreshChatModelAuthStatus(host: ChatPageHost, runId?: string) {
@@ -514,8 +540,7 @@ export function readChatModelCatalogState(host: ChatPageHost) {
 
 function applyChatModelCatalog(host: ChatPageHost, result?: ModelCatalogResult) {
   host.chatModelCatalog = result?.models ?? [];
-  host.chatModelCatalogInitialized =
-    result !== undefined || hasUnrestrictedModelCatalogSnapshot(host.client);
+  host.chatModelCatalogInitialized = result !== undefined;
   host.chatModelSelectionPolicy = result?.modelSelectionPolicy;
   host.chatModelRecording = result?.recording;
   host.chatModelCatalogRetired = false;

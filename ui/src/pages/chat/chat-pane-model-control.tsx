@@ -4,9 +4,14 @@ import { ChatModelControls } from "./components/chat-model-controls.tsx";
 import type { ChatComposerSnapshot } from "./session-message-cache.ts";
 
 export function ChatPaneModelControl(props: {
-  model: Parameters<typeof ChatModelControls>[0] & { snapshot?: ChatComposerSnapshot };
+  model: Parameters<typeof ChatModelControls>[0] & {
+    snapshot?: ChatComposerSnapshot;
+    canOpenSnapshotPicker?: boolean;
+  };
 }) {
-  const snapshot = createMemo(() => props.model.snapshot);
+  const snapshot = createMemo(() =>
+    props.model.canOpenSnapshotPicker ? undefined : props.model.snapshot,
+  );
   const sessionKey = createMemo(() => props.model.sessionKey);
   const savedModel = createMemo(() => resolveChatModelSnapshot(snapshot(), sessionKey()));
   return (
@@ -16,11 +21,12 @@ export function ChatPaneModelControl(props: {
     >
       <ChatModelControls
         {...props.model}
-        connected={props.model.snapshot ? false : props.model.connected}
+        connected={savedModel() ? false : props.model.connected}
+        fallbackModelLabel={props.model.snapshot?.name || props.model.snapshot?.id}
         modelCatalog={savedModel()?.catalog ?? props.model.modelCatalog}
         modelCatalogState={savedModel()?.catalogState ?? props.model.modelCatalogState}
         thinkingSession={savedModel()?.thinkingSession ?? props.model.thinkingSession}
-        fastModeDisplay={snapshot()?.speed}
+        fastModeDisplay={props.model.snapshot?.speed}
         selectedSession={savedModel()?.session ?? props.model.selectedSession}
       />
     </div>

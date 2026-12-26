@@ -94,6 +94,7 @@ export type ChatPageHost = ChatHost &
     chatAvatarReason: string | null;
     chatModelSwitchPromises: Record<string, Promise<boolean>>;
     chatModelPickerOpenSessionKey?: string | null;
+    chatUsageOpenSessionKey?: string | null;
     chatModelCatalogInitialized?: boolean;
     chatModelCatalogError: string | null;
     chatModelCatalogRefreshFailed?: boolean;

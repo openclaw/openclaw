@@ -59,7 +59,7 @@ import { resetChatSending } from "./chat-send-state.ts";
 import { retireChatModelSelectionOwnership } from "./chat-session.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import {
-  refreshChatModelAuthStatus,
+  invalidateChatModelAuthStatus,
   readChatRequiredWorkerInferenceProfileId,
   refreshPageChat,
   retireChatMetadataRequests,
@@ -371,6 +371,10 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
       if (sourceChanged || metadataOwnerChanged) {
         retireChatMetadataRequests(state, { keepPresentation: !metadataOwnerChanged });
       }
+      if (metadataOwnerChanged) {
+        state.modelAuthStatusResult = null;
+        state.modelAuthStatusRequestVersion += 1;
+      }
       if (sourceChanged) {
         if (state.chatSessionMessageSubscription) {
           disposeSelectedSessionMessageSubscription(state);
@@ -642,7 +646,7 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
       void historyRefresh.finally(() => {
         void finishStartup();
       });
-      void refreshChatModelAuthStatus(state);
+      invalidateChatModelAuthStatus(state);
       void state.loadAssistantIdentity();
       this.syncSessionSuggestionTarget(
         resolveChatAgentId(state) ?? "main",

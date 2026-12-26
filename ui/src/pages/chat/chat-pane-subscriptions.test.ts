@@ -338,6 +338,7 @@ it("retires auth presentation once per event and releases the Gateway listener o
 
   for (let connection = 0; connection < 2; connection += 1) {
     const state = pane.state;
+    state.chatModelPickerOpenSessionKey = key;
     const previous = { ts: 42, providers: [] };
     state.modelAuthStatusResult = previous;
     const version = state.modelAuthStatusRequestVersion;

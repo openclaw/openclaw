@@ -85,6 +85,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
         state.initialized,
         props.modelSelectionTarget,
         props.agentDefaultModel,
+        props.fallbackModelLabel,
         overrides,
         props.sessionKey,
         props.modelSwitching,
@@ -119,6 +120,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
       initialized,
       modelSelectionTarget,
       agentDefaultModel,
+      fallbackModelLabel,
       modelOverrides,
       sessionKey,
       modelSwitching,
@@ -375,7 +377,16 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
           selectedEntry,
           formatPickerModelLabel(
             selectOptions.find((entry) => entry.value === currentOverride)?.label ??
-              (currentCatalogEntry?.name.trim() || rowLabel || currentOverride || defaultLabel),
+              (currentCatalogEntry?.name.trim() ||
+                rowLabel ||
+                currentOverride ||
+                (uninitialized && !retired && !policy?.restricted
+                  ? (sessionRowCurrent ? rawCurrentOverride : "") ||
+                    fallbackModelLabel ||
+                    agentDefaultModel ||
+                    defaultsModel
+                  : "") ||
+                defaultLabel),
           ),
           currentOverride || defaultModel ? triggerRuntime : null,
         );

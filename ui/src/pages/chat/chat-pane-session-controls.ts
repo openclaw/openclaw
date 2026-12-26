@@ -36,6 +36,7 @@ import type { ChatState } from "./chat-state-contract.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import {
   readChatModelCatalogState,
+  refreshChatModelAuthStatus,
   refreshChatModelCatalogOnDemand,
 } from "./chat-state-refresh.ts";
 import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.ts";
@@ -305,11 +306,15 @@ export function renderChatPaneComposerControls(params: {
     sessionKey,
   })?.composer;
   const snapshot =
-    !cachedSessionStatePending && state.chatModelCatalogInitialized
+    !cachedSessionStatePending &&
+    (state.chatModelCatalogInitialized ||
+      selectedSession?.model ||
+      Object.hasOwn(state.sessions.state.modelOverrides, sessionKey))
       ? undefined
       : (savedComposer ?? undefined);
   const permissionSnapshot = cachedSessionStatePending ? savedComposer : undefined;
   const snapshotReason = snapshot ? t("chat.modelControls.refreshingSettings") : undefined;
+  const canOpenSnapshotPicker = Boolean(snapshot && state.connected && !cachedSessionStatePending);
   const canOpenFailureModelPicker = () =>
     Boolean(
       state.client &&
@@ -333,6 +338,7 @@ export function renderChatPaneComposerControls(params: {
       component: ChatPaneModelControl,
       model: {
         snapshot,
+        canOpenSnapshotPicker,
         modelAuthStatusResult: state.modelAuthStatusResult,
         accountSelection,
         renderAccountSection: (accountModel) =>
@@ -383,7 +389,8 @@ export function renderChatPaneComposerControls(params: {
         modelSwitching: Boolean(state.chatModelSwitchPromises[state.sessionKey]),
         modelSettingsPending: state.sessions.isModelPatchPending(state.sessionKey),
         modelMutationDisabledReason:
-          snapshotReason ?? (modelAccess.allowed ? undefined : modelAccess.reason),
+          (canOpenSnapshotPicker ? undefined : snapshotReason) ??
+          (modelAccess.allowed ? undefined : modelAccess.reason),
         effortMutationDisabledReason:
           snapshotReason ?? (effortAccess.allowed ? undefined : effortAccess.reason),
         contextWindowMutationDisabledReason: contextWindowAccess.allowed
@@ -434,6 +441,10 @@ export function renderChatPaneComposerControls(params: {
             ? switchChatSetting(state, { kind: "contextWindow", value: next }, targetSessionKey)
             : Promise.resolve(false),
         onModelPickerOpen: () => {
+          if (!ownsRoute()) {
+            return Promise.resolve();
+          }
+          void refreshChatModelAuthStatus(state);
           if (
             canListAccounts &&
             modelAccess.allowed &&
@@ -444,7 +455,9 @@ export function renderChatPaneComposerControls(params: {
           return refreshChatModelCatalogOnDemand(state);
         },
         onModelPickerOpenChange: (open) => {
-          state.chatModelPickerOpenSessionKey = open ? state.sessionKey : null;
+          if (ownsRoute()) {
+            state.chatModelPickerOpenSessionKey = open ? state.sessionKey : null;
+          }
         },
         onModelSelect: (next, targetSessionKey, agentRuntime) =>
           modelAccess.allowed && canPatch({ model: next, agentRuntime }, targetSessionKey)

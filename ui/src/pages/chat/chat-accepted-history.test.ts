@@ -42,7 +42,7 @@ it.each([false, true])(
       expect(requestCalls(host.request, "chat.metadata")).toHaveLength(1);
       expect(readChatRequiredWorkerInferenceProfileId(host)).toBe("worker");
     }
-    expect(requestCalls(host.request, "models.list")).toHaveLength(1);
+    expect(requestCalls(host.request, "models.list")).toHaveLength(0);
   },
 );
 

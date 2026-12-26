@@ -151,6 +151,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   constructor(
     private readonly sources: SidebarAttentionStoreSources,
     private readonly onChange: () => void,
+    private modelAuthActive: boolean,
   ) {
     this.mentions = createMentionsCapability(sources.gateway, {
       connectionBootstrap: sources.connectionBootstrap,
@@ -550,6 +551,20 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     this.onChange();
   }
 
+  setModelAuthActive(active: boolean): void {
+    if (this.modelAuthActive === active) {
+      return;
+    }
+    this.modelAuthActive = active;
+    if (active) {
+      this.#load(true, false);
+    } else {
+      this.#modelAuthRefresh = null;
+      this.#modelAuthRefreshAt = undefined;
+      this.#scheduleHealthRefresh();
+    }
+  }
+
   #load(refreshModelAuth = true, refreshCron = true): void {
     const gateway = this.sources.gateway.snapshot;
     const client = gateway.client;
@@ -635,6 +650,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
       void (this.sources.connectionBootstrap?.run(refresh, run, { background: true }) ?? run());
     }
     if (
+      this.modelAuthActive &&
       (refreshModelAuth || agentScope.selectedId !== this.#modelAuthAgentId) &&
       agentScope.selectedId
     ) {
@@ -649,6 +665,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
         const refresh = { generation, agentId, requested: true };
         const currentAuth = () =>
           current() &&
+          this.modelAuthActive &&
           this.#modelAuthRefresh === refresh &&
           this.sources.agentSelection.state.selectedId === agentId;
         this.#modelAuthRefresh = refresh;

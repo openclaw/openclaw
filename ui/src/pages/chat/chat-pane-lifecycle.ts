@@ -65,11 +65,11 @@ import { createPageState } from "./chat-state-page.ts";
 import {
   applyChatAgentOwnerTransition,
   applySelectedChatAgent,
-  refreshChatModelAuthStatus,
+  invalidateChatModelAuthStatus,
   refreshChatMetadata,
   retireChatMetadataRequests,
 } from "./chat-state-refresh.ts";
-import { selectedChatSessionRow } from "./chat-state-route.ts";
+import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.ts";
 import { publishChatWorkContext } from "./chat-work-context.ts";
 import { resolveChatAttachmentLimits } from "./components/chat-attachment-admission.ts";
 import { getChatComposerState, resetChatComposerState } from "./components/chat-composer-state.ts";
@@ -494,9 +494,12 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
       this.context.gateway.subscribeEvents((event) => {
         const state = this.state;
         this.handleCatalogGatewayEvent(event.event);
-        if (state && modelAuthEventInvalidates(event)) {
-          state.modelAuthStatusResult = null;
-          void refreshChatModelAuthStatus(state);
+        if (
+          state &&
+          event.event === "chat.metadata.changed" &&
+          modelAuthEventInvalidates(event, resolveChatAgentId(state))
+        ) {
+          invalidateChatModelAuthStatus(state);
         }
         if (state && event.event === "sessions.changed") {
           this.refreshInheritedModel(event.payload);

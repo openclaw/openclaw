@@ -129,7 +129,7 @@ it("offers the existing model picker for the provider-app-only free tier only wh
   expect(part("action")).toBeNull();
 });
 
-it("preserves a saved rate-limit model name before the catalog is available", () => {
+it("preserves saved model and provider names before the catalog is available", () => {
   drawNotice(
     failureWith("Rate limited", {
       cause: rateLimitCause(),
@@ -140,6 +140,13 @@ it("preserves a saved rate-limit model name before the catalog is available", ()
     }),
   );
   expect(part("description")?.textContent).toBe("Acme is limiting requests to Example Large.");
+  drawNotice(
+    failureWith("Sign-in error", {
+      cause: { provider: "acme", failoverReason: "auth" },
+      presentation: { title: "Sign-in failed", description: "Couldn’t sign in to Acme Cloud." },
+    }),
+  );
+  expect(part("description")?.textContent).toBe("Couldn’t sign in to Acme Cloud.");
 });
 
 it("shows the provider's reason under classified and unclassified failures", () => {

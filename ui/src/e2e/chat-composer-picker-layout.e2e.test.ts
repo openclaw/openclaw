@@ -3,7 +3,8 @@ import { expect, it } from "vitest";
 import { selectChatLayoutAction } from "../test-helpers/chat-layout-menu.ts";
 import { controlUiE2eWaitTimeoutMs, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
-import { thinkingLevels } from "./chat-flow.test-support.ts";
+import { sendMessage, timedText } from "./chat-flow-fixtures.test-support.ts";
+import { requireRecord, thinkingLevels } from "./chat-flow.test-support.ts";
 import { layoutBox } from "./chat-presentation.test-support.ts";
 import { openChatSidePanelType } from "./chat-side-panel.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
@@ -22,6 +23,53 @@ const suite = createControlUiE2eSuite({
 });
 
 suite.define(() => {
+  it("defers active chat model reads through two turns until picker open in WebKit", async () => {
+    const page = await webkitBrowser.newPage({ serviceWorkers: "block" });
+    page.setDefaultTimeout(controlUiE2eWaitTimeoutMs);
+    try {
+      const sessionKey = "agent:main:main";
+      const model = { id: "sample", name: "Sample model", provider: "openai" };
+      const gateway = await installMockGateway(page, {
+        sessionKey,
+        sessions: [
+          createControlUiSessionRow(sessionKey, "Main", 1, {
+            model: model.id,
+            modelDisplayName: model.name,
+          }),
+        ],
+        models: [model, { ...model, id: "other", name: "Other model" }],
+      });
+      await page.goto(suite.server.baseUrl + "chat");
+      await gateway.waitForRequest("sessions.messages.subscribe");
+      const picker = page.locator("[data-chat-model-select]");
+      await expect.poll(() => picker.textContent()).toContain(model.name);
+      const quiet = async () => {
+        expect.soft(await gateway.getRequests("models.list")).toHaveLength(0);
+        expect.soft(await gateway.getRequests("models.authStatus")).toHaveLength(0);
+      };
+      await quiet();
+      for (const [after, reply] of ["First reply", "Second reply"].entries()) {
+        await sendMessage(page, `Question ${after + 1}`);
+        const { params } = await gateway.waitForRequest("chat.send", { after });
+        await gateway.emitGatewayEvent("chat", {
+          sessionKey,
+          runId: requireRecord(params).idempotencyKey,
+          seq: 1,
+          state: "final",
+          message: timedText("assistant", reply),
+        });
+        await page.locator(".chat-group.assistant .chat-text", { hasText: reply }).waitFor();
+        await quiet();
+      }
+      await picker.click();
+      await page.locator('[data-chat-model-option="openai/other"]').waitFor();
+      expect(await gateway.getRequests("models.list")).toHaveLength(1);
+      expect(await gateway.getRequests("models.authStatus")).toHaveLength(1);
+    } finally {
+      await page.close();
+    }
+  });
+
   it("centers the composer plus and close icons on mobile and desktop", async () => {
     const offsets: number[] = [];
     for (const width of [393, 1280]) {

@@ -1,5 +1,6 @@
 import { createMemo, createSignal, lazy, Loading, onSettled, Show } from "solid-js";
 import type { NavigationRouteId } from "../app-navigation.ts";
+import { isSessionRouteId } from "../app-route-paths.ts";
 import type { ApplicationContext } from "../app/context-types.ts";
 import type { UpdateProgress } from "../app/update-confirmation.ts";
 import { registerSidebarAttentionEnglish } from "../i18n/locales/en-sidebar-attention.ts";
@@ -33,17 +34,24 @@ export type SidebarAttentionElement = SolidBridgeElement<
 
 const panelDismissals = new WeakMap<HTMLElement, () => boolean>();
 
-function renderSidebarAttentionContent(props: SidebarAttentionProps, host: HTMLElement) {
+function renderSidebarAttentionContent(
+  props: SidebarAttentionProps,
+  host: SidebarAttentionElement,
+) {
   const context = useApplication();
   const gateway = projectGateway(context.gateway);
   const attention = projectSidebarAttention(context.sidebarAttention);
-  context.sidebarAttention.activate(SidebarAttentionStoreOwner);
   const routeId = createMemo(() => props.activeRouteId);
   const routeScope = createMemo(() => ({ routeId: routeId() }));
   const [panelOpen, setPanelOpen] = createSignal(() => {
     routeScope();
     return false;
   });
+  const activateInbox = () =>
+    context.sidebarAttention.activate(
+      SidebarAttentionStoreOwner,
+      !isSessionRouteId(host.activeRouteId),
+    );
   const [panelPosition, setPanelPosition] = createSignal<SidebarAttentionPanelPosition>({
     left: 8,
     anchor: "bottom",
@@ -76,6 +84,7 @@ function renderSidebarAttentionContent(props: SidebarAttentionProps, host: HTMLE
     const scope = routeScope();
     const trigger = restoreFocus && panelOpen() ? panelTrigger?.element : null;
     setPanelOpen(false);
+    activateInbox();
     panelTrigger = null;
     if (trigger) {
       queueMicrotask(() => {
@@ -108,6 +117,7 @@ function renderSidebarAttentionContent(props: SidebarAttentionProps, host: HTMLE
       return;
     }
     panelRuntime = runtime;
+    context.sidebarAttention.activate(SidebarAttentionStoreOwner, true);
     setPanelPosition(runtime.sidebarAttentionPanelPosition(trigger));
     setPanelOpen(true);
     queueMicrotask(() => {
@@ -152,6 +162,7 @@ function renderSidebarAttentionContent(props: SidebarAttentionProps, host: HTMLE
     }
   };
   onSettled(() => {
+    activateInbox();
     panelDismissals.set(host, () => {
       const wasOpen = !disposed && panelOpen();
       closePanel(false);

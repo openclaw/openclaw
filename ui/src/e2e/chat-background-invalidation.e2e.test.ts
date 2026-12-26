@@ -84,7 +84,7 @@ suite.define(() => {
       let foreign = createControlUiSessionRow(foreignKey, "Background conversation", baseTime);
       const gateway = await installMockGateway(page, {
         assistantAvatar: "",
-        deferredMethods: ["agent.identity.get", "models.authStatus"],
+        deferredMethods: ["agent.identity.get"],
         sessionKey: selectedKey,
         sessions: [selected, foreign],
         historyMessages: [
@@ -111,13 +111,8 @@ suite.define(() => {
       expect(await mountedPane.evaluate((pane) => pane?.state.chatAvatarStatus)).toBeNull();
       await gateway.resolveDeferred("agent.identity.get");
       await page.waitForFunction((pane) => pane?.state.chatAvatarStatus === "none", mountedPane);
-      await gateway.waitForRequest("models.authStatus", { match: { agentId: "main" } });
+      expect(await gateway.getRequests("models.authStatus")).toHaveLength(0);
       expect(await mountedPane.evaluate((pane) => pane?.state.modelAuthStatusResult)).toBeNull();
-      await gateway.resolveDeferred("models.authStatus");
-      await page.waitForFunction(
-        (pane) => pane?.state.modelAuthStatusResult?.providers.length === 0,
-        mountedPane,
-      );
       await waitForChatMenuWarmup(page);
       await pauseVirtualClock(page);
       await page.clock.runFor(1_000);

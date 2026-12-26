@@ -54,6 +54,8 @@ it("updates the open popover after the Gateway deadline without per-run requests
         updatedAt: 1,
         modelProvider: "openai",
         model: "test-model",
+        totalTokens: 100,
+        contextTokens: 8192,
       },
     ],
     "main",
@@ -77,12 +79,8 @@ it("updates the open popover after the Gateway deadline without per-run requests
     document.body.append(currentPane.element);
     onTestFinished(() => currentPane.element.remove());
   }
-  await Promise.all(
-    panes.map(async (currentPane) => {
-      await refreshPane(currentPane);
-      await refreshChatModelAuthStatus(currentPane.state);
-    }),
-  );
+  await Promise.all(panes.map(refreshPane));
+  expect(auth).not.toHaveBeenCalled();
   await waitForSolid(() =>
     expect(pane.element.querySelector(".context-usage summary")).not.toBeNull(),
   );

@@ -81,7 +81,7 @@ it("keeps unrelated chat metadata when deletion also refreshes the roster", asyn
     {},
   );
   await refreshChatMetadata(state);
-  expect(requestCalls(request, "models.list")).toHaveLength(1);
+  expect(requestCalls(request, "models.list")).toHaveLength(0);
   expect(requestCalls(request, "sessions.describe")).toHaveLength(1);
 });
 
