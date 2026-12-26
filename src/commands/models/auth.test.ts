@@ -1075,6 +1075,12 @@ it.each<{
     error: "Piped auth input exceeds 1048576 bytes.",
   },
   {
+    name: "wrapped export line",
+    input: "export OPENAI_\r\n\tAPI_KEY=sk-synthetic-key\n",
+    command: modelsAuthPasteApiKeyCommand,
+    error: "Paste only the key",
+  },
+  {
     name: "provider picker without a TTY",
     input: "",
     command: modelsAuthAddCommand,

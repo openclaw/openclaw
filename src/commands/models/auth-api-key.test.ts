@@ -1032,6 +1032,26 @@ it("reports saved key material separately from failed config application and red
     "ordinary-fixture-key-8304",
   );
 });
+
+it.each([
+  'export SAMPLE_API_KEY="synthetic-exported"',
+  "\u200bexport\u00a0 SAMPLE_\r\n\tAPI_KEY = synthetic-exported # note",
+  "export _SAMPLE_API_KEY=",
+])("keeps the saved key when %j is pasted", async (pasted) => {
+  await save("synthetic-working-key");
+  await expect(save(pasted)).rejects.toThrow("Paste only the key");
+  expect(savedProfile()).toEqual(keyCredential("synthetic-working-key"));
+});
+
+it.each([
+  ["tenant=export synthetic=", "tenant=export synthetic="],
+  ["export\r\n\t\u2009Synthetic=", "exportSynthetic="],
+  ["export synthetic-key==", "export synthetic-key=="],
+])("saves %j as a key", async (pasted, key) => {
+  await save(pasted);
+  expect(savedProfile()).toEqual(keyCredential(key));
+});
+
 it.each(["concurrent token", "concurrent reference", "durable token"])(
   "preserves a %s despite a stale API-key snapshot during removal",
   async (kind) => {
