@@ -16,8 +16,14 @@ const jsonSources = [
   {
     name: "object lexemes, duplicate keys, escapes and whitespace",
     text: '{\r\n\t"id":9007199254740993,"overflow":1e400,"decimal":0.1234567890123456789,"zero":-0,\r\n\t"state":"before","state":"after","nested":{"text":"  **stars** before\u2028between\u2029after  ","escaped":"\\u0061","quoted":"say \\"hello\\"","slash":"\\/","backslash":"\\\\"}\r\n}',
+    lexemes:
+      '"id" 9007199254740993 "overflow" 1e400 "decimal" 0.1234567890123456789 "zero" -0 "state" "before" "state" "after" "nested" "text" "  **stars** before\u2028between\u2029after  " "escaped" "\\u0061" "quoted" "say \\"hello\\"" "slash" "\\/" "backslash" "\\\\"',
   },
-  { name: "array lexemes", text: "[9007199254740993,1e400,0.1234567890123456789,-0]" },
+  {
+    name: "array lexemes",
+    text: "[9007199254740993,1e400,0.1234567890123456789,-0,null,{ },[]]",
+    lexemes: "9007199254740993 1e400 0.1234567890123456789 -0 null { } []",
+  },
 ];
 
 const containers: HTMLElement[] = [];
@@ -55,13 +61,23 @@ describe.each(["user", "assistant", "toolResult"])("%s JSON message text", (role
     return container;
   }
 
-  it.each<{ name: string; text: string; fenced: boolean; tree: boolean; size?: number }>([
-    ...(role === "assistant" ? jsonSources : jsonSources.slice(0, 1)).map(({ name, text }) => ({
-      name,
-      text,
-      fenced: false,
-      tree: true,
-    })),
+  it.each<{
+    name: string;
+    text: string;
+    fenced: boolean;
+    tree: boolean;
+    size?: number;
+    lexemes?: string;
+  }>([
+    ...(role === "assistant" ? jsonSources : jsonSources.slice(0, 1)).map(
+      ({ name, text, lexemes }) => ({
+        name,
+        text,
+        lexemes,
+        fenced: false,
+        tree: true,
+      }),
+    ),
     ...[20_000, 20_001].map((size) => ({
       name: `${size}-character boundary`,
       size,
@@ -100,6 +116,12 @@ describe.each(["user", "assistant", "toolResult"])("%s JSON message text", (role
     }
     if (role === "assistant" && tree) {
       expect(container.querySelectorAll(".code-block-json-tree")).toHaveLength(1);
+      if (scenario.lexemes) {
+        const parts = container.querySelectorAll(
+          ".code-block-json-key, [class^='code-block-json-value--']",
+        );
+        expect([...parts].map((part) => part.textContent).join(" ")).toBe(scenario.lexemes);
+      }
       expect(container.querySelector('[data-json-mode="tree"]')?.getAttribute("aria-pressed")).toBe(
         "true",
       );
@@ -126,6 +148,7 @@ describe.each(["user", "assistant", "toolResult"])("%s JSON message text", (role
 
   it.each([
     { text: '{"count": }', streaming: false },
+    { text: '{"count": 1,}', streaming: false },
     ...(role === "assistant" ? [{ text: "[9007199254740993,1e400,-0]", streaming: true }] : []),
   ])("keeps non-tree output literal: $text (streaming=$streaming)", async ({ text, streaming }) => {
     const container = await renderMessage(text, streaming);
