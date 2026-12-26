@@ -470,8 +470,18 @@ describe("RealtimeTalkSession consult handoff", () => {
 
     it.each([
       { name: "the cut reply while the transcript loads", text: cut, completedAt: 119_000 },
+      {
+        name: "the whole answer that has just loaded",
+        text: cut,
+        completedAt: 119_700,
+        history: () =>
+          new Promise((resolve) => {
+            window.setTimeout(() => resolve(transcript), 100);
+          }),
+        result: answer,
+      },
       { name: "a short reply in its grace period", text: "The blue box.", completedAt: 119_800 },
-    ])("submits $name at the deadline", async ({ text, completedAt }) => {
+    ])("submits $name at the deadline", async ({ text, completedAt, history, result = text }) => {
       vi.useFakeTimers();
       const { submit, start } = consultFixture(
         (events) => {
@@ -484,7 +494,7 @@ describe("RealtimeTalkSession consult handoff", () => {
               completedAt,
             );
           }),
-        () => new Promise(() => {}),
+        history ?? (() => new Promise(() => {})),
       );
 
       const consult = start();
@@ -493,7 +503,7 @@ describe("RealtimeTalkSession consult handoff", () => {
       await vi.advanceTimersByTimeAsync(1);
       await consult;
 
-      expect(submit).toHaveBeenCalledExactlyOnceWith("call-1", { result: text });
+      expect(submit).toHaveBeenCalledExactlyOnceWith("call-1", { result });
     });
   });
 

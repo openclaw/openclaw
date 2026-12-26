@@ -260,9 +260,16 @@ export function waitForChatResult(params: {
           const terminalReply = result?.terminalReply;
           completedReply =
             terminalReply?.disposition === "visible" ? terminalReply.text.trim() : "";
-          const reply = readTerminalReply(params, result, completedReply, settledSignal.signal);
+          const recovery = readTerminalReply(
+            params,
+            result,
+            completedReply,
+            settledSignal.signal,
+          ).then((text) => {
+            completedReply = text;
+          });
           emptyFinalFallbackTimer = window.setTimeout(() => {
-            void reply.then((text) => settle(text || "OpenClaw finished with no text."));
+            void recovery.then(() => settle(completedReply || "OpenClaw finished with no text."));
           }, EMPTY_FINAL_FALLBACK_GRACE_MS);
         })
         .catch((error: unknown) => {
