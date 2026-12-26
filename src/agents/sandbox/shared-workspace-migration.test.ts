@@ -6,6 +6,7 @@ import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
+import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { ensureSandboxBrowser } from "./browser.js";
 import { resolveSandboxConfigForAgent } from "./config.js";
 import { SANDBOX_SHARED_WORKSPACE_CUTOVER_LABEL } from "./constants.js";
@@ -2028,6 +2029,7 @@ it("does not require legacy engine adoption for recorded sibling-layout generati
 it.each(["docker", "podman"] as const)(
   "reuses one current-layout %s inventory across sandboxed sessions",
   async (backend) => {
+    openOpenClawStateDatabase();
     legacyExists = false;
     config.agents!.defaults!.sandbox!.backend = backend;
     config.agents!.defaults!.sandbox!.workspaceAccess = "ro";
@@ -2105,6 +2107,7 @@ it("validates the selected Docker context before admitting a current-layout work
 });
 
 it("checks a legacy runtime registered after current-layout admission", async () => {
+  openOpenClawStateDatabase();
   legacyExists = false;
   await prepare();
   legacyExists = true;
@@ -2116,6 +2119,7 @@ it("checks a legacy runtime registered after current-layout admission", async ()
 it.each(["docker", "podman"] as const)(
   "reuses immutable %s layouts while checking each fresh workspace admission",
   async (backend) => {
+    openOpenClawStateDatabase();
     legacyExists = false;
     config.agents!.defaults!.sandbox!.backend = backend;
     config.agents!.defaults!.sandbox!.workspaceAccess = "ro";
