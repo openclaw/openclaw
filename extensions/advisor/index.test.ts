@@ -337,6 +337,47 @@ it("prefers a transcript read-fence failure over the inactive run wrapper", () =
 
 it.each([
   [
+    "CODEX_SIDE_QUESTION_USAGE_LIMIT",
+    true,
+    "provider_unavailable; Wait until the provider's usage limit resets, or switch models.",
+  ],
+  [
+    "CODEX_SIDE_QUESTION_USAGE_LIMIT",
+    false,
+    "provider_unavailable; Check the provider account's usage and billing details, or switch models.",
+  ],
+  [
+    "CODEX_SIDE_QUESTION_NO_CONTEXT",
+    undefined,
+    "no_context; Send a normal message to restore the session context.",
+  ],
+  [
+    "CODEX_SIDE_QUESTION_SOURCE_CHANGED",
+    undefined,
+    "session_changed; Retry once the current session is active.",
+  ],
+] as const)(
+  "logs safe guidance for native fork outcome %s (retry time: %s)",
+  async (code, hasRetryTime, warning) => {
+    const run = await startAdvisor();
+    run.forkSession.mockRejectedValueOnce(
+      new Error("Fork rejected", {
+        cause: Object.assign(new Error("synthetic-account@example.invalid"), {
+          code,
+          hasRetryTime,
+        }),
+      }),
+    );
+    await run.tool();
+    await run.flush();
+    expect(run.warn).toHaveBeenCalledExactlyOnceWith(
+      `advisor: review failed for session agent:main:main: ${warning}`,
+    );
+  },
+);
+
+it.each([
+  [
     new Error("fetch failed", {
       cause: Object.assign(new Error("synthetic-route.invalid"), { code: "ECONNREFUSED" }),
     }),

@@ -92,13 +92,23 @@ export type CodexAccountUsageSummary = {
   blockingReason?: string;
 };
 
-export function formatCodexUsageLimitErrorMessage(params: {
+type CodexUsageLimitErrorParams = {
   message?: string | null;
   codexErrorInfo?: JsonValue | null;
   rateLimits?: JsonValue;
   rateLimitsAuthoritative?: boolean;
   nowMs?: number;
-}): string | undefined {
+};
+
+export function formatCodexUsageLimitErrorMessage(
+  params: CodexUsageLimitErrorParams,
+): string | undefined {
+  return describeCodexUsageLimitError(params)?.message;
+}
+
+export function describeCodexUsageLimitError(
+  params: CodexUsageLimitErrorParams,
+): { message: string; hasRetryTime: boolean } | undefined {
   const message = normalizeOptionalString(params.message);
   if (params.codexErrorInfo !== "usageLimitExceeded") {
     return undefined;
@@ -117,11 +127,14 @@ export function formatCodexUsageLimitErrorMessage(params: {
     ((ordinaryUsageAllowed === true && !blockingSnapshot) ||
       (ordinaryUsageAllowed === undefined && usageSummary?.blocked === false))
   ) {
-    return [
-      CODEX_USAGE_LIMIT_STATE_MISMATCH_MESSAGE,
-      ...(message ? [message] : []),
-      "Retry the request, use another Codex account if available, or switch to another configured model/provider.",
-    ].join(" ");
+    return {
+      message: [
+        CODEX_USAGE_LIMIT_STATE_MISMATCH_MESSAGE,
+        ...(message ? [message] : []),
+        "Retry the request, use another Codex account if available, or switch to another configured model/provider.",
+      ].join(" "),
+      hasRetryTime: false,
+    };
   }
   const blockingReset = blockingSnapshot
     ? selectSnapshotBlockingReset(blockingSnapshot, nowMs)
@@ -132,6 +145,7 @@ export function formatCodexUsageLimitErrorMessage(params: {
       ? selectRateLimitWindowEntry(allSnapshots.flatMap(readWindowEntries), nowMs, "next")?.window
       : undefined);
   const parts = [CODEX_USAGE_LIMIT_MESSAGE_PREFIX, ...(message ? [message] : [])];
+  const codexRetryHint = nextReset ? undefined : extractCodexRetryHint(message);
   let recoveryAction = "Check the active account's usage and billing details";
   if (nextReset) {
     parts.push(
@@ -139,7 +153,6 @@ export function formatCodexUsageLimitErrorMessage(params: {
     );
     recoveryAction = "Wait until the reset time";
   } else {
-    const codexRetryHint = extractCodexRetryHint(message);
     if (codexRetryHint) {
       parts.push(`Codex says to try again ${codexRetryHint}.`);
       recoveryAction = "Wait until the retry time";
@@ -153,7 +166,7 @@ export function formatCodexUsageLimitErrorMessage(params: {
   parts.push(
     `${recoveryAction}, use another Codex account if available, or switch to another configured model/provider.`,
   );
-  return parts.join(" ");
+  return { message: parts.join(" "), hasRetryTime: Boolean(nextReset || codexRetryHint) };
 }
 
 export function shouldRefreshCodexRateLimitsForUsageLimitMessage(
