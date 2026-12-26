@@ -39,7 +39,6 @@ import "./chat-page.tsx";
 import type { ChatPaneProps } from "./chat-pane-inputs.ts";
 import type { ChatRouteData } from "./route-loader.ts";
 import { ChatRouteView } from "./route-view.tsx";
-import { SessionRouteChoices } from "./session-route-choices-lazy.ts";
 import type { SessionChatRouteData } from "./session-route-data.ts";
 
 type RenderedPane = HTMLElement & ChatPaneProps;
@@ -69,8 +68,7 @@ describe("chat page close navigation", () => {
     vi.unstubAllGlobals();
   });
 
-  it("labels ambiguous choices from the current roster without retargeting the links", async () => {
-    await SessionRouteChoices.preload();
+  it("labels ambiguous choices from the current roster without retargeting the links", () => {
     const { context } = createChatPageNavigationContext();
     const changes = createChangeListeners();
     Object.assign(context.agents, { subscribe: changes.subscribe });

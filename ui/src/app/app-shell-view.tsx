@@ -601,7 +601,9 @@ export function ApplicationShell(props: {
           prop:pageAgentId={view().selectedAgentId}
           prop:pageRouteId={view().activeRoute}
           prop:pageRouteFailed={
-            (props.host.shellRevision(), props.host.routeState.routeFailed === true)
+            (props.host.shellRevision(),
+            props.host.routeState.routeFailed === true ||
+              props.host.routeState.renderedSessionKey === null)
           }
           prop:minimizeRequestId={
             (props.host.shellRevision(), props.host.custodianMinimizeRequestId)

@@ -10,7 +10,6 @@ import { resolveAgentIdFromSessionKey } from "../../lib/sessions/session-key.ts"
 import { sessionRouteHints } from "./route-draft.ts";
 import { sessionKeyUuid } from "./route-loader-short-cache.ts";
 import type { SessionReferenceResolution } from "./route-loader-short-resolve.ts";
-import { SessionRouteChoices } from "./session-route-choices-lazy.ts";
 import type { ChatRouteData } from "./session-route-data.ts";
 
 function uniqueShortIdPrefix(
@@ -49,7 +48,7 @@ function draftSearchFromLocation(location: RouteLocation): string {
   return search.size > 0 ? "?" + search.toString() : "";
 }
 
-export async function ambiguousSessionRouteData(
+export function ambiguousSessionRouteData(
   basePath: string,
   mainKey: string,
   face: BoardFace,
@@ -57,8 +56,7 @@ export async function ambiguousSessionRouteData(
   location: RouteLocation,
   preferenceDerived: boolean,
   shortId: string,
-): Promise<Extract<ChatRouteData, { kind: "ambiguous" }>> {
-  await SessionRouteChoices.preload().catch(() => undefined);
+): Extract<ChatRouteData, { kind: "ambiguous" }> {
   const resolvedRows = resolution.sessions.flatMap((row) => {
     const uuid = sessionKeyUuid(row.key);
     return uuid ? [{ row, uuid }] : [];

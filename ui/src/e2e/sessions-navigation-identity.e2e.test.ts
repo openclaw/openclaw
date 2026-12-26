@@ -154,29 +154,4 @@ suite.define(() => {
       },
     );
   });
-
-  it("keeps a short link usable when the session choices fail to download", async () => {
-    await suite.withPage({}, async ({ page }) => {
-      const other = session(
-        "agent:main:thread:12345678-bbbb-4000-8000-000000000002",
-        "12345678-bbbb-4000-8000-000000000002",
-        "Other session",
-      );
-      await installMockGateway(page, {
-        awaitInitialRoster: false,
-        sessions: [session(targetKey, targetId, "Target session"), other],
-        sessionTranscripts: { [targetKey]: transcript(targetText) },
-      });
-      const choices = "**/assets/session-route-choices-*.js";
-      await page.route(choices, (route) => route.abort());
-      await page.goto(`${suite.server.baseUrl}chat/main/12345678`);
-      await page.getByRole("heading", { name: "Choose a session", exact: true }).waitFor();
-      const retry = page.locator(".lazy-view-error__action");
-      await retry.waitFor();
-      await page.unroute(choices);
-      await retry.click();
-      await page.locator(".card").getByRole("link", { name: "Target session" }).click();
-      await page.getByText(targetText, { exact: true }).waitFor();
-    });
-  });
 });

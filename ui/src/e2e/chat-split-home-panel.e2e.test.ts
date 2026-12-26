@@ -42,10 +42,10 @@ const composerSelector = ".agent-chat__composer-combobox textarea";
 function installGateway(page: Page, scenario: ControlUiMockGatewayScenario = {}) {
   return installMockGateway(page, {
     sessionKey: work.key,
+    sessions,
     ...scenario,
     terminalEnabled: true,
     featureMethods: [...defaultControlUiFeatureMethods, "terminal.open"],
-    sessions,
     sessionTranscripts: Object.fromEntries(
       sessions.map(({ key, label }) => [
         key,
@@ -234,6 +234,35 @@ suite.define(() => {
       await page.locator(".sidebar-footer-bar__home").click();
       await cells.nth(1).getByText("Main session 39.").waitFor();
       expect(await cells.first().getByText("Release notes 39.").isVisible()).toBe(true);
+    });
+  });
+
+  it("opens saved Home beside the choices for a short link when the saved split has Main", async () => {
+    await suite.withPage({ viewport: { width: 1720, height: 900 } }, async ({ page }) => {
+      const thread = (id: string, label: string) => ({
+        ...other,
+        key: `agent:main:thread:${id}`,
+        sessionId: id,
+        label,
+      });
+      await seedChatSettings(page, suite.server.baseUrl, {
+        chatSplitLayout: splitColumns([work, home], 0),
+      });
+      await installGateway(page, {
+        awaitInitialRoster: false,
+        sessions: [
+          ...sessions,
+          thread("12345678-aaaa-4000-8000-000000000001", "First draft"),
+          thread("12345678-bbbb-4000-8000-000000000002", "Second draft"),
+        ],
+      });
+      const panel = page.locator("openclaw-assistant-panel");
+      await page.goto(`${suite.server.baseUrl}sessions`);
+      await page.locator(".sidebar-footer-bar__home").click();
+      await panel.getByText("Main session 39.").waitFor();
+      await page.goto(`${suite.server.baseUrl}chat/main/12345678`);
+      await page.getByRole("heading", { name: "Choose a session", exact: true }).waitFor();
+      await panel.getByText("Main session 39.").waitFor();
     });
   });
 

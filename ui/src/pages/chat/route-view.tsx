@@ -9,9 +9,8 @@ import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import "./chat-page.tsx";
 import type { ElementProperties } from "../../types/solid-elements.d.ts";
 import type { ChatPageProps } from "./chat-page-types.ts";
-import { ChatLazyBoundary } from "./components/chat-lazy-boundary.tsx";
 import type { ChatRouteData } from "./route-loader.ts";
-import { SessionRouteChoices } from "./session-route-choices-lazy.ts";
+import { SessionRouteChoices } from "./session-route-choices.tsx";
 
 registerEnglishCatalog(registerSessionNavigationEnglish);
 
@@ -66,9 +65,7 @@ export function ChatRouteView(props: { data?: unknown; presented?: boolean }) {
                 ? t("chat.sessionRoute.multipleMatches", { shortId: data().shortId })
                 : t("chat.sessionRoute.additionalMatches")}
             </p>
-            <ChatLazyBoundary>
-              <SessionRouteChoices candidates={data().candidates} />
-            </ChatLazyBoundary>
+            <SessionRouteChoices candidates={data().candidates} />
             {data().truncated && data().candidates.length > 1 ? (
               <p>
                 <small>{t("chat.sessionRoute.additionalMatches")}</small>

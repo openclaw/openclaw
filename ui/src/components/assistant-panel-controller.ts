@@ -384,7 +384,10 @@ export function createAssistantPanel(
       return (
         homePane() !== undefined ||
         homeOpeningInSplit() ||
-        (props.pageRouteId === "chat" && showingTargetSession("home") && !homeLeftScreen())
+        (props.pageRouteId === "chat" &&
+          !props.pageRouteFailed &&
+          showingTargetSession("home") &&
+          !homeLeftScreen())
       );
     }
     return isSessionRouteId(props.pageRouteId) && showingTargetSession(destination);
