@@ -41,7 +41,7 @@ succeeds.
 | Update results                                    | Shown in the conversation that started the update                                                                          |
 | Operator terminals                                | End                                                                                                                        |
 
-Queued `openclaw agent` messages can also resume with their original options, including `--model`, if the sender still has access. If the Gateway logs `was not sent after restart`, send the message again. This can happen with attachments or messages queued by older versions.
+Queued `openclaw agent` messages can also resume with their original options, including `--model`, if the sender still has access. If the Gateway logs `was not sent after restart`, send the message again. This happens with `--deliver`, a channel or recipient option, attachments, or messages queued by older versions.
 
 ### Crash recovery
 

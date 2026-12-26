@@ -126,6 +126,9 @@ it.each([
   "attachments",
   "cwd",
   "extraSystemPrompt",
+  "deliver",
+  "replyChannel",
+  "reset",
 ])("only saves an ordinary sender's recoverable agent request: %s", async (kind) => {
   const profileId = "cli-sender";
   const scopes = ["operator.write"];
@@ -147,10 +150,12 @@ it.each([
       kind === "sessions_send" || kind === "subagent"
         ? { kind: "inter_session", sourceTool: kind === "subagent" ? "subagent_announce" : kind }
         : undefined,
+    ...(kind === "reset" ? { effectiveTranscriptInputText: "/reset the counter" } : {}),
     request: {
       message: "user input",
       idempotencyKey: "admitted-session-run",
-      deliver: false,
+      deliver: kind === "deliver",
+      ...(kind === "replyChannel" ? { replyChannel: "telegram" } : {}),
       ...(kind === "internal" ? { internalEvents: [] } : {}),
       ...(kind === "own" ? { lane: "custom", model: "test-override" } : {}),
       ...(kind === "attachments" ? { attachments: [] } : {}),

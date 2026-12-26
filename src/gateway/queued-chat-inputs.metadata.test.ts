@@ -150,11 +150,10 @@ async function retireOriginalInputs(fixture: Fixture) {
   };
 }
 
-it.each(["limited", "revoked", "consumed", "routed", "unsupported", "legacy"] as const)(
+it.each(["limited", "revoked", "consumed", "delivered", "unsupported", "legacy"] as const)(
   "recovers only an unconsumed CLI agent input under its accepted source: %s",
   async (mode) => {
-    const deliver = mode === "routed";
-    const scopes = deliver ? ["operator.admin"] : ["operator.read", "operator.write"];
+    const scopes = ["operator.read", "operator.write"];
     const { fixture: created, source } = await createFixture(
       mode === "limited"
         ? "agent:main:dashboard:".padEnd(513, "a")
@@ -163,29 +162,17 @@ it.each(["limited", "revoked", "consumed", "routed", "unsupported", "legacy"] as
     );
     await using fixture = created;
     const runId = "queued-cli-agent";
-    const message = deliver
-      ? "/stop\n\n  Cafe\u0301  \u001b[31mred\u001b[0m\n\tlast line"
-      : "/stop";
+    const message = "/stop\n\n  Cafe\u0301  \u001b[31mred\u001b[0m\n\tlast line";
     const turn = await prepareAgentRunUserTurn({
       request: {
         message,
         idempotencyKey: runId,
         sessionKey: fixture.scope.sessionKey,
-        deliver,
+        deliver: mode === "delivered",
         thinking: "high",
         timeout: 17,
-        ...(deliver
-          ? {
-              channel: "telegram",
-              replyChannel: "discord",
-              replyTo: "channel:queued-result",
-              replyAccountId: "queued-account",
-              threadId: "23",
-            }
-          : {}),
         ...(mode === "unsupported" ? { extraSystemPrompt: "Only this turn" } : {}),
       },
-      resolvedThreadId: 23,
       client: fixture.client,
       context: fixture.context,
       cfg: getRuntimeConfig(),
@@ -239,7 +226,7 @@ it.each(["limited", "revoked", "consumed", "routed", "unsupported", "legacy"] as
     });
     await continueSessionQueuedInputs(fixture.context, retained.target, retained);
     await fixture.finishDispatch();
-    if (mode === "revoked" || mode === "unsupported" || mode === "legacy") {
+    if (mode !== "limited" && mode !== "consumed") {
       expect(dispatch).not.toHaveBeenCalled();
       expect((await listSessionPendingInputs(fixture.scope)).items).toMatchObject([
         { state: "cancelled", endCause: mode === "revoked" ? "revoked" : "restart-unrecoverable" },
@@ -263,16 +250,8 @@ it.each(["limited", "revoked", "consumed", "routed", "unsupported", "legacy"] as
           idempotencyKey: runId,
           thinking: "high",
           timeout: 17,
-          deliver,
-          ...(deliver
-            ? {
-                channel: "telegram",
-                replyChannel: "discord",
-                replyTo: "channel:queued-result",
-                replyAccountId: "queued-account",
-                threadId: "23",
-              }
-            : {}),
+          deliver: false,
+          replyChannel: "webchat",
         }),
         expect.objectContaining({
           client: expect.objectContaining({ connect: expect.objectContaining({ scopes }) }),

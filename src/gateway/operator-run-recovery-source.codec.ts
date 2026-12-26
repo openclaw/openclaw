@@ -133,6 +133,7 @@ const recoveryUnavailableReasonSchema = z.enum([
 ]);
 export type OperatorRecoveryUnavailableReason = z.infer<typeof recoveryUnavailableReasonSchema>;
 
+// No delivery or routing options: after a restart they could select another chat.
 const queuedAgentRequest = z.strictObject({
   idempotencyKey: boundedString,
   agentId: boundedString.optional(),
@@ -144,15 +145,7 @@ const queuedAgentRequest = z.strictObject({
   thinking: boundedString.optional(),
   timeout: z.number().int().nonnegative().optional(),
   lane: boundedString.optional(),
-  deliver: z.boolean().optional(),
-  bestEffortDeliver: z.boolean().optional(),
-  to: boundedString.optional(),
-  channel: boundedString.optional(),
-  accountId: boundedString.optional(),
-  threadId: boundedString.optional(),
-  replyTo: boundedString.optional(),
-  replyChannel: boundedString.optional(),
-  replyAccountId: boundedString.optional(),
+  deliver: z.literal(false).optional(),
 });
 
 // Mode of a restricted session that sent the run's request; a resumed run keeps it.
