@@ -14,6 +14,7 @@ import {
 import { captureWorkerTaskContext } from "./worker-task-context.js";
 import {
   WorkerTaskError,
+  WorkerTaskQueueAbortError,
   workerTaskRetirementError,
   workerTaskTimeoutError,
   workerTaskUnavailableError,
@@ -232,6 +233,14 @@ export class WorkerTaskPoolCore<Input, Output> {
       input,
       options: { ...options },
       abort: () => {
+        if (task.slot && task.options.signal?.reason instanceof WorkerTaskQueueAbortError) {
+          if (task.preparedAt === undefined) {
+            this.finish(task, task.options.signal.reason);
+          } else {
+            task.options.signal = undefined;
+          }
+          return;
+        }
         const error = toErrorObject(task.options.signal?.reason, "worker task aborted");
         if (
           task.owner &&
