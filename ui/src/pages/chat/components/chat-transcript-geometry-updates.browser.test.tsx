@@ -600,6 +600,25 @@ it.each([120, 360, 1200])(
   },
 );
 
+it("highlights the message it jumps to in a settled chat", async () => {
+  const { host, viewport, session } = await mountPane(false, 40);
+  await settleLayout();
+  await settleLayout();
+  expect(session.revealMessage("geometry-row-80")).toBe(true);
+  await expect
+    .poll(() => host.querySelector('[data-entry-id="geometry-row-80"].chat-bubble--reply-target'))
+    .not.toBeNull();
+  const target = requireElement(host, '[data-entry-id="geometry-row-80"]');
+  await expect
+    .poll(() => {
+      const clip = viewport.getBoundingClientRect();
+      const box = target.getBoundingClientRect();
+      return box.top >= clip.top && box.bottom <= clip.bottom;
+    })
+    .toBe(true);
+  expect(target.classList.contains("chat-bubble--reply-target")).toBe(true);
+});
+
 it("keeps a revealed message visible when row measurements arrive after the jump", async () => {
   const { host, viewport, session, virtualizer } = await mountPane(false, 40);
   const measureElement = virtualizer.options.measureElement;

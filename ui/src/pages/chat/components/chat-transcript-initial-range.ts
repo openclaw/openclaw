@@ -307,7 +307,7 @@ export class TranscriptInitialRange {
       : 0;
   }
 
-  private refresh(): void {
+  refresh(): void {
     const virtualizer = this.virtualizer();
     virtualizer.setOptions({
       ...virtualizer.options,

@@ -763,12 +763,15 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
       this.invalidate();
       return;
     }
-    this.#messageReveal.complete(
+    const revealed = this.#messageReveal.complete(
       this.#threadInnerElement,
       this.offsetState,
       this.virtualizer,
       this.initialRange.rowIndexes,
     );
+    if (revealed) {
+      this.initialRange.refresh();
+    }
     if (!this.initialRange.pending || !this.#rowKeys.length || !this.scrollElement?.clientHeight) {
       return;
     }

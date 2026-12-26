@@ -51,19 +51,20 @@ export class ChatMessageReveal {
     state: Pick<TranscriptOffsetState, "scrollCommand">,
     virtualizer: Virtualizer<HTMLDivElement, HTMLElement>,
     rowIndexesByKey: ReadonlyMap<string, number>,
-  ): void {
+  ): boolean {
     const command = state.scrollCommand;
     if (command?.target !== "message") {
-      return;
+      return false;
     }
     if (this.reveal(root, command, state, virtualizer)) {
-      return;
+      return true;
     }
     const rowKey = rowFor(this.committed, command.message);
     const rowIndex = rowKey ? rowIndexesByKey.get(rowKey) : undefined;
     if (rowIndex !== undefined) {
       virtualizer.scrollToIndex(rowIndex, { align: "center" });
     }
+    return false;
   }
 
   private reveal(
