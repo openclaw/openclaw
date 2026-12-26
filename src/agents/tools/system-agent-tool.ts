@@ -18,7 +18,10 @@ import {
   isValidEnvSecretRefId,
   isValidSecretRef,
 } from "../../secrets/ref-contract.js";
-import { isSystemAgentSensitiveConfigValue } from "../../system-agent/config-redaction.js";
+import {
+  isSystemAgentConfigTextTarget,
+  isSystemAgentSensitiveConfigValue,
+} from "../../system-agent/config-redaction.js";
 import {
   isSystemAgentNavigationOperation,
   type SystemAgentNavigationOperation,
@@ -95,10 +98,12 @@ export function resolveSystemAgentDirectiveTransition(params: {
   }
 }
 
+class ConfigWriteFlagError extends ToolInputError {}
+
 function recordRejectedConfig(
   turn: SystemAgentToolDirectiveRef | undefined,
   args: Record<string, unknown>,
-  operation?: SystemAgentOperation,
+  error?: unknown,
 ) {
   if (!turn) {
     return;
@@ -116,7 +121,7 @@ function recordRejectedConfig(
       isSystemAgentSensitiveConfigValue(invalidPath, value))
   ) {
     turn.rejectedConfig = { invalidPath, credential: "rejected" };
-  } else if (!operation && !turn.rejectedConfig?.credential) {
+  } else if (error instanceof ConfigWriteFlagError && !turn.rejectedConfig?.credential) {
     turn.rejectedConfig = { invalidPath };
   }
 }
@@ -147,8 +152,8 @@ export function resolveSystemAgentProposalTransition(params: {
   let operation: SystemAgentOperation;
   try {
     operation = operationForAction(params.args);
-  } catch {
-    recordRejectedConfig(params.directiveRef, params.args);
+  } catch (error) {
+    recordRejectedConfig(params.directiveRef, params.args, error);
     return null;
   }
   if (!isPersistentSystemAgentOperation(operation)) {
@@ -158,7 +163,7 @@ export function resolveSystemAgentProposalTransition(params: {
     !params.resultText.startsWith(SYSTEM_AGENT_NEEDS_APPROVAL_PREFIX) &&
     !params.resultText.startsWith(SYSTEM_AGENT_APPROVED_OPERATION_PREFIX)
   ) {
-    recordRejectedConfig(params.directiveRef, params.args, operation);
+    recordRejectedConfig(params.directiveRef, params.args);
   } else {
     recordConfigCorrection(params.directiveRef, operation);
   }
@@ -328,9 +333,12 @@ function requireParam(params: Record<string, unknown>, name: string): string {
 
 function requireConfigWritePath(params: Record<string, unknown>, value?: string): string {
   const configPath = requireParam(params, "path");
-  const error = configWriteFlagError(configPath, value, "structured");
+  // The tool already separated the value from the path. Preserve literal text,
+  // but never propose a CLI builder as a key or a preview as a typed setting.
+  const literal = value?.includes("--") && isSystemAgentConfigTextTarget(configPath, value);
+  const error = configWriteFlagError(configPath, literal ? undefined : value);
   if (error) {
-    throw new ToolInputError(error);
+    throw new ConfigWriteFlagError(error);
   }
   return configPath;
 }
@@ -610,7 +618,7 @@ export function createSystemAgentTool(options: SystemAgentToolOptions): AnyAgent
       try {
         operation = operationForAction(params);
       } catch (error) {
-        recordRejectedConfig(options.directiveRef, params);
+        recordRejectedConfig(options.directiveRef, params, error);
         throw error;
       }
       if (operation.kind === "template-review" || operation.kind === "template-install") {
@@ -675,7 +683,7 @@ export function createSystemAgentTool(options: SystemAgentToolOptions): AnyAgent
           options.proposalRef?.current === operationHash;
         if (!armedForThisOperation) {
           if (options.approvalArmed === true) {
-            recordRejectedConfig(options.directiveRef, params, operation);
+            recordRejectedConfig(options.directiveRef, params);
             if (options.proposalRef) {
               options.proposalRef.current = undefined;
               options.proposalRef.operation = undefined;
@@ -687,7 +695,7 @@ export function createSystemAgentTool(options: SystemAgentToolOptions): AnyAgent
           }
           const stagedProposal = options.proposalRef?.current;
           if (stagedProposal !== undefined && stagedProposal !== operationHash) {
-            recordRejectedConfig(options.directiveRef, params, operation);
+            recordRejectedConfig(options.directiveRef, params);
             return textResult(
               `${SYSTEM_AGENT_PROPOSAL_CONFLICT_PREFIX}${stagedProposal}\nA different operation is already staged and awaiting the user's approval. It was NOT replaced. Tell the user only the first change is pending; get it approved (or explicitly declined) before proposing this one.`,
               { needsApproval: true },

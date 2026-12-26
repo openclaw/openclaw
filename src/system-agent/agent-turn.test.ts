@@ -178,6 +178,7 @@ describe("runSystemAgentTurn", () => {
         defaultConfig(route === "cli" ? "claude-cli/claude-opus-4-8@claude-cli:ops" : undefined),
       );
       const port = { action: "config_set", path: "gateway.port", value: "19001" };
+      const missing = { action: port.action, path: port.path };
       const preview = { ...port, value: "19001 --dry-run" };
       const privateId = "providers/test/key";
       const credential = {
@@ -190,7 +191,7 @@ describe("runSystemAgentTurn", () => {
         path: credential.path,
         ref: { source: "store", provider: "default", id: "SAVED_KEY" },
       };
-      type Edit = typeof port | typeof saved;
+      type Edit = typeof port | typeof saved | typeof missing;
       const turn = async (invalid: Edit, correction: Edit | undefined, text: string) => {
         if (route === "cli") {
           mockCliRunner().mockImplementationOnce(async ({ runId }) => {
@@ -210,7 +211,11 @@ describe("runSystemAgentTurn", () => {
           mocks.runEmbeddedAgent.mockImplementationOnce(async ({ systemAgentTool }) => {
             const tool = createSystemAgentTool(expectDefined(systemAgentTool, "missing tool"));
             await expect(tool.execute("invalid", invalid)).rejects.toThrow(
-              "ref" in invalid ? "needs a valid" : "without CLI flags",
+              "ref" in invalid
+                ? "needs a valid"
+                : "value" in invalid
+                  ? "without CLI flags"
+                  : '"value" is required',
             );
             if (correction) {
               await tool.execute("corrected", correction);
@@ -221,6 +226,9 @@ describe("runSystemAgentTurn", () => {
         return (await runSystemAgentTurn(turnParams(session, "Propose a config change")))?.text;
       };
       try {
+        const question = "Which port should I use?";
+        expect(await turn(missing, undefined, question)).toBe(question);
+        expect(session.proposalRef.current).toBeUndefined();
         const refused = await turn(preview, undefined, "I changed the port.");
         expect(refused).toContain("without CLI flags");
         expect(refused).not.toMatch(/credential|sign-in/u);

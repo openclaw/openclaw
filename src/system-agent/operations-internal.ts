@@ -17,11 +17,7 @@ const CONFIG_SET_OPTION = new RegExp(
   "gu",
 );
 
-export function configWriteFlagError(
-  path: string,
-  value = "",
-  input: "command" | "structured" = "command",
-): string | undefined {
+export function configWriteFlagError(path: string, value = ""): string | undefined {
   // CLI options can precede the path, replace the value, or follow a positional
   // value. Never propose saving a preview or a reference builder as the key.
   if (path.startsWith("--")) {
@@ -45,11 +41,6 @@ export function configWriteFlagError(
     // Preserve prose like "use --dry-run to preview", regardless of how
     // many words precede the switch. A trailing switch is a CLI invocation.
     const next = value.slice(option.index + option[0].length).trimStart();
-    // Structured values already have argument boundaries. An option example
-    // surrounded by prose is literal, unlike a trailing builder or flag chain.
-    if (input === "structured" && !value.startsWith("--") && /^[^\s"'[{]+\s+(?!--)\S/u.test(next)) {
-      continue;
-    }
     if (
       value.startsWith("--") ||
       option.groups?.builder ||

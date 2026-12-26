@@ -471,7 +471,7 @@ const cases: ConfigApprovalCase[] = [
     command:
       "config set-ref models.providers.fireworks.apiKey exec providers/test/key provider vault",
     outcome: "refuse",
-    guidance: "configure model provider",
+    guidance: "openclaw config set locally",
     hidden: ["providers/test/key"],
   }),
   ...(["env", "store", "existing"] as const).map((scenario) => {

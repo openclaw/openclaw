@@ -26,7 +26,8 @@ import {
   isConfigSchemaStructuredValueMismatch,
   type ConfigSchemaResponse,
 } from "../config/schema.js";
-import { findWildcardHintMatch } from "../config/schema.shared.js";
+import { resolveLookupChildSchema } from "../config/schema.lookup.js";
+import { asSchemaObject, findWildcardHintMatch } from "../config/schema.shared.js";
 import { isSensitiveConfigPath } from "../config/sensitive-paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -609,6 +610,31 @@ function parseConfigReviewPath(
   });
 }
 
+export function isSystemAgentConfigTextTarget(path: string, value: string): boolean {
+  const metadata = resolveSystemAgentConfigRedactionMetadata();
+  let tokens: readonly ConcreteConfigPathSegment[];
+  try {
+    tokens = resolveConfigMetadataPath(parseConfigReviewPath(path, metadata), metadata);
+  } catch {
+    return false;
+  }
+  if (metadata.isSecretTargetPath(tokens)) {
+    return false;
+  }
+  // Walk the parsed path so a quoted key containing dots stays one segment.
+  const parts = tokens.map(String);
+  let schema = asSchemaObject(metadata.schema.schema);
+  for (const part of parts) {
+    schema = schema && resolveLookupChildSchema(schema, part);
+  }
+  const type = schema?.type;
+  if (type === undefined) {
+    // A union of resolver objects has no top-level type but cannot accept text.
+    return !isConfigSchemaStructuredValueMismatch(metadata.schema, parts, value);
+  }
+  return type === "string" || (Array.isArray(type) && type.includes("string"));
+}
+
 function isPartialConfigSecretRefPath(
   tokens: readonly ConcreteConfigPathSegment[],
   metadata: SystemAgentConfigRedactionMetadata,
@@ -627,17 +653,20 @@ export function formatSystemAgentConfigReviewPath(path: string): string {
 
 type ConfigApprovalRetry = "arguments" | "reference" | "provider";
 
+const LOCAL_REFERENCE_HELP =
+  "For a private file or exec reference, an administrator on the Gateway host can use openclaw config set locally with --ref-source, --ref-provider, and --ref-id. See https://docs.openclaw.ai/cli/config#config-set-modes.";
+
 export function formatSystemAgentConfigApprovalRefusal(
   operation: SystemAgentOperation,
   retry?: ConfigApprovalRetry,
 ): string {
   switch (retry) {
     case "provider":
-      return "No change was made. Ordinary approvals can’t safely display this secret provider or reference. For model sign-in, send `configure model provider <id>` or use a credential already in the Gateway’s secret store. An administrator can configure an external resolver on the Gateway host. Keep API keys out of chat.";
+      return `No change was made. Ordinary approvals can’t safely display this secret provider or reference. For model sign-in, send \`configure model provider <id>\` or use a credential already in the Gateway’s secret store. Keep API keys out of chat. Configure new resolvers on the Gateway host. ${LOCAL_REFERENCE_HELP}`;
     case "arguments":
       return "No change was made. Retry with config set and the complete updated args list so the command and its credential arguments can be reviewed together.";
     case "reference":
-      return "No change was made. Retry with config set-ref and the complete SecretRef source, provider, and id so its target can be reviewed. For a file or exec reference whose identity cannot be shown safely, an admin with access to the computer running OpenClaw can use openclaw config set locally with --ref-source, --ref-provider, and --ref-id. See https://docs.openclaw.ai/cli/config#config-set-modes.";
+      return `No change was made. Retry with config set-ref and the complete SecretRef source, provider, and id so its target can be reviewed. ${LOCAL_REFERENCE_HELP}`;
     default:
       return operation.kind === "config-unset"
         ? "This configuration change includes details that ordinary approvals can’t safely display. No change was made. An admin with access to the computer running OpenClaw can inspect the configuration and use openclaw config unset locally."

@@ -212,34 +212,41 @@ describe("openclaw tool", () => {
     expect(mocks.executeSystemAgentOperation).not.toHaveBeenCalled();
   });
 
-  it.each(["See --ref-id NAME in the docs", "--provider-name=demo"])(
-    "keeps literal option text in a structured config value: %s",
-    async (value) => {
-      const { proposalRef, call } = gatewayFixture();
-      const path = "env.vars.LABEL";
-      const args = { action: "config_set", path, value };
-      const text = await call(args);
-      expect(text).toContain("needs-approval");
-      expect(text).not.toContain(value);
-      expect(proposalRef.operation).toEqual({ kind: "config-set", path, value });
-      expect(proposalTransition(args, text)).toEqual({
-        operation: proposalRef.operation,
-        proposal: proposalRef.current,
-      });
-      expect(mocks.executeSystemAgentOperation).not.toHaveBeenCalled();
-    },
-  );
+  it.each([
+    "See --ref-id NAME in the docs",
+    "See --ref-id NAME",
+    "--provider-name=demo",
+    "--dry-run",
+    "release candidate --dry-run",
+    "release candidate --expect-current-json null",
+    "release candidate --ref-source env --ref-id SAVED_KEY",
+  ])("keeps literal option text in a structured config value: %s", async (value) => {
+    const { proposalRef, call } = gatewayFixture();
+    const path = "env.vars.LABEL";
+    const args = { action: "config_set", path, value };
+    const text = await call(args);
+    expect(text).toContain("needs-approval");
+    expect(text).not.toContain(value);
+    expect(proposalRef.operation).toEqual({ kind: "config-set", path, value });
+    expect(proposalTransition(args, text)).toEqual({
+      operation: proposalRef.operation,
+      proposal: proposalRef.current,
+    });
+    expect(mocks.executeSystemAgentOperation).not.toHaveBeenCalled();
+  });
 
   it.each([
     ["--batch-json", "[]"],
     ["models.providers.fireworks.apiKey", "--ref-source env --ref-id SAVED_KEY"],
     ["models.providers.fireworks.apiKey", "--dry-run --ref-source env --ref-id SAVED_KEY"],
     ["models.providers.fireworks.apiKey", "--expect-current-json=null --ref-source store"],
+    ["gateway.auth.token", "--ref-source env --ref-id SAVED_KEY"],
+    ["secrets.providers.local", "--provider-source store"],
     ["gateway.port", "19001 --dry-run"],
+    ['gateway["port"]', "19001 --dry-run"],
     ["gateway.port --dry-run", "19001"],
-    ["env.vars.LABEL", "release candidate --dry-run"],
-    ["env.vars.LABEL", "release candidate --expect-current-json null"],
-    ["env.vars.LABEL", "release candidate --ref-source env --ref-id SAVED_KEY"],
+    ["gateway.port", "19001 --expect-current-json null"],
+    ["gateway.port", "19001 --ref-source env --ref-id SAVED_KEY"],
   ])("rejects CLI flags before proposing a config change for %s", async (path, value) => {
     const { call, proposalRef } = gatewayFixture();
     await expect(call({ action: "config_set", path, value })).rejects.toThrow(

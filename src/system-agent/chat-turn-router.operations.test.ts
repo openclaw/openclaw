@@ -254,6 +254,9 @@ describe("SystemAgentChatEngine operations", () => {
       });
       const reply = await engine.handle("use my private provider reference");
       expect(reply.text).toContain("configure model provider");
+      expect(reply.text).toContain("openclaw config set locally");
+      expect(reply.text).toContain("--ref-source, --ref-provider, and --ref-id");
+      expect(reply.text).not.toContain(ref.id);
       expect(reply.question).toBeUndefined();
       expect(engine.getPendingOperatorProposal()).toBeNull();
       await engine.handle("yes");
