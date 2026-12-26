@@ -76,7 +76,23 @@ suite.define(() => {
             expect(iconReads).toBe(0);
             await openModelSetup(page);
             await expect.poll(() => iconReads).toBe(1);
-            await page.locator('[data-prepare-choice="ollama"] button').click();
+            const prepare = page.locator('[data-prepare-choice="ollama"] button');
+            await expect.poll(() => prepare.isEnabled()).toBe(true);
+            const dialog = page.getByRole("dialog", { name: "Available models" });
+            await dialog.getByRole("button", { name: "Close", exact: true }).click();
+            await dialog.waitFor({ state: "hidden" });
+            await page.locator('[data-models-catalog-provider="ollama"] button').waitFor();
+            await openModelSetup(page);
+            await expect.poll(() => prepare.isEnabled()).toBe(true);
+            expect(await gateway.getRequests("models.list", { refresh: true })).toHaveLength(0);
+            await setup.expectRequestCounts(gateway, {
+              "config.patch": 0,
+              "config.set": 0,
+              "config.apply": 0,
+              [rpc.activate]: 0,
+              [rpc.prepare]: 0,
+            });
+            await prepare.click();
           }
           expect((await gateway.waitForRequest(rpc.prepare)).params).toMatchObject({
             agentId: "main",

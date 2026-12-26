@@ -134,10 +134,7 @@ export function ModelProvidersContent(props: {
                   credentialChoices={discoveryData().credentialChoices}
                   discoveryOpen={advancedOpen()}
                   onPrepared={() => setAdvancedOpen(true)}
-                  onClose={() => {
-                    setAdvancedOpen(false);
-                    current().props.onRefresh();
-                  }}
+                  onClose={() => setAdvancedOpen(false)}
                   inlineCatalog={(setup) => {
                     onSettled(() => {
                       setAdvancedReady(true);
