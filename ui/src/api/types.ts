@@ -99,6 +99,7 @@ export type ConfigSnapshot = {
   hash?: string | null;
   configRevisionHash?: string | null;
   appliedConfigHash?: string | null;
+  applyFailed?: boolean;
   parsed?: unknown;
   valid?: boolean | null;
   sourceConfig?: Record<string, unknown> | null;

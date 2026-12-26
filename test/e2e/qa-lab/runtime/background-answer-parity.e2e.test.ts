@@ -264,9 +264,13 @@ it.skipIf(process.platform === "win32")(
         };
 
         const results = new Map<string, Awaited<ReturnType<typeof run>>>();
+        const started = Date.now();
+        const progress = (stage: string) =>
+          process.stderr.write(`[bg-answer-parity] ${stage} at ${Date.now() - started}ms\n`);
         for (const kase of CASES) {
           for (const where of ["local", "remote"] as const) {
             results.set(`${where}-${kase}`, await run(where, kase));
+            progress(`${where} ${kase} settled`);
           }
           const local = results.get(`local-${kase}`)!;
           const remote = results.get(`remote-${kase}`)!;
@@ -292,6 +296,7 @@ it.skipIf(process.platform === "win32")(
         const requestCount = provider.requests.length;
         await node.disconnect();
         await node.connect();
+        progress("node reconnected");
         for (const kase of CASES) {
           expect
             .soft(await visible(keyFor("remote", kase), `remote-${kase}`), `${kase} after reload`)
@@ -301,7 +306,9 @@ it.skipIf(process.platform === "win32")(
         expect(provider.errors).toEqual([]);
       },
       async () => {
+        process.stderr.write("[bg-answer-parity] stopping node\n");
         await node?.stop();
+        process.stderr.write("[bg-answer-parity] node stopped\n");
       },
       async () => {
         await operator?.stopAndWait({ timeoutMs: 2_000 });

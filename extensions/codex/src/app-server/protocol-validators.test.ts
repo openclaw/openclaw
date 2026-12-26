@@ -278,6 +278,13 @@ describe("generated response resources", () => {
       arguments: {},
     };
     expect(readCodexDynamicToolCallParams(params)).toMatchObject(params);
+    for (const supportedResultFormat of ["structuredContent", null]) {
+      const withFormat = { ...params, supportedResultFormat };
+      expect(readCodexDynamicToolCallParams(withFormat)).toMatchObject(withFormat);
+    }
+    expect(
+      readCodexDynamicToolCallParams({ ...params, supportedResultFormat: "unknown" }),
+    ).toBeUndefined();
     expect(readCodexDynamicToolCallParams({ ...params, threadId: 12 })).toBeUndefined();
   });
 
@@ -330,6 +337,25 @@ describe("generated response resources", () => {
     expect(() =>
       assertCodexTurnStartResponse({ turn: { ...turn(12), status: "inProgress" } }),
     ).toThrow("Invalid Codex app-server");
+  });
+
+  it("accepts older turn items and validates optional message and tool metadata", () => {
+    const message = turn().items[0];
+    const tool = { type: "functionCallOutput", id: "item-2", name: "lookup", output: "ok" };
+    const validate = (...items: unknown[]) =>
+      assertCodexTurnStartResponse({ turn: { ...turn(), status: "inProgress", items } });
+    const fileEnvironment = { environmentId: "local", workspaceRoots: ["/workspace"] };
+    expect(() => validate(message, tool)).not.toThrow();
+    expect(() =>
+      validate({ ...message, fileEnvironment }, { ...tool, kind: "toolResult", isSteer: false }),
+    ).not.toThrow();
+    for (const item of [
+      { ...message, fileEnvironment: { ...fileEnvironment, workspaceRoots: [42] } },
+      { ...tool, kind: "unknown" },
+      { ...tool, isSteer: "false" },
+    ]) {
+      expect(() => validate(item)).toThrow("Invalid Codex app-server");
+    }
   });
 
   it("preserves closed question records in native turn responses", () => {

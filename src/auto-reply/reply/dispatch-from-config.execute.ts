@@ -214,6 +214,7 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
                 params.replyOptions?.onRunVerbosityResolved?.(settings);
               },
               onObservedReplyDelivery: state.markObservedReplyDelivery,
+              onExecRequestOwnersCaptured: state.noteExecRequestOwners,
               typingPolicy: typing.typingPolicy,
               suppressTyping: typing.suppressTyping,
               onPartialReply: deferFinalTtsText
@@ -466,6 +467,7 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
                 );
                 return pending;
               },
+              progressCardVisibleInChat: state.progressCardVisibleInChat,
               onPlanUpdate: async (payload) => {
                 if (isDispatchOperationAborted()) {
                   return;

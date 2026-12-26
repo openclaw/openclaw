@@ -79,6 +79,30 @@ struct BundledRuntime: Sendable {
             environment: environment)
     }
 
+    struct RemoteCredentials: Decodable, Sendable {
+        let token: String?
+        let password: String?
+    }
+
+    static func remoteCredentials(for inputs: Data) async throws -> RemoteCredentials {
+        let runtime = try self.resolve(bundle: .main)
+        let command = try runtime.command(entry: "mac-remote-credentials.js")
+        var env = ProcessInfo.processInfo.environment
+        env["OPENCLAW_SQLITE_LIBRARY"] = runtime.sqliteLibrary.path
+        env["OPENCLAW_STATE_DIR"] = OpenClawPaths.stateDirURL.path
+        env["OPENCLAW_CONFIG_PATH"] = OpenClawPaths.configURL.path
+        let result = try await BoundedProcess.run(
+            path: runtime.bun.path,
+            arguments: Array(command.dropFirst()),
+            environment: env,
+            workingDirectory: runtime.packageRoot.path,
+            input: inputs,
+            standardError: .discarded,
+            timeout: 30)
+        guard result.terminationStatus == 0 else { throw CocoaError(.fileReadUnknown) }
+        return try JSONDecoder().decode(RemoteCredentials.self, from: result.output)
+    }
+
     static func resolve(bundle: Bundle) throws -> Self {
         let root = bundle.bundleURL.appendingPathComponent("Contents/Resources/runtime")
         return try self.resolve(root: root, bundle: bundle)

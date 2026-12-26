@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 4;
+export const SCHEMA_VERSION = 5;
 
 export const WORKBOARD_SCHEMA_SQL = `
     CREATE TABLE IF NOT EXISTS workboard_schema_migrations (
@@ -66,12 +66,18 @@ export const WORKBOARD_SCHEMA_SQL = `
       archived_at INTEGER,
       stale_json TEXT,
       lifecycle_status_source_updated_at INTEGER,
-      failure_count INTEGER
+      failure_count INTEGER,
+      session_key_lookup TEXT,
+      execution_session_key_lookup TEXT
     ) STRICT;
     CREATE INDEX IF NOT EXISTS workboard_cards_board_status_idx
       ON workboard_cards(board_id, status, position);
     CREATE INDEX IF NOT EXISTS workboard_cards_session_idx
       ON workboard_cards(session_key, run_id);
+    CREATE INDEX IF NOT EXISTS workboard_cards_session_key_lookup_idx
+      ON workboard_cards(session_key_lookup) WHERE session_key_lookup IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS workboard_cards_execution_session_key_lookup_idx
+      ON workboard_cards(execution_session_key_lookup) WHERE execution_session_key_lookup IS NOT NULL;
 
     CREATE TABLE IF NOT EXISTS workboard_card_labels (
       card_id TEXT NOT NULL REFERENCES workboard_cards(id) ON DELETE CASCADE,
@@ -89,8 +95,11 @@ export const WORKBOARD_SCHEMA_SQL = `
       from_status TEXT,
       to_status TEXT,
       session_key TEXT,
-      run_id TEXT
+      run_id TEXT,
+      session_key_lookup TEXT
     ) STRICT;
+    CREATE INDEX IF NOT EXISTS workboard_card_events_session_key_lookup_idx
+      ON workboard_card_events(session_key_lookup) WHERE session_key_lookup IS NOT NULL;
     CREATE INDEX IF NOT EXISTS workboard_card_events_card_idx
       ON workboard_card_events(card_id, ordinal);
 
@@ -106,8 +115,11 @@ export const WORKBOARD_SCHEMA_SQL = `
       model TEXT,
       session_key TEXT,
       run_id TEXT,
-      error TEXT
+      error TEXT,
+      session_key_lookup TEXT
     ) STRICT;
+    CREATE INDEX IF NOT EXISTS workboard_card_attempts_session_key_lookup_idx
+      ON workboard_card_attempts(session_key_lookup) WHERE session_key_lookup IS NOT NULL;
     CREATE INDEX IF NOT EXISTS workboard_card_attempts_card_idx
       ON workboard_card_attempts(card_id, ordinal);
 
@@ -244,3 +256,11 @@ export const WORKBOARD_SCHEMA_SQL = `
       updated_at INTEGER NOT NULL
     ) STRICT;
   `;
+
+const lookupIndex =
+  / {4}CREATE INDEX IF NOT EXISTS workboard_\w+_session_key_lookup_idx\n {6}ON [^;]+;\n/g;
+export const WORKBOARD_SCHEMA_V4 = WORKBOARD_SCHEMA_SQL.replace(lookupIndex, "").replace(
+  /,\n {6}(?:execution_)?session_key_lookup TEXT/g,
+  "",
+);
+export const WORKBOARD_LOOKUP_INDEXES = WORKBOARD_SCHEMA_SQL.match(lookupIndex)!.join("");

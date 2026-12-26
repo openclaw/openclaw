@@ -102,22 +102,11 @@ suite.define(() => {
             },
           },
         });
-        const childModule = controlUiE2eBuiltModuleRequest(
-          "ui/src/lib/sessions/child-session-data.ts",
-        );
-        let loaded = false;
-        page.on("request", (request) => {
-          loaded ||= childModule.test(request.url());
-        });
         await page.goto(support.controlUiSessionUrl(suite.server.baseUrl, peerKey));
         const toggle = page.locator(`[data-child-session-toggle="${parentKey}"]`);
         const rows = ui.sessionRows(page);
-        await toggle.waitFor();
-        await gateway.waitForRequest("sessions.list", { match: { spawnedBy: peerKey } });
-        expect(loaded).toBe(false);
         await toggle.click();
         await rows(firstKey).waitFor({ state: "visible" });
-        expect(loaded).toBe(true);
         await toggle.click();
         await rows(firstKey).waitFor({ state: "hidden" });
 

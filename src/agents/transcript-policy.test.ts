@@ -94,6 +94,17 @@ describe("resolveTranscriptPolicy", () => {
   }
 
   it.each([
+    [{ reasoning: false }, true],
+    [{ reasoning: false, reasoningSource: "default" }, false],
+    [{ reasoning: true }, false],
+  ] as const)("keeps custom proxy reasoning only when it can be replayed (%o)", (fields, drops) => {
+    const model = Object.assign(makeOpenAiCompatibleReasoningModel({}), fields);
+    expect(resolve(model.provider, model.id, model.api, { model }).dropReasoningFromHistory).toBe(
+      drops,
+    );
+  });
+
+  it.each([
     ["google", "google-interactions", true],
     ["google", "google-generative-ai", true],
     ["unowned", "google-interactions", true],

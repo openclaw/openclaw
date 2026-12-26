@@ -17,6 +17,7 @@ import {
   assignOtelToolIdentityAttributes,
 } from "./service-genai-content.js";
 import type { DiagnosticsRecorderRuntime } from "./service-recorder-runtime.js";
+import { recordDatabaseRequest } from "./service-recorders-operations.js";
 import type { RpcDispatchSpans } from "./service-rpc-dispatch-spans.js";
 
 export function createToolAndSystemRecorders(
@@ -286,7 +287,7 @@ export function createToolAndSystemRecorders(
       });
       span.end(evt.ts);
     },
-    "diagnostic.phase.completed"(evt, metadata) {
+    "diagnostic.phase.completed"(evt, metadata, { postgres, retainPostgres }) {
       if (
         !runtime.tracesEnabled ||
         (typeof evt.details?.intervals === "number" && evt.details.intervalsTruncated !== true)
@@ -302,7 +303,8 @@ export function createToolAndSystemRecorders(
         cpu_total_ms: evt.cpuTotalMs,
         cpu_core_ratio: evt.cpuCoreRatio,
       });
-      for (const [key, value] of Object.entries(evt.details ?? {})) {
+      const { root, linkTraceId, linkSpanId, ...details } = evt.details ?? {};
+      for (const [key, value] of Object.entries(details)) {
         if (!runtime.captureContent && isOtelIdentityDetailKey(key)) {
           continue;
         }
@@ -310,6 +312,47 @@ export function createToolAndSystemRecorders(
           typeof value === "boolean" ? String(value) : value;
       }
       const endTimeMs = evt.endedAt ?? evt.ts;
+      const traceContext = metadata.trusted
+        ? runtime.internalOrTrustedTraceContext(evt, metadata)
+        : undefined;
+      if (
+        metadata.trusted &&
+        postgres &&
+        (evt.name === "session.history.read" || evt.name === "state.read") &&
+        evt.durationMs !== undefined
+      ) {
+        const { durationMs } = evt;
+        dispatchSpans.recordPostgres(traceContext, postgres, retainPostgres, (batch) =>
+          recordDatabaseRequest(
+            runtime,
+            {
+              "openclaw.sqlite.kind": "read",
+              "openclaw.sqlite.request_class":
+                evt.name === "state.read" ? "state-read" : "history-page",
+            },
+            durationMs,
+            endTimeMs,
+            batch,
+          ),
+        );
+      }
+      if (traceContext && root === true) {
+        const span = runtime.spanWithDuration(
+          "openclaw.diagnostic.phase",
+          spanAttrs,
+          evt.durationMs,
+          { endTimeMs, parentContext: ROOT_CONTEXT },
+        );
+        runtime.completeTrackedLifecycleSpan(traceContext, span, endTimeMs);
+        return;
+      }
+      const linkedContext =
+        metadata.trusted && typeof linkTraceId === "string" && typeof linkSpanId === "string"
+          ? runtime.exportedSpanContextForDiagnosticTraceContext({
+              traceId: linkTraceId,
+              spanId: linkSpanId,
+            })
+          : undefined;
       // Phases measured after acknowledgement belong to the run, never the request's dispatch.
       // Known gap: a steer settlement with no run context of its own exports as a root span
       // (or under a supplied upstream parent).
@@ -321,6 +364,7 @@ export function createToolAndSystemRecorders(
         evt.durationMs,
         {
           endTimeMs,
+          ...(linkedContext ? { links: [{ context: linkedContext }] } : {}),
           ...(metadata.trusted
             ? {
                 parentContext:

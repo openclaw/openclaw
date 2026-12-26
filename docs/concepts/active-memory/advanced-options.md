@@ -1,5 +1,5 @@
 ---
-summary: "Escape hatches for thinking, fast mode, and the sub-agent prompt, plus exporting blocking sub-agent transcripts for debugging."
+summary: "Override the recall model's thinking, fast mode, and prompt, or save recall transcripts for debugging."
 read_when:
   - You need to override the sub-agent prompt or thinking level
   - You want blocking sub-agent transcripts on disk
@@ -8,66 +8,37 @@ title: "Advanced overrides and transcripts"
 
 ## Advanced escape hatches
 
-Not part of the recommended setup.
+These settings are not part of the [recommended setup](/concepts/active-memory/recommended-setup).
+They go under `plugins.entries.active-memory.config`:
 
-`config.thinking` overrides the sub-agent's thinking level (default `"off"`,
-since active memory runs in the reply path and extra thinking time directly
-adds user-visible latency):
-
-```json5
-thinking: "medium" // default: "off"
-```
-
-`config.fastMode` overrides fast mode only for the blocking memory sub-agent.
-Use `true`, `false`, or `"auto"`; leave it unset to inherit the normal
-agent, session, and model defaults. `"auto"` uses the recall model's configured
-`fastAutoOnSeconds` cutoff:
+| Key              | Default | Use it to                                                                                                                                         |
+| ---------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `thinking`       | `"off"` | Give the recall sub-agent more thinking. This delays every reply that uses recall.                                                                |
+| `fastMode`       | inherit | Set fast mode for recall only: `true`, `false`, or `"auto"`. `"auto"` uses the recall model's `fastAutoOnSeconds` cutoff.                         |
+| `promptAppend`   | unset   | Add instructions after the default prompt, for example when a memory plugin needs a specific tool order.                                          |
+| `promptOverride` | unset   | Replace the default prompt. The conversation is still added after it. Use only for testing; the default prompt returns `NONE` or a short summary. |
 
 ```json5
-fastMode: true
-```
-
-`config.promptAppend` adds operator instructions after the default prompt
-and before the conversation context — pair it with a custom `toolsAllow` when
-a non-core memory plugin needs specific tool order or query shaping:
-
-```json5
-promptAppend: "Prefer stable long-term preferences over one-off events."
-```
-
-`config.promptOverride` replaces the default prompt entirely (conversation
-context is still appended afterward). Not recommended unless deliberately
-testing a different recall contract — the default prompt is tuned to return
-either `NONE` or compact user-fact context for the main model:
-
-```json5
-promptOverride: "You are a memory search agent. Return NONE or one compact user fact."
+{
+  plugins: {
+    entries: {
+      "active-memory": {
+        config: {
+          fastMode: true,
+          promptAppend: "Prefer stable long-term preferences over one-off events.",
+        },
+      },
+    },
+  },
+}
 ```
 
 ## Transcript persistence
 
-Blocking sub-agent runs keep their runtime transcript in the agent's SQLite
-store. By default, OpenClaw removes the temporary sub-agent session rows after
-the run finishes and does not create a JSONL file.
+OpenClaw deletes each recall transcript when the run finishes. Recall
+transcripts never appear in memory search.
 
-Recall helper transcripts are internal working context and are excluded from
-built-in memory indexing and search. Existing indexed helpers are excluded as
-soon as their session ID, recorded key, or plugin ownership identifies them;
-their stale index records are cleaned up without a forced rebuild. Ordinary
-conversations quoting recall prompts remain eligible for memory search.
-
-Recall helpers for incognito conversations stay in the same private session
-store and are removed after the run. They never export transcript artifacts,
-even when `persistTranscripts` is enabled.
-
-If cleanup crosses the recall deadline, a completed summary grounded in memory
-results can still be recovered as `timeout_partial` after cleanup settles.
-This works with temporary transcripts; `persistTranscripts` only controls
-debugging exports. Failed runs, failed cleanup, and unavailable memory results
-remain ineligible for timeout recovery. Recovered summaries are not cached or
-stored in session debug lines.
-
-To export those transcripts as JSONL artifacts for debugging:
+To save them as JSONL files for debugging:
 
 ```json5
 {
@@ -86,15 +57,20 @@ To export those transcripts as JSONL artifacts for debugging:
 }
 ```
 
-Exported transcript artifacts go under the OpenClaw state directory, in a
-plugin-owned, per-agent directory separate from active runtime state:
+Files are written to:
 
 ```text
 <state-dir>/plugins/active-memory/transcripts/agents/<encoded-agent>/active-memory/<blocking-memory-sub-agent-session-id>.jsonl
 ```
 
-Agent ids are URI-encoded in this path: for example, `support/agent` becomes
-`support%2Fagent`. Change the final artifact subdirectory with
-`config.transcriptDir`. Use this carefully: exports can accumulate quickly on busy
-sessions, `full` query mode duplicates a lot of conversation context, and these
-artifacts contain hidden prompt context plus recalled memories.
+Agent IDs are URI-encoded, so `support/agent` becomes `support%2Fagent`.
+`config.transcriptDir` changes the last directory name.
+
+<Warning>
+These files contain hidden prompt context and recalled memories. They build up
+quickly on busy sessions, especially in `full` query mode. Turn the setting off
+when you finish debugging.
+</Warning>
+
+Incognito conversations never save transcripts, even with `persistTranscripts`
+on.

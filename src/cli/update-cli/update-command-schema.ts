@@ -88,6 +88,20 @@ type UpdateDryRunFailure = {
   failureFacts?: readonly UpdateFailureFact[];
 };
 
+function previewPackageRestart(service?: PreManagedServiceStop): string {
+  if (service?.serviceUpdateVerdict?.kind === "absent") {
+    return "Run Doctor checks; skip the local Gateway restart (no service or listener)";
+  }
+  if (
+    service?.serviceUpdateVerdict?.kind === "owned" &&
+    service.running &&
+    service.serviceMutationAllowed !== false
+  ) {
+    return "Restart gateway service and run doctor checks";
+  }
+  return "Run Doctor checks; restart the local Gateway only if this installation can manage it";
+}
+
 export async function previewUpdateCommand(params: {
   target: NonNullable<Awaited<ReturnType<typeof resolveUpdateCommandTarget>>>;
   prepared: Pick<
@@ -122,8 +136,9 @@ export async function previewUpdateCommand(params: {
     }));
   if (preflight) {
     preflight.preflightNotes.push(...(prepared.packageActivationNotes ?? []));
-    if (prepared.nodeSecurityWarning) {
-      preflight.preflightNotes.push(`SECURITY WARNING: ${prepared.nodeSecurityWarning}`);
+    const securityNote = `SECURITY WARNING: ${prepared.nodeSecurityWarning}`;
+    if (prepared.nodeSecurityWarning && !preflight.preflightNotes.includes(securityNote)) {
+      preflight.preflightNotes.push(securityNote);
     }
     if (target.inspectionWarning) {
       preflight.preflightNotes.push(target.inspectionWarning);
@@ -179,14 +194,27 @@ export async function previewUpdateCommand(params: {
     const currentRelease = target.previewFrontend && target.packageAlreadyCurrent;
     // The first update of a package install also prepares a managed release (tryRunReleaseUpdateCommand).
     // Root may instead replace the package of a system unit (tryRunSystemServicePackageUpdate).
-    const firstRelease =
+    const releaseConversion =
+      !params.malformedConfig &&
       !owned &&
-      prepared.installKind === "package" &&
-      target.updateInstallKind === "package" &&
+      (prepared.installKind === "package" || target.updateInstallKind === "package") &&
       !target.packageAlreadyCurrent &&
       !isMainPackageTarget(normalizeTag(opts.tag)) &&
       !(await findSystemServicePackageUnit(env, target.root)) &&
       !(await isNodeOnlyUpdateInstallation(env));
+    const firstRelease =
+      releaseConversion &&
+      prepared.installKind === "package" &&
+      target.updateInstallKind === "package";
+    const verdict = preflight.service?.serviceUpdateVerdict;
+    if (
+      releaseConversion &&
+      verdict?.kind === "owned" &&
+      verdict.root === target.root &&
+      verdict.definitionRefusal
+    ) {
+      reportRefusal({ reason: "service-definition", message: verdict.definitionRefusal });
+    }
     const actions: string[] = [];
     if (prepared.requestedChannel && prepared.requestedChannel !== target.storedChannel) {
       actions.push(`Persist update.channel=${prepared.requestedChannel} in config`);
@@ -209,6 +237,8 @@ export async function previewUpdateCommand(params: {
           "Make the openclaw command and Gateway forward to the managed release launcher",
         );
       }
+    } else if (params.malformedConfig && target.updateInstallKind === "package") {
+      actions.push("Determine the package update plan after repairing the configuration");
     } else if (currentRelease) {
       actions.push(
         `Core ${target.currentVersion} is already current; check for plugin updates on the serving release`,
@@ -243,7 +273,7 @@ export async function previewUpdateCommand(params: {
       ? "Restart the running Gateway only if plugins change"
       : target.previewFrontend || firstRelease || gitRelease
         ? "Restart the Gateway to activate the prepared release (without a Gateway service, at its next start)"
-        : "Restart gateway service and run doctor checks";
+        : previewPackageRestart(preflight.service);
     actions.push(
       prepared.shouldRestart ? restartAction : "Skip restart (because --no-restart is set)",
     );
@@ -442,13 +472,7 @@ export async function preflightUpdateCommandSchemas(params: {
     const { localGitCommit, resolveGitReleaseTag } = await import("../../update/target.js");
     releaseTag = resolveGitReleaseTag(opts);
     sha = opts.sha;
-    gitPin =
-      releaseTag ??
-      localGitCommit({
-        restart: shouldRestart,
-        channel: params.requestedChannel,
-        sha,
-      });
+    gitPin = releaseTag ?? localGitCommit({ sha });
   }
   let releaseVersion: string | undefined;
   const run = opts.run;

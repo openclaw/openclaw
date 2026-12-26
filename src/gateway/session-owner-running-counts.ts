@@ -24,7 +24,8 @@ export function projectSessionOwnerRunningCounts(
   projection: Pick<SessionRowProjection, "selectEntries" | "readLinkedWorkParents" | "capture">,
   presentation: {
     rowContext: SessionListRowContext;
-    executionCandidates?: () => ReadonlySet<string> | undefined;
+    workingCandidateSessionIdsOrKeys(): ReadonlySet<string> | undefined;
+    working(row: EntryRow): boolean;
     active(row: EntryRow): ReturnType<SessionListActiveRunProjector> | undefined;
     canReadLinkedEntry?: ReturnType<typeof prepareLinkedSessionEntryFilter>;
   },
@@ -38,7 +39,7 @@ export function projectSessionOwnerRunningCounts(
   }
   const { rowContext, canReadLinkedEntry } = presentation;
   const registered = rowContext.subagentRuns.activeChildRunDeadlines();
-  const candidates = presentation.executionCandidates?.();
+  const candidates = presentation.workingCandidateSessionIdsOrKeys();
   if (!registered.size && !candidates?.size) {
     return selection;
   }
@@ -144,24 +145,22 @@ export function projectSessionOwnerRunningCounts(
     }
   };
   for (const row of rows) {
-    const direct =
-      candidates?.has(row.key) || candidates?.has(row.entry.sessionId)
-        ? presentation.active(row)
-        : undefined;
+    const candidate = candidates?.has(row.key) || candidates?.has(row.entry.sessionId);
+    const direct = candidate ? presentation.active(row) : undefined;
     if (direct?.active && direct.status === "queued") {
       continue;
     }
-    const executing = direct?.active === true;
-    if (executing) {
-      include(row, Infinity);
-    }
-    if (!executing && !registered.has(row.key)) {
+    const working = Boolean(candidate && presentation.working(row));
+    const deadline = working ? Infinity : registered.get(row.key);
+    if (deadline === undefined) {
       continue;
     }
-    const deadline = executing ? Infinity : registered.get(row.key)!;
+    if (working || registration(row)) {
+      include(row, deadline);
+    }
     const seen = new Set([row]);
     for (const child of seen) {
-      for (const parent of visibleParents(child, child !== row || executing)) {
+      for (const parent of visibleParents(child, child !== row || working)) {
         if (!seen.has(parent)) {
           include(parent, deadline);
           seen.add(parent);

@@ -12,6 +12,7 @@ import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
+import { expectNoCalls } from "../test-utils/mock-call-assertions.js";
 import { resolveExitWatchShell } from "./cron-exit-watch-shell.js";
 import {
   createCronExitWatchers,
@@ -256,8 +257,7 @@ describe("createCronExitWatchers", () => {
     exit(runs[1]);
     await vi.waitFor(() => expect(newFireOnExit).toHaveBeenCalledOnce());
     expect(newReserveExit).toHaveBeenCalledOnce();
-    expect(oldFireOnExit).not.toHaveBeenCalled();
-    expect(handoffSettled).not.toHaveBeenCalled();
+    expectNoCalls(oldFireOnExit, handoffSettled);
 
     releasePersistence();
     await handoff;
@@ -380,8 +380,7 @@ describe("createCronExitWatchers", () => {
       expect.objectContaining({ id: "job-a" }),
       expect.objectContaining({ consecutiveErrors: 1 }),
     );
-    expect(reserveExit).not.toHaveBeenCalled();
-    expect(fireOnExit).not.toHaveBeenCalled();
+    expectNoCalls(reserveExit, fireOnExit);
     expect(watchers.activeJobIds()).toEqual(["job-a"]);
     expect(scheduler.nextWakeAtMs).toBe(1_000);
     await watchers.updateHandlers({
@@ -611,9 +610,7 @@ describe("createCronExitWatchers", () => {
         ]);
         expect(watchers.activeJobIds()).toEqual([job.id]);
         expect(fake.supervisor.spawn).toHaveBeenCalledOnce();
-        expect(fireOnExit).not.toHaveBeenCalled();
-        expect(reserveExit).not.toHaveBeenCalled();
-        expect(updateWatcherState).not.toHaveBeenCalled();
+        expectNoCalls(fireOnExit, reserveExit, updateWatcherState);
         expect(scheduler.nextWakeAtMs).toBeNull();
         await expect(watchers.cancelAll()).rejects.toBe(error);
       } finally {

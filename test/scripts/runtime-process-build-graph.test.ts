@@ -27,6 +27,7 @@ const readerHostHydrationInputs = new Set([
   "src/config/sessions/session-transcript-hydration.ts",
   "src/config/sessions/session-cold-storage.ts",
 ]);
+const PRIVATE_CHUNK_LIMIT = 1_000;
 const codeSplitWorkers = new Set(
   Object.keys(standaloneRuntimeProcessBuildEntries).filter(
     (name) =>
@@ -166,6 +167,9 @@ describe("standalone runtime process build graph", () => {
     async ({ names }) => {
       const { chunks, dispose } = await buildStandaloneRuntimeProcesses(names);
       try {
+        if (names.some((name) => codeSplitWorkers.has(name))) {
+          expect(chunks.length).toBeLessThanOrEqual(PRIVATE_CHUNK_LIMIT);
+        }
         const byName = new Map(chunks.map((chunk) => [chunk.fileName, chunk]));
         for (const name of names) {
           const entrySource = path.resolve(standaloneRuntimeProcessBuildEntries[name]!);

@@ -82,7 +82,7 @@ case "$TASK" in
       exit 1
     fi
     if [ -n "$CHECKOUT_BASE_SHA" ]; then
-      test "$(git rev-parse refs/remotes/origin/ci-check-base^{commit})" = "$CHECKOUT_BASE_SHA"
+      test "$(git rev-parse refs/remotes/origin/ci-ratchet-base^{commit})" = "$CHECKOUT_BASE_SHA"
       run_check test-temp-creations node scripts/report-test-temp-creations.mjs --base "$CHECKOUT_BASE_SHA" --head HEAD --no-merge-base
     fi
     run_check dependency-patches pnpm deps:patches:check
@@ -106,7 +106,7 @@ case "$TASK" in
     fi
     if [[ -n "$CHECKOUT_BASE_SHA" ]] &&
       has_package_script "deps:npm-lock:check:changed"; then
-      test "$(git rev-parse refs/remotes/origin/ci-check-base^{commit})" = "$CHECKOUT_BASE_SHA"
+      test "$(git rev-parse refs/remotes/origin/ci-ratchet-base^{commit})" = "$CHECKOUT_BASE_SHA"
       pnpm deps:npm-lock:check:changed --base "$CHECKOUT_BASE_SHA" --head HEAD
     elif has_package_script "deps:npm-lock:check"; then
       pnpm deps:npm-lock:check

@@ -499,7 +499,7 @@ describe("createVideoGenerateTool", () => {
     expect(saveMediaBuffer).not.toHaveBeenCalled();
   });
 
-  it("starts background generation and wakes the session with URL and saved video names", async () => {
+  it("wakes background video generation with media and geometry adjustments", async () => {
     const url = "https://example.com/generated-lobster.mp4";
     const name = "saved-lobster.mp4";
     taskExecutorMocks.createOperation.mockReturnValue({ taskId: "task-123" });
@@ -519,6 +519,10 @@ describe("createVideoGenerateTool", () => {
         videoAsset(savedVideo, name),
       ],
       metadata: { taskId: "task-1" },
+      normalization: {
+        resolution: { requested: "1080P", applied: "720p" },
+        aspectRatio: { applied: "1:1", derivedFrom: "size" },
+      },
     });
 
     const tool = createConfiguredVideoTool("vydra/veo3", {
@@ -527,7 +531,10 @@ describe("createVideoGenerateTool", () => {
     });
 
     await withHeldMediaGenerationResult(generate, taskExecutorMocks, async (complete) => {
-      const { result, text, details } = await executeVideo(tool);
+      const { result, text, details } = await executeVideo(tool, {
+        resolution: "1080P",
+        size: "1024x1024",
+      });
 
       expect(text).toContain("Background task started for video generation (task-123).");
       expect(text).toContain("Do not call video_generate again for this request.");
@@ -549,12 +556,16 @@ describe("createVideoGenerateTool", () => {
       expect(wake.result).toContain(`mediaUrl="${url}"`);
       expect(wake.result).toContain(`path="${savedPath}"`);
       expect(wake.result).toContain(`name="${name}"`);
+      expect(wake.result).toContain("Used 720p instead of the requested 1080P.");
+      expect(wake.result).toContain(
+        "Used aspect ratio 1:1 instead of the requested size 1024x1024.",
+      );
       expect(wake.result).not.toContain("MEDIA:");
     });
   });
 
   it.each(["qa-primary/primary-v1", "primary-v1"])(
-    "tries %s before attributing detached fallback delivery to the successful provider",
+    "attributes fallback delivery and retries %s when explicitly requested",
     verifyFallbackDelivery,
   );
 
@@ -677,7 +688,22 @@ describe("createVideoGenerateTool", () => {
       model: "fallback-v1",
       status: "succeeded",
     });
-    expect(primary.generateVideo).toHaveBeenCalledOnce();
+    expect((await executeVideo(tool)).details).toMatchObject({
+      duplicateGuard: true,
+      provider: "qa-fallback",
+    });
+    vi.mocked(primary.generateVideo).mockResolvedValueOnce({
+      model: "primary-v1-normalized",
+      videos: [videoAsset("video", "primary.mp4")],
+    });
+    const retry = await executeVideo(tool, { model: primaryRef });
+    expect(retry.details).toMatchObject({ status: "started" });
+    await settlement.wait(2);
+    expect((await executeVideo(tool, { model: primaryRef })).details).toMatchObject({
+      duplicateGuard: true,
+      provider: "qa-primary",
+    });
+    expect(primary.generateVideo).toHaveBeenCalledTimes(2);
     expect(fallback.generateVideo).toHaveBeenCalledOnce();
   }
 
@@ -765,9 +791,10 @@ describe("createVideoGenerateTool", () => {
     { key: "resolution", value: "720P" },
     { key: "audio", value: false },
     { key: "watermark", value: false },
+    { key: "durationSeconds", value: 8 },
   ] satisfies VideoResult["ignoredOverrides"];
   const warning =
-    "Ignored unsupported overrides for openai/sora-2: resolution=720P, audio=false, watermark=false.";
+    "Ignored unsupported overrides for openai/sora-2: resolution=720P, audio=false, watermark=false, durationSeconds=8.";
   it.each<{
     name: string;
     output: Partial<VideoResult>;
@@ -815,14 +842,25 @@ describe("createVideoGenerateTool", () => {
       args: { size: "1280x720" },
       details: { aspectRatio: "16:9", normalization: { aspectRatio }, metadata: geometryMetadata },
       absent: ["size"],
-      message: "Generated 1 video",
+      message: "Used aspect ratio 16:9 instead of the requested size 1280x720.",
     },
     {
       name: "ignored provider overrides",
       output: { provider: "openai", model: "sora-2", ignoredOverrides },
-      args: { size: "1280x720", resolution: "720P", audio: false, watermark: false },
-      details: { size: "1280x720", warning, ignoredOverrides },
-      absent: ["resolution", "audio", "watermark"],
+      args: {
+        size: "1280x720",
+        resolution: "720P",
+        durationSeconds: 8,
+        audio: false,
+        watermark: false,
+      },
+      details: {
+        size: "1280x720",
+        warning,
+        ignoredOverrides,
+        attachments: [expect.not.objectContaining({ durationMs: expect.anything() })],
+      },
+      absent: ["resolution", "audio", "watermark", "durationSeconds"],
       message: `Warning: ${warning}`,
     },
   ])("surfaces $name", async ({ output, args, details: expected, absent, message }) => {

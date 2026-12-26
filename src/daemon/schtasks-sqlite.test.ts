@@ -5,6 +5,7 @@ import {
   StateDatabaseMaintenanceScopeError,
   StateDatabaseOfflineMaintenanceError,
 } from "../infra/gateway-state-owner-errors.js";
+import { restoreTimersAndMocks } from "../test-utils/mock-cleanup.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import { retryScheduledTaskLeaseRead } from "./schtasks-sqlite.js";
 
@@ -17,10 +18,7 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
 });
 
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+afterEach(restoreTimersAndMocks);
 
 it("recovers an asynchronous lease read within the retry budget after a forward wall-clock step", async () => {
   const read = vi

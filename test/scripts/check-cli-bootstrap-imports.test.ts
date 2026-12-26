@@ -23,7 +23,7 @@ const acornPrototypeBeforeCheck = snapshotAcornParserPrototype();
 const {
   checkCliBootstrapExternalImports: checkBootstrap,
   collectCliBootstrapExternalImportErrors: bootstrapErrors,
-  collectGatewayRunChunkErrors: gatewayErrors,
+  collectGatewayRunChunkBudgetErrors: gatewayErrors,
   collectNativeHookRelayBundleErrors: relayErrors,
   collectWorkerDeployArtifactErrors: workerErrors,
 } = await import("../../scripts/check-cli-bootstrap-imports.mts");
@@ -165,24 +165,33 @@ describe("check-cli-bootstrap-imports", () => {
     ]);
   });
 
-  it("rejects static gateway cold imports in GitHub Actions", () => {
+  it("reports bundle budgets at the check boundary with Actions=true", () => {
+    const root = makeTempRoot();
+    const summaryPath = join(root, "summary.md");
+    vi.stubEnv("CI", "1");
     vi.stubEnv("GITHUB_ACTIONS", "true");
-    const root = makeTempRoot({ "dist/server-close.js": "export {};\n" });
-    const error = vi.fn();
+    vi.stubEnv("GITHUB_STEP_SUMMARY", summaryPath);
+    const diagnostic = vi.spyOn(console, "error").mockImplementation(() => {});
+    writeGatewayRunChunk(root);
+    fixtureFiles(root).write("dist/native-hook-relay/entry.js", "export {};\n");
     const check = () =>
       checkBootstrap({
         rootDir: root,
         entrypoints: [],
         workerDeployEntrypoints: [],
-        logger: { error },
+        gatewayRunChunkMaxBytes: 1,
+        nativeHookRelayStaticMaxBytes: 1,
       });
-    writeGatewayRunChunk(root);
+
     expect(check).not.toThrow();
+    expect(
+      diagnostic.mock.calls.filter(([message]) => String(message).startsWith("::warning")),
+    ).toHaveLength(2);
+    expect(fs.readFileSync(summaryPath, "utf8")).toContain("Gateway run chunk budget");
     writeGatewayRunChunk(root, 'import "./server-close.js";');
+    fixtureFiles(root).write("dist/server-close.js", "export {};\n");
     expect(check).toThrow();
-    expect(error).toHaveBeenCalledWith(
-      expect.stringContaining('static graph imports cold path "./server-close.js"'),
-    );
+    expect(diagnostic.mock.calls.flat().join("\n")).toContain("static graph imports cold path");
   });
 
   it("keeps whole-file worker bindings and exports without changing the Acorn prototype", () => {

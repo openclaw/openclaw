@@ -321,6 +321,7 @@ function messageCacheChurn(): EngineScenario {
   const keys = Array.from({ length: 321 }, (_, index) => `agent:main:heap-census-${index}`);
   return {
     id: "cache-natural-scalar",
+    engines: ["chromium"],
     route: "/new",
     explicitOnly: true,
     memory: true,
@@ -562,6 +563,17 @@ export function createEngineMemoryScenarios(soakRounds: number): EngineScenario[
       if (!checkpoint) {
         throw new Error("Memory scenario requires the engine memory collector");
       }
+      if (id === "new-session") {
+        await page.evaluate(() => {
+          const unowned = {};
+          const retained = {};
+          Reflect.set(window, "openclawMemoryControls", {
+            unowned: new WeakRef(unowned),
+            retained: new WeakRef(retained),
+            owner: retained,
+          });
+        });
+      }
       const leave = id === "new-session" ? "appearance" : "new-session";
       const visit = async () => {
         await navigate(page, id);
@@ -579,22 +591,42 @@ export function createEngineMemoryScenarios(soakRounds: number): EngineScenario[
         }
         await navigate(page, leave);
       };
-      await visit();
-      await checkpoint("warm");
-      for (let cycle = 1; cycle <= 20; cycle++) {
+      try {
         await visit();
-        if (cycle % 10 === 0) {
-          await checkpoint(`visits-${cycle}`);
+        await checkpoint("warm");
+        for (let cycle = 1; cycle <= 20; cycle++) {
+          await visit();
+          if (cycle % 10 === 0) {
+            await checkpoint(`visits-${cycle}`);
+          }
+        }
+        if (id === "new-session") {
+          const liveness = await page.evaluate(() => {
+            const retired: WeakRef<Element>[] = Reflect.get(window, "openclawMemoryRetiredDrafts");
+            const controls: { unowned: WeakRef<object>; retained: WeakRef<object> } = Reflect.get(
+              window,
+              "openclawMemoryControls",
+            );
+            return {
+              retiredHosts: retired.filter((reference) => reference.deref()).length,
+              unownedControls: Number(Boolean(controls.unowned.deref())),
+              retainedControls: Number(Boolean(controls.retained.deref())),
+            };
+          });
+          expect(liveness.unownedControls, "Unowned GC control remains reachable").toBe(0);
+          expect(liveness.retainedControls, "Retained GC control disappeared").toBe(1);
+          expect(liveness.retiredHosts, "Retired New Session hosts survive GC requests").toBe(0);
+          return { visits: 20, ...liveness };
+        }
+        return { visits: 20 };
+      } finally {
+        if (id === "new-session") {
+          await page.evaluate(() => {
+            Reflect.deleteProperty(window, "openclawMemoryControls");
+            Reflect.deleteProperty(window, "openclawMemoryRetiredDrafts");
+          });
         }
       }
-      if (id === "new-session") {
-        const retained = await page.evaluate(() => {
-          const retired: WeakRef<Element>[] = Reflect.get(window, "openclawMemoryRetiredDrafts");
-          return retired.filter((reference) => reference.deref()).length;
-        });
-        expect(retained, "Retired New Session hosts survive forced GC").toBe(0);
-      }
-      return { visits: 20 };
     },
   }));
   const keys = Array.from({ length: 10 }, (_, index) => `agent:main:memory-${index}`);

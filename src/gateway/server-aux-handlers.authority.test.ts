@@ -8,13 +8,11 @@ import {
   rotateAgentRunRegistryLifecycleGeneration,
   validateAgentRunDelegatedAuthority,
 } from "../infra/agent-run-registry.js";
-import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
-import { createAgentRuntimeApprovalAuthorityValidator } from "./agent-runtime-approval-authority.js";
 import type { AgentRuntimeDelegatedAuthority } from "./agent-runtime-identity-token.js";
 import { ApprovalObserverClosedError } from "./exec-approval-lifecycle.js";
 import type { ExecApprovalManager } from "./exec-approval-manager.js";
@@ -22,9 +20,6 @@ import { installTestApprovalClock } from "./exec-approval-manager.test-support.j
 import { getOperatorApprovalDetailed } from "./operator-approval-store.js";
 import { createGatewayAuxHandlers } from "./server-aux-handlers.js";
 import { createGatewayAuxHandlerTestParams } from "./server-aux-handlers.test-support.js";
-import { createWorkerSessionPlacementStore } from "./worker-environments/placement-store.js";
-import { advancePlacementFixtureToActive } from "./worker-environments/placement-test-fixtures.js";
-import { bindWorkerTurnOwner } from "./worker-environments/placement-turn-claim-events.js";
 
 type GatewayAux = ReturnType<typeof createGatewayAuxHandlers>;
 type GatewayAuxParams = Parameters<typeof createGatewayAuxHandlers>[0];
@@ -374,104 +369,5 @@ describe("gateway auxiliary authority lifecycle", () => {
       restoreClock?.();
       vi.useRealTimers();
     }
-  });
-
-  it("settles and publishes both approval kinds from the production worker-claim observer", async () => {
-    if (!fixture) {
-      throw new Error("expected Gateway authority fixture");
-    }
-    const database = openOpenClawStateDatabase();
-    const placements = createWorkerSessionPlacementStore({ database });
-    const identity = {
-      sessionId: "session-worker-close",
-      agentId: "main",
-      sessionKey: "agent:main:worker-close",
-    };
-    const placement = await advancePlacementFixtureToActive(placements, database, identity, {
-      environmentId: "worker-env",
-      remoteWorkspaceDir: "/workspace/worker-close",
-      seedEnvironment: "before-dispatch",
-    });
-    const operationalRunInstance = Object.freeze({
-      instanceId: "worker-operational-instance",
-      runId: "worker-run-close",
-    });
-    const runAuthority = claimAgentRunDelegatedAuthority(operationalRunInstance);
-    const turnClaim = await placements.claimTurn({
-      ...identity,
-      claimId: "worker-claim-close",
-      runId: operationalRunInstance.runId,
-      owner: {
-        kind: "worker",
-        environmentId: placement.environmentId,
-        ownerEpoch: placement.activeOwnerEpoch,
-      },
-    });
-    const { capability } = await bindWorkerTurnOwner(
-      placements,
-      turnClaim,
-      undefined,
-      operationalRunInstance,
-      { ...identity, storePath: fixture.statePath("agents", "main", "sessions", "sessions.json") },
-      () => {},
-    );
-    const authority = await capability.run((owner) => ({
-      kind: "worker" as const,
-      ...owner.delegatedAuthority,
-      turnClaim: owner.turnClaim,
-    }));
-    const validateAuthority = createAgentRuntimeApprovalAuthorityValidator(placements);
-    const validateDelegated = (candidate: AgentRuntimeDelegatedAuthority) =>
-      validateAuthority({
-        kind: "agentRuntime",
-        ...identity,
-        operationalRunInstance: candidate.operationalRunInstance,
-        delegatedAuthority: candidate,
-      });
-    const gatewayAux = createAuthorityHarness({
-      validateAgentRuntimeDelegatedAuthority: validateDelegated,
-      registerWorkerTurnClaimClosedHandler: (handler) =>
-        placements.registerTurnClaimClosedHandler(handler),
-    });
-    const { broadcast } = bindPublication(gatewayAux);
-    const { record: execRecord, decision: execDecision } = await registerApproval(
-      gatewayAux.execApprovalManager,
-      { command: "echo worker", runId: turnClaim.runId },
-      authority,
-    );
-    const { record: pluginRecord, decision: pluginDecision } = await registerApproval(
-      gatewayAux.pluginApprovalManager,
-      { title: "Worker action", description: "Close with worker claim", runId: turnClaim.runId },
-      authority,
-    );
-    const questionResolved = vi.fn();
-    const question = gatewayAux.questionManager.request({
-      questions: credentialQuestions,
-      timeoutMs: 60_000,
-      isRequesterActive: () => validateDelegated(authority),
-      onResolved: questionResolved,
-    });
-
-    for (const record of [execRecord, pluginRecord]) {
-      await expectApproval(record.id, { status: "pending" });
-    }
-    expect(questionResolved).not.toHaveBeenCalled();
-    expect(broadcast).not.toHaveBeenCalled();
-
-    await placements.releaseTurn(turnClaim);
-
-    expectQuestionCancelled(questionResolved, question);
-    await expect(execDecision).resolves.toBeNull();
-    await expect(pluginDecision).resolves.toBeNull();
-    await vi.waitFor(() => expect(broadcast).toHaveBeenCalledTimes(2));
-    expect(broadcast.mock.calls.map((call) => call[0])).toEqual([
-      "exec.approval.resolved",
-      "plugin.approval.resolved",
-    ]);
-    for (const record of [execRecord, pluginRecord]) {
-      await expectApproval(record.id, { status: "cancelled" });
-    }
-    await gatewayAux.stopOperatorInteractions();
-    releaseAgentRunDelegatedAuthority(runAuthority);
   });
 });

@@ -399,6 +399,14 @@ describe("Code Mode guest execution", () => {
       expect(testing.activeRuns.size).toBe(0);
     });
 
+    it("tells the model to resend divergent aliases as code only", async () => {
+      const args = { code: "return await exec({ command: 'ls' });", command: "ls" };
+      await expect(executeSource(args)).rejects.toThrow(
+        /^Resend with `code` only and remove `command`\..*not a shell input.*No tools ran\.$/,
+      );
+      expect(testing.activeRuns.size).toBe(0);
+    });
+
     it.each(["node", "quickjs"] as const)("names stray argument keys on %s", async (executor) => {
       const { tools } = createGuestHarness([], { codeMode: { executor } });
       const executeWith = async (args: Record<string, unknown>) =>

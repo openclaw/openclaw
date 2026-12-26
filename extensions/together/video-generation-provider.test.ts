@@ -151,7 +151,7 @@ it("bounds the create JSON body and cancels the stream", async () => {
   expect(fetchWithTimeoutMock).not.toHaveBeenCalled();
 });
 
-it("bounds downloaded videos before materializing them", async () => {
+it("cancels an oversized video stream and returns its hosted URL", async () => {
   const cancel = vi.fn();
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
@@ -162,7 +162,7 @@ it("bounds downloaded videos before materializing them", async () => {
   mockVideoDownload(videoResponse(stream, "mp4"));
   await expect(
     generateVideo({ cfg: { agents: { defaults: { mediaMaxMb: 0.00001 } } } }),
-  ).rejects.toThrow("Together generated video download exceeds");
+  ).resolves.toMatchObject({ videos: [{ url: videoUrl }] });
   expect(cancel).toHaveBeenCalledOnce();
 });
 

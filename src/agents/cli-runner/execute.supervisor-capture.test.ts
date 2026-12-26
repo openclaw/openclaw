@@ -1,3 +1,7 @@
+import { createHash } from "node:crypto";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { assert, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { buildExternalRunFailureReply } from "../../auto-reply/reply/agent-runner-failure-reply.js";
@@ -54,6 +58,7 @@ import {
   type RunEntryGoalUsage,
 } from "../embedded-agent-runner/run-entry-goal-usage.js";
 import { findCliTerminalStopError } from "../failover-error.js";
+import { appendFailoverErrorDetail } from "../failover/assistant-request-failure-copy.js";
 import { resolveAgentRunErrorLifecycleFields } from "../run-termination.js";
 import { buildCliDeliveredFailure, buildCliRunResult } from "./cli-run-settlement.js";
 import { getCliMessagingDeliveryEvidence } from "./delivery-evidence.js";
@@ -731,6 +736,35 @@ it.each([0, 1])(
     });
   },
 );
+
+it.each([0, 1])("retains only trustworthy Claude reset timing on CLI exit %i", async (exitCode) => {
+  using clock = vi.spyOn(Date, "now");
+  clock.mockReturnValue(Date.parse("2026-12-23T19:09Z"));
+  for (const [clockText, expected] of [
+    ["12pm (America/Los_Angeles)", Date.parse("2026-12-23T20:00Z")],
+    ["12pm (America[path]", undefined],
+    ["12pm (/fixture/private-zone)", undefined],
+    ["10:30am (America/Los_Angeles)", undefined],
+  ] as const) {
+    const message = "You've hit your 5-hour limit · resets " + clockText;
+    mockOutput([jsonl({ type: "result", subtype: "success", is_error: true, result: message })], {
+      exitCode,
+    });
+    const error = await executePreparedCliRun(claudeJsonlContext()).catch(
+      (caught: unknown) => caught,
+    );
+    assert(error instanceof Error);
+    expect(error).toMatchObject({
+      reason: "rate_limit",
+      code: "claude_five_hour_limit",
+      rateLimitResetAt: expected,
+    });
+    const reply = buildExternalRunFailureReply({ message: error.message, error });
+    const notice = appendFailoverErrorDetail(reply.text, error);
+    expect(notice).not.toContain("Error details:");
+    expect(notice).not.toContain("resets " + clockText);
+  }
+});
 
 it("surfaces a local Claude synthetic empty terminal through the output error path", async () => {
   const stdout =
@@ -1473,7 +1507,8 @@ async function captureMessage(
   Object.assign(context.params, options.params);
   mockCaptureSpawn((input, captureKey) => {
     for (let i = 0; i < (options.count ?? 1); i++) {
-      recordToolOutcome(captureKey, "message", args, options.outcome ?? "completed", response);
+      const current = typeof response === "function" ? response(i) : response;
+      recordToolOutcome(captureKey, "message", args, options.outcome ?? "completed", current);
     }
     input.onStdout?.("done");
   });
@@ -1501,6 +1536,7 @@ it("retains partial delivery from unknown MCP outcome", async () => {
         to: "chat123",
         text: message,
         mediaUrls: ["https://example.com/photo.png"],
+        partialDelivery: true,
       }),
     ],
   });
@@ -1518,6 +1554,56 @@ it("retains confirmed implicit reply current-target evidence", async () => {
     ],
   });
 });
+it.each([
+  { change: "rewritten", sent: ["first"], final: "third", arrives: true },
+  { change: "unchanged", sent: ["first"], final: "first", arrives: false },
+  { change: "rewritten and resent", sent: ["first", "third"], final: "third", arrives: false },
+])(
+  "delivers a repeated $change file from the final answer: $arrives",
+  async ({ sent, final, arrives }) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "cli-sent-media-"));
+    onTestFinished(() => fs.rm(dir, { recursive: true, force: true }));
+    const file = path.join(dir, "report.txt");
+    await fs.writeFile(file, final);
+    const result = await captureMessage(
+      {
+        action: "send",
+        channel: TEST_MESSAGE_CHANNEL,
+        target: "chat123",
+        message: "Here is the report.",
+        media: file,
+      },
+      (call: number) => ({
+        ok: true,
+        details: {
+          messageDelivery: {
+            status: "settled",
+            partialDelivery: false,
+            createdThreadIds: [],
+            [Symbol.for("openclaw.messageDelivery.sentMediaDigests")]: new Map([
+              [file, `5:${createHash("sha256").update(sent[call]!).digest("hex")}`],
+            ]),
+          },
+        },
+      }),
+      { count: sent.length },
+    );
+    const { replyPayloads } = await buildReplyPayloads({
+      payloads: [{ text: "Here is the report.", mediaUrls: [file] }],
+      blockStreamingEnabled: false,
+      blockReplyPipeline: null,
+      replyToMode: "off",
+      messageProvider: TEST_MESSAGE_CHANNEL,
+      originatingTo: "chat123",
+      messagingToolSentTexts: result.messagingToolSentTexts,
+      messagingToolSentMediaUrls: result.messagingToolSentMediaUrls,
+      messagingToolSentTargets: result.messagingToolSentTargets,
+    });
+    expect(replyPayloads.flatMap((payload) => payload.mediaUrls ?? [])).toEqual(
+      arrives ? [file] : [],
+    );
+  },
+);
 it("retains text and media evidence for repeated implicit sends", async () => {
   const mediaReply = { text: "implicit reply", mediaUrl: "https://example.com/implicit.png" };
   const result = await captureMessage(

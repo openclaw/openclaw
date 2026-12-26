@@ -589,6 +589,9 @@ struct ChatMessageBubble: View, @MainActor Equatable {
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     /// Another person wrote this message; it leads and takes their color.
     @Environment(\.openClawChatPeer) var chatPeer
+    @Environment(\.openClawChatForwardedRun) private var isForwardedRun
+    @State private var previewFits = false
+    @State private var sourceHeight: CGFloat?
     let message: OpenClawChatMessage
     var liveToolCalls: [OpenClawChatPendingToolCall] = []
     var metadata: ChatMessageMetadata?
@@ -771,15 +774,81 @@ private struct ChatPluginReceiptRow: View {
 enum ChatUserMessageDisclosurePolicy {
     static let collapsedLineLimit = 12
     static let collapsedCharacterLimit = 700
+    static let forwardedLineLimit = 2
+
+    static func forwardedPreview(_ text: String) -> String? {
+        guard self.prefix(text, lines: 6, characters: 200) != nil else { return nil }
+        return self.prefix(text) ?? text
+    }
 
     static func collapsedPreview(_ text: String) -> String? {
+        guard let original = self.prefix(text) else { return nil }
+        if self.hasDisclosure(original) { return self.prefix(text, finishWord: true) }
+        let candidate = self.prefix(
+            text,
+            lines: self.collapsedLineLimit + 1,
+            characters: self.collapsedCharacterLimit * 2,
+            finishWord: true) ?? text
+        guard self.hasDisclosure(candidate),
+              let start = candidate.range(of: "<details", options: .caseInsensitive)?.lowerBound
+        else { return candidate }
+        let lead = candidate[..<start].trimmingCharacters(in: .whitespacesAndNewlines)
+        return lead.utf16.count >= original.utf16.count ? lead : self.prefix(text, finishWord: true)
+    }
+
+    static func hasDisclosure(_ excerpt: String) -> Bool {
+        guard excerpt.localizedCaseInsensitiveContains("<details") else { return false }
+        func listHasDisclosure(_ list: ChatMarkdownList) -> Bool {
+            list.items.contains { item in
+                item.content.contains { content in
+                    switch content {
+                    case let .markdown(markdown): self.hasDisclosure(markdown)
+                    case let .list(nested): listHasDisclosure(nested)
+                    case .code: false
+                    }
+                }
+            }
+        }
+        func containsDisclosure(_ blocks: [ChatMarkdownBlock]) -> Bool {
+            blocks.contains { block in
+                switch block {
+                case .disclosure: true
+                case let .list(list): listHasDisclosure(list)
+                case let .quote(nested): containsDisclosure(nested)
+                default: false
+                }
+            }
+        }
+        return containsDisclosure(ChatMarkdownBlockSegmenter.segments(markdown: excerpt, isComplete: true))
+    }
+
+    static func accessiblePreview(_ prefix: String, shown: String, source: String) -> String {
+        if shown.hasPrefix(prefix) { return ChatMarkdownPreprocessor.accessibleExcerpt(prefix, from: shown) }
+        if prefix.hasPrefix(shown) { return shown }
+        let candidate = String(decoding: source.utf16.prefix(self.collapsedCharacterLimit * 2 + 4096), as: UTF16.self)
+        return ChatMarkdownPreprocessor.accessibleExcerpt(prefix, from: candidate, labelOnly: true)
+    }
+
+    static func hasPartialTail(_ preview: String, in text: String) -> Bool {
+        guard preview.utf16.count == self.collapsedCharacterLimit * 2,
+              let next = text.dropFirst(preview.count).first else { return false }
+        guard !next.isWhitespace else { return false }
+        return ChatMarkdownPreprocessor.lastPreviewLink(in: preview)?.range.upperBound != preview.endIndex
+    }
+
+    static func prefix(
+        _ text: String,
+        lines lineLimit: Int = Self.collapsedLineLimit,
+        characters: Int = Self.collapsedCharacterLimit,
+        finishWord: Bool = false) -> String?
+    {
         let units = text.utf16
         var end = units.startIndex
         var lines = 1
-        for _ in 0..<Self.collapsedCharacterLimit {
+        for _ in 0..<characters {
             guard end < units.endIndex else { return nil }
             if units[end] == 0x0A {
-                if lines == Self.collapsedLineLimit { break }
+                if lines == lineLimit { break }
                 lines += 1
             }
             units.formIndex(after: &end)
@@ -788,45 +857,112 @@ enum ChatUserMessageDisclosurePolicy {
         while String.Index(end, within: text) == nil {
             units.formIndex(before: &end)
         }
+        if finishWord {
+            let excerpt = text[..<end]
+            let space = excerpt.lastIndex(where: \.isWhitespace) ?? text.startIndex
+            let link = ChatMarkdownPreprocessor.lastPreviewLink(in: String(excerpt), continuation: text[end...])
+            if let link, link.range.upperBound > end {
+                let lead = text[..<link.range.lowerBound]
+                if lead.utf16.count < self.collapsedCharacterLimit || lead.allSatisfy(\.isWhitespace) {
+                    guard !link.label.isEmpty else { return String(excerpt) }
+                    let fallback = (String(lead) + link.label).trimmingCharacters(in: .whitespacesAndNewlines)
+                    return self.prefix(fallback, lines: lineLimit, characters: characters) ?? fallback
+                }
+                end = link.range.lowerBound
+            } else if !text[end].isWhitespace {
+                let boundary = max(space, link?.range.upperBound ?? text.startIndex)
+                if boundary > text.startIndex, characters == self.collapsedCharacterLimit || units.distance(
+                    from: units.startIndex,
+                    to: boundary) >= self.collapsedCharacterLimit
+                {
+                    end = boundary
+                }
+            }
+        }
         return String(text[..<end]).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
 
-/// Resolve the last rendered text line, including text nested in a Markdown quote.
-private struct ChatPreviewTailFade: ViewModifier {
+/// Fades a collapsed message into its bubble across the last visible line, from the bottom up.
+/// A line limit counts rendered lines, so it holds for any width, text size or Markdown.
+private struct ChatPreviewFade: ViewModifier {
     let isCollapsed: Bool
+    let lineLimit: Int?
+    let sourceHeight: CGFloat?
+    let hasPartialTail: Bool
+    @Binding var fits: Bool
+
+    @ScaledMetric(relativeTo: .body) private var expectedHeight: CGFloat = 40
+    @State private var measuredHeight: CGFloat?
 
     func body(content: Content) -> some View {
         if self.isCollapsed {
-            content.overlayPreferenceValue(Text.LayoutKey.self) { layouts in
-                if let tail = layouts.last, let line = tail.layout.last {
+            content
+                .fixedSize(horizontal: false, vertical: true)
+                .overlayPreferenceValue(Text.LayoutKey.self) { layouts in
                     GeometryReader { proxy in
-                        let origin = proxy[tail.origin]
-                        Canvas { context, _ in
-                            context.translateBy(x: origin.x, y: origin.y)
-                            let bounds = line.typographicBounds.rect
-                            let rtl = line.first?.layoutDirection == .rightToLeft
-                            let end = rtl ? bounds.minX : bounds.maxX
-                            let length = min(bounds.width / 2, bounds.height * 3)
-                            // Erase ink, not the quote bar or the space between glyphs.
-                            context.clipToLayer { ink in
-                                ink.addFilter(.alphaThreshold(min: 0.001, color: .white))
-                                ink.draw(line)
-                            }
-                            context.fill(Path(bounds), with: .linearGradient(
-                                Gradient(colors: [.clear, .white]),
-                                startPoint: CGPoint(x: rtl ? end + length : end - length, y: bounds.midY),
-                                endPoint: CGPoint(x: end, y: bounds.midY)))
+                        let lines = Self.lines(layouts, in: proxy)
+                        let last = self.lastLine(lines, height: proxy.size.height)
+                        let hidden = proxy.size.height - last.upperBound
+                        let lineHeight = last.upperBound - last.lowerBound
+                        VStack(spacing: 0) {
+                            Color.clear.frame(height: max(0, last.lowerBound))
+                            LinearGradient(colors: [.clear, .white], startPoint: .top, endPoint: .bottom)
+                                .frame(height: last.upperBound - last.lowerBound)
+                            Color.white
+                        }
+                        .opacity(self.fits ? 0 : 1)
+                        .onChange(of: last.upperBound, initial: true) { _, bottom in
+                            if abs(bottom - (self.measuredHeight ?? 0)) > 0.5 { self.measuredHeight = bottom }
+                        }
+                        .onChange(
+                            of: hidden <= lineHeight * (self.lineLimit == nil ? 1.5 : 1),
+                            initial: true)
+                        { _, fits in
+                            self.fits = fits
                         }
                     }
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
                     .blendMode(.destinationOut)
                 }
-            }
-            .compositingGroup()
+                .compositingGroup()
+                .frame(height: self.fits ? nil : self.measuredHeight ?? self.sourceHeight, alignment: .top)
+                .clipped()
+                .contentShape(Rectangle())
         } else {
             content
+        }
+    }
+
+    private func lastLine(_ lines: [ClosedRange<CGFloat>], height: CGFloat) -> ClosedRange<CGFloat> {
+        if let lineLimit {
+            return lines.prefix(lineLimit).last ?? 0...min(height, self.expectedHeight)
+        }
+        let limit = self.hasPartialTail && lines.count > 1 ? lines[lines.count - 2].upperBound : height
+        let bottom = min(self.sourceHeight ?? height, limit)
+        if let last = lines.last(where: { ($0.lowerBound + $0.upperBound) / 2 <= bottom }),
+           bottom - last.upperBound < last.upperBound - last.lowerBound
+        {
+            return last
+        }
+        return max(0, bottom - self.expectedHeight / 2)...bottom
+    }
+
+    private static func lines(_ layouts: Text.LayoutKey.Value, in proxy: GeometryProxy) -> [ClosedRange<CGFloat>] {
+        let extents = layouts.flatMap { text in
+            let top = proxy[text.origin].y
+            return text.layout.map { line in
+                let bounds = line.typographicBounds.rect
+                return (top + bounds.minY)...(top + bounds.maxY)
+            }
+        }
+        return extents.sorted { $0.lowerBound < $1.lowerBound }.reduce(into: []) { lines, next in
+            if let last = lines.last, (next.lowerBound + next.upperBound) / 2 < last.upperBound {
+                lines[lines.count - 1] = last.lowerBound...max(last.upperBound, next.upperBound)
+            } else {
+                lines.append(next)
+            }
         }
     }
 }
@@ -872,6 +1008,14 @@ extension ChatMessageBubble {
                     #else
                     self.userBubble(text: text, textColor: textColor)
                     #endif
+                } else if self.isForwardedRun {
+                    self.messageContent(
+                        text: ChatMessageVisibleText.visibleText(in: self.message),
+                        textColor: textColor)
+                        .padding(self.bubblePadding)
+                        .background(OpenClawChatTheme.assistantBubble)
+                        .clipShape(self.bubbleShape)
+                        .frame(maxWidth: self.column.bubbleAndMediaMaxWidth, alignment: .leading)
                 } else {
                     // Assistant replies are plain text on the column, like the web chat.
                     self.messageContent(text: text, textColor: textColor)
@@ -947,9 +1091,9 @@ extension ChatMessageBubble {
         let omittedImageAttachmentCount = self.omittedImageAttachmentCount
         #endif
         return VStack(alignment: .leading, spacing: 10) {
-            if self.isUser {
+            if self.isUser || self.isForwardedRun {
                 VStack(alignment: .leading, spacing: 4) {
-                    self.userMessageText(text: text, textColor: textColor)
+                    self.collapsibleText(text: text, textColor: textColor)
                 }
             } else {
                 #if os(iOS)
@@ -1075,24 +1219,63 @@ extension ChatMessageBubble {
     }
     #endif
 
-    @ViewBuilder
-    private func userMessageText(text: String, textColor: Color) -> some View {
-        let preview = ChatUserMessageDisclosurePolicy.collapsedPreview(text)
-
-        // The web clamps the rendered Markdown, so a collapsed prompt keeps its quotes and formatting.
+    private func messageMarkdown(_ text: String, textColor: Color, includeMentions: Bool) -> some View {
         ChatMarkdownRenderer(
             text: ChatHumanMentions.markdown(
-                (self.userMessageExpanded ? nil : preview) ?? text,
-                mentions: preview == nil || self.userMessageExpanded ? self.message.sourceMetadata?
-                    .humanMentions : nil),
-            context: .user,
+                text,
+                mentions: includeMentions ? self.message.sourceMetadata?.humanMentions : nil),
+            context: self.isUser ? .user : .assistant,
             variant: self.markdownVariant,
             typography: .response,
             textColor: textColor)
             .chatMarkdownFileLinks()
-            .modifier(ChatPreviewTailFade(isCollapsed: preview != nil && !self.userMessageExpanded))
+    }
 
-        if preview != nil {
+    @ViewBuilder
+    private func collapsibleText(text: String, textColor: Color) -> some View {
+        let preview = self.isForwardedRun
+            ? ChatUserMessageDisclosurePolicy.forwardedPreview(text)
+            : ChatUserMessageDisclosurePolicy.collapsedPreview(text)
+        let collapsed = preview != nil && !self.userMessageExpanded
+        let shown = collapsed ? preview ?? text : text
+        let fits = self.previewFits && shown == text
+
+        let interactive = collapsed && !self.isForwardedRun && ChatUserMessageDisclosurePolicy.hasDisclosure(shown)
+        let rendered = self.messageMarkdown(shown, textColor: textColor, includeMentions: shown == text)
+            .modifier(ChatPreviewFade(
+                isCollapsed: collapsed,
+                lineLimit: self.isForwardedRun ? ChatUserMessageDisclosurePolicy.forwardedLineLimit : nil,
+                sourceHeight: self.isForwardedRun || interactive ? nil : self.sourceHeight,
+                hasPartialTail: collapsed && shown != text &&
+                    ChatUserMessageDisclosurePolicy.hasPartialTail(shown, in: text),
+                fits: Binding(get: { fits }, set: { self.previewFits = $0 })))
+        if collapsed, !interactive, !self.isForwardedRun, let prefix = ChatUserMessageDisclosurePolicy.prefix(text) {
+            let accessible = fits ? text : ChatUserMessageDisclosurePolicy.accessiblePreview(
+                prefix,
+                shown: shown,
+                source: text)
+            let excerpt = self.messageMarkdown(prefix, textColor: textColor, includeMentions: false)
+            rendered
+                .background {
+                    excerpt
+                        .fixedSize(horizontal: false, vertical: true)
+                        .onGeometryChange(
+                            for: CGFloat.self,
+                            of: { $0.size.height.rounded(.up) },
+                            action: { self.sourceHeight = $0 })
+                        .hidden()
+                }
+                .accessibilityRepresentation {
+                    self.messageMarkdown(accessible, textColor: textColor, includeMentions: fits)
+                }
+                .environment(
+                    \.openClawChatFaviconHosts,
+                    fits ? nil : ChatMarkdownInlineChips.faviconHosts(in: accessible))
+        } else {
+            rendered
+        }
+
+        if preview != nil, self.userMessageExpanded || !fits {
             Button {
                 #if os(iOS)
                 // Growing the row should not skip the visible paragraphs. When shrinking it,
@@ -1122,7 +1305,8 @@ extension ChatMessageBubble {
             .buttonStyle(.plain)
             .accessibilityValue(String(
                 localized: self.userMessageExpanded ? "Expanded" : "Collapsed"))
-            .accessibilityIdentifier("chat-user-message-disclosure-toggle")
+            .accessibilityIdentifier(
+                self.isUser ? "chat-user-message-disclosure-toggle" : "chat-forwarded-message-disclosure-toggle")
         }
     }
 
@@ -1390,7 +1574,20 @@ private struct AttachmentRow: View {
 
     var body: some View {
         #if os(iOS)
-        if self.att.mediaKind == .video {
+        if let reason = self.att.attachmentFailureReason {
+            ChatResourceTile(name: self.attachmentLabel) {
+                Image(systemName: "exclamationmark.circle").accessibilityHidden(true)
+            } detail: {
+                EmptyView()
+            } trailing: {
+                Text(reason)
+                    .font(OpenClawChatTypography.caption)
+                    .lineLimit(1)
+                    .layoutPriority(1)
+            }
+            .truncationMode(.middle)
+            .accessibilityElement(children: .combine)
+        } else if self.att.mediaKind == .video {
             if let video = ChatInlineVideoSource(att, local: localVideo) {
                 ChatInlineVideo(
                     source: video,
@@ -1574,7 +1771,9 @@ private struct AttachmentRow: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .foregroundStyle(self.textColor)
-                if let sizeBytes = self.att.sizeBytes {
+                if let reason = self.att.attachmentFailureReason {
+                    Text(reason).font(OpenClawChatTypography.caption)
+                } else if let sizeBytes = self.att.sizeBytes {
                     Text(ByteCountFormatter.string(fromByteCount: Int64(sizeBytes), countStyle: .file))
                         .font(OpenClawChatTypography.caption)
                         .foregroundStyle(self.textColor.opacity(self.isDesktopLayout ? 0.9 : 0.72))

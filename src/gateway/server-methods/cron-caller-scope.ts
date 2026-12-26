@@ -1,3 +1,4 @@
+import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import { sessionCreatorProfileId } from "../../config/sessions/session-entry-provenance.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
@@ -38,8 +39,17 @@ import {
   resolveCronCreatorAuthorityGrantProvenance,
 } from "../cron-creator-authority-grant.js";
 import type { CronCreatorAuthorityGrant } from "../cron-creator-authority-grant.types.js";
+import {
+  isOpenClawIdTunnelPrincipalCurrent,
+  type OpenClawIdTunnelPrincipal,
+} from "../openclaw-id/tunnel-principal.js";
 import { readGatewayRequestAdmission } from "../operator-admission.js";
-import { assertHumanCronJobAccess, assertHumanCronExecutionAccess } from "./cron-human-owner.js";
+import {
+  assertHumanCronJobAccess,
+  assertHumanCronExecutionAccess,
+  matchesSharedCronOwner,
+  type HumanCronAccess,
+} from "./cron-human-owner.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayClient, GatewayRequestHandlerOptions } from "./types.js";
 
@@ -123,6 +133,7 @@ export function resolveCronMutationCommitGuard(
     | "hasCurrentClientAuthority"
   >,
   jobScope?: {
+    human: HumanCronAccess;
     callerScope: CronCallerScope | undefined;
     jobId: string;
     allowCurrentJob?: boolean;
@@ -133,7 +144,12 @@ export function resolveCronMutationCommitGuard(
   },
   options?: {
     assertCurrent?: () => void;
-    modelJobPolicy?: { config: OpenClawConfig; jobId: string; patch?: CronJobPatch };
+    modelJobPolicy?: {
+      config: OpenClawConfig;
+      jobId: string;
+      patch?: CronJobPatch;
+      applied?: CronJobPatch;
+    };
   },
 ): () => void {
   const { client, context } = request;
@@ -158,9 +174,14 @@ export function resolveCronMutationCommitGuard(
       if (!job) {
         throw new TypeError("Automation no longer exists.");
       }
-      assertHumanCronJobAccess(client, job, jobScope.acceptingOwner);
+      assertHumanCronJobAccess(jobScope.human, job, jobScope.acceptingOwner);
       if (options?.modelJobPolicy) {
-        assertHumanCronExecutionAccess(client, job, options.modelJobPolicy.patch);
+        assertHumanCronExecutionAccess(
+          jobScope.human,
+          job,
+          options.modelJobPolicy.patch,
+          options.modelJobPolicy.applied,
+        );
       }
     }
     if (identity && options?.modelJobPolicy) {
@@ -207,6 +228,7 @@ export type CronCallerScope = {
   kind: "agentTool";
   creatorProfileId?: string;
   personalProfileId?: string;
+  personalOwner?: OpenClawIdTunnelPrincipal["authority"];
   personalRunsAllowed?: true;
   personalEditsOnly?: true;
   agentId: string;
@@ -244,6 +266,7 @@ export function readCronCallerScope(
         identity.operationalRunInstance.runId,
       )
     : undefined;
+  const operator = client?.internal?.operatorRunAuthority;
   const requester = manageAll
     ? getCronManagementChannelRequester(identity)
     : grantProvenance?.channelRequester;
@@ -286,6 +309,12 @@ export function readCronCallerScope(
     ...(grantProvenance?.personalProfileId
       ? {
           personalProfileId: grantProvenance.personalProfileId,
+          ...(grantProvenance.personalProfileId === GATEWAY_OWNER_PROFILE_ID &&
+          operator?.canonicalIdentity?.profileId === GATEWAY_OWNER_PROFILE_ID &&
+          operator.openclawIdPrincipal?.kind === "owner" &&
+          isOpenClawIdTunnelPrincipalCurrent(operator.openclawIdPrincipal)
+            ? { personalOwner: operator.openclawIdPrincipal.authority }
+            : {}),
           ...(operatorScopeSatisfied("operator.write", readGatewayRequestAdmission(client).scopes)
             ? { personalRunsAllowed: true as const }
             : {}),
@@ -435,11 +464,14 @@ export function cronCallerRunsJob(
 
 export function cronPersonalJobMatches(job: CronStoredJob, scope?: CronCallerScope): boolean {
   const profileId = scope?.personalProfileId;
-  return Boolean(
-    profileId &&
-    !scope?.currentJobId &&
-    !isOperatorCommandCronJob(job) &&
-    (job.ownerProfileId === profileId || sessionCreatorProfileId(job.createdActor) === profileId),
+  if (!profileId || scope.currentJobId || isOperatorCommandCronJob(job)) {
+    return false;
+  }
+  if (profileId === GATEWAY_OWNER_PROFILE_ID) {
+    return matchesSharedCronOwner(job, scope.personalOwner);
+  }
+  return (
+    job.ownerProfileId === profileId || sessionCreatorProfileId(job.createdActor) === profileId
   );
 }
 

@@ -8,6 +8,7 @@ import {
   validateSessionsMoveParams,
   validateSessionsReclaimParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { OPENCLAW_AGENT_RUNTIME_ID } from "../../agents/agent-runtime-id.js";
 import { assertRequiredWorkerSelection } from "../../config/required-worker-profile.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -27,9 +28,11 @@ import { resolveDevicePlacementEligibility } from "../worker-environments/device
 import { selectDevicePlacementCandidates } from "../worker-environments/device-placement-selector.js";
 import { DEVICE_WORKER_PROVIDER_ID } from "../worker-environments/device-provider-identity.js";
 import { deviceUnavailableText } from "../worker-environments/device-provider.js";
+import { workerInferenceProfileError } from "../worker-environments/inference-placement.js";
 import { composePlacementAuthorization } from "../worker-environments/placement-authorization.js";
 import {
   isPairedDeviceDestination,
+  requiredSandboxDevicePlacementError,
   resolveProjectProfileDestination,
   resolveWorkerPlacementDestination,
 } from "../worker-environments/placement-destination.js";
@@ -62,8 +65,6 @@ function respondInvalidWorkerSession(respond: RespondFn, message: string): void 
 }
 
 const MAX_AUTO_DEVICE_PLACEMENT_ATTEMPTS = 3;
-const REQUIRED_SANDBOX_DEVICE_ERROR =
-  "This session requires a sandbox, and a paired device runs its tools outside one. Keep it on the Gateway or choose a cloud worker.";
 
 async function withWorkerSessionTarget(
   method: "dispatch" | "move" | "reclaim",
@@ -249,11 +250,13 @@ export const sessionDispatchHandlers: GatewayRequestHandlers = {
         });
       assertCloudProfileAllowed();
       let { dispatchTarget } = resolved;
-      if (
-        entry.sandbox === "required" &&
-        (params.autoDevice === true || isPairedDeviceDestination(cfg, dispatchTarget))
-      ) {
-        respondInvalidWorkerSession(respond, REQUIRED_SANDBOX_DEVICE_ERROR);
+      const sandboxError = requiredSandboxDevicePlacementError(
+        entry.sandbox,
+        params.autoDevice === true || isPairedDeviceDestination(cfg, dispatchTarget),
+        cfg.cloudWorkers?.requiredProfile,
+      );
+      if (sandboxError) {
+        respondInvalidWorkerSession(respond, sandboxError);
         return;
       }
       if (
@@ -287,7 +290,7 @@ export const sessionDispatchHandlers: GatewayRequestHandlers = {
         assertCurrent: sessionMutationAuthorization?.assertCurrent,
       });
       const { executionMode, devicePlacement } = resolveWorkerPlacementCapabilities(sessionRuntime);
-      if (entry.deviceFolder && executionMode !== "worker-turn") {
+      if (entry.deviceFolder && sessionRuntime !== OPENCLAW_AGENT_RUNTIME_ID) {
         respondInvalidWorkerSession(
           respond,
           "Existing device folders currently require the OpenClaw harness; choose an OpenClaw model instead of remote execution.",
@@ -301,13 +304,30 @@ export const sessionDispatchHandlers: GatewayRequestHandlers = {
         );
         return;
       }
-      const validateExecutionMode = async (target: { profileId: string; deviceId?: string }) => {
+      const validateExecutionMode = async (target: {
+        profileId: string;
+        deviceId?: string;
+        machineClass?: string;
+        os?: string;
+      }) => {
+        const inferenceError =
+          devicePlacement?.sandboxExec && target.deviceId === undefined
+            ? (workerInferenceProfileError(cfg, target.profileId) ??
+              context.workerEnvironmentService?.sandboxExecTargetError?.(
+                target.profileId,
+                target.machineClass,
+                target.os,
+              ))
+            : undefined;
+        if (inferenceError) {
+          respondInvalidWorkerSession(respond, inferenceError);
+          return false;
+        }
         if (target.deviceId !== undefined) {
           const eligibility = await resolveDevicePlacementEligibility({
             environmentService: context.workerEnvironmentService,
             deviceId: target.deviceId,
             runtimeId: sessionRuntime,
-            executionMode,
             requirement: devicePlacement,
             config: context.getRuntimeConfig(),
             currentNode: context.nodeRegistry?.get?.(target.deviceId),
@@ -336,7 +356,6 @@ export const sessionDispatchHandlers: GatewayRequestHandlers = {
           environmentService: context.workerEnvironmentService,
           requirement: devicePlacement,
           runtimeId: sessionRuntime,
-          executionMode,
           config: cfg,
           getPendingDispatchCount: (deviceId) =>
             dispatchService.getPendingDeviceDispatchCount?.(deviceId, sessionId) ?? 0,
@@ -423,8 +442,13 @@ export const sessionDispatchHandlers: GatewayRequestHandlers = {
           respondWorkerDispatchError(error, respond);
           return;
         }
-        if (entry.sandbox === "required" && isPairedDeviceDestination(cfg, dispatchTarget)) {
-          respondInvalidWorkerSession(respond, REQUIRED_SANDBOX_DEVICE_ERROR);
+        const projectSandboxError = requiredSandboxDevicePlacementError(
+          entry.sandbox,
+          isPairedDeviceDestination(cfg, dispatchTarget),
+          cfg.cloudWorkers?.requiredProfile,
+        );
+        if (projectSandboxError) {
+          respondInvalidWorkerSession(respond, projectSandboxError);
           return;
         }
       }
@@ -467,7 +491,6 @@ export const sessionDispatchHandlers: GatewayRequestHandlers = {
                 environmentService: context.workerEnvironmentService,
                 deviceId: candidates[attempt]!,
                 runtimeId: sessionRuntime,
-                executionMode,
                 requirement: devicePlacement,
                 config: cfg,
                 currentNode: context.nodeRegistry.get(candidates[attempt]!),
@@ -573,12 +596,13 @@ export const sessionDispatchHandlers: GatewayRequestHandlers = {
     return withWorkerSessionTarget("move", params, context, respond, async (resolved) => {
       const { cfg, entry, session, service: placementService } = resolved;
       const { sessionId, sessionKey } = session;
-      if (
-        entry.sandbox === "required" &&
-        params.target.kind !== "gateway" &&
-        isPairedDeviceDestination(cfg, params.target)
-      ) {
-        respondInvalidWorkerSession(respond, REQUIRED_SANDBOX_DEVICE_ERROR);
+      const sandboxError = requiredSandboxDevicePlacementError(
+        entry.sandbox,
+        params.target.kind !== "gateway" && isPairedDeviceDestination(cfg, params.target),
+        cfg.cloudWorkers?.requiredProfile,
+      );
+      if (sandboxError) {
+        respondInvalidWorkerSession(respond, sandboxError);
         return;
       }
       if (entry.deviceFolder) {

@@ -97,6 +97,36 @@
       "class": "core-runtime",
       "risk": ["provider-routing", "model-io"]
     },
+    "@openclaw/beam-clean-darwin-arm64": {
+      "owner": "plugin:beam",
+      "class": "plugin-runtime",
+      "risk": ["native", "process-execution"]
+    },
+    "@openclaw/beam-clean-darwin-x64": {
+      "owner": "plugin:beam",
+      "class": "plugin-runtime",
+      "risk": ["native", "process-execution"]
+    },
+    "@openclaw/beam-clean-linux-arm64": {
+      "owner": "plugin:beam",
+      "class": "plugin-runtime",
+      "risk": ["native", "process-execution"]
+    },
+    "@openclaw/beam-clean-linux-x64": {
+      "owner": "plugin:beam",
+      "class": "plugin-runtime",
+      "risk": ["native", "process-execution"]
+    },
+    "@openclaw/beam-clean-win32-arm64": {
+      "owner": "plugin:beam",
+      "class": "plugin-runtime",
+      "risk": ["native", "process-execution"]
+    },
+    "@openclaw/beam-clean-win32-x64": {
+      "owner": "plugin:beam",
+      "class": "plugin-runtime",
+      "risk": ["native", "process-execution"]
+    },
     "@openclaw/fs-safe": {
       "owner": "core:filesystem-safety",
       "class": "core-runtime",
@@ -106,6 +136,11 @@
       "owner": "core:process-execution",
       "class": "core-runtime",
       "risk": ["native", "process-execution", "service-manager"]
+    },
+    "@opentelemetry/api": {
+      "owner": "core:mcp-acp",
+      "class": "core-runtime",
+      "risk": ["telemetry"]
     },
     "@opentelemetry/semantic-conventions": {
       "owner": "provider:mistral",
@@ -244,6 +279,11 @@
       "owner": "core:pattern-matching",
       "class": "core-runtime",
       "risk": ["pattern-matching"]
+    },
+    "music-metadata": {
+      "owner": "core:media",
+      "class": "core-runtime",
+      "risk": ["media-parser", "untrusted-files"]
     },
     "node-edge-tts": {
       "owner": "plugin:microsoft",

@@ -2230,6 +2230,33 @@ function publishedSuccessSummary(artifactRoot, sanitize) {
   };
 }
 
+function pluginRegistryFailure(result) {
+  const outcomes = result?.postUpdate?.plugins?.npm?.outcomes;
+  if (!Array.isArray(outcomes)) {
+    return "";
+  }
+  for (const outcome of outcomes) {
+    if (outcome?.status !== "error" || typeof outcome.message !== "string") {
+      continue;
+    }
+    const metadata =
+      /No matching version found for ((?:@[\w.-]+\/)?[\w.-]+@\d+\.\d+\.\d+(?:-[\w-]+(?:\.[\w-]+)*)?)(?=\.(?:\s|$)|\s|$)/u.exec(
+        outcome.message,
+      );
+    if (metadata) {
+      return `npm metadata: ${metadata[1]}`;
+    }
+    const tarball =
+      /404 Not Found - GET https?:\/\/[^/\s]+\/(@[\w.-]+\/)?([\w.-]+)\/-\/\2-(\d+\.\d+\.\d+(?:-[\w-]+(?:\.[\w-]+)*)?)\.tgz(?=[?\s]|$)/u.exec(
+        outcome.message,
+      );
+    if (tarball) {
+      return `npm tarball: ${tarball[1] ?? ""}${tarball[2]}@${tarball[3]}`;
+    }
+  }
+  return "";
+}
+
 function failedUpdateContext(text, label) {
   if (label !== "update.json" && label !== "recovery-update.json") {
     return "";
@@ -2248,11 +2275,13 @@ function failedUpdateContext(text, label) {
           Boolean(step.failureFacts?.length || step.killed || step.outputLimitExceeded) ||
           (step.termination !== undefined && step.termination !== "exit")),
     );
+    const registryFailure = pluginRegistryFailure(result);
     if (index < 0) {
-      return "";
+      return registryFailure;
     }
     const step = result.steps[index];
     return [
+      registryFailure,
       `Reported failing update step ${index + 1} of ${result.steps.length}: ${JSON.stringify(step.name)}`,
       JSON.stringify(
         {

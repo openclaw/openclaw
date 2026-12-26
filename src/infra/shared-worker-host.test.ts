@@ -169,6 +169,31 @@ it("hosts every lane of a lean pool and fails them together when one needs termi
   expect(replacement.worker.threadId).not.toBe(first.worker.threadId);
 });
 
+it("keeps native exit delivery alive while any hosted endpoint is referenced", async () => {
+  initializeGatewayResourceProfile({ profile: "lean" });
+  const agent = carrier("sqlite-store:agent");
+  const sibling = carrier("sqlite-store:shared-state");
+  await Promise.all([agent.started, sibling.started]);
+  const { worker } = (
+    agent.endpoint as unknown as { host: { worker: { readonly needsReference: boolean } } }
+  ).host;
+
+  sibling.endpoint.unref().unref();
+  expect(worker.needsReference).toBe(true);
+  agent.endpoint.unref();
+  expect(worker.needsReference).toBe(false);
+  agent.endpoint.ref().ref();
+  expect(worker.needsReference).toBe(true);
+
+  agent.endpoint.retiring("idle_timeout");
+  await agent.endpoint.terminate();
+  expect(worker.needsReference).toBe(false);
+  agent.endpoint.ref();
+  expect(worker.needsReference).toBe(false);
+  sibling.endpoint.ref();
+  expect(worker.needsReference).toBe(true);
+});
+
 it("detaches an idle endpoint logically and releases the host after the last one", async () => {
   initializeGatewayResourceProfile({ profile: "lean" });
   const agent = carrier("sqlite-store:agent");

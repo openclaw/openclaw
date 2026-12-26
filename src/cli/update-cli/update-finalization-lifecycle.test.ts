@@ -9,6 +9,7 @@ import { prepareUpdateFailureReport } from "../../infra/update-failure-report-pr
 import { inspectUpdateRunAbandonment } from "../../infra/update-run-activity.js";
 import * as ledger from "../../infra/update-run-ledger.js";
 import { getUpdateRun, listUpdateRuns } from "../../infra/update-run-ledger.js";
+import { renderUpdateRunSummary } from "../../infra/update-run-notice.js";
 import { isUpdateRepairRun } from "../../infra/update-run-record.js";
 import {
   ABANDONED_UPDATE_RUN_MS,
@@ -274,6 +275,7 @@ it("preserves Doctor duration and section diagnostics in run history", () => {
   const name = "pre-plugin doctor";
   const { lifecycle, read } = finalization(5_000);
   const endedAtMs = Date.now();
+  const message = "Moved legacy heartbeat settings to Automations.";
   lifecycle.recordDoctorStep({
     name,
     command: "openclaw doctor --repair",
@@ -281,6 +283,7 @@ it("preserves Doctor duration and section diagnostics in run history", () => {
     durationMs: 3_400,
     exitCode: 0,
     diagnostics: ["Doctor sections: config-flow 3.4 s"],
+    configChanges: [{ kind: "migration", message }],
   });
   const run = read();
   expect(run.steps).toEqual(
@@ -290,6 +293,14 @@ it("preserves Doctor duration and section diagnostics in run history", () => {
       ),
     ),
   );
+  expect(run.steps).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ configChange: { kind: "migration", message } }),
+    ]),
+  );
+  expect(renderUpdateRunSummary(run)).not.toContain(message);
+  ledger.finishUpdateRun(run.runId, { status: "succeeded" });
+  expect(renderUpdateRunSummary(read())).toContain(message);
 });
 
 it("records a nested Doctor refusal before reporting standalone finalization", async () => {

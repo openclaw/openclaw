@@ -18,6 +18,8 @@ import { needsRequesterSettleFindings } from "./subagent-announce.requester-sett
 const REQUESTER_SETTLE_WAKE_ROUTE_NOTICE_MAX_CHARS = 1_024;
 const ROUTE_NOTICE_TRUNCATION = "\n[model-route changes truncated]";
 const PENDING_ROSTER_MAX = 5;
+const READ_RESULT_TASK_MAX_CHARS = 160;
+const READ_RESULT_TASKS_TOTAL_MAX_CHARS = 4_000;
 
 export function buildRequesterSettleWakeMessage(params: {
   findings?: string;
@@ -26,6 +28,7 @@ export function buildRequesterSettleWakeMessage(params: {
   yieldedFinalDeliverable?: boolean;
   descendantsUnsettled?: boolean;
   children: readonly SubagentRunRecord[];
+  hasRemovedChildren?: boolean;
   pendingMembers?: readonly SubagentRunRecord[];
   requesterIsSubagent?: boolean;
   completionChannel?: string;
@@ -76,6 +79,10 @@ export function buildRequesterSettleWakeMessage(params: {
     .concat(
       pending.length > PENDING_ROSTER_MAX ? [`${pending.length - PENDING_ROSTER_MAX} more`] : [],
     );
+  const coversOnlyReadResults =
+    pending.length === 0 &&
+    !params.hasRemovedChildren &&
+    deliveredChildren.length === params.children.length;
   return [
     ...(pending.length
       ? [
@@ -99,7 +106,11 @@ export function buildRequesterSettleWakeMessage(params: {
         ? "[Subagent Context] Child results are internal input, not a message from the user. Write your answer to the user of the original conversation, addressed to them directly, under that conversation's normal reply rules: if replies there must go through the message tool, send your answer with it. Continue any unfinished work, and avoid repeating an update already delivered."
         : params.requireVisibleReply
           ? "[Subagent Context] Child completion delivery is internal; the original user request still requires your visible final answer only after the requested outcome is complete or genuinely blocked."
-          : "[Subagent Context] Review the settled results and continue any unfinished work. Avoid repeating a consolidated final answer that was already delivered.",
+          : `[Subagent Context] Review the settled results and continue any unfinished work. ${
+              coversOnlyReadResults
+                ? "Assume the user has seen only your replies, not these results. This turn covers only the results listed below: check the request each one was for, and if it is still unanswered, answer it now, covering every such request. Leave every other request alone, even if its result is in: another turn answers it, or it was stopped. "
+                : ""
+            }Avoid repeating a consolidated final answer that was already delivered.`,
     ...(modelRouteChange
       ? [
           modelRouteChange,
@@ -109,17 +120,37 @@ export function buildRequesterSettleWakeMessage(params: {
         ]
       : []),
     "",
-    ...(deliveredChildren.length
-      ? [
-          `Already delivered child results (not repeated): ${deliveredChildren
-            .map((entry) => entry.runId)
-            .toSorted()
-            .join(", ")}.`,
-        ]
-      : []),
+    ...(coversOnlyReadResults
+      ? [describeReadResults(deliveredChildren)]
+      : deliveredChildren.length
+        ? [
+            `Already delivered child results (not repeated): ${deliveredChildren
+              .map((entry) => entry.runId)
+              .toSorted()
+              .join(", ")}.`,
+          ]
+        : []),
     params.findings ??
       "(each child result was announced individually in earlier completion events)",
   ].join("\n");
+}
+
+function describeReadResults(children: readonly SubagentRunRecord[]): string {
+  const taskMaxChars = Math.min(
+    READ_RESULT_TASK_MAX_CHARS,
+    Math.floor(READ_RESULT_TASKS_TOTAL_MAX_CHARS / Math.max(1, children.length)),
+  );
+  return wrapPromptDataBlock({
+    label: "Already delivered child results (not repeated), by run ID and task",
+    text: children
+      .toSorted((left, right) => left.runId.localeCompare(right.runId))
+      .map((entry) => {
+        const name = entry.label?.trim() || entry.taskName?.trim();
+        const task = [name, entry.task].filter(Boolean).join(": ").replace(/\s+/g, " ").trim();
+        return `- ${entry.taskRunId ?? entry.runId}: ${truncateUtf16Safe(task, taskMaxChars)}`;
+      })
+      .join("\n"),
+  });
 }
 
 export function describeChildrenEndedWithoutResult(labels: readonly string[]): string {

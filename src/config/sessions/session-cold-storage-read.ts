@@ -48,7 +48,9 @@ export async function readRestoredSessionTranscript<T>(
     assertCurrent?: () => void;
     coldRead?: SessionColdReadPreparation;
   },
+  signal?: AbortSignal,
 ): Promise<T> {
+  signal?.throwIfAborted();
   options?.assertCurrent?.();
   if (options?.readOnly) {
     return read();
@@ -60,8 +62,15 @@ export async function readRestoredSessionTranscript<T>(
       throw error;
     }
     const { restoreSessionColdTranscript } = await import("./session-cold-storage.js");
-    await restoreSessionColdTranscript(scope, options?.assertCurrent, options?.coldRead);
+    await restoreSessionColdTranscript(
+      scope,
+      options?.assertCurrent,
+      options?.coldRead,
+      undefined,
+      signal,
+    );
   }
+  signal?.throwIfAborted();
   options?.assertCurrent?.();
   return read();
 }

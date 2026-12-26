@@ -97,6 +97,7 @@ export function planStandalonePlugins(sourceRoot, pluginIds) {
 }
 
 export function pruneStandalonePluginDirectories(runtimeRoot, selection) {
+  const prunedSourceDirs = [];
   for (const directory of selection.omittedDirs) {
     for (const parent of ["dist/extensions", "extensions"]) {
       fs.rmSync(path.join(runtimeRoot, parent, directory), { recursive: true, force: true });
@@ -109,6 +110,7 @@ export function pruneStandalonePluginDirectories(runtimeRoot, selection) {
       for (const entry of fs.readdirSync(sourceExtensions, { withFileTypes: true })) {
         if (entry.isDirectory() && !retained.has(entry.name)) {
           fs.rmSync(path.join(sourceExtensions, entry.name), { recursive: true });
+          prunedSourceDirs.push(entry.name);
         }
       }
     }
@@ -123,6 +125,7 @@ export function pruneStandalonePluginDirectories(runtimeRoot, selection) {
     ...selection.omittedDirs.map((dir) => `!dist/extensions/${dir}/**`),
   ];
   fs.writeFileSync(packagePath, JSON.stringify(manifest, null, 2) + "\n");
+  return prunedSourceDirs;
 }
 
 export async function selectStandalonePluginModules(runtimeRoot, moduleEntries, selection) {

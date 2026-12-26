@@ -985,8 +985,8 @@ describeControlUiE2e("Control UI Plugins mocked Gateway E2E", () => {
     const { page } = await setup({ "plugins.catalog.browse": { items: [] } });
     await page.emulateMedia({ colorScheme: "light" });
     await page.goto(`${server.baseUrl}plugins`);
-    await text(page, "No plugins match your search.").waitFor();
-    await text(page, "Try a different search or choose another filter.").waitFor();
+    await text(page, "No plugins found.").waitFor();
+    expect(await text(page, "Try a different search or choose another filter.").count()).toBe(0);
     expect(await page.locator(".plugin-catalog-card").count()).toBe(0);
     if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
       const proof = createControlUiE2eArtifactDir("plugin-empty-search");

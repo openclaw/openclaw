@@ -87,6 +87,11 @@ const stopReasons = new Map<string, StopReason>(
     TOO_MANY_TOOL_CALLS: "error",
     UNEXPECTED_TOOL_CALL: "error",
     NO_IMAGE: "error",
+    ESCALATION: "error",
+    MALFORMED_RESPONSE: "error",
+    MISSING_THOUGHT_SIGNATURE: "error",
+    MODEL_ARMOR: "error",
+    PUP_LIMITED_DISABLED: "error",
   } satisfies Record<FinishReason, StopReason>),
 );
 

@@ -5,6 +5,10 @@ import { resolveThinkingSelection } from "../../src/agents/model-thinking-defaul
 import { runProviderStaticCatalog } from "../../src/plugins/provider-discovery.js";
 import { resolveProviderModelProfilePolicy } from "../../src/plugins/provider-model-profiles.js";
 import { registerSingleProviderPlugin } from "../../src/test-utils/plugin-registration.js";
+import {
+  expectedProfileThinking,
+  expectedThinking,
+} from "../helpers/expected-thinking-selection.js";
 import { loadBundledProviderPlugin } from "../helpers/media-generation/bundled-provider-builders.js";
 
 const provider = "baseten";
@@ -82,32 +86,22 @@ it("attributes Baseten Flash through the source policy and the registered runtim
 
 it("carries a different default while preserving configured and explicit intent", () => {
   const { query, flash, carried } = baseten;
-  expect(resolveThinkingSelection(carried)).toStrictEqual({
-    requestedLevel: "low",
-    level: "low",
-    supported: true,
-    requestedProfileDefault: true,
-  });
+  expect(resolveThinkingSelection(carried)).toStrictEqual(
+    expectedProfileThinking("low", "low", true),
+  );
   const cfg = { agents: { defaults: { thinkingDefault: "max" } } } as const;
-  expect(resolveThinkingSelection({ ...carried, cfg })).toStrictEqual({
-    requestedLevel: "max",
-    level: "max",
-    supported: true,
-  });
+  expect(resolveThinkingSelection({ ...carried, cfg })).toStrictEqual(
+    expectedThinking("max", "max", true),
+  );
   for (const level of ["off", "low", "high"] as const) {
-    expect(resolveThinkingSelection({ ...carried, cfg, level })).toStrictEqual({
-      requestedLevel: level,
-      level,
-      supported: true,
-    });
+    expect(resolveThinkingSelection({ ...carried, cfg, level })).toStrictEqual(
+      expectedThinking(level, level, true),
+    );
   }
   const catalog = [{ ...flash, thinkingLevelMap: { high: null } }];
-  expect(resolveThinkingSelection({ ...query, catalog })).toStrictEqual({
-    requestedLevel: "high",
-    level: "low",
-    supported: false,
-    requestedProfileDefault: true,
-  });
+  expect(resolveThinkingSelection({ ...query, catalog })).toStrictEqual(
+    expectedProfileThinking("high", "low", false),
+  );
 });
 
 it("rejects unrelated routes and ignores stale or incompatible Flash defaults", () => {
@@ -138,11 +132,9 @@ it("keeps Pro on its own native default", () => {
   const sibling = { ...route, modelId: model, wireModelId: model, policy: plugin };
   const preparedModelProfile = prepareCandidateModelProfile(sibling);
   expect(preparedModelProfile.modelProfile.resolved.profileId).toBe("openclaw/base");
-  expect(resolveThinkingSelection({ ...query, model, preparedModelProfile })).toStrictEqual({
-    requestedLevel: "low",
-    level: "low",
-    supported: true,
-  });
+  expect(resolveThinkingSelection({ ...query, model, preparedModelProfile })).toStrictEqual(
+    expectedThinking("low", "low", true),
+  );
 });
 
 it.each(["zai-org/GLM-5.2", "zai-org/GLM-5.2-Fast"])(

@@ -394,6 +394,8 @@ const BrowserRealtimeWebRtcSdpSessionSchema = closedObject({
   transport: Type.Literal("webrtc"),
   voiceSessionId: NonEmptyString,
   clientSecret: NonEmptyString,
+  protocol: Type.Optional(NonEmptyString),
+  providerSessionId: Type.Optional(NonEmptyString),
   offerUrl: Type.Optional(Type.String()),
   offerHeaders: Type.Optional(Type.Record(Type.String(), Type.String())),
   model: Type.Optional(Type.String()),

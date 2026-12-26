@@ -9,8 +9,8 @@ title: "Fish Audio"
 
 OpenClaw supports Fish Audio in two distinct ways:
 
-- **Hosted S2.1 and Drama 3** run through the `fish-audio` speech provider on the Gateway and work across channels, voice notes, Talk, and telephony.
-- **Local S2 Pro** runs inside the native macOS app through the existing `mlx` Talk provider. It stays on the Mac and does not require a Fish API key.
+- **Hosted S2.1 and Drama 3** use the `fish-audio` speech provider and work across channels, voice notes, Talk, and telephony.
+- **Local S2 Pro** runs inside the native macOS app for Talk mode. It stays on the Mac and needs no Fish API key.
 
 <Warning>
 The downloadable S2 Pro weights use the Fish Audio Research License. Personal,
@@ -26,8 +26,7 @@ Install the `fish-audio-speech` plugin:
 openclaw plugins install @openclaw/fish-audio-speech
 ```
 
-The plugin id is `fish-audio-speech`. The provider and TTS configuration id
-remain `fish-audio`.
+The plugin id is `fish-audio-speech`, but the provider id in config is `fish-audio`.
 
 Set an API key from the [Fish Audio API Keys](https://fish.audio/app/api-keys) page:
 
@@ -55,25 +54,19 @@ Then configure the provider:
 }
 ```
 
-`speakerVoiceId` is optional. Without it, Fish Audio uses its default voice.
-`FISH_AUDIO_API_KEY` is also accepted for compatibility with existing community
-plugins, but `FISH_API_KEY` is the standard Fish SDK environment variable.
+Without `speakerVoiceId`, Fish Audio uses its default voice.
+`FISH_AUDIO_API_KEY` also works.
 
 ### Hosted models
 
-| Model             | Use                                                                                                           |
-| ----------------- | ------------------------------------------------------------------------------------------------------------- |
-| `drama-3`         | Released Drama 3. Natural-language voice direction and word-level delivery tags.                              |
-| `drama-3-preview` | Preview. Natural-language voice direction and word-level delivery tags; behavior and availability may change. |
-| `s2.1-pro`        | Default. Production S2.1 service with the hosted service guarantees attached to your plan.                    |
-| `s2.1-pro-free`   | Promotional S2.1 access that ended on August 31, 2026; no TTFA or DPA guarantees.                             |
-| `s2-pro`          | Previous S2 generation.                                                                                       |
-| `s1`              | Previous generation with parenthesized emotion controls.                                                      |
-
-The provider requests MP3 for ordinary audio, Opus at 48 kHz for native voice
-notes, and raw PCM at 8 kHz for telephony. For Discord voice, OpenClaw consumes
-Fish Audio's chunked HTTP response as it arrives instead of waiting for the
-entire clip.
+| Model             | Use                                                                   |
+| ----------------- | --------------------------------------------------------------------- |
+| `s2.1-pro`        | Default. Production S2.1 service with your plan's service guarantees. |
+| `drama-3`         | Natural-language voice direction and word-level delivery tags.        |
+| `drama-3-preview` | Preview of Drama 3. Behavior and availability may change.             |
+| `s2-pro`          | Previous S2 generation.                                               |
+| `s1`              | Previous generation with parenthesized emotion controls.              |
+| `s2.1-pro-free`   | Promotional access ended on August 31, 2026.                          |
 
 ### Expressive speech
 
@@ -88,12 +81,10 @@ and free-form instructions such as `[professional broadcast tone]`.
 
 ### Drama 3
 
-Set `tts.providers.fish-audio.model` to `"drama-3"` to opt in. The provider
-continues to default to `s2.1-pro`; existing configurations do not
-automatically switch. `"drama-3-preview"` remains accepted. For a Talk-specific
-override, use `talk.providers.fish-audio.modelId: "drama-3"`.
+Set `tts.providers.fish-audio.model` to `"drama-3"`. For Talk only, use
+`talk.providers.fish-audio.modelId: "drama-3"`.
 
-Drama 3 uses the same hosted API, API key, and voice ids. It accepts
+Drama 3 uses the same API key and voice ids. It accepts
 plain-language directions in square brackets, sounds and pauses, and paired
 tags that affect only the enclosed words:
 
@@ -102,29 +93,21 @@ tags that affect only the enclosed words:
 ```
 
 Supported delivery tags include `<whisper>`, `<emphasis>`, `<soft>`, `<fast>`,
-`<slow>`, `<stress>`, and `<forceful>`. Directions belong in the spoken text,
-not a separate model or voice setting.
-
-See [Fish Audio Drama 3](https://docs.fish.audio/features/text-to-speech/drama-3)
-for direction examples and limitations. OpenClaw currently selects one
-Fish voice per synthesis request; Fish's multi-speaker `reference_id` arrays
-are not exposed by this provider.
+`<slow>`, `<stress>`, and `<forceful>`. See
+[Fish Audio Drama 3](https://docs.fish.audio/features/text-to-speech/drama-3)
+for examples and limitations. OpenClaw uses one voice per request.
 
 ### Voice selection and cloning
 
-Use `/tts status` to inspect the active provider and `/tts audio <text>` for a
-one-off clip. Fish voice ids can come from your own trained voices or the public
-Fish voice library. OpenClaw lists your voices first, then a bounded page of
-popular public voices.
+Use `/tts status` to see the active provider and `/tts audio <text>` for a
+one-off clip. Voice ids can come from your own trained voices or the public
+Fish voice library.
 
-The speech provider consumes existing voice ids; it does not upload recordings
-or create voice models. Voice creation is a separate consent-sensitive action
-in the Fish Audio app or API.
+OpenClaw does not upload recordings or create voices. Create them in the Fish Audio app or API.
 
 ## Local S2 Pro on macOS
 
-The native macOS app bundles an isolated MLX TTS helper. On Apple silicon, point
-the existing `mlx` Talk provider at the 8-bit Fish conversion:
+On Apple silicon, set the `mlx` Talk provider to the 8-bit Fish model:
 
 ```json5
 {
@@ -139,9 +122,7 @@ the existing `mlx` Talk provider at the 8-bit Fish conversion:
 }
 ```
 
-The first utterance downloads about 6.8 GB of model and codec data. OpenClaw
-keeps one selected MLX model resident for repeated utterances, then unloads it
-after five idle minutes, app shutdown, or memory pressure.
+The first use downloads about 6.8 GB. The model unloads after five idle minutes.
 
 ### Local reference voice
 
@@ -163,15 +144,11 @@ When the Gateway and macOS app share the same filesystem, configure a clean
 }
 ```
 
-`referenceAudioPath` is resolved on the Mac running the native app, not on a
-remote Gateway. The file stays local: the app passes it only to its isolated MLX
-helper. Local Fish output is streamed as PCM into Talk playback so speech can
-start before a long generation finishes.
+The path is on the Mac that runs the app, not on a remote Gateway. The recording stays on that Mac.
 
 <Note>
-Local MLX currently applies only to native macOS Talk. Other channels and
-clients use the Gateway-selected hosted speech provider. iOS and Android retain
-their existing native/system and Gateway Talk paths.
+Local MLX works only in native macOS Talk. Other channels and
+clients use the hosted speech provider.
 </Note>
 
 ## Troubleshooting

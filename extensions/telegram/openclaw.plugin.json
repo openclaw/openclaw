@@ -3,6 +3,9 @@
   "categories": ["channels"],
   "name": "Telegram",
   "description": "OpenClaw Telegram channel plugin.",
+  "homepage": "https://telegram.org/",
+  "privacyPolicyUrl": "https://telegram.org/privacy",
+  "termsOfServiceUrl": "https://telegram.org/tos/bot-developers",
   "doctorContract": {
     "configRepair": true,
     "stateMigrations": [{ "id": "telegram-update-offsets", "phase": "after-session-repair" }, { "id": "telegram-json-ingress-spool" }]

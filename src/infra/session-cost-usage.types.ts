@@ -19,6 +19,7 @@ export type UsageCostTranscriptFile = {
   eventCount?: number;
   maxSeq?: number;
   generation?: string | null;
+  rewriteUpdatedAtMs?: number;
   cold?: boolean;
 };
 

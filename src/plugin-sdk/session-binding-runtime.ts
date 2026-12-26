@@ -7,6 +7,7 @@ import {
 import { projectPluginSessionEntry } from "./session-store-runtime-internal.js";
 
 export type { PreparedSessionSourceAssertion } from "../config/sessions/session-source-authority.js";
+export type { ChannelInteractionBindingV1 } from "../plugins/runtime/runtime-session-events.js";
 
 export async function captureSessionEntryCurrentCheckAsync(
   params: Parameters<typeof captureSessionEntryCurrentCheckAsyncInternal>[0],

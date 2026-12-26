@@ -308,12 +308,15 @@ it("keeps the scroll position when the pointer highlights a clipped edge row", a
   const rect = edgeRow.getBoundingClientRect();
   expect(rect.top).toBeLessThan(bounds.bottom);
   expect(rect.bottom).toBeGreaterThan(bounds.bottom);
+  using contains = vi.spyOn(list, "contains");
   await userEvent.hover(list, {
     position: { x: 24, y: Math.round((rect.top + bounds.bottom) / 2 - bounds.top) },
   });
   await waitForSolid(() => expect(edgeRow.hasAttribute("data-highlighted")).toBe(true));
   await settle();
   expect(list.scrollTop).toBe(top);
+  expect(document.activeElement).toBe(input(element));
+  expect(contains).not.toHaveBeenCalledWith(rows[0]);
   await pressKey(element, "ArrowDown");
   await waitForSolid(() => expect(list.scrollTop).toBeGreaterThan(top));
 });

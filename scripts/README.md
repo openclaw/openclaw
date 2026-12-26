@@ -805,9 +805,15 @@ same 50-update warmup, then capture four rounds without updates (idle or repeate
 mount/retirement). Compare these with the update workload to distinguish
 Inspector/allocator footprint from surviving application data.
 Each checkpoint drains intentional retirement timers, clears synthetic request
-history, requests two GCs and saves a heap snapshot. Each observation gets its
-own browser process. Reports include process-tree RSS, WebKit resource categories,
-heap class counts, detached DOM and active resource counters.
+history, samples process-tree RSS, requests two GCs, then samples RSS again.
+Each observation gets its own browser process. Chromium and WebKit also save
+heap snapshots. Firefox supports the memory workloads through bounded Playwright
+GC requests; heap sizes, snapshots and detached-node counts remain unavailable.
+The `memory-route-new-session` scene checks retired hosts against unowned and
+deliberately retained WeakRef controls. `cache-natural-scalar` requires Chromium
+and is recorded as unsupported on other engines.
+Use `--engines firefox --steps memory-route-new-session,memory-long-session`
+to collect Firefox liveness and RSS without heap snapshots.
 
 `--steps memory-working-day` runs ten rounds of session switches, streaming,
 route/settings visits, pickers, dialogs and reconnects in one document. Use
@@ -817,7 +823,8 @@ once, and records a parked checkpoint. The fixture remains 200 sessions at every
 length. The manifest and scenario evidence record the selected workload; compare
 only runs with the same round count.
 
-Memory captures are excluded from the latency table. Compare warm and later
+Memory captures are excluded from the latency table. GC requests do not guarantee
+that every unreachable object is collected. Compare warm and later
 checkpoints within each engine before attributing growth: Inspector/JIT warmup,
 retained Chat panes and bounded caches are not leaks. WebKit snapshot self sizes
 omit some backing stores, and its DOM counts cover JavaScript wrappers;
@@ -1293,17 +1300,20 @@ use. Only the selected guard rules affect the exit status.
 
 ## Script Families
 
-`pnpm check:database-workers` validates worker boundaries, deprecated SDK
-compatibility, and personal credential writers against current sources. Use
-`pnpm db:worker-inventory:check` to verify the generated inventory.
+The database-worker ratchet always analyzes current sources, including personal
+credential writers. Its historical inventory reuses the build-artifact cache
+under `.artifacts`: the key includes the base Git tree, analyzer/config source,
+native compiler/API bytes, Node version, platform and checkout path. One base
+generation is retained per cache root; changed inputs or damaged outputs rebuild
+it. The complete semantic program is preserved on cache misses.
 
-`pnpm check:sql-portability` runs `check-sql-portability.mts`.
+`pnpm check:database-dialect-ratchet` also runs `check-sql-portability.mts`.
 It rejects multi-argument `fn("max" | "min", [...])` (including `fn.agg`),
 equivalent raw SQL, and negative literal LIMITs in production `src`, `extensions`,
 and `packages` code and SQL source files. Use the existing database-engine expression helpers. This
 is a syntax check: it does not infer the values of variable argument lists or
 prove general control-flow reachability.
-Both checks accept `--staged` to read the index.
+The existing `--staged` mode checks the index, including this portability guard.
 
 A physically SQLite-only owner or an explicitly `!postgres`-guarded expression
 can put `/* pg-sqlite-only: <specific owner or guard reason> */` immediately before

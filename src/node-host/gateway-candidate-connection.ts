@@ -51,7 +51,7 @@ export function formatGatewayCandidateUrl(gateway: NodeHostGatewayConfig): strin
     if (!gateway.openclawId) {
       throw new Error("OpenClaw ID node target is missing");
     }
-    return `openclaw-id://${gateway.openclawId.pin.claw_id}`;
+    return `openclaw-id://${gateway.openclawId.v === 2 ? encodeURIComponent(gateway.openclawId.clawId) : gateway.openclawId.pin.claw_id}`;
   }
   const host = gateway.host ?? "127.0.0.1";
   const urlHost =

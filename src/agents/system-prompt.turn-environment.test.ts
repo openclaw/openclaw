@@ -34,6 +34,8 @@ describe("turn environment", () => {
     expect(webchat.turnEnvironment).toMatch(/^## Turn Environment\n/);
     expect(webchat.turnEnvironment).toContain("Reasoning=on");
     expect(webchat.turnEnvironment).toContain("## Control UI Embed");
+    expect(webchat.turnEnvironment).toContain("Side chat opens a separate fork");
+    expect(webchat.systemPrompt).not.toContain("Side chat opens a separate fork");
     expect(webchat.turnEnvironment).toContain(
       "This turn: channel=webchat | channel_capabilities=markdowndetails | active_node=laptop",
     );

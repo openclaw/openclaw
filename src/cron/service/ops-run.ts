@@ -30,6 +30,9 @@ async function requestManualCronRun(
   mode?: CronRunMode,
   options: ManualRunOptions = {},
 ): Promise<{ requested: RequestedCronRun } | CronRunResult> {
+  if (!state.schedulerStarted && state.deps.resumeOpenClawIdSuspension) {
+    await state.deps.resumeOpenClawIdSuspension();
+  }
   const tracking = { ...options, terminalTracker: options.terminalTracker ?? { emitted: false } };
   const result = await locked(state, async () => {
     const source = captureCronServiceMutationSource(state);
