@@ -12,6 +12,7 @@ import {
   resolveRequiredHomeDir,
   resolveRequiredOsHomeDir,
   resolveUserPath,
+  withUserPathBaseDirectory,
 } from "./home-dir.js";
 
 describe("resolveEffectiveHomeDir", () => {
@@ -308,5 +309,54 @@ describe.skipIf(process.platform === "win32")("resolveFilesystemPath", () => {
     fs.symlinkSync(path.join(root, "physical", "nested", "file"), path.join(root, "file-link"));
     expect(() => resolveFilesystemPath(`${root}/missing/../plugin-link`)).toThrow("ENOENT");
     expect(() => resolveFilesystemPath(`${root}/file-link/../plugin-link`)).toThrow("ENOTDIR");
+  });
+
+  it("requires a directory for trailing slash or `/.` on existing files", () => {
+    const root = fs.realpathSync(tempDirs.make("filesystem-path-directory-suffix-"));
+    const file = path.join(root, "existing.zip");
+    const nested = path.join(root, "nested");
+    fs.writeFileSync(file, "marker");
+    fs.mkdirSync(nested);
+
+    for (const candidate of [
+      `${file}/`,
+      `${file}/.`,
+      `${nested}/../existing.zip/`,
+      `${nested}/../existing.zip/.`,
+    ]) {
+      let error: unknown;
+      try {
+        resolveFilesystemPath(candidate);
+      } catch (caught) {
+        error = caught;
+      }
+      expect(error, candidate).toMatchObject({ code: "ENOTDIR", path: file });
+    }
+
+    let relativeError: unknown;
+    try {
+      withUserPathBaseDirectory(root, () => resolveFilesystemPath("existing.zip/"));
+    } catch (caught) {
+      relativeError = caught;
+    }
+    expect(relativeError).toMatchObject({ code: "ENOTDIR", path: file });
+    expect(fs.readFileSync(file, "utf8")).toBe("marker");
+  });
+
+  it("keeps plain files, directories, and missing targets compatible", () => {
+    const root = fs.realpathSync(tempDirs.make("filesystem-path-directory-compat-"));
+    const file = path.join(root, "existing.zip");
+    const nested = path.join(root, "nested");
+    const directory = path.join(root, "folder");
+    fs.writeFileSync(file, "marker");
+    fs.mkdirSync(nested);
+    fs.mkdirSync(directory);
+
+    expect(resolveFilesystemPath(file)).toBe(file);
+    expect(resolveFilesystemPath(`${directory}/`)).toBe(directory);
+    expect(resolveFilesystemPath(`${directory}/.`)).toBe(directory);
+    expect(resolveFilesystemPath(`${nested}/../folder/`)).toBe(directory);
+    expect(resolveFilesystemPath(`${root}/missing/`)).toBe(path.join(root, "missing"));
+    expect(resolveFilesystemPath(`${root}/missing/.`)).toBe(path.join(root, "missing"));
   });
 });

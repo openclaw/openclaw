@@ -636,6 +636,32 @@ describe("gateway-cli coverage", () => {
     expect(fs.existsSync(outputPath)).toBe(false);
   });
 
+  it.skipIf(process.platform === "win32")(
+    "rejects gateway diagnostics export --output with a directory suffix on an existing file",
+    async () => {
+      const tempDir = tempDirs.make("openclaw-gateway-cli-suffix-");
+      const outputPath = path.join(tempDir, "diagnostics.zip");
+      fs.writeFileSync(outputPath, "marker");
+      await withEnvAsync(
+        { OPENCLAW_STATE_DIR: tempDir, OPENCLAW_TEST_FILE_LOG: undefined },
+        async () => {
+          for (const suffix of ["/", "/."]) {
+            gatewayProgram = createGatewayProgram();
+            await expectGatewayExit([
+              "diagnostics",
+              "export",
+              "--output",
+              `${outputPath}${suffix}`,
+            ]);
+          }
+        },
+      );
+
+      expect(runtimeErrors.join("\n")).toContain("ENOTDIR");
+      expect(fs.readFileSync(outputPath, "utf8")).toBe("marker");
+    },
+  );
+
   it.each<[DiscoveredBeacon, string | null]>([
     [
       {

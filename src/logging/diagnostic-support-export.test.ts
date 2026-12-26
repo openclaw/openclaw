@@ -956,6 +956,49 @@ describe("diagnostic support export", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32")(
+    "rejects a directory suffix on an existing output file without replacing it",
+    async () => {
+      const subdir = path.join(tempDir, "sub");
+      const outputPath = path.join(tempDir, "existing.zip");
+      fs.mkdirSync(subdir);
+      fs.writeFileSync(outputPath, "marker");
+
+      for (const candidate of [`${outputPath}/`, `${outputPath}/.`, `${subdir}/../existing.zip/`]) {
+        await expect(writeDiagnosticSupportExport({ outputPath: candidate })).rejects.toMatchObject(
+          {
+            code: "ENOTDIR",
+          },
+        );
+        expect(fs.readFileSync(outputPath, "utf8")).toBe("marker");
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "writes into directories with a directory suffix and still replaces a plain file path",
+    async () => {
+      const expectedName = `openclaw-diagnostics-2026-04-22T12-00-01-000Z-${process.pid}.zip`;
+      for (const [directoryName, suffix] of [
+        ["exports-slash", "/"],
+        ["exports-dot", "/."],
+      ] as const) {
+        const directory = path.join(tempDir, directoryName);
+        fs.mkdirSync(directory);
+        const result = await writeDiagnosticSupportExport({ outputPath: `${directory}${suffix}` });
+        expect(result.path).toBe(path.join(directory, expectedName));
+        expect(fs.existsSync(result.path)).toBe(true);
+      }
+
+      const filePath = path.join(tempDir, "explicit.zip");
+      fs.writeFileSync(filePath, "old export");
+      const result = await writeDiagnosticSupportExport({ outputPath: filePath });
+      expect(result.path).toBe(filePath);
+      const zip = await JSZip.loadAsync(fs.readFileSync(filePath));
+      expect(zip.file("manifest.json")).toBeTruthy();
+    },
+  );
+
   it("treats a blank output path as omitted and writes to the default support directory", async () => {
     const result = await writeDiagnosticSupportExport({ outputPath: "   " });
 
