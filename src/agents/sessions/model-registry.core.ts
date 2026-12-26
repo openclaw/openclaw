@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import { hasDefaultedMaxTokens } from "../../config/model-provider-rows.js";
 import { projectConfigOntoRuntimeSourceSnapshot } from "../../config/runtime-source-projection.js";
 import type { ModelProviderConfig } from "../../config/types.models.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -417,6 +418,7 @@ export class ModelRegistry {
             api: model.api ?? saved?.api ?? configured.api,
             baseUrl: model.baseUrl ?? saved?.baseUrl ?? configured.baseUrl,
             maxTokensSource: "configured",
+            ...(hasDefaultedMaxTokens(model) ? { maxTokensDefaulted: true } : {}),
             headers: sanitizeModelHeaders(model.headers),
           };
         }),
