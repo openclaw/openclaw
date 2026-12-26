@@ -443,7 +443,6 @@ describe("MCP HTTP fetch helpers", () => {
       );
       expect(findMcpOAuthTransportError(error)).toMatchObject({
         reason: "tls-certificate",
-        requestMethod: "POST",
         requestSent,
       });
     },

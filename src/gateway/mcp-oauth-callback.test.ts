@@ -167,7 +167,7 @@ it.each(["provider", "exchange"])("does not expose %s failures", async (source) 
   }
 });
 
-it("shows fixed certificate recovery for a validated shared callback token exchange", async () => {
+it("shows fixed certificate recovery for a validated shared callback", async () => {
   mocks.readPending.mockResolvedValue(SHARED_STORE_KEY);
   mocks.readStore.mockResolvedValue({
     lastAuthorizationUrl: AUTHORIZATION_URL,
@@ -177,7 +177,7 @@ it("shows fixed certificate recovery for a validated shared callback token excha
     new McpOAuthTransportError(
       "certificate failure at https://private.example/token (SYNTHETIC_CERT_CODE)",
       false,
-      { reason: "tls-certificate", requestMethod: "POST" },
+      { reason: "tls-certificate" },
     ),
   );
 
@@ -195,7 +195,6 @@ it("keeps certificate failures generic for requester callbacks", async () => {
   mocks.complete.mockRejectedValue(
     new McpOAuthTransportError("sensitive certificate details", false, {
       reason: "tls-certificate",
-      requestMethod: "POST",
     }),
   );
 

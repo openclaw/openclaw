@@ -46,18 +46,13 @@ export class McpOAuthTransportError extends Error {
   constructor(
     message: string,
     readonly requestSent: boolean,
-    options?: ErrorOptions & {
-      reason?: "insecure-redirect" | "tls-certificate";
-      requestMethod?: string;
-    },
+    options?: ErrorOptions & { reason?: "insecure-redirect" | "tls-certificate" },
   ) {
     super(message, options);
     this.reason = options?.reason;
-    this.requestMethod = options?.requestMethod;
   }
 
   readonly reason: "insecure-redirect" | "tls-certificate" | undefined;
-  readonly requestMethod: string | undefined;
 }
 
 export function findMcpOAuthTransportError(error: unknown): McpOAuthTransportError | undefined {
@@ -137,14 +132,11 @@ function buildMcpHttpFetchWithRedirectPolicy(
   const issuerIsServerRoot =
     params.resourceUrl !== undefined && issuer?.href === new URL("/", params.resourceUrl).href;
 
-  const buildPreRegisteredClientTransport = (requestMethod: string) => {
+  const buildPreRegisteredClientTransport = () => {
     let requestSent = false;
     const refusal = (
       message: string,
-      options: ErrorOptions & {
-        reason: "insecure-redirect" | "tls-certificate";
-        requestMethod?: string;
-      },
+      options: ErrorOptions & { reason: "insecure-redirect" | "tls-certificate" },
     ) => {
       const error = new McpOAuthTransportError(message, requestSent, options);
       // For resource metadata, the MCP SDK rethrows only a TypeError. After any other error it
@@ -168,11 +160,7 @@ function buildMcpHttpFetchWithRedirectPolicy(
             (params.sslVerify === false
               ? " sslVerify: false does not cover this OAuth request."
               : ""),
-          {
-            cause: error,
-            reason: "tls-certificate",
-            requestMethod,
-          },
+          { cause: error, reason: "tls-certificate" },
         );
       }
     };
@@ -220,7 +208,7 @@ function buildMcpHttpFetchWithRedirectPolicy(
   return async (url, init) => {
     const request = resolveFetchRequest(url, init);
     const preRegisteredClientTransport = oauth?.clientId
-      ? buildPreRegisteredClientTransport(request.init?.method?.toUpperCase() ?? "GET")
+      ? buildPreRegisteredClientTransport()
       : undefined;
     const headers = request.init?.headers;
     if (params.observeAuthorization && headers) {

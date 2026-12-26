@@ -179,13 +179,11 @@ export async function handleMcpOAuthCallback(
     params.log.warn(
       `MCP OAuth callback failed for server "${configuredServer.serverName}": ${formatErrorMessage(error)}`,
     );
-    const transportError = findMcpOAuthTransportError(error);
-    const tokenCertificateRefusal =
-      transportError?.reason === "tls-certificate" && transportError.requestMethod === "POST";
+    const certificateRefusal = findMcpOAuthTransportError(error)?.reason === "tls-certificate";
     respondHtml(
       res,
       400,
-      sharedServer && tokenCertificateRefusal ? CERTIFICATE_RECOVERY_HTML : RETRY_HTML,
+      sharedServer && certificateRefusal ? CERTIFICATE_RECOVERY_HTML : RETRY_HTML,
     );
   }
   return true;
