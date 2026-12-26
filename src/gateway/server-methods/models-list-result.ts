@@ -746,6 +746,10 @@ export async function prepareModelsListResult({
             agentId,
             entry,
             variants,
+            pinnedRuntime:
+              selectedModel?.provider === entry.provider && selectedModel.model === entry.id
+                ? scope?.turnModel?.pinnedRuntime
+                : undefined,
             requestedRuntimes: configuredEntriesByKey.get(ref)?.pickerRuntimes,
             defaultRuntimes: defaultEntriesByKey?.get(ref)?.pickerRuntimes,
             previewDefaultBase,

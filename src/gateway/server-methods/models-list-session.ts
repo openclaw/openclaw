@@ -51,10 +51,10 @@ export async function prepareSessionModelsList({
           assertCurrent,
         })
       : undefined;
+  const modelRef = runtimeOwnership?.modelRef;
+  const pinnedRuntime = modelRef && resolveSessionCatalogRuntime(readScope?.sessionEntry);
   const scope: ChatMetadataReadParams | undefined =
-    readScope && runtimeOwnership?.modelRef
-      ? { ...readScope, turnModel: runtimeOwnership.modelRef }
-      : readScope;
+    readScope && modelRef ? { ...readScope, turnModel: { ...modelRef, pinnedRuntime } } : readScope;
   const request = scope === readScope ? input : { ...input, readScope: scope };
   const retained =
     recovery && !params.refresh
