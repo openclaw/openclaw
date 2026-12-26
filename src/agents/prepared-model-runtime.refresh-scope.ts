@@ -350,21 +350,28 @@ export function createPreparedModelRuntimeRecovery(host: {
         waitForReplacement,
       });
     }
-    if (
-      !owner.needsRefresh ||
-      owner.refreshError !== recovery.error ||
-      (demand === "scheduled" && recovery.scheduledAttempted)
-    ) {
+    if (!owner.needsRefresh || owner.refreshError !== recovery.error) {
+      return;
+    }
+    const spent = demand === "scheduled" && recovery.scheduledAttempted;
+    if (spent && !waitForReplacement) {
       return;
     }
     const now = Date.now();
     const retryAfter = hasPendingGatewayRestart()
       ? now + CATALOG_RECOVERY_DEMAND_COOLDOWN_MS
       : recovery.retryAfter;
-    if (now < retryAfter) {
-      throw new PreparedModelRuntimeRecoveryError(agentId, "backoff", retryAfter, {
-        cause: recovery.error,
-      });
+    if (spent || now < retryAfter) {
+      const error = new PreparedModelRuntimeRecoveryError(
+        agentId,
+        spent ? "attempt-failed" : "backoff",
+        retryAfter,
+        { cause: recovery.error },
+      );
+      if (waitForReplacement) {
+        return waitForReplacement(Promise.reject(error), abortSignal);
+      }
+      throw error;
     }
     assertPreparedModelRuntimeAdmissionCanWait(owner);
     if (demand === "scheduled") {

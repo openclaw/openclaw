@@ -253,6 +253,10 @@ async function acquirePreparedModelRuntimeLeaseAttempt(
     const awaited = replacement;
     const pending = racePromiseWithAbortSignal(awaited.promise, options.abortSignal);
     if (options.waitForReplacement) {
+      const recovery = resolveConfiguredOwner(context.owners, rawInput)?.catalogRecovery;
+      if (recovery?.replacementGateId === awaited.gateId) {
+        recovery.scheduledAttempted = true;
+      }
       await options.waitForReplacement(pending, options.abortSignal);
     } else {
       await pending;

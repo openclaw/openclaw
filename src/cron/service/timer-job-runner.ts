@@ -22,6 +22,7 @@ import { resolveAdmittedCronCompletionStatus } from "../completion-status.js";
 import { settleLearningReport } from "../conversation-learning.js";
 import type { CronCompletionDeliveryFence } from "../delivery-attempt-fence.js";
 import { resolveCronDeliveryPlan } from "../delivery-plan.js";
+import { resolveCronExecutionRetryHint } from "../retry-hint.js";
 import { createCronRunDiagnosticsFromError } from "../run-diagnostics.js";
 import type { CronRunReceiptHandle } from "../store/run-receipt.types.js";
 import type { CronAgentExecutionStarted, CronJob, CronRunErrorClassification } from "../types.js";
@@ -266,7 +267,7 @@ async function executeJobCoreWithTimeoutUnfinalized(
   const progress: CronRunProgress = {};
   let hadPotentialSideEffects = false;
   let firedTrigger: CronCoreRunOutcome["triggerEval"];
-  let replacementRejected = false;
+  let rejectedPublication: { cause: unknown } | undefined;
   let reportEffect: (() => void) | undefined;
   let committedReminder: CronCoreRunOutcome | undefined;
   let commandSettlement: Promise<CronCoreRunOutcome> | undefined;
@@ -478,10 +479,13 @@ async function executeJobCoreWithTimeoutUnfinalized(
         firedTrigger = outcome;
       },
       waitForReplacement: async (pending, signal) => {
+        rejectedPublication = undefined;
         try {
           await pending;
         } catch (error) {
-          replacementRejected = !signal?.aborted && !runAbortController.signal.aborted;
+          if (!signal?.aborted && !runAbortController.signal.aborted) {
+            rejectedPublication = { cause: error };
+          }
           throw error;
         }
       },
@@ -513,7 +517,11 @@ async function executeJobCoreWithTimeoutUnfinalized(
     const runPromise = trackAsyncWork(async () => {
       let rejectedBeforePayload = false;
       const result = await corePromise.catch((error: unknown) => {
-        if (!firedTrigger && !hadPotentialSideEffects && !replacementRejected) {
+        if (
+          !firedTrigger &&
+          !hadPotentialSideEffects &&
+          !(rejectedPublication && rejectedPublication.cause === error)
+        ) {
           throw error;
         }
         rejectedBeforePayload = true;
@@ -524,10 +532,22 @@ async function executeJobCoreWithTimeoutUnfinalized(
         if (hadPotentialSideEffects) {
           result.hadPotentialSideEffects = true;
         }
-        if (replacementRejected && !runAbortController.signal.aborted && !result.executionStarted) {
+        if (
+          rejectedPublication &&
+          !runAbortController.signal.aborted &&
+          !result.executionStarted &&
+          !result.errorClassification &&
+          (result.error === normalizeCronRunErrorText(rejectedPublication.cause) ||
+            result.error === String(rejectedPublication.cause))
+        ) {
           rejectedBeforePayload = true;
           result.executionStarted = false;
-          result.errorClassification = { kind: "transient-preflight" };
+          if (
+            !resolveCronExecutionRetryHint({ error: result.error, executionStarted: false })
+              .retryable
+          ) {
+            result.errorClassification = { kind: "transient-preflight" };
+          }
         }
       }
       if (learning) {

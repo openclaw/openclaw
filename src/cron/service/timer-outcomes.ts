@@ -316,7 +316,7 @@ export function applyJobResult(
           result.delivery?.resolved,
           result.triggerEval?.fired !== false &&
             !(
-              terminalOneShot &&
+              (terminalOneShot || (!sameOccurrence && isRecurringTimeSchedule(job.schedule))) &&
               result.status === "error" &&
               primaryDelivery.status === "not-requested"
             ),
@@ -642,7 +642,6 @@ export function applyJobResult(
           : normalNext !== undefined
             ? Math.max(normalNext, backoffNext)
             : backoffNext;
-      pendingTransientRetry = holdsForRetry && job.state.nextRunAtMs !== undefined;
       state.deps.log.info(
         {
           jobId: job.id,
