@@ -4,7 +4,7 @@ import type { OpenClawStateDatabase } from "../../state/openclaw-state-db-contra
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
 import type { CronJobPolicyContext } from "../service/state.js";
 import { restoreLegacyTimedEnds } from "./legacy-one-shot-receipts.worker.js";
-import { loadedCronStoreFromRows, loadCronRows } from "./row-codec.js";
+import { loadedCronStoreFromRows, loadCronRows, rebindRunReceipts } from "./row-codec.js";
 import { receiptFromRow, type CronRunReceiptDatabase } from "./run-receipt-read.js";
 import { ensureCronRunReceiptSchema } from "./run-receipt-store.js";
 import { prepareCronRunReceiptWriteSchema } from "./run-receipt-write-admission.js";
@@ -22,7 +22,14 @@ export function recoverCronRunsInWorker(
     ({ db }) => {
       ensureCronRunReceiptSchema(db);
       const receiptSchema = prepareCronRunReceiptWriteSchema(db);
-      const jobs = loadedCronStoreFromRows(loadCronRows(db, input.storeKey)).store.jobs;
+      const rows = loadCronRows(db, input.storeKey);
+      const jobs = loadedCronStoreFromRows(rows).store.jobs;
+      for (const row of rows) {
+        const job = jobs.find((candidate) => candidate.id === row.job_id);
+        if (job) {
+          rebindRunReceipts(db, row, job);
+        }
+      }
       restoreLegacyTimedEnds(db, input.storeKey, jobs);
       loadCronRuntimeAuthorities({ db, storeKey: input.storeKey, jobs });
       const liveReceiptIds = new Set(input.liveReceiptIds);

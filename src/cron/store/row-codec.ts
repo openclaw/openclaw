@@ -452,6 +452,9 @@ export function upsertCronJobRow(
     ? resolveCronJobGrantDefinitionRevision(existingJob)
     : null;
   const saved = existingRow && readJobWithSavedLogin(existingRow);
+  if (existingRow && existingJob) {
+    rebindRunReceipts(db, existingRow, existingJob);
+  }
   if (saved && existingJob && hasStandingGrantGenerationCompanion(db)) {
     rebindStandingGrants(db, saved, existingJob);
   }
@@ -555,6 +558,21 @@ export function upsertCronJobRow(
     ),
   );
   return normalized;
+}
+
+export function rebindRunReceipts(db: EngineConnection, row: CronJobReadRow, job: CronStoredJob) {
+  const saved = readJobWithSavedLogin(row);
+  if (saved && tableExists(db, "cron_run_receipts")) {
+    executeSqliteQuerySync(
+      db,
+      getCronStoreKysely(db)
+        .updateTable("cron_run_receipts")
+        .set({ config_revision: hashCronJobConfig(projectCronJobThroughStorageCodec(job)) })
+        .where("job_id", "=", job.id)
+        .where("status", "=", "running")
+        .where("config_revision", "=", hashCronJobConfig(saved)),
+    );
+  }
 }
 
 function rebindStandingGrants(db: EngineConnection, saved: CronStoredJob, job: CronStoredJob) {
