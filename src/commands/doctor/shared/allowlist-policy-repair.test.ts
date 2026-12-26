@@ -29,8 +29,8 @@ describe("doctor allowlist-policy repair", () => {
     readChannelAllowFromStoreMock.mockReset();
   });
 
-  it.each(["@alice:example.org,@eve:example.org", " "])(
-    "does not replace text %j",
+  it.each(["@alice:example.org,@eve:example.org", " ", 222])(
+    "does not replace a value outside a list: %j",
     async (text) => {
       readChannelAllowFromStoreMock.mockResolvedValue(["@bob:example.org"]);
       const dm = { policy: "allowlist", allowFrom: text };

@@ -88,10 +88,12 @@ function migrateRecord(params: {
   parentHadGroupAllowFrom?: boolean;
   prefix: string;
 }): void {
+  const groupAllowFrom = params.account.groupAllowFrom ?? params.parent?.groupAllowFrom;
   if (
     !params.canWriteGroupAllowFrom ||
     Array.isArray(params.account.groupAllowFrom) ||
-    normalizeOptionalString(params.account.groupAllowFrom ?? params.parent?.groupAllowFrom) ||
+    typeof groupAllowFrom === "number" ||
+    normalizeOptionalString(groupAllowFrom) ||
     params.parentHadGroupAllowFrom ||
     (params.account.groupPolicy ?? params.parent?.groupPolicy ?? params.defaultGroupPolicy) ===
       "disabled"
