@@ -36,7 +36,7 @@ The shared `mantis-validate-trusted-ref` action uses the pinned Git owner for on
 
 Mantis installers and worktree preparation also use that pinned owner, prepared immediately after the harness checkout in each run job. Discord status reactions and thread attachment retain their two depth-one Crabbox clones with 120-second deadlines through `--git 120`. Slack desktop retains init, remote-add, one depth-one fetch of `main`, and detached `FETCH_HEAD` checkout; only its fetch has a 120-second deadline. All six worktree additions across status reactions, thread attachment, Slack desktop, and Web UI chat proof use `--checkout-git 0` from the harness checkout. Local init, remote-add, checkout, and worktree operations have no operation deadline. Ownership failure or cancellation is terminal before subsequent Git operations, Go/pnpm builds, checks, or outputs. No current Mantis Git invocation uses GNU `timeout`.
 
-Auto Response, PR context and evidence, and both PR CI Sweeper jobs fetch only the scripts they import at the selected revision. Keep each sparse file list in sync with its entry point. The workflow tests load each helper from those files alone.
+Auto Response and both PR CI Sweeper jobs fetch only the scripts they import at the selected revision. Keep each sparse file list in sync with its entry point. The workflow tests load each helper from those files alone.
 
 Periphery checks out the merge commit and its parents with only `scripts/native-protocol-inputs.json` in the working tree. It compares the merge tree with its first parent using `git diff-tree -r --quiet --no-renames`. This catches moves into and out of scope without fetching Swift source. The index and scan jobs keep their own checkouts.
 

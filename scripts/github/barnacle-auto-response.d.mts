@@ -1,11 +1,9 @@
 export const managedLabelSpecs: Record<string, { color: string; description: string }>;
 export const candidateLabels: Record<
-  | "blankTemplate"
   | "lowSignalDocs"
   | "docsDiscoverability"
   | "testOnlyNoBug"
   | "refactorOnly"
-  | "needsPrContext"
   | "dirtyCandidate"
   | "riskyInfra"
   | "externalPluginCandidate",

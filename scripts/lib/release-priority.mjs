@@ -6,7 +6,6 @@ const CI_GATE_JOB = "openclaw/ci-gate";
 const RELEASE_PRIORITY_WORKFLOWS = Object.freeze([
   "CI",
   "Auto response",
-  "PR context and evidence",
   "Labeler",
   "CodeQL",
   "CodeQL Critical Quality",

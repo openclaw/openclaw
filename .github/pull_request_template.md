@@ -3,8 +3,10 @@ Optional linked context:
 Add a visible `Closes #<issue-number>` or `Related: #<issue-number>` line
 below this comment.
 
-Write for someone who uses OpenClaw but has not read the code. The title and
-opening problem statement should make sense without the diff or linked issue.
+Use the headings below as a guide. Adapt them to the change.
+Write for people scanning open PRs who haven’t read the diff or linked issue.
+Keep private repositories, identifying details, review-bot output and routine
+test logs out of the description.
 
 Required PR title:
 type: <what changes for the person affected>
@@ -25,42 +27,31 @@ For fork branch edits, follow CONTRIBUTING.md.
 ## What Problem This Solves
 
 <!--
-Describe the concrete user, product, or operational problem.
-For a reported problem, start in the person's own words:
-what were they trying to do, what did they notice, and how did it affect them?
-Only describe thoughts or feelings they shared. Save technical explanations
-and measurements for the sections below.
+What was someone trying to do? What happened, and how did it affect them?
+For example, “When I scrolled up to read earlier messages, the chat jumped
+back to the bottom and I lost my place.”
 
-Good: "I scrolled back to catch up on the chat, but it kept jumping. I lost
-my place and couldn't follow the conversation."
-Symptom alone: "Messages briefly disappear when scrolling back."
+For new features or preventive work, describe the need or risk.
+-->
 
-For features, preventive changes, or internal work, name the task or risk
-that prompted the change without inventing an incident.
+## What Changed
+
+<!--
+Describe what OpenClaw does differently now. Use a concrete before-and-after
+example if it helps. Mention a design choice only when it explains a tradeoff
+readers would otherwise miss.
 -->
 
 ## User Impact
 
 <!--
-What can the affected person do or expect after this change? Name any required
-action and material risk, including breaking changes or migrations. For internal
-work, describe the workflow outcome and say when there is no user-visible change.
--->
+What can people do now? Call out any steps they need to take, compatibility
+changes, risks or limits. For internal work, describe whose workflow changes
+and how. If nothing changes for users, say so.
 
-## Why This Change Was Made
+Include an observation or testing gap when it helps readers judge the change.
+Run the required checks before submitting. Leave routine results in CI.
 
-<!--
-Why address the problem this way? Explain the decision the diff can't show.
-For example, why remove the instructions from an error but keep the check that
-refused the call? Mention an alternative only if it helps explain that choice.
--->
-
-## Evidence
-
-<!--
-Say what you checked, what you observed, and what remains unknown. If you did
-not exercise the affected behavior, say so. Report inspection, focused tests,
-and CI only for what they showed; a planned check is not a result. Keep gaps
-visible and link long output. For visual changes, follow the PR visual-proof standard:
+For visual changes, follow the PR visual-proof standard:
 https://github.com/openclaw/openclaw/blob/main/.agents/skills/openclaw-pr-maintainer/references/media.md#pr-visual-proof
 -->
