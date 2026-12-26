@@ -664,6 +664,7 @@ describe("CommandPalette search", () => {
 
   it("keeps the archived excerpt in Messages when titles fill All and the live list fails", async () => {
     const chat = createSessionResult("agent:main:trip", "Ferry notes");
+    chat.sessions[0]!.archived = true;
     const titles = ["Ferry notes", "Ferry plans", "Ferry tickets"].flatMap(
       (title, i) =>
         createSessionResult(i ? "agent:main:ferry" + i : "agent:main:trip", title).sessions,
@@ -734,6 +735,7 @@ describe("CommandPalette search", () => {
       const archived = createDeferred<ReturnType<typeof createSessionResult>>();
       const message = createSessionResult("agent:main:message", "Older conversation");
       const late = outcome === "late title";
+      message.sessions[0]!.archived = late;
       const { gateway } = createGateway(true, {
         methods: ["sessions.search"],
         request: (method, params) => {
@@ -774,6 +776,17 @@ describe("CommandPalette search", () => {
       expectActive(palette, findPaletteOption(palette, "Older conversation")!);
       expect(palette.textContent).not.toContain("OpenClaw couldn’t finish the search.");
       expect(Boolean(findPaletteOption(palette, "Archived needle"))).toBe(outcome === "success");
+      if (late) {
+        expect(findPaletteOption(palette, "Older conversation")?.getAttribute("href")).toContain(
+          "?message=message&transcript=message",
+        );
+        pressKey(paletteInput(palette), "ArrowUp");
+        await palette.updateComplete;
+        expectActive(palette, findPaletteOption(palette, "Needle conversation")!);
+        expect(findPaletteOption(palette, "Archived needle")).toBeDefined();
+        expect(findPaletteOption(palette, "Older conversation")).toBeUndefined();
+        return;
+      }
       pressKey(paletteInput(palette), "Enter");
       expect(palette.onNavigate).toHaveBeenCalledWith("chat", {
         pathname: "/chat/main/message",

@@ -3,6 +3,7 @@ import { indexFirstByKey } from "../../../src/shared/dedupe-by-key.ts";
 import {
   normalizeSessionSearchLiteral,
   normalizeSessionSearchText,
+  tokenizeTranscriptSearchText,
 } from "../../../src/shared/session-search-text.ts";
 import type { GatewaySessionRow } from "../api/types.ts";
 import type { ApplicationContext } from "../app/context.ts";
@@ -14,7 +15,7 @@ import type { CommandPaletteItem } from "./command-palette-catalog-search.ts";
 export const SESSION_ACTION_PREFIX = "session:";
 const SESSION_SEARCH_LIMIT = 10;
 const SESSION_CANDIDATE_LIMIT = 25;
-const ARCHIVED_SESSION_RESULT_LIMIT = 3;
+export const ARCHIVED_SESSION_RESULT_LIMIT = 3;
 export { SESSION_SEARCH_SCOPE };
 const SESSION_SEARCH_SNIPPET_MAX_CHARS = 160;
 
@@ -125,7 +126,6 @@ export async function searchPaletteWords(
 type SessionItem = CommandPaletteItem & {
   titleMatch?: boolean;
   session: GatewaySessionRow;
-  hiddenInAll?: boolean;
 };
 
 function sessionItem(
@@ -148,12 +148,9 @@ function sessionItem(
 }
 
 function normalizeMessage(text: string) {
-  return (
-    normalizeSessionSearchLiteral(text).match(/[\p{L}\p{N}\p{Co}][\p{L}\p{N}\p{Co}\p{M}]*/gu) ?? []
-  )
-    .join(" ")
-    .normalize("NFD")
-    .replace(/(\p{Script=Latin})\p{M}+/gu, "$1");
+  return tokenizeTranscriptSearchText(normalizeSessionSearchLiteral(text))
+    .map(({ term }) => term)
+    .join(" ");
 }
 
 function rankMessages(
@@ -376,14 +373,6 @@ export function buildCommandPaletteSessionItems(params: {
     params.search,
     ARCHIVED_SESSION_RESULT_LIMIT,
   );
-  const selected = excerpts.find((item) => item.id === params.activeId);
-  const shown = new Set(selected ? [selected.action] : []);
-  for (const item of [...archived, ...excerpts]) {
-    if (item !== selected) {
-      item.hiddenInAll = shown.has(item.action) || shown.size >= ARCHIVED_SESSION_RESULT_LIMIT;
-      shown.add(item.action);
-    }
-  }
   return [
     ...chats,
     ...archived,
