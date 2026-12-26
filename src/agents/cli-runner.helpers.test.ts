@@ -316,6 +316,23 @@ describe("writeCliImages", () => {
     );
   });
 
+  it("loads a mentioned image before escaping file references", async () => {
+    const workspaceDir = imageWorkspace();
+    const image = createSolidPngBuffer(1, 1, { r: 255, g: 0, b: 0 });
+    await writePng(path.join(workspaceDir, "photo@2x.png"), image);
+    const prepared = await prepareCliPromptImagePayload({
+      backend: geminiImages,
+      prompt: "compare ./photo@2x.png with @notes.txt",
+      workspaceDir,
+      escapeFileReferences: true,
+    });
+
+    const [imagePath = ""] = prepared.imagePaths ?? [];
+    await expect(fs.readFile(imagePath)).resolves.toEqual(image);
+    expect(prepared.prompt).toContain("compare ./photo\\@2x.png with \\@notes.txt");
+    expect(prepared.prompt).toContain(`\n@${imagePath}`);
+  });
+
   it("merges inline payloads with offloaded refs in attachment order", async () => {
     const stateDir = tempDirs.make("openclaw-cli-mixed-images-");
     const workspaceDir = path.join(stateDir, "workspace");

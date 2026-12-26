@@ -421,13 +421,16 @@ export async function prepareCliPromptImagePayload(
     imageTurnKey?: string;
     preparedImages?: ImageContent[];
     structuredImages?: boolean;
+    escapeFileReferences?: boolean;
   },
 ): Promise<{
   prompt: string;
   imagePaths?: string[];
   images?: ImageContent[];
 }> {
-  let prompt = params.prompt;
+  let prompt = params.escapeFileReferences
+    ? params.prompt.replace(/(?<!\\)@(?=\S)/gu, "\\@")
+    : params.prompt;
   const hydrated = params.preparedImages ? undefined : await hydrateCliPromptImages(params);
   const resolvedImages = params.preparedImages ?? hydrated?.images ?? [];
   if (hydrated?.failureDescription) {
