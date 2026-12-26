@@ -1224,7 +1224,14 @@ extension OpenClawChatViewModel {
             openingPage: openingPage)
         guard self.isCurrentBootstrap(context) else { return }
         guard history.applied else {
-            if let error = history.error { self.reportChatLoadFailure(error) }
+            guard let error = history.error else { return }
+            let connected = await self.transport.hasLiveConnection()
+            guard self.isCurrentBootstrap(context) else { return }
+            if connected == false {
+                self.errorText = "not connected"
+            } else if !history.cancelled {
+                self.reportChatLoadFailure(error)
+            }
             return
         }
         _ = await branchRefresh
