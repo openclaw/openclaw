@@ -740,4 +740,244 @@ describe("web search runtime", () => {
       expect(createTool).not.toHaveBeenCalled();
     });
   });
+
+  describe("excludeProviders", () => {
+    it("skips excluded providers during auto-detect", async () => {
+      useProviders(searchProvider("google"), searchProvider("backup", { autoDetectOrder: 2 }));
+      await expectSearch(
+        { config: { tools: { web: { search: { excludeProviders: ["google"] } } } } },
+        "backup",
+      );
+    });
+
+    it("skips multiple excluded providers and preserves failover among remaining", async () => {
+      useProviders(
+        searchProvider("google"),
+        searchProvider("perplexity", { autoDetectOrder: 2 }),
+        searchProvider("backup", { autoDetectOrder: 3 }),
+      );
+      await expectSearch(
+        { config: { tools: { web: { search: { excludeProviders: ["google", "perplexity"] } } } } },
+        "backup",
+      );
+    });
+
+    it("hasConfiguredWebSearchProvider returns false when all eligible providers are excluded", async () => {
+      useProviders(searchProvider("google"));
+      const { hasConfiguredWebSearchProvider } = await import("./runtime.js");
+      const result = hasConfiguredWebSearchProvider({
+        config: { tools: { web: { search: { excludeProviders: ["google"] } } } },
+      });
+      expect(result).toBe(false);
+    });
+
+    it("explicit provider selection takes precedence over exclusion", async () => {
+      useProviders(searchProvider("google"), searchProvider("backup", { autoDetectOrder: 2 }));
+      await expectSearch(
+        {
+          config: {
+            tools: { web: { search: { provider: "google", excludeProviders: ["google"] } } },
+          },
+        },
+        "google",
+      );
+    });
+
+    it("matches exclusion case-insensitively", async () => {
+      useProviders(searchProvider("google"), searchProvider("backup", { autoDetectOrder: 2 }));
+      await expectSearch(
+        { config: { tools: { web: { search: { excludeProviders: ["Google"] } } } } },
+        "backup",
+      );
+    });
+
+    it("trims whitespace in exclusion entries", async () => {
+      useProviders(searchProvider("google"), searchProvider("backup", { autoDetectOrder: 2 }));
+      await expectSearch(
+        { config: { tools: { web: { search: { excludeProviders: ["  google  "] } } } } },
+        "backup",
+      );
+    });
+
+    it("does not affect non-excluded providers' availability", async () => {
+      useProviders(searchProvider("google"), searchProvider("backup", { autoDetectOrder: 2 }));
+      await expectSearch(
+        { config: { tools: { web: { search: { excludeProviders: ["google"] } } } } },
+        "backup",
+      );
+      // backup is still available even though google was excluded
+      const { listWebSearchProviders } = await import("./runtime.js");
+      const all = listWebSearchProviders({
+        config: { tools: { web: { search: { excludeProviders: ["google"] } } } },
+      });
+      expect(all.map((p) => p.id)).toContain("google");
+    });
+
+    it("empty excludeProviders array preserves existing defaults", async () => {
+      useProviders(searchProvider("google"));
+      await expectSearch(
+        { config: { tools: { web: { search: { excludeProviders: [] } } } } },
+        "google",
+      );
+    });
+
+    it("failover skips excluded middle provider and succeeds with next eligible provider", async () => {
+      useProviders(
+        searchProvider("alpha", {
+          autoDetectOrder: 1,
+          createTool: () =>
+            tool(async () => {
+              throw new Error("alpha failed");
+            }),
+        }),
+        searchProvider("google", { autoDetectOrder: 2 }),
+        searchProvider("backup", { autoDetectOrder: 3 }),
+      );
+      await expectSearch(
+        { config: { tools: { web: { search: { excludeProviders: ["google"] } } } } },
+        "backup",
+      );
+    });
+
+    it("ignores stale auto-detected runtimeWebSearch snapshot pointing at excluded provider", async () => {
+      useProviders(
+        searchProvider("google", { autoDetectOrder: 1 }),
+        searchProvider("backup", { autoDetectOrder: 2 }),
+      );
+      await expectSearch(
+        {
+          config: { tools: { web: { search: { excludeProviders: ["google"] } } } },
+          runtimeWebSearch: {
+            selectedProvider: "google",
+            providerSource: "auto-detect",
+            diagnostics: [],
+          },
+        },
+        "backup",
+      );
+    });
+
+    it("ignores configured runtimeWebSearch snapshots without a matching config pin", async () => {
+      useProviders(
+        searchProvider("stale", {
+          autoDetectOrder: 0,
+          requiresCredential: true,
+          getConfiguredCredentialValue: undefined,
+          getCredentialValue: undefined,
+        }),
+        searchProvider("backup", { autoDetectOrder: 2 }),
+      );
+      await expectSearch(
+        {
+          config: { tools: { web: { search: {} } } },
+          runtimeWebSearch: {
+            selectedProvider: "stale",
+            providerSource: "configured",
+            diagnostics: [],
+          },
+        },
+        "backup",
+      );
+    });
+
+    it("honors configured runtimeWebSearch snapshots while the current config pins the provider", async () => {
+      useProviders(
+        searchProvider("stale", {
+          autoDetectOrder: 0,
+          requiresCredential: true,
+          getConfiguredCredentialValue: undefined,
+          getCredentialValue: undefined,
+        }),
+        searchProvider("backup", { autoDetectOrder: 2 }),
+      );
+      await expectSearch(
+        {
+          config: {
+            tools: { web: { search: { provider: "stale", excludeProviders: ["stale"] } } },
+          },
+          runtimeWebSearch: {
+            selectedProvider: "stale",
+            providerSource: "configured",
+            diagnostics: [],
+          },
+        },
+        "stale",
+      );
+    });
+
+    it("hasConfiguredWebSearchProvider ignores un-pinned configured snapshots", async () => {
+      useProviders(
+        searchProvider("stale", {
+          autoDetectOrder: 1,
+          requiresCredential: true,
+          getConfiguredCredentialValue: undefined,
+          getCredentialValue: undefined,
+        }),
+      );
+      const { hasConfiguredWebSearchProvider } = await import("./runtime.js");
+      expect(
+        hasConfiguredWebSearchProvider({
+          config: { tools: { web: { search: {} } } },
+          runtimeWebSearch: {
+            selectedProvider: "stale",
+            providerSource: "configured",
+            diagnostics: [],
+          },
+        }),
+      ).toBe(false);
+      expect(
+        hasConfiguredWebSearchProvider({
+          config: { tools: { web: { search: { provider: "stale" } } } },
+          runtimeWebSearch: {
+            selectedProvider: "stale",
+            providerSource: "configured",
+            diagnostics: [],
+          },
+        }),
+      ).toBe(true);
+    });
+
+    it("hasUsableWebSearchProvider falls back to candidate resolution for filtered snapshots", async () => {
+      useProviders(
+        searchProvider("stale", {
+          autoDetectOrder: 1,
+          requiresCredential: true,
+          getConfiguredCredentialValue: undefined,
+          getCredentialValue: undefined,
+        }),
+      );
+      await expect(
+        hasUsableWebSearchProvider({
+          config: { tools: { web: { search: { excludeProviders: ["stale"] } } } },
+          runtimeWebSearch: {
+            selectedProvider: "stale",
+            providerSource: "auto-detect",
+            diagnostics: [],
+          },
+        }),
+      ).resolves.toBe(false);
+      await expect(
+        hasUsableWebSearchProvider({
+          config: { tools: { web: { search: {} } } },
+          runtimeWebSearch: {
+            selectedProvider: "stale",
+            providerSource: "configured",
+            diagnostics: [],
+          },
+        }),
+      ).resolves.toBe(false);
+      await expect(
+        hasUsableWebSearchProvider({
+          config: {
+            tools: { web: { search: { provider: "stale", excludeProviders: ["stale"] } } },
+          },
+          runtimeWebSearch: {
+            selectedProvider: "stale",
+            providerSource: "configured",
+            diagnostics: [],
+          },
+        }),
+      ).resolves.toBe(true);
+    });
+  });
 });

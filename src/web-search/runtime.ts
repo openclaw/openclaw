@@ -23,6 +23,7 @@ import { getActiveRuntimeWebToolsMetadataFromState } from "../secrets/runtime-we
 import type { RuntimeWebSearchMetadata } from "../secrets/runtime-web-tools.types.js";
 import {
   hasWebProviderEntryCredential,
+  isProviderExcludedByConfig,
   providerRequiresCredential,
   readWebProviderEnvValue,
   resolveWebProviderConfig,
@@ -152,7 +153,11 @@ export function resolveWebSearchProviderId(params: {
   }
 
   if (!raw) {
+    const excludeProviders = search?.excludeProviders;
     for (const provider of providers) {
+      if (isProviderExcludedByConfig(provider.id, excludeProviders)) {
+        continue;
+      }
       if (
         !hasImplicitProviderSelectionSignal(
           provider,
@@ -279,8 +284,8 @@ function selectWebSearchCandidates(
       const configuredProvider = providers.find((entry) => entry.id === configuredProviderId);
       return configuredProvider?.id === runtimeProviderId ? runtimeProviderId : undefined;
     }
-    if (runtimeWebSearch?.providerSource === "configured") {
-      return runtimeProviderId;
+    if (isProviderExcludedByConfig(runtimeProviderId, search?.excludeProviders)) {
+      return undefined;
     }
     const provider = providers.find((entry) => entry.id === runtimeProviderId);
     if (
@@ -315,7 +320,6 @@ function selectWebSearchCandidates(
   }
   const explicitSelection = hasExplicitWebSearchSelection({
     search,
-    runtimeWebSearch,
     providerId: options?.providerId,
     providers,
   });
@@ -324,8 +328,15 @@ function selectWebSearchCandidates(
   }
   const fallbackProviders = explicitSelection
     ? providers
-    : providers.filter((provider) =>
-        hasImplicitProviderSelectionSignal(provider, config, options?.authStore, onAuthStoreNeeded),
+    : providers.filter(
+        (provider) =>
+          !isProviderExcludedByConfig(provider.id, search?.excludeProviders) &&
+          hasImplicitProviderSelectionSignal(
+            provider,
+            config,
+            options?.authStore,
+            onAuthStoreNeeded,
+          ),
       );
 
   return [
@@ -340,6 +351,25 @@ type WebSearchConfigurationParams = ResolveWebSearchDefinitionParams & {
   onAuthStoreNeeded?: () => void;
 };
 
+function isRuntimeSnapshotProviderCountable(params: {
+  runtimeWebSearch?: RuntimeWebSearchMetadata;
+  search?: WebSearchConfig;
+}): boolean {
+  const snapshotProviderId = normalizeOptionalLowercaseString(
+    params.runtimeWebSearch?.selectedProvider ?? params.runtimeWebSearch?.providerConfigured,
+  );
+  if (!snapshotProviderId) {
+    return false;
+  }
+  if (isProviderExcludedByConfig(snapshotProviderId, params.search?.excludeProviders)) {
+    return false;
+  }
+  if (params.runtimeWebSearch?.providerSource === "configured") {
+    return Boolean(normalizeOptionalLowercaseString(params.search?.provider));
+  }
+  return true;
+}
+
 export function hasConfiguredWebSearchProvider(
   options: WebSearchConfigurationParams = {},
 ): boolean {
@@ -347,8 +377,7 @@ export function hasConfiguredWebSearchProvider(
   const { config, search, runtimeWebSearch } = context;
   if (
     search?.provider?.trim() ||
-    runtimeWebSearch?.selectedProvider ||
-    runtimeWebSearch?.providerConfigured ||
+    isRuntimeSnapshotProviderCountable({ runtimeWebSearch, search }) ||
     runtimeWebSearch?.diagnostics.some(
       (diagnostic) => diagnostic.code === "WEB_SEARCH_KEY_UNRESOLVED_NO_FALLBACK",
     )
@@ -357,6 +386,7 @@ export function hasConfiguredWebSearchProvider(
   }
   return loadSortedWebSearchProviders(context).some(
     (provider) =>
+      !isProviderExcludedByConfig(provider.id, search?.excludeProviders) &&
       providerRequiresCredential(provider) &&
       (Boolean(coerceSecretRef(provider.getConfiguredCredentialValue?.(config))) ||
         Boolean(coerceSecretRef(provider.getConfiguredCredentialFallback?.(config)?.value)) ||
@@ -402,7 +432,8 @@ export async function prepareWebSearchConfiguration(
 export async function hasUsableWebSearchProvider(
   options?: ResolveWebSearchDefinitionParams,
 ): Promise<boolean> {
-  if (normalizeOptionalLowercaseString(options?.runtimeWebSearch?.selectedProvider)) {
+  const { search, runtimeWebSearch } = resolveWebSearchRequestContext(options);
+  if (isRuntimeSnapshotProviderCountable({ runtimeWebSearch, search })) {
     return true;
   }
   return (await resolveWebSearchCandidates(options)).length > 0;
@@ -410,7 +441,6 @@ export async function hasUsableWebSearchProvider(
 
 function hasExplicitWebSearchSelection(params: {
   search?: WebSearchConfig;
-  runtimeWebSearch?: RuntimeWebSearchMetadata;
   providerId?: string;
   providers?: PluginWebSearchProviderEntry[];
 }): boolean {
@@ -425,16 +455,6 @@ function hasExplicitWebSearchSelection(params: {
       ? normalizeLowercaseStringOrEmpty(params.search.provider)
       : "";
   if (configuredProviderId && availableProviderIds.has(configuredProviderId)) {
-    return true;
-  }
-  const runtimeConfiguredId = normalizeOptionalLowercaseString(
-    params.runtimeWebSearch?.selectedProvider ?? params.runtimeWebSearch?.providerConfigured,
-  );
-  if (
-    params.runtimeWebSearch?.providerSource === "configured" &&
-    runtimeConfiguredId &&
-    availableProviderIds.has(runtimeConfiguredId)
-  ) {
     return true;
   }
   return false;
@@ -454,7 +474,6 @@ export async function runWebSearch(params: RunWebSearchParams): Promise<RunWebSe
   }
   const allowAutomaticFallback = !hasExplicitWebSearchSelection({
     search,
-    runtimeWebSearch,
     providerId: params.providerId,
     providers: candidates,
   });

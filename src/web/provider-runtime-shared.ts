@@ -43,6 +43,17 @@ export function providerRequiresCredential(
   return provider.requiresCredential !== false;
 }
 
+export function isProviderExcludedByConfig(
+  providerId: string,
+  excludeProviders: string[] | undefined,
+): boolean {
+  if (!excludeProviders || excludeProviders.length === 0) {
+    return false;
+  }
+  const normalized = providerId.trim().toLowerCase();
+  return excludeProviders.some((excluded) => excluded.trim().toLowerCase() === normalized);
+}
+
 export function hasWebProviderEntryCredential(params: {
   provider: WebProviderWithCredential;
   config?: OpenClawConfig;

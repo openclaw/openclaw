@@ -133,3 +133,24 @@ it("accepts provider ids that differ from the manifest only in case or padding",
   const res = validateWebSearchConfig(searchConfig(" BRAVE "));
   expect(res).toMatchObject({ ok: true, warnings: [] });
 });
+
+it("accepts excludeProviders as a string array", () => {
+  const res = validateWebSearchConfig({
+    tools: { web: { search: { excludeProviders: ["brave", "gemini"] } } },
+  });
+  expect(res.ok).toBe(true);
+});
+
+it("rejects non-array excludeProviders", () => {
+  const res = validateWebSearchConfig({
+    tools: { web: { search: { excludeProviders: "brave" } } },
+  });
+  expect(res.ok).toBe(false);
+});
+
+it("accepts empty excludeProviders", () => {
+  const res = validateWebSearchConfig({
+    tools: { web: { search: { excludeProviders: [] } } },
+  });
+  expect(res.ok).toBe(true);
+});

@@ -848,4 +848,113 @@ describe("runtime web tools resolution", () => {
     });
     expectNoCalls(bundledFetch, fallbackFetch);
   });
+
+  describe("excludeProviders", () => {
+    it("skips excluded providers during credential resolution", async () => {
+      const config = asConfig({
+        ...webTool("search", { enabled: true, excludeProviders: ["brave"] }),
+        ...pluginEntries({
+          brave: createWebCredentialEntry("webSearch", envRef("BRAVE_PROVIDER_REF"), {
+            enabled: true,
+          }),
+          perplexity: createWebCredentialEntry("webSearch", envRef("PERPLEXITY_PROVIDER_REF"), {
+            enabled: true,
+          }),
+        }),
+      });
+      const { metadata } = await runRuntimeWebTools({
+        config,
+        env: {
+          BRAVE_PROVIDER_REF: "brave-synthetic-key", // pragma: allowlist secret
+          PERPLEXITY_PROVIDER_REF: "perplexity-synthetic-key", // pragma: allowlist secret
+        },
+      });
+
+      expect(metadata.search.selectedProvider).toBe("perplexity");
+      expect(metadata.search.providerSource).toBe("auto-detect");
+    });
+
+    it("excluded provider does not activate credential or push warnings", async () => {
+      const config = asConfig({
+        ...webTool("search", { enabled: true, excludeProviders: ["brave"] }),
+        ...pluginEntries({
+          brave: createWebCredentialEntry("webSearch", envRef("BRAVE_PROVIDER_REF"), {
+            enabled: true,
+          }),
+          perplexity: createWebCredentialEntry("webSearch", envRef("PERPLEXITY_PROVIDER_REF"), {
+            enabled: true,
+          }),
+        }),
+      });
+      const { metadata, secretOwners, context } = await runRuntimeWebTools({
+        config,
+        env: {
+          BRAVE_PROVIDER_REF: "brave-synthetic-key", // pragma: allowlist secret
+          PERPLEXITY_PROVIDER_REF: "perplexity-synthetic-key", // pragma: allowlist secret
+        },
+      });
+
+      expect(metadata.search.selectedProvider).toBe("perplexity");
+      expect(secretOwners.some((owner) => owner.ownerId === "web-search:brave")).toBe(false);
+      expect(context.warnings.filter((w) => w.path?.includes("brave"))).toHaveLength(0);
+    });
+
+    it("explicit provider takes precedence over exclusion", async () => {
+      const config = asConfig({
+        ...webTool("search", { enabled: true, provider: "brave", excludeProviders: ["brave"] }),
+        ...pluginEntries({
+          brave: createWebCredentialEntry("webSearch", envRef("BRAVE_PROVIDER_REF"), {
+            enabled: true,
+          }),
+          perplexity: createWebCredentialEntry("webSearch", envRef("PERPLEXITY_PROVIDER_REF"), {
+            enabled: true,
+          }),
+        }),
+      });
+      const { metadata } = await runRuntimeWebTools({
+        config,
+        env: {
+          BRAVE_PROVIDER_REF: "brave-synthetic-key", // pragma: allowlist secret
+          PERPLEXITY_PROVIDER_REF: "perplexity-synthetic-key", // pragma: allowlist secret
+        },
+      });
+
+      expect(metadata.search.selectedProvider).toBe("brave");
+      expect(metadata.search.providerSource).toBe("configured");
+    });
+
+    it("excluded gemini fallback credential is skipped while models.providers.google.apiKey stays intact", async () => {
+      const googleModelKey = "google-model-key"; // pragma: allowlist secret
+      const config = asConfig({
+        ...webTool("search", { enabled: true, excludeProviders: ["gemini"] }),
+        ...pluginEntries({
+          perplexity: createWebCredentialEntry("webSearch", envRef("PERPLEXITY_PROVIDER_REF"), {
+            enabled: true,
+          }),
+        }),
+        models: {
+          providers: {
+            google: {
+              apiKey: googleModelKey,
+              baseUrl: "https://generativelanguage.googleapis.com",
+              models: [],
+            },
+          },
+        },
+      });
+      const { metadata, resolvedConfig, secretOwners, context } = await runRuntimeWebTools({
+        config,
+        env: {
+          PERPLEXITY_PROVIDER_REF: "perplexity-synthetic-key", // pragma: allowlist secret
+        },
+      });
+
+      expect(metadata.search.selectedProvider).toBe("perplexity");
+      expect(metadata.search.providerSource).toBe("auto-detect");
+      expect(secretOwners.some((owner) => owner.ownerId === "web-search:gemini")).toBe(false);
+      expect(context.warnings.filter((w) => w.path?.includes("gemini"))).toHaveLength(0);
+      // The google model key remains in the resolved config for model inference
+      expect(resolvedConfig.models?.providers?.google?.apiKey).toBe(googleModelKey);
+    });
+  });
 });

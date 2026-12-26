@@ -46,6 +46,21 @@ it("moves provider-owned config, retaining unknown fields but not dangerous keys
   ]);
 });
 
+it("preserves excludeProviders while moving legacy provider records", () => {
+  const result = search({
+    provider: "exa",
+    excludeProviders: ["gemini"],
+    perplexity: { apiKey: "legacy-key" },
+  });
+  expect(result.config.tools.web.search).toEqual({
+    provider: "exa",
+    excludeProviders: ["gemini"],
+  });
+  expect(result.config).toHaveProperty("plugins.entries", {
+    perplexity: pluginSearch({ apiKey: "legacy-key" }),
+  });
+});
+
 it("gives global auth precedence while recursively preserving plugin config", () => {
   const result = search(
     {
