@@ -771,7 +771,7 @@ export function createGatewayCronTargetResolver(
               requesterOptions =
                 savedRequester.kind === "operator-source"
                   ? { operatorSource: savedRequester.source }
-                  : { scheduledRequester: savedRequester };
+                  : { scheduledRequester: savedRequester, scheduledFollowup: true };
             }
             const requesterTarget = await captureSessionEventTargetForHost(agentId, sessionKey, {
               env,

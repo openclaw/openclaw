@@ -45,6 +45,7 @@ import type {
 } from "../../cron/execution-context.js";
 import {
   admitScheduledRequesterGrant,
+  assertProfileSignInRemains,
   decideChannelOwnerPrincipal,
   prepareChannelSenderAdmission,
 } from "../../gateway/operator-admission.js";
@@ -153,6 +154,7 @@ const targetScopes = resolveGlobalSingleton(
         };
         interaction?: CapturedSessionEventInteraction;
         scheduledRequester?: SessionEventScheduledRequester;
+        scheduledFollowup?: true;
         deletion?: { agentId: string; isBlocked: () => boolean };
       }
     >(),
@@ -207,6 +209,7 @@ export async function captureSessionEventTargetForHost(
     retainRequesterOwner?: true;
     retainScheduledOrigin?: true;
     scheduledRequester?: SessionEventScheduledRequester["requester"];
+    scheduledFollowup?: true;
   } = {},
 ): Promise<SessionEventTarget> {
   const operatorAuthority = options.operatorAuthority;
@@ -441,7 +444,10 @@ export async function captureSessionEventTargetForHost(
         ? { hasOriginatingCaller: true as const }
         : {}),
       ...(options.scheduledRequester
-        ? { scheduledRequester: { requester: options.scheduledRequester } }
+        ? {
+            scheduledRequester: { requester: options.scheduledRequester },
+            scheduledFollowup: options.scheduledFollowup,
+          }
         : {}),
       ...(requester?.messageProvider &&
       requester.senderId &&
@@ -598,6 +604,13 @@ export async function prepareSessionEventTargetForHost(
     }
     if (scope?.scheduledRequester) {
       const { requester } = scope.scheduledRequester;
+      if (scope.scheduledFollowup && requester.kind === "profile") {
+        const context = getInProcessGatewayRequestContext(getGatewayContextResolver(target));
+        if (!context) {
+          throw new GatewayOperatorAccessUnavailableError();
+        }
+        await assertProfileSignInRemains(requester.profileId, context);
+      }
       const admission = await admitScheduledRequesterGrant(
         getSessionEventRuntimeConfig(),
         target.agentId,

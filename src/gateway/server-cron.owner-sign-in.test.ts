@@ -1,10 +1,14 @@
+import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
 import { createCronRegressionState } from "../../test/helpers/cron/service-regression-fixtures.js";
+import { enqueueSessionEventForHost } from "../auto-reply/reply/session-event-handoff.js";
+import { prepareSessionEventTargetForHost } from "../auto-reply/reply/session-event-target.js";
 import { createDefaultDeps } from "../cli/deps.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
+import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { makeCronJob } from "../cron/delivery.test-helpers.js";
 import { CronHumanOwnerUnavailableError } from "../cron/human-owner.js";
@@ -14,6 +18,7 @@ import { ensureOpenClawIdUserProfile } from "../state/user-profile-openclaw-id.w
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { captureCronJobTurnTarget } from "./cron-job-turn-target.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
 import { buildGatewayCronService } from "./server-cron.js";
 
@@ -82,7 +87,36 @@ it("runs an automation without a saved sign-in only while its owner can still si
         const job = await save(alice.id);
         expect((await run(job.id))?.state.lastStatus).toBe("ok");
 
+        const sessionKey = "agent:main:followup";
+        await replaceSessionEntry({ sessionKey }, { sessionId: "followup", updatedAt: 1 });
+        const followup = async (purpose: "followup" | "notice" = "followup") => {
+          const current = expectDefined(await cron.readJob(job.id), "saved automation");
+          return captureCronJobTurnTarget({
+            job: current,
+            agentId: "main",
+            sessionKey,
+            context,
+            purpose,
+          });
+        };
+        const allowed = await followup();
+        (await prepareSessionEventTargetForHost(allowed)).release();
+
         allow("bob@example.test");
+        const receipt = enqueueSessionEventForHost("Review the result.", {
+          agentId: "main",
+          sessionKey,
+          source: "cron",
+          expectedTarget: allowed,
+        });
+        expect(await receipt.accepted).toMatchObject({
+          ok: false,
+          error: expect.stringContaining("The access of the person who started it has ended."),
+        });
+        await expect(
+          prepareSessionEventTargetForHost(await followup(), { recoveringScriptWake: true }),
+        ).rejects.toMatchObject({ refusal: "requester-access-ended" });
+        (await prepareSessionEventTargetForHost(await followup("notice"))).release();
         expect(await run(job.id)).toMatchObject({
           enabled: true,
           state: {

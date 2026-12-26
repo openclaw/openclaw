@@ -46,5 +46,8 @@ export async function captureCronJobTurnTarget(params: {
   if (requester.kind === "unknown") {
     return await capture();
   }
-  return await capture({ scheduledRequester: requester });
+  return await capture({
+    scheduledRequester: requester,
+    ...(params.purpose === "followup" ? { scheduledFollowup: true } : {}),
+  });
 }
