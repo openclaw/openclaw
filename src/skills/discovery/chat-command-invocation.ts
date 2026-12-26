@@ -55,11 +55,9 @@ function findSkillCommand(
     return undefined;
   }
   const literal = normalizeLowercaseStringOrEmpty(rawName);
-  const exact = skillCommands.find(
-    (entry) =>
-      normalizeLowercaseStringOrEmpty(entry.name) === literal ||
-      normalizeLowercaseStringOrEmpty(entry.skillName) === literal,
-  );
+  const exact =
+    skillCommands.find((entry) => normalizeLowercaseStringOrEmpty(entry.skillName) === literal) ??
+    skillCommands.find((entry) => normalizeLowercaseStringOrEmpty(entry.name) === literal);
   if (exact) {
     return exact;
   }

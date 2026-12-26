@@ -292,28 +292,48 @@ describe("skill commands", () => {
     );
   });
 
-  it("keeps a named skill distinct from a numbered command with the same folded spelling", () => {
-    const dashboard = makeCommand("dashboard_2", "dashboard");
-    const numbered = makeCommand("dashboard_2_2", "dashboard-2");
-    for (const skillCommands of [
-      [dashboard, numbered],
-      [numbered, dashboard],
-    ]) {
-      expect(
-        resolveSkillCommandInvocation({
-          commandBodyNormalized: "/skill dashboard-2",
-          skillCommands,
-        })?.command,
-      ).toBe(numbered);
-      expect(expand("use $dashboard-2", skillCommands).skills).toEqual([numbered]);
-      expect(
-        resolveSkillCommandInvocation({
-          commandBodyNormalized: "/skill dashboard_2",
-          skillCommands,
-        })?.command,
-      ).toBe(dashboard);
-    }
-  });
+  it.each([
+    ["dashboard", "dashboard_2", "dashboard-2", "dashboard_2_2", "dashboard"],
+    ["skill-creator", "skill_creator", "skill_creator", "skill_creator_2", "skill_creator"],
+  ])(
+    "keeps %s command aliases distinct from exact skill names",
+    (firstName, firstId, secondName, secondId, genericAliasName) => {
+      const first = makeCommand(firstId, firstName);
+      const second = makeCommand(secondId, secondName);
+      for (const skillCommands of [
+        [first, second],
+        [second, first],
+      ]) {
+        for (const command of [first, second]) {
+          expect(
+            resolveSkillCommandInvocation({
+              commandBodyNormalized: `/skill ${command.skillName}`,
+              skillCommands,
+            })?.command,
+          ).toBe(command);
+          expect(expand(`use $${command.skillName}`, skillCommands).skills).toEqual([command]);
+          expect(
+            resolveSkillCommandInvocation({
+              commandBodyNormalized: `/${command.name}`,
+              skillCommands,
+            })?.command,
+          ).toBe(command);
+        }
+        expect(
+          resolveSkillCommandInvocation({
+            commandBodyNormalized: `/skill ${firstId}`,
+            skillCommands,
+          })?.command.skillName,
+        ).toBe(genericAliasName);
+        expect(
+          resolveSkillCommandInvocation({
+            commandBodyNormalized: `/skill ${secondId}`,
+            skillCommands,
+          })?.command,
+        ).toBe(second);
+      }
+    },
+  );
 
   it("prefers a workspace exact name match over a library slug alias carried by an earlier spec", () => {
     const library = makeCommand("s_guide_abc123", "s_guide_abc123", "Library", "demo-helper");
