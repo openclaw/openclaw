@@ -1784,6 +1784,13 @@ describe("runAcpHarnessAttempt assistant segments", () => {
       visible: "Started.",
     },
     {
+      name: "a silent Antigravity wake-up after a background tool started before the answer",
+      agent: "antigravity",
+      events: [toolStart, chunk("Started."), usage, toolDone, chunk("\n\nNO_REPLY"), usage],
+      text: "Started.",
+      visible: "Started.",
+    },
+    {
       name: "punctuation after an anonymous interleaved tool update",
       events: [chunk("NO_REPLY"), tool, chunk(".")],
       text: ".",
