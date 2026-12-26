@@ -507,7 +507,7 @@ async function maybeRepairTelegramAllowFromUsernames(
       if (!normalized) {
         continue;
       }
-      let output = normalized;
+      let output = normalized === "*" ? String(entry).trim() : normalized;
       if (normalized !== "*" && !isNumericTelegramSenderUserId(normalized)) {
         const id = isTelegramGroupReference(entry) ? null : await resolveUserId(normalized);
         const resolved = id && isNumericTelegramSenderUserId(id) ? id : null;

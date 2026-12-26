@@ -492,6 +492,14 @@ describe("telegram doctor", () => {
     },
   );
 
+  it.each(["tg:*", "telegram:*"])("keeps %s when a username resolves", async (entry) => {
+    lookupTelegramChatIdMock.mockResolvedValue("222");
+    const result = await repairConfig(
+      telegramConfig({ botToken: "123:abc", allowFrom: ["111", entry, "@bob"] }),
+    );
+    expect(result.config.channels?.telegram?.allowFrom).toEqual(["111", entry, "222"]);
+  });
+
   it("repairs only the username alongside a missing group", async () => {
     lookupTelegramChatIdMock.mockResolvedValue("222");
     const cfg = telegramConfig({
