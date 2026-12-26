@@ -37,6 +37,16 @@ function hasUnstreamedContent(payload: ReplyPayload): boolean {
   return Boolean(payload.presentation || payload.mediaUrl || payload.mediaUrls?.length);
 }
 
+// A snapshot can replace trailing whitespace, but it cannot rewrite an
+// acknowledged word. Keep the original offset when the whitespace survives.
+function retainedPrefix(text: string, previous: string): string | undefined {
+  if (text.startsWith(previous)) {
+    return previous;
+  }
+  const trimmed = previous.trimEnd();
+  return text.startsWith(trimmed) ? trimmed : undefined;
+}
+
 // How much of an unfinished line is safe to format and stream: it must not be able to
 // become a block (list, heading, quote, table), and inline markup must be closed. Cut at
 // the last word boundary where code, emphasis, strikethrough, and link syntax balance.
@@ -46,15 +56,12 @@ function streamablePartialLineLength(line: string): number {
     return 0;
   }
   let safe = 0;
-  let backticks = 0;
-  let stars = 0;
-  let tildes = 0;
+  let delimiter = "";
   let brackets = 0;
   let parens = 0;
   for (let index = 0; index <= line.length; index += 1) {
     const char = line[index];
-    const balanced = backticks % 2 === 0 && stars % 2 === 0 && tildes % 2 === 0;
-    if (balanced && brackets === 0 && parens === 0 && (char === " " || char === undefined)) {
+    if (!delimiter && brackets === 0 && parens === 0 && (char === " " || char === undefined)) {
       safe = index;
     }
     if (
@@ -63,16 +70,21 @@ function streamablePartialLineLength(line: string): number {
       ((char === "@" || char === "!") && (line[index + 1] ?? "[") === "[") ||
       (char === "_" && !/[\p{L}\p{N}]_[\p{L}\p{N}]/u.test(line.slice(index - 1, index + 2)))
     ) {
-      if (char !== undefined) {
+      break;
+    }
+    if (char === "*" || char === "~" || char === "`") {
+      const start = index;
+      while (line[index + 1] === char) {
+        index += 1;
+      }
+      const run = line.slice(start, index + 1);
+      // A shorter closing run can still grow into another style. Leave mixed
+      // or nested runs to the full-line renderer instead of guessing a boundary.
+      if (delimiter && run !== delimiter) {
         break;
       }
-      continue;
+      delimiter = delimiter ? "" : run;
     }
-    // A run such as "**" or "``" opens or closes one span.
-    const runStart = char !== line[index - 1];
-    backticks += char === "`" && runStart ? 1 : 0;
-    stars += char === "*" && runStart ? 1 : 0;
-    tildes += char === "~" && runStart ? 1 : 0;
     brackets += char === "[" ? 1 : char === "]" ? -1 : 0;
     parens += char === "(" && line[index - 1] === "]" ? 1 : char === ")" && parens > 0 ? -1 : 0;
   }
@@ -233,11 +245,8 @@ export function createTeamsReplyStreamController(params: {
     if (!acknowledgedLogicalText || typeof payload.text !== "string") {
       return payload;
     }
-    // Providers can trim a trailing newline between a preview and the final reply.
-    const prefix = payload.text.startsWith(acknowledgedLogicalText)
-      ? acknowledgedLogicalText
-      : acknowledgedLogicalText.trimEnd();
-    if (!prefix || !payload.text.startsWith(prefix)) {
+    const prefix = retainedPrefix(payload.text, acknowledgedLogicalText);
+    if (!prefix) {
       return payload;
     }
     const remainingText = payload.text.slice(prefix.length);
@@ -477,11 +486,16 @@ export function createTeamsReplyStreamController(params: {
         logicalContent ??= replacementSettlementPending
           ? deferredReplacementLogicalContent()
           : undefined;
-        // Without a final text payload, the latest partial is the reply, held text included.
-        const streamedText = lastPartialText.startsWith(emittedRawText)
-          ? lastPartialText
-          : emittedRawText;
-        const logicalText = pendingFinalPayload?.text ?? (streamedText || undefined);
+        // A media-only final still owns the latest partial. Preserve its held
+        // text for both a successful close and suffix recovery after a failure.
+        if (!replacementSettlementPending && !pendingFinalPayload?.text) {
+          logicalContent = lastPartialText.startsWith(emittedRawText.trimEnd())
+            ? lastPartialText
+            : emittedRawText;
+          pendingFinalPayload = { ...pendingFinalPayload, text: logicalContent };
+        }
+        const logicalText = pendingFinalPayload?.text;
+        const prefix = logicalText && retainedPrefix(logicalText, emittedRawText);
         let finalActivity = queuedFinalActivity ?? finalStreamActivity(logicalText);
         // Formatting the whole reply normally extends the formatted text already streamed.
         // When it would rewrite streamed text instead, Teams would reject the final update,
@@ -490,14 +504,15 @@ export function createTeamsReplyStreamController(params: {
           !queuedFinalActivity &&
           streamMode === "partial" &&
           emittedText &&
-          logicalText?.startsWith(emittedRawText) &&
+          logicalText &&
+          prefix &&
           !finalActivity.text?.startsWith(emittedText)
         ) {
-          const rest = logicalText.slice(emittedRawText.length);
-          const gap = `${/\s*$/u.exec(emittedRawText)![0]}${/^\s*/u.exec(rest)![0]}`;
+          const rest = logicalText.slice(prefix.length);
+          const gap = `${/\s*$/u.exec(prefix)![0]}${/^\s*/u.exec(rest)![0]}`;
           // Text that only has meaning with the streamed part (a link definition) renders
           // to nothing alone; keep it as written.
-          const continuingLine = !emittedRawText.endsWith("\n") && !rest.startsWith("\n");
+          const continuingLine = !prefix.endsWith("\n") && !rest.startsWith("\n");
           const renderedRest = rest.trim()
             ? finalStreamActivity(rest, continuingLine).text || rest.trim()
             : "";
@@ -511,10 +526,7 @@ export function createTeamsReplyStreamController(params: {
         const content = finalActivity.text;
         logicalContent ??= content !== logicalText ? logicalText : undefined;
         if (!queuedFinalActivity) {
-          if (
-            content !== undefined &&
-            (!content.startsWith(emittedText) || !logicalText?.startsWith(emittedRawText.trimEnd()))
-          ) {
+          if (content !== undefined && (!content.startsWith(emittedText) || prefix === undefined)) {
             stream.clearText();
             replacementTextAwaitingAcknowledgement = { text: content, logicalText: logicalText! };
             stream.emit(finalActivity);

@@ -130,9 +130,54 @@ describe("createTeamsReplyStreamController", () => {
     const stream = makeStream();
     const ctrl = makeController(stream);
     ctrl.onPartialReply({ text: "Use **bo" });
+    ctrl.onPartialReply({ text: "Use **bold*" });
+    expect(stream.emit.mock.calls).toEqual([["Use"]]);
     ctrl.onPartialReply({ text: "Use **bold** and more" });
     expect(stream.emit.mock.calls).toEqual([["Use"], [" **bold** and more"]]);
   });
+
+  it.each(["success", "failure", "stop"])(
+    "keeps held text across a whitespace change and a media-only final (%s)",
+    async (outcome) => {
+      const stream = makeAcknowledgedStream();
+      const ctrl = makeController(stream);
+      ctrl.onPartialReply({ text: "Done\n" });
+      stream.acknowledge("Done");
+      const text = "Done | still pending";
+      ctrl.onPartialReply({ text });
+      expect(stream.emit.mock.calls).toEqual([["Done"]]);
+      const mediaUrl = media("final");
+      expect(ctrl.preparePayload({ mediaUrl })).toEqual({ mediaUrl, text: undefined });
+      if (outcome === "stop") {
+        stream.canceled = true;
+        await expect(ctrl.finalize()).resolves.toEqual({ ...acknowledged, content: "Done" });
+        expect(stream.close).not.toHaveBeenCalled();
+        return;
+      }
+      if (outcome === "failure") {
+        stream.close.mockRejectedValueOnce(new Error("close failed"));
+      }
+      await expect(ctrl.finalize()).resolves.toEqual(
+        outcome === "success"
+          ? {
+              visibleReplySent: true,
+              messageId: "stream-final",
+              content: text,
+              logicalContent: text,
+            }
+          : {
+              ...acknowledged,
+              content: "Done",
+              logicalContent: text,
+              fallbackPayload: { text: " | still pending" },
+            },
+      );
+      expect(stream.emit).toHaveBeenLastCalledWith(
+        expect.objectContaining({ text: " | still pending" }),
+      );
+      expect(stream.clearText).not.toHaveBeenCalled();
+    },
+  );
 
   it("leaves the turn to block delivery when held text was never streamed", () => {
     const stream = makeStream();
