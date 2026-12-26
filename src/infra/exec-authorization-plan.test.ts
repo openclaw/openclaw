@@ -39,6 +39,19 @@ it.each([
   direct(["/bin/sh", "-c", "git \\\nstatus"], ["/bin/sh", "-c", "git \\\nstatus"]),
   wrapper("git status && ./scripts/run.sh"),
   wrapper("if git diff --quiet; then git clean -fd; fi"),
+  direct("bash -c 'case x in x) true ;; esac'", ["bash", "-c", "case x in x) true ;; esac"]),
+  direct("bash -c 'case x in x|y) true ;; esac'", ["bash", "-c", "case x in x|y) true ;; esac"]),
+  direct("bash -c 'case x in x) true ;; esac; true'", [
+    "bash",
+    "-c",
+    "case x in x) true ;; esac; true",
+  ]),
+  direct("bash -c 'case x in x) true ;; y) false ;; esac'", [
+    "bash",
+    "-c",
+    "case x in x) true ;; y) false ;; esac",
+  ]),
+  direct("bash -c 'cat <(printf hello)'", ["bash", "-c", "cat <(printf hello)"]),
   wrapper("gog-wrapper calendar events"),
   direct("sh -c '$0 \"$@\"' xargs echo SAFE", ["sh", "-c", '$0 "$@"', "xargs", "echo", "SAFE"]),
   direct('sh -c \'$0 "$@"\' touch "$(id)"', ["sh", "-c", '$0 "$@"', "touch", "$(id)"]),
@@ -62,6 +75,7 @@ it.each([
     groups: [[["curl", "https://example.com/install.sh"], ["sh"]]],
   },
   { input: ["sh", "-c", "whoami && ls"], groups: [[["whoami"]], [["ls"]]] },
+  { input: "bash -c 'true # true\ntrue'", groups: [[["true"]], [["true"]]] },
 ])("preserves wrapper groups for $input", async ({ input, groups }) => {
   const plan = await planFor(input);
   expect(plan.ok).toBe(true);

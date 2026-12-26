@@ -531,6 +531,26 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     },
   );
 
+  it.each([
+    "true;",
+    "true;\n",
+    "true &&\n true",
+    'true "a; b"',
+    "true # ;\ntrue",
+    "true [[",
+    "true [[ a && true ]]",
+    "true # setup && cleanup\ntrue",
+    "true \\>| true",
+  ])("keeps ordinary separator text eligible for the allowlist: %j", async (command) => {
+    expect(await evaluate(command)).toMatchObject({ allowlistSatisfied: true });
+  });
+
+  it("keeps test commands after separators analyzable", async () => {
+    const result = await evaluate("true; [[ -f a && -f b ]]");
+    expect(result).toMatchObject({ analysisOk: true, allowlistSatisfied: false });
+    expect(result.authorizationPlan).toMatchObject({ ok: true });
+  });
+
   it("keeps ordinary separators and comments eligible for the allowlist", async () => {
     const dir = makeExecApprovalsTempDir();
     const result = await evaluate("  tool -s  -a\t# note\ntool -v;# note\n", {

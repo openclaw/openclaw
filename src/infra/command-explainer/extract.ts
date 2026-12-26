@@ -32,6 +32,7 @@ import {
   resolveShellWrapperTransportArgv,
 } from "../shell-wrapper-resolution.js";
 import { decodeShellText, hasEscapedLineContinuation, shellWordValue } from "./shell-text.js";
+import { scanShellOperatorKinds } from "./topology-scan.js";
 import {
   resolveCommandOperators,
   type CommandOperatorSource,
@@ -47,6 +48,7 @@ import {
 import type {
   CommandContext,
   CommandExplanation,
+  CommandOperatorKind,
   CommandRisk,
   CommandShape,
   SourceSpan,
@@ -166,6 +168,15 @@ type SpanBase = {
 };
 
 const ROOT_SPAN_BASE: SpanBase = {};
+const UNSUPPORTED_TOPOLOGY_SHAPES = new Set<CommandShape>([
+  "background",
+  "if",
+  "for",
+  "while",
+  "case",
+  "subshell",
+  "group",
+]);
 
 function hasDirectChildType(node: TreeSitterNode, type: string): boolean {
   return node.children.some((child) => child.type === type);
@@ -934,19 +945,26 @@ function canParseShellWrapperPayload(transportArgv: string[], commandFlag: strin
   return lowerFlag === "-c" || lowerFlag === "--command" || /^-[^-]*c[^-]*$/i.test(lowerFlag);
 }
 
-function payloadBaseFromArgument(argument: CommandArgument, payload: string): SpanBase | null {
+function payloadBaseFromArgument(
+  argument: CommandArgument,
+  payload: string,
+): { spanBase: SpanBase; sourceOffsets: readonly number[] } | null {
   const payloadOffset = argument.value.indexOf(payload);
   if (payloadOffset < 0) {
     return null;
   }
-  const sourceOffsets = decodedSourceOffsetsForNode(argument.node, argument.value);
-  const rawPayloadOffset = sourceOffsets[payloadOffset];
+  const argumentOffsets = decodedSourceOffsetsForNode(argument.node, argument.value);
+  const rawPayloadOffset = argumentOffsets[payloadOffset];
   if (rawPayloadOffset === undefined) {
     return null;
   }
-  return {
+  const sourceOffsets = Array.from({ length: payload.length + 1 }, (_, offset) => {
+    const rawOffset = argumentOffsets[payloadOffset + offset] ?? rawPayloadOffset + offset;
+    return argument.span.startIndex + rawOffset;
+  });
+  const spanBase: SpanBase = {
     mapOffset(offset) {
-      const rawOffset = sourceOffsets[payloadOffset + offset];
+      const rawOffset = argumentOffsets[payloadOffset + offset];
       const mappedRawOffset = rawOffset ?? rawPayloadOffset + offset;
       return {
         index: argument.span.startIndex + mappedRawOffset,
@@ -957,12 +975,14 @@ function payloadBaseFromArgument(argument: CommandArgument, payload: string): Sp
       };
     },
   };
+  return { spanBase, sourceOffsets };
 }
 
 type WrapperPayload = {
   command: string;
   shellArgv: readonly string[];
   spanBase: SpanBase;
+  sourceOffsets: readonly number[];
   clearsEnvironment?: boolean;
 };
 
@@ -1022,13 +1042,14 @@ function recordCommandRisks(
       payloadArgument &&
       canParseShellWrapperPayload(transportArgv, commandFlag?.flag ?? null)
     ) {
-      const spanBase = payloadBaseFromArgument(payloadArgument, shellWrapperPayload);
-      if (spanBase) {
+      const payloadBase = payloadBaseFromArgument(payloadArgument, shellWrapperPayload);
+      if (payloadBase) {
         wrapperPayload = {
           command: shellWrapperPayload,
           shellArgv: transportArgv,
           clearsEnvironment: exec?.clearsEnvironment,
-          spanBase,
+          spanBase: payloadBase.spanBase,
+          sourceOffsets: payloadBase.sourceOffsets,
         };
       }
     }
@@ -1305,9 +1326,14 @@ function visitNode(
             handler !== "-" &&
             !/^[a-zA-Z_][a-zA-Z_0-9]*$/u.test(handler)
           ) {
-            const spanBase = payloadBaseFromArgument(argument, handler);
-            if (spanBase) {
-              wrapperPayload = { command: handler, shellArgv: state.shellArgv, spanBase };
+            const payloadBase = payloadBaseFromArgument(argument, handler);
+            if (payloadBase) {
+              wrapperPayload = {
+                command: handler,
+                shellArgv: state.shellArgv,
+                spanBase: payloadBase.spanBase,
+                sourceOffsets: payloadBase.sourceOffsets,
+              };
               trapBody = [];
             }
           }
@@ -1339,6 +1365,7 @@ function visitNode(
               context: "wrapper-payload",
               parentCommandId: commandId,
               source: wrapperPayload.command,
+              sourceOffsets: wrapperPayload.sourceOffsets,
             });
             if (wrapperTree.rootNode.hasError) {
               output.hasParseError = true;
@@ -1826,6 +1853,61 @@ export async function explainShellCommand(
       (step.context === "top-level" ? topLevelCommands : nestedCommands).push(step);
     }
     const operators = resolveCommandOperators(source, output.commands, output.operatorSources);
+    const hasUnsupportedTopologyShape = [...output.shapes].some((shape) =>
+      UNSUPPORTED_TOPOLOGY_SHAPES.has(shape),
+    );
+    const isWrapperInvocation =
+      topLevelCommands.length === 1 && output.risks.some((risk) => risk.kind === "shell-wrapper");
+    const normalizedOperatorKind = (kind: CommandOperatorKind) =>
+      kind === "newline-sequence" ? "sequence" : kind === "stderr-pipe" ? "pipe" : kind;
+    const topologyMismatch = (params: {
+      commandSource: string;
+      context: "top-level" | "wrapper-payload";
+      parentCommandId?: string;
+    }) => {
+      const parsedKinds = operators
+        .filter(
+          (operator) =>
+            operator.parentCommandId === params.parentCommandId &&
+            output.commands.some(
+              (command) =>
+                command.id === operator.fromCommandId &&
+                command.context === params.context &&
+                command.parentCommandId === params.parentCommandId,
+            ),
+        )
+        .map((operator) => normalizedOperatorKind(operator.kind));
+      const scanned = scanShellOperatorKinds(params.commandSource);
+      if (scanned === null) {
+        return true;
+      }
+      const scannedKinds = scanned.map(normalizedOperatorKind);
+      return (
+        scannedKinds.length !== parsedKinds.length ||
+        scannedKinds.some((kind, index) => kind !== parsedKinds[index])
+      );
+    };
+    const hasMismatch =
+      ((!hasUnsupportedTopologyShape || isWrapperInvocation) &&
+        topologyMismatch({
+          commandSource: source,
+          context: "top-level",
+        })) ||
+      output.operatorSources.some(
+        (entry) =>
+          entry.context === "wrapper-payload" &&
+          topologyMismatch({
+            commandSource: entry.source,
+            context: "wrapper-payload",
+            parentCommandId: entry.parentCommandId,
+          }),
+      );
+    if (hasMismatch) {
+      output.risks.push({
+        kind: "ambiguous-token-separator",
+        span: spanFromNode(tree.rootNode),
+      });
+    }
     return {
       ok: !output.hasParseError,
       shapes: [...output.shapes],
