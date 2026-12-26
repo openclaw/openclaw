@@ -51,6 +51,18 @@ it("schedules loaded every jobs without backfilling anchorMs", () => {
   expect(job.schedule).toEqual({ kind: "every", everyMs: 60_000 });
 });
 
+it("keeps a system event delayed past the minute by the minimum refire interval", () => {
+  const nextRunAtMs = startedAt + 61_500;
+  checkMaintenance(
+    {
+      schedule: { kind: "cron", expr: "0,1 12 1 * ?", tz: "UTC" },
+      state: { lastRunAtMs: startedAt, lastStatus: "ok", lastDurationMs: 59_500, nextRunAtMs },
+    },
+    nextRunAtMs,
+    { nowMs: startedAt + 60_500 },
+  );
+});
+
 it.each([
   { name: "early system-event slots", state: { nextRunAtMs: now + 30 * 60_000 } },
   {

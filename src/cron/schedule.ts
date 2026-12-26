@@ -1,5 +1,5 @@
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
-import { Cron, CronDate } from "croner";
+import { Cron, CronDate, CronPattern } from "croner";
 import { parseOffsetlessIsoDateTimeInTimeZone } from "../infra/format-time/parse-offsetless-zoned-datetime.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
 import { resolveCronTimezone } from "./expression.js";
@@ -35,7 +35,30 @@ function resolveCronFromSchedule(schedule: { tz?: string; expr?: unknown }) {
     return undefined;
   }
   const timezone = resolveCronTimezone(schedule.tz);
-  return { cron: resolveCachedCron(expr, timezone), timezone };
+  return { cron: resolveCachedCron(expr.replaceAll("?", "*"), timezone), timezone };
+}
+
+export function matchesOnlyLegacyCronExpression(
+  schedule: Extract<CronSchedule, { kind: "cron" }>,
+  slotMs: number,
+  intervalStartMs?: number,
+): boolean {
+  if (intervalStartMs === undefined && slotMs % 1_000 !== 0) {
+    return false;
+  }
+  const resolved = resolveCronFromSchedule(schedule);
+  if (!resolved) {
+    return false;
+  }
+  const { cron, timezone } = resolved;
+  const matches = (calendar: Cron) => {
+    if (intervalStartMs === undefined) {
+      return matchesCronOccurrence(calendar, new Date(slotMs));
+    }
+    const next = computeNextCronRunAtMs(calendar, timezone, intervalStartMs);
+    return next !== undefined && next <= slotMs;
+  };
+  return !matches(cron) && matches(resolveCachedCron(schedule.expr.trim(), timezone));
 }
 
 function hasNearbyCronTimezoneTransition(
@@ -234,7 +257,10 @@ export function computeNextRunAtMs(schedule: CronSchedule, nowMs: number): numbe
   if (!resolvedCron) {
     return undefined;
   }
-  const { cron, timezone } = resolvedCron;
+  return computeNextCronRunAtMs(resolvedCron.cron, resolvedCron.timezone, nowMs);
+}
+
+function computeNextCronRunAtMs(cron: Cron, timezone: string, nowMs: number): number | undefined {
   const nextMs = cron.nextRun(new Date(nowMs))?.getTime();
   if (nextMs === undefined) {
     return undefined;
@@ -263,6 +289,42 @@ export function computeNextRunAtMs(schedule: CronSchedule, nowMs: number): numbe
     : undefined;
 }
 
+function previousCronRun(cron: Cron, before: Date, timezone: string): Date | undefined {
+  try {
+    return cron.previousRuns(1, before)[0];
+  } catch (err) {
+    const expr = cron.getPattern();
+    if (!(err instanceof TypeError) || !expr) {
+      throw err;
+    }
+    const pattern = new CronPattern(expr);
+    if (pattern.month.every(Boolean)) {
+      throw err;
+    }
+    const cursor = new CronDate(before, timezone);
+    cursor.hour = pattern.hour.lastIndexOf(1);
+    cursor.minute = pattern.minute.lastIndexOf(1);
+    cursor.second = pattern.second.lastIndexOf(1);
+    cursor.ms = 0;
+    const firstYear = pattern.starYear ? Math.max(1, cursor.year - 400) : 1;
+    const currentMonth = cursor.year * 12 + cursor.month;
+    for (let index = currentMonth - 1; index >= firstYear * 12; index--) {
+      cursor.year = Math.floor(index / 12);
+      cursor.month = index % 12;
+      if (!pattern.year[cursor.year] || !pattern.month[cursor.month]) {
+        continue;
+      }
+      const lastDay = new Date(Date.UTC(cursor.year, cursor.month + 1, 0)).getUTCDate();
+      for (cursor.day = lastDay; cursor.day > 0; cursor.day--) {
+        if (cursor.match(pattern, cron.options)) {
+          return cursor.getDate();
+        }
+      }
+    }
+    return undefined;
+  }
+}
+
 export function computePreviousRunAtMs(schedule: CronSchedule, nowMs: number): number | undefined {
   if (schedule.kind !== "cron" || asDateTimestampMs(nowMs) === undefined) {
     return undefined;
@@ -272,7 +334,7 @@ export function computePreviousRunAtMs(schedule: CronSchedule, nowMs: number): n
     return undefined;
   }
   const { cron, timezone } = resolvedCron;
-  let previousMs = cron.previousRuns(1, new Date(nowMs))[0]?.getTime();
+  let previousMs = previousCronRun(cron, new Date(nowMs), timezone)?.getTime();
   if (
     previousMs !== undefined &&
     previousMs < nowMs &&
@@ -286,7 +348,7 @@ export function computePreviousRunAtMs(schedule: CronSchedule, nowMs: number): n
     const transitionMs = findCronTimezoneTransitionMs(firstCurrentOccurrenceMs, nowMs, timezone);
     if (transitionMs !== undefined) {
       const overlapEndMs = transitionMs + nowMs - firstCurrentOccurrenceMs;
-      const candidateMs = cron.previousRuns(1, new Date(overlapEndMs))[0]?.getTime();
+      const candidateMs = previousCronRun(cron, new Date(overlapEndMs), timezone)?.getTime();
       if (candidateMs !== undefined) {
         previousMs = candidateMs;
       }
@@ -307,7 +369,7 @@ export function computePreviousRunAtMs(schedule: CronSchedule, nowMs: number): n
     const beforeTransition = new Date(transitionMs - 1_000);
     const candidate = matchesCronOccurrence(cron, beforeTransition)
       ? beforeTransition
-      : cron.previousRuns(1, beforeTransition)[0];
+      : previousCronRun(cron, beforeTransition, timezone);
     const candidateMs = candidate?.getTime();
     if (candidateMs === undefined || candidateMs >= previousMs) {
       return undefined;

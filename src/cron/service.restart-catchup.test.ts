@@ -368,6 +368,154 @@ describe("CronService restart catch-up", () => {
     );
   });
 
+  it.each(["2026-12-24T03:00Z", "2026-12-25T00:00Z"])(
+    "repairs a saved daily slot for a monthly agent job before admission at %s",
+    async (restart) => {
+      vi.setSystemTime(time(restart));
+      const schedule = { kind: "cron", expr: "0 9 1 * ?", tz: "Asia/Tokyo" } as const;
+      await using h = await restartFixture({
+        schedule,
+        sessionTarget: "isolated",
+        payload: { kind: "agentTurn", message: "monthly" },
+        state: { nextRunAtMs: time("2026-12-25T00:00Z") },
+      });
+      expect(h.cron.getJob("restart-job")).toMatchObject({
+        schedule,
+        state: { nextRunAtMs: time("2027-01-01T00:00Z") },
+      });
+      expect(h.deps.runIsolatedAgentJob).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    { scenario: "provider reset", errors: 3, keep: true },
+    { scenario: "edited after a 429", errors: 1, edited: true },
+    { scenario: "exhausted retries", errors: 4 },
+    { scenario: "exhausted at admission", errors: 4, due: true },
+    { scenario: "exhausted at the backoff floor", errors: 4, secondsBefore: 900 },
+    { scenario: "third retry at the backoff floor", errors: 3, secondsBefore: 300, keep: true },
+    {
+      scenario: "authentication error at the floor",
+      errors: 1,
+      secondsBefore: 30,
+      reason: "auth" as const,
+    },
+    {
+      scenario: "overload retry at the floor",
+      errors: 1,
+      secondsBefore: 30,
+      reason: "overloaded" as const,
+      keep: true,
+    },
+  ])(
+    "recovers a monthly job after a failure: $scenario",
+    async ({ errors, edited, secondsBefore, due, keep, reason }) => {
+      const slot = time("2026-12-25T00:00Z");
+      vi.setSystemTime(due ? slot : slot - 10_000);
+      const lastRunAtMs = secondsBefore ? slot - secondsBefore * 1_000 : time("2026-12-24T00:00Z");
+      await using h = await restartFixture({
+        schedule: { kind: "cron", expr: "0 9 1 * ?", tz: "Asia/Tokyo" },
+        sessionTarget: "isolated",
+        payload: { kind: "agentTurn", message: "retry" },
+        state: {
+          lastRunAtMs,
+          lastRunStatus: "error",
+          lastErrorReason: reason ?? "rate_limit",
+          consecutiveErrors: errors,
+          scheduleActivatedAtMs: edited ? time("2026-12-24T03:00Z") : undefined,
+          nextRunAtMs: slot,
+        },
+      });
+      expect(h.cron.getJob("restart-job")?.state).toMatchObject({
+        lastRunAtMs,
+        lastErrorReason: reason ?? "rate_limit",
+        consecutiveErrors: errors,
+        nextRunAtMs: keep ? slot : time("2027-01-01T00:00Z"),
+      });
+      expect(h.deps.runIsolatedAgentJob).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    { day: 24, result: "auth", duration: 45_000, delay: 75_000, repair: true },
+    { day: 24, result: "overloaded", duration: 45_000, delay: 75_000, repair: false },
+    { day: 1, result: "auth", duration: 45_000, delay: 75_000, repair: false },
+    { day: 24, result: "ok", duration: 59_500, delay: 61_500, repair: true },
+    { day: 24, result: "skipped", duration: 59_000, delay: 61_000, repair: true },
+    { day: 1, result: "ok", duration: 59_500, delay: 61_500, repair: false },
+  ] as const)(
+    "checks the calendar for a delayed deadline after $result on Dec $day",
+    async ({ day, result, duration, delay, repair }) => {
+      const lastRunAtMs = Date.UTC(2026, 11, day);
+      const failed = result === "auth" || result === "overloaded";
+      const deadline = lastRunAtMs + delay;
+      vi.setSystemTime(repair ? deadline : deadline - 1_000);
+      await using h = await restartFixture({
+        schedule: { kind: "cron", expr: "0,1 9 1 * ?", tz: "Asia/Tokyo" },
+        sessionTarget: "isolated",
+        payload: { kind: "agentTurn", message: "monthly" },
+        state: {
+          lastRunAtMs,
+          lastDurationMs: duration,
+          lastRunStatus: failed ? "error" : result,
+          lastErrorReason: failed ? result : undefined,
+          consecutiveErrors: failed ? 1 : 0,
+          nextRunAtMs: deadline,
+        },
+      });
+      expect(h.deps.runIsolatedAgentJob).not.toHaveBeenCalled();
+      expect(h.cron.getJob("restart-job")?.state.nextRunAtMs).toBe(
+        repair ? time("2027-01-01T00:00Z") : deadline,
+      );
+    },
+  );
+
+  it.each([
+    { day: 24, history: "no fire", duration: 45_500, delay: 75_500, repair: true },
+    { day: 24, history: "rename", duration: 45_500, delay: 75_500, repair: true },
+    { day: 1, history: "rename", duration: 45_500, delay: 75_500, repair: false },
+    { day: 24, history: "schedule edit", duration: 45_500, delay: 60_000, repair: true },
+    { day: 24, history: "old 429", duration: 29_999, delay: 60_000, repair: true },
+    { day: 24, history: "new 429", duration: 45_500, delay: 75_500, repair: false },
+    { day: 24, history: "skipped", duration: 45_500, delay: 75_500, repair: true },
+  ])(
+    "checks a monthly trigger after $history on Dec $day",
+    async ({ day, history, duration, delay, repair }) => {
+      const start = Date.UTC(2026, 11, day, 9);
+      const evaluatedAt = start + duration;
+      const nextRunAtMs = start + delay;
+      vi.setSystemTime(nextRunAtMs - 1_000);
+      const updatedAtMs = history === "no fire" ? evaluatedAt : evaluatedAt + 10_000;
+      const edited = history === "schedule edit";
+      const state: CronJob["state"] = {
+        nextRunAtMs,
+        lastTriggerEvalAtMs: history === "skipped" ? undefined : evaluatedAt,
+        scheduleActivatedAtMs: edited ? updatedAtMs : start - 2 * 86_400_000,
+      };
+      if (history === "skipped") {
+        state.lastRunAtMs = start;
+        state.lastDurationMs = duration;
+        state.lastRunStatus = "skipped";
+      } else if (history === "old 429" || history === "new 429") {
+        state.lastRunAtMs = history === "new 429" ? start : start - 86_400_000;
+        state.lastDurationMs = duration;
+        state.lastRunStatus = "error";
+        state.lastErrorReason = "rate_limit";
+        state.consecutiveErrors = history === "new 429" ? 1 : 0;
+      }
+      await using h = await restartFixture({
+        schedule: { kind: "cron", expr: edited ? "1 9 1 * ?" : "0,1 9 1 * ?", tz: "UTC" },
+        trigger: { script: "json({ fire: false })" },
+        updatedAtMs,
+        state,
+      });
+      const stored = h.cron.getJob("restart-job")?.state;
+      expect(stored?.lastTriggerEvalAtMs).toBe(history === "skipped" ? undefined : evaluatedAt);
+      const corrected = edited ? time("2027-01-01T09:01Z") : time("2027-01-01T09:00Z");
+      expect(stored?.nextRunAtMs).toBe(repair ? corrected : nextRunAtMs);
+    },
+  );
+
   it("does not defer an isolated cron job whose persisted due slot finished as skipped", async () => {
     vi.setSystemTime(time("2025-12-13T11:00:00Z"));
     await using h = await restartFixture({

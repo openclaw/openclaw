@@ -10,6 +10,25 @@ function expectOccurrences(schedule: CronSchedule, now: string, next?: string, p
 }
 
 describe("cron schedule", () => {
+  it.each([
+    ["0 9 1 * ?", "2027-01-01T09:00Z", "2026-12-01T09:00Z"],
+    ["30 0 9 ? * MON", "2026-12-28T09:00:30Z", "2026-12-21T09:00:30Z"],
+    ["0 9 27 * MON", "2026-12-27T09:00Z", "2026-12-21T09:00Z"],
+  ] as const)("respects day-of-month and weekday constraints in %s", (expr, next, previous) => {
+    expectOccurrences({ kind: "cron", expr, tz: "UTC" }, "2026-12-24T12:00Z", next, previous);
+  });
+
+  it.each([
+    ["0 9 * 2 ?", "UTC", "2030-02-01T09:00Z", "2029-02-28T09:00Z"],
+    ["0 9 1,31 APR ?", "UTC", "2030-04-01T09:00Z", "2029-04-01T09:00Z"],
+    ["0 9 31 APR,DEC ?", "UTC", "2029-12-31T09:00Z", "2028-12-31T09:00Z"],
+    ["0 0 9 * 2 ? 2028", "Asia/Tokyo", undefined, "2028-02-29T00:00Z"],
+    ["0 0 29 2 ?", "UTC", "2032-02-29T00:00Z", "2028-02-29T00:00Z"],
+    ["59 59 23 29 FEB ? 2024,2029", "America/New_York", undefined, "2024-03-01T04:59:59Z"],
+  ] as const)("finds valid slots across short months for %s in %s", (expr, tz, next, previous) => {
+    expectOccurrences({ kind: "cron", expr, tz }, "2029-06-01T00:00Z", next, previous);
+  });
+
   describe("daylight-saving transitions", () => {
     it.each([
       [
