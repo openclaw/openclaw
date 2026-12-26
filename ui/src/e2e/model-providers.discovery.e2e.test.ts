@@ -94,6 +94,35 @@ suite.define(() => {
     },
   );
 
+  it("keeps inline preparation dismissed when its scan finishes late", async () => {
+    await suite.withPage(setup.setupContext(), async ({ page }) => {
+      const options = "openclaw.setup.options";
+      const initial = setup.makeDetection({ prepareOptions: setup.localPrepareOptions() });
+      const gateway = await installSetupGateway(page, {
+        featureMethods: [options, ...setup.localSetupFeatures],
+        deferredMethods: [rpc.detect],
+        methodResponses: {
+          "config.get": sourceConfigSnapshot({ agents: { defaults: { model: "openai/gpt-5" } } }),
+          [options]: initial,
+          [rpc.prepare]: { done: true, status: "done" },
+        },
+      });
+      await page.goto(suite.server.baseUrl + "settings/model-providers");
+      const card = page.locator('[data-models-catalog-provider="lmstudio"]');
+      await card.getByRole("button").click();
+      await gateway.waitForRequest(rpc.detect);
+      await page.getByRole("dialog").getByRole("button", { name: "Close", exact: true }).click();
+      await page.getByRole("dialog").waitFor({ state: "hidden" });
+      await gateway.resolveDeferred(rpc.detect, {
+        ...initial,
+        candidates: [setup.candidate("provider-auto:lmstudio", "LM Studio", "lmstudio/example")],
+      });
+      await card.getByText("Detected", { exact: true }).waitFor();
+      expect(await page.getByRole("dialog").count()).toBe(0);
+      expect(await gateway.getRequests(rpc.activate)).toHaveLength(0);
+    });
+  });
+
   it("reports an inline setup load failure once without starting detection", async () => {
     await suite.withPage({ viewport: { width: 390, height: 844 } }, async ({ page }) => {
       const module = controlUiE2eBuiltModuleRequest(

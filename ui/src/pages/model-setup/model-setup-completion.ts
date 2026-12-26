@@ -79,6 +79,9 @@ export async function completeModelSetupWizard(
     activation = preparedModelActivation(prepareOption, preparedModelRef);
   } else {
     const result = await detect();
+    if (isCurrent?.() === false) {
+      return;
+    }
     if (!result) {
       wizard.fail(t("modelSetup.errors.requestFailed"));
       return;

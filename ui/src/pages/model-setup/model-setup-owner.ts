@@ -527,7 +527,11 @@ export function createModelSetup(
             activate,
             onPrepared: props.onPrepared,
           },
-          completion,
+          {
+            ...completion,
+            isCurrent: () =>
+              generation === wizardMutationGeneration && completion.isCurrent?.() !== false,
+          },
           prepareOption,
         );
       } else if (state.wizardState.phase === "step" && state.wizardState.busy) {
