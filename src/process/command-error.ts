@@ -15,12 +15,7 @@ export function formatCommandErrorForUser(text: string): string | undefined {
   if (!header.startsWith(`${COMMAND_ERROR_NAME}: `) && !COMMAND_ERROR_HEADER_RE.test(header)) {
     return undefined;
   }
-  const body = lines
-    .slice(1)
-    .map((line) => line.trim())
-    .filter(Boolean);
-  const errors = body.filter((line) => /^(?:std(?:err|out): )?(?:error|fatal):/u.test(line));
-  const tail = errors.length > 0 ? errors.join(" ") : body.at(-1);
+  const tail = lines.length > 1 ? lines.at(-1)?.trim() : undefined;
   const summary = [header, tail].filter(Boolean).join(" ").replace(/\s+/gu, " ").trim();
   return summary.length > 500 ? `${truncateUtf16Safe(summary, 497)}...` : summary;
 }

@@ -1,11 +1,6 @@
 import { expect, it } from "vitest";
 import { createCommandResult } from "../test-utils/npm-spec-install-test-helpers.js";
-import {
-  createCommandError,
-  formatCommandErrorForUser,
-  formatCommandOutput,
-  formatCommandResult,
-} from "./command-error.js";
+import { createCommandError, formatCommandOutput, formatCommandResult } from "./command-error.js";
 import type { SpawnResult } from "./exec-result.js";
 
 const failure: SpawnResult = createCommandResult({
@@ -21,29 +16,6 @@ const errorFor = (
   command = "setup",
   timeoutMs = 3_000,
 ) => createCommandError(command, result, { timeoutMs });
-
-it("shows Git error lines instead of a trailing hint", () => {
-  const error = createCommandError(
-    "git worktree add",
-    createCommandResult({
-      code: 255,
-      stderr: [
-        "Preparing worktree (new branch 'feature')",
-        "error: could not lock config file .git/config: File exists",
-        "error: unable to write upstream branch configuration",
-        "hint:",
-        "hint:   git branch --set-upstream-to=origin/main",
-      ].join("\n"),
-    }),
-    { timeoutMs: 1_000 },
-  );
-  expect(formatCommandErrorForUser(`Error: ${error.message}`)).toBe(
-    "Error: git worktree add failed (exit code 255): error: could not lock config file .git/config: File exists error: unable to write upstream branch configuration",
-  );
-  expect(formatCommandErrorForUser("setup failed (exit code 23):\nnote\nbuild failed")).toBe(
-    "setup failed (exit code 23): build failed",
-  );
-});
 
 it("bounds labels and diagnostic tails without splitting surrogate pairs", () => {
   const command = `\u001b[31m${"x".repeat(254)}\r\n🦞${"y".repeat(300)}\u001b[0m`;

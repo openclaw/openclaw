@@ -420,6 +420,7 @@ async function hasCopiedTemplateMarker(destination: string, source: string) {
 }
 
 const CONFIG_LOCK_RETRY_DELAYS_MS = [50, 100, 200, 400, 800];
+const CONFIG_LOCK_CONTENTION = /^error: could not lock config file .*: File exists$/mu;
 
 async function dropConfigLockedBranch(input: CheckoutOptions, branch: string): Promise<boolean> {
   const ref = `refs/heads/${branch}`;
@@ -433,9 +434,10 @@ async function dropConfigLockedBranch(input: CheckoutOptions, branch: string): P
   if (tip.code !== 0) {
     return true;
   }
-  const base = await requireGit(
+  const commit = tip.stdout.trim();
+  const reflog = await runGit(
     input.repoRoot,
-    ["rev-parse", "--verify", `${input.base}^{commit}`],
+    ["reflog", "show", "--format=%H", ref, "--"],
     options,
   );
   const worktrees = await requireGit(
@@ -443,10 +445,13 @@ async function dropConfigLockedBranch(input: CheckoutOptions, branch: string): P
     ["worktree", "list", "--porcelain", "-z"],
     options,
   );
-  if (tip.stdout.trim() !== base || worktrees.split("\0").includes(`branch ${ref}`)) {
+  if (
+    (reflog.code === 0 && reflog.stdout.trim().split("\n").length > 1) ||
+    worktrees.split("\0").includes(`branch ${ref}`)
+  ) {
     return false;
   }
-  const deleted = await runGit(input.repoRoot, ["update-ref", "-d", ref, base], {
+  const deleted = await runGit(input.repoRoot, ["update-ref", "-d", ref, commit], {
     ...options,
     refMutationDirectory: input.commonDir,
   });
@@ -504,6 +509,7 @@ export async function addManagedWorktree(input: CheckoutOptions): Promise<Checko
     }
   }
   await assertExistingSeed();
+  const registrationOptions = checkoutGitOptions(input, 0);
   const register = (track: string[] = []) =>
     timeWorktreePreparationPhase("registration", () =>
       runGit(
@@ -517,7 +523,7 @@ export async function addManagedWorktree(input: CheckoutOptions): Promise<Checko
           input.destination,
           existingBranch ?? input.base,
         ],
-        checkoutGitOptions(input, 0),
+        { ...registrationOptions, env: { ...registrationOptions.env, LC_ALL: "C" } },
       ),
     );
   let added = await register();
@@ -525,7 +531,7 @@ export async function addManagedWorktree(input: CheckoutOptions): Promise<Checko
     if (
       added.code === 0 ||
       !createdBranch ||
-      !added.stderr.includes("could not lock config file") ||
+      !CONFIG_LOCK_CONTENTION.test(added.stderr) ||
       !(await dropConfigLockedBranch(input, createdBranch))
     ) {
       break;
@@ -534,8 +540,13 @@ export async function addManagedWorktree(input: CheckoutOptions): Promise<Checko
       added = await register(["--no-track"]);
       if (added.code === 0) {
         const config = path.join(input.commonDir, "config");
+        const merge = await runGit(
+          input.repoRoot,
+          ["config", "--get", `branch.${createdBranch}.merge`],
+          gitOptions(input),
+        );
         log.warn(
-          `Managed worktree branch ${createdBranch} was created without an upstream because ${config} stayed locked; ${config}.lock was left in place.`,
+          `Managed worktree branch ${createdBranch} was created ${merge.code === 0 ? `with only part of its upstream settings (merge ${merge.stdout.trim()})` : "without an upstream"} because ${config} stayed locked; ${config}.lock was left in place.`,
         );
       }
       break;
@@ -544,7 +555,15 @@ export async function addManagedWorktree(input: CheckoutOptions): Promise<Checko
     added = await register();
   }
   if (added.code !== 0) {
-    return added;
+    if (!createdBranch || !CONFIG_LOCK_CONTENTION.test(added.stderr)) {
+      return added;
+    }
+    const lines = added.stderr.split("\n").filter((line) => line && !line.startsWith("hint:"));
+    const lock = lines.filter((line) => CONFIG_LOCK_CONTENTION.test(line));
+    return {
+      ...added,
+      stderr: [...lines.filter((line) => !lock.includes(line)), ...lock].join("\n"),
+    };
   }
   const rollbackGuard = input.rollbackGuard ?? input.commitGuard;
   const rollbackOptions = { beforeRun: rollbackGuard, killProcessTree: true };
