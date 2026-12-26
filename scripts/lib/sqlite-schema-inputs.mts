@@ -36,12 +36,14 @@ import {
 import { DEPLOYED_FTS_ROWS_SCHEMA } from "../../src/state/openclaw-agent-transcript-fts-schema-source.js";
 import {
   AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION,
+  AGENT_CACHE_PROJECTION_SCHEMA_VERSION,
   AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION,
 } from "../../src/state/openclaw-schema-versions.js";
 import { withLegacyWorkspaceBootstrapDeferred } from "../../src/state/openclaw-state-db-schema-v40-lazy-additions.js";
 import { withLegacyWorkerProvisionSource } from "../../src/state/openclaw-state-db-schema-v40-worker-provision-source.js";
 import { withLegacyApprovalProfile } from "../../src/state/openclaw-state-db-schema-v41-approval-profile.js";
 import { withLegacyStateIndexesV42 } from "../../src/state/openclaw-state-db-schema-v43-indexes.js";
+import { withLegacyContinuationLineage } from "../../src/state/openclaw-state-db-schema-v44-continuation-lineage.js";
 import {
   getOpenClawStateFeatureSchemaSql,
   listOpenClawStateFeatureSchemas,
@@ -68,6 +70,24 @@ export type SqliteSchemaInput = {
   sql: string;
   prepare?: (database: DatabaseSync) => void | Promise<void>;
 };
+
+const CONTINUATION_CUSTODY_START = "-- Continuation custody (RFC";
+const CONTINUATION_CUSTODY_END = "  ON continuation_records(status, kind, due_at);\n\n";
+
+// Continuation: an installed upstream build still hashes its own state layouts after a build swap.
+// Each one is ours without the continuation tables and columns.
+function withoutContinuationState(schema: string): string {
+  const base = withLegacyContinuationLineage(schema);
+  const upstream = base.includes("CREATE TABLE IF NOT EXISTS continuation_fold_cohorts (")
+    ? withLegacyContinuationFoldCohorts(base)
+    : base;
+  const start = upstream.indexOf(CONTINUATION_CUSTODY_START);
+  const end = upstream.indexOf(CONTINUATION_CUSTODY_END, start);
+  if (start < 0 || end < 0) {
+    throw new Error("Canonical state schema markers are missing for continuation custody");
+  }
+  return `${upstream.slice(0, start)}${upstream.slice(end + CONTINUATION_CUSTODY_END.length)}`;
+}
 
 export function listSqliteSchemaInputs(): SqliteSchemaInput[] {
   const inputs: SqliteSchemaInput[] = [];
@@ -138,6 +158,9 @@ export function listSqliteSchemaInputs(): SqliteSchemaInput[] {
   add("state-before-provision-source", "state", beforeProvisionSource);
   const beforeBootstrap = withLegacyWorkspaceBootstrapDeferred(beforeProvisionSource);
   add("state-before-bootstrap-deferred", "state", beforeBootstrap);
+  for (const { id, sql } of inputs.slice()) {
+    add(`upstream-${id}`, "state", withoutContinuationState(sql));
+  }
   add("agent", "agent", OPENCLAW_AGENT_SCHEMA_SQL);
   add("agent-before-cold-cleanup-marks", "agent", AGENT_SCHEMA_BEFORE_COLD_CLEANUP_MARKS);
   add(
@@ -160,6 +183,13 @@ export function listSqliteSchemaInputs(): SqliteSchemaInput[] {
       ),
     );
   }
+  add(
+    "upstream-agent-before-cold-cleanup-marks",
+    "agent",
+    withoutAgentColdCleanupMarks(
+      getOpenClawAgentMigrationSchema(AGENT_CACHE_PROJECTION_SCHEMA_VERSION),
+    ),
+  );
   add("daemon-runtime-pins-v1", "daemon", DAEMON_RUNTIME_PIN_SCHEMA_SQL);
   add("client-credentials-v1", "client", CLIENT_CREDENTIAL_SCHEMA_SQL);
 
@@ -276,6 +306,14 @@ export function listSqliteSchemaInputs(): SqliteSchemaInput[] {
           getOpenClawStateRuntimeSchema(
             { includeVersionLazyAdditiveTables, includeAgentDeletionJournal },
             schema,
+          ),
+        );
+        add(
+          `upstream-state-runtime-${era}-${Number(includeVersionLazyAdditiveTables)}-${Number(includeAgentDeletionJournal)}`,
+          "state",
+          getOpenClawStateRuntimeSchema(
+            { includeVersionLazyAdditiveTables, includeAgentDeletionJournal },
+            withoutContinuationState(schema),
           ),
         );
       }

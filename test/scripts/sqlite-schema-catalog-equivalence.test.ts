@@ -136,6 +136,65 @@ describe("generated SQLite schema catalogs", () => {
     expect(readSqliteStateCatalog(hash)).toBeDefined();
   });
 
+  // Continuation (karmaterminal): upstream's own layouts, beside the fork's, for an installed
+  // upstream build that still hashes them. The names count from upstream's v43.
+  it.each([
+    ["current", "e1ff1030b77a07a3f0c7d579c19b5a1c04863f1f69d5a978c9a9146f3e35452e"],
+    [
+      "current without maintenance_protected",
+      "2e7a12afe7e4f21bea87f70d759e39485bb160b9d3cd4b6caee1c4bea22c1382",
+    ],
+    [
+      "pre-Workshop-activity full",
+      "df594c58841a6f289f32aab3f0ff5c0d20f3be8f600a21271f08e7ed21e0cce2",
+    ],
+    [
+      "pre-Workshop-activity runtime 0/0",
+      "42740e063461d52643265d479219da2387ab3fa5e5cc81b4d6246f9aa0d635db",
+    ],
+    [
+      "pre-Workshop-activity runtime 0/1",
+      "5b971c4a36389f5654e0ef2b717fa98d2021f93c0d83871c3a8473a98ac80eb4",
+    ],
+    [
+      "pre-Workshop-activity runtime 1/0",
+      "537b715e8837d0ad7ba5c85a331e69c24f2d4e3594d5b2ce84dffd909f000242",
+    ],
+    [
+      "pre-Workshop-activity runtime 1/1",
+      "df787440d666b59909bf906a96936af7f802c1e747e5928f8863de00aea0b9c1",
+    ],
+    ["pre-session-inbox full", "67f44246fa105b4fd3b35c746c90a45cfeb25a2c42267b3167f653249c79d698"],
+    [
+      "pre-session-inbox runtime 0/0",
+      "e6d30202c860978255f4bbf626fbe7e3faf153aa8265209337f96df157283cb0",
+    ],
+    [
+      "pre-session-inbox runtime 0/1",
+      "f2e053ad7604ae15e5a34978176ec85d2518032642cce0f2a47d5a669d88caf4",
+    ],
+    [
+      "pre-session-inbox runtime 1/0",
+      "70d4911da3a20eea5722d511ecba901aa2b2038fe796e1a08a70526746823ac2",
+    ],
+    [
+      "pre-session-inbox runtime 1/1",
+      "bc824158b3f37196bed2b9fdff4845fb8d2f975fd7aff836e48280515dcfe1ec",
+    ],
+    ["v41", "f410ba904b7af3414751f66fa320d9263f708b0eedeecb4cf1f49fa73ef67022"],
+  ])("serves upstream's %s state catalog after a build swap", (_layout, hash) => {
+    expect(readSqliteStateFingerprint(hash)).toBeDefined();
+    const catalog = readSqliteStateCatalog(hash);
+    expect(catalog).toBeDefined();
+    expect(catalog?.tables.filter(({ name }) => name.startsWith("continuation_"))).toEqual([]);
+  });
+
+  it("serves upstream's pre-cleanup-marks agent catalog after a build swap", () => {
+    const hash = "17c181664b539d35b50016dc2b1ffd8ec42a163ca32de3e58728dc7b5f6ca6ff";
+    expect(readSqliteAgentFingerprint(hash)).toBeDefined();
+    expect(readSqliteAgentCatalog(hash)).toBeDefined();
+  });
+
   // Continuation (karmaterminal): the fork's v48 and recipient-authority builds (fork v49, numbered
   // 50 since upstream took 49) shipped without both same-version additions; no fork build carried
   // the index without the cleanup marks.
