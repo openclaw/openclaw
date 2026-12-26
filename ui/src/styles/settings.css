@@ -1180,6 +1180,23 @@ textarea.settings-input {
   background: var(--status-running);
 }
 
+openclaw-device-permissions-page .settings-page {
+  container: device-permissions / inline-size;
+}
+
+@container device-permissions (max-width: 30rem) {
+  .settings-row--stacked-on-narrow {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--space-2);
+  }
+
+  .settings-row--stacked-on-narrow .settings-row__control {
+    max-width: none;
+    justify-content: flex-start;
+  }
+}
+
 .settings-permission-control {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 11rem;
