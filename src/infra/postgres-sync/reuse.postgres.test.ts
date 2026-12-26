@@ -403,7 +403,10 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
         "SELECT 1; -- note\rSELECT * FROM session_nodes;\nSELECT * FROM session_pending_inputs",
       );
       exec(db, "SELECT * FROM session_nodesé");
-      exec(db, "SELECT ARRAY['[ok]']; SELECT 'x'; SELECT * FROM session_nodes");
+      exec(
+        db,
+        "SELECT ARRAY['[ok]']; SELECT ARRAY[payload ? 'id'] FROM (VALUES ('{}'::jsonb)) AS events(payload); SELECT * FROM session_nodes",
+      );
       exec(
         db,
         `CREATE RULE probe_rule AS ON INSERT TO session_nodesé DO ALSO (

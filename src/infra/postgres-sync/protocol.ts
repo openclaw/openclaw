@@ -91,6 +91,7 @@ export function preparePostgresQuery(sql: string): {
   let statementStart = true;
   let statement = 0;
   let parenDepth = 0;
+  let bracketDepth = 0;
   let command: string | undefined;
   let targets: PostgresStatementTargets["entries"] | undefined;
   let previousToken: string | undefined;
@@ -229,10 +230,15 @@ export function preparePostgresQuery(sql: string): {
       if (!/\s/.test(character)) {
         previousToken = character;
       }
-      if (character === "?" && sql[i + 1] === "?") {
+      if (character === "[") {
+        bracketDepth++;
+      } else if (character === "]" && bracketDepth > 0) {
+        bracketDepth--;
+      }
+      if (character === "?" && bracketDepth === 0 && sql[i + 1] === "?") {
         result += "?";
         i += 2;
-      } else if (character === "?") {
+      } else if (character === "?" && bracketDepth === 0) {
         result += `$${++parameter}`;
         i++;
       } else {
