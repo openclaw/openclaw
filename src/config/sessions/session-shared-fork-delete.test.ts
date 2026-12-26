@@ -30,12 +30,14 @@ it("keeps a fork's delete fence stable when its parent hands over shared rows", 
     );
     appendSharedFork(database, parent.sessionId, child, header(child.sessionId), 2);
     expect.assert(database.db instanceof DatabaseSync);
-    const queries = trackSqliteStatementExecutions(database.db, ["snapshot"], () => "snapshot");
+    const queries = trackSqliteStatementExecutions(database.db, ["format", "snapshot"], (sql) =>
+      sql.includes("trajectory_runtime_events") ? "snapshot" : "format",
+    );
     const before = readSessionStateDeleteSnapshot(database.db, child.sessionId);
-    const statements = queries.counts.snapshot;
+    const statements = { ...queries.counts };
     queries.restore();
     expect(before.lastSeq).toBe(2);
-    expect(statements).toBe(1);
+    expect(statements).toEqual({ format: 1, snapshot: 1 });
     runSqliteImmediateTransactionSync(database.db, () =>
       releaseTranscriptRows(database.db, parent.sessionId),
     );

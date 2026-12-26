@@ -643,7 +643,6 @@ describe.runIf(enabled)("isolated V1/V2 fork and first-provider-request comparis
             parentSessionKey: parentKey,
             fork: true,
             forkFrom: "last-completed",
-            surface: "side-chat",
           },
           { timeoutMs: 120_000 },
         );
