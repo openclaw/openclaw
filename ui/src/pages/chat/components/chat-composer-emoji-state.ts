@@ -62,7 +62,7 @@ export function createComposerEmojiMenu() {
   }
 
   function dismiss(target: HTMLTextAreaElement | null) {
-    const start = state.target?.start;
+    const start = state.target?.session ? state.target.start : undefined;
     close();
     setState((draft) => {
       draft.dismissed = target

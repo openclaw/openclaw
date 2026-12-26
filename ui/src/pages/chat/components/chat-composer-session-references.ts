@@ -7,8 +7,10 @@ import { resolveSessionDisplayName } from "../../../lib/session-display.ts";
 import { filterVisibleSessionRows } from "../../../lib/sessions/navigation.ts";
 import { SESSION_SEARCH_SCOPE } from "../../../lib/sessions/session-requests.ts";
 
-const SESSION_TOKEN = /(?:^|[\s([{])#(?!\d+(?:\s|$))([^\s#\]][^\n#\]]{0,63})?$/u;
+const SESSION_TOKEN =
+  /(?:^|[\s([{])#(?!\d+(?![\p{L}\p{N}_-]))([^\s#\]][^\n#\]]{0,63})?(?<![.,;:!?)}])$/u;
 const RESULT_LIMIT = 12;
+const CANDIDATE_LIMIT = 25;
 const SEARCH_DELAY_MS = 150;
 
 export type ComposerSuggestion = {
@@ -51,13 +53,18 @@ export function createSessionReferences(
   function present(
     { application, currentKey }: SessionReferenceSource,
     rows: readonly GatewaySessionRow[],
+    search: string,
   ) {
     const current = currentKey?.();
     return rows
       .filter((row) => row.key !== current)
-      .slice(0, RESULT_LIMIT)
       .map((row) => {
         const title = resolveSessionDisplayName(row.key, row);
+        return { row, title, exact: Number(normalizeSessionSearchText(title) === search) };
+      })
+      .toSorted((a, b) => b.exact - a.exact || (b.row.updatedAt ?? 0) - (a.row.updatedAt ?? 0))
+      .slice(0, RESULT_LIMIT)
+      .map(({ row, title }) => {
         const link = formatComposerSessionLink(title, row.key, application.basePath);
         return { id: row.key, name: title, icon: "#", replacement: `${link} ` };
       });
@@ -85,18 +92,24 @@ export function createSessionReferences(
               normalizeSessionSearchText(title).includes(search),
             ),
         ),
+        search,
       );
-      if (search && items.length < RESULT_LIMIT) {
+      if (search) {
         const requested = revision;
         timer = setTimeout(() => {
           void active.application.sessions
-            .list({ ...SESSION_SEARCH_SCOPE, search, searchTitlesOnly: true, limit: RESULT_LIMIT })
+            .list({
+              ...SESSION_SEARCH_SCOPE,
+              search,
+              searchTitlesOnly: true,
+              limit: CANDIDATE_LIMIT,
+            })
             .then((result) => {
               if (!result || revision !== requested) {
                 return;
               }
               found = [...found, ...result.sessions];
-              publish(present(active, result.sessions));
+              publish(present(active, result.sessions, search));
             })
             .catch(() => undefined);
         }, SEARCH_DELAY_MS);

@@ -41,6 +41,8 @@ describe("findSessionTarget", () => {
   it.each([
     "#123",
     "#12 foo",
+    "is it #123?",
+    "(see #release)",
     "# Heading",
     "C#",
     "\\#rel",
@@ -93,6 +95,17 @@ describe("createSessionReferences", () => {
     );
     expect(publish.mock.lastCall?.[0]).toMatchObject([{ name: "Release 2024" }]);
     expect(references.suggest("rele")).toMatchObject([{ name: "Release 2024" }]);
+  });
+
+  it("puts the exact title first, then the most recent", () => {
+    const { references } = setup([
+      ...Array.from({ length: 12 }, (_, i) => row(`${i}`, `Release ${i}`, { updatedAt: i + 10 })),
+      row("exact", "Release", { updatedAt: 1 }),
+    ]);
+    expect(references.suggest("release").map((item) => item.name)).toEqual([
+      "Release",
+      ...Array.from({ length: 11 }, (_, i) => `Release ${11 - i}`),
+    ]);
   });
 
   it("drops an answer that arrives after the list closed", async () => {

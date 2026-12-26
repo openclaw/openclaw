@@ -90,7 +90,7 @@ export function createComposerEmojiEngine(
   }
 
   function dismiss(target: HTMLTextAreaElement | null) {
-    const start = state.target?.start;
+    const start = state.target?.session ? state.target.start : undefined;
     close();
     setState((draft) => {
       draft.dismissed = target
@@ -118,7 +118,9 @@ export function createComposerEmojiEngine(
       if (next?.session && next.start === draft.dismissed?.start) {
         return;
       }
-      draft.dismissed = null;
+      if (draft.dismissed?.start !== undefined) {
+        draft.dismissed = null;
+      }
       if (
         next?.start === draft.target?.start &&
         next?.query === draft.target?.query &&
@@ -129,6 +131,7 @@ export function createComposerEmojiEngine(
         }
         return;
       }
+      draft.dismissed = null;
       draft.target = next;
       if (next) {
         draft.items = suggest(next);
