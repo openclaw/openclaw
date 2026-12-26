@@ -147,6 +147,14 @@ function resolvePairedDeviceTokenIdentity(
   return { deviceId: device.deviceId, key };
 }
 
+export function resolveBrowserApprovalKey(
+  device: Pick<PairedDevice, "publicKey" | "approvedAtMs" | "tokens">,
+): string {
+  return sha256Hex(
+    [device.publicKey, device.approvedAtMs, device.tokens?.operator?.token ?? ""].join("\0"),
+  );
+}
+
 export function isPairedDeviceTokenIdentityCurrent(
   device: PairedDevice | null,
   role: string,

@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { assert, describe, expect, it } from "vitest";
 import { sanitizeUserFacingText } from "../embedded-agent-helpers/sanitize-user-facing-text.js";
-import { renderFormatErrorCopy } from "./assistant-request-failure-copy.js";
+import { renderAssistantFormatFailureCopy } from "./assistant-request-failure-copy.js";
 import { resolveReplyFailoverFacts } from "./request-error-facts.js";
 import {
   AUTH_INVALID_TOKEN_USER_TEXT,
@@ -230,7 +230,8 @@ describe("failover user copy", () => {
 
   it("bounds provider diagnostics without dropping the cause", () => {
     const raw = `Invalid parameter: ${"x".repeat(1000)}`;
-    const copy = renderFormatErrorCopy(raw);
+    const copy = renderAssistantFormatFailureCopy({ errorMessage: raw }, "format");
+    assert(copy);
     expect(copy).toContain("LLM request rejected: Invalid parameter");
     expect(copy).toHaveLength(624);
     expect(copy.endsWith("…")).toBe(true);
@@ -239,12 +240,16 @@ describe("failover user copy", () => {
   it("redacts credentials and renders provider markup as literal text", () => {
     const raw =
       "Invalid argument api_key=synthetic_secret_value; ![image](https://example.test/pixel)";
-    const copy = renderFormatErrorCopy(
-      JSON.stringify({
-        error: { type: "invalid_request_error", message: raw },
-        request: { input: "PRIVATE_PROMPT" },
-      }),
+    const copy = renderAssistantFormatFailureCopy(
+      {
+        errorMessage: JSON.stringify({
+          error: { type: "invalid_request_error", message: raw },
+          request: { input: "PRIVATE_PROMPT" },
+        }),
+      },
+      "format",
     );
+    assert(copy);
     expect(copy).toContain("Invalid argument");
     expect(copy).not.toMatch(/synthetic_secret_value|PRIVATE_PROMPT|!\[image\]\(/);
   });

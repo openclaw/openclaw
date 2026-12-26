@@ -3,7 +3,7 @@ import { classifyTailscaleLogin } from "../../state/user-profiles-tailscale-logi
 import type { OpenClawIdAccount } from "../openclaw-id/claw-store.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
-function connectionVerifiedEmail(client: GatewayRequestHandlerOptions["client"]) {
+export function connectionVerifiedEmail(client: GatewayRequestHandlerOptions["client"]) {
   const login = client?.authenticatedUserId;
   if (!login || client.authenticatedUserIsTailscaleProvider) {
     return undefined;

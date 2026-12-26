@@ -424,6 +424,36 @@ describe("CommandPalette search", () => {
     expect(scroll).not.toHaveBeenCalled();
   });
 
+  it.each(["before refresh", "after refresh", "after removal"])(
+    "opens the current session choice after a trailing space (%s)",
+    async (when) => {
+      const bay = createSessionResult("agent:main:bay", "Zefiro Bay");
+      const hill = createSessionResult("agent:main:hill", "Zefira Hill");
+      const both = { ...bay, count: 2, sessions: [...bay.sessions, ...hill.sessions] };
+      const removed = when === "after removal";
+      const list = vi
+        .fn<ApplicationContext["sessions"]["list"]>()
+        .mockResolvedValueOnce(both)
+        .mockResolvedValue(removed ? bay : both);
+      const { palette } = await mountSearch({}, list);
+      await searchPalette(palette, "zefi");
+      const input = paletteInput(palette);
+      pressKey(input, "ArrowDown");
+      await palette.updateComplete;
+      expectActive(palette, findPaletteOption(palette, "Zefira Hill")!);
+
+      setInputValue(input, "zefi ");
+      if (when !== "before refresh") {
+        await settlePalette(palette);
+        expect(list).toHaveBeenCalledTimes(2);
+      }
+      pressKey(input, "Enter");
+      expect(palette.onSelectSession).toHaveBeenCalledExactlyOnceWith(
+        removed ? "agent:main:bay" : "agent:main:hill",
+      );
+    },
+  );
+
   it.each(["retain", "navigate"])(
     "keeps selection actionable across disappearing rows and surrogate-containing keys (%s)",
     async (interaction) => {
@@ -665,6 +695,41 @@ describe("CommandPalette search", () => {
     expect(list).toHaveBeenCalledTimes(2);
     expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ search: "zz" }));
     expect(palette.textContent).toContain("Recovered chat");
+  });
+
+  it("opens the selected result with mobile Return after input-method confirmation", async () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("iPad");
+    const { palette } = await mountSearch();
+    await searchPalette(palette, "settings");
+    const input = paletteInput(palette);
+    for (const modifiers of [{ shiftKey: true }, { metaKey: true }]) {
+      const event = new KeyboardEvent("keydown", {
+        key: "Enter",
+        bubbles: true,
+        cancelable: true,
+        ...modifiers,
+      });
+      input.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(false);
+      expect(palette.isOpen).toBe(true);
+    }
+    const compositionEnd = new CompositionEvent("compositionend", { bubbles: true });
+    input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    input.dispatchEvent(compositionEnd);
+    const confirmation = new KeyboardEvent("keydown", {
+      key: "Enter",
+      keyCode: 13,
+      bubbles: true,
+      cancelable: true,
+    });
+    Object.defineProperty(confirmation, "timeStamp", { value: compositionEnd.timeStamp + 1 });
+    input.dispatchEvent(confirmation);
+    expect(confirmation.defaultPrevented).toBe(false);
+    expect(palette.isOpen).toBe(true);
+    input.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", bubbles: true }));
+    pressKey(input, "Enter");
+    expect(palette.onNavigate).toHaveBeenCalledExactlyOnceWith("profile");
+    expect(palette.isOpen).toBe(false);
   });
 
   it("flushes a new query on Enter without selecting the retained command", async () => {

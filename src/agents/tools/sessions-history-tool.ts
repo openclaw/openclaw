@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import pLimit from "p-limit";
 import { Type } from "typebox";
 import { ArrayOptions, ObjectOptions } from "typebox/type";
 import {
@@ -25,6 +26,8 @@ import {
   readChatHistoryMessageSeq,
 } from "../../gateway/session-history-tail.js";
 import { boundedJsonUtf8Bytes, jsonUtf8Bytes } from "../../infra/json-utf8-bytes.js";
+import { getCommandLaneSnapshot } from "../../process/command-queue.js";
+import { CommandLane } from "../../process/lanes.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
 import { isAssistantTextContentBlockType } from "../../shared/chat-message-content.js";
 import { truncateUtf16Safe } from "../../utils.js";
@@ -489,6 +492,7 @@ async function readMatchingActivityPages(options: {
   limit?: number;
   cursor?: string;
   matchLimit: number;
+  pageBudget: HistoryPageBudget;
   projection: Parameters<typeof projectActivityHistory>[1];
 }) {
   const { projection, after } = options;
@@ -585,13 +589,20 @@ async function readMatchingActivityPages(options: {
       incomplete || rows.some((row) => row.truncated),
       unresolved,
     );
-    if (measureHistoryPayload(candidate, true) > SESSIONS_HISTORY_MAX_BYTES) {
+    const bytes = measureHistoryPayload(candidate, true);
+    if (bytes > SESSIONS_HISTORY_MAX_BYTES || !options.pageBudget.fits(candidate)) {
       if (accepted) {
         return finish(accepted, "budget");
       }
       if (limit > 1) {
-        limit = 1;
+        limit =
+          bytes > SESSIONS_HISTORY_MAX_BYTES
+            ? 1
+            : narrowPageLimit(limit, (page.messages.length * options.pageBudget.maxBytes) / bytes);
         continue;
+      }
+      if (bytes <= SESSIONS_HISTORY_MAX_BYTES) {
+        return finish(candidate, "budget");
       }
       candidate.messages = [...new Set(rows.map((row) => row.source))].map((source) => ({
         messageId: readChatHistoryMessageId(source),
@@ -624,6 +635,7 @@ async function readMatchingActivityPages(options: {
 }
 
 export function createSessionsHistoryTool(opts?: {
+  adaptiveRead?: boolean;
   historyAfter?: (key: string, result: object) => number | undefined;
   recoveryExhausted?: (key: string, offset: number) => void;
   recoverBoundary?: (key: string, offset: number) => boolean;
@@ -638,6 +650,7 @@ export function createSessionsHistoryTool(opts?: {
   modelContextWindowTokens?: number;
   getToolResultMaxBytes?: () => number | Promise<number>;
 }): AnyAgentTool {
+  const reads = opts?.adaptiveRead ? pLimit(2) : undefined;
   return {
     label: "Session History",
     name: "sessions_history",
@@ -845,7 +858,7 @@ export function createSessionsHistoryTool(opts?: {
           let initialVisibleCount: number | undefined;
           let windowReset = false;
           let readOffset = paginationOffset;
-          const readPage = (readLimit: number | undefined, readCursor: string | undefined) =>
+          const fetchPage = (readLimit: number | undefined, readCursor: string | undefined) =>
             gatewayCall<HistoryPage>({
               method: "chat.history",
               params: {
@@ -862,6 +875,18 @@ export function createSessionsHistoryTool(opts?: {
                 ...(sessionId ? { sessionId } : {}),
               },
             });
+          const readPage = (size: number | undefined, position: string | undefined) => {
+            if (!reads) {
+              return fetchPage(size, position);
+            }
+            const main = getCommandLaneSnapshot();
+            const cron = getCommandLaneSnapshot(CommandLane.CronNested);
+            reads.concurrency =
+              main.activeCount || main.queuedCount || cron.queuedCount || cron.activeCount > 1
+                ? 1
+                : 2;
+            return reads(fetchPage, size, position);
+          };
           const projection: Parameters<typeof projectActivityHistory>[1] | undefined = view
             ? {
                 view,
@@ -882,6 +907,7 @@ export function createSessionsHistoryTool(opts?: {
               projection,
               limit,
               matchLimit,
+              pageBudget,
               after,
               cursor,
             });

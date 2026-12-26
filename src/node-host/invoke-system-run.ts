@@ -44,7 +44,6 @@ import {
 } from "../infra/exec-host.js";
 import { resolveExecSafeBinRuntimePolicy } from "../infra/exec-safe-bin-runtime-policy.js";
 import {
-  extractEnvAssignmentKeysFromDispatchWrappers,
   hasPosixShellStartupBeforeInlineCommand,
   isBlockedShellWrapperCommand,
   isShellWrapperInvocation,
@@ -89,6 +88,7 @@ import {
 } from "./invoke-system-run-denied.js";
 import {
   buildEnvOverrideRejectionMessage,
+  getEnvAssignmentError,
   hardenApprovedExecutionPaths,
   revalidateApprovedExecutionPaths,
 } from "./invoke-system-run-plan.js";
@@ -260,19 +260,9 @@ async function parseSystemRunPhase(opts: HandleSystemRunInvokeOptions) {
   if (forwardedDelayedApproval && !delayedApprovalPolicySnapshot) {
     return invalid("delayed approval requires a prepared policy snapshot");
   }
-  const envAssignmentKeys = extractEnvAssignmentKeysFromDispatchWrappers(command.argv);
-  const envAssignmentOverrides =
-    envAssignmentKeys.length > 0
-      ? Object.fromEntries(envAssignmentKeys.map((key) => [key, "1"]))
-      : undefined;
-  const envAssignmentDiagnostics = inspectHostExecEnvOverrides({
-    overrides: envAssignmentOverrides,
-    blockPathOverrides: true,
-  });
-  if (envAssignmentDiagnostics.rejectedOverrideBlockedKeys.length > 0) {
-    return invalid(
-      `SYSTEM_RUN_DENIED: command env assignment rejected (blocked env assignment keys: ${envAssignmentDiagnostics.rejectedOverrideBlockedKeys.join(", ")})`,
-    );
+  const assignmentError = getEnvAssignmentError(command.argv);
+  if (assignmentError) {
+    return invalid(assignmentError);
   }
   const envOverrideDiagnostics = inspectHostExecEnvOverrides({
     overrides: opts.params.env ?? undefined,
@@ -296,7 +286,11 @@ async function parseSystemRunPhase(opts: HandleSystemRunInvokeOptions) {
   }
   const env = withHostExecInheritedEnvOmitted(
     opts.params.executionContext ? ["OPENCLAW_CHANNEL_CONTEXT", SUBAGENT_EXEC_ENV_VAR] : [],
-    () => sanitizeHostExecEnv({ overrides: envOverrides, blockPathOverrides: true }),
+    () =>
+      sanitizeHostExecEnv({
+        overrides: envOverrides,
+        blockPathOverrides: true,
+      }),
   );
   const validatedApprovalSource: ExecHostRequest["approvalSource"] = approvalSource ?? undefined;
   const execution = { sessionKey, runId, commandText, suppressNotifyOnExit };

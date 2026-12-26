@@ -50,6 +50,7 @@ import { readOpenClawIdTunnelPrincipal } from "./tunnel-principal.js";
 const stopTunnel = vi.fn(async () => {});
 vi.mock("./tunnel-runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./tunnel-runtime.js")>()),
+  tunnelTransportProblem: async () => undefined,
   startTunnelRuntime: async ({
     settings,
   }: Parameters<typeof import("./tunnel-runtime.js").startTunnelRuntime>[0]) => ({
@@ -65,9 +66,9 @@ afterEach(() => vi.restoreAllMocks());
 const account = { sub: "owner", exp: Date.now() / 1000 + 600, name: null, email: null };
 const config = {
   enabled: true,
-  protocol: "v2",
   loaderDomain: "claws.example.test",
   issuerUrl: "https://issuer.example.test",
+  clientId: "control-ui",
   discoveryUrl: "https://discovery.example.test",
   relayUrl: "https://relay.example.test",
 } as const;
@@ -200,7 +201,7 @@ async function start(
     .mockResolvedValue({ status: "stopped" });
   const stopJobs = vi.fn(async () => ({ stopRequested: 0 }));
   const reconcileNodes = vi.fn(async () => {});
-  const restart = (protocol: "v1" | "v2" = "v2", offline = false, enabled = () => true) => {
+  const restart = (protocol?: "v1" | "v2", offline = false, enabled = () => true) => {
     const service = createOpenClawIdService({
       getConfig: () => ({
         ...config,
@@ -1464,6 +1465,93 @@ it("offers v2 setup as soon as the last pending unlink settles without restartin
     expect(await service.linkSummary()).toEqual({ linked: false, version: 2 });
   } finally {
     await service.stop();
+  }
+});
+
+it("names missing v2 settings instead of offering an upgrade", async ({ state: _state }) => {
+  const { owner, restart } = await start();
+  await owner.stop();
+  const service = restart(undefined, true);
+  try {
+    expect((await service.protocolStatus(true, true)).upgrade).toMatchObject({
+      state: "unavailable",
+      reason: "An admin needs to add these OpenClaw ID settings first: relay URL.",
+    });
+    expect(await service.localSetup()).toBeNull();
+  } finally {
+    await service.stop();
+  }
+});
+
+it.for([
+  {
+    discoveryUrl: "http://127.0.0.1:48662",
+    hostname: undefined,
+    reason: "Use an HTTPS Discovery address to upgrade remote access.",
+  },
+  {
+    discoveryUrl: config.discoveryUrl,
+    hostname: "studio-abcde.old.example.test",
+    reason: "doesn't match the OpenClaw ID loader domain",
+  },
+  {
+    discoveryUrl: config.discoveryUrl,
+    hostname: `studio-abcde.old.${config.loaderDomain}`,
+    reason: "doesn't match the OpenClaw ID loader domain",
+  },
+])("explains why an upgrade can't start: $reason", async (scenario, { state: _state }) => {
+  const { owner, restart } = await start(true, scenario.discoveryUrl);
+  await owner.stop();
+  const record = (await readStoredClaw())!;
+  await writeStoredClaw({ ...record, hostname: scenario.hostname ?? record.hostname });
+  const service = restart();
+  try {
+    expect((await service.protocolStatus(true, true)).upgrade).toMatchObject({
+      state: "unavailable",
+      reason: expect.stringContaining(scenario.reason),
+    });
+  } finally {
+    await service.stop();
+  }
+});
+
+it("explains leftover v1 unlink records without offering v1 or clearing them", async ({
+  state: _state,
+}) => {
+  const { owner, restart } = await start();
+  await owner.stop();
+  const previous = await linkedClaw();
+  const statement = await signStatement(
+    "ClawUnlink",
+    { claw_id: previous.clawId, binding_seq: 1 },
+    previous.device,
+  );
+  for (const leftover of [
+    {
+      pending_unlinks: [
+        { statement, hostname: previous.prep.hostname, discovery_url: config.discoveryUrl },
+      ],
+    },
+    {
+      token_bindings: [
+        { device_id: "phone", role: "operator", peer_key: previous.w1, bound_at: 1 },
+      ],
+    },
+  ]) {
+    await writeStoredClaw({ ...emptyRecord(previous.clawId), ...leftover });
+    const service = restart();
+    try {
+      expect(await service.protocolStatus(false, true)).toMatchObject({
+        protocol: { active: null, offered: "v2" },
+        setupProblem: "An earlier v1 unlink hasn't finished, so remote access can't be set up yet.",
+      });
+      const refused = { ok: false, code: "not_available" };
+      expect(await service.prepareLink("local_operator", {})).toMatchObject(refused);
+      expect(await service.commitLink("local_operator", {} as never)).toMatchObject(refused);
+      expect(await readStoredClaw()).toMatchObject(leftover);
+    } finally {
+      await service.stop();
+    }
   }
 });
 

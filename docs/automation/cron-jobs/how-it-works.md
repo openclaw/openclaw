@@ -26,8 +26,8 @@ Automations run inside the Gateway, so the Gateway must be running for schedules
 **While running**
 
 - Edits and config reloads apply to the next run.
-- Pressing Stop, or removing or disabling the job from another turn, cancels the active run. A running automation can remove itself and still finish its reply.
-- Set the time limit with `--timeout-seconds`. The defaults are 60 minutes for isolated agent turns, 10 minutes for commands, and 5 minutes for scripts. The limit covers setup, execution, and delivery. It is separate from `agents.defaults.timeoutSeconds` (default 48 hours), which applies to each model attempt.
+- Pressing Stop, or removing or disabling the job from another turn, cancels the active run. So does [lowering the role](/concepts/multi-user#lowering-someones-role) of the person it runs as. A running automation can remove itself and still finish its reply.
+- Set the time limit with `--timeout-seconds`. The defaults are 60 minutes for isolated agent turns, 10 minutes for commands, and 5 minutes for scripts. The limit covers setup, execution, and delivery. If a job that reports to a webhook runs out of time, it can stay active for up to 10 more seconds to send that failure. The limit is separate from `agents.defaults.timeoutSeconds` (default 48 hours), which applies to each model attempt.
 
 **Afterwards**
 

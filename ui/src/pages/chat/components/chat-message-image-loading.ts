@@ -1,5 +1,6 @@
 import type { ChatImageRenditionWidth } from "../../../../../src/shared/chat-image-renditions.js";
 import { fetchControlUiResource, subscribeBrowserAuthRestored } from "../../../app/browser-http.ts";
+import { chatImageRenditionWidth } from "./chat-image-rendition.ts";
 import { buildChatMediaFetchHeaders } from "./chat-media-playback.ts";
 import {
   isManagedOutgoingMediaSource,
@@ -83,8 +84,9 @@ export function resolveManagedImageResource(
   artifactId?: string,
   variant: ManagedImageVariant = "thumbnail",
   retryFailed = false,
-  previewWidth: ChatImageRenditionWidth = 960,
+  width: ChatImageRenditionWidth | "viewer" = 960,
 ): ChatMediaResource<string | null> {
+  const previewWidth = width === "viewer" ? chatImageRenditionWidth("viewer") : width;
   const { cacheKey, subscriberScope } = managedImageResourceIdentity(
     source,
     opts,
@@ -141,7 +143,11 @@ export function resolveManagedImageResource(
         variant,
         controller,
         previewWidth,
+        width === "viewer" && variant === "thumbnail",
       );
+      if (blob === "cached-original") {
+        return null;
+      }
       if (!blob) {
         return markManagedImageUnavailable(resource);
       }
@@ -172,7 +178,8 @@ async function fetchManagedImageBlob(
   variant: ManagedImageVariant,
   controller: AbortController,
   previewWidth: ChatImageRenditionWidth,
-): Promise<Blob | null> {
+  preferOriginal: boolean,
+): Promise<Blob | null | "cached-original"> {
   const requesterSessionKey = source
     ? resolveManagedOutgoingMediaSessionKey(source)
     : opts?.sessionKey;
@@ -195,6 +202,13 @@ async function fetchManagedImageBlob(
   }
   if (artifactDownload?.blob) {
     return artifactDownload.blob.type.startsWith("image/") ? artifactDownload.blob : null;
+  }
+  if (
+    preferOriginal &&
+    artifactDownload?.url &&
+    readCachedManagedImageUrl(source, opts, artifactId, "full")
+  ) {
+    return "cached-original";
   }
   const imageSource = artifactDownload?.url ?? source;
   if (!imageSource || (!source && !imageSource.startsWith("data:image/"))) {

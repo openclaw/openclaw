@@ -62,12 +62,12 @@ function compareEntries(a: DirectoryWalkEntry, b: DirectoryWalkEntry): number {
   return a.relativePath < b.relativePath ? -1 : a.relativePath > b.relativePath ? 1 : 0;
 }
 
-export async function listDirectoryTreeStrict(
+export async function visitDirectoryTreeStrict(
   root: string,
+  visit: (entry: DirectoryWalkEntry) => void,
   options: DirectoryWalkOptions = {},
-): Promise<DirectoryWalkEntry[]> {
-  const entries: DirectoryWalkEntry[] = [];
-  const walk = createWalk(root, options, (entry) => entries.push(entry));
+): Promise<void> {
+  const walk = createWalk(root, options, visit);
   if ((await fs.promises.lstat(path.resolve(root))).isSymbolicLink()) {
     throw Object.assign(new Error("Directory scan root must not be a symlink: " + root), {
       code: "ERR_DIRECTORY_WALK_ROOT_SYMLINK",
@@ -79,6 +79,14 @@ export async function listDirectoryTreeStrict(
       walk.add(entry, parent);
     }
   }
+}
+
+export async function listDirectoryTreeStrict(
+  root: string,
+  options: DirectoryWalkOptions = {},
+): Promise<DirectoryWalkEntry[]> {
+  const entries: DirectoryWalkEntry[] = [];
+  await visitDirectoryTreeStrict(root, (entry) => entries.push(entry), options);
   return entries.toSorted(compareEntries);
 }
 

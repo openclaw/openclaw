@@ -10,6 +10,7 @@ import {
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
 import { resolveChatHistoryPageCursors } from "../../gateway/chat-history-page-cursor.js";
 import { createSessionVisibilityChecker } from "../../plugin-sdk/session-visibility.js";
+import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db-lifecycle.js";
 import { deleteTestEnvValue, setTestEnvValue } from "../../test-utils/env.js";
 import { ConversationScribeWork } from "../knowledge-conversation-scribe.js";
 import { describeSessionLinkRule } from "../tool-description-presets.js";
@@ -164,13 +165,14 @@ beforeAll(() => {
   useLoggingConfig("redaction-off.json", { redactSensitive: "off" });
 });
 
-afterAll(() => {
+afterAll(async () => {
   if (previousConfigPath === undefined) {
     deleteTestEnvValue("OPENCLAW_CONFIG_PATH");
   } else {
     setTestEnvValue("OPENCLAW_CONFIG_PATH", previousConfigPath);
   }
   if (tempDir) {
+    await closeOpenClawAgentDatabasesAsync(tempDir);
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
 });
