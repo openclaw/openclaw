@@ -786,7 +786,7 @@ it("admits an interactive entry patch between cold sweep transactions", async ()
     Number(
       fixture
         .database()
-        .prepare("SELECT count(*) AS n FROM session_transcript_fts_rows WHERE session_id = ?")
+        .prepare("SELECT count(*) AS n FROM session_transcript_fts WHERE session_id = ?")
         .get(historicalId)!.n,
     );
   expect(remaining()).toBe(600);
