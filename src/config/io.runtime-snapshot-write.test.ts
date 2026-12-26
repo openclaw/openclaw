@@ -80,6 +80,54 @@ it.each(["replace", "remove", "environment"] as const)(
   },
 );
 
+it.each(["replace", "remove", "remove last"] as const)(
+  "keeps a split MCP server %s within its included file",
+  async (change) => {
+    const { mcpConfigInternal, listConfiguredMcpServers } = await import("./mcp-config.js");
+    const { resolveMcpTraceTarget } = await import("../agents/mcp-transport-config.js");
+    const local = { command: "node", args: ["initial.mjs"] };
+    const replacement = { command: "node", args: ["replacement.mjs"] };
+    const grant = mcpStdioTraceTarget("local", local);
+    if (!grant) {
+      throw new Error("Expected a stdio launch");
+    }
+    const siblings = change === "remove last" ? {} : { other: { url: "https://mcp.example.test" } };
+    const authored = {
+      mcp: { servers: { $include: "./servers.json5" }, traceContextTargets: { local: grant } },
+    };
+    await withTempHomeConfig(authored, async ({ configPath }) => {
+      const include = path.join(path.dirname(configPath), "servers.json5");
+      await fs.writeFile(include, JSON.stringify({ local, ...siblings }));
+      const before = await fs.readFile(configPath, "utf8");
+      const initial = await listConfiguredMcpServers();
+      if (!initial.ok) {
+        throw new Error(initial.error);
+      }
+      expect(resolveMcpTraceTarget(initial.config.mcp, "local", local)?.target).toBe("stdio");
+      const result =
+        change === "replace"
+          ? await mcpConfigInternal.set({ name: "local", server: replacement })
+          : await mcpConfigInternal.unset({ name: "local" });
+      expect(result).toMatchObject({ ok: true });
+      expect(await fs.readFile(configPath, "utf8")).toBe(before);
+      expect(JSON.parse(await fs.readFile(include, "utf8"))).toEqual(
+        change === "replace" ? { local: replacement, ...siblings } : siblings,
+      );
+      const saved = await listConfiguredMcpServers();
+      if (!saved.ok) {
+        throw new Error(saved.error);
+      }
+      expect(
+        resolveMcpTraceTarget(
+          saved.config.mcp,
+          "local",
+          change === "replace" ? replacement : local,
+        ),
+      ).toBeUndefined();
+    });
+  },
+);
+
 it.each(["root", "include"])("publishes managed %s writes with auth-store scope", async (mode) => {
   const include = mode === "include";
   const initial: OpenClawConfig = include

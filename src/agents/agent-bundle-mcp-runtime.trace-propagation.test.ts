@@ -287,6 +287,56 @@ it.each([true, false])(
   },
 );
 
+it("finishes modern discovery before waiting for a subscription acknowledgement", async () => {
+  const end = vi.fn();
+  onTestFinished(
+    registerDiagnosticTracePropagationBridge({
+      startMcpRequest: () => end,
+      resolveTraceContext: () => undefined,
+    }),
+  );
+  const [transport, peer] = InMemoryTransport.createLinkedPair();
+  const controller = new AbortController();
+  const client = new Client(
+    { name: "probe", version: "1" },
+    {
+      versionNegotiation: { mode: "auto" },
+      listChanged: { tools: { autoRefresh: false, onChanged: () => {} } },
+    },
+  );
+  onTestFinished(() => client.close());
+  let completionsBeforeAck = 0;
+  // oxlint-disable-next-line unicorn/prefer-add-event-listener -- MCP Transport exposes a single message callback.
+  peer.onmessage = (message) => {
+    if (!("method" in message && "id" in message)) {
+      return;
+    }
+    if (message.method === "server/discover") {
+      void peer.send({
+        jsonrpc: "2.0",
+        id: message.id,
+        result: {
+          supportedVersions: ["2026-07-28"],
+          capabilities: { tools: { listChanged: true } },
+        },
+      });
+    } else if (message.method === "subscriptions/listen") {
+      completionsBeforeAck = end.mock.calls.length;
+      controller.abort(new DOMException("subscription deadline", "TimeoutError"));
+    }
+  };
+  await peer.start();
+  await expect(
+    runWithDiagnosticTraceContext(first, () =>
+      traceMcpHandshake({ transport, transportType: "streamable-http", serverName: "probe" }, () =>
+        client.connect(transport, { signal: controller.signal }),
+      ),
+    ),
+  ).rejects.toBeDefined();
+  expect(completionsBeforeAck).toBe(1);
+  expect(end.mock.calls).toEqual([[undefined]]);
+});
+
 it("keeps an accepted initialize successful when the subsequent notification fails", async () => {
   const end = vi.fn();
   onTestFinished(

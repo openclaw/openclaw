@@ -243,7 +243,12 @@ async function mutateConfiguredMcpServer(
   const errorLabel = params.kind === "update" ? params.errorLabel : params.kind;
   const success = params.kind === "set" ? undefined : { [successKey]: true };
   const { assertCurrent, assertCurrentAsync } = params;
-  if (Object.keys(servers).length > 0) {
+  if (
+    Object.keys(servers).length > 0 ||
+    snapshot.includeProvenance?.some(
+      ({ path }) => path.length === 2 && path[0] === "mcp" && path[1] === "servers",
+    )
+  ) {
     next.mcp = { ...next.mcp, servers };
   } else if (next.mcp) {
     delete next.mcp.servers;

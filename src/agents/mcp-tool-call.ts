@@ -81,7 +81,11 @@ export async function traceMcpHandshake(
   let pendingSignal: AbortSignal | undefined;
   let receivedResult = false;
   const tracedSend: Transport["send"] = async (message, options) => {
-    if (receivedResult && "method" in message && message.method === "notifications/initialized") {
+    if (
+      receivedResult &&
+      "method" in message &&
+      (message.method === "notifications/initialized" || message.method === "subscriptions/listen")
+    ) {
       pending?.();
     }
     if (

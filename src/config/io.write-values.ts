@@ -5,6 +5,7 @@ import { isOpenClawIdEnabled } from "../shared/openclaw-id-policy.js";
 import { createConfigRuntimeEnvBase } from "./config-env-vars.js";
 import { resolveWriteEnvSnapshotForPath, restoreEnvVarRefsFromResolved } from "./env-preserve.js";
 import { resolveConfigEnvVars } from "./env-substitution.js";
+import { collectChangedConfigPaths } from "./include-write-boundary.js";
 import { coerceConfig, resolveConfigForRead } from "./io.read-helpers.js";
 import type { ConfigWriteInputBasis, ConfigWriteOptions } from "./io.types.js";
 import { setConfigResolutionFacts } from "./resolution-facts.js";
@@ -80,7 +81,21 @@ export function prepareProjectedConfigWriteValues(
     params.lowerPrecedenceEnv,
   );
   const candidate = coerceConfig(resolution.resolvedConfigRaw);
+  const authoredSourceConfig = restore(snapshot.sourceConfig);
   const previous = snapshot.sourceConfig.mcp;
+  let changedPaths: ReturnType<typeof collectChangedConfigPaths> | undefined;
+  const canClearTarget = (name: string) => {
+    if (!snapshot.includeProvenance?.length) {
+      return true;
+    }
+    const { paths } = (changedPaths ??= collectChangedConfigPaths(authoredSourceConfig, restored));
+    const targetPath = ["mcp", "traceContextTargets", name];
+    return snapshot.includeProvenance.every(({ path }) => {
+      const owns = (key: readonly string[]) => path.every((part, i) => key[i] === part);
+      const ownsTarget = owns(targetPath);
+      return paths.every((key) => owns(key) === ownsTarget);
+    });
+  };
   const revoked = Object.entries(previous?.traceContextTargets ?? {}).flatMap(([name, target]) => {
     if (
       typeof target !== "string" ||
@@ -89,7 +104,8 @@ export function prepareProjectedConfigWriteValues(
     ) {
       return [];
     }
-    return sameMcpStdioLaunch(previous?.servers?.[name], candidate.mcp.servers?.[name])
+    return sameMcpStdioLaunch(previous?.servers?.[name], candidate.mcp.servers?.[name]) ||
+      !canClearTarget(name)
       ? []
       : [name];
   });
@@ -121,7 +137,7 @@ export function prepareProjectedConfigWriteValues(
         )
       : authoredConfig,
     resolvedConfig,
-    authoredSourceConfig: restore(snapshot.sourceConfig),
+    authoredSourceConfig,
     authoredRuntimeConfig: restore(snapshot.runtimeConfig),
   };
 }
