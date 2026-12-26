@@ -42,12 +42,33 @@ const streamingAliasMigration = defineChannelAliasMigration<MatrixStreamingMode>
 export const legacyConfigRules: ChannelDoctorLegacyConfigRule[] =
   streamingAliasMigration.legacyConfigRules;
 
+function repairTextDmAllowFrom(source: OpenClawConfig, changes: string[], warnings: string[]) {
+  const cfg = structuredClone(source);
+  const matrix: unknown = cfg.channels?.matrix;
+  const accounts = isRecord(matrix) && isRecord(matrix.accounts) ? matrix.accounts : {};
+  for (const [prefix, entry] of [
+    ["channels.matrix", matrix],
+    ...Object.entries(accounts).map(([id, account]) => [`channels.matrix.accounts.${id}`, account]),
+  ]) {
+    const dm = isRecord(entry) ? entry.dm : undefined;
+    const text = isRecord(dm) && typeof dm.allowFrom === "string" ? dm.allowFrom.trim() : "";
+    if (isRecord(dm) && /^@[^\s:,@]+:[^\s,@]+$/.test(text)) {
+      dm.allowFrom = [text];
+      changes.push(`Changed ${String(prefix)}.dm.allowFrom from text to a list with one entry.`);
+    } else if (text && !(isRecord(dm) && dm.policy === "open" && text === "*")) {
+      warnings.push(`- ${String(prefix)}.dm.allowFrom is text. Write it as a list of user IDs.`);
+    }
+  }
+  return cfg;
+}
+
 export function normalizeCompatibilityConfig({
   cfg,
 }: {
   cfg: OpenClawConfig;
 }): ChannelDoctorConfigMutation {
   const changes: string[] = [];
+  const warnings: string[] = [];
   const withoutJunkStreamMode = stripRetiredChannelKeys({
     cfg,
     channelId: "matrix",
@@ -56,8 +77,10 @@ export function normalizeCompatibilityConfig({
     onRemove: ({ key, pathPrefix }) =>
       changes.push(`Removed ${pathPrefix}.${key} (never read by the Matrix runtime).`),
   }).config;
-  return streamingAliasMigration.normalizeChannelConfig({
-    cfg: withoutJunkStreamMode,
+  const repaired = repairTextDmAllowFrom(withoutJunkStreamMode, changes, warnings);
+  const result = streamingAliasMigration.normalizeChannelConfig({
+    cfg: changes.length > 0 ? repaired : cfg,
     changes,
   });
+  return warnings.length > 0 ? { ...result, warnings } : result;
 }

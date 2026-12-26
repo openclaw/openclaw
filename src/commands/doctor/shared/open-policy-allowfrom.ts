@@ -2,6 +2,7 @@ import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { sanitizeForLog } from "../../../../packages/terminal-core/src/ansi.js";
 import {
   ensureOpenDmPolicyAllowFromWildcard,
+  readTextDmAllowFrom,
   resolveChannelDmAccess,
 } from "../../../channels/plugins/dm-access.js";
 import { mergeAccountConfig } from "../../../config/channel-account-config.js";
@@ -71,6 +72,10 @@ export function maybeRepairOpenPolicyAllowFrom(cfg: OpenClawConfig): {
       channelConfig,
       `channels.${channelName}`,
     )) {
+      const text = readTextDmAllowFrom({ account, parent, mode: capabilities.dmAllowFromMode });
+      if (text && text !== "*") {
+        continue;
+      }
       if (hasRestrictedOpenDm(channelName, { account, parent })) {
         const policyKey = capabilities.dmAllowFromMode === "nestedOnly" ? "dm.policy" : "dmPolicy";
         const rootNote =

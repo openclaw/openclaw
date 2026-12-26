@@ -144,6 +144,22 @@ describe("doctor open-policy allowFrom repair", () => {
     expect(text.includes("channels.discord.accounts.work.dmAllowRoles")).toBe(mentioned);
   });
 
+  it("turns a text wildcard into a list", () => {
+    const config = { channels: { matrix: { dm: { policy: "open", allowFrom: "*" } } } } as never;
+
+    expect(maybeRepairOpenPolicyAllowFrom(config).config.channels?.matrix?.dm).toEqual({
+      policy: "open",
+      allowFrom: ["*"],
+    });
+  });
+
+  it("keeps text in an account list", () => {
+    const dm = { policy: "open", allowFrom: "@alice:example.org,@bob:example.org" };
+    const config = { channels: { matrix: { accounts: { bot2: { dm } } } } } as never;
+
+    expect(maybeRepairOpenPolicyAllowFrom(config)).toEqual({ config, changes: [] });
+  });
+
   it.each([{ allowFrom: [] }, {}])("still opens an empty or missing list", (list) => {
     const first = maybeRepairOpenPolicyAllowFrom({
       channels: { telegram: { dmPolicy: "open", ...list } },
