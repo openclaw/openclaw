@@ -7,6 +7,7 @@ import {
   readMarkdownCodeBlockCopyText,
 } from "../../../components/markdown-code-blocks.ts";
 import { markdownBlocksRef } from "../../../components/markdown-element-refs-solid.ts";
+import { parseMarkdownJson } from "../../../components/markdown-json.ts";
 import { loadStreamingMarkdown } from "../../../components/markdown-live-loader.ts";
 import type { MarkdownRenderOptions } from "../../../components/markdown-render-options.ts";
 import { releaseMarkdownTables } from "../../../components/markdown-tables.ts";
@@ -21,6 +22,8 @@ import {
   MessageMarkdown,
   type MessageMarkdownProps,
 } from "./chat-message-text-view.tsx";
+
+vi.mock("../../../components/markdown-json.ts", { spy: true });
 
 let container: HTMLDivElement;
 let blocks: ReturnType<typeof renderSolidRef>;
@@ -843,4 +846,13 @@ describe("streaming Markdown promotion", () => {
       }
     },
   );
+
+  it("does not classify streaming replies with parseMarkdownJson during live updates", () => {
+    const spy = vi.mocked(parseMarkdownJson);
+    spy.mockClear();
+    draw('{"outer":{"inner":1');
+    draw('{"outer":{"inner":1,"done":true}}');
+    expect(spy).not.toHaveBeenCalled();
+    expect(container.querySelector("[data-reading-json-source]")).toBeNull();
+  });
 });

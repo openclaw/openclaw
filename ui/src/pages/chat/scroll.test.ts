@@ -210,6 +210,40 @@ describe("scheduleChatScroll", () => {
     expect(host).toMatchObject({ chatFollowLocked: true, chatNewMessagesBelow: false });
   });
 
+  it("shows Scroll to latest when a 1 px measured resize pushes paused overflow past 8 px", () => {
+    const { host, container } = createScrollHost({
+      scrollTop: 0,
+      clientHeight: 400,
+      scrollHeight: 408,
+    });
+    host.chatHasAutoScrolled = true;
+    host.chatFollowLocked = true;
+    host.chatLastScrollHeight = 408;
+    scheduleCommittedChatScroll(host, false, false, { source: "resize" });
+    expect(host.chatNewMessagesBelow).toBe(false);
+
+    Object.defineProperty(container, "scrollHeight", { value: 409, configurable: true });
+    scheduleCommittedChatScroll(host, false, false, { source: "resize" });
+    expect(host).toMatchObject({ chatFollowLocked: true, chatNewMessagesBelow: true });
+  });
+
+  it("shows Scroll to latest when a viewport-only shrink pushes paused overflow from 8 px to 9 px", () => {
+    const { host, container } = createScrollHost({
+      scrollTop: 0,
+      clientHeight: 400,
+      scrollHeight: 408,
+    });
+    host.chatHasAutoScrolled = true;
+    host.chatFollowLocked = true;
+    host.chatLastScrollHeight = 408;
+    scheduleCommittedChatScroll(host, false, false, { source: "resize" });
+    expect(host.chatNewMessagesBelow).toBe(false);
+
+    Object.defineProperty(container, "clientHeight", { value: 399, configurable: true });
+    scheduleCommittedChatScroll(host, false, false, { source: "resize" });
+    expect(host).toMatchObject({ chatFollowLocked: true, chatNewMessagesBelow: true });
+  });
+
   it("does not re-stick streaming after a user scrolls slightly up near the bottom", () => {
     const { host, container } = createScrollHost({ scrollTop: 1589, clientHeight: 400 });
     host.chatHasAutoScrolled = true;

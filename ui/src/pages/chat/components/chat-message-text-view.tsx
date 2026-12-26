@@ -42,6 +42,7 @@ import {
 } from "./chat-message-text-preparation.ts";
 import { ChatRowDisplayContext } from "./chat-row-display-context.ts";
 import { registerChatSearchTextBlock } from "./chat-search-highlight.ts";
+import { TranscriptMessageElementsContext } from "./chat-transcript-message-elements.ts";
 
 export type { AssistantMessageDisclosure } from "./chat-message-text-preparation.ts";
 
@@ -68,6 +69,8 @@ export function MessageJson(props: {
       {(elementRef) => (
         <MarkdownText
           content={content()}
+          messageKey={props.messageKey}
+          jsonSource
           elementRef={elementRef}
           fetchLinkFavicon={props.options.fetchLinkFavicon}
         />
@@ -114,6 +117,7 @@ export function MessageMarkdown(props: MessageMarkdownProps) {
         {(elementRef) => (
           <MarkdownText
             content={presentation()}
+            messageKey={props.messageKey}
             media={props.media}
             onOpenImage={props.onOpenImage}
             direction={detectTextDirection(props.media?.text ?? presentation().source)}
@@ -398,11 +402,14 @@ export function MarkdownText(
     direction?: "ltr" | "rtl" | "auto";
     class?: string;
     inert?: boolean;
+    jsonSource?: boolean;
+    messageKey?: string;
     elementRef?: (element: HTMLDivElement) => void;
     fetchLinkFavicon?: LinkFaviconFetcher;
     onOpenImage?: (item: ImageLightboxItem, index: number) => void;
   },
 ) {
+  const messageElements = useContext(TranscriptMessageElementsContext);
   const openImage = (event: Event) => {
     const onOpenImage = props.onOpenImage;
     if (onOpenImage && event.currentTarget instanceof HTMLElement) {
@@ -427,6 +434,7 @@ export function MarkdownText(
       class={props.class ?? "chat-text"}
       inert={props.inert}
       dir={props.direction}
+      data-reading-json-source={props.jsonSource ? "true" : undefined}
       onClick={openImage}
       onKeyDown={(event) => {
         if (event.key === "Enter" || event.key === " ") {
@@ -437,7 +445,14 @@ export function MarkdownText(
         registerElementRef((node: HTMLDivElement) => {
           element = node;
           props.elementRef?.(node);
-          return () => releaseLinkFavicons(node);
+          const textRef = props.messageKey
+            ? messageElements?.textForKey(props.messageKey)
+            : undefined;
+          textRef?.(node);
+          return () => {
+            textRef?.(undefined);
+            releaseLinkFavicons(node);
+          };
         }),
         registerElementRef(registerChatSearchTextBlock),
       ]}

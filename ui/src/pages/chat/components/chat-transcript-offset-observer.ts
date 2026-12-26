@@ -201,9 +201,10 @@ type OffsetOwner = {
   onLayoutCorrection(before: number, after: number): void;
   invalidate(): void;
   onOffset(readerDelta: number): void;
-  onReaderScroll(towardEnd?: boolean): void;
+  onReaderScroll(towardEnd?: boolean | "lock"): void;
   onRequestEnd?(): void;
   onNativeScroll?(event: Event): void;
+  onNestedScroll?(target: HTMLElement): void;
   onComposerLayout(changed: boolean): void;
 };
 
@@ -229,12 +230,12 @@ export function observeTranscriptOffset(
   const publishInput = (event: Event) => {
     publish({ type: "input", event, touching: owner.state.touching });
   };
-  const publishReaderIntent = (towardEnd?: boolean) => {
+  const publishReaderIntent = (towardEnd?: boolean | "lock") => {
     if (towardEnd !== undefined) {
       owner.endAnchor.clear();
     }
     owner.onReaderScroll(towardEnd);
-    if (towardEnd && owner.canFollowEnd()) {
+    if (towardEnd === true && owner.canFollowEnd()) {
       owner.endAnchor.capture(element, CHAT_TRANSCRIPT_END_THRESHOLD_PX);
     }
   };
@@ -347,7 +348,19 @@ export function observeTranscriptOffset(
       if (delta > 0 && owner.canFollowEnd()) {
         owner.endAnchor.captureRecordedOffset(atEnd);
       } else {
-        owner.endAnchor.clear();
+        let clampedAtBottom = false;
+        if (readerDelta < 0 && owner.canFollowEnd()) {
+          const maxOffset = maxTranscriptScrollOffset(element);
+          clampedAtBottom = maxOffset !== null && offset >= maxOffset - 0.5;
+        }
+        if (clampedAtBottom) {
+          owner.endAnchor.captureRecordedOffset(atEnd);
+        } else {
+          owner.endAnchor.clear();
+          if (readerDelta < 0 && owner.canFollowEnd()) {
+            owner.onReaderScroll("lock");
+          }
+        }
       }
       if (readerDelta !== 0 && owner.state.nativeInputActive) {
         owner.readerMoved();
@@ -499,9 +512,11 @@ export function observeTranscriptOffset(
       owner.onRequestEnd();
       return;
     }
-    const towardEnd =
+    const towardEnd: boolean | "lock" | undefined =
       event instanceof WheelEvent
         ? event.deltaY > 0
+          ? true
+          : "lock"
         : event instanceof KeyboardEvent
           ? ["ArrowDown", "PageDown", "End"].includes(event.key) ||
             (event.key === " " && !event.shiftKey)
@@ -521,6 +536,8 @@ export function observeTranscriptOffset(
     if (event.target === element) {
       nativeScrollEvent = event;
       owner.state.inputAwaitingScroll = false;
+    } else if (event.target instanceof HTMLElement) {
+      owner.onNestedScroll?.(event.target);
     }
   };
   const listeners = new AbortController();

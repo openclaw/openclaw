@@ -96,6 +96,88 @@ export function handleMarkdownCodeBlockClick(event: Event): void {
   );
 }
 
+export const MARKDOWN_CODE_BLOCK_EXPANDED_EVENT = "openclaw:code-block-expanded";
+
+function setMarkdownCodeBlockExpanded(
+  wrapper: HTMLElement,
+  expandButton: HTMLElement | null,
+): boolean {
+  if (!wrapper.classList.contains("is-collapsible") || wrapper.classList.contains("is-expanded")) {
+    return false;
+  }
+  wrapper.classList.add("is-expanded");
+  if (expandButton && expandButton.matches(".code-block-expand")) {
+    expandButton.setAttribute("aria-expanded", "true");
+  }
+  updateCodeBlockWidthOverflow(wrapper);
+  wrapper.dispatchEvent(new CustomEvent(MARKDOWN_CODE_BLOCK_EXPANDED_EVENT, { bubbles: true }));
+  return true;
+}
+
+export function expandMarkdownCodeBlock(viewport: Element | null): boolean {
+  const wrapper = viewport?.closest<HTMLElement>(".code-block-wrapper.is-collapsible");
+  if (!wrapper) {
+    return false;
+  }
+  const expand = viewport?.nextElementSibling;
+  return setMarkdownCodeBlockExpanded(wrapper, expand instanceof HTMLElement ? expand : null);
+}
+
+function findCodeBlockWrapButton(root: Element): HTMLElement | null {
+  for (const child of Array.from(root.children)) {
+    if (child instanceof HTMLElement && child.classList.contains("code-block-wrap")) {
+      return child;
+    }
+    if (
+      child.classList.contains("code-block-header") ||
+      child.classList.contains("code-block-actions")
+    ) {
+      const found = findCodeBlockWrapButton(child);
+      if (found) {
+        return found;
+      }
+    }
+  }
+  return null;
+}
+
+export function setMarkdownCodeBlockWrapped(
+  wrapper: HTMLElement,
+  wrapped: boolean,
+  wrapButton?: HTMLElement | null,
+): boolean {
+  if (wrapper.classList.contains("is-wrapped") === wrapped) {
+    return false;
+  }
+  wrapper.classList.toggle("is-wrapped", wrapped);
+  const button = wrapButton ?? findCodeBlockWrapButton(wrapper);
+  if (button) {
+    const label = t(wrapped ? "chat.codeBlock.disableWrap" : "chat.codeBlock.enableWrap");
+    button.setAttribute("aria-pressed", String(wrapped));
+    button.setAttribute("aria-label", label);
+    button.title = label;
+  }
+  updateCodeBlockWidthOverflow(wrapper);
+  return true;
+}
+
+export function wrapMarkdownCodeBlock(viewport: Element | null, wrapped = true): boolean {
+  const wrapper = viewport?.closest<HTMLElement>(".code-block-wrapper");
+  if (!wrapper) {
+    return false;
+  }
+  return setMarkdownCodeBlockWrapped(wrapper, wrapped);
+}
+
+export function setMarkdownCodeBlockJsonRaw(viewport: Element | null, raw = true): boolean {
+  const wrapper = viewport?.closest<HTMLElement>(".code-block-wrapper--json");
+  if (!wrapper || wrapper.classList.contains("is-json-raw") === raw) {
+    return false;
+  }
+  setMarkdownJsonMode(wrapper, raw);
+  return true;
+}
+
 export function revealMarkdownCodeBlockMatches(viewports: ReadonlySet<Element | null>): void {
   for (const viewport of viewports) {
     if (!viewport) {
@@ -114,7 +196,7 @@ export function revealMarkdownCodeBlockMatches(viewports: ReadonlySet<Element | 
       expand instanceof HTMLElement &&
       expand.matches(".code-block-expand[aria-expanded='false']")
     ) {
-      expand.click();
+      expandMarkdownCodeBlock(viewport);
     }
   }
 }
@@ -127,8 +209,7 @@ function handleCodeBlockDisclosure(target: Element): void {
   const expandButton = target.closest<HTMLButtonElement>(".code-block-expand");
   if (expandButton) {
     const transferFocus = expandButton.matches(":focus-visible");
-    wrapper.classList.add("is-expanded");
-    expandButton.setAttribute("aria-expanded", "true");
+    setMarkdownCodeBlockExpanded(wrapper, expandButton);
     if (transferFocus) {
       const viewport = expandButton.ownerDocument.getElementById(
         expandButton.getAttribute("aria-controls") ?? "",
@@ -147,12 +228,7 @@ function handleCodeBlockDisclosure(target: Element): void {
   if (!wrapButton) {
     return;
   }
-  const wrapped = wrapper.classList.toggle("is-wrapped");
-  const label = t(wrapped ? "chat.codeBlock.disableWrap" : "chat.codeBlock.enableWrap");
-  wrapButton.setAttribute("aria-pressed", String(wrapped));
-  wrapButton.setAttribute("aria-label", label);
-  wrapButton.title = label;
-  updateCodeBlockWidthOverflow(wrapper);
+  setMarkdownCodeBlockWrapped(wrapper, !wrapper.classList.contains("is-wrapped"), wrapButton);
 }
 
 function setMarkdownJsonMode(wrapper: HTMLElement, raw: boolean): void {
@@ -278,7 +354,7 @@ export function renderMarkdownCodeBlock(
     lang,
     `${tree ? renderMarkdownJsonModes() : ""}${renderCodeBlockWrapButton()}${copyButton}`,
   );
-  return `<div class="${wrapperClass}${tree ? " code-block-wrapper--json" : ""}${hiddenLineCount ? " is-collapsible" : ""}">${header}${tree}<div class="code-block-viewport" data-markdown-key="viewport">${codeBlock}</div>${expandButton}</div>`;
+  return `<div class="${wrapperClass}${tree ? " code-block-wrapper--json" : ""}${options.json ? " code-block-wrapper--bare-json" : ""}${hiddenLineCount ? " is-collapsible" : ""}">${header}${tree}<div class="code-block-viewport" data-markdown-key="viewport">${codeBlock}</div>${expandButton}</div>`;
 }
 
 export function markdownCodeBlockLayout(text: string, lang: string) {

@@ -41,7 +41,11 @@ import {
   type RenderLifecycle,
 } from "./render-lifecycle.ts";
 import { hasDirectSessionRun } from "./run-lifecycle.ts";
-import { cancelChatScroll, scheduleCommittedChatScroll } from "./scroll.ts";
+import {
+  cancelChatScroll,
+  hasChatOverflowBelowViewport,
+  scheduleCommittedChatScroll,
+} from "./scroll.ts";
 
 type ChatRenderLifecycleScope = Set<() => void>;
 
@@ -272,7 +276,7 @@ export function createChatState<TState extends ChatPageHost>(
           return;
         }
         previousCaptions = captions;
-        if (captions.length > 0 && state.chatFollowLocked) {
+        if (captions.length > 0 && state.chatFollowLocked && hasChatOverflowBelowViewport(state)) {
           state.chatNewMessagesBelow = true;
         }
       });
@@ -646,7 +650,11 @@ export function createChatState<TState extends ChatPageHost>(
       return;
     }
     if (!messagesChanged && !loadingChanged && !streamStarted && !streamEnded) {
-      if (state.chatFollowLocked) {
+      if (
+        state.chatFollowLocked &&
+        !state.chatNewMessagesBelow &&
+        hasChatOverflowBelowViewport(state)
+      ) {
         state.chatNewMessagesBelow = true;
       }
       return;

@@ -1,6 +1,7 @@
 import DOMPurify from "dompurify";
 import { listen } from "../lib/reactive/listener.ts";
 import { observeIntersection } from "../lib/reactive/observers.ts";
+import { MARKDOWN_CODE_BLOCK_EXPANDED_EVENT } from "./markdown-code-blocks.ts";
 import type { CodeHighlightReply, CodeHighlightRequest } from "./markdown-code-highlight-chunks.ts";
 
 let worker: Worker | undefined;
@@ -107,6 +108,7 @@ export class MarkdownCodeHighlights {
   readonly #blocks = new Map<HTMLElement, Block>();
   #active = true;
   #stopClick: (() => void) | undefined;
+  #stopExpand: (() => void) | undefined;
 
   readonly #root: HTMLElement;
 
@@ -159,7 +161,7 @@ export class MarkdownCodeHighlights {
 
   resume(): void {
     this.#active = true;
-    this.#stopClick ??= listen(this.#root, "click", (event) => {
+    const scheduleForTarget = (event: Event) => {
       const target = event.target;
       const wrapper =
         target instanceof Element && target.closest<HTMLElement>(".code-block-wrapper");
@@ -167,7 +169,9 @@ export class MarkdownCodeHighlights {
       if (block) {
         this.#schedule(block);
       }
-    });
+    };
+    this.#stopClick ??= listen(this.#root, "click", scheduleForTarget);
+    this.#stopExpand ??= listen(this.#root, MARKDOWN_CODE_BLOCK_EXPANDED_EVENT, scheduleForTarget);
     for (const block of this.#blocks.values()) {
       this.#observe(block);
     }
@@ -177,6 +181,8 @@ export class MarkdownCodeHighlights {
     this.#active = false;
     this.#stopClick?.();
     this.#stopClick = undefined;
+    this.#stopExpand?.();
+    this.#stopExpand = undefined;
     for (const block of this.#blocks.values()) {
       this.#retire(block);
     }

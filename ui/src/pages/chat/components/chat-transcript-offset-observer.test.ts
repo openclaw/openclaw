@@ -248,7 +248,7 @@ it.each([
     nested.dispatchEvent(
       new WheelEvent("wheel", { deltaY: -240, bubbles: true, cancelable: true }),
     );
-    expect(onReaderScroll.mock.calls).toEqual(expected ? [[false]] : []);
+    expect(onReaderScroll.mock.calls).toEqual(expected ? [["lock"]] : []);
   },
 );
 
