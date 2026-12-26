@@ -37,7 +37,7 @@ it("only suggests memory setup for existing workspaces", async () => {
         cfg: {},
         agentId: "main",
       })) {
-        if (suggestion.includes("Memory system not found in workspace.")) {
+        if (suggestion === MEMORY_SYSTEM_PROMPT) {
           notes.push(suggestion);
         }
       }
