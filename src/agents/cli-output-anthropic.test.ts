@@ -156,10 +156,10 @@ it("ends each Claude compaction at its boundary and counts it with the reported 
 
 it("keeps Claude Code's reason when a requested Fast turn ran at standard speed", async () => {
   const backend = await loadClaudeBackend();
-  const parse = (frame: Record<string, unknown>) => {
+  const parse = (frame: Record<string, unknown>, providerId = backend.id) => {
     const parser = createCliJsonlStreamingParser({
-      backend: backend.config,
-      providerId: backend.id,
+      backend: { ...backend.config, jsonlDialect: "claude-stream-json" },
+      providerId,
       onAssistantDelta: () => {},
     });
     parser.push(JSON.stringify(frame));
@@ -191,6 +191,7 @@ it("keeps Claude Code's reason when a requested Fast turn ran at standard speed"
     text: "one\ntwo\nthree",
     fastModeDeclinedReason: "extra_usage_disabled",
   });
+  expect(parse(declined, "other-cli")).not.toHaveProperty("fastModeDeclinedReason");
   for (const reason of ["sdk_opt_in_required", "pending", "network_error", "unknown"]) {
     expect(parse({ ...declined, fast_mode_disabled_reason: reason })).not.toHaveProperty(
       "fastModeDeclinedReason",
