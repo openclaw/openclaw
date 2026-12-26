@@ -1044,13 +1044,17 @@ function maybeEmitFailureAlert(
               ...cronFailureDetailLines("auth_permanent"),
               ...(authRunEnded ? [ONE_TIME_RUN_ENDED] : []),
               ...(accessHint ? [accessHint] : []),
+              ...(params.failureGuidance ? [params.failureGuidance] : []),
             ]
           : [
               `⚠️ Automation "${params.job.name || params.job.id}" could not run: no account is signed in for its model.`,
               terminal
-                ? "This one-time run has ended; sign in, then run it again."
+                ? params.failureGuidance
+                  ? "This one-time run has ended."
+                  : "This one-time run has ended; sign in, then run it again."
                 : "It stays scheduled and runs again by itself once an account is signed in.",
               AUTH_INVALID_TOKEN_USER_TEXT,
+              ...(params.failureGuidance ? [params.failureGuidance] : []),
             ]
         ).join("\n"),
       });

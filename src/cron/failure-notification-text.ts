@@ -106,7 +106,7 @@ export function cronFailureGuidance(
       !(
         result.status === "skipped" &&
         result.triggerEval?.fired &&
-        result.executionStarted === false
+        result.executionStarted !== true
       )) ||
     (!result.triggerEval?.fired && !result.hadPotentialSideEffects)
   ) {
