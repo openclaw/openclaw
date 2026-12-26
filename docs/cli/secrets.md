@@ -59,6 +59,10 @@ openclaw secrets store import [--from <file>]
 If the Gateway is running but too old or not reachable, writes are refused. Update it or stop it. These commands
 have no `--url` or `--token`. `--scope team` is the only scope.
 
+If a local write succeeds but cleanup of expired entries fails, the command
+reports the saved result, prints a warning on stderr and exits with status `0`.
+A failed write still reports an error.
+
 Each entry has a kind:
 
 | Kind     | Behavior                                                                                                                          |
