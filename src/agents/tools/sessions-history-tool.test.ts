@@ -1465,7 +1465,15 @@ it("rejects stale parts", async () => {
   const first = await readHistory(tool, recovery);
   const partCursor = historyPart(first)!.nextCursor;
   expect(
-    await readHistory(tool, { ...recovery, partCursor: partCursor?.replace(/\.\d+$/, ".1") }),
+    await readHistory(tool, {
+      ...recovery,
+      partCursor: partCursor?.replace(/\.\d+$/, `.${oversizedText.length}`),
+    }),
+  ).toMatchObject({ status: "error" });
+  page.messages = [{ ...largeRow, content: "🦊".repeat(29000) }];
+  const splitPair = historyPart(await readHistory(tool, recovery))!.nextCursor;
+  expect(
+    await readHistory(tool, { ...recovery, partCursor: splitPair?.replace(/\.\d+$/, ".1") }),
   ).toMatchObject({ status: "error" });
   for (const messages of [
     [{ ...largeRow, content: oversizedText + "!" }],
@@ -1480,6 +1488,71 @@ it("rejects stale parts", async () => {
   expect(await readHistory(tool, { ...recovery, partCursor, offset: 1 })).toMatchObject({
     status: "error",
   });
+});
+
+const queuedInputPage = {
+  items: [
+    {
+      id: "queued",
+      state: "queued",
+      acceptedAt: 1,
+      message: { role: "user", content: "界".repeat(400) },
+    },
+  ],
+  total: 1,
+};
+
+it.each([
+  { change: "dismissed", startsPending: true, fits: false },
+  { change: "added", startsPending: false, fits: false },
+  { change: "dismissed and the row now fits", startsPending: true, fits: true },
+])("continues a part after pending inputs are $change", async ({ startsPending, fits }) => {
+  const text = fits ? "界".repeat(23000) : "a".repeat(12000) + "界".repeat(24000);
+  const thinking = Array.from({ length: 4 }, () => ({
+    type: "thinking",
+    thinking: "t".repeat(3000),
+  }));
+  const row = { ...largeRow, role: "assistant", content: [...thinking, { type: "text", text }] };
+  const before = { messages: [row], offset: 0, hasMore: false };
+  const after = { ...before, pendingInputs: queuedInputPage };
+  let page: Record<string, unknown> = startsPending ? after : before;
+  const { tool } = scribeFixture(() => page);
+  let partCursor: string | undefined;
+  let digest: string | undefined;
+  let joined = "";
+  do {
+    const result = await readHistory(tool, { ...recovery, partCursor });
+    expect(result.error).toBeUndefined();
+    expect(result.bytes).toBeLessThanOrEqual(81920);
+    const part = historyPart(result);
+    digest ??= part?.sha256;
+    expect(part).toMatchObject({ offset: joined.length, sha256: digest });
+    const [message] = result.messages as { content: { type: string; text?: string }[] }[];
+    joined += message?.content.find((block) => block.type === "text")?.text ?? "";
+    partCursor = part?.nextCursor;
+    page = page === before ? after : before;
+  } while (partCursor && joined.length < text.length);
+  expect(joined).toBe(text);
+});
+
+it("starts message parts only when each part can carry enough text", async () => {
+  const thinking = Array.from({ length: 14 }, () => ({
+    type: "thinking",
+    thinking: "t".repeat(4000),
+  }));
+  const text = "界".repeat(30000);
+  const row = { ...largeRow, role: "assistant", content: [...thinking, { type: "text", text }] };
+  const page: Record<string, unknown> = { messages: [row], offset: 0, hasMore: false };
+  const { tool } = scribeFixture(() => page);
+  const partCursor = historyPart(await readHistory(tool, recovery))?.nextCursor;
+  expect(partCursor).toBeDefined();
+  page.pendingInputs = queuedInputPage;
+  const fresh = await readHistory(tool, recovery);
+  expect(fresh.contentTruncated).toBe(true);
+  expect(historyPart(fresh)).toBeUndefined();
+  const next = historyPart(await readHistory(tool, { ...recovery, partCursor }));
+  expect(`${next?.sha256}.${next?.offset}`).toBe(partCursor);
+  expect(next?.nextCursor).toBeDefined();
 });
 
 it("does not let a continuation grant access to a private session", async () => {

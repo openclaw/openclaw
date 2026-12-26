@@ -190,6 +190,7 @@ const SessionsHistoryOutputSchema = Type.Union([
 ]);
 
 const SESSIONS_HISTORY_TEXT_MAX_CHARS = 4000;
+const SESSIONS_HISTORY_PART_MIN_CHARS = 4000;
 const SESSIONS_HISTORY_PENDING_MAX_BYTES = 4096;
 type HistoryPage = Pick<ChatHistoryDeltaResult, "messages" | "pendingInputs" | "activity"> &
   Pick<
@@ -300,7 +301,7 @@ function readConversationPart(
 ) {
   const row = asOptionalRecord(payload.messages[0]);
   if (!row || (row.role !== "user" && row.role !== "assistant") || !readChatHistoryMessageId(row)) {
-    return;
+    return undefined;
   }
   const copy = { ...row };
   const fields: { field: Record<string, unknown>; key: string; text: string }[] = [];
@@ -346,26 +347,32 @@ function readConversationPart(
     12_000,
     Math.floor((SESSIONS_HISTORY_MAX_BYTES - overhead) / maxJsonBytesPerUtf16Unit),
   );
-  if (partLength < 2) {
-    return;
+  // Non-text blocks repeat in every part. Do not start a read whose parts would be mostly
+  // repetition; a read already under way continues so its cursor stays valid.
+  if (partLength < (cursor ? 2 : SESSIONS_HISTORY_PART_MIN_CHARS)) {
+    return undefined;
   }
-  let offset = 0;
-  while (offset < combined.length) {
-    const end = offset + truncateUtf16Safe(combined.slice(offset), partLength).length;
-    if (cursor ? cursor === `${sha256}.${offset}` : offset === 0) {
-      let position = 0;
-      for (const { field, key, text } of fields) {
-        field[key] = text.slice(Math.max(0, offset - position), Math.max(0, end - position));
-        position += text.length;
-      }
-      const nextCursor = end < combined.length ? `${sha256}.${end}` : undefined;
-      const part = { offset, sha256, ...(nextCursor ? { nextCursor } : {}) };
-      copy["__openclaw"] = { ...asOptionalRecord(row["__openclaw"]), part };
-      return { message: copy, nextCursor };
-    }
-    offset = end;
+  // Resume at the cursor offset: part sizes follow the current response metadata,
+  // so earlier boundaries cannot be recomputed. The digest proves the row is unchanged.
+  const offset = cursor ? Number(cursor.slice(sha256.length + 1)) : 0;
+  if (
+    offset >= combined.length ||
+    (cursor &&
+      (!cursor.startsWith(`${sha256}.`) ||
+        /^[\ud800-\udbff][\udc00-\udfff]/.test(combined.slice(offset - 1, offset + 1))))
+  ) {
+    return undefined;
   }
-  return undefined;
+  const end = offset + truncateUtf16Safe(combined.slice(offset), partLength).length;
+  let position = 0;
+  for (const { field, key, text } of fields) {
+    field[key] = text.slice(Math.max(0, offset - position), Math.max(0, end - position));
+    position += text.length;
+  }
+  const nextCursor = end < combined.length ? `${sha256}.${end}` : undefined;
+  const part = { offset, sha256, ...(nextCursor ? { nextCursor } : {}) };
+  copy["__openclaw"] = { ...asOptionalRecord(row["__openclaw"]), part };
+  return { message: copy, nextCursor };
 }
 
 function boundPendingInputs(page: ChatPendingInputsPage) {
@@ -928,7 +935,7 @@ export function createSessionsHistoryTool(opts?: {
             if (
               canPageText &&
               pendingBytes <= SESSIONS_HISTORY_PENDING_MAX_BYTES &&
-              bytes > SESSIONS_HISTORY_MAX_BYTES &&
+              (partCursor !== undefined || bytes > SESSIONS_HISTORY_MAX_BYTES) &&
               !contentTruncated &&
               !windowReset &&
               raw.length === 1 &&
