@@ -215,10 +215,10 @@ beside that session (default: selected session). For document links, use
 - Check a shortcut with `host.ui.isNavigationPinned(id)`. Call `host.ui.pinNavigation(id)` or `host.ui.unpinNavigation(id)` only in response to a user action. Pinning on every refresh would undo the user's choice.
 - `actions` with an `id`, `label`, optional `icon` and `destructive` flag, and a `run` callback open on right-click, **Shift+F10**, or the context-menu key. You own confirmation for destructive actions.
 
-**Dashboard widgets** also need a backend
+**Dashboard widgets** require an advertised backend descriptor. Call
 `api.session.controls.registerControlUiDescriptor` with `surface: "widget"`, the
-same widget `id`, and its `requiredScopes`. The view renders only when that
-descriptor is advertised.
+matching `id` and `requiredScopes`. Set `nativeMobileOnly: true` in
+`host.ui.registerWidget` to show the shared pin only in iOS and Android apps.
 
 **Run failure feedback.** The `run-failure-feedback` replacement occupies only the
 feedback action beside a terminal run failure. Its props are `{ sessionKey, agentId,
@@ -365,13 +365,12 @@ const dispose = context.host.components.mountFilePreview?.(container, {
 
 ### Dock a conversation
 
-Check `host.dock` before offering a dock action. From a mounted view, call
-`context.host.dock.openSession({ sessionKey, agentId, label, context })`. `label` is
-the dock tab title. The optional `context` is `{ page, title?, detail? }`, shown in
-the composer as a removable attachment chip for the next message. Use
-`host.subscribe(...)` to refresh your action when `host.dock.openSessionKey` changes.
-See the [dock contract](/plugins/sdk-subpaths#control-ui-conversation-dock) for
-replacement, visibility, access, and context limits.
+Check `host.dock` before calling
+`context.host.dock.openSession({ sessionKey, agentId, label, context })`,
+including in native Dashboards. `label` titles the tab. Optional
+`context` (`{ page, title?, detail? }`) attaches a removable chip to the next
+message. Track `host.dock.openSessionKey` with `host.subscribe(...)`.
+See [dock limits and behavior](/plugins/sdk-subpaths#control-ui-conversation-dock).
 
 ## Disclosures from transcript notices
 

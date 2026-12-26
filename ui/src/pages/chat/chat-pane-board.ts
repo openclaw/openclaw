@@ -11,9 +11,10 @@ import { loadSettings, patchSettings } from "../../app/settings.ts";
 import type { BoardWidgetPageMenu } from "../../components/board/board-widget-cell-options.ts";
 import { t } from "../../i18n/index.ts";
 import { BOARD_GRID_COLUMNS } from "../../lib/board/grid-constants.ts";
-import { isPluginPage } from "../../lib/board/plugin-page.ts";
+import { isPluginPage, visibleBoardSnapshot } from "../../lib/board/plugin-page.ts";
 import {
   acquireBoardProviderForSession,
+  boardExists,
   boardProviderCacheKey,
   boardProviderForSession,
   createNullBoardProvider,
@@ -489,12 +490,13 @@ export abstract class ChatPaneBoard extends ChatPaneHistory {
         (previous === false || previous === "plugin-page") &&
         isPluginPage(widgets) &&
         "plugin-page";
-      this.observedBoardPresence.set(sessionKey, pluginPage || board.hasBoard);
+      const visible = board.available && board.hasBoard;
+      this.observedBoardPresence.set(sessionKey, pluginPage || visible);
       if (
         this.presented &&
         !isNativeMobileHost() &&
         !pluginPage &&
-        (previous === false ? board.hasBoard : previous === "plugin-page" && widgets.length > 1) &&
+        (previous === false ? visible : previous === "plugin-page" && widgets.length > 1) &&
         board.face === "chat" &&
         !this.readSavedDashboardLayout()
       ) {
@@ -590,8 +592,9 @@ export abstract class ChatPaneBoard extends ChatPaneHistory {
 
   protected resolveBoardView(): ResolvedBoardView {
     const provider = this.resolveBoardProvider();
-    const snapshot = provider.snapshot$.value;
-    const hasBoard = snapshot.tabs.length > 0 || snapshot.widgets.length > 0;
+    const stored = provider.snapshot$.value;
+    const snapshot = visibleBoardSnapshot(stored, this.context.plugins);
+    const hasBoard = boardExists(stored);
     const sessionKey = this.resolveBoardSessionKey(snapshot.sessionKey);
     const saved = this.context.theme.settings.boardSessionViews?.[sessionKey];
     const savedTab = snapshot.tabs.some((tab) => tab.tabId === saved?.activeTabId)
@@ -602,9 +605,10 @@ export abstract class ChatPaneBoard extends ChatPaneHistory {
       provider,
       snapshot,
       available:
-        Boolean(this.boardProvider) ||
-        (hasOperatorSelfReadAccess(this.context.gateway.snapshot.hello?.auth ?? null) &&
-          isGatewayMethodAdvertised(this.context.gateway.snapshot, "board.get") !== false),
+        (!hasBoard || boardExists(snapshot)) &&
+        (Boolean(this.boardProvider) ||
+          (hasOperatorSelfReadAccess(this.context.gateway.snapshot.hello?.auth ?? null) &&
+            isGatewayMethodAdvertised(this.context.gateway.snapshot, "board.get") !== false)),
       hasBoard,
       face: this.routeFace ?? "chat",
       activeTabId,

@@ -9,6 +9,7 @@ import {
   hasOperatorSelfReadAccess,
   hasOperatorWriteAccess,
 } from "../../app/operator-access.ts";
+import { visibleBoardSnapshot } from "../../lib/board/plugin-page.ts";
 import {
   acquireBoardProviderForSession,
   type BoardProvider,
@@ -30,6 +31,7 @@ import type {
   SessionRowObservation,
 } from "../../lib/sessions/session-capability.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../lib/solid-bridge.ts";
+import type { ControlUiPluginCapability } from "../../plugins/control-ui-capability.ts";
 import { Icon } from "../solid/icon.tsx";
 import { PanelLoadingSkeleton } from "../solid/panel-loading-skeleton.tsx";
 import "../../styles/board-document.css";
@@ -63,6 +65,7 @@ function createBoardDocument(
   props: BoardDocumentProps,
   readPresentationScope: () => object | undefined,
   notify: () => void,
+  plugins?: ControlUiPluginCapability,
 ) {
   let documentState: DashboardDocumentState = "loading";
   let ownedSnapshot: BoardSnapshot | undefined;
@@ -268,13 +271,16 @@ function createBoardDocument(
         provider.events.subscribe(({ command }) => {
           if (
             command.kind === "focus_tab" &&
-            provider.snapshot$.value.tabs.some((tab) => tab.tabId === command.tabId)
+            ownedSnapshot?.tabs.some((tab) => tab.tabId === command.tabId)
           ) {
             activeTabId = command.tabId;
             notify();
           }
         }),
       );
+      if (plugins) {
+        providerSubscriptions.push(plugins.subscribe(() => reconcileProvider(provider)));
+      }
       reconcileProvider(provider);
     } catch (error) {
       if (generation === bindingGeneration) {
@@ -290,7 +296,7 @@ function createBoardDocument(
       return;
     }
     if (provider.hasLoadedSnapshot) {
-      const snapshot = provider.snapshot$.value;
+      const snapshot = visibleBoardSnapshot(provider.snapshot$.value, plugins);
       ownedSnapshot = snapshot;
       if (!snapshot.tabs.some((tab) => tab.tabId === activeTabId)) {
         activeTabId = snapshot.tabs[0]?.tabId ?? snapshot.widgets[0]?.tabId ?? "";
@@ -390,7 +396,7 @@ function BoardDocumentContent(
   const readPresentationScope = () =>
     context ? gatewayPresentationScope(context.gateway) : undefined;
   const { owner: document, view: projection } = projectCallbackOwner(
-    (notify) => createBoardDocument(host, readPresentationScope, notify),
+    (notify) => createBoardDocument(host, readPresentationScope, notify, context?.plugins),
     (current) => current,
   );
   onSettled(() => {

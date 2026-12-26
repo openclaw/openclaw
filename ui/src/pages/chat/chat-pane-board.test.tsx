@@ -34,6 +34,7 @@ import {
   getPaneTestRuntime,
 } from "./chat-pane-runtime.test-support.ts";
 import type { ResolvedBoardView } from "./chat-pane-shared.ts";
+import { resolveSidebarLayoutForBoard } from "./chat-pane-sidebar-layout.ts";
 import { ChatPaneStateOwner } from "./chat-pane-state-owner.ts";
 import { mountBoardPanel, type TestChatPane as Pane } from "./chat-pane.test-support.ts";
 import { createInitialChatRealtimeState } from "./chat-realtime.ts";
@@ -176,6 +177,21 @@ function configureGatewayMainSession(pane: TestChatPane, defaultAgentId: string,
   } as ApplicationContext["gateway"]["snapshot"]["hello"];
 }
 
+function pinMobileBoard(pane: TestChatPane) {
+  Object.assign(pane.context, {
+    plugins: {
+      registrations: () => [
+        { pluginId: "example", value: { id: "board", nativeMobileOnly: true } },
+      ],
+    },
+  });
+  const saved = pane.boardProvider!.snapshot$.value;
+  const otherTabs = saved.tabs.splice(1);
+  const app = createBoardWidget({ contentKind: "plugin", pluginKind: "example:board" });
+  saved.widgets = [app];
+  return { saved, otherTabs, app };
+}
+
 function resetPane() {
   const reset = vi.fn(async () => "completed" as const);
   const sessions = {
@@ -290,6 +306,37 @@ describe("chat pane board shell", () => {
       }
     },
   );
+
+  it("keeps a mobile-only board off the web without losing the panel or other widgets", () => {
+    const pane = createTestPane();
+    pane.boardProvider = createMockBoardProvider(pane.sessionKey);
+    const { saved, otherTabs, app } = pinMobileBoard(pane);
+    const panel = "plugin:example/inbox";
+    const layout = openSlot(openSlot({ columns: [] }, panel), "dashboard");
+    const visible = resolveSidebarLayoutForBoard({
+      board: pane.resolveBoardView(),
+      layout,
+      paneWidth: () => 390,
+    });
+    expect(sidebarActivePanel(visible)?.slot).toBe(panel);
+    pane.onFaceChange = vi.fn();
+    pane.handleBoardCommand({
+      sessionKey: pane.sessionKey,
+      command: { kind: "focus_tab", tabId: "main" },
+    });
+    expect(pane.onFaceChange).not.toHaveBeenCalled();
+    const chart = createBoardWidget({ name: "chart", tabId: "research" });
+    saved.tabs.push(...otherTabs);
+    saved.widgets.push(chart);
+    const mixed = pane.resolveBoardView();
+    expect(mixed).toMatchObject({
+      activeTabId: "research",
+      snapshot: { tabs: otherTabs, widgets: [chart] },
+    });
+    expect(pane.resolveBoardView().snapshot).toBe(mixed.snapshot);
+    Reflect.set(window, "__OPENCLAW_NATIVE_EMBED__", { platform: "ios", formFactor: "phone" });
+    expect(pane.resolveBoardView().snapshot.widgets).toEqual([app, chart]);
+  });
 
   it.each([
     ["opens for the next pinned widget", true, true, true],
@@ -504,8 +551,11 @@ describe("chat pane board shell", () => {
     }
   });
 
-  it("resets a board-bearing session in place so its dashboard stays", async () => {
+  it.each(["visible", "mobile-only"])("resets a %s board in place", async (visibility) => {
     const { pane, sessions, reset } = resetPane();
+    if (visibility === "mobile-only") {
+      pinMobileBoard(pane);
+    }
     const request = vi.fn(async (method: string) => {
       if (method === "chat.history") {
         return { messages: [] };

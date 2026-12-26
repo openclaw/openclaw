@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { applyBoardOps } from "../../../../src/boards/board-layout.js";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
 import { BOARD_GRID_GAP, BOARD_GRID_ROW_HEIGHT } from "../../lib/board/grid.ts";
 import "../../lib/toast-host.tsx";
@@ -734,6 +735,22 @@ describe("openclaw-board-view", () => {
     await vi.waitFor(() => expect(document.activeElement).toBe(first));
     save.resolve();
     await vi.waitFor(() => expectText(view.querySelector(".board-announcer"), "Moved Beta chart"));
+  });
+
+  it("moves visible widgets past each other with a hidden pin ahead of them", async () => {
+    const widgets = [boardWidget({ position: 1 }), boardWidget({ name: "beta", position: 2 })];
+    const saved = snapshot({ widgets: [boardWidget({ name: "hidden" }), ...widgets] });
+    const view = await mount({
+      snapshot: snapshot({ widgets }),
+      callbacks: callbacks({
+        applyOps: async (ops) => {
+          saved.widgets = applyBoardOps(saved, ops).widgets;
+        },
+      }),
+    });
+    keyDown(testId(view, "board-widget") ?? undefined, "ArrowDown", true);
+    await settleCells(view);
+    expect(saved.widgets.map((widget) => widget.name)).toEqual(["hidden", "beta", "alpha"]);
   });
 
   function reportSnapshot(overrides: Parameters<typeof boardWidget>[0]) {

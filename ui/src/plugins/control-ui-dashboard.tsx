@@ -14,6 +14,7 @@ import type { GatewayBrowserClient } from "../api/gateway.ts";
 import { gatewayPresentationScope } from "../app/gateway-presentation-scope.ts";
 import { Icon } from "../components/solid/icon.tsx";
 import { registerPluginManagementEnglish } from "../i18n/locales/en-plugin-management.ts";
+import { visibleBoardSnapshot } from "../lib/board/plugin-page.ts";
 import {
   acquireBoardProviderForSession,
   boardExists,
@@ -90,14 +91,16 @@ function PluginSessionDashboardContent(
     onCleanup(() => lease.release());
     const projection = projectSource(lease.provider, {
       read: (provider) => ({
-        snapshot: provider.snapshot$.value,
+        snapshot: visibleBoardSnapshot(provider.snapshot$.value, context?.plugins),
         appViewGeneration: provider.appViewGeneration,
         hasLoadedSnapshot: provider.hasLoadedSnapshot,
       }),
       subscribe: (provider, notify) => {
+        const stopPlugins = context?.plugins?.subscribe(notify);
         const stopSnapshot = provider.snapshot$.subscribe(notify);
         const stopError = provider.loadError$.subscribe(notify);
         return () => {
+          stopPlugins?.();
           stopSnapshot();
           stopError();
         };

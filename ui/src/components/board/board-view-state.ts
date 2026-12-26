@@ -301,12 +301,16 @@ export function createBoardViewState(
     tabId?: string,
     preview?: BoardCommandPreview,
   ): Promise<void> {
+    const target =
+      tabId === undefined
+        ? orderedWidgets(props.snapshot?.widgets ?? [], widget.tabId)[position]
+        : undefined;
     return applyOps(
       [
         {
           kind: "widget_move",
           name: widget.name,
-          position,
+          position: target?.position ?? position,
           ...(tabId === undefined ? {} : { tabId }),
         },
       ],

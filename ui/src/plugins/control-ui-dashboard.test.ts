@@ -120,9 +120,10 @@ async function mountDashboard(
 it.each([
   { sessionKey: "global", hydrateOwner: false },
   { sessionKey: "agent:writer:workboard-owner-hydration", hydrateOwner: true },
+  { sessionKey: "agent:writer:mobile-only", hydrateOwner: false, nativeMobileOnly: true },
 ])(
-  "passes the queried owner of $sessionKey to native widgets outside the selected agent",
-  async ({ sessionKey, hydrateOwner }) => {
+  "mounts only visible widgets for the queried owner of $sessionKey",
+  async ({ sessionKey, hydrateOwner, nativeMobileOnly }) => {
     const widgetSignals: AbortSignal[] = [];
     const signal = new AbortController().signal;
     const host = createInertViewHost(signal);
@@ -134,6 +135,7 @@ it.each([
       value: {
         id: "context",
         label: "Conversation owner",
+        nativeMobileOnly,
         mount(container: HTMLElement, view: ControlUiViewContext<BoardGetParams>) {
           widgetSignals.push(view.signal);
           container.dataset.nativeOwner = "widget";
@@ -171,6 +173,11 @@ it.each([
     const initial: BoardGetParams = hydrateOwner ? { sessionKey } : session;
     const element = await mountDashboard(initial, client, {}, provider);
 
+    if (nativeMobileOnly) {
+      await vi.waitFor(() => expect(emptyLabel(element)).not.toBeNull());
+      expect(widgetSignals).toHaveLength(0);
+      return;
+    }
     await customElements.whenDefined("openclaw-board-view");
     await vi.waitFor(() => expect(nativeOwner(element)).not.toBeNull());
     expect(request).toHaveBeenCalledWith("board.get", initial);

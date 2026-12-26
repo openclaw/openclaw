@@ -35,6 +35,7 @@ const documentClient = (request: GatewayRequestHandler) =>
   ({ request, addEventListener: vi.fn(() => vi.fn()) }) as unknown as GatewayBrowserClient;
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   for (const element of mounted.splice(0)) {
     element.remove();
   }
@@ -218,6 +219,46 @@ it("leaves the page layout while a plugin's board has company", async () => {
     expect(view.querySelector(".board-view--page") !== null).toBe(page);
     expect(view.querySelector(".board-widget")).toBe(cell);
   }
+});
+
+it("keeps the selected tab when a command targets a native-only tab on the web", async () => {
+  const saved = snapshot();
+  saved.tabs.push({ tabId: "phone", title: "Phone", position: 2, chatDock: "right" });
+  saved.widgets.push(
+    boardWidget({
+      name: "phone",
+      tabId: "phone",
+      contentKind: "plugin",
+      pluginKind: "example:board",
+    }),
+  );
+  const client = createTestGatewayClient(async () => saved);
+  const listen = vi.spyOn(client, "addEventListener");
+  const gatewaySnapshot = connected(client, gatewayHelloForMethods(["board.get"]));
+  const context = {
+    gateway: createApplicationGateway(gatewaySnapshot).gateway,
+  } as ApplicationContext;
+  const provider = createApplicationContextProvider(
+    Object.assign(context, {
+      plugins: {
+        subscribe: () => () => undefined,
+        registrations: () => [
+          { pluginId: "example", value: { id: "board", nativeMobileOnly: true } },
+        ],
+      },
+    }),
+  );
+  const element = mountDocument({ preparedSession, gatewaySnapshot }, provider);
+  const view = await waitForView(element);
+  await selectOps(view);
+  const [listener] = listen.mock.calls[0]!;
+  listener({
+    type: "event",
+    event: "board.command",
+    payload: { ...preparedSession, command: { kind: "focus_tab", tabId: "phone" } },
+  });
+  await settleCells(view);
+  expect(view.activeTabId).toBe("ops");
 });
 
 it("retains the board and selected tab across transport loss but retires them for another client", async () => {

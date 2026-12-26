@@ -268,6 +268,7 @@ export type ControlUiAccessory = {
 };
 
 export type ControlUiWidget = {
+  nativeMobileOnly?: boolean;
   id: string;
   label: string;
   mount: ControlUiView<
