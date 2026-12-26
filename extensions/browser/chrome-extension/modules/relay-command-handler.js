@@ -11,6 +11,7 @@ export function createRelayCommandHandler({
   captureDebugger,
   captureAccess,
   requireAccessibleTab,
+  requireInputReceipt,
   requireNavigatedTab,
   navigateTab,
 }) {
@@ -53,7 +54,8 @@ export function createRelayCommandHandler({
           assertExtensionOriginCommand(message.method, message.params);
           const assertAttachment = captureDebugger(message.tabId);
           const epoch = captureAccess(message.tabId, message.method);
-          if (typeof message.method === "string" && message.method.startsWith("Input.")) {
+          const isInput = typeof message.method === "string" && message.method.startsWith("Input.");
+          if (isInput) {
             const previous = inputDispatches.get(message.tabId);
             const dispatched = new Promise((resolve) => {
               releaseInput = () => {
@@ -91,7 +93,11 @@ export function createRelayCommandHandler({
           await requireTab(
             message.tabId,
             epoch,
-            controlledBlank ? requireNavigatedTab : requireAccessibleTab,
+            controlledBlank
+              ? requireNavigatedTab
+              : isInput
+                ? requireInputReceipt
+                : requireAccessibleTab,
           );
           assertAttachment();
           reply({ type: "result", seq, result: result ?? {} });
