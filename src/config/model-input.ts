@@ -10,7 +10,6 @@ import {
   normalizeOptionalString,
   resolvePrimaryStringValue,
 } from "@openclaw/normalization-core/string-coerce";
-import { hasDefaultedMaxTokens } from "./model-provider-rows.js";
 import type { AgentModelEntryConfig } from "./types.agent-defaults.js";
 import type { AgentModelConfig, AgentToolModelConfig } from "./types.agents-shared.js";
 import type { ModelDefinitionConfig } from "./types.models.js";
@@ -79,10 +78,8 @@ export function modelForConfigWrite(
       `Cannot seed ${provider}/${model.id} as a chat model. Filter non-chat and uncertain catalog rows before saving provider setup.`,
     );
   }
-  const defaultedMaxTokens = model.maxTokensDefaulted === true || hasDefaultedMaxTokens(model);
   if (
     !(
-      defaultedMaxTokens ||
       "inference" in model ||
       "family" in model ||
       "parameterCount" in model ||
@@ -100,7 +97,7 @@ export function modelForConfigWrite(
     catalogReasoningEfforts: _catalogReasoningEfforts,
     ...configured
   } = model;
-  if (defaultedMaxTokens) {
+  if (_maxTokensDefaulted === true) {
     Reflect.deleteProperty(configured, "maxTokens");
   }
   return configured;

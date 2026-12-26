@@ -1,7 +1,4 @@
-import { assert, expect, it } from "vitest";
-import { applyModelDefaults } from "../config/defaults.js";
-import { hasDefaultedMaxTokens } from "../config/model-provider-rows.js";
-import { projectLegacyRuntimeConfigWrite } from "../config/runtime-source-projection.js";
+import { expect, it } from "vitest";
 import { validateConfigObjectRaw } from "../config/validation-core.js";
 import { buildCatalogModel } from "./provider-catalog.test-support.js";
 import {
@@ -99,20 +96,14 @@ it("writes catalog model rows to config without their catalog family", () => {
 });
 
 it.each([
-  { all: false, defaulted: true, materialized: false, limit: 32_768 },
-  { all: true, defaulted: true, materialized: false, limit: 32_768 },
-  { all: false, defaulted: false, materialized: false, limit: 32_768 },
-  { all: false, defaulted: true, materialized: true, limit: undefined },
-  { all: false, defaulted: false, materialized: true, limit: 32_768 },
-  { all: false, defaulted: false, materialized: true, limit: 65_536 },
+  [false, true],
+  [true, true],
+  [false, false],
 ])(
-  "keeps live catalog facts out of replace mode config ($all, defaulted: $defaulted, materialized: $materialized, limit: $limit)",
-  ({ all, defaulted, materialized, limit }) => {
-    const authored = buildCatalogModel("small", {
-      maxTokens: limit ?? 32_768,
-      ...(materialized ? { api: "openai-completions" as const } : {}),
-    });
-    const catalogRow = Object.freeze({
+  "keeps live catalog facts out of replace mode config (all=%s, defaulted=%s)",
+  (all, defaulted) => {
+    const authored = buildCatalogModel("small", { maxTokens: 32_768 });
+    const row = Object.freeze({
       ...authored,
       maxTokensDefaulted: defaulted,
       ...(all
@@ -124,48 +115,19 @@ it.each([
           }
         : {}),
     });
-    const source = validateConfigObjectRaw({
-      models: {
-        mode: "replace",
-        providers: {
-          "local-host": {
-            api: "openai-completions",
-            baseUrl: "http://localhost:8080/v1",
-            models: [{ ...authored, maxTokens: limit }],
-          },
-        },
-      },
-    });
-    assert(source.ok);
-    const runtime = applyModelDefaults(source.config, { manifestRegistry: { plugins: [] } });
-    const row = materialized ? runtime.models?.providers?.["local-host"]?.models[0] : catalogRow;
-    assert(row);
-    Object.freeze(row);
-    const before = JSON.stringify(row);
-    if (materialized) {
-      expect(hasDefaultedMaxTokens(row)).toBe(defaulted);
-      expect(row).not.toHaveProperty("maxTokensDefaulted");
-    }
     const config = applyProviderConnectionConfig(
-      materialized ? runtime : { models: { mode: "replace" } },
+      { models: { mode: "replace" } },
       {
         providerId: "local-host",
         api: "openai-completions",
         baseUrl: "http://localhost:8080/v1",
-        catalogModels: [catalogRow],
+        catalogModels: [row],
       },
     );
     const { maxTokens: _maxTokens, ...withoutLimit } = authored;
-    expect
-      .soft(config.models?.providers?.["local-host"]?.models[0]?.maxTokens)
-      .toBe(defaulted ? undefined : limit);
-    expect
-      .soft(config.models?.providers?.["local-host"]?.models)
-      .toStrictEqual([defaulted ? withoutLimit : authored]);
-    if (materialized) {
-      const projected = projectLegacyRuntimeConfigWrite(config, runtime, source.config);
-      expect(projected.models?.providers?.["local-host"]?.models[0]?.maxTokens).toBe(limit);
-    }
+    expect(config.models?.providers?.["local-host"]?.models).toStrictEqual([
+      defaulted ? withoutLimit : authored,
+    ]);
     expect(validateConfigObjectRaw({ models: config.models }).ok).toBe(true);
     expect(
       validateConfigObjectRaw({
@@ -173,13 +135,12 @@ it.each([
           providers: { "local-host": { baseUrl: "http://localhost:8080/v1", models: [row] } },
         },
       }).ok,
-    ).toBe(materialized);
+    ).toBe(false);
     if (all) {
       expect(row.parameterCount).toBe(8_000_000_000);
     }
-    expect(row.maxTokensDefaulted).toBe(materialized ? undefined : defaulted);
-    expect(row.maxTokens).toBe(limit ?? 32_768);
-    expect(JSON.stringify(row)).toBe(before);
+    expect(row.maxTokensDefaulted).toBe(defaulted);
+    expect(row.maxTokens).toBe(32_768);
   },
 );
 
