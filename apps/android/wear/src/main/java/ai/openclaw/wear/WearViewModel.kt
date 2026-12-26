@@ -627,7 +627,7 @@ internal class WearViewModel(
       return
     }
     pendingNotificationSession = null
-    endRealtimeTalkForNavigation()
+    disconnectRealtimeTalk()
     cancelModelLoad()
     invalidateAgentPulse(clearSnapshot = true)
     sendAttemptTracker.retainForTarget(session.key, session.phoneNodeId, session.gatewayRoute)
@@ -642,7 +642,7 @@ internal class WearViewModel(
     phoneNodeId: String,
     gatewayRoute: String,
   ) {
-    endRealtimeTalkForNavigation()
+    endRealtimeTalk()
     pendingNotificationSession = WearSession(sessionKey, null, null, false, phoneNodeId, gatewayRoute = gatewayRoute)
     loadSessions()
   }
@@ -686,17 +686,6 @@ internal class WearViewModel(
     talkStartJob = null
     talkAttemptId = null
     realtimeTalkClient.disconnectLocal()
-  }
-
-  private fun endRealtimeTalkForNavigation() {
-    if (talkStartJob?.isActive == true) {
-      talkStartJob?.cancel()
-      talkStartJob = null
-      realtimeTalkClient.disconnectLocal()
-    } else if (mutableState.value.realtimeTalk.active) {
-      stopRealtimeTalk()
-    }
-    talkAttemptId = null
   }
 
   fun cancelPendingRealtimeTalkStart() {
@@ -1456,8 +1445,19 @@ internal class WearViewModel(
               sourceNodeId = sessionList.phoneNodeId,
             )
           loadJob = null
+          val notificationSwitch =
+            selectedSession?.takeIf {
+              requestedSession != null && !wearTranscriptRequestIsCurrent(it, previousSession, sessionList.phoneNodeId)
+            }
+          if (notificationSwitch != null) disconnectRealtimeTalk()
           mutableState.update {
-            (if (selectionChanged || !status.connected) it.clearReplyState() else it).clearSessionSearch().copy(
+            val context =
+              when {
+                notificationSwitch != null -> it.switchSessionContext(notificationSwitch)
+                selectionChanged || !status.connected -> it.clearReplyState()
+                else -> it
+              }
+            context.clearSessionSearch().copy(
               loading = false,
               connected = status.connected,
               failure = status.failure,

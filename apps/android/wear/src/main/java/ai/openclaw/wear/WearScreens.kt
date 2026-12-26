@@ -1250,6 +1250,7 @@ private fun ControlsPage(
     item {
       SelectionButton(
         title = stringResource(R.string.background_live),
+        description = stringResource(R.string.background_live_detail),
         detail =
           stringResource(
             when {
@@ -2201,6 +2202,7 @@ private fun SelectionButton(
   detail: String,
   selected: Boolean,
   enabled: Boolean,
+  description: String? = null,
   onClick: () -> Unit,
 ) {
   val colors = OpenClawWearTheme.colors
@@ -2245,6 +2247,9 @@ private fun SelectionButton(
           maxLines = 1,
           overflow = TextOverflow.Ellipsis,
         )
+        if (description != null) {
+          Text(text = description, fontSize = 11.sp, lineHeight = 13.sp, maxLines = Int.MAX_VALUE)
+        }
       }
     },
   )

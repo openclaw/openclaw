@@ -5,6 +5,10 @@ import ai.openclaw.wear.shared.WearEventType
 import ai.openclaw.wear.shared.WearMessage
 import ai.openclaw.wear.shared.WearProtocol
 import ai.openclaw.wear.shared.WearProtocolCodec
+import ai.openclaw.wear.shared.WearRealtimeTalkCodec
+import ai.openclaw.wear.shared.WearRealtimeTalkEntry
+import ai.openclaw.wear.shared.WearRealtimeTalkRole
+import ai.openclaw.wear.shared.WearRealtimeTalkSnapshot
 import ai.openclaw.wear.shared.WearRpcError
 import ai.openclaw.wear.shared.WearRpcMethod
 import android.Manifest
@@ -382,6 +386,41 @@ class WearChatEventFlowTest {
       flow.setPhoneAgent("third")
       flow.connection(true)
       assertEquals("agent:third:phone", flow.state.selectedSession?.key)
+    }
+
+  @Test
+  fun aReplyAlertForAnotherChatRetiresThePreviousCallBeforeItsStopReply() =
+    withFlow { flow ->
+      val client = flow.vm.talkTestField("realtimeTalkClient") as WearRealtimeTalkClient
+      val talk = WearTalkTestFixture(RuntimeEnvironment.getApplication(), client)
+      val call =
+        WearRealtimeTalkSnapshot(
+          attemptId = talk.attempt.attemptId,
+          active = true,
+          conversation = listOf(WearRealtimeTalkEntry("reply", WearRealtimeTalkRole.ASSISTANT, "First call")),
+        )
+      talk.activate()
+      flow.vm.setTalkTestField("talkAttemptId", call.attemptId)
+      flow.talk(call)
+      assertEquals(call, flow.state.realtimeTalk)
+      flow.vm.openNotificationSession("agent:main:proof", "phone-a", "gateway-a")
+      flow.idle()
+      assertTrue(talk.rpcEntered.isCompleted)
+      assertTrue(flow.state.talkStopping)
+      assertEquals(call.conversation, flow.state.realtimeTalk.conversation)
+
+      val other = "agent:main:other"
+      flow.offListSessionKey = other
+      flow.vm.openNotificationSession(other, "phone-a", "gateway-a")
+      flow.idle()
+      assertEquals(other, flow.state.selectedSession?.key)
+      assertEquals(WearRealtimeTalkSnapshot(), flow.state.realtimeTalk)
+      assertFalse(flow.state.talkBusy)
+      assertFalse(flow.state.talkStopping)
+      flow.talk(call.copy(active = false))
+      talk.rpcReply.complete(Unit)
+      flow.idle()
+      assertEquals(WearRealtimeTalkSnapshot(), flow.state.realtimeTalk)
     }
 
   @Test
@@ -4745,6 +4784,20 @@ class WearChatEventFlowTest {
           ),
         ),
       )
+    }
+
+    fun talk(snapshot: WearRealtimeTalkSnapshot) {
+      sequence += 1
+      runBlocking {
+        client.handleMessage(
+          "phone-a",
+          WearProtocol.EVENT_PATH,
+          WearProtocolCodec.encode(
+            WearMessage.Event(sequence = sequence, event = WearEventType.Talk, payload = WearRealtimeTalkCodec.encode(snapshot), streamId = "epoch-a"),
+          ),
+        )
+      }
+      idle()
     }
 
     fun connection(connected: Boolean) {

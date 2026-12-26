@@ -140,6 +140,21 @@ class WearRoundLayoutTest {
     capture("checking-german-initial")
   }
 
+  @Test fun backgroundLiveExplainsMicUseBeforeOptIn() {
+    snapshot = WearScreenshotFixture.snapshot
+    loading = false
+    show(WearHomePage.Controls)
+    val list = compose.onNode(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
+    list.performScrollToNode(hasText("Background Live"))
+    capture("controls-background-live-off")
+    val layouts = mutableListOf<TextLayoutResult>()
+    compose
+      .onNodeWithText("Keep the mic on with the screen off. Saved for future calls.", useUnmergedTree = true)
+      .assertIsDisplayed()
+      .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(layouts)) }
+    assertTrue("The whole explanation must fit", !layouts.single().hasVisualOverflow)
+  }
+
   @Test fun backgroundLiveNamesMissingNotificationsAndOffersSettings() {
     snapshot = WearScreenshotFixture.snapshot
     loading = false

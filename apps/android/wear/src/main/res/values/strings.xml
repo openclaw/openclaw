@@ -63,6 +63,7 @@
     <string name="theme_light">Light</string>
     <string name="auto_speak">Speak replies automatically</string>
     <string name="background_live" tools:ignore="MissingTranslation">Background Live</string>
+    <string name="background_live_detail" tools:ignore="MissingTranslation">Keep the mic on with the screen off. Saved for future calls.</string>
     <string name="background_live_needs_notifications" tools:ignore="MissingTranslation">Needs notifications</string>
     <string name="background_live_notification_title" tools:ignore="MissingTranslation">Live is on</string>
     <string name="background_live_notification_text" tools:ignore="MissingTranslation">Your watch microphone stays in use.</string>

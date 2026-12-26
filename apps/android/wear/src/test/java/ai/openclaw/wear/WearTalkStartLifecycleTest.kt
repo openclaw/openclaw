@@ -224,6 +224,36 @@ class WearTalkStartLifecycleTest {
     }
 
   @Test
+  fun replyAlertDuringBackgroundLiveReleasesControlsAfterThePhoneStops() =
+    withLiveTalk(backgroundTalk = true, delayStopReply = true) { controller, vm, client, fixture ->
+      deliverMicrophoneServiceStart()
+      controller.pause().stop()
+      idle()
+      assertTrue(client.isCapturing.value)
+      val reply =
+        Intent()
+          .putExtra(EXTRA_SESSION_KEY, "agent:main:proof")
+          .putExtra(EXTRA_PHONE_NODE_ID, "phone-a")
+          .putExtra(EXTRA_GATEWAY_ROUTE, "gateway-a")
+      controller
+        .restart()
+        .start()
+        .newIntent(reply)
+        .resume()
+        .visible()
+      idle()
+      assertTrue(fixture.rpcEntered.isCompleted)
+      assertFalse(client.isCapturing.value)
+      assertTrue(vm.state.value.talkStopping)
+      assertEquals(serviceName, shadowOf(app).nextStoppedService?.component?.className)
+      fixture.rpcReply.complete(Unit)
+      idle()
+      assertFalse("the reply alert must not strand the Stop operation", vm.state.value.talkStopping)
+      assertFalse(vm.state.value.talkBusy)
+      assertEquals(1, CountingTalkStartAudioRecord.starts)
+    }
+
+  @Test
   fun backgroundTalkWithoutAVisibleNotificationStillStopsOnStop() =
     withLiveTalk(backgroundTalk = true, notificationsEnabled = false) { controller, _, client, fixture ->
       val service = deliverMicrophoneServiceStart()
