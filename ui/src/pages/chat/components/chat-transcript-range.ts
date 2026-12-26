@@ -24,7 +24,7 @@ export function extractTranscriptRange(
 export function previewTranscriptRowKeys(
   virtualizer: Virtualizer<HTMLDivElement, HTMLElement>,
   nextRows: readonly TranscriptRow[],
-  focusedRowKey: string | null,
+  retainedRowKeys: readonly (string | null)[],
 ): Set<string> {
   const nextIndexes = new Map(nextRows.map((row, index) => [row.key, index]));
   const preview = new Virtualizer<HTMLDivElement, HTMLElement>({
@@ -33,7 +33,7 @@ export function previewTranscriptRowKeys(
     initialOffset: virtualizer.scrollOffset ?? virtualizer.options.initialOffset,
     initialRect: virtualizer.scrollRect ?? virtualizer.options.initialRect,
     onChange: () => undefined,
-    rangeExtractor: (range) => extractTranscriptRange(range, nextIndexes, [focusedRowKey]),
+    rangeExtractor: (range) => extractTranscriptRange(range, nextIndexes, retainedRowKeys),
   });
   preview.scrollElement = virtualizer.scrollElement;
   preview.setOptions({

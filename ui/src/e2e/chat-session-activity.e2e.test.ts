@@ -9,6 +9,7 @@ import {
   createChatFlowE2eSuite,
   installMockGateway,
 } from "./chat-flow.test-support.ts";
+import { twoFrames } from "./chat-presentation.test-support.ts";
 
 const suite = createChatFlowE2eSuite();
 const messageBody = ".chat-session-activity__message";
@@ -534,6 +535,7 @@ suite.define(() => {
           });
           expect(await first.locator(".chat-reply-attribution, .chat-bubble").count()).toBe(0);
           await toggle.scrollIntoViewIfNeeded();
+          await twoFrames(page);
           await toggle.press("Space");
           await first.getByText(/End of receipt 1$/).waitFor({ state: "detached" });
           expect(await first.locator(".chat-message-disclosure__original").count()).toBe(0);
@@ -629,6 +631,8 @@ suite.define(() => {
           );
           expect(searchGap).toBeGreaterThanOrEqual(-1);
           await pane.getByRole("button", { name: "Close search", exact: true }).click();
+          await link.scrollIntoViewIfNeeded();
+          await twoFrames(page);
           await link.click();
           await page.waitForURL((url) => url.pathname.includes("activity-source"));
         },

@@ -165,6 +165,152 @@ suite.define(() => {
     );
   });
 
+  it.each([-1, 1])(
+    "keeps messages painted when native scrolling runs ahead of a busy page (%i)",
+    async (direction) => {
+      await suite.withPage(
+        { viewport: { width: 1280, height: 900 }, serviceWorkers: "block" },
+        async ({ page, context }) => {
+          await installMockGateway(page, { historyMessages: history() });
+          await page.goto(suite.server.baseUrl + "chat");
+          const thread = page.locator(".chat-pane-cache__pane--active .chat-thread");
+          await thread.getByText("Answer 280:", { exact: false }).waitFor();
+          await thread.evaluate((element) => {
+            element.scrollTop = element.scrollHeight / 2;
+          });
+          await waitForTranscriptScrollIdle(thread);
+          const box = (await thread.boundingBox())!;
+          const column = (await thread.locator(".chat-virtual-sizer").boundingBox())!;
+          const footer = await page
+            .locator(".chat-pane-cache__pane--active .chat-footer")
+            .boundingBox();
+          const area = {
+            x: column.x,
+            y: box.y + 8,
+            width: column.width,
+            height: (footer?.y ?? box.y + box.height) - box.y - 16,
+          };
+          const before = await thread.evaluate((element) => element.scrollTop);
+
+          const scrolledTo = await thread.evaluate((element, distance) => {
+            window.addEventListener("scroll", (event) => event.stopImmediatePropagation(), true);
+            element.scrollTop += distance;
+            return element.scrollTop;
+          }, direction * 4000);
+          expect((scrolledTo - before) * direction).toBeGreaterThan(2000);
+          const painted = (await page.screenshot()).toString("base64");
+
+          const reader = await context.newPage();
+          const gap = await reader.evaluate(
+            async ({ data, clip }) => {
+              const image = new Image();
+              image.src = `data:image/png;base64,${data}`;
+              await image.decode();
+              const canvas = new OffscreenCanvas(clip.width, clip.height);
+              const canvasContext = canvas.getContext("2d")!;
+              canvasContext.drawImage(image, -clip.x, -clip.y);
+              const {
+                data: pixels,
+                width,
+                height,
+              } = canvasContext.getImageData(0, 0, canvas.width, canvas.height);
+              let empty = 0;
+              let longest = 0;
+              for (let y = 0; y < height; y++) {
+                const row = y * width * 4;
+                let ink = false;
+                for (let x = 4; x < width * 4 && !ink; x += 4) {
+                  ink = Math.abs(pixels[row + x]! - pixels[row + x - 4]!) > 12;
+                }
+                empty = ink ? 0 : empty + 1;
+                longest = Math.max(longest, empty);
+              }
+              return longest;
+            },
+            { data: painted, clip: area },
+          );
+          expect(gap, "Longest empty stretch in the message area").toBeLessThan(160);
+        },
+      );
+    },
+  );
+
+  it("stays responsive while scrolling slowly past rows it has not measured", async () => {
+    await suite.withPage({ viewport: { width: 1915, height: 950 } }, async ({ page }) => {
+      const run = { __openclaw: { runId: "long-run" } };
+      const steps = Array.from({ length: 600 }, (_, index) => [
+        {
+          ...run,
+          role: "assistant",
+          stopReason: "toolUse",
+          content: [
+            {
+              type: "text",
+              text: `Step ${index + 1}. ${index % 5 < 2 ? "The command completed." : `${prose[index % 3]} ${prose[3]!.slice(0, 40)}`}`,
+            },
+            { type: "toolCall", id: `call-${index}`, name: "exec", arguments: { command: "true" } },
+          ],
+        },
+        {
+          ...run,
+          role: "toolResult",
+          toolCallId: `call-${index}`,
+          toolName: "exec",
+          content: [{ type: "text", text: "exit 0" }],
+        },
+      ]).flat();
+      await installMockGateway(page, {
+        historyMessages: [
+          { role: "user", content: "Start the long run." },
+          ...steps,
+          { ...run, role: "assistant", stopReason: "stop", content: "The long run is complete." },
+        ],
+      });
+      await page.goto(suite.server.baseUrl + "chat");
+      const thread = page.locator(".chat-pane-cache__pane--active .chat-thread");
+      await thread.getByText("The long run is complete.").waitFor();
+      await thread.hover();
+      for (const position of [0.7, 0.65, 0.6, 0.55, 0.5, 0.45, 0.4]) {
+        await thread.evaluate((element, share) => {
+          element.scrollTop = element.scrollHeight * share;
+        }, position);
+        await page.waitForTimeout(500);
+        const reader = await thread.evaluateHandle((element) => {
+          const box = element.getBoundingClientRect();
+          return document
+            .elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)!
+            .closest(".chat-virtual-row")!;
+        });
+        const readerTop = () => reader.evaluate((row) => row.getBoundingClientRect().top);
+        for (const delta of [-12, 12]) {
+          const before = await readerTop();
+          const wheels: Promise<void>[] = [];
+          for (let step = 0; step < 50; step++) {
+            wheels.push(page.mouse.wheel(0, delta));
+            await page.waitForTimeout(16);
+          }
+          const arrived = Promise.all([
+            ...wheels,
+            page.waitForFunction(
+              ({ row, from, direction }) =>
+                (from - row.getBoundingClientRect().top) * direction > 580,
+              { row: reader, from: before, direction: Math.sign(delta) },
+              { timeout: 5000 },
+            ),
+          ]).then(
+            () => true,
+            () => false,
+          );
+          const scrolled = await Promise.race([
+            arrived,
+            page.waitForTimeout(6000).then(() => false),
+          ]);
+          expect(scrolled, `Scrolling by ${delta} at ${position} of the transcript`).toBe(true);
+        }
+      }
+    });
+  });
+
   it.each([
     { edge: "before the reply", side: "top", inset: 2 },
     { edge: "inside the reply", side: "bottom", inset: 2 },

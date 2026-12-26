@@ -95,7 +95,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     }
   };
   readonly #scrollRestoreHost: TranscriptScrollRestoreHost;
-  readonly #messageReveal = new ChatMessageReveal(this.messageElements.elements);
+  readonly #messageReveal = new ChatMessageReveal(this.messageElements.elements, this.renderer);
   get scrollElement(): HTMLDivElement | null {
     const parent = this.#threadInnerElement?.parentElement;
     const viewport = parent?.classList.contains("chat-thread-content")
@@ -147,6 +147,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     this.#viewportRect.commit(!(ev instanceof CustomEvent) || ev.detail?.widthChanged !== false);
   };
   #rowKeys: readonly string[] = [];
+  #measuringRows = false;
   #acceptedRows: readonly TranscriptRow[] | null = null;
   readonly searchReturn = new TranscriptSearchReturn(
     this.messageElements.elements,
@@ -172,18 +173,16 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
       invalidate,
       this.layout.rowMinimum,
       () => this.connected && this.renderer.isPresented(),
-      (element, entry) => this.#presentation.measureElement(element, entry),
       (effect) => this.renderer.queueAfterCommit(effect),
       () => this.#presentation.measureRowsWithoutScrollAdjustment(),
       this.#position.rowsMeasured,
       (index, mode) => this.renderer.prewarmRow(index, mode),
-      () => this.#presentation.commitChange(invalidate, true),
+      () => !this.offsetState.touchActive || !this.followsEnd,
     );
     this.#mcpAppUnmountGate = createMcpAppUnmountGate(invalidate);
     this.#positionRail = createPositionRailGutter(
       () => this.scrollElement,
       () => this.#threadInnerElement,
-      () => this.renderer.columnElement,
     );
     this.#viewportRect = new TranscriptViewportRect({
       getScrollElement: () => this.scrollElement,
@@ -201,6 +200,9 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     });
     this.virtualizer = new Virtualizer({
       onChange: (view, sync) => {
+        if (this.#measuringRows) {
+          return;
+        }
         const redraw = view.isScrolling && this.isPositionSettled && !this.searchReturn.hasPrepend;
         const { contentElement: inner, headerHeight: top, offsetState } = this;
         const moved = redraw && inner && this.layout.commitRange(inner, view.getTotalSize() + top);
@@ -259,7 +261,6 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
             onLayoutCorrection: this.#recordEndLayoutCorrection,
             invalidate,
             onOffset: (delta) => delta && this.initialRange.recordReaderMovement(delta),
-            onWheel: (delta) => this.initialRange.recordWheel(delta),
             onComposerLayout: (changed) => this.#commitComposerResize(changed),
             onReaderScroll: (towardEnd) => this.callbacks.onReaderScroll?.(towardEnd),
             onRequestEnd: callbacks.onRequestEnd,
@@ -272,7 +273,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
           instance,
           callback,
         ),
-      measureElement: this.initialRange.measureElement,
+      measureElement: (element, entry) => this.#presentation.measureElement(element, entry),
       useAnimationFrameWithResizeObserver: true,
       rangeExtractor: (range) => this.initialRange.extract(range),
       scrollEndThreshold: -1,
@@ -382,9 +383,6 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     this.#rowRefs.observeConnected();
     this.searchReturn.commitSearchReturn(this.callbacks.onRequestEnd ?? this.#followEnd);
     this.#position.queueReconcile();
-    if (this.virtualizer.isScrolling && this.#position.ownsReader) {
-      this.renderer.queueAfterCommit(this.#measureVisibleRows);
-    }
     if (!this.initialRange.pending || (this.layout.ready && this.#rowKeys.length === 0)) {
       applyPendingScrollOffset(this.#scrollRestoreHost);
       if (this.initialRange.pending) {
@@ -397,41 +395,47 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     this.layout.persistRows(this.virtualizer, this.initialRange.pending);
   };
 
-  readonly #measureVisibleRows = () => {
+  measureMountedRows(): void {
     const { virtualizer, layout } = this;
-    const range = virtualizer.calculateRange();
-    if (!range || !this.#position.ownsReader) {
+    if (this.initialRange.pending) {
       return;
     }
+    const remeasure = virtualizer.isScrolling && this.#position.ownsReader;
     const measurements = [];
-    let refresh = false;
     for (const { index, key, size } of virtualizer.getVirtualItems()) {
       const row = virtualizer.elementsCache.get(key);
-      const visible = index >= range.startIndex && index <= range.endIndex;
-      if (!row?.isConnected || (row.dataset.preparedRow && !row.dataset.preparingRow)) {
-        refresh ||= visible;
-        continue;
-      }
       if (
+        !row?.isConnected ||
+        (!remeasure && virtualizer.itemSizeCache.has(key)) ||
         layout.rowHeights.get(row) === size ||
-        (row.dataset.preparedRow ? !visible : row.offsetHeight === size)
+        row.offsetHeight === size
       ) {
         continue;
       }
       const height = transcriptRowLayoutHeight(row);
       layout.rowHeights.set(row, height);
-      if (height !== size) {
+      if (Math.abs(height - size) >= 0.01) {
         measurements.push({ index, height });
       }
-      refresh ||= Boolean(row.dataset.preparedRow);
     }
-    for (const { index, height } of measurements) {
-      virtualizer.resizeItem(index, height);
-    }
-    if (refresh || measurements.length) {
+    if (measurements.length) {
+      const visibleStart = virtualizer.range?.startIndex ?? 0;
+      const holdsEnd =
+        !this.offsetState.touchActive &&
+        this.followsEnd &&
+        measurements.every(({ index }) => index < visibleStart);
+      this.#measuringRows = true;
+      for (const { index, height } of measurements) {
+        virtualizer.resizeItem(index, height);
+      }
+      this.#measuringRows = false;
+      virtualizer.options.onChange(virtualizer, false);
       this.#renderPreviousRows?.();
+      if (holdsEnd) {
+        this.#position.holdEnd();
+      }
     }
-  };
+  }
 
   disconnect(): void {
     this.initialRange.disconnect();
@@ -566,6 +570,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
           );
         }
         this.#announcement.sync(snapshot.announcement, snapshot.announce);
+        this.initialRange.acceptRows(rows);
         return this.renderer.render({
           applicationContext: snapshot.applicationContext,
           messageElements: this.messageElements,
@@ -576,7 +581,6 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
           onCommit: () => this.connected && this.#didCommit(),
           rows,
           getContent: this.renderer.contentFor(rows, renderRow),
-          ...this.initialRange.presentation(rows),
           virtualizer: this.virtualizer,
           header: header?.content ?? null,
           scrollElementRef: this.scrollElementRef,
@@ -587,7 +591,10 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
       () =>
         leavingTranscriptMcpAppRows(this.#threadInnerElement, () =>
           rowModelChanged
-            ? previewTranscriptRowKeys(this.virtualizer, rows, this.#position.focusedRowKey)
+            ? previewTranscriptRowKeys(this.virtualizer, rows, [
+                this.#position.focusedRowKey,
+                ...this.initialRange.retainedRowKeys,
+              ])
             : new Set(nextRowKeys),
         ),
       {
@@ -756,12 +763,15 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
       this.invalidate();
       return;
     }
-    this.#messageReveal.complete(
+    const revealed = this.#messageReveal.complete(
       this.#threadInnerElement,
       this.offsetState,
       this.virtualizer,
       this.initialRange.rowIndexes,
     );
+    if (revealed) {
+      this.initialRange.refresh();
+    }
     if (!this.initialRange.pending || !this.#rowKeys.length || !this.scrollElement?.clientHeight) {
       return;
     }

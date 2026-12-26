@@ -86,8 +86,6 @@ export function observeTranscriptPaint() {
       measurementsCache: Item[];
       itemSizeCache: Map<string | number, number>;
     };
-    activeRowKeys: Set<string>;
-    preparingRowKey?: string;
   };
   let renderer: object | undefined;
   const previousHook = Object.getOwnPropertyDescriptor(window, "openclawRenderLifecycleTestHook");
@@ -133,8 +131,7 @@ export function observeTranscriptPaint() {
     const at = performance.now(),
       viewport = thread.getBoundingClientRect(),
       offset = thread.scrollTop;
-    // SAFETY: The fixture hook supplies ChatTranscriptRenderer. Its active keys are
-
+    // SAFETY: The fixture hook supplies ChatTranscriptRenderer, whose committed props own the virtualizer.
     const snapshot = renderer
       ? (Reflect.get(renderer, "committed") as Snapshot | undefined)
       : undefined;
@@ -150,6 +147,25 @@ export function observeTranscriptPaint() {
           }
         : null;
     const sampleBlock = thread.querySelector<HTMLElement>(".chat-virtual-block")!;
+    const layer = thread.querySelector<HTMLElement>(".chat-virtual-layer");
+    const column = thread.querySelector<HTMLElement>(".chat-virtual-sizer");
+    const threadStyle = getComputedStyle(thread);
+    const layerStyle = layer && getComputedStyle(layer);
+    const layerTop = layer?.getBoundingClientRect().top ?? 0;
+    const columnTop = column?.getBoundingClientRect().top ?? 0;
+    const sticky = layer &&
+      column &&
+      layerStyle && {
+        top: columnTop + offset - viewport.top,
+        height: layer.offsetHeight,
+        insetTop: Number.parseFloat(layerStyle.top),
+        insetBottom: Number.parseFloat(layerStyle.bottom),
+        // Chromium and WebKit measure sticky insets inside the scroll container padding.
+        viewTop: thread.clientTop + Number.parseFloat(threadStyle.paddingTop),
+        viewBottom:
+          thread.clientTop + thread.clientHeight - Number.parseFloat(threadStyle.paddingBottom),
+        shift: layerTop - columnTop,
+      };
     const ancestors = [thread, inner, sampleBlock].map((element) => {
       const style = getComputedStyle(element);
       return {
@@ -222,8 +238,6 @@ export function observeTranscriptPaint() {
       return {
         key,
         index,
-        prepared: row.dataset.preparedRow === "true",
-        preparing: row.dataset.preparingRow === "true",
         measured: model ? view?.itemSizeCache.has(model.key) : null,
         model: model ? { start: model.start, end: model.end, size: model.size } : null,
         top: rect.top + offset - viewport.top,
@@ -245,7 +259,9 @@ export function observeTranscriptPaint() {
         textHiddenBy,
       };
     });
-    const firstActiveModel = rows.find((row) => !row.prepared && row.model)?.model;
+    const firstActiveModel = rows.find(
+      (row) => row.style.position !== "absolute" && row.model,
+    )?.model;
     const modelOrigin = firstActiveModel
       ? sampleBlock.getBoundingClientRect().top + offset - viewport.top - firstActiveModel.start
       : null;
@@ -259,9 +275,9 @@ export function observeTranscriptPaint() {
       range: range ? { ...range } : null,
       rangeModel,
       modelOrigin,
+      committed: view !== undefined,
+      sticky,
       ownerOffset: view?.scrollOffset,
-      activeKeys: snapshot ? [...snapshot.activeRowKeys] : null,
-      preparingKey: snapshot?.preparingRowKey,
       viewport: {
         left: viewport.left,
         top: viewport.top,
@@ -301,7 +317,7 @@ export function observeTranscriptPaint() {
     childList: true,
     characterData: true,
     attributes: true,
-    attributeFilter: ["class", "style", "data-prepared-row", "data-preparing-row", "data-row-size"],
+    attributeFilter: ["class", "style", "data-row-size"],
   });
   const tick = () => {
     sample("raf");

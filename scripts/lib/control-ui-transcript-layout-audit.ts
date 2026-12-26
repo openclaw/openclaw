@@ -184,14 +184,7 @@ function observeTranscriptLayout(diagnosticOptions: { paintMarker: boolean }) {
     characterDataOldValue: true,
     attributes: true,
     attributeOldValue: true,
-    attributeFilter: [
-      "class",
-      "style",
-      "data-row-size",
-      "data-prepared-row",
-      "data-preparing-row",
-      "data-streaming-row",
-    ],
+    attributeFilter: ["class", "style", "data-row-size", "data-streaming-row"],
   });
   const onInput = (event: Event) => {
     if (input.length < 2_000) {
@@ -207,9 +200,6 @@ function observeTranscriptLayout(diagnosticOptions: { paintMarker: boolean }) {
   };
   scope.addEventListener("wheel", onInput, { passive: true, capture: true });
   scope.addEventListener("input", onInput, true);
-  const hasVisibleRowStyle = (row: HTMLElement) =>
-    row.dataset.preparedRow !== "true" ||
-    (row.style.opacity !== "0" && row.style.display !== "none");
   const sample = () => {
     if (stopped) {
       return;
@@ -220,7 +210,6 @@ function observeTranscriptLayout(diagnosticOptions: { paintMarker: boolean }) {
       const scrollDelta = offset - previousOffset;
       const viewportDelta = viewport.top - previousViewportTop;
       const rows = [...thread.querySelectorAll<HTMLElement>("[data-virtual-row-key]")]
-        .filter(hasVisibleRowStyle)
         .map((row) => {
           const rect = row.getBoundingClientRect();
           const previous = previousRows.get(id(row));
@@ -228,8 +217,6 @@ function observeTranscriptLayout(diagnosticOptions: { paintMarker: boolean }) {
             id: id(row),
             key: row.dataset.virtualRowKey,
             index: row.dataset.index,
-            prepared: row.dataset.preparedRow === "true",
-            preparing: row.dataset.preparingRow === "true",
             top: rect.top,
             height: rect.height,
             size: row.dataset.rowSize,
@@ -245,10 +232,6 @@ function observeTranscriptLayout(diagnosticOptions: { paintMarker: boolean }) {
       const visibleBubbles = [
         ...thread.querySelectorAll<HTMLElement>(".chat-bubble[data-entry-id]"),
       ]
-        .filter((bubble) => {
-          const row = bubble.closest<HTMLElement>("[data-virtual-row-key]");
-          return !row || hasVisibleRowStyle(row);
-        })
         .map((bubble) => ({ bubble, rect: bubble.getBoundingClientRect() }))
         .filter(({ rect }) => rect.bottom > viewport.top && rect.top < viewport.bottom);
       const bubbles = visibleBubbles.slice(0, 32).map(({ bubble, rect }) => {
@@ -322,7 +305,6 @@ function observeTranscriptLayout(diagnosticOptions: { paintMarker: boolean }) {
         rows,
         bubbles,
         omittedBubbles: Math.max(0, visibleBubbles.length - bubbles.length),
-        preparingRows: thread.querySelectorAll('[data-preparing-row="true"]').length,
         markdown,
       });
       previousRows = new Map(rows.map((row) => [row.id, row.top]));
@@ -500,7 +482,7 @@ export async function startTranscriptLayoutAudit(
                     "Diagnostic DOM reads and compositor capture add overhead; these results are not timing proof.",
                     "JPEGs come from the browser screencast in every engine; image counts are capture counts, not display refresh counts or blank duration.",
                     "Geometry at is performance.now(); image timestamp is seconds since Unix epoch. Compare timestamp * 1000 - timeOrigin, allowing compositor pipeline delay. Playwright aligns Firefox/WebKit's screencast clock to host wall time at the first frame, so their cross-clock ordering is approximate.",
-                    "rAF row, bubble and text rectangles describe DOM layout before paint. They do not establish painted coverage or rule out stale text. Prepared rows with hidden inline styles are excluded before descendant layout reads; visible prepared rows are included. preparingRows counts measurement candidates separately.",
+                    "rAF row, bubble and text rectangles describe DOM layout before paint. They do not establish painted coverage or rule out stale text.",
                     "Bubble IDs and bounded text rectangles aid image attribution without retaining message text. Omitted bubble/text counts identify truncated samples; text rectangles are not glyph masks.",
                     "When enabled, the bottom-left pixel marker encodes the latest wrapped JavaScript scroll write revision after two black/white reference cells. Match it to scrollWrites rather than relying on cross-clock ordering. Native compositor scrolls do not increment it; markerScrollTop records the offset when its revision was written. The diagnostic marker itself adds paint work and is excluded from ordinary audits.",
                     "screenDeltaY is visible same-node movement; layoutDeltaY removes native scroll and viewport movement. Compensation can keep screenDeltaY zero while layoutDeltaY changes.",

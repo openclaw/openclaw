@@ -92,7 +92,7 @@ function nativeScroll(container: HTMLElement, offset: number) {
 }
 function measuredRowBeforeReader(container: HTMLElement): HTMLElement {
   const row = expectDefined(
-    [...container.querySelectorAll<HTMLElement>(".chat-virtual-row:not([data-prepared-row])")].find(
+    [...container.querySelectorAll<HTMLElement>(".chat-virtual-row")].find(
       (element) => Number(element.dataset.index) * 120 < container.scrollTop,
     ),
     "measured row beginning above the reader offset",
