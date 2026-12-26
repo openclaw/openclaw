@@ -63,6 +63,33 @@ export type ChatPaneLayoutMenuProps = {
   onClosePane?: (paneId: string) => void;
 };
 
+export function readChatLayoutControls(input: ChatPaneLayoutMenuProps) {
+  const layout = input.sidebarLayout;
+  const mainSlot = layout && sidebarMainPanel(layout)?.slot;
+  const side = layout && sidebarActivePanel(layout);
+  const main = input.panelDefinitions?.find(
+    (definition) => definition.slot === (mainSlot ?? "conversation"),
+  );
+  const panel = side && input.panelDefinitions?.find((definition) => definition.slot === side.slot);
+  const split = layout?.open === true && !layout.expanded;
+  const editable = input.onLayoutChange && layout;
+  const controls = {
+    focus: split || layout?.expanded ? editable : undefined,
+    expand: editable &&
+      !editable.expanded &&
+      !input.narrow &&
+      side &&
+      panel && { layout: editable, side, panel },
+    closeSide: input.onCloseSidePanel && side && panel && { side, panel },
+    toggle: input.onToggleSidePanel,
+    openSplit: input.onOpenSplitView,
+    splitDown: !input.narrow && input.onSplitDown,
+    splitRight: !input.narrow && input.onSplitRight,
+    closePane: input.onClosePane,
+  };
+  return { controls, main, panel, side, split };
+}
+
 export function ChatPanelHeaderActions(
   props: Pick<SidebarPanelDefinition, "headerLink"> & {
     controls?: MenuControls;
@@ -227,28 +254,11 @@ export function ChatPaneLayoutMenu(props: ChatPaneLayoutMenuProps) {
   const id = `chat-pane-layout-${++nextLayoutId}`;
   const menu = createPanelMenu(props, LayoutContent, "layout-content");
   const available = () => {
-    if (
-      props.onToggleSidePanel ||
-      props.panelMenuActions?.length ||
-      props.layoutMenuActions?.length ||
-      props.onOpenSplitView ||
-      props.onClosePane ||
-      (!props.narrow && (props.onSplitDown || props.onSplitRight))
-    ) {
+    if (props.panelMenuActions?.length || props.layoutMenuActions?.length) {
       return true;
     }
-    const layout = props.sidebarLayout;
-    if (props.onLayoutChange && (layout?.open || layout?.expanded)) {
-      return true;
-    }
-    const main = layout && sidebarMainPanel(layout);
-    const side = layout && sidebarActivePanel(layout);
-    return props.panelDefinitions?.some(
-      (panel) =>
-        (panel.slot === (main?.slot ?? "conversation") && panel.headerLink) ||
-        (panel.slot === side?.slot &&
-          (props.onCloseSidePanel || (!props.narrow && props.onLayoutChange))),
-    );
+    const { controls, main } = readChatLayoutControls(props);
+    return main?.headerLink || Object.values(controls).some(Boolean);
   };
   return (
     <Show when={available()}>

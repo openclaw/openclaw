@@ -5,26 +5,22 @@ import {
   promoteSidebarPanel,
   setSidebarDock,
   setSidebarExpanded,
-  sidebarActivePanel,
   sidebarDock,
-  sidebarMainPanel,
   toggleSidebarPanelExpanded,
 } from "../sidebar-layout.ts";
-import type { ChatPaneLayoutMenuProps } from "./chat-header-panel-actions.tsx";
+import {
+  readChatLayoutControls,
+  type ChatPaneLayoutMenuProps,
+} from "./chat-header-panel-actions.tsx";
 import type { ChatQuickAction } from "./chat-quick-action.tsx";
 
 registerEnglishCatalog(registerChatSessionEnglish);
 
 export function chatPaneLayoutModel(props: ChatPaneLayoutMenuProps) {
-  const layout = props.sidebarLayout;
-  const definitions = props.panelDefinitions ?? [];
-  const side = layout ? sidebarActivePanel(layout) : undefined;
-  const mainSlot = layout ? (sidebarMainPanel(layout)?.slot ?? "conversation") : "conversation";
-  const mainDefinition = definitions.find((definition) => definition.slot === mainSlot);
-  const sideDefinition = definitions.find((definition) => definition.slot === side?.slot);
-  const split = layout?.open === true && !layout.expanded;
+  const { controls, main, panel, side, split } = readChatLayoutControls(props);
+  const { focus: layout, expand, closeSide } = controls;
   const actions: ChatQuickAction[] = [];
-  if (layout && props.onLayoutChange && (split || layout.expanded)) {
+  if (layout) {
     actions.push({
       id: "focus",
       className: "chat-panel-focus",
@@ -38,60 +34,53 @@ export function chatPaneLayoutModel(props: ChatPaneLayoutMenuProps) {
         ),
     });
   }
-  if (layout && props.onLayoutChange && split && side && mainDefinition && sideDefinition) {
+  if (layout && split && side && main && panel) {
     actions.push({
       id: "swap",
       className: "chat-panel-swap",
-      label: t("chat.sidePanel.swap", { main: mainDefinition.label, side: sideDefinition.label }),
+      label: t("chat.sidePanel.swap", { main: main.label, side: panel.label }),
       icon: "arrowLeftRight",
       onActivate: () => props.onLayoutChange?.(promoteSidebarPanel(layout, side.id)),
     });
   }
-  if (
-    layout &&
-    side &&
-    sideDefinition &&
-    !layout.expanded &&
-    !props.narrow &&
-    props.onLayoutChange
-  ) {
+  if (expand) {
     actions.push({
       id: "expand-side-panel",
       className: "side-panel__expand",
-      label: t("chat.sidePanel.expandPanel", { panel: sideDefinition.label }),
+      label: t("chat.sidePanel.expandPanel", { panel: expand.panel.label }),
       icon: "maximize",
       onActivate: () =>
-        props.onLayoutChange?.(toggleSidebarPanelExpanded(layout, side.id), {
+        props.onLayoutChange?.(toggleSidebarPanelExpanded(expand.layout, expand.side.id), {
           dashboardPresentation: "personal",
         }),
     });
   }
-  if (side && sideDefinition && props.onCloseSidePanel) {
+  if (closeSide) {
     actions.push({
       id: "close-side-panel",
-      label: t("chat.sidebarColumns.close", { panel: sideDefinition.label }),
+      label: t("chat.sidebarColumns.close", { panel: closeSide.panel.label }),
       icon: "x",
-      onActivate: () => props.onCloseSidePanel?.(side.slot),
+      onActivate: () => props.onCloseSidePanel?.(closeSide.side.slot),
     });
   }
-  if (props.onToggleSidePanel) {
+  if (controls.toggle) {
     actions.push({
       id: "side-panel",
       className: "chat-side-panel-toggle",
       label: t(split ? "chat.sidePanel.minimize" : "chat.sidePanel.label"),
       icon: split ? "panelRightClose" : "panelRightOpen",
       active: split,
-      onActivate: props.onToggleSidePanel,
+      onActivate: controls.toggle,
     });
   }
   actions.push(...(props.layoutMenuActions ?? []));
   for (const [id, label, icon, callback] of [
-    ["open-split-view", "chat.splitView.open", "columns2", props.onOpenSplitView],
-    ["split-down", "chat.splitView.splitDown", "panelBottomOpen", props.onSplitDown],
-    ["split-right", "chat.splitView.splitRight", "panelRightOpen", props.onSplitRight],
-    ["close-pane", "chat.splitView.closePane", "x", props.onClosePane],
+    ["open-split-view", "chat.splitView.open", "columns2", controls.openSplit],
+    ["split-down", "chat.splitView.splitDown", "panelBottomOpen", controls.splitDown],
+    ["split-right", "chat.splitView.splitRight", "panelRightOpen", controls.splitRight],
+    ["close-pane", "chat.splitView.closePane", "x", controls.closePane],
   ] as const) {
-    if (callback && (!props.narrow || (id !== "split-down" && id !== "split-right"))) {
+    if (callback) {
       actions.push({
         id,
         label: t(label),
@@ -103,7 +92,7 @@ export function chatPaneLayoutModel(props: ChatPaneLayoutMenuProps) {
       });
     }
   }
-  if (layout && props.onLayoutChange && !props.narrow && split) {
+  if (layout && !props.narrow && split) {
     for (const [dock, label, icon] of [
       ["left", "dockLeft", "panelLeftOpen"],
       ["right", "dockRight", "panelRightOpen"],
@@ -125,7 +114,7 @@ export function chatPaneLayoutModel(props: ChatPaneLayoutMenuProps) {
     actions,
     panelActions,
     allActions,
-    mainHeaderLink: mainDefinition?.headerLink,
-    sideHeaderLink: sideDefinition?.headerLink,
+    mainHeaderLink: main?.headerLink,
+    sideHeaderLink: panel?.headerLink,
   };
 }
