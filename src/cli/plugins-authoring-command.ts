@@ -147,8 +147,10 @@ export async function loadToolPlugin(params: { rootDir: string; entryPath: strin
 }
 
 export async function runPluginsBuildCommand(opts: PluginsBuildOptions): Promise<void> {
-  const rootDir = path.resolve(opts.root ?? process.cwd());
-  const entryPath = resolveEntryPath(rootDir, opts.entry);
+  const rootInput = nonEmptyPluginPathOption(opts.root, "--root");
+  const entry = nonEmptyPluginPathOption(opts.entry, "--entry");
+  const rootDir = path.resolve(rootInput ?? process.cwd());
+  const entryPath = resolveEntryPath(rootDir, entry);
   const entryRelative = normalizeRelativePath(rootDir, entryPath);
   const packagePath = path.join(rootDir, "package.json");
   const packageManifest = readPackageManifest(rootDir);
@@ -291,6 +293,13 @@ export async function runPluginsValidateCommand(opts: PluginsValidateOptions): P
     return;
   }
   defaultRuntime.log(terminalText`Plugin ${result.pluginId} is valid.`);
+}
+
+function nonEmptyPluginPathOption(input: string | undefined, label: string): string | undefined {
+  if (input === "") {
+    throwExpectedCliError(`${label} must not be empty.`);
+  }
+  return input;
 }
 
 function normalizeRequiredPluginText(input: string, label: string): string {

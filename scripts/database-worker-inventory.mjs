@@ -866,8 +866,9 @@ const reviewedOperations = new Map([
         operations: [
           "readSessionTranscriptVisibleMessageDeltaCore",
           "resolveVisibleDeltaRange",
+          "readTouchedFilesVisibleDeltaPage",
           "readVisibleDeltaMetadata",
-          "readVisibleDeltaPayload",
+          "readVisibleDeltaPayloadRows",
         ],
         evidence:
           "Visible delta has only session-history-read-operation.worker.ts and the registered execution-worker visibleDelta operation as callers; the accessor reexport adds no native value caller. Its private range, metadata, and payload helpers are called only by the visible delta core.",
