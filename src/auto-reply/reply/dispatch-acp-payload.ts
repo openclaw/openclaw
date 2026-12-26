@@ -8,6 +8,7 @@ import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { resolveConfiguredTtsMode } from "../../tts/tts-config.js";
 import type { PreparedTtsPreferences } from "../../tts/tts-preferences.js";
 import { resolveTtsSettingsSnapshot } from "../../tts/tts-settings.js";
+import type { AcpSourceRange } from "../reply-payload.js";
 import { copyReplyPayloadMetadata, isReplyPayloadStatusNotice } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
 import { hasBlockReplyDeliveryCustody } from "./block-reply-delivery.js";
@@ -103,21 +104,38 @@ export function getAcpBlockTranscriptText(
       recoveredSources.delete(block.source);
     }
   }
-  return blocks
-    .flatMap((block) => {
-      const sourceConfirmed = block.source
-        ? (block.source.complete && deliveredSources.has(block.source)) ||
-          recoveredSources.has(block.source)
-        : block.delivered;
-      const text =
-        !confirmedOnly || sourceConfirmed
-          ? block.transcriptText
-          : block.delivered
-            ? block.payload.text
-            : undefined;
-      return text ? [text] : [];
-    })
-    .join("\n");
+  const fragments = blocks.flatMap((block) => {
+    const sourceConfirmed = block.source
+      ? (block.source.complete && deliveredSources.has(block.source)) ||
+        recoveredSources.has(block.source)
+      : block.delivered;
+    const text =
+      !confirmedOnly || sourceConfirmed
+        ? block.transcriptText
+        : block.delivered
+          ? block.payload.text
+          : undefined;
+    return text ? [{ text, range: block.sourceRange }] : [];
+  });
+  return joinAcpTranscriptFragments(fragments);
+}
+
+function joinAcpTranscriptFragments(fragments: { text: string; range?: AcpSourceRange }[]) {
+  let joined = "";
+  let previousEnd: number | undefined;
+  for (const [index, { text, range }] of fragments.entries()) {
+    const matched = range?.content === text.trim() ? range : undefined;
+    if (
+      matched?.separator !== undefined &&
+      previousEnd === matched.start - matched.separator.length
+    ) {
+      joined = joined.trimEnd() + matched.separator + matched.content;
+    } else {
+      joined += index ? `\n${text}` : text;
+    }
+    previousEnd = matched && matched.start + matched.content.length;
+  }
+  return joined;
 }
 
 export function joinAcpBlockText(blocks: AcpBlockText[]) {

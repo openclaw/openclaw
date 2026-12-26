@@ -619,10 +619,12 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
       }
       return delivered;
     };
+    const sourceRange = getReplyPayloadMetadata(payload)?.acpSourceRange;
     const recordBlock = (preparedPayload: ReplyPayload, transcriptText?: string): AcpBlockText => {
       const block: AcpBlockText = {
         payload: preparedPayload,
         transcriptText,
+        sourceRange,
         source: blockSource,
         needsFinalDelivery: Boolean(preparedPayload.text),
         deliver: (sendKind, skipTts) => sendPrepared(block.payload, block, skipTts, sendKind),
