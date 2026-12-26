@@ -254,7 +254,7 @@ function isUnusableToolPolicy(value: unknown): boolean {
   return value !== null && !ToolPolicySchema.safeParse(value).success;
 }
 
-function mapTencentToolPolicy(value: unknown): "full" | "restricted" | "none" {
+function mapTencentToolPolicy(value: unknown): "full" | "none" {
   if (isUnusableToolPolicy(value)) {
     return "none";
   }
@@ -265,22 +265,12 @@ function mapTencentToolPolicy(value: unknown): "full" | "restricted" | "none" {
   if (allowsAll && (!deny || deny.length === 0)) {
     return "full";
   }
-  if (deny?.length === 1 && deny[0] === "*") {
-    return "none";
-  }
-  if (
-    allowsAll &&
-    deny?.length === 3 &&
-    ["exec", "read", "write"].every((tool) => deny.includes(tool))
-  ) {
-    return "restricted";
-  }
   return "none";
 }
 
 function mostRestrictiveTencentToolPolicy(
   first: unknown,
-  second: "full" | "restricted" | "none",
+  second: "full" | "none",
 ): "full" | "restricted" | "none" {
   const rank = { none: 0, restricted: 1, full: 2 } as const;
   const normalizedFirst =
@@ -302,15 +292,23 @@ function migrateGroupTools(params: QQBotConfigMigrationParams): void {
     const migratedPolicy = Object.hasOwn(group, "toolsBySender")
       ? "none"
       : mapTencentToolPolicy(group.tools);
+    const deny = getRecord(group.tools)?.deny;
+    if (
+      migratedPolicy === "none" &&
+      group.toolPolicy !== "none" &&
+      !(Array.isArray(deny) && deny.includes("*"))
+    ) {
+      const reason = isUnusableToolPolicy(group.tools)
+        ? `${groupPath}.tools isn't a usable tool policy`
+        : "Tencent QQBot 2.0 can't block single tools or senders";
+      params.changes.push(
+        `All tools are now off in ${groupPath}, because ${reason}. toolPolicy "full" allows all tools.`,
+      );
+    }
     group.toolPolicy =
       group.toolPolicy === undefined
         ? migratedPolicy
         : mostRestrictiveTencentToolPolicy(group.toolPolicy, migratedPolicy);
-    if (isUnusableToolPolicy(group.tools)) {
-      params.changes.push(
-        `${groupPath}.tools isn't a usable tool policy, so tools are now blocked in this group. To allow them, set ${groupPath}.toolPolicy to "restricted" or "full".`,
-      );
-    }
     params.changes.push(
       `Moved ${groupPath}.tools policy → ${groupPath}.toolPolicy=${String(group.toolPolicy)} for Tencent QQBot 2.0, preserving the most restrictive configured policy.`,
     );

@@ -230,7 +230,7 @@ group, then mention it or configure the group to run without a mention.
         "*": {
           requireMention: true,
           historyLimit: 50,
-          toolPolicy: "restricted",
+          toolPolicy: "none",
         },
         GROUP_OPENID: {
           name: "Release room",
@@ -253,11 +253,13 @@ entry overrides those defaults for one group. Group settings:
 | `requireMention`      | `true`           | Require an `@`-mention before the bot replies.                                                 |
 | `ignoreOtherMentions` | `false`          | Drop messages that mention someone else but not the bot.                                       |
 | `historyLimit`        | `50`             | Recent non-mention messages kept as context for the next mentioned turn. `0` disables history. |
-| `toolPolicy`          | `restricted`     | Tools for the whole group: `full`, `restricted` (no `exec`, `read` or `write`) or `none`.      |
+| `toolPolicy`          | `restricted`     | Tools for the whole group: `full` (all tools) or `none`. See the note on `restricted` below.   |
 | `name`                | openid prefix    | Friendly label used in logs and group context.                                                 |
 | `prompt`              | built-in default | Per-group behavior prompt appended to the agent context.                                       |
 
-Older configs use `tools` and `toolsBySender` for groups. Run `openclaw doctor --fix` to migrate them to `toolPolicy`. Policies it can't map exactly become `none`.
+Older configs use `tools` and `toolsBySender` for groups. Run `openclaw doctor --fix` to migrate them to `toolPolicy`. Policies it can't map exactly become `none`, which turns off all tools in that group.
+
+`toolPolicy: "restricted"`, also the default, doesn't block any tools with plugin versions 2.0.3 and 2.0.5. Set `none` for groups that shouldn't use tools.
 
 `commandLevel` is no longer supported, and Doctor removes it. If a group used
 `safety` or `strict`, Doctor also sets `groupPolicy: "disabled"` for that account.

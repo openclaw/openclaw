@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { pickSandboxToolPolicy } from "../../../agents/sandbox-tool-policy.js";
+import type { SandboxToolPolicy } from "../../../agents/sandbox/types.js";
+import { createToolPolicyMatcher } from "../../../agents/tool-policy-match.js";
 import { getRecord } from "../../../config/legacy.shared.js";
 import { widenOfficialExternalChannelSecretSchema } from "../../../config/official-external-channel-secret-schema.js";
+import { ToolPolicySchema } from "../../../config/zod-schema.agent-runtime.js";
 import { validateJsonSchemaValue } from "../../../plugins/schema-validator.js";
 import { LEGACY_CONFIG_MIGRATIONS_QQBOT } from "./legacy-config-migrations.qqbot.js";
 import { maybeRepairOpenPolicyAllowFrom } from "./open-policy-allowfrom.js";
@@ -242,7 +246,7 @@ describe("Tencent QQBot 2.0 config migrations", () => {
       ["wildcard", { tools: { allow: ["*"] } }, "full"],
       ["empty", { tools: {} }, "full"],
       ["emptyDeny", { tools: { deny: [] } }, "full"],
-      ["restricted", { tools: { deny: ["write", "exec", "read"] } }, "restricted"],
+      ["restricted", { tools: { deny: ["write", "exec", "read"] } }, "none"],
       ["none", { tools: { deny: ["*"] } }, "none"],
       ["custom", { tools: { allow: ["read"] } }, "none"],
       ["senderSpecific", { toolsBySender: { admin: { allow: [] } } }, "none"],
@@ -287,9 +291,43 @@ describe("Tencent QQBot 2.0 config migrations", () => {
     expect(notice).toHaveLength(blocked ? 1 : 0);
     expect(changes.join("\n")).not.toContain("synthetic-value");
     if (blocked) {
-      expect(notice[0]).toContain("channels.qqbot.groups.G1.toolPolicy");
+      expect(notice[0]).toContain("channels.qqbot.groups.G1.tools");
     }
     expect(migrate(config).changes).toEqual([]);
+  });
+
+  it.each<[string, Record<string, unknown>]>([
+    ["the documented deny list", { tools: { deny: ["exec", "read", "write"] } }],
+    ["one denied tool", { tools: { deny: ["exec"] } }],
+    ["one allowed tool", { tools: { allow: ["read"] } }],
+    ["everything denied", { tools: { deny: ["*"] } }],
+    ["an additional tool", { tools: { alsoAllow: ["read"] } }],
+    ["an empty policy", { tools: {} }],
+    ["a wildcard", { tools: { allow: ["*"] } }],
+    ["a deny list over restricted", { toolPolicy: "restricted", tools: { deny: ["exec"] } }],
+    ["a deny list over none", { toolPolicy: "none", tools: { deny: ["exec"] } }],
+  ])("allows no blocked tool after migrating %s", (_name, group) => {
+    const pluginPolicies: Record<string, SandboxToolPolicy | undefined> = {
+      full: undefined,
+      restricted: { allow: [] },
+      none: { allow: [], deny: ["*"] },
+    };
+    const before = createToolPolicyMatcher(
+      pickSandboxToolPolicy(ToolPolicySchema.parse(group.tools)),
+    );
+    const { qqbot } = migrateChannel({ groups: { G1: group } });
+    const toolPolicy = getRecord(getRecord(qqbot?.groups)?.G1)?.toolPolicy;
+    expect(Object.keys(pluginPolicies)).toContain(toolPolicy);
+    const after = createToolPolicyMatcher(pluginPolicies[String(toolPolicy)]);
+    const tools = ["exec", "read", "write", "message", "web_search"];
+    expect(tools.filter((tool) => after(tool) && !before(tool))).toEqual([]);
+  });
+
+  it("says that every tool is off when a deny list becomes none", () => {
+    const { changes } = migrateChannel({ groups: { G1: { tools: { deny: ["exec"] } } } });
+    expect(changes).toContain(
+      'All tools are now off in channels.qqbot.groups.G1, because Tencent QQBot 2.0 can\'t block single tools or senders. toolPolicy "full" allows all tools.',
+    );
   });
 
   it("removes command levels and locks only accounts with restrictive group commands", () => {
