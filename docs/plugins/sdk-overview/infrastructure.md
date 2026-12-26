@@ -27,6 +27,7 @@ the SDK helpers they use. Part of the [Plugin SDK overview](/plugins/sdk-overvie
 | `api.registerMemoryPromptSupplement(builder)`     | Additive memory-adjacent prompt section                                |
 | `api.registerMemoryPromptPreparation(prepare)`    | Async preparation for a memory-adjacent prompt section                 |
 | `api.registerMemoryCorpusSupplement(adapter)`     | Additive memory search/read corpus                                     |
+| `api.registerMemoryTranscriptReader(reader)`      | Agents whose chats this plugin reads through memory search             |
 | `api.registerLearnContribution(contribution)`     | `/learn` medium, guidance and subcommands                              |
 | `api.registerMcpServerConnectionResolver(...)`    | Per-requester MCP transport (`url`/`headers`) for a static server name |
 | `api.registerConfigMigration(migrate)`            | Lightweight config migration run before plugin runtime loads           |

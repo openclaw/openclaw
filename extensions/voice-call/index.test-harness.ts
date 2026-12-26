@@ -46,6 +46,7 @@ export function createVoiceCallLogger(onError?: (message: string) => void) {
 export function registerVoiceCall(
   params: {
     config?: Record<string, unknown>;
+    coreConfig?: OpenClawPluginApi["config"];
     logger?: OpenClawPluginApi["logger"];
     registrationMode?: OpenClawPluginApi["registrationMode"];
     startOnRegistration?: OpenClawPluginServiceContextV2;
@@ -58,6 +59,9 @@ export function registerVoiceCall(
   const methods = new Map<string, Parameters<OpenClawPluginApi["registerGatewayMethod"]>[1]>();
   const methodScopes = new Map<string, string | undefined>();
   let gatewayStart: Parameters<typeof api.on<"gateway_start">>[1] | undefined;
+  let transcriptReader:
+    | Parameters<OpenClawPluginApi["registerMemoryTranscriptReader"]>[0]
+    | undefined;
   const api = createTestPluginApi({
     id: "voice-call",
     name: "Voice Call",
@@ -65,6 +69,7 @@ export function registerVoiceCall(
     version: "0",
     registrationMode: params.registrationMode ?? "full",
     pluginConfig: params.config ?? { provider: "mock" },
+    config: params.coreConfig ?? {},
     runtime: {
       tts: { textToSpeechTelephony: vi.fn() },
       config: { current: () => ({}) },
@@ -83,6 +88,9 @@ export function registerVoiceCall(
     },
     registerCli: (registrar) => {
       cli = registrar;
+    },
+    registerMemoryTranscriptReader: (reader) => {
+      transcriptReader = reader;
     },
     on: (hookName, handler) => {
       if (hookName === "gateway_start") {
@@ -110,6 +118,7 @@ export function registerVoiceCall(
     cli,
     methods,
     methodScopes,
+    transcriptReader,
     tool: () => factory({}),
     gatewayStart: () => void gatewayStart?.({ port: 0 }, { port: 0 }),
   };

@@ -209,5 +209,105 @@ export function registerGatewayTargetedServiceReloadTests({
         }
       },
     );
+
+    it.each([
+      {
+        change: "adds a chat reader",
+        before: [],
+        readers: [["reader", "all"]],
+        replaced: ["reader"],
+        restarted: ["memory-index"],
+      },
+      {
+        change: "keeps the chat readers",
+        before: [],
+        readers: [],
+        replaced: ["reader"],
+        restarted: [],
+      },
+      {
+        change: "adds a reader of no agents",
+        before: [],
+        readers: [["reader", []]],
+        replaced: ["reader"],
+        restarted: [],
+      },
+      {
+        change: "narrows every agent to an agent named all",
+        before: [["reader", "all"]],
+        readers: [["reader", ["all"]]],
+        replaced: ["reader"],
+        restarted: ["memory-index"],
+      },
+      {
+        change: "removes the reader while replacing the memory plugin",
+        before: [["reader", "all"]],
+        readers: [],
+        replaced: ["reader", "memory"],
+        restarted: ["memory-index"],
+      },
+    ] as const)(
+      "restarts transcript-reader services only when a plugin reload changes the readers ($change)",
+      async ({ before, readers, replaced, restarted }) => {
+        const memoryIndex = createServiceRegistration(
+          {
+            id: "memory-index",
+            start() {},
+            reload: { configPrefixes: [], memoryTranscriptReaders: true },
+          },
+          { pluginId: "memory" },
+        );
+        let registry = createTestRegistry([]);
+        registry.services.push(memoryIndex);
+        for (const [pluginId, agentIds] of before) {
+          registry.memoryTranscriptReaders.push({ pluginId, reader: { agentIds } });
+        }
+        const next = createTestRegistry([]);
+        next.services.push(memoryIndex);
+        for (const [pluginId, agentIds] of readers) {
+          next.memoryTranscriptReaders.push({ pluginId, reader: { agentIds } });
+        }
+        const reloadPluginServices = vi.fn(async () => {});
+        const handlers = createGatewayReloadHandlers({
+          getPluginRegistry: () => registry,
+          reloadPluginServices,
+          reloadPlugins: async ({ commitRuntime, prepareConfigEffects }) => {
+            prepareConfigEffects({ pluginIds: new Set(replaced), channels: new Set() }).retire();
+            await commitRuntime();
+            registry = next;
+            return makePluginReloadResult();
+          },
+        });
+        const nextConfig: OpenClawConfig = { plugins: { entries: { reader: { enabled: true } } } };
+        try {
+          await handlers.applyHotReload(
+            createHotTailPlan({
+              changedPaths: ["plugins.entries.reader.enabled"],
+              reloadPlugins: true,
+              restartServices: new Set(),
+            }),
+            nextConfig,
+            {
+              sourceConfig: nextConfig,
+              isCurrent: () => true,
+              publish: async (commit) => {
+                setRuntimeConfigSnapshot(nextConfig, nextConfig);
+                await commit();
+              },
+            },
+          );
+          if (restarted.length) {
+            expect(reloadPluginServices).toHaveBeenCalledExactlyOnceWith(
+              nextConfig,
+              new Set(restarted),
+            );
+          } else {
+            expect(reloadPluginServices).not.toHaveBeenCalled();
+          }
+        } finally {
+          handlers.stopRestartRetries();
+        }
+      },
+    );
   });
 }

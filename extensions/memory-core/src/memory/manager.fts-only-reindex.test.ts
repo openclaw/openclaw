@@ -692,6 +692,7 @@ describe("memory manager FTS-only reindex", () => {
       `);
     const manager = await createManager({
       provider: "none",
+      purpose: "cli",
       vectorEnabled: false,
       rememberAcrossConversations: false,
     });

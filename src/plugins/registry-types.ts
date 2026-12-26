@@ -53,6 +53,7 @@ import type {
   LearnContributionRegistration,
   MemoryBackendRegistration,
   MemoryCorpusSupplementRegistration,
+  MemoryTranscriptReaderRegistration,
   MemoryPluginCapabilityRegistration,
   MemoryPromptPreparationRegistration,
   MemoryPromptSupplementRegistration,
@@ -332,6 +333,7 @@ export type PluginRegistry = {
   memoryCapabilities: MemoryPluginCapabilityRegistration[];
   memoryBackends: MemoryBackendRegistration[];
   memoryCorpusSupplements: MemoryCorpusSupplementRegistration[];
+  memoryTranscriptReaders: MemoryTranscriptReaderRegistration[];
   memoryPromptPreparations: MemoryPromptPreparationRegistration[];
   memoryPromptSupplements: MemoryPromptSupplementRegistration[];
   learnContributions: LearnContributionRegistration[];

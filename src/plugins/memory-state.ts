@@ -548,6 +548,7 @@ export function clearMemoryPluginState(): void {
   const registry = requireActivePluginRegistry();
   registry.memoryCapabilities = [];
   registry.memoryCorpusSupplements = [];
+  registry.memoryTranscriptReaders = [];
   registry.memoryPromptPreparations = [];
   registry.memoryPromptSupplements = [];
 }

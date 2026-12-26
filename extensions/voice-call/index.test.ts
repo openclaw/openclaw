@@ -845,6 +845,74 @@ it("CLI setup and smoke check readiness without placing a live call", async () =
   expect(runtimeStub.manager["initiateCall"]).not.toHaveBeenCalled();
 });
 
+it.each<[string, Record<string, unknown>, string[], string?]>([
+  ["fast context with chats", {}, ["voice", "sales"]],
+  ["fast context limited to notes", { fastContext: { enabled: true, sources: ["memory"] } }, []],
+  ["realtime without tools", { toolPolicy: "none" }, []],
+  ["fast context off", { fastContext: { enabled: false } }, []],
+  ["inbound consults pinned to one chat", { inboundConsultSessionKey: "agent:voice:main" }, []],
+  ["a setup that cannot start", {}, [], "disabled"],
+])(
+  "declares which agents' chats Voice Call reads with %s",
+  (_name, realtime, agentIds, inboundPolicy = "open") => {
+    const { transcriptReader } = registerVoiceCall({
+      config: {
+        provider: "mock",
+        inboundPolicy,
+        agentId: "voice",
+        numbers: { "+15550001111": { agentId: "sales" } },
+        realtime: { enabled: true, fastContext: { enabled: true }, ...realtime },
+      },
+    });
+    expect(transcriptReader).toEqual({ agentIds });
+  },
+);
+
+it.each([
+  ["allowlist", ["voice"]],
+  ["open", []],
+])(
+  "declares the call-back agent for pinned consults only when call-backs are admitted (%s)",
+  (inboundPolicy, agentIds) => {
+    const { transcriptReader } = registerVoiceCall({
+      config: {
+        provider: "mock",
+        inboundPolicy,
+        allowFrom: ["+15550002222"],
+        agentId: "voice",
+        numbers: { "+15550001111": { agentId: "sales" } },
+        callbacks: { enabled: true },
+        realtime: {
+          enabled: true,
+          fastContext: { enabled: true },
+          inboundConsultSessionKey: "agent:voice:main",
+        },
+      },
+    });
+    expect(transcriptReader).toEqual({ agentIds });
+  },
+);
+
+it("declares no chat reader when several agents leave Voice Call without an owner", () => {
+  const { transcriptReader } = registerVoiceCall({
+    coreConfig: { agents: { entries: { main: {}, sales: {} } } },
+    config: {
+      provider: "mock",
+      inboundPolicy: "open",
+      numbers: { "+15550001111": { agentId: "sales" } },
+      realtime: { enabled: true, fastContext: { enabled: true } },
+    },
+  });
+  expect(transcriptReader).toEqual({ agentIds: [] });
+});
+
+it("declares no chat reader while Voice Call is disabled", () => {
+  const { transcriptReader } = registerVoiceCall({
+    config: { enabled: false, realtime: { enabled: true, fastContext: { enabled: true } } },
+  });
+  expect(transcriptReader).toEqual({ agentIds: [] });
+});
+
 describe("runtime lifecycle", () => {
   const serviceHealth = { reportFailure: vi.fn(), clearFailure: vi.fn() };
   const serviceContext = createVoiceCallServiceContext({ serviceHealth });

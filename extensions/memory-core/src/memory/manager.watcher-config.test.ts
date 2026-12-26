@@ -77,7 +77,7 @@ describe("Memory watch configuration", () => {
       memory: {
         search: {
           provider: "none",
-          sources: ["memory"],
+          sources: sessions ? ["memory", "sessions"] : ["memory"],
           ...(sessions ? { rememberAcrossConversations: true } : {}),
           store: { vector: { enabled: false } },
           extraPaths: [state.path("extra")],

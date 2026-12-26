@@ -417,7 +417,10 @@ export default definePluginEntry({
     );
     api.registerService({
       id: "memory-core-index",
-      reload: { configPrefixes: ["memory.search", "agents", "models.providers"] },
+      reload: {
+        configPrefixes: ["memory.search", "agents", "models.providers"],
+        memoryTranscriptReaders: true,
+      },
       start({ config, logger }) {
         const agentIds = retainMemoryIndexingAgents(listAgentIds(config));
         if (agentIds.length === 0) {

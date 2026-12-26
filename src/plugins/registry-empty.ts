@@ -29,6 +29,7 @@ export const pluginArrays = [
   "memoryCapabilities",
   "memoryBackends",
   "memoryCorpusSupplements",
+  "memoryTranscriptReaders",
   "memoryPromptPreparations",
   "memoryPromptSupplements",
   "learnContributions",

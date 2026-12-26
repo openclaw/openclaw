@@ -24,7 +24,7 @@ This is the recommended recall setting for a personal agent. For targeting, mode
 | ----------------------------- | --------- | ---------------------------------------------------------- | ------------------------------------------------------------------------------ |
 | `rememberAcrossConversations` | `boolean` | On for personal installs; off with configured DM isolation | Use relevant context from this agent's other recognized private conversations. |
 
-By default it is on only when global `session.dmScope` is unset or `"main"` and no binding overrides `session.dmScope`. When on, OpenClaw also indexes session transcripts.
+By default it is on only when global `session.dmScope` is unset or `"main"` and no binding overrides `session.dmScope`. Transcripts are indexed only while [a feature reads them](/concepts/memory-builtin#how-indexing-works).
 
 To enable it for one trusted agent:
 
@@ -526,13 +526,13 @@ Available for `gemini`, `openai`, and `voyage`. OpenAI batch is typically fastes
 
 Index session transcripts and return them from `memory_search`:
 
-| Key                           | Type       | Default                                     | Description                                                   |
-| ----------------------------- | ---------- | ------------------------------------------- | ------------------------------------------------------------- |
-| `rememberAcrossConversations` | `boolean`  | [See above](#remember-across-conversations) | Index transcripts and allow private cross-conversation recall |
-| `experimental.sessionMemory`  | `boolean`  | `false`                                     | Index transcripts for `memory_search`                         |
-| `sources`                     | `string[]` | `["memory"]`                                | Add `"sessions"` to search transcripts                        |
+| Key                           | Type       | Default                                     | Description                                      |
+| ----------------------------- | ---------- | ------------------------------------------- | ------------------------------------------------ |
+| `rememberAcrossConversations` | `boolean`  | [See above](#remember-across-conversations) | Allow private cross-conversation recall          |
+| `experimental.sessionMemory`  | `boolean`  | `false`                                     | Allow `"sessions"` in `sources`                  |
+| `sources`                     | `string[]` | `["memory"]`                                | Add `"sessions"` to index and search transcripts |
 
-`sources` alone does not index transcripts. Also set `experimental.sessionMemory: true` or `rememberAcrossConversations: true`. `openclaw memory status` and `openclaw doctor` report a `"sessions"` source that is not enabled.
+`sources` alone is not enough. Also set `experimental.sessionMemory: true` or `rememberAcrossConversations: true`. `openclaw memory status` and `openclaw doctor` report a `"sessions"` source that is not enabled.
 
 This example also limits transcript recall to the same agent:
 

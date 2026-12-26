@@ -121,6 +121,22 @@ After a Gateway start, this begins when the agent first uses memory.
 If results are out of date, search returns a warning. OpenClaw also checks for missed
 changes every five minutes. `openclaw memory search` updates the index before it returns.
 
+**When transcripts are indexed**
+
+OpenClaw indexes session transcripts only while something reads them: Active Memory (off by
+default), [Voice Call](/plugins/voice-call) fast context with the `sessions` source, or
+`memory_search` with [`sessions` in `sources`](/reference/memory-config#session-memory-search).
+After you turn one on, the first recall can wait for the index.
+
+When nothing reads them, OpenClaw keeps the existing index but adds no new messages. A deleted
+chat leaves it within about five minutes if the agent has used memory since the Gateway
+started, or else soon after it next does. An index rebuild can delay this. If the chat was
+archived rather than permanently deleted, its archive can be indexed again once something reads
+transcripts. An archive that is already indexed stays until its file is removed.
+
+A rebuild while nothing reads transcripts leaves them out. To keep them out, also set
+`rememberAcrossConversations: false` and remove `sessions` from `sources`.
+
 **When you must rebuild**
 
 After you add, remove, or exclude a folder, OpenClaw rebuilds the index on its own, starting

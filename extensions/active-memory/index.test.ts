@@ -69,6 +69,7 @@ const hoisted = vi.hoisted(() => {
     closeActiveMemorySearchManager: vi.fn(async () => {}),
     getActiveMemorySearchManager: vi.fn(async () => ({ manager: null })),
     getActiveMemoryProvider: vi.fn(async () => ({ provider: null })),
+    isActiveMemoryProviderNative: vi.fn(async () => false),
     cleanupSessionLifecycleArtifacts: vi.fn(),
     prepareSessionEntryPatch: vi.fn(),
     rawDeltaReads: [] as Array<{ maxBytes?: number; maxEvents?: number; sessionId: string }>,
@@ -91,10 +92,12 @@ const hoisted = vi.hoisted(() => {
   };
 });
 
-vi.mock("openclaw/plugin-sdk/memory-host-search", () => ({
+vi.mock("openclaw/plugin-sdk/memory-host-search", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/memory-host-search")>()),
   closeActiveMemorySearchManager: hoisted.closeActiveMemorySearchManager,
   getActiveMemorySearchManager: hoisted.getActiveMemorySearchManager,
   getActiveMemoryProvider: hoisted.getActiveMemoryProvider,
+  isActiveMemoryProviderNative: hoisted.isActiveMemoryProviderNative,
 }));
 
 vi.mock("openclaw/plugin-sdk/memory-host-core", async () => {
@@ -394,6 +397,7 @@ describe("active-memory plugin", () => {
     registerCommand: vi.fn((command) => {
       registeredCommands[command.name] = command;
     }),
+    registerMemoryTranscriptReader: vi.fn(),
     on: vi.fn((hookName: string, handler: Function) => {
       hooks[hookName] = handler;
     }),
@@ -969,6 +973,69 @@ describe("active-memory plugin", () => {
     expectRecallContains(secondResult, "lemon pepper wings");
   });
 
+  it("reopens memory search after releasing it on a recall timeout", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    configureRecallTimeout(250);
+    const started = createDeferred<void>();
+    mockRun(async (params) => {
+      started.resolve();
+      return await waitForAbort(params.abortSignal);
+    });
+    const result = runPromptBuild(
+      { prompt: "what wings should i order?" },
+      { runId: "run-timeout-reopen", sessionKey: "agent:main:timeout-reopen" },
+    );
+    await started.promise;
+    hoisted.getActiveMemorySearchManager.mockClear();
+    await vi.advanceTimersByTimeAsync(250);
+    await expect(result).resolves.toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+
+    await vi.waitFor(() =>
+      expect(hoisted.getActiveMemorySearchManager).toHaveBeenCalledWith(
+        expect.objectContaining({ agentId: "main" }),
+      ),
+    );
+    const closed =
+      hoisted.closeActiveMemorySearchManager.mock.invocationCallOrder.at(-1) ?? Infinity;
+    expect(hoisted.getActiveMemorySearchManager.mock.invocationCallOrder.at(-1)).toBeGreaterThan(
+      closed,
+    );
+  });
+
+  it("leaves a native memory provider closed after a recall timeout", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    configureRecallTimeout(250);
+    hoisted.isActiveMemoryProviderNative.mockResolvedValueOnce(true);
+    const started = createDeferred<void>();
+    mockRun(async (params) => {
+      started.resolve();
+      return await waitForAbort(params.abortSignal);
+    });
+    const result = runPromptBuild(
+      { prompt: "what wings should i order?" },
+      { runId: "run-timeout-native", sessionKey: "agent:main:timeout-native" },
+    );
+    await started.promise;
+    hoisted.getActiveMemorySearchManager.mockClear();
+    hoisted.closeActiveMemorySearchManager.mockClear();
+    await vi.advanceTimersByTimeAsync(250);
+    await expect(result).resolves.toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+
+    await vi.waitFor(() =>
+      expect(hoisted.isActiveMemoryProviderNative).toHaveBeenCalledWith(
+        expect.objectContaining({ agentId: "main" }),
+      ),
+    );
+    await vi.advanceTimersByTimeAsync(1);
+    expect(hoisted.closeActiveMemorySearchManager).toHaveBeenCalled();
+    expect(hoisted.getActiveMemorySearchManager).not.toHaveBeenCalled();
+    expect(api.logger.warn).not.toHaveBeenCalledWith(
+      expect.stringContaining("failed to reopen memory search"),
+    );
+  });
+
   it("waits for timeout cleanup before replacing a recall in the same run", async () => {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     configureRecallTimeout(250);
@@ -1210,6 +1277,16 @@ describe("active-memory plugin", () => {
     });
     expect(lastRecallParams().conversationRecall).toBeUndefined();
     expect(hoisted.getActiveMemorySearchManager).toHaveBeenCalledTimes(1);
+  });
+
+  it.each<[string, Record<string, unknown>, "all" | string[]]>([
+    ["on", {}, "all"],
+    ["with recall mode off", { mode: "off" }, []],
+    ["paused in its own settings", { enabled: false }, []],
+    ["its tools cannot search", { toolsAllow: ["memory_get"] }, []],
+  ])("declares which agents' chats it reads when %s", (_name, overrides, agentIds) => {
+    registerPluginConfig(overrides);
+    expect(api.registerMemoryTranscriptReader).toHaveBeenLastCalledWith({ agentIds });
   });
 
   it("registers a session-scoped active-memory toggle command", async () => {

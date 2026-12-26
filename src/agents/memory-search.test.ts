@@ -156,6 +156,27 @@ describe("memory search config", () => {
     });
   });
 
+  it.each<[string, Array<"all" | string[]>, Record<string, boolean>]>([
+    ["no reader", [], { main: false, work: false }],
+    ["a reader that is off", [[]], { main: false, work: false }],
+    ["a reader for every agent", [[], "all"], { main: true, work: true }],
+    ["a reader for one agent", [["work"]], { main: false, work: true }],
+  ])("indexes chats for recall with %s", (_name, readers, indexed) => {
+    const registry = createEmptyPluginRegistry();
+    registry.memoryTranscriptReaders = readers.map((agentIds, index) => ({
+      pluginId: `reader-${index}`,
+      reader: { agentIds },
+    }));
+    stageActivePluginRegistry(registry, null, "default");
+
+    for (const [agentId, chats] of Object.entries(indexed)) {
+      const resolved = resolveMemorySearchConfig(asConfig({}), agentId);
+      expect(resolved?.rememberAcrossConversations, agentId).toBe(true);
+      expect(resolved?.searchSources, agentId).toEqual(["memory"]);
+      expect(resolved?.sources, agentId).toEqual(chats ? ["memory", "sessions"] : ["memory"]);
+    }
+  });
+
   it.each<[string, Search, Search, Record<string, unknown>]>([
     [
       "agent transcript opt-in",
