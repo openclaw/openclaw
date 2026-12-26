@@ -20,12 +20,47 @@ if (
 let wallMs = 10_000;
 Date.now = () => wallMs;
 
+function loadFfi() {
+  try {
+    return createRequire(import.meta.url)("bun:ffi") as {
+      dlopen(
+        path: string,
+        symbols: Record<string, { args: string[]; returns: string }>,
+      ): {
+        symbols: { clock_gettime(id: number, time: BigInt64Array): number };
+        close(): void;
+      };
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+function canReadMonotonicClock() {
+  try {
+    const libc = loadFfi()?.dlopen("libc.so.6", {
+      clock_gettime: { args: ["i32", "ptr"], returns: "i32" },
+    });
+    if (!libc) {
+      return false;
+    }
+    try {
+      return libc.symbols.clock_gettime(1, new BigInt64Array(2)) === 0;
+    } finally {
+      libc.close();
+    }
+  } catch {
+    return false;
+  }
+}
+
 function blockLibc() {
-  const ffi: unknown = createRequire(import.meta.url)("bun:ffi");
-  assert.ok(ffi && typeof ffi === "object" && "dlopen" in ffi);
-  ffi.dlopen = () => {
-    throw new Error("simulated unavailable libc");
-  };
+  const ffi = loadFfi();
+  if (ffi) {
+    ffi.dlopen = () => {
+      throw new Error("simulated unavailable libc");
+    };
+  }
 }
 
 async function sampleWorker(mode: string) {
@@ -51,9 +86,11 @@ if (!isMainThread) {
   } else {
     parentPort!.postMessage({ ns: clock.readProcessClockNs(), ms: clock.readProcessTimeMs() }, []);
   }
-} else if (process.argv.includes("without-libc")) {
+} else if (process.argv.includes("without-libc") || !canReadMonotonicClock()) {
   assert.equal(await sampleWorker("early"), "refused");
-  blockLibc();
+  if (process.argv.includes("without-libc")) {
+    blockLibc();
+  }
   const clock = await import("./process-clock.js");
   assert.equal(clock.readProcessClockNs(), 10_000_000_000n);
   const observed = await sampleWorker("fallback");
