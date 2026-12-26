@@ -137,3 +137,39 @@ it("does not display owner devices in member self-service", async () => {
   await waitForSolid(() => expect(container.textContent).toContain("Your devices"));
   expect(container.textContent).not.toMatch(/Home Mac|Office Mac|Old browser/);
 });
+
+it.each([false, true])(
+  "explains a misused recovery kit only when a kit added a device (member: %s)",
+  async (member) => {
+    const advice = member
+      ? "replace or clear it first. Then remove the device"
+      : "reset remote access on the computer that runs this claw";
+    const show = (approval: "kit" | "owner") => {
+      const view = setup(member);
+      const device = { ...view.inventory.ownerDevices[2]!, approval };
+      Object.assign(
+        view.inventory,
+        member
+          ? {
+              members: [
+                {
+                  accountId: "member",
+                  grantId: "grant",
+                  role: "viewer",
+                  hasKit: true,
+                  devices: [device],
+                },
+              ],
+            }
+          : { ownerDevices: [...view.inventory.ownerDevices.slice(0, 2), device] },
+      );
+      return view.container;
+    };
+    const approved = show("owner");
+    await waitForSolid(() => expect(approved.textContent).toContain("Old browser"));
+    expect(approved.textContent).not.toContain(advice);
+    const recovered = show("kit");
+    await waitForSolid(() => expect(recovered.textContent).toContain(advice));
+    expect(recovered.textContent).toContain("Replacing keys stops replies in progress");
+  },
+);

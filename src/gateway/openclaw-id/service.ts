@@ -416,7 +416,10 @@ export function createOpenClawIdService(params: {
                     (n) =>
                       n.registration.grantId === s.registration.grantId &&
                       n.devices.some(
-                        (peer) => peer.peerKey === d.peerKey && peer.scopeDigest === d.scopeDigest,
+                        (peer) =>
+                          peer.peerKey === d.peerKey &&
+                          peer.keys.ed25519 === d.keys.ed25519 &&
+                          peer.scopeDigest === d.scopeDigest,
                       ),
                   ),
               )

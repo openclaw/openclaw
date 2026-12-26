@@ -271,6 +271,8 @@ Under **Your devices**:
 
 - Save an optional recovery kit. It restores your access until you replace or clear it, the owner removes you, or remote access is reset.
 - To add a browser, choose **Use another of my devices** or **Ask the claw owner**. Only the person you choose can approve the code.
+- If a browser loses its saved keys, use your recovery kit in it. The browser keeps its place in the list and its old keys stop working. Replies in progress stop, but its schedules and saved publishing continue. If you cleared its website data, it's added as a new device instead, so remove the old one.
+- If someone else used your kit, members should replace or clear it, then remove the device, or ask the owner to do both. Owners should [reset remote access](/cli/id#reset-all-remote-access), because removing a device doesn't disable their kit.
 - If cancelling a request isn't confirmed, check **Your devices** before starting again.
 - Removing a device also removes the devices it approved. Removing an owner device, which you must do from a different owner device, also disconnects its linked tool node, but not separately invited nodes.
 

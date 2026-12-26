@@ -37,6 +37,12 @@ const enAccess = {
       "To save or replace your recovery kit, open {hostname} in a browser approved for your account. Go to People → Remote access → Your devices.",
     kitHelp:
       "Use your kit to add a device without waiting for approval. Replacing or clearing it stops the previous kit from working.",
+    kitReplacesKeys:
+      "A recovery kit can add a browser, or replace the keys of one you already use. Replacing keys stops replies in progress, but schedules and saved publishing from that browser continue.",
+    kitMisuseOwner:
+      "If someone else used your kit, reset remote access on the computer that runs this claw. Removing the device isn’t enough, because the kit still works.",
+    kitMisuseMember:
+      "If someone else used your kit, replace or clear it first. Then remove the device, or ask the claw’s owner to.",
     kitFailed: "The kit could not be registered. Check your account and start again.",
     kitPopup: "Allow pop-ups for this claw to save your recovery kit.",
     kitRegistered: "Your new recovery kit is ready to use.",

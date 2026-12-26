@@ -410,7 +410,8 @@ function openclawIdAttentionCopy(item: OwnerAttention): {
     return {
       category: "account-security",
       title: "Recovery kit used",
-      identifiedBody: "A recovery kit was used to add a device to this claw.",
+      identifiedBody:
+        "A recovery kit was used to add a device to this claw or to replace a device’s keys. If you don’t recognize this, review the device and its recovery kit in Remote access.",
       path: ACCESS_PAGE_PATH,
     };
   }
@@ -418,7 +419,7 @@ function openclawIdAttentionCopy(item: OwnerAttention): {
     return {
       category: "account-security",
       title: "Recovery kit used",
-      identifiedBody: `${label(item.memberName) ?? "A member"} used a recovery kit to add ${label(item.deviceLabel) ?? "a browser"}.`,
+      identifiedBody: `${label(item.memberName) ?? "A member"} used a recovery kit to set up ${label(item.deviceLabel) ?? "a browser"}.`,
       path: `${ACCESS_PAGE_PATH}?${new URLSearchParams({ member: item.accountId, device: item.peerKey })}`,
     };
   }
