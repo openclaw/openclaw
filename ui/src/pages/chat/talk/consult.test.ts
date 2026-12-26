@@ -467,6 +467,34 @@ describe("RealtimeTalkSession consult handoff", () => {
 
       expect(submit).toHaveBeenCalledExactlyOnceWith("call-1", { result: "The late event." });
     });
+
+    it.each([
+      { name: "the cut reply while the transcript loads", text: cut, completedAt: 119_000 },
+      { name: "a short reply in its grace period", text: "The blue box.", completedAt: 119_800 },
+    ])("submits $name at the deadline", async ({ text, completedAt }) => {
+      vi.useFakeTimers();
+      const { submit, start } = consultFixture(
+        (events) => {
+          window.setTimeout(() => events.final(), 0);
+        },
+        () =>
+          new Promise((resolve) => {
+            window.setTimeout(
+              () => resolve({ ...cutReply, terminalReply: { disposition: "visible", text } }),
+              completedAt,
+            );
+          }),
+        () => new Promise(() => {}),
+      );
+
+      const consult = start();
+      await vi.advanceTimersByTimeAsync(119_999);
+      expect(submit).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await consult;
+
+      expect(submit).toHaveBeenCalledExactlyOnceWith("call-1", { result: text });
+    });
   });
 
   it.each([

@@ -164,18 +164,15 @@ function getTerminalAgentWaitError(result: AgentWaitResult | undefined): Error |
     : undefined;
 }
 
-/** `agent.wait` cuts a long reply and ends it with "…"; the transcript has the rest. */
 async function readTerminalReply(
   params: { client: GatewayBrowserClient; runId: string; sessionKey: string; agentId?: string },
   result: AgentWaitResult | undefined,
+  text: string,
   signal: AbortSignal,
 ): Promise<string> {
-  const reply = result?.terminalReply;
-  const text = reply?.disposition === "visible" ? reply.text.trim() : "";
   if (!text.endsWith("…")) {
     return text;
   }
-  // The run's last message is its answer; the ones before it are progress.
   let answer = "";
   const recovered = await recoverTerminalReply({
     runId: params.runId,
@@ -207,8 +204,9 @@ export function waitForChatResult(params: {
       reject(new DOMException("OpenClaw tool call aborted", "AbortError"));
       return;
     }
+    let completedReply = "";
     const timer = window.setTimeout(() => {
-      settle(new Error(params.timeoutMessage ?? "OpenClaw tool call timed out"));
+      settle(completedReply || new Error(params.timeoutMessage ?? "OpenClaw tool call timed out"));
     }, params.timeoutMs);
     let settled = false;
     let emptyFinalWaitStarted = false;
@@ -259,7 +257,10 @@ export function waitForChatResult(params: {
           if (result?.status === "timeout") {
             return;
           }
-          const reply = readTerminalReply(params, result, settledSignal.signal);
+          const terminalReply = result?.terminalReply;
+          completedReply =
+            terminalReply?.disposition === "visible" ? terminalReply.text.trim() : "";
+          const reply = readTerminalReply(params, result, completedReply, settledSignal.signal);
           emptyFinalFallbackTimer = window.setTimeout(() => {
             void reply.then((text) => settle(text || "OpenClaw finished with no text."));
           }, EMPTY_FINAL_FALLBACK_GRACE_MS);
