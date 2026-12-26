@@ -1,4 +1,4 @@
-import { beforeAll, expect, it } from "vitest";
+import { beforeAll, expect, it, vi } from "vitest";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { GatewaySessionRow } from "../api/types.ts";
 import { rosterActivityStore } from "../lib/agents/roster-activity-store.ts";
@@ -18,6 +18,12 @@ import "../test-helpers/load-styles.ts";
 import { createTestGatewayClient } from "../test-helpers/gateway-client.ts";
 import { waitForSolid } from "../test-helpers/solid-settle.ts";
 import { getAppSidebarOwner } from "./app-sidebar.tsx";
+
+const rosterView = vi.hoisted(() => Promise.withResolvers<void>());
+vi.mock("./sidebar-agent-roster.tsx", async (importOriginal) => {
+  await rosterView.promise;
+  return importOriginal<typeof import("./sidebar-agent-roster.tsx")>();
+});
 
 setupSidebarTest();
 beforeAll(installRunAnimationSync);
@@ -302,11 +308,28 @@ it.each(["chip", "roster"] as const)(
       context,
     } = await mountRoster(agents, roster.result!.sessions);
     const scroller = sizeSidebar(sidebar, 900);
+    let earlyGroups: Element[] = [];
     if (mode === "roster") {
       sidebar.sessionOrganizer.saveCollapsedSessionSections(new Set(["agent:main:recent"]));
+      const frames: FrameRequestCallback[] = [];
+      const heldFrames = vi
+        .spyOn(globalThis, "requestAnimationFrame")
+        .mockImplementation((callback) => frames.push(callback));
+      sidebar.sidebarAgentsMode = mode;
+      await waitForSolid(() =>
+        expect(rosterActivityStore(context).snapshot.result?.sessions).toHaveLength(4),
+      );
+      rosterView.resolve();
+      await waitForSolid(() =>
+        expect(sidebar.querySelector("openclaw-sidebar-agent-roster")).not.toBeNull(),
+      );
+      earlyGroups = [...sidebar.querySelectorAll("[data-agent-group]")];
+      heldFrames.mockRestore();
+      frames.forEach((callback) => requestAnimationFrame(callback));
     }
     sidebar.sidebarAgentsMode = mode;
     await settleRoster(sidebar);
+    expect(earlyGroups.every((group) => group.isConnected)).toBe(true);
     const indicators = () => [
       ...sidebar.querySelectorAll<HTMLElement>(
         mode === "chip"

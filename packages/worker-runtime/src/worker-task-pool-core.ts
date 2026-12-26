@@ -359,6 +359,41 @@ export class WorkerTaskPoolCore<Input, Output> {
     );
   }
 
+  prewarm(affinityKey: string): void {
+    if (
+      !this.computeCapacity ||
+      this.closedError ||
+      !this.retirement.dispatchAllowed ||
+      this.bootstrap.error() ||
+      this.options.prepareWorker ||
+      this.host.requiresReady ||
+      this.queue.length ||
+      this.slots.size >= this.maxWorkers
+    ) {
+      return;
+    }
+    for (const slot of this.slots) {
+      if (slot.affinityKey === affinityKey && !slot.retiring && !slot.retirementFailed) {
+        return;
+      }
+    }
+    this.memory.sync(this.slots.size, false);
+    if (this.memory.budget) {
+      return;
+    }
+    const slot: Slot<Input, Output> = {
+      affinityKey,
+      nativeSections: createWorkerNativeSectionState(),
+    };
+    this.slots.add(slot);
+    try {
+      this.createWorker(slot);
+      this.idle(slot);
+    } catch (error) {
+      this.fail(slot, toErrorObject(error, "worker prewarm failed"), true);
+    }
+  }
+
   private dispatch(): void {
     if (!this.slots.size) {
       memoryPressure.unsubscribe(this.retireIdleOnPressure);
@@ -375,7 +410,23 @@ export class WorkerTaskPoolCore<Input, Output> {
         this.activeTasks,
         this.stall.extraWorkers(),
       );
-      let slot = this.activeTasks < workerLimit ? this.retirement.preferredIdle : undefined;
+      const affinityKey = nextTask.options.affinityKey;
+      let slot: Slot<Input, Output> | undefined;
+      if (affinityKey && this.activeTasks < workerLimit) {
+        for (const candidate of this.slots) {
+          if (
+            candidate.affinityKey === affinityKey &&
+            candidate.worker &&
+            !candidate.task &&
+            !candidate.retiring &&
+            !candidate.retirementFailed
+          ) {
+            slot = candidate;
+            break;
+          }
+        }
+      }
+      slot ??= this.activeTasks < workerLimit ? this.retirement.preferredIdle : undefined;
       slot ??= [...this.slots].find(
         (entry) =>
           this.activeTasks < workerLimit &&
@@ -427,6 +478,9 @@ export class WorkerTaskPoolCore<Input, Output> {
         this.slots.add(slot);
       }
       this.retirement.clearIdle(slot);
+      if (affinityKey) {
+        slot.affinityKey = affinityKey;
+      }
       const task = this.queue.shift()!;
       this.memory.dispatched(task, this.slots.size);
       slot.task = task;
@@ -714,7 +768,7 @@ export class WorkerTaskPoolCore<Input, Output> {
     } else if (slot.task) {
       this.finish(slot.task, error, undefined, nativeFailure ?? true);
     } else {
-      void this.retirement.retire(slot).catch(() => undefined);
+      void this.retirement.retire(slot, "failure").catch(() => undefined);
     }
   }
 

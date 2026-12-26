@@ -47,7 +47,10 @@ import {
   isOneShotRunSessionKey,
   isSubagentSessionKey,
 } from "../sessions/session-key-utils.js";
-import { resolvePendingInputEndCause } from "../sessions/user-turn-transcript-processing.js";
+import {
+  resolvePendingInputEndCause,
+  resolveStoppedResultEndCause,
+} from "../sessions/user-turn-transcript-processing.js";
 import { wakeForOwed, type OwedWake } from "../sessions/wake.js";
 import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import {
@@ -432,7 +435,9 @@ async function deliverOnce({ owed, admit, options }: OwedWake, stored: boolean) 
   // A Stop is a plain abort. A restart, lost access or the end of the run names its own cause.
   const endCause = (error: unknown) => {
     const cause = resolvePendingInputEndCause(undefined, error) ?? "failed";
-    return cause === "failed" && isAbortError(error) ? "user-stop" : cause;
+    return cause === "failed" && isAbortError(error)
+      ? (resolveStoppedResultEndCause(error) ?? "user-stop")
+      : cause;
   };
   const withdrawn = new AbortController();
   const stopped = execRequestAbortSignal(readExecRequestOwners(options ?? {}), withdrawn.signal);

@@ -15,6 +15,7 @@ vi.mock("../../daemon/runtime-pin-state.js", async (importOriginal) => ({
   readDaemonRuntimePinForInstall: pinSnapshotMock,
 }));
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resolveNodeStartupTlsEnvironment } from "../../bootstrap/node-startup-env.js";
 import type { GatewayServiceRuntime } from "../../daemon/service-runtime.js";
 import type {
   GatewayServiceCommandConfig,
@@ -474,6 +475,47 @@ describe("runNodeDaemonInstall", () => {
       ...env(expected),
       OPENCLAW_GATEWAY_TOKEN: undefined,
     });
+  });
+
+  it.each([
+    { name: "keeps the installed CA", expected: "/opt/installed.pem" },
+    { name: "prefers a CA from the shell", ca: "/opt/shell.pem", expected: "/opt/shell.pem" },
+    {
+      name: "drops the CA when the shell clears it",
+      ca: "",
+      expected: resolveNodeStartupTlsEnvironment({ env: {} }).NODE_EXTRA_CA_CERTS,
+    },
+    {
+      name: "keeps the installed CA over the bundle the CLI added for nvm",
+      ca: "/etc/ssl/certs/ca-certificates.crt",
+      ready: "1",
+      expected: "/opt/installed.pem",
+    },
+    {
+      name: "keeps the installed CA over a Gateway egress proxy CA",
+      ca: "/state/secret-egress-proxy/gateway-1/trust-bundle.pem",
+      expected: "/opt/installed.pem",
+    },
+    {
+      name: "keeps the installed CA in its environment file",
+      source: "file" as const,
+      expected: "/opt/installed.pem",
+    },
+  ])("on reinstall $name", async ({ ca, ready, source, expected }) => {
+    mocks.service.isLoaded.mockResolvedValue(true);
+    mocks.service.readCommand.mockResolvedValue({
+      programArguments: [NODE_RUNTIME_PATH, "node", "run"],
+      environment: { NODE_EXTRA_CA_CERTS: "/opt/installed.pem" },
+      ...(source ? { environmentValueSources: { NODE_EXTRA_CA_CERTS: source } } : {}),
+    });
+
+    await withEnvAsync(
+      { NODE_EXTRA_CA_CERTS: ca, OPENCLAW_NODE_EXTRA_CA_CERTS_READY: ready, NVM_DIR: undefined },
+      () => runNodeDaemonInstall({ force: true }),
+    );
+
+    expect(installedPlan().environment?.NODE_EXTRA_CA_CERTS).toBe(expected);
+    expect(installedPlan().environmentValueSources?.NODE_EXTRA_CA_CERTS).toBe(source);
   });
 
   it.each<{

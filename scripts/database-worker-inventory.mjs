@@ -832,7 +832,7 @@ const reviewedOperations = new Map([
         tier: "T3",
         operations: ["clearSqliteSessionEntryPreservingWindows"],
         evidence:
-          "Only deleteSessionEntryRows calls this clearer. Its callers are the worker/maintenance lifecycle projection, reclamation, agent-purge and maintenance-finalization kernels, plus resetSessionStore from cleanup-utils.ts offline reset.",
+          "deleteSessionEntryRows and detachDeletedSessionStateInTransaction call this clearer. Their callers are the worker/maintenance lifecycle projection, reclamation, agent-purge and maintenance-finalization kernels, plus resetSessionStore from cleanup-utils.ts offline reset.",
       },
     ],
   ],
@@ -1698,6 +1698,38 @@ const reviewedOperations = new Map([
         ],
         evidence:
           "Prepared claim/delete/append/finalize are called only by projection-writer.ts:124,143,184,212 and projection-publication.worker.ts:118-128; snapshot/tail/insertion helpers are private descendants. reconcile.ts:175-192 supplies publication for ordinary durable execution. Memory returns first; execution-scope.ts:93-112 confines native branches to explicit maintenance or worker-native cleanup. The synchronous index.ts:497-531 rebuild uses visitSessionTranscriptProjection/readProjectionSource, not these operations.",
+      },
+    ],
+  ],
+  [
+    "src/config/sessions/session-deleted-state.kernel.ts",
+    [
+      {
+        tier: "T3",
+        operations: ["detachDeletedSessionStateInTransaction"],
+        evidence:
+          "Only deleteSqliteSessionStateRows calls this detacher, under the reclamation kernel's worker or maintenance custody.",
+      },
+      {
+        tier: "T3",
+        operations: [
+          "selectDeletedSessionState",
+          "deleteDetachedSessionStateUnitInTransaction",
+          "deleteDetachedSessionStateUnitInTransaction.affected",
+        ],
+        evidence:
+          "session.deletedState.sweep runs this unit in the agent execution worker. The only other caller is finishDeletedSessionState's native branch, which requires maintenance custody.",
+      },
+    ],
+  ],
+  [
+    "src/config/sessions/session-deleted-state.ts",
+    [
+      {
+        tier: "T3",
+        operations: ["finishDeletedSessionState.run"],
+        evidence:
+          "The worker branch returns before this transaction. execution-scope.ts limits unsupported execution to maintenance or worker-native cleanup; incognito deletion returns through the memory path before cleanup.",
       },
     ],
   ],

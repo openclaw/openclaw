@@ -10,7 +10,10 @@ import { resolveConfiguredAgentId } from "../../agents/agent-scope-config.js";
 import { findErrorProperty, isFailoverError } from "../../agents/failover/error.js";
 import { FAILOVER_REASONS } from "../../agents/failover/signal.js";
 import type { RequesterOrigin } from "../../agents/requester-origin.js";
-import { isAgentRunRestartAbortReason } from "../../agents/run-termination.js";
+import {
+  isAgentRunRestartAbortReason,
+  isQueueClearedWithoutStop,
+} from "../../agents/run-termination.js";
 import type { SessionEntryCreationOperation } from "../../config/sessions/session-accessor.sqlite-entry-cache.types.js";
 import {
   composeSessionSourceAssertion,
@@ -45,7 +48,10 @@ import { chatRef } from "../../sessions/chat-ref.js";
 import { isRequesterWakeEventSource } from "../../sessions/input-provenance.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { isCurrentSessionControllerOperation } from "../../sessions/session-controller.identity.js";
-import { settleUserTurnPendingInput } from "../../sessions/user-turn-transcript-processing.js";
+import {
+  resolveStoppedResultEndCause,
+  settleUserTurnPendingInput,
+} from "../../sessions/user-turn-transcript-processing.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { createLazyRuntimeNamedExport } from "../../shared/lazy-runtime.js";
@@ -214,6 +220,19 @@ export function enqueueSessionEventForHost(
   let operation: ReplyOperation | undefined;
   let inputRecorder: UserTurnTranscriptRecorder | undefined;
   let queuedInputSignal: AbortSignal | undefined;
+  let staysOwed = false;
+  const leaveOwed = async (recorder: UserTurnTranscriptRecorder | undefined) => {
+    staysOwed ||=
+      options.execResultStored === true &&
+      !signal.aborted &&
+      !recorder?.isPendingInputConsumed?.() &&
+      isQueueClearedWithoutStop((operation?.abortSignal ?? queuedInputSignal)?.reason);
+    if (staysOwed) {
+      recorder?.relinquishPendingInput?.();
+      await recorder?.waitForPendingInputSettlement?.();
+    }
+    return staysOwed;
+  };
   let conversationResultCommitted: true | undefined;
   let previouslyCommitted: true | undefined;
   let deliverySuppressionReason: NormalizeReplySkipReason | undefined;
@@ -437,8 +456,12 @@ export function enqueueSessionEventForHost(
     const complete = async () => {
       let inputSettled = true;
       try {
+        const recorder = (await leaveOwed(inputRecorder)) ? undefined : inputRecorder;
+        const stopped = [signal, operation?.abortSignal ?? queuedInputSignal].find(
+          (candidate) => candidate?.aborted,
+        );
         await settleUserTurnPendingInput(
-          inputRecorder,
+          recorder,
           // A restart cancels waiting input before it has a turn; its saved row must stay queued.
           operation?.abortSignal ??
             (queuedInputSignal && isAgentRunRestartAbortReason(queuedInputSignal.reason)
@@ -448,6 +471,9 @@ export function enqueueSessionEventForHost(
           isDeletionBlocked?.(),
           "cancelled",
           accepted,
+          options.execResultStored === true && stopped
+            ? resolveStoppedResultEndCause(stopped.reason)
+            : undefined,
         );
       } catch (error) {
         inputSettled = false;
@@ -553,10 +579,11 @@ export function enqueueSessionEventForHost(
         admissionDeferredReason:
           startedAtMs === undefined ? automationAdmission.admissionDeferredReason : undefined,
         admissionDeferred:
-          startedAtMs === undefined &&
-          (automationAdmission.admissionDeferred ||
-            (operation?.result?.kind === "aborted" &&
-              operation.result.code === "aborted_for_supersession")),
+          staysOwed ||
+          (startedAtMs === undefined &&
+            (automationAdmission.admissionDeferred ||
+              (operation?.result?.kind === "aborted" &&
+                operation.result.code === "aborted_for_supersession"))),
         summary: delivery.summary,
         nextCheckMs,
         sourceDeliveryOutcome,
@@ -840,6 +867,7 @@ export function enqueueSessionEventForHost(
             options.source === "restart" && operatorAuthority ? true : undefined,
           prepareInput: async (recorder, sourceSignal) => {
             let stagingSignal = sourceSignal;
+            queuedInputSignal = sourceSignal;
             const assertInputCurrent = () => {
               stagingSignal?.throwIfAborted();
               assertCurrent();
@@ -863,8 +891,10 @@ export function enqueueSessionEventForHost(
               );
               assertInputCurrent();
               inputRecorder = recorder;
-              queuedInputSignal = sourceSignal;
             } catch (error) {
+              if (await leaveOwed(recorder)) {
+                throw error;
+              }
               await settleUserTurnPendingInput(
                 recorder,
                 sourceSignal?.aborted ? sourceSignal : signal,

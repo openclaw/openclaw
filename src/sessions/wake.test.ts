@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { captureExecRequestCancellation } from "../agents/bash-process-control.js";
+import { createAgentRunDirectAbortError } from "../agents/run-termination.js";
 import type {
   SessionEventOptions,
   SessionEventOutcome,
@@ -247,6 +248,48 @@ test("Stop finds a waiting result whose process record is gone", async () => {
   ]);
   await expect(second.settled).resolves.toBe(false);
   expect(captureExecRequestCancellation({ agentId: "main", sessionKey }).owners).toEqual([]);
+});
+
+test.each([
+  { first: "a Stop", reasons: [undefined, "authority-revoked"], cause: "user-stop" },
+  { first: "lost access", reasons: ["authority-revoked", undefined], cause: "revoked" },
+  {
+    first: "lost access, with its notice taken back,",
+    reasons: ["authority-revoked", undefined],
+    cause: "revoked",
+    takenBack: true,
+  },
+])("$first decides why a result ends when both come together", async (stop) => {
+  const request = createExecRequestOwner({ runId: "first", agentId: "main", sessionKey });
+  const result = owed("a", { request });
+  const stops = stop.reasons.map((reason) => ({
+    reason: reason ? createAgentRunDirectAbortError("authority-revoked") : undefined,
+    commands: captureExecRequestCancellation({ agentId: "main", sessionKey }),
+  }));
+  for (const { reason, commands } of stops) {
+    commands.cancel(undefined, reason);
+  }
+  if (stop.takenBack) {
+    expect(result.withdraw()).toBe(true);
+  }
+  await Promise.all(stops.map(({ commands }) => commands.settle()));
+  await vi.advanceTimersByTimeAsync(2_000);
+  await expect(result.settled).resolves.toBe(false);
+  expect(turns()).toEqual([]);
+  expect(new Set(withheld.map(([, cause]) => cause))).toEqual(new Set([stop.cause]));
+});
+
+test("a result whose queued turn was cleared without a Stop stays owed", async () => {
+  mocks.enqueue.mockImplementationOnce(() =>
+    turn({ status: "cancelled", executionStarted: false, admissionDeferred: true }),
+  );
+  const result = owed("a");
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(withheld).toEqual([]);
+  mocks.enqueue.mockImplementationOnce(readsRow);
+  await vi.advanceTimersByTimeAsync(2_000);
+  await expect(result.settled).resolves.toBe(true);
+  expect(turns()).toEqual(["a", "a"]);
 });
 
 test("Stop reaches a turn that already read a recovered result", async () => {
