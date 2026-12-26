@@ -144,6 +144,8 @@ alone doesn't grant app access.
   For example, `mcp__codex_apps__calendar_list` and `read` grant one fixed
   Calendar read and one local tool, not future reads. Don't mix native reads
   with wildcards. Replace the list before switching to a script.
+  Configured MCP tools with the same prefix still follow the creator's
+  tool policy. Only the verified native names in a mixed list use the app grant.
 - **Verification:** saving and running require fresh account metadata from
   a short-lived Codex process. Missing verification, ambiguous connections,
   destructive or open-world actions block access. A verified read can run

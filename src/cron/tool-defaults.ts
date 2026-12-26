@@ -1,11 +1,22 @@
 export type CronToolDefaultsMode = "exact";
 
-export function hasCronNativeAppSelector(tools: unknown): boolean {
+export function hasCronNativeAppSelector(tools: unknown, verifiedNames?: unknown): boolean {
+  const selected =
+    Array.isArray(verifiedNames) &&
+    verifiedNames.length > 0 &&
+    verifiedNames.every(
+      (name) =>
+        typeof name === "string" && name.startsWith("mcp__codex_apps__") && !name.includes("*"),
+    )
+      ? new Set(verifiedNames)
+      : undefined;
   return (
     Array.isArray(tools) &&
     tools.some(
       (name) =>
-        typeof name === "string" && name.trim().toLowerCase().startsWith("mcp__codex_apps__"),
+        typeof name === "string" &&
+        name.trim().toLowerCase().startsWith("mcp__codex_apps__") &&
+        (!selected || selected.has(name.trim().toLowerCase())),
     )
   );
 }

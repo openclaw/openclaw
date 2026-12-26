@@ -453,6 +453,36 @@ describe("createCodexDynamicToolBridge", () => {
     });
   });
 
+  it("keeps configured app-like policy identities separate from reserved Codex wire names", async () => {
+    vi.spyOn(embeddedAgentLog, "warn").mockImplementation(() => undefined);
+    const name = "mcp__codex_apps__list_sources";
+    const wireName = "configured_" + name;
+    const tool = createOwnerBackedContractTool({
+      pluginId: "bundle-mcp",
+      name,
+      result: textToolResult("configured read"),
+    });
+    const meta = getPluginToolMeta(tool);
+    expect(meta).toBeDefined();
+    Object.assign(meta ?? {}, {
+      mcp: {
+        serverName: "mcp__codex_apps",
+        safeServerName: "mcp__codex_apps",
+        toolName: "list_sources",
+        operation: "tool",
+      },
+    });
+    const bridge = createSingleToolBridge(tool);
+    expect(bridge.availableTools.map((entry) => entry.name)).toEqual([name]);
+    expect(specNames(bridge.availableSpecs)).toEqual([wireName]);
+    expectInputText(await callTool(bridge, wireName), "configured read");
+    expect((await callTool(bridge, name)).executionStarted).toBe(false);
+    expect(createSingleToolBridge(createTool(name)).availableTools).toEqual([]);
+    const collision = createBridge([createTool(wireName), tool]);
+    expect(collision.availableTools).toEqual([]);
+    expect((await callTool(collision, wireName)).executionStarted).toBe(false);
+  });
+
   it("leaves external MCP tool argument validation to the MCP bridge", async () => {
     const tool = createOwnerBackedContractTool({
       pluginId: "mcp-bridge",

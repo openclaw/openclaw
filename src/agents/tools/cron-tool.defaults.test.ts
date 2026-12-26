@@ -141,3 +141,73 @@ it("does not grant a configured default outside the creator's executable surface
   ).rejects.toThrow('Requested automation tool "read" cannot be carried');
   expect(callGatewayMock).not.toHaveBeenCalled();
 });
+
+it.each(["agentTurn", "script"] as const)(
+  "applies wildcard defaults to a configured MCP %s discovered on edit",
+  async (kind) => {
+    setRuntimeConfigSnapshot({ cron: { defaultTools: ["*"] } });
+    const configured = "mcp__codex_apps__list_sources";
+    const payload =
+      kind === "script"
+        ? { kind, script: "return {};", toolsAllow: [configured] }
+        : { kind, message: "List sources.", toolsAllow: [configured] };
+    callGatewayMock.mockResolvedValue({
+      ...job(),
+      id: "routine",
+      configRevision: "sha256:initial",
+      payload,
+    });
+    await executeCron(
+      { action: "update", id: "routine", job: { payload } },
+      {
+        ...creator,
+        resolveCreatorToolAuthority: async () => ({
+          tools: ["read", configured],
+          grant: { runId: "creator", token: "fixture" },
+          provenance: creator.creatorToolAllowlistCaptureRef.value,
+        }),
+      },
+    );
+    expect(readGatewayCall(1)).toMatchObject({
+      method: "cron.update",
+      params: {
+        patch: {
+          payload: {
+            toolsAllow: kind === "script" ? ["read", configured] : ["*"],
+          },
+        },
+      },
+    });
+  },
+);
+
+it("recognizes a configured literal in the current creator cap under wildcard defaults", async () => {
+  setRuntimeConfigSnapshot({ cron: { defaultTools: ["*"] } });
+  const configured = "mcp__codex_apps__list_sources";
+  await executeCron(
+    { action: "add", job: job([configured]) },
+    {
+      ...creator,
+      creatorToolAllowlist: ["read", configured],
+    },
+  );
+  expect(readGatewayCall().params).toMatchObject({ payload: { toolsAllow: ["*"] } });
+});
+
+it("still rejects a native wildcard after resolving overlapping configured tools", async () => {
+  setRuntimeConfigSnapshot({ cron: { defaultTools: ["*"] } });
+  await expect(
+    executeCron(
+      { action: "add", job: job(["mcp__codex_apps__calendar_list"]) },
+      {
+        ...creator,
+        resolveCreatorToolAuthority: async () => ({
+          tools: ["read", "mcp__codex_apps__list_sources"],
+          grant: { runId: "creator", token: "fixture" },
+          provenance: creator.creatorToolAllowlistCaptureRef.value,
+        }),
+      },
+    ),
+  ).rejects.toThrow(/wildcard/);
+  expect(callGatewayMock).not.toHaveBeenCalled();
+});

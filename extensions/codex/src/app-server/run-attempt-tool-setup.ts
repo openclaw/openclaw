@@ -732,7 +732,6 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
           const resolved = new Set(
             authorityTools.map((entry) => (typeof entry === "string" ? entry : entry.name)),
           );
-          const requestedTools = options?.requestedTools?.filter((name) => !resolved.has(name));
           const appSource = scheduledAppAuthoritySourceRef.current;
           const runtimeAuthority =
             canResolveScheduledCodexAppAuthority && scheduledCodexAppAuth
@@ -741,7 +740,8 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
                     ...appSource,
                     auth: scheduledCodexAppAuth,
                     signal: options?.signal,
-                    requestedTools,
+                    requestedTools: options?.requestedTools,
+                    configuredTools: resolved,
                     readFreshAppSummaries: createFreshAppSummaryReader({
                       ...clientOptions,
                       agentId: sessionAgentId,
@@ -755,7 +755,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
                   })()
               : undefined;
           if (runtimeAuthority) {
-            authorityTools.push(...requestedCodexAppTools(requestedTools));
+            authorityTools.push(...requestedCodexAppTools(options?.requestedTools, resolved));
           }
           options?.signal?.throwIfAborted();
           return Object.freeze({

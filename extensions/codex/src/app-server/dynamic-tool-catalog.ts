@@ -148,7 +148,26 @@ export function projectCodexDynamicTools<T extends CodexToolDescriptor>(
       inputSchema: projection.schema,
     });
   }
-  return { tools: projectedTools, quarantinedTools };
+  const names = new Set<string>();
+  const conflicts = new Set<string>();
+  for (const { name } of projectedTools) {
+    if (name.startsWith("configured_mcp__codex_apps__") && names.has(name)) {
+      conflicts.add(name);
+    }
+    names.add(name);
+  }
+  for (const name of conflicts) {
+    quarantinedTools.push({
+      tool: name,
+      violations: [name + ".ambiguous configured MCP tool name"],
+    });
+  }
+  return {
+    tools: conflicts.size
+      ? projectedTools.filter(({ name }) => !conflicts.has(name))
+      : projectedTools,
+    quarantinedTools,
+  };
 }
 
 type CodexDynamicToolDescriptorRead =
@@ -171,6 +190,7 @@ function readCodexDynamicToolDescriptor(
       return invalid(fallbackName, "name must be a non-empty string");
     }
     const trimmedName = rawName.trim();
+    let wireName = rawName;
     let nameViolation: string | undefined;
     if (!trimmedName) {
       nameViolation = "name must not be empty";
@@ -181,12 +201,28 @@ function readCodexDynamicToolDescriptor(
     } else if (rawName.length > CODEX_DYNAMIC_TOOL_NAME_MAX_CHARS) {
       nameViolation = `name must be at most ${CODEX_DYNAMIC_TOOL_NAME_MAX_CHARS} characters`;
     } else if (rawName === "mcp" || rawName.startsWith("mcp__")) {
-      nameViolation = "name is reserved by Codex app-server";
+      const owner = getPluginToolMeta(tool);
+      const mcp = owner?.mcp;
+      if (
+        owner?.pluginId === "bundle-mcp" &&
+        !owner.ownerUnverified &&
+        mcp?.operation === "tool" &&
+        !mcp.deniedBySession &&
+        !mcp.excludedFromOpenClawCatalog &&
+        mcp.serverName === "mcp__codex_apps" &&
+        mcp.safeServerName === mcp.serverName &&
+        rawName === mcp.serverName + "__" + mcp.toolName &&
+        rawName.length + "configured_".length <= CODEX_DYNAMIC_TOOL_NAME_MAX_CHARS
+      ) {
+        wireName = "configured_" + rawName;
+      } else {
+        nameViolation = "name is reserved by Codex app-server";
+      }
     }
     if (nameViolation) {
       return invalid(rawName, nameViolation);
     }
-    name = rawName;
+    name = wireName;
   } catch {
     return invalid(fallbackName, "name is unreadable");
   }

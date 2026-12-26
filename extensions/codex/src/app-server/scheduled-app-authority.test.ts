@@ -335,6 +335,38 @@ describe("scheduled Codex app authority", () => {
     ).not.toThrow();
   });
 
+  it("replays only verified native names when a configured server shares the prefix", async () => {
+    const inventory = [withReads("calendar", "list")];
+    const request = policyClient({ inventory, tools: { "calendar-list": read } });
+    const configured = "mcp__codex_apps__list_sources";
+    const mixed = [...requestedTools, configured];
+    const captured = await capture(request, {
+      requestedTools: mixed,
+      configuredTools: new Set([configured]),
+    });
+    const stored = structuredClone(captured);
+    if (!stored) {
+      throw new Error("missing mixed grant");
+    }
+    const current = await readCurrentCodexScheduledAppPolicy({ request, appInventory: inventory });
+    const replay = (names: string[], grant = stored) =>
+      intersectCodexPluginThreadConfigWithScheduledAuthority(
+        threadConfig(true),
+        grant,
+        current,
+        names,
+      );
+    expectCalendarTools(replay(mixed), { "calendar-list": { enabled: true } });
+    expect(stored.payload.nativeTools).toEqual(["mcp__codex_apps__calendar_list"]);
+    expect(() => replay([configured])).toThrow(/saved grant/);
+    const changed = (nativeTools: string[]) => ({
+      ...stored,
+      payload: { ...stored.payload, nativeTools },
+    });
+    expect(() => replay(mixed, changed([configured]))).toThrow(/cannot verify|saved grant/i);
+    expect(() => replay(mixed, changed([]))).toThrow(/invalid/i);
+  });
+
   it("rejects a cached enabled summary if the authoritative read is disabled or unavailable", async () => {
     const inventory = [withReads("calendar", "list")];
     const request = policyClient({ inventory, tools: { "calendar-list": read } });

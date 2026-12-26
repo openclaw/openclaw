@@ -273,10 +273,35 @@ function explicitFiniteToolsNeedResolution(
   ).some((name) => !creatorNames.has(name));
 }
 
+function assertCronWildcardSelection(
+  selected: readonly string[] | undefined,
+  creatorTools: readonly NormalizedCronCreatorTool[],
+): void {
+  if (!selected?.some((name) => name.includes("*")) || !hasCronNativeAppSelector(selected)) {
+    return;
+  }
+  const configured = new Set(
+    creatorTools.flatMap((tool) => (tool.aliasName ? [tool.name, tool.aliasName] : [tool.name])),
+  );
+  if (
+    hasCronNativeAppSelector(
+      selected.filter((name) => !configured.has(normalizeToolPolicyName(name))),
+    )
+  ) {
+    throw new Error(
+      'Native app reads cannot be combined with wildcard tools. Set toolsAllowMode to "exact" and list only the required tools. No automation changes were saved.',
+    );
+  }
+}
+
 export function applyCronToolDefaults(
   value: unknown,
   defaultTools: readonly string[] | undefined,
   mode: unknown,
+  creator?: {
+    creatorToolAllowlist?: readonly CronCreatorToolAllowlistEntry[];
+    resolveCreatorToolAuthority?: unknown;
+  },
 ): void {
   if (mode !== undefined && mode !== "exact") {
     throw new Error('toolsAllowMode must be "exact" or omitted');
@@ -289,9 +314,10 @@ export function applyCronToolDefaults(
     toolsAllow.every((entry) => typeof entry === "string")
   ) {
     const selected = resolveCronToolDefaults({ toolsAllow, defaultTools, mode });
-    if (hasCronNativeAppSelector(selected) && selected?.some((tool) => tool.includes("*"))) {
-      throw new Error(
-        'Native app reads cannot be combined with wildcard tools. Set toolsAllowMode to "exact" and list only the required tools. No automation changes were saved.',
+    if (!creator?.resolveCreatorToolAuthority) {
+      assertCronWildcardSelection(
+        selected ?? undefined,
+        normalizeCronCreatorToolsAllow(creator?.creatorToolAllowlist ?? []),
       );
     }
     payload.toolsAllow = selected;
@@ -346,6 +372,7 @@ function capCronJobToolsAllow(params: {
   const requestedToolsAllow = Array.isArray(requestedRaw)
     ? normalizeToolList(requestedRaw.filter((entry): entry is string => typeof entry === "string"))
     : ["*"];
+  assertCronWildcardSelection(requestedToolsAllow, creatorToolsAllow);
   if (requestedToolsAllow.includes("*")) {
     if (
       params.payload.kind === "agentTurn" &&

@@ -132,6 +132,7 @@ type ScheduledCodexAppAuthorityAuth =
 type ScheduledCodexAppAuthorityPayload = {
   version: 1 | 2;
   selectionFingerprint?: string;
+  nativeTools?: string[];
   auth: ScheduledCodexAppAuthorityAuth;
   apps: Array<{
     id: string;
@@ -232,6 +233,20 @@ function parseScheduledCodexAppAuthority(
       app.readOnly === true ? { readOnly: true as const } : {},
     );
   });
+  const nativeTools = payload.nativeTools;
+  if (
+    payload.version === 2 &&
+    nativeTools !== undefined &&
+    (!Array.isArray(nativeTools) ||
+      nativeTools.length === 0 ||
+      nativeTools.some(
+        (name) =>
+          typeof name !== "string" || !name.startsWith(APP_TOOL_PREFIX) || name.includes("*"),
+      ) ||
+      new Set(nativeTools).size !== nativeTools.length)
+  ) {
+    throw new Error("Stored Codex app authority is invalid; reauthorize this automation.");
+  }
   if (
     payload.version === 2 &&
     (typeof payload.selectionFingerprint !== "string" ||
@@ -252,6 +267,7 @@ function parseScheduledCodexAppAuthority(
     version: payload.version,
     auth: parsedAuth,
     apps,
+    ...(payload.version === 2 && Array.isArray(nativeTools) ? { nativeTools } : {}),
     ...(payload.version === 2
       ? { selectionFingerprint: normalizeOptionalString(payload.selectionFingerprint) }
       : {}),
@@ -397,8 +413,13 @@ export async function readCurrentCodexScheduledAppPolicy(params: {
 
 const APP_TOOL_PREFIX = "mcp__codex_apps__";
 
-export function requestedCodexAppTools(names?: readonly string[]): string[] {
-  return names?.filter((name) => name.startsWith(APP_TOOL_PREFIX)) ?? [];
+export function requestedCodexAppTools(
+  names?: readonly string[],
+  configuredTools?: ReadonlySet<string>,
+): string[] {
+  return (
+    names?.filter((name) => name.startsWith(APP_TOOL_PREFIX) && !configuredTools?.has(name)) ?? []
+  );
 }
 
 function codexAppSlug(name: string) {
@@ -507,6 +528,7 @@ function scheduledReadOnlyTools(
 export async function captureScheduledCodexAppAuthority(params: {
   readFreshAppSummaries?: FreshAppSummaryReader;
   requestedTools?: readonly string[];
+  configuredTools?: ReadonlySet<string>;
   client: Pick<CodexAppServerClient, "request">;
   threadId: string;
   policyContext: PluginAppPolicyContext;
@@ -550,7 +572,11 @@ export async function captureScheduledCodexAppAuthority(params: {
       ...scope,
       configCwd: params.configCwd,
     });
-    const selection = selectScheduledAppReads(params.requestedTools, params.policyContext, policy);
+    const selection = selectScheduledAppReads(
+      requestedCodexAppTools(params.requestedTools, params.configuredTools),
+      params.policyContext,
+      policy,
+    );
     if (selection) {
       const ids = [...selection.byApp.keys()];
       policy.appInventory = await verifiedAppSummaries(
@@ -668,6 +694,9 @@ export async function captureScheduledCodexAppAuthority(params: {
     payload: {
       version: selected ? 2 : 1,
       ...(selection ? { selectionFingerprint: selection.fingerprint } : {}),
+      ...(selection && params.configuredTools
+        ? { nativeTools: [...selection.matches.keys()].toSorted() }
+        : {}),
       auth,
       apps: apps.toSorted((left, right) => left.id.localeCompare(right.id)),
     },
@@ -736,9 +765,21 @@ export function intersectCodexPluginThreadConfigWithScheduledAuthority(
     );
   }
   const capturedById = new Map(scheduled.apps.map((app) => [app.id, app] as const));
+  if (
+    scheduled.nativeTools &&
+    !scheduled.nativeTools.every((name) => requestedTools?.includes(name))
+  ) {
+    throw new AgentHarnessPreflightError(
+      "The exact tool list no longer matches the saved grant. Reauthorize the automation.",
+    );
+  }
   const selection =
     scheduled.version === 2
-      ? selectScheduledAppReads(requestedTools, config.policyContext, currentPolicy)
+      ? selectScheduledAppReads(
+          scheduled.nativeTools ?? requestedTools,
+          config.policyContext,
+          currentPolicy,
+        )
       : undefined;
   const selected = selection?.byApp;
   if (scheduled.version === 2 && !selected) {

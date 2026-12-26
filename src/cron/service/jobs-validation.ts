@@ -173,7 +173,7 @@ export function assertScriptPayloadSupport(
       grant?.runtimeId === "codex" &&
       grant.namespace === "codex.apps" &&
       grant.payload.version === 2 &&
-      hasCronNativeAppSelector(job.payload.toolsAllow)
+      hasCronNativeAppSelector(job.payload.toolsAllow, grant.payload.nativeTools)
     ) {
       throw new Error(
         "A script cannot use native app reads. Keep an agent turn or replace toolsAllow with tools available to scripts.",

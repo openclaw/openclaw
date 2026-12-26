@@ -445,7 +445,12 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
               ) {
                 delete job.enabled;
               }
-              applyCronToolDefaults(job, runtimeConfig.cron?.defaultTools, params.toolsAllowMode);
+              applyCronToolDefaults(
+                job,
+                runtimeConfig.cron?.defaultTools,
+                params.toolsAllowMode,
+                opts,
+              );
               const requiresCreatorAuthority = cronCreateRequiresCreatorAuthority(
                 job,
                 opts?.creatorToolAllowlist,
@@ -585,7 +590,6 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
                 throw new Error("displayName must be a non-empty string or null");
               }
               const patch = normalizeCronJobPatch(canonicalPatch) ?? canonicalPatch;
-              applyCronToolDefaults(patch, runtimeConfig.cron?.defaultTools, params.toolsAllowMode);
               if (recoveredFlatPatch && isEmptyRecoveredCronPatch(patch)) {
                 throw new Error("job required");
               }
@@ -605,6 +609,12 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
                   creatorOptions = { ...opts, creatorToolAllowlist: undefined };
                 }
               }
+              applyCronToolDefaults(
+                patch,
+                runtimeConfig.cron?.defaultTools,
+                params.toolsAllowMode,
+                creatorOptions,
+              );
               const update = async (expectedConfigRevision?: string) =>
                 mutationResult(
                   await updateCronJobFromAgentTool({
