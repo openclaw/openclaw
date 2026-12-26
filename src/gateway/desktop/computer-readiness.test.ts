@@ -1,3 +1,4 @@
+import { createRastermill, encodePngRgba } from "rastermill";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
@@ -22,15 +23,37 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+const png = encodePngRgba(new Uint8Array(100 * 30 * 4).fill(255), 100, 30);
+const jpeg = (
+  await createRastermill({ execution: "internal" }).encode(png, { format: "jpeg" })
+).data.toString("base64");
+
+function windowImage(fault?: string) {
+  switch (fault) {
+    case "image":
+      return undefined;
+    case "text":
+      return "aW1hZ2U=";
+    case "truncated":
+      return png.subarray(0, 33).toString("base64");
+    default:
+      return png.toString("base64");
+  }
+}
+
 function setup(fault?: string, env: NodeJS.ProcessEnv = {}) {
   const caps = computerCapabilities({ id: "cua-computer", label: "Test", generation: "one" }, [
+    "screenshot",
     "list_windows",
     "get_window_state",
     "left_click",
     "key",
     "set_value",
   ]);
-  caps.targets = ["element", "window"];
+  caps.targets = ["screen", "element", "window"];
+  if (fault === "no-snapshot") {
+    caps.actions = caps.actions.filter((action) => action !== "screenshot");
+  }
   caps.observations = ["image", "accessibility"];
   caps.deliveryModes = fault === "foreground" ? ["foreground"] : ["background", "foreground"];
   const lost = new AbortController();
@@ -64,7 +87,17 @@ function setup(fault?: string, env: NodeJS.ProcessEnv = {}) {
       lost: lost.signal,
     };
   });
-  const invoke = vi.fn<GatewayComputerService["invoke"]>(async ({ params }) => {
+  const invoke = vi.fn<GatewayComputerService["invoke"]>(async ({ command, params }) => {
+    if (command === "screen.snapshot") {
+      if (fault === "desktop") {
+        throw new Error("Desktop capture unavailable");
+      }
+      return {
+        format: "jpeg",
+        base64: fault === "format" ? png.toString("base64") : jpeg,
+        displayFrameId: fault === "frame" ? undefined : "frame",
+      };
+    }
     switch (params.action) {
       case "list_windows":
         return {
@@ -89,7 +122,7 @@ function setup(fault?: string, env: NodeJS.ProcessEnv = {}) {
           observation: {
             kind: "window",
             format: "png",
-            base64: fault === "image" ? undefined : "aW1hZ2U=",
+            base64: params.includeScreenshot ? windowImage(fault) : undefined,
             observationId: fault === "stale" ? "old" : String(revision),
             elements: [
               {
@@ -159,7 +192,9 @@ function setup(fault?: string, env: NodeJS.ProcessEnv = {}) {
       signal: stop.signal,
       env,
     });
-  return { run, close, requests: () => invoke.mock.calls.map(([request]) => request) };
+  const requests = () => invoke.mock.calls.map(([request]) => request);
+  const actions = () => requests().map(({ params, command }) => params.action ?? command);
+  return { run, close, requests, actions };
 }
 
 it.each(["darwin", "win32"] as const)("requires a new click on %s", async (platform) => {
@@ -174,9 +209,10 @@ it.each(["darwin", "win32"] as const)("requires a new click on %s", async (platf
   expect(early.requests().some(({ params }) => params.action === "left_click")).toBe(false);
   const noop = setup("focus-only");
   expect(await noop.run()).toEqual({ ready: false, step: "click" });
-  expect(noop.requests().map(({ params }) => params.action)).toEqual([
+  expect(noop.actions()).toEqual([
     "list_windows",
     "get_window_state",
+    "screen.snapshot",
     "left_click",
     "__close_execution",
   ]);
@@ -186,9 +222,10 @@ it("requires a fresh targeted observation per click and key and reads back both 
   const f = setup();
   expect(await f.run()).toEqual({ ready: true });
   const requests = f.requests();
-  expect(requests.map((r) => r.params.action)).toEqual([
+  expect(f.actions()).toEqual([
     "list_windows",
     "get_window_state",
+    "screen.snapshot",
     "left_click",
     "get_window_state",
     "key",
@@ -197,8 +234,18 @@ it("requires a fresh targeted observation per click and key and reads back both 
     "get_window_state",
     "__close_execution",
   ]);
+  expect(requests[2]?.params).toMatchObject({
+    executionId: requests[0]?.params.executionId,
+    screenIndex: 0,
+    format: "jpeg",
+  });
+  expect(
+    requests
+      .filter((r) => r.params.action === "get_window_state")
+      .map((r) => r.params.includeScreenshot),
+  ).toEqual([true, false, false, false]);
   for (const [index, keys] of [undefined, "o", "k"].entries()) {
-    expect(requests[index * 2 + 2]?.params).toEqual({
+    expect(requests[index * 2 + 3]?.params).toEqual({
       executionId: requests[0]?.params.executionId,
       action: keys ? "key" : "left_click",
       ...(keys ? { keys } : {}),
@@ -252,9 +299,10 @@ it.runIf(process.platform === "linux")(
     ]);
     const blurred = setup("blur", env);
     expect(await blurred.run()).toEqual({ ready: false, step: "click" });
-    expect(blurred.requests().map((r) => r.params.action)).toEqual([
+    expect(blurred.actions()).toEqual([
       "list_windows",
       "get_window_state",
+      "screen.snapshot",
       "__close_execution",
     ]);
     expect(blurred.close).toHaveBeenCalledOnce();
@@ -300,25 +348,34 @@ it("does not select X11 activation on an XWayland display", async () => {
     DISPLAY: ":99",
   });
   expect(await f.run()).toEqual({ ready: false, step: "unsupported" });
-  expect(f.requests().map((r) => r.params.action)).toEqual([
+  expect(f.actions()).toEqual([
     "list_windows",
     "get_window_state",
+    "screen.snapshot",
     "left_click",
     "__close_execution",
   ]);
-  expect(f.requests()[2]?.params.deliveryMode).toBe("background");
+  expect(f.requests()[3]?.params.deliveryMode).toBe("background");
 });
 
-it("never starts a fixture on a foreground-only provider", async () => {
-  const f = setup("foreground");
-  expect(await f.run()).toEqual({ ready: false, step: "unsupported" });
-  expect(openReadinessWindow).not.toHaveBeenCalled();
-  expect(f.requests()).toHaveLength(0);
-});
+it.each(["foreground", "no-snapshot"])(
+  "rejects unsupported provider (%s) before opening a fixture",
+  async (fault) => {
+    const f = setup(fault);
+    expect(await f.run()).toEqual({ ready: false, step: "unsupported" });
+    expect(openReadinessWindow).not.toHaveBeenCalled();
+    expect(f.requests()).toHaveLength(0);
+  },
+);
 
 it.each([
   ["session", "window", 0],
   ["image", "capture", 0],
+  ["text", "capture", 0],
+  ["truncated", "capture", 0],
+  ["desktop", "capture", 0],
+  ["frame", "capture", 0],
+  ["format", "capture", 0],
   ["refusal", "unsupported", 1],
   ["identity", "focus", 1],
   ["stale", "focus", 1],

@@ -1,9 +1,15 @@
 import { randomUUID } from "node:crypto";
+import { canonicalizeBase64 } from "@openclaw/media-core/base64";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { DEFAULT_IMAGE_MAX_DIMENSION_PX } from "../../agents/image-sanitization.js";
+import { COMPUTER_REF_WIDTH, SCREENSHOT_QUALITY } from "../../agents/tools/computer-tool-shared.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
+import { createLocalImageProcessor } from "../../media/image-processor-config.js";
 import {
   parseComputerActResult,
+  parseScreenSnapshotResult,
   type ComputerActParams,
+  type ScreenSnapshotParams,
 } from "../../plugins/computer-use-contract.js";
 import { openReadinessWindow } from "./computer-readiness-window.js";
 import type { GatewayComputerService } from "./computer-service.js";
@@ -61,6 +67,8 @@ export async function checkGatewayComputerReadiness(options: {
     }
     if (
       caps.provider.id !== "cua-computer" ||
+      !caps.targets.includes("screen") ||
+      !caps.actions.includes("screenshot") ||
       !caps.targets.includes("window") ||
       !caps.targets.includes("element") ||
       !caps.deliveryModes.includes("background") ||
@@ -87,22 +95,26 @@ export async function checkGatewayComputerReadiness(options: {
     const request = {
       owner: executionId,
       generation: caps.provider.generation,
-      command: "computer.act",
       assertCurrent,
     } as const;
-    const act = async (params: ComputerActParams) => {
+    const invoke = async (params: ComputerActParams | ScreenSnapshotParams) => {
       assertCurrent();
+      const action = "action" in params ? params.action : undefined;
       const raw = await racePromiseWithAbortSignal(
         options.computer.invoke({
           ...request,
-          signal: x11 && params.action === "get_window_state" ? cancelled : signal,
+          command: action ? "computer.act" : "screen.snapshot",
+          signal: x11 && action === "get_window_state" ? cancelled : signal,
           idempotencyKey: randomUUID(),
           params: { ...params, executionId },
         }),
         signal,
       );
       assertCurrent();
-      const result = parseComputerActResult(raw);
+      return raw;
+    };
+    const act = async (params: ComputerActParams) => {
+      const result = parseComputerActResult(await invoke(params));
       if (!result.ok || result.escalation || result.effect === "suspected_noop") {
         throw new Error("Desktop action not confirmed");
       }
@@ -111,6 +123,7 @@ export async function checkGatewayComputerReadiness(options: {
     release = async () => {
       const result = await options.computer.invoke({
         ...request,
+        command: "computer.act",
         idempotencyKey: randomUUID(),
         params: { executionId, action: "__close_execution" },
       });
@@ -132,12 +145,22 @@ export async function checkGatewayComputerReadiness(options: {
     ) {
       throw new Error("Missing test window");
     }
+    const processor = createLocalImageProcessor("internal");
+    const verifyImage = async ({ base64, format }: { base64?: string; format?: string }) => {
+      const data = base64 && canonicalizeBase64(base64);
+      const bytes = data && Buffer.from(data, "base64");
+      if (!bytes || !format || (await processor.probe(bytes))?.format !== format) {
+        throw new Error("Invalid desktop image");
+      }
+      await processor.encode(bytes, { format: "png", resize: { maxSide: 1 }, signal });
+    };
     const seen = new Set<string>();
     const observe = async (expected: string) => {
+      const includeScreenshot = seen.size === 0;
       const { observation, details } = await act({
         action: "get_window_state",
         windowRef,
-        includeScreenshot: true,
+        includeScreenshot,
       });
       const fields = observation?.elements?.filter((e) =>
         /^(?:AX)?(?:text[ _-]?(?:field|box)?|entry|edit|editable text)$/iu.test(e.role),
@@ -147,8 +170,6 @@ export async function checkGatewayComputerReadiness(options: {
         observation?.kind !== "window" ||
         !observation.observationId ||
         seen.has(observation.observationId) ||
-        !observation.base64 ||
-        !observation.format ||
         details?.degraded ||
         details?.screenshotError ||
         !entry ||
@@ -160,6 +181,9 @@ export async function checkGatewayComputerReadiness(options: {
       ) {
         throw new Error("Test field not verified");
       }
+      if (includeScreenshot) {
+        await verifyImage(observation);
+      }
       seen.add(observation.observationId);
       return {
         windowRef,
@@ -170,6 +194,19 @@ export async function checkGatewayComputerReadiness(options: {
     };
     step = "capture";
     const target = await observe("");
+    const snapshot = parseScreenSnapshotResult(
+      await invoke({
+        screenIndex: 0,
+        format: "jpeg",
+        maxWidth: Math.min(COMPUTER_REF_WIDTH, DEFAULT_IMAGE_MAX_DIMENSION_PX),
+        quality: SCREENSHOT_QUALITY,
+      }),
+    );
+    if (!snapshot.displayFrameId) {
+      throw new Error("Missing desktop frame");
+    }
+    await verifyImage(snapshot);
+    assertCurrent();
     step = "click";
     const nativeClick = process.platform === "darwin" || process.platform === "win32";
     if (x11 || nativeClick) {

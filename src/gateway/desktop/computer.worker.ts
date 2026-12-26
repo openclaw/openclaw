@@ -179,11 +179,11 @@ async function runComputerHost(): Promise<void> {
                 const { command, params, signal, generation } = request;
                 if (
                   !matchesComputerProviderGeneration(computerUse, generation) ||
-                  command !== "computer.act"
+                  (command !== "computer.act" && command !== "screen.snapshot")
                 ) {
                   throw new Error("Desktop provider changed");
                 }
-                const closing = params.action === "__close_execution";
+                const closing = command === "computer.act" && params.action === "__close_execution";
                 if (!closing) {
                   request.assertCurrent();
                 }
