@@ -665,12 +665,13 @@ it("recovers an overdue interrupted replacement without deleting it", async () =
 });
 
 it.for([
-  { name: "one-shot moved between attempts", recurring: false, moveDuringRun: false },
-  { name: "one-shot moved during an attempt", recurring: false, moveDuringRun: true },
-  { name: "recurring interval change", recurring: true, moveDuringRun: false },
+  { name: "one-shot moved between attempts", recurring: false, move: "between" },
+  { name: "one-shot moved during an attempt", recurring: false, move: "during" },
+  { name: "one-shot moved away and back during an attempt", recurring: false, move: "round trip" },
+  { name: "recurring interval change", recurring: true, move: "between" },
 ] as const)(
   "restarts transient retries only when a one-shot moves ($name)",
-  async ({ recurring, moveDuringRun }, { signal }) => {
+  async ({ recurring, move }, { signal }) => {
     const overloaded = { status: "error" as const, error: "HTTP 529", provider: "fixture" };
     const gate = { started: createDeferred(), release: createDeferred(), armed: false };
     const runIsolatedAgentJob = vi.fn(async () => {
@@ -691,7 +692,8 @@ it.for([
         schedule: schedule(clock.clock.now() + 1_000, 3_600_000),
       });
       const runDue = () => {
-        clock.setTime(expectDefined(cron.getJob(job.id)?.state.nextRunAtMs, "due slot"));
+        const dueAtMs = expectDefined(cron.getJob(job.id)?.state.nextRunAtMs, "due slot");
+        clock.setTime(Math.max(clock.clock.now(), dueAtMs));
         return cron.run(job.id, "due");
       };
       for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -699,21 +701,24 @@ it.for([
       }
       expect(cron.getJob(job.id)?.state.consecutiveErrors).toBe(3);
       const movedAtMs = clock.clock.now() + 7_200_000;
-      if (moveDuringRun) {
+      if (move === "between") {
+        await cron.update(job.id, { schedule: schedule(movedAtMs, 7_200_000) });
+      } else {
         gate.armed = true;
         const pendingRun = runDue();
         await withinTest(gate.started.promise, signal);
         await cron.update(job.id, { schedule: schedule(movedAtMs, 7_200_000) });
+        if (move === "round trip") {
+          await cron.update(job.id, { schedule: job.schedule });
+        }
         gate.release.resolve();
         await pendingRun;
-      } else {
-        await cron.update(job.id, { schedule: schedule(movedAtMs, 7_200_000) });
       }
       if (!recurring) {
-        expect(cron.getJob(job.id)?.state).toMatchObject({
-          consecutiveErrors: 0,
-          nextRunAtMs: movedAtMs,
-        });
+        expect(cron.getJob(job.id)?.state.consecutiveErrors).toBe(0);
+        if (move !== "round trip") {
+          expect(cron.getJob(job.id)?.state.nextRunAtMs).toBe(movedAtMs);
+        }
       }
       await runDue();
       const failedAtMs = clock.clock.now();
@@ -727,7 +732,7 @@ it.for([
           expect(stored?.state.nextRunAtMs).toBe(failedAtMs + 30_000);
         }
       }
-      expect(runIsolatedAgentJob).toHaveBeenCalledTimes(moveDuringRun ? 5 : 4);
+      expect(runIsolatedAgentJob).toHaveBeenCalledTimes(move === "between" ? 4 : 5);
     } finally {
       cron.stop();
     }
