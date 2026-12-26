@@ -268,6 +268,6 @@ function readFallbackCandidateRateLimit(params: FallbackAuthContext): CandidateR
     }
     return { eligible: true, ...(Number.isFinite(retryAt) ? { retryAt } : {}) };
   } catch (error) {
-    return { eligible: !isFailoverError(error) };
+    return { eligible: Boolean(params.resolveCandidatePin) || !isFailoverError(error) };
   }
 }

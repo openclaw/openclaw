@@ -1,14 +1,22 @@
+import { classifyOAuthRefreshFailureError } from "../../agents/auth-profiles/oauth-refresh-failure.js";
+import { isFailedOAuthRefreshFence } from "../../agents/auth-profiles/oauth-refresh-marker.js";
+import { resolveAuthProfileOrder } from "../../agents/auth-profiles/order.js";
+import { createSelectedAuthProfileUnavailableError } from "../../agents/auth-profiles/selection-error.js";
 import type { RunEntryModelResolve } from "../../agents/embedded-agent-runner/run-entry.types.js";
+import { FailoverError } from "../../agents/failover/error.js";
+import { resolveProviderModelAuthPolicy } from "../../agents/model-auth-policy.js";
 import { resolveModelCandidateChain } from "../../agents/model-fallback-candidates.js";
+import type { RunWithModelFallbackParams } from "../../agents/model-fallback-runner.types.js";
 import type { ModelFallbackCandidate } from "../../agents/model-fallback.types.js";
 import type { ModelRef } from "../../agents/model-ref-shared.js";
 import { appendAuthProfileSuffix } from "../../agents/model-selection-config.js";
 import { resolveAgentModelFallbackValues } from "../../config/model-input.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { refuseMissingCronPinnedAccount } from "../../gateway/operator-refusal.js";
 import { buildAgentHookContextChannelFields } from "../../plugins/hook-agent-context.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
-import { resolveCronSubscriptionPin } from "../inference-binding.js";
+import { resolveCronFallbackAuth, resolveCronSubscriptionPin } from "../inference-binding.js";
 import type { CronJob, CronStoredJob } from "../types.js";
 import { resolveCurrentChannelTarget } from "./channel-output-policy.js";
 import {
@@ -187,5 +195,82 @@ export async function resolveCronPreflight(
     model: params.model,
     modelFallbacksOverride: undefined,
     runtimePluginCandidates: preflightCandidates,
+  };
+}
+
+export function resolveCronFallbackPolicy(
+  job: CronStoredJob | undefined,
+  current: { provider: string; authProfileId?: string },
+):
+  | Pick<RunWithModelFallbackParams<unknown>, "resolveCandidatePin" | "stopAfterAttempt">
+  | undefined {
+  if (!job || !resolveCronSubscriptionPin(job, undefined)) {
+    return undefined;
+  }
+  let substitute: string | undefined;
+  return {
+    stopAfterAttempt(attempt, error, pin) {
+      if (classifyOAuthRefreshFailureError(error)) {
+        return true;
+      }
+      const saved = resolveCronSubscriptionPin(job, attempt.provider);
+      const failed = error instanceof FailoverError ? (error.profileId ?? pin) : pin;
+      if (!saved || (failed && failed !== saved && failed !== substitute)) {
+        return false;
+      }
+      return attempt.reason === "auth" || attempt.reason === "auth_permanent";
+    },
+    resolveCandidatePin(candidate, auth) {
+      const pin = resolveCronFallbackAuth(
+        job,
+        current,
+        candidate.provider,
+        candidate.configuredFallbackProfileId,
+      )?.authProfileId;
+      const saved = resolveCronSubscriptionPin(job, candidate.provider);
+      const selected =
+        pin ?? (candidate.provider === current.provider ? current.authProfileId : undefined);
+      const credential = selected ? auth?.store.profiles[selected] : undefined;
+      if (selected && credential?.type === "oauth" && isFailedOAuthRefreshFence(credential)) {
+        throw createSelectedAuthProfileUnavailableError({
+          provider: candidate.provider,
+          modelId: candidate.model,
+          profileId: selected,
+        });
+      }
+      if (auth && saved && selected === saved && credential?.type === "api_key") {
+        if (job.inferenceBinding?.source === "auto") {
+          const { store } = auth;
+          substitute = resolveAuthProfileOrder({
+            ...auth,
+            provider: candidate.provider,
+            forModel: candidate.model,
+            includePendingOAuthRefresh: true,
+          }).find((id) => {
+            const profile = store.profiles[id];
+            return (
+              profile &&
+              profile.type !== "api_key" &&
+              resolveProviderModelAuthPolicy({
+                provider: profile.provider,
+                mode: profile.type,
+                authFlow: profile.type === "oauth" ? profile.authFlow : undefined,
+              }).authRequirement === "subscription"
+            );
+          });
+          if (substitute) {
+            return substitute;
+          }
+        }
+        throw refuseMissingCronPinnedAccount(
+          createSelectedAuthProfileUnavailableError({
+            provider: candidate.provider,
+            modelId: candidate.model,
+            profileId: saved,
+          }),
+        );
+      }
+      return pin;
+    },
   };
 }

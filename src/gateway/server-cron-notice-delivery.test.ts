@@ -126,7 +126,7 @@ it("posts both plain notices in an unopened main chat without starting a turn", 
   using handoff = vi.spyOn(sessionEventHandoff, "enqueueSessionEventForHost");
   const { pending } = await runWithGatewayDetachedWorkContinuation(async () => ({
     pending: Promise.all(
-      [NOTICE, NOTICE.replace("Health check", "Daily check")].map((text) =>
+      [NOTICE, NOTICE.replace("Health check", "Daily check")].map(async (text) =>
         resolver.enqueueSessionEvent(text, {
           agentId: "main",
           jobId: job.id,

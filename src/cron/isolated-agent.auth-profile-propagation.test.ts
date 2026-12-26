@@ -1,8 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  createOAuthRefreshFence,
+  createFailedOAuthRefreshFence,
+} from "../agents/auth-profiles/oauth-refresh-marker.js";
 import { clearRuntimeAuthProfileStoreSnapshots } from "../agents/auth-profiles/runtime-snapshots.js";
 import { createSelectedAuthProfileUnavailableError } from "../agents/auth-profiles/selection-error.js";
 import { hasAnyAuthProfileStoreSourceAsync } from "../agents/auth-profiles/source-check.js";
-import type { AuthProfileCredential } from "../agents/auth-profiles/types.js";
+import type { AuthProfileCredential, OAuthCredential } from "../agents/auth-profiles/types.js";
 import { persistAuthProfileBatch } from "../agents/auth-profiles/upsert-with-lock.js";
 import {
   createClaudeCliBackends,
@@ -18,6 +22,7 @@ import {
 } from "../agents/test-helpers/model-fallback-runner.test-support.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { localProvider } from "../config/utility-model-separation.test-support.js";
 import {
   createOpenClawTestState,
   type OpenClawTestState,
@@ -82,7 +87,7 @@ function setupClaudeCliBackend(): void {
   });
 }
 
-const oauth = (provider = "openai"): AuthProfileCredential => ({
+const oauth = (provider = "openai"): OAuthCredential => ({
   type: "oauth",
   provider,
   access: "synthetic-subscription-access",
@@ -90,6 +95,9 @@ const oauth = (provider = "openai"): AuthProfileCredential => ({
   expires: Date.now() + 3_600_000,
   accountId: "synthetic-account",
 });
+
+const failedRenewal = (profileId: string) =>
+  createFailedOAuthRefreshFence(createOAuthRefreshFence({ profileId, credential: oauth() }));
 
 const claudeToken = (): AuthProfileCredential => ({
   type: "token",
@@ -159,21 +167,26 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     "removed",
     "replaced",
     "other subscription",
+    "resumed renewal",
+    "failed sign-in",
     "replaced pin",
     "fallback",
     "renew",
     "overflow",
   ];
   it.each(savedCases)("saved %s account", async (kind) => {
-    const renewal = kind === "renew" || kind === "overflow";
+    const resumed = kind === "resumed renewal";
+    const retry = kind === "failed sign-in";
+    const renewal = kind === "renew" || kind === "overflow" || resumed;
     const replaced =
-      kind === "replaced" || kind === "other subscription" || kind === "replaced pin";
+      kind === "replaced" || kind === "other subscription" || kind === "replaced pin" || resumed;
     const source =
       kind === "user" || kind === "removed" || kind === "replaced pin" ? "user" : "auto";
     const profileId = kind === "user" ? platformId : subscriptionId;
+    const subscription = retry ? failedRenewal(profileId) : oauth();
     await saveProfiles({
       [platformId]: apiKey(),
-      ...(kind === "removed" ? {} : { [subscriptionId]: replaced ? apiKey() : oauth() }),
+      ...(kind === "removed" ? {} : { [subscriptionId]: replaced ? apiKey() : subscription }),
     });
     const { resolveSessionAuthSelection } = await vi.importActual<
       typeof import("../agents/auth-profiles/session-override.js")
@@ -187,16 +200,16 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
           meta: { error: { kind: "context_overflow", message: "Context overflow" } },
         };
       }
+      if ((resumed || kind === "fallback") && h.runEmbeddedAgentMock.mock.calls.length === 1) {
+        return { payloads: [], meta: { yielded: true } };
+      }
       if (renewal && request.provider === "openai") {
         const message = "OAuth token refresh failed for openai: invalid_grant";
         throw new FailoverError(message, {
           reason: "auth_permanent",
-          profileId,
+          profileId: request.authProfileId,
           rawError: message,
         });
-      }
-      if (kind === "fallback" && h.runEmbeddedAgentMock.mock.calls.length === 1) {
-        return { payloads: [], meta: { yielded: true } };
       }
       return { payloads: [{ text: "pinned account" }], meta: { agentMeta: {} } };
     });
@@ -211,13 +224,30 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
       }
       cfg.auth!.profiles![subscriptionId] = { provider: "openai", mode: "api_key" };
     }
-    if (renewal || replaced) {
-      await saveProfiles({ [claudeProfile]: { ...apiKey(), provider: "anthropic" } });
-      cfg.agents!.defaults!.model = { primary: "openai/gpt-4.1", fallbacks: [claudeRef] };
+    if (renewal || replaced || retry) {
+      if (!retry) {
+        await saveProfiles({ [claudeProfile]: { ...apiKey(), provider: "anthropic" } });
+      }
+      cfg.agents!.defaults!.model = {
+        primary: "openai/gpt-4.1",
+        fallbacks: retry ? [`openai/gpt-4o@${platformId}`] : [claudeRef],
+      };
       const { runWithModelFallback } = await vi.importActual<
         typeof import("../agents/model-fallback-runner.js")
       >("../agents/model-fallback-runner.js");
-      h.runWithModelFallbackMock.mockImplementationOnce(
+      if (retry) {
+        cfg.models = {
+          providers: {
+            openai: {
+              ...localProvider("gpt-4.1", "gpt-4o"),
+              api: "openai-responses",
+              baseUrl: "https://api.openai.com/v1",
+              agentRuntime: { id: "openclaw" },
+            },
+          },
+        };
+      }
+      h.runWithModelFallbackMock.mockImplementation(
         (params: Parameters<typeof runWithModelFallback>[0]) =>
           runWithModelFallback({ ...params, onFallbackStep }),
       );
@@ -229,12 +259,14 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
         model: claudeModel,
       });
     }
-    if (kind === "fallback") {
+    if (kind === "fallback" || resumed) {
       const wake = await import("../agents/bash-process-registry.js");
       vi.spyOn(wake, "openExecYieldResume").mockReturnValueOnce({
         next: async () => "Command completed",
         [Symbol.dispose]: vi.fn(),
       });
+    }
+    if (kind === "fallback") {
       h.runWithModelFallbackMock.mockImplementationOnce(
         async (params: TestModelFallbackRunnerParams) => ({
           result: await runFallbackModelAttempt(params, "openai", "gpt-4.1", "rate_limit"),
@@ -251,7 +283,7 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
           source,
           provider: "openai",
           profileId,
-          authRequirement: kind === "user" ? "api-key" : "subscription",
+          ...(kind === "user" ? {} : { authRequirement: "subscription" }),
         },
       }),
     );
@@ -261,7 +293,7 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
       return;
     }
     const result = await run;
-    if (kind === "replaced" || kind === "replaced pin") {
+    if (kind === "replaced" || kind === "replaced pin" || retry) {
       expect(result.status).toBe("error");
       expect(h.runEmbeddedAgentMock).not.toHaveBeenCalled();
       return;
@@ -277,10 +309,10 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
       expect(result.errorClassification).toEqual({ kind: "reason", reason: "auth_permanent" });
       return;
     }
-    expect(h.runEmbeddedAgentMock).toHaveBeenCalledTimes(kind === "fallback" ? 2 : 1);
+    expect(h.runEmbeddedAgentMock).toHaveBeenCalledTimes(kind === "fallback" || resumed ? 2 : 1);
     for (const [request] of h.runEmbeddedAgentMock.mock.calls) {
       expect(request).toMatchObject({
-        authProfileId: kind === "other subscription" ? backupId : profileId,
+        authProfileId: kind === "other subscription" || resumed ? backupId : profileId,
         authProfileIdSource: "user",
         allowAuthProfileFallback: false,
       });
@@ -291,19 +323,27 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
   const backupId = "openai:backup";
   it.each([
     ["overload", subscriptionId, backupId, subscriptionId],
+    ["backup renewal", subscriptionId, backupId, subscriptionId],
+    ["backup retry", subscriptionId, backupId, subscriptionId],
     ["provider change", subscriptionId, "anthropic:work", subscriptionId],
     ["backup skip", subscriptionId, platformId, backupId],
     ["preflight", backupId, platformId, backupId],
     ["removed backup", "openai:removed", platformId, backupId],
     ["unnamed fallback", backupId, subscriptionId, backupId],
   ])("uses the named backup after %s", async (cause, first, second, skipped) => {
-    await saveProfiles({ [platformId]: apiKey(), [subscriptionId]: oauth(), [backupId]: apiKey() });
+    const retry = cause === "backup retry";
+    const renewal = cause === "backup renewal" || retry;
+    await saveProfiles({
+      [platformId]: apiKey(),
+      [subscriptionId]: oauth(),
+      [backupId]: retry ? failedRenewal(backupId) : renewal ? oauth() : apiKey(),
+    });
     const { resolveSessionAuthSelection } = await vi.importActual<
       typeof import("../agents/auth-profiles/session-override.js")
     >("../agents/auth-profiles/session-override.js");
     h.resolveSessionAuthSelectionMock.mockImplementation(resolveSessionAuthSelection);
     const cfg = config();
-    cfg.auth!.profiles![backupId] = { provider: "openai", mode: "api_key" };
+    cfg.auth!.profiles![backupId] = { provider: "openai", mode: renewal ? "oauth" : "api_key" };
     const local =
       cause === "preflight" || cause === "unnamed fallback" || cause === "removed backup";
     const next = cause === "unnamed fallback" ? "gpt-4o" : "gpt-4.1-mini";
@@ -354,6 +394,23 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
           })
         : new FailoverError("Busy", { reason: "overloaded", profileId: first }),
     );
+    if (retry) {
+      h.runEmbeddedAgentMock.mockRejectedValueOnce(
+        createSelectedAuthProfileUnavailableError({
+          provider: "openai",
+          modelId: "gpt-4o",
+          profileId: backupId,
+        }),
+      );
+    } else if (renewal) {
+      h.runEmbeddedAgentMock.mockRejectedValueOnce(
+        new FailoverError("Failed renewal", {
+          reason: "auth_permanent",
+          profileId: backupId,
+          rawError: "OAuth token refresh failed for openai: invalid_grant",
+        }),
+      );
+    }
     const result = await runWithConfig(
       cfg,
       makeAuthJob({
@@ -368,8 +425,8 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     expect([
       ...h.runEmbeddedAgentMock.mock.calls.map(([request]) => request.authProfileId),
       ...h.runCliAgentMock.mock.calls.map(([request]) => request.authProfileId),
-    ]).toEqual([first, second]);
-    expect(result.status, result.error).toBe("ok");
+    ]).toEqual(retry ? [first] : [first, second]);
+    expect(result.status, result.error).toBe(renewal ? "error" : "ok");
   });
 
   it("executes a reloaded native-owned job without resolving its irrelevant host profile", async () => {

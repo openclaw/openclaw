@@ -39,7 +39,7 @@ import { deliveryContextFromSession } from "../../utils/delivery-context.read.js
 import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { resolveCronJobToolPolicyContext } from "../execution-context-admission.js";
 import { resolveScheduledRunMemoryReceipt } from "../execution-context-registry.js";
-import { resolveCronFallbackAuth, resolveCronFallbackPolicy } from "../inference-binding.js";
+import { resolveCronFallbackAuth } from "../inference-binding.js";
 import { prepareCronRunAdmission } from "../run-admission.js";
 import { resolveCronAuthenticatedChannelRequester } from "../tools-allow-provenance.js";
 import { isCommandStyleCronMessage } from "./command-style-prompt.js";
@@ -61,6 +61,7 @@ import {
 import type { CronRunExecutionParams } from "./run-execution.types.js";
 import {
   prepareCronModelResolveInput,
+  resolveCronFallbackPolicy,
   resolveCronFallbacksOverride,
 } from "./run-fallback-policy.js";
 import { setCronSessionAgentHarnessId, setCronSessionRuntimeModel } from "./run-session-state.js";
@@ -91,6 +92,7 @@ export function createCronPromptExecutor(
   const cronFallbacksOverride =
     params.modelFallbacksOverride ??
     resolveCronFallbacksOverride({ ...params, selectedModel: params.liveSelection });
+  const fallbackPolicy = resolveCronFallbackPolicy(params.job, params.liveSelection);
   const fastModeStartedAtMs = Date.now();
   const fastModeAutoProgressState: FastModeAutoProgressState = {
     offAnnounced: false,
@@ -273,7 +275,7 @@ export function createCronPromptExecutor(
             ? params.liveSelection.authProfileId
             : undefined,
         fallbacksOverride: cronFallbacksOverride,
-        ...resolveCronFallbackPolicy(params.job, params.liveSelection),
+        ...fallbackPolicy,
       },
       identity: {
         runId,
@@ -608,10 +610,7 @@ export function createCronPromptExecutor(
         const result = await runCronEmbeddedAgent(embeddedRunParams, params, (snapshot) => {
           currentContextSnapshot = snapshot;
         });
-        if (
-          result.meta?.yielded &&
-          params.job.inferenceBinding?.authRequirement === "subscription"
-        ) {
+        if (result.meta?.yielded && fallbackPolicy) {
           params.liveSelection.authProfileId = embeddedRunParams.authProfileId;
           params.liveSelection.authProfileIdSource = embeddedRunParams.authProfileIdSource;
         }
