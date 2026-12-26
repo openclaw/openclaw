@@ -83,6 +83,7 @@ type ModelResolution = {
       model?: undefined;
       error: string;
       deferred?: "provider-dynamic-model";
+      failureReason?: "unknown-model";
     }
 );
 
@@ -263,7 +264,9 @@ export async function resolveModelAsync(
         return finishModel(suppressedRuntimeModel);
       }
       return {
-        error: explicitModel.error ?? buildUnknownModelError(registryParams),
+        ...(explicitModel.error !== undefined
+          ? { error: explicitModel.error }
+          : buildUnknownModelFailure(registryParams)),
         authStorage,
         modelRegistry,
       };
@@ -364,7 +367,7 @@ export async function resolveModelAsync(
       return finishModel(model, refreshed);
     }
     return {
-      error: buildUnknownModelError(registryParams),
+      ...buildUnknownModelFailure(registryParams),
       ...(options?.deferProviderDynamicModelPreparation &&
       providerOwnsDynamicModelPreparation({
         provider: normalizedRef.provider,
@@ -382,14 +385,14 @@ export async function resolveModelAsync(
     : await resolve();
 }
 
-function buildUnknownModelError(params: {
+function buildUnknownModelFailure(params: {
   provider: string;
   modelId: string;
   cfg?: OpenClawConfig;
   agentDir?: string;
   workspaceDir?: string;
   runtimeHooks?: ProviderRuntimeHooks;
-}): string {
+}): { error: string; failureReason?: "unknown-model" } {
   const suppressed = buildSuppressedBuiltInModelError({
     provider: params.provider,
     id: params.modelId,
@@ -397,7 +400,7 @@ function buildUnknownModelError(params: {
     ...(params.workspaceDir ? { workspaceDir: params.workspaceDir } : {}),
   });
   if (suppressed) {
-    return suppressed;
+    return { error: suppressed };
   }
   const base = `Unknown model: ${params.provider}/${params.modelId}`;
   const runtimeHooks = params.runtimeHooks ?? resolveRuntimeHooks();
@@ -416,9 +419,12 @@ function buildUnknownModelError(params: {
         modelId: params.modelId,
       },
     }) ?? buildMissingProviderModelRegistrationHint(params);
-  return hint
-    ? `${base}. ${hint}`
-    : `${base}. Run \`openclaw models list --refresh --provider ${params.provider}\` to inspect this provider's model choices, then retry with a model supported by your account.`;
+  return {
+    failureReason: "unknown-model",
+    error: hint
+      ? `${base}. ${hint}`
+      : `${base}. Run \`openclaw models list --refresh --provider ${params.provider}\` to inspect this provider's model choices, then retry with a model supported by your account.`,
+  };
 }
 
 function buildMissingProviderModelRegistrationHint(params: {

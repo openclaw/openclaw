@@ -20,6 +20,7 @@ import { withGatewayToolCallerIdentity } from "../../tools/gateway-caller-contex
 import { createSessionsSpawnTool } from "../../tools/sessions-spawn-tool.js";
 import { resolveSubagentSpawnRequest } from "./subagent-spawn-request.js";
 import { spawnSubagentDirect } from "./subagent-spawn.js";
+import * as spawnRuntime from "./subagent-spawn.runtime.js";
 import { testing as spawnTesting } from "./subagent-spawn.test-support.js";
 
 const fixture = installSpawnAuthorityFixture();
@@ -102,7 +103,7 @@ it("rejects participant tool routes before creating or dispatching a child", asy
   const tool = createSessionsSpawnTool({ ...options, config: getRuntimeConfig(), callGateway });
   for (const invalid of [
     { runtime: "acp" },
-    { visible: true },
+    { visible: true, model: "acp-antigravity/unlisted" },
     { thread: true },
     { placement: { kind: "device", deviceId: "another-host" } },
     { placement: { kind: "profile", profileId: "cloud" } },
@@ -116,6 +117,7 @@ it("rejects participant tool routes before creating or dispatching a child", asy
     );
     expect(result.details, JSON.stringify(invalid)).toMatchObject({ status: "forbidden" });
   }
+  expect(spawnRuntime.prepareModelChoice).not.toHaveBeenCalled();
   expect(dispatch).not.toHaveBeenCalled();
   expect(callGateway).not.toHaveBeenCalled();
   expect(context.assertActive).toHaveBeenCalled();

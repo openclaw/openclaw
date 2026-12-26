@@ -30,6 +30,23 @@ Return `{ entries, outcomes }` to report the result per provider. Outcomes use `
 provider keeps its previous rows. An empty successful result clears earlier outcomes.
 Plain row arrays also work, for plugins built against the 2026.9.5 SDK.
 
+A harness may declare `isolatedModelCatalogLookup: true` if it can list models
+without leaving a conversation in the user's native history. For an unlisted
+spawn model exclusively owned by that harness with no explicit runtime selection,
+OpenClaw may call the same loader with `params.isolatedLookup: true`. Check isolation
+for the actual installed launch before opening any session. If it cannot be isolated, return
+`{ entries: [], isolatedLookup: { declined: "..." } }`, where the text is one sentence telling the
+user what makes it possible (a launch command or version, for example). If the runtime is disabled or not
+installed, return `{ entries: [], isolatedLookup: "runtime-unavailable" }`. Neither
+result changes the published catalog or refresh status. Do not fall back to an
+ordinary session for this request. The caller may stop waiting while the catalog
+owner continues discovery and publishes the result.
+
+If your runtime can be disabled or require a separate executable, implement
+`isModelCatalogRuntimeAvailable()` so OpenClaw can distinguish an unavailable runtime
+from one that needs manual refresh. Check enablement and installation synchronously,
+without launching a process or checking sign-in.
+
 Set a deadline on native requests. Your plugin cannot reload while a discovery call is
 running.
 

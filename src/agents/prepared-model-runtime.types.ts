@@ -46,6 +46,8 @@ export type PreparedNativeModelSelection = {
   provider: string;
   modelId: string;
   runtime: string;
+  isolatedLookup?: true;
+  isIsolatedLookupWaiting?: () => boolean;
 };
 
 export type PreparedModelRuntimeResourceClaim = { release: () => Promise<void> };

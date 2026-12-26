@@ -462,6 +462,8 @@ export type AgentHarnessModelCatalogParams = {
   workspaceDir: string;
   configuredModelRefs?: readonly ModelRef[];
   providerIds?: readonly string[];
+  /** Request discovery without leaving a conversation in native history. */
+  isolatedLookup?: true;
 };
 
 export type AgentHarnessModelCatalogResult =
@@ -469,6 +471,11 @@ export type AgentHarnessModelCatalogResult =
   | {
       entries: readonly import("../model-catalog.types.js").ModelCatalogEntry[];
       outcomes?: readonly import("../../plugins/provider-catalog-outcome.js").ProviderCatalogOutcome[];
+      /**
+       * Decline isolated discovery without changing the published catalog.
+       * `declined` tells the user, in one sentence, what makes it possible.
+       */
+      isolatedLookup?: { declined: string } | "runtime-unavailable";
     };
 
 export type AgentHarnessDescendantCancellationResult = {
@@ -645,6 +652,10 @@ type AgentHarnessContract<
   ): Promise<import("../agent-bundle-mcp-types.js").SessionMcpRuntimeLease | undefined>;
 
   modelCatalogProviderIds?: readonly string[];
+  /** Opt in to catalog discovery that can run without leaving native history. */
+  isolatedModelCatalogLookup?: true;
+  /** Check enablement and installation without starting a process. */
+  isModelCatalogRuntimeAvailable?(): boolean;
   loadModelCatalog?(
     params: AgentHarnessModelCatalogParams,
   ): Promise<AgentHarnessModelCatalogResult>;

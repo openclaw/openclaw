@@ -1,5 +1,8 @@
 import pLimit from "p-limit";
 import { withRemoteModelCatalogSnapshot } from "../model-catalog/remote-overlay.js";
+import { runOutsidePluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
+import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
+import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { createPreparedRuntimeAuthProfileUsageReader } from "./auth-profiles/runtime-snapshots.js";
 import {
   augmentPreparedModelCatalogWithAgentHarness,
@@ -14,7 +17,10 @@ import {
   setPreparedModelFullCatalogAuth,
   type PreparedModelCatalogAuth,
 } from "./prepared-model-runtime-auth.js";
-import { getPreparedModelRuntimeBorrowedSnapshot } from "./prepared-model-runtime-generation-scope.js";
+import {
+  getPreparedModelRuntimeBorrowedSnapshot,
+  runOutsidePreparedModelRuntimePluginGenerationScope,
+} from "./prepared-model-runtime-generation-scope.js";
 import { readCapturedPreparedModelRuntimeCatalog } from "./prepared-model-runtime.capture.js";
 import {
   coversCatalogAcquisition,
@@ -77,6 +83,9 @@ import type {
 
 export const MAX_CONCURRENT_FULL_MODEL_CATALOG_BUILDS = 1;
 const limitFullModelCatalogBuild = pLimit(MAX_CONCURRENT_FULL_MODEL_CATALOG_BUILDS);
+
+/** How long a lookup result that no spawn waited for stays available to the next spawn. */
+const UNDELIVERED_PROBE_RESULT_MS = 5 * 60_000;
 
 export function createPersistentModelCatalogAccess(
   { seedInventory, initialConfiguredCatalog, ...params }: PreparedModelRuntimeCatalogAccessParams,
@@ -153,6 +162,18 @@ export function createPersistentModelCatalogAccess(
   };
   let pending: PendingCatalogAcquisition | undefined;
   let nativePending: Promise<ModelCatalogSnapshot> | undefined;
+  let nativeObservationOrder = 0;
+  const publishedProbeAnswers = new Map<string, number>();
+  type IsolatedProbe = {
+    promise: Promise<ModelCatalogSnapshot>;
+    replacement: Deferred<ModelCatalogSnapshot>;
+    started: number;
+    expiresAt?: number;
+  };
+  const isolatedNativePending = new Map<string, IsolatedProbe>();
+  params.retirementSignal.addEventListener("abort", () => isolatedNativePending.clear(), {
+    once: true,
+  });
   const assertCurrent = () =>
     assertPreparedModelRuntimeInputCurrent(params.agentFacts.input, params.isCurrent);
   const worker = withRemoteModelCatalogSnapshot(params.pluginGeneration.remoteCatalog, () =>
@@ -400,9 +421,37 @@ export function createPersistentModelCatalogAccess(
     refresh = false,
     requireProviderOwnership?: boolean,
   ): Promise<ModelCatalogSnapshot> => {
-    const captured = selection
-      ? getPreparedModelRuntimeBorrowedSnapshot(params.pluginGeneration)
+    const nativeScopeKey = (runtime: string, provider: string) =>
+      JSON.stringify([runtime, normalizeProvider(provider)]);
+    const isolatedKey = selection?.isolatedLookup
+      ? nativeScopeKey(selection.runtime, selection.provider)
       : undefined;
+    const deliver = (key: string, probe: IsolatedProbe) =>
+      probe.promise.finally(() => {
+        if (
+          selection?.isIsolatedLookupWaiting?.() !== false &&
+          isolatedNativePending.get(key) === probe
+        ) {
+          isolatedNativePending.delete(key);
+        }
+      });
+    if (isolatedKey) {
+      assertCurrent();
+      const probe = isolatedNativePending.get(isolatedKey);
+      if (probe && (probe.expiresAt === undefined || probe.expiresAt > Date.now())) {
+        return deliver(isolatedKey, probe);
+      }
+    }
+    const isolated: Omit<IsolatedProbe, "promise"> | undefined = isolatedKey
+      ? {
+          replacement: createDeferredCore<ModelCatalogSnapshot>(),
+          started: ++nativeObservationOrder,
+        }
+      : undefined;
+    const captured =
+      selection && !selection.isolatedLookup
+        ? getPreparedModelRuntimeBorrowedSnapshot(params.pluginGeneration)
+        : undefined;
     const borrowed =
       captured?.loadNativeModelCatalog === loadNativeModelCatalog ? captured : undefined;
     const assertLifetime = capturePreparedModelRuntimeLifetime();
@@ -444,35 +493,56 @@ export function createPersistentModelCatalogAccess(
     const previousNative = nativePending;
     let failedProviders: readonly string[] | undefined;
     const promise = runWithPreparedPluginGeneration(params, async () => {
-      await previousNative?.catch(() => undefined);
-      const settledCatalog = readReadyCatalog();
-      if (settledCatalog) {
-        return settledCatalog;
+      if (!isolated) {
+        await previousNative?.catch(() => undefined);
+        const settledCatalog = readReadyCatalog();
+        if (settledCatalog) {
+          return settledCatalog;
+        }
+        attempt.setPending([], "native");
       }
-      attempt.setPending([], "native");
       let discoveredProviders: string[] = [];
       let completed = false;
-      const failures: Array<{ error: unknown; providers?: readonly string[] }> = [];
+      const failures: Array<{
+        error: unknown;
+        providers?: readonly string[];
+        stale?: (provider: string) => boolean;
+      }> = [];
+      const staleScope = (runtime: string, observed: number) => (provider: string) =>
+        (publishedProbeAnswers.get(nativeScopeKey(runtime, provider)) ?? 0) > observed;
       const startupProviders = new Set(params.agentFacts.providerIds.map(normalizeProvider));
+      const observations: Array<(snapshot: ModelCatalogSnapshot) => ModelCatalogSnapshot> = [];
+      const answeredScopes = new Map<string, number>();
+      const baseCatalog = params.isCurrent()
+        ? (published.inventory?.catalog ?? params.catalogFacts.modelCatalog)
+        : readCatalog();
       const rawCatalog = await augmentPreparedModelCatalogWithAgentHarness({
         input,
         providerIds,
         nativeSelection: selection,
-        requireProviderOwnership,
-        snapshot: params.isCurrent()
-          ? (published.inventory?.catalog ?? params.catalogFacts.modelCatalog)
-          : readCatalog(),
+        requireProviderOwnership: isolatedKey ? true : requireProviderOwnership,
+        snapshot: baseCatalog,
         normalizeProvider,
         preparedSnapshot: readCatalog(),
         pluginRegistry: params.pluginGeneration.pluginRegistry,
         includesProvider: providerIds
           ? (provider) => providerIds.includes(normalizeProvider(provider))
           : undefined,
-        onDiscoveryStarted: (provider) => {
-          attempt.setPending([normalizeProvider(provider)], "native");
+        onDiscoveryStarted: (provider) =>
+          attempt.setPending([normalizeProvider(provider)], "native"),
+        onDiscoveryAnswered: (provider, runtime) => {
+          answeredScopes.set(nativeScopeKey(runtime, provider), ++nativeObservationOrder);
         },
-        onError: (error, failedProviderIds) => {
-          failures.push({ error, providers: failedProviderIds?.map(normalizeProvider) });
+        onObservation: (runtime, apply) => {
+          const stale = staleScope(runtime, ++nativeObservationOrder);
+          observations.push((snapshot) => apply(snapshot, stale));
+        },
+        onError: (error, failedProviderIds, runtime) => {
+          failures.push({
+            error,
+            providers: failedProviderIds?.map(normalizeProvider),
+            stale: runtime ? staleScope(runtime, ++nativeObservationOrder) : undefined,
+          });
         },
         onDiscoveryCompleted: (rows) => {
           completed = true;
@@ -510,7 +580,16 @@ export function createPersistentModelCatalogAccess(
           : undefined;
       assertCurrent();
       const latest = published;
+      const probeAnswered = isolatedKey && answeredScopes.get(isolatedKey);
+      if (!probeAnswered && isolated?.expiresAt !== undefined) {
+        return latest.catalog ?? staticCatalog;
+      }
       const latestInventory = latest.inventory;
+      const latestRaw = latestInventory?.catalog ?? params.catalogFacts.modelCatalog;
+      const mergedCatalog =
+        latestRaw === baseCatalog
+          ? rawCatalog
+          : observations.reduce((snapshot, apply) => apply(snapshot), latestRaw);
       const auth =
         getPreparedModelFullCatalogAuth(latest.inventory?.catalog ?? staticCatalog) ?? currentAuth;
       const nativeScope = preparedSyntheticAuthProviderScope(discoveredProviders);
@@ -524,7 +603,7 @@ export function createPersistentModelCatalogAccess(
         completed || failures.length
           ? {
               catalog: {
-                ...rawCatalog,
+                ...mergedCatalog,
                 authoritative: (latestInventory?.catalog ?? params.catalogFacts.modelCatalog)
                   .authoritative,
               },
@@ -547,28 +626,49 @@ export function createPersistentModelCatalogAccess(
         }
         setCatalogAuth(nextInventory.catalog, catalogAuth);
       }
-      if (completed) {
-        attempt.published(providerIds, "native");
-      } else {
+      if (completed && (!isolated || answeredScopes.size)) {
+        attempt.published(providerIds, "native", undefined, Boolean(isolated));
+      } else if (!isolated) {
         attempt.setPending(undefined, "native");
       }
-      for (const failure of failures) {
-        attempt.failed(failure.error, failure.providers, "native");
+      const currentFailures = failures.flatMap(({ error, providers, stale }) => {
+        const active = providers?.filter((provider) => !stale?.(provider));
+        return providers?.length && !active?.length ? [] : [{ error, providers: active }];
+      });
+      if (!isolated) {
+        for (const failure of currentFailures) {
+          attempt.failed(failure.error, failure.providers, "native");
+        }
       }
       const change = publishCatalog(
         { ...latest, inventory: nextInventory, nativeCatalogAcquired: acquiredNative },
         "native",
         completed && !failures.length && !selection && !providerIds ? inventoryKey : undefined,
       );
+      for (const [key, observed] of answeredScopes) {
+        const probe = isolatedNativePending.get(key);
+        const known = Math.max(probe?.started ?? 0, publishedProbeAnswers.get(key) ?? 0);
+        if (probe && (probe !== isolated || probe.expiresAt !== undefined) && observed > known) {
+          const answer = published.catalog ?? staticCatalog;
+          probe.expiresAt = Date.now() + UNDELIVERED_PROBE_RESULT_MS;
+          probe.promise = Promise.resolve(answer);
+          probe.replacement.resolve(answer);
+        }
+      }
+      if (probeAnswered) {
+        publishedProbeAnswers.set(isolatedKey, probeAnswered);
+      }
       notifyPreparedModelCatalogPublication(change);
-      if (!completed && failures.length && (selection || refresh)) {
-        failedProviders = failures.flatMap((failure) => failure.providers ?? []);
-        throw failures[0]!.error;
+      if (!completed && currentFailures.length && (selection || refresh)) {
+        failedProviders = currentFailures.flatMap((failure) => failure.providers ?? []);
+        throw currentFailures[0]!.error;
       }
       return published.catalog ?? staticCatalog;
     })
       .catch((error: unknown) => {
-        attempt.failed(error, failedProviders ?? providerIds, "native", published.catalog);
+        if (!isolated) {
+          attempt.failed(error, failedProviders ?? providerIds, "native", published.catalog);
+        }
         throw error;
       })
       .finally(() => {
@@ -576,6 +676,15 @@ export function createPersistentModelCatalogAccess(
           nativePending = undefined;
         }
       });
+    if (isolatedKey && isolated) {
+      const probe: IsolatedProbe = Object.assign(isolated, {
+        promise: Promise.race([promise, isolated.replacement.promise]).finally(() => {
+          probe.expiresAt ??= Date.now() + UNDELIVERED_PROBE_RESULT_MS;
+        }),
+      });
+      isolatedNativePending.set(isolatedKey, probe);
+      return deliver(isolatedKey, probe);
+    }
     nativePending = promise;
     return promise;
   };
@@ -746,15 +855,25 @@ export function createPersistentModelCatalogAccess(
     () => (pending ? undefined : published.inventory),
     (options) => acquireCatalog(options, "expiry"),
   );
-  const loadNativeModelCatalog = async (selection?: PreparedNativeModelSelection) =>
-    await retry.waitForDiscovery(
-      acquireNativeCatalog(
-        selection ? [normalizeProvider(selection.provider)] : undefined,
-        selection,
-      ),
-      () => published.catalog ?? staticCatalog,
-      Boolean(selection),
-    );
+  const loadNativeModelCatalog = async (selection?: PreparedNativeModelSelection) => {
+    const load = () =>
+      retry.waitForDiscovery(
+        acquireNativeCatalog(
+          selection ? [normalizeProvider(selection.provider)] : undefined,
+          selection,
+        ),
+        () => published.catalog ?? staticCatalog,
+        Boolean(selection),
+      );
+    // A spawn may stop waiting and end first, so its lookup must not depend on the turn's work or plugin scopes.
+    return await (selection?.isolatedLookup
+      ? runOutsideAsyncWorkScope(() =>
+          runOutsidePreparedModelRuntimePluginGenerationScope(() =>
+            runOutsidePluginRuntimeGenerationScope(load),
+          ),
+        )
+      : load());
+  };
   return {
     accountCatalog,
     initialAuth: currentAuth,

@@ -1,3 +1,4 @@
+import path from "node:path";
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { expect, it, vi } from "vitest";
@@ -42,3 +43,28 @@ it("reports a Vibe sign-in failure only for the Vibe runtime", async () => {
     outcomes: [{ provider: "acp-vibe", status: "auth-rejected", rejectionScope: "catalog" }],
   });
 });
+
+it.each([
+  ["disabled", false, process.execPath, false],
+  ["not installed", true, path.join(process.execPath, "missing-executable"), false],
+  ["enabled and installed", true, process.execPath, true],
+] as const)(
+  "checks catalog availability when %s without running the CLI",
+  (_, enabled, command, expected) => {
+    const harness = createAcpAgentHarness({
+      agent: "vibe",
+      label: "Mistral Vibe",
+      isEnabled: () => enabled,
+      shutdown: () => {},
+      api: createTestPluginApi({
+        id: "acpx",
+        pluginConfig: { agents: { vibe: { command } } },
+        runtime: createPluginRuntimeMock(),
+      }),
+      getRuntime: async () => {
+        throw new Error("availability checks must not start a runtime");
+      },
+    });
+    expect(harness.isModelCatalogRuntimeAvailable?.()).toBe(expected);
+  },
+);
