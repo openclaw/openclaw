@@ -907,7 +907,7 @@ extension RealtimeTalkRelaySession {
         }
         guard shouldCancel else { return }
         self.lastBargeInAtMs = timestampMs
-        if self.cancelOutput(reason: "barge-in") {
+        if self.cancelOutput(reason: "barge-in"), self.toolCallTasks.isEmpty {
             self.onStatus("Listening (Realtime)")
         }
     }

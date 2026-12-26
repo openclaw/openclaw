@@ -68,6 +68,7 @@ final class RealtimeRelayDevice: @unchecked Sendable {
 @MainActor
 final class RealtimeRelayProductionFixture {
     let events = AsyncStream<EventFrame>.makeStream()
+    let runEvents = AsyncStream<EventFrame>.makeStream()
     let requests = RealtimeRelayStartupRequestLog()
     let capture = TestRealtimeTalkAudioCapture()
     let device: RealtimeRelayDevice
@@ -92,7 +93,9 @@ final class RealtimeRelayProductionFixture {
             stopPlayback: device.stop, playbackTime: { nil })
         self.session = RealtimeTalkRelaySession(
             transport: RealtimeTalkRelayTransport(
-                subscribeServerEvents: { [events] _ in events.stream },
+                subscribeServerEvents: { [events, runEvents, requests] _ in
+                    await requests.snapshot().isEmpty ? events.stream : runEvents.stream
+                },
                 request: { [requests, events] method, params, _ in
                     await requests.record(method: method, params: params)
                     switch method {
@@ -107,6 +110,7 @@ final class RealtimeRelayProductionFixture {
                         return created
                     case "talk.catalog": return try realtimeRelayCatalogData(supportsBargeIn: supportsBargeIn)
                     case "talk.session.cancelOutput": return Data(#"{"ok":true,"status":"applied"}"#.utf8)
+                    case "talk.client.toolCall": return Data(#"{"runId":"run-1"}"#.utf8)
                     default: return Data(#"{"ok":true}"#.utf8)
                     }
                 }),
@@ -132,6 +136,7 @@ final class RealtimeRelayProductionFixture {
     func close() {
         self.session?.stop()
         self.events.continuation.finish()
+        self.runEvents.continuation.finish()
     }
 }
 
@@ -210,32 +215,49 @@ struct RealtimeTalkRelaySessionReviewTests {
 }
 
 extension RealtimeTalkRelaySessionCancellationTests {
-    @Test(arguments: ["user", "barge-in"])
-    func `production cancellation fences late audio through response and clear`(reason: String) async throws {
+    @Test(arguments: [("user", false), ("barge-in", false), ("barge-in", true)])
+    func `production cancellation fences late audio through response and clear`(
+        reason: String,
+        duringToolCall: Bool) async throws
+    {
         let f = try RealtimeRelayProductionFixture()
         defer { f.close() }
         try await f.start()
         f.send(outputAudioEvent(turnId: "a", data: Data(repeating: 1, count: 960)))
         try await f.device.waitForFrames(1)
         if reason == "barge-in" {
+            var payload: [String: Any] = [
+                "relaySessionId": "relay-1", "type": "transcript",
+                "role": "user", "text": "Question", "final": true,
+            ]
+            if duringToolCall {
+                payload = [
+                    "relaySessionId": "relay-1", "type": "toolCall",
+                    "callId": "call-1", "name": "lookup", "args": [:],
+                ]
+            }
             await f.session._test_handleGatewayEvent(EventFrame(
-                type: "event",
-                event: "talk.event",
-                payload: AnyCodable([
-                    "relaySessionId": "relay-1", "type": "transcript",
-                    "role": "user", "text": "Question", "final": true,
-                ] as [String: Any])))
+                type: "event", event: "talk.event", payload: AnyCodable(payload)))
+            if duringToolCall { try await f.requests.waitForRequestCount(3) }
             #expect(f.statuses.last == "Thinking…")
             f.capture.emit(RealtimeTalkAudioFrame(
                 data: Data([1, 2]),
                 timestampMs: ProcessInfo.processInfo.systemUptime * 1000 + 1000,
                 rms: 0.5))
         } else { #expect(f.session.cancelOutput()) }
-        try await f.requests.waitForRequestCount(3)
+        try await f.requests.waitForRequestCount(duringToolCall ? 4 : 3)
         let cancel = try #require(await f.requests.snapshot().last)
         #expect(cancel.method == "talk.session.cancelOutput")
         #expect(cancel.params?["turnId"]?.stringValue == "a")
         #expect(cancel.params?["reason"]?.stringValue == reason)
+        if duringToolCall {
+            #expect(f.statuses.last == "Thinking…")
+            f.runEvents.continuation.yield(EventFrame(
+                type: "event",
+                event: "chat",
+                payload: AnyCodable(["runId": "run-1", "state": "aborted"])))
+            await f.session._test_waitForToolCalls()
+        }
         #expect(reason != "barge-in" || f.statuses.last == "Listening (Realtime)")
         let task = f.session._test_outputCancellationTask()
         await task?.value
