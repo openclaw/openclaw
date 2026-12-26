@@ -141,19 +141,10 @@ class ChatAttachmentImportTest {
   @Test
   fun oversizedSharedDocumentDoesNotDropValidFilesOnEitherSide() =
     runBlocking {
-      val resolver = RuntimeEnvironment.getApplication().contentResolver
       val first = registerDocument(ReadCase("first", 1, 1))
       val large = registerDocument(ReadCase("large", 144L * 1024 * 1024, null))
       val last = registerDocument(ReadCase("last", 2, 2))
-      val draft =
-        ChatShareDraft(
-          id = 1,
-          text = "caption",
-          attachments = listOf(first, large, last).map { SharedAttachment(it.uri, SharedAttachmentKind.Document, "application/pdf") },
-          droppedAttachmentCount = 0,
-        )
-
-      val staged = stageChatShareDraft(draft) { loadSharedAttachment(resolver, it) }
+      val staged = stageShare(listOf(first, large, last).map { SharedAttachment(it.uri, SharedAttachmentKind.Document, "application/pdf") })
 
       assertEquals("caption", staged.text)
       assertEquals(listOf("AA==", "AAE="), staged.attachments.map { it.base64 })
@@ -164,10 +155,82 @@ class ChatAttachmentImportTest {
       assertTrue(large.stream.closed)
     }
 
-  private fun registerDocument(fixture: ReadCase): DocumentInput {
+  @Test
+  fun mixedShareReportsOversizedFileAndCombinedBudgetOmission() =
+    runBlocking {
+      val mib = 1024L * 1024
+      val oversized = registerDocument(ReadCase("oversized", 19 * mib / 2, 19 * mib / 2), "large.pdf")
+      val kept = registerDocument(ReadCase("kept", 6 * mib, 6 * mib), "kept.pdf")
+      val dropped = registerDocument(ReadCase("dropped", 3 * mib, 3 * mib), "dropped.pdf")
+      val owner = ChatComposerOwner("gateway", "main", "main")
+      val state = ChatComposerStateStore()
+
+      val staged = stageShare(listOf(oversized, kept, dropped).map { SharedAttachment(it.uri, SharedAttachmentKind.Document, "application/pdf") })
+      state.addSharedAttachments(owner, staged)
+
+      assertEquals(1, staged.failedAttachmentCount)
+      assertEquals(1, staged.droppedAttachmentCount)
+      assertEquals(listOf("kept.pdf"), state.attachments.value[owner]?.map { it.fileName })
+      val notice = state.attachmentNotices.value[owner] as ChatComposerAttachmentNotice.TooLarge
+      assertEquals(
+        "“large.pdf” exceeds the 8 MiB limit. Choose a smaller file. At least one other attachment was omitted.",
+        notice.text().resolveNativeText(),
+      )
+    }
+
+  @Test
+  fun oversizedSharedVideoReportsVideoLimit() =
+    runBlocking {
+      val video = registerDocument(ReadCase("video", 12_386_305, 12_386_305), "clip.mp4", "video/mp4")
+      val staged = stageShare(listOf(SharedAttachment(video.uri, SharedAttachmentKind.Video, "video/mp4")))
+
+      assertEquals(0L, video.stream.bytesRead)
+      assertTrue(staged.attachments.isEmpty())
+      assertEquals(1, staged.failedAttachmentCount)
+      val owner = ChatComposerOwner("gateway", "main", "main")
+      val state = ChatComposerStateStore()
+      state.addSharedAttachments(owner, staged)
+      val notice = state.attachmentNotices.value[owner] as ChatComposerAttachmentNotice.TooLarge
+      assertEquals(12_386_304L, notice.limitBytes)
+      assertEquals("“clip.mp4” exceeds the 11.8 MiB limit. Choose a smaller file.", notice.text().resolveNativeText())
+    }
+
+  @Test
+  fun changedProviderTypesReportAttachmentFailuresNotImageOrSizeFailures() =
+    runBlocking {
+      val owner = ChatComposerOwner("gateway", "main", "main")
+      val input = registerDocument(ReadCase("changed", 1, 1), "changed.txt", "text/plain")
+      val originalTypes =
+        listOf(
+          SharedAttachmentKind.Document to "application/pdf",
+          SharedAttachmentKind.Video to "video/mp4",
+          SharedAttachmentKind.Audio to "audio/mpeg",
+          SharedAttachmentKind.Image to "image/jpeg",
+        )
+      for ((kind, mimeType) in originalTypes) {
+        val state = ChatComposerStateStore()
+        val staged = stageShare(listOf(SharedAttachment(input.uri, kind, mimeType)))
+        state.addSharedAttachments(owner, staged)
+
+        assertEquals(mimeType, 1, staged.failedAttachmentCount)
+        assertEquals(mimeType, ChatComposerAttachmentNotice.Attachment, state.attachmentNotices.value[owner])
+      }
+    }
+
+  private suspend fun stageShare(attachments: List<SharedAttachment>): StagedChatShare {
+    val resolver = RuntimeEnvironment.getApplication().contentResolver
+    val draft = ChatShareDraft(id = 1, text = "caption", attachments = attachments, droppedAttachmentCount = 0)
+    return stageChatShareDraft(draft) { loadSharedAttachment(resolver, it) }
+  }
+
+  private fun registerDocument(
+    fixture: ReadCase,
+    fileName: String = "document.pdf",
+    mimeType: String = "application/pdf",
+  ): DocumentInput {
     val authority = "ai.openclaw.app.document-import-" + fixture.name
-    val uri = Uri.parse("content://$authority/document.pdf")
-    val provider = SizedDocumentProvider(fixture.declaredSize, fixture.queryFailure)
+    val uri = Uri.parse("content://$authority/$fileName")
+    val provider = SizedDocumentProvider(fixture.declaredSize, fixture.queryFailure, mimeType)
     provider.attachInfo(RuntimeEnvironment.getApplication(), ProviderInfo().apply { this.authority = authority })
     ShadowContentResolver.registerProviderInternal(authority, provider)
     val stream = PatternInputStream(fixture.actualSize)
@@ -222,10 +285,11 @@ private class PatternInputStream(
 private class SizedDocumentProvider(
   private val size: Long?,
   private val queryFailure: RuntimeException?,
+  private val mimeType: String,
 ) : ContentProvider() {
   override fun onCreate(): Boolean = true
 
-  override fun getType(uri: Uri): String = "application/pdf"
+  override fun getType(uri: Uri): String = mimeType
 
   override fun query(
     uri: Uri,
@@ -240,7 +304,7 @@ private class SizedDocumentProvider(
       addRow(
         columns.map { column ->
           when (column) {
-            OpenableColumns.DISPLAY_NAME -> "document.pdf"
+            OpenableColumns.DISPLAY_NAME -> uri.lastPathSegment
             OpenableColumns.SIZE -> size
             else -> null
           }

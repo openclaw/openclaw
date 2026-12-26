@@ -13,6 +13,7 @@ import ai.openclaw.app.chat.VoiceNoteRecorderState
 import ai.openclaw.app.chat.resolveChatComposerOwner
 import ai.openclaw.app.chat.resolveChatComposerRoutingOwner
 import ai.openclaw.app.claimChatDraftForOwner
+import ai.openclaw.app.i18n.resolveNativeText
 import android.net.Uri
 import androidx.compose.runtime.saveable.SaverScope
 import kotlinx.coroutines.CancellationException
@@ -80,6 +81,22 @@ class ChatComposerDraftTest {
     val afterCancel = requireNotNull(state.beginSend(owner).request)
     assertEquals("Caption waiting for a picked file", afterCancel.message)
     assertTrue(afterCancel.attachments.isEmpty())
+  }
+
+  @Test
+  fun failedPickerImportReleasesSendAndReportsAnAttachmentRatherThanAnImage() {
+    val owner = ChatComposerOwner("gateway", "main", "main")
+    val state = ChatComposerStateStore()
+    state.textDrafts[owner] = "Caption"
+    val authorization = requireNotNull(state.beginMediaAcquisition(owner))
+    val importId = requireNotNull(state.beginMediaImport(owner, authorization, owner.sessionKey))
+
+    assertEquals(ChatComposerSendStartResult.Unavailable, state.beginSend(owner).result)
+    state.completeMediaImport(importId, emptyList(), failedCount = 1)
+
+    assertEquals(ChatComposerAttachmentNotice.Attachment, state.attachmentNotices.value[owner])
+    assertFalse(state.hasPendingImport(owner))
+    assertEquals("Caption", state.beginSend(owner).request?.message)
   }
 
   @Test
@@ -952,6 +969,30 @@ class ChatComposerDraftTest {
     store.remove(to, store.get(to).mapTo(mutableSetOf()) { it.id })
     assertEquals(0, store.migrateMatching(to, to.sessionKey).omittedCount)
     assertEquals(null, store.attachments.value[to])
+  }
+
+  @Test
+  fun ownerMigrationReportsNewDropAlongsideSizeWarningFromEitherDraft() {
+    val from = ChatComposerOwner("gateway", "main", "main", routingVerified = false)
+    val to = ChatComposerOwner("gateway", "main", "agent:main:device")
+    val destination = (1..7).map { pendingAttachment("destination-$it") }
+    val source = listOf(pendingAttachment("source-1"), pendingAttachment("source-2"))
+    for (warningOwner in listOf(from, to)) {
+      val state = ChatComposerStateStore()
+      state.addAttachments(to, destination)
+      state.addAttachments(from, source)
+      state.reportAttachmentOmission(warningOwner, 1, ChatComposerAttachmentNotice.TooLarge("large.pdf", 8L * 1024 * 1024))
+
+      state.resolveAliases(to, to.sessionKey)
+
+      assertEquals(destination + source.first(), state.attachments.value[to])
+      assertNull(state.attachmentNotices.value[from])
+      val notice = state.attachmentNotices.value[to] as ChatComposerAttachmentNotice.TooLarge
+      assertEquals(
+        "“large.pdf” exceeds the 8 MiB limit. Choose a smaller file. At least one other attachment was omitted.",
+        notice.text().resolveNativeText(),
+      )
+    }
   }
 
   @Test
