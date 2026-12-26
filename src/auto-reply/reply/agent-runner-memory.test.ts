@@ -244,7 +244,10 @@ describe("runMemoryFlushIfNeeded", () => {
           sourceTool: "progress_card_refresh",
         };
       }
-      await runDefaultMemoryFlush(entry, { compactionPending: true, followupRun });
+      await writeTestSessionStore(path.join(rootDir, "sessions.json"), "main", entry);
+      const result = await runDefaultMemoryFlush(entry, { compactionPending: true, followupRun });
+      expect(result.outcome).toBe("completed");
+      expect(runEmbeddedAgentMock).toHaveBeenCalledOnce();
       expect(
         Boolean(runEmbeddedAgentEntryMock.mock.calls[0]?.[0].modelResolve.modelSelectionLocked),
       ).toBe(locked);
