@@ -19,8 +19,7 @@ enum ChatInlineGlyph {
         for name: String,
         font: Font,
         environment: EnvironmentValues,
-        favicon: CGImage? = nil,
-        ink: Color? = nil) -> Text
+        favicon: CGImage? = nil) -> Text
     {
         // An image exactly one cap tall, with its bottom at the baseline, fits inside the line.
         let side: CGFloat = if #available(iOS 26, *) {
@@ -47,17 +46,21 @@ enum ChatInlineGlyph {
         } else {
             return Text(Image(systemName: "link")).foregroundStyle(.tint)
         }
-        let glyph = Text(Image(uiImage: image))
-        return ink.map { glyph.foregroundColor($0) } ?? glyph.foregroundStyle(.tint)
+        return Text(Image(uiImage: image)).foregroundStyle(.tint)
     }
 
     static func personText(_ name: String, profileID: String, font: Font, environment: EnvironmentValues) -> Text {
         let labelFont: UIFont = if #available(iOS 26, *) {
-            font.weight(.semibold).resolve(in: environment.fontResolutionContext).ctFont as UIFont
+            font.weight(.regular).resolve(in: environment.fontResolutionContext).ctFont as UIFont
         } else {
-            OpenClawChatTypography.mentionUIFont
+            OpenClawChatTypography.bodyUIFont
         }
-        let image = person(name, profileID: profileID, font: labelFont, dark: environment.colorScheme == .dark)
+        let image = person(
+            name,
+            profileID: profileID,
+            font: labelFont,
+            dark: environment.colorScheme == .dark,
+            accent: environment.openClawChatUserAccent)
         guard let cgImage = image.cgImage else { return Text(verbatim: "@" + name) }
         let glyph = Image(cgImage, scale: image.scale, label: Text(verbatim: "@" + name))
         return Text(glyph).baselineOffset(self.initialsBaselineOffset(

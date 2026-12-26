@@ -15,6 +15,7 @@ import {
   requestTelegramPrivateAppTurn,
   resolveTelegramPrivateProductionBot,
 } from "./private-production.runtime.js";
+import { usesOnlyPrimaryTelegramFixture } from "./scenario-selection.js";
 import { buildTelegramQaConfig, waitForTelegramChannelRunning } from "./telegram-api.runtime.js";
 import { TelegramUserbotDriver, type TelegramUserbotUpdate } from "./userbot-driver.runtime.js";
 import {
@@ -99,6 +100,8 @@ export async function createTelegramQaTransportAdapter(
   const leasedRuntime = privateProduction
     ? undefined
     : await (async () => {
+        const primaryOnly =
+          options.scenarioIds?.length && options.scenarioIds.every(usesOnlyPrimaryTelegramFixture);
         const credentialLease = await acquireQaCredentialLease<TelegramRuntimeCredential>({
           kind: "telegram-test-userbot",
           source: options.credentialSource || "convex",
@@ -115,7 +118,14 @@ export async function createTelegramQaTransportAdapter(
           throw error;
         }
         return {
-          credential: credentialLease.payload,
+          credential: primaryOnly
+            ? {
+                ...credentialLease.payload,
+                participants: undefined,
+                forumGroupId: undefined,
+                forumTopicId: undefined,
+              }
+            : credentialLease.payload,
           credentialLease,
           heartbeat: startQaCredentialLeaseHeartbeat(credentialLease),
         };

@@ -152,7 +152,12 @@ suite.define(() => {
             { key: sessionKey, label: "Release review", kind: "direct" },
             { key: "agent:main:main", label: "Home", kind: "direct" },
           ],
-          historyMessages: history,
+          historyMessages: sequence([
+            ...history,
+            message("quoted-answer", "assistant", "Thanks for checking.", {
+              replyToId: "peer-first",
+            }),
+          ]),
           presenceUsers: [self, peer].map((person) => ({
             id: person.senderId,
             name: person.senderName,
@@ -239,7 +244,7 @@ suite.define(() => {
   );
 
   it.each(["explicit", "current", "automatic"])(
-    "omits excerpts only for an adjacent %s reply",
+    "keeps the %s reply accessible when search hides the adjacent question",
     async (replyKind) => {
       const source = message("adjacent-prompt", "user", "Check the release checklist.", {
         ...peer,
@@ -273,7 +278,12 @@ suite.define(() => {
           );
           const older = page.locator('.chat-group.assistant:has([data-entry-id="older-answer"])');
           await page.locator('[data-entry-id="older-answer"]').waitFor();
-          await replyButton(adjacent, "Replying to Jordan Lee").waitFor();
+          await adjacent.getByText("The checklist looks good.", { exact: true }).waitFor();
+          if (replyKind === "automatic") {
+            expect(await adjacent.locator(".chat-reply-attribution").count()).toBe(0);
+          } else {
+            await replyButton(adjacent, "Replying to Jordan Lee").waitFor();
+          }
           await replyButton(older, "Replying to Jordan Lee").waitFor();
           expect(await adjacent.locator(".chat-reply-attribution__excerpt").count()).toBe(0);
           expect(await older.locator(".chat-reply-attribution__excerpt").textContent()).toBe(
@@ -443,7 +453,10 @@ suite.define(() => {
           { runId: "edit-run" },
           { toolName: "edit", toolCallId: "edit-rule" },
         ),
-        message("edit-answer", "assistant", "The rule is fixed.", { runId: "edit-run" }),
+        message("edit-answer", "assistant", "The rule is fixed.", {
+          runId: "edit-run",
+          ...(shared ? { replyToId: "edit-prompt" } : {}),
+        }),
       ]);
       await suite.withPage(
         { viewport: { width: 1200, height: 900 }, locale: "en-US" },
