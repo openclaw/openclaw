@@ -24,8 +24,9 @@ export function recoverCronRunsInWorker(
       const receiptSchema = prepareCronRunReceiptWriteSchema(db);
       const rows = loadCronRows(db, input.storeKey);
       const jobs = loadedCronStoreFromRows(rows).store.jobs;
+      const jobsById = new Map(jobs.map((job) => [job.id, job]));
       for (const row of rows) {
-        const job = jobs.find((candidate) => candidate.id === row.job_id);
+        const job = jobsById.get(row.job_id);
         if (job) {
           rebindRunReceipts(db, row, job);
         }
