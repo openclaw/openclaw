@@ -5,7 +5,7 @@ export { addGatewayClientOptions, callGatewayFromCli } from "../cli/gateway-rpc.
 export type { GatewayRpcOpts } from "../cli/gateway-rpc.js";
 export { isGatewayClientRequestError, isGatewayTransportError } from "../gateway/call.js";
 export { redactSensitiveUrlLikeString } from "@openclaw/net-policy/redact-sensitive-url";
-export { isLoopbackHost } from "../gateway/net.js";
+export { isLocalDirectRequest, isLoopbackHost } from "../gateway/net.js";
 export { resolveHostedPluginSurfaceUrl } from "../gateway/hosted-plugin-surface-url.js";
 export type { HostedPluginSurfaceUrlParams } from "../gateway/hosted-plugin-surface-url.js";
 export {
