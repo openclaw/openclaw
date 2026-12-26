@@ -145,7 +145,7 @@ it("runs a script with its owner’s rights across another administrator’s cha
       };
       const toggle = (enabled: boolean) => rpc(manager, "cron.update", { id, patch: { enabled } });
       const switchOnAndOff = async (client: Parameters<typeof rpc>[0]) => {
-        for (const enabled of [true, false]) {
+        for (const enabled of [true, true, false, false]) {
           await rpc(client, "cron.update", { id, patch: { enabled } });
         }
       };
