@@ -17,6 +17,27 @@ import {
 const log = { warn: vi.fn() };
 beforeEach(() => log.warn.mockClear());
 
+it("joins a late realtime relay on the same connection while early cleanup is pending", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const earlyGate = createDeferred();
+    const lateGate = createDeferred();
+    const early = vi.fn(() => earlyGate.promise);
+    const late = vi.fn(() => lateGate.promise);
+    const close = prepareClose([{ connId: "same-connection" }], log);
+    register("same-connection", "realtime-relay", early);
+    close.beginProviderClose();
+    register("same-connection", "realtime-relay", late);
+    const draining = close.drain();
+    try {
+      expect(early).toHaveBeenCalledOnce();
+      expect(late).toHaveBeenCalledOnce();
+    } finally {
+      earlyGate.resolve();
+      lateGate.resolve();
+      await draining;
+    }
+  }));
+
 it("starts the Talk persistence grace period at close, not at early provider cleanup", () =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
     const gate = createDeferred();
