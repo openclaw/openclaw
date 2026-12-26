@@ -177,13 +177,15 @@ export function resolveAllowlistBlockedProviderHint(params: {
     const choices = allChoices.filter(
       (choice) => normalizeProviderId(choice.providerId) === normalized,
     );
-    const startableChoices = choices.filter(isProviderCliLoginChoiceStartable);
     const entries = policyIds.map((id) => `"${id}"`).join(", ");
     const hint = `Provider "${params.provider}" is installed but blocked by \`plugins.allow\`. Add ${entries} to \`plugins.allow\` to enable sign-in.`;
     const blockOnlyHint = `Provider "${params.provider}" is installed but blocked by \`plugins.allow\`. Add ${entries} to \`plugins.allow\` and retry.`;
     if (params.mode === "gateway") {
-      return startableChoices.some(
-        (choice) => !method || matchesProviderLoginMethod(choice, method),
+      return choices.some(
+        (choice) =>
+          choice.providerId === normalized &&
+          isProviderCliLoginChoiceStartable(choice) &&
+          (!method || matchesProviderLoginMethod(choice, method)),
       )
         ? hint
         : undefined;
@@ -201,13 +203,28 @@ export function resolveAllowlistBlockedProviderHint(params: {
       const authTarget = blockedOwners
         .flatMap((id) => Object.entries(snapshot.byPluginId.get(id)?.providerAuthAliases ?? {}))
         .find(([alias]) => normalizeProviderId(alias) === normalized)?.[1];
-      if (
-        typeof authTarget === "string" &&
-        allChoices.some(
-          (choice) => normalizeProviderId(choice.providerId) === normalizeProviderId(authTarget),
-        )
-      ) {
-        return `Provider "${params.provider}" is installed but blocked by \`plugins.allow\`. Add ${entries} to \`plugins.allow\`, then sign in with \`--provider ${authTarget}\`.`;
+      const targetChoices =
+        typeof authTarget === "string"
+          ? allChoices.filter(
+              (choice) =>
+                normalizeProviderId(choice.providerId) === normalizeProviderId(authTarget),
+            )
+          : [];
+      if (targetChoices.length > 0) {
+        const matching = targetChoices.filter(
+          (choice) => method && matchesProviderLoginMethod(choice, method),
+        );
+        const methodFlags = method
+          ? [
+              ...new Set(
+                (matching.length > 0 ? matching : targetChoices).map(
+                  (choice) => ` --method ${choice.methodId.toLowerCase()}`,
+                ),
+              ),
+            ].toSorted((a, b) => a.localeCompare(b))
+          : [""];
+        const commands = methodFlags.map((flag) => `\`--provider ${authTarget}${flag}\``);
+        return `Provider "${params.provider}" is installed but blocked by \`plugins.allow\`. Add ${entries} to \`plugins.allow\`, then sign in with ${commands.join(" or ")}.`;
       }
     }
     if (method === "device-code") {

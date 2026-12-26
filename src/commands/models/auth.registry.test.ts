@@ -515,3 +515,45 @@ it("offline allowlist diagnostic names a catalog-only provider", async () => {
     );
   }
 });
+
+it("allowlist diagnostic keeps an alias's method and matches Gateway preflight", async () => {
+  const root = fs.realpathSync(tempDirs.makeTempDir());
+  const pluginDir = path.join(root, "provider");
+  fs.mkdirSync(pluginDir);
+  const choice = (provider: string, method: string, appGuidedAuth?: string) => ({
+    provider,
+    method,
+    choiceId: `${provider}-${method}`,
+    ...(appGuidedAuth ? { appGuidedAuth, credentialOnly: true } : { appGuidedSecret: true }),
+  });
+  writeFixtureJsonSync(path.join(pluginDir, "openclaw.plugin.json"), {
+    id: "allowlist-method-fixture",
+    providers: ["fixture-target", "Fixture-Mixed", "fixture-lower"],
+    providerAuthAliases: { "fixture-alias": "fixture-target" },
+    providerAuthChoices: [
+      choice("fixture-target", "api-key"),
+      choice("fixture-target", "oauth", "device-code"),
+      choice("Fixture-Mixed", "device", "device-code"),
+      choice("fixture-lower", "device", "device-code"),
+    ],
+    configSchema: { type: "object" },
+  });
+  fs.writeFileSync(path.join(pluginDir, "index.cjs"), "module.exports = { register() {} };");
+  vi.stubEnv("OPENCLAW_STATE_DIR", root);
+  vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(root, "openclaw.json"));
+  vi.stubEnv("OPENCLAW_DISABLE_BUNDLED_PLUGINS", "1");
+  const config = { plugins: { allow: ["some-other-plugin"], load: { paths: [pluginDir] } } };
+  const hint = (mode: "gateway" | "offline", provider: string, method?: string) =>
+    resolveAllowlistBlockedProviderHint({ provider, method, config, workspaceDir: root, mode });
+
+  const target = "then sign in with `--provider fixture-target";
+  expect(hint("offline", "fixture-alias")).toContain(`${target}\`.`);
+  expect(hint("offline", "fixture-alias", " API-Key ")).toContain(`${target} --method api-key\`.`);
+  expect(hint("offline", "fixture-alias", "device-code")).toContain(`${target} --method oauth\`.`);
+  expect(hint("offline", "fixture-alias", "no-such-method")).toContain(
+    `${target} --method api-key\` or \`--provider fixture-target --method oauth\`.`,
+  );
+  expect(hint("offline", "Fixture-Mixed", "device")).toContain("to enable sign-in");
+  expect(hint("gateway", "fixture-lower", "device")).toContain("to enable sign-in");
+  expect(hint("gateway", "fixture-mixed", "device")).toBeUndefined();
+});
