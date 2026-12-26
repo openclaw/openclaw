@@ -79,7 +79,7 @@ function resolveHostExecMemoryBudget(): HostExecMemoryBudget | undefined {
 type SampledMemory = HostExecMemoryUsage & {
   exact?: boolean;
   rssBytes?: number;
-  totalSwapBytes?: number;
+  vmSwapBytes?: number;
 };
 type Census = {
   memory: (pid: number) => Promise<SampledMemory>;
@@ -174,13 +174,17 @@ function createCensus(): { regular: Census; exact: Census } {
     try {
       const rollup = await readSmallKernelFile(`/proc/${pid}/smaps_rollup`);
       if (rollup.includes(pssField)) {
+        const status =
+          readStatusNumber(rollup, rollupSwapField) > 0
+            ? await readStatus(pid).catch(() => undefined)
+            : undefined;
         return {
           memoryBytes: readStatusNumber(rollup, pssField) * 1024,
           swapBytes: readStatusNumber(rollup, swapPssField) * 1024,
           rssBytes: rollup.includes(rollupRssField)
             ? readStatusNumber(rollup, rollupRssField) * 1024
             : undefined,
-          totalSwapBytes: readStatusNumber(rollup, rollupSwapField) * 1024,
+          vmSwapBytes: status?.swapBytes,
           exact: true,
         };
       }
@@ -372,7 +376,7 @@ function replaceSnapshot(watch: Watch, snapshot: Snapshot, rootPid?: number): bo
   usage.memoryBytes = snapshot.extra.memoryBytes;
   usage.swapBytes = snapshot.extra.swapBytes;
   let rssBytes: number | undefined = watch.overcount ? 0 : undefined;
-  let totalSwapBytes = 0;
+  let vmSwapBytes = 0;
   let newDescendant = false;
   for (const [pid, charge] of snapshot.pids) {
     const oldCharge = previous.pids.get(pid);
@@ -381,13 +385,13 @@ function replaceSnapshot(watch: Watch, snapshot: Snapshot, rootPid?: number): bo
     usage.swapBytes += charge.swapBytes;
     if (rssBytes !== undefined) {
       rssBytes = charge.rssBytes === undefined ? undefined : rssBytes + charge.rssBytes;
-      totalSwapBytes += charge.totalSwapBytes ?? 0;
+      vmSwapBytes += charge.vmSwapBytes ?? 0;
     }
     updatePidCharge(watch, pid, oldCharge, charge);
   }
   if (watch.overcount && rssBytes !== undefined) {
     watch.overcount.memoryBytes = Math.max(0, rssBytes - usage.memoryBytes);
-    watch.overcount.swapBytes = Math.max(0, totalSwapBytes - usage.swapBytes);
+    watch.overcount.swapBytes = Math.max(0, vmSwapBytes - usage.swapBytes);
   }
   watch.snapshot = snapshot;
   return newDescendant;
@@ -514,12 +518,20 @@ function assess() {
             confirmedWinner = watch;
           }
         }
-        needsRankConfirmation = approximateWatches.some(
-          (watch) =>
-            !watch.confirmFailed &&
-            watch !== confirmedWinner &&
-            watch.usage[confirmedDimension] > confirmedLargest,
-        );
+        needsRankConfirmation = approximateWatches.some((watch) => {
+          if (watch.confirmFailed || watch === confirmedWinner) {
+            return false;
+          }
+          if (watch.usage[confirmedDimension] > confirmedLargest) {
+            return true;
+          }
+          for (const usage of watch.snapshot.pids.values()) {
+            if (usage.exact === false && nearBudget(usage, budget)) {
+              return true;
+            }
+          }
+          return false;
+        });
       }
       if (!confirmedDimension || needsRankConfirmation) {
         if (needsRankConfirmation) {

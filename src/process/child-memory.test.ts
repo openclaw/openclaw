@@ -384,21 +384,44 @@ it.each([
   },
 );
 
-it("resumes cheap reads after the same processes release shared pages", async () => {
-  let rss = 80;
-  const reads = procfs.readFile.mockImplementation(async (file) =>
-    file.endsWith("/status")
-      ? `VmRSS: ${rss} kB\n`
-      : `rollup\nRss: ${rss} kB\nPss: 24 kB\nSwap: 0 kB\nSwapPss: 0 kB\n`,
-  );
-  watch(100);
-  watch(200);
-  await vi.advanceTimersByTimeAsync(2000);
-  rss = 24;
-  await vi.advanceTimersByTimeAsync(5000);
-  reads.mockClear();
-  await vi.advanceTimersByTimeAsync(5000);
-  expect(reads.mock.calls).toEqual([["/proc/100/status"], ["/proc/200/status"]]);
+it.each([0, 96])(
+  "resumes cheap reads after processes release pages with %i kB of backing shmem swap",
+  async (shmem) => {
+    let rss = 80;
+    const reads = procfs.readFile.mockImplementation(async (file) =>
+      file.endsWith("/status")
+        ? `VmRSS: ${rss} kB\n`
+        : `rollup\nRss: ${rss} kB\nPss: 24 kB\nSwap: ${shmem} kB\nSwapPss: 0 kB\n`,
+    );
+    watch(100);
+    watch(200);
+    await vi.advanceTimersByTimeAsync(2000);
+    rss = 24;
+    await vi.advanceTimersByTimeAsync(5000);
+    reads.mockClear();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(reads.mock.calls).toEqual([["/proc/100/status"], ["/proc/200/status"]]);
+  },
+);
+
+it("confirms an understated near-limit contender before choosing a smaller confirmed command", async () => {
+  const peer = createDeferred<string>();
+  procfs.readFile.mockImplementation(async (file) => {
+    if (file === "/proc/100/status") {
+      return "VmRSS: 127 kB\n";
+    }
+    if (file === "/proc/200/status") {
+      return "VmRSS: 131 kB\n";
+    }
+    return file === "/proc/100/smaps_rollup" ? "rollup\nPss: 132 kB\n" : peer.promise;
+  });
+  const larger = watch(100);
+  const smaller = watch(200);
+  await vi.advanceTimersByTimeAsync(1000);
+  peer.resolve("rollup\nPss: 129 kB\n");
+  await vi.advanceTimersByTimeAsync(0);
+  expect(larger.onLimit).toHaveBeenCalledOnce();
+  expect(smaller.onLimit).not.toHaveBeenCalled();
 });
 
 it("keeps peers on status reads and forgets overcount when the shared tree changes", async () => {
