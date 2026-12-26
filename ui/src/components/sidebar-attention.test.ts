@@ -1,5 +1,6 @@
 /* @vitest-environment jsdom */
 
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../test/helpers/promise.js";
@@ -590,19 +591,23 @@ describe("sidebar attention refresh ownership", () => {
       stored: {} as Record<string, unknown>,
       readsFail: false,
       writesFail: false,
+      revision: 1,
     };
     const request = vi.fn(
-      async (
-        method: string,
-        params?: { entries?: Record<string, unknown>; expectedEntries?: Record<string, unknown> },
-      ) => {
+      async (method: string, params?: unknown) => {
+        const entries = asNullableRecord(asNullableRecord(params)?.entries);
+        const expected = asNullableRecord(asNullableRecord(params)?.expectedEntries);
         switch (method) {
           case "cron.list":
             return cronResponse();
           case "models.authStatus":
             return { ts: 1, providers: [] };
           case "mentions.list":
-            return { gatewayInstanceId: "boot-a", revision: 1, items: state.mentions };
+            return {
+              gatewayInstanceId: "boot-a",
+              revision: state.revision,
+              items: state.mentions,
+            };
           case "users.prefs.get":
             if (state.readsFail) {
               throw new Error("read timed out");
@@ -613,14 +618,14 @@ describe("sidebar attention refresh ownership", () => {
               throw new Error("write timed out");
             }
             if (
-              Object.entries(params?.expectedEntries ?? {}).some(
+              Object.entries(expected ?? {}).some(
                 ([key, value]) =>
                   JSON.stringify(state.stored[key] ?? null) !== JSON.stringify(value),
               )
             ) {
               return { status: "conflict" };
             }
-            state.stored = { ...state.stored, ...params?.entries };
+            state.stored = { ...state.stored, ...entries };
             return { status: "ok" };
         }
         throw new Error(`Unexpected request: ${method}`);
@@ -658,7 +663,11 @@ describe("sidebar attention refresh ownership", () => {
         receive: (...events: Array<"mentions" | "prefs">) => {
           for (const event of events) {
             if (event === "mentions") {
-              harness.emitEvent("mentions.changed", { gatewayInstanceId: "boot-a", revision: 2 });
+              state.revision += 1;
+              harness.emitEvent("mentions.changed", {
+                gatewayInstanceId: "boot-a",
+                revision: state.revision,
+              });
             } else {
               harness.emitEvent("users.prefs.changed", {
                 profileId: "bob",

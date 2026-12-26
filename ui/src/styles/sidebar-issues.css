@@ -751,8 +751,6 @@ footer.sidebar-issues-panel__mentions-note {
 
 .sidebar-issues-panel__row {
   position: relative;
-  display: flex;
-  flex-direction: column;
 }
 
 .sidebar-issues-panel__row[data-inbox-new]::before {
