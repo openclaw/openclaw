@@ -25,5 +25,14 @@ export type OpenShellMirrorBackend = {
     toRemotePath: string,
     signal?: AbortSignal,
   ): Promise<void>;
-  syncLocalPathToRemote(localPath: string, remotePath: string): Promise<void>;
+  syncLocalPathToRemote(
+    localPath: string,
+    remotePath: string,
+    context?: OpenShellMirrorSyncContext,
+  ): Promise<void>;
+};
+
+export type OpenShellMirrorSyncContext = {
+  localRoot: string;
+  depthOffset: number;
 };

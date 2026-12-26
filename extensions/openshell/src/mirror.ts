@@ -152,13 +152,22 @@ async function matchesMirrorExcludedComponent(
     return true;
   }
   const candidatePath = path.join(parentDirectory, name);
-  const candidateStats = await lstatIfExists(candidatePath, "ENOENT");
+  const candidateStats = await statShadowEntry(candidatePath);
   if (!candidateStats) {
     return false;
   }
   for (const excluded of excludeDirs) {
-    const excludedStats = await lstatIfExists(path.join(parentDirectory, excluded), "ENOENT");
-    if (excludedStats && sameFileIdentity(candidateStats, excludedStats)) {
+    const excludedStats = await statShadowEntry(path.join(parentDirectory, excluded));
+    if (!excludedStats || !sameFileIdentity(candidateStats, excludedStats)) {
+      continue;
+    }
+    const knownIdentity =
+      process.platform !== "win32" ||
+      (candidateStats.dev !== 0n &&
+        candidateStats.ino !== 0n &&
+        excludedStats.dev !== 0n &&
+        excludedStats.ino !== 0n);
+    if (knownIdentity) {
       return true;
     }
   }

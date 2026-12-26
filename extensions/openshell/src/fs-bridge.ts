@@ -33,6 +33,8 @@ type ResolvedMountPath = SandboxResolvedPath & {
   writable: boolean;
 };
 
+const MIRROR_HOST_ONLY_PREFIX = "Sandbox path is host-only in OpenShell mirror mode; cannot ";
+
 export class OpenShellFsBridge implements SandboxFsBridge {
   private readonly resolveRenameTargets = createWritableRenameTargetResolver(
     (target) => this.resolveTarget(target),
@@ -55,12 +57,32 @@ export class OpenShellFsBridge implements SandboxFsBridge {
 
   async readFile(params: Parameters<SandboxFsBridge["readFile"]>[0]): Promise<Buffer> {
     const target = this.resolveTarget(params);
-    await assertLocalPathSafety({
-      target,
-      allowFinalSymlinkForUnlink: false,
-    });
-    await this.assertNotMirrorExcluded(target, "read files");
     const hostPath = target.hostPath;
+    try {
+      await assertLocalPathSafety({
+        target,
+        allowFinalSymlinkForUnlink: false,
+      });
+    } catch (err) {
+      const cause = isOptionalReadAbsentError(err)
+        ? new FsSafeError("not-found", "file not found", { cause: err })
+        : err;
+      throw new Error(
+        `Sandbox boundary checks failed; cannot read files: ${target.containerPath}`,
+        { cause },
+      );
+    }
+    try {
+      await this.assertNotMirrorExcluded(target, "read files");
+    } catch (err) {
+      if (isMirrorHostOnlyError(err)) {
+        throw err;
+      }
+      throw new Error(
+        `Sandbox boundary checks failed; cannot read files: ${target.containerPath}`,
+        { cause: err },
+      );
+    }
     try {
       const root = await fsRoot(target.mountHostRoot);
       return (
@@ -81,11 +103,21 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     params: Parameters<NonNullable<SandboxFsBridge["readDirectory"]>>[0],
   ): Promise<DirectoryEntry[]> {
     const target = this.resolveTarget(params);
-    await assertLocalPathSafety({
-      target,
-      allowFinalSymlinkForUnlink: false,
-    });
-    await this.assertNotMirrorExcluded(target, "list directories");
+    try {
+      await assertLocalPathSafety({
+        target,
+        allowFinalSymlinkForUnlink: false,
+      });
+      await this.assertNotMirrorExcluded(target, "list directories");
+    } catch (err) {
+      if (isMirrorHostOnlyError(err)) {
+        throw err;
+      }
+      throw new Error(
+        `Sandbox boundary checks failed; cannot list directories: ${target.containerPath}`,
+        { cause: err },
+      );
+    }
     const hostPath = target.hostPath;
     const root = await fsRoot(target.mountHostRoot);
     const entries: DirectoryEntry[] = [];
@@ -147,7 +179,10 @@ export class OpenShellFsBridge implements SandboxFsBridge {
       }
       throw error;
     }
-    await this.backend.syncLocalPathToRemote(hostPath, target.containerPath);
+    await this.backend.syncLocalPathToRemote(hostPath, target.containerPath, {
+      localRoot: target.mountHostRoot,
+      depthOffset: target.mirrorDepthOffset,
+    });
     return "created";
   }
 
@@ -213,12 +248,22 @@ export class OpenShellFsBridge implements SandboxFsBridge {
   async stat(params: Parameters<SandboxFsBridge["stat"]>[0]): Promise<SandboxFsStat | null> {
     const target = this.resolveTarget(params);
     const hostPath = target.hostPath;
-    await assertLocalPathSafety({
-      target,
-      allowFinalSymlinkForUnlink: false,
-    });
+    try {
+      await assertLocalPathSafety({
+        target,
+        allowFinalSymlinkForUnlink: false,
+      });
+    } catch (err) {
+      if (isOptionalReadAbsentError(err)) {
+        return null;
+      }
+      throw new Error(
+        `Sandbox boundary checks failed; cannot inspect files: ${target.containerPath}`,
+        { cause: err },
+      );
+    }
     await this.assertNotMirrorExcluded(target, "inspect files");
-    const stats = await lstatIfExists(hostPath, "ENOENT");
+    const stats = await lstatIfExists(hostPath, "ENOENT_OR_ENOTDIR");
     if (!stats) {
       return null;
     }
@@ -245,9 +290,7 @@ export class OpenShellFsBridge implements SandboxFsBridge {
       (includeDescendants &&
         (await containsMirrorHostOnlyPath(target.mountHostRoot, parts, target.mirrorDepthOffset)))
     ) {
-      throw new Error(
-        `Sandbox path is host-only in OpenShell mirror mode; cannot ${action}: ${target.containerPath}`,
-      );
+      throw new Error(`${MIRROR_HOST_ONLY_PREFIX}${action}: ${target.containerPath}`);
     }
   }
 
@@ -504,6 +547,15 @@ function isNotFoundError(err: unknown): boolean {
   return (
     (err instanceof FsSafeError && err.code === "not-found") || extractErrorCode(err) === "ENOENT"
   );
+}
+
+function isMirrorHostOnlyError(error: unknown): boolean {
+  return error instanceof Error && error.message.startsWith(MIRROR_HOST_ONLY_PREFIX);
+}
+
+function isOptionalReadAbsentError(error: unknown): boolean {
+  const code = error instanceof FsSafeError ? error.code : extractErrorCode(error);
+  return code === "not-file" || code === "not-found" || code === "ENOTDIR";
 }
 
 function workspaceMirrorDepthOffset(mountRemote: string, workspaceContainerRoot: string): number {

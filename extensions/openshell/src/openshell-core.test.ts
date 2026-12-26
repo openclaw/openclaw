@@ -1028,6 +1028,52 @@ describe("openshell fs bridges", () => {
   );
 
   it.runIf(process.platform !== "win32")(
+    "uploads a primary workspace path inside an overlapping local agent root",
+    async () => {
+      await using workspace = await createOpenShellTestWorkspace("overlap-local-roots");
+      const workspaceDir = workspace.dir;
+      const agentWorkspaceDir = path.join(workspaceDir, "agent-workspace");
+      await fs.mkdir(agentWorkspaceDir, { recursive: true });
+      sandboxMocks.remoteRoot = workspaceDir;
+      sandboxMocks.remoteAgentRoot = agentWorkspaceDir;
+      cliMocks.runOpenShellCli.mockResolvedValue({
+        code: 0,
+        stdout: trustedOpenShellRuntimeOutput(),
+        stderr: "",
+      });
+      const backend = await createOpenShellBackendFixture({
+        workspaceDir,
+        agentWorkspaceDir,
+        mode: "mirror",
+      });
+      const sandbox = createSandboxTestContext({
+        overrides: {
+          backendId: "openshell",
+          workspaceDir,
+          agentWorkspaceDir,
+          containerWorkdir: "/sandbox",
+        },
+      });
+      const bridge = backend.createFsBridge?.({ sandbox });
+      if (!bridge) {
+        throw new Error("Expected an OpenShell mirror filesystem bridge");
+      }
+      await bridge.writeFile({
+        filePath: "agent-workspace/hooks/report.txt",
+        data: "report",
+        mkdir: true,
+      });
+      await expect(
+        fs.readFile(path.join(workspaceDir, "agent-workspace/hooks/report.txt"), "utf8"),
+      ).resolves.toBe("report");
+      const uploadCall = cliMocks.runOpenShellCli.mock.calls.find(
+        ([params]) => params.args?.[1] === "upload",
+      );
+      expect(uploadCall).toBeDefined();
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
     "preserves remote mirror mutation boundaries through the guest filesystem",
     async () => {
       await using stateWorkspace = await createOpenShellTestWorkspace("remote-pin");

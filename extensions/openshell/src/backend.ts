@@ -33,7 +33,11 @@ import {
   normalizeLowercaseStringOrEmpty,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { safeParseJson } from "openclaw/plugin-sdk/text-utility-runtime";
-import type { OpenShellFsBridgeContext, OpenShellSandboxBackend } from "./backend.types.js";
+import type {
+  OpenShellFsBridgeContext,
+  OpenShellMirrorSyncContext,
+  OpenShellSandboxBackend,
+} from "./backend.types.js";
 import { createOpenShellSshSession, runOpenShellCli, type OpenShellExecContext } from "./cli.js";
 import { resolveOpenShellPluginConfig, type ResolvedOpenShellPluginConfig } from "./config.js";
 import {
@@ -288,8 +292,8 @@ class OpenShellSandboxBackendImpl {
       mkdirpRemotePath: (remotePath, signal) => this.mkdirpRemotePath(remotePath, signal),
       removeRemotePath: (remotePath, params) => this.removeRemotePath(remotePath, params),
       renameRemotePath: (from, to, signal) => this.renameRemotePath(from, to, signal),
-      syncLocalPathToRemote: (localPath, remotePath) =>
-        this.syncLocalPathToRemote(localPath, remotePath),
+      syncLocalPathToRemote: (localPath, remotePath, context) =>
+        this.syncLocalPathToRemote(localPath, remotePath, context),
     });
     return {
       get pathMappings() {
@@ -574,29 +578,45 @@ class OpenShellSandboxBackendImpl {
     }
   }
 
-  async syncLocalPathToRemote(localPath: string, remotePath: string): Promise<void> {
+  async syncLocalPathToRemote(
+    localPath: string,
+    remotePath: string,
+    context?: OpenShellMirrorSyncContext,
+  ): Promise<void> {
     await this.ensureSandboxExists();
     await this.maybeSeedRemoteWorkspace();
     const target = this.resolveRemoteTarget(remotePath);
-    const absoluteLocalPath = path.resolve(localPath);
-    const localUploadRoot = this.workspaceUploadRoots()
-      .map((root) => ({ root, localRoot: path.resolve(root.local) }))
-      .filter(({ localRoot }) => {
-        const relative = path.relative(localRoot, absoluteLocalPath);
-        return (
-          relative === "" ||
-          (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))
-        );
-      })
-      .toSorted((a, b) => b.localRoot.length - a.localRoot.length)[0]?.root;
-    const uploadRoot =
-      localUploadRoot ??
-      this.workspaceUploadRoots().find((root) => normalizeRemotePath(root.remote) === target.root);
-    if (uploadRoot) {
-      const localRelative = path.relative(uploadRoot.local, localPath);
+    if (context) {
+      const localRelative = path.relative(context.localRoot, localPath);
       const localParts = localRelative ? localRelative.split(path.sep) : [];
-      if (await isMirrorHostOnlyPath(uploadRoot.local, localParts)) {
+      if (await isMirrorHostOnlyPath(context.localRoot, localParts, context.depthOffset)) {
         throw new Error(`OpenShell mirror path is host-only and cannot be synced: ${remotePath}`);
+      }
+    } else {
+      const absoluteLocalPath = path.resolve(localPath);
+      const localUploadRoot = this.workspaceUploadRoots()
+        .map((root) => ({ root, localRoot: path.resolve(root.local) }))
+        .filter(({ localRoot }) => {
+          const relative = path.relative(localRoot, absoluteLocalPath);
+          return (
+            relative === "" ||
+            (relative !== ".." &&
+              !relative.startsWith(`..${path.sep}`) &&
+              !path.isAbsolute(relative))
+          );
+        })
+        .toSorted((a, b) => b.localRoot.length - a.localRoot.length)[0]?.root;
+      const uploadRoot =
+        localUploadRoot ??
+        this.workspaceUploadRoots().find(
+          (root) => normalizeRemotePath(root.remote) === target.root,
+        );
+      if (uploadRoot) {
+        const localRelative = path.relative(uploadRoot.local, localPath);
+        const localParts = localRelative ? localRelative.split(path.sep) : [];
+        if (await isMirrorHostOnlyPath(uploadRoot.local, localParts)) {
+          throw new Error(`OpenShell mirror path is host-only and cannot be synced: ${remotePath}`);
+        }
       }
     }
     const stats = await lstatIfExists(localPath, "ENOENT");

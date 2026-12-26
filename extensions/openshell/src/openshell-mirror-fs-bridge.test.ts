@@ -110,6 +110,7 @@ it.each([
   expect(backend.syncLocalPathToRemote).toHaveBeenCalledWith(
     local("nested/file.txt"),
     "/sandbox/nested/file.txt",
+    { localRoot: path.resolve(workspaceDir), depthOffset: 0 },
   );
   const skill = mutation === "write" ? "skills/demo/SKILL.md" : ".agents/skills/demo/SKILL.md";
   await seedLocal(skill, "managed instructions");
@@ -456,5 +457,40 @@ it.runIf(process.platform !== "win32" && process.getuid?.() !== 0)(
     } finally {
       await fs.chmod(blocked, 0o700);
     }
+  },
+);
+
+it("treats a path through a regular file as absent during stat", async () => {
+  await seedLocal("README.md", "readme");
+  await expect(bridge.stat({ filePath: "README.md/child" })).resolves.toBeNull();
+});
+
+it("keeps optional read classification for a path through a regular file", async () => {
+  await seedLocal("README.md", "readme");
+  let error: unknown;
+  try {
+    await bridge.readFile({ filePath: "README.md/child" });
+  } catch (err) {
+    error = err;
+  }
+  expect(error).toBeInstanceOf(Error);
+  expect((error as { cause?: unknown }).cause).toMatchObject({ code: "not-found" });
+});
+
+it.runIf(process.platform !== "win32")(
+  "maps read admission errors to sandbox paths without host prefixes",
+  async () => {
+    await fs.symlink(outsideDir(), local("subdir"));
+    let error: unknown;
+    try {
+      await bridge.readFile({ filePath: "subdir/secret.txt" });
+    } catch (err) {
+      error = err;
+    }
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toContain(
+      "Sandbox boundary checks failed; cannot read files: /sandbox/subdir/secret.txt",
+    );
+    expect((error as Error).message).not.toContain(workspaceDir);
   },
 );
