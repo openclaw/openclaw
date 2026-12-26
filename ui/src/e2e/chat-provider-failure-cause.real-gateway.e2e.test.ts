@@ -165,7 +165,7 @@ async function openPrivateChatDocument(page: Page, entryUrl: URL) {
 }
 
 function observeFailedReply(page: Page) {
-  const sends: Array<{ runId: string; sessionKey: string }> = [];
+  const sends: Array<{ runId: string; sessionKey: string } | null> = [];
   const terminalDetails: ChatEventPayload["errorDetail"][] = [];
   page.on("websocket", (socket) => {
     socket.on("framesent", ({ payload }) => {
@@ -173,8 +173,9 @@ function observeFailedReply(page: Page) {
         method?: string;
         params?: { idempotencyKey: string; sessionKey: string };
       } = JSON.parse(payload.toString());
-      if (request.method === "chat.send" && request.params) {
-        sends.push({ runId: request.params.idempotencyKey, sessionKey: request.params.sessionKey });
+      if (request.method === "chat.send") {
+        const { params } = request;
+        sends.push(params ? { runId: params.idempotencyKey, sessionKey: params.sessionKey } : null);
       }
     });
     socket.on("framereceived", ({ payload }) => {

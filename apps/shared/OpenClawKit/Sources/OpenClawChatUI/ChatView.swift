@@ -919,6 +919,10 @@ extension OpenClawChatView {
             if self.scroll.isAtLiveEdge { self.scroll.followTarget = .latest }
             self.scroll.hasNewerContentBelow = !self.scroll.isAtLiveEdge
             #endif
+        } else if phase == .idle {
+            #if os(iOS)
+            self.scroll.readingPosition.touchEnded()
+            #endif
         }
     }
 
