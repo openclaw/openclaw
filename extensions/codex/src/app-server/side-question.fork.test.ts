@@ -365,7 +365,10 @@ describe("runCodexAppServerSideQuestion cache-parity fork", () => {
       if (change === "settled") {
         await expect(run).resolves.toMatchObject({ text: "Side answer." });
       } else {
-        await expect(run).rejects.toThrow("Codex side-question binding changed before fork");
+        await expect(run).rejects.toMatchObject({
+          message: "Codex side-question binding changed before fork",
+          code: "CODEX_SIDE_QUESTION_SOURCE_CHANGED",
+        });
         expect(client.request.mock.calls.some(([method]) => method === "thread/fork")).toBe(false);
       }
     },

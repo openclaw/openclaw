@@ -141,6 +141,24 @@ export class CodexSideQuestionUnavailableError extends AgentHarnessPreflightErro
   override readonly code = "SIDE_QUESTION_UNAVAILABLE";
 }
 
+export class CodexSideQuestionSourceError extends Error {
+  constructor(
+    readonly code: "CODEX_SIDE_QUESTION_NO_CONTEXT" | "CODEX_SIDE_QUESTION_SOURCE_CHANGED",
+    message: string,
+    options?: ErrorOptions,
+  ) {
+    super(message, options);
+  }
+
+  static missing(cause?: unknown): CodexSideQuestionSourceError {
+    return new CodexSideQuestionSourceError(
+      "CODEX_SIDE_QUESTION_NO_CONTEXT",
+      "Codex /btw needs an active Codex thread. Send a normal message first, then try /btw again.",
+      { cause },
+    );
+  }
+}
+
 export async function acquireCodexSideQuestionClient(
   denyToolCalls: boolean,
   parentClientId: string | undefined,
@@ -314,10 +332,7 @@ export async function forkCodexSideThread(
     return await client.request("thread/fork", params, options);
   } catch (error) {
     if (isMissingCodexParentThreadError(error)) {
-      throw new Error(
-        "Codex /btw needs an active Codex thread. Send a normal message first, then try /btw again.",
-        { cause: error },
-      );
+      throw CodexSideQuestionSourceError.missing(error);
     }
     throw error;
   }

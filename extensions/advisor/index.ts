@@ -182,11 +182,38 @@ function describeReviewFailure(error: unknown, timedOut: boolean): ReviewFailure
     return { reason: refusal };
   }
   const errors: Error[] = [];
-  for (let current = error; current instanceof Error && errors.length < 8; current = current.cause) {
+  for (
+    let current = error;
+    current instanceof Error && errors.length < 8;
+    current = current.cause
+  ) {
     errors.push(current);
   }
   if (errors.some((entry) => entry.name === "SessionTranscriptReadFenceError")) {
     return { reason: "session_changed" };
+  }
+  for (const entry of errors) {
+    const code = "code" in entry ? entry.code : undefined;
+    switch (code) {
+      case "CODEX_SIDE_QUESTION_NO_CONTEXT":
+        return {
+          reason: "no_context",
+          recovery: "Send a normal message to restore the session context.",
+        };
+      case "CODEX_SIDE_QUESTION_SOURCE_CHANGED":
+        return {
+          reason: "session_changed",
+          recovery: "Retry once the current session is active.",
+        };
+      case "CODEX_SIDE_QUESTION_USAGE_LIMIT":
+        return {
+          reason: "provider_unavailable",
+          recovery:
+            "hasRetryTime" in entry && entry.hasRetryTime === true
+              ? "Wait until the provider's usage limit resets, or switch models."
+              : "Check the provider account's usage and billing details, or switch models.",
+        };
+    }
   }
   const { message, code } = reviewFailureText(error);
   if (/no answer/iu.test(message) || message === "Codex /btw completed without an answer.") {
