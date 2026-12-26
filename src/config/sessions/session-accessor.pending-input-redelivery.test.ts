@@ -508,3 +508,59 @@ it("collects a reclaimed first photo and a second queued attachment in source or
     await settleUserTurnPendingInput(aggregate);
   }
 });
+
+it.each(["unchanged", "replaced bytes", "different path"])(
+  "rechecks a reclaimed attachment when queued work resumes: %s",
+  async (variant) => {
+    const original = await download();
+    const accepted = await failFirstAppend([original.fact]);
+    await original.remove();
+    const retry = await download();
+    const { recorder } = await answer([retry.fact]);
+    const message = recorder.getPendingInputMessage!()!;
+    expect(message["__openclaw"]?.media).toMatchObject([{ path: retry.fact.path }]);
+    recorder.relinquishPendingInput!();
+    await recorder.waitForPendingInputSettlement!();
+    const queued = { ...accepted, run_id: "ingress-attempt-2", state: "queued" };
+    expect(storedRow()).toEqual(queued);
+    if (variant === "replaced bytes") {
+      await writeFile(retry.fact.path!, "abcd");
+    } else if (variant === "different path") {
+      const media = message["__openclaw"]?.media;
+      assert(Array.isArray(media) && isRecord(media[0]));
+      const other = await download();
+      Object.assign(media[0], {
+        path: other.fact.path,
+        url: other.fact.url,
+        workspaceDir: other.fact.workspaceDir,
+      });
+    }
+    const resume = recorder.stageApproved!({
+      runId: "new-queue-operation",
+      assertCurrent: () => {},
+    });
+    if (variant !== "unchanged") {
+      await expect(resume).rejects.toThrow("idempotency key conflicts");
+      expect(storedRow()).toEqual(queued);
+      return;
+    }
+    expect(await resume).toBe(true);
+    expect(storedRow()).toEqual(queued);
+    try {
+      const result = await recorder.persistApproved();
+      expect(result).toMatchObject({
+        appended: true,
+        message: {
+          __openclaw: {
+            media: [
+              { path: retry.fact.path, url: retry.fact.url, workspaceDir: retry.fact.workspaceDir },
+            ],
+          },
+        },
+      });
+      expect(await readFile(retry.fact.path!, "utf8")).toBe("jpeg");
+    } finally {
+      await settleUserTurnPendingInput(recorder);
+    }
+  },
+);
