@@ -12,6 +12,9 @@ import { clearToolSearchCatalog } from "../agents/tool-search.js";
 import { jsonResult, type AnyAgentTool } from "../agents/tools/common.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createScheduledGatewayRunner } from "../gateway/scheduled-run-gateway-context.js";
+import { makeCronJob } from "./delivery.test-helpers.js";
+import { TEST_SCHEDULED_EXECUTION } from "./scheduled-occurrence.test-support.js";
+import { createCronScriptRuntime as createRawCronScriptRuntime } from "./trigger-script.js";
 import { createCronScriptRuntimeFixture as createCronScriptRuntime } from "./trigger-script.test-helpers.js";
 
 type EvaluatorDeps = Parameters<typeof createCronScriptRuntime>[0];
@@ -792,4 +795,44 @@ it.each([
     kind: "error",
     error: expect.stringContaining(error),
   });
+});
+
+it("uses the scheduler-resolved agentId for ownerless triggers under explicit ownership", async () => {
+  const workspace = tempDirs.make("openclaw-cron-system-agent-");
+  const mintedAgents: string[] = [];
+  const runtime = createRawCronScriptRuntime({
+    config: {
+      agents: {
+        ownership: "explicit",
+        defaults: {
+          workspace,
+          systemAgent: { agentId: "main" },
+        },
+        list: [{ id: "main", workspace }, { id: "other" }],
+      },
+    },
+    runHeadless: async () => completed({ fire: false, state: "checked" }),
+  });
+
+  await expect(
+    runtime.evaluateTrigger({
+      occurrence: {
+        admitRequester: async () => {},
+        mint: async ({ agentId }) => {
+          mintedAgents.push(agentId);
+          return TEST_SCHEDULED_EXECUTION;
+        },
+        release() {},
+      },
+      deliveryAttemptFence: null,
+      job: makeCronJob({
+        id: "system-agent-trigger",
+        payload: { kind: "agentTurn", message: "condition payload" },
+      }),
+      agentId: "main",
+      script: "return { fire: false };",
+      state: null,
+    }),
+  ).resolves.toEqual({ kind: "evaluated", fire: false, state: "checked" });
+  expect(mintedAgents).toEqual(["main"]);
 });

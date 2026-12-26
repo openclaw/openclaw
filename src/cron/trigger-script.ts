@@ -513,7 +513,7 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
       const request = {
         runtimeConfig: deps.config ? selectLiveRuntimeConfig(deps.config) : readRuntimeConfig(),
         jobId: job.id,
-        agentId: job.agentId,
+        agentId: params.agentId ?? job.agentId,
         toolsAllow: toolsAllow ?? (activation ? ["*"] : undefined),
         scheduledToolPolicy: activation
           ? activation.scheduledToolPolicy
