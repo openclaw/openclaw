@@ -1,4 +1,6 @@
 export const BARNACLE: Map<number, number>;
+export const READY_FOR_MAINTAINER: string;
+export function trustedClawSweeper(comment: unknown): boolean;
 export function time(value?: string): number;
 export function trustedBarnacle(comment: unknown): boolean;
 export function verifiedComment(

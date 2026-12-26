@@ -3,6 +3,7 @@ export const BARNACLE = new Map([
   [264559031, 2971289],
 ]);
 const CLAWSWEEPER = 274271284;
+export const READY_FOR_MAINTAINER = "status: 👀 ready for maintainer look";
 const SECURITY_BOUNDARY = "merge-risk: 🚨 security-boundary";
 const PROTECTED = new Set([
   "maintainer",
@@ -14,7 +15,7 @@ const PROTECTED = new Set([
   "bad-barnacle",
   "p0",
   "p1",
-  "status: 👀 ready for maintainer look",
+  READY_FOR_MAINTAINER,
   "security",
   "impact:security",
   "clawsweeper:needs-security-review",
@@ -90,7 +91,12 @@ export function cheapProtection(pr, policy = "response") {
   const stale = policy === "stale";
   if (
     labelsOf(pr).some((label) => {
-      if (stale && (label === "maintainer" || (pr.head && label === SECURITY_BOUNDARY))) {
+      if (
+        stale &&
+        (label === "maintainer" ||
+          label === READY_FOR_MAINTAINER ||
+          (pr.head && label === SECURITY_BOUNDARY))
+      ) {
         return false;
       }
       return PROTECTED.has(label);
@@ -155,9 +161,13 @@ export async function ownershipProtection(io, item) {
   return maintainer ? "maintainer-ownership" : null;
 }
 
+export function trustedClawSweeper(comment) {
+  return comment.user?.id === CLAWSWEEPER && comment.performed_via_github_app?.id === 3306130;
+}
+
 export function securityProtection(comments, pr) {
   for (const comment of comments) {
-    if (comment.user?.id !== CLAWSWEEPER || comment.performed_via_github_app?.id !== 3306130) {
+    if (!trustedClawSweeper(comment)) {
       continue;
     }
     for (const marker of comment.body.matchAll(
@@ -471,7 +481,7 @@ export async function snapshotOf(
       }
       cursors.add(after);
       const response = await io.graphql(
-        `query($owner:String!,$repo:String!,$number:Int!,${inspectChecks ? "$head:GitObjectID!," : ""}$after:String){rateLimit{remaining resetAt cost} repository(owner:$owner,name:$repo){${inspectChecks ? "object(oid:$head){...on Commit{oid statusCheckRollup{state}}}" : ""} pullRequest(number:$number){id lastEditedAt reviews(first:100,after:$after){nodes{id databaseId:fullDatabaseId submittedAt lastEditedAt commit{oid} author{__typename ...on User{id:databaseId} ...on Bot{id:databaseId}}} pageInfo{hasNextPage endCursor}}}}}`,
+        `query($owner:String!,$repo:String!,$number:Int!,${inspectChecks ? "$head:GitObjectID!," : ""}$after:String){rateLimit{remaining resetAt cost} repository(owner:$owner,name:$repo){${inspectChecks ? "object(oid:$head){...on Commit{oid statusCheckRollup{state}}}" : ""} pullRequest(number:$number){id lastEditedAt reviews(first:100,after:$after){nodes{id databaseId:fullDatabaseId submittedAt state lastEditedAt commit{oid} author{__typename ...on User{id:databaseId} ...on Bot{id:databaseId}}} pageInfo{hasNextPage endCursor}}}}}`,
         { number, ...(inspectChecks ? { head: pr.head.sha } : {}), after },
       );
       checkRollup =

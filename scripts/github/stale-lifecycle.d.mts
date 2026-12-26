@@ -6,6 +6,8 @@ export interface StaleDecision {
   lane: string;
   action: "preserve" | "warn" | "unmark" | "close";
   reason: string;
+  task?: "review" | "proof decision" | "product decision" | "authorize CI";
+  since?: number;
   warning?: number;
   witness?: string;
   eligibleAt?: string;
@@ -40,6 +42,14 @@ export function runStaleLifecycle(options: {
   now?: () => number;
 }): Promise<{
   decisions: StaleDecision[];
+  maintainerQueue: Array<{
+    number: number;
+    kind: StaleDecision["kind"];
+    task: NonNullable<StaleDecision["task"]>;
+    since: string;
+    due: string;
+    priority: "remind" | "escalate";
+  }>;
   closed: number;
   remainingClosures: number;
   next: number | null;

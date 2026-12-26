@@ -335,6 +335,284 @@ function issueSnapshot({ assigned = false, bug = false } = {}) {
   return value;
 }
 
+const WAITING = "status: ⏳ waiting on maintainer";
+const READY = "status: 👀 ready for maintainer look";
+const DECISION = "status: needs maintainer proof decision";
+const DAY = 86_400_000;
+
+function statusEvent(name, created_at, event = "labeled") {
+  return { event, label: { name }, created_at, actor: { id: 274271284, type: "Bot" } };
+}
+
+function blockedCi() {
+  return {
+    ...snapshot().workflowRuns[0],
+    event: "pull_request",
+    path: ".github/workflows/ci.yml",
+    status: "completed",
+    conclusion: "action_required",
+    pull_requests: [],
+    updated_at: WARNING,
+  };
+}
+
+function handOff(seed, label, at = "2026-09-01T00:00:00Z") {
+  seed.pr.labels.push({ name: label });
+  seed.timeline.push(statusEvent(label, at));
+  if (seed.pr.head) {
+    const state = label === READY ? "ready" : "blocked";
+    const hold = label === DECISION ? " hold=maintainer_decision" : "";
+    const body = `<!-- clawsweeper-review-state:${state} item=${seed.pr.number} sha=${HEAD} v=1${hold} -->`;
+    seed.comments.push({
+      ...comment(99, body, at, { id: 274271284, type: "Bot" }),
+      performed_via_github_app: { id: 3306130 },
+    });
+    seed.checkRollup = "PENDING";
+  } else {
+    seed.pr.labels.push({ name: "clawsweeper:needs-product-decision" });
+  }
+  return seed;
+}
+
+describe("Barnacle maintainer handoffs", () => {
+  for (const [kind, label, idle, grace] of [
+    ["issue", WAITING, 7, 7],
+    ["bug", WAITING, 30, 14],
+    ["pr", WAITING, 7, 7],
+    ["pr", READY, 7, 7],
+    ["pr", DECISION, 7, 7],
+  ]) {
+    it(`gives ${kind} a full window and new grace when automation releases ${label}`, async () => {
+      const seed = kind === "pr" ? snapshot() : issueSnapshot({ bug: kind === "bug" });
+      seed.comments = [comment(1, noticeBody(seed.pr))];
+      handOff(seed, label);
+      const h = harness(seed);
+      const run = (at) => runStaleLifecycle({ ...h.options, now: () => at, dryRun: false });
+      assert.equal((await run(NOW)).decisions[0].reason, "maintainer-handoff");
+      assert.deepEqual(h.writes, []);
+      h.state.pr.labels = h.state.pr.labels.filter(({ name }) => name !== label);
+      h.state.timeline.push(
+        statusEvent(label, new Date(NOW - idle * DAY).toISOString(), "unlabeled"),
+      );
+      const before = await run(NOW - 1);
+      assert.equal(before.decisions[0].eligibleAt, new Date(NOW).toISOString());
+      assert.equal((await run(NOW)).decisions[0].action, "warn");
+      assert.equal((await run(NOW + grace * DAY - 1)).decisions[0].reason, "warning-grace");
+      assert.equal((await run(NOW + grace * DAY)).closed, 1);
+      assert.deepEqual(h.writes, [
+        ...(kind === "pr" ? ["unlabel"] : []),
+        "warning",
+        "label",
+        "close-comment",
+        "close",
+      ]);
+      if (kind === "bug") {
+        h.state.pr.closed_at = new Date(NOW + grace * DAY).toISOString();
+        h.state.timeline.push({ event: "closed", created_at: h.state.pr.closed_at, actor: bot });
+        h.options.github.rest.issues.listForRepo = async () => ({ data: [h.state.pr] });
+        assert.deepEqual(
+          (await auditRecentBugClosures({ ...h.options, now: () => NOW + grace * DAY })).violations,
+          [],
+        );
+      }
+    });
+  }
+
+  it("keeps advisory labels, ordinary review requests and handoff prose out of the hold policy", () => {
+    const seed = snapshot();
+    seed.pr.labels.push(
+      "clawsweeper:needs-maintainer-review",
+      "clawsweeper:needs-product-decision",
+    );
+    seed.comments.push(comment(2, WAITING, OLD, human));
+    seed.timeline.push({ event: "review_requested", actor: human, created_at: OLD });
+    assert.equal(evaluateItem(seed, NOW).action, "close");
+    for (const label of [WAITING, DECISION]) {
+      assert.equal(cheapProtection({ ...seed.pr, labels: [label] }), null);
+    }
+  });
+
+  it("shows one weekly queue row per held item, escalates oldest first and drops released items", async () => {
+    const start = new Date(NOW - 7 * DAY).toISOString();
+    const review = harness(handOff(snapshot(10), READY, start));
+    const approval = harness(handOff(snapshot(11), DECISION, start));
+    approval.state.workflowRuns = [blockedCi()];
+    const tables = [];
+    const summary = {
+      addHeading() {
+        return this;
+      },
+      addTable(rows) {
+        tables.push(rows);
+        return this;
+      },
+      addCodeBlock() {
+        return this;
+      },
+      async write() {},
+    };
+    const scan = async (at) =>
+      (
+        await runStaleLifecycle({
+          ...batchHarness(review, approval),
+          core: { info() {}, summary },
+          now: () => at,
+        })
+      ).maintainerQueue;
+    assert.deepEqual(
+      (await scan(NOW - 1)).map((row) => row.number),
+      [11],
+    );
+    const queue = await scan(NOW);
+    assert.deepEqual(
+      queue.map(({ number, task, priority }) => [number, task, priority]),
+      [
+        [11, "authorize CI", "escalate"],
+        [10, "review", "remind"],
+      ],
+    );
+    assert.match(tables.at(-1)[2][0], /project\/issues\/10/);
+    assert.deepEqual(await scan(NOW + 6 * 3600_000), queue);
+    assert.partialDeepStrictEqual((await scan(NOW + 7 * DAY))[1], {
+      priority: "escalate",
+      due: "2026-10-21T12:00:00.000Z",
+    });
+    review.state.pr.labels = [];
+    review.state.timeline.push(statusEvent(READY, RECENT, "unlabeled"));
+    assert.deepEqual(
+      (await scan(NOW)).map((row) => row.number),
+      [11],
+    );
+    assert.deepEqual([...review.writes, ...approval.writes], []);
+  });
+
+  it("requires current review authority and returns work on a newer head or human change request", async () => {
+    const seed = handOff(snapshot(), DECISION);
+    const marker = seed.comments.at(-1);
+    const original = marker.body;
+    for (const body of [
+      original.replace("item=10", "item=11"),
+      original.replace(" hold=maintainer_decision", ""),
+      original.replace("blocked", "ready"),
+    ]) {
+      marker.body = body;
+      assert.equal(evaluateItem(seed, NOW).reason, "unknown-maintainer-handoff");
+    }
+    marker.body = original;
+    marker.performed_via_github_app.id = 1;
+    assert.equal(evaluateItem(seed, NOW).reason, "unknown-maintainer-handoff");
+    marker.performed_via_github_app.id = 3306130;
+    seed.reviews.push({
+      id: 4,
+      node_id: "review-4",
+      author: { id: 5, __typename: "User" },
+      state: "CHANGES_REQUESTED",
+      commit: { oid: HEAD },
+      submittedAt: RECENT,
+    });
+    const h = harness(seed);
+    assert.equal((await runStaleLifecycle(h.options)).decisions[0].action, "unmark");
+    seed.reviews = [];
+    seed.pr.head.sha = "b".repeat(40);
+    seed.workflowRuns[0].head_sha = seed.pr.head.sha;
+    seed.workflowRuns[0].created_at = RECENT;
+    assert.equal(evaluateItem(seed, NOW).action, "unmark");
+    assert.equal(evaluateItem(seed, NOW + 7 * DAY).action, "warn");
+  });
+
+  it("does not queue ordinary failures or a reporter request as maintainer work", () => {
+    const pr = handOff(snapshot(), WAITING);
+    pr.checkRollup = "FAILURE";
+    assert.equal(evaluateItem(pr, NOW).action, "warn");
+    const issue = handOff(issueSnapshot(), WAITING);
+    issue.pr.labels.push("clawsweeper:needs-info");
+    issue.timeline.push(statusEvent("clawsweeper:needs-info", RECENT));
+    assert.equal(evaluateItem(issue, NOW).eligibleAt, "2026-10-21T10:00:00.000Z");
+    issue.pr.labels = [WAITING];
+    assert.equal(evaluateItem(issue, NOW).action, "warn");
+  });
+
+  it("routes a week-old bug handoff before the normal 30-day inactivity scan", async () => {
+    const at = new Date(NOW - 7 * DAY).toISOString();
+    const seed = handOff(issueSnapshot({ bug: true }), WAITING, at);
+    seed.pr.created_at = at;
+    const h = harness(seed);
+    h.options.github.rest.issues.listForRepo = async () => ({ data: [h.state.pr] });
+    const result = await runStaleLifecycle({ ...h.options, targets: [], dryRun: false });
+    assert.deepEqual(
+      result.maintainerQueue.map((row) => row.task),
+      ["product decision"],
+    );
+    assert.deepEqual(h.writes, []);
+  });
+
+  it("preserves a missing release date and gives a superseding author status full inactivity", () => {
+    const seed = handOff(snapshot(), WAITING);
+    seed.pr.labels = [];
+    assert.equal(evaluateItem(seed, NOW).reason, "unknown-maintainer-handoff");
+    seed.timeline.push(statusEvent(WAITING, null, "unlabeled"));
+    assert.equal(evaluateItem(seed, NOW).reason, "unknown-maintainer-handoff");
+    seed.timeline.pop();
+    const author = "status: 📣 needs proof";
+    seed.pr.labels = [WAITING, author];
+    seed.timeline.push(statusEvent(author, RECENT));
+    assert.equal(evaluateItem(seed, NOW).eligibleAt, "2026-10-21T10:00:00.000Z");
+    assert.equal(evaluateItem(seed, NOW + 7 * DAY).action, "warn");
+  });
+
+  it("requires the current PR source and latest CI workflow, not arbitrary pending checks", () => {
+    const seed = snapshot();
+    const run = blockedCi();
+    seed.workflowRuns = [run];
+    assert.equal(evaluateItem(seed, NOW).action, "preserve");
+    for (const change of [
+      { head_sha: "b".repeat(40) },
+      { head_branch: "another" },
+      { head_repository: { id: 77 } },
+      { pull_requests: [{ number: 11 }] },
+      { event: "push" },
+      { path: ".github/workflows/other.yml" },
+      { conclusion: "failure" },
+      { status: "queued", conclusion: null },
+      { status: "waiting", conclusion: null },
+    ]) {
+      seed.workflowRuns = [{ ...run, ...change }];
+      assert.equal(evaluateItem(seed, NOW).action, "close", JSON.stringify(change));
+    }
+    seed.workflowRuns = [{ ...run, id: 901, created_at: WARNING, conclusion: "failure" }, run];
+    assert.equal(evaluateItem(seed, NOW).action, "close");
+    seed.workflowRuns = [{ ...run, head_repository: null }];
+    assert.equal(evaluateItem(seed, NOW).action, "preserve");
+  });
+
+  it("restarts inactivity when a fork run is authorized in place and fails", async () => {
+    const h = harness();
+    h.state.pr.base = { repo: { id: 88 } };
+    h.state.workflowRuns = [blockedCi()];
+    const scan = () => runStaleLifecycle({ ...h.options, targets: [], dryRun: false });
+    assert.equal((await scan()).decisions[0].action, "preserve");
+    Object.assign(h.state.workflowRuns[0], { conclusion: "failure", updated_at: RECENT });
+    assert.equal((await scan()).decisions[0].eligibleAt, "2026-10-21T10:00:00.000Z");
+    assert.deepEqual(h.writes, ["unlabel"]);
+  });
+
+  for (const action of ["warn", "close"]) {
+    it(`rechecks handoffs after posting a ${action} comment`, async () => {
+      const h = harness(snapshot(), (state) => {
+        state.workflowRuns = [blockedCi()];
+      });
+      if (action === "warn") {
+        h.state.comments = [];
+      }
+      await assert.rejects(
+        runStaleLifecycle({ ...h.options, dryRun: false }),
+        /changed-.*maintainer/,
+      );
+      assert.deepEqual(h.writes, [action === "warn" ? "warning" : "close-comment"]);
+    });
+  }
+});
+
 describe("Barnacle unified lifecycle", () => {
   it("executes the pre-token tests with exactly the workflow sparse paths", async () => {
     if (process.env.BARNACLE_SPARSE_PROBE) {

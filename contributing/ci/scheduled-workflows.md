@@ -968,6 +968,44 @@ Maintainers use `no-stale` for a durable hold, then explicitly remove it when wo
 can resume. Known freeform maintainer holds must be normalized or adjudicated
 before migration can close their items; silence is not release of a hold.
 
+#### Waiting for a maintainer
+
+Barnacle pauses both the warning and the close when a maintainer has the next
+step. Use the **Stale** run summary to find these items, not the stale label:
+an earlier warning can still be visible while the item is protected.
+
+- **Issues:** ClawSweeper pairs `status: ⏳ waiting on maintainer` with
+  `clawsweeper:needs-maintainer-review` or `clawsweeper:needs-product-decision`.
+  Neither advisory label alone is a hold. A newer request for information or a
+  live reproduction puts the next step back with the reporter.
+- **PRs:** Barnacle checks the current status against ClawSweeper's authenticated
+  review for that PR and head. `status: 👀 ready for maintainer look` goes to
+  review; `status: ⏳ waiting on maintainer` requires a blocked review;
+  `status: needs maintainer proof decision` requires an explicit decision hold.
+  A superseding author status, new head or later human request for changes can
+  return work to the contributor. Incomplete evidence preserves the item without
+  claiming that a maintainer action has been verified.
+- **CI:** Only an explicit `action_required` on the latest matching pull-request
+  run of `ci.yml` queues CI authorization. Barnacle checks the head SHA, source
+  repository and branch, and PR number when GitHub supplies it. Failed, queued,
+  waiting and skipped runs do not establish an approval block. GitHub can update
+  a fork run in place when authorized. Its update time bounds the restart of
+  inactivity conservatively, so a fork CI rerun can delay a notice too.
+
+The summary shows the items inspected in **this scan**, oldest first, with one
+row per item. After seven days a reminder is due; after fourteen days the row
+escalates. The due date advances weekly, not on each scan. Review the linked
+item and resolve the decision or request the missing work. Barnacle doesn't ping
+contributors, post reminders, or manage `no-stale`. Free text, reviewer requests
+and maintainer assignment do not create a handoff.
+
+Releasing a handoff, including an automated status removal, restarts the full
+inactivity window. An old warning cannot close the item. The scheduled scan,
+exact backfills and final mutation checks all use the same rules. Reason-driven
+responses such as spam are separate.
+
+#### Notices and closure
+
 Warnings name the full 7- or 14-day grace after the message and reopening/hold
 route. The server's comment creation time starts that grace. Only an unedited comment
 from an authenticated Barnacle bot/app pair with the current v2 item, cohort and
