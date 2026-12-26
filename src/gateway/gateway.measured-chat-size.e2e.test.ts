@@ -312,26 +312,36 @@ it("summarizes in front once a context engine restores the whole chat", async ()
   expect(requests).toEqual(["summary", "answer"]);
 }, 180_000);
 
-it("recovers a chat that a removed context engine had shortened", async () => {
-  await startWithEngine();
-  const key = "agent:main:engine-removed";
-  measured = 5_000;
-  await send(key, "First");
-  const messageLength = await seedHistory(key, 10);
-  hooks.assemble = vi.fn((messages: AgentMessage[]) => messages.slice(-2));
-  await send(key, "Second");
-  await waitForSessionMaintenance(key);
-  expect(hooks.assemble).toHaveBeenCalled();
-  expect(requests).toEqual(["answer", "answer"]);
-  await chat.restart({ plugins: undefined });
-  rejectsAbove = messageLength * 10;
-  requests.length = 0;
-  await send(key, "Third");
-  // The stored size describes the shortened chat, so the first request is rejected.
-  expect(requests).toEqual(["answer", "summary", "answer"]);
-  expect(answers.at(-1)).toContain("Third");
-  expect(compactions(key)).toBe(1);
-}, 180_000);
+it.each([
+  { change: "removes its plugin", next: () => undefined, expected: ["summary", "answer"] },
+  {
+    change: "only deselects it",
+    next: () => plugins("short-view"),
+    expected: ["answer", "summary", "answer"],
+  },
+])(
+  "recovers a chat that a context engine shortened when a restart $change",
+  async (removal) => {
+    await startWithEngine();
+    const key = "agent:main:engine-removed";
+    measured = 5_000;
+    await send(key, "First");
+    const messageLength = await seedHistory(key, 10);
+    hooks.assemble = vi.fn((messages: AgentMessage[]) => messages.slice(-2));
+    await send(key, "Second");
+    await waitForSessionMaintenance(key);
+    expect(hooks.assemble).toHaveBeenCalled();
+    expect(requests).toEqual(["answer", "answer"]);
+    await chat.restart({ plugins: removal.next() });
+    rejectsAbove = messageLength * 10;
+    requests.length = 0;
+    await send(key, "Third");
+    expect(requests).toEqual(removal.expected);
+    expect(answers.at(-1)).toContain("Third");
+    expect(compactions(key)).toBe(1);
+  },
+  180_000,
+);
 
 it.each([
   { change: "allows a tool with a large schema", deny: [], expected: ["summary", "answer"] },
