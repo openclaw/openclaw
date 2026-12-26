@@ -427,6 +427,55 @@ it("prices and aggregates usage with each row's agent-local registry", async () 
   }
 });
 
+it("prices usage from the caller's state directory instead of the process state directory", async () => {
+  const callerRoot = tempDirs.make();
+  const provider = "fixture-state-scope";
+  const model = "trial";
+  for (const [stateDir, inputPrice] of [
+    [root, 1],
+    [callerRoot, 9],
+  ] as const) {
+    const agentDir = path.join(stateDir, "agents", "main", "agent");
+    await fs.mkdir(agentDir, { recursive: true });
+    await fs.writeFile(
+      path.join(agentDir, "models.json"),
+      JSON.stringify({
+        providers: pricingConfig(provider, model, breakdown(inputPrice, 2 * inputPrice)).models
+          .providers,
+      }),
+      "utf8",
+    );
+  }
+  const callerSessionsDir = path.join(callerRoot, "agents", "main", "sessions");
+  await fs.mkdir(callerSessionsDir, { recursive: true });
+  const now = new Date().toISOString();
+  await writeTranscript(
+    "caller-state",
+    assistant(
+      now,
+      { input: 1_000_000, output: 1_000_000, totalTokens: 2_000_000 },
+      { provider, model },
+    ),
+    callerSessionsDir,
+  );
+  const params = {
+    agentId: "main",
+    config: defaultConfig,
+    env: { OPENCLAW_STATE_DIR: callerRoot },
+  };
+  const summary = await loadCostUsageSummary(params);
+  expect(summary.totals).toMatchObject({
+    totalTokens: 2_000_000,
+    totalCost: 27,
+    missingCostEntries: 0,
+  });
+  expect(summary.cacheStatus).toMatchObject({ status: "fresh" });
+
+  const explicit = { ...params, agentDir: path.join(root, "agents", "main", "agent") };
+  const overridden = await loadCostUsageSummary(explicit);
+  expect(overridden.totals).toMatchObject({ totalTokens: 2_000_000, totalCost: 3 });
+});
+
 it("excludes untimestamped entries from direct bounded session ranges", async () => {
   const assistantEntry = (timestamp: string | undefined, tokens: number, model = "gpt-5.5") =>
     modelMessage(timestamp, tokens, { model, content: [{ type: "tool_use", name: "weather" }] });
