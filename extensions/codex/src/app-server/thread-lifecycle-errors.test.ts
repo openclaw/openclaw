@@ -1,11 +1,21 @@
 import { describe, expect, it } from "vitest";
-import { CodexAdoptedThreadActiveError, CodexThreadBusyError } from "./thread-lifecycle-errors.js";
+import {
+  CodexAdoptedThreadActiveError,
+  CodexThreadBackgroundCommandError,
+  CodexThreadBusyError,
+} from "./thread-lifecycle-errors.js";
 
 describe("Codex busy-thread certification", () => {
   it("certifies busy refusals that sent no native turn", () => {
     expect(new CodexAdoptedThreadActiveError()).toMatchObject({ code: "NATIVE_THREAD_BUSY" });
     expect(new CodexThreadBusyError("Codex thread t is claimed by active work")).toMatchObject({
       code: "NATIVE_THREAD_BUSY",
+    });
+  });
+
+  it("marks a background command's hold apart from a busy turn", () => {
+    expect(new CodexThreadBackgroundCommandError("held")).toMatchObject({
+      code: "NATIVE_THREAD_HELD",
     });
   });
 
