@@ -189,7 +189,7 @@ export async function backupDoctorPostgresMigration(
   const context = updateDoctorMigrationContext.getStore();
   const update = Boolean(context?.capture) || isUpdateDoctorLintPass(env);
   const retention = input.serverRecoveryCaptures ? ensureDoctorPostgresRetention() : undefined;
-  const limits = update ? undefined : context?.postgresRetention?.limits;
+  const limits = update ? undefined : retention?.limits;
   const cleanupWarnings: string[] = [];
   const pruned: string[] = [];
   let deferred = false;
@@ -238,27 +238,32 @@ export async function backupDoctorPostgresMigration(
       : undefined;
   const prune = async (selected?: ReadonlyMap<string, string>) => {
     const protectedCopies = retention?.protectedCopies.get(anchor.storeId);
-    await prunePostgresSchemaCaptures(config, {
-      ...anchor,
-      directoryPrefix: prefix,
-      signal,
-      assertCurrent,
-      manualOnly: update ? "update" : limits ? undefined : "startup",
-      pendingOnly: mode === "resume",
-      dropped: pruned,
-      retired,
-      retained: selected ? undefined : retained,
-      selected,
-      protectedSchemas: protectedCopies && [protectedCopies.schema, protectedCopies.latestSchema],
-      warn,
-    }).catch((error: unknown) => {
+    try {
+      const { readDoctorPostgresStores } = await import("./doctor-postgres-stores.js");
+      const { live } = await readDoctorPostgresStores(env);
+      await prunePostgresSchemaCaptures(config, {
+        liveSchemas: live,
+        ...anchor,
+        directoryPrefix: prefix,
+        signal,
+        assertCurrent,
+        manualOnly: update ? "update" : limits ? undefined : "startup",
+        pendingOnly: mode === "resume",
+        dropped: pruned,
+        retired,
+        retained: selected ? undefined : retained,
+        selected,
+        protectedSchemas: protectedCopies && [protectedCopies.schema, protectedCopies.latestSchema],
+        warn,
+      });
+    } catch (error) {
       retained?.clear();
       if (error instanceof PostgresRetirementDeferredError && error.retirementPath) {
         warn(error.retirementPath, error, "retirement");
       } else {
         warn(sourcePath, error);
       }
-    });
+    }
     await assertCurrent();
   };
   await prune();

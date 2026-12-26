@@ -1,32 +1,19 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
-import { resolveSharedMainAuthAgentDir } from "../agents/auth-profiles/shared-main-dir.js";
 import { throwExpectedCliError } from "../cli/expected-cli-error.js";
-import { createConfigIO, resolveStateDir } from "../config/config.js";
-import { resolveConfiguredAgentDatabaseCandidatePaths } from "../config/sessions/targets.js";
+import { resolveStateDir } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveDatabaseEngineSelection } from "../infra/database-engine/config.js";
-import {
-  getDatabaseEngineInput,
-  withDatabaseEngineSelection,
-} from "../infra/database-engine/context.js";
-import {
-  readBackupEngineImage,
-  readBackupEngineInProcess,
-} from "../infra/database-engine/physical-store-inspection.js";
+import { withDatabaseEngineSelection } from "../infra/database-engine/context.js";
+import { readBackupEngineInProcess } from "../infra/database-engine/physical-store-inspection.js";
 import {
   assertDatabasePortNamespaceOwner,
   withDatabasePortConnection,
 } from "../infra/database-engine/port-provider.js";
 import { readPostgresStoreMetadata } from "../infra/database-engine/postgres-store-metadata.js";
-import type { BackupEngine } from "../infra/database-engine/types.js";
 import { ignoreMissingPath } from "../infra/errno.js";
-import { sameFileMutationFingerprint } from "../infra/file-descriptor.js";
 import { formatDurationHuman } from "../infra/format-time/format-duration.js";
-import { resolveImmutableSqliteFileUri } from "../infra/node-sqlite.js";
-import { isPathInside } from "../infra/path-guards.js";
-import { readSourceJournalMode, readSourceSidecars } from "../infra/sqlite-readonly-location.js";
 import { DoctorMaintenanceRefusalError } from "../infra/update-doctor-result.js";
 import { getUpdateRunHistoryStatusAsync } from "../infra/update-run-reader.js";
 import {
@@ -49,23 +36,17 @@ import {
   prunePostgresSchemaCaptures,
   verifyMatchedPostgresBackup,
 } from "../snapshot/database-backup.js";
-import { listDefaultAgentDatabasePaths } from "../state/agent-database-path-discovery.js";
-import { inspectOpenClawRegisteredAgentDatabases } from "../state/openclaw-agent-db-registry-listing.js";
 import { withArtifactPreservingStateReads } from "../state/openclaw-state-db-readonly.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { assertOpenClawStateWriteAllowedAtPath } from "../state/openclaw-state-ownership-preflight.js";
 import { assertDoctorAgentLeaseAdmission } from "./doctor-agent-lease-refusal.js";
+import { readDoctorPostgresStores, readPostgresCleanupConfig } from "./doctor-postgres-stores.js";
 import {
   assertDoctorSqliteMaintenancePathsNotAliased,
   withDoctorSqliteMaintenanceLock,
 } from "./doctor-sqlite-maintenance-lock.js";
 import { isUpdateDoctorLintPass } from "./doctor/shared/update-phase.js";
 
-type Store = Extract<BackupEngine, { engine: "postgres" }> & {
-  path: string;
-  directoryPrefix: string;
-  family: "state" | "agent";
-};
 type Copy = {
   captureId: string;
   schema: string;
@@ -86,97 +67,16 @@ type Copy = {
   nextStep?: string;
 };
 
-function hasSidecars(file: string) {
-  const sidecars = readSourceSidecars(file);
-  return sidecars.wal || sidecars.shm || sidecars.journal;
-}
-
 function dependencyAdvice(error: PostgresCaptureDependencyError) {
   return `External object ${sanitizeTerminalText(error.identity)} depends on this copy. Keep the copy or resolve the dependency before retrying.`;
 }
 
-async function readStores(config: OpenClawConfig, env: NodeJS.ProcessEnv) {
-  const stateDir = resolveStateDir(env);
-  const required = new Set<string>();
-  const candidates = new Set<string>();
-  if (getDatabaseEngineInput("state")) {
-    required.add(resolveOpenClawStateSqlitePath(env));
-  }
-  if (getDatabaseEngineInput("agent")) {
-    const registered = await inspectOpenClawRegisteredAgentDatabases({
-      env,
-      includeIncompatibleSchemaVersions: true,
-    });
-    for (const entry of registered) {
-      required.add(entry.path);
-    }
-    candidates.add(path.join(resolveSharedMainAuthAgentDir(env), "openclaw-agent.sqlite"));
-    for (const file of resolveConfiguredAgentDatabaseCandidatePaths(config, { env })) {
-      candidates.add(file);
-    }
-    for (const entry of await listDefaultAgentDatabasePaths(stateDir)) {
-      candidates.add(entry.path);
-    }
-  }
-  const stores: Store[] = [];
-  const excludedStores: string[] = [];
-  const live = new Set<string>();
-  for (const file of new Set([...required, ...candidates])) {
-    const before = await fs.lstat(file, { bigint: true }).catch(ignoreMissingPath);
-    if (!before) {
-      continue;
-    }
-    const owned = isPathInside(stateDir, file);
-    assertDoctorSqliteMaintenancePathsNotAliased(
-      "PostgreSQL recovery cleanup",
-      [file],
-      [owned ? stateDir : path.parse(file).root],
-    );
-    const requiredAnchor = required.has(file);
-    if (
-      !requiredAnchor &&
-      before.isFile() &&
-      readSourceJournalMode(file) === "wal" &&
-      !hasSidecars(file)
-    ) {
-      const image = readBackupEngineImage(resolveImmutableSqliteFileUri(file), file);
-      if (
-        hasSidecars(file) ||
-        !sameFileMutationFingerprint(before, await fs.lstat(file, { bigint: true }))
-      ) {
-        throwExpectedCliError("Store changed during PostgreSQL recovery discovery. Preview again.");
-      }
-      if (image.engine === "sqlite") {
-        continue;
-      }
-    }
-    const anchor = await readBackupEngineInProcess(file, requiredAnchor);
-    if (anchor.engine !== "postgres") {
-      if (!requiredAnchor) {
-        continue;
-      }
-      throw new Error("Configured PostgreSQL store has no matching anchor.");
-    }
-    live.add(anchor.namespace);
-    if (!owned) {
-      excludedStores.push(file);
-      continue;
-    }
-    stores.push({
-      ...anchor,
-      path: file,
-      directoryPrefix: file + ".pre-startup-migration-",
-      family: file === resolveOpenClawStateSqlitePath(env) ? "state" : "agent",
-    });
-  }
-  return { stores, live, excludedStores };
-}
-
-type StoreInventory = Awaited<ReturnType<typeof readStores>>;
+type StoreInventory = Awaited<ReturnType<typeof readDoctorPostgresStores>>;
 
 async function interruptedRestoreBlock(env: NodeJS.ProcessEnv): Promise<RecoveryBlock | undefined> {
   try {
     await assertUpdateRecoveryAdmission({ env });
+    return undefined;
   } catch (error) {
     if (!(error instanceof InterruptedStateRestoreError)) {
       throw error;
@@ -386,7 +286,6 @@ async function removeSelected(
   signal: AbortSignal,
   env: NodeJS.ProcessEnv,
 ) {
-  const protectedSchemas = [...live];
   const retired: string[] = [];
   for (const copy of selected) {
     markNotAttempted(copy);
@@ -438,7 +337,7 @@ async function removeSelected(
             copy.reason = "not-staged";
           }
         },
-        protectedSchemas,
+        liveSchemas: live,
         retired,
       });
       if (retired.length - previous !== targets.length) {
@@ -539,17 +438,7 @@ export async function backupPostgresCleanupCommand(
   }
   const signal = resolveCommandProcessSignal() ?? new AbortController().signal;
   const stateDir = resolveStateDir(env);
-  const snapshot = await createConfigIO({
-    env: { ...env },
-    observe: false,
-    pluginValidation: "core-only",
-  }).readConfigFileSnapshot();
-  if (!snapshot.valid) {
-    throwExpectedCliError(
-      "Resolve configuration errors before inspecting PostgreSQL recovery copies.",
-    );
-  }
-  const config = snapshot.config;
+  const config = await readPostgresCleanupConfig(env);
   const selection = await resolveDatabaseEngineSelection(config, env);
   if (!selection.postgres) {
     throwExpectedCliError("No PostgreSQL stores are configured.");
@@ -579,7 +468,7 @@ export async function backupPostgresCleanupCommand(
           copies: Array.from(ids, (id) => blockedRecoveryOutcome(id, block)),
         };
       }
-      const scope = await readStores(config, env);
+      const scope = await readDoctorPostgresStores(env, config);
       const copies = await inventory(
         config,
         scope,
@@ -587,12 +476,33 @@ export async function backupPostgresCleanupCommand(
         signal,
       );
       const selected = copies.filter((copy) => ids.has(copy.captureId));
+      const missing: ReportCopy[] = [];
       let refusal: string | undefined;
       for (const id of ids) {
         const matches = selected.filter((copy) => copy.captureId === id);
         const copy = matches[0];
-        if (!copy || matches.length !== 1) {
-          refusal ??= "Selection is ambiguous or missing. Preview with --dry-run before retrying.";
+        if (!copy) {
+          const nextStep = "Capture not found. Preview with --dry-run and check the selected IDs.";
+          missing.push({
+            captureId: id,
+            status: "not-attempted",
+            reason: "missing-capture",
+            nextStep,
+          });
+          refusal ??= nextStep;
+          continue;
+        }
+        if (matches.length !== 1) {
+          const advice =
+            "Multiple copies share this ID. Keep them and check the stores with --dry-run.";
+          for (const match of matches) {
+            if (match.status === "candidate") {
+              match.status = "protected";
+              match.reason = "ambiguous-capture";
+              match.nextStep = advice;
+            }
+          }
+          refusal ??= advice;
           continue;
         }
         if (copy.status !== "candidate") {
@@ -636,7 +546,7 @@ export async function backupPostgresCleanupCommand(
         ...(error ? { error } : {}),
         reclaimableBytes,
         removedBytes,
-        copies,
+        copies: [...copies, ...missing],
       };
     };
     const run = async (authority?: { assertCurrent(): void }) => {

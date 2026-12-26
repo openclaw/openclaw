@@ -683,6 +683,7 @@ export async function pruneOrphanedPostgresCaptures(
     retired?: string[];
     retained?: Map<string, { schema: string; excluded: boolean }>;
     protectedSchemas?: readonly string[];
+    liveSchemas?: ReadonlySet<string>;
     warn?: (directory: string, error: unknown, retry: PostgresCleanupRetry) => void;
   },
   {
@@ -759,7 +760,11 @@ export async function pruneOrphanedPostgresCaptures(
   const selected = params.legacySelection ?? params.selected;
   for (const { schema, note, marker, capture, directory, legacy, origin } of marked) {
     params.signal?.throwIfAborted();
-    if (schema === params.namespace || (params.legacySelection && !legacy)) {
+    if (schema === params.namespace || params.liveSchemas?.has(schema)) {
+      params.retained?.set(directory, { schema, excluded: true });
+      continue;
+    }
+    if (params.legacySelection && !legacy) {
       continue;
     }
     if (selected && selected.get(directory) !== schema) {

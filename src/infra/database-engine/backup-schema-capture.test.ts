@@ -1625,6 +1625,31 @@ it.skipIf(!connection)(
     }),
 );
 
+it.skipIf(!connection)(
+  "leaves staged server retirement pending during portable Doctor backup",
+  () =>
+    withSeededWorkboard(async (seeded) => {
+      assert(connection);
+      const old = await captureDoctorServer(seeded);
+      const staged = expectedRetirementPath(old.directory, old.schema);
+      await fs.rename(old.directory, staged);
+      const saved = await withDoctorRetention({}, () =>
+        backupDoctorPostgresMigration(
+          seeded.anchorPath,
+          { connection, schemaPrefix: "openclaw" },
+          { assertAdmission() {} },
+          seeded.state.env,
+        ),
+      );
+      expect(saved.changes).toEqual([expect.stringContaining("Saved pre-migration")]);
+      expect(await present(staged)).toBe(true);
+      expect(await schemaExists(seeded.client, old.schema)).toBe(true);
+      await captureDoctorServer(seeded);
+      expect(await present(staged)).toBe(false);
+      expect(await schemaExists(seeded.client, old.schema)).toBe(false);
+    }),
+);
+
 it.skipIf(!connection).each(["supervised", "environment", "startup"])(
   "defers interrupted retirement outside standalone Doctor with two connections (%s)",
   (mode) =>
@@ -1857,6 +1882,7 @@ it.skipIf(!connection)("requires a confirmed marker before removing staged recov
         const query = client.query.bind(client);
         let connected = false;
         let cancellations = 2;
+        let writingMarker = false;
         Object.defineProperty(client, "query", {
           value: (...args: unknown[]) => {
             const sql = args[0];
@@ -1866,7 +1892,11 @@ it.skipIf(!connection)("requires a confirmed marker before removing staged recov
             if (typeof sql === "string" && sql.includes("pg_stat_replication")) {
               return query("SELECT $1::boolean AS connected", [connected]);
             }
-            if (sql === "COMMIT" && cancellations > 0) {
+            if (typeof sql === "string" && sql.startsWith(`COMMENT ON SCHEMA "${old.schema}"`)) {
+              writingMarker = true;
+            }
+            if (sql === "COMMIT" && writingMarker && cancellations > 0) {
+              writingMarker = false;
               cancellations--;
               client.emit("notice", {
                 severity: "WARNING",
@@ -2713,6 +2743,57 @@ async function legacyAgentCapture(
 }
 
 it.skipIf(!connection)(
+  "protects a configured external anchor through automatic expiry and retirement retry",
+  () =>
+    withSeededAgent(async ({ state, client, agentPath, namespaces, storeId, config }) => {
+      const capture = () => captureDoctorServer({ anchorPath: agentPath, namespaces });
+      const live = await capture();
+      const expired = await capture();
+      for (const copy of [live, expired]) {
+        await dateCapture(copy.directory, "2000-01-01T00:00:00.000Z");
+      }
+      const external = path.join(state.home, "external.sqlite");
+      writePortAnchor(external, storeId, live.schema);
+      const cfg = {
+        ...config,
+        session: { store: external },
+        database: {
+          ...config.database,
+          postgres: { ...config.database?.postgres, recoveryCaptures: "server" as const },
+        },
+      };
+      await state.writeConfig(cfg);
+      const selection = await resolveDatabaseEngineSelection(cfg, state.env);
+      const input = selection.postgres;
+      assert(input);
+      const run = (mode: "capture" | "resume") =>
+        withDatabaseEngineSelection(selection, () =>
+          withDoctorRetention({ maxAgeDays: 1 }, () =>
+            backupDoctorPostgresMigration(
+              agentPath,
+              input,
+              { assertAdmission() {} },
+              state.env,
+              mode,
+            ),
+          ),
+        );
+      const saved = await run("capture");
+      await registerDoctorSchemas({ anchorPath: agentPath, namespaces });
+      expect(saved.cleanupWarnings).toEqual([]);
+      expect(await schemaExists(client, expired.schema)).toBe(false);
+      expect(await present(live.directory)).toBe(true);
+      expect(await schemaExists(client, live.schema)).toBe(true);
+      const staged = expectedRetirementPath(live.directory, live.schema);
+      await fs.rename(live.directory, staged);
+      await run("resume");
+      expect(await present(staged)).toBe(true);
+      expect(await schemaExists(client, live.schema)).toBe(true);
+      await fs.rename(staged, live.directory);
+    }),
+);
+
+it.skipIf(!connection)(
   "keeps owned legacy PostgreSQL copies selectable beside a configured external store",
   () =>
     withSeededAgent(async (seeded) => {
@@ -3411,6 +3492,17 @@ it.skipIf(!connection)(
       expect(await schemaExists(client, old.schema)).toBe(true);
       await expect(cleanup({ yes: true })).rejects.toThrow("--remove");
       await expect(cleanup({ remove: [old.id] })).rejects.toThrow("--yes");
+      const missingId = randomUUID();
+      const stale = await cleanup({ yes: true, remove: [old.id, missingId] });
+      expect(stale).toMatchObject({ complete: false, removedBytes: 0 });
+      expect(stale.copies.find((copy) => copy.captureId === missingId)).toMatchObject({
+        status: "not-attempted",
+        reason: "missing-capture",
+        nextStep: expect.stringContaining("--dry-run"),
+      });
+      expect(stale.copies.find((copy) => copy.captureId === old.id)?.reason).toBe("batch-stopped");
+      expect(runtime.exit).toHaveBeenCalledWith(1);
+      runtime.exit.mockClear();
       const mixed = await cleanup({ yes: true, remove: [old.id, keep.id] });
       expect(mixed).toMatchObject({ complete: false, removedBytes: 0 });
       expect(mixed.copies.find((copy) => copy.captureId === keep.id)).toMatchObject({
