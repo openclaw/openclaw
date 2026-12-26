@@ -259,6 +259,23 @@ describe("createTeamsReplyStreamController", () => {
     },
   );
 
+  it.each(["silent", "later segment"])(
+    "does not append a held suffix to a %s image",
+    async (kind) => {
+      const stream = makeStream();
+      const ctrl = makeController(stream);
+      ctrl.onPartialReply({ text: "Done" });
+      ctrl.onPartialReply({ text: "Done | withheld" });
+      if (kind === "later segment") {
+        ctrl.onAssistantMessageStart(1);
+      }
+      const image = { mediaUrl: media("final"), text: kind === "silent" ? "" : undefined };
+      expect(ctrl.preparePayload(image)).toEqual({ ...image, text: undefined });
+      await expect(ctrl.finalize()).resolves.toMatchObject({ content: "Done" });
+      expect(JSON.stringify(stream.emit.mock.calls)).not.toContain("withheld");
+    },
+  );
+
   it("keeps an open code fence out of an attachment-only final", async () => {
     const stream = makeStream();
     const ctrl = makeController(stream);

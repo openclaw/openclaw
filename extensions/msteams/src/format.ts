@@ -346,12 +346,15 @@ function prepareMSTeamsMarkdown(
   return { blocks: parsed.blocks, codeProtected, codeRegions, tokenPrefix, protectedValues };
 }
 
-// For an attachment-only final, the live preview may have withheld complete
-// markup. Only inspect the literal text left after parsing. Escapes, mentions,
-// images and code stay opaque, and an open fence is still a draft.
-export function getMSTeamsLiteralText(markdown: string): string | undefined {
+// A bare image settles the layout of a preview, but must not start an
+// unfinished fenced or strongly marked draft. Check residual paired markers
+// only. The parser already handled escapes, code and closed formatting.
+export function isCompleteMSTeamsAttachmentText(markdown: string): boolean {
   const { blocks, codeProtected } = prepareMSTeamsMarkdown(markdown, "off", false);
-  return blocks?.some((block) => block.codeClosed === false) ? undefined : codeProtected.text;
+  return (
+    !blocks?.some((block) => block.codeClosed === false) &&
+    !/(?:^|\s)(?:\*\*|__|~~)(?=[\p{L}\p{N}])/u.test(codeProtected.text)
+  );
 }
 
 export function formatMSTeamsMarkdown(

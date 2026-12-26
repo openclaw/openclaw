@@ -7,7 +7,7 @@ import { getMarkdownTableSource } from "openclaw/plugin-sdk/markdown-table-runti
 import { normalizeOptionalLowercaseString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { markdownToIRWithMeta } from "openclaw/plugin-sdk/text-chunking";
 import type { MarkdownTableMode, MSTeamsConfig, ReplyPayload } from "../runtime-api.js";
-import { formatMSTeamsMarkdown, getMSTeamsLiteralText } from "./format.js";
+import { formatMSTeamsMarkdown, isCompleteMSTeamsAttachmentText } from "./format.js";
 import { flattenInformativeStatus } from "./informative-status.js";
 import { extractMessageId } from "./media-helpers.js";
 import { buildMSTeamsMessageActivity } from "./message-activity.js";
@@ -49,7 +49,7 @@ function retainedPrefix(text: string, previous: string): string | undefined {
 
 const headingStart = /^ {0,3}#{1,6}[ \t]+(?=\S)/u;
 
-function streamableInlineLength(line: string, live: boolean): number {
+function streamableInlineLength(line: string): number {
   const heading = headingStart.exec(line)?.[0].length ?? 0;
   let safe = 0;
   let delimiter = "";
@@ -64,15 +64,18 @@ function streamableInlineLength(line: string, live: boolean): number {
       break;
     }
     if (
-      live &&
-      ("<>\\".includes(char) ||
-        ((char === "@" || char === "!") && (line[index + 1] ?? "[") === "["))
+      "<>\\".includes(char) ||
+      ((char === "@" || char === "!") && (line[index + 1] ?? "[") === "[")
     ) {
       break;
     }
     // A marker followed by whitespace cannot open emphasis. This also
     // covers indented list bullets without guessing the list's depth.
     if (!delimiter && char === "*" && /\s/u.test(line[index + 1] ?? "")) {
+      continue;
+    }
+    // A lone tilde is literal once the next character is known.
+    if (char === "~" && index + 1 < line.length && line[index + 1] !== "~") {
       continue;
     }
     if (char === "_" && /[\p{L}\p{N}]_[\p{L}\p{N}]/u.test(line.slice(index - 1, index + 2))) {
@@ -89,7 +92,7 @@ function streamableInlineLength(line: string, live: boolean): number {
       }
       delimiter = delimiter ? "" : run;
     }
-    brackets += char === "[" ? 1 : char === "]" ? -1 : 0;
+    brackets += char === "[" ? 1 : char === "]" && brackets > 0 ? -1 : 0;
     parens += char === "(" && line[index - 1] === "]" ? 1 : char === ")" && parens > 0 ? -1 : 0;
   }
   return safe;
@@ -100,7 +103,7 @@ function streamableParagraphEnd(text: string, start = 0): number {
   // block boundary lets us stop checking the preceding lines.
   const blank = Math.max(text.lastIndexOf("\n\n"), text.lastIndexOf("\n\r\n"));
   const from = blank < start ? start : text.indexOf("\n", blank + 1) + 1;
-  return from + streamableInlineLength(text.slice(from), true);
+  return from + streamableInlineLength(text.slice(from));
 }
 
 function streamableMarkdownLength(text: string): number {
@@ -304,17 +307,18 @@ export function createTeamsReplyStreamController(params: {
     queuedFinalActivity = activity;
   };
 
-  const attachmentText = () => {
+  // A normalized silent reply carries an explicit empty string. Only a missing
+  // caption on this assistant's attachment can settle held preview text.
+  const attachmentText = (payload?: ReplyPayload) => {
     if (
+      payload?.text !== undefined ||
+      streamSkipped ||
       lastPartialText === emittedRawText ||
       !lastPartialText.startsWith(emittedRawText.trimEnd())
     ) {
       return emittedRawText;
     }
-    const literal = getMSTeamsLiteralText(lastPartialText);
-    return literal !== undefined && streamableInlineLength(literal, false) === literal.length
-      ? lastPartialText
-      : emittedRawText;
+    return isCompleteMSTeamsAttachmentText(lastPartialText) ? lastPartialText : emittedRawText;
   };
 
   const renderStreamText = (text: string) => finalStreamActivity(text).text ?? "";
@@ -534,8 +538,8 @@ export function createTeamsReplyStreamController(params: {
         const text =
           streamMode === "progress"
             ? payload.text
-            : hasMedia && !payload.text && !streamSkipped && !nativeDeliveryClaimed
-              ? attachmentText()
+            : hasMedia && payload.text === undefined && !nativeDeliveryClaimed
+              ? attachmentText(payload)
               : undefined;
         if (text?.trim()) {
           queueFinalReplacement(stream, text);
@@ -628,7 +632,7 @@ export function createTeamsReplyStreamController(params: {
           ? deferredReplacementLogicalContent()
           : undefined;
         if (!replacementSettlementPending && !pendingFinalPayload?.text) {
-          logicalContent = attachmentText();
+          logicalContent = attachmentText(pendingFinalPayload);
           pendingFinalPayload = { ...pendingFinalPayload, text: logicalContent };
         }
         const logicalText = pendingFinalPayload?.text;
