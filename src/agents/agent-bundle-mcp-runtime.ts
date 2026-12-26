@@ -351,7 +351,7 @@ function createServerMcpRuntime(
     }
     const inFlight = (async (): Promise<McpToolCatalog> => {
       const {
-        client: { Client, SessionMcpClient },
+        client: { Client, SessionMcpClient, traceMcpHandshake },
         catalog: { projectBundleMcpServerCatalog },
         elicitation: { bindMcpClientElicitation },
         lifecycle: { ensureMcpSessionConnected, isMcpHttpSessionExpired },
@@ -527,9 +527,11 @@ function createServerMcpRuntime(
           // The connection outlives the requesting run, and its open transport streams keep the
           // async context they started in, so connect outside the run's work and plugin scopes.
           const connect = (connectingSession: BundleMcpSession) =>
-            runInDetachedMcpStartupContext(() =>
-              initializeWithDiscoveryContext(connectingSession, () =>
-                ensureMcpSessionConnected(connectingSession, resolved.connectionTimeoutMs),
+            traceMcpHandshake(connectingSession, () =>
+              runInDetachedMcpStartupContext(() =>
+                initializeWithDiscoveryContext(connectingSession, () =>
+                  ensureMcpSessionConnected(connectingSession, resolved.connectionTimeoutMs),
+                ),
               ),
             );
           const probe = observeNativeMcpProbe(session.transport);

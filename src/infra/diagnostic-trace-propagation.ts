@@ -140,9 +140,11 @@ export function getActivePropagatedDiagnosticTraceContext(): DiagnosticTraceCont
   return exported && freezeDiagnosticTraceContext(exported);
 }
 
-export function startDiagnosticMcpRequest(request: McpRequest) {
+export function startDiagnosticMcpRequest(
+  request: McpRequest,
+  parent = getActiveDiagnosticTraceContext(),
+) {
   const start = tracePropagationState.activeBridge?.startMcpRequest;
-  const parent = getActiveDiagnosticTraceContext();
   if (!start || !parent?.spanId) {
     return undefined;
   }

@@ -20,11 +20,13 @@ export async function openMcpTraceProbe(
     source?: "bundle" | "legacy";
     staleConsent?: boolean;
     fullContext?: boolean;
+    cold?: boolean;
     onPost?: () => void;
   },
 ) {
   const seen: (string | string[] | undefined)[] = [];
   const states: (string | string[] | undefined)[] = [];
+  const methods: (string | string[] | undefined)[] = [];
   let stream: ServerResponse | undefined;
   const result = { content: [{ type: "text" as const, text: "private response" }] };
   const failed = { ...result, isError: true };
@@ -39,6 +41,7 @@ export async function openMcpTraceProbe(
   );
   const serve = toNodeHandler(handler);
   const server = createServer((req, res) => {
+    methods.push(req.headers["mcp-method"]);
     seen.push(req.headers.traceparent);
     states.push(req.headers.tracestate);
     if (req.method === "POST") {
@@ -141,12 +144,16 @@ export async function openMcpTraceProbe(
     server.closeAllConnections();
     await closeHttpServer(server);
   });
-  await runtime.getCatalog();
-  seen.length = 0;
-  states.length = 0;
+  if (!options?.cold) {
+    await runtime.getCatalog();
+    seen.length = 0;
+    states.length = 0;
+    methods.length = 0;
+  }
   return {
     seen,
     states,
+    methods,
     list: () => runtime.listTools!("probe"),
     call: () => runtime.callTool("probe", "ping", {}),
     fail: () => runtime.callTool("probe", "fail", {}),

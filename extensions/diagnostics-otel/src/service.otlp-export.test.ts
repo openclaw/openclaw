@@ -387,7 +387,8 @@ test.each(["streamable-http", "sse"] as const)(
   "parents the %s server's trace to the exported MCP request, not the tool",
   async (transport) => {
     releasePreloadedOtelGlobals();
-    const probe = await openMcpTraceProbe(transport, { fullContext: true });
+    const cold = transport === "streamable-http";
+    const probe = await openMcpTraceProbe(transport, { fullContext: true, cold });
     const receiver = await startOtlpReceiver();
     onTestFinished(() => receiver.close());
     const exported = vi.spyOn(OTLPTraceExporter.prototype, "export");
@@ -419,8 +420,12 @@ test.each(["streamable-http", "sse"] as const)(
     const spans = exported.mock.calls.flatMap(([batch]) => batch);
     const parent = spans.find((span) => span.name === "openclaw.tool.execution")!.spanContext();
     const clients = spans.filter((span) => span.kind === SpanKind.CLIENT);
-    expect(clients).toHaveLength(3);
-    const [client, failed, late] = clients;
+    const requests = cold
+      ? ["server/discover", "tools/list", "tools/call", "tools/call", "tools/list"]
+      : ["tools/call", "tools/call", "tools/list"];
+    expect(clients.map((span) => span.name)).toEqual(requests);
+    expect(clients.every((span) => span.parentSpanContext?.spanId === parent.spanId)).toBe(true);
+    const [client, failed, late] = clients.slice(-3);
     if (!client || !failed || !late) {
       throw new Error("Expected all three MCP requests");
     }
@@ -450,10 +455,20 @@ test.each(["streamable-http", "sse"] as const)(
       "openclaw.outcome": "success",
     });
     expect(client.spanContext().spanId).not.toBe(failed.spanContext().spanId);
-    expect(probe.seen).toEqual(
-      [client, failed, late].map((span) => `00-${parent.traceId}-${span.spanContext().spanId}-01`),
-    );
-    expect(probe.states).toEqual(["vendor=value", "vendor=value", "vendor=value"]);
+    const parents = clients.map((span) => `00-${parent.traceId}-${span.spanContext().spanId}-01`);
+    const states = requests.map(() => "vendor=value");
+    if (cold) {
+      expect(probe.methods).toEqual([
+        "server/discover",
+        "subscriptions/listen",
+        ...requests.slice(1),
+      ]);
+      expect(probe.seen).toEqual([parents[0], undefined, ...parents.slice(1)]);
+      expect(probe.states).toEqual([states[0], undefined, ...states.slice(1)]);
+    } else {
+      expect(probe.seen).toEqual(parents);
+      expect(probe.states).toEqual(states);
+    }
   },
 );
 

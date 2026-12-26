@@ -7,10 +7,15 @@ import {
   type RequestOptions,
   type ResultTypeMap,
   type StandardSchemaV1,
+  type Transport,
 } from "@modelcontextprotocol/client";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { runWithDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
+import {
+  getActiveDiagnosticTraceContext,
+  runWithDiagnosticTraceContext,
+} from "../infra/diagnostic-trace-context.js";
 import { startDiagnosticMcpRequest } from "../infra/diagnostic-trace-propagation.js";
+import type { BundleMcpSession } from "./agent-bundle-mcp-runtime-shared.js";
 import { isMcpRequestTimeoutError, McpSessionInputRefusalError } from "./mcp-error.js";
 import { mcpToolCallOutcomeSchema } from "./mcp-sdk-compatibility.js";
 
@@ -42,6 +47,78 @@ function failureForError(error: unknown, signal: AbortSignal | undefined) {
     return { type: String(error.status) };
   }
   return { type: isMcpRequestTimeoutError(error) ? "timeout" : "_OTHER" };
+}
+
+export async function traceMcpHandshake(
+  {
+    serverName,
+    transportType,
+    transport,
+  }: Pick<BundleMcpSession, "serverName" | "transportType" | "transport">,
+  connect: () => Promise<void>,
+): Promise<void> {
+  const parent = getActiveDiagnosticTraceContext();
+  if (!parent) {
+    return connect();
+  }
+  const methods: {
+    send: (this: Transport, ...args: Parameters<Transport["send"]>) => Promise<void>;
+  } = transport;
+  const send = methods.send;
+  let pending: ((failure?: { type: string; rpcCode?: string }) => void) | undefined;
+  const tracedSend: Transport["send"] = async (message, options) => {
+    if (
+      !("method" in message && "id" in message) ||
+      (message.method !== "server/discover" && message.method !== "initialize")
+    ) {
+      return send.call(transport, message, options);
+    }
+    pending?.({ type: "timeout" });
+    const span = startDiagnosticMcpRequest(
+      { serverName, transport: transportType, method: message.method },
+      parent,
+    );
+    if (!span) {
+      return send.call(transport, message, options);
+    }
+    const receive = transport.onmessage;
+    const finish: NonNullable<typeof pending> = (failure) => {
+      if (pending !== finish) {
+        return;
+      }
+      pending = undefined;
+      if (transport.onmessage === onReply) {
+        // oxlint-disable-next-line unicorn/prefer-add-event-listener -- MCP Transport exposes a single message callback.
+        transport.onmessage = receive;
+      }
+      span.end(failure);
+    };
+    const onReply: NonNullable<Transport["onmessage"]> = (reply, extra) => {
+      if ("id" in reply && reply.id === message.id && !("method" in reply)) {
+        const code = "error" in reply ? String(reply.error.code) : undefined;
+        finish(code ? { type: code, rpcCode: code } : undefined);
+      }
+      receive?.(reply, extra);
+    };
+    pending = finish;
+    // oxlint-disable-next-line unicorn/prefer-add-event-listener -- MCP Transport exposes a single message callback.
+    transport.onmessage = onReply;
+    try {
+      await runWithDiagnosticTraceContext(span.trace, () => send.call(transport, message, options));
+    } catch (error) {
+      finish(failureForError(error, options?.requestSignal));
+      throw error;
+    }
+  };
+  methods.send = tracedSend;
+  try {
+    await connect();
+  } finally {
+    pending?.({ type: "_OTHER" });
+    if (methods.send === tracedSend) {
+      methods.send = send;
+    }
+  }
 }
 
 export class Client extends SdkClient {
