@@ -357,6 +357,56 @@ it("keeps the failed sign-in message while the upgrade can still be cancelled", 
   await vi.advanceTimersByTimeAsync(2_000);
   await shows("Switching remote access");
 });
+it("leaves the warning and focus alone when a check finds nothing new", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const blocked = upgrade("preparing");
+  blocked.upgrade!.reason = "Stop build-1 on worker-17.";
+  const { request } = open(blocked);
+  request.mockResolvedValueOnce(blocked).mockResolvedValueOnce(blocked);
+  await shows("Stop build-1 on worker-17.");
+  const dialog = document.querySelector("[data-remote-step]")!;
+  const cancel = [...dialog.querySelectorAll("button")].find(
+    (item) => item.textContent?.trim() === "Sign in to cancel",
+  )!;
+  await waitForSolid(() => expect(cancel.disabled).toBe(false));
+  cancel.focus();
+  const changes: string[] = [];
+  const observer = new MutationObserver((records) =>
+    changes.push(
+      ...records.map(
+        (record) => `${record.type} ${record.attributeName ?? ""} ${record.target.nodeName}`,
+      ),
+    ),
+  );
+  observer.observe(dialog, {
+    attributes: true,
+    characterData: true,
+    childList: true,
+    subtree: true,
+  });
+  for (const reads of [1, 2]) {
+    await vi.advanceTimersByTimeAsync(2_000);
+    await waitForSolid(() => expect(request).toHaveBeenCalledTimes(reads));
+    flush();
+    await Promise.resolve();
+  }
+  observer.disconnect();
+  expect(changes).toEqual([]);
+  expect(document.activeElement).toBe(cancel);
+  await vi.advanceTimersByTimeAsync(2_000);
+  await shows("Remote access is ready");
+});
+it("shows a setup problem that appears while waiting", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const starting: OpenClawIdStatusResult = {
+    ...active,
+    status: { state: "standby", reason: "checking" },
+  };
+  open(starting, { ...starting, setupProblem: "Restore the original Gateway key." });
+  await shows("Starting remote access");
+  await vi.advanceTimersByTimeAsync(2_000);
+  await shows("Restore the original Gateway key.");
+});
 it("keeps upgrade instructions when a check fails", async () => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   const blocked = upgrade("switching");

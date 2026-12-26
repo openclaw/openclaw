@@ -125,10 +125,12 @@ function connecting({ status }: OpenClawIdStatusResult) {
 
 function progressKey(next: OpenClawIdStatusResult) {
   const { upgrade, status, link, pendingSetup } = next;
+  const setup = [canSetUpRemoteAccess(next), next.setupProblem, next.protocol?.active];
   if (upgrade) {
-    return JSON.stringify([upgrade.state, upgrade.reason]);
+    return JSON.stringify([...setup, upgrade.state, upgrade.reason]);
   }
   return JSON.stringify([
+    ...setup,
     status.state,
     status.reason,
     status.tunnel?.state,
@@ -976,7 +978,7 @@ export function showRemoteSetupDialog(options: Options) {
           return;
         }
         checking = false;
-        if (result ? stalled() && progressKey(result.next) === lastProgress : message()) {
+        if (result ? progressKey(result.next) === lastProgress : message()) {
           return;
         }
         if (cancelFailed && result && isPreparation(result.next)) {
