@@ -208,10 +208,11 @@ async function sendOutboundText(params: {
     (renderMode === "card" || (renderMode === "auto" && shouldUseFeishuCard(text))) &&
     withinCardTableLimit(text);
 
-  const tableMode = resolveMarkdownTableMode({ cfg, channel: "feishu" });
+  const tableMode = resolveMarkdownTableMode({ cfg, channel: "feishu", accountId });
+  const convertedText = convertMarkdownTables(text, tableMode);
   const normalizedText = useCard
-    ? text
-    : materializeFeishuPostMarkdownSoftBreaks(convertMarkdownTables(text, tableMode));
+    ? convertedText
+    : materializeFeishuPostMarkdownSoftBreaks(convertedText);
 
   const postLimit = resolveTextChunkLimit(cfg, "feishu", accountId, {
     fallbackLimit: FEISHU_TEXT_CHUNK_LIMIT,

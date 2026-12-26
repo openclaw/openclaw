@@ -239,7 +239,11 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
     fallbackLimit: 4000,
   });
   const chunkMode = core.channel.text.resolveChunkMode(cfg, "feishu", accountId);
-  const tableMode = core.channel.text.resolveMarkdownTableMode({ cfg, channel: "feishu" });
+  const tableMode = core.channel.text.resolveMarkdownTableMode({
+    cfg,
+    channel: "feishu",
+    accountId,
+  });
   const renderMode = account.config.renderMode ?? "auto";
   const streamingEnabled =
     !requiredMentionTargets?.length &&
@@ -550,7 +554,7 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
       ? resolveCardNote(agentId, identity, responsePrefixContextProvider())
       : undefined;
     const chunkSource = useCard
-      ? text
+      ? core.channel.text.convertMarkdownTables(text, tableMode)
       : materializeFeishuPostMarkdownSoftBreaks(
           core.channel.text.convertMarkdownTables(text, tableMode),
         );

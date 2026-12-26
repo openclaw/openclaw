@@ -115,6 +115,7 @@ Doctor applies these renames and removals. A value you already set at the curren
 | `skills.workshop` (`autonomous.mode`, `autonomous.channelNotices`, `maxSkillBytes`)                            | `plugins.entries.skill-workshop.config`                             | Existing plugin settings win                                                                            |
 | `diagnostics.memoryPressureSnapshot`, `diagnostics.memoryPressureBundle`                                       | removed                                                             | No automatic capture replaces it; see [diagnostics](/gateway/diagnostics)                               |
 | runtime, channel, and final-layout tuning knobs retired in 2026.7                                              | removed                                                             | Built-in defaults apply                                                                                 |
+| `channels.feishu[.accounts.<id>].markdown.mode` / `markdown.tableMode`                                         | removed; use `markdown.tables`                                      | [Details](#feishu-markdown-fields)                                                                      |
 
 ### Talk speech fields
 
@@ -189,6 +190,10 @@ Reserved names (`OPENCLAW_*`, runner variables, proxy/CA variables) need manual 
 | Invalid active hours                                      | Use `HH:MM`: correct `6:00` to `06:00`, then rerun Doctor.                                          |
 
 See [Heartbeat migration](/gateway/heartbeat).
+
+### Feishu Markdown fields
+
+`channels.feishu.markdown.mode` and `channels.feishu.markdown.tableMode` (and the per-account equivalents) were accepted by an old Feishu-local schema but never read by the runtime. `openclaw doctor --fix` removes them at channel and account scope. A sibling `markdown.tables` value is preserved. Set `markdown.tables` to one of the values documented in [Markdown formatting](/concepts/markdown-formatting#table-handling) (`off`, `bullets`, `code`, `block`). If your config file is read-only or externally managed, delete the two keys from the source and run `openclaw doctor --fix` or `openclaw config validate` to confirm.
 
 ### Memory flush model selection
 

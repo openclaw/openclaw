@@ -486,6 +486,19 @@ describe("createFeishuReplyDispatcher streaming behavior", () => {
     }
   });
 
+  it("passes accountId to resolveMarkdownTableMode and converts tables in card mode", async () => {
+    resolveFeishuAccountMock.mockReturnValue(createReplyAccount("card", "off", "feishu"));
+    const tableModeSpy = getFeishuRuntimeMock().channel.text.resolveMarkdownTableMode;
+    const convertSpy = getFeishuRuntimeMock().channel.text.convertMarkdownTables;
+    const { options } = createDispatcherHarness({ accountId: "work" });
+    await options.final({ text: "| a |\n|---|\n| 1 |" });
+    await options.onIdle?.();
+    expect(tableModeSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ channel: "feishu", accountId: "work" }),
+    );
+    expect(convertSpy).toHaveBeenCalled();
+  });
+
   it("budgets full metadata on every static card chunk", async () => {
     const account = resolveFeishuAccountMock();
     resolveFeishuAccountMock.mockReturnValue({

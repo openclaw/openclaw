@@ -53,22 +53,55 @@ describe("feishu normalizeCompatibilityConfig streaming aliases", () => {
     expect(accounts.work?.streaming).toEqual({ block: { coalesce: {} } });
   });
 
-  it("strips unread legacy Feishu heartbeat fields at root and account scope", () => {
-    const { feishu, accounts, changes } = normalize({
+  it("strips unread legacy Feishu heartbeat and markdown fields at root and account scope", () => {
+    const result = normalize({
       heartbeat: { visibility: "hidden", intervalMs: 1000 },
+      markdown: { mode: "native", tableMode: "ascii", tables: "code" },
       accounts: {
-        work: { heartbeat: { visibility: "visible" } },
+        work: { heartbeat: { visibility: "visible" }, markdown: { mode: "escape" } },
         empty: { heartbeat: {} },
       },
     });
+    const { feishu, accounts, changes } = result;
     expect(feishu.heartbeat).toBeUndefined();
+    expect(feishu.markdown).toEqual({ tables: "code" });
     expect(accounts.work?.heartbeat).toBeUndefined();
+    expect(accounts.work?.markdown).toBeUndefined();
     expect(accounts.empty?.heartbeat).toBeUndefined();
     expect(changes).toEqual([
       "Removed channels.feishu.heartbeat (legacy Feishu fields were never read by runtime).",
+      "Removed channels.feishu.markdown.{mode,tableMode} (legacy Feishu fields were never read by runtime).",
       "Removed channels.feishu.accounts.work.heartbeat (legacy Feishu fields were never read by runtime).",
+      "Removed channels.feishu.accounts.work.markdown.{mode} (legacy Feishu fields were never read by runtime).",
       "Removed channels.feishu.accounts.empty.heartbeat (legacy Feishu fields were never read by runtime).",
     ]);
+    const markdownRule = legacyConfigRules.find((rule) => rule.message.includes("markdown.tables"));
+    expect(markdownRule?.match?.({ markdown: { mode: "native" } }, {})).toBe(true);
+    expect(
+      markdownRule?.match?.({ accounts: { main: { markdown: { tableMode: "ascii" } } } }, {}),
+    ).toBe(true);
+    expect(markdownRule?.match?.({ markdown: { tables: "code" } }, {})).toBe(false);
+    const second = normalizeCompatibilityConfig({ cfg: result.config });
+    expect(second.changes).toEqual([]);
+    expect(second.config).toBe(result.config);
+  });
+
+  it("moves stray plugin-entry config with legacy markdown fields into channels.feishu", () => {
+    const cfg = {
+      plugins: {
+        entries: {
+          feishu: {
+            enabled: true,
+            config: { appId: "cli_a1", appSecret: "s3cret", markdown: { mode: "native" } },
+          },
+        },
+      },
+    } as never;
+
+    const result = normalizeCompatibilityConfig({ cfg });
+    expect(result.config.channels?.feishu).toEqual({ appId: "cli_a1", appSecret: "s3cret" });
+    expect(result.config.plugins?.entries?.feishu).toEqual({ enabled: true });
+    expect(FeishuConfigSchema.safeParse(result.config.channels?.feishu).success).toBe(true);
   });
 });
 

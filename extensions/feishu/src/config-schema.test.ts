@@ -19,8 +19,10 @@ function expectSchemaIssue(value: unknown, issuePath: string) {
 }
 
 describe("FeishuConfigSchema", () => {
-  it("normalizes legacy groupPolicy allowall to open", () => {
+  it("normalizes legacy groupPolicy allowall to open and accepts documented markdown.tables", () => {
     expect(FeishuConfigSchema.parse({ groupPolicy: "allowall" }).groupPolicy).toBe("open");
+    expectCatalogValidation({ markdown: { tables: "code" } }, true);
+    expectCatalogValidation({ accounts: { work: { markdown: { tables: "bullets" } } } }, true);
   });
 
   it.each([
@@ -31,7 +33,10 @@ describe("FeishuConfigSchema", () => {
       { accounts: { main: { ...accountWebhookBase, verificationToken: "token_main" } } },
       "accounts.main.encryptKey",
     ],
-  ] as const)("rejects webhook config %j without %s", (value, issuePath) => {
+    [{ markdown: { tables: "ascii" } }, "markdown.tables"],
+    [{ accounts: { work: { markdown: { tables: "ascii" } } } }, "accounts.work.markdown.tables"],
+    [{ markdown: { mode: "native" } }, "markdown"],
+  ] as const)("rejects invalid config %j at %s", (value, issuePath) => {
     expectSchemaIssue(value, issuePath);
   });
 

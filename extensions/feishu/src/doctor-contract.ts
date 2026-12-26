@@ -31,6 +31,7 @@ const streamingAliasMigration = defineChannelAliasMigration({
 
 const LEGACY_COALESCE_FIELDS = ["enabled", "minDelayMs", "maxDelayMs"] as const;
 const LEGACY_HEARTBEAT_FIELDS = ["visibility", "intervalMs"] as const;
+const LEGACY_MARKDOWN_FIELDS = ["mode", "tableMode"] as const;
 const toolsBaseMigration = defineKeyMoveMigration({
   from: ["tools", "base"],
   to: ["tools", "bitable"],
@@ -41,6 +42,13 @@ const toolsBaseMigration = defineKeyMoveMigration({
 function hasLegacyWebhookPath(value: unknown): boolean {
   const path = asObjectRecord(value)?.webhookPath;
   return typeof path === "string" && normalizeFeishuWebhookPath(path) !== path;
+}
+
+function hasLegacyMarkdownFields(value: unknown): boolean {
+  const markdown = asObjectRecord(asObjectRecord(value)?.markdown);
+  return (
+    markdown !== null && LEGACY_MARKDOWN_FIELDS.some((field) => Object.hasOwn(markdown, field))
+  );
 }
 
 function normalizeFeishuLegacyConfigEntries(
@@ -90,6 +98,15 @@ function normalizeFeishuLegacyConfigEntries(
         changed = true;
       }
 
+      const markdownResult = stripLegacyMarkdownFields(entry);
+      if (markdownResult.removed.length > 0) {
+        params.changes.push(
+          `Removed ${params.pathPrefix}.markdown.{${markdownResult.removed.join(",")}} (legacy Feishu fields were never read by runtime).`,
+        );
+        entry = markdownResult.entry;
+        changed = true;
+      }
+
       const path = entry.webhookPath;
       if (typeof path === "string") {
         const normalized = normalizeFeishuWebhookPath(path);
@@ -109,10 +126,38 @@ function normalizeFeishuLegacyConfigEntries(
   }).config;
 }
 
+function stripLegacyMarkdownFields(entry: Record<string, unknown>): {
+  entry: Record<string, unknown>;
+  removed: string[];
+} {
+  const markdown = asObjectRecord(entry.markdown);
+  if (!markdown) {
+    return { entry, removed: [] };
+  }
+  const removed = LEGACY_MARKDOWN_FIELDS.filter((field) => Object.hasOwn(markdown, field));
+  if (removed.length === 0) {
+    return { entry, removed: [] };
+  }
+  const nextMarkdown = { ...markdown };
+  for (const field of removed) {
+    delete nextMarkdown[field];
+  }
+  const next = { ...entry };
+  if (Object.keys(nextMarkdown).length > 0) {
+    next.markdown = nextMarkdown;
+  } else {
+    delete next.markdown;
+  }
+  return { entry: next, removed };
+}
+
 const feishuStrayEntryConfigMigration = defineStrayPluginEntryConfigMigration({
   pluginId: "feishu",
   channelId: "feishu",
-  validateMergedChannelConfig: (merged) => FeishuConfigSchema.safeParse(merged).success,
+  validateMergedChannelConfig: (merged) => {
+    const stripped = stripLegacyMarkdownFields(merged);
+    return FeishuConfigSchema.safeParse(stripped.entry).success;
+  },
 });
 
 export const legacyConfigRules: ChannelDoctorLegacyConfigRule[] = [
@@ -140,6 +185,18 @@ export const legacyConfigRules: ChannelDoctorLegacyConfigRule[] = [
       return (
         toolsBaseMigration.hasLegacy(entry) ||
         hasLegacyAccountStreamingAliases(entry?.accounts, toolsBaseMigration.hasLegacy)
+      );
+    },
+  },
+  {
+    path: ["channels", "feishu"],
+    message:
+      'channels.feishu[.accounts.<id>].markdown mode/tableMode are legacy; use markdown.tables. Run "openclaw doctor --fix".',
+    match: (value) => {
+      const entry = asObjectRecord(value);
+      return (
+        hasLegacyMarkdownFields(entry) ||
+        hasLegacyAccountStreamingAliases(entry?.accounts, hasLegacyMarkdownFields)
       );
     },
   },
@@ -176,9 +233,10 @@ export function normalizeCompatibilityConfig({
   const changes = [...aliases.changes, ...listener.changes];
   const entries = normalizeFeishuLegacyConfigEntries(listener.config, changes);
   const stray = feishuStrayEntryConfigMigration.normalizeConfig({ cfg: entries });
+  const finalEntries = normalizeFeishuLegacyConfigEntries(stray.config, changes);
   return {
-    config: stray.config,
+    config: finalEntries,
     changes: [...changes, ...stray.changes],
-    historicalWebhookAccountIds: resolveHistoricalWebhookAccountIds(stray.config),
+    historicalWebhookAccountIds: resolveHistoricalWebhookAccountIds(finalEntries),
   };
 }
