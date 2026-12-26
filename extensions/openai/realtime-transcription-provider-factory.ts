@@ -172,7 +172,7 @@ export function buildOpenAIRealtimeTranscriptionProvider(
       const failTerminal = (error: Error, transport: RealtimeTranscriptionWebSocketTransport) => {
         resetTranscriptionState();
         try {
-          config.onError?.(error);
+          config.onError?.(error, "terminal");
         } catch {
         } finally {
           transport.closeNow();

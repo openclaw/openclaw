@@ -197,8 +197,12 @@ export function buildMistralRealtimeTranscriptionProvider({
         }
         terminal = true;
         clearPartial();
-        transport.closeNow();
-        req.onError?.(error);
+        try {
+          req.onError?.(error, "terminal");
+        } catch {
+        } finally {
+          transport.closeNow();
+        }
       };
 
       return createRealtimeTranscriptionWebSocketSession<MistralRealtimeTranscriptionEvent>({

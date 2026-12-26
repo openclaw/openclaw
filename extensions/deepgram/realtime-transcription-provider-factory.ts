@@ -177,12 +177,18 @@ export function buildDeepgramRealtimeTranscriptionProvider({
           Buffer.byteLength(nextFinalized, "utf8") + Buffer.byteLength(nextPartial, "utf8");
         if (retainedBytes > DEEPGRAM_REALTIME_MAX_RETAINED_TRANSCRIPT_BYTES) {
           clearTurn();
-          config.onError?.(
-            new Error(
-              `Deepgram realtime retained transcript exceeded ${DEEPGRAM_REALTIME_MAX_RETAINED_TRANSCRIPT_BYTES} bytes`,
-            ),
-          );
-          transport.closeNow();
+          clearTimeout(finalizeFallbackTimer);
+          try {
+            config.onError?.(
+              new Error(
+                `Deepgram realtime retained transcript exceeded ${DEEPGRAM_REALTIME_MAX_RETAINED_TRANSCRIPT_BYTES} bytes`,
+              ),
+              "terminal",
+            );
+          } catch {
+          } finally {
+            transport.closeNow();
+          }
           return false;
         }
         finalizedTranscript = nextFinalized;
