@@ -383,9 +383,13 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
       state.approvalDeliveryUnconfirmed ||
       (state.unsubscribed && state.unreportedApprovalDelivery)
     ) {
-      return error
+      const summary: ToolErrorSummary = error
         ? { ...error, approvalDeliveryUnconfirmed: true }
         : { ...UNCONFIRMED_APPROVAL_DELIVERY };
+      if (state.unsubscribed && state.unreportedApprovalDelivery) {
+        summary.approvalDeliveryUnreported = true;
+      }
+      return summary;
     }
     return error ? { ...error } : undefined;
   };

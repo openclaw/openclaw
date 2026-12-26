@@ -376,10 +376,14 @@ it.each(approvalCases)(
           sourceReplyDeliveryState: result.sourceReplyDeliveryState,
           lastToolError: result.lastToolError,
         });
-        const text = recovered ? answer : expect.stringContaining("delivery is unconfirmed");
-        expect(payloads).toEqual(
-          mode === "abort before end" ? [] : [expect.objectContaining({ text })],
-        );
+        const warning = expect.objectContaining({
+          text: expect.stringContaining("delivery is unconfirmed"),
+        });
+        const expected = recovered ? [expect.objectContaining({ text: answer })] : [];
+        if (mode !== "abort before end" && (!recovered || !emitsEnd)) {
+          expected.push(warning);
+        }
+        expect(payloads).toEqual(expected);
       }
       if (emitsEnd) {
         expect(lifecycle).toEqual([

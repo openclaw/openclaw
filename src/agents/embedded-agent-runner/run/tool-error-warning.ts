@@ -132,7 +132,10 @@ export function createToolFailureWarningPayload(params: {
   const text =
     warning && params.lastToolError.approvalDeliveryUnconfirmed
       ? [warning, UNCONFIRMED_APPROVAL_DELIVERY.error].join("\n")
-      : warning;
+      : (warning ??
+        (params.lastToolError.approvalDeliveryUnreported
+          ? "⚠️ " + UNCONFIRMED_APPROVAL_DELIVERY.error
+          : undefined));
   return text
     ? setReplyPayloadMetadata(
         { text, isError: true },

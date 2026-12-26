@@ -204,7 +204,8 @@ export class EmbeddedAgentSubscribeState {
     deadlineArmed?: true;
   };
   waitingForTerminal = false;
-  declare approvalCutoff?: { scope: "input" | "attempt"; pendingPrompt: boolean };
+  approvalDeliveryClosed = false;
+  pendingApprovalAtCutoff = false;
   approvalDeliveryUnconfirmed = false;
   unreportedApprovalDelivery = false;
 
@@ -234,18 +235,11 @@ export class EmbeddedAgentSubscribeState {
   deterministicApprovalPromptSent = false;
   declare lastAssistant?: AssistantHistoryMessage;
 
-  interruptApprovalDelivery(scope: "input" | "attempt" = "attempt") {
-    if (this.approvalCutoff) {
-      if (scope === "attempt") {
-        this.approvalCutoff.scope = "attempt";
-      }
-      return undefined;
-    }
+  interruptApprovalDelivery(scope: "delivery" | "attempt" = "attempt") {
+    this.approvalDeliveryClosed ||= scope === "attempt";
     const delivery = this.approvalDelivery;
-    this.approvalCutoff = {
-      scope,
-      pendingPrompt: this.deterministicApprovalPromptPending || (delivery?.prompts ?? 0) > 0,
-    };
+    this.pendingApprovalAtCutoff ||=
+      this.deterministicApprovalPromptPending || (delivery?.prompts ?? 0) > 0;
     this.approvalDeliveryUnconfirmed ||= delivery !== undefined;
     this.unreportedApprovalDelivery ||= delivery !== undefined;
     this.approvalDelivery = undefined;
@@ -265,7 +259,7 @@ export class EmbeddedAgentSubscribeState {
       runAbortSignal,
       onTimeout: () => {
         if (this.approvalDelivery === delivery) {
-          void this.interruptApprovalDelivery("input");
+          void this.interruptApprovalDelivery("delivery");
         }
       },
     });

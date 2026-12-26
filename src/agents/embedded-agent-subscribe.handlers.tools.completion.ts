@@ -639,7 +639,7 @@ export async function prepareToolExecutionEnd(
     }
 
     if (!planUpdate) {
-      await emitToolResultOutput({
+      const output = await emitToolResultOutput({
         ctx,
         nested: nestedToolUsageId !== undefined,
         toolName,
@@ -649,8 +649,11 @@ export async function prepareToolExecutionEnd(
         result,
         sanitizedResult,
       });
+      if (output === "interrupted") {
+        return;
+      }
     }
-    if (ctx.state.unsubscribed || (approvalNotice && ctx.state.approvalCutoff)) {
+    if (ctx.state.unsubscribed) {
       return;
     }
     await Promise.resolve(ctx.params.onToolStreamBoundary?.()).catch((error: unknown) => {

@@ -456,7 +456,7 @@ export async function emitToolResultOutput(params: {
   isToolError: boolean;
   result: unknown;
   sanitizedResult: unknown;
-}) {
+}): Promise<"interrupted" | undefined> {
   const { ctx, toolName, rawToolName, meta, isToolError, result, sanitizedResult } = params;
   const details = readRecordField(asOptionalObjectRecord(result)?.details);
   const hasStructuredMedia = readRecordField(details?.media) !== undefined;
@@ -466,22 +466,23 @@ export async function emitToolResultOutput(params: {
   if (approval) {
     const { state } = ctx;
     if (!ctx.params.onToolResult) {
-      return;
+      return undefined;
     }
     const approvalPending = "approvalId" in approval;
-    if (state.approvalCutoff) {
+    if (state.approvalDeliveryClosed) {
       if (approvalPending && !state.unsubscribed) {
-        state.approvalCutoff.pendingPrompt = true;
+        state.pendingApprovalAtCutoff = true;
       }
-      return;
+      return "interrupted";
     }
+    let interrupted = false;
     if (approvalPending) {
       state.deterministicApprovalPromptPending = true;
     }
     try {
       const replies = await execApprovalReplyModuleLoader.load();
-      if (state.approvalCutoff) {
-        return;
+      if (state.approvalDeliveryClosed) {
+        return "interrupted";
       }
       const delivery = state.approvalDelivery ?? {
         prompts: 0,
@@ -506,7 +507,8 @@ export async function emitToolResultOutput(params: {
           state.deterministicApprovalPromptSent = true;
         }
       } finally {
-        if (state.approvalDelivery === delivery) {
+        interrupted = state.approvalDelivery !== delivery;
+        if (!interrupted) {
           delivery[kind] -= 1;
           if (!delivery.prompts && !delivery.notices) {
             state.approvalDelivery = undefined;
@@ -515,8 +517,8 @@ export async function emitToolResultOutput(params: {
         }
       }
     } catch (error) {
-      if (state.approvalCutoff) {
-        return;
+      if (state.approvalDeliveryClosed || interrupted) {
+        return "interrupted";
       }
       const message = error instanceof Error ? error.message : String(error);
       ctx.log.warn(`failed to deliver exec approval prompt: ${message}`);
@@ -532,11 +534,11 @@ export async function emitToolResultOutput(params: {
       );
       state.lastToolError = terminal.lastToolError;
     } finally {
-      if (approvalPending && !state.approvalCutoff) {
+      if (approvalPending && !state.approvalDeliveryClosed && !interrupted) {
         state.deterministicApprovalPromptPending = (state.approvalDelivery?.prompts ?? 0) > 0;
       }
     }
-    return;
+    return interrupted ? "interrupted" : undefined;
   }
 
   const mediaReply = isToolError ? undefined : extractToolResultMediaArtifact(result);
@@ -565,15 +567,16 @@ export async function emitToolResultOutput(params: {
       ctx.emitToolOutput(rawToolName, meta, outputText, hasStructuredMedia ? undefined : result);
     }
     if (!hasStructuredMedia) {
-      return;
+      return undefined;
     }
   }
 
   if (isToolError || !mediaReply || mediaUrls.length === 0) {
-    return;
+    return undefined;
   }
   const autoDeliveryMediaUrls = new Set(
     mediaReply.trustedLocalMedia === true ? getCoreTtsToolResultMediaUrls(result) : [],
   );
   queuePendingToolMedia(ctx, mediaReply, mediaUrls, autoDeliveryMediaUrls);
+  return undefined;
 }

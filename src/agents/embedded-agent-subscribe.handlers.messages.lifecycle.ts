@@ -103,15 +103,7 @@ export function handleMessageEnd(
     ctx.state.messageToolOnlySourceReplyDelivered = false;
     ctx.state.deterministicApprovalPromptPending = false;
     ctx.state.deterministicApprovalPromptSent = false;
-    if (
-      ctx.state.approvalCutoff?.scope === "input" &&
-      !ctx.params.runAbortSignal?.aborted &&
-      !ctx.params.isTerminalAborted?.()
-    ) {
-      ctx.state.approvalCutoff = undefined;
-    } else if (ctx.state.approvalCutoff) {
-      ctx.state.approvalCutoff.pendingPrompt = false;
-    }
+    ctx.state.pendingApprovalAtCutoff = false;
     ctx.state.currentSourceMessagingToolSentTexts.length = 0;
     ctx.state.lastAssistant = undefined;
     return;

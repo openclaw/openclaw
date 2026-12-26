@@ -25,6 +25,7 @@ export type ToolErrorSummary = {
   middlewareError?: boolean;
   mutatingAction?: boolean;
   approvalDeliveryUnconfirmed?: true;
+  approvalDeliveryUnreported?: true;
   terminalDiagnostic?:
     | ProcessTerminalDiagnostic
     | { kind: "timeout"; timeoutMs: number; partialResults?: number };

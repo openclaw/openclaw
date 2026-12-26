@@ -1026,6 +1026,34 @@ describe("tool result ordering", () => {
     expect(h.subscription.getLastToolError()).toBeUndefined();
   });
 
+  it("opens a later nested prompt after a live nested notice expires", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { h, entered, notice, onToolStreamBoundary } = holdApproval();
+    const nested = (details: typeof pendingApproval | typeof unavailableApproval) =>
+      h.subscription.runToolLifecycle({
+        toolName: "exec",
+        toolCallId: details.status,
+        parentToolCallId: "outer",
+        args: {},
+        execute: async () => ({ content: [], details }),
+      });
+    const held = nested(unavailableApproval);
+    try {
+      await entered.promise;
+      await vi.advanceTimersByTimeAsync(RUN_LIVENESS_JOIN_TIMEOUT_MS);
+      await held;
+      expect(h.subscription.getLastToolError()?.errorCode).toBe("approval_delivery_unconfirmed");
+      await nested(pendingApproval);
+      expect(h.onToolResult).toHaveBeenCalledTimes(2);
+      expect(h.subscription.didSendDeterministicApprovalPrompt()).toBe(true);
+      expect(onToolStreamBoundary).toHaveBeenCalledOnce();
+    } finally {
+      notice.resolve();
+      vi.useRealTimers();
+      await held;
+    }
+  });
+
   it("keeps a confirmed nested prompt when another notice outlives the subscription", async () => {
     const { h, entered, notice } = holdApproval();
     const nested = (details: typeof pendingApproval | typeof unavailableApproval) =>

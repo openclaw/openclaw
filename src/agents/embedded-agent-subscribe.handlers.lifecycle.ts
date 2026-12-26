@@ -289,12 +289,12 @@ function emitLifecycleAgentEvent(
 
 export function handleAgentStart(ctx: EmbeddedAgentSubscribeContext) {
   if (
-    (ctx.state.approvalCutoff || ctx.state.approvalDeliveryUnconfirmed) &&
-    ctx.state.approvalCutoff?.scope !== "attempt" &&
+    ctx.state.approvalDeliveryUnconfirmed &&
+    !ctx.state.approvalDeliveryClosed &&
     !ctx.params.runAbortSignal?.aborted &&
     !ctx.params.isTerminalAborted?.()
   ) {
-    ctx.state.approvalCutoff = undefined;
+    ctx.state.pendingApprovalAtCutoff = false;
     ctx.state.approvalDeliveryUnconfirmed = false;
   }
   ctx.state.deferBlockReplyDelivery =
@@ -595,7 +595,7 @@ export function handleAgentEnd(
         hasPendingContinuation:
           ctx.state.yielded ||
           ctx.state.deterministicApprovalPromptPending ||
-          ctx.state.approvalCutoff?.pendingPrompt ||
+          ctx.state.pendingApprovalAtCutoff ||
           ctx.state.deterministicApprovalPromptSent ||
           hasCompletionMessageSessionSpawn(ctx.state.acceptedSessionSpawns) ||
           hasAsyncActivity(ctx.state.toolMetas),
