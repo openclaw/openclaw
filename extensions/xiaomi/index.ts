@@ -18,8 +18,10 @@ import {
   streamWithPayloadPatch,
   isOpenAICompatibleThinkingEnabled,
   normalizeOpenAICompatibleReasoningReplay,
+  resolveOpenAICompatibleBodyOverrides,
   resolveOpenAICompatibleEffortTiers,
   retainOpenAICompatibleReasoningOptions,
+  wrapProviderPayloadHook,
 } from "openclaw/plugin-sdk/provider-stream-shared";
 import { PROVIDER_LABELS } from "openclaw/plugin-sdk/provider-usage";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -202,6 +204,49 @@ function wrapMiMoStream({
   };
 }
 
+function wrapMiMoSimpleCompletion({
+  streamFn,
+  extraParams,
+}: ProviderWrapStreamFnContext): ProviderWrapStreamFnContext["streamFn"] {
+  const { body } = resolveOpenAICompatibleBodyOverrides(extraParams);
+  if (!streamFn || body?.reasoning_effort !== "max") {
+    return undefined;
+  }
+  return (model, context, options) => {
+    const efforts = resolveOpenAIModelReasoningEfforts({ compat: model.compat });
+    const highOnly = efforts?.length === 1 && efforts[0] === "high";
+    if (
+      model.api !== "openai-completions" ||
+      !isMiMoRoute(model.provider, model.id) ||
+      (!highOnly && efforts?.length !== 0)
+    ) {
+      return streamFn(model, context, options);
+    }
+    let encodedHigh = false;
+    return streamFn(model, context, {
+      ...options,
+      onPayload: wrapProviderPayloadHook(
+        options?.onPayload,
+        (original, result) => {
+          const payload = result === undefined ? original : result;
+          if (isRecord(payload) && payload.reasoning_effort === "max") {
+            if (encodedHigh) {
+              payload.reasoning_effort = "high";
+            } else {
+              delete payload.reasoning_effort;
+            }
+          }
+          return result;
+        },
+        (payload) => {
+          encodedHigh = highOnly && isRecord(payload) && payload.reasoning_effort === "high";
+        },
+        true,
+      ),
+    });
+  };
+}
+
 const XIAOMI_PROVIDER_HOOKS = {
   ...buildProviderReplayFamilyHooks({
     family: "openai-compatible",
@@ -209,6 +254,7 @@ const XIAOMI_PROVIDER_HOOKS = {
   }),
   normalizeResolvedModel: normalizeMiMoModel,
   wrapStreamFn: wrapMiMoStream,
+  wrapSimpleCompletionStreamFn: wrapMiMoSimpleCompletion,
   resolveThinkingProfile: (ctx: ProviderDefaultThinkingPolicyContext) => {
     const modelId = ctx.modelId.toLowerCase();
     if (!MIMO_REASONING_MODEL_IDS.has(modelId)) {
