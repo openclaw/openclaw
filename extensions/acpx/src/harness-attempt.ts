@@ -593,10 +593,13 @@ export async function runAcpHarnessAttempt(params: {
   let segmentMessageId: string | undefined;
   let segmentMayBeSilent = true;
   let sawSilentSegment = false;
-  let toolStartedSinceText = false;
-  let segmentAfterToolStart = false;
-  let segmentTextAfterToolStart = false;
-  let silentAfterToolStartWins = false;
+  let toolStarts = 0;
+  let lastSilentAt = -1;
+  let lastVisibleAt = -1;
+  let segmentChunks: { start: number; end: number; at: number }[] = [];
+  let committedSegment:
+    | { text: string; chunks: typeof segmentChunks; visibleBefore: number }
+    | undefined;
   let fallbackBoundary = false;
   let toolBoundaryPending = false;
   let preToolEmitted = false;
@@ -630,14 +633,13 @@ export async function runAcpHarnessAttempt(params: {
   const finishSegment = () => {
     if (isSilentReplyText(plainSilentLine(segmentText))) {
       sawSilentSegment = true;
-      silentAfterToolStartWins = segmentAfterToolStart;
+      lastSilentAt = segmentChunks[0]?.at ?? toolStarts;
     } else if (segmentText.trim()) {
       text = joinedText();
-      if (segmentAfterToolStart || segmentTextAfterToolStart) {
-        toolStartedSinceText = false;
-      }
+      committedSegment = { text: segmentText, chunks: segmentChunks, visibleBefore: lastVisibleAt };
+      lastVisibleAt = segmentChunks.at(-1)?.at ?? toolStarts;
     }
-    segmentTextAfterToolStart = false;
+    segmentChunks = [];
     segmentText = "";
     segmentMessageId = undefined;
     segmentMayBeSilent = true;
@@ -1849,15 +1851,13 @@ export async function runAcpHarnessAttempt(params: {
             ) {
               finishSegment();
             }
-            if (toolBoundaryPending && (event.text.trim() || !sameIdentifiedSegment)) {
+            if (toolBoundaryPending) {
               toolBoundaryPending = false;
               if (!sameIdentifiedSegment) {
                 preToolEmitted = false;
                 if (text.trim()) {
                   preToolFallbackText = text;
                   text = "";
-                  sawSilentSegment = false;
-                  silentAfterToolStartWins = false;
                   requestTextStart = 0;
                   pendingNewAssistantStream = true;
                 }
@@ -1865,32 +1865,30 @@ export async function runAcpHarnessAttempt(params: {
             }
             fallbackBoundary = false;
             segmentMessageId = event.messageId ?? segmentMessageId;
-            if (!segmentText.trim()) {
-              segmentAfterToolStart = toolStartedSinceText;
-            } else if (toolStartedSinceText && event.text.trim()) {
-              segmentTextAfterToolStart = true;
+            if (event.text.trim()) {
+              const end = segmentText.length + event.text.length;
+              const last = segmentChunks.at(-1);
+              if (last?.at === toolStarts) {
+                last.end = end;
+              } else {
+                segmentChunks.push({ start: segmentText.length, end, at: toolStarts });
+              }
             }
             segmentText += event.text;
             if (segmentMayBeSilent) {
               segmentMayBeSilent = mayBecomeAcpSilentText(segmentText);
             }
             if (!segmentMayBeSilent) {
-              if (event.text.trim()) {
-                toolStartedSinceText = false;
-              }
               await publishText(visibleText());
             }
           }
         } else {
           fallbackBoundary = true;
+          if (event.tag !== "tool_call_update") {
+            toolStarts += 1;
+          }
           if (text.trim() || segmentText.trim()) {
             toolBoundaryPending = true;
-          }
-          if (event.tag !== "tool_call_update") {
-            toolStartedSinceText = true;
-            segmentAfterToolStart = false;
-            segmentTextAfterToolStart = false;
-            silentAfterToolStartWins = false;
           }
           const commentary = (!segmentText || !segmentMayBeSilent ? visibleText() : text).trim();
           if (commentary && !preToolEmitted && !delivered?.aborted && !input.silentExpected) {
@@ -1957,8 +1955,20 @@ export async function runAcpHarnessAttempt(params: {
         sawSilentSegment = true;
         text = "";
       }
-      if (!text && segmentAfterToolStart) {
-        toolStartedSinceText = true;
+      const segment = committedSegment;
+      committedSegment = undefined;
+      if (segment) {
+        const cut = AGY_NOTICE.exec(segment.text.trimEnd())?.index ?? segment.text.length;
+        const kept = segment.text.slice(0, cut);
+        const keptSilent = isSilentReplyText(plainSilentLine(kept));
+        const lastKept = segment.chunks.findLast((chunk) =>
+          kept.slice(chunk.start, chunk.end).trim(),
+        );
+        lastVisibleAt = keptSilent || !lastKept ? segment.visibleBefore : lastKept.at;
+        if (keptSilent) {
+          sawSilentSegment = true;
+          lastSilentAt = Math.max(lastSilentAt, segment.chunks[0]?.at ?? -1);
+        }
       }
       if (!backend) {
         return {
@@ -1999,6 +2009,7 @@ export async function runAcpHarnessAttempt(params: {
     assertActive();
     finishSegment();
     let backendError = takeBackendError(true);
+    let answerBeforeRetry = false;
     if (
       backendError?.retry &&
       !approvalFailure &&
@@ -2007,6 +2018,7 @@ export async function runAcpHarnessAttempt(params: {
     ) {
       await sleepWithAbort(AGY_RETRY_BACKOFF_MS, signal);
       assertActive();
+      answerBeforeRetry = lastVisibleAt >= 0 && lastVisibleAt === toolStarts;
       requestTextStart = text.length;
       requestToolStart = toolUpdates.size;
       turn.text = AGY_RETRY_PROMPT;
@@ -2023,7 +2035,16 @@ export async function runAcpHarnessAttempt(params: {
       backendFailed = true;
       throw approvalFailure ?? backendError.error;
     }
-    if (!text && preToolFallbackText && !(sawSilentSegment && silentAfterToolStartWins)) {
+    if (
+      !answerBeforeRetry &&
+      toolStarts > 0 &&
+      lastSilentAt === toolStarts &&
+      lastVisibleAt < toolStarts
+    ) {
+      text = "";
+      preToolFallbackText = "";
+    }
+    if (!text && preToolFallbackText) {
       text = preToolFallbackText;
       pendingNewAssistantStream = false;
     }
