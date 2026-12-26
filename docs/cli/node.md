@@ -186,8 +186,9 @@ missing or unsupported. To return to automatic selection, run
 To start the node through your own executable, set `OPENCLAW_WRAPPER` to its path. It receives
 `node run` and the connection arguments, and must pass them to OpenClaw. The service
 keeps the wrapper when you reinstall it, including with
-`npx -y openclaw@latest node install --force`. To stop using it, run
-`OPENCLAW_WRAPPER= openclaw node install --force`.
+`npx -y openclaw@latest node install --force`. To stop using it, reinstall with
+`OPENCLAW_WRAPPER` set to an empty value: `OPENCLAW_WRAPPER= openclaw node install --force`, or in
+PowerShell `$env:OPENCLAW_WRAPPER = " "; openclaw node install --force`.
 
 If installation reports a runtime check failure, check the executable and working directory named in
 the error. With `runuser`, first change to a directory that the target user can read.

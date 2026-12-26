@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import { Command } from "commander";
 import type { DaemonRuntimePinSnapshot } from "../../daemon/runtime-pin-types.js";
@@ -344,6 +345,33 @@ describe("runNodeDaemonInstall", () => {
     expect(installedPlan().environment?.OPENCLAW_WRAPPER).toBe(
       selected ? path.resolve(selected) : undefined,
     );
+  });
+
+  it.each([
+    ["keeps", {}, true],
+    ["drops for an explicit runtime", { runtime: "node" as const }, true],
+    ["refuses a missing", {}, false],
+  ])("%s unsaved wrapper from an earlier install", async (_case, opts, present) => {
+    const legacy = path.resolve("/opt/legacy/node-wrapper");
+    mocks.service.isLoaded.mockResolvedValue(true);
+    mocks.service.readCommand.mockResolvedValue({
+      programArguments: [legacy, "node", "run", "--host", "gateway.local"],
+      environment: {},
+    });
+    if (!present) {
+      vi.spyOn(fs, "stat").mockRejectedValueOnce(new Error("ENOENT"));
+    }
+    await runNodeDaemonInstall({ force: true, ...opts });
+    if (!present) {
+      expect(mocks.runtime.error).toHaveBeenCalledWith(
+        expect.stringContaining(`starts through ${legacy}, which is no longer an executable file`),
+      );
+      expect(mocks.service.install).not.toHaveBeenCalled();
+      return;
+    }
+    const kept = !("runtime" in opts);
+    expect(installedCommand()[0] === legacy).toBe(kept);
+    expect(installedPlan().environment?.OPENCLAW_WRAPPER).toBe(kept ? legacy : undefined);
   });
 
   it.each([undefined, "fixture-secret"])(
