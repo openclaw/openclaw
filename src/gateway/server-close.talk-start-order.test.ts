@@ -1,33 +1,40 @@
+import { setImmediate } from "node:timers/promises";
 import "./server-startup-module-mocks.test-support.js";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { withClientVoiceSessionSettlement } from "../talk/client-voice-session-lifecycle.js";
 import { createGatewayMetadataCloseFixture } from "./server-close.metadata.test-support.js";
 import { createOperatorWsClient } from "./server/ws-connection/authenticated-request-dispatch.test-support.js";
 import { activate, createControlFixture } from "./talk/client-control-fixture.test-support.js";
+import { registerTalkConnectionCleanup } from "./talk/session-registry.js";
 
-it("starts Talk provider cleanup before shutdown preparation finishes tearing down session state", async ({
+it("starts Talk provider cleanup early and joins relays registered during restart-marker persistence", async ({
   signal,
 }) => {
   const fixture = await createGatewayMetadataCloseFixture("talk-start-order");
   const order: string[] = [];
   const providerStarted = createDeferredCore();
   const providerRelease = createDeferredCore();
+  const markerStarted = createDeferredCore();
   const markerRelease = createDeferredCore();
+  const lateRelease = createDeferredCore();
   let closing: Promise<unknown> | undefined;
   try {
     const { server, kernel } = await fixture.startServer();
-    const prepareGatewayClose = kernel.shutdownRuntime.prepareGatewayClose.bind(kernel.shutdownRuntime);
-    kernel.shutdownRuntime.prepareGatewayClose = ((...args: Parameters<typeof prepareGatewayClose>) => {
+    const prepareGatewayClose = kernel.shutdownRuntime.prepareGatewayClose.bind(
+      kernel.shutdownRuntime,
+    );
+    kernel.shutdownRuntime.prepareGatewayClose = ((
+      ...args: Parameters<typeof prepareGatewayClose>
+    ) => {
       const [hooks, ...rest] = args;
       const persist = hooks.persistRunningSessionsForRestart;
       return prepareGatewayClose(
         {
           ...hooks,
           persistRunningSessionsForRestart: async (...persistArgs) => {
-            // Hold the restart-marker write open while the provider is closing so a
-            // prematurely advanced escalation would be observable here.
+            markerStarted.resolve();
             await markerRelease.promise;
             const result = await persist?.(...persistArgs);
             order.push("session-teardown-done");
@@ -50,26 +57,35 @@ it("starts Talk provider cleanup before shutdown preparation finishes tearing do
       await providerRelease.promise;
     });
     closing = server.close();
-    await withinTest(providerStarted.promise, signal);
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    // The provider is still pending and the marker write is held: cleanup must
-    // already have started, and it must not have reported retained work.
+    await withinTest(Promise.all([providerStarted.promise, markerStarted.promise]), signal);
     expect(order).toContain("talk-cleanup-started");
     expect(order).not.toContain("session-teardown-done");
-    markerRelease.resolve();
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    expect(order).toContain("session-teardown-done");
-    expect(order.indexOf("talk-cleanup-started")).toBeLessThan(order.indexOf("session-teardown-done"));
-    providerRelease.resolve();
-    const failure = await withinTest(closing, signal).then(
-      () => undefined,
-      (error: unknown) => error,
+    const lateCleanup = vi.fn(() =>
+      withClientVoiceSessionSettlement(async () => {
+        order.push("late-relay-cleanup-started");
+        await lateRelease.promise;
+        order.push("late-relay-cleanup-settled");
+      }),
     );
-    expect(failure).toBeUndefined();
+    registerTalkConnectionCleanup(client.connId, "realtime-relay", lateCleanup);
+    expect(lateCleanup).not.toHaveBeenCalled();
+    markerRelease.resolve();
+    await setImmediate();
+    expect(order).toContain("session-teardown-done");
+    expect(order.indexOf("talk-cleanup-started")).toBeLessThan(
+      order.indexOf("session-teardown-done"),
+    );
+    providerRelease.resolve();
+    expect(lateCleanup).toHaveBeenCalledOnce();
+    expect(order).toContain("late-relay-cleanup-started");
+    lateRelease.resolve();
+    await withinTest(closing, signal);
+    expect(order).toContain("late-relay-cleanup-settled");
     await control.owner.close();
   } finally {
     providerRelease.resolve();
     markerRelease.resolve();
+    lateRelease.resolve();
     await Promise.allSettled([closing]);
     await fixture.cleanup();
   }
