@@ -20,6 +20,11 @@ import { canonicalizeWebhookRouteKey } from "openclaw/plugin-sdk/webhook-targets
 import { z } from "zod";
 import { resolveMSTeamsWebhookPath } from "./accounts-webhook.js";
 import { isAllowedBotFrameworkServiceUrl } from "./bot-framework-service-url.js";
+import {
+  MSTEAMS_SHAREPOINT_FOLDER_ERROR,
+  MSTEAMS_SHAREPOINT_FOLDER_HELP,
+  MSTEAMS_SHAREPOINT_FOLDER_PATTERN,
+} from "./sharepoint-folder.js";
 import { hasConfiguredMSTeamsCredentials } from "./token-config.js";
 
 type MSTeamsRefinementAccount = z.infer<typeof MSTeamsAccountConfigBaseSchema>;
@@ -108,6 +113,14 @@ const msTeamsChannelConfigUiHints = {
   graphMediaFallback: {
     label: "MS Teams Graph Media Fallback",
     help: "Query Microsoft Graph for unresolved channel or group-chat HTML media. Adds one lookup per matching message when enabled (default: false).",
+  },
+  sharePointFolder: {
+    label: "MS Teams SharePoint Folder",
+    help: MSTEAMS_SHAREPOINT_FOLDER_HELP,
+  },
+  "accounts.*.sharePointFolder": {
+    label: "MS Teams Account SharePoint Folder",
+    help: MSTEAMS_SHAREPOINT_FOLDER_HELP,
   },
   requireMentionInBotThreads: {
     label: "Require Mentions in Bot Threads",
@@ -207,6 +220,10 @@ const MSTeamsAccountConfigBaseSchema = z
     replyStyle: MSTeamsReplyStyleSchema.optional(),
     teams: z.record(z.string(), MSTeamsTeamSchema.optional()).optional(),
     sharePointSiteId: z.string().optional(),
+    sharePointFolder: z
+      .string()
+      .regex(MSTEAMS_SHAREPOINT_FOLDER_PATTERN, { error: MSTEAMS_SHAREPOINT_FOLDER_ERROR })
+      .optional(),
     welcomeCard: z.boolean().optional(),
     promptStarters: z.array(z.string()).optional(),
     groupWelcomeCard: z.boolean().optional(),

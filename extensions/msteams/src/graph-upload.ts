@@ -18,6 +18,7 @@ import {
 import { getMSTeamsTeamDetailsWithReference } from "./sdk-proactive.js";
 import type { MSTeamsApp } from "./sdk.js";
 import { assertMSTeamsSendHandoff, type MSTeamsSendHandoff } from "./send-handoff.js";
+import { resolveMSTeamsSharePointFolder } from "./sharepoint-folder.js";
 import { resolveTeamGroupId } from "./team-identity.js";
 import { buildUserAgent } from "./user-agent.js";
 
@@ -206,9 +207,11 @@ export async function uploadAndShareSharePoint(
     siteId: string;
     chatId?: string;
     usePerUserSharing?: boolean;
+    folderName?: string;
   } & MSTeamsSendHandoff,
 ) {
-  const uploadPath = `/OpenClawShared/${encodeURIComponent(params.filename)}`;
+  const folder = encodeURIComponent(resolveMSTeamsSharePointFolder(params.folderName));
+  const uploadPath = `/${folder}/${encodeURIComponent(params.filename)}`;
   const timeoutMs = resolveMSTeamsSharePointUploadTimeoutMs(params.buffer.length);
   const data = await requestSharePointJson<{ id?: string }>(params, {
     path: `/sites/${params.siteId}/drive/root:${uploadPath}:/content?@microsoft.graph.conflictBehavior=rename`,
@@ -245,6 +248,9 @@ export async function uploadAndShareSharePoint(
     }
   }
 
+  // The file card opens webDavUrl, so readers need access through the folder or another grant.
+  // Only people who open this link get access through it: "users" scope limits it to the
+  // recipients, "organization" scope to anyone signed in to the organization.
   const body: Record<string, unknown> = {
     type: "view",
     scope: recipientObjectIds ? "users" : "organization",

@@ -1,6 +1,7 @@
 import type { MSTeamsConfig } from "openclaw/plugin-sdk/config-contracts";
 import { afterEach, expect, it, vi } from "vitest";
 import { MSTeamsConfigSchema } from "../config-api.js";
+import { MSTEAMS_SHAREPOINT_FOLDER_ERROR } from "./sharepoint-folder.js";
 
 function account(overrides: MSTeamsConfig = {}): MSTeamsConfig {
   return {
@@ -69,7 +70,36 @@ it.each([
   ],
   ["public with China host", { serviceUrl: "https://msteams.botframework.azure.cn/teams" }, false],
   ["non-public without URL", { cloud: "USGov" }, false],
+  ["SharePoint folder with spaces", { sharePointFolder: " Team Reports " }, true],
+  ["SharePoint folder with Unicode letters", { sharePointFolder: "Équipe Données" }, true],
+  ["SharePoint folder with an emoji", { sharePointFolder: "Reports \u{1F4C1}" }, true],
+  ["SharePoint folder with an unpaired surrogate", { sharePointFolder: "Reports\uD800" }, false],
+  ["blank SharePoint folder", { sharePointFolder: "   " }, true],
+  ["SharePoint folder of 255 characters", { sharePointFolder: "a".repeat(255) }, true],
+  ["SharePoint folder over 255 characters", { sharePointFolder: "a".repeat(256) }, false],
+  ["SharePoint folder of 255 emoji", { sharePointFolder: "\u{1F4C1}".repeat(255) }, true],
+  ["SharePoint folder over 255 emoji", { sharePointFolder: "\u{1F4C1}".repeat(256) }, false],
+  ["SharePoint folder with a colon", { sharePointFolder: "Team:Reports" }, false],
+  ["SharePoint folder with a hash", { sharePointFolder: "Reports#2026" }, false],
+  ["SharePoint folder with a percent sign", { sharePointFolder: "Reports%2026" }, false],
+  ["SharePoint folder path", { sharePointFolder: "Team/Reports" }, false],
+  ["SharePoint folder with a trailing period", { sharePointFolder: "Reports." }, false],
+  ["reserved SharePoint folder", { sharePointFolder: "Con" }, false],
+  ["account SharePoint folder with _vti_", named({ sharePointFolder: "a_vti_b" }), false],
 ] as const)("validates %s", (_name, config, valid) => expectValid(config, valid));
+
+it("explains how to fix an invalid SharePoint folder", () => {
+  const result = MSTeamsConfigSchema.safeParse({ sharePointFolder: "Team:Reports" });
+  expect(result.success).toBe(false);
+  if (!result.success) {
+    expect(result.error.issues).toContainEqual(
+      expect.objectContaining({
+        path: ["sharePointFolder"],
+        message: MSTEAMS_SHAREPOINT_FOLDER_ERROR,
+      }),
+    );
+  }
+});
 
 it.each([
   [

@@ -441,6 +441,27 @@ describe("resolveMSTeamsSendContext", () => {
     );
   });
 
+  it("resolves the SharePoint folder from the selected account", async () => {
+    storedChannel();
+    const cfg = createConfig({
+      sharePointFolder: "RootUploads",
+      accounts: {
+        secondary: {
+          appId: "secondary-app-id",
+          appPassword: "secondary-app-password",
+          sharePointFolder: "AccountUploads",
+        },
+      },
+    });
+
+    await expect(resolveContext(cfg)).resolves.toMatchObject({
+      sharePointFolder: "RootUploads",
+    });
+    await expect(resolveContext(cfg, { accountId: "secondary" })).resolves.toMatchObject({
+      sharePointFolder: "AccountUploads",
+    });
+  });
+
   it("rejects named sends when the Teams channel is disabled globally", async () => {
     const cfg = createMSTeamsTestConfig({
       enabled: false,

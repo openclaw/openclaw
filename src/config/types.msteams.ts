@@ -59,6 +59,7 @@ export type MSTeamsConfig = Omit<
     replyStyle?: MSTeamsReplyStyle;
     teams?: Record<string, MSTeamsTeamConfig>;
     sharePointSiteId?: string;
+    sharePointFolder?: string;
     welcomeCard?: boolean;
     promptStarters?: string[];
     groupWelcomeCard?: boolean;

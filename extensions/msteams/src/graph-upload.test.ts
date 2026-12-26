@@ -8,6 +8,10 @@ import {
   MSTEAMS_REQUEST_TIMEOUT_MS,
   resolveMSTeamsSharePointUploadTimeoutMs,
 } from "./request-timeout.js";
+import {
+  MSTEAMS_SHAREPOINT_FOLDER_ERROR,
+  MSTEAMS_SHAREPOINT_FOLDER_PATTERN,
+} from "./sharepoint-folder.js";
 
 const SHAREPOINT_UPLOAD_BASE_TIMEOUT_MS = resolveMSTeamsSharePointUploadTimeoutMs(0);
 const DEFAULT_BUFFER = Buffer.from("world");
@@ -252,6 +256,75 @@ async function startTimedUpload(
   return { upload, signal: fetchSignal(fetchFn), timeoutMs };
 }
 
+const SHAREPOINT_INVALID_FOLDERS = [
+  "../secrets",
+  "a/b",
+  "a\\b",
+  ".",
+  "..",
+  "Team:Reports",
+  " Team:Reports ",
+  'Team"Reports',
+  "Team*Reports",
+  "Team<Reports",
+  "Team>Reports",
+  "Team?Reports",
+  "Reports#2026",
+  "Reports%2026",
+  " Reports#2026 ",
+  "Team|Reports",
+  "Reports.",
+  "Reports. ",
+  "~$Reports",
+  "~Reports",
+  "Team_vti_Reports",
+  "Team_VTI_Reports",
+  ".lock",
+  "CON",
+  "con",
+  "PRN",
+  "Aux",
+  "nul",
+  "COM0",
+  "com9",
+  "LPT0",
+  "Lpt9",
+  "desktop.ini",
+  "Desktop.INI",
+  "forms",
+  "Forms",
+  "\u309BReports",
+  "\u1027Reports",
+  "  con",
+  "\tCON\t",
+  " ~Reports",
+  "a\nb.",
+  " a_VTI_b ",
+  "\uD800",
+  "Reports\uD83D",
+  "\uDC01Reports",
+  "Team\uDBFF\uDBFFReports",
+  "a".repeat(256),
+  ` ${"a".repeat(256)} `,
+  "\u{1F4C1}".repeat(256),
+];
+
+const SHAREPOINT_VALID_FOLDERS = [
+  ["Team Reports", "Team%20Reports"],
+  ["Équipe Données", "%C3%89quipe%20Donn%C3%A9es"],
+  ["COM10", "COM10"],
+  ["Console", "Console"],
+  ["Contacts", "Contacts"],
+  ["lock", "lock"],
+  ["desktop.ini.bak", "desktop.ini.bak"],
+  ["Forms Archive", "Forms%20Archive"],
+  ["vti_Reports", "vti_Reports"],
+  ["Reports \u{1F4C1}", "Reports%20%F0%9F%93%81"],
+  [` ${"a".repeat(255)} `, "a".repeat(255)],
+  ["\u{1F4C1}".repeat(128), "%F0%9F%93%81".repeat(128)],
+  ["\u{1F4C1}".repeat(255), "%F0%9F%93%81".repeat(255)],
+] as const;
+
 describe("graph upload helpers", () => {
   it.each(["application/pdf"])(
     "uploads to SharePoint with the site drive path and MIME %s",
@@ -290,6 +363,81 @@ describe("graph upload helpers", () => {
       });
     },
   );
+
+  it("uploads to a custom folder when folderName is specified", async () => {
+    const fetchFn = createGraphFetch(
+      fixedGraphRoute("/content", { id: "item-custom" }),
+      fixedGraphRoute("/createLink", { link: { webUrl: "https://example.com/share" } }),
+    );
+
+    const result = await runGraphUpload(fetchFn, { folderName: " BotUploads " });
+
+    const [url] = requireFetchCall(fetchFn);
+    expect(url).toBe(
+      "https://graph.microsoft.com/v1.0/sites/site-123/drive/root:/BotUploads/a.txt:/content?@microsoft.graph.conflictBehavior=rename",
+    );
+    expect(result.itemId).toBe("item-custom");
+  });
+
+  it("falls back to the default folder when folderName is blank", async () => {
+    const fetchFn = createGraphFetch(
+      fixedGraphRoute("/content", DEFAULT_UPLOAD_RESULT),
+      fixedGraphRoute("/createLink", { link: { webUrl: "https://example.com/share" } }),
+    );
+
+    await runGraphUpload(fetchFn, { folderName: "   " });
+
+    const [url] = requireFetchCall(fetchFn);
+    expect(url).toContain("/drive/root:/OpenClawShared/a.txt:/content");
+  });
+
+  it("encodes reserved folder characters in the upload path", async () => {
+    const fetchFn = createGraphFetch(
+      fixedGraphRoute("/content", { id: "item-hash" }),
+      fixedGraphRoute("/createLink", { link: { webUrl: "https://example.com/share" } }),
+    );
+
+    await runGraphUpload(fetchFn, { folderName: "Q&A [2026]" });
+
+    const [url] = requireFetchCall(fetchFn);
+    expect(url).toContain("/drive/root:/Q%26A%20%5B2026%5D/a.txt:/content");
+  });
+
+  it.each(SHAREPOINT_INVALID_FOLDERS)(
+    "rejects SharePoint-invalid folder name %j before any Graph request",
+    async (folderName) => {
+      const fetchFn = createGraphFetch();
+      await expect(runGraphUpload(fetchFn, { folderName })).rejects.toThrow(
+        MSTEAMS_SHAREPOINT_FOLDER_ERROR,
+      );
+      expect(fetchFn).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(SHAREPOINT_VALID_FOLDERS)(
+    "accepts SharePoint-valid folder name %j",
+    async (folderName, encoded) => {
+      const fetchFn = createGraphFetch(
+        fixedGraphRoute("/content", DEFAULT_UPLOAD_RESULT),
+        fixedGraphRoute("/createLink", { link: { webUrl: "https://example.com/share" } }),
+      );
+
+      await runGraphUpload(fetchFn, { folderName });
+
+      const [url] = requireFetchCall(fetchFn);
+      expect(url).toContain(`/drive/root:/${encoded}/a.txt:/content`);
+    },
+  );
+
+  it.each([
+    ...SHAREPOINT_INVALID_FOLDERS.map((folder) => [folder, false] as const),
+    ...SHAREPOINT_VALID_FOLDERS.map(([folder]) => [folder, true] as const),
+    ...["", "   ", " BotUploads ", "Q&A [2026]"].map((folder) => [folder, true] as const),
+  ])("matches the config schema pattern verdict for %j", (folder, valid) => {
+    expect(MSTEAMS_SHAREPOINT_FOLDER_PATTERN.flags).toBe("");
+    expect(MSTEAMS_SHAREPOINT_FOLDER_PATTERN.test(folder)).toBe(valid);
+    expect(new RegExp(MSTEAMS_SHAREPOINT_FOLDER_PATTERN.source, "u").test(folder)).toBe(valid);
+  });
 
   it("uploads with conflictBehavior=rename and resolves the assigned file name by id", async () => {
     const fetchFn = vi.fn(async (url: string) =>
