@@ -170,3 +170,15 @@ it.each([
     ).toBe(source);
   },
 );
+
+it("preserves blank lines and indentation when fenced code exceeds the LINE Flex limit", async () => {
+  const code = "a".repeat(1000) + "\n\n    " + "b".repeat(3000) + "\n" + "c".repeat(2500);
+  const batches = await deliverToLoopback(["```", code, "```"].join("\n"), "newline");
+  const messages = batches.flat();
+  expect(messages.length).toBeGreaterThan(1);
+  for (const message of messages) {
+    expect(message.type).toBe("text");
+    expect(message.text!.length).toBeLessThanOrEqual(5000);
+  }
+  expect(messages.map(({ text }) => text).join("")).toBe(code);
+});

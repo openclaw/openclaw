@@ -155,7 +155,7 @@ function parseLineMarkdown(text: string, tableMode: "block" | "bullets" = "block
 
 type PlainTextInsertion =
   | { position: number; text: string }
-  | { position: number; tableText: string; preserveTableSpaces: boolean }
+  | { position: number; blockText: string; literal: boolean }
   | { position: number; literalText: string }
   | { position: number; message: FlexMessage };
 
@@ -273,17 +273,17 @@ function projectPlainText(
         output += ir.text.slice(cursor, insertion.position);
         if ("text" in insertion) {
           output += insertion.text;
-        } else if ("tableText" in insertion || "literalText" in insertion) {
-          const table = "tableText" in insertion;
-          const padding = table ? "\n\n" : "";
+        } else if ("blockText" in insertion || "literalText" in insertion) {
+          const block = "blockText" in insertion;
+          const padding = block ? "\n\n" : "";
           const prefix = output + padding;
           const preceding = parts.length ? prefix : prefix.trimStart();
           if (preceding) {
             parts.push({ text: preceding });
           }
-          const value = table ? insertion.tableText : insertion.literalText;
+          const value = block ? insertion.blockText : insertion.literalText;
           if (value) {
-            parts.push({ text: value, literal: !table || insertion.preserveTableSpaces });
+            parts.push({ text: value, literal: !block || insertion.literal });
           }
           output = padding;
         } else if (onSegment) {
@@ -542,8 +542,8 @@ export function processLineMessage(
 
       plainTextInsertions.push({
         position: table.placeholderOffset,
-        tableText: projectPlainText(parseLineMarkdown(markdown, "bullets").ir),
-        preserveTableSpaces:
+        blockText: projectPlainText(parseLineMarkdown(markdown, "bullets").ir),
+        literal:
           table.headerCells.some(hasPaddedCode) ||
           table.rowCells.some((row) => row.some(hasPaddedCode)),
       });
@@ -554,18 +554,15 @@ export function processLineMessage(
   }
 
   for (const span of codeSpans) {
-    const block = {
-      ...(span.language ? { language: span.language } : {}),
-      code: ir.text.slice(span.start, span.end).trimEnd(),
-    };
-    if (!block.code.trim()) {
+    const code = ir.text.slice(span.start, span.end).replace(/\n$/u, "");
+    if (!code.trim()) {
       continue;
     }
-    if (block.code.length > LINE_FLEX_CODE_CARD_MAX_CHARS) {
-      plainTextInsertions.push({ position: span.start, text: `\n\n${block.code}\n\n` });
+    if (code.length > LINE_FLEX_CODE_CARD_MAX_CHARS) {
+      plainTextInsertions.push({ position: span.start, blockText: code, literal: true });
       continue;
     }
-    const titleText = block.language ? `Code (${block.language})` : "Code";
+    const titleText = span.language ? `Code (${span.language})` : "Code";
     plainTextInsertions.push({
       position: span.start,
       message: toFlexMessage("Code", {
@@ -576,7 +573,7 @@ export function processLineMessage(
             cardText(titleText, { weight: "bold", size: "sm", color: "#666666" }),
             cardBox(
               "vertical",
-              [cardText(block.code, { size: "xs", color: "#333333", wrap: true })],
+              [cardText(code.trimEnd(), { size: "xs", color: "#333333", wrap: true })],
               {
                 backgroundColor: "#F5F5F5",
                 paddingAll: "md",
