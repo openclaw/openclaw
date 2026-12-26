@@ -50,7 +50,7 @@ export function cronRunResultEvent(
     durationMs: Math.max(0, result.endedAt - result.startedAt),
     nextRunAtMs: job.state.nextRunAtMs,
     ...(result.triggerEval ? { triggerFired: result.triggerEval.fired } : {}),
-    ...(result.status === "error" ? { failureGuidance: cronFailureGuidance(result) } : {}),
+    ...(result.status !== "ok" ? { failureGuidance: cronFailureGuidance(result) } : {}),
     model: result.model,
     provider: result.provider,
     usage: result.usage,

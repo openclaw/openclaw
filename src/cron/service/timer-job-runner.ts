@@ -536,6 +536,9 @@ async function executeJobCoreWithTimeoutUnfinalized(
         result.deliveryState?.status === "not-delivered" &&
         !progress.webhookDelivery?.rejected
       ) {
+        if (hadPotentialSideEffects) {
+          result.hadPotentialSideEffects = true;
+        }
         const reportDeadline = setTimeout(() => {
           const error = new Error("cron timeout webhook delivery deadline exceeded");
           error.name = "TimeoutError";

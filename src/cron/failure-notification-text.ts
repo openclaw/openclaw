@@ -102,7 +102,12 @@ export function cronFailureGuidance(
   >,
 ): string | undefined {
   if (
-    result.status !== "error" ||
+    (result.status !== "error" &&
+      !(
+        result.status === "skipped" &&
+        result.triggerEval?.fired &&
+        result.executionStarted === false
+      )) ||
     (!result.triggerEval?.fired && !result.hadPotentialSideEffects)
   ) {
     return undefined;
@@ -112,9 +117,12 @@ export function cronFailureGuidance(
       ? "The trigger ran, but the main task did not start. "
       : "The trigger ran. "
     : "";
-  const recovery = result.hadPotentialSideEffects
-    ? "This run may have made changes, so it was not retried."
-    : "If an automatic retry is pending, wait for it.";
+  const recovery =
+    result.status === "skipped"
+      ? "The main task was skipped."
+      : result.hadPotentialSideEffects
+        ? "This run may have made changes, so it was not retried."
+        : "If an automatic retry is pending, wait for it.";
   return `${progress}${recovery} Check Automation history and what changed before using Run now. Running again can repeat work.`;
 }
 

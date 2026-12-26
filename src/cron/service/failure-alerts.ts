@@ -619,6 +619,7 @@ function deliveryOutcomeLine(state: CronJob["state"], delivery?: CronDeliveryTra
 }
 
 function buildFailureAlertPayload(params: {
+  failureGuidance?: string;
   job: CronJob;
   error?: string;
   errorReason?: FailoverReason;
@@ -700,6 +701,7 @@ function buildFailureAlertPayload(params: {
     params.consecutiveErrors > 1
       ? `Automation "${safeJobName}" ${statusVerb} ${params.consecutiveErrors} times in a row`
       : `Automation "${safeJobName}" ${statusVerb}`,
+    ...(params.failureGuidance ? [params.failureGuidance] : []),
     ...detailLines,
     ...(params.authRunEnded && !refusal && params.route.mode !== "webhook"
       ? [ONE_TIME_RUN_ENDED]
@@ -1100,6 +1102,7 @@ function maybeEmitFailureAlert(
     ...(params.hadPotentialSideEffects ? { hadPotentialSideEffects: true as const } : {}),
     job,
     payload: buildFailureAlertPayload({
+      failureGuidance: params.failureGuidance,
       job: params.job,
       error: params.error,
       errorReason: params.errorReason,
@@ -1131,9 +1134,6 @@ function maybeEmitFailureAlert(
       }),
     });
     return;
-  }
-  if (params.failureGuidance) {
-    alert.payload.text = `${alert.payload.text}\n${params.failureGuidance}`;
   }
   if (ownerConversation && isSignInFailure(params.errorReason) && !plainOnly) {
     params.deferredNotifications.push({
