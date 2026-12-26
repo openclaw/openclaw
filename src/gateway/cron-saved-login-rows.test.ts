@@ -340,6 +340,73 @@ it.each([
   },
 );
 
+it("stores a guest's old job as switched off and leaves the others alone", async () => {
+  await withOpenClawTestState(
+    { scenario: "minimal", prepareProfileCatalog: true },
+    async ({ stateDir }) => {
+      const { id: profileId } = await ensureCanonicalUserProfileForEmail("owner@example.test");
+      const { start } = createHarness(stateDir);
+      const open = async (work: (cron: CronService) => Promise<unknown>) => {
+        const cron = start();
+        try {
+          await work(cron);
+        } finally {
+          cron.stop();
+          await cron.waitForIdle();
+        }
+      };
+      const ids: string[] = [];
+      await open(async (cron) => {
+        for (const name of ["Member", "Guest", "Unreadable"]) {
+          const { id } = await cron.add({
+            name,
+            enabled: true,
+            schedule: hourly,
+            sessionTarget: "isolated",
+            wakeMode: "next-heartbeat",
+            payload: turn,
+          });
+          ids.push(id);
+        }
+      });
+      const [member, guest, unreadable] = ids as [string, string, string];
+      const { db } = openOpenClawStateDatabase();
+      const write = db.prepare("UPDATE cron_jobs SET job_json = ? WHERE job_id = ?");
+      const login = (snapshot: object) => ({
+        ...operatorSource,
+        source: { ...operatorSource.source, snapshot: { profileId, ...snapshot } },
+      });
+      write.run(
+        JSON.stringify({ ...readRow(member), operatorSource: login({ scopes: ["operator.read"] }) }),
+        member,
+      );
+      write.run(
+        JSON.stringify({
+          ...readRow(guest),
+          operatorSource: login({ participationCeiling: { profileId } }),
+        }),
+        guest,
+      );
+      write.run("{unreadable", unreadable);
+      const readRows = () => db.prepare("SELECT * FROM cron_jobs ORDER BY job_id").all();
+
+      await open((cron) => cron.list({ includeDisabled: true }));
+      const converted = readRows();
+      expect(readRow(member)).toHaveProperty("operatorSource");
+      expect(readRow(guest)).toMatchObject({ enabled: false });
+      expect(converted.find((row) => row.job_id === guest)).toMatchObject({
+        enabled: 0,
+        state_json: expect.stringContaining("created by a guest"),
+      });
+      expect(converted.find((row) => row.job_id === unreadable)?.job_json).toBe("{unreadable");
+      expect(readRow(guest)).not.toHaveProperty("operatorSource");
+
+      await open((cron) => cron.list({ includeDisabled: true }));
+      expect(readRows()).toEqual(converted);
+    },
+  );
+});
+
 it("lets a Telegram creator reauthorize an automation after an operator's edit", async () => {
   await withOpenClawTestState(
     { scenario: "minimal", prepareProfileCatalog: true },
