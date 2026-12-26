@@ -70,11 +70,10 @@ import { prepareTalkClientControlAuthority } from "../client-agent-consult.js";
 import {
   assertTalkClientVoiceConsultSupported,
   closeTalkClientGatewayControlSession,
-  resolveTalkClientConsultDelivery,
   sendTalkClientGatewayControlSpeech,
 } from "../client-gateway-control.js";
 import { resolveTalkAgentConsultAuthority } from "../client-tool-authority.js";
-import { appendTalkClientTranscript, findTalkConsultReply } from "../client-transcript.js";
+import { appendTalkClientTranscript } from "../client-transcript.js";
 import { createTalkRunCancel } from "../realtime-run-control.js";
 import {
   ensureTalkRealtimeRelayVoiceSession,
@@ -562,21 +561,12 @@ export const talkClientHandlers: GatewayRequestHandlers = {
   "talk.client.transcript": defineValidatedGatewayHandler(
     "talk.client.transcript",
     validateTalkClientTranscriptParams,
-    async ({ params, respond, context, client, sessionMutationAuthorization }) => {
+    async ({ params, respond, context, sessionMutationAuthorization }) => {
       const config = context.getRuntimeConfig();
       const target =
         sessionMutationAuthorization?.talkSessionTarget ??
         (await prepareTalkSessionTarget(config, params.sessionKey));
       sessionMutationAuthorization?.assertCurrent();
-      const consultDelivery =
-        params.role === "assistant" && params.delegationItemId
-          ? resolveTalkClientConsultDelivery({
-              voiceSessionId: params.voiceSessionId,
-              sessionTarget: target,
-              connId: client?.connId,
-              delegationItemId: params.delegationItemId,
-            })
-          : undefined;
       await appendTalkClientTranscript(
         {
           agentId: target.agentId,
@@ -588,8 +578,6 @@ export const talkClientHandlers: GatewayRequestHandlers = {
           text: params.text,
           ...(params.timestamp !== undefined ? { timestamp: params.timestamp } : {}),
           config,
-          ...(consultDelivery ? { consultDelivery } : {}),
-          findConsultReply: findTalkConsultReply,
         },
         context,
       );

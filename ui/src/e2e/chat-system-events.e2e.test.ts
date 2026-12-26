@@ -294,9 +294,8 @@ suite.define(() => {
         await thread.getByText(answerText, { exact: true }).waitFor();
         expect(await notice.count()).toBe(1);
         expect(await notice.getByText("Reason: capacity", { exact: true }).isVisible()).toBe(true);
-        // The answer can paint while command rows are still showing their loading summaries.
         for (const command of commands) {
-          await thread.getByText(command, { exact: true }).waitFor({ state: "visible" });
+          expect(await thread.getByText(command, { exact: true }).isVisible()).toBe(true);
         }
       }
     });

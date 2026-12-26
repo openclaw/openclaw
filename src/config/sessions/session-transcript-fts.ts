@@ -283,34 +283,6 @@ export function createSessionTranscriptFtsInserter(
   };
 }
 
-export const prepareSessionTranscriptFtsTextUpdate = createSqliteQueryCache((db) => {
-  const kysely = getNodeSqliteKysely<TranscriptFtsDatabase>(db);
-  return prepareSqliteQuerySync<{ sessionId: string; messageId: string; text: string }>(
-    db,
-    (parameter) =>
-      kysely
-        .updateTable("session_transcript_fts")
-        .set({ text: parameter((entry) => entry.text) })
-        .where(
-          "rowid",
-          "in",
-          kysely
-            .selectFrom("session_transcript_fts_rows")
-            .select("id")
-            .where(
-              "session_id",
-              "=",
-              parameter((entry) => entry.sessionId),
-            )
-            .where(
-              "message_id",
-              "=",
-              parameter((entry) => entry.messageId),
-            ),
-        ),
-  );
-});
-
 export function deleteSessionTranscriptFtsRowsInTransaction(
   db: EngineConnection,
   sessionIds: string | readonly string[],

@@ -6,7 +6,7 @@ import { MenuHeading } from "../../../components/solid/menu-heading.tsx";
 import type { MenuEntry, MenuHandle } from "../../../components/solid/menu.tsx";
 import { t } from "../../../lib/reactive/i18n.ts";
 import type { MicrophonePickerProps } from "../composer-microphone-picker.ts";
-import { realtimeTalkDeviceIssueMessage } from "../talk/input.ts";
+import { type RealtimeTalkDeviceIssue, realtimeTalkDeviceIssueMessage } from "../talk/input.ts";
 import { voiceApiKeyMessage } from "../voice-api-key-notice.tsx";
 
 export type MicrophoneMenuActions = { items: () => MenuEntry[]; select: (id: string) => void };
@@ -108,11 +108,8 @@ export function MicrophoneMenu(props: {
             </div>
           ),
         });
-      const fault = (id: string, issue: NonNullable<MicrophonePickerProps["issue"]>) => {
-        const message =
-          issue === "load-failed"
-            ? t("lazyView.staleSubtitle")
-            : realtimeTalkDeviceIssueMessage(issue, "audioinput");
+      const fault = (id: string, issue: RealtimeTalkDeviceIssue) => {
+        const message = realtimeTalkDeviceIssueMessage(issue, "audioinput");
         entries.push({
           id,
           label: message,
@@ -127,7 +124,7 @@ export function MicrophoneMenu(props: {
       };
       const issue =
         !props.picker.loading && props.picker.devices.length === 0 ? props.picker.issue : null;
-      if (issue && issue !== "load-failed") {
+      if (issue) {
         if (issue === "none-found" || issue === "list-unsupported") {
           notice(
             "unavailable",

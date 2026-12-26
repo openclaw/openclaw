@@ -5,7 +5,6 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { createApplicationTheme } from "../../app/bootstrap-theme.ts";
 import { createGatewayStoreTestStore } from "../../app/gateway-store.test-support.ts";
 import { loadSettings, patchSettings } from "../../app/settings.ts";
-import * as chunkLoader from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
@@ -16,7 +15,7 @@ import {
   renderComposerInto,
 } from "./chat-composer.test-support.ts";
 import { installChatComposerPickerDismissal } from "./components/chat-picker-overlay.ts";
-import * as realtimeTalkInput from "./talk/device-discovery.ts";
+import * as realtimeTalkInput from "./talk/input.ts";
 
 const discover = vi.fn();
 const { navigateToModelProvider } = vi.hoisted(() => ({ navigateToModelProvider: vi.fn() }));
@@ -285,33 +284,6 @@ it("points a sign-in without voice to its provider's API key", async () => {
     expect(onOpenModelProvider).toHaveBeenCalledWith(expect.anything(), "main", "openai"),
   );
   expect(onToggleRealtimeTalk).not.toHaveBeenCalled();
-});
-
-it("keeps System default available alongside the reload warning when discovery fails to load", async () => {
-  patchSettings({ realtimeTalkInputDeviceId: studio.deviceId });
-  const v = await mountPicker({
-    realtimeTalkActive: true,
-    realtimeTalkStatus: "listening",
-    realtimeTalkInputDeviceId: studio.deviceId,
-  });
-  const offline = createDeferred();
-  const retry = vi.spyOn(chunkLoader, "retryControlUiImport").mockReturnValue(offline.promise);
-  // mock-isolation: The download must fail before any device discovery exports are available.
-  vi.doMock(import("./talk/device-discovery.ts"), () => {
-    throw new TypeError("Failed to fetch dynamically imported module");
-  });
-  onTestFinished(() => {
-    vi.doUnmock("./talk/device-discovery.ts");
-    retry.mockRestore();
-    offline.resolve();
-  });
-  await v.open();
-  await expectEventually(() => v.part("alert")?.textContent?.trim(), t("lazyView.staleSubtitle"));
-  expect(v.checked()).toEqual(["false"]);
-  button(v.root, copy("systemDefaultMicrophone")).click();
-  await v.expectOpen(false);
-  expect(loadSettings().realtimeTalkInputDeviceId).toBeUndefined();
-  expect(discover).not.toHaveBeenCalled();
 });
 
 it.each([

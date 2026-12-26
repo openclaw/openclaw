@@ -32,11 +32,7 @@ import { userMessageDelivery } from "./chat-message-group-frame.ts";
 import type { NativeMessageGroupOptions } from "./chat-message-group-options.ts";
 import { assistantMediaPolicyKey } from "./chat-message-media.ts";
 import type { StreamGroupOptions } from "./chat-message-stream-view.tsx";
-import {
-  pendingTalkAnchors,
-  placeTalkCaptions,
-  projectRealtimeTalkConversation,
-} from "./chat-realtime-controls.ts";
+import { placeTalkCaptions, projectRealtimeTalkConversation } from "./chat-realtime-controls.ts";
 import { createReplyPreviewResolver } from "./chat-reply-preview.ts";
 import {
   getTranscriptState,
@@ -104,6 +100,19 @@ export function projectChatTranscript(
       : undefined,
   });
   const asyncQuestionGeneration = state.asyncQuestionGeneration;
+  const talkHistory = createMemo(() => placeTalkCaptions(props, state), {
+    equals: (left, right) =>
+      left.messages === right.messages && left.displayedTails === right.displayedTails,
+  })();
+  const realtimeConversation = projectRealtimeTalkConversation(
+    props,
+    () => ({
+      assistant: assistantIdentity,
+      mediaReadAllowed: props.mediaReadAllowed,
+      show: avatarPlacement === "gutter",
+    }),
+    talkHistory,
+  );
   const { asyncQuestions, selectedSession: activeSession } = props;
   const activeRunIds = activeSession?.hasActiveRun ? activeSession.activeRunIds : undefined;
   const { showOwnSenderName, replyPeople } = resolveTranscriptParticipants(props);
@@ -124,10 +133,6 @@ export function projectChatTranscript(
     !searchFiltering
       ? activeSession.yieldWaitReasons
       : undefined;
-  const talkHistory = createMemo(() => placeTalkCaptions(props, state), {
-    equals: (left, right) =>
-      left.messages === right.messages && left.displayedTails === right.displayedTails,
-  })();
   const chatItemsInput = {
     paneId: props.paneId,
     sessionKey: props.sessionKey,
@@ -136,10 +141,9 @@ export function projectChatTranscript(
     soleActiveRunId: activeRunIds?.length === 1 ? activeRunIds[0] : undefined,
     compactionStatus: props.compactionStatus,
     locale,
-    // A caption delta only affects the transcript when it changes the order of saved rows.
     messages: talkHistory.messages,
     messagesInDisplayOrder: talkHistory.displayedTails !== undefined,
-    breakAfterMessageIds: pendingTalkAnchors(props, talkHistory.displayedTails),
+    breakAfterMessageIds: realtimeConversation.pendingAnchors(),
     toolMessages: props.toolMessages,
     projectAutomations,
     guardianNotices: props.guardianNotices,
@@ -174,7 +178,7 @@ export function projectChatTranscript(
     runActive: Boolean(props.runActive),
     subagentWait: subagents.placedWait,
     questionPrompts: props.questionPrompts,
-    loading: props.loading,
+    loading: props.loading && !realtimeConversation.hasEntries(),
     replyPeople,
     replyLocalPerson: localParticipantIdentityKey(props.userId),
     searchOpen: search.open,
@@ -190,17 +194,9 @@ export function projectChatTranscript(
         }
       : undefined,
   } satisfies Parameters<typeof buildCachedChatItems>[0];
-  const { snapshot, live, liveAnswerRunId, resolveLiveStream, liveReplyMissesSearch } =
-    createTranscriptStreamSource(chatItemsInput, searchFiltering);
-  const realtimeConversation = projectRealtimeTalkConversation(
-    props,
-    () => ({
-      assistant: assistantIdentity,
-      mediaReadAllowed: props.mediaReadAllowed,
-      show: avatarPlacement === "gutter",
-    }),
-    liveAnswerRunId,
-    talkHistory,
+  const { snapshot, live, resolveLiveStream, liveReplyMissesSearch } = createTranscriptStreamSource(
+    chatItemsInput,
+    searchFiltering,
   );
   const chatItems = snapshot.items;
   const activeInputRunId =
@@ -217,18 +213,9 @@ export function projectChatTranscript(
   } = projectTranscriptActivity(chatItems, props, pendingSteerForMessage);
   const expandedToolCards = getExpandedToolCards(props.sessionKey);
   const expandedUserMessages = getExpandedUserMessages(props.sessionKey);
-  // A Gateway admission can precede both Chat and session run IDs. Only its first
-  // active interval may use that admission to place an anonymous indicator.
-  const consultId = props.realtimeTalkConsultRunId ?? undefined;
-  const pendingConsultId =
-    props.runActive &&
-    !activeRunIds?.length &&
-    (state.lastPlacedTalkConsult !== consultId || state.talkStatusPlacement?.runId === consultId)
-      ? consultId
-      : undefined;
   const statusRunId =
     props.runActive || props.runWorking
-      ? (props.runId ?? chatItemsInput.soleActiveRunId ?? pendingConsultId)
+      ? (props.runId ?? chatItemsInput.soleActiveRunId)
       : undefined;
   if (
     state.talkStatusPlacement?.sessionKey !== props.sessionKey ||
@@ -238,7 +225,7 @@ export function projectChatTranscript(
   }
   const firstConsultStatus =
     statusRunId &&
-    statusRunId === consultId &&
+    statusRunId === props.realtimeTalkConsultRunId &&
     !state.talkStatusPlacement &&
     workingIndicator &&
     realtimeConversation.presented();
@@ -263,7 +250,6 @@ export function projectChatTranscript(
   const { collapsedItems, transcriptItems, continuations } = transcriptChain;
   // Keep the first visible placement even if captions start or save mid-consult.
   if (firstConsultStatus) {
-    state.lastPlacedTalkConsult = statusRunId;
     state.talkStatusPlacement = {
       sessionKey: props.sessionKey,
       runId: statusRunId,
@@ -450,7 +436,6 @@ export function projectChatTranscript(
     const continuation = continuations.get(item.key);
     return {
       ...sharedMessageRenderOptions,
-      liveSpeech: realtimeConversation.liveSpeech,
       activeInputRunId,
       pendingSteer: pendingSteerForMessage,
       onSteerNow: actions.onSteerNow,
@@ -547,7 +532,6 @@ export function projectChatTranscript(
     props.showToolCalls,
     props.inlineCommands,
     props.chatBubbleMode,
-    props.readRealtimeTalkConversation,
     Boolean(props.runActive),
     [...transcriptChain.interruptedRunIds].join(" "),
     activityRunId,
@@ -811,7 +795,6 @@ export function projectChatTranscript(
       : (contentRows.find((content) => content.key === row.key)?.content ?? row.content);
   return {
     isDirectThread,
-    spokenAnnouncement: realtimeConversation.spokenAnnouncement,
     pendingDeliveryKeys: unpersistedUsers.flatMap(({ message, key }) =>
       userMessageDelivery(message, pendingSteerForMessage, activeInputRunId).pendingDelivery
         ? [key]

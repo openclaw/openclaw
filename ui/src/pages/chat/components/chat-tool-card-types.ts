@@ -13,7 +13,6 @@ export type ToolCardOptions = ToolRenderOptions & {
   executionCards?: readonly ToolCard[];
 };
 export type ToolCardProps = {
-  position?: number;
   card: ToolCard;
   options: ToolCardOptions;
   hasChildren?: boolean;

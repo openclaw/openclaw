@@ -1,7 +1,4 @@
-import {
-  emitSessionTranscriptUpdate,
-  type InternalSessionTranscriptUpdate,
-} from "../../sessions/transcript-events.js";
+import { emitSessionTranscriptUpdate } from "../../sessions/transcript-events.js";
 import { IncognitoSessionMissingError } from "../../state/incognito-session-error.js";
 import type {
   SessionLifecycleArchivedTranscript,
@@ -27,11 +24,7 @@ export function emitArchivedTranscriptUpdates(
 
 export async function publishTranscriptUpdate(
   scope: SessionTranscriptWriteScope,
-  update: TranscriptUpdatePayload &
-    Pick<
-      InternalSessionTranscriptUpdate,
-      "modelPromptProjectionOnly" | "singleMessageRewrite"
-    > = {},
+  update: TranscriptUpdatePayload & { modelPromptProjectionOnly?: true } = {},
   readSource?: SessionEntryReadSource,
 ): Promise<void> {
   const target = readSource

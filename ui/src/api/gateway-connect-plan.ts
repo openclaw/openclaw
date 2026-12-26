@@ -21,7 +21,6 @@ import {
   type HelloOk,
 } from "@openclaw/gateway-client/browser";
 import {
-  CONTROL_UI_LINKED_READBACKS_CAP,
   CONTROL_UI_OPERATOR_SCOPES,
   CONTROL_UI_OWNER_BOOTSTRAP_PROFILE_HINT,
   CONTROL_UI_ROLE_REFRESH_CAP,
@@ -304,13 +303,7 @@ export async function buildBrowserGatewayConnectPlan({
           "terminal-session-metadata",
           "terminal-upload-path-style",
           "tool-events",
-          ...(webClient
-            ? [
-                "compact-tool-events",
-                "google-live-interactions-webrtc",
-                CONTROL_UI_LINKED_READBACKS_CAP,
-              ]
-            : []),
+          ...(webClient ? ["compact-tool-events", "google-live-interactions-webrtc"] : []),
           "chat-only-assistant-text",
           "chat-queue-status",
           ...(!nativeAuth ? ["chat-history-compact-delta-v1"] : []),

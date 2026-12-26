@@ -44,18 +44,6 @@ describe("realtime Talk conversation", () => {
     });
   });
 
-  it("closes an interrupted unkeyed caption when the provider ends with whitespace", () => {
-    update("assistant", " Sure.", false, { textMode: "verbatim" });
-    update("assistant", "\n\n", true, { textMode: "snapshot" });
-    update("user", "Include a link.", false, { textMode: "verbatim" });
-    update("assistant", " I’ll add", false, { textMode: "verbatim" });
-    expect(state.entries).toMatchObject([
-      { role: "assistant", text: " Sure.", isStreaming: false },
-      { role: "user", text: "Include a link." },
-      { role: "assistant", text: " I’ll add", isStreaming: true },
-    ]);
-  });
-
   it("grows the existing caption without moving it past an interruption", () => {
     update("assistant", "The", false, { itemId: "a" });
     update("user", "Wait", false, { itemId: "u" });

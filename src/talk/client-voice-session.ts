@@ -4,19 +4,15 @@ import {
   publishTranscriptUpdate,
 } from "../config/sessions/session-accessor.js";
 import { appendExpectedSessionTranscriptTurn } from "../config/sessions/session-accessor.sqlite-transcript-turn.js";
-import type { SessionTranscriptReadScope } from "../config/sessions/session-accessor.types.js";
+import type { SessionTranscriptWriteScope } from "../config/sessions/session-accessor.types.js";
 import { acquireSessionActorStorage } from "../config/sessions/session-actor-storage-acquisition.js";
 import { runWithSessionActorStorage } from "../config/sessions/session-actor-storage-binding.js";
 import { withSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
-import { rewritePreparedTranscriptMessageAtAnchor } from "../config/sessions/session-message-rewrite.js";
 import {
   composeSessionSourceAssertion,
   type SessionSourceAssertion,
 } from "../config/sessions/session-source-authority.js";
 import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target-paths.js";
-import { readActiveTranscriptEntryAnchorAsync } from "../config/sessions/session-transcript-anchor-read.js";
-import { prepareSessionTranscriptHydration } from "../config/sessions/session-transcript-hydration.js";
-import { readAssistantConsultReply } from "../config/sessions/transcript-consult-reply.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -28,10 +24,6 @@ import { createSqliteLifecycleAggregateError } from "../infra/sqlite-lifecycle-e
 import type { DatabasePathIdentity } from "../infra/sqlite-worker-identity.js";
 import { captureGatewayRootWorkReleaseObserver } from "../process/gateway-work-admission.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
-import {
-  readAssistantSpokenResponseOrder,
-  shouldUpdateSpokenResponse,
-} from "../shared/assistant-display-content.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { runOpenClawAgentWriteAdmission } from "../state/openclaw-agent-write-admission.js";
 import {
@@ -65,7 +57,6 @@ import {
   type ClientVoiceSessionMutationAuthority,
 } from "./client-voice-session-write.js";
 import type { VoiceSessionMutation } from "./client-voice-session-write.kernel.js";
-import type { TalkConsultReadback } from "./talk-events.js";
 import {
   buildPersistedVoiceMessage,
   VoiceTranscriptOperationRegistry,
@@ -293,74 +284,6 @@ export function resolveClientVoiceRunBinding(runId?: string): ClientVoiceRunBind
   return runId ? voiceSessionByRunId.get(runId)?.binding : undefined;
 }
 
-async function attachSpokenResponse(
-  scope: SessionTranscriptReadScope & { sessionKey: string },
-  params: {
-    messageId: string;
-    runId: string;
-    text: string;
-    spokenResponseOrder?: number;
-    lifecycleRevision?: string;
-    assertCurrent: SessionSourceAssertion;
-  },
-): Promise<boolean> {
-  const anchor = await readActiveTranscriptEntryAnchorAsync({
-    ...scope,
-    entryId: params.messageId,
-  });
-  params.assertCurrent();
-  if (!anchor) {
-    return false;
-  }
-  let alreadySaved = false;
-  const updated = await rewritePreparedTranscriptMessageAtAnchor(
-    anchor,
-    (value) => {
-      const reply = readAssistantConsultReply(value, params.runId);
-      if (!reply) {
-        return undefined;
-      }
-      const { entry: message, metadata } = reply;
-      const spoken = metadata?.spokenResponse;
-      if (spoken !== undefined && typeof spoken !== "string") {
-        return undefined;
-      }
-      const { spokenResponseOrder } = params;
-      if (
-        !shouldUpdateSpokenResponse(
-          spoken,
-          params.text,
-          readAssistantSpokenResponseOrder(message),
-          spokenResponseOrder,
-        )
-      ) {
-        alreadySaved = true;
-        return undefined;
-      }
-      return {
-        ...message,
-        __openclaw: {
-          ...metadata,
-          spokenResponse: params.text,
-          ...(spokenResponseOrder ? { spokenResponseOrder } : {}),
-        },
-      };
-    },
-    {
-      active: "sequence",
-      expectedEntry: { lifecycleRevision: params.lifecycleRevision ?? null },
-      assertCurrent: params.assertCurrent,
-    },
-  );
-  if (updated) {
-    await publishTranscriptUpdate(scope, {
-      messageId: params.messageId,
-      singleMessageRewrite: true,
-    });
-  }
-  return Boolean(updated) || alreadySaved;
-}
-
 function appendVoiceTranscript(
   params: {
     agentId: string;
@@ -374,24 +297,17 @@ function appendVoiceTranscript(
     providerOwned?: boolean;
     timestamp?: number;
     config?: OpenClawConfig;
-    consultDelivery?: Partial<TalkConsultReadback>;
-    findConsultReply?: (
-      scope: SessionTranscriptReadScope,
-      runId: string,
-      answer: { messageId: string },
-    ) => Promise<{ id: string; text: string } | undefined>;
   },
   retainedWriter?: ClientVoiceSessionWriter,
-): Promise<{ duplicateOf: string } | undefined> {
+): Promise<void> {
   const normalized = {
     ...params,
     sessionTarget: { ...params.sessionTarget },
     text: normalizeVoiceTranscriptText(params.text),
   };
   if (!normalized.text) {
-    return Promise.resolve(undefined);
+    return Promise.resolve();
   }
-  let duplicateOf: string | undefined;
   return withClientVoiceSessionSettlement(
     async () => {
       const writer = retainedWriter ?? captureClientVoiceSessionWriter(normalized);
@@ -420,78 +336,20 @@ function appendVoiceTranscript(
             const appendReserved = async (
               record: ClientVoiceSessionRecord | undefined,
               entry: InternalSessionEntry | undefined,
-              target: typeof sessionTarget,
+              target: SessionTranscriptWriteScope,
               assertFresh: SessionSourceAssertion,
               workerTranscript = false,
             ) => {
               if (!record) {
                 throw new Error("voice session not found");
               }
-              const priorDuplicate = record.transcriptDuplicates?.[failureKey];
-              if (priorDuplicate) {
-                duplicateOf = priorDuplicate;
-                return;
-              }
               if (!entry?.sessionId) {
                 throw new Error(`agent session not found (${normalized.sessionKey})`);
               }
               const transcriptTarget = { ...target, sessionId: entry.sessionId };
-              const confirm = (duplicateMessageId?: string) =>
-                writer.mutate({
-                  agentId: normalized.agentId,
-                  sessionKey: normalized.sessionKey,
-                  voiceSessionId: normalized.voiceSessionId,
-                  kind: "confirm",
-                  role: normalized.role,
-                  failureKey,
-                  ...(duplicateMessageId ? { duplicateOf: duplicateMessageId } : {}),
-                  now: Date.now(),
-                });
-              const eventId = voiceTranscriptEventId(normalized.voiceSessionId, normalized.entryId);
-              const { runId: consultRunId, messageId } = normalized.consultDelivery ?? {};
-              if (
-                normalized.role === "assistant" &&
-                consultRunId &&
-                messageId &&
-                normalized.findConsultReply &&
-                target.storePath &&
-                record.consultRunIds.includes(consultRunId)
-              ) {
-                // A lost acknowledgement must not turn already saved speech into a duplicate.
-                let reply;
-                try {
-                  const identity = await prepareSessionTranscriptHydration({
-                    ...transcriptTarget,
-                    storePath: target.storePath,
-                  }).readMaintenance({ operation: "identity", eventId });
-                  if (identity.seq === undefined) {
-                    reply = await normalized.findConsultReply(transcriptTarget, consultRunId, {
-                      messageId,
-                    });
-                  }
-                } catch (error) {
-                  console.warn(`[talk] consult reply lookup failed: ${String(error)}`);
-                }
-                if (
-                  reply &&
-                  (await attachSpokenResponse(transcriptTarget, {
-                    messageId: reply.id,
-                    runId: consultRunId,
-                    text: normalized.text,
-                    spokenResponseOrder: normalized.consultDelivery?.spokenResponseOrder,
-                    lifecycleRevision: entry.lifecycleRevision,
-                    assertCurrent: assertFresh,
-                  }))
-                ) {
-                  assertFresh();
-                  await confirm(reply.id);
-                  duplicateOf = reply.id;
-                  return;
-                }
-              }
               const messageOptions = {
                 ...(normalized.config ? { config: normalized.config } : {}),
-                eventId,
+                eventId: voiceTranscriptEventId(normalized.voiceSessionId, normalized.entryId),
                 message: buildPersistedVoiceMessage({
                   role: normalized.role,
                   text: normalized.text,
@@ -540,7 +398,15 @@ function appendVoiceTranscript(
               }
 
               if (!workerTranscript) {
-                await confirm();
+                await writer.mutate({
+                  agentId: normalized.agentId,
+                  sessionKey: normalized.sessionKey,
+                  voiceSessionId: normalized.voiceSessionId,
+                  kind: "confirm",
+                  role: normalized.role,
+                  failureKey,
+                  now: Date.now(),
+                });
               }
             };
             const memory = await acquireSessionActorStorage(sessionTarget, {
@@ -663,7 +529,6 @@ function appendVoiceTranscript(
           },
           { weight: normalized.text.length },
         );
-        return duplicateOf ? { duplicateOf } : undefined;
       });
     },
     undefined,
@@ -674,7 +539,7 @@ function appendVoiceTranscript(
 export function appendClientVoiceTranscript(
   params: Omit<Parameters<typeof appendVoiceTranscript>[0], "origin">,
   retainedWriter?: ClientVoiceSessionWriter,
-): ReturnType<typeof appendVoiceTranscript> {
+): Promise<void> {
   return appendVoiceTranscript({ ...params, origin: "client" }, retainedWriter);
 }
 
@@ -703,7 +568,7 @@ export async function flushClientVoiceSessionWrites(
 export function appendRelayVoiceTranscript(
   params: Omit<Parameters<typeof appendVoiceTranscript>[0], "origin">,
   retainedWriter?: ClientVoiceSessionWriter,
-): ReturnType<typeof appendVoiceTranscript> {
+): Promise<void> {
   return appendVoiceTranscript({ ...params, origin: "relay" }, retainedWriter);
 }
 

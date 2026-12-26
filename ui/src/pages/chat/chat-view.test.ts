@@ -87,7 +87,6 @@ import * as chatMessageConfirmation from "./components/chat-message-confirmation
 import { renderChatModelAccountControl } from "./components/chat-model-account-control.ts";
 import { selectModelProvider } from "./components/chat-model-picker.test-support.tsx";
 import { installChatComposerPickerDismissal } from "./components/chat-picker-overlay.ts";
-import { RealtimeTalkConversation } from "./components/chat-realtime-row.ts";
 import { resetThreadPresentation } from "./components/chat-thread-interactions.ts";
 import {
   flushDeferredRowPrune,
@@ -616,8 +615,6 @@ describe("chat transcript rendering", () => {
   );
 
   it("keeps a prepended fallback quiet when it absorbs the first system notice", async () => {
-    // A cold transcript can yield before mounting rows. This test exercises the following prepend.
-    vi.stubGlobal("scheduler", { yield: () => Promise.resolve() });
     const transcript = createTestTranscript();
     const container = createComposerContainer();
     const messages = [
@@ -989,7 +986,6 @@ describe("chat loading skeleton", () => {
   }
 
   it("retires only the exact saved Talk entries, retaining unsaved speech and repeated words", async () => {
-    await RealtimeTalkConversation.preload();
     const container = renderChatView({
       realtimeTalkActive: true,
       messages: [{ role: "user", content: "Repeated words", __openclaw: { id: "voice:call:1" } }],
@@ -1014,16 +1010,12 @@ describe("chat loading skeleton", () => {
     await waitForElement(container, ".agent-chat__voice-turn");
     const turns = [...container.querySelectorAll(".agent-chat__voice-turn")];
     expect(turns).toHaveLength(2);
-    expect(
-      turns.map((turn) =>
-        turn.querySelector(".agent-chat__voice-turn-speaker")?.textContent?.trim(),
-      ),
-    ).toEqual(["You", "Val"]);
-    expect(
-      turns.map((turn) => turn.querySelector(".agent-chat__voice-turn-text")?.textContent),
-    ).toEqual(["Repeated words", "Still speaking"]);
+    expect(turns[0]?.textContent?.trim()).toBe("You Repeated words");
     expect(turns[1]?.querySelector(".chat-spoken-response__label")?.textContent).toBe(
       "Spoken response",
+    );
+    expect(turns[1]?.querySelector(".agent-chat__voice-turn-text")?.textContent).toBe(
+      "Still speaking",
     );
   });
 

@@ -5,15 +5,9 @@ export type RealtimeTalkConversationEntry = {
   role: RealtimeTalkConversationRole;
   text: string;
   isStreaming: boolean;
-  isLateFinal?: boolean;
   order?: number;
   transcriptId?: string;
   pendingCall?: symbol;
-  pendingDelegationItemId?: string;
-  findConsultReply?: (
-    messages: readonly unknown[],
-    liveAnswerRunId?: string,
-  ) => { id: string | undefined; hasSpeech: boolean } | undefined;
   afterMessageId?: string | null;
 };
 
@@ -70,19 +64,8 @@ export function createRealtimeTalkConversationState(
   const entries: RealtimeTalkConversationEntry[] = [];
   if (ended) {
     const rows = [...(endedTalkPlacements(ended, sessionKey) ?? [])];
-    for (const {
-      id,
-      afterMessageId,
-      transcriptId,
-      pendingCall,
-      isStreaming,
-      findConsultReply,
-    } of ended) {
-      if (
-        !findConsultReply &&
-        afterMessageId !== undefined &&
-        (pendingCall || (!isStreaming && transcriptId))
-      ) {
+    for (const { id, afterMessageId, transcriptId, pendingCall, isStreaming } of ended) {
+      if (afterMessageId !== undefined && (pendingCall || (!isStreaming && transcriptId))) {
         rows.push({
           id,
           afterMessageId,
@@ -111,11 +94,6 @@ export function continueRealtimeTalkConversation(
   return carryTalkPlacements(state, {
     ...createRealtimeTalkConversationState(),
     nextEntryId: state.nextEntryId,
-    entries: state.entries.map((entry, order) => ({
-      ...entry,
-      pendingDelegationItemId: undefined,
-      order,
-      isStreaming: false,
-    })),
+    entries: state.entries.map((entry, order) => ({ ...entry, order, isStreaming: false })),
   });
 }

@@ -56,15 +56,6 @@ export function createTranscriptStreamSource(
     return Boolean(part && isVisibleChatStream(part));
   });
   liveVisibility();
-  const liveAnswerRunId = createMemo(() => {
-    const { part, prepared } = live();
-    if (!liveVisibility() || !prepared?.displayMarkdown.trim() || !part?.text.trim()) {
-      return undefined;
-    }
-    // The row can inherit a placement hint from an earlier tool. Only a
-    // known stream owner can displace a verified voice caption.
-    return input.runId ?? input.soleActiveRunId;
-  });
   const resolveLiveStream: NonNullable<StreamGroupOptions["resolveLiveStream"]> = (part) => {
     const current = live().part;
     return current?.key === part.key ? current : part;
@@ -72,5 +63,5 @@ export function createTranscriptStreamSource(
   const liveReplyMissesSearch = () =>
     live().part !== undefined &&
     !input.searchQuery?.matchesStreams?.(source().items, prepareChatStreamRender);
-  return { snapshot, live, liveAnswerRunId, resolveLiveStream, liveReplyMissesSearch };
+  return { snapshot, live, resolveLiveStream, liveReplyMissesSearch };
 }

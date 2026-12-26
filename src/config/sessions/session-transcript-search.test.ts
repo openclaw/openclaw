@@ -29,7 +29,6 @@ import {
   restoreSessionColdTranscript,
   runSessionColdStorageMaintenance,
 } from "./session-cold-storage.js";
-import { rewritePreparedTranscriptMessageAtAnchor } from "./session-message-rewrite.js";
 import { createSessionTranscriptFtsInserter } from "./session-transcript-fts.js";
 import {
   listSessionsNeedingTranscriptIndexReconcile,
@@ -861,45 +860,6 @@ describe("searchSessionTranscripts", () => {
   it("rejects empty and oversized queries", () => {
     expect(() => search("   ")).toThrow(/query must not be empty/);
     expect(() => search("x".repeat(4097))).toThrow(/must not exceed/);
-  });
-
-  it("keeps existing search hits and row order while adding speech to a large transcript", async () => {
-    const scope = transcriptScope("spoken", "agent:main:spoken");
-    await appendTranscriptMessage(scope, {
-      message: { role: "user", content: "Yesterday", padding: "x".repeat(SYNC_REBUILD_MAX_BYTES) },
-    });
-    const answer = {
-      role: "assistant",
-      content: "[Library](https://example.org/library) hours",
-      __openclaw: { runId: "existing-run" },
-    };
-    const saved = await appendTranscriptMessage(scope, { message: answer });
-    await appendUserMessage(scope.sessionId, scope.sessionKey, "Tomorrow");
-    const rows = () =>
-      agentDatabase()
-        .prepare("SELECT rowid, message_id FROM session_transcript_fts ORDER BY rowid")
-        .all();
-    const original = rows();
-    expect(original).toHaveLength(3);
-    await closeOpenClawAgentDatabasesAsync();
-    expect(search("Library")).toMatchObject({
-      hits: [{ messageId: saved.messageId }],
-      indexing: false,
-    });
-    await rewritePreparedTranscriptMessageAtAnchor(
-      saved.anchor!,
-      () => ({
-        ...answer,
-        __openclaw: { ...answer["__openclaw"], spokenResponse: "Open on Sundays" },
-      }),
-      { active: "sequence" },
-    );
-    expect(search("Yesterday")).toMatchObject({ hits: [expect.anything()], indexing: false });
-    expect(search("Sundays", { recentWindow: true })).toMatchObject({
-      hits: [{ messageId: saved.messageId }],
-      indexing: false,
-    });
-    expect(rows()).toEqual(original);
   });
 
   it("preserves stale FTS rows until a replaced transcript is reconciled after commit", async () => {

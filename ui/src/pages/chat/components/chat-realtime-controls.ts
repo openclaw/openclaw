@@ -1,22 +1,15 @@
 import { createMemo } from "solid-js";
-import { resolveMessageRole } from "../../../lib/chat/message-normalizer.ts";
 import { createParkedProjection } from "../../../lib/reactive/parked-projection.ts";
 import { projectPresentation } from "../../../lib/reactive/presentation.ts";
-import { assistantMessageCanOwnTurnActions } from "../chat-assistant-reply.ts";
 import type { ChatAvatarProps } from "../chat-avatar-view.tsx";
 import { resolveTalkRowAnchor, savedMessageAnchors } from "../chat-talk-anchors.ts";
 import { displayChatHistory } from "../chat-thread-facts.ts";
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
-import { isTalkConsultRun, transcriptRunId } from "../chat-thread-run-identity.ts";
-import {
-  endedTalkPlacements,
-  type RealtimeTalkConversationEntry,
-} from "../talk/conversation-state.ts";
+import { endedTalkPlacements } from "../talk/conversation-state.ts";
 import type { ChatThreadProps, ChatThreadState } from "./chat-thread-interactions.ts";
 import type { TranscriptRow } from "./chat-transcript-layout.ts";
 import { createTranscriptMemo, transcriptArraysEqual } from "./chat-transcript-memo.ts";
 
-const linkedSpeech = createTranscriptMemo<Map<string, RealtimeTalkConversationEntry>>();
 const visibleSuccessors = createTranscriptMemo<Map<string | null, string>>();
 
 const orderedTalkHistory = createTranscriptMemo<{
@@ -56,9 +49,6 @@ function savedCaptionPosition(
     if (previous.startsWith("voice:") || position !== undefined) {
       return from;
     }
-    if (isTalkConsultRun(transcriptRunId(row))) {
-      return from;
-    }
     to--;
   }
   // The typed prompt may itself be the anchor. Its reply can finish while
@@ -77,8 +67,6 @@ function visibleTalkAnchor(
   return tail ? visible.get(tail) : start === undefined ? anchor : start;
 }
 
-// An acknowledgement can finish saving in the middle of tool activity. Keep
-// it where its live caption started without changing the stored transcript.
 export function placeTalkCaptions(
   props: Pick<ChatThreadProps, "messages" | "sessionKey" | "readRealtimeTalkConversation">,
   state: ChatThreadState,
@@ -106,12 +94,12 @@ export function placeTalkCaptions(
     }
   }
   for (const entry of captions) {
-    if (entry.transcriptId && !entry.findConsultReply && entry.afterMessageId !== undefined) {
+    if (entry.transcriptId && entry.afterMessageId !== undefined) {
       remember(entry.transcriptId, entry.afterMessageId);
     }
   }
   const savedAnchors = state.talkCaptionAnchors;
-  if (!savedAnchors?.size && !captions?.length) {
+  if (!savedAnchors?.size && !captions.length) {
     return { messages };
   }
   return orderedTalkHistory(messages, savedAnchors ? [...savedAnchors].flat() : [], () => {
@@ -145,42 +133,8 @@ export function placeTalkCaptions(
       if (anchor === undefined) {
         continue;
       }
-      let to = savedCaptionPosition(result, from, anchor, anchors, positions, id);
-      const runId = transcriptRunId(result[from - 1]);
-      if (
-        to === from &&
-        resolveMessageRole(result[from]) === "assistant" &&
-        isTalkConsultRun(runId)
-      ) {
-        while (
-          to > 0 &&
-          persistedMessageEntryId(result[to - 1]) !== anchor &&
-          transcriptRunId(result[to - 1]) === runId
-        ) {
-          const previous = result[to - 1];
-          const role = resolveMessageRole(previous);
-          if (
-            role === "user" ||
-            (role === "assistant" && assistantMessageCanOwnTurnActions(previous))
-          ) {
-            break;
-          }
-          to--;
-        }
-      }
-      // Never cross a different anchor, a divider or a written reply.
-      while (to > 0) {
-        const sibling = persistedMessageEntryId(result[to - 1]);
-        if (
-          !sibling ||
-          anchors.get(sibling) !== anchor ||
-          positions.get(sibling)! < positions.get(id)!
-        ) {
-          break;
-        }
-        to--;
-      }
-      if (to !== from) {
+      const to = savedCaptionPosition(result, from, anchor, anchors, positions, id);
+      if (to < from) {
         // New captions reference the raw history tail. If this row moved up,
         // later speech follows the row that was already visible below it.
         const tail = persistedMessageEntryId(result[from - 1]);
@@ -194,57 +148,6 @@ export function placeTalkCaptions(
   });
 }
 
-// Keep whitespace deltas for word boundaries without creating empty bubbles.
-function hasCaptionText(entry: RealtimeTalkConversationEntry) {
-  return entry.text.trim().length > 0;
-}
-
-function captionTurns(
-  props: Pick<ChatThreadProps, "messages" | "readRealtimeTalkConversation">,
-  liveAnswerRunId?: () => string | undefined,
-) {
-  const replaced = new Set<string>();
-  let moved: { from: string | null | undefined; to: string | undefined } | undefined;
-  const turns = (props.readRealtimeTalkConversation?.() ?? []).map((entry) => {
-    const id = entry.transcriptId;
-    const replacement = id && savedMessageAnchors(props.messages).has(id) ? id : undefined;
-    if (replacement) {
-      replaced.add(replacement);
-    }
-    const reply = entry.findConsultReply?.(props.messages, liveAnswerRunId?.());
-    if (reply && !replacement) {
-      // An interruption recorded against the same history must follow this answer too.
-      moved = { from: entry.afterMessageId, to: reply.id };
-    } else if (entry.afterMessageId !== moved?.from) {
-      moved = undefined;
-    }
-    return {
-      entry: moved ? { ...entry, afterMessageId: moved.to } : entry,
-      replacement: replacement ?? reply?.id,
-    };
-  });
-  return { turns, replaced };
-}
-
-// Group history before resolving the live stream. Only saved rows can be
-// split around a pending caption. The live stream is already a separate row.
-export function pendingTalkAnchors(
-  props: Pick<ChatThreadProps, "messages" | "readRealtimeTalkConversation">,
-  displayedTails?: ReadonlyMap<string, string>,
-) {
-  return createMemo(
-    () =>
-      captionTurns(props).turns.flatMap(({ entry, replacement }) => {
-        const anchor =
-          !replacement &&
-          entry.afterMessageId &&
-          visibleTalkAnchor(props.messages, entry.afterMessageId, displayedTails);
-        return anchor ? [anchor] : [];
-      }),
-    { equals: transcriptArraysEqual },
-  )();
-}
-
 export function projectRealtimeTalkConversation(
   props: Pick<
     ChatThreadProps,
@@ -255,57 +158,41 @@ export function projectRealtimeTalkConversation(
     mediaReadAllowed?: boolean;
     show: boolean;
   },
-  liveAnswerRunId?: () => string | undefined,
   history?: ReturnType<typeof placeTalkCaptions>,
 ) {
   const displayedTails = history?.displayedTails;
   const presentation = createMemo(() => projectPresentation(props.transcriptVisible ?? true));
   const presented = () => presentation().read();
   const savedIds = () => savedMessageAnchors(props.messages);
-  // A virtualized answer can outlive the projection that created it. Read from
-  // the call owner directly so a history refresh cannot freeze its caption.
-  const { readRealtimeTalkConversation } = props;
-  const liveSpeech = (id: string | null) => {
-    const entries = readRealtimeTalkConversation?.();
-    if (!id || !entries?.length) {
-      return undefined;
-    }
-    const messages = props.messages;
-    return linkedSpeech(entries, [messages], () => {
-      const speech = new Map<string, RealtimeTalkConversationEntry>();
-      for (const entry of entries) {
-        const reply = entry.findConsultReply?.(messages);
-        if (
-          reply?.id &&
-          hasCaptionText(entry) &&
-          !reply.hasSpeech &&
-          !(entry.transcriptId && savedIds().has(entry.transcriptId))
-        ) {
-          speech.set(reply.id, entry);
-        }
+  const captions = createParkedProjection(() => {
+    const replaced = new Set<string>();
+    const turns = (props.readRealtimeTalkConversation?.() ?? []).map((entry) => {
+      const id = entry.transcriptId;
+      const replacement = id && savedIds().has(id) ? id : undefined;
+      if (replacement) {
+        replaced.add(replacement);
       }
-      return speech;
-    }).get(id);
-  };
-  const captions = createParkedProjection(() => captionTurns(props, liveAnswerRunId), presented);
+      return { entry, replacement };
+    });
+    return { turns, replaced };
+  }, presented);
   const hasEntries = createMemo(() => captions().turns.some((turn) => !turn.replacement));
   return {
     hasEntries,
-    liveSpeech,
-    // Only a linked readback leaves the standalone Talk log. Never replay saved
-    // speech when the written answer is refreshed or history is reopened.
-    spokenAnnouncement: () => {
-      // A user interruption can precede the final words of the current readback.
-      const turn = captions().turns.findLast(
-        ({ entry }) => entry.role === "assistant" && !entry.isLateFinal,
-      );
-      if (!turn?.replacement || !turn.entry.findConsultReply) {
-        return "";
-      }
-      const live = liveSpeech(turn.replacement);
-      return live?.id === turn.entry.id ? live.text.trim() : "";
-    },
     presented,
+    // Live content is placed between whole rows. Keep later messages from
+    // joining the row above a pending caption until history contains it.
+    pendingAnchors: createMemo(
+      () =>
+        captions().turns.flatMap(({ entry, replacement }) => {
+          const anchor =
+            !replacement &&
+            entry.afterMessageId &&
+            visibleTalkAnchor(props.messages, entry.afterMessageId, displayedTails);
+          return anchor ? [anchor] : [];
+        }),
+      { equals: transcriptArraysEqual },
+    ),
     replacedCaptionIds: createMemo(() => captions().replaced, {
       equals: (left, right) => left.size === right.size && [...left].every((id) => right.has(id)),
     }),

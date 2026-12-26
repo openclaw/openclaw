@@ -65,7 +65,6 @@ import {
   type ChatItemsFacts,
 } from "./chat-thread-facts.ts";
 import { placeChatInputs, type ChatInputOrderState } from "./chat-thread-inputs.ts";
-import { isTalkTranscriptMessage } from "./chat-thread-item-identity.ts";
 import {
   appendCanvasBlockToAssistantMessage,
   appendActiveRunItem,
@@ -88,7 +87,6 @@ import {
 import {
   activeReplyBounds,
   applyPersistedToolInvocationBounds,
-  isTalkConsultRun,
   findCurrentTurnBounds,
   createRunTurnLookup,
   createToolCallLookup,
@@ -922,17 +920,6 @@ export function buildChatItems(
     let progressIndex = contentEnd;
     while (progressIndex < items.length && steersCurrentRun(items[progressIndex]!)) {
       progressIndex++;
-    }
-    // A spoken interruption and its reply start together above Working. Keep
-    // that boundary when the first caption saves ahead of the second one.
-    if (isTalkConsultRun(workingRunId)) {
-      while (progressIndex < items.length) {
-        const next = items[progressIndex]!;
-        if (next.kind !== "message" || !isTalkTranscriptMessage(next.message)) {
-          break;
-        }
-        progressIndex++;
-      }
     }
     if (
       facts &&

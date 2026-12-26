@@ -1,8 +1,4 @@
-import {
-  readAssistantStreamSegmentIdentity,
-  readSessionMessageIdentity,
-} from "@openclaw/gateway-client/browser";
-import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
+import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
 import type { Accessor } from "solid-js";
 import { CHAT_PENDING_INPUT_MESSAGE_PREFIX } from "../../../../../packages/gateway-protocol/src/schema/chat-history-constants.js";
 import { unwrapToolCallForDisplay } from "../../../../../src/agents/tool-display-call.js";
@@ -24,13 +20,8 @@ import {
   extractToolCardsCached,
   isToolCardError,
 } from "../../../lib/chat/tool-cards.ts";
-import {
-  assistantMessageIsInterrupted,
-  isProviderVoiceTranscript,
-  isStandaloneTalkSpeech,
-} from "../chat-assistant-reply.ts";
+import { isTalkSpeech } from "../chat-assistant-reply.ts";
 import { isPendingSendMessage } from "../chat-thread-items.ts";
-import { isTalkConsultRun } from "../chat-thread-run-identity.ts";
 import { workspaceResultConflictFromTranscript } from "../workspace-conflict.ts";
 import { readAsyncQuestions } from "./chat-async-question-content.ts";
 import { hasUserFileAttachments } from "./chat-message-attachments.ts";
@@ -327,8 +318,7 @@ export function prepareGroupedMessage(
   const normalizedRole = normalizeRoleForGrouping(normalizedMessage.role);
   const workspaceConflict = workspaceResultConflictFromTranscript(message);
 
-  const voiceTranscript = isProviderVoiceTranscript(message);
-  const standaloneSpeech = isStandaloneTalkSpeech(message);
+  const voiceTranscript = isTalkSpeech(message);
   const isToolShell = normalizedRole === "tool";
   const standaloneToolSource = isStandaloneToolMessageForDisplay(message);
 
@@ -369,19 +359,6 @@ export function prepareGroupedMessage(
     visibleAttachments.length !== 0 ||
     assistantViewBlocks.length !== 0 ||
     inlineViewBlocks.length !== 0;
-  // Consult progress can repeat the spoken acknowledgement. Preserve its text
-  // behind a disclosure without treating similar wording as a delivery match.
-  const talkProgress =
-    role === "assistant" &&
-    (m.stopReason === undefined || m.stopReason === "stop") &&
-    Boolean(displayMarkdown.trim()) &&
-    !hasMediaContent &&
-    !hasToolCards &&
-    !asyncQuestions &&
-    asNullableRecord(m.openclawStreamFallback)?.source === "segment" &&
-    isTalkConsultRun(readAssistantStreamSegmentIdentity(message)?.runId) &&
-    !assistantMessageIsInterrupted(message) &&
-    normalizedMessage.content.every((part) => part.type === "text");
   const isStandaloneToolMessage = standaloneToolSource && (hasToolCards || !hasMediaContent);
   const clawHubCards = normalizedMessage.content.filter((item) => item.type === "clawhub");
   const templatePluginCards = normalizedMessage.content.filter(
@@ -426,11 +403,7 @@ export function prepareGroupedMessage(
         (item) => isSentCommentAttachment(item) || isSentPastedTextAttachment(item),
       ));
   const bubbleClasses = [
-    voiceTranscript
-      ? "chat-voice-transcript"
-      : standaloneSpeech
-        ? "chat-spoken-response"
-        : "chat-bubble",
+    voiceTranscript ? "chat-bubble chat-spoken-response" : "chat-bubble",
     opts.firstBubbleKey === messageKey ? "chat-bubble--first" : "",
     transparentShell ? "chat-bubble--with-images" : "",
     onlyPreviewChips ? "chat-bubble--preview-chips-only" : "",
@@ -500,8 +473,6 @@ export function prepareGroupedMessage(
     normalizedRole,
     workspaceConflict,
     voiceTranscript,
-    standaloneSpeech,
-    talkProgress,
     isStandaloneToolMessage,
     toolCards,
     hasToolCards,

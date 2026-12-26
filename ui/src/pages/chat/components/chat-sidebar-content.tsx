@@ -55,7 +55,6 @@ import {
 } from "./chat-sidebar-file-mobile.tsx";
 import { SidebarFile } from "./chat-sidebar-file-view.tsx";
 import { SidebarImage, SidebarSvgFile, SidebarFileFallback } from "./chat-sidebar-image-view.tsx";
-import { ChatSpokenResponse } from "./chat-spoken-response.tsx";
 import { LoaderCanvasFrame } from "./loader-canvas-frame.tsx";
 import { SessionDiffPanel } from "./session-diff-panel.tsx";
 
@@ -81,9 +80,6 @@ export function buildRawContent(
       content.kind === "file" ? content.language : textDocument ? undefined : "json",
     ),
     rawText,
-    ...(content.kind === "markdown" && content.spokenResponse
-      ? { spokenResponse: content.spokenResponse }
-      : {}),
     ...(textDocument
       ? {
           fileLinkSessionKey:
@@ -604,13 +600,6 @@ export function SidebarPanel(props: SidebarPanelProps) {
                           />
                         );
                       }}
-                    </Show>
-                    <Show when={content().spokenResponse}>
-                      {(text) => (
-                        <ChatSpokenResponse>
-                          <span dir="auto">{text()}</span>
-                        </ChatSpokenResponse>
-                      )}
                     </Show>
                     <Show when={props.filePresentation === "mobile" && content().fileDownload}>
                       {(file) => (

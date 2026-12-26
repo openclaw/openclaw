@@ -1,15 +1,5 @@
-import { readAssistantStreamSegmentIdentity } from "@openclaw/gateway-client/browser";
 import { commonPrefixLength } from "@openclaw/normalization-core/string-normalization";
-import { readSessionTranscriptRunId } from "../../../../../src/sessions/transcript-events.js";
-import {
-  readAssistantSpokenResponse,
-  readAssistantSpokenResponseOrder,
-} from "../../../../../src/shared/assistant-display-content.ts";
-import { extractTextCached } from "../../../lib/chat/message-extract.ts";
-import { resolveMessageRole } from "../../../lib/chat/message-normalizer.ts";
-import { isVisibleChatHistoryMessage } from "../../../lib/chat/message-visibility.ts";
-import { persistedMessageEntryId } from "../chat-thread-item-identity.ts";
-import { createTranscriptMemo } from "../components/chat-transcript-memo.ts";
+import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import {
   carryTalkPlacements,
   endedTalkPlacements,
@@ -20,78 +10,7 @@ import type {
   RealtimeTalkConversationRole,
   RealtimeTalkConversationState,
 } from "./conversation-state.ts";
-import { boundRealtimeConversationText } from "./conversation-text.ts";
-import type {
-  RealtimeTalkConsultDelivery,
-  RealtimeTalkTranscript,
-  RealtimeTalkTranscriptOrder,
-} from "./shared.ts";
-
-type SavedReply = { runId: string; speechOrder: number };
-const savedConsultReplies = createTranscriptMemo<Map<string, SavedReply>>();
-
-// Keep consult matching in the lazy Talk runtime, off the chat startup path.
-function findConsultReply(
-  messages: readonly unknown[],
-  delivery: RealtimeTalkConsultDelivery,
-  liveAnswerRunId?: string,
-) {
-  const replies = savedConsultReplies(messages, [], () => {
-    const byId = new Map<string, SavedReply>();
-    for (const message of messages) {
-      const runId = readSessionTranscriptRunId(message);
-      if (
-        !runId ||
-        resolveMessageRole(message) !== "assistant" ||
-        readAssistantStreamSegmentIdentity(message)
-      ) {
-        continue;
-      }
-      const id = persistedMessageEntryId(message);
-      if (id && isVisibleChatHistoryMessage(message) && extractTextCached(message)?.trim()) {
-        byId.set(id, {
-          runId,
-          speechOrder: readAssistantSpokenResponse(message)
-            ? (readAssistantSpokenResponseOrder(message) ?? 1)
-            : 0,
-        });
-      }
-    }
-    return byId;
-  });
-  const saved = replies.get(delivery.messageId);
-  if (saved?.runId === delivery.runId) {
-    // A retry belongs to the same reply, but its earlier readback cannot replace it.
-    return {
-      id: delivery.messageId,
-      hasSpeech: saved.speechOrder >= (delivery.spokenResponseOrder ?? 1),
-    };
-  }
-  // The active text stream is at the tail and has no persisted row yet.
-  return liveAnswerRunId === delivery.runId ? { id: undefined, hasSpeech: false } : undefined;
-}
-
-// A short readback can finish before the Gateway reports which answer it read.
-// Bind the already displayed caption without sending the transcript a second time.
-export function bindRealtimeTalkDelivery(
-  state: RealtimeTalkConversationState,
-  itemId: string,
-  delivery: RealtimeTalkConsultDelivery,
-): RealtimeTalkConversationState {
-  const index = state.entries.findLastIndex((entry) => entry.pendingDelegationItemId === itemId);
-  if (index < 0) {
-    return state;
-  }
-  return {
-    ...state,
-    entries: state.entries.with(index, {
-      ...state.entries[index]!,
-      pendingDelegationItemId: undefined,
-      findConsultReply: (messages, liveAnswerRunId) =>
-        findConsultReply(messages, delivery, liveAnswerRunId),
-    }),
-  };
-}
+import type { RealtimeTalkTranscript, RealtimeTalkTranscriptOrder } from "./shared.ts";
 
 type RealtimeTalkTranscriptUpdate = RealtimeTalkTranscript & {
   nowMs?: number;
@@ -99,6 +18,9 @@ type RealtimeTalkTranscriptUpdate = RealtimeTalkTranscript & {
   afterMessageId?: string | null;
 };
 
+const MAX_CONVERSATION_ENTRY_CHARS = 8_000;
+const CONVERSATION_ENTRY_PREFIX_CHARS = 256;
+const CONVERSATION_ENTRY_TRUNCATION_MARKER = "\n…\n";
 const USER_FINAL_REWRITE_GRACE_MS = 1_500;
 
 // A Duplex final can arrive after another call has reused its item ID.
@@ -144,37 +66,18 @@ export function updateRealtimeTalkConversation(
     }
     next = { ...applied, entries };
   }
-  const delivery = update.role === "assistant" ? update.consultDelivery : undefined;
-  if ((!update.transcriptId && !delivery) || next === state) {
+  if (!update.transcriptId || next === state) {
     return next;
   }
-  const target =
+  const entryIndex =
     update.itemId !== undefined
-      ? `item-${update.itemId}`
-      : update.role === "assistant" && update.textMode !== "standalone"
-        ? state.assistantEntryId
-        : null;
-  const entryIndex = next.entries.findLastIndex((entry) =>
-    target ? entry.id === target : entry.role === update.role,
-  );
+      ? next.entries.findIndex((entry) => entry.id === `item-${update.itemId}`)
+      : next.entries.findLastIndex((entry) => entry.role === update.role);
   if (entryIndex < 0) {
     return next;
   }
   const entries = next.entries.slice();
-  entries[entryIndex] = {
-    ...entries[entryIndex]!,
-    ...(update.transcriptId ? { transcriptId: update.transcriptId } : {}),
-    // A verified readback can reach the browser before the matching saved row.
-    ...(update.delegationItemId && !delivery
-      ? { pendingDelegationItemId: update.delegationItemId }
-      : {}),
-    ...(delivery
-      ? {
-          findConsultReply: (messages, liveAnswerRunId) =>
-            findConsultReply(messages, delivery, liveAnswerRunId),
-        }
-      : {}),
-  };
+  entries[entryIndex] = { ...entries[entryIndex]!, transcriptId: update.transcriptId };
   return { ...next, entries };
 }
 
@@ -183,11 +86,6 @@ function applyRealtimeTalkTranscript(
   update: RealtimeTalkTranscriptUpdate,
 ): RealtimeTalkConversationState {
   const text = update.text;
-  // A whitespace-only readback has no saved final. Wait for its first word
-  // so an interruption cannot leave the next reply attached to this answer.
-  if (update.consultDelivery && !update.final && !state.assistantEntryId && !text.trim()) {
-    return state;
-  }
   if (update.final ? text.trim() === "" : text === "") {
     // An interrupted output can end with a whitespace-only snapshot. Keep
     // what was heard, but never append the next answer to the abandoned turn.
@@ -237,12 +135,6 @@ function applyRealtimeTalkTranscript(
     return { ...state, entries: entries.slice(-MAX_CONVERSATION_ENTRIES) };
   }
   const nowMs = update.nowMs ?? Date.now();
-  if (update.textMode === "standalone") {
-    return {
-      ...upsertRealtimeConversationEntry(state, update.role, null, text, true, update.textMode),
-      assistantEntryId: state.assistantEntryId,
-    };
-  }
   if (update.textMode === "verbatim" || update.textMode === "snapshot") {
     return upsertRealtimeConversationEntry(
       state,
@@ -320,7 +212,6 @@ function upsertRealtimeConversationEntry(
         role,
         text: boundRealtimeConversationText(textMode ? text : text.trimStart()),
         isStreaming: !isFinal,
-        ...(textMode === "standalone" ? { isLateFinal: true } : {}),
       },
     ].slice(-MAX_CONVERSATION_ENTRIES);
     return rememberRealtimeConversationEntry(
@@ -454,6 +345,22 @@ function mergeRealtimeTranscriptText(
   }
   const separator = overlap > 0 || !shouldInsertTranscriptSpace(existing, suffix) ? "" : " ";
   return `${existing}${separator}${suffix}`;
+}
+
+function boundRealtimeConversationText(text: string): string {
+  if (text.length <= MAX_CONVERSATION_ENTRY_CHARS) {
+    return text;
+  }
+  const markerIndex = text.indexOf(CONVERSATION_ENTRY_TRUNCATION_MARKER);
+  const hasBoundedPrefix =
+    markerIndex >= CONVERSATION_ENTRY_PREFIX_CHARS - 1 &&
+    markerIndex <= CONVERSATION_ENTRY_PREFIX_CHARS;
+  const prefixEnd = hasBoundedPrefix ? markerIndex : CONVERSATION_ENTRY_PREFIX_CHARS;
+  const prefix = sliceUtf16Safe(text, 0, prefixEnd).replace(/[\uD800-\uDBFF]$/, "");
+  const tailChars =
+    MAX_CONVERSATION_ENTRY_CHARS - prefix.length - CONVERSATION_ENTRY_TRUNCATION_MARKER.length;
+  const tail = sliceUtf16Safe(text, -tailChars);
+  return `${prefix}${CONVERSATION_ENTRY_TRUNCATION_MARKER}${tail}`;
 }
 
 function looksLikeTranscriptReplacement(existing: string, incoming: string): boolean {

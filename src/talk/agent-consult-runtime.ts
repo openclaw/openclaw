@@ -268,7 +268,6 @@ type ConsultRealtimeVoiceAgentParams = SessionWorkTargetOptions & {
   extraSystemPrompt?: string;
   fallbackText?: string;
   abortSignal?: AbortSignal;
-  onSpeakableAnswer?: (runId: string) => void;
   prepareToolContext?: (
     sessionEntry: SessionEntry,
   ) => Partial<
@@ -762,7 +761,6 @@ async function runRealtimeVoiceAgentConsult(
         );
         return { text: params.fallbackText ?? "I couldn't find an answer to that." };
       }
-      params.onSpeakableAnswer?.(runId);
       return { text };
     });
   } finally {

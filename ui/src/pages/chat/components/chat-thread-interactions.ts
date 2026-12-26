@@ -65,7 +65,6 @@ import type { MessageActionDetails, MessageReplyTarget } from "./chat-message-ma
 import type { ChatSendStatusActions } from "./chat-message-send-status-view.tsx";
 import type { ReplyMessageStatus } from "./chat-reply-preview.ts";
 import {
-  CHAT_BUBBLE_SELECTOR,
   handleChatSelectionPointerUp,
   isChatSelectionPopupFocused,
   removeChatSelectionPopup,
@@ -88,7 +87,6 @@ export type ChatThreadState = Parameters<typeof createAsyncQuestionPresentation>
     groups: readonly MessageGroup[];
   };
   talkCaptionAnchors?: Map<string, string | null>;
-  lastPlacedTalkConsult?: string;
   talkStatusPlacement?: {
     sessionKey: string;
     runId: string;
@@ -358,7 +356,6 @@ export function resetTranscriptSession(paneId: string, owner?: ParentNode): void
     state.observedWorkRun = undefined;
     state.talkStatusPlacement = undefined;
     state.talkCaptionAnchors = undefined;
-    state.lastPlacedTalkConsult = undefined;
     state.talkHistory = undefined;
     state.readerExpandedWork = undefined;
     state.search.reset();
@@ -474,7 +471,7 @@ export function handleTranscriptSelectionMouseDown(event: MouseEvent) {
     thread.ownerDocument.getSelection()?.removeAllRanges();
     return undefined;
   }
-  const bubble = target.closest(CHAT_BUBBLE_SELECTOR);
+  const bubble = target.closest(".chat-bubble");
   const view = thread.ownerDocument.defaultView;
   if (!bubble || !thread.contains(bubble) || !view) {
     return undefined;
@@ -687,7 +684,7 @@ export function handleTranscriptContextMenu(
     return;
   }
   const bubble = target.closest<HTMLElement & { messageActions?: MessageActionDetails | null }>(
-    CHAT_BUBBLE_SELECTOR,
+    ".chat-bubble",
   );
   const group = bubble?.closest<HTMLElement>(".chat-group");
   if (

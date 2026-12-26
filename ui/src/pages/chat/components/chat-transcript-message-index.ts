@@ -281,21 +281,15 @@ export function projectTranscriptChain(
           : undefined;
     const activeStatusRunId =
       item.kind === "stream-run" || item.kind === "agent-run-frame" ? item.runId : undefined;
-    // An anonymous indicator can precede the session's first active run ID.
-    const statusOwner =
-      activeStatusRunId ??
-      (options.activeRunIds?.length === 1 ? options.activeRunIds[0] : undefined);
-
     // Tool rows may arrive between the original reply and its Working indicator.
     const previous =
-      activeStatusParts && options.attachedStatusKey && statusOwner === options.consultRunId
+      activeStatusParts && options.attachedStatusKey && activeStatusRunId === options.consultRunId
         ? (collapsedItems.find((candidate) => candidate.key === options.attachedStatusKey) ??
           collapsedItems[index - 1])
         : collapsedItems[index - 1];
     if (
       (options.standaloneStatusRunId !== undefined &&
-        (statusOwner === options.standaloneStatusRunId ||
-          (!statusOwner && !options.activeRunIds?.length))) ||
+        activeStatusRunId === options.standaloneStatusRunId) ||
       previous?.kind !== "group" ||
       !activeStatusParts ||
       !assistantGroupCanOwnActiveRunStatus(previous) ||

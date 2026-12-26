@@ -20,7 +20,7 @@ export class SearchTablePans {
   }
 
   preview(viewport: Element, before: number): void {
-    const bubble = viewport.closest<HTMLElement>("[data-message-id]");
+    const bubble = viewport.closest<HTMLElement>(".chat-bubble");
     const key = bubble?.dataset.messageId;
     if (bubble && key && viewport.scrollLeft !== before) {
       this.#remember(

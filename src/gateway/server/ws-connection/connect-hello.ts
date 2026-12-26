@@ -1,7 +1,4 @@
-import {
-  GATEWAY_CLIENT_CAPS,
-  GATEWAY_CLIENT_IDS,
-} from "../../../../packages/gateway-protocol/src/client-info.js";
+import { GATEWAY_CLIENT_CAPS } from "../../../../packages/gateway-protocol/src/client-info.js";
 import {
   GATEWAY_SERVER_CAPS,
   ErrorCodes,
@@ -34,7 +31,6 @@ import {
   resolveRuntimeServiceVersion,
 } from "../../../version.js";
 import { resolveChatAttachmentPolicy } from "../../chat-attachment-policy.js";
-import { CONTROL_UI_LINKED_READBACKS_CAP } from "../../control-ui-bootstrap-contract.js";
 import { resolveControlUiIdentity } from "../../control-ui-identity.js";
 import {
   listControlUiPluginTabs,
@@ -322,10 +318,6 @@ export async function sendGatewayHello(
         GATEWAY_SERVER_CAPS.SYSTEM_AGENT_SETUP_MODEL_REF,
         GATEWAY_SERVER_CAPS.TASK_SUGGESTIONS_ACCEPT_MODES,
         GATEWAY_SERVER_CAPS.TALK_CHAT_SETTINGS,
-        ...(connectParams.client.id === GATEWAY_CLIENT_IDS.CONTROL_UI &&
-        connectParams.caps?.includes(CONTROL_UI_LINKED_READBACKS_CAP)
-          ? [CONTROL_UI_LINKED_READBACKS_CAP]
-          : []),
         GATEWAY_SERVER_CAPS.TALK_SESSION_CLOSE_DISPOSITION,
         GATEWAY_SERVER_CAPS.UPDATE_RUN_CONSENT_IDENTITY,
       ],

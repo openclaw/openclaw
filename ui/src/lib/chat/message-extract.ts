@@ -8,7 +8,7 @@ import { isRecordedAudioFact, readPersistedMediaFacts } from "../../../../src/me
 import { stripEnvelope } from "../../../../src/shared/chat-envelope.js";
 import {
   extractAssistantPhaseText,
-  omitAssistantFallbackText,
+  isAssistantTextContentBlockType,
 } from "../../../../src/shared/chat-message-content.js";
 import { stripAssistantMessageText } from "./assistant-message-text.ts";
 
@@ -18,10 +18,27 @@ export const isInlineImageSource = (source: string | undefined): source is strin
 const textCache = new WeakMap<object, string | null>();
 const thinkingCache = new WeakMap<object, string | null>();
 
+function isFallbackTextBlock(value: unknown) {
+  const block = asOptionalRecord(value);
+  return block?.openclawFallback === true && isAssistantTextContentBlockType(block.type);
+}
+
 export function projectChatMessageForDisplay(message: unknown) {
-  return omitAssistantFallbackText(
-    projectChatWorkContextForDisplay(projectImportedMessageForDisplay(message)),
-  );
+  const projected = projectChatWorkContextForDisplay(projectImportedMessageForDisplay(message));
+  const entry = asOptionalRecord(projected);
+  const content = entry?.content;
+  if (
+    entry?.role !== "assistant" ||
+    !Array.isArray(content) ||
+    !content.some(isFallbackTextBlock)
+  ) {
+    return projected;
+  }
+  return {
+    ...entry,
+    content: content.filter((block) => !isFallbackTextBlock(block)),
+    text: undefined,
+  };
 }
 
 export function extractText(message: unknown): string | null {

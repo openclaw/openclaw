@@ -145,7 +145,6 @@ export type SidebarFullMessageLoader = (
 
 type MarkdownSidebarContent = {
   kind: "markdown";
-  spokenResponse?: string;
   file?: FilePreviewSource;
   content: string;
   rawText?: string | null;

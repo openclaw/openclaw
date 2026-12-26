@@ -6,7 +6,7 @@ import { createGatewayMetadataObserver } from "../../app/gateway-observers.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
 import { buildCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import { ComposerMicrophoneOwner } from "./composer-microphone-picker.ts";
-import * as realtimeTalkInput from "./talk/device-discovery.ts";
+import * as realtimeTalkInput from "./talk/input.ts";
 
 const catalog = (ready: boolean) => ({ realtime: { ready }, transcription: { ready } });
 type Request = (method: string) => Promise<unknown>;
@@ -264,7 +264,7 @@ it.each(["close", "dispose", "replace", "remain open"] as const)(
     const discovery = vi.spyOn(realtimeTalkInput, "discoverRealtimeTalkInputs");
     picker = new ComposerMicrophoneOwner();
     picker.handleOpen();
-    await vi.waitFor(() => expect(enumerateDevices).toHaveBeenCalledOnce());
+    expect(enumerateDevices).toHaveBeenCalledOnce();
     expect(getUserMedia).not.toHaveBeenCalled();
     if (transition === "dispose") {
       picker.dispose();
@@ -273,7 +273,6 @@ it.each(["close", "dispose", "replace", "remain open"] as const)(
     }
     if (transition === "replace") {
       picker.handleOpen();
-      await vi.waitFor(() => expect(enumerateDevices).toHaveBeenCalledTimes(2));
     }
     initial.resolve([]);
     await discovery.mock.results[0]!.value;

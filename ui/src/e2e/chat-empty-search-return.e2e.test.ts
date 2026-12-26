@@ -315,9 +315,7 @@ suite.define(() => {
     });
   });
 
-  const tableCases = ["text", "inline equation", "saved Talk speech"];
-  it.each(tableCases)("reveals the whole table match (%s)", async (kind) => {
-    const math = kind === "inline equation";
+  it.each([false, true])("reveals the whole table match (inline equation: %s)", async (math) => {
     await suite.withPage({ viewport: { width: 600, height: 780 } }, async ({ page }) => {
       const headers = Array.from({ length: 10 }, (_, i) => `DeploymentRegion${i}`);
       const query = math ? "Closing balance" : "Deployment prod-us-east-1-canary";
@@ -328,17 +326,7 @@ suite.define(() => {
       await installMockGateway(page, {
         historyMessages: [
           chatMessage("user", "Compare the regions"),
-          chatMessage(
-            "assistant",
-            table.map((row) => row.join(" | ")).join("\n"),
-            kind === "saved Talk speech"
-              ? {
-                  api: "realtime",
-                  provenance: { kind: "realtime_voice", sourceChannel: "talk" },
-                  __openclaw: { id: "voice:call:2", seq: 2 },
-                }
-              : undefined,
-          ),
+          chatMessage("assistant", table.map((row) => row.join(" | ")).join("\n")),
         ],
       });
       await page.goto(suite.server.baseUrl + "chat");
@@ -347,11 +335,7 @@ suite.define(() => {
         ? pane.locator(".katex-html").getByText(query, { exact: true })
         : pane.getByRole("cell", { name: query, exact: true });
       await match.waitFor();
-      const tableViewport = pane.locator(
-        kind === "saved Talk speech"
-          ? ".chat-spoken-response .markdown-table__viewport"
-          : ".markdown-table__viewport",
-      );
+      const tableViewport = pane.locator(".markdown-table__viewport");
       await tableViewport.hover();
       await page.mouse.wheel(125, 0);
       const readColumn = () => tableViewport.evaluate((viewport) => viewport.scrollLeft);
