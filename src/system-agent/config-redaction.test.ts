@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as configPaths from "../cli/config-cli-path.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -1453,6 +1454,21 @@ afterEach(() => {
 });
 
 describe("isSystemAgentSensitiveConfigValue", () => {
+  it("parses only the submitted paths after preparing schema hints", () => {
+    pluginMetadata!.run(() => {
+      resolveSystemAgentConfigSchema();
+      const parse = vi.spyOn(configPaths, "parseConfigSetPath");
+      try {
+        expect(isSystemAgentSensitiveConfigValueImpl("gateway.port", 4242)).toBe(false);
+        expect(isSystemAgentSensitiveConfigValueImpl("gateway.auth.token", "synthetic")).toBe(true);
+        expect(parse).toHaveBeenCalledTimes(2);
+        expect(parse.mock.calls).toEqual([["gateway.port"], ["gateway.auth.token"]]);
+      } finally {
+        parse.mockRestore();
+      }
+    });
+  });
+
   it.each([
     ["https://example.test/v1", false],
     ["https://user:synthetic@example.test/v1", true],

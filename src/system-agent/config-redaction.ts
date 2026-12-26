@@ -65,7 +65,7 @@ type SystemAgentConfigRedactionSource = {
 
 type SystemAgentConfigRedactionMetadata = {
   schema: ConfigSchemaResponse;
-  uiHints: ConfigUiHints;
+  splitHintPath: (path: string) => string[];
   sensitiveHintPaths: readonly (readonly string[])[];
   wildcardHintPaths: readonly (readonly string[])[];
   argvPaths: readonly {
@@ -89,17 +89,28 @@ const CORE_ARGV_PATHS = (
     ["tools", "links", "models", "*", "args"],
   ] as const
 ).map((path) => ({ path }));
-function collectUiHintPaths(
-  uiHints: ConfigUiHints,
-  accept: (hint: ConfigUiHint, parts: readonly string[]) => boolean,
-): readonly (readonly string[])[] {
-  return Object.entries(uiHints).flatMap(([path, hint]) => {
+function prepareConfigHintPaths(uiHints: ConfigUiHints) {
+  const paths = new Map<string, string[]>();
+  const sensitiveHintPaths: string[][] = [];
+  const wildcardHintPaths: string[][] = [];
+  for (const [path, hint] of Object.entries(uiHints)) {
     if (!path) {
-      return [];
+      continue;
     }
     const parts = splitConfigHintPath(path);
-    return accept(hint, parts) ? [parts] : [];
-  });
+    paths.set(path, parts);
+    if (hint.sensitive === true || hasSensitiveUrlHintTag(hint)) {
+      sensitiveHintPaths.push(parts);
+    }
+    if (parts.includes("*")) {
+      wildcardHintPaths.push(parts);
+    }
+  }
+  return {
+    sensitiveHintPaths,
+    wildcardHintPaths,
+    splitHintPath: (path: string) => paths.get(path) ?? splitConfigHintPath(path),
+  };
 }
 
 let baseConfigRedactionMetadata: SystemAgentConfigRedactionMetadata | undefined;
@@ -112,12 +123,7 @@ function getBaseConfigRedactionMetadata(): SystemAgentConfigRedactionMetadata {
   const schema = buildConfigSchemaCore();
   baseConfigRedactionMetadata = {
     schema,
-    uiHints: schema.uiHints,
-    sensitiveHintPaths: collectUiHintPaths(
-      schema.uiHints,
-      (hint) => hint.sensitive === true || hasSensitiveUrlHintTag(hint),
-    ),
-    wildcardHintPaths: collectUiHintPaths(schema.uiHints, (_hint, parts) => parts.includes("*")),
+    ...prepareConfigHintPaths(schema.uiHints),
     argvPaths: CORE_ARGV_PATHS,
     isSecretTargetPath: createConfigSecretTargetPathMatcher(),
     resolvePluginId: normalizePluginId,
@@ -144,16 +150,10 @@ function buildRedactionSchemaFacts(
   const plugins = collectPluginSchemaMetadataCore(snapshot.manifestRegistry);
   const channels = collectChannelSchemaMetadataCore(snapshot.manifestRegistry, selection);
   const schema = buildConfigSchemaCore({ plugins, channels });
-  const uiHints = schema.uiHints;
   const resolveManifestPluginId = createPluginManifestIdNormalizer(snapshot.manifestRegistry);
   return {
     schema,
-    uiHints,
-    sensitiveHintPaths: collectUiHintPaths(
-      uiHints,
-      (hint) => hint.sensitive === true || hasSensitiveUrlHintTag(hint),
-    ),
-    wildcardHintPaths: collectUiHintPaths(uiHints, (_hint, parts) => parts.includes("*")),
+    ...prepareConfigHintPaths(schema.uiHints),
     argvPaths: [
       ...CORE_ARGV_PATHS,
       ...plugins.flatMap((plugin) =>
@@ -275,15 +275,15 @@ function resolveConfigMetadataPath(
 
 function resolveConfigUiHint(
   path: readonly string[],
-  uiHints: ConfigUiHints,
+  metadata: SystemAgentConfigRedactionMetadata,
   includeAncestors = false,
   acceptHint?: (hint: ConfigUiHint) => boolean,
 ): ConfigUiHint | undefined {
   return findWildcardHintMatch({
-    uiHints,
+    uiHints: metadata.schema.uiHints,
     path: path.join("."),
     targetParts: path,
-    splitPath: splitConfigHintPath,
+    splitPath: metadata.splitHintPath,
     includeAncestors,
     acceptHint,
   })?.hint;
@@ -664,7 +664,7 @@ function describeConfigApproval(
     }
     const hint = resolveConfigUiHint(
       parts,
-      metadata.uiHints,
+      metadata,
       true,
       (entry) => entry.sensitive !== undefined,
     );
@@ -708,7 +708,7 @@ function describeConfigApproval(
       }
       if (
         !CONFIG_SECRET_REF_FIELDS.some(
-          (field) => resolveConfigUiHint([...parts, field], metadata.uiHints)?.sensitive === true,
+          (field) => resolveConfigUiHint([...parts, field], metadata)?.sensitive === true,
         )
       ) {
         return value;
@@ -747,7 +747,7 @@ function describeConfigApproval(
     }
     if (
       typeof value === "string" &&
-      (hasSensitiveUrlHintTag(resolveConfigUiHint(parts, metadata.uiHints)) ||
+      (hasSensitiveUrlHintTag(resolveConfigUiHint(parts, metadata)) ||
         isSensitiveUrlConfigPath(canonicalPath))
     ) {
       const redacted = redactSensitiveUrlLikeString(value);
@@ -828,18 +828,17 @@ function classifyConfigPath(
   path: readonly string[],
   metadata: SystemAgentConfigRedactionMetadata,
 ): "always" | "url" | undefined {
-  const { uiHints } = metadata;
   const canonicalPath = configReviewHintPath(path, metadata);
   const sensitiveHint = resolveConfigUiHint(
     path,
-    uiHints,
+    metadata,
     true,
     (candidate) => candidate.sensitive !== undefined,
   );
   if (sensitiveHint?.sensitive === true || isSensitiveConfigPath(canonicalPath)) {
     return "always";
   }
-  const hint = resolveConfigUiHint(path, uiHints);
+  const hint = resolveConfigUiHint(path, metadata);
   return hasSensitiveUrlHintTag(hint) || isSensitiveUrlConfigPath(canonicalPath)
     ? "url"
     : undefined;
@@ -921,7 +920,7 @@ function hasSensitiveContainerAssignment(
     sensitiveContainerKey &&
     resolveConfigUiHint(
       path.slice(0, index),
-      metadata.uiHints,
+      metadata,
       true,
       (hint) => hint.sensitive !== undefined,
     )?.sensitive === true;
@@ -1101,7 +1100,7 @@ export function redactSystemAgentConfig(
   return mapNestedStrings(
     redactConfigObject(
       redactUnknownDynamicOwners(value, metadata, source?.valid === false),
-      metadata.uiHints,
+      metadata.schema.uiHints,
     ),
     (text) => (text === REDACTED_SENTINEL ? "<redacted>" : text),
   );
