@@ -210,6 +210,10 @@ export function createKnowledgeService(
       }
       const access = {
         ...opened.access,
+        allowConversationRetirement:
+          context.source !== "tool" ||
+          (typeof context.tool.toolBindings?.knowledge_retirement_allowed === "function" &&
+            context.tool.toolBindings.knowledge_retirement_allowed() === true),
         signal: context.source === "tool" ? context.signal : undefined,
         ...(context.source === "tool" &&
         context.tool.sessionKey &&

@@ -63,6 +63,18 @@ function splitsNumber(text: string, start: number, end: number): boolean {
   );
 }
 
+export function hasExactUserMessageExcerpt(text: string, excerpt: string): boolean {
+  if (!excerpt.trim()) {
+    return false;
+  }
+  for (let at = text.indexOf(excerpt); at >= 0; at = text.indexOf(excerpt, at + 1)) {
+    if (!splitsNumber(text, at, at + excerpt.length)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function captureUserMessageExcerptResolver(messages: readonly UserExcerptSource[]) {
   const timestamped = new Map<string, string>();
   const passages = messages.flatMap((source) => {
@@ -84,10 +96,8 @@ export function captureUserMessageExcerptResolver(messages: readonly UserExcerpt
       return undefined;
     }
     for (const passage of passages) {
-      for (let at = passage.indexOf(excerpt); at >= 0; at = passage.indexOf(excerpt, at + 1)) {
-        if (!splitsNumber(passage, at, at + excerpt.length)) {
-          return excerpt;
-        }
+      if (hasExactUserMessageExcerpt(passage, excerpt)) {
+        return excerpt;
       }
     }
     const original = timestamped.get(excerpt);

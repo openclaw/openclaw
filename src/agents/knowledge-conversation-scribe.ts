@@ -4,7 +4,7 @@ import { extractTextFromChatContent } from "../shared/chat-content.js";
 import { prepareAgentRunTerminalReply } from "./agent-run-terminal-reply.js";
 import { conversationReadActivity, scribeStatusLine } from "./knowledge-scribe-scope.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
-import { isQuotableUserMessage } from "./tools/user-message-excerpt.js";
+import { hasExactUserMessageExcerpt, isQuotableUserMessage } from "./tools/user-message-excerpt.js";
 
 type ConversationWindow = {
   updatedAt: number | undefined;
@@ -554,14 +554,14 @@ export class ConversationScribeWork {
     if (corrections.length) {
       const messages = window.sources ?? [];
       for (const excerpt of corrections) {
-        if (!messages.some(({ text }) => text.includes(excerpt))) {
+        if (!messages.some(({ text }) => hasExactUserMessageExcerpt(text, excerpt))) {
           throw new Error(
             "A correction needs an exact quote from the new messages. Nothing was published.",
           );
         }
       }
       for (const excerpt of corrections) {
-        if (!messages.some(({ user, text }) => user && text.includes(excerpt))) {
+        if (!messages.some(({ user, text }) => user && hasExactUserMessageExcerpt(text, excerpt))) {
           throw new Error(
             "Claim retirement requires an exact quote from a new user-written message, including an imported user message. " +
               saveOnlyRetirement,

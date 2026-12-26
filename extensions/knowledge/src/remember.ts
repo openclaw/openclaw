@@ -296,7 +296,8 @@ export function planRemember(
       if (
         !matchesClaim(r, item.kind, text, entities) ||
         (hint !== undefined &&
-          r.metadata.subject_hint !== undefined &&
+          (r.metadata.subject_hint !== undefined ||
+            (input.hints !== undefined && item.about !== undefined)) &&
           r.metadata.subject_hint !== hint) ||
         (resolved &&
           (!sameSet(r.metadata.dependencies ?? [], resolved.dependencies ?? []) ||

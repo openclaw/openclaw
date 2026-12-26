@@ -48,6 +48,7 @@ import { MemoryScribeWork, wrapReadSourceCapture } from "../src/agents/knowledge
 import { memoryImportResult } from "../src/agents/knowledge-scribe-scope.js";
 import * as pluginTools from "../src/agents/openclaw-plugin-tools.js";
 import * as toolFactory from "../src/agents/openclaw-tools.js";
+import { resolveOpenClawPluginToolInputs } from "../src/agents/openclaw-tools.plugin-context.js";
 import { holdParticipationTool } from "../src/agents/participation-access-hold.js";
 import { requestParticipationToolAccess } from "../src/agents/participation-access-request.js";
 import { createSandboxFsBridge } from "../src/agents/sandbox/fs-bridge.js";
@@ -1837,6 +1838,81 @@ it("selects only granted operations, including the overlapping oldest-first sinc
   await expect(call("unmerge", undo)).resolves.toHaveProperty("id");
 });
 
+it("does not resume accepted retirement under a new run that denies supersession", async () => {
+  const f = await register();
+  const old = "The team chose option B.";
+  f.context.resolveUserMessageExcerpt = (text: string) => (text === old ? text : undefined);
+  const saved = await f.tool("knowledge_remember", {
+    attribution: "Alex",
+    excerpt: old,
+    items: [{ kind: "decision", text: old }],
+  });
+  const hit = (await f.tool("knowledge_grep", { query: "option B", kind: "claim" })).hits[0];
+  const requestId = await f.interruptConversation({
+    sessionKey: "agent:main:recovered-correction",
+    through: 2000,
+    lessons: [
+      {
+        kind: "decision",
+        text: "The team chose option C.",
+        excerpt: "We approved option C instead of B.",
+        replaces: [{ correctionRef: hit.correctionRef, quote: old }],
+      },
+    ],
+  });
+  const pluginResolve = vi
+    .spyOn(pluginTools, "resolveOpenClawPluginToolsForOptionsAsync")
+    .mockImplementation(async ({ options }) => {
+      f.context.toolBindings = resolveOpenClawPluginToolInputs({ options }).context.toolBindings;
+      return f.registeredTools();
+    });
+  const { admittedAttempt, closeAdmissions } = admissionFixture();
+  const config = { agents: { entries: { main: {} } }, plugins: { enabled: false } };
+  setRuntimeConfigSnapshot(config);
+  onTestFinished(() => {
+    pluginResolve.mockRestore();
+    closeAdmissions();
+    clearRuntimeConfigSnapshot();
+  });
+  const open = async (name: string, deny: string[]) => {
+    const base = {
+      config: { ...config, tools: { deny } },
+      workspaceDir: f.f.stateRoot,
+      cwd: f.f.stateRoot,
+    };
+    const { attempt } = await admittedAttempt(name, {
+      ...base,
+      sessionKey: "agent:main:recovery",
+      prompt: "Resume the accepted Knowledge publication.",
+    });
+    const host = createAgentHarnessHostCapabilities({ attempt, pluginId: "codex" });
+    onTestFinished(host.close);
+    return host.capabilities.createToolSurfaceAsync!({
+      ...base,
+      agentId: "main",
+      sessionKey: attempt.sessionKey,
+    });
+  };
+  const restricted = await open("recovery-without-retirement", ["knowledge_supersede"]);
+  expect(restricted.some((tool) => tool.name === "knowledge_supersede")).toBe(false);
+  const resume = restricted.find((tool) => tool.name === "knowledge_resume")!;
+  await expect(resume.execute("resume-denied", { requestId })).rejects.toThrow(
+    /supersede|retirement/i,
+  );
+  expect(
+    (await f.tool("knowledge_mutation", { requestId, includeFiles: false })).receipt.state,
+  ).toBe("accepted");
+  const permitted = await open("recovery-with-retirement", []);
+  const result = await permitted
+    .find((tool) => tool.name === "knowledge_resume")!
+    .execute("resume-allowed", { requestId });
+  expect(
+    (await f.tool("knowledge_mutation", { requestId, includeFiles: false })).receipt.state,
+  ).toBe("published");
+  expect((await f.detail(saved.items[0].id)).lifecycle).toBe("superseded");
+  expect((await resume.execute("resume-published", { requestId })).details).toEqual(result.details);
+});
+
 it("persists observed listing activity through the plugin-harness tool surface", async () => {
   const f = await register();
   const format = "Send the report as a PDF.";
@@ -1911,7 +1987,7 @@ it("persists observed listing activity through the plugin-harness tool surface",
   const pluginResolve = vi
     .spyOn(pluginTools, "resolveOpenClawPluginToolsForOptionsAsync")
     .mockImplementation(async ({ options }) => {
-      f.context.toolBindings = options?.toolBindings;
+      f.context.toolBindings = resolveOpenClawPluginToolInputs({ options }).context.toolBindings;
       return f.registeredTools();
     });
   const { admittedAttempt, closeAdmissions } = admissionFixture();
@@ -2059,6 +2135,19 @@ it("persists observed listing activity through the plugin-harness tool surface",
   expect(await hits("large")).toHaveLength(0);
   expect(await plan(s1)).toEqual({ pending: [src], covered: [] });
   const target = { correctionRef: promise.correctionRef, quote: promiseText };
+  await expect(
+    fin(s1, [
+      {
+        kind: "commitment",
+        text: "Jo will send the plan by May 2, 2027.",
+        excerpt: "Jo will send the plan by May 2",
+        due_at: "2027-05-02",
+        replaces: [target],
+      },
+    ]),
+  ).rejects.toThrow(/exact quote/);
+  expect((await f.detail(promise.id)).lifecycle).toBe("active");
+  expect(await plan(s1)).toEqual({ pending: [src], covered: [] });
   const invalidExcerpts = [
     { ...outcome, excerpt: sent, replaces: [target] },
     { ...lesson, excerpt: "We chose glass for clarity." },

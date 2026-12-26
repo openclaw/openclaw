@@ -525,26 +525,12 @@ export class StorageConversations extends StorageIngestion {
           );
           const selected =
             members.find((index) => resolved[index]!.lesson.replaces?.length) ?? group;
-          const hint = resolved[selected]!.fields.subject_hint;
-          const duplicateOf = [
-            plan[group]!.duplicateOf,
-            ...members
+          const duplicateOf =
+            plan[group]!.duplicateOf ??
+            members
               .filter((index) => resolved[index]!.lesson.replaces?.length)
-              .map((index) => fallback[index]?.duplicateOf),
-          ].find(
-            (id) =>
-              id &&
-              !(
-                correcting &&
-                hint !== undefined &&
-                resolved.some(
-                  ({ fields }, index) =>
-                    fields.subject_hint !== undefined &&
-                    fields.subject_hint !== hint &&
-                    (plan[index]!.duplicateOf ?? fallback[index]?.duplicateOf) === id,
-                )
-              ),
-          );
+              .map((index) => fallback[index]?.duplicateOf)
+              .find(Boolean);
           return { by: duplicateOf ?? "@lesson" + group, duplicateOf, selected };
         });
         const plannedCorrections = targets.map(({ target, quote, n }) => {

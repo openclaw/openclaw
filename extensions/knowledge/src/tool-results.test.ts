@@ -470,6 +470,60 @@ async function seeded(claimFields: Record<string, unknown> = {}, fromMeeting = t
   return { ...t, status, page, saveClaim, evidence, person, project, meeting, claim, edge };
 }
 
+it("preserves explicit correction subjects across separate conversation windows", async () => {
+  const s = await seeded({}, false);
+  const original = "The team chose option B.";
+  const replacement = "The team chose option C.";
+  const originals = [];
+  for (const hint of ["Entrance signs", "Exit signs"]) {
+    originals.push(await s.saveClaim({ title: hint, body: original, entities: [s.project.id] }));
+  }
+  const existing = await s.saveClaim({
+    title: "Earlier unassigned outcome",
+    body: replacement,
+    entities: [s.project.id],
+  });
+  const before = await s.detail(existing.id);
+  s.context.toolBindings = {
+    knowledge_scribe: "conversations",
+    knowledge_finish_conversation: (_key: string, through: number) => through,
+  };
+  const destinations = [];
+  for (const [index, old] of originals.entries()) {
+    const hit = (await s.tool("knowledge_grep", { query: "option B", kind: "claim" })).hits.find(
+      (row: { id: string }) => row.id === old.id,
+    );
+    await s.tool("knowledge_finish_conversation", {
+      sessionKey: "agent:main:separate-subjects",
+      through: 2000 + index,
+      lessons: [
+        {
+          kind: "decision",
+          text: replacement,
+          subject: "Garden Pilot",
+          about: index ? "Exit signs" : "Entrance signs",
+          excerpt: "We approved option C.",
+          replaces: [{ correctionRef: hit.correctionRef, quote: original }],
+        },
+      ],
+    });
+    const retired = await s.detail(old.id);
+    expect(retired.lifecycle).toBe("superseded");
+    destinations.push(retired.metadata.superseded_by);
+  }
+  expect(new Set(destinations).size).toBe(2);
+  for (const [index, id] of destinations.entries()) {
+    expect(id).not.toBe(existing.id);
+    expect((await s.detail(id)).metadata.subject_hint).toBe(
+      index ? "Exit signs" : "Entrance signs",
+    );
+  }
+  expect(await s.detail(existing.id)).toMatchObject({
+    hash: before.hash,
+    revision: before.revision,
+  });
+});
+
 it("agent write receipts carry the new revision, full hash and ontology fingerprint only", async () => {
   const s = await seeded();
   expect(s.status).toEqual({

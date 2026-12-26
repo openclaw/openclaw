@@ -11,6 +11,7 @@ export type HostMessage<Op extends string = string> =
       scope: VaultAccess["scope"];
       agentId: string;
       activity?: VaultAccess["activity"];
+      allowConversationRetirement?: boolean;
     };
 export type WorkerMessage =
   | { type: "changed" }

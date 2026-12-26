@@ -115,6 +115,18 @@ export class StorageJournal extends StorageBase {
         return receipt;
       }
       const installing = row.state === "accepted" || row.state === "bulk";
+      if (
+        installing &&
+        access.allowConversationRetirement === false &&
+        plan.conversationWindow &&
+        (plan.records ?? [plan.record]).some(
+          (record) => record.kind === "claim" && record.lifecycle === "superseded",
+        )
+      ) {
+        throw new Error(
+          "Resuming this conversation publication requires knowledge_supersede permission for its pending retirement. Nothing was published by this attempt.",
+        );
+      }
       if (installing) {
         if (files.identity() !== plan.rootIdentity) {
           throw new Error("Stale publisher root identity");

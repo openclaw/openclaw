@@ -14,6 +14,7 @@ import { isMemoryScribeSelection } from "./knowledge-scribe-scope.js";
 import { modelKey } from "./model-ref-shared.js";
 import type { OpenClawToolsOptions, OpenClawToolsWithListing } from "./openclaw-tools.types.js";
 import { resolveSandboxRuntimeSettings } from "./sandbox/config.js";
+import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 import {
   captureUserMessageExcerptResolver,
   selectLatestAuthorMessages,
@@ -204,7 +205,28 @@ export function resolveOpenClawPluginToolInputs(params: {
         : options?.approvalReviewerDeviceId
           ? [options.approvalReviewerDeviceId]
           : undefined,
-      toolBindings,
+      toolBindings: {
+        ...toolBindings,
+        knowledge_retirement_allowed: () => {
+          const assertAllowed = getGatewayToolCallerIdentity()?.assertToolAllowed;
+          if (!assertAllowed) {
+            return false;
+          }
+          try {
+            assertAllowed("knowledge_supersede");
+            return true;
+          } catch (error) {
+            if (
+              error instanceof Error &&
+              error.message ===
+                "knowledge_supersede is not allowed by this conversation's tool policy"
+            ) {
+              return false;
+            }
+            throw error;
+          }
+        },
+      },
       activeProjectKeys: options?.activeProjectKeys,
       conversationRecall: options?.conversationRecall,
       activeModel,
