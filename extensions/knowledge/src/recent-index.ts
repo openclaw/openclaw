@@ -25,6 +25,7 @@ const MAX_CLAIMS = 12;
 const MAX_CHECKED_RECORDS = 160;
 const MAX_LOADED_RECORDS = 400;
 const MAX_EVIDENCE_BYTES = 16 * 1024 * 1024;
+const MAX_RECORD_CHARS = 16 * 1024 * 1024;
 const MAX_JOB_BYTES = 16 * 1024 * 1024;
 const MAX_JOBS = 200;
 
@@ -44,6 +45,7 @@ class RecentRecords {
   private readonly scopedRoot: string;
   private readonly admitted;
   private evidenceBytes = 0;
+  private recordChars = 0;
   constructor(
     private readonly db: DatabaseSync,
     private readonly files: PublicationFiles,
@@ -120,6 +122,10 @@ class RecentRecords {
           .where("id", "=", id)
           .where("hash", "!=", ""),
       );
+      this.recordChars += row?.raw.length ?? 0;
+      if (this.recordChars > MAX_RECORD_CHARS) {
+        throw new ScanRequired();
+      }
       this.stored.set(id, row && { ...row, record: this.parse(row.path, row.raw) });
     }
     return this.stored.get(id);
