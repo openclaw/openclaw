@@ -1,6 +1,6 @@
 import type { SessionEntry } from "../config/sessions/types.js";
 
-export type AdoptedSessionEntryAssertion = (
+type AdoptedSessionEntryAssertion = (
   entry: Pick<SessionEntry, "permissionMode" | "toolOverrides">,
 ) => void;
 
