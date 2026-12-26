@@ -166,7 +166,7 @@ overrides:
   '@microsoft/teams.apps@2.1.1>@azure/msal-node': 7.1.2
   '@lancedb/lancedb>@huggingface/transformers': '-'
   baileys>sharp: '-'
-  baileys>audio-decode: 3.12.0
+  baileys>audio-decode: npm:@audio/decode@3.16.2
   mailauth@7.3.1>nodemailer: 10.1.4
   mailauth@7.3.1>undici: 8.14.1
   chevrotain>lodash-es: 4.18.1
@@ -549,7 +549,7 @@ importers:
         version: 21.2.0
       baileys:
         specifier: 7.0.0-rc14
-        version: 7.0.0-rc14(patch_hash=4155c0202f3493d1653bef22f12740032f232636dbc79d74e200a442821c4069)(audio-decode@3.12.0)(supports-color@10.2.2)
+        version: 7.0.0-rc14(patch_hash=4155c0202f3493d1653bef22f12740032f232636dbc79d74e200a442821c4069)(supports-color@10.2.2)
       entities:
         specifier: 9.0.0
         version: 9.0.0
@@ -2791,11 +2791,11 @@ importers:
         specifier: 2.0.5
         version: 2.0.5(solid-js@2.0.5)
       audio-decode:
-        specifier: 3.12.0
-        version: 3.12.0
+        specifier: npm:@audio/decode@3.16.2
+        version: '@audio/decode@3.16.2'
       baileys:
         specifier: 7.0.0-rc14
-        version: 7.0.0-rc14(patch_hash=4155c0202f3493d1653bef22f12740032f232636dbc79d74e200a442821c4069)(audio-decode@3.12.0)(supports-color@10.2.2)
+        version: 7.0.0-rc14(patch_hash=4155c0202f3493d1653bef22f12740032f232636dbc79d74e200a442821c4069)(supports-color@10.2.2)
       solid-js:
         specifier: 2.0.5
         version: 2.0.5
@@ -7368,11 +7368,6 @@ packages:
     resolution: {integrity: sha512-kNOjDqAh7px0XWNI+4QbzoiR/nTkHAWNud2uvnJquD1/x5a7EQZMJT0AczqK0Qn67oY/TTQ1LbUKajZpp3I9tQ==}
     engines: {node: '>=8.0.0'}
 
-  audio-decode@3.12.0:
-    resolution: {integrity: sha512-IUI5OJ82TGAwdE+WcE2guYUlvZV8vVuU4f9UMW6L6X3zc9JOt8f4/VJzSgEnzs39cxZnwl06iPZNIs3y898XKQ==}
-    engines: {node: '>=18'}
-    deprecated: 'Deprecated: use @audio/decode (npm i @audio/decode). What changed: https://github.com/audiojs/decode/releases'
-
   audio-type@2.8.0:
     resolution: {integrity: sha512-11GuSvJedvhjc7/6JaCHVndKcapelof4jicOTcM6Sn6j+YyZBnd4+7YnQBEJgwAzJ5Ts4yIv8Vfdt8P7/XaNeQ==}
     engines: {node: '>=14'}
@@ -7395,7 +7390,7 @@ packages:
     resolution: {integrity: sha512-pewtrljhWx5JTUBvvkXZz1fL3JPiwzjBsnhx/DWf2LWBx1cZNH7J/sF22xDehba5mySWUQU4a1Pwt7lWARUxaA==}
     engines: {node: '>=20.0.0'}
     peerDependencies:
-      audio-decode: 3.12.0
+      audio-decode: ^2.1.3
       jimp: ^1.6.1
       link-preview-js: ^3.0.0
     peerDependenciesMeta:
@@ -15102,10 +15097,6 @@ snapshots:
 
   atomic-sleep@1.0.0: {}
 
-  audio-decode@3.12.0:
-    dependencies:
-      '@audio/decode': 3.16.2
-
   audio-type@2.8.0: {}
 
   axios@1.21.1(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2):
@@ -15122,11 +15113,12 @@ snapshots:
 
   bail@2.0.2: {}
 
-  baileys@7.0.0-rc14(patch_hash=4155c0202f3493d1653bef22f12740032f232636dbc79d74e200a442821c4069)(audio-decode@3.12.0)(supports-color@10.2.2):
+  baileys@7.0.0-rc14(patch_hash=4155c0202f3493d1653bef22f12740032f232636dbc79d74e200a442821c4069)(supports-color@10.2.2):
     dependencies:
       '@cacheable/node-cache': 1.7.6
       '@hapi/boom': 9.1.4
       async-mutex: 0.5.0
+      audio-decode: '@audio/decode@3.16.2'
       libsignal: 6.0.0
       long: 5.3.2
       lru-cache: 11.5.3
@@ -15136,8 +15128,6 @@ snapshots:
       protobufjs: 8.8.1
       whatsapp-rust-bridge: 0.5.4
       ws: 8.23.4
-    optionalDependencies:
-      audio-decode: 3.12.0
     transitivePeerDependencies:
       - bufferutil
       - supports-color
