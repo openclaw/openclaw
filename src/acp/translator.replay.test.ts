@@ -17,10 +17,10 @@ it("replays user and assistant text without unsupported roles, empty text, or no
     }),
   );
   expect(await readSessionReplayChunks(gateway, "session")).toEqual([
-    { sessionUpdate: "user_message_chunk", text: "Question" },
-    { sessionUpdate: "agent_message_chunk", text: "Draft." },
-    { sessionUpdate: "agent_message_chunk", text: "\n\nReading." },
-    { sessionUpdate: "agent_message_chunk", text: "\n\nAnswer" },
+    { sessionUpdate: "user_message_chunk", text: "Question", messageId: "openclaw-replay-1" },
+    { sessionUpdate: "agent_message_chunk", text: "Draft.", messageId: "openclaw-replay-2" },
+    { sessionUpdate: "agent_message_chunk", text: "\n\nReading.", messageId: "openclaw-replay-3" },
+    { sessionUpdate: "agent_message_chunk", text: "\n\nAnswer", messageId: "openclaw-replay-4" },
   ]);
 });
 
@@ -39,10 +39,111 @@ it("replays an oversized legacy preview and the surrounding ID-less messages", a
     }),
   );
   expect(await readSessionReplayChunks(gateway, "session")).toEqual([
-    { sessionUpdate: "user_message_chunk", text: "Question" },
-    { sessionUpdate: "user_message_chunk", text: "[chat.history omitted: message too large]" },
-    { sessionUpdate: "agent_message_chunk", text: "Answer" },
+    { sessionUpdate: "user_message_chunk", text: "Question", messageId: "openclaw-replay-1" },
+    {
+      sessionUpdate: "user_message_chunk",
+      text: "[chat.history omitted: message too large]",
+      messageId: "openclaw-replay-2",
+    },
+    { sessionUpdate: "agent_message_chunk", text: "Answer", messageId: "openclaw-replay-3" },
   ]);
+});
+
+it("keeps consecutive user prompts separate when a failed run replays nothing between them", async () => {
+  const gateway = createAcpGateway(
+    vi.fn().mockResolvedValue({
+      messages: [
+        {
+          role: "user",
+          content: [{ type: "text", text: "Retry me" }],
+          __openclaw: { id: "failed-prompt" },
+        },
+        { role: "custom", content: "run-failed-before-reply" },
+        { role: "assistant", content: [] },
+        {
+          role: "user",
+          content: [
+            { type: "text", text: "Retry me" },
+            { type: "text", text: " (again)" },
+          ],
+          __openclaw: { id: "resent-prompt" },
+        },
+        {
+          role: "assistant",
+          content: [
+            { type: "thinking", thinking: "Working" },
+            { type: "text", text: "Done" },
+          ],
+          __openclaw: { id: "answer" },
+        },
+      ],
+    }),
+  );
+  expect(await readSessionReplayChunks(gateway, "session")).toEqual([
+    { sessionUpdate: "user_message_chunk", text: "Retry me", messageId: "failed-prompt" },
+    { sessionUpdate: "user_message_chunk", text: "Retry me", messageId: "resent-prompt" },
+    { sessionUpdate: "user_message_chunk", text: " (again)", messageId: "resent-prompt" },
+    { sessionUpdate: "agent_thought_chunk", text: "Working", messageId: "answer" },
+    { sessionUpdate: "agent_message_chunk", text: "Done", messageId: "answer" },
+  ]);
+});
+
+it("assigns the same legacy fallback IDs regardless of history page layout", async () => {
+  const single = createAcpGateway(
+    vi.fn().mockResolvedValue({
+      messages: [
+        { role: "user", content: "First" },
+        { role: "user", content: "Second", __openclaw: { seq: 7 } },
+        { role: "user", content: "Third" },
+      ],
+    }),
+  );
+  const paged = createAcpGateway(
+    vi.fn().mockImplementation((_method, params) =>
+      params?.cursor === "earlier"
+        ? {
+            messages: [
+              { role: "user", content: "First" },
+              { role: "user", content: "Second", __openclaw: { seq: 7 } },
+            ],
+          }
+        : { messages: [{ role: "user", content: "Third" }], olderCursor: "earlier" },
+    ),
+  );
+  const expected = [
+    { sessionUpdate: "user_message_chunk", text: "First", messageId: "openclaw-replay-1" },
+    { sessionUpdate: "user_message_chunk", text: "Second", messageId: "openclaw-replay-seq-7" },
+    { sessionUpdate: "user_message_chunk", text: "Third", messageId: "openclaw-replay-2" },
+  ];
+  expect(await readSessionReplayChunks(single, "session")).toEqual(expected);
+  expect(await readSessionReplayChunks(paged, "session")).toEqual(expected);
+});
+
+it("keeps generated fallback IDs distinct from stored transcript IDs", async () => {
+  const gateway = createAcpGateway(
+    vi.fn().mockResolvedValue({
+      messages: [
+        {
+          role: "user",
+          content: "Stored pending",
+          __openclaw: { id: "openclaw-replay-pending-1" },
+        },
+        { role: "user", content: "Stored positional", __openclaw: { id: "openclaw-replay-1" } },
+        { role: "user", content: "Stored seq", __openclaw: { id: "openclaw-replay-seq-2" } },
+        { role: "user", content: "Legacy" },
+        { role: "user", content: "Legacy seq", __openclaw: { seq: 2 } },
+      ],
+    }),
+  );
+  const replay = await readSessionReplayChunks(gateway, "session");
+  expect(replay.map((chunk) => chunk.messageId)).toEqual([
+    "openclaw-replay-pending-1",
+    "openclaw-replay-1",
+    "openclaw-replay-seq-2",
+    "openclaw-replay-2",
+    "openclaw-replay-seq-2-2",
+  ]);
+  expect(new Set(replay.map((chunk) => chunk.messageId)).size).toBe(replay.length);
 });
 
 it.each([

@@ -118,12 +118,12 @@ it("replays transcript text and thinking with current session controls and usage
   })) {
     expectConfigOption(result.configOptions, id, { currentValue });
   }
-  for (const [kind, text] of [
-    ["user_message_chunk", "Question"],
-    ["agent_thought_chunk", "Internal loop about NO_REPLY"],
-    ["agent_message_chunk", "Answer"],
+  for (const [kind, text, messageId] of [
+    ["user_message_chunk", "Question", "openclaw-replay-1"],
+    ["agent_thought_chunk", "Internal loop about NO_REPLY", "openclaw-replay-2"],
+    ["agent_message_chunk", "Answer", "openclaw-replay-2"],
   ] as const) {
-    expectUpdate({ sessionUpdate: kind, content: { type: "text", text } });
+    expectUpdate({ sessionUpdate: kind, content: { type: "text", text }, messageId });
   }
   expectSessionUpdate(sessionUpdate, sessionId, "available_commands_update");
   expectUpdate({
