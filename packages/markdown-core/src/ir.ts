@@ -267,7 +267,9 @@ function moveTextBelowTables(state: StateCore): void {
         table.map[1] = open.map[0];
         const text = cells.flatMap((cell) => [new state.Token("softbreak", "br", 0), cell]);
         tokens.splice(textStart, rows.length);
-        tokens.push(open, ...text.slice(1), close);
+        for (const moved of [open, ...text.slice(1), close]) {
+          tokens.push(moved);
+        }
       }
     }
   }
