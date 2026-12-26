@@ -4,6 +4,7 @@ export {
   buildFileEntry,
   buildMultimodalChunkForIndexing,
   chunkMarkdown,
+  createMemoryFileScope,
   encodeMemoryEmbedding,
   decodeMemoryEmbedding,
   extractProjectKeysFromCuratedEntry,

@@ -355,6 +355,54 @@ async function collectMemoryFilesFromDir(
   }
 }
 
+export function createMemoryFileScope(
+  workspaceDir: string,
+  extraPaths?: MemoryExtraPath[],
+  multimodal?: MemoryMultimodalSettings,
+  excludePaths?: readonly string[],
+): (absPath: string) => boolean {
+  const memoryDir = path.join(workspaceDir, "memory");
+  const rootFiles = new Set(
+    [MEMORY_HOST_ROOT_FILENAME, "USER.md"].map((name) => path.join(workspaceDir, name)),
+  );
+  const entries = normalizeExtraMemoryPathEntries(workspaceDir, extraPaths);
+  const skipped = (absPath: string) =>
+    shouldSkipRootMemoryAuxiliaryPath({ workspaceDir, absPath }) ||
+    shouldSkipMemorySearchPath({ workspaceDir, absPath, excludePaths });
+  const reachable = (root: string, absPath: string) => {
+    if (absPath === root || !isPathInside(root, absPath) || skipped(root)) {
+      return false;
+    }
+    let dir = root;
+    return path
+      .relative(root, path.dirname(absPath))
+      .split(path.sep)
+      .filter(Boolean)
+      .every((name) => {
+        dir = path.join(dir, name);
+        return name !== ".openclaw-repair" && !skipped(dir);
+      });
+  };
+  return (absPath) => {
+    if (skipped(absPath)) {
+      return false;
+    }
+    if (rootFiles.has(absPath)) {
+      return true;
+    }
+    if (reachable(memoryDir, absPath) && isAllowedMemoryFilePath(absPath)) {
+      return true;
+    }
+    return entries.some((entry) =>
+      absPath === entry.path
+        ? isExplicitExtraMarkdownFilePath(absPath) || isAllowedMemoryFilePath(absPath, multimodal)
+        : reachable(entry.path, absPath) &&
+          isAllowedMemoryFilePath(absPath, multimodal) &&
+          matchesExtraMemoryPathEntry(entry, absPath),
+    );
+  };
+}
+
 export async function listMemoryFiles(
   workspaceDir: string,
   extraPaths?: MemoryExtraPath[],

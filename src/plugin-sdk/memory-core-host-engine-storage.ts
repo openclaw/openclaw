@@ -15,6 +15,7 @@ export {
   buildMultimodalChunkForIndexing,
   closeMemorySqliteWalMaintenance,
   configureMemorySqliteWalMaintenance,
+  createMemoryFileScope,
   encodeMemoryEmbedding,
   decodeMemoryEmbedding,
   createMemorySearchDeadlineControl,
