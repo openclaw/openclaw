@@ -353,6 +353,22 @@ it("summarizes in front of the request when the early summary failed", async () 
   expect(compactions(key)).toBe(1);
 }, 180_000);
 
+it("leaves a summary that no longer fits beside the history to the next request", async () => {
+  await start();
+  const key = "agent:main:no-room";
+  summaries = "write";
+  outputTokens = 4_000;
+  await fill(key, WINDOW - 8_500);
+  await waitForSessionMaintenance(key);
+  await settled();
+  expect(requests).toEqual(["answer"]);
+  expect(promptCacheKeepWarmState.providerBackoffUntil.size).toBe(0);
+  outputTokens = 20;
+  await send(key, "Asked without room", 5_000);
+  expect(requests).toEqual(["answer", "summary", "answer"]);
+  expect(compactions(key)).toBe(1);
+}, 180_000);
+
 it("does not ask again after each reply when the summary was unusable", async () => {
   await start();
   const key = "agent:main:unusable";

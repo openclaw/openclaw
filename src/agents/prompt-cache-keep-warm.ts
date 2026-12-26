@@ -6,6 +6,7 @@ import {
 } from "@openclaw/ai/transports";
 import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import type { CompactionSettings } from "../../packages/agent-core/src/harness/compaction/compaction.js";
+import { compactionSummaryMaxTokens } from "../../packages/agent-core/src/harness/compaction/summary-checkpoint-prompt.js";
 import type { AgentMessage } from "../../packages/agent-core/src/types.js";
 import { filterHeartbeatTranscriptArtifacts } from "../auto-reply/heartbeat-filter.js";
 import { normalizeThinkLevel } from "../auto-reply/thinking.js";
@@ -123,6 +124,7 @@ import {
 } from "./sessions/compaction/checkpoint.js";
 import { prepareAgentCompactionWork } from "./sessions/compaction/preparation.js";
 import { createCompactionRequestBudget } from "./sessions/compaction/request-budget.js";
+import { estimateVariableRequestTokens } from "./sessions/context-token-pressure.js";
 import { generateSessionEntryId } from "./sessions/session-manager-id.js";
 import { SessionManager } from "./sessions/session-manager.js";
 import { resolveAgentTimeoutMs } from "./timeout.js";
@@ -169,7 +171,12 @@ type Series = {
   pings: number;
   interactionAt: number;
   promptTokens: number;
-  compaction?: { settings: CompactionSettings; contextWindow: number };
+  compaction?: {
+    settings: CompactionSettings;
+    contextWindow: number;
+    /** Room left for the summary instruction beside the settled history and the summary itself. */
+    instructionTokens: number;
+  };
   /** A person started the last turn, so an ordinary ping is eligible without the summary. */
   interactive: boolean;
   /** An operator copied this chat; a prewarm cannot rebuild its switch view. */
@@ -567,7 +574,14 @@ async function readPlan(
     (sourceMessages === undefined || (await windowCovers(sourceMessages)))
   ) {
     const settings = readCompactionSettings(cfg, candidate, entry.sessionId, contextWindow);
-    compaction = settings.enabled ? { settings, contextWindow } : undefined;
+    const summaryTokens = compactionSummaryMaxTokens(resolved.model, settings.reserveTokens);
+    compaction = settings.enabled
+      ? {
+          settings,
+          contextWindow,
+          instructionTokens: contextWindow - promptTokens - (usage?.output ?? 0) - summaryTokens,
+        }
+      : undefined;
   }
   if (!compaction && !interactive) {
     return "not interactive";
@@ -912,6 +926,11 @@ async function summarizeIdleSession(params: {
       preparation.latestUnresolvedUserRequest,
     ),
     warm: async (instruction, requestSignal): Promise<CheckpointReply> => {
+      if (estimateVariableRequestTokens([], instruction) > compaction.instructionTokens) {
+        const error = "the history, instruction and summary exceed the context window";
+        failure = { ok: false, error, cancelled: true };
+        throw new Error(error);
+      }
       let sentAt = Date.now();
       const guard = guardWarmRequest(model.provider, expiresAt, "idle summary", () => {
         sentAt = Date.now();

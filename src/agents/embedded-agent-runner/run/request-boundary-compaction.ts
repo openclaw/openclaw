@@ -40,6 +40,7 @@ import {
   agentSessionRecoverPreparedCompaction,
 } from "../../sessions/agent-session-types.js";
 import type { AgentSession } from "../../sessions/agent-session.js";
+import { CheckpointFitError } from "../../sessions/compaction/checkpoint.js";
 import type { CompactionTransportBudget } from "../../sessions/compaction/preparation.types.js";
 import {
   readCompactionOutputLimit,
@@ -508,8 +509,11 @@ export function createRequestBoundaryCompaction(params: {
               `Prepared summary not applied for ${redactIdentifier(sessionKey)}: ${unapplied.message}`,
             );
           }
-          if (unapplied && !idle.applicationAttempted) {
+          if (unapplied instanceof CheckpointFitError) {
             discard();
+            return;
+          }
+          if (unapplied && !idle.applicationAttempted) {
             return;
           }
           await reconcile();

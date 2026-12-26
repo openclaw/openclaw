@@ -2653,6 +2653,23 @@ describe("idle summary held by keep-warm", () => {
     },
   );
 
+  it("applies a ready summary after its first try failed on the model credentials", async () => {
+    const f = await idleSession({ endedAt: Date.now() });
+    const held = heldFor(f.manager);
+    vi.spyOn(f.modelRegistry, "getApiKeyAndHeaders").mockRejectedValue(new Error("no credentials"));
+    replies = ["fail"];
+    await f.prepareRequest(7_000).catch(() => {});
+    expect(compactionEntries(f.manager)).toHaveLength(0);
+    expect(heldFor(f.manager)).toBe(held);
+    requests.length = 0;
+    const next = await fixture({ history: f.manager, config: idleOn });
+    await expect(next.prepareRequest(7_000)).rejects.toThrow();
+    expect(compactionEntries(f.manager)).toEqual([
+      expect.objectContaining({ summary: heldSummary }),
+    ]);
+    expect(requests).toHaveLength(0);
+  });
+
   it("compacts at once when background summaries are turned off during one", async () => {
     const f = await idleSession({
       endedAt: Date.now(),

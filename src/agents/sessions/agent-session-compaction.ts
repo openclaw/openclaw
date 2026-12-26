@@ -45,6 +45,7 @@ import {
 import { compactionErrorMessage } from "./agent-session-utils.js";
 import { formatNoModelSelectedMessage } from "./auth-guidance.js";
 import {
+  CheckpointFitError,
   CheckpointSummaryError,
   collectCheckpointMessages,
   createColdCheckpointRequest,
@@ -695,7 +696,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       throw new Error("Compaction must retain an entry on the current session branch.");
     }
     if (completedCompaction === compactionResult && !fits(completedCompaction)) {
-      throw new Error(
+      throw new CheckpointFitError(
         "The finalized compaction exceeds the foreground request budget. Reduce the request or select a larger context window.",
       );
     }

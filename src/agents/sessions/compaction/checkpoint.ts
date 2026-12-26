@@ -896,6 +896,11 @@ type CheckpointRequestFailure = ApiRejection & {
   errorBody?: string;
 };
 
+/** A finished checkpoint is too large for the request that needs it. */
+export class CheckpointFitError extends Error {
+  override name = "CheckpointFitError";
+}
+
 export class CheckpointSummaryError extends Error {
   override name = "CheckpointSummaryError";
 
