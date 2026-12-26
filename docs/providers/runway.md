@@ -100,6 +100,12 @@ Runway [retired `gen4_aleph` and `gen3a_turbo`](https://docs.dev.runwayml.com/ch
 }
 ```
 
+## Recovering a finished video
+
+If Runway finishes a video but its download stalls, the error includes the Runway
+task ID. Use that ID to retrieve the completed video through the Runway API instead
+of starting another generation. The failed download does not return a local file.
+
 ## Advanced configuration
 
 Task submission and polling honor `models.providers.runway.request`, including
