@@ -31,9 +31,11 @@ export function createGatewaySelfProfile(options: {
   } | null = null;
   let fallbackAvatarUrl: string | undefined;
   let retry: ReturnType<typeof createGatewayRetryOwner> | null = null;
-  const cancelRetry = () => {
+  let failed: object | null = null;
+  const cancelRetry = (failure: object | null = null) => {
     retry?.cancel();
     retry = null;
+    failed = failure;
   };
   const readCachedSelfProfile = (): UsersSelfProfile | null => {
     const snapshot = options.getSnapshot();
@@ -187,7 +189,7 @@ export function createGatewaySelfProfile(options: {
             }
           }, error.retryAfterMs);
         } else {
-          cancelRetry();
+          cancelRetry(options.getSnapshot().selfUser === undefined ? owner : null);
           onError(error);
         }
       },
@@ -196,7 +198,13 @@ export function createGatewaySelfProfile(options: {
   return {
     load: loadSelfProfile,
     refresh,
-    pending: () => retry ?? selfProfileRequest,
+    resolution: () => {
+      const owner =
+        retry ??
+        (options.getSnapshot().selfUser === undefined ? failed : null) ??
+        selfProfileRequest;
+      return owner ? { owner, failed: owner === failed } : null;
+    },
     read: readCachedSelfProfile,
     applyPresence: (payload: unknown) => {
       const snapshot = options.getSnapshot();

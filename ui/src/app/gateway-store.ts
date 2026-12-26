@@ -714,7 +714,7 @@ export function createApplicationGateway(
       };
     },
     loadSelfProfile: selfProfile.load,
-    pendingSelfProfile: selfProfile.pending,
+    selfProfileResolution: selfProfile.resolution,
     readSelfProfile: selfProfile.read,
     invalidateSelfProfile: selfProfile.invalidate,
     updateSelfUser: (patch) => {

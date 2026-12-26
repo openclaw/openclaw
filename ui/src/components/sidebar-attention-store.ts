@@ -64,6 +64,7 @@ import { SidebarGatewayHealth } from "./sidebar-gateway-health.ts";
 registerSidebarAttentionEnglish();
 
 type SidebarAttentionOwner = {
+  failedInbox?: object;
   connectionRevision: number;
   dismissalKey: string | null;
 };
@@ -272,7 +273,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
       hello &&
       hasOperatorReadAccess(hello.auth)
     ) {
-      const resolution = gateway.pendingSelfProfile?.();
+      const resolution = gateway.selfProfileResolution?.()?.owner;
       if (resolution) {
         this.#initialInbox = { resolution, sessionKey };
       }
@@ -315,7 +316,12 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   }
 
   #owner(): SidebarAttentionOwner {
+    const profile = this.#initialInbox && this.sources.gateway.selfProfileResolution?.();
     return {
+      failedInbox:
+        profile?.failed && profile.owner === this.#initialInbox?.resolution
+          ? profile.owner
+          : undefined,
       connectionRevision: this.sources.gateway.connectionRevision,
       dismissalKey: resolveSidebarAttentionKey(this.sources.gateway),
     };
@@ -323,6 +329,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
 
   #ownerEquals(left: SidebarAttentionOwner, right: SidebarAttentionOwner): boolean {
     return (
+      left.failedInbox === right.failedInbox &&
       left.connectionRevision === right.connectionRevision &&
       left.dismissalKey === right.dismissalKey
     );
@@ -596,9 +603,11 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   #load(refreshModelAuth = true, requestCron = true): void {
     const gateway = this.sources.gateway.snapshot;
     const client = gateway.client;
+    const owner = this.#owner();
     const requestInventory = requestCron && this.#needsAutomationInventory();
     const refreshCron =
-      requestInventory && (gateway.selfUser !== undefined || this.#automationObservers.route > 0);
+      (requestCron && owner.failedInbox !== undefined) ||
+      (requestInventory && (gateway.selfUser !== undefined || this.#automationObservers.route > 0));
     if (
       requestInventory &&
       client &&
@@ -628,7 +637,6 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     if (!isGatewayAvailable(gateway)) {
       return;
     }
-    const owner = this.#owner();
     const agentScope = { ...this.sources.agentSelection.state };
     const generation = this.#loadGeneration;
     this.#activeOwner = owner;
@@ -865,7 +873,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
       (identityChanged ||
         snapshot.client?.offlineRecoveryRetired ||
         snapshot.sessionKey !== this.#initialInbox.sessionKey ||
-        this.sources.gateway.pendingSelfProfile?.() !== this.#initialInbox.resolution)
+        this.sources.gateway.selfProfileResolution?.()?.owner !== this.#initialInbox.resolution)
     ) {
       this.#initialInbox = undefined;
     }

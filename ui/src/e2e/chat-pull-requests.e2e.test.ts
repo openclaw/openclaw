@@ -6,6 +6,7 @@ import {
   type ControlUiSessionPullRequest,
   SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
 } from "../../../src/gateway/control-ui-contract.js";
+import { waitForLayoutSettled } from "../pages/chat/chat-layout.browser.test-support.ts";
 import { finishElementAnimations } from "../test-helpers/animations.ts";
 import {
   controlUiBundledSettingsStorageKey,
@@ -613,6 +614,9 @@ suite.define(() => {
       const gateway = await installMockGateway(page, {
         sessionKey,
         sessions: [session(sessionKey), session("agent:main:other-checkout")],
+        historyMessages: [
+          { role: "assistant", content: "Checkout context is ready.", timestamp: 1 },
+        ],
         workspace: "/example/not-git",
         workspaceGit: false,
         operatorScopes: ["operator.read"],
@@ -621,6 +625,8 @@ suite.define(() => {
       });
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
       await page.getByRole("textbox", { name: "Chat composer", exact: true }).waitFor();
+      await page.getByText("Checkout context is ready.", { exact: true }).waitFor();
+      await waitForLayoutSettled(page, ".chat-mobile-host");
       if (watch) {
         const watched = await waitForWatchedSessionKey(gateway, sessionKey);
         await emitPullRequests(gateway, watched, {

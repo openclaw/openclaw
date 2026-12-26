@@ -214,6 +214,24 @@ describe("Gateway self-profile ownership", () => {
     },
   );
 
+  it("retains an established profile when an automatic refresh fails without a retry", async () => {
+    gateway.start();
+    const client = current();
+    client.request.mockResolvedValueOnce({ profile });
+    client.testOptions.onHello?.(hello(["operator.read"]));
+    await gateway.loadSelfProfile();
+    const verified = gateway.snapshot.selfUser;
+    expect(verified?.id).toBe(profile.id);
+    client.request.mockRejectedValueOnce(gatewayRequestError("UNAVAILABLE", "Profile failed"));
+    client.testOptions.onEvent?.(
+      createGatewayEvent("sessions.changed", { reason: "profile-identity" }),
+    );
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(gateway.snapshot.selfUser).toBe(verified);
+    expect(gateway.snapshot.lastError).toContain("Profile failed");
+    expect(client.request.mock.calls.filter(([method]) => method === "users.self")).toHaveLength(2);
+  });
+
   it("retries a timed-out profile read in the same connection without a user action", async () => {
     gateway.start();
     current()

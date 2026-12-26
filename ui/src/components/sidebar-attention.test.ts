@@ -826,6 +826,118 @@ describe("sidebar attention refresh ownership", () => {
     },
   );
 
+  it.each([
+    "held",
+    "dismissed",
+    "after",
+    "reopen",
+    "manual",
+    "retry",
+    "untouched",
+    "session",
+    "replacement",
+    "restricted",
+    "retired",
+  ] as const)("handles a terminal initial profile error for Inbox: %s", async (scenario) => {
+    const { gateway, current } = createGatewayStoreTestStore();
+    const profile = deferred<unknown>();
+    try {
+      gateway.start();
+      const client = current();
+      let attempts = 0;
+      client.request.mockImplementation((method) => {
+        if (method !== "users.self") {
+          return Promise.resolve(cronResponse("failed"));
+        }
+        attempts += 1;
+        if (attempts === 2 && scenario === "retry") {
+          return Promise.reject(gatewayRequestError("UNAVAILABLE", "Profile failed"));
+        }
+        return profile.promise;
+      });
+      const hello = {
+        ...GATEWAY_STORE_TEST_HELLO,
+        auth: { role: "operator", scopes: ["operator.read"] },
+        features: { methods: ["users.self", "cron.list"] },
+      };
+      client.testOptions.onHello?.(hello);
+      const { element, store, trigger } = await mountAttention({ gateway }, true);
+      const reads = () => client.request.mock.calls.filter(([name]) => name === "cron.list");
+      if (scenario !== "untouched" && scenario !== "after" && scenario !== "manual") {
+        await openPanel(element, trigger);
+        if (scenario !== "held") {
+          issues(element, "panel")!.dispatchEvent(
+            new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+          );
+          flush();
+          expect(issues(element, "panel")).toBeNull();
+        }
+      }
+      expect(reads()).toHaveLength(0);
+      const switchSession = () => {
+        const original = gateway.snapshot.sessionKey;
+        gateway.setSessionKey("agent:main:terminal-switch");
+        expect(gateway.snapshot.sessionKey).not.toBe(original);
+        gateway.setSessionKey(original);
+      };
+      if (scenario === "session") {
+        switchSession();
+      } else if (scenario === "replacement") {
+        client.testOptions.onEvent?.(
+          createGatewayEvent("sessions.changed", { reason: "profile-identity" }),
+        );
+      } else if (scenario === "restricted") {
+        client.testOptions.onClose?.({ code: 1006, reason: "lost", willRetry: true });
+        client.testOptions.onHello?.({
+          ...hello,
+          auth: { role: "operator", scopes: ["operator.sessions.read"] },
+        });
+      } else if (scenario === "retired") {
+        client.retireOfflineRecoveryScope();
+      }
+      if (scenario === "retry") {
+        vi.useFakeTimers();
+        profile.reject(
+          gatewayRequestError("UNAVAILABLE", "Busy", { retryable: true, retryAfterMs: 45_000 }),
+        );
+        await vi.advanceTimersByTimeAsync(44_999);
+        expect(reads()).toHaveLength(0);
+        await vi.advanceTimersByTimeAsync(1);
+      } else {
+        profile.reject(gatewayRequestError("UNAVAILABLE", "Profile failed"));
+      }
+      await waitForFast(() => expect(gateway.snapshot.lastError).toContain("Profile failed"));
+      expect(gateway.snapshot.selfUser).toBeUndefined();
+      if (scenario === "manual") {
+        await expect(gateway.loadSelfProfile()).rejects.toThrow("Profile failed");
+        expect(gateway.snapshot.selfUser).toBeUndefined();
+        expect(reads()).toHaveLength(0);
+        await openPanel(element, trigger);
+      }
+      if (scenario === "after" || scenario === "reopen") {
+        if (scenario === "after") {
+          expect(reads()).toHaveLength(0);
+        }
+        await openPanel(element, trigger);
+      }
+      const requested = ["held", "dismissed", "after", "reopen", "manual", "retry"].includes(
+        scenario,
+      );
+      await waitForFast(() => expect(store.hasFailedAutomation).toBe(requested));
+      expect(reads()).toHaveLength(requested ? 1 : 0);
+      expect(attempts).toBe(
+        ["retry", "replacement", "restricted", "manual"].includes(scenario) ? 2 : 1,
+      );
+      if (scenario === "dismissed") {
+        switchSession();
+        expect(store.hasFailedAutomation).toBe(false);
+        expect(reads()).toHaveLength(1);
+      }
+    } finally {
+      gateway.stop();
+    }
+  });
+
   it("retains a dismissed Inbox request while a reconnecting profile loads", async () => {
     const request = respond({
       "cron.list": cronResponse("failed"),

@@ -109,7 +109,7 @@ export type ApplicationGateway = {
     options?: { includeMessageBodies?: boolean },
   ) => () => void;
   loadSelfProfile: () => Promise<UsersSelfProfile | null>;
-  pendingSelfProfile?: () => object | null;
+  selfProfileResolution?: () => { owner: object; failed: boolean } | null;
   readSelfProfile?: () => UsersSelfProfile | null;
   invalidateSelfProfile?: () => void;
   updateSelfUser?: (patch: Partial<Omit<AuthenticatedUser, "id">>) => void;
