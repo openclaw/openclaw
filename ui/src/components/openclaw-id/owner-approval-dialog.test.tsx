@@ -6,6 +6,7 @@ import { startOpenClawIdFeatureLifetime } from "../../lib/openclaw-id/feature-li
 import type { OwnerApprovalRequest } from "../../lib/openclaw-id/owner-approval.ts";
 import "../../lib/toast-host.tsx";
 import { cleanupSolid } from "../../test-helpers/mount-solid.ts";
+import "../modal-dialog.tsx";
 import { showOwnerApprovalDialog } from "./owner-approval-dialog.tsx";
 import { showOwnerDevicesDialog } from "./owner-devices-dialog.tsx";
 

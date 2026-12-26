@@ -5,6 +5,7 @@ import { startOpenClawIdFeatureLifetime } from "../../lib/openclaw-id/feature-li
 import type { RebindCommitResult } from "../../lib/openclaw-id/rebind.ts";
 import * as toast from "../../lib/toast.ts";
 import { cleanupSolid } from "../../test-helpers/mount-solid.ts";
+import "../modal-dialog.tsx";
 import { showMoveKeysDialog } from "./move-keys-dialog.tsx";
 
 const invalidRecoveryCode = "NOT A RECOVERY CODE";

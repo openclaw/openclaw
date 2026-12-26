@@ -27,6 +27,7 @@ import {
   createInitializationContext,
 } from "./chat-application-context.test-support.ts";
 import { sidebarPanelDefinitions } from "./chat-pane-embedded-panels.ts";
+import "./chat-pane-files-panel.tsx";
 import { createSidebarFullMessageLoader } from "./chat-pane-sidebar-layout.ts";
 import { createPageState } from "./chat-state-page.ts";
 import { createTestTranscript } from "./chat-view.test-helpers.ts";
