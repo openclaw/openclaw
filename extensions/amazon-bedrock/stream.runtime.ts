@@ -85,6 +85,7 @@ import {
 import { buildBedrockSystemPrompt } from "./prompt-cache.runtime.js";
 import {
   isAmazonErgoModel,
+  isBedrockOpenAiGptModel,
   resolveBedrockThinkingProfile,
   supportsBedrockNativeMaxEffort,
 } from "./thinking-policy.js";
@@ -1005,6 +1006,14 @@ function buildAdditionalModelRequestFields(
     const effort = options.reasoning;
     return effort
       ? { reasoning_config: effort === "off" || effort === "minimal" ? "low" : effort }
+      : undefined;
+  }
+  if (isBedrockOpenAiGptModel(model)) {
+    const effort = options.reasoning;
+    // Converse reads GPT effort only from the nested Responses-style field. Bedrock
+    // rejects "minimal" on every GPT model and "none" on newer ones, so lower both.
+    return effort
+      ? { reasoning: { effort: effort === "off" || effort === "minimal" ? "low" : effort } }
       : undefined;
   }
   const mandatoryAdaptiveThinking = requiresMandatoryAdaptiveThinking(model);

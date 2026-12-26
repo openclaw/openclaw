@@ -259,6 +259,16 @@ openclaw models list
 
   </Accordion>
 
+  <Accordion title="OpenAI GPT models on Bedrock">
+    For OpenAI GPT reasoning models, such as `us.openai.gpt-6.2-sol`, OpenClaw sends
+    the thinking level as Converse `reasoning.effort`. `low`, `medium`, `high`,
+    `xhigh`, and `max` pass through unchanged. Bedrock rejects `minimal` for these
+    models and `none` for newer ones, so `/think off` and `/think minimal` map to
+    `low`. Without a thinking level, OpenClaw omits the field and Bedrock uses its
+    default effort. `gpt-oss` models are not affected.
+
+  </Accordion>
+
   <Accordion title="Guardrails">
     Apply [Amazon Bedrock Guardrails](https://docs.aws.amazon.com/bedrock/latest/userguide/guardrails.html)
     to all Bedrock model calls with a `guardrail` object:
