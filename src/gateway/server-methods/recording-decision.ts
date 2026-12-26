@@ -84,9 +84,8 @@ export function recordingDecision(input: {
   });
   const { waiting, operatorModelPolicy: role } = input;
   if (role && waiting?.length) {
-    const rules = captureOperatorModelPolicySnapshot(role);
-    const agent = visibility.allowAny ? [] : visibility.allowedKeys;
-    const keys = [...agent, ...(rules?.allowed.wildcards ?? [])];
+    const wildcards = captureOperatorModelPolicySnapshot(role)?.allowed.wildcards ?? [];
+    const keys = [...(visibility.allowAny ? [] : visibility.allowedKeys), ...wildcards];
     const refs = [...role.models, ...keys.map(parseProviderModelRef)];
     unavailable.pending = refs.some(
       (ref) => ref && waiting.includes(ref.provider) && visibility.allows(ref) && role.allows(ref),

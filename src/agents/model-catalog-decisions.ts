@@ -638,6 +638,7 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
     runtimeChoices(
       entry: ModelCatalogEntry,
       variants: readonly ModelCatalogEntry[] = [entry],
+      mode: "available" | "compatible" = "available",
     ): string[] | undefined {
       const initial = evaluateEntry(entry, variants);
       const selected = resolveCatalogDecisionRuntime({
@@ -673,7 +674,7 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
         if (evaluation.availability === undefined) {
           unknown = true;
         }
-        if (evaluation.availability !== true) {
+        if (mode === "available" && evaluation.availability !== true) {
           continue;
         }
         const route = evaluation.selectedRoute;

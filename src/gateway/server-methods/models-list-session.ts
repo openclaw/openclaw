@@ -111,7 +111,7 @@ export async function prepareSessionModelsList({
         request.includeManualSelection ||
         currentConfig.gateway?.controlUi?.experimental?.audioRecordings)
     ) {
-      const { recording, currentModel, pending } = recordingDecision({
+      const { recording, ...selection } = recordingDecision({
         present: (row) => {
           const target = scope ?? { agentId };
           const models = projectSessionModelCatalog(target, [row], currentConfig, runtimeOwnership);
@@ -127,8 +127,14 @@ export async function prepareSessionModelsList({
         result,
         catalog,
       });
-      const models = { ...catalog, recording };
-      return { catalog: models, restricted: Boolean(policy), currentModel, pending };
+      const harness = scope?.sessionEntry?.agentHarnessId;
+      if (!selection.currentModel && native && harness && runtimeOwnership?.auth === "native") {
+        const { provider, model: id } = native;
+        const name = catalog.models.find((m) => m.provider === provider && m.id === id)?.name;
+        const agentRuntime = { id: harness, source: "model" as const };
+        selection.currentModel = name ? { provider, id, name, agentRuntime } : undefined;
+      }
+      return { catalog: { ...catalog, recording }, restricted: Boolean(policy), ...selection };
     }
     return { catalog, restricted: Boolean(policy) };
   };
@@ -150,28 +156,22 @@ export async function prepareChatComposerMetadata(
     await recovery;
     assertCurrent();
   }
-  const read = await prepareSessionModelsList({
-    context,
-    client,
-    retained,
-    request,
-    publicationScope: readScope,
-    assertCurrent,
-  });
+  const source = { context, client, publicationScope: readScope, assertCurrent };
+  const read = await prepareSessionModelsList({ ...source, retained, request });
   return (cfg: OpenClawConfig): ChatComposerMetadataResult => {
-    const { catalog, currentModel: row, pending } = read(cfg);
+    const state: { catalog: ModelsListResult } & Partial<ChatComposerMetadataResult> = read(cfg);
+    const { catalog, currentModel: row, pending } = state;
     const owner = getPublishedPreparedModelCatalogOwnerSnapshot({ agentId, config: cfg });
     void owner?.recheckNativeLogin?.();
-    const { models, modelSelectionPolicy } = catalog;
     const locked = readScope.sessionEntry?.modelSelectionLocked;
     const active = row && projectModelFastModeCatalog({ models: [row] }, client);
     return {
       currentModel: (active && projectModelsProviderPresentation(active, cfg).models[0]) ?? null,
       recording: catalog.recording,
-      modelSelectionPolicy,
+      modelSelectionPolicy: catalog.modelSelectionPolicy,
       sessionModelRevision: catalog.sessionModelRevision,
       refreshFailed: catalog.refreshFailed,
-      hasChoices: !locked && models.some((model) => model.manualSelectionAllowed !== false),
+      hasChoices: !locked && catalog.models.some((m) => m.manualSelectionAllowed !== false),
       pending: Boolean(pending || catalog.pendingProviders?.length),
     };
   };

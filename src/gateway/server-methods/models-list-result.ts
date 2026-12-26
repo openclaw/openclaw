@@ -808,11 +808,9 @@ export async function prepareModelsListResult({
               const donor = rows[0] ?? { id, name, provider };
               const variants = preparedCatalog.variantsOf(donor) ?? rows;
               const read = projector.prepareRuntimeVariant(donor, runtime, variants);
-              const { entry, evaluation } = read();
-              const eligible =
-                evaluation.availability === false ||
-                projector.runtimeChoices(donor, variants)?.includes(runtime);
-              return eligible ? projectPublic(entry, evaluation, runtime) : undefined;
+              const { entry, evaluation: auth, sourceEntry } = read();
+              const choices = projector.runtimeChoices(sourceEntry, variants, "compatible");
+              return choices?.includes(runtime) ? projectPublic(entry, auth, runtime) : undefined;
             },
           });
         }
