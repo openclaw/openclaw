@@ -95,6 +95,74 @@ describe("doctor allowlist-policy repair", () => {
     expect(result.config.channels?.matrix?.dm?.allowFrom).toEqual(["@alice:example.org"]);
   });
 
+  it.each([
+    ["one account", {}, {}, []],
+    ["an unusable group list", { groupAllowFrom: false }, {}, []],
+    ["a blank group list", { groupAllowFrom: " " }, {}, []],
+    [
+      "an account with its own allowFrom",
+      { accounts: { bot2: { allowFrom: ["222"] } } },
+      { accounts: { bot2: { allowFrom: ["222"], groupAllowFrom: ["222"] } } },
+      [
+        "- channels.telegram.accounts.bot2.groupAllowFrom: set from its allowFrom to keep group access. To remove someone later, delete them from both lists.",
+      ],
+    ],
+    [
+      "an account with an unusable group list",
+      { accounts: { bot2: { allowFrom: ["222"], groupAllowFrom: false } } },
+      { accounts: { bot2: { allowFrom: ["222"], groupAllowFrom: ["222"] } } },
+      [
+        "- channels.telegram.accounts.bot2.groupAllowFrom: set from its allowFrom to keep group access. To remove someone later, delete them from both lists.",
+      ],
+    ],
+  ])(
+    "keeps Telegram group access when it adds paired people: %s",
+    async (_name, extra, kept, copied) => {
+      readChannelAllowFromStoreMock.mockResolvedValue(["999"]);
+      const telegram = { dmPolicy: "allowlist", allowFrom: [], ...extra };
+      const cfg = { channels: { telegram } } as unknown as OpenClawConfig;
+
+      const result = await maybeRepairAllowlistPolicyAllowFrom(cfg);
+
+      expect(result.config.channels?.telegram).toEqual({
+        dmPolicy: "allowlist",
+        allowFrom: ["999"],
+        groupAllowFrom: [],
+        ...kept,
+      });
+      expect(result.changes).toEqual([
+        '- channels.telegram.allowFrom: restored 1 sender entry from pairing store (dmPolicy="allowlist"). Added: 999. They can now also use native commands in groups, unless your command or group settings block them. To remove someone, delete their ID here. If that empties the list, also set channels.telegram.dmPolicy to "disabled", or Doctor adds them again. Do the same for accounts that set dmPolicy to "allowlist" but use this list. Accounts without their own dmPolicy are turned off too. Accounts with dmPolicy "open" or "*" in their own allowFrom can then let everyone in, so restrict them first.',
+        ...copied,
+        "- channels.telegram.groupAllowFrom: set to [] to keep group access as it was. As before, everyone in a group listed by ID can write to the bot, unless your group settings limit that. People you add to allowFrom later can't write in groups through it; add them to groupAllowFrom for that.",
+      ]);
+      expect(await maybeRepairAllowlistPolicyAllowFrom(result.config)).toEqual({
+        config: result.config,
+        changes: [],
+      });
+    },
+  );
+
+  it.each([
+    ["the channel's is unusable", ["111"], false, ["222"], ["222"]],
+    ["its own is unusable", [], undefined, false, []],
+    ["its own is null", [], undefined, null, []],
+  ])(
+    "gives a Telegram account the right group list when %s",
+    async (_name, allowFrom, groupAllowFrom, own, expected) => {
+      readChannelAllowFromStoreMock.mockResolvedValue(["999"]);
+      const bot2 = { allowFrom: [], groupAllowFrom: own };
+      const telegram = { dmPolicy: "allowlist", allowFrom, groupAllowFrom, accounts: { bot2 } };
+      const cfg = { channels: { telegram } } as unknown as OpenClawConfig;
+
+      const result = await maybeRepairAllowlistPolicyAllowFrom(cfg);
+
+      expect(result.config.channels?.telegram?.accounts?.bot2).toEqual({
+        allowFrom: ["999"],
+        groupAllowFrom: expected,
+      });
+    },
+  );
+
   it("skips disabled channel and account entries", async () => {
     readChannelAllowFromStoreMock.mockResolvedValue(["alice"]);
 
