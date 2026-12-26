@@ -49,7 +49,6 @@ import {
 } from "./sidebar-attention-dismissals.ts";
 import {
   buildSidebarInboxEntries,
-  type InboxSeenRecord,
   type SidebarAttentionItem,
   type SidebarInboxEntry,
 } from "./sidebar-attention-entries.ts";
@@ -266,7 +265,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     );
   }
 
-  get seen(): InboxSeenRecord | null | undefined {
+  get seen(): ReadonlySet<string> | null | undefined {
     return this.#seen?.record;
   }
 

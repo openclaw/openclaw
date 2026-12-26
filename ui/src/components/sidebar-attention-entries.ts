@@ -40,7 +40,6 @@ export type SidebarAttentionItem = SidebarInboxEntryBase<"system" | "approvals">
   detail: string;
   meta?: { context?: string; status: string };
   arrivedAtMs?: number;
-  recurring?: true;
   action:
     | { kind: "navigate"; routeId: NavigationRouteId; search?: string; hash?: string }
     | { kind: "askCustodian"; alert: CustodianAlert }
@@ -111,10 +110,21 @@ export function inboxEntryIdentity(
   return entry satisfies never;
 }
 
-export type InboxSeenRecord = { readonly ids: ReadonlySet<string> };
+const SEEN_ATTENTION_KINDS: ReadonlySet<SidebarAttentionItem["kind"]> = new Set([
+  "automationOffer",
+  "modelAuthDeadline",
+  "openClawIdBrowserRequest",
+  "openClawIdRecoveryUse",
+  "openClawIdRequest",
+  "reefFriend",
+  "reefReview",
+]);
 
 export function inboxSeenId(entry: SidebarInboxEntry): string | null {
-  if (entry.type === "update" || (entry.type === "attention" && entry.recurring)) {
+  if (
+    entry.type === "update" ||
+    (entry.type === "attention" && !SEEN_ATTENTION_KINDS.has(entry.kind))
+  ) {
     return null;
   }
   let hash = 0x811c9dc5;
@@ -125,22 +135,16 @@ export function inboxSeenId(entry: SidebarInboxEntry): string | null {
   return hash.toString(36);
 }
 
-export function isNewInboxEntry(
-  entry: SidebarInboxEntry,
-  record: InboxSeenRecord | null | undefined,
-): boolean {
-  if (record === undefined || !entry.requiresAction) {
-    return false;
-  }
+export function isNewInboxEntry(entry: SidebarInboxEntry, seen: ReadonlySet<string>): boolean {
   const id = inboxSeenId(entry);
-  return id === null || !record?.ids.has(id);
+  return entry.requiresAction && (id === null || !seen.has(id));
 }
 
 export function newInboxCount(
   entries: readonly SidebarInboxEntry[],
-  record: InboxSeenRecord | null,
+  seen: ReadonlySet<string>,
 ): number {
-  return entries.filter((entry) => isNewInboxEntry(entry, record)).length;
+  return entries.filter((entry) => isNewInboxEntry(entry, seen)).length;
 }
 
 function inboxEntryArrivedAt(entry: SidebarInboxEntry): number | undefined {

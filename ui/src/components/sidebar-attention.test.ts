@@ -141,7 +141,7 @@ describe("model auth attention", () => {
           kind: "modelAuthExpired",
           inlineAction: { label: "Sign in", routeId: "model-providers" },
         });
-        const visited = { ids: new Set(items.flatMap((item) => inboxSeenId(item) ?? [])) };
+        const visited = new Set(items.flatMap((item) => inboxSeenId(item) ?? []));
         expect(items.map((item) => isNewInboxEntry(item, visited))).toEqual(items.map(() => true));
       } else {
         expect(items).toEqual([]);
@@ -1188,7 +1188,7 @@ describe("update attention", () => {
     gatewaySnapshot.hello.auth.scopes = ["operator.read"];
     const informational = resolveSidebarUpdateAttention(context);
     expect(informational).toMatchObject({ requiresAction: false });
-    expect(isNewInboxEntry(informational!, { ids: new Set() })).toBe(false);
+    expect(isNewInboxEntry(informational!, new Set())).toBe(false);
 
     gatewaySnapshot.hello.auth.scopes = ["operator.admin"];
     overlaySnapshot.updateCampaignStatusHydrated = true;

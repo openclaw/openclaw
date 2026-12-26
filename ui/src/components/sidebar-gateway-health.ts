@@ -298,7 +298,6 @@ export class SidebarGatewayHealth {
         requiresAction: true,
         severity: kind === "nodeSecurity" ? "warning" : "error",
         action: { kind: "gatewayHealth", facts: [fact], canOpenChat },
-        recurring: true,
       });
     };
     if (this.#diskFree !== undefined) {

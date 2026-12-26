@@ -402,7 +402,7 @@ describe("sidebar attention source publication", () => {
       );
     await waitForFast(() => expect(warnings()).toHaveLength(3));
 
-    const visited = { ids: new Set(store.entries.flatMap((entry) => inboxSeenId(entry) ?? [])) };
+    const visited = new Set(store.entries.flatMap((entry) => inboxSeenId(entry) ?? []));
     expect(warnings().map((entry) => isNewInboxEntry(entry, visited))).toEqual([true, true, true]);
   });
 

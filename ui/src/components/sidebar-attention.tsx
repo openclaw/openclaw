@@ -19,7 +19,6 @@ import {
   isNewInboxEntry,
   newInboxCount,
   sidebarInboxTabCounts,
-  type InboxSeenRecord,
   type SidebarAttentionItem,
 } from "./sidebar-attention-entries.ts";
 import type { SidebarAttentionPanelPosition } from "./sidebar-attention-panel.runtime.tsx";
@@ -70,7 +69,7 @@ function renderSidebarAttentionContent(props: SidebarAttentionProps, host: HTMLE
   let panelGeneration = 0;
   let disposed = false;
   const seen = projectSidebarAttentionSeen(context.sidebarAttention);
-  const [visit, setVisit] = createSignal<InboxSeenRecord | null | undefined>(undefined);
+  const [visit, setVisit] = createSignal<ReadonlySet<string> | null | undefined>(undefined);
   const held = createMemo((previous: { count?: number; newCount?: number } = {}) =>
     props.cachedCount === undefined
       ? previous
@@ -79,9 +78,9 @@ function renderSidebarAttentionContent(props: SidebarAttentionProps, host: HTMLE
   const badge = createMemo(() => {
     const entries = attention.read();
     const total = sidebarInboxTabCounts(entries).all;
-    const record = props.cachedCount === undefined ? seen.read() : undefined;
-    if (record !== undefined) {
-      return { total, count: newInboxCount(entries, record), tracked: record !== null };
+    const ids = props.cachedCount === undefined ? seen.read() : undefined;
+    if (ids !== undefined) {
+      return { total, count: ids ? newInboxCount(entries, ids) : total, tracked: ids !== null };
     }
     const { count = total, newCount } = held();
     return { total: count, count: newCount ?? count, tracked: newCount !== undefined };
@@ -250,7 +249,10 @@ function renderSidebarAttentionContent(props: SidebarAttentionProps, host: HTMLE
         <Loading>
           <Panel
             entries={attention.read()}
-            isNew={(entry) => visit() !== null && isNewInboxEntry(entry, visit())}
+            isNew={(entry) => {
+              const ids = visit();
+              return ids ? isNewInboxEntry(entry, ids) : false;
+            }}
             onClose={() => closePanel(true)}
             onDismiss={(dismissal) => context.sidebarAttention.dismiss(dismissal)}
             onNavigate={(route, options) => {

@@ -41,7 +41,7 @@ const superseded = { state: "failed", code: "binding_superseded", message: "supe
 let store: SidebarAttentionStore | undefined;
 const newAfterVisit = () => {
   const entries = store?.entries ?? [];
-  const visited = { ids: new Set(entries.flatMap((entry) => inboxSeenId(entry) ?? [])) };
+  const visited = new Set(entries.flatMap((entry) => inboxSeenId(entry) ?? []));
   return entries.map((entry) => isNewInboxEntry(entry, visited));
 };
 let endFeature = () => {};
@@ -323,6 +323,7 @@ it("tells an owner about join requests and a non-owner nothing", async () => {
   );
   await waitForFast(() => expect(promptTitle()).toBe("Ada asked to join"));
   expect(document.querySelector(".exec-approval-queue")?.textContent).toBe("1 more waiting");
+  expect(newAfterVisit()).toEqual([false, false]);
 });
 
 it("prompts once per new request and clears when requests resolve or expire", async () => {

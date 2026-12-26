@@ -8,7 +8,6 @@ import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
 import {
   inboxSeenId,
   isIncognitoInboxEntry,
-  type InboxSeenRecord,
   type SidebarInboxEntry,
 } from "./sidebar-attention-entries.ts";
 
@@ -21,16 +20,15 @@ function readStoredIds(value: unknown): string[] {
 }
 
 export class SidebarInboxSeen {
-  #record: InboxSeenRecord | null | undefined = undefined;
+  #record: ReadonlySet<string> | null | undefined = undefined;
   #confirmed: string[] = [];
   #pending: string[] | null = null;
-  #raw: unknown = null;
+  #raw: unknown = undefined;
   readonly #memory = new Set<string>();
   #client: GatewayBrowserClient | null = null;
   #profileId: string | null = null;
   #scope: string | null = null;
   #available = false;
-  #loaded = false;
   #generation = 0;
   readonly #stop: Array<() => void>;
 
@@ -57,7 +55,7 @@ export class SidebarInboxSeen {
     this.#synchronize();
   }
 
-  get record(): InboxSeenRecord | null | undefined {
+  get record(): ReadonlySet<string> | null | undefined {
     return this.#record;
   }
 
@@ -65,7 +63,7 @@ export class SidebarInboxSeen {
     if (!this.#available || this.#record === undefined) {
       return;
     }
-    if (this.#loaded) {
+    if (this.#raw !== undefined) {
       this.#merge(entries, true);
       return;
     }
@@ -87,8 +85,8 @@ export class SidebarInboxSeen {
 
   #publish(): void {
     this.#record =
-      this.#available && this.#loaded
-        ? { ids: new Set([...(this.#pending ?? this.#confirmed), ...this.#memory]) }
+      this.#available && this.#raw !== undefined
+        ? new Set([...(this.#pending ?? this.#confirmed), ...this.#memory])
         : null;
     this.onChange();
   }
@@ -154,9 +152,8 @@ export class SidebarInboxSeen {
     this.#pending = null;
     if (scope !== this.#scope) {
       this.#confirmed = [];
-      this.#raw = null;
+      this.#raw = undefined;
       this.#memory.clear();
-      this.#loaded = false;
       this.#record = undefined;
     }
     this.#client = client;
@@ -195,7 +192,6 @@ export class SidebarInboxSeen {
     if (raw !== undefined) {
       this.#raw = raw;
       this.#confirmed = readStoredIds(raw);
-      this.#loaded = true;
     }
     this.#publish();
     return raw !== undefined;
