@@ -22,6 +22,133 @@ describe("flattenMarkdownToPlainText", () => {
       "prefix**/*.ts and a`b",
     ],
     [
+      "literal links and images in double-backtick code",
+      "Use ``[`name`](help.md)`` and ``![plot](plot.png)``. See [docs](guide.md).",
+      "Use [`name`](help.md) and ![plot](plot.png). See docs.",
+    ],
+    ["code after an escaped backtick", "\\``[x](url)`", "\\``[x](url)`"],
+    ["mismatched backtick runs around a link", "``[x](url)`", "``x`"],
+    [
+      "a link between paragraphs with unmatched backticks",
+      "The first marker is ``.\n\nSee [docs](guide.md).\n\nThe second marker is ``.",
+      "The first marker is ``. See docs. The second marker is ``.",
+    ],
+    ["a blank line with whitespace", "`one\r\n \t\r\ntwo`", "`one two`"],
+    ["a soft break inside code", "``one\n[docs](guide.md)``", "one [docs](guide.md)"],
+    [
+      "separate list items with unmatched backticks",
+      "- First ``\n- [docs](guide.md)\n- Last ``",
+      "First `` docs Last ``",
+    ],
+    [
+      "numbered and nested items",
+      "1. First ``\n   + [docs](guide.md)\n2) Last ``",
+      "First `` docs Last ``",
+    ],
+    [
+      "a nested item indented to a tab stop",
+      "- First ``\n   \t- [docs](guide.md) ``",
+      "First `` docs ``",
+    ],
+    [
+      "an indented continuation beyond the tab stop",
+      "- First ``\n   \t  - [docs](guide.md) ``",
+      "First - [docs](guide.md)",
+    ],
+    [
+      "a heading ending before a link",
+      "## First ``\n[docs](guide.md)\nLast ``",
+      "First `` docs Last ``",
+    ],
+    ["a new quote between runs", "First ``\n> [docs](guide.md)\nLast ``", "First `` docs Last ``"],
+    [
+      "indented code and ordinary headings inside quotes",
+      ">     # keep this comment\n> >     - keep this bullet\n> > \t+ literal\n> # Title",
+      "# keep this comment - keep this bullet + literal Title",
+    ],
+    [
+      "a tab after a list marker inside nested quotes",
+      ">> -\tone `abc\n>> \t     - [docs](x)`",
+      "one abc - [docs](x)",
+    ],
+    [
+      "a list in a quote",
+      "> - First ``\r\n> - [docs](guide.md)\r\n> - Last ``",
+      "First `` docs Last ``",
+    ],
+    [
+      "a soft break inside the same quote",
+      "> Use ``one\n> [docs](guide.md)``.",
+      "Use one [docs](guide.md).",
+    ],
+    [
+      "a multiline link continuing a quote without a marker",
+      "> Follow [the\nguide](https://docs.example/test).\n\nSee `item`.",
+      "Follow the guide. See item.",
+    ],
+    ["a lazy quote continuation", "> Use `one\n[docs](guide.md)`.", "Use one [docs](guide.md)."],
+    [
+      "quote markers at three columns and literal greater-than signs at four",
+      "> Use `one\n   > [docs](u)`.\n\n> Use `one\n    > [docs](u)`.",
+      "Use one [docs](u). Use one > [docs](u).",
+    ],
+    [
+      "indentation relative to a list item or outer quote",
+      "- > Use `one\n      > [docs](u)`.\n\n> > Use `one\n>     > [docs](u)`.",
+      "Use one > [docs](u). Use one > [docs](u).",
+    ],
+    [
+      "a quoted soft break inside a list item",
+      "- > Use `one\n  > [docs](u)`. See [more](v).",
+      "Use one [docs](u). See more.",
+    ],
+    [
+      "alternating quotes and ordered items with a wrapped code example",
+      "> 1. > Use ``one `two`\r\n>    > ![pic](p)``.",
+      "Use one `two` ![pic](p).",
+    ],
+    [
+      "new items and deeper quotes interrupt code even at the same overall indentation",
+      "- > First `one\n- > [two](u)`\n- > Third `three\n  >> [four](v)`",
+      "First `one two` Third `three four`",
+    ],
+    [
+      "an ordinal that cannot start a list mid-paragraph",
+      "Use `one\n*\n1.\n2. [docs](guide.md)`.",
+      "Use one * 1. 2. [docs](guide.md).",
+    ],
+    [
+      "indented code at the start of a quoted list item",
+      "> -     # keep\n\n-     > literal\n\nSee `x`.",
+      "# keep > literal See x.",
+    ],
+    [
+      "indented punctuation on continuation lines",
+      "Use `one\n    - [a](x)\n    > [b](y)\n    ## [c](z)`.",
+      "Use one - [a](x) > [b](y) ## [c](z).",
+    ],
+    [
+      "separate table cells with unmatched backticks",
+      "| First `` | [docs](guide.md) | Last `` |\n|---|---|---|\n| a | b | c |",
+      "First `` docs Last `` a b c",
+    ],
+    [
+      "detached markers in a short row, a complete span in a full row and unmatched runs in a long row",
+      [
+        "| A | B | C |",
+        "|---|---|---|",
+        "| Start `` | [docs](guide.md) `` |",
+        "| Next `` | [page](p) `` | D | E |",
+        "| End `` | [real](r) ` | F | G |",
+      ].join("\n"),
+      "A B C Start `` docs `` Next | [page](p) D E End `` real ` F G",
+    ],
+    [
+      "a soft break inside the same list item",
+      "- Use ``one\n  [docs](guide.md)``.\n- See [next](next.md).",
+      "Use one [docs](guide.md). See next.",
+    ],
+    [
       "nested link label brackets",
       "Read the [Report [Q3 [draft]]](https://example.com/r) and then deploy.",
       "Read the Report [Q3 [draft]] and then deploy.",
@@ -91,8 +218,169 @@ describe("flattenMarkdownToPlainText", () => {
     ],
     [
       "tables without outer pipes and literal pipes inside cells",
-      "Command | Meaning\n--- | ---\n`a|b` | a\\|b\n\nDone",
-      "Command Meaning a|b a|b Done",
+      "Command | Meaning\n--- | ---\n`a|b` | a\\|b\n`a | b` | example\n\nDone",
+      "Command Meaning a|b a|b a | b example Done",
+    ],
+    [
+      "literal pipes inside wider code runs beside real links",
+      "| Command | Meaning |\n| --- | --- |\n| ``a `x` | b`` | [docs](guide.md) |\n| `a | [x](u)` | [y](v) |",
+      "Command Meaning a `x` | b docs a | [x](u) y",
+    ],
+    [
+      "padded pipes at the edges of table code",
+      "Command | Meaning\n--- | ---\n| Type `a | ` | Example |\n| Use `` | a `word` here`` now | [ref](v) |",
+      "Command Meaning Type a | Example Use | a `word` here now ref",
+    ],
+    [
+      "literal links beside padded pipes and real links between unmatched table runs",
+      [
+        "Command | Meaning",
+        "--- | ---",
+        "| Type `[docs](u) then | ` | Example |",
+        "| [ref](v) | Use `` | then ![pic](p)`` here |",
+        "| Type ` | [docs](u) and [more](m) ` | Example |",
+        "| First `` | [docs](u) `` |",
+      ].join("\n"),
+      "Command Meaning Type [docs](u) then | Example ref Use | then ![pic](p) here Type | [docs](u) and [more](m) Example First `` docs ``",
+    ],
+    [
+      "literal links in code surrounded by table cell prose",
+      "Command | Meaning\n--- | ---\n| Use `a | [x](u)` | Example |\n| Try ``a `b` | ![x](u)`` here | [help](v) |\n| Also `| [x](u)` | `[y](v) |` here |",
+      "Command Meaning Use a | [x](u) Example Try a `b` | ![x](u) here help Also | [x](u) [y](v) | here",
+    ],
+    [
+      "full rows containing literal link and image examples between pipes",
+      [
+        "Command | Meaning",
+        "--- | ---",
+        "| Show ` | [docs](u) | literally ` | OK |",
+        "| [help](v) | Show `` | ![pic](p) | [docs](u) `` |",
+        "| Show ` | [docs](u) ` | OK |",
+      ].join("\n"),
+      "Command Meaning Show | [docs](u) | literally OK help Show | ![pic](p) | [docs](u) Show | [docs](u) OK",
+    ],
+    [
+      "complete code with text after a link in a short table row",
+      [
+        "Command | Meaning | Notes | Status",
+        "--- | --- | --- | ---",
+        "| Show ` | [docs](u) | literally ` | OK |",
+        "| Show `` | ![pic](p) | [docs](u) `` | [help](v) |",
+      ].join("\n"),
+      "Command Meaning Notes Status Show | [docs](u) | literally OK Show | ![pic](p) | [docs](u) help",
+    ],
+    [
+      "multiline code with only an escaped pipe after a table",
+      "A | B\n--- | ---\nUse `one \\| two\n[docs](u)`. See [more](v).\nOutside | prose",
+      "A B Use one \\| two [docs](u). See more. Outside | prose",
+    ],
+    [
+      "a pipe on the opening line of multiline code after a table",
+      "A | B\n--- | ---\nUse `one | two\n[docs](u)`. See [more](v).",
+      "A B Use one | two [docs](u). See more.",
+    ],
+    [
+      "a table header and delimiter inside multiline code",
+      "Use `one\nA | B\n--- | ---\n[docs](u)`.",
+      "Use one A | B --- | --- [docs](u).",
+    ],
+    [
+      "a literal table between an opening line with a pipe and a standalone closing marker",
+      "Use `one | two\nA | B\n--- | ---\n[docs](u)\n`",
+      "Use one | two A | B --- | --- [docs](u)",
+    ],
+    [
+      "two literal tables in consecutive code spans that share a line",
+      "Use `one\nA | B\n--- | ---\n[docs](u)` and `two\nC | D\n--- | ---\n[more](v)`.",
+      "Use one A | B --- | --- [docs](u) and two C | D --- | --- [more](v).",
+    ],
+    [
+      "bordered rows inside a wider span between real tables",
+      "A | B\n--- | ---\nUse ``one\n| C | D |\n| --- | --- |\n| `x` | [docs](u) |\ntwo``.\nE | F\n--- | ---\n`G` | [help](h)",
+      "A B Use one | C | D | | --- | --- | | `x` | [docs](u) | two. E F G help",
+    ],
+    [
+      "a real table between unmatched markers in different paragraphs",
+      "Start `one\nA | B\n--- | ---\n[C](u) | D\n\n[help](h)`.",
+      "Start `one A B C D help`.",
+    ],
+    [
+      "a second table after prose with a literal pipe",
+      "A | B\n--- | ---\nUse `a | b`.\nC | D\n--- | ---\nE | F",
+      "A B Use a | b. C D E F",
+    ],
+    [
+      "a delimiter-shaped value inside a continuous table",
+      "A | B\n--- | ---\nX | Y\n--- | ---\nC | D",
+      "A B X Y --- --- C D",
+    ],
+    [
+      "a table row with an unmatched run before a paragraph break",
+      "A | B\n--- | ---\nStart `` | [docs](u)\n\n[more](v)``",
+      "A B Start `` docs more``",
+    ],
+    [
+      "a table row with an unmatched run before code and a link destination in the next row",
+      "A | B\n--- | ---\nStart ` | [docs](u)\n`ok` | [more](v`x)",
+      "A B Start ` docs ok more",
+    ],
+    [
+      "an unmatched table marker before a backtick in a later link destination",
+      "A | B\n--- | ---\nStart ` | [docs](u)\n| X | Y |\nSee [other](v`x)",
+      "A B Start ` docs X Y See other",
+    ],
+    [
+      "a prose separator after the closing marker of a multiline code span",
+      "A | B\n--- | ---\nUse `one | two\n[docs](u)` | [help](v).",
+      "A B Use one | two [docs](u) | help.",
+    ],
+    [
+      "a second code example after the closing marker of a multiline span",
+      "A | B\n--- | ---\nUse `one | two\nx | [docs](u)`. Type ``a`b``. See [text](u`x).",
+      "A B Use one | two x | [docs](u). Type a`b. See text.",
+    ],
+    [
+      "a bordered row separates an unmatched marker from later multiline code",
+      "A | B\n--- | ---\nStart ` | [docs](u)\n| X | Y |\nUse `one\n[docs](u)`.",
+      "A B Start ` docs X Y Use one [docs](u).",
+    ],
+    [
+      "a rejected span leaves the next opener available to protect literal table syntax",
+      "A | B\n--- | ---\nStart ` | [docs](u)\n| X | Y |\nUse `one | two\nC | D\n--- | ---\n[docs](u)`.",
+      "A B Start ` docs X Y Use one | two C | D --- | --- [docs](u).",
+    ],
+    [
+      "a pipe inside code before a multiline example following a table",
+      "A | B\n--- | ---\nUse `a | b` and `one\n[docs](u) | two`.",
+      "A B Use a | b and one [docs](u) | two.",
+    ],
+    [
+      "short rows with complete code and following table cells",
+      [
+        "Command | Meaning",
+        "--- | ---",
+        "| Show ` | [docs](u)` inline |",
+        "Show `` | ![pic](p)``.",
+        "| ` | [docs](u) ` |",
+        "| [next](v) | OK |",
+      ].join("\n"),
+      "Command Meaning Show | [docs](u) inline Show | ![pic](p). | [docs](u) next OK",
+    ],
+    [
+      "unmatched table runs next to a complete code cell",
+      [
+        "A | B | C",
+        "--- | --- | ---",
+        "| First `` | [docs](u) `` | ``a | b`` |",
+        "| First ` | `[docs](u)` |",
+        "| Show ` | `. | `[docs](u)` |",
+      ].join("\n"),
+      "A B C First `` docs `` a | b First ` [docs](u) Show | . [docs](u)",
+    ],
+    [
+      "table separators outside link destinations and titles",
+      'Command | Meaning\n--- | ---\n| [Docs](u`v) | `ok` |\n| ![Fig](a(b|c) "see `x` | y") | `ok` |',
+      "Command Meaning Docs ok Fig ok",
     ],
     [
       "non-table pipes and mismatched delimiters",
@@ -181,6 +469,31 @@ describe("flattenMarkdownToPlainText", () => {
 
 describe("stripInlineLinks", () => {
   it.each([
+    [
+      "Use `one\r\nA | B\r\n--- | ---\r\n![pic](p)`. ![real](r)",
+      "Use `one\r\nA | B\r\n--- | ---\r\n![pic](p)`. real",
+      "Use `one\r\nA | B\r\n--- | ---\r\n![pic](p)`. ",
+    ],
+    [
+      "A | B\r\n--- | ---\r\nTry ``a `b` | c\r\n![pic](p)``. ![real](r)",
+      "A | B\r\n--- | ---\r\nTry ``a `b` | c\r\n![pic](p)``. real",
+      "A | B\r\n--- | ---\r\nTry ``a `b` | c\r\n![pic](p)``. ",
+    ],
+    [
+      "- > Use `one\n  > ![pic](p)` with [docs](u).",
+      "- > Use `one\n  > ![pic](p)` with docs.",
+      "- > Use `one\n  > ![pic](p)` with docs.",
+    ],
+    [
+      "A | B\n--- | ---\n`![x](u) | ` | [docs](v)\nFirst ` | ![pic](p)`\nNext ` | ![pic](p) `",
+      "A | B\n--- | ---\n`![x](u) | ` | docs\nFirst ` | ![pic](p)`\nNext ` | pic `",
+      "A | B\n--- | ---\n`![x](u) | ` | docs\nFirst ` | ![pic](p)`\nNext ` |  `",
+    ],
+    [
+      "- First ``\n- ![plot](plot.png)\n- Last ``",
+      "- First ``\n- plot\n- Last ``",
+      "- First ``\n- \n- Last ``",
+    ],
     [
       String.raw`[![build](https://example.com/badge[.svg)](https://ci.example.com)\![important](note.md)\\![diagram](image.png)[](https://example.com)`,
       String.raw`build\!important\\diagram[](https://example.com)`,

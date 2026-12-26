@@ -31,7 +31,15 @@ function stripCompletedLongOrTildeFences(text: string): string {
   return output + text.slice(cursor);
 }
 
-function splitTableRow(line: string): string[] | undefined {
+const INLINE_CODE = /(`+)(?!`)([\s\S]*?[^`])\1(?!`)/;
+const INLINE_CODE_OR_NUL = new RegExp("\\0|(?<!`)" + INLINE_CODE.source, "g");
+const CODE_SPAN_OR_RUN = new RegExp(INLINE_CODE.source + "|`+", "y");
+
+type CodeRun = { index: number; close: number | undefined };
+type TableRow = { raw: string[]; cells: string[] };
+type TableSection = "header" | "body";
+
+function splitTableRow(line: string, recoverDetached?: TableSection): TableRow | undefined {
   if (
     !line.includes("|") ||
     /^(?: {4}| {0,3}\t)/.test(line) ||
@@ -39,53 +47,156 @@ function splitTableRow(line: string): string[] | undefined {
   ) {
     return undefined;
   }
-  const cells: string[] = [];
+  const pipes: number[] = [];
+  scanInline(line, { pipes, recoverDetached });
+  const raw: string[] = [];
   let start = 0;
-  for (let index = 0; index < line.length; index += 1) {
-    if (line[index] === "\\") {
-      index += 1;
-    } else if (line[index] === "|") {
-      cells.push(line.slice(start, index).trim());
-      start = index + 1;
-    }
+  for (const index of pipes) {
+    raw.push(line.slice(start, index));
+    start = index + 1;
   }
-  if (cells.length === 0) {
-    return undefined;
-  }
-  cells.push(line.slice(start).trim());
+  raw.push(line.slice(start));
+  const cells = raw.map((cell) => cell.trim());
   if (cells[0] === "") {
     cells.shift();
   }
   if (cells.at(-1) === "") {
     cells.pop();
   }
-  return cells.length > 0 ? cells : undefined;
+  return cells.length > 0 ? { raw, cells } : undefined;
 }
 
-function stripTables(text: string): string {
-  if (!text.includes("|")) {
-    return text;
+function isTableDelimiter(row: TableRow | undefined) {
+  return row?.cells.every((cell) => /^:?-+:?$/.test(cell));
+}
+
+function tableRowCandidates(lines: string[]): (TableRow | undefined)[] {
+  const rows = lines.map((line) => splitTableRow(line));
+  if (!rows.some(isTableDelimiter) || !lines.some((line) => line.includes("`"))) {
+    return rows;
   }
-  const lines = text.split("\n");
-  const rows = lines.map(splitTableRow);
+  let parents: Container[] | undefined;
+  let start = 0;
+  const protectCode = (end: number) => {
+    if (end - start < 2) {
+      return;
+    }
+    const block = lines.slice(start, end).join("");
+    if (!block.includes("`") || !block.includes("|")) {
+      return;
+    }
+    let index = start;
+    let offset = 0;
+    let inTable = false;
+    const lineAt = (position: number) => {
+      while (index < end && offset + (lines[index]?.length ?? 0) <= position) {
+        const row = rows[index];
+        inTable = Boolean(row && (inTable || isTableDelimiter(row)));
+        offset += lines[index++]?.length ?? 0;
+      }
+      return index;
+    };
+    const acceptSpan = (open: number, close: number) => {
+      const first = lineAt(open);
+      const opening = rows[first];
+      const column = open - offset;
+      const startsInTable = inTable && opening && opening.raw.length > 1;
+      const last = lineAt(close);
+      if (first === last) {
+        return true;
+      }
+      if (opening && column >= (opening.raw[0]?.length ?? 0)) {
+        return false;
+      }
+      const closing = rows[last];
+      const markers: CodeRun[] = [];
+      scanInline(lines[last] ?? "", { runs: markers });
+      const marker = markers.find((candidate) => candidate.index === close - offset);
+      const attached = !/[\s|]/.test(block.charAt(close - 1));
+      if (!marker) {
+        return true;
+      }
+      if (closing && closing.raw.length > 1 && marker.close !== undefined && !attached) {
+        return false;
+      }
+      if (startsInTable && !attached) {
+        const body = rows.slice(first, last + 1);
+        if (
+          body.some(
+            (row) =>
+              isTableDelimiter(row) ||
+              (row && row.cells.length > 1 && !row.raw[0]?.trim() && !row.raw.at(-1)?.trim()),
+          )
+        ) {
+          return false;
+        }
+      }
+      rows.fill(undefined, first, last + 1);
+      inTable = false;
+      return true;
+    };
+    scanInline(block, { acceptSpan });
+  };
+  for (const [index, line] of lines.entries()) {
+    const { startsBlock, separate, containers } = readBlockLine(line, parents);
+    if (startsBlock || separate) {
+      protectCode(index);
+      start = separate ? index + 1 : index;
+      parents = separate ? undefined : containers;
+    }
+  }
+  protectCode(lines.length);
+  return rows;
+}
+
+function collectTableRows(lines: string[]): Map<number, TableRow> {
+  const result = new Map<number, TableRow>();
+  const rows = tableRowCandidates(lines);
+  const rowAt = (index: number, columns: number, section: TableSection = "body") => {
+    const row = rows[index];
+    const line = lines[index];
+    if (!row || row.cells.length >= columns || !line?.includes("`")) {
+      return row;
+    }
+    const recovered = splitTableRow(line, section);
+    return recovered && recovered.cells.length <= columns ? recovered : row;
+  };
   for (let index = 0; index < lines.length - 1; index += 1) {
-    const header = rows[index];
     const delimiter = rows[index + 1];
-    if (
-      !header ||
-      !delimiter ||
-      header.length !== delimiter.length ||
-      !delimiter.every((cell) => /^:?-+:?$/.test(cell))
-    ) {
+    if (!delimiter || !isTableDelimiter(delimiter)) {
       continue;
     }
-    lines[index] = header.join(" ").replace(/\\\|/g, "|");
-    lines[++index] = "";
-    for (let row = rows[index + 1]; row; row = rows[index + 1]) {
-      lines[++index] = row.join(" ").replace(/\\\|/g, "|");
+    const columns = delimiter.cells.length;
+    const header = rowAt(index, columns, "header");
+    if (!header || header.raw.length === 1 || header.cells.length !== columns) {
+      continue;
+    }
+    result.set(index, header);
+    result.set(++index, { raw: delimiter.raw, cells: [] });
+    for (let row = rowAt(index + 1, columns); row; row = rowAt(index + 1, columns)) {
+      index++;
+      if (row.raw.length > 1) {
+        result.set(index, row);
+      } else if (
+        isTableDelimiter(rows[index + 2]) ||
+        /[|`]/.test((row.raw[0] ?? "").replace(INLINE_CODE_OR_NUL, ""))
+      ) {
+        break;
+      }
     }
   }
-  return lines.join("\n");
+  return result;
+}
+
+const QUOTE_PREFIX = /^(?: {0,3}> ?)+/;
+
+function expandTabs(text: string, startColumn = 0): string {
+  let extra = startColumn;
+  return text.replace(/\t/g, (_, index: number) => {
+    const width = 4 - ((index + extra) % 4);
+    extra += width - 1;
+    return " ".repeat(width);
+  });
 }
 
 export function flattenMarkdownToPlainText(text: string): string {
@@ -93,18 +204,22 @@ export function flattenMarkdownToPlainText(text: string): string {
   const withoutFences = stripCompletedLongOrTildeFences(text)
     .replace(/```[\s\S]*?```/g, " ")
     .replace(/```/g, " ");
-  const withoutCode = stripInlineLinks(withoutFences, {
+  const withoutCode = stripLinks(withoutFences, {
+    flatten: true,
     transformText: (part) =>
       part.replace(
-        /\0|(?<!`)(`+)(?!`)([\s\S]*?[^`])\1(?!`)/g,
-        (_match, _run: string | undefined, literal: string | undefined) =>
-          literal === undefined ? "\0\0" : `\0${code.push(literal) - 1}\0`,
+        INLINE_CODE_OR_NUL,
+        (_match, _run: string | undefined, literal: string | undefined) => {
+          if (literal === undefined) {
+            return "\0\0";
+          }
+          return `\0${code.push(literal) - 1}\0`;
+        },
       ),
   });
-  let flattened = stripTables(withoutCode).replace(
-    /^[\t ]{0,3}(?:(?:>[\t ]*)+|(?:#{1,6}|[-+*]|\d+[.)])\s+)/gm,
-    "",
-  );
+  let flattened = withoutCode
+    .replace(/^ {0,3}>[>\t ]*/gm, (prefix) => expandTabs(prefix).replace(QUOTE_PREFIX, ""))
+    .replace(/^[\t ]{0,3}(?:#{1,6}|[-+*]|\d+[.)])\s+/gm, "");
   for (const marker of ["*", "_", "~"] as const) {
     flattened = stripEmphasis(flattened, marker);
   }
@@ -247,10 +362,166 @@ function findDestinationEnd(
   return text.charAt(index) === ")" ? index : undefined;
 }
 
-export function stripInlineLinks(
+type LinkOptions = { images?: "label" | "omit"; transformText?: (text: string) => string };
+
+type Container = "quote" | number;
+const CONTAINER = /( *)(?:(> ?)|(?:[-+*]|(\d{1,9})[.)])(?:[ \t]+|(?=[\r\n]|$)))/y;
+const HEADING = /^ {0,3}#{1,6}(?:[ \t]|$)/;
+const BLOCK_DIVIDER = /^ {0,3}(?:=+|-+|([-*_])(?:[ \t]*\1){2,})$/;
+
+function readBlockLine(line: string, parents: Container[] | undefined) {
+  const expanded = line.replace(/^[> \t]+/, (prefix) => expandTabs(prefix));
+  const containers: Container[] = [];
+  let offset = 0;
+  let quoteStart = 0;
+  let startsBlock = !parents;
+  while (offset < expanded.length) {
+    const parent = startsBlock ? undefined : parents?.[containers.length];
+    if (typeof parent === "number" && expanded.startsWith(" ".repeat(parent), offset)) {
+      containers.push(parent);
+      offset += parent;
+      continue;
+    }
+    CONTAINER.lastIndex = offset;
+    const marker = CONTAINER.exec(expanded);
+    if (!marker) {
+      break;
+    }
+    const [, indent = "", quote, ordinal] = marker;
+    if (quote) {
+      if (indent.length >= 4) {
+        break;
+      }
+      startsBlock ||= parent !== "quote";
+      containers.push("quote");
+      quoteStart = offset;
+    } else {
+      if (!startsBlock && typeof parent !== "number" && indent.length >= 4) {
+        break;
+      }
+      if (
+        !startsBlock &&
+        parent === undefined &&
+        (Number(ordinal ?? 1) !== 1 || !expanded.slice(CONTAINER.lastIndex).trim())
+      ) {
+        break;
+      }
+      startsBlock = true;
+      const width = expandTabs(marker[0], offset - quoteStart).length;
+      if (width - marker[0].trimEnd().length > 4) {
+        const content = "    " + expanded.slice(CONTAINER.lastIndex);
+        return { content, containers, startsBlock, separate: true };
+      }
+      containers.push(width);
+      if (indent.length >= 4) {
+        break;
+      }
+    }
+    offset = CONTAINER.lastIndex;
+  }
+  const content = offset === 0 ? line : expanded.slice(offset);
+  const body = content.trimEnd();
+  const separate = !body || HEADING.test(body) || BLOCK_DIVIDER.test(body);
+  return { content, containers, startsBlock, separate };
+}
+
+export function stripInlineLinks(text: string, options: LinkOptions = {}): string {
+  return stripLinks(text, options);
+}
+
+function flattenCells(cells: string[]): string {
+  return cells.join(" ").replace(/\\\|/g, "|");
+}
+
+function stripLinks(text: string, options: LinkOptions & { flatten?: boolean }): string {
+  if (!text.includes("`") || !/[\r\n]/.test(text)) {
+    const stripped = stripLinksInBlock(text, options);
+    if (!options.flatten || !stripped.includes("|") || !/[\r\n]/.test(stripped)) {
+      return stripped;
+    }
+    const lines = stripped.split(/\r\n?|\n/);
+    for (const [index, row] of collectTableRows(lines)) {
+      lines[index] = flattenCells(row.cells);
+    }
+    return lines.join("\n");
+  }
+
+  const lines = text.split(/(?<=\n)|(?<=\r)(?!\n)/);
+  const tableRows = text.includes("|") ? collectTableRows(lines) : undefined;
+  let output = "";
+  let block = "";
+  let parents: Container[] | undefined;
+  for (const [index, line] of lines.entries()) {
+    const table = tableRows?.get(index);
+    const { content, containers, startsBlock, separate } = readBlockLine(line, parents);
+    if (block && (table || separate || startsBlock)) {
+      output += stripLinksInBlock(block, options);
+      block = "";
+    }
+    parents = table || separate ? undefined : startsBlock ? containers : parents;
+    if (table) {
+      const cells = options.flatten ? table.cells : table.raw;
+      const parts = cells.map((part) => stripLinksInBlock(part, options));
+      output += options.flatten ? flattenCells(parts) + "\n" : parts.join("|");
+    } else if (separate) {
+      output += stripLinksInBlock(options.flatten ? content : line, options);
+    } else {
+      block += options.flatten ? content : line;
+    }
+  }
+  return output + (block ? stripLinksInBlock(block, options) : "");
+}
+
+function endsTableCell(text: string, offset: number): boolean {
+  const next = skipSpaces(text, offset);
+  return next === text.length || text[next] === "|";
+}
+
+function crossesTableCells(text: string, span: RegExpExecArray, section: TableSection): boolean {
+  const [match, run, literal] = span;
+  if (!run || !literal || !/^\s+\|/.test(literal)) {
+    return false;
+  }
+  let before = span.index;
+  while (before > 0 && ASCII_WHITESPACE.test(text.charAt(before - 1))) {
+    before--;
+  }
+  if (before === 0 || before === span.index || text[before - 1] === "|") {
+    return false;
+  }
+  const end = span.index + match.length;
+  if (/^[|\s]+$/.test(literal)) {
+    CODE_SPAN_OR_RUN.lastIndex = end - run.length;
+    const adjacent = CODE_SPAN_OR_RUN.exec(text)?.[2];
+    return (
+      adjacent !== undefined &&
+      /^[^|\s]/.test(adjacent) &&
+      /[^|\s]$/.test(adjacent) &&
+      endsTableCell(text, CODE_SPAN_OR_RUN.lastIndex)
+    );
+  }
+  if (!/[^|\s]\s+$/.test(literal) || !literal.includes("](") || !endsTableCell(text, end)) {
+    return false;
+  }
+  const cell = literal.slice(literal.indexOf("|") + 1).trim();
+  const [opening, closing] = scanInline(cell, {}).entries();
+  return (
+    opening?.[0] === 0 &&
+    closing !== undefined &&
+    (closing[1] === cell.length || (section === "header" && endsTableCell(cell, closing[1])))
+  );
+}
+
+function scanInline(
   text: string,
-  options: { images?: "label" | "omit"; transformText?: (text: string) => string } = {},
-): string {
+  options: LinkOptions & {
+    pipes?: number[];
+    recoverDetached?: TableSection;
+    runs?: CodeRun[];
+    acceptSpan?: (open: number, close: number) => boolean;
+  },
+): Map<number, number> {
+  const { pipes, recoverDetached } = options;
   const skips = new Map<number, number>();
   const parenClosers = matchParens(text);
   const brackets: number[] = [];
@@ -259,7 +530,21 @@ export function stripInlineLinks(
     if (char === "\\") {
       index += 1;
     } else if (char === "`") {
-      index = Math.max(index, text.indexOf("`", index + 1));
+      CODE_SPAN_OR_RUN.lastIndex = index;
+      const span = CODE_SPAN_OR_RUN.exec(text);
+      if (span) {
+        const [match, run] = span;
+        const close = run ? index + match.length - run.length : undefined;
+        if (close !== undefined && options.acceptSpan?.(index, close) === false) {
+          index = close - 1;
+          continue;
+        }
+        options.runs?.push({ index, close });
+        const detached = recoverDetached && run && crossesTableCells(text, span, recoverDetached);
+        index += (detached ? run : match).length - 1;
+      }
+    } else if (char === "|") {
+      pipes?.push(index);
     } else if (char === "[") {
       brackets.push(index);
     } else if (char === "]") {
@@ -269,6 +554,13 @@ export function stripInlineLinks(
       }
       const end = findDestinationEnd(text, index + 1, parenClosers);
       if (end === undefined) {
+        continue;
+      }
+      if (pipes) {
+        while ((pipes.at(-1) ?? -1) > opener) {
+          pipes.pop();
+        }
+        index = end;
         continue;
       }
       let isImage = text.charAt(opener - 1) === "!";
@@ -286,6 +578,11 @@ export function stripInlineLinks(
       index = end;
     }
   }
+  return skips;
+}
+
+function stripLinksInBlock(text: string, options: LinkOptions): string {
+  const skips = scanInline(text, options);
   if (skips.size === 0) {
     return options.transformText?.(text) ?? text;
   }
