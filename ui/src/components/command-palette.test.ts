@@ -616,18 +616,18 @@ describe("CommandPalette search", () => {
 
   it("puts close matches first and fills remaining archive slots with message links", async () => {
     const session = (id: string, title = id) => createSessionResult("agent:main:" + id, title);
-    const titles = session("ticket", "Night train tickets");
-    titles.sessions.push(...session("route", "Night train route").sessions);
+    const titles = session("ticket", "Cafe menu draft");
+    titles.sessions.push(...session("route", "Cafe menu photos").sessions);
     const page = (a: string, b: string) => {
       const roster = session(a);
       roster.sessions.push(...session(b).sessions);
-      const first = transcriptResult(roster, "Take a train back late at night.");
-      const second = transcriptResult(session(b), "Board the night train.").results[0]!;
+      const first = transcriptResult(roster, "The menu at the corner cafe.");
+      const second = transcriptResult(session(b), "Read the café menu.").results[0]!;
       return {
         ...first,
         results: [
           { ...first.results[0]!, role: "user", score: 1.1 },
-          { ...second, messageId: "weak", snippet: "Night came after the train left." },
+          { ...second, messageId: "weak", snippet: "Cafe with a new menu." },
           second,
         ],
       };
@@ -649,17 +649,51 @@ describe("CommandPalette search", () => {
     });
     context.sessions.list = async (options) =>
       options?.archivedFilter === "archived" ? titles : { ...titles, sessions: [], count: 0 };
-    await searchPalette(palette, "night train");
+    await searchPalette(palette, "cafe menu");
     const rows = [...queryAll(".cmd-palette__item--session")];
     expect(rows.map((row) => row.querySelector(".cmd-palette__item-title")?.textContent)).toEqual([
-      "Night train tickets",
-      "Night train route",
+      "Cafe menu draft",
+      "Cafe menu photos",
       "Berlin",
       "Vienna",
       "Paris",
     ]);
     expect(rows.at(-1)?.textContent).toContain("Archived");
     expect(rows.at(-1)?.getAttribute("href")).toContain("?message=message&transcript=Paris");
+  });
+
+  it("keeps the archived excerpt in Messages when titles fill All and the live list fails", async () => {
+    const chat = createSessionResult("agent:main:trip", "Ferry notes");
+    const titles = ["Ferry notes", "Ferry plans", "Ferry tickets"].flatMap(
+      (title, i) =>
+        createSessionResult(i ? "agent:main:ferry" + i : "agent:main:trip", title).sessions,
+    );
+    const { palette, context, queryAll } = await mountSearch({
+      request: (method, params) => {
+        if (method !== "sessions.search") {
+          return { models: [] };
+        }
+        return isRecord(params) && isRecord(params.scope) && params.scope.archived
+          ? transcriptResult(chat, "Take the last ferry")
+          : { sessions: [], results: [] };
+      },
+    });
+    context.sessions.list = async (options) => {
+      if (options?.archivedFilter === "archived") {
+        return { ...chat, sessions: titles, count: titles.length };
+      }
+      throw new Error("Live list unavailable");
+    };
+    await searchPalette(palette, "ferry");
+    expect(palette.textContent).toContain("couldn’t finish the search");
+    expect(queryAll(".cmd-palette__item--session")).toHaveLength(3);
+    expect(palette.textContent).not.toContain("Take the last ferry");
+    palette.querySelector<HTMLButtonElement>(".cmd-palette__filter:last-child")!.click();
+    await palette.updateComplete;
+    expect(queryAll(".cmd-palette__item--session")).toHaveLength(1);
+    expect(findPaletteOption(palette, "Ferry notes")?.getAttribute("href")).toContain(
+      "?message=message&transcript=trip",
+    );
   });
 
   it("searches messages when archived titles fail and counts only whole non-final words", async () => {

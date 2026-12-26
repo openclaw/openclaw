@@ -247,6 +247,9 @@ describe("CommandPalette pending searches", () => {
       expect(query('[role="listbox"]')?.getAttribute("aria-busy")).toBe("false");
       expect(query('.cmd-palette__search [role="status"]')).toBeNull();
       expect(palette.textContent).not.toMatch(/Searching|may be incomplete|No results/);
+      palette.querySelector<HTMLButtonElement>(".cmd-palette__filter:nth-child(2)")!.click();
+      await settlePalette(palette, 0);
+      expect(palette.textContent).toContain("No results match your search.");
     },
   );
 

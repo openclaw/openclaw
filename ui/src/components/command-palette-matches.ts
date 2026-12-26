@@ -83,8 +83,7 @@ export function createPaletteResults() {
     (s) => [commands(s), s.sessionItems, s.filter] as const,
     ([ranked, sessionItems, filter]) => {
       const matches = ranked ? mergeCommandPaletteItems(ranked, sessionItems) : [];
-      const visible =
-        filter === "all" ? matches : matches.filter((item) => matchesFilter(item, filter));
+      const visible = matches.filter((item) => matchesFilter(item, filter));
       const grouped = [...Map.groupBy(visible, (item) => item.category)];
       return { matches, grouped, items: grouped.flatMap(([, entries]) => entries) };
     },

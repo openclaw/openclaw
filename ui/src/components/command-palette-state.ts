@@ -45,7 +45,6 @@ import {
 } from "./command-palette-contract.ts";
 import { CommandPaletteModes, paletteDraftShape } from "./command-palette-mode.ts";
 import {
-  ARCHIVED_SESSION_RESULT_LIMIT,
   buildCommandPaletteSessionItems,
   listCommandPaletteSessions,
   searchPaletteWords,
@@ -154,6 +153,7 @@ export class CommandPaletteState {
   private readonly catalogEntries = new Map<CommandPaletteCatalogSource, CommandPaletteItem[]>();
   private readonly catalogFailures = new Set<CommandPaletteCatalogSource>();
   private sessionSearchRead: { promise: Promise<void> } | undefined;
+  private sessionTitleRead: { promise: Promise<void> } | undefined;
   private sessionSearchFailed = false;
   private sessionSearchPartial = false;
   private sessionSearchIndexing = false;
@@ -434,6 +434,7 @@ export class CommandPaletteState {
     this.pendingSearchTiming = null;
     this.activeSearchTiming?.handle.cancel();
     this.activeSearchTiming = null;
+    this.sessionTitleRead = undefined;
     this.sessionSearchId += 1;
     this.changed();
   }
@@ -693,7 +694,13 @@ export class CommandPaletteState {
     });
     try {
       const reads = listCommandPaletteSessions(readSessionList, search);
-      const result = await reads.live;
+      const result = await reads.live.catch((error: unknown) => {
+        if (isCurrent()) {
+          this.sessionSearchFailed = true;
+          searchOutcome = classifyControlUiErrorOutcome(error) ?? "error";
+        }
+        return { sessions: [] };
+      });
       if (!isCurrent() || !result) {
         return;
       }
@@ -711,7 +718,7 @@ export class CommandPaletteState {
         this.finishVisibleSearch();
       }
       let transcriptResult: Awaited<typeof transcriptSearch> | undefined;
-      let archivedMessages: typeof transcriptResult;
+      let archivedMessages: typeof transcriptResult = null;
       let archivedRows: typeof visibleRows | undefined;
       const publish = () => {
         this.sessionItems = buildCommandPaletteSessionItems({
@@ -724,7 +731,7 @@ export class CommandPaletteState {
         this.changed();
         this.finishVisibleSearch();
       };
-      void reads.archived.then((archived) => {
+      const archivedTitles = reads.archived.then((archived) => {
         if (isCurrent() && archived?.sessions.length) {
           archivedRows = archived.sessions;
           if (transcriptResult !== undefined) {
@@ -735,6 +742,7 @@ export class CommandPaletteState {
       transcriptResult = await transcriptSearch;
       if (
         isCurrent() &&
+        !this.sessionSearchFailed &&
         !visibleRows.length &&
         transcriptResult &&
         !transcriptResult.results.length &&
@@ -754,18 +762,14 @@ export class CommandPaletteState {
       if (!isCurrent()) {
         return;
       }
+      this.sessionTitleRead = { promise: archivedTitles };
       publish();
-      if (
-        this.sessionItems.filter((item) => item.category === "archived").length <
-        ARCHIVED_SESSION_RESULT_LIMIT
-      ) {
-        archivedMessages = await messages(search, true);
-        if (!isCurrent()) {
-          return;
-        }
-        if (archivedMessages?.results.length) {
-          publish();
-        }
+      archivedMessages = await messages(search, true);
+      if (!isCurrent()) {
+        return;
+      }
+      if (archivedMessages?.results.length) {
+        publish();
       }
       const pages = [transcriptResult, archivedMessages];
       const hasHits = pages.some((page) => page?.results.length);
@@ -835,6 +839,7 @@ export class CommandPaletteState {
   }
 
   readProps() {
+    const titlesOnly = this.filter === "sessions";
     const models = this.settledModels;
     const agentsList = this.context?.agents.state.agentsList;
     const gateway = this.context?.gateway.snapshot;
@@ -904,16 +909,17 @@ export class CommandPaletteState {
       nativeDeviceSettings: this.context?.nativeDeviceSettings ?? null,
       catalogItems: this.catalogItems,
       modelItems: this.modelItems,
-      sessionSearchRead: this.sessionSearchRead,
+      sessionSearchRead:
+        titlesOnly && this.sessionTitleRead ? this.sessionTitleRead : this.sessionSearchRead,
       catalogSearchRead: this.catalogLoad?.read,
       modelSearchRead: this.modelSearchRead,
       catalogSearchPending: Boolean(this.catalogLoad?.pending.size),
       skillSearchFailed: this.gateway.connected && this.catalogFailures.has("skills"),
       pluginSearchFailed: this.gateway.connected && this.catalogFailures.has("plugins"),
       sessionSearchFailed: this.sessionSearchFailed,
-      sessionSearchPartial: this.sessionSearchPartial,
-      sessionSearchIndexing: this.sessionSearchIndexing,
-      sessionSearchTruncation: this.sessionSearchTruncation,
+      sessionSearchPartial: !titlesOnly && this.sessionSearchPartial,
+      sessionSearchIndexing: !titlesOnly && this.sessionSearchIndexing,
+      sessionSearchTruncation: titlesOnly ? null : this.sessionSearchTruncation,
       onToggle: this.togglePalette,
       onQueryChange: (query: string, event: InputEvent) => {
         this.draft.setMessage(

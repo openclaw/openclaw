@@ -14,7 +14,7 @@ import type { CommandPaletteItem } from "./command-palette-catalog-search.ts";
 export const SESSION_ACTION_PREFIX = "session:";
 const SESSION_SEARCH_LIMIT = 10;
 const SESSION_CANDIDATE_LIMIT = 25;
-export const ARCHIVED_SESSION_RESULT_LIMIT = 3;
+const ARCHIVED_SESSION_RESULT_LIMIT = 3;
 export { SESSION_SEARCH_SCOPE };
 const SESSION_SEARCH_SNIPPET_MAX_CHARS = 160;
 
@@ -122,7 +122,11 @@ export async function searchPaletteWords(
   };
 }
 
-type SessionItem = CommandPaletteItem & { titleMatch?: boolean; session: GatewaySessionRow };
+type SessionItem = CommandPaletteItem & {
+  titleMatch?: boolean;
+  session: GatewaySessionRow;
+  messagesOnly?: boolean;
+};
 
 function sessionItem(
   session: GatewaySessionRow,
@@ -143,25 +147,32 @@ function sessionItem(
   };
 }
 
+function normalizeMessage(text: string) {
+  return normalizeSessionSearchText(text)
+    .normalize("NFD")
+    .replace(/(\p{Script=Latin})\p{M}+/gu, "$1");
+}
+
 function rankMessages(
   rows: readonly GatewaySessionRow[],
   page: TranscriptPage | null | undefined,
-  search: string,
+  query: string,
   limit: number,
 ) {
   if (!limit || !rows.length || !page?.results.length) {
     return [];
   }
+  const search = normalizeMessage(query);
   const words = search.split(" ");
   const prefix = words.at(-1);
   const terms = [...new Set(words.filter(Boolean))];
   const hits = Map.groupBy(page.results, (hit) => hit.sessionKey);
   const candidates = rows.map((row) => ({
     row,
-    title: normalizeSessionSearchText(resolveSessionDisplayName(row.key, row)),
+    title: normalizeMessage(resolveSessionDisplayName(row.key, row)),
     messages: (hits.get(row.key) ?? []).map((hit) => ({
       hit,
-      text: normalizeSessionSearchText(hit.snippet),
+      text: normalizeMessage(hit.snippet),
     })),
   }));
   const best = Math.max(Number.EPSILON, ...page.results.map((hit) => hit.score));
@@ -356,18 +367,21 @@ export function buildCommandPaletteSessionItems(params: {
     .slice(0, ARCHIVED_SESSION_RESULT_LIMIT)
     .map(({ row }) => sessionItem(row, "archived"));
   const extra = indexFirstByKey(params.archivedMessages?.sessions ?? [], (row) => row.key);
-  const archivedRows = [...extra.values()].filter(
-    (row) => !rowsByKey.has(row.key) && !archived.some((item) => item.session.key === row.key),
+  const excerpts = rankMessages(
+    [...extra.values()].filter((row) => !rowsByKey.has(row.key)),
+    params.archivedMessages,
+    params.search,
+    ARCHIVED_SESSION_RESULT_LIMIT,
   );
+  const shown = new Set(archived.map((item) => item.id));
+  for (const item of excerpts) {
+    item.messagesOnly = shown.has(item.id) || shown.size >= ARCHIVED_SESSION_RESULT_LIMIT;
+    shown.add(item.id);
+  }
   return [
     ...chats,
     ...archived,
-    ...rankMessages(messages, transcriptResult, titleSearch, SESSION_SEARCH_LIMIT - chats.length),
-    ...rankMessages(
-      archivedRows,
-      params.archivedMessages,
-      titleSearch,
-      ARCHIVED_SESSION_RESULT_LIMIT - archived.length,
-    ),
+    ...rankMessages(messages, transcriptResult, params.search, SESSION_SEARCH_LIMIT - chats.length),
+    ...excerpts,
   ];
 }
