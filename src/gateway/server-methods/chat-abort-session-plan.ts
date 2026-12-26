@@ -166,7 +166,10 @@ export function prepareChatSessionAbort(
     hasProtectedRuns: hasProtectedActiveRuns,
   } = selectAuthorizedRpcSourceRuns(
     chatSources.filter(
-      ({ entry }) => !isRpcSourceQueued(entry) || isPreparingAgentInput(entry.input),
+      ({ entry }) =>
+        !isRpcSourceQueued(entry) ||
+        isPreparingAgentInput(entry.input) ||
+        (keepQueued && entry.adapter.foregroundInput && entry.input.phase === "preparing"),
     ),
     authority,
   );

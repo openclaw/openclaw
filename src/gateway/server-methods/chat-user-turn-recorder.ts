@@ -442,7 +442,11 @@ export function createGatewayChatUserTurnController(params: {
         }
       : {}),
   });
-  bindUserTurnInputActor(recorder, { phase: "acceptInput", acquire: admission.acquireInputActor });
+  bindUserTurnInputActor(recorder, {
+    phase: "acceptInput",
+    acquire: admission.acquireInputActor,
+    restoreSignal: admission.activeRunAbort.controller.signal,
+  });
   if (deferTranscript) {
     bindDeferredUserTurnAdmission(recorder);
   }
