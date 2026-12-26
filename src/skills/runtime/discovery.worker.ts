@@ -110,6 +110,7 @@ async function prepareResourceRootIdentity(skill: Skill): Promise<Skill["resourc
 }
 
 const SCAN_PROGRESS_INTERVAL_MS = 250;
+const MAX_DISCOVERY_DIGEST_BYTES = 8n * 1024n * 1024n;
 
 async function digestSyncedSkillTree(
   root: string,
@@ -117,9 +118,10 @@ async function digestSyncedSkillTree(
 ): Promise<{ digest: string; stamp: string } | undefined> {
   const hash = createHash("sha256");
   const stamp = createHash("sha256");
-  const visit = async (file: string, relative: string): Promise<void> => {
+  let remaining = MAX_DISCOVERY_DIGEST_BYTES;
+  const visit = async (file: string, relative: string): Promise<boolean> => {
     if (!shouldSyncSkillPath(file)) {
-      return;
+      return true;
     }
     reportProgress();
     const stat = await fs.lstat(file, { bigint: true });
@@ -127,17 +129,28 @@ async function digestSyncedSkillTree(
     if (stat.isDirectory()) {
       hash.update(`directory\0${relative}\0${stat.mode}\0`);
       for (const name of (await fs.readdir(file)).toSorted()) {
-        await visit(path.join(file, name), `${relative}/${name}`);
+        if (!(await visit(path.join(file, name), `${relative}/${name}`))) {
+          return false;
+        }
       }
     } else if (stat.isSymbolicLink()) {
       hash.update(`link\0${relative}\0${await fs.readlink(file)}\0`);
     } else if (stat.isFile()) {
+      // A shared mapping can change bytes without advancing mtime or ctime.
+      // Leave incomplete trees to sandbox reconciliation, even when their stamps match.
+      if (stat.size > remaining) {
+        return false;
+      }
+      remaining -= stat.size;
       const { digest } = await sha256File(file, { maxBytes: Number(stat.size) });
       hash.update(`file\0${relative}\0${stat.mode}\0${digest}\0`);
     }
+    return true;
   };
   try {
-    await visit(root, "");
+    if (!(await visit(root, ""))) {
+      return undefined;
+    }
     return { digest: hash.digest("hex"), stamp: stamp.digest("hex") };
   } catch {
     return undefined;
@@ -363,10 +376,11 @@ const runTask: WorkerTaskHandler<SkillsDiscoveryOutput, SkillsDiscoveryInput> = 
           syncedTreeDigests.set(root, digest);
         }
         const observed = await digest;
-        if (observed) {
-          syncedDigests.push([root, observed.digest]);
-          syncedStamps.push(observed.stamp);
+        if (!observed) {
+          break;
         }
+        syncedDigests.push([root, observed.digest]);
+        syncedStamps.push(observed.stamp);
       }
       results.push({
         key,
