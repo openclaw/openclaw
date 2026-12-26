@@ -170,8 +170,9 @@ export async function runWriteConfigHealth(
       copyConfigResolutionFactsThroughRewrite(ctx.cfg, config);
       ctx.cfg = config;
     }
-    const legacyParentVersionOverride =
-      resolveLegacyParentVersionOverride(ctx).lastTouchedVersionOverride;
+    const lastTouchedVersionOverride =
+      resolveLegacyParentVersionOverride(ctx).lastTouchedVersionOverride ??
+      ctx.configResult.lastTouchedVersionOverride;
     const { findRetiredConfigUpgradeRequirement } =
       await import("../commands/doctor/shared/retired-config-formats.js");
     const { assertInstalledPluginIdRecoveryCurrent } =
@@ -191,6 +192,7 @@ export async function runWriteConfigHealth(
             cfg: currentStage.config,
             shouldWriteConfig: true,
             confirmedConfigSource: ctx.configResult.confirmedConfigSource,
+            lastTouchedVersionOverride: ctx.configResult.lastTouchedVersionOverride,
             referenceSource: ctx.configResult.referenceSource,
             persistCanonicalAgentRoster: currentStage.persistCanonicalAgentRoster,
             skipWizardMetadataForIncludeWrite: true,
@@ -374,9 +376,7 @@ export async function runWriteConfigHealth(
               ? ctx.configResult.persistCanonicalAgentRoster
               : undefined,
             preservedLegacyRootKeys: ctx.configResult.preservedLegacyRootKeys,
-            ...(legacyParentVersionOverride
-              ? { lastTouchedVersionOverride: legacyParentVersionOverride }
-              : {}),
+            ...(lastTouchedVersionOverride ? { lastTouchedVersionOverride } : {}),
           },
         });
       };

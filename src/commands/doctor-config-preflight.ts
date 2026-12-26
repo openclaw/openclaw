@@ -198,7 +198,14 @@ async function runDoctorConfigPreflightOperation(
             });
           }
         }
-        return planAutomaticConfigRepair(configSnapshot, modelMetadata);
+        return planAutomaticConfigRepair(configSnapshot, modelMetadata, process.env, {
+          onAdvisory: (message) => {
+            if (!preflightWarnings.includes(message)) {
+              preflightWarnings.push(message);
+              noteDoctorMigrationResult({ warnings: [message] });
+            }
+          },
+        });
       },
     );
   const planAdmittedConfigRepair = (

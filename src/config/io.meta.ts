@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { err, ok, type Result } from "@openclaw/normalization-core/result";
+import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import {
   getDatabaseEngineSelection,
   withDatabaseEngineSelection,
@@ -17,6 +18,7 @@ import { cloneConfigWithResolutionFacts } from "./resolution-facts.js";
 import { materializeSkillLibraryToolSplit } from "./skill-library-tool-split-migration.js";
 import { stampSkillWorkshopPluginMigration } from "./skill-workshop-plugin-migration.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
+import { completeWebFetchProviderMigration } from "./web-fetch-upgrade-routing.js";
 
 export const AUTO_MANAGED_CONFIG_META_PATHS = [
   ["meta", "lastTouchedVersion"],
@@ -24,6 +26,7 @@ export const AUTO_MANAGED_CONFIG_META_PATHS = [
   ["meta", "migrations", "utilityModelSeparation"],
   ["meta", "migrations", "skillWorkshopPlugin"],
   ["meta", "migrations", "skillLibraryToolSplit"],
+  ["meta", "migrations", "webFetchProvider"],
 ] as const;
 
 export function hasWebhookMigrationProgress(
@@ -68,22 +71,51 @@ export function projectWebhookMigrationIncludeWrite(
   return { config, paths };
 }
 
+type AuthoredWrite = { authoredSourceConfig: OpenClawConfig; authoredConfig: OpenClawConfig };
+
+function stampWebFetchProviderMigration(
+  cfg: OpenClawConfig,
+  previous: unknown,
+  authored?: AuthoredWrite,
+): OpenClawConfig {
+  const prev = asNullableRecord(previous) ?? {};
+  const before = getConfigValueAtPath(authored?.authoredSourceConfig ?? prev, [
+    "tools",
+    "web",
+    "fetch",
+    "provider",
+  ]);
+  const after = (authored?.authoredConfig ?? cfg).tools?.web?.fetch?.provider;
+  if (
+    getConfigValueAtPath(prev, ["meta", "migrations", "webFetchProvider"]) !== true &&
+    normalizeLowercaseStringOrEmpty(before) === normalizeLowercaseStringOrEmpty(after)
+  ) {
+    return cfg;
+  }
+  return completeWebFetchProviderMigration(cfg);
+}
+
 export function stampConfigWriteMetadata(
   cfg: OpenClawConfig,
   version?: string,
   previousConfig?: unknown,
   env: NodeJS.ProcessEnv = process.env,
+  authored?: AuthoredWrite,
 ): OpenClawConfig {
   const migrationStamped =
     previousConfig === undefined
       ? cfg
-      : materializeSkillLibraryToolSplit(
-          stampSkillWorkshopPluginMigration(
-            materializeModelPolicyAllowlist(cfg, previousConfig).config,
+      : stampWebFetchProviderMigration(
+          materializeSkillLibraryToolSplit(
+            stampSkillWorkshopPluginMigration(
+              materializeModelPolicyAllowlist(cfg, previousConfig).config,
+              previousConfig,
+            ),
             previousConfig,
-          ),
+          ).config,
           previousConfig,
-        ).config;
+          authored,
+        );
   if (resolveUpdateRehearsalRoot(env)) {
     const { meta: beforeMeta, ...before } = cfg;
     const { meta: afterMeta, ...after } = migrationStamped;
@@ -93,7 +125,8 @@ export function stampConfigWriteMetadata(
       (beforeMeta?.migrations?.skillWorkshopPlugin &&
         !afterMeta?.migrations?.skillWorkshopPlugin) ||
       (beforeMeta?.migrations?.skillLibraryToolSplit &&
-        !afterMeta?.migrations?.skillLibraryToolSplit);
+        !afterMeta?.migrations?.skillLibraryToolSplit) ||
+      (beforeMeta?.migrations?.webFetchProvider && !afterMeta?.migrations?.webFetchProvider);
     return !removedMarker && isDeepStrictEqual(before, after) ? cfg : migrationStamped;
   }
   return {

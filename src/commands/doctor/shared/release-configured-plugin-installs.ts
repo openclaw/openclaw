@@ -139,10 +139,11 @@ function addEligiblePluginId(cfg: OpenClawConfig, pluginIds: Set<string>, plugin
   pluginIds.add(normalized);
 }
 
-function shouldRunConfiguredPluginInstallReleaseStep(params: {
+async function shouldRunConfiguredPluginInstallReleaseStep(params: {
   currentVersion?: string | null;
   touchedVersion?: string | null;
-}): boolean {
+  env?: NodeJS.ProcessEnv;
+}): Promise<boolean> {
   const currentComparedToRelease = compareOpenClawVersions(
     params.currentVersion ?? VERSION,
     CONFIGURED_PLUGIN_INSTALL_RELEASE_VERSION,
@@ -150,8 +151,17 @@ function shouldRunConfiguredPluginInstallReleaseStep(params: {
   if (currentComparedToRelease === null || currentComparedToRelease < 0) {
     return false;
   }
+  let writer = params.touchedVersion;
+  if (!writer) {
+    const { readExistingStateWriterVersion } =
+      await import("../../../state/existing-state-writer.js");
+    const existing = await readExistingStateWriterVersion(params.env ?? process.env);
+    if (compareOpenClawVersions(existing, params.currentVersion ?? VERSION) !== 0) {
+      writer = existing;
+    }
+  }
   const touchedComparedToRelease = compareOpenClawVersions(
-    params.touchedVersion,
+    writer,
     CONFIGURED_PLUGIN_INSTALL_RELEASE_VERSION,
   );
   return touchedComparedToRelease === null || touchedComparedToRelease < 0;
@@ -213,12 +223,7 @@ export async function checkConfiguredPluginInstallReleaseStepPending(params: {
   if (configured.pluginIds.length === 0 && configured.channelIds.length === 0) {
     return "none";
   }
-  if (
-    shouldRunConfiguredPluginInstallReleaseStep({
-      currentVersion: params.currentVersion,
-      touchedVersion: params.touchedVersion,
-    })
-  ) {
+  if (await shouldRunConfiguredPluginInstallReleaseStep(params)) {
     return "work";
   }
   return (await isMissingPluginInstallRepairNoOpForIds({
@@ -248,10 +253,7 @@ export async function maybeRunConfiguredPluginInstallReleaseStep(params: {
   const env = params.env ?? process.env;
   const updateInProgress = shouldDeferConfiguredPluginInstallRepair(env);
   const configured = collectReleaseConfiguredPluginIds({ cfg: params.cfg, env });
-  const shouldRunReleaseStep = shouldRunConfiguredPluginInstallReleaseStep({
-    currentVersion: params.currentVersion,
-    touchedVersion: params.touchedVersion,
-  });
+  const shouldRunReleaseStep = await shouldRunConfiguredPluginInstallReleaseStep(params);
   if (configured.pluginIds.length === 0 && configured.channelIds.length === 0) {
     return { changes: [], warnings: [], completed: shouldRunReleaseStep, touchedConfig: false };
   }

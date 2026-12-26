@@ -1213,6 +1213,14 @@ describe("config cli", () => {
   });
 
   describe("config unset", () => {
+    it("records an explicit fetch opt-out even when the slot was never set", async () => {
+      setSnapshot({ tools: { web: { fetch: { maxChars: 4321 } } } });
+      await runConfigCommand(["config", "unset", "tools.web.fetch.provider"]);
+      expect(mockWriteConfigFile.mock.calls[0]?.[0]).toMatchObject({
+        meta: { migrations: { webFetchProvider: true } },
+        tools: { web: { fetch: { maxChars: 4321 } } },
+      });
+    });
     it("prints unset dry-run JSON for an absent path", async () => {
       const resolved: OpenClawConfig = {
         gateway: { port: 18789 },

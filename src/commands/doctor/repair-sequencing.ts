@@ -70,6 +70,7 @@ import { repairStaleOAuthProfileShadows } from "./shared/stale-oauth-profile-sha
 import { maybeRepairStalePluginConfig } from "./shared/stale-plugin-config.js";
 import { maybeRepairStaleSubagentAllowlists } from "./shared/stale-subagent-allowlist.js";
 import { isUpdatePackageSwapInProgress } from "./shared/update-phase.js";
+import { preserveLegacyWebFetchProvider } from "./shared/web-fetch-provider-repair.js";
 
 export async function runDoctorRepairSequence(params: {
   state: DoctorConfigMutationState;
@@ -328,6 +329,10 @@ export async function runDoctorRepairSequence(params: {
   if (!packageSwapInProgress && !hasUnscopedInstallRepairWarnings) {
     applyMutation(repairStalePluginConfig(state.candidate));
   }
+  const fetchRepair = await runWithCurrentPluginMetadata(() =>
+    preserveLegacyWebFetchProvider(state.candidate, env),
+  );
+  applyMutation(fetchRepair);
   await applyRepairStages([
     maybeRepairInvalidPluginConfig,
     maybeRepairAllowlistPolicyAllowFrom,

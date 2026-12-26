@@ -6,7 +6,10 @@ import {
   type ChannelContractInspection,
 } from "./runtime-config-collectors-channels.js";
 import { collectCoreConfigAssignments } from "./runtime-config-collectors-core.js";
-import { collectPluginConfigAssignments } from "./runtime-config-collectors-plugins.js";
+import {
+  collectPluginConfigAssignments,
+  collectStandaloneWebFetchAssignments,
+} from "./runtime-config-collectors-plugins.js";
 import type { ResolverContext } from "./runtime-shared.js";
 
 export async function collectConfigAssignments(params: {
@@ -39,10 +42,12 @@ export async function collectConfigAssignments(params: {
 
   await collectChannelConfigAssignments({ ...params, defaults });
 
-  collectPluginConfigAssignments({
+  const pluginParams = {
     config: params.config,
     defaults,
     context: params.context,
     loadablePluginOrigins: params.loadablePluginOrigins,
-  });
+  };
+  collectPluginConfigAssignments(pluginParams);
+  await collectStandaloneWebFetchAssignments(pluginParams);
 }

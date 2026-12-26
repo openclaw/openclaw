@@ -304,7 +304,12 @@ merge a nested value such as voice settings.
     `getCredentialValue`, `setCredentialValue`, and `createTool` are all
     required.
 
-    During automatic web fetch fallback, `context.sourceMaxChars` is the most
+    Declare your provider IDs in `contracts.webFetchProviders` and
+    `contracts.webSearchProviders`. At runtime, only `tools.web.fetch.provider`
+    selects a fetch fallback. A readable direct response does not call your provider.
+    New fetch providers must omit `autoDetectOrder`. Current OpenClaw does not use a plugin’s declared priority, even during migration. If your plugin still supports an older credential-ordered OpenClaw release, changing or removing its old priority can change fallback on that host. A refreshed plugin install receipt does not establish what served before the refresh. An earlier declaration of search or fetch capability can inform upgrade notices, but the released registry did not record a winning recipient. If no choice was saved, the operator selects the fallback or records that none should be used. Web search auto-detection is independent.
+
+    During web fetch fallback, `context.sourceMaxChars` is the most
     extracted text the host needs. Return it unwrapped in `text` and set
     `truncated` if the body is incomplete. The host wraps it and enforces
     `maxChars`. When your provider is called directly, it owns wrapping and limits.

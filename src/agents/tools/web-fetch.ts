@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { lookup } from "node:dns/promises";
+import { isIP } from "node:net";
 import { attachmentClassFromMime } from "@openclaw/media-core/attachment-classify";
 import {
   detectMime,
@@ -19,17 +21,28 @@ import {
 import { containsAsciiControlCharacter } from "@openclaw/normalization-core/string-normalization";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { Type, type Static } from "typebox";
+import { resolveControlUiSessionLinkBase } from "../../config/control-ui-link-base.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import type { GuardedFetchResult } from "../../infra/net/fetch-guard.js";
+import { normalizeHostname } from "../../infra/net/hostname.js";
 import {
-  assertHostnameAllowedWithPolicy,
-  resolveSsrFPolicyForUrl,
+  resolvePinnedHostnameWithPolicy,
   SsrFBlockedError,
   type LookupFn,
+  type SsrFPolicy,
 } from "../../infra/net/ssrf.js";
 import { logDebug, logWarn } from "../../logger.js";
-import { assertSecretOwnerAvailable } from "../../secrets/runtime-degraded-state.js";
+import {
+  UnsupportedGatewaySecretResolutionError,
+  GatewayAccessSecretResolutionError,
+} from "../../secrets/resolve-errors.js";
+import {
+  findActiveDegradedSecretOwner,
+  isSecretOwnerAvailable,
+  redactSecretDegradationReason,
+  SecretSurfaceUnavailableError,
+} from "../../secrets/runtime-degraded-state.js";
 import { runtimeWebSecretOwnerId } from "../../secrets/runtime-web-secret-owner.js";
 import type { RuntimeWebFetchMetadata } from "../../secrets/runtime-web-tools.types.js";
 import {
@@ -39,7 +52,9 @@ import {
 } from "../../security/external-content.js";
 import { createLazyPromise } from "../../shared/lazy-promise.js";
 import { isRecord } from "../../utils.js";
+import { buildTimeoutAbortSignal } from "../../utils/fetch-timeout.js";
 import { extractReadableContent } from "../../web-fetch/content-extractors.runtime.js";
+import { isDirectOnlyHostname } from "../../web-fetch/public-target.js";
 import { resolveWebProviderConfig } from "../../web/provider-runtime-shared.js";
 import type { SandboxFsBridge } from "../sandbox/fs-bridge.types.js";
 import { stringEnum } from "../schema/string-enum.js";
@@ -171,6 +186,7 @@ const WebFetchOutputSchema = Type.Object(
     tookMs: Type.Integer({ minimum: 0 }),
     text: Type.String(),
     warning: Type.Optional(Type.String()),
+    nextStep: Type.Optional(Type.String()),
     cached: Type.Optional(Type.Literal(true)),
   },
   { additionalProperties: false },
@@ -220,6 +236,73 @@ function resolveFetchHeaders(fetch?: WebFetchConfig): Record<string, string> | u
     .map(({ name, value }) => [name, value] as const)
     .toSorted(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
   return entries.length > 0 ? Object.fromEntries(entries) : undefined;
+}
+
+function webFetchFailure(error: unknown): { hint: string; limited?: true } {
+  if (!isRecord(error)) {
+    return { hint: "" };
+  }
+  const status = error.status ?? error.statusCode;
+  if (
+    typeof status !== "number" ||
+    !Number.isInteger(status) ||
+    status < 100 ||
+    status > 599 ||
+    (status >= 200 && status < 300)
+  ) {
+    return error.code === "insufficient_quota" || error.code === "rate_limit_exceeded"
+      ? { hint: ": rate limit or quota", limited: true }
+      : { hint: "" };
+  }
+  if (error.code === "target_http_status") {
+    return { hint: `: target HTTP ${status}` };
+  }
+  return status === 429
+    ? { hint: ": HTTP 429 (rate limit or quota)", limited: true }
+    : { hint: `: HTTP ${status}` };
+}
+
+type FetchRecovery = "direct" | "setup" | "credential" | "limit";
+
+function unreadablePageNextStep(
+  config: OpenClawConfig | undefined,
+  recovery: FetchRecovery,
+  terminal: boolean,
+): string {
+  if (terminal) {
+    const action = "Open the document or page in your browser.";
+    if (recovery === "limit") {
+      return action + " Retry later or check the selected fetch provider's quota.";
+    }
+    if (recovery === "credential") {
+      return (
+        action + " Repair the selected fetch provider's credential and run openclaw secrets reload."
+      );
+    }
+    if (recovery === "setup") {
+      return action + " To set up a fetch provider, open Plugins, Web category.";
+    }
+    return action;
+  }
+  const action =
+    "If the browser tool is available this turn, use it to open the page first. If it is unavailable or cannot read the page, tell the user the page could not be read";
+  if (recovery === "limit") {
+    return action + "; ask them to retry later or check the selected fetch provider's quota.";
+  }
+  if (recovery === "credential") {
+    return (
+      action +
+      "; ask them to repair the selected fetch provider's credential and run openclaw secrets reload."
+    );
+  }
+  if (recovery === "direct") {
+    return action + ".";
+  }
+  const base = resolveControlUiSessionLinkBase(config);
+  const location = base
+    ? `Plugins, Web category (${base}/plugins?category=web)`
+    : "Plugins, Web category";
+  return `${action} and they can set up a fetch provider in ${location}.`;
 }
 
 function looksLikeHtml(value: string): boolean {
@@ -470,6 +553,8 @@ async function buildWebFetchPayload(params: {
 
 export function createWebFetchTool(options?: {
   config?: OpenClawConfig;
+  resolveFallbackConfig?: (providerId: string) => Promise<OpenClawConfig>;
+  terminal?: boolean;
   sandboxed?: boolean;
   sandboxRoot?: string;
   sandboxFsBridge?: SandboxFsBridge;
@@ -497,11 +582,7 @@ export function createWebFetchTool(options?: {
     parameters: WebFetchSchema,
     outputSchema: WebFetchOutputSchema,
     execute: async (_toolCallId, args, signal, onUpdate) => {
-      const {
-        config,
-        providerSelectionId,
-        runtimeMetadata: runtimeWebFetch,
-      } = resolveWebToolRuntimeContext({
+      const { config, runtimeMetadata: runtimeWebFetch } = resolveWebToolRuntimeContext({
         kind: "fetch",
         config: options?.config,
         lateBindRuntimeConfig: options?.lateBindRuntimeConfig,
@@ -511,16 +592,7 @@ export function createWebFetchTool(options?: {
       if (executionFetch?.enabled === false) {
         throw new Error("web_fetch is disabled.");
       }
-      if (providerSelectionId) {
-        assertSecretOwnerAvailable(
-          "capability",
-          runtimeWebSecretOwnerId("fetch", providerSelectionId),
-        );
-      }
-      const providerCacheKey =
-        normalizeOptionalLowercaseString(runtimeWebFetch?.selectedProvider) ??
-        normalizeOptionalLowercaseString(runtimeWebFetch?.providerConfigured) ??
-        normalizeOptionalLowercaseString(executionFetch?.provider);
+      const explicitProvider = normalizeOptionalLowercaseString(executionFetch?.provider);
       const readabilityEnabled = executionFetch?.readability !== false;
       const userAgent =
         (typeof executionFetch?.userAgent === "string" && executionFetch.userAgent) ||
@@ -530,13 +602,6 @@ export function createWebFetchTool(options?: {
         DEFAULT_FETCH_MAX_RESPONSE_BYTES,
         { min: FETCH_MAX_RESPONSE_BYTES_MIN, max: FETCH_MAX_RESPONSE_BYTES_MAX },
       );
-      const resolveProviderFallback = createLazyPromise(async () => {
-        const { resolveWebFetchDefinition } = await loadWebFetchRuntime();
-        return resolveWebFetchDefinition({
-          config,
-          runtimeWebFetch,
-        });
-      });
       const params = args as Record<string, unknown>;
       const url = sanitizeWebFetchUrl(
         readToolStringParam(params, "url", { required: true, trim: false }),
@@ -577,7 +642,7 @@ export function createWebFetchTool(options?: {
         );
         const headers = resolveFetchHeaders(executionFetch);
         const useTrustedEnvProxy = executionFetch?.useTrustedEnvProxy === true;
-        const ssrfPolicy = hostnameAllowlist
+        const ssrfPolicy: SsrFPolicy | undefined = hostnameAllowlist?.length
           ? { ...executionFetch?.ssrfPolicy, hostnameAllowlist }
           : executionFetch?.ssrfPolicy;
         const lookupFn = options?.lookupFn;
@@ -587,19 +652,143 @@ export function createWebFetchTool(options?: {
             : { owner: options?.spillOwner }),
           signal,
         };
-        const fetchWebPayload = async (): Promise<Record<string, unknown>> => {
+        let deferredCredentialError: Error | undefined;
+        const fetchWebPayload = async (requested: URL): Promise<Record<string, unknown>> => {
           const start = Date.now();
+          const domainPolicy =
+            ssrfPolicy?.blockedHostnames?.length || ssrfPolicy?.hostnameAllowlist?.length;
+          const resolveDns: LookupFn = lookupFn ?? lookup;
+          const directAnswers = new Map<string, ReturnType<LookupFn>[]>();
+          const attemptedHosts = new Set<string>();
+          let attemptedCredentialedUrl = false;
+          let receivedResponse = false;
+          const directLookup: LookupFn | undefined = !domainPolicy
+            ? (host, opts) => {
+                const answers = resolveDns(host, opts);
+                const previous = directAnswers.get(host);
+                if (previous) {
+                  previous.push(answers);
+                } else {
+                  directAnswers.set(host, [answers]);
+                }
+                return answers;
+              }
+            : lookupFn;
+          let finalUrl = url;
+          let unavailableFallbackHint = "";
+          let recovery: FetchRecovery = "direct";
+          const nextStep = () =>
+            unreadablePageNextStep(config, recovery, options?.terminal === true);
           async function fetchProviderPayload(
             urlToFetch: string,
             accept?: (providerText: string) => boolean,
           ): Promise<Record<string, unknown> | null> {
-            if (ssrfPolicy?.blockedHostnames?.length || hostnameAllowlist?.length) {
+            const final = new URL(finalUrl);
+            const hosts = new Set([
+              ...directAnswers.keys(),
+              ...attemptedHosts,
+              normalizeHostname(requested.hostname),
+              normalizeHostname(final.hostname),
+            ]);
+            if (
+              domainPolicy ||
+              attemptedCredentialedUrl ||
+              requested.username ||
+              requested.password ||
+              final.username ||
+              final.password ||
+              [...hosts].some((host) => isDirectOnlyHostname(host, ssrfPolicy))
+            ) {
               return null;
             }
+            async function hasPublicTargets(allowNewLookup: boolean): Promise<boolean> {
+              if (!allowNewLookup && [...hosts].some((host) => !directAnswers.has(host))) {
+                return false;
+              }
+              const deadline = buildTimeoutAbortSignal({
+                signal,
+                timeoutMs: timeoutSeconds * 1000,
+              });
+              try {
+                for (const host of hosts) {
+                  const { addresses } = await resolvePinnedHostnameWithPolicy(host, {
+                    lookupFn: async (name, opts) => {
+                      const answers = directAnswers.get(name);
+                      return answers ? (await Promise.all(answers)).flat() : resolveDns(name, opts);
+                    },
+                    signal: deadline.signal,
+                  });
+                  if (!addresses.every((address) => isIP(address))) {
+                    return false;
+                  }
+                }
+                return true;
+              } catch {
+                throwIfFetchAborted(signal);
+                return false;
+              } finally {
+                deadline.cleanup();
+              }
+            }
             const tookMs = Date.now() - start;
-            const providerFallback = await resolveProviderFallback();
+            if (explicitProvider) {
+              const owner = findActiveDegradedSecretOwner(
+                "capability",
+                runtimeWebSecretOwnerId("fetch", explicitProvider),
+              );
+              if (owner) {
+                const reason = redactSecretDegradationReason(owner.reason);
+                if (await hasPublicTargets(false)) {
+                  recovery = "credential";
+                  unavailableFallbackHint = ` Fetch provider ${explicitProvider} credential is unavailable (${reason}).`;
+                }
+                const error = new SecretSurfaceUnavailableError({ ...owner, reason });
+                error.message += `\n${nextStep()}`;
+                throw error;
+              }
+            }
+            const { resolveWebFetchDefinition } = await loadWebFetchRuntime();
+            const resolveFallbackConfig = options?.resolveFallbackConfig;
+            let providerFallback =
+              explicitProvider && resolveFallbackConfig
+                ? null
+                : resolveWebFetchDefinition({ config, runtimeWebFetch });
             throwIfFetchAborted(signal);
-            if (!providerFallback) {
+            if (
+              !(await hasPublicTargets(
+                Boolean(explicitProvider && (resolveFallbackConfig || providerFallback)),
+              ))
+            ) {
+              return null;
+            }
+            if (explicitProvider && resolveFallbackConfig) {
+              const prepared = await resolveFallbackConfig(explicitProvider).catch(
+                (error: unknown) => {
+                  throwIfFetchAborted(signal);
+                  const action =
+                    error instanceof GatewayAccessSecretResolutionError
+                      ? "Check Gateway access and the configured credential source, then retry."
+                      : error instanceof UnsupportedGatewaySecretResolutionError
+                        ? "Update the Gateway or rerun this command where the credential can be resolved locally."
+                        : "Repair the selected provider's credential and run openclaw secrets reload.";
+                  const remedy = `Fetch provider ${explicitProvider} credential could not be resolved. ${action}`;
+                  unavailableFallbackHint = ` ${remedy}`;
+                  deferredCredentialError =
+                    options?.terminal && error instanceof Error ? error : new Error(remedy);
+                  throw deferredCredentialError;
+                },
+              );
+              throwIfFetchAborted(signal);
+              providerFallback = resolveWebFetchDefinition({
+                config: prepared,
+                runtimeWebFetch,
+              });
+            }
+            if (!explicitProvider || !providerFallback) {
+              recovery = "setup";
+              unavailableFallbackHint = explicitProvider
+                ? ` Fetch provider ${explicitProvider} is unavailable.`
+                : "";
               return null;
             }
             let rawPayload: unknown;
@@ -610,23 +799,38 @@ export function createWebFetchTool(options?: {
               );
             } catch (error) {
               throwIfFetchAborted(signal);
-              throw error;
+              const failure = webFetchFailure(error);
+              if (failure.limited) {
+                recovery = "limit";
+              }
+              unavailableFallbackHint = ` Fetch provider ${explicitProvider} failed${failure.hint}.`;
+              throw new Error(
+                `Fetch provider ${explicitProvider} failed: ${error instanceof Error ? error.message : String(error)}\n${nextStep()}`,
+                { cause: error },
+              );
             }
             throwIfFetchAborted(signal);
-            if (accept) {
-              const providerText = isRecord(rawPayload) ? rawPayload.text : undefined;
-              if (!accept(typeof providerText === "string" ? providerText : "")) {
-                return null;
-              }
+            const providerText = isRecord(rawPayload) ? rawPayload.text : undefined;
+            if (
+              typeof providerText !== "string" ||
+              !providerText.trim() ||
+              (accept && !accept(providerText))
+            ) {
+              unavailableFallbackHint = ` Fetch provider ${explicitProvider} returned no usable content.`;
+              return null;
             }
             const reportedFinalUrl = URL.parse(
               normalizeProviderFinalUrl(isRecord(rawPayload) ? rawPayload.finalUrl : undefined) ??
                 "",
             );
-            if (reportedFinalUrl) {
-              assertHostnameAllowedWithPolicy(
-                reportedFinalUrl.hostname,
-                resolveSsrFPolicyForUrl(reportedFinalUrl, ssrfPolicy),
+            if (
+              reportedFinalUrl &&
+              isDirectOnlyHostname(normalizeHostname(reportedFinalUrl.hostname), ssrfPolicy)
+            ) {
+              recovery = "direct";
+              unavailableFallbackHint = "";
+              throw new SsrFBlockedError(
+                "Fetch provider returned a private/internal/special-use final URL.",
               );
             }
             return await buildWebFetchPayload({
@@ -641,7 +845,6 @@ export function createWebFetchTool(options?: {
           }
 
           let directFetch: GuardedFetchResult;
-          let finalUrl = url;
           try {
             const { fetchWithWebToolsNetworkGuard } = await loadWebGuardedFetch();
             directFetch = await fetchWithWebToolsNetworkGuard({
@@ -649,7 +852,16 @@ export function createWebFetchTool(options?: {
               maxRedirects,
               timeoutSeconds,
               signal,
-              lookupFn,
+              lookupFn: directLookup,
+              onRequest: (requestUrl) => {
+                const hop = new URL(requestUrl);
+                attemptedHosts.add(normalizeHostname(hop.hostname));
+                attemptedCredentialedUrl ||= Boolean(hop.username || hop.password);
+                receivedResponse = false;
+              },
+              onResponse: () => {
+                receivedResponse = true;
+              },
               useEnvProxy: useTrustedEnvProxy,
               policy: ssrfPolicy,
               capture: headers ? { sensitiveRequestHeaderNames: Object.keys(headers) } : undefined,
@@ -664,14 +876,17 @@ export function createWebFetchTool(options?: {
             });
             finalUrl = directFetch.finalUrl;
           } catch (error) {
-            if (error instanceof SsrFBlockedError || signal?.aborted) {
+            if (error instanceof SsrFBlockedError || signal?.aborted || receivedResponse) {
               throw error;
             }
             const payload = await fetchProviderPayload(finalUrl);
             if (payload) {
               return payload;
             }
-            throw error;
+            throw new Error(
+              `${error instanceof Error ? error.message : String(error)}\n${nextStep()}`,
+              { cause: error },
+            );
           }
 
           const { response: res, release, signal: extractionSignal = signal } = directFetch;
@@ -699,14 +914,33 @@ export function createWebFetchTool(options?: {
                 }
                 detail = truncateWebFetchText(errorText.trim(), DEFAULT_ERROR_MAX_CHARS).text;
               }
+              const guidance = nextStep();
               const wrappedDetail = wrapWebFetchContent(
                 detail || res.statusText,
-                DEFAULT_ERROR_MAX_CHARS,
+                DEFAULT_ERROR_MAX_CHARS - unavailableFallbackHint.length - guidance.length - 1,
               );
-              throw new Error(`Web fetch failed (${res.status}): ${wrappedDetail.text}`);
+              throw new Error(
+                `Web fetch failed (${res.status}): ${wrappedDetail.text}${unavailableFallbackHint} ${guidance}`,
+              );
             }
 
             const contentType = normalizeContentType(res.headers.get("content-type"));
+            const directResult = (fields: Record<string, unknown>) =>
+              buildWebFetchPayload({
+                payload: { ...fields, finalUrl, status: res.status },
+                requestedUrl: url,
+                extractMode,
+                maxChars: fetchMaxChars,
+                tookMs: Date.now() - start,
+                output: fetchOutput,
+              });
+            if (res.status === 204 || res.status === 205) {
+              throwIfFetchAborted(signal);
+              return await directResult({
+                contentType: contentType ?? "application/octet-stream",
+                text: "",
+              });
+            }
             let resolvedMime = contentType;
             if (!contentType || contentType === "application/octet-stream") {
               const disposition = res.headers.get("content-disposition");
@@ -734,8 +968,7 @@ export function createWebFetchTool(options?: {
                 return payload;
               }
               throw new Error(
-                "Web fetch can't read this document without a service that extracts its text. " +
-                  "Learn more: https://docs.openclaw.ai/tools/web-fetch#firecrawl-fallback",
+                `Web fetch cannot extract text from this document locally.${unavailableFallbackHint} ${nextStep()}`,
               );
             }
 
@@ -751,20 +984,23 @@ export function createWebFetchTool(options?: {
             let title: string | undefined;
             let extractor = "raw";
             let text = body;
-            let thinContentWarning: string | undefined;
+            let extractionWarning: string | undefined;
             if (normalizedContentType === "text/markdown") {
               extractor = "cf-markdown";
               if (extractMode === "text") {
                 text = markdownToText(body);
               }
-            } else if (["text/html", "application/xhtml+xml"].includes(normalizedContentType)) {
+            } else if (
+              ["text/html", "application/xhtml+xml"].includes(normalizedContentType) &&
+              (!headers || body.trim())
+            ) {
               if (!readabilityEnabled) {
                 const payload = await fetchProviderPayload(finalUrl);
                 if (payload) {
                   return payload;
                 }
                 throw new Error(
-                  "Web fetch extraction failed: Readability disabled and no fetch provider is available.",
+                  `Web fetch extraction failed: Readability disabled.${unavailableFallbackHint} ${nextStep()}`,
                 );
               }
               let extracted = await extractReadableContent({
@@ -774,7 +1010,7 @@ export function createWebFetchTool(options?: {
                 config,
                 signal: extractionSignal,
               });
-              if (!extracted?.text) {
+              if (!extracted?.text.trim()) {
                 let payload: Record<string, unknown> | null = null;
                 try {
                   payload = await fetchProviderPayload(finalUrl);
@@ -789,13 +1025,18 @@ export function createWebFetchTool(options?: {
                   extractMode,
                 });
                 if (!basic?.text) {
-                  const providerLabel =
-                    (await resolveProviderFallback())?.provider.label ?? "provider fallback";
+                  if (deferredCredentialError) {
+                    throw deferredCredentialError;
+                  }
                   throw new Error(
-                    `Web fetch extraction failed: Readability, ${providerLabel}, and basic HTML cleanup returned no content.`,
+                    `Web fetch extraction failed: Readability and basic HTML cleanup returned no content.${unavailableFallbackHint} ${nextStep()}`,
                   );
                 }
                 extracted = { ...basic, extractor: "raw-html" };
+                const reason = detectThinHtmlContent({ html: body, text: basic.text });
+                if (reason) {
+                  extractionWarning = formatThinContentWarning(reason, unavailableFallbackHint);
+                }
               } else {
                 const thinReason = detectThinHtmlContent({ html: body, text: extracted.text });
                 if (thinReason) {
@@ -820,7 +1061,7 @@ export function createWebFetchTool(options?: {
                   if (payload) {
                     return payload;
                   }
-                  thinContentWarning = formatThinContentWarning(thinReason);
+                  extractionWarning = formatThinContentWarning(thinReason, unavailableFallbackHint);
                 }
               }
               ({ text, title, extractor } = extracted);
@@ -843,25 +1084,26 @@ export function createWebFetchTool(options?: {
               }
             }
 
-            return await buildWebFetchPayload({
-              payload: {
-                finalUrl,
-                status: res.status,
-                contentType: normalizedContentType,
-                title,
-                extractor,
-                text,
-                warning:
-                  [responseTruncatedWarning, thinContentWarning].filter(Boolean).join(" ") ||
-                  undefined,
-                truncated: bodyResult.truncated,
-              },
-              requestedUrl: url,
-              extractMode,
-              maxChars: fetchMaxChars,
-              tookMs: Date.now() - start,
-              output: fetchOutput,
+            if (!text.trim()) {
+              const payload = headers ? null : await fetchProviderPayload(finalUrl);
+              if (payload) {
+                return payload;
+              }
+              extractionWarning =
+                "The response contained no readable text." + unavailableFallbackHint;
+            }
+
+            const result = await directResult({
+              contentType: normalizedContentType,
+              title,
+              extractor,
+              text,
+              warning:
+                [responseTruncatedWarning, extractionWarning].filter(Boolean).join(" ") ||
+                undefined,
+              truncated: bodyResult.truncated,
             });
+            return extractionWarning ? { ...result, recovery } : result;
           } finally {
             if (!res.bodyUsed) {
               void res.body?.cancel().catch(() => undefined);
@@ -882,7 +1124,9 @@ export function createWebFetchTool(options?: {
             cacheScope ? `sandbox:${cacheScope}` : "",
             `user-agent:${sha256Hex(userAgent)}`,
             `readability:${readabilityEnabled}`,
-            providerCacheKey ? `provider:${providerCacheKey}` : "",
+            explicitProvider
+              ? `provider:${explicitProvider}:${isSecretOwnerAvailable("capability", runtimeWebSecretOwnerId("fetch", explicitProvider))}`
+              : "",
             ssrfPolicy ? `ssrf-policy:${sha256Hex(JSON.stringify(ssrfPolicy))}` : "",
             useTrustedEnvProxy ? "trusted-env-proxy" : "",
             headersCacheKey ? `headers:${headersCacheKey}` : "",
@@ -915,14 +1159,25 @@ export function createWebFetchTool(options?: {
             }
           }
 
-          const payload = await fetchWebPayload();
+          const payload = await fetchWebPayload(parsedUrl);
           throwIfFetchAborted(signal);
-          if (!fetchOutput.sandbox || !payload.truncated || payload.spill) {
+          if (
+            (!deferredCredentialError || !payload.recovery) &&
+            (!fetchOutput.sandbox || !payload.truncated || payload.spill)
+          ) {
             writeCache(FETCH_CACHE, cacheKey, payload, cacheTtlMs);
           }
           return payload;
         };
-        const result = await runWebFetch();
+        const { recovery, ...result } = await runWebFetch();
+        if (
+          recovery === "direct" ||
+          recovery === "setup" ||
+          recovery === "credential" ||
+          recovery === "limit"
+        ) {
+          result.nextStep = unreadablePageNextStep(config, recovery, options?.terminal === true);
+        }
         const {
           extractor: _extractor,
           length: _length,

@@ -35,6 +35,7 @@ type DoctorConfigResult = {
   retirementOnlyBlockers?: readonly string[];
   sourceConfigValid?: boolean;
   sourceLastTouchedVersion?: string;
+  lastTouchedVersionOverride?: string;
   skipPluginValidationOnWrite?: boolean;
   explicitSetPaths?: readonly (readonly string[])[];
   persistCanonicalAgentRoster?: boolean;

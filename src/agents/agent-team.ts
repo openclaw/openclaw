@@ -36,6 +36,7 @@ export async function createAgentTeam(
     prefix?: string;
     workspaceRoot?: string;
     bootstrapFirstAgent?: boolean;
+    firstLocalConfigWrite?: Parameters<typeof createAgent>[0]["firstLocalConfigWrite"];
     expectedConfigHash?: string | null;
     beforePersistentApply?: () => void;
     provenance?: Parameters<typeof createAgent>[0]["provenance"];
@@ -134,6 +135,9 @@ export async function createAgentTeam(
                 : { allowAgents: [] },
           },
           bootstrapFirstAgent: index === 0 && bootstrapFirstAgent,
+          ...(index === 0 && params.firstLocalConfigWrite
+            ? { firstLocalConfigWrite: params.firstLocalConfigWrite }
+            : {}),
           ...(index === 0 && Object.hasOwn(params, "expectedConfigHash")
             ? { expectedConfigHash: params.expectedConfigHash }
             : {}),

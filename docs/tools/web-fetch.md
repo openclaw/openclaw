@@ -2,7 +2,7 @@
 summary: "web_fetch tool -- HTTP fetch with readable content extraction"
 read_when:
   - You want to fetch a URL and extract readable content
-  - You need to configure web_fetch or its Firecrawl fallback
+  - You need to configure web_fetch or choose a fallback provider
   - You want to understand web_fetch limits and caching
 title: "Web fetch"
 sidebarTitle: "Web Fetch"
@@ -42,6 +42,7 @@ Truncate output to this many characters. Clamped to `tools.web.fetch.maxCharsCap
 | `extractMode`, `extractor`           | How the content was extracted.                                                          |
 | `contentType`, `title`, `warning`    | Included when available.                                                                |
 | `text`                               | The content, marked as untrusted external content (`externalContent`).                  |
+| `nextStep`                           | What to try when the response contains no readable content.                             |
 | `truncated`, `length`, `rawLength`   | Whether content was cut, and its length with and without the untrusted-content wrapper. |
 | `fetchedAt`, `tookMs`, `cached`      | When it was fetched, how long it took, and whether it came from the cache.              |
 | `spill: { path, chars, truncated? }` | Where the rest was saved. See [Saved output](#saved-output).                            |
@@ -51,13 +52,35 @@ Hooks and Code Mode do. `text`, `title`, and `warning` share the `maxChars` limi
 
 ## How it works
 
-1. OpenClaw sends an HTTP GET with a Chrome-like User-Agent. It blocks private and internal hosts, and checks every redirect.
-2. It extracts the main content with Readability.
-3. If that fails, or the page needs JavaScript, it tries a fetch provider such as Firecrawl when one is available.
-4. It caches the result for 15 minutes. Set `tools.web.fetch.cacheTtlMinutes: 0` to turn the cache off. A provider can have its own cache, such as Firecrawl's `maxAgeMs`.
+1. OpenClaw sends a direct HTTP GET. It checks the destination and every redirect against your network policy.
+2. A `204 No Content` or `205 Reset Content` response returns directly without a provider call. For HTML, OpenClaw extracts the main content locally with Readability.
+3. If the request fails, the page yields no useful text (for example, only a JavaScript placeholder), or the response is a PDF or Office document, OpenClaw can retry the public URL through your [selected fetch provider](#provider-selection).
+4. If the page is still unreadable, the agent tries the [browser tool](/tools/browser) first if it is available. If the browser is unavailable or cannot read the page, the agent tells you. If no fetch provider is available for a public URL, you can set one up in **Plugins, Web category**. If the selected provider reports a rate limit, retry later or check its quota. If its credential is unavailable, repair it and run `openclaw secrets reload`.
+5. It caches the result for 15 minutes. Set `tools.web.fetch.cacheTtlMinutes: 0` to turn the cache off. A provider can have its own cache, such as Firecrawl's `maxAgeMs`.
+
+Local, private, and tailnet URLs are never sent to a provider. If your network policy allows one, OpenClaw can fetch it directly; a blocked URL stays blocked. A hostname allowlist or `ssrfPolicy.blockedHostnames` also disables provider fallback, because OpenClaw cannot check redirects followed by the provider.
 
 If a fetch takes more than five seconds, the channel shows
 `Fetching page content...`.
+
+## Provider selection
+
+If `tools.web.fetch.provider` is unset, `web_fetch` uses only the built-in fetcher. Changing the search provider or adding an API key does not select a fetch fallback. For example, you can use Brave for search and TinyFish for fetch.
+
+Installing a ready plugin from a chat card, the Control UI, or the CLI with a running Gateway can replace the search provider, fetch provider, or both. The install result tells you what changed. See [Install plugins](/plugins/manage-plugins#install-plugins) for readiness checks and exceptions.
+
+To choose a different fallback, or select one after adding credentials:
+
+- **Settings:** Open **Agents → Agent defaults → Tools → Web tools → Fetch** and enter the provider ID in **Web fetch provider**. The [search provider setting](/tools/web#search-settings) is separate.
+- **CLI:** Run `openclaw infer web providers` to list IDs, then `openclaw config set tools.web.fetch.provider <id>`. To explicitly choose no plugin fallback, run `openclaw config unset tools.web.fetch.provider`. This records the choice even if the field was already empty; Doctor will not select a provider later. If an included file owns the provider and the root still needs to record the opt-out, the command refuses without changing either file. Remove only the named field from the named include, keep the `$include` in place, then immediately rerun the same command. If OpenClaw cannot identify a single safe file, ask the config owner to locate the authoritative setting rather than guessing. If only the include selected a provider, the Gateway keeps serving between steps without a plugin fallback or hosted fetch, even after restart. If a root override hides another provider in the include, remove the included field first: the root override stays active until the retry clears it. OpenClaw never reports a successful opt-out with the hidden fallback still selected.
+
+When upgrading from a credential-ordered release (2026.12.21 or earlier), OpenClaw preserves an explicit provider or recorded opt-out. If there is no saved choice, the released plugin registry does not say which provider won. Refreshing it can erase a previous registration, and a matching install receipt identifies the installed package, not the earlier recipient. Even if only one provider is ready now, startup and Doctor leave an unverifiable slot unset. Built-in fetch keeps working. To restore an optional plugin fallback, select its provider. To allow the normal hosted-tool policy without a plugin fallback, explicitly clear the slot with the updated CLI. A later key does not make Doctor select a provider. A new fetch capability that reuses a search credential is not selected on your behalf.
+
+Upgrade and Doctor do not run executable secret providers to infer an earlier selection. An unreadable credential is not a reason to choose another provider. If no current legacy candidate has a configured credential or secret reference, missing history is a warning, not a reason to stop a managed update. A shared search key does not block a newly added fetch capability when the earlier inventory identifies the same plugin as search-only and the current search descriptor declares that credential. Without that evidence, a usable fetch credential still needs a choice, even if it is stored under search settings. A separate fetch-only key or reference also needs a choice. Built-in fetch continues, and hosted fetch stays off across restart. An unavailable saved choice or a currently configured, unresolved candidate still needs attention before a managed update can switch releases. Recording a choice does not guarantee the next build still has that plugin. If it disappears, restore it, select another provider, or explicitly clear the slot; OpenClaw will not replace it on your behalf. To retain a plugin fallback, make sure its plugin is installed and enabled on the current release (`openclaw plugins enable <plugin-id>`), select its fetch provider, then retry the update. To update with no plugin fallback, run `openclaw config set tools.web.fetch.enabled false` on the installed release, then retry the update. This temporarily pauses web fetch, not the Gateway. After the update succeeds, run `openclaw config unset tools.web.fetch.provider` with the updated CLI. Only then restore `tools.web.fetch.enabled`: unset it if it previously used the default, or set it back to `true` if it was explicitly enabled. For externally managed config, use your normal writable deployment source. An ordinary start keeps the Gateway available; uncertainty does not enable hosted fetch.
+
+If your config uses `$include`, is read-only, or is mounted as a single file, a managed update stops before switching releases when that fallback needs to be saved. Set `tools.web.fetch.provider` in the file or managed config source that owns your fetch settings, then retry the update. For an externally managed image, make the same change before replacing it. If you start the new Gateway without that edit, startup names the setting and provider in its warning; the valid config stays untouched, and fetch stays direct-only until you select a fallback.
+
+If a write fails, the Gateway keeps serving. It does not switch to model-hosted fetch while the previous choice is unverified. Restore an unreadable secret source before explicitly selecting its provider. Neither a current environment key nor a config value or file reference proves which service was used before. A verified fresh writable profile records completion without selecting or enabling a plugin, even if fetch or plugins start disabled. Enabling them later then uses the normal hosted-tool policy. Creating a missing config file does not establish freshness by itself: existing database contents or earlier migration records are evidence of a retained installation. An unrelated write leaves its fetch choice unsettled. Managed preflight also checks for a current fetch source when the config is missing but the installation still has a state database or legacy files. This also works when the root owns the completion record and fetch settings live in an include; OpenClaw leaves that included file unchanged. If history was lost before completion could be saved, the Gateway stays direct-only until you select a provider or explicitly record no plugin fallback with the command above.
 
 ## Config
 
@@ -67,7 +90,7 @@ If a fetch takes more than five seconds, the channel shows
     web: {
       fetch: {
         enabled: true, // default: true
-        provider: "firecrawl", // optional; omit for auto-detect
+        provider: "firecrawl", // optional fetch fallback
         maxChars: 20000, // default output chars; capped by maxCharsCap
         maxCharsCap: 20000, // hard cap for maxChars param
         maxResponseBytes: 750000, // max download size before truncation (32000-10000000)
@@ -96,75 +119,27 @@ If a fetch takes more than five seconds, the channel shows
 ## JavaScript-rendered pages
 
 Some pages show their content only after JavaScript runs. If `web_fetch` gets only a
-placeholder such as "Loading…", it retries through a fetch provider when one is
-available. Otherwise it returns what it found, usually with a `warning` that the page
+placeholder such as "Loading…", it can retry through your selected fetch provider.
+Otherwise it returns what it found, usually with a `warning` that the page
 needs JavaScript. Use the [browser tool](/tools/browser) for those pages.
 
 This retry is skipped when you set [custom request headers](#custom-request-headers),
 because a provider cannot send them.
 
-## Firecrawl fallback
+<a id="firecrawl-fallback" />
 
-If Readability extraction fails, `web_fetch` can fall back to
-[Firecrawl](/tools/firecrawl) for bot-circumvention and better extraction:
+## Provider fallback
 
-```json5
-{
-  tools: {
-    web: {
-      fetch: {
-        provider: "firecrawl", // optional; omit for auto-detect from available credentials
-      },
-    },
-  },
-  plugins: {
-    entries: {
-      firecrawl: {
-        enabled: true,
-        config: {
-          webFetch: {
-            // apiKey: "fc-...", // optional; omit for keyless starter access
-            baseUrl: "https://api.firecrawl.dev",
-            onlyMainContent: true,
-            maxAgeMs: 172800000, // cache duration (2 days)
-            timeoutSeconds: 60,
-          },
-        },
-      },
-    },
-  },
-}
-```
-
-`plugins.entries.firecrawl.config.webFetch.apiKey` is optional and supports
-SecretRef objects. If a SecretRef is unresolved and there is no
-`FIRECRAWL_API_KEY` env fallback, the Gateway still starts, but Firecrawl is unavailable
-until you fix the reference. `openclaw doctor --fix`
-moves legacy `tools.web.fetch.firecrawl` options to
-`plugins.entries.firecrawl.config.webFetch`; existing plugin values win.
-
-<Warning>
-  This migration removes the old `tools.web.fetch.firecrawl.enabled: false` switch
-  and can enable the Firecrawl plugin. To keep Firecrawl off, including search and
-  scrape, set `plugins.entries.firecrawl.enabled: false`.
-</Warning>
-
-Hosted Firecrawl traffic uses `https://api.firecrawl.dev`. A `baseUrl` override
-must target a private or internal endpoint, and `http://` is accepted only there.
+A selected provider can retry eligible public URLs when direct extraction is insufficient. Providers have their own credentials, limits and configuration; see [Firecrawl](/tools/firecrawl) and [TinyFish](/tools/tinyfish#use-an-api-key) for examples.
 
 **Documents.** PDF, Word (`.doc`, `.docx`), Excel (`.xls`, `.xlsx`), and
-PowerPoint (`.ppt`, `.pptx`) files are sent to the fetch provider to read. Without a
-provider, `web_fetch` reports that it cannot read the document.
+PowerPoint (`.ppt`, `.pptx`) files cannot be extracted locally. For a public document,
+`web_fetch` can ask the selected provider to read it. Without one, it reports that it cannot read the document.
 
-Provider selection:
+Provider limits:
 
-- `tools.web.fetch.provider` selects the provider explicitly.
-- Without it, OpenClaw uses the first provider that is ready.
 - Providers run on the Gateway, outside the agent's sandbox.
-- With Readability disabled, `web_fetch` goes straight to the provider. If no
-  provider is available, the request fails.
-- When `ssrfPolicy.blockedHostnames` or a hostname allowlist is set, the provider
-  fallback is skipped, because providers follow redirects that OpenClaw cannot check.
+- With Readability disabled, HTML still gets a direct GET, but extracting its text requires a selected provider.
 
 ## Custom request headers
 
@@ -195,7 +170,7 @@ as a routing header for a gateway you control.
 - Values are plain strings with `${VAR}` substitution. SecretRef values are not
   accepted. Use `$${VAR}` for a literal `${VAR}`.
 - Headers apply only to the direct request. Provider fallbacks such as
-  [Firecrawl](/tools/firecrawl) never receive them.
+  [Firecrawl](/tools/firecrawl) never receive them. If a request with custom headers succeeds but returns a text or HTML response with an empty or whitespace-only body, `web_fetch` keeps the direct result and includes guidance rather than replacing it with a provider’s copy.
 - Invalid entries are dropped and logged by name; the rest still apply. You cannot
   set `Accept`, `Accept-Language`, `User-Agent` (use `tools.web.fetch.userAgent`), or
   connection headers such as `Content-Length`, `Transfer-Encoding`, `Connection`,

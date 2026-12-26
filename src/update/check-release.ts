@@ -1,7 +1,7 @@
-import path from "node:path";
 import { quietPluginJsonLogger } from "../cli/plugins-json-logger.js";
 import { projectLegacyConfigForUpdateAdmission } from "../commands/doctor-automatic-heartbeat-repair.js";
 import { planLegacyConfigWithPluginContracts } from "../commands/doctor/legacy-config-repair.js";
+import { webFetchRepairRefusal } from "../commands/doctor/shared/web-fetch-provider-repair.js";
 import { createConfigIO } from "../config/io.factory.js";
 import {
   normalizeConfigIoDeps,
@@ -38,19 +38,19 @@ export type CheckReleaseResult = {
 export async function checkRelease(): Promise<CheckReleaseResult> {
   const env = { ...process.env };
   const surfaces: ReleaseSurface[] = [];
+  const addSurface = (plugin: string, surface: string, error?: string) =>
+    surfaces.push(error === undefined ? { plugin, surface } : { plugin, surface, error });
   const warnings: NonNullable<CheckReleaseResult["warnings"]> = [];
-  const refuse = (reason: string): CheckReleaseResult => ({
-    ok: false,
-    reason,
-    surfaces,
-    warnings,
-  });
+  const result = (reason?: string): CheckReleaseResult =>
+    reason === undefined
+      ? { ok: true, surfaces, warnings }
+      : { ok: false, reason, surfaces, warnings };
   const root = await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url });
   if (root) {
     try {
       await restoreBundledFiles(root);
     } catch (error) {
-      return refuse(
+      return result(
         `its bundled packages were changed while it was staged and could not be restored: ${formatErrorMessage(error)}`,
       );
     }
@@ -60,7 +60,7 @@ export async function checkRelease(): Promise<CheckReleaseResult> {
     const configPath = resolveConfigPathForDeps(deps);
     const parsed = parseConfigJson5(readConfigFileIfPresent(deps, configPath) ?? "{}");
     if (!parsed.ok) {
-      return refuse(`config-invalid: ${parsed.error}`);
+      return result(`config-invalid: ${parsed.error}`);
     }
     const included = resolveConfigIncludesForRead(parsed.parsed, configPath, deps);
     const { resolvedConfigRaw } = resolveConfigForRead(included, env);
@@ -97,10 +97,7 @@ export async function checkRelease(): Promise<CheckReleaseResult> {
         });
         const includeTarget =
           boundary && writeOptions.includeFileTargetsForWrite?.[boundary.includePath];
-        if (
-          includeTarget &&
-          !isUpgradeRestorePath(path.resolve(resolveStateDir(env)), includeTarget)
-        ) {
+        if (includeTarget && !isUpgradeRestorePath(resolveStateDir(env), includeTarget)) {
           throw new Error(
             `The release trial cannot restore changed included config ${includeTarget}. Run openclaw doctor --fix before retrying the update. Nothing live was changed.`,
           );
@@ -108,17 +105,18 @@ export async function checkRelease(): Promise<CheckReleaseResult> {
         return plan.config;
       });
       if (!projected) {
-        return refuse(
+        return result(
           `config-invalid: ${validated.issues.map((issue) => `${issue.path}: ${issue.message}`).join("; ")}`,
         );
       }
       const mountRefusal = configRepairMountRefusal(snapshot.path);
       if (mountRefusal) {
-        return refuse(mountRefusal);
+        return result(mountRefusal);
       }
       config = projected;
     }
-    const { metadataRows } = await preflightStateUpgrade(env, config);
+    const { metadataRows, stateAppVersion, legacySources, hasExistingDatabase } =
+      await preflightStateUpgrade(env, config);
     return await withPluginCache(createPluginCache(), async () => {
       const activateDiscovery = await prepareBundledDiscoveryMode(env, async () =>
         metadataRows.find((row) => row.state_key === "plugins.bundledDiscovery"),
@@ -127,39 +125,40 @@ export async function checkRelease(): Promise<CheckReleaseResult> {
       getPersistedInstalledPluginIndexCacheEntry({ env }, () =>
         metadataRows.find((row) => row.state_key === "plugins.installedIndex"),
       );
-      return withArtifactPreservingStateReads(() => {
+      return withArtifactPreservingStateReads(async () => {
+        const edit = await webFetchRepairRefusal(
+          config,
+          env,
+          stateAppVersion ?? null,
+          (message) => warnings.push({ code: "web-fetch-provider-unverified", message }),
+          hasExistingDatabase || legacySources === true || legacySources === null,
+        );
+        if (edit) {
+          return result(edit);
+        }
         const report = buildPluginRegistrySnapshotReport({
           config,
           env,
           logger: quietPluginJsonLogger,
         });
         for (const plugin of report.plugins) {
-          surfaces.push({
-            plugin: plugin.id,
-            surface: "manifest",
-            ...(plugin.error ? { error: plugin.error } : {}),
-          });
+          addSurface(plugin.id, "manifest", plugin.error || undefined);
         }
-        for (const diagnostic of [...report.diagnostics, ...report.registryDiagnostics]) {
-          if (
-            diagnostic.level === "warn" &&
-            isConfiguredPluginPathDiagnosticCode(diagnostic.code)
-          ) {
-            warnings.push({ code: diagnostic.code, message: diagnostic.message });
-          }
-          if (diagnostic.level === "error") {
-            surfaces.push({
-              plugin: diagnostic.pluginId ?? "core",
-              surface: "inventory",
-              error: diagnostic.message,
-            });
+        for (const diagnostics of [report.diagnostics, report.registryDiagnostics]) {
+          for (const entry of diagnostics) {
+            if (entry.level === "warn" && isConfiguredPluginPathDiagnosticCode(entry.code)) {
+              warnings.push({ code: entry.code, message: entry.message });
+            } else if (entry.level === "error") {
+              addSurface(entry.pluginId ?? "core", "inventory", entry.message);
+            }
           }
         }
-        const coreError = surfaces.find((surface) => surface.plugin === "core" && surface.error);
-        return coreError ? refuse(coreError.error!) : { ok: true, surfaces, warnings };
+        return result(
+          surfaces.find((surface) => surface.plugin === "core" && surface.error)?.error,
+        );
       });
     });
   } catch (error) {
-    return refuse(formatErrorMessage(error));
+    return result(formatErrorMessage(error));
   }
 }

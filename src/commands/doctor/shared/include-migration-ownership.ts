@@ -23,7 +23,7 @@ type ConfigPathMigrationOwnership =
 
 type OtelGrpcMigrationOwnership = ConfigPathMigrationOwnership | { kind: "resolved-only" };
 
-function classifyConfigPathMigrationOwnership(params: {
+export function classifyConfigPathMigrationOwnership(params: {
   snapshot: Pick<ConfigFileSnapshot, "path" | "includeProvenance">;
   configPath: readonly string[];
 }): ConfigPathMigrationOwnership {

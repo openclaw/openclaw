@@ -16,8 +16,7 @@ import { cloneConfigWithResolutionFacts } from "../config/resolution-facts.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
 import { resolveUserPath } from "../utils.js";
-import { hasCredentialBearingObjectValue, hasSecretRefCandidate } from "./runtime-secret-scan.js";
-import type { SecretDefaults } from "./runtime-shared.js";
+import { hasSecretRefCandidate } from "./runtime-secret-scan.js";
 import type {
   PreparedSecretsRuntimeSnapshot,
   SecretsRuntimeRefreshContext,
@@ -89,32 +88,17 @@ export function createEmptyRuntimeWebToolsMetadata(): RuntimeWebToolsMetadata {
   };
 }
 
-function hasActiveRuntimeWebFetchProviderSurface(
-  fetch: unknown,
-  defaults: SecretDefaults | undefined,
-): boolean {
-  if (!isRecord(fetch)) {
-    return false;
-  }
-  if (fetch.enabled === false) {
-    return false;
-  }
-  if (typeof fetch.provider === "string" && fetch.provider.trim()) {
-    return true;
-  }
-  return hasCredentialBearingObjectValue(fetch, defaults);
-}
-
 export function hasRuntimeWebToolConfigSurface(config: OpenClawConfig): boolean {
   const web = config.tools?.web;
-  const defaults = config.secrets?.defaults;
-  const fetchExplicitlyDisabled =
-    isRecord(web) && typeof web.fetch === "object" && web.fetch?.enabled === false;
   if (isRecord(web)) {
     if ("search" in web) {
       return true;
     }
-    if ("fetch" in web && hasActiveRuntimeWebFetchProviderSurface(web.fetch, defaults)) {
+    if (
+      web.fetch?.enabled !== false &&
+      typeof web.fetch?.provider === "string" &&
+      web.fetch.provider.trim()
+    ) {
       return true;
     }
   }
@@ -127,10 +111,7 @@ export function hasRuntimeWebToolConfigSurface(config: OpenClawConfig): boolean 
       return false;
     }
     const pluginConfig = entry.config;
-    return (
-      isRecord(pluginConfig) &&
-      ("webSearch" in pluginConfig || (!fetchExplicitlyDisabled && "webFetch" in pluginConfig))
-    );
+    return isRecord(pluginConfig) && "webSearch" in pluginConfig;
   });
 }
 

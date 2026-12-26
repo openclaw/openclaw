@@ -947,6 +947,7 @@ src/config/validation.ts
 src/config/validation.types.ts
 src/config/value-tree.ts
 src/config/version.ts
+src/config/web-fetch-upgrade-routing.ts
 src/config/web-search-legacy-provider-keys.ts
 src/config/write-authority.ts
 src/config/write-lock.ts

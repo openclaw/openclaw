@@ -128,8 +128,8 @@ describe("firecrawl tools", () => {
     ).toEqual({ path: "plugins.entries.firecrawl.config.webFetch.apiKey", value });
     expect(applied).toMatchObject({
       plugins: { entries: { firecrawl: { enabled: true } } },
-      tools: { web: { fetch: { provider: "firecrawl" } } },
     });
+    expect(applied.tools?.web?.fetch?.provider).toBeUndefined();
 
     const preservedFetchProvider = provider.applySelectionConfig({
       tools: { web: { fetch: { provider: "other" } } },
@@ -166,9 +166,11 @@ describe("firecrawl tools", () => {
 
   it("does not cache failed target statuses and observes recovery", async () => {
     const { fetchSpy } = mockJsonResponse({ success: true, data: scrapeData("missing", 404) });
-    await expect(scrape()).rejects.toThrow(
-      "Firecrawl fetch failed (404): target returned an unsuccessful HTTP status.",
-    );
+    await expect(scrape()).rejects.toMatchObject({
+      message: "Firecrawl fetch failed (404): target returned an unsuccessful HTTP status.",
+      status: 404,
+      code: "target_http_status",
+    });
     fetchSpy.mockResolvedValueOnce(Response.json({ success: true, data: scrapeData("recovered") }));
     const recovered = await scrape();
     expect(recovered).toMatchObject({ status: 200, text: expect.stringContaining("recovered") });

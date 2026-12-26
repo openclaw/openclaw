@@ -5,7 +5,6 @@ import { resolvePluginConfigObject } from "openclaw/plugin-sdk/plugin-config-run
 import type { SearchConfigRecord } from "openclaw/plugin-sdk/provider-web-search";
 import {
   createWebSearchProviderContractFields,
-  enablePluginInConfig,
   WEB_SEARCH_QUERY_COUNT_PROPERTIES,
   type WebSearchProviderPlugin,
 } from "openclaw/plugin-sdk/provider-web-search-contract";
@@ -62,34 +61,12 @@ function createFirecrawlSearchProvider(keyless: boolean): WebSearchProviderPlugi
     ...createWebSearchProviderContractFields({
       credentialPath,
       searchCredential: { type: "scoped", scopeId: id },
-      ...(keyless
-        ? { selectionPluginId: "firecrawl" }
-        : { configuredCredential: { pluginId: "firecrawl" } }),
+      selectionPluginId: "firecrawl",
+      ...(keyless ? {} : { configuredCredential: { pluginId: "firecrawl" } }),
     }),
     ...(keyless
       ? {}
-      : {
-          applySelectionConfig: (config) => {
-            const enabled = enablePluginInConfig(config, "firecrawl");
-            if (!enabled.enabled || enabled.config.tools?.web?.fetch?.provider) {
-              return enabled.config;
-            }
-            return {
-              ...enabled.config,
-              tools: {
-                ...enabled.config.tools,
-                web: {
-                  ...enabled.config.tools?.web,
-                  fetch: {
-                    ...enabled.config.tools?.web?.fetch,
-                    provider: "firecrawl",
-                  },
-                },
-              },
-            };
-          },
-          getConfiguredCredentialFallback: getConfiguredFirecrawlFetchCredentialFallback,
-        }),
+      : { getConfiguredCredentialFallback: getConfiguredFirecrawlFetchCredentialFallback }),
     createTool: (ctx) => ({
       description: keyless
         ? "Search the web using Firecrawl's free hosted starter tier (no API key required). Returns structured results with snippets. Use firecrawl_search for Firecrawl-specific knobs like sources or categories."

@@ -10,6 +10,7 @@ import type { AutomaticConfigRepairPlan } from "../commands/doctor/shared/automa
 import { createConfigIO, readConfigSnapshotBeforeEngineSelection } from "../config/io.factory.js";
 import { resolveIsConfigReadOnly, resolveStateDir } from "../config/paths.js";
 import { shouldWarnOnTouchedVersion } from "../config/version.js";
+import { requiresGatewayOnlyWebFetch } from "../config/web-fetch-upgrade-routing.js";
 import { resolveDatabaseEngineSelection } from "../infra/database-engine/config.js";
 import { withDatabaseEngineSelection } from "../infra/database-engine/context.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -153,6 +154,7 @@ export async function upgradeStateDirectory(params: {
       }),
     ),
   );
+  let fetchConfig = snapshot.config;
   const buildId = resolveRuntimeServiceBuildId() ?? resolveRuntimeServiceCommit();
   let convergenceClean = true;
   const warnMigration = (id: string, error: unknown) => {
@@ -209,7 +211,10 @@ export async function upgradeStateDirectory(params: {
       configRepair = await measureStateUpgradeStep("config-plan", async () => {
         const { planAutomaticConfigRepair } =
           await import("../commands/doctor/shared/automatic-config-repair.js");
-        return planAutomaticConfigRepair(snapshot, heartbeatMigration, env, inventory);
+        return planAutomaticConfigRepair(snapshot, heartbeatMigration, env, {
+          startupState: inventory,
+          onAdvisory: (message) => log.warn(`config migration: ${message}`),
+        });
       });
     } catch (error) {
       if (!snapshot.valid) {
@@ -248,7 +253,18 @@ export async function upgradeStateDirectory(params: {
           ),
         );
       });
-      includeRepair = plan?.changes.length ? plan : undefined;
+      if (plan?.changes.length) {
+        includeRepair = plan;
+      } else if (!plan) {
+        const { planFreshIncludedWebFetchCompletion } =
+          await import("../commands/doctor/shared/web-fetch-provider-repair.js");
+        includeRepair = await planFreshIncludedWebFetchCompletion(
+          snapshot,
+          env,
+          inventory,
+          writeOptions,
+        );
+      }
     } catch (error) {
       if (!snapshot.valid) {
         throw error;
@@ -264,8 +280,9 @@ export async function upgradeStateDirectory(params: {
         ),
     );
     if (warnings.length > 0) {
+      const repairHint = configRepair.changes.length > 0 ? " Run openclaw doctor --fix." : "";
       for (const warning of warnings) {
-        log.warn(`config migration: ${warning.message} Run openclaw doctor --fix.`);
+        log.warn(`config migration: ${warning.message}${repairHint}`);
       }
     }
   }
@@ -291,6 +308,12 @@ export async function upgradeStateDirectory(params: {
             includeTarget,
           );
       if (readOnly || mountRefusal) {
+        if (
+          (configRepair ?? includeRepair)?.config.meta?.migrations?.webFetchProvider &&
+          requiresGatewayOnlyWebFetch(snapshot.sourceConfig)
+        ) {
+          convergenceClean = false;
+        }
         log.warn(
           `config migration: The valid config is ${readOnly ? "read-only" : "a single-file mount"}; its write was skipped. Pending changes: ${(configRepair?.changes ?? includeRepair?.changes ?? []).join("; ")} Run openclaw doctor --fix after making it writable.`,
         );
@@ -778,6 +801,7 @@ export async function upgradeStateDirectory(params: {
                       }
                     : undefined,
                 );
+                fetchConfig = configRepair.config;
                 log.info(`Migrated config: ${configRepair.changes.join("; ")}`);
                 upgraded ||= configWritePending;
               }
@@ -790,7 +814,10 @@ export async function upgradeStateDirectory(params: {
                   plan: includeRepair,
                   jsonMode: true,
                 });
-                upgraded ||= repaired.repaired;
+                if (repaired.repaired) {
+                  fetchConfig = repaired.snapshot.config;
+                  upgraded = true;
+                }
                 for (const warning of repaired.warnings ?? []) {
                   log.warn(warning);
                 }
@@ -870,6 +897,16 @@ export async function upgradeStateDirectory(params: {
       }
     },
   );
+  if (
+    result.status !== "refused" &&
+    fetchConfig.plugins?.enabled !== false &&
+    fetchConfig.tools?.web?.fetch?.enabled !== false &&
+    requiresGatewayOnlyWebFetch(fetchConfig)
+  ) {
+    log.warn(
+      "Web fetch stays on the Gateway: no completed fetch choice could be verified. Select a fallback in the authoritative config (tools.web.fetch.provider), or run openclaw config unset tools.web.fetch.provider to record no plugin fallback.",
+    );
+  }
   return result;
 }
 

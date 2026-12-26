@@ -22,6 +22,7 @@ import {
 } from "../plugins/status.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { defaultRuntime } from "../runtime.js";
+import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
 import { resolveUserPath } from "../utils.js";
 import { t } from "./i18n/index.js";
 import { runWizardWithPromptNavigation } from "./navigation-prompter.js";
@@ -153,11 +154,6 @@ async function runSetupWizardOnce(
   const manualHint = t("wizard.setup.flowAdvancedHint");
   const hasExistingModelConfig =
     resolveAgentModelPrimaryValue(baseConfig.agents?.defaults?.model) !== undefined;
-  const migrationDiscovery = await detectSetupMigrationSources({ config: baseConfig, runtime });
-  const migrationOptions = await listSetupMigrationOptions({
-    baseConfig,
-    ...migrationDiscovery,
-  });
   const explicitFlowRaw = opts.flow?.trim();
   const normalizedExplicitFlow = explicitFlowRaw === "manual" ? "advanced" : explicitFlowRaw;
   if (
@@ -188,6 +184,12 @@ async function runSetupWizardOnce(
   const importIntent = Boolean(
     opts.importFrom?.trim() || opts.importSource?.trim() || opts.importSecrets,
   );
+  const flowFromPrompt = explicitFlow === undefined && !importIntent;
+  const migrationOptions = flowFromPrompt
+    ? await withArtifactPreservingStateReads(() =>
+        listSetupMigrationOptions({ baseConfig, detections: [] }),
+      )
+    : [];
   const promptSetupFlow = async (): Promise<SetupFlowChoice> =>
     await prompter.select({
       message: t("wizard.setup.setupMode"),
@@ -210,7 +212,6 @@ async function runSetupWizardOnce(
     }
     return { flow, keepExistingModelConfig };
   };
-  const flowFromPrompt = explicitFlow === undefined && !importIntent;
   let { flow, keepExistingModelConfig } = await normalizeSetupFlow(
     explicitFlow ?? (importIntent ? "import" : await promptSetupFlow()),
   );
@@ -225,9 +226,11 @@ async function runSetupWizardOnce(
   let usedImportFlow = false;
   let acknowledgeMigrationPromotion: (() => Promise<void>) | undefined;
   let importedInferenceVerified = false;
+  let migrationDiscovery: Awaited<ReturnType<typeof detectSetupMigrationSources>> | undefined;
   while (opts.importFrom || flow === "import") {
     let migrationOutcome: Awaited<ReturnType<typeof runSetupMigrationImport>>;
     try {
+      migrationDiscovery ??= await detectSetupMigrationSources({ config: baseConfig, runtime });
       migrationOutcome = await runSetupMigrationImport({
         opts: { ...opts },
         baseConfig,

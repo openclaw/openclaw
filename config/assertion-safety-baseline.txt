@@ -2094,7 +2094,6 @@ src/secrets/runtime-fast-path.ts	1
 src/secrets/runtime-gateway-auth-surfaces.ts	1
 src/secrets/runtime-openai-file-fixture.test-helper.ts	1
 src/secrets/runtime-owner-assignments.ts	1
-src/secrets/runtime-secret-scan.ts	1
 src/secrets/runtime-state.ts	4
 src/secrets/runtime-web-tools.ts	2
 src/secrets/runtime.ts	4

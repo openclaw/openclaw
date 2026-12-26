@@ -68,6 +68,9 @@ class SecretRefResolutionError extends Error {
   }
 }
 
+export class UnsupportedGatewaySecretResolutionError extends Error {}
+export class GatewayAccessSecretResolutionError extends Error {}
+
 export function isProviderScopedSecretResolutionError(
   value: unknown,
 ): value is SecretProviderResolutionError {

@@ -1,17 +1,23 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { isToolAllowed, resolveSandboxToolPolicyForAgent } from "../agents/sandbox/tool-policy.js";
 import { readConfigFileSnapshot } from "../config/config.js";
 import { findLegacyConfigIssues } from "../config/legacy.js";
 import { writeOpenClawConfig } from "../config/test-helpers.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { resolveCronStoreSelectionInDatabase } from "../cron/store/paths.js";
 import { readPersistedInstalledPluginIndexInstallRecordsAsync } from "../plugins/installed-plugin-index-records.js";
 import { seedInstalledPluginIndex } from "../plugins/test-helpers/installed-plugin-index.js";
 import { stageBundledPluginSourceRoot } from "../plugins/test-helpers/vitest-plugin-host-graph.js";
-import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
+import * as fetchProviders from "../plugins/web-fetch-providers.runtime.js";
+import {
+  closeOpenClawStateDatabaseForTest,
+  openOpenClawStateDatabase,
+} from "../state/openclaw-state-db.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { getFreePort } from "../test-utils/ports.js";
+import { createWebFetchTestProvider } from "../test-utils/web-provider-runtime.test-helpers.js";
 import {
   prepareDoctorContext,
   withDoctorConfigMaintenance,
@@ -163,6 +169,90 @@ function voiceCallMigrationEnv() {
     OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR: "1",
   };
 }
+
+it.each(["config", "shared state"])(
+  "uses only surviving evidence for an environment-only fetch provider in Doctor (evidence: %s)",
+  (evidence) =>
+    withMigrationHome(
+      async (home) => {
+        const { configPath } = await writeFixture(home, {
+          ...(evidence === "config" ? { meta: { lastTouchedVersion: "2026.12.16" } } : {}),
+          gateway: { mode: "local" },
+          tools: { web: { fetch: { maxChars: 4321 } } },
+        });
+        await withDoctorConfigMaintenance(async () => {
+          if (evidence === "config") {
+            const ctx = await prepareDoctorContext(configPath, {
+              options: { nonInteractive: true, repair: true },
+            });
+            try {
+              expect(ctx.configResult.warnings?.join(" ")).toMatch(
+                /writer has advanced.*config set tools.web.fetch.provider firecrawl.*config unset/is,
+              );
+            } finally {
+              await ctx[Symbol.asyncDispose]();
+            }
+            return;
+          }
+          if (evidence === "shared state") {
+            const { db } = openOpenClawStateDatabase();
+            expect(resolveCronStoreSelectionInDatabase(db, undefined).status).toBe("ready");
+            db.prepare("UPDATE schema_meta SET app_version = ? WHERE meta_key = 'primary'").run(
+              "2026.12.16",
+            );
+            const competing = vi
+              .spyOn(fetchProviders, "resolvePluginWebFetchProvidersAsync")
+              .mockResolvedValue(
+                ["other", "firecrawl"].map((id) =>
+                  createWebFetchTestProvider({
+                    id,
+                    pluginId: id,
+                    autoDetectOrder: id === "firecrawl" ? 50 : 60,
+                    credentialPath: "",
+                    getConfiguredCredentialValue: () => "fixture",
+                  }),
+                ),
+              );
+            try {
+              await runDoctor(configPath, true);
+              const saved = await fs.readFile(configPath, "utf8");
+              expect(JSON.parse(saved).tools.web.fetch.provider).toBeUndefined();
+              expect(JSON.parse(saved).meta?.migrations?.webFetchProvider).toBeUndefined();
+              await runDoctor(configPath, true);
+              expect(await fs.readFile(configPath, "utf8")).toBe(saved);
+            } finally {
+              competing.mockRestore();
+            }
+          }
+          await runDoctor(configPath, true);
+        });
+        const repaired = await readConfigFileSnapshot();
+        if (evidence === "config") {
+          expect(repaired.sourceConfig.tools?.web?.fetch?.provider).toBeUndefined();
+          expect(repaired.sourceConfig.meta?.migrations?.webFetchProvider).toBeUndefined();
+          expect(repaired.sourceConfig.tools?.web?.fetch?.maxChars).toBe(4321);
+          return;
+        }
+        expect(repaired.parsed).toMatchObject({
+          tools: { web: { fetch: { maxChars: 4321 } } },
+        });
+        expect(repaired.raw).not.toContain("fixture-fetch-key");
+        const optedOut = structuredClone(repaired.sourceConfig);
+        delete optedOut.tools?.web?.fetch?.provider;
+        await fs.writeFile(configPath, JSON.stringify(optedOut));
+        await withDoctorConfigMaintenance(() => runDoctor(configPath, true));
+        expect(
+          (await readConfigFileSnapshot()).sourceConfig.tools?.web?.fetch?.provider,
+        ).toBeUndefined();
+      },
+      {
+        OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined,
+        OPENCLAW_BUNDLED_PLUGINS_DIR: stageBundledPluginSourceRoot("firecrawl"),
+        OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR: "1",
+        FIRECRAWL_API_KEY: "fixture-fetch-key",
+      },
+    ),
+);
 
 it.each([true, undefined])(
   "preserves Voice Call speakers with a blank destination template (repair=%s)",

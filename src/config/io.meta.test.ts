@@ -27,6 +27,16 @@ const perAgent: OpenClawConfig = {
 };
 
 describe("config write metadata stamping", () => {
+  it("does not equate a missing config with a fresh fetch profile", () => {
+    expect(
+      stampConfigWriteMetadata({ logging: { level: "debug" } }, VERSION, null).meta?.migrations
+        ?.webFetchProvider,
+    ).toBeUndefined();
+    expect(
+      stampConfigWriteMetadata({ tools: { web: { fetch: { provider: "reader" } } } }, VERSION, null)
+        .meta?.migrations?.webFetchProvider,
+    ).toBe(true);
+  });
   const cases: Array<
     [string, OpenClawConfig | null, OpenClawConfig, AgentModelPolicyConfig | undefined]
   > = [

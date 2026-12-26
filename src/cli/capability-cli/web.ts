@@ -109,56 +109,67 @@ export function registerWebCapabilityCommands(capability: Command): void {
         const provider = opts.provider as string | undefined;
         const format = opts.format as string | undefined;
         const { captureRuntimeConfigAsyncReader } = await import("../../config/config.js");
-        const { getCapabilityWebFetchCommandSecretTargets } =
-          await import("../command-secret-targets.js");
-        const { resolveLocalCapabilityRuntimeConfig } = await import("./shared.js");
         const rawConfig = await captureRuntimeConfigAsyncReader()();
-        const scopedTargets = getCapabilityWebFetchCommandSecretTargets(rawConfig, {
-          providerId: provider,
-        });
-        const cfg = await resolveLocalCapabilityRuntimeConfig({
-          commandName: "infer web fetch",
-          ...scopedTargets,
-          config: rawConfig,
-        });
+        const resolveProviderConfig = async (providerId: string) => {
+          const { getCapabilityWebFetchCommandSecretTargets } =
+            await import("../command-secret-targets.js");
+          const { resolveLocalCapabilityRuntimeConfig } = await import("./shared.js");
+          return resolveLocalCapabilityRuntimeConfig({
+            commandName: "infer web fetch",
+            ...getCapabilityWebFetchCommandSecretTargets(rawConfig, { providerId }),
+            config: rawConfig,
+          });
+        };
         const disabledMessage =
           "web.fetch is disabled. Set tools.web.fetch.enabled=true to enable it.";
-        if (provider === undefined) {
-          const { createWebFetchTool } = await import("../../agents/tools/web-fetch.js");
-          const tool = createWebFetchTool({ config: cfg });
-          if (!tool) {
+        if (provider !== undefined) {
+          const cfg = await resolveProviderConfig(provider);
+          if (cfg.tools?.web?.fetch?.enabled === false) {
             throwExpectedCliError(disabledMessage);
           }
-          const { details: result } = await tool.execute(
-            "infer-web-fetch",
-            { url, extractMode: format },
-            signal,
-          );
-          if (!isRecord(result)) {
-            throw new Error("web.fetch returned no structured result.");
-          }
-          const resultProvider = isRecord(result.externalContent)
-            ? result.externalContent.provider
-            : undefined;
-          return {
-            provider: typeof resultProvider === "string" ? resultProvider : "direct",
-            result,
+          const config = {
+            ...cfg,
+            tools: {
+              ...cfg.tools,
+              web: { ...cfg.tools?.web, fetch: { ...cfg.tools?.web?.fetch, provider } },
+            },
           };
-        }
-        const { resolveWebFetchDefinition } = await import("../../web-fetch/runtime.js");
-        const resolved = resolveWebFetchDefinition({
-          config: cfg,
-          providerId: provider,
-        });
-        if (!resolved) {
-          throwExpectedCliError(
-            cfg.tools?.web?.fetch?.enabled === false
-              ? disabledMessage
-              : `web.fetch provider "${provider}" is not available; check it with \`openclaw infer web providers\`.`,
+          const { resolveWebFetchDefinition } = await import("../../web-fetch/runtime.js");
+          const resolved = resolveWebFetchDefinition({ config });
+          if (!resolved) {
+            throwExpectedCliError(
+              `web.fetch provider "${provider}" is not available; check it with \`openclaw infer web providers\`.`,
+            );
+          }
+          const { assertExplicitWebFetchTarget } = await import("../../web-fetch/public-target.js");
+          await assertExplicitWebFetchTarget(url, config.tools?.web?.fetch?.ssrfPolicy, signal);
+          const result = await resolved.definition.execute(
+            { url, extractMode: format },
+            { signal },
           );
+          return { provider: resolved.provider.id, result };
         }
-        const result = await resolved.definition.execute({ url, extractMode: format }, { signal });
-        return { provider: resolved.provider.id, result };
+        const { createWebFetchTool } = await import("../../agents/tools/web-fetch.js");
+        const tool = createWebFetchTool({
+          config: rawConfig,
+          resolveFallbackConfig: resolveProviderConfig,
+          terminal: true,
+        });
+        if (!tool) {
+          throwExpectedCliError(disabledMessage);
+        }
+        const { details: result } = await tool.execute(
+          "infer-web-fetch",
+          { url, extractMode: format },
+          signal,
+        );
+        if (!isRecord(result)) {
+          throw new Error("web.fetch returned no structured result.");
+        }
+        const resultProvider = isRecord(result.externalContent)
+          ? result.externalContent.provider
+          : undefined;
+        return { provider: typeof resultProvider === "string" ? resultProvider : "direct", result };
       }),
     );
 
@@ -187,7 +198,7 @@ export function registerWebCapabilityCommands(capability: Command): void {
       fetch: listWebFetchProviders({ config: cfg }).map((provider) => ({
         available: true,
         configured: isWebFetchProviderConfigured({ provider, config: cfg }),
-        selected: provider.id === selectedFetchProvider,
+        selected: cfg.tools?.web?.fetch?.enabled !== false && provider.id === selectedFetchProvider,
         id: provider.id,
         envVars: provider.envVars,
       })),

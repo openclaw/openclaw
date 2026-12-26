@@ -1,5 +1,6 @@
 import type { DeferredPluginMigration } from "../infra/deferred-plugin-migrations.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
+import type { FirstLocalConfigWrite } from "../state/first-local-config-write.js";
 import type { ConfigIoDeps, ConfigSnapshotReadMeasure } from "./io.read.types.js";
 import type { ConfigMutationBase } from "./mutation-types.js";
 import type {
@@ -38,6 +39,7 @@ export type ConfigWriteAuditOrigin =
   | "cli";
 
 export type ConfigWriteOptions = {
+  firstLocalConfigWrite?: FirstLocalConfigWrite;
   databaseAccess?: "none";
   deferredPluginMigrations?: readonly DeferredPluginMigration[];
   inputBase?: ConfigMutationBase;

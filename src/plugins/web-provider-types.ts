@@ -70,7 +70,6 @@ type WebProviderPluginBase = {
   placeholder: string;
   signupUrl: string;
   docsUrl?: string;
-  autoDetectOrder?: number;
   credentialPath: string;
   inactiveSecretPaths?: string[];
   getCredentialValue: (config?: Record<string, unknown>) => unknown;
@@ -87,6 +86,7 @@ type WebProviderPluginBase = {
 };
 
 export type WebSearchProviderPlugin = WebProviderPluginBase & {
+  autoDetectOrder?: number;
   configPath?: readonly string[] | null;
   onboardingScopes?: readonly "text-inference"[];
   authProviderId?: string;
@@ -109,6 +109,8 @@ export type PluginWebSearchProviderEntry = WebSearchProviderPlugin & {
 };
 
 export type WebFetchProviderPlugin = WebProviderPluginBase & {
+  /** @deprecated Older credential-ordered hosts used this field. New fetch providers must omit it. */
+  autoDetectOrder?: number;
   resolveRuntimeMetadata?: (
     ctx: WebFetchProviderContext & {
       resolvedCredential?: {

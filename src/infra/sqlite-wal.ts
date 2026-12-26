@@ -15,6 +15,7 @@ import {
   runWithSqliteBusyTimeout,
   setSqliteBusyTimeout,
 } from "./sqlite-busy-timeout.js";
+import { wasSqliteFileCreatedInCurrentScope } from "./sqlite-database-admission-descriptor.js";
 import {
   getSqliteDatabaseAdmission,
   onSqliteDatabaseWriteSettled,
@@ -119,8 +120,10 @@ export function applySqlitePerformancePragmas(
   }
   if (pragmas.mmapSizeBytes !== undefined) {
     try {
-      // sqlite-allow-raw -- Best-effort shared OS page-cache mmap on local POSIX WAL databases.
-      db.exec(`PRAGMA mmap_size = ${pragmas.mmapSizeBytes};`);
+      // sqlite-allow-raw -- Mapped reads can change ctime while first setup verifies its newly created files.
+      db.exec(
+        `PRAGMA mmap_size = ${wasSqliteFileCreatedInCurrentScope(db) ? 0 : pragmas.mmapSizeBytes};`,
+      );
     } catch {}
   }
 }

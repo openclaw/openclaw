@@ -28,6 +28,7 @@ import {
   validateConfigObjectRaw,
   validateConfigObjectWithPlugins,
 } from "../../../config/validation.js";
+import { isVerifiedFreshFetchSource } from "../../../config/web-fetch-upgrade-routing.js";
 import {
   readPluginDoctorContracts,
   withDeferredPluginDoctorMigrations,
@@ -45,6 +46,10 @@ import { applyLegacyDoctorMigrations } from "./legacy-config-compat.js";
 import { findDoctorLegacyConfigIssues } from "./legacy-config-issues.js";
 import { UTILITY_MODEL_SEPARATION_LEGACY_ISSUE } from "./legacy-config-migrations.runtime.models.js";
 import { findRetiredConfigUpgradeRequirement } from "./retired-config-formats.js";
+import {
+  webFetchRepairRefusal,
+  preserveLegacyWebFetchProvider,
+} from "./web-fetch-provider-repair.js";
 
 export type AutomaticConfigRepairPlan = {
   config: OpenClawConfig;
@@ -86,6 +91,8 @@ async function prepareAutomaticConfigRepairWrite(
     applyUnsetPathsForWrite(topology.nextConfig, unsetPaths),
     undefined,
     snapshot.parsed,
+    env,
+    topology,
   );
 }
 
@@ -97,16 +104,28 @@ async function planConfigRepair(
     reportValidationFailure,
     env = process.env,
     preserveImplicitPrimary = true,
+    stateAppVersion,
+    verifiedFreshFetchSource,
+    onAdvisory,
   }: {
     pluginContracts: boolean;
     backupDiscovery?: true;
     reportValidationFailure?: true;
     env?: NodeJS.ProcessEnv;
     preserveImplicitPrimary?: boolean;
+    stateAppVersion?: string | null;
+    verifiedFreshFetchSource?: boolean;
+    onAdvisory?: (message: string) => void;
   },
   additionalMigration?: { config: OpenClawConfig; changes: string[]; pendingStateMigration?: true },
 ): Promise<AutomaticConfigRepairPlan | null> {
   if (!canPlanAutomaticConfigRepair(snapshot)) {
+    if (pluginContracts && onAdvisory && snapshot.valid && snapshot.includedPaths?.length) {
+      const sourceEdit = await webFetchRepairRefusal(snapshot.sourceConfig, env, stateAppVersion);
+      if (sourceEdit) {
+        onAdvisory(sourceEdit);
+      }
+    }
     return null;
   }
   const deferredPluginMigrations = getDeferredPluginMigrationConfigFacts(snapshot.sourceConfig);
@@ -150,9 +169,25 @@ async function planConfigRepair(
   const googleAdaptive = pluginContracts
     ? await repairGoogleAdaptiveConfig(primary.config, { env })
     : { config: primary.config, changes: [] };
-  const config = backupDiscovery
-    ? tryProjectRetiredHeartbeatConfig(googleAdaptive.config)
-    : googleAdaptive.config;
+  const fetch = pluginContracts
+    ? await preserveLegacyWebFetchProvider(
+        googleAdaptive.config,
+        env,
+        stateAppVersion,
+        verifiedFreshFetchSource,
+      )
+    : { config: googleAdaptive.config, changes: [], warnings: [] };
+  for (const message of fetch.warnings ?? []) {
+    onAdvisory?.(message);
+  }
+  const migrationWarnings = [
+    ...(migration.warnings ?? []).map((message) => ({ path: "", message })),
+    ...(onAdvisory ? [] : (fetch.warnings ?? [])).map((message) => ({
+      path: "tools.web.fetch.provider",
+      message,
+    })),
+  ];
+  const config = backupDiscovery ? tryProjectRetiredHeartbeatConfig(fetch.config) : fetch.config;
   if (!config) {
     return null;
   }
@@ -221,6 +256,7 @@ async function planConfigRepair(
       ...migration.changes,
       ...primary.changes,
       ...googleAdaptive.changes,
+      ...fetch.changes,
     ],
     snapshot: {
       ...snapshot,
@@ -228,10 +264,7 @@ async function planConfigRepair(
       resolved: config,
       runtimeConfig,
       config: runtimeConfig,
-      warnings: [
-        ...validation.warnings,
-        ...(migration.warnings ?? []).map((message) => ({ path: "", message })),
-      ],
+      warnings: [...validation.warnings, ...migrationWarnings],
       valid: true,
       issues: [],
       legacyIssues: [],
@@ -243,8 +276,17 @@ export async function planAutomaticConfigRepair(
   snapshot: ConfigFileSnapshot,
   additionalMigration?: { config: OpenClawConfig; changes: string[]; pendingStateMigration?: true },
   env: NodeJS.ProcessEnv = process.env,
-  startupState?: { stateAppVersion?: string },
+  options?: {
+    startupState?: {
+      stateAppVersion?: string;
+      targets?: readonly unknown[];
+      legacySources?: boolean | null;
+      hasExistingDatabase?: boolean;
+    };
+    onAdvisory?: (message: string) => void;
+  },
 ): Promise<AutomaticConfigRepairPlan | null> {
+  const startupState = options?.startupState;
   const startupStateAppVersion = startupState?.stateAppVersion;
   const preserveImplicitPrimary =
     !startupState ||
@@ -253,7 +295,14 @@ export async function planAutomaticConfigRepair(
     () =>
       planConfigRepair(
         snapshot,
-        { pluginContracts: true, env, preserveImplicitPrimary },
+        {
+          pluginContracts: true,
+          env,
+          preserveImplicitPrimary,
+          onAdvisory: options?.onAdvisory,
+          verifiedFreshFetchSource: isVerifiedFreshFetchSource(snapshot, startupState),
+          stateAppVersion: startupState ? (startupStateAppVersion ?? null) : undefined,
+        },
         additionalMigration,
       ),
     { agentDatabases: true },
@@ -356,7 +405,9 @@ export async function repairNodeStartupConfig(
     return null;
   }
   // Startup policy without writer evidence: never pin a model the user did not choose.
-  const plan = await planAutomaticConfigRepair(snapshot, undefined, undefined, {});
+  const plan = await planAutomaticConfigRepair(snapshot, undefined, undefined, {
+    startupState: {},
+  });
   if (plan) {
     await commitAutomaticConfigRepair(plan, snapshot);
   }

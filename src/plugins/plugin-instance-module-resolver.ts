@@ -1,11 +1,16 @@
 import Module from "node:module";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import type { PluginGenerationArtifact } from "./plugin-generation-artifact.types.js";
 import { pluginInstanceInvocation } from "./plugin-instance-invocation.js";
 import type { PluginModuleLoaderOwner } from "./plugin-instance.types.js";
 
 export const retainedNativeEsmOwners = resolveGlobalSingleton(
   Symbol.for("openclaw.retainedNativeEsmPluginOwners"),
-  () => new WeakMap<PluginModuleLoaderOwner, { owners: Set<PluginModuleLoaderOwner> }>(),
+  () =>
+    new WeakMap<
+      PluginModuleLoaderOwner,
+      { owners: Set<PluginModuleLoaderOwner>; artifact?: PluginGenerationArtifact }
+    >(),
 );
 
 type ModuleResolver = {

@@ -127,6 +127,27 @@ describe("automatic config repair", () => {
     },
   );
 
+  it("keeps an environment-backed fetch choice pending across an unrelated Doctor repair", async () => {
+    await withOpenClawTestState(
+      { label: "doctor-env-fetch-choice", env: { FETCH_READER: "removed-reader" } },
+      async (state) => {
+        const expression = "${FETCH_READER}";
+        await state.writeConfig(
+          idleConfig({ tools: { web: { fetch: { provider: expression } } } }),
+        );
+        const snapshot = await readFixture(state.configPath);
+        expect(snapshot.sourceConfig.tools?.web?.fetch?.provider).toBe("removed-reader");
+        const plan = await requireRepair(snapshot);
+        expect(plan.snapshot.sourceConfig.meta?.migrations?.webFetchProvider).toBeUndefined();
+        await commitAutomaticConfigRepair(plan, snapshot);
+        const saved = JSON.parse(await fs.readFile(state.configPath, "utf8"));
+        expect(saved.session.reset.idleMinutes).toBe(45);
+        expect(saved.tools.web.fetch.provider).toBe(expression);
+        expect(saved.meta?.migrations?.webFetchProvider).toBeUndefined();
+      },
+    );
+  });
+
   it("doctor --fix preserves an unstamped config's implicit primary without prior state", async () => {
     await withOpenClawTestState({ label: "doctor-unstamped-primary" }, async (state) => {
       await state.writeConfig(

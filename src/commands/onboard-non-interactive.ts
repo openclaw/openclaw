@@ -12,6 +12,10 @@ import { withPluginLifecycleLease } from "../plugins/plugin-lifecycle-lease.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { defaultRuntime, writeRuntimeJson } from "../runtime.js";
 import { createGatewayEnvSecretRef } from "../secrets/ref-contract.js";
+import {
+  withFirstLocalConfigWrite,
+  type FirstLocalConfigWrite,
+} from "../state/first-local-config-write.js";
 import { withOpenClawStateLease } from "../state/openclaw-state-lease.js";
 import { withSetupMigrationTargetLock } from "../wizard/setup.migration-snapshot.js";
 import { createNonInteractiveLoggingPrompter } from "./non-interactive-prompter.js";
@@ -31,7 +35,11 @@ function isMigrationImport(opts: OnboardOptions): boolean {
   );
 }
 
-async function runNonInteractiveSetupExclusive(opts: OnboardOptions, runtime: RuntimeEnv) {
+async function runNonInteractiveSetupExclusive(
+  opts: OnboardOptions,
+  runtime: RuntimeEnv,
+  firstLocalConfigWrite?: FirstLocalConfigWrite,
+) {
   const snapshot = await readConfigFileSnapshot();
   if (snapshot.exists && !snapshot.valid) {
     rejectOnboardingOption(
@@ -178,6 +186,7 @@ async function runNonInteractiveSetupExclusive(opts: OnboardOptions, runtime: Ru
   }
 
   return commitNonInteractiveLocalSetup({
+    ...(firstLocalConfigWrite ? { firstLocalConfigWrite } : {}),
     opts,
     runtime,
     baseConfig,
@@ -195,18 +204,24 @@ export async function runNonInteractiveSetup(
       await runNonInteractiveSetupExclusive(opts, runtime);
       return;
     }
-    const localSetup = await withOpenClawStateLease(
-      {
-        scope: "core:onboarding",
-        key: "global",
-        database: { scope: "shared" },
-        leaseMs: 5 * 60_000,
-        waitMs: 10 * 60_000,
-        leaseLabel: "non-interactive onboarding lease",
-        operationLabel: "onboarding.non-interactive.lease",
-      },
-      () => withPluginLifecycleLease({}, () => runNonInteractiveSetupExclusive(opts, runtime)),
-    );
+    const commit = (firstLocalConfigWrite?: FirstLocalConfigWrite) =>
+      withOpenClawStateLease(
+        {
+          scope: "core:onboarding",
+          key: "global",
+          database: { scope: "shared" },
+          leaseMs: 5 * 60_000,
+          waitMs: 10 * 60_000,
+          leaseLabel: "non-interactive onboarding lease",
+          operationLabel: "onboarding.non-interactive.lease",
+        },
+        () =>
+          withPluginLifecycleLease({}, () =>
+            runNonInteractiveSetupExclusive(opts, runtime, firstLocalConfigWrite),
+          ),
+      );
+    const localSetup =
+      opts.mode === "remote" ? await commit() : await withFirstLocalConfigWrite(commit);
     if (localSetup) {
       await finishNonInteractiveLocalSetup(localSetup);
     }

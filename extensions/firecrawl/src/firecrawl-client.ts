@@ -29,6 +29,7 @@ import {
 } from "openclaw/plugin-sdk/provider-web-search";
 import { resolveProviderWebSearchPluginConfig } from "openclaw/plugin-sdk/provider-web-search-config-contract";
 import { normalizeSecretInput } from "openclaw/plugin-sdk/secret-input";
+import { assertPluginCapabilitySecretAvailable } from "openclaw/plugin-sdk/secret-input-runtime";
 import { resolveReadOnlyEnvSecretRef } from "openclaw/plugin-sdk/secret-ref-readonly";
 import {
   truncateSanitizedExternalContent,
@@ -111,20 +112,23 @@ function resolveFirecrawlConnection(
         : "webSearch"
       : scope;
   const connection = scopes[selectedScope];
-  const resolved = resolveReadOnlyEnvSecretRef({
-    value: connection?.apiKey,
-    path: `plugins.entries.firecrawl.config.${selectedScope}.apiKey`,
-    cfg,
-    expectedEnvId: FIRECRAWL_API_KEY_ENV_VAR,
-    normalizeValue: normalizeSecretInput,
-  });
   return {
-    apiKey:
-      resolved.status === "available"
+    resolveApiKey: () => {
+      const keyPath = `plugins.entries.firecrawl.config.${selectedScope}.apiKey`;
+      assertPluginCapabilitySecretAvailable(keyPath);
+      const resolved = resolveReadOnlyEnvSecretRef({
+        value: connection?.apiKey,
+        path: keyPath,
+        cfg,
+        expectedEnvId: FIRECRAWL_API_KEY_ENV_VAR,
+        normalizeValue: normalizeSecretInput,
+      });
+      return resolved.status === "available"
         ? resolved.value
         : resolved.status === "blocked"
           ? undefined
-          : normalizeSecretInput(process.env[FIRECRAWL_API_KEY_ENV_VAR]) || undefined,
+          : normalizeSecretInput(process.env[FIRECRAWL_API_KEY_ENV_VAR]) || undefined;
+    },
     baseUrl:
       normalizeOptionalString(connection?.baseUrl) ||
       normalizeSecretInput(process.env.FIRECRAWL_BASE_URL) ||
@@ -383,7 +387,7 @@ export async function runFirecrawlSearch(params: {
   const keyless = params.access === "keyless";
   const providerId = keyless ? "firecrawl-free" : "firecrawl";
   const connection = resolveFirecrawlConnection(params.cfg, "webSearch");
-  const apiKey = keyless ? undefined : connection.apiKey;
+  const apiKey = keyless ? undefined : connection.resolveApiKey();
   if (!apiKey && !keyless) {
     throw new Error(
       "web_search (firecrawl) needs a Firecrawl API key. Set FIRECRAWL_API_KEY in the Gateway environment, or configure plugins.entries.firecrawl.config.webSearch.apiKey.",
@@ -517,7 +521,8 @@ export async function runFirecrawlScrape(params: {
   params.signal?.throwIfAborted();
   assertFirecrawlScrapeTargetAllowed(params.url);
 
-  const { apiKey, baseUrl } = resolveFirecrawlConnection(params.cfg, "webFetch");
+  const { resolveApiKey, baseUrl } = resolveFirecrawlConnection(params.cfg, "webFetch");
+  const apiKey = resolveApiKey();
   if (!apiKey && params.access !== "keyless") {
     throw new Error(
       "firecrawl_scrape needs a Firecrawl API key. Set FIRECRAWL_API_KEY in the Gateway environment, or configure plugins.entries.firecrawl.config.webFetch.apiKey.",
@@ -584,8 +589,9 @@ export async function runFirecrawlScrape(params: {
   const rawStatus = parseFiniteNumber(metadata?.statusCode) ?? parseFiniteNumber(data.statusCode);
   const status = rawStatus === undefined ? undefined : Math.floor(rawStatus);
   if (status !== undefined && (status < 200 || status >= 300)) {
-    throw new Error(
+    throw new ProviderHttpError(
       `Firecrawl fetch failed (${status}): target returned an unsuccessful HTTP status.`,
+      { status, code: "target_http_status" },
     );
   }
   const markdown =

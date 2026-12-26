@@ -189,15 +189,14 @@ function addFallbackPathTargets(
   }
 }
 
-function getCapabilityWebAutoDetectTargets(
-  config: OpenClawConfig,
-  kind: WebCapability,
-): CommandSecretTargetScope {
-  const baseTargetIds = new Set(getCapabilityWebTargetIds(kind));
+function getCapabilityWebSearchAutoDetectTargets(config: OpenClawConfig): CommandSecretTargetScope {
+  const baseTargetIds = new Set(getCapabilityWebTargetIds("search"));
   const targetIds = new Set(baseTargetIds);
   const fallbackTargetIds = new Set<string>();
   const fallbackPaths = new Set<string>();
-  for (const provider of sortPluginEntriesForAutoDetect(resolveWebProviders(config, kind))) {
+  for (const provider of sortPluginEntriesForAutoDetect(
+    resolvePluginWebSearchProviders({ config }),
+  )) {
     if (isConfiguredSecretCandidate(provider.getConfiguredCredentialValue?.(config))) {
       break;
     }
@@ -442,21 +441,16 @@ function getCapabilityWebCommandSecretTargets(
   const web = asOptionalRecord(config.tools?.web?.[kind]);
   if (web?.enabled === false) {
     return {
-      targetIds: new Set(getCapabilityWebTargetIds(kind)),
+      targetIds: new Set(kind === "fetch" ? [] : getCapabilityWebTargetIds(kind)),
     };
   }
   const selectedProviderId =
     normalizeOptionalLowercaseString(providerId) ?? normalizeOptionalLowercaseString(web?.provider);
   if (!selectedProviderId) {
-    return getCapabilityWebAutoDetectTargets(config, kind);
+    return kind === "search"
+      ? getCapabilityWebSearchAutoDetectTargets(config)
+      : { targetIds: new Set() };
   }
-  const state = {
-    targetIds: new Set<string>(),
-    targetPaths: new Set<string>(),
-    allowedPaths: new Set<string>(),
-    fallbackTargetIds: new Set<string>(),
-    fallbackPaths: new Set<string>(),
-  };
   const providerDiscoveryConfig = structuredClone(config);
   const providerDiscoveryWeb = ((providerDiscoveryConfig.tools ??= {}).web ??= {});
   providerDiscoveryWeb[kind] = {
@@ -466,6 +460,18 @@ function getCapabilityWebCommandSecretTargets(
   const providers = resolveWebProviders(providerDiscoveryConfig, kind).filter(
     (provider) => provider.id === selectedProviderId,
   );
+  if (providers.length === 0) {
+    return kind === "search" && !providerId
+      ? getCapabilityWebSearchAutoDetectTargets(config)
+      : { targetIds: new Set() };
+  }
+  const state = {
+    targetIds: new Set<string>(),
+    targetPaths: new Set<string>(),
+    allowedPaths: new Set<string>(),
+    fallbackTargetIds: new Set<string>(),
+    fallbackPaths: new Set<string>(),
+  };
   for (const provider of providers) {
     if (provider.credentialPath.trim()) {
       addConfigPathTargets({ ...state, path: provider.credentialPath });
@@ -496,18 +502,12 @@ function getCapabilityWebCommandSecretTargets(
       addFallbackPathTargets({ ...state, path: modelFallbackPath });
     }
   }
-  const selectedTargets = { ...state, matchedProvider: providers.length > 0 };
-  if (!selectedTargets.matchedProvider && !providerId) {
-    return getCapabilityWebAutoDetectTargets(config, kind);
-  }
-  const targetIds = new Set([...selectedTargets.targetIds].toSorted());
+  const targetIds = new Set([...state.targetIds].toSorted());
   const allowedPaths =
-    selectedTargets.allowedPaths.size > 0
-      ? new Set([...selectedTargets.targetPaths].toSorted())
-      : undefined;
+    state.allowedPaths.size > 0 ? new Set([...state.targetPaths].toSorted()) : undefined;
   const forcedActivePaths = discoverConfiguredTargetPaths(
     config,
-    providerId ? targetIds : new Set([...selectedTargets.fallbackTargetIds].toSorted()),
+    providerId ? targetIds : state.fallbackTargetIds,
     allowedPaths,
   );
   return {

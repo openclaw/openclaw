@@ -8,6 +8,12 @@ import { coerceConfig, resolveConfigForRead } from "../config/io.read-helpers.js
 import { setConfigResolutionFacts } from "../config/resolution-facts.js";
 import type { inspectLocalAudioSelection } from "../media-understanding/local-audio.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
+import { withFetchPreconnect } from "../test-utils/fetch-mock.js";
+import {
+  createWebFetchTestProvider,
+  createWebSearchTestProvider,
+  forbidWebFetchOrderRead,
+} from "../test-utils/web-provider-runtime.test-helpers.js";
 import {
   interruptCapability,
   registerEmbeddingCapabilityCliTests,
@@ -1983,6 +1989,44 @@ describe("capability cli", () => {
       }
     },
   );
+  it.each([
+    { searchId: undefined, fetchId: undefined, ready: true, expected: undefined },
+    { searchId: "alias", fetchId: undefined, ready: true, expected: undefined },
+    { searchId: "alias", fetchId: undefined, ready: false, expected: undefined },
+    { searchId: "alias", fetchId: "other", ready: true, expected: "other" },
+    { searchId: "alias", fetchId: "missing", ready: true, expected: undefined },
+  ])(
+    "lists effective fetch selection (search=$searchId, fetch=$fetchId, ready=$ready)",
+    async ({ searchId, fetchId, ready, expected }) => {
+      mocks.loadConfig.mockReturnValue({
+        tools: { web: { search: { provider: searchId }, fetch: { provider: fetchId } } },
+      });
+      const search = await import("../web-search/runtime.js");
+      const fetch = await import("../web-fetch/runtime.js");
+      vi.mocked(search.listWebSearchProvidersAsync).mockResolvedValueOnce([
+        createWebSearchTestProvider({ id: "alias", pluginId: "reader-plugin", credentialPath: "" }),
+      ]);
+      vi.mocked(fetch.listWebFetchProviders).mockReturnValueOnce(
+        [
+          createWebFetchTestProvider({ id: "other", pluginId: "other-plugin", credentialPath: "" }),
+          createWebFetchTestProvider({
+            id: "reader",
+            pluginId: "reader-plugin",
+            credentialPath: "",
+          }),
+        ].map(forbidWebFetchOrderRead),
+      );
+      mocks.isWebFetchProviderConfigured.mockReturnValueOnce(true).mockReturnValueOnce(ready);
+      await runCapability("web", "providers", "--json");
+      expect(firstJsonOutput()).toMatchObject({
+        fetch: [
+          { id: "other", selected: expected === "other" },
+          { id: "reader", selected: expected === "reader" },
+        ],
+      });
+    },
+  );
+
   it("reports structured web search failures and exits nonzero", async () => {
     const provider = "kitchen-sink-search";
     const message = "Kitchen Sink rate limit.";
@@ -2060,6 +2104,8 @@ describe("capability cli", () => {
     { enabled: true, provider: "nosuch" },
   ])("rejects fetch preflight ($enabled, $provider)", async ({ enabled, provider }) => {
     mocks.loadConfig.mockReturnValue({ tools: { web: { fetch: { enabled } } } });
+    const { resolveWebFetchDefinition } = await import("../web-fetch/runtime.js");
+    vi.mocked(resolveWebFetchDefinition).mockReturnValue(null);
     const args = cliOptions({ url: "https://example.com", provider, json: true });
     const run = runCapability("web", "fetch", ...args);
     await expect(run).rejects.toBeInstanceOf(ExpectedCliError);
@@ -2077,7 +2123,7 @@ describe("capability cli", () => {
     {
       action: "fetch",
       config: { tools: { web: { fetch: { enabled: true } } } },
-      args: ["--url", "https://example.com", "--format", "text"],
+      args: ["--url", "https://93.184.216.34/article", "--format", "text"],
     },
   ])(
     "resolves selected web $action provider SecretRefs before execution",
@@ -2098,17 +2144,24 @@ describe("capability cli", () => {
       });
       const search = await import("../web-search/runtime.js");
       const fetch = await import("../web-fetch/runtime.js");
-      const execute = vi.fn(async () => ({ content: "ok" }));
+      const { createWebFetchTool } = await import("../agents/tools/web-fetch.js");
+      vi.mocked(createWebFetchTool).mockClear();
+      const execute = vi.fn(async () => ({ text: "provider-owned result" }));
       if (action === "search") {
         vi.mocked(search.runWebSearch).mockResolvedValueOnce({
           provider: "firecrawl",
           result: { results: [] },
         });
       } else {
+        const provider = createWebFetchTestProvider({
+          id: "firecrawl",
+          pluginId: "firecrawl",
+          credentialPath: keyPath,
+        });
         vi.mocked(fetch.resolveWebFetchDefinition).mockReturnValueOnce({
-          provider: { id: "firecrawl" },
-          definition: { execute },
-        } as never);
+          provider,
+          definition: { description: "selected", parameters: {}, execute },
+        });
       }
       await runCap("infer", "web", action, ...args, "--provider", "firecrawl", "--json");
       expect(targets).toHaveBeenCalledWith(config, { providerId: "firecrawl" });
@@ -2127,17 +2180,118 @@ describe("capability cli", () => {
           args: { query: "ping", count: 3, limit: 3 },
         });
       } else {
+        expect(createWebFetchTool).not.toHaveBeenCalled();
         expect(fetch.resolveWebFetchDefinition).toHaveBeenCalledWith({
-          config: resolvedConfig,
-          providerId: "firecrawl",
+          config: {
+            ...resolvedConfig,
+            tools: { web: { fetch: { enabled: true, provider: "firecrawl" } } },
+          },
         });
         expect(execute).toHaveBeenCalledExactlyOnceWith(
-          { url: "https://example.com", extractMode: "text" },
+          { url: "https://93.184.216.34/article", extractMode: "text" },
           { signal: undefined },
         );
+        expect(firstJsonOutput()).toMatchObject({
+          provider: "firecrawl",
+          outputs: [{ result: { text: "provider-owned result" } }],
+        });
       }
     },
   );
+
+  it("reads directly before resolving a missing fetch credential unless --provider is explicit", async () => {
+    const { createWebFetchTool } = await import("../agents/tools/web-fetch.js");
+    const real = await vi.importActual<typeof import("../agents/tools/web-fetch.js")>(
+      "../agents/tools/web-fetch.js",
+    );
+    vi.mocked(createWebFetchTool)
+      .mockImplementationOnce(real.createWebFetchTool)
+      .mockImplementationOnce(real.createWebFetchTool);
+    mocks.loadConfig.mockReturnValue({
+      tools: { web: { fetch: { provider: "firecrawl", cacheTtlMinutes: 0 } } },
+    });
+    const order: string[] = [];
+    mocks.resolveCommandConfigWithSecrets.mockImplementation(async () => {
+      order.push("credential");
+      throw new Error("missing credential fixture");
+    });
+    vi.stubGlobal(
+      "fetch",
+      withFetchPreconnect(
+        vi.fn(async () => {
+          order.push("GET");
+          return new Response("Direct article", { headers: { "content-type": "text/plain" } });
+        }),
+      ),
+    );
+    const args = ["web", "fetch", "--url", "https://93.184.216.34/readable", "--json"] as const;
+    await expect(runCapability(...args, "--provider", "firecrawl")).rejects.toThrow("exit 1");
+    expectRuntimeErrorContains("missing credential fixture");
+    expect(order).toEqual(["credential"]);
+    order.length = 0;
+    await runCapability(...args);
+    expect(order).toEqual(["GET"]);
+    expect(firstJsonOutput()).toMatchObject({
+      provider: "direct",
+      outputs: [{ result: { text: expect.stringContaining("Direct article") } }],
+    });
+    order.length = 0;
+    mocks.runtime.error.mockClear();
+    vi.mocked(globalThis.fetch).mockImplementationOnce(async () => {
+      order.push("GET");
+      return new Response(null, { status: 503 });
+    });
+    await expect(runCapability(...args)).rejects.toThrow("exit 1");
+    expect(order).toEqual(["GET", "credential"]);
+    expect(runtimeErrorMessages()).toEqual(["missing credential fixture"]);
+  });
+
+  it("gives the terminal user the recovery for an unreadable document", async () => {
+    const { createWebFetchTool } = await import("../agents/tools/web-fetch.js");
+    const real = await vi.importActual<typeof import("../agents/tools/web-fetch.js")>(
+      "../agents/tools/web-fetch.js",
+    );
+    vi.mocked(createWebFetchTool).mockImplementationOnce(real.createWebFetchTool);
+    mocks.loadConfig.mockReturnValue({ tools: { web: { fetch: { cacheTtlMinutes: 0 } } } });
+    vi.stubGlobal(
+      "fetch",
+      withFetchPreconnect(
+        vi.fn(
+          async () => new Response("%PDF-1.6", { headers: { "content-type": "application/pdf" } }),
+        ),
+      ),
+    );
+    await expect(
+      runCapability("web", "fetch", "--url", "https://93.184.216.34/report.pdf"),
+    ).rejects.toThrow("exit 1");
+    expectRuntimeErrorContains("Open the document or page in your browser");
+  });
+
+  it("does not send a direct-only target to an explicitly named fetch provider", async () => {
+    const { resolveWebFetchDefinition } = await import("../web-fetch/runtime.js");
+    const execute = vi.fn(async () => ({ text: "unused" }));
+    vi.mocked(resolveWebFetchDefinition).mockReturnValueOnce({
+      provider: createWebFetchTestProvider({
+        id: "reader",
+        pluginId: "reader",
+        credentialPath: "",
+      }),
+      definition: { description: "selected", parameters: {}, execute },
+    });
+    await expect(
+      runCapability(
+        "web",
+        "fetch",
+        "--provider",
+        "reader",
+        "--url",
+        "http://localhost/document",
+        "--json",
+      ),
+    ).rejects.toThrow("exit 1");
+    expectRuntimeErrorContains("This target cannot be sent to a web fetch provider");
+    expect(execute).not.toHaveBeenCalled();
+  });
 
   it("includes capabilitiesByModel in infer image providers output", async () => {
     const h3Capabilities = {

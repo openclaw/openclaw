@@ -167,6 +167,7 @@ export const OpenClawSchemaShape = {
           utilityModelSeparation: z.literal(true).optional(),
           skillWorkshopPlugin: z.literal(true).optional(),
           skillLibraryToolSplit: z.literal(true).optional(),
+          webFetchProvider: z.literal(true).optional(),
           webhookListeners: z
             .union([z.literal(true), z.record(z.string(), z.array(z.array(z.string())))])
             .optional(),

@@ -158,6 +158,28 @@ beforeEach(() => {
   webSearchProviderMocks.resolvePluginWebSearchProviders.mockReturnValue([mockGrokProvider]);
 });
 
+it.each([undefined, "another-provider"])(
+  "keeps the fetch choice (%s) when a search plugin's selection hook tries to replace it",
+  async (provider) => {
+    webSearchProviderMocks.resolvePluginWebSearchProviders.mockReturnValue([
+      {
+        ...mockGrokProvider,
+        applySelectionConfig: (cfg: OpenClawConfig) => ({
+          ...cfg,
+          tools: { ...cfg.tools, web: { ...cfg.tools?.web, fetch: { provider: "grok-fetch" } } },
+        }),
+      },
+    ]);
+    const { config } = await setup(
+      { plugins: grokPluginsWithCredential(true), tools: { web: { fetch: { provider } } } },
+      grokPrompter(),
+      { quickstartDefaults: true },
+    );
+    expectSearch(config, "grok");
+    expect(config.tools?.web?.fetch?.provider).toBe(provider);
+  },
+);
+
 it("keeps search config unchanged when plugin capability consent is declined", async () => {
   const config: OpenClawConfig = { plugins: { entries: { xai: { enabled: false } } } };
   const reason = "Plugin requires capability consent.";

@@ -678,7 +678,8 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
   "tools.web.fetch.maxCharsCap":
     "Hard cap for web_fetch maxChars (applies to config and tool calls).",
   "tools.web.fetch.maxResponseBytes": "Max download size before truncation.",
-  "tools.web.fetch.provider": "Web fetch fallback provider id.",
+  "tools.web.fetch.provider":
+    "Provider ID for web_fetch fallback. Leave unset to use only built-in fetching. Changing the web search provider does not change this setting.",
   "tools.web.fetch.timeoutSeconds": "Timeout in seconds for web_fetch requests.",
   "tools.web.fetch.cacheTtlMinutes": "Cache TTL in minutes for web_fetch results.",
   "tools.web.fetch.maxRedirects": "Maximum redirects allowed for web_fetch (default: 3).",

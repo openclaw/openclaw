@@ -143,7 +143,9 @@ export async function resolveRuntimeWebProviderSelection(
   if (params.enabled) {
     const candidates = params.configuredProvider
       ? params.providers.filter((provider) => provider.id === params.configuredProvider)
-      : params.providers;
+      : params.kind === "search"
+        ? params.providers
+        : [];
     type UnresolvedProvider = {
       providerId: string;
       path: string;
@@ -170,7 +172,7 @@ export async function resolveRuntimeWebProviderSelection(
           contractDigest,
         });
       const isKeyless = provider.requiresCredential === false;
-      if (isKeyless && !params.configuredProvider && params.kind === "search") {
+      if (isKeyless && !params.configuredProvider) {
         continue;
       }
 
@@ -231,10 +233,6 @@ export async function resolveRuntimeWebProviderSelection(
         continue;
       }
 
-      if (isKeyless && !params.configuredProvider && !selectedCandidateResolution.value) {
-        continue;
-      }
-
       if (params.configuredProvider || isKeyless || selectedCandidateResolution.value) {
         selectedProvider = provider.id;
         selectedPath = selectedCandidatePath;
@@ -289,7 +287,7 @@ export async function resolveRuntimeWebProviderSelection(
           failUnresolvedNoFallback(unresolved);
         }
       }
-    } else {
+    } else if (params.kind === "search") {
       if (!selectedProvider && unresolvedWithoutFallback.length > 0) {
         const firstUnresolved = expectDefined(
           unresolvedWithoutFallback[0],
@@ -306,19 +304,9 @@ export async function resolveRuntimeWebProviderSelection(
       }
 
       if (selectedProvider) {
-        const selectedProviderEntry = params.providers.find(
-          (entry) => entry.id === selectedProvider,
-        );
-        const selectedDetails =
-          selectedProviderEntry?.requiresCredential === false
-            ? `${scopePath} auto-detected keyless provider "${selectedProvider}".`
-            : `${scopePath} auto-detected provider "${selectedProvider}" from available credentials.`;
         const diagnostic: RuntimeWebDiagnostic = {
-          code:
-            params.kind === "search"
-              ? "WEB_SEARCH_AUTODETECT_SELECTED"
-              : "WEB_FETCH_AUTODETECT_SELECTED",
-          message: selectedDetails,
+          code: "WEB_SEARCH_AUTODETECT_SELECTED",
+          message: `${scopePath} auto-detected provider "${selectedProvider}" from available credentials.`,
           path: `${scopePath}.provider`,
         };
         params.diagnostics.push(diagnostic);
@@ -355,7 +343,12 @@ export async function resolveRuntimeWebProviderSelection(
     }
   }
 
-  if (params.enabled && !params.configuredProvider && params.metadata.selectedProvider) {
+  if (
+    params.kind === "search" &&
+    params.enabled &&
+    !params.configuredProvider &&
+    params.metadata.selectedProvider
+  ) {
     pushInactiveProviderCredentialWarnings(
       params,
       `${scopePath} auto-detected provider is "${params.metadata.selectedProvider}".`,

@@ -4,11 +4,14 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { EnvHttpProxyAgent } from "undici";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { LookupFn } from "../../infra/net/ssrf.js";
 import * as logger from "../../logger.js";
 import type { WebFetchProviderToolDefinition } from "../../plugin-sdk/provider-web-fetch.js";
 import { resolveRequestUrl } from "../../plugin-sdk/request-url.js";
+import { GatewayAccessSecretResolutionError } from "../../secrets/resolve-errors.js";
 import { withFetchPreconnect } from "../../test-utils/fetch-mock.js";
+import { filterToolsByPolicy } from "../tool-operation-policy.js";
 import * as webGuardedFetch from "./web-guarded-fetch.js";
 const { extractReadableContentMock, resolveWebFetchDefinitionMock } = vi.hoisted(() => ({
   extractReadableContentMock: vi.fn(),
@@ -25,6 +28,11 @@ import { createWebFetchTool } from "./web-fetch.js";
 
 const WEB_FETCH_SPILL_MAX_CHARS = 2_000_000;
 const EMPTY_HTML = "<!doctype html><html><head></head><body></body></html>";
+const BROWSER_FIRST = "If the browser tool is available this turn, use it to open the page first.";
+const READ_FAILURE =
+  "If it is unavailable or cannot read the page, tell the user the page could not be read";
+const DIRECT_NEXT_STEP = `${BROWSER_FIRST} ${READ_FAILURE}.`;
+const PUBLIC_NEXT_STEP = `${BROWSER_FIRST} ${READ_FAILURE} and they can set up a fetch provider in Plugins, Web category.`;
 
 const lookupMock = vi.fn();
 
@@ -49,9 +57,13 @@ function installMockFetch(
 function createFetchTool(
   fetchOverrides: Record<string, unknown> = {},
   hostnameAllowlist?: string[],
+  gateway?: OpenClawConfig["gateway"],
 ) {
   return createWebFetchTool({
-    config: { tools: { web: { fetch: { cacheTtlMinutes: 0, ...fetchOverrides } } } },
+    config: {
+      gateway,
+      tools: { web: { fetch: { cacheTtlMinutes: 0, provider: "test-fetch", ...fetchOverrides } } },
+    },
     sandboxed: false,
     lookupFn: lookupMock as unknown as LookupFn,
     hostnameAllowlistRef: { value: hostnameAllowlist },
@@ -83,6 +95,7 @@ type FetchDetails = {
   extractor: string;
   contentType?: string;
   warning?: string;
+  nextStep?: string;
   spill?: { path: string; chars: number; truncated?: true };
 };
 
@@ -317,13 +330,46 @@ describe("web_fetch extraction fallbacks", () => {
     },
   );
 
+  it.each([
+    { status: 204, contentType: "application/pdf" },
+    { status: 205, contentType: "text/html" },
+    { status: 200, contentType: "text/plain" },
+  ])(
+    "distinguishes HTTP $status from an empty representation before provider fallback",
+    async ({ status, contentType }) => {
+      const direct = installMockFetch(
+        async () => new Response(null, { status, headers: { "content-type": contentType } }),
+      );
+      const provider = vi.fn(async () => ({ text: "Recovered content" }));
+      mockProvider(provider);
+      const { details } = await fetchPage("empty-http-" + status);
+      expect(direct).toHaveBeenCalledOnce();
+      if (status === 200) {
+        expect(provider).toHaveBeenCalledOnce();
+        expect(details.text).toContain("Recovered content");
+        return;
+      }
+      expect(resolveWebFetchDefinitionMock).not.toHaveBeenCalled();
+      expect(provider).not.toHaveBeenCalled();
+      expect(extractReadableContentMock).not.toHaveBeenCalled();
+      expect(details).toMatchObject({ status, contentType, extractor: "raw", rawLength: 0 });
+      expect(details.nextStep).toBeUndefined();
+      expect(details.warning).toBeUndefined();
+    },
+  );
+
   it("returns readable HTML content", async () => {
     installResponse(EMPTY_HTML, "text/html");
     extractReadableContentMock.mockResolvedValue({
       extractor: "readability",
       text: "readability content",
     });
+    const provider = vi.fn(async () => ({ text: "unexpected" }));
+    mockProvider(provider);
     const { details } = await fetchPage("readable");
+    expect(provider).not.toHaveBeenCalled();
+    expect(resolveWebFetchDefinitionMock).not.toHaveBeenCalled();
+    expect(lookupMock).toHaveBeenCalledOnce();
     expect(details).toMatchObject({
       extractor: "readability",
       text: expect.stringContaining("readability content"),
@@ -341,7 +387,7 @@ describe("web_fetch extraction fallbacks", () => {
     }
 
     it("uses the fetch provider when Readability only finds a loading placeholder", async () => {
-      installResponse(SPA_SHELL, "text/html");
+      const direct = installResponse(SPA_SHELL, "text/html");
       mockReadability("Loading…");
       const providerExecute = vi.fn(async () => ({ text: ARTICLE }));
       mockProvider(providerExecute);
@@ -349,6 +395,8 @@ describe("web_fetch extraction fallbacks", () => {
       const { details } = await fetchPage("spa-docs");
 
       expect(providerExecute).toHaveBeenCalledOnce();
+      expect(direct).toHaveBeenCalledBefore(providerExecute);
+      expect(lookupMock).toHaveBeenCalledOnce();
       expect(details).toMatchObject({
         extractor: "test-fetch",
         text: expect.stringContaining("The full article body"),
@@ -378,7 +426,10 @@ describe("web_fetch extraction fallbacks", () => {
           mockProvider(execute);
         }
 
-        const { details } = await fetchPage(`thin-${label.replaceAll(" ", "-")}`);
+        const { details } = await fetchPage(`thin-${label.replaceAll(" ", "-")}`, {
+          provider: execute ? "test-fetch" : undefined,
+        });
+        expect(details.nextStep).toBe(execute ? DIRECT_NEXT_STEP : PUBLIC_NEXT_STEP);
 
         expect(details).toMatchObject({
           extractor: "readability",
@@ -389,22 +440,33 @@ describe("web_fetch extraction fallbacks", () => {
       },
     );
 
-    it("does not swap in a provider copy when operator headers shaped the direct fetch", async () => {
-      installResponse(SPA_SHELL, "text/html");
-      mockReadability("Loading...");
-      const providerExecute = vi.fn(async () => ({ text: ARTICLE }));
-      mockProvider(providerExecute);
+    it.each([
+      ["text/html", "readability", SPA_SHELL, "appears to need JavaScript"],
+      ["text/plain", "raw", "", "no readable text"],
+      ["text/html", "raw", "", "no readable text"],
+      ["application/xhtml+xml", "raw", "  ", "no readable text"],
+    ])(
+      "keeps the header-routed %s representation with the %s extractor",
+      async (contentType, extractor, body, warning) => {
+        installResponse(body, contentType);
+        if (body === SPA_SHELL) {
+          mockReadability("Loading...");
+        }
+        const providerExecute = vi.fn(async () => ({ text: ARTICLE }));
+        mockProvider(providerExecute);
 
-      const { details } = await fetchPage("thin-with-headers", {
-        headers: { "X-Route": "internal" },
-      });
+        const { details } = await fetchPage("thin-with-headers", {
+          headers: { "X-Route": "internal" },
+        });
 
-      expect(providerExecute).not.toHaveBeenCalled();
-      expect(details).toMatchObject({
-        extractor: "readability",
-        warning: expect.stringContaining("appears to need JavaScript"),
-      });
-    });
+        expect(providerExecute).not.toHaveBeenCalled();
+        expect(details).toMatchObject({
+          extractor,
+          warning: expect.stringContaining(warning),
+          nextStep: DIRECT_NEXT_STEP,
+        });
+      },
+    );
 
     it("tries the provider for short text but does not warn when it cannot help", async () => {
       installResponse(SHORT_PAGE, "text/html");
@@ -449,19 +511,100 @@ describe("web_fetch extraction fallbacks", () => {
     });
   });
 
-  it.each([false, true])("rejects missing content (readability enabled: %s)", async (enabled) => {
-    installResponse(enabled ? EMPTY_HTML : "<html><body>hi</body></html>", "text/html");
-    if (enabled) {
-      mockProvider(async () => {
-        throw new Error("provider returned no content");
-      });
-    }
-    await expect(fetchPage(`readability-${enabled}`, { readability: enabled })).rejects.toThrow(
-      enabled
-        ? "Readability, Test Fetch, and basic HTML cleanup returned no content"
-        : "Readability disabled",
+  it.each([
+    [undefined, "application/pdf"],
+    ["missing-fetch", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"],
+  ])(
+    "explains unavailable fallback for a public document and empty response (%s)",
+    async (provider, contentType) => {
+      installResponse("document", contentType);
+      await expect(fetchPage("document-warning", { provider })).rejects.toThrow(PUBLIC_NEXT_STEP);
+      installResponse("");
+      expect(
+        (await fetchPage("empty-warning", { provider }, { maxChars: 100 })).details.nextStep,
+      ).toBe(PUBLIC_NEXT_STEP);
+      installResponse(EMPTY_HTML, "text/html");
+      await expect(
+        fetchPage("readability-warning", { readability: false, provider }),
+      ).rejects.toThrow(PUBLIC_NEXT_STEP);
+    },
+  );
+
+  it("renders the current Control UI destination even for a cached unreadable response", async () => {
+    const fetch = installResponse("");
+    const fetchConfig = { provider: undefined, cacheTtlMinutes: 1 };
+    const args = { url: "https://example.com/cached-recovery" };
+    const linked = createFetchTool(fetchConfig, undefined, {
+      publicOrigin: "https://control.example.com",
+      controlUi: { basePath: "/claw/" },
+    });
+    const browser = { name: "browser", execute: vi.fn() };
+    const allowed = filterToolsByPolicy([linked!, browser], { allow: ["web_fetch", "browser"] });
+    expect(allowed.map((tool) => tool.name)).toEqual(["web_fetch", "browser"]);
+    const first = await allowed[0]!.execute("linked", args);
+    expect(first.details).toMatchObject({
+      nextStep: expect.stringContaining("https://control.example.com/claw/plugins?category=web"),
+    });
+    const denied = filterToolsByPolicy([createFetchTool(fetchConfig)!, browser], {
+      deny: ["browser"],
+    });
+    expect(denied.map((tool) => tool.name)).toEqual(["web_fetch"]);
+    const cached = await denied[0]!.execute("unlinked", args);
+    expect(cached.details).toMatchObject({ cached: true, nextStep: PUBLIC_NEXT_STEP });
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it("preserves a provider execution error and gives the next step for a public document", async () => {
+    installResponse("%PDF-1.6", "application/pdf");
+    mockProvider(async () => {
+      throw new Error("provider offline");
+    });
+    await expect(fetchPage("provider-offline")).rejects.toThrow(
+      "Fetch provider test-fetch failed: provider offline\n" + DIRECT_NEXT_STEP,
     );
   });
+
+  it.each([
+    ["disabled", "Readability disabled"],
+    ["empty", "Fetch provider test-fetch returned no usable content."],
+    ["quota", "Fetch provider test-fetch failed: HTTP 429 (rate limit or quota)."],
+    ["target", "Fetch provider test-fetch failed: target HTTP 403."],
+    ["untyped", "Fetch provider test-fetch failed."],
+  ] as const)(
+    "reports the reason when there is no readable HTML (%s)",
+    async (scenario, expected) => {
+      const enabled = scenario !== "disabled";
+      installResponse(enabled ? EMPTY_HTML : "<html><body>hi</body></html>", "text/html");
+      if (enabled) {
+        mockProvider(async () => {
+          if (scenario === "quota") {
+            throw Object.assign(new Error("upstream detail is not recovery guidance"), {
+              status: 429,
+            });
+          }
+          if (scenario === "target") {
+            throw Object.assign(new Error("upstream detail is not recovery guidance"), {
+              code: "target_http_status",
+              status: 403,
+            });
+          }
+          if (scenario === "untyped") {
+            throw new Error(
+              "upstream detail is not recovery guidance, even when it mentions quota",
+            );
+          }
+          return { text: "" };
+        });
+      }
+      const run = fetchPage(`missing-content-${scenario}`, { readability: enabled });
+      await expect(run).rejects.toThrow(expected);
+      if (scenario === "quota") {
+        await expect(run).rejects.toThrow(/browser tool.*retry.*quota/is);
+        await expect(run).rejects.not.toThrow("set up a fetch provider");
+      }
+      await expect(run).rejects.not.toThrow("upstream detail is not recovery guidance");
+    },
+  );
 
   it.each([
     [404, "Not Found", "Text/HTML; charset=utf-8", "x".repeat(12_000)],
@@ -479,8 +622,51 @@ describe("web_fetch extraction fallbacks", () => {
       expect(message).toContain(`Web fetch failed (${status}):`);
       expect(message).toMatch(/<<<EXTERNAL_UNTRUSTED_CONTENT id="[a-f0-9]{16}">>>/);
       expect(message).toContain(title);
+      expect(message).toContain(PUBLIC_NEXT_STEP);
       expect(message).not.toContain("<html");
       expect(message.length).toBeLessThan(5_000);
+    },
+  );
+
+  it.each(["article", "basic placeholder", "Readability placeholder"] as const)(
+    "preserves the CLI credential remedy only for unusable HTML: %s",
+    async (kind) => {
+      const visible = kind === "article" ? "Still readable locally." : "Loading...";
+      const body =
+        "<html><body><p>" +
+        visible +
+        "</p>" +
+        (kind === "article" ? "" : "<div id='root'></div><script src='/app.js'></script>") +
+        "</body></html>";
+      installResponse(body, "text/html");
+      if (kind === "Readability placeholder") {
+        extractReadableContentMock.mockResolvedValue({ extractor: "readability", text: visible });
+      }
+      const config = { tools: { web: { fetch: { provider: "reader", cacheTtlMinutes: 10 } } } };
+      const resolveFallbackConfig = vi
+        .fn(async () => config)
+        .mockRejectedValueOnce(new GatewayAccessSecretResolutionError("private fixture detail"));
+      const tool = createWebFetchTool({ config, terminal: true, resolveFallbackConfig });
+      const args = { url: "https://93.184.216.34/cli-recovery-" + encodeURIComponent(kind) };
+      const first = await tool?.execute("cli-credential", args);
+      expect(resolveFallbackConfig).toHaveBeenCalledOnce();
+      expect(first?.details).toMatchObject({ text: expect.stringContaining(visible) });
+      if (kind === "article") {
+        expect(first?.details).not.toHaveProperty("warning");
+        return;
+      }
+      expect(first?.details).toMatchObject({
+        warning: expect.stringMatching(/needs? JavaScript|need JavaScript/i),
+      });
+      expect(first?.details).toMatchObject({
+        warning: expect.stringContaining(
+          "Check Gateway access and the configured credential source, then retry.",
+        ),
+      });
+      expect(JSON.stringify(first)).not.toContain("private fixture detail");
+      installResponse(body, "text/html");
+      await tool?.execute("retry-credential", args);
+      expect(resolveFallbackConfig).toHaveBeenCalledTimes(2);
     },
   );
 
@@ -599,7 +785,7 @@ describe("web_fetch cancellation", () => {
       if (fallback === "network-error") {
         throw new Error("network failed");
       }
-      const body = fallback ? "<p>Upstream</p>" : "fresh direct body";
+      const body = fallback ? EMPTY_HTML : "fresh direct body";
       return textResponse(body, fallback ? "text/html" : "text/plain");
     });
     vi.stubGlobal("fetch", withFetchPreconnect(fetch));
@@ -736,11 +922,121 @@ describe("web_fetch SSRF protection", () => {
     await expectSuccess(tool, "https://example.com/");
   });
 
+  it.each([
+    ["http://localhost/private", "127.0.0.1"],
+    ["https://docs.team.ts.net/private", "93.184.216.34"],
+    ["https://docs/private", "93.184.216.34"],
+    ["https://docs.example.test/private", "10.0.0.5"],
+    ["https://docs.example.test/private", "100.64.1.2"],
+  ])("keeps an allowed direct GET to %s (%s) out of external fallback", async (url, address) => {
+    const fetch = installResponse("%PDF-1.6", "application/pdf");
+    lookupMock.mockResolvedValue([{ address, family: 4 }]);
+    const provider = vi.fn(async () => ({ text: "unexpected" }));
+    mockProvider(provider);
+    const tool = createFetchTool({ ssrfPolicy: { dangerouslyAllowPrivateNetwork: true } });
+    await expect(tool!.execute("private-document", { url })).rejects.toThrow(
+      "Web fetch cannot extract text from this document locally. " + DIRECT_NEXT_STEP,
+    );
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(provider).not.toHaveBeenCalled();
+    expect(lookupMock).toHaveBeenCalledOnce();
+  });
+
+  it.each([0, 1])(
+    "recovers a public transport failure only after an allowed redirect (limit %i)",
+    async (maxRedirects) => {
+      const fetch = installMockFetch(async (input) => {
+        if (resolveRequestUrl(input) === "https://example.com/public-redirect") {
+          return new Response(null, {
+            status: 302,
+            headers: { location: "https://docs.example.test/article" },
+          });
+        }
+        throw new Error("Public upstream connection closed");
+      });
+      const provider = vi.fn(async () => ({ text: "Readable public article" }));
+      mockProvider(provider);
+      const result = fetchPage("public-redirect", { maxRedirects });
+      if (maxRedirects === 0) {
+        await expect(result).rejects.toThrow("Too many redirects");
+        expect(fetch).toHaveBeenCalledOnce();
+        expect(provider).not.toHaveBeenCalled();
+      } else {
+        expect((await result).details).toMatchObject({
+          extractor: "test-fetch",
+          text: expect.stringContaining("Readable public article"),
+        });
+        expect(fetch).toHaveBeenCalledTimes(2);
+        expect(provider).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ url: "https://example.com/public-redirect" }),
+          expect.anything(),
+        );
+      }
+    },
+  );
+
+  it.each(["application/pdf", "text/html"])(
+    "keeps redirected %s on the direct-only host",
+    async (contentType) => {
+      const fetch = installMockFetch(async (input) =>
+        resolveRequestUrl(input).includes("example.com")
+          ? new Response(null, {
+              status: 302,
+              headers: { location: "https://docs.example.test/private" },
+            })
+          : textResponse(contentType === "text/html" ? EMPTY_HTML : "%PDF-1.6", contentType),
+      );
+      lookupMock.mockImplementation(async (host) => [
+        { address: host === "example.com" ? "93.184.216.34" : "10.0.0.5", family: 4 },
+      ]);
+      const provider = vi.fn(async () => ({ text: "unexpected" }));
+      mockProvider(provider);
+      await expect(
+        fetchPage("redirected", { ssrfPolicy: { dangerouslyAllowPrivateNetwork: true } }),
+      ).rejects.toThrow(DIRECT_NEXT_STEP);
+      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(lookupMock).toHaveBeenCalledTimes(2);
+      expect(provider).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not offer provider setup when the hostname resolves to a private address without a selected provider", async () => {
+    installResponse("");
+    lookupMock.mockResolvedValue([{ address: "10.0.0.5", family: 4 }]);
+    const { details } = await fetchPage("no-provider-private-answer", {
+      provider: undefined,
+      ssrfPolicy: { dangerouslyAllowPrivateNetwork: true },
+    });
+    expect(details.nextStep).toBe(DIRECT_NEXT_STEP);
+    expect(lookupMock).toHaveBeenCalledOnce();
+  });
+
+  it("does not delegate a name after direct DNS fails", async () => {
+    const fetch = installResponse("");
+    lookupMock.mockRejectedValueOnce(new Error("DNS unavailable"));
+    const provider = vi.fn(async () => ({ text: "unexpected" }));
+    mockProvider(provider);
+    await expect(fetchPage("unresolved")).rejects.toThrow("DNS unavailable");
+    expect(lookupMock).toHaveBeenCalledOnce();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(provider).not.toHaveBeenCalled();
+  });
+
   it("propagates private-address denials without provider fallback", async () => {
     const fetchSpy = installResponse("");
     lookupMock.mockResolvedValue([{ address: "10.0.0.5", family: 4 }]);
     await expectBlockedUrl(createFetchTool(), "https://private.test/resource", privateError);
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("does not delegate even an allowed host when a runtime hostname allowlist is set", async () => {
+    installResponse("%PDF-1.6", "application/pdf");
+    const provider = vi.fn(async () => ({ text: "unexpected" }));
+    mockProvider(provider);
+    await expect(fetchPage("domain-restricted", { ssrfPolicy: domainPolicy })).rejects.toThrow(
+      "Web fetch cannot extract text from this document locally. " + DIRECT_NEXT_STEP,
+    );
+    expect(provider).not.toHaveBeenCalled();
   });
 
   it("does not reuse an unrestricted cache entry across a domain policy", async () => {

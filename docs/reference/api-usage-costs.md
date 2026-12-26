@@ -86,7 +86,7 @@ See [Web tools](/tools/web).
 
 ### Web fetch tool (Firecrawl)
 
-`web_fetch` can use Firecrawl without a key at low limits. Add `FIRECRAWL_API_KEY` (or `plugins.entries.firecrawl.config.webFetch.apiKey`) for higher limits. Without Firecrawl, it fetches pages directly, with no paid API.
+Pages the built-in fetcher can read use no provider quota. When Firecrawl is the selected [fetch fallback](/tools/web-fetch#provider-selection), `web_fetch` can use it without a key at low limits. Add `FIRECRAWL_API_KEY` (or `plugins.entries.firecrawl.config.webFetch.apiKey`) for higher limits. Without a selected fallback, `web_fetch` makes no provider API calls.
 
 See [Web tools](/tools/web).
 

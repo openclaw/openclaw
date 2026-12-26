@@ -79,14 +79,14 @@ vi.mock("../secrets/target-registry.js", () => ({
 vi.mock("../plugins/web-fetch-providers.runtime.js", () => ({
   resolvePluginWebFetchProviders: vi.fn((params: { config?: Record<string, unknown> }) => [
     {
-      ...webProvider("firecrawl", "webFetch", 50),
+      ...webProvider("firecrawl", "webFetch"),
       getConfiguredCredentialFallback: () => ({
         path: SEARCH_KEY,
         value: readPath(params.config, SEARCH_KEY),
       }),
     },
     {
-      ...webProvider("other-fetch", "webFetch", 100),
+      ...webProvider("other-fetch", "webFetch"),
       id: "other",
       getConfiguredCredentialFallback: () => ({
         path: "plugins.entries.other-fetch.config.webSearch.apiKey",
@@ -117,6 +117,7 @@ vi.mock("../plugins/web-search-providers.runtime.js", () => ({
             };
       },
     },
+    { ...webProvider("other-fetch", "webSearch"), id: "other-free" },
     webProvider("exa", "webSearch", 65),
     {
       ...webProvider("gemini", "webSearch", 20),
@@ -339,6 +340,44 @@ describe("command secret target ids", () => {
       });
     },
   );
+
+  it.each([
+    { search: undefined, fetch: undefined, expected: [] },
+    { search: "brave", fetch: undefined, expected: [] },
+    { search: "other-free", fetch: "stale", expected: [] },
+    {
+      search: "other-free",
+      fetch: undefined,
+      expected: [],
+    },
+    { search: "other-free", fetch: "firecrawl", expected: [FETCH_KEY] },
+  ])(
+    "targets only the selected fetch plugin's credentials ($search, $fetch)",
+    ({ search, fetch, expected }) => {
+      const config = {
+        ...firecrawlWebKey("webFetch", secretRef("FIRECRAWL_API_KEY")),
+        tools: { web: { search: { provider: search }, fetch: { provider: fetch } } },
+      };
+      expectScope(getCapabilityWebFetchCommandSecretTargets(config), { targetIds: expected });
+    },
+  );
+
+  it("skips fetch credentials when only search is selected or fetch is disabled", () => {
+    const config = webConfig(
+      "firecrawl",
+      firecrawlWebKey("webSearch", secretRef("FIRECRAWL_API_KEY")),
+    );
+    expectScope(getCapabilityWebFetchCommandSecretTargets(config), {
+      targetIds: [],
+    });
+    expectScope(
+      getCapabilityWebFetchCommandSecretTargets({
+        ...config,
+        tools: { web: { ...config.tools.web, fetch: { enabled: false } } },
+      }),
+      { targetIds: [] },
+    );
+  });
 
   it("uses an explicit fetch provider override when scoping fallback credential paths", () => {
     const scoped = getCapabilityWebFetchCommandSecretTargets(

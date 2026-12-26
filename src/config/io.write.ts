@@ -113,6 +113,7 @@ import {
 import { applyMergePatch, createMergePatch } from "./merge-patch.js";
 import { prepareRootPluginCohortIntent } from "./plugin-cohort-publication.js";
 import { setConfigResolutionFacts } from "./resolution-facts.js";
+import { resolveStateDir } from "./state-dir.js";
 import type { OpenClawConfig } from "./types.js";
 import { validateConfigObjectRawWithPlugins } from "./validation.js";
 import { rejectConfigNonFiniteNumbers } from "./value-tree.js";
@@ -285,13 +286,43 @@ export async function writeConfigFileFromContext(
   const validatedCandidate = validationCandidate as OpenClawConfig;
   const previousSource =
     snapshot.authoredConfig ?? snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig;
+  const initial = snapshot.exists
+    ? validatedCandidate
+    : initializeNativeSessionCatalogPreferences(validatedCandidate);
+  const firstLocalWrite =
+    databaseAccessAllowed && options.baseSnapshot && options.firstLocalConfigWrite
+      ? await (
+          await import("../state/first-local-config-write.js")
+        ).claimFirstLocalConfigWrite(
+          options.firstLocalConfigWrite,
+          snapshot,
+          initial,
+          deps.env,
+          resolveStateDir(deps.env, deps.homedir),
+        )
+      : undefined;
+  const fresh =
+    firstLocalWrite ||
+    (!snapshot.exists &&
+      databaseAccessAllowed &&
+      !options.firstLocalConfigWrite &&
+      (await (
+        await import("../state/existing-state-writer.js")
+      ).isFreshFirstConfigWrite(
+        snapshot,
+        initial,
+        deps.env,
+        resolveStateDir(deps.env, deps.homedir),
+      )));
+  const configToStamp = fresh
+    ? (await import("./web-fetch-upgrade-routing.js")).completeWebFetchProviderMigration(initial)
+    : initial;
   const materialized = stampConfigWriteMetadata(
-    snapshot.exists
-      ? validatedCandidate
-      : initializeNativeSessionCatalogPreferences(validatedCandidate),
+    configToStamp,
     options.lastTouchedVersionOverride,
     snapshot.exists ? previousSource : null,
     deps.env,
+    { authoredSourceConfig, authoredConfig },
   );
   persistCandidate = applyMergePatch(
     persistCandidate,
@@ -526,8 +557,10 @@ export async function writeConfigFileFromContext(
     const healthBaselineCapture = databaseAccessAllowed
       ? await captureConfigHealthBaselineForWrite(deps, configPath)
       : null;
+    await firstLocalWrite?.beforeCommit();
     const publish = () => {
       options.assertBeforePublish?.();
+      firstLocalWrite?.beforePublish();
       const published = preparedFile.publish();
       publication.phase = "published";
       return published;

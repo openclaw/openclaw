@@ -9,14 +9,19 @@ import { prepareSharedAuthStoreOwnership } from "../agents/auth-profiles/path-re
 import { readAdmittedConfigSnapshot } from "../commands/config-preflight-snapshot.js";
 import * as startupMigrations from "../commands/doctor-startup-migrations.js";
 import { createConfigIO } from "../config/io.factory.js";
+import * as configMutate from "../config/mutate.js";
+import { cloneConfigWithResolutionFacts } from "../config/resolution-facts.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { bindFreshClientCredentialStore } from "../infra/client-credential-migration.js";
 import { openClientCredentialCustody } from "../infra/client-credential-store.js";
 import * as processRole from "../infra/database-engine/admission-scope.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
 import { sqliteWorkerPreloadEnv } from "../infra/sqlite-worker-preload.test-support.js";
+import { requiresGatewayOnlyWebFetch } from "../plugin-sdk/provider-web-fetch-contract.js";
+import * as webFetchProviders from "../plugins/web-fetch-providers.runtime.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { createWebFetchTestProvider } from "../test-utils/web-provider-runtime.test-helpers.js";
 import { createTrialPending, resolvePrefix, writeTrial } from "../update/store.js";
 import { resolveRuntimeServiceBuildId, VERSION } from "../version.js";
 import { withAgentDatabaseStartupAdmission } from "./agent-database-startup.js";
@@ -27,6 +32,7 @@ import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
 } from "./openclaw-state-db-cache.js";
+import { writeCurrentStateSchemaMetadata } from "./openclaw-state-db-maintenance.js";
 import { openOpenClawStateDatabase } from "./openclaw-state-db.js";
 import { getOpenClawStatePredecessorSchema } from "./openclaw-state-schema-runtime.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
@@ -67,6 +73,295 @@ const startupPrimaryConfig: OpenClawConfig = {
     },
   },
 };
+
+it("does not pin a ranked provider on first start or after a registration disappears", async () => {
+  await withOpenClawTestState({ label: "boot-ranked-fetch" }, async (state) => {
+    await state.writeConfig({
+      gateway: { mode: "local" },
+      tools: { web: { fetch: { maxChars: 4321 } } },
+    });
+    const database = openOpenClawStateDatabase({ env: state.env });
+    database.db
+      .prepare("UPDATE schema_meta SET app_version = ? WHERE meta_key = 'primary'")
+      .run("2026.12.16");
+    await closeOpenClawStateDatabaseAsync();
+    fs.writeFileSync(
+      state.configPath,
+      JSON.stringify({ gateway: { mode: "local" }, tools: { web: { fetch: { maxChars: 4321 } } } }),
+    );
+    const make = (id: string, order: number) =>
+      createWebFetchTestProvider({
+        id,
+        pluginId: id,
+        autoDetectOrder: order,
+        credentialPath: "",
+        getConfiguredCredentialValue: () => "fixture",
+      });
+    const first = make("first", 50),
+      second = make("second", 60);
+    const entries = vi
+      .spyOn(webFetchProviders, "resolvePluginWebFetchProvidersAsync")
+      .mockResolvedValue([second, first]);
+    const log = { info: vi.fn(), warn: vi.fn() };
+    const start = () =>
+      withUpgradeLock(state.env, async (lock) => {
+        const result = await lock.run(() => upgradeStateDirectory({ env: state.env, log }));
+        expect(result.status).not.toBe("refused");
+      });
+    await start();
+    const raw = fs.readFileSync(state.configPath, "utf8");
+    expect(JSON.parse(raw).tools.web.fetch).toEqual({ maxChars: 4321 });
+    expect(JSON.parse(raw).meta?.migrations?.webFetchProvider).toBeUndefined();
+    expect(log.warn).toHaveBeenCalledWith(
+      expect.stringContaining("config set tools.web.fetch.provider"),
+    );
+    entries.mockResolvedValue([second]);
+    log.info.mockClear();
+    await start();
+    expect(fs.readFileSync(state.configPath, "utf8")).toBe(raw);
+    expect(
+      log.info.mock.calls.filter(([line]) => String(line).includes("Set tools.web.fetch.provider")),
+    ).toHaveLength(0);
+  });
+});
+
+it("names the authoritative fetch edit on ordinary startup with an included legacy config", async () => {
+  await withOpenClawTestState({ label: "boot-include-fetch" }, async (state) => {
+    const root = JSON.stringify({
+      meta: { lastTouchedVersion: "2026.12.16" },
+      gateway: { mode: "local" },
+      tools: { web: { fetch: { $include: "fetch-settings.json" } } },
+    });
+    const leaf = path.join(path.dirname(state.configPath), "fetch-settings.json");
+    const leafBytes = JSON.stringify({ maxChars: 4321 });
+    fs.writeFileSync(leaf, leafBytes);
+    fs.writeFileSync(state.configPath, root);
+    vi.spyOn(webFetchProviders, "resolvePluginWebFetchProvidersAsync").mockResolvedValue([
+      createWebFetchTestProvider({
+        id: "reader",
+        pluginId: "reader",
+        autoDetectOrder: 50,
+        credentialPath: "",
+        getConfiguredCredentialValue: () => "fixture",
+      }),
+    ]);
+    const warn = vi.fn();
+    await withUpgradeLock(state.env, async (lock) => {
+      const result = await lock.run(() =>
+        upgradeStateDirectory({ env: state.env, log: { info() {}, warn } }),
+      );
+      expect(result.status).not.toBe("refused");
+    });
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringMatching(/authoritative config.*tools.web.fetch.provider.*reader/),
+    );
+    expect(fs.readFileSync(state.configPath, "utf8")).toBe(root);
+    expect(fs.readFileSync(leaf, "utf8")).toBe(leafBytes);
+  });
+});
+
+it.each([
+  "fresh",
+  "fresh-disabled",
+  "legacy-disabled",
+  "fresh-plugins-disabled",
+  "legacy-plugins-disabled",
+  "fresh-include",
+  "fresh-include-readonly",
+  ...(process.platform !== "win32" && process.getuid?.() !== 0
+    ? (["fresh-include-mode-readonly"] as const)
+    : []),
+  "fresh-meta-include",
+  "keyless",
+  "keyless-write-failure",
+  "read-only",
+  "include",
+  "failed-write",
+  "retry-ambient",
+  "retry-file",
+] as const)("guards the first hosted-fetch decision and refresh after %s startup", async (kind) => {
+  await withOpenClawTestState(
+    {
+      label: "hosted-fetch-admission",
+      env: {
+        OPENCLAW_CONFIG_READONLY:
+          kind === "read-only" || kind === "fresh-include-readonly" ? "1" : undefined,
+      },
+    },
+    async (state) => {
+      const pluginsDisabled = kind.endsWith("-plugins-disabled");
+      const fresh = kind.startsWith("fresh"),
+        included = kind === "include" || kind.startsWith("fresh-include");
+      if (!fresh) {
+        const db = openOpenClawStateDatabase({ env: state.env }).db;
+        db.prepare("UPDATE schema_meta SET app_version = ? WHERE meta_key = 'primary'").run(
+          "2026.12.16",
+        );
+        await closeOpenClawStateDatabaseAsync();
+      }
+      const file = state.path("fetch-key.json");
+      const ref = { source: "file" as const, provider: "fixture", id: "/key" };
+      const raw = JSON.stringify({
+        ...(kind === "fresh-meta-include" ? { meta: { $include: "meta.json" } } : {}),
+        ...(pluginsDisabled ? { plugins: { enabled: false } } : {}),
+        ...(kind.startsWith("retry-") ? { meta: { lastTouchedVersion: "2026.12.16" } } : {}),
+        ...(kind === "retry-file"
+          ? {
+              plugins: { entries: { firecrawl: { config: { webFetch: { apiKey: ref } } } } },
+              secrets: { providers: { fixture: { source: "file", path: file } } },
+              session: { idleMinutes: 45 },
+            }
+          : {}),
+        gateway: { mode: "local" },
+        tools: {
+          web: {
+            fetch: included
+              ? { $include: "fetch.json" }
+              : !pluginsDisabled && kind.endsWith("-disabled")
+                ? { enabled: false }
+                : {},
+          },
+        },
+      });
+      fs.mkdirSync(path.dirname(state.configPath), { recursive: true });
+      fs.writeFileSync(state.configPath, raw);
+      if (kind === "fresh-include-mode-readonly") {
+        fs.chmodSync(state.configPath, 0o444);
+      }
+      const metaLeaf = path.join(path.dirname(state.configPath), "meta.json");
+      if (kind === "fresh-meta-include") {
+        fs.writeFileSync(metaLeaf, "{}\n");
+      }
+      const leaf = path.join(path.dirname(state.configPath), "fetch.json");
+      const leafBytes = JSON.stringify({ maxChars: 4321 }, null, 2) + "\n";
+      if (included) {
+        fs.writeFileSync(leaf, leafBytes);
+      }
+      const providers = (
+        [
+          ["high", 90],
+          ["low", 40],
+        ] as const
+      ).map(([id, order]) =>
+        createWebFetchTestProvider({
+          id: kind === "retry-file" && id === "low" ? "firecrawl" : id,
+          pluginId: kind === "retry-file" && id === "low" ? "firecrawl" : id,
+          autoDetectOrder: order,
+          credentialPath:
+            kind === "retry-file" && id === "low"
+              ? "plugins.entries.firecrawl.config.webFetch.apiKey"
+              : "",
+          getConfiguredCredentialValue: () =>
+            kind === "retry-file"
+              ? id === "low"
+                ? ref
+                : undefined
+              : kind.startsWith("keyless")
+                ? undefined
+                : "fixture",
+        }),
+      );
+      const guarded =
+        !fresh ||
+        kind === "fresh-include-mode-readonly" ||
+        kind === "fresh-include-readonly" ||
+        kind === "fresh-meta-include";
+      vi.spyOn(webFetchProviders, "resolvePluginWebFetchProvidersAsync").mockResolvedValue(
+        providers,
+      );
+      if (kind === "failed-write" || kind === "keyless-write-failure" || kind === "retry-ambient") {
+        vi.spyOn(configMutate, "transformConfigFile").mockRejectedValueOnce(
+          Object.assign(new Error("fixture write failure"), { code: "EIO" }),
+        );
+      }
+      const io = createConfigIO({
+        env: state.env,
+        configPath: state.configPath,
+        observe: false,
+        pluginValidation: "core-only",
+      });
+      const read = async () => (await io.readConfigFileSnapshot({ observe: false })).config;
+      const start = async () => {
+        const boot = await upgradeStateOnGatewayStart(state.env, () => true);
+        expect(boot?.status).toMatch(/^(current|upgraded)$/);
+        return boot?.status;
+      };
+      const early = await read();
+      const firstBoot = await start();
+      const config = await read();
+      const firstBytes = fs.readFileSync(state.configPath, "utf8");
+      if (pluginsDisabled) {
+        expect(config.plugins?.enabled).toBe(false);
+        expect(webFetchProviders.resolvePluginWebFetchProvidersAsync).not.toHaveBeenCalled();
+      }
+      expect(requiresGatewayOnlyWebFetch(config)).toBe(guarded);
+      expect(requiresGatewayOnlyWebFetch(cloneConfigWithResolutionFacts(config))).toBe(guarded);
+      if (guarded) {
+        expect(requiresGatewayOnlyWebFetch(early)).toBe(true);
+        if (kind === "retry-file") {
+          expect(firstBoot).toBe("upgraded");
+          expect(JSON.parse(firstBytes)).toHaveProperty("session.reset.idleMinutes", 45);
+          expect(config.meta?.migrations?.webFetchProvider).toBeUndefined();
+        } else {
+          expect(firstBytes).toBe(raw);
+        }
+      } else {
+        expect(firstBoot).toBe("upgraded");
+        expect(config.meta?.migrations?.webFetchProvider).toBe(true);
+        expect(config.tools?.web?.fetch?.provider).toBeUndefined();
+      }
+      openOpenClawStateDatabase({ env: state.env });
+      await closeOpenClawStateDatabaseAsync();
+      {
+        using db = new DatabaseSync(state.statePath("state", "openclaw.sqlite"));
+        writeCurrentStateSchemaMetadata(db, Date.now());
+      }
+      if (kind === "retry-file") {
+        fs.writeFileSync(file, JSON.stringify({ key: "restored" }), { mode: 0o600 });
+      }
+      let expectedRestartBytes = firstBytes;
+      if (kind.endsWith("-disabled")) {
+        const edited = JSON.parse(firstBytes);
+        if (pluginsDisabled) {
+          edited.plugins.enabled = true;
+        } else {
+          edited.tools.web.fetch.enabled = true;
+        }
+        expectedRestartBytes = JSON.stringify(edited);
+        fs.writeFileSync(state.configPath, expectedRestartBytes);
+      }
+      await start();
+      const restarted = await read();
+      if (kind === "fresh-meta-include") {
+        expect(fs.readFileSync(metaLeaf, "utf8")).toBe("{}\n");
+      }
+      if (included) {
+        expect(fs.readFileSync(leaf, "utf8")).toBe(leafBytes);
+        expect(JSON.parse(firstBytes).tools.web.fetch).toEqual({ $include: "fetch.json" });
+      }
+      if (kind === "retry-file") {
+        expect(restarted.tools?.web?.fetch?.provider).toBeUndefined();
+        expect(restarted.meta?.migrations?.webFetchProvider).toBeUndefined();
+      }
+      expect(requiresGatewayOnlyWebFetch(restarted)).toBe(guarded);
+      expect(fs.readFileSync(state.configPath, "utf8")).toBe(expectedRestartBytes);
+      if (guarded) {
+        if (kind === "fresh-include-mode-readonly") {
+          fs.chmodSync(state.configPath, 0o600);
+        }
+        fs.writeFileSync(
+          state.configPath,
+          JSON.stringify({
+            meta: { migrations: { webFetchProvider: true } },
+            gateway: { mode: "local" },
+            tools: { web: { fetch: {} } },
+          }),
+        );
+        expect(requiresGatewayOnlyWebFetch(await read())).toBe(false);
+      }
+    },
+  );
+});
 
 it("keeps unrelated legacy repair admissible without implicit-era evidence", async () => {
   await withOpenClawTestState({ label: "boot-primary-independent-repair" }, async (state) => {
@@ -159,7 +454,7 @@ it.each([false, true])(
   async (missingVersion) => {
     await withOpenClawTestState({ label: "boot-primary-restart" }, async (state) => {
       await state.writeConfig(startupPrimaryConfig);
-      const authored = fs.readFileSync(state.configPath, "utf8");
+      const authored = JSON.parse(fs.readFileSync(state.configPath, "utf8"));
       const readSnapshot = async () => ({
         snapshot: await createConfigIO({
           env: state.env,
@@ -176,7 +471,11 @@ it.each([false, true])(
           .run();
       }
       expect(fs.existsSync(state.statePath("state", "openclaw.sqlite"))).toBe(true);
-      expect(fs.readFileSync(state.configPath, "utf8")).toBe(authored);
+      const firstBytes = fs.readFileSync(state.configPath, "utf8");
+      const { agents, meta, ...preserved } = JSON.parse(firstBytes);
+      expect(preserved).toEqual(authored);
+      expect(agents).toEqual({ entries: { main: {} } });
+      expect(meta.migrations.webFetchProvider).toBe(true);
       await closeOpenClawAgentDatabasesAsync();
       await closeOpenClawStateDatabaseAsync();
       await withUpgradeLock(state.env, async (lock) => {
@@ -185,7 +484,7 @@ it.each([false, true])(
         );
         expect(result.status).not.toBe("refused");
       });
-      expect(fs.readFileSync(state.configPath, "utf8")).toBe(authored);
+      expect(fs.readFileSync(state.configPath, "utf8")).toBe(firstBytes);
     });
   },
 );
