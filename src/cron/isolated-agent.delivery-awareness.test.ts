@@ -35,7 +35,10 @@ async function announce(
 ) {
   return withTempCronHome(async (home) => {
     const storePath = path.join(home, ".openclaw", "sessions", "sessions.json");
-    const cfg = makeCfg(home, storePath, options.gateway ? { gateway: options.gateway } : {});
+    const cfg = makeCfg(home, storePath, {
+      gateway: options.gateway,
+      commands: { ownerAllowFrom: ["account:telegram:default:123", "telegram:-100"] },
+    });
     setRuntimeConfigSnapshot(cfg);
     await writeSessionStoreEntries(home, options.entries ?? {});
     const deps = createCliDeps();
@@ -87,6 +90,31 @@ function lastTelegramText(deps: ReturnType<typeof createCliDeps>) {
   return String((deps.telegram as unknown as Mock).mock.lastCall?.[1]);
 }
 
+const runLink = `[Inspect run](https://control.example/console/automations?job=job-1&run=cron%3Ajob-1%3A${RUN_STARTED_AT_MS})`;
+
+it.each([
+  ["group", "-100", undefined, "digest"],
+  ["group topic", "-100", 42, "digest"],
+  ["owner DM topic", "123", 42, `digest\n${runLink}`],
+  ["non-owner DM", "456", undefined, "digest"],
+] as const)("delivers the expected report: %s", async (_kind, to, threadId, text) => {
+  const { result, deps } = await announce([{ text: "digest" }], {
+    gateway: CONTROL_UI_GATEWAY,
+    delivery: {
+      mode: "announce",
+      channel: "telegram",
+      to: threadId ? `${to}:topic:${threadId}` : to,
+    },
+    job: claimedRun(RUN_STARTED_AT_MS),
+  });
+  expect(result.delivered).toBe(true);
+  expect(deps.telegram).toHaveBeenCalledExactlyOnceWith(
+    to,
+    text,
+    expect.objectContaining({ messageThreadId: threadId }),
+  );
+});
+
 it("links the final visible payload to the recorded automation run", async () => {
   const { result, deps } = await announce(
     [
@@ -97,7 +125,7 @@ it("links the final visible payload to the recorded automation run", async () =>
   );
   expect(result).toMatchObject({ status: "ok", delivered: true });
   expect(result.sessionKey).toMatch(/^agent:main:cron:job-1:run:/);
-  const finalText = `final cron summary\n[Inspect run](https://control.example/console/automations?job=job-1&run=cron%3Ajob-1%3A${RUN_STARTED_AT_MS})`;
+  const finalText = `final cron summary\n${runLink}`;
   expect(deps.telegram).toHaveBeenNthCalledWith(1, "123", "first cron update", expect.any(Object));
   expect(deps.telegram).toHaveBeenNthCalledWith(2, "123", finalText, expect.any(Object));
   expect(deps.telegram).toHaveBeenCalledTimes(2);
@@ -137,6 +165,10 @@ it.each([
       schedule: { kind: "at", at: new Date().toISOString() },
       state: { nextRunAtMs: Date.now() },
     },
+  ],
+  [
+    "an explicit owner target",
+    { delivery: { mode: "announce", channel: "telegram", target: "owner" } },
   ],
   ["a job without state", { state: undefined } as unknown as Partial<CronJob>],
 ] satisfies [string, Partial<CronJob>][])(

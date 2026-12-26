@@ -140,6 +140,7 @@ async function createCompletionFixture(
   const cfg: OpenClawConfig = {
     agents: { entries: { main: { workspace: state.workspaceDir } } },
     session: { store: storePath, dmScope: "per-channel-peer" },
+    commands: { ownerAllowFrom: ["telegram:123"] },
     gateway: { publicOrigin: "https://automation.example.test" },
   };
   const sendText = vi.fn<NonNullable<ChannelOutboundAdapter["sendText"]>>().mockResolvedValue({

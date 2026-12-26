@@ -41,6 +41,7 @@ type OutboundTarget = {
   channel: string;
   to?: string;
   targetSessionKey?: string;
+  directPeerId?: string;
   chatType?: ChatType;
   reason?: string;
   accountId?: string;
@@ -530,6 +531,7 @@ async function resolveDeliveryTargetWithPolicyAndSessionRoute(
     ...delivery,
     to: route.to,
     chatType: route.chatType,
+    ...(route.chatType === "direct" ? { directPeerId: route.peer.id } : {}),
     threadId: route.threadId ?? delivery.threadId,
     ...(route.recipientSessionExact === true ? { targetSessionKey: route.sessionKey } : {}),
   };

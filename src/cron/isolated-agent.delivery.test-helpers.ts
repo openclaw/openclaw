@@ -7,7 +7,7 @@ export function createCliDeps(overrides: Partial<CliDeps> = {}): CliDeps {
   return {
     slack: vi.fn().mockResolvedValue({ messageTs: "slack-1", channel: "C1" }),
     whatsapp: vi.fn().mockResolvedValue({ messageId: "wa-1", toJid: "123@s.whatsapp.net" }),
-    telegram: vi.fn().mockResolvedValue({ messageId: "tg-1", chatId: "123" }),
+    telegram: vi.fn(async (chatId: string) => ({ messageId: "tg-1", chatId })),
     discord: vi.fn().mockResolvedValue({ messageId: "discord-1", channelId: "123" }),
     signal: vi.fn().mockResolvedValue({ messageId: "signal-1", conversationId: "123" }),
     imessage: vi.fn().mockResolvedValue({ messageId: "imessage-1", chatId: "123" }),

@@ -12,6 +12,7 @@ import type { CliDeps } from "../cli/deps.types.js";
 import { createOutboundSendDeps } from "../cli/outbound-send-deps.js";
 import type { OpenClawConfig } from "../config/types.js";
 import type { TtsAutoMode } from "../config/types.tts.js";
+import { decideChannelOwnerPrincipal } from "../gateway/operator-admission.js";
 import { captureDeliveryQueueStateContext } from "../infra/delivery-queue-sqlite.js";
 import { isDeliveryRecoveryOwnedRetry } from "../infra/delivery-recovery.shared.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -48,6 +49,7 @@ export { resolveCronDeliveryPlan } from "./delivery-plan.js";
 type CronAnnounceTarget = {
   channel: string;
   to: string;
+  ownerPeerId?: string;
   threadId?: string | number;
   accountId?: string;
   sessionKey?: string;
@@ -185,13 +187,33 @@ export async function sendCronAnnouncePayloadStrict(params: {
         ttsAuto: params.tts.auto,
       })
     : normalized.payload;
+  let inspectionUrl: string | undefined;
+  const route = params.transcriptRoute;
+  const peerId = route ? route.chatType === "direct" && route.peer.id : delivery.ownerPeerId;
+  if (params.inspectionUrl && peerId && (channelId !== "telegram" || /^\d+$/.test(peerId))) {
+    try {
+      const isOwner = (senderId: string) =>
+        decideChannelOwnerPrincipal(params.cfg, {
+          channelId,
+          accountId: delivery.accountId ?? "",
+          senderId,
+        });
+      const slackUser =
+        channelId === "slack"
+          ? /^team:T[A-Z0-9]+:user:([UW][A-Z0-9]+)$/i.exec(peerId)?.[1]
+          : undefined;
+      if (isOwner(peerId) || (slackUser && isOwner(slackUser))) {
+        inspectionUrl = params.inspectionUrl;
+      }
+    } catch {}
+  }
   const payloads = appendCronRunInspectionLink(
     labelCronDeliveryPayloads(
       prepared.filter((payload) => hasReplyPayloadContent(payload, { trimText: true })),
       { id: params.jobId, name: params.jobName },
       params.cfg,
     ),
-    params.inspectionUrl,
+    inspectionUrl,
     channelId,
   );
   if (payloads.length === 0) {

@@ -79,7 +79,7 @@ function parseTelegramTargetForTest(raw: string): {
   }
   return {
     chatId: trimmed,
-    chatType: trimmed.startsWith("-") ? "group" : "unknown",
+    chatType: trimmed.startsWith("-") ? "group" : /^\d+$/.test(trimmed) ? "direct" : "unknown",
   };
 }
 
