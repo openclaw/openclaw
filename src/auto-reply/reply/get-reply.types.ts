@@ -82,7 +82,10 @@ type InternalReplySessionOptions = {
   internalEventExecution?: SessionEventExecution;
   /** Continuation (karmaterminal): the returns a wake hands this event turn, with their runs. */
   continuationInputDeliveries?: UserTurnInput["inputDeliveries"];
-  /** Continuation (karmaterminal): admission refused this work wake; it neither ran nor queued. */
+  /**
+   * Continuation (karmaterminal): this work wake was refused, by admission or by a native thread
+   * that stayed busy or held; it neither reached native work nor queued.
+   */
   onWorkWakeRefused?: () => void;
   sessionPrincipalTurn?: boolean;
   queuedFollowupAbortSignal?: AbortSignal;
