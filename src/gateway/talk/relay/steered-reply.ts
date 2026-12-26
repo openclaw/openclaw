@@ -64,6 +64,8 @@ export class SteeredReplyFollower implements SteeredReplies {
   private waitingTexts: string[] | undefined;
   private readonly waitingAnswers = new Set<{ recipient?: string; callIds: string[] }>();
   private readonly unheardCallIds = new Set<string>();
+  /** Older consults closed in favor of a newer one, which may be refused and leave them open. */
+  private readonly supersededBy = new Map<string, string>();
   private waitingLaterEntries = 0;
   private preambleOpen = false;
   /** Whether later texts answer a message that wasn't spoken here: the open one, and those after it. */
@@ -294,12 +296,15 @@ export class SteeredReplyFollower implements SteeredReplies {
     callIds: string[],
   ): Array<void | Promise<void>> {
     const open = this.stillOpen(callIds);
-    if (open.length > 0) {
-      return open.map((callId, index) =>
-        index === open.length - 1
-          ? this.answer(callId, texts.join("\n\n"))
-          : this.settleSilently(callId, buildAlreadyDeliveredToolResult()),
-      );
+    const newest = open.at(-1);
+    if (newest !== undefined) {
+      return open.map((callId) => {
+        if (callId === newest) {
+          return this.answer(callId, texts.join("\n\n"));
+        }
+        this.supersededBy.set(callId, newest);
+        return this.settleSilently(callId, buildAlreadyDeliveredToolResult());
+      });
     }
     const text = laterTexts.join("\n\n");
     return text
@@ -366,10 +371,17 @@ export class SteeredReplyFollower implements SteeredReplies {
       run: () => {
         this.stop();
         const open = this.stillOpen(this.callIds);
-        const isUnheard = (callId: string) =>
-          outcome === "success" && this.unheardCallIds.has(callId);
-        const spoken = open.findLast(isUnheard) ?? (silent ? undefined : open.at(-1));
+        const isRefused = (callId: string) =>
+          this.unheardCallIds.has(this.supersededBy.get(callId) ?? callId);
+        const isAnswered = (callId: string) => this.supersededBy.has(callId) && !isRefused(callId);
+        const isUnheard = (callId: string) => outcome === "success" && isRefused(callId);
+        const spoken =
+          open.findLast(isUnheard) ??
+          (silent ? undefined : open.findLast((callId) => !isAnswered(callId)));
         return open.map((callId) => {
+          if (isAnswered(callId)) {
+            return this.settleSilently(callId, buildAlreadyDeliveredToolResult());
+          }
           const error = isUnheard(callId) ? UNHEARD_TEXT : failure;
           if (callId === spoken) {
             return this.session.speech.speak(() => this.settle(callId, error ? { error } : result));

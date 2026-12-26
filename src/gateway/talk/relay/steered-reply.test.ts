@@ -443,6 +443,38 @@ describe("steered realtime relay consults", () => {
       expect(relayErrors()).toEqual([]);
     });
 
+    it.each([{ phase: "end" }, { phase: "error", error: "boom", executionSettled: true }])(
+      "closes it without speech when the run ends (%j)",
+      async (ending) => {
+        voiceBound(false);
+        await answerNewest((error) => {
+          throw error;
+        });
+        await playResponse();
+        await end(ending);
+        expect(results().slice(2)).toEqual([["second", delivered, silent]]);
+      },
+    );
+
+    it("reports both once when the newest one is refused too", async () => {
+      voiceBound(false);
+      const refuse = (error: Error) => {
+        throw error;
+      };
+      steer("second");
+      steer("third");
+      bridge.submitToolResult
+        .mockImplementationOnce(() => refuse(new Error("rejected")))
+        .mockImplementationOnce(() => refuse(new Error("rejected")));
+      reply("The answer");
+      await vi.advanceTimersByTimeAsync(0);
+      await end();
+      expect(results().slice(2)).toEqual([
+        ["second", unspoken(UNHEARD), silent],
+        ["third", UNHEARD],
+      ]);
+    });
+
     it.each([
       ["another provider error", () => {}],
       [
