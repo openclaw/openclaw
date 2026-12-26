@@ -7,13 +7,16 @@ import { getFileExtension, mimeTypeFromFilePath } from "openclaw/plugin-sdk/medi
 import type { OutboundMediaLoadOptions } from "openclaw/plugin-sdk/outbound-media";
 import { resolvePinnedHostnameWithPolicy, type SsrFPolicy } from "openclaw/plugin-sdk/ssrf-runtime";
 import { resolveLineAccount } from "./accounts.js";
+import { createLineAttachmentLink } from "./attachment-link.js";
 import { isHttpsUrl, isLocalLineMediaSource } from "./media-url.js";
+import { resolveLineTextLimit } from "./text-limit.js";
 import type { LineOutboundMediaKind } from "./types.js";
 
 type ResolveLineOutboundMediaOpts = {
   cfg?: OpenClawConfig;
   accountId?: string;
   mediaAccess?: OutboundMediaLoadOptions["mediaAccess"];
+  textLimit?: number;
   mediaKind?: LineOutboundMediaKind;
   previewImageUrl?: string;
   durationMs?: number;
@@ -140,9 +143,14 @@ export async function buildLineMediaMessage(
   const preview = opts.previewImageUrl?.trim();
   const previewImageUrl = preview ? await prepareUrl(preview, true) : undefined;
   const { mediaKind, kindSource } = resolveLineMediaKind(trimmedUrl, opts, loadedKind);
+  const attachmentLink = () =>
+    createLineAttachmentLink(
+      trimmedUrl,
+      opts.textLimit ?? resolveLineTextLimit({ cfg: opts.cfg ?? {}, accountId: opts.accountId }),
+    );
   switch (mediaKind) {
     case "unsupported":
-      return { type: "text", text: trimmedUrl };
+      return attachmentLink();
     case "video": {
       if (previewImageUrl) {
         return {
@@ -155,7 +163,7 @@ export async function buildLineMediaMessage(
       if (kindSource !== "url") {
         throw new Error("LINE video messages require previewImageUrl to reference an image URL");
       }
-      return { type: "text", text: trimmedUrl };
+      return attachmentLink();
     }
     case "audio":
       return {

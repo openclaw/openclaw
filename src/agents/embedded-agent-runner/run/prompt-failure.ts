@@ -48,6 +48,27 @@ type PromptFailureOutcome =
 
 type PreparedRuntime = Awaited<ReturnType<typeof prepareEmbeddedRunRuntime>>;
 
+export async function rotateAuthProfileOrDecide<Decision extends { action: string }>(params: {
+  failover: Pick<EmbeddedRunFailoverRetryController, "advanceAuthProfile">;
+  preparedRuntime: Pick<PreparedRuntime, "provider" | "modelId">;
+  failoverReason: FailoverReason | null;
+  resolveDecision: (profileRotated: boolean) => Decision;
+  logFailoverDecision: Parameters<
+    EmbeddedRunFailoverRetryController["advanceAuthProfile"]
+  >[1]["logFallbackDecision"];
+}): Promise<{ decision: Decision; rotated: boolean }> {
+  const decision = params.resolveDecision(false);
+  if (decision.action !== "rotate_profile") {
+    return { decision, rotated: false };
+  }
+  const rotated = await params.failover.advanceAuthProfile(params.failoverReason, {
+    failoverProvider: params.preparedRuntime.provider,
+    failoverModel: params.preparedRuntime.modelId,
+    logFallbackDecision: params.logFailoverDecision,
+  });
+  return { decision: rotated ? decision : params.resolveDecision(true), rotated };
+}
+
 export async function handleEmbeddedPromptFailure(input: {
   runInput: Pick<
     PreparedEmbeddedRunInput,
@@ -234,18 +255,13 @@ export async function handleEmbeddedPromptFailure(input: {
       timedOutByRunBudget: terminal.timedOutByRunBudget,
       profileRotated,
     });
-  let failoverDecision = resolveDecision(false);
-  let rotated = false;
-  if (failoverDecision.action === "rotate_profile") {
-    rotated = await input.failover.advanceAuthProfile(promptFailoverReason, {
-      failoverProvider: preparedRuntime.provider,
-      failoverModel: preparedRuntime.modelId,
-      logFallbackDecision: logFailoverDecision,
-    });
-    if (!rotated) {
-      failoverDecision = resolveDecision(true);
-    }
-  }
+  const { decision: failoverDecision, rotated } = await rotateAuthProfileOrDecide({
+    failover: input.failover,
+    preparedRuntime,
+    failoverReason: promptFailoverReason,
+    resolveDecision,
+    logFailoverDecision,
+  });
   const markFailedProfilePromise = promptProfileFailureReason
     ? input.failover
         .maybeMarkAuthProfileFailure({
