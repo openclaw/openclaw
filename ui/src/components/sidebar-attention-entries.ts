@@ -129,7 +129,7 @@ export function isNewInboxEntry(
   entry: SidebarInboxEntry,
   record: InboxSeenRecord | null | undefined,
 ): boolean {
-  if (record === undefined) {
+  if (record === undefined || !entry.requiresAction) {
     return false;
   }
   const id = inboxSeenId(entry);
@@ -140,7 +140,7 @@ export function newInboxCount(
   entries: readonly SidebarInboxEntry[],
   record: InboxSeenRecord | null,
 ): number {
-  return entries.filter((entry) => entry.requiresAction && isNewInboxEntry(entry, record)).length;
+  return entries.filter((entry) => isNewInboxEntry(entry, record)).length;
 }
 
 function inboxEntryArrivedAt(entry: SidebarInboxEntry): number | undefined {

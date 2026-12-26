@@ -1186,7 +1186,9 @@ describe("update attention", () => {
     expect(resolveSidebarUpdateAttention(context)).toBeNull();
 
     gatewaySnapshot.hello.auth.scopes = ["operator.read"];
-    expect(resolveSidebarUpdateAttention(context)).not.toBeNull();
+    const informational = resolveSidebarUpdateAttention(context);
+    expect(informational).toMatchObject({ requiresAction: false });
+    expect(isNewInboxEntry(informational!, { ids: new Set() })).toBe(false);
 
     gatewaySnapshot.hello.auth.scopes = ["operator.admin"];
     overlaySnapshot.updateCampaignStatusHydrated = true;
