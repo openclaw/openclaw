@@ -912,7 +912,7 @@ export async function pruneOrphanedPostgresCaptures(
                 `SELECT store_id FROM "${schema}".openclaw_schema_meta LIMIT 2`,
               );
               if (rows.length !== 1 || rows[0]?.store_id !== params.storeId) {
-                throw new Error("PostgreSQL capture store changed before orphan cleanup.");
+                throw new Error("Cannot reclaim PostgreSQL capture: store ID mismatch.");
               }
               return;
             }
