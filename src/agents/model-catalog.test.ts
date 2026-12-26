@@ -165,6 +165,32 @@ it("resolves provider policies once per registry and manifest merge", async () =
   }
 });
 
+it("bounds policy lookups while applying configured models to both catalog views", async () => {
+  const provider = "catalog-policy-fixture";
+  const config = providerConfig(customRoute.provider, {
+    api: customRoute.api,
+    baseUrl: customRoute.baseUrl,
+    models: [configuredModel("demo")],
+  });
+  const lookup = vi.spyOn(providerModelRoutes, "resolveProviderModelPolicySurface");
+  try {
+    for (const id of ["first", "second"]) {
+      lookup.mockClear();
+      const snapshot = await build({
+        config,
+        entries: [{ provider, id, name: id }],
+      });
+      for (const rows of [snapshot.entries, snapshot.routeVariants]) {
+        expect(rows).toContainEqual(expect.objectContaining({ provider, id }));
+        expect(rows).toContainEqual(expect.objectContaining({ ...customRoute, id: "demo" }));
+      }
+      expect(lookup.mock.calls.filter(([name]) => name === provider)).toHaveLength(3);
+    }
+  } finally {
+    lookup.mockRestore();
+  }
+});
+
 const syntheticBaseUrl = "https://synthetic.invalid/v1";
 async function discoverSyntheticModels(data: { id: string; modalities?: unknown }[]) {
   const discovered = await buildOpenAICompatibleLiveProviderCatalog({
