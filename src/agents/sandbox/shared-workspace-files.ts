@@ -60,17 +60,17 @@ function defaultWorkspaceRoot(stateDir: string): string {
   );
 }
 
-async function readMountPoints(): Promise<Set<string> | undefined> {
+async function readMountPoints(): Promise<Set<string> | null> {
   if (process.platform !== "linux") {
     return new Set();
   }
   try {
     if ((await fs.statfs("/proc/self/mountinfo")).type !== 0x9fa0) {
-      return undefined;
+      return null;
     }
     const mounts = await fs.readFile("/proc/self/mountinfo", "utf8");
     if (!mounts.trim()) {
-      return undefined;
+      return null;
     }
     return new Set(
       mounts.split("\n").flatMap((line) => {
@@ -79,14 +79,14 @@ async function readMountPoints(): Promise<Set<string> | undefined> {
       }),
     );
   } catch {
-    return undefined;
+    return null;
   }
 }
 
 async function isSeparateMount(
   parent: string,
   directory: string,
-  mountPoints: Set<string> | undefined,
+  mountPoints: Set<string> | null,
 ): Promise<boolean> {
   const [parentIdentity, identity] = await Promise.all([
     readSandboxHostPathIdentity(parent),
@@ -97,14 +97,14 @@ async function isSeparateMount(
     (!parentIdentity ||
       parentIdentity.dev !== identity.dev ||
       !mountPoints ||
-      mountPoints.has(directory)),
+      mountPoints.has(resolveSandboxHostPathViaExistingAncestor(directory))),
   );
 }
 
 async function isDefaultWorkspaceRoot(
   rootDir: string,
   stateDir: string,
-  mountPoints: Set<string> | undefined,
+  mountPoints?: Set<string> | null,
 ): Promise<boolean> {
   const expected = defaultWorkspaceRoot(stateDir);
   const identity = await fs.lstat(expected).catch((error: unknown) => {
@@ -116,11 +116,12 @@ async function isDefaultWorkspaceRoot(
   if (!identity?.isDirectory() || !(await sameSandboxHostPath(rootDir, expected))) {
     return false;
   }
+  const mounts = mountPoints === undefined ? await readMountPoints() : mountPoints;
   const stateRoot = resolveSandboxHostPathViaExistingAncestor(stateDir);
   const expectedRoot = resolveSandboxHostPathViaExistingAncestor(expected);
   return (
-    !(await isSeparateMount(stateRoot, expectedRoot, mountPoints)) &&
-    (rootDir === expectedRoot || !(await isSeparateMount(stateRoot, rootDir, mountPoints)))
+    !(await isSeparateMount(stateRoot, expectedRoot, mounts)) &&
+    (rootDir === expectedRoot || !(await isSeparateMount(stateRoot, rootDir, mounts)))
   );
 }
 
@@ -378,7 +379,7 @@ export async function protectSharedWorkspaceFiles(params: {
   if (prior && prior.phase !== "pending") {
     return;
   }
-  if (!(await isDefaultWorkspaceRoot(rootDir, stateDir, await readMountPoints()))) {
+  if (!(await isDefaultWorkspaceRoot(rootDir, stateDir))) {
     return;
   }
   const readIdentity = createSandboxHostPathIdentityReader();
@@ -810,6 +811,9 @@ export async function migrateSharedWorkspaceFiles(params: {
         const pendingFiles: string[] | undefined =
           destinationWasEmpty || plannedLinks ? undefined : [];
         const sourceIdentity = await readIdentity(sourceRoot);
+        const nestedMounts = new Set(
+          [...(mountPoints ?? [])].filter((mounted) => isPathInside(sourceRoot, mounted)),
+        );
         const moveFile = async (relative: string) => {
           await start();
           try {
@@ -842,8 +846,9 @@ export async function migrateSharedWorkspaceFiles(params: {
             const destinationPath = path.resolve(workspaceDir, relative);
             if (
               managedName(relative, kind === "file") ||
-              mountPoints?.has(candidatePath) ||
-              mountPoints?.has(destinationPath)
+              (nestedMounts.size > 0 &&
+                (nestedMounts.has(candidatePath) ||
+                  nestedMounts.has(resolveSandboxHostPathViaExistingAncestor(destinationPath))))
             ) {
               skipped.push(relative);
               return "skip-subtree";

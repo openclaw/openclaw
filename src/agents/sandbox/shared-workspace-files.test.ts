@@ -81,6 +81,22 @@ it("reads shared ancestors once while protecting private workspace exclusions", 
   await protectSharedWorkspaceFiles(params);
 });
 
+it.skipIf(process.platform !== "linux")(
+  "skips mount inventory when the standard root is absent",
+  async () => {
+    using owner = acquireSandboxGatewayOwner(state.root);
+    const custom = path.join(state.root, "custom");
+    await fs.mkdir(custom);
+    using reads = vi.spyOn(fs, "readFile");
+    await protectSharedWorkspaceFiles({
+      config: { agents: { defaults: { sandbox: { workspaceRoot: custom } } } },
+      workspaces: [],
+      assertCurrent: owner.assertCurrent,
+    });
+    expect(reads.mock.calls.some(([name]) => name === "/proc/self/mountinfo")).toBe(false);
+  },
+);
+
 it.each([false, true])(
   "keeps existing files pending until an operator chooses the separate workspace, private root %s",
   async (privateRoot) => {
@@ -398,7 +414,7 @@ it.runIf(Boolean(process.env.OPENCLAW_TEST_SANDBOX_BIND_ROOT))(
     const params = { rootDir, workspaceDir, config: {}, assertCurrent: owner.assertCurrent };
     await migrateSharedWorkspaceFiles(params);
     expect(await sharedWorkspaceFilesReady(params)).toBe(true);
-    expect((await fs.readdir(workspaceDir)).toSorted()).toEqual(["destination", "ordinary.txt"]);
+    expect((await fs.readdir(workspaceDir)).toSorted()).toEqual(["Destination", "ordinary.txt"]);
     expect(await fs.readdir(path.join(foreign, "destination"))).toEqual([]);
     expect(await fs.readFile(path.join(foreign, "content", "private.txt"), "utf8")).toBe("private");
     expect(await fs.readFile(path.join(foreign, "mounted.txt"), "utf8")).toBe("private file");

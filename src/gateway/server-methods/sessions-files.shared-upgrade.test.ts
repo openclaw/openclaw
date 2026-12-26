@@ -88,7 +88,8 @@ it.each(["list", "get", "reveal", "app", "upload"] as const)(
         },
       };
       if (first === "get") {
-        cfg.gateway!.roles!.definitions!.view!.scopes = ["operator.read"];
+        cfg.gateway!.roles!.definitions!.view!.scopes = ["operator.sessions.read"];
+        cfg.gateway!.roles!.definitions!.write!.scopes = ["operator.admin"];
       }
       setRuntimeConfigSnapshot(cfg);
       const sessionKey = "agent:main:shared-files-upgrade";
@@ -173,7 +174,7 @@ it.each(["list", "get", "reveal", "app", "upload"] as const)(
       ).toHaveLength(1);
       if (first === "get") {
         const reader = roleClient("view", "workspace-reader");
-        reader.connect.scopes = ["operator.read"];
+        reader.connect.scopes = ["operator.sessions.read"];
         reader.connId = "workspace-reader";
         reader.connectionSignal = new AbortController().signal;
         expect(await request("get", reader)).toMatchObject({
@@ -214,9 +215,20 @@ it.each(["list", "get", "reveal", "app", "upload"] as const)(
         const error: unknown = await request("get", reader).catch((cause: unknown) => cause);
         expect(error).toBeInstanceOf(Error);
         expect(formatErrorMessage(error)).toBe(
-          "Workspace preparation needs attention. A Gateway administrator can check Settings → Updates or run openclaw doctor.",
+          "Workspace preparation needs attention. A Gateway administrator can open Files for recovery details or run openclaw doctor.",
         );
         expect(error).not.toHaveProperty("cause");
+        const administrator = roleClient("write", "workspace-administrator");
+        administrator.connect.scopes = ["operator.admin"];
+        administrator.connId = "workspace-administrator";
+        administrator.connectionSignal = new AbortController().signal;
+        const diagnostic: unknown = await request("get", administrator).catch(
+          (cause: unknown) => cause,
+        );
+        expect(formatErrorMessage(diagnostic)).toContain(
+          `exposes managed workspace root ${workspaceRoot}`,
+        );
+        expect(formatErrorMessage(diagnostic)).toContain(id);
         expect(vi.mocked(execContainer).mock.calls.some(([, args]) => args[0] === "inspect")).toBe(
           true,
         );
