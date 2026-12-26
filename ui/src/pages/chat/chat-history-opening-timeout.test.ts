@@ -14,7 +14,7 @@ const createClient = useHandshakeHarness({ randomUUID: () => `opening-${++reques
 const method = "sessions.messages.subscribe";
 const key = "agent:main:selected";
 
-it.each(["late", "lost", "both lost", "replaced", "dead"])(
+it.each(["late", "slow hello", "lost", "both lost", "replaced", "dead"])(
   "keeps opening history scoped after slow connect: %s",
   async (scenario) => {
     await preloadSessionMessageSubscriptions();
@@ -36,6 +36,11 @@ it.each(["late", "lost", "both lost", "replaced", "dead"])(
     await vi.advanceTimersByTimeAsync(20_975);
     ws.emitConnectChallenge({ nonce: "opening", ts: Date.now() });
     await client.connectSent;
+    if (scenario === "slow hello") {
+      await vi.advanceTimersByTimeAsync(50_000);
+      expect(subscriptions()).toHaveLength(0);
+      expect(ws.lastClose).toBeNull();
+    }
     ws.emitMessage(
       gatewaySuccessFrame(JSON.parse(ws.sent[0]!).id, {
         type: "hello-ok",

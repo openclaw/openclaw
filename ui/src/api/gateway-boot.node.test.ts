@@ -1,6 +1,10 @@
 /** @vitest-environment node */
 import { PROTOCOL_VERSION } from "@openclaw/gateway-client/browser";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { readInlineToolExpansion } from "../pages/chat/chat-activity-segments.ts";
+import { getChatHistoryLoadState } from "../pages/chat/chat-history-state.ts";
+import { syncSelectedSessionMessageSubscription } from "../pages/chat/chat-history-subscription.ts";
+import { makeChatHost } from "../pages/chat/chat-host.test-support.ts";
 import {
   gatewayErrorFrame,
   gatewaySuccessFrame,
@@ -191,6 +195,61 @@ it.each([false, true])(
     }
     expect(subscription).not.toHaveProperty("initialHistory");
     expect(wsInstances).toHaveLength(1);
+  },
+);
+
+it.each([false, true])(
+  "bounds and releases a lost inline upgrade after late history (approvals: %s)",
+  async (approvals) => {
+    const connection = await handshake();
+    const { socket: ws } = connection;
+    const first = await acceptHello(
+      connection,
+      approvals ? { role: "operator", scopes: ["operator.approvals"] } : undefined,
+    );
+    const start = Date.now();
+    vi.spyOn(performance, "now").mockImplementation(() => Date.now() - start);
+    const events: string[] = [];
+    ws.emitMessage({ type: "event", event: "first" });
+    expect(boot.adopt({ ...options, onEvent: (frame) => events.push(frame.event) })).toBe(
+      boot.client,
+    );
+    const state = makeChatHost({
+      client: boot.client,
+      sessionKey: key,
+      chatMessage: "draft",
+      settings: { chatInlineCommands: true },
+    });
+    state.inlineCommandPresentation = { readInlineToolExpansion };
+    const pending = syncSelectedSessionMessageSubscription(state, { initialHistory: true });
+    await vi.advanceTimersByTimeAsync(44_000);
+    ws.emitMessage(
+      gatewaySuccessFrame(first.id, {
+        key,
+        initialHistory: { ok: true, payload: { messages: [] } },
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    const upgrade = JSON.parse(ws.sent[2]!);
+    expect(upgrade.params).toMatchObject({
+      subscriptionId: first.params.subscriptionId,
+      includeLiveToolOutput: true,
+    });
+    ws.emitMessage({ type: "event", event: "second" });
+    expect(events).toEqual(["first", "second"]);
+    await vi.advanceTimersByTimeAsync(15_999);
+    expect(getChatHistoryLoadState(state).phase).not.toBe("failed");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(getChatHistoryLoadState(state)).toMatchObject({ phase: "failed", retryable: true });
+    await expect(pending).resolves.toBe(false);
+    const release = JSON.parse(ws.sent.at(-1)!);
+    expect(release).toMatchObject({
+      method: "sessions.messages.unsubscribe",
+      params: { subscriptionId: first.params.subscriptionId },
+    });
+    ws.emitMessage(gatewaySuccessFrame(release.id, {}));
+    expect(state.chatMessage).toBe("draft");
+    expect(ws.lastClose).toBeNull();
   },
 );
 

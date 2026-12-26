@@ -310,10 +310,12 @@ async function synchronizeSelectedSessionMessageSubscription(
               state.connected &&
               canSubscribeSessionApprovals(state.hello, state.client?.instanceId, state.selfUser),
             initialHistory: history?.initialHistory,
-            initialHistoryTimeoutMs,
+            timeoutMs: history ? initialHistoryTimeoutMs : undefined,
             signal,
           },
-          opts?.beforeHello ? { beforeHello: true } : undefined,
+          opts?.beforeHello || includeLiveToolOutput
+            ? { beforeHello: opts?.beforeHello || undefined, deadline: retryDeadline }
+            : undefined,
         );
         if (history && observation && subscribed.initialHistory) {
           initialHistoryReceipt = {

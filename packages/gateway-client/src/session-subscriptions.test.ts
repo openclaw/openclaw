@@ -88,6 +88,50 @@ it.each([false, true])(
   },
 );
 
+it("keeps the public bundled history timeout unless the caller opts in", async () => {
+  const { client, request } = createStalledRequestClient("unused", "main");
+  await new Coordinator(client).acquire("main", { initialHistory: { limit: 10 } });
+  expect(request.mock.calls[0]?.[2]).toEqual({
+    timeoutMs: 30_000,
+    initialHistoryResponseWindow: true,
+  });
+});
+
+it.each([false, true])(
+  "releases every observer after a lost history reply (approvals: %s)",
+  async (includeApprovals) => {
+    const cleanup = createDeferred();
+    const observers = new Set<unknown>();
+    const { coordinator, request } = createClient(async (method, params) => {
+      if (method === "sessions.messages.unsubscribe") {
+        observers.delete(params.subscriptionId);
+        await cleanup.promise;
+        return {};
+      }
+      observers.add(params.subscriptionId);
+      if (params.initialHistory) {
+        throw new GatewayProtocolRequestTimeoutError({
+          method,
+          timeoutMs: 45_000,
+          requestSent: true,
+        });
+      }
+      return { key: params.key };
+    });
+    await expect(
+      coordinator.acquire("main", { initialHistory: { limit: 10 }, includeApprovals }),
+    ).rejects.toMatchObject({ requestSent: true });
+    expect(observers.size).toBe(0);
+    const reopened = coordinator.acquire("main", { includeApprovals });
+    const id = request.mock.calls[0]?.[1].subscriptionId;
+    expect([...observers]).toEqual([id]);
+    cleanup.resolve();
+    const retry = await reopened;
+    await coordinator.release(retry);
+    expect(observers.size).toBe(0);
+  },
+);
+
 it("unsubscribes when the only provisional owner leaves before admission", async () => {
   const { approval, coordinator, request } = pendingApprovalClient();
   const view = new AbortController();

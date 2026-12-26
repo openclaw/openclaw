@@ -1,5 +1,8 @@
 import type { GatewaySessionMessageSubscriptionOptions } from "@openclaw/gateway-client/browser";
-import { takeEarlyGatewaySubscription } from "../../api/gateway-boot.ts";
+import {
+  CONTROL_UI_HISTORY_TIMEOUT_MS,
+  takeEarlyGatewaySubscription,
+} from "../../api/gateway-boot.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type {
   SessionsBranchesListResult,
@@ -208,7 +211,7 @@ export function createSessionScopedOperations(host: SessionScopedOperationsHost)
     async subscribeMessages(
       key: string,
       options: GatewaySessionMessageSubscriptionOptions = {},
-      startup?: { beforeHello?: true },
+      startup?: { beforeHello?: true; deadline?: number },
     ): Promise<SessionMessageSubscription> {
       const scope = host.connection.capture();
       const beforeHello =
@@ -228,12 +231,19 @@ export function createSessionScopedOperations(host: SessionScopedOperationsHost)
       }
       const normalizedKey = key.trim();
       const agentId = options.agentId?.trim() ? normalizeAgentId(options.agentId) : null;
-      const subscriptionOptions = { ...options, agentId, retainFailedCleanup };
+      const subscriptionOptions = {
+        ...options,
+        agentId,
+        timeoutMs: options.initialHistory
+          ? Math.min(CONTROL_UI_HISTORY_TIMEOUT_MS, options.timeoutMs ?? Infinity)
+          : options.timeoutMs,
+        retainFailedCleanup,
+      };
       const runtime = subscriptionRuntime ?? (await preloadSessionMessageSubscriptions());
       if (!isCurrent()) {
         throw new Error("Session message subscription completed on a replaced Gateway connection");
       }
-      const early = takeEarlyGatewaySubscription(client, normalizedKey, options);
+      const early = takeEarlyGatewaySubscription(client, normalizedKey, options, startup?.deadline);
       const subscription =
         (early ? await early : null) ??
         (await runtime

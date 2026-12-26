@@ -1,10 +1,11 @@
 import type { ErrorShape, SessionsMessagesSubscribeParams } from "@openclaw/gateway-protocol";
 import { normalizeAgentIdStrict } from "@openclaw/normalization-core/agent-id";
 import { generateUUID } from "@openclaw/normalization-core/uuid";
-import type { GatewayProtocolRequestOptions } from "./protocol-request.js";
+import {
+  GatewayProtocolRequestTimeoutError,
+  type GatewayProtocolRequestOptions,
+} from "./protocol-request.js";
 import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "./timeouts.js";
-
-const INITIAL_HISTORY_TIMEOUT_MS = 45_000;
 
 export type GatewaySessionMessageRequestClient = {
   request<T = unknown>(
@@ -34,7 +35,7 @@ export type GatewaySessionMessageSubscriptionOptions = {
   includeApprovals?: boolean;
   includeLiveToolOutput?: boolean;
   initialHistory?: SessionsMessagesSubscribeParams["initialHistory"];
-  initialHistoryTimeoutMs?: number;
+  timeoutMs?: number;
   signal?: AbortSignal;
 };
 
@@ -183,6 +184,9 @@ export class GatewaySessionMessageSubscriptionCoordinator {
         needsAdmission = true;
         break;
       }
+      if (existing.admission === "uncertain" && !existing.handles.size && !existing.pending.size) {
+        existing.release = null;
+      }
       if (!existing.release) {
         entry = existing;
         if (entry.admission === "uncertain" && !entry.pending.size) {
@@ -237,17 +241,34 @@ export class GatewaySessionMessageSubscriptionCoordinator {
         entry,
       });
       return subscription;
+    } catch (error) {
+      if (
+        waiter.initialHistory &&
+        error instanceof GatewayProtocolRequestTimeoutError &&
+        error.requestSent &&
+        entry.admission === "pending"
+      ) {
+        entry.admission = "uncertain";
+      }
+      throw error;
     } finally {
       entry.pending.delete(waiter);
-      if (signal?.aborted && entry.admission === "active" && !this.#retired) {
-        await this.#release(entry).catch((error: unknown) => {
+      const abandoned =
+        entry.admission === "uncertain" && !entry.pending.size && !entry.handles.size;
+      if ((abandoned || (signal?.aborted && entry.admission === "active")) && !this.#retired) {
+        const cleanup = this.#release(entry).catch((error: unknown) => {
           if (retainFailedCleanup && !this.#retired) {
             const retry = () =>
               entry.admission === "uncertain" ? this.#release(entry) : Promise.resolve();
             (entry.cleanupRegistrations ??= new Set()).add(retainFailedCleanup(retry));
           }
-          throw error;
+          if (!abandoned) {
+            throw error;
+          }
         });
+        if (!abandoned) {
+          await cleanup;
+        }
       } else if (
         entry.admission === "pending" &&
         !entry.pending.size &&
@@ -314,6 +335,9 @@ export class GatewaySessionMessageSubscriptionCoordinator {
     const tracked = request
       .then(
         () => {
+          if (entry.release !== tracked) {
+            return;
+          }
           this.#finishRelease(entry, subscription);
           if (removeEntry) {
             this.#clearCleanupRegistrations(entry);
@@ -321,6 +345,9 @@ export class GatewaySessionMessageSubscriptionCoordinator {
           }
         },
         (error: unknown) => {
+          if (entry.release !== tracked) {
+            return;
+          }
           if (!subscription) {
             entry.admission = "uncertain";
           }
@@ -420,7 +447,8 @@ export class GatewaySessionMessageSubscriptionCoordinator {
         }
         return { key: entry.key };
       }
-      const historyOwner = options.waiter ?? replay?.find((waiter) => waiter.initialHistory);
+      const historyOwner =
+        options.waiter ?? replay?.find((waiter) => waiter.initialHistory) ?? replay?.[0];
       const includeApprovals =
         replay !== undefined ||
         (entry.includeApprovals && (entry.admission === "active" || entry.handles.size > 0));
@@ -503,7 +531,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
   ) {
     const agentId = entry.key === "global" ? (entry.ownerAgentId ?? entry.agentId) : entry.agentId;
     const history = subscription?.historyOwner;
-    const remaining = history?.initialHistoryTimeoutMs;
+    const timeoutMs = history?.timeoutMs ?? DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS;
     return this.#client.request<
       SessionMessageSubscriptionResponse & {
         agentId?: string | null;
@@ -520,15 +548,14 @@ export class GatewaySessionMessageSubscriptionCoordinator {
         includeLiveToolOutput: subscription?.includeLiveToolOutput || undefined,
         initialHistory: history?.initialHistory,
       },
-      history?.initialHistory
-        ? {
-            timeoutMs:
-              remaining !== undefined && remaining < INITIAL_HISTORY_TIMEOUT_MS
-                ? Math.max(1, remaining)
-                : INITIAL_HISTORY_TIMEOUT_MS,
-            initialHistoryResponseWindow: true,
-          }
-        : { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
+      {
+        timeoutMs:
+          Number.isFinite(timeoutMs) &&
+          (history?.initialHistory || timeoutMs < DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS)
+            ? timeoutMs
+            : DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
+        ...(history?.initialHistory ? { initialHistoryResponseWindow: true } : {}),
+      },
     );
   }
 

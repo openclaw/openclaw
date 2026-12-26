@@ -58,6 +58,7 @@ type GatewayPendingRequestsOptions = Pick<
   | "createRequestTimeoutError"
   | "createRequestAbortError"
   | "requestTimeoutMs"
+  | "connectTimeoutMs"
   | "nowMs"
   | "onRequestTiming"
   | "traceRequest"
@@ -242,20 +243,20 @@ export class GatewayPendingRequests {
       }
       pending.cleanup = cleanup;
       let deadline: number | undefined;
-      const armTimeout = (start: number) => {
-        if (timeoutMs === undefined) {
+      const armTimeout = (start: number, delay = timeoutMs) => {
+        if (delay === undefined) {
           return;
         }
-        deadline = start + timeoutMs;
+        deadline = start + delay;
         timeout = setTimeout(() => {
           if (!retire("CLIENT_TIMEOUT")) {
             return;
           }
           reject(
-            this.opts.createRequestTimeoutError?.(method, timeoutMs, requestSent) ??
-              new GatewayProtocolRequestTimeoutError({ method, timeoutMs, requestSent }),
+            this.opts.createRequestTimeoutError?.(method, delay, requestSent) ??
+              new GatewayProtocolRequestTimeoutError({ method, timeoutMs: delay, requestSent }),
           );
-        }, timeoutMs);
+        }, delay);
         timeout.unref?.();
       };
       if (deferUntilHello === "cursor") {
@@ -270,7 +271,15 @@ export class GatewayPendingRequests {
           }
         };
       } else {
-        armTimeout(pending.startedAtMs);
+        armTimeout(
+          pending.startedAtMs,
+          deferUntilHello && options?.initialHistoryResponseWindow && timeoutMs !== undefined
+            ? Math.max(
+                timeoutMs,
+                resolveFiniteTimeoutDelayMs(this.opts.connectTimeoutMs, timeoutMs),
+              )
+            : timeoutMs,
+        );
       }
       signal?.addEventListener("abort", onAbort, { once: true });
       this.#pending.set(id, pending);
