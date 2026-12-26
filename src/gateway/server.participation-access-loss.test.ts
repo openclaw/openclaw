@@ -12,7 +12,6 @@ import { dispatchInboundMessageWithDispatcher } from "../auto-reply/dispatch.js"
 import * as agentExecution from "../auto-reply/reply/agent-runner-execution.js";
 import { getFollowupQueueDepth } from "../auto-reply/reply/queue/enqueue.js";
 import { enqueueSessionEventForHost } from "../auto-reply/reply/session-event-handoff.js";
-import { readSessionEventTargetOperatorAuthority } from "../auto-reply/reply/session-event-target.js";
 import {
   createHostIngressFixture,
   ingressInput,
@@ -1502,9 +1501,10 @@ it.skipIf(process.platform === "win32").for([
         { agentId: "main" },
         { signal },
       );
-      await fixture.gateway.server.startupSettled;
       await startHeld(fixture, signal, "sender", other, "hold-other-chat");
-      await until(() => replies.held("hold-other-chat"), "a run to read the Gateway from");
+      await vi.waitFor(() => expect(replies.held("hold-other-chat")).toBe(true), {
+        timeout: 30_000,
+      });
       const [source] = listRpcSourceEntries();
       assert.isDefined(source);
       const resolveGatewayContext = getGatewayContextResolver(source[1].input);
@@ -1521,6 +1521,7 @@ it.skipIf(process.platform === "win32").for([
       const host = createHostIngressFixture("discord");
       host.replaceGatewayContext(gateway);
       const message = ingressMessage("discord", sessionKey, "222", {
+        messageId: `start-as-${role ?? "administrator"}`,
         message: { rawBody: "Start the command." },
       });
       const channelIngress = await host.ingress.resolveStable(
@@ -1547,12 +1548,6 @@ it.skipIf(process.platform === "win32").for([
             storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
           })
         ).items.map(({ state, endCause }) => ({ state, endCause }));
-      const authority =
-        command.notifySessionTarget &&
-        readSessionEventTargetOperatorAuthority(command.notifySessionTarget);
-      process.stderr.write(
-        `PROBE start role=${role} profile=${authority?.profileId === fixture.carol.id} retain=${Boolean(authority?.retain)} source=${Boolean(authority?.channelRecoverySource)} scopes=${JSON.stringify(authority?.scopes)}\n`,
-      );
       if (role) {
         await fixture.sender.request(
           "users.setRole",
@@ -1560,16 +1555,20 @@ it.skipIf(process.platform === "win32").for([
           { signal },
         );
       }
-      process.stderr.write(`PROBE running after role=${role}: ${listRunningSessions().length}\n`);
       writeFileSync(path.join(command.cwd, "finish"), "");
-      await vi
-        .waitFor(async () => expect((await results())[0]?.state).toMatch(/cancelled|consumed/), {
-          timeout: 20_000,
-        })
-        .catch(() => {});
-      process.stderr.write(
-        `PROBE end role=${role} rows=${JSON.stringify(await results())} seen=${bodies.filter((body) => body.includes("OUTPUT_OF_CAROL")).length}\n`,
+      const seen = () => bodies.filter((body) => body.includes("OUTPUT_OF_CAROL")).length;
+      if (!role) {
+        await vi.waitFor(() => expect(seen()).toBe(1), { timeout: 20_000 });
+      }
+      await vi.waitFor(
+        async () => {
+          expect(listRunningSessions()).toEqual([]);
+          expect((await results()).filter(({ state }) => state !== "cancelled")).toEqual([]);
+        },
+        { timeout: 20_000 },
       );
+      process.stderr.write(`PROBE end role=${role} rows=${JSON.stringify(await results())}\n`);
+      expect(seen()).toBe(role ? 0 : 1);
     },
     {
       carolRole: "administrator",
