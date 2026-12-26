@@ -58,8 +58,8 @@ describe("doctor open-policy allowFrom repair", () => {
     const first = maybeRepairOpenPolicyAllowFrom(config);
     const second = maybeRepairOpenPolicyAllowFrom(first.config);
 
-    expect(first).toEqual({ config, changes: [], warnings: [] });
-    expect(second).toEqual({ config, changes: [], warnings: [] });
+    expect(first).toEqual({ config, changes: [] });
+    expect(second).toEqual({ config, changes: [] });
   });
 
   it.each([
@@ -75,26 +75,34 @@ describe("doctor open-policy allowFrom repair", () => {
       ["channels.telegram.accounts.work"],
     ],
     [
+      "account wildcard ignored by the channel",
+      { allowFrom: ["111"], accounts: { work: { dmPolicy: "open", allowFrom: ["*"] } } },
+      ["channels.telegram.accounts.work"],
+    ],
+    [
       "inherited policy",
       { dmPolicy: "open", allowFrom: ["*"], accounts: { work: { allowFrom: ["not-an-id"] } } },
       ["channels.telegram.accounts.work"],
     ],
-  ])("only warns when open DMs are limited by a list: %s", (_name, telegram, prefixes) => {
-    const config = { channels: { telegram } } as unknown as OpenClawConfig;
+  ] satisfies Array<[string, NonNullable<OpenClawConfig["channels"]>["telegram"], string[]]>)(
+    "only warns when open DMs are limited by a list: %s",
+    (_name, telegram, prefixes) => {
+      const config: OpenClawConfig = { channels: { telegram } };
 
-    const result = maybeRepairOpenPolicyAllowFrom(config);
+      const result = maybeRepairOpenPolicyAllowFrom(config);
 
-    expect(result).toEqual({
-      config,
-      changes: [],
-      warnings: prefixes.map((prefix) => expect.stringContaining(`${prefix}.dmPolicy is "open"`)),
-    });
-    const text = result.warnings.join("\n");
-    expect(text).toContain('add "*"');
-    expect(text).toContain('to "allowlist"');
-    expect(text).toContain("may also widen group access");
-    expect(text).not.toMatch(/111|staff|not-an-id|pairing/);
-  });
+      expect(result).toEqual({
+        config,
+        changes: [],
+        warnings: prefixes.map((prefix) => expect.stringContaining(`${prefix}.dmPolicy is "open"`)),
+      });
+      const text = result.warnings?.join("\n");
+      expect(text).toContain('add "*"');
+      expect(text).toContain('to "allowlist"');
+      expect(text).toContain("may also widen group access");
+      expect(text).not.toMatch(/111|staff|not-an-id|pairing/);
+    },
+  );
 
   it("names the nested policy key", () => {
     const config: OpenClawConfig = {
@@ -119,7 +127,7 @@ describe("doctor open-policy allowFrom repair", () => {
     "keeps the list of a disabled scope quietly",
     (channels) => {
       const config: OpenClawConfig = { channels };
-      expect(maybeRepairOpenPolicyAllowFrom(config)).toEqual({ config, changes: [], warnings: [] });
+      expect(maybeRepairOpenPolicyAllowFrom(config)).toEqual({ config, changes: [] });
     },
   );
 

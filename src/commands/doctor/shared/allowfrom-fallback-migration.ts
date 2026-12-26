@@ -1,13 +1,12 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeUniqueStringEntries } from "@openclaw/normalization-core/string-normalization";
-import { resolveChannelDmAllowFrom } from "../../../channels/plugins/dm-access.js";
 import { normalizeAnyChannelId } from "../../../channels/registry.js";
 import { GENERATED_BUNDLED_CHANNEL_CONFIG_METADATA } from "../../../config/bundled-channel-config-metadata.generated.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { getDoctorChannelCapabilities } from "../channel-capabilities.js";
 import { iterateDoctorChannelAccounts } from "./allowlist.js";
-import { hasRestrictedOpenDm } from "./open-policy-allowfrom.js";
+import { hasRestrictedOpenDm, resolveDoctorDmAccess } from "./open-policy-allowfrom.js";
 
 const PSEUDO_CHANNEL_KEYS = new Set(["defaults", "modelByChannel", "tools"]);
 const ACCOUNT_SCHEMA_WILDCARD = "*";
@@ -30,13 +29,7 @@ function readDmAllowFrom(
   account: ChannelRecord,
   parent?: ChannelRecord,
 ): string[] {
-  return normalizeAllowFrom(
-    resolveChannelDmAllowFrom({
-      account,
-      parent,
-      mode: getDoctorChannelCapabilities(channelName).dmAllowFromMode,
-    }),
-  );
+  return normalizeAllowFrom(resolveDoctorDmAccess(channelName, { account, parent }).allowFrom);
 }
 
 function schemaAllowsConfigPath(schema: unknown, path: SchemaPath): boolean {
@@ -147,7 +140,7 @@ export function maybeRepairGroupAllowFromFallback(cfg: OpenClawConfig): {
     }
 
     const hadGroupAllowFrom = Array.isArray(channelConfig.groupAllowFrom);
-    const inheritors = [...iterateDoctorChannelAccounts(channelConfig, channelName, true)].filter(
+    const inheritors = [...iterateDoctorChannelAccounts(channelConfig, channelName)].filter(
       ({ account }) => !Array.isArray(account.groupAllowFrom),
     );
     const canWriteChannelGroupAllowFrom =

@@ -4,6 +4,7 @@ import {
   ensureOpenDmPolicyAllowFromWildcard,
   resolveChannelDmAccess,
 } from "../../../channels/plugins/dm-access.js";
+import { mergeAccountConfig } from "../../../config/channel-account-config.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { getDoctorChannelCapabilities } from "../channel-capabilities.js";
 import { iterateDoctorChannelAccounts } from "./allowlist.js";
@@ -21,23 +22,35 @@ export function collectOpenPolicyAllowFromWarnings(params: {
   ];
 }
 
-type AccountEntry = { account: Record<string, unknown>; parent?: Record<string, unknown> };
+type Entry = Record<string, unknown>;
+type AccountEntry = { account: Entry; parent?: Entry };
+
+export function resolveDoctorDmAccess(channelName: string, { account, parent }: AccountEntry) {
+  const effective = mergeAccountConfig({
+    channelConfig: parent,
+    accountConfig: account,
+    preserveRootAllowFrom: true,
+  });
+  const mode = getDoctorChannelCapabilities(channelName).dmAllowFromMode;
+  const own = channelName === "telegram" ? effective : account;
+  return resolveChannelDmAccess({ account: own, parent, mode });
+}
+
 export function hasRestrictedOpenDm(channelName: string, entry: AccountEntry): boolean {
   const doctor = getDoctorChannelCapabilities(channelName);
-  const access = resolveChannelDmAccess({ ...entry, mode: doctor.dmAllowFromMode });
-  const list = access.allowFrom ?? [];
+  const { dmPolicy, allowFrom: list = [] } = resolveDoctorDmAccess(channelName, entry);
   const limited = list.length > 0 && !list.some((value) => String(value).trim() === "*");
-  return limited && access.dmPolicy === "open" && doctor.openDmRequiresAllowFromWildcard !== false;
+  return limited && dmPolicy === "open" && doctor.openDmRequiresAllowFromWildcard !== false;
 }
 
 export function maybeRepairOpenPolicyAllowFrom(cfg: OpenClawConfig): {
   config: OpenClawConfig;
   changes: string[];
-  warnings: string[];
+  warnings?: string[];
 } {
   const channels = cfg.channels;
   if (!channels || typeof channels !== "object") {
-    return { config: cfg, changes: [], warnings: [] };
+    return { config: cfg, changes: [] };
   }
 
   const next = structuredClone(cfg);
@@ -60,7 +73,11 @@ export function maybeRepairOpenPolicyAllowFrom(cfg: OpenClawConfig): {
     )) {
       if (hasRestrictedOpenDm(channelName, { account, parent })) {
         const policyKey = capabilities.dmAllowFromMode === "nestedOnly" ? "dm.policy" : "dmPolicy";
-        const text = `- ${prefix}.${policyKey} is "open", but its allowFrom list has no "*", so only matching senders can DM. Doctor left this unchanged. To let everyone DM, add "*" to that list (accounts can inherit it from channels.${channelName}); this may also widen group access. To admit only the listed senders, set ${prefix}.${policyKey} to "allowlist".`;
+        const rootNote =
+          parent && channelName === "telegram"
+            ? ' While channels.telegram.allowFrom names senders, an account\'s own "*" is ignored; that list then has to be ["*"] too, which also affects other accounts.'
+            : "";
+        const text = `- ${prefix}.${policyKey} is "open", but its effective allowFrom list has no "*", so only matching senders can DM. Doctor left this unchanged. To let everyone DM, add "*" to that list (accounts can inherit it from channels.${channelName}); this may also widen group access.${rootNote} To admit only senders that list matches, set ${prefix}.${policyKey} to "allowlist".`;
         const dm = { ...asNullableRecord(parent?.dm), ...asNullableRecord(account.dm) };
         const disabled = [channelConfig, account, dm].some((scope) => scope.enabled === false);
         warnings.push(...(disabled ? [] : [sanitizeForLog(text)]));
@@ -75,5 +92,9 @@ export function maybeRepairOpenPolicyAllowFrom(cfg: OpenClawConfig): {
     }
   }
 
-  return { config: changes.length > 0 ? next : cfg, changes, warnings };
+  return {
+    config: changes.length > 0 ? next : cfg,
+    changes,
+    ...(warnings.length > 0 ? { warnings } : {}),
+  };
 }

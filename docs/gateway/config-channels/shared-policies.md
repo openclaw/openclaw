@@ -20,6 +20,8 @@ All channels support DM policies and group policies:
 | `open`              | Allow all inbound DMs if `allowFrom` includes `"*"`; otherwise only listed senders |
 | `disabled`          | Ignore all inbound DMs                                                             |
 
+QQBot is an exception: its `allowFrom` list can also limit only approvals. See [QQBot](/channels/qqbot).
+
 | Group policy          | Behavior                                               |
 | --------------------- | ------------------------------------------------------ |
 | `allowlist` (default) | Only groups matching the configured allowlist          |
