@@ -370,6 +370,14 @@ describe("runNodeDaemonInstall", () => {
       undefined,
       undefined,
     ],
+    [
+      "drops it for an endpoint it cannot read",
+      undefined,
+      "1",
+      [...plaintextGateway, "--context-path=/old"],
+      undefined,
+      undefined,
+    ],
     ["keeps an inactive value inactive", undefined, " 1", plaintextGateway, undefined, undefined],
     [
       "adds nothing when it was not set",

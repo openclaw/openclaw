@@ -112,6 +112,9 @@ function formatGatewayEndpoint(args: readonly string[]) {
   const endpoint: string[] = [];
   for (let index = run + 2; index < args.length; index++) {
     const arg = args[index]!;
+    if (/^--(?:host|port|context-path|tls-fingerprint)=/u.test(arg)) {
+      return undefined;
+    }
     if (["--host", "--port", "--context-path", "--tls-fingerprint"].includes(arg)) {
       endpoint.push(arg, args[++index] ?? "");
     } else if (arg === "--tls" || arg === "--no-tls") {

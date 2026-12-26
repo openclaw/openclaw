@@ -162,7 +162,8 @@ A plaintext `ws://` Gateway is accepted on loopback, private IP addresses, `.loc
 the environment. Otherwise use `wss://`, an SSH tunnel, or Tailscale. `openclaw node install` saves
 this variable for the service and keeps it on later reinstalls to the same Gateway URL. A node
 pointed at a different Gateway must set it again. To remove it, reinstall with it set to an empty
-value; in PowerShell or Command Prompt use a single space, as for `OPENCLAW_WRAPPER` below.
+value; in PowerShell or Command Prompt use a single space, as for `OPENCLAW_WRAPPER` below. If you
+added it to the node's `node.systemd.env` file yourself, it stays there until you remove it.
 
 ## Service (background)
 
