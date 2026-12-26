@@ -9,6 +9,7 @@ import {
   installMockGateway,
   type MockGatewayWindow,
 } from "../test-helpers/control-ui-e2e.ts";
+import { requireRecord, requireString } from "./chat-flow.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Failed image recovery" });
@@ -22,6 +23,12 @@ type SendParams = {
   attachments?: Array<{ content: string; mimeType: string; fileName?: string }>;
   idempotencyKey: string;
 };
+
+function expectSendKey(value: unknown) {
+  const key = requireString(value, "image send key");
+  expect(key).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+  return key;
+}
 
 async function failFiveImages(page: Page, imageOnly = false) {
   const images = await page.evaluate(() =>
@@ -89,8 +96,22 @@ async function failFiveImages(page: Page, imageOnly = false) {
   }
   await page.getByRole("button", { name: "Send message", exact: true }).click();
   const first = await gateway.waitForRequest("chat.send");
-  const params = first.params as SendParams;
-  expect(params.attachments).toHaveLength(5);
+  const checkImages = (value: unknown, removed?: number) => {
+    const request = requireRecord(value);
+    expect(request).toMatchObject({ sessionKey, message: imageOnly ? "" : prompt });
+    const attachments = request.attachments;
+    expect.assert(Array.isArray(attachments));
+    const expected = [...images.entries()].filter(([index]) => index !== removed);
+    expect(attachments).toHaveLength(expected.length);
+    for (const [index, [original, data]] of expected.entries()) {
+      const fileName = "courtyard-option-" + (original + 1) + ".png";
+      const { content, ...metadata } = requireRecord(attachments[index]);
+      expect(metadata).toMatchObject({ type: "image", fileName, mimeType: "image/png" });
+      expect.assert(content === data, `Wrong image content for ${fileName}`);
+    }
+    return { attachments, idempotencyKey: expectSendKey(request.idempotencyKey) };
+  };
+  const params = checkImages(first.params);
   await expectBrowser(composer).toHaveValue("");
   const row = await gateway.getSessionRow(sessionKey);
   const now = Date.now();
@@ -150,7 +171,7 @@ async function failFiveImages(page: Page, imageOnly = false) {
   await expectBrowser(page.getByRole("button", { name: "Try again", exact: true })).toBeVisible();
   await expectBrowser(page.locator(".chat-message-image")).toHaveCount(5);
   await expectBrowser(page.locator(".chat-attachment-thumb")).toHaveCount(0);
-  return { gateway, composer, input, images, params, entryId, row };
+  return { gateway, composer, input, images, params, entryId, row, checkImages };
 }
 
 suite.define(() => {
@@ -182,10 +203,8 @@ suite.define(() => {
                 },
               );
             }
-            const { gateway, composer, input, images, params, entryId, row } = await failFiveImages(
-              page,
-              imageOnly,
-            );
+            const { gateway, composer, input, images, params, entryId, row, checkImages } =
+              await failFiveImages(page, imageOnly);
             const edit = page.getByRole("button", { name: "Edit message", exact: true });
             await expectBrowser(edit).toBeEnabled();
             if (!imageOnly) {
@@ -233,8 +252,8 @@ suite.define(() => {
             await expectBrowser(page.locator(".chat-attachment-thumb")).toHaveCount(4);
             await page.getByRole("button", { name: "Send message", exact: true }).click();
             const resend = await gateway.waitForRequest("chat.send", { after: 1 });
-            const resent = resend.params as SendParams;
-            expect(resent.message).toBe(imageOnly ? "" : prompt);
+            const resent = checkImages(resend.params, 2);
+            expect(resent.idempotencyKey).not.toBe(params.idempotencyKey);
             const payloads = (attachments: NonNullable<SendParams["attachments"]>) =>
               attachments.map(({ mimeType, content }) => ({
                 mimeType,
@@ -298,11 +317,18 @@ suite.define(() => {
     await suite.withPage(
       { viewport: { width: 1440, height: 1040 }, locale: "en-US", serviceWorkers: "block" },
       async ({ page }) => {
-        const { gateway, composer } = await failFiveImages(page);
+        const { gateway, composer, params } = await failFiveImages(page);
         await page.getByRole("button", { name: "Try again", exact: true }).click();
-        const retried = (await gateway.waitForRequest("chat.send", { after: 1 }))
-          .params as SendParams;
-        expect(retried.message).toContain("Continue");
+        const retried = requireRecord(
+          (await gateway.waitForRequest("chat.send", { after: 1 })).params,
+        );
+        expect(retried).toMatchObject({
+          sessionKey,
+          message:
+            "Continue from where you stopped. Check which actions already completed before retrying anything.",
+        });
+        expect(expectSendKey(retried.idempotencyKey)).not.toBe(params.idempotencyKey);
+        expect(await gateway.getRequests("chat.send")).toHaveLength(2);
         expect(retried.attachments ?? []).toHaveLength(0);
         expect(await gateway.getRequests("sessions.rewind")).toHaveLength(0);
         await expectBrowser(composer).toHaveValue("");
