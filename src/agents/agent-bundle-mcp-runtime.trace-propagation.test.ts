@@ -150,32 +150,38 @@ it.each([true, false])("only injects stdio context with operator consent (%s)", 
   expect(content?.type === "text" && JSON.parse(content.text)).toEqual({ traceparent: configured });
 });
 
-it("distinguishes cancellation after dispatch from a timeout without recording the reason", async () => {
-  const end = vi.fn();
-  onTestFinished(
-    registerDiagnosticTracePropagationBridge({
-      startMcpRequest: () => end,
-      resolveTraceContext: () => undefined,
-    }),
-  );
-  const controller = new AbortController();
-  const reason = new Error("private cancellation reason");
-  let ready = false;
-  const { call } = await openProbe("streamable-http", {
-    onPost: () => {
-      if (ready) {
-        controller.abort(reason);
-      }
-    },
-  });
-  ready = true;
-  await expect(
-    runWithSessionMcpRequestSignal(controller.signal, () =>
-      runWithDiagnosticTraceContext(first, call),
-    ),
-  ).rejects.toBe(reason);
-  expect(end.mock.calls).toEqual([[{ type: "cancelled" }]]);
-});
+it.each(["cancelled", "timeout"] as const)(
+  "recognizes %s after dispatch without recording the reason",
+  async (outcome) => {
+    const end = vi.fn();
+    onTestFinished(
+      registerDiagnosticTracePropagationBridge({
+        startMcpRequest: () => end,
+        resolveTraceContext: () => undefined,
+      }),
+    );
+    const controller = new AbortController();
+    const reason =
+      outcome === "timeout"
+        ? new DOMException("deadline", "TimeoutError")
+        : new Error("private cancellation reason");
+    let ready = false;
+    const { call } = await openProbe("streamable-http", {
+      onPost: () => {
+        if (ready) {
+          controller.abort(reason);
+        }
+      },
+    });
+    ready = true;
+    await expect(
+      runWithSessionMcpRequestSignal(controller.signal, () =>
+        runWithDiagnosticTraceContext(first, call),
+      ),
+    ).rejects.toBe(reason);
+    expect(end.mock.calls).toEqual([[{ type: outcome }]]);
+  },
+);
 
 it("records a timeout after the handshake write succeeds but no reply arrives", async () => {
   const end = vi.fn();
@@ -199,6 +205,50 @@ it("records a timeout after the handshake write succeeds but no reply arrives", 
   ).rejects.toBe(timeout);
   expect(end.mock.calls).toEqual([[{ type: "timeout" }]]);
 });
+
+it.each([true, false])(
+  "records valid discovery before legacy fallback (valid: %s)",
+  async (valid) => {
+    const end = vi.fn();
+    onTestFinished(
+      registerDiagnosticTracePropagationBridge({
+        startMcpRequest: () => end,
+        resolveTraceContext: () => undefined,
+      }),
+    );
+    const [transport, peer] = InMemoryTransport.createLinkedPair();
+    const client = new Client(
+      { name: "probe", version: "1" },
+      { versionNegotiation: { mode: "auto" } },
+    );
+    onTestFinished(() => client.close());
+    // oxlint-disable-next-line unicorn/prefer-add-event-listener -- MCP Transport exposes a single message callback.
+    peer.onmessage = (message) => {
+      if (!("method" in message && "id" in message)) {
+        return;
+      }
+      const result =
+        message.method === "server/discover"
+          ? valid
+            ? { supportedVersions: ["2025-06-18"], capabilities: {} }
+            : {}
+          : {
+              protocolVersion: "2025-06-18",
+              serverInfo: { name: "probe", version: "1" },
+              capabilities: {},
+            };
+      void peer.send({ jsonrpc: "2.0", id: message.id, result });
+    };
+    await peer.start();
+    await runWithDiagnosticTraceContext(first, () =>
+      traceMcpHandshake({ transport, transportType: "streamable-http", serverName: "probe" }, () =>
+        client.connect(transport),
+      ),
+    );
+    expect(client.getProtocolEra()).toBe("legacy");
+    expect(end.mock.calls).toEqual([[valid ? undefined : { type: "_OTHER" }], [undefined]]);
+  },
+);
 
 it("does not report success before the SDK accepts the initialize reply", async () => {
   const end = vi.fn();

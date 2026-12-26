@@ -6,6 +6,7 @@ import { resolveWriteEnvSnapshotForPath, restoreEnvVarRefsFromResolved } from ".
 import { resolveConfigEnvVars } from "./env-substitution.js";
 import { coerceConfig, resolveConfigForRead } from "./io.read-helpers.js";
 import type { ConfigWriteInputBasis, ConfigWriteOptions } from "./io.types.js";
+import { withoutReplacedMcpStdioGrants } from "./mcp-config-normalize.js";
 import { setConfigResolutionFacts } from "./resolution-facts.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "./types.js";
 
@@ -72,7 +73,11 @@ export function prepareProjectedConfigWriteValues(
     isOpenClawIdEnabled(params.nextConfig.gateway?.openclawId)
       ? withMissingMemberRolePresets(params.nextConfig)
       : params.nextConfig;
-  const authoredConfig = restore(nextConfig, params.explicitSetPaths, inputSource);
+  const authoredConfig = restore(
+    withoutReplacedMcpStdioGrants(snapshot.sourceConfig, nextConfig),
+    params.explicitSetPaths,
+    inputSource,
+  );
   const resolution = resolveConfigForRead(
     authoredConfig,
     createConfigRuntimeEnvBase(source, params.env),

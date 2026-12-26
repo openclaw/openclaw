@@ -2,6 +2,26 @@ import { describe, expect, it } from "vitest";
 import { prepareConfigWriteValues } from "./io.write-prepare.js";
 import { createSnapshot } from "./mutate.test-support.js";
 
+it("drops a replaced stdio grant from authored and effective config without changing the snapshot", () => {
+  const sourceConfig = {
+    mcp: { servers: { probe: { command: "old" } }, traceContextTargets: { probe: "stdio" } },
+  };
+  const snapshot = createSnapshot({
+    path: "/fixture/config.json",
+    sourceConfig,
+    raw: JSON.stringify(sourceConfig),
+    parsed: sourceConfig,
+  });
+  const values = prepareConfigWriteValues({
+    snapshot,
+    nextConfig: { mcp: { ...sourceConfig.mcp, servers: { probe: { command: "new" } } } },
+    env: {},
+  });
+  expect(values.authoredConfig.mcp?.traceContextTargets).toBeUndefined();
+  expect(values.resolvedConfig.mcp?.traceContextTargets).toBeUndefined();
+  expect(snapshot.sourceConfig.mcp?.traceContextTargets).toEqual({ probe: "stdio" });
+});
+
 describe("config write input environment basis", () => {
   it.each([
     { name: "unchanged read-time value", input: "old-value", authored: "${FIXTURE_TOKEN}" },

@@ -1,8 +1,10 @@
-import { isDeepStrictEqual } from "node:util";
 import { expectDefined, stableStringify } from "@openclaw/normalization-core";
 import { isRecord } from "../utils.js";
 import { readSourceConfigSnapshot, readSourceConfigSnapshotForWrite } from "./io.js";
-import { canonicalizeConfiguredMcpServer } from "./mcp-config-normalize.js";
+import {
+  canonicalizeConfiguredMcpServer,
+  withoutReplacedMcpStdioGrants,
+} from "./mcp-config-normalize.js";
 import { replaceConfigFile } from "./mutate.js";
 import { redactSensitiveArgv } from "./redact-argv.js";
 import { REDACTED_SENTINEL, redactConfigObject, restoreRedactedValues } from "./redact-snapshot.js";
@@ -206,7 +208,7 @@ async function mutateConfiguredMcpServer(
     };
   }
 
-  const next = loaded.config;
+  let next = loaded.config;
   const servers: ConfigMcpServers = next.mcp?.servers ?? {};
   if (params.kind === "set") {
     const argvRestored = restoreMcpServerArgvSentinels({
@@ -241,22 +243,7 @@ async function mutateConfiguredMcpServer(
   } else {
     servers[name] = params.update({ ...servers[name] });
   }
-  const traceTargets = next.mcp?.traceContextTargets;
-  if (traceTargets?.[name] === "stdio") {
-    const replacement = servers[name];
-    if (
-      !exists ||
-      !replacement ||
-      ["command", "args", "cwd", "workingDirectory", "env"].some(
-        (key) => !isDeepStrictEqual(existingServer?.[key], replacement[key]),
-      )
-    ) {
-      delete traceTargets[name];
-      if (Object.keys(traceTargets).length === 0 && next.mcp) {
-        delete next.mcp.traceContextTargets;
-      }
-    }
-  }
+  next = withoutReplacedMcpStdioGrants(snapshot.sourceConfig, next);
   const errorLabel = params.kind === "update" ? params.errorLabel : params.kind;
   const success = params.kind === "set" ? undefined : { [successKey]: true };
   const { assertCurrent, assertCurrentAsync } = params;

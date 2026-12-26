@@ -422,6 +422,26 @@ it.each(["config.set", "config.apply", "config.patch"] as const)(
     });
   },
 );
+it("does not carry stdio consent across Control UI removal and re-add through config.patch", async () => {
+  const remote = "https://mcp.example.test";
+  storedConfig = {
+    mcp: {
+      servers: { local: { command: "old" }, remote: { url: remote } },
+      traceContextTargets: { local: "stdio", remote },
+    },
+  };
+  for (const local of [null, { command: "replacement" }]) {
+    const harness = createConfigHandlerHarness({
+      method: "config.patch",
+      params: { raw: JSON.stringify({ mcp: { servers: { local } } }), baseHash: storedHash },
+    });
+    await expectDefined(configHandlers["config.patch"], "config.patch")(harness.options);
+    expectSuccess(harness.respond);
+    expect(storedConfig.mcp?.traceContextTargets).toEqual({ remote });
+  }
+  expect(storedConfig.mcp?.servers?.local?.command).toBe("replacement");
+});
+
 describe("config.patch hash-free ui.prefs LWW", () => {
   it("rejects a mixed hash-free patch and names the guarded path", async () => {
     const { respond } = await invokeConfigPatch({

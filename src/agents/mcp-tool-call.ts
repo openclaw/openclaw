@@ -1,5 +1,6 @@
 import {
   Client as SdkClient,
+  isSpecType,
   ProtocolError,
   SdkHttpError,
   type Request,
@@ -40,8 +41,15 @@ function hasExplicitSchema(args: RequestArgs): args is SchemaArgs<StandardSchema
 }
 
 function failureForError(error: unknown, signal: AbortSignal | undefined) {
-  if (signal?.aborted && !isMcpRequestTimeoutError(signal.reason)) {
-    return { type: "cancelled" };
+  if (signal?.aborted) {
+    const reason = signal.reason;
+    return {
+      type:
+        isMcpRequestTimeoutError(reason) ||
+        (reason instanceof DOMException && reason.name === "TimeoutError")
+          ? "timeout"
+          : "cancelled",
+    };
   }
   if (error instanceof ProtocolError) {
     const rpcCode = String(error.code);
@@ -78,7 +86,7 @@ export async function traceMcpHandshake(
     ) {
       return send.call(transport, message, options);
     }
-    pending?.({ type: receivedResult ? "_OTHER" : "timeout" });
+    pending?.(receivedResult ? undefined : { type: "timeout" });
     receivedResult = false;
     const span = startDiagnosticMcpRequest(
       { serverName, transport: transportType, method: message.method },
@@ -104,6 +112,11 @@ export async function traceMcpHandshake(
         if ("error" in reply) {
           const code = String(reply.error.code);
           finish({ type: code, rpcCode: code });
+        } else if (
+          message.method === "server/discover" &&
+          !isSpecType.DiscoverResult(reply.result)
+        ) {
+          finish({ type: "_OTHER" });
         } else {
           receivedResult = true;
         }
