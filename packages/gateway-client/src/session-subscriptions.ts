@@ -788,7 +788,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
     };
     const timeoutMs = Number.isFinite(budget) ? budget : limit;
     if (owner && opening) {
-      owner.shareUntil = performance.now() + timeoutMs;
+      owner.shareUntil = performance.now() + Math.min(remaining, timeoutMs);
     }
     const initialHistoryResponseWindow = !opening
       ? true
