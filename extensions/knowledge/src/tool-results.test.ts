@@ -556,6 +556,25 @@ it("does not retire distinct saved subjects in one conversation lesson", async (
     excerpt: "We approved option C for both the entrance and exit signs.",
     subject: "Garden Pilot",
   };
+  const wrongSubject = await s
+    .tool("knowledge_finish_conversation", {
+      sessionKey,
+      through: 2000,
+      lessons: [
+        {
+          ...lesson,
+          about: "Exit signs",
+          excerpt: "The exit signs should use option C instead of option B.",
+          replaces: [references[0]],
+        },
+      ],
+    })
+    .then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+  expect((await s.detail(originals[0]!.id)).lifecycle).toBe("active");
+  expect(String(wrongSubject)).toMatch(/subject/);
   await expect(
     s.tool("knowledge_finish_conversation", {
       sessionKey,
@@ -595,6 +614,45 @@ it("does not retire distinct saved subjects in one conversation lesson", async (
     destinations.push(successor.id);
   }
   expect(new Set(destinations).size).toBe(2);
+});
+
+it("corrects a meeting-sourced decision when the new chat identifies its project", async () => {
+  const s = await seeded({ body: "The team chose option B.", entities: [] });
+  const before = await s.detail(s.claim.id);
+  expect(before.metadata.entities ?? []).toEqual([]);
+  expect(before.metadata.source_page).toBe(s.meeting.id);
+  const hit = (await s.tool("knowledge_grep", { query: "option B", kind: "claim" })).hits.find(
+    (row: { id: string }) => row.id === s.claim.id,
+  );
+  s.context.toolBindings = {
+    knowledge_scribe: "conversations",
+    knowledge_finish_conversation: () => 2000,
+  };
+  const sessionKey = "agent:main:meeting-project-correction";
+  await s.tool("knowledge_finish_conversation", {
+    sessionKey,
+    through: 2000,
+    lessons: [
+      {
+        kind: "decision",
+        text: "Garden Pilot chose option C.",
+        excerpt: "For Garden Pilot, we chose option C instead of option B.",
+        replaces: [{ correctionRef: hit.correctionRef, quote: before.body }],
+      },
+    ],
+  });
+  const retired = await s.detail(s.claim.id);
+  expect(retired.lifecycle).toBe("superseded");
+  expect(retired.metadata.source_page).toBe(s.meeting.id);
+  const replacement = await s.detail(retired.metadata.superseded_by);
+  expect(replacement.body).toBe("Garden Pilot chose option C.");
+  expect(replacement.metadata.entities).toEqual([s.project.id]);
+  expect(replacement.metadata.source_page).toBeUndefined();
+  expect(
+    await s.tool("knowledge_plan_conversations", {
+      sources: [{ sessionKey, updatedAt: 2000 }],
+    }),
+  ).toMatchObject({ pending: [], covered: [{ sessionKey, through: 2000 }] });
 });
 
 it("agent write receipts carry the new revision, full hash and ontology fingerprint only", async () => {

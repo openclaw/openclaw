@@ -68,7 +68,8 @@ export function hasExactUserMessageExcerpt(text: string, excerpt: string): boole
     return false;
   }
   for (let at = text.indexOf(excerpt); at >= 0; at = text.indexOf(excerpt, at + 1)) {
-    if (!splitsNumber(text, at, at + excerpt.length)) {
+    const dropsSign = /^\d/u.test(excerpt) && /[-+−]/u.test(text[at - 1] ?? "");
+    if (!dropsSign && !splitsNumber(text, at, at + excerpt.length)) {
       return true;
     }
   }

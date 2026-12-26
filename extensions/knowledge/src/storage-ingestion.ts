@@ -62,7 +62,6 @@ import {
   type Plan,
   type Prepared,
 } from "./storage-types.js";
-import { claimSubjects } from "./supersede.js";
 import { digest } from "./vault.js";
 
 const RELINK_BASIS = {
@@ -629,7 +628,6 @@ export class StorageIngestion extends StorageLifecycle {
       const redirects = corrections.length
         ? mergeRedirects(data.records)
         : new Map<string, string>();
-      const replacementSubjects = new Map<string, string>();
       const changes = corrections.flatMap(({ target: reference, quote, by, byHash }) => {
         let target: ReturnType<typeof correctionTarget>;
         try {
@@ -668,18 +666,16 @@ export class StorageIngestion extends StorageLifecycle {
         if (!quote.trim() || before.body.trim() !== quote.trim()) {
           problems.push("The quote does not match the full old claim. Check its correctionRef.");
         }
-        const subjectHint = before.metadata.subject_hint;
-        if (subjectHint !== undefined) {
-          const selected = replacementSubjects.get(by);
-          if (selected !== undefined && selected !== subjectHint) {
-            problems.push(
-              "The correction combines different saved subjects. Submit separate lessons.",
-            );
-          }
-          replacementSubjects.set(by, subjectHint);
+        if (
+          before.metadata.subject_hint !== undefined &&
+          before.metadata.subject_hint !== replacement.metadata.subject_hint
+        ) {
+          problems.push(
+            "The replacement changes the saved subject. Check the target or save a separate lesson.",
+          );
         }
-        const previous = claimSubjects(before, redirects);
-        const next = claimSubjects(replacement, redirects);
+        const previous = (before.metadata.entities ?? []).map((id) => redirects.get(id) ?? id);
+        const next = (replacement.metadata.entities ?? []).map((id) => redirects.get(id) ?? id);
         const oldKind = before.metadata.claim_kind;
         const newKind = replacement.metadata.claim_kind;
         const fulfilled = oldKind === "commitment" && (newKind === "fact" || newKind === "event");
