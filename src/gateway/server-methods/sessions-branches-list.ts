@@ -68,6 +68,7 @@ export async function listSessionBranchesForGateway(
               agentId: current.agentId,
               sessionKey: current.canonicalKey,
               sessionStoreKey: current.canonicalKey,
+              sessionId: current.entry.sessionId,
               storePath: current.storePath,
               signal: getAsyncWorkSignal(),
             });
