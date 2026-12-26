@@ -45,7 +45,11 @@ export function ModelProvidersContent(props: {
     if (
       snapshot.props.connected &&
       !snapshot.props.loading &&
-      (props.firstRun || snapshot.props.error || !snapshot.initialConfigPending) &&
+      (props.firstRun ||
+        !snapshot.initialConfigPending ||
+        snapshot.props.error ||
+        snapshot.props.providerUsageFailed ||
+        snapshot.props.providerUsageStalled) &&
       props.controller.installedAgents.initialized
     ) {
       initialLoadComplete = true;

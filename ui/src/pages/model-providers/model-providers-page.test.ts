@@ -61,7 +61,9 @@ useMockCleanup({ clearBody: true, realTimers: true });
 
 describe("ModelProvidersPage agent scope", () => {
   it("recovers a failed preload provider usage result on the next page activation", async () => {
-    const { context, request, snapshot } = createHarness("main");
+    const { context, request, snapshot, config } = createPendingConfigHarness();
+    const loading = context.runtimeConfig.ensureLoaded();
+    await waitForSolid(() => expect(context.runtimeConfig.state.configLoading).toBe(true));
     vi.spyOn(document, "hasFocus").mockReturnValue(true);
     vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
     const page = createPage(context);
@@ -81,6 +83,12 @@ describe("ModelProvidersPage agent scope", () => {
 
     mountPage(page);
     await waitForSolid(() => expect(page.view.props.providerUsageFailed).toBe(true));
+    expect(page.renderRoot.textContent).toContain(
+      "Couldn’t load provider usage. Refresh to try again.",
+    );
+    expect(page.querySelector<HTMLButtonElement>('button[aria-label="Refresh"]')?.disabled).toBe(
+      false,
+    );
     const previousCalls = requestCount(request, "usage.status");
 
     window.dispatchEvent(new Event("focus"));
@@ -89,6 +97,9 @@ describe("ModelProvidersPage agent scope", () => {
       expect(requestCount(request, "usage.status")).toBe(previousCalls + 1);
     });
     await waitForSolid(() => expect(page.view.props.providerUsageFailed).toBe(false));
+    expect(context.runtimeConfig.state.configLoading).toBe(true);
+    config.resolve({ config: {}, hash: "empty", valid: true });
+    await loading;
   });
 
   it("defers failed provider usage recovery while hidden until page activation", async () => {
