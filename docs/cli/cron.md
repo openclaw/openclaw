@@ -57,6 +57,25 @@ openclaw automations create "*/15 * * * *" \
 
 Set `--agent` for agent and script jobs. Without it, the job belongs to the agent in `--session-key`, then to the default agent. If there is neither, creation fails.
 
+### JSON output and declaration keys
+
+`add` and `create` print JSON. Without `--declaration-key`, the response is the stored job itself, so the new job's ID is the top-level `id`.
+
+With `--declaration-key`, the response describes what happened to the declaration, and the job is under `job`:
+
+| Field     | Meaning                                                                                                           |
+| --------- | ----------------------------------------------------------------------------------------------------------------- |
+| `job.id`  | The job ID, for both a newly created job and an existing job matched by the key.                                  |
+| `created` | `true` when this call created the job; `false` when the key matched an existing job.                              |
+| `updated` | Only on a matched job: `true` when the declaration changed it, `false` when nothing changed. Omitted on creation. |
+
+The job fields are also repeated at the top level, so a script can read either shape:
+
+```bash
+id=$(openclaw automations add "0 7 * * *" "Summarize overnight updates." \
+  --name "Morning brief" --declaration-key morning-brief | jq -r '.job.id // .id')
+```
+
 ### What the job does
 
 Choose one:
