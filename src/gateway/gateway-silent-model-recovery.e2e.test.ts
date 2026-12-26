@@ -714,10 +714,16 @@ it.each(["refuses", "answers"] as const)(
       return;
     }
     expect(outcome.lifecycleErrors).toEqual([PROVIDER_REFUSAL_NOTICE]);
-    const showingRefusal = (entries: unknown[]) =>
-      entries.filter((entry) => JSON.stringify(entry).includes(PROVIDER_REFUSAL_NOTICE));
-    expect(showingRefusal(outcome.replies)).toHaveLength(1);
-    expect(showingRefusal(outcome.history)).toHaveLength(1);
+    expect(
+      outcome.replies.map((event) => (event as { errorMessage?: string }).errorMessage),
+    ).toEqual([expect.stringContaining(PROVIDER_REFUSAL_NOTICE)]);
+    const shownInHistory = (
+      outcome.history as Array<{ display?: boolean; content?: unknown }>
+    ).filter(
+      ({ display, content }) =>
+        display !== false && JSON.stringify(content ?? "").includes(PROVIDER_REFUSAL_NOTICE),
+    );
+    expect(shownInHistory).toHaveLength(1);
     expect(outcome.shown).not.toMatch(/category|revise the request/i);
   },
 );
