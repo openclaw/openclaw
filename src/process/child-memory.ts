@@ -82,6 +82,7 @@ type SampledMemory = HostExecMemoryUsage & {
 };
 type Census = {
   memory: (pid: number) => Promise<SampledMemory>;
+  proportional?: (pid: number) => Promise<SampledMemory>;
   children: (pid: number) => Promise<number[]>;
 };
 type Snapshot = { pids: ReadonlyMap<number, SampledMemory>; extra: HostExecMemoryUsage };
@@ -90,6 +91,7 @@ type Watch = {
   due: number;
   recheck?: boolean;
   rssOvercount?: number;
+  sharedSwap?: boolean;
   snapshot: Snapshot;
   usage: HostExecMemoryUsage;
   cancelling: boolean;
@@ -167,7 +169,7 @@ function needsProportionalCheck(
   return false;
 }
 
-function createCensus(children = shareReads(readChildren)): { regular: Census; exact: Census } {
+function createCensus(): { regular: Census; exact: Census } {
   const readStatus = shareReads(async (pid: number): Promise<SampledMemory | undefined> => {
     const status = await readSmallKernelFile(`/proc/${pid}/status`);
     if (!status.includes(rssField)) {
@@ -228,7 +230,11 @@ function createCensus(children = shareReads(readChildren)): { regular: Census; e
     }
     return await exactMemory(pid);
   });
-  return { regular: { memory, children }, exact: { memory: exactMemory, children } };
+  const children = shareReads(readChildren);
+  return {
+    regular: { memory, proportional: exactMemory, children },
+    exact: { memory: exactMemory, children },
+  };
 }
 
 export async function readCgroupMemoryUsage(directory: string): Promise<HostExecMemoryUsage> {
@@ -304,15 +310,19 @@ async function readTreeMemory(
   rootPid: number,
   stopped: () => boolean,
   census: Census,
+  watch: Watch,
 ): Promise<Snapshot> {
   const pids = new Map<number, SampledMemory>();
   const seen = new Set([rootPid]);
+  let swapBytes = 0;
   for (const pid of seen) {
     if (stopped()) {
       break;
     }
     try {
-      pids.set(pid, await census.memory(pid));
+      const usage = await census.memory(pid);
+      pids.set(pid, usage);
+      swapBytes += usage.swapBytes;
       if (stopped()) {
         break;
       }
@@ -324,6 +334,22 @@ async function readTreeMemory(
         throw error;
       }
     }
+  }
+  if (
+    watch.sharedSwap &&
+    census.proportional &&
+    owner.budget &&
+    swapBytes > owner.budget.swapBytes
+  ) {
+    for (const [pid, usage] of pids) {
+      if (stopped()) {
+        break;
+      }
+      if (!usage.exact && usage.swapBytes > 0) {
+        pids.set(pid, await census.proportional(pid));
+      }
+    }
+    watch.recheck = true;
   }
   return { pids, extra: emptySnapshot.extra };
 }
@@ -417,7 +443,7 @@ function exceededDimension(
       : undefined;
 }
 
-function assess(children?: Census["children"]) {
+function assess() {
   if (owner.assessmentPending) {
     return;
   }
@@ -451,7 +477,7 @@ function assess(children?: Census["children"]) {
       if (targets.length === 0) {
         return;
       }
-      const { exact } = createCensus(children);
+      const { exact } = createCensus();
       for (const watch of targets) {
         const previousDue = watch.due;
         watch.due = Infinity;
@@ -639,7 +665,8 @@ function sample() {
     ) {
       watch.rssOvercount = undefined;
     }
-    const census = watch.recheck || watch.rssOvercount ? exact : regular;
+    const swapPressure = watch.sharedSwap && budget && nearBudget(total, budget);
+    const census = watch.recheck || watch.rssOvercount || swapPressure ? exact : regular;
     watch.recheck = false;
     watch.due = Infinity;
     void watch.sample(census).catch(() => {});
@@ -684,7 +711,7 @@ export function watchHostExecMemory(
       try {
         const snapshot = params.readUsage
           ? { pids: emptySnapshot.pids, extra: await params.readUsage() }
-          : await readTreeMemory(params.pid, () => !owner.watches.has(watch), census);
+          : await readTreeMemory(params.pid, () => !owner.watches.has(watch), census, watch);
         if (!owner.watches.has(watch)) {
           return;
         }
@@ -694,12 +721,16 @@ export function watchHostExecMemory(
         const newDescendant = replaceSnapshot(watch, snapshot, params.pid);
         if (newDescendant || previousSize !== snapshot.pids.size) {
           watch.rssOvercount = undefined;
+          watch.sharedSwap = false;
         } else if (preserveDue !== undefined) {
           watch.rssOvercount = Math.max(0, memoryBytes - watch.usage.memoryBytes);
-          watch.recheck ||= swapBytes > watch.usage.swapBytes;
+          watch.sharedSwap = swapBytes > watch.usage.swapBytes;
+          watch.recheck ||= watch.sharedSwap;
+        } else if (watch.usage.swapBytes === 0) {
+          watch.sharedSwap = false;
         }
-        intervalMs = newDescendant ? 1000 : quietIntervalMs;
-        assess(census.children);
+        intervalMs = newDescendant || watch.recheck ? 1000 : quietIntervalMs;
+        assess();
       } catch {
         if (preserveDue !== undefined && owner.watches.has(watch)) {
           watch.confirmFailed = true;

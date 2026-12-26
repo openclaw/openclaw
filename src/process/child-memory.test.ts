@@ -333,6 +333,29 @@ it("does not lose a confirmed charge while a peer's proportional read is pending
   expect(fast.onLimit).not.toHaveBeenCalled();
 });
 
+it("includes a child started before a delayed durable charge triggers confirmation", async () => {
+  const usage = createDeferred<HostExecMemoryUsage>();
+  const files = {
+    "/proc/100/status": "VmRSS: 60 kB\n",
+    "/proc/100/smaps_rollup": "rollup\nPss: 60 kB\n",
+    "/proc/100/task/100/children": "",
+    "/proc/101/smaps_rollup": "rollup\nPss: 80 kB\n",
+  };
+  mockFiles(files);
+  procfs.readdir.mockImplementation(async (dir) => (dir === "/proc/100/task" ? ["100"] : []));
+  const tree = watch();
+  const onLimit = vi.fn();
+  stops.push(
+    watchHostExecMemory({ readUsage: () => usage.promise, onLimit, onDiagnostic: vi.fn() }),
+  );
+  await vi.advanceTimersByTimeAsync(1100);
+  files["/proc/100/task/100/children"] = "101";
+  usage.resolve({ memoryBytes: 72 * 1024, swapBytes: 0 });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(tree.onLimit).toHaveBeenCalledOnce();
+  expect(onLimit).not.toHaveBeenCalled();
+});
+
 it("keeps a slow tree's proportional check due while a durable unit samples", async () => {
   const blocked = createDeferred<string[]>();
   procfs.readdir.mockReturnValueOnce(blocked.promise);
@@ -435,6 +458,9 @@ it.each([
     procfs.readdir.mockClear();
     await vi.advanceTimersByTimeAsync(12_000);
     expect(procfs.readdir).toHaveBeenCalledTimes(ticks * pids);
+    if (ticks === 12) {
+      expect(reads).not.toHaveBeenCalledWith(expect.stringContaining("/status"));
+    }
     expect(reads.mock.calls.filter(([file]) => file.endsWith("/smaps_rollup"))).toHaveLength(
       ticks * pids,
     );
