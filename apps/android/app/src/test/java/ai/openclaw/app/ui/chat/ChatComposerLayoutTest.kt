@@ -1015,7 +1015,10 @@ class ChatComposerLayoutTest {
   fun finishedReplyKeepsThePlaceYouRead() = checkFinishedReply()
 
   @Test
-  fun savedPreviewKeepsThePlaceYouReadInALongerReply() = checkFinishedReply(liveTail = "More detail about the backup. ".repeat(285))
+  fun savedPreviewKeepsThePlaceYouReadInALongerReply() = checkFinishedReply(truncated = true)
+
+  @Test
+  fun savedPreviewKeepsYourPlaceWhenItCutsOffTheSameParagraph() = checkFinishedReply(truncated = true, singleParagraph = true)
 
   @Test
   fun finishedReplyKeepsYourPlaceWhileAnotherRunContinues() = checkFinishedReply(otherRun = "other-device")
@@ -1027,17 +1030,19 @@ class ChatComposerLayoutTest {
   fun finishedReplyKeepsYourPlaceWhenANewerMessageFillsTheScreen() = checkFinishedReply(newerParagraphs = 40)
 
   private fun checkFinishedReply(
-    liveTail: String = "",
+    truncated: Boolean = false,
+    singleParagraph: Boolean = false,
     otherRun: String? = null,
     newerParagraphs: Int = 0,
   ) {
     selectReaderGateway()
     val run = "reader-run"
-    val paragraphs = List(40) { "Reader paragraph ${it + 1}." }
-    val reply = paragraphs.joinToString("\n\n")
-    val live = if (liveTail.isEmpty()) reply else "$reply\n\n$liveTail"
+    val sentences = List(if (singleParagraph) 80 else 40) { "Reader sentence ${it + 1}." }
+    val separator = if (singleParagraph) " " else "\n\n"
+    val reply = sentences.joinToString(separator)
+    val tail = if (truncated) separator + "More detail about the backup. ".repeat(285) else ""
+    val live = reply + tail
     val answer = "$live\n\nThe final paragraph."
-    val truncated = answer.length > 8_000
     val preview = if (truncated) answer.take(8_000) + "\n...(truncated)..." else answer
     val newerReply = List(newerParagraphs) { "Follow-up paragraph ${it + 1}." }
     val finished = AtomicBoolean()
@@ -1078,12 +1083,16 @@ class ChatComposerLayoutTest {
     ) { model ->
       val session = model.chatSessionKey.value
       composeRule.runOnIdle { controller.handleGatewayEvent("chat", chatDeltaPayload(session, run, 1, reply, reply)) }
-      composeRule.onNodeWithText(paragraphs.last(), useUnmergedTree = true).assertIsDisplayed()
+      composeRule.onNodeWithText(sentences.last(), substring = singleParagraph, useUnmergedTree = true).assertIsDisplayed()
       readerTranscript().performTouchInput { swipeDown(startY = height * 0.25f, endY = height * 0.75f, durationMillis = 1_000) }
       composeRule.waitForIdle()
-      val marker = paragraphs[27]
-      composeRule.onNodeWithText(marker, useUnmergedTree = true).assertIsDisplayed()
-      val reading = readerMarkerBounds(marker)
+      val marker = sentences[if (singleParagraph) 55 else 27]
+
+      fun passage() = readerMarkerBounds(marker, substring = singleParagraph)
+
+      val reading = passage()
+      val viewport = readerTranscript().getUnclippedBoundsInRoot()
+      assertTrue("The selected sentence must be visible", reading.top >= viewport.top && reading.bottom <= viewport.bottom)
       assertReaderHeaderControl("Jump to latest")
       try {
         if (otherRun != null) {
@@ -1094,14 +1103,14 @@ class ChatComposerLayoutTest {
             )
           }
         }
-        val blankSequence = if (liveTail.isEmpty()) 2 else 3
-        if (liveTail.isNotEmpty()) {
-          composeRule.runOnIdle { controller.handleGatewayEvent("chat", chatDeltaPayload(session, run, 2, "\n\n$liveTail", live)) }
-          assertEquals("Keep the passage as the live reply grows", reading, readerMarkerBounds(marker))
+        val blankSequence = if (truncated) 3 else 2
+        if (truncated) {
+          composeRule.runOnIdle { controller.handleGatewayEvent("chat", chatDeltaPayload(session, run, 2, tail, live)) }
+          assertEquals("Keep the passage as the live reply grows", reading, passage())
         }
         composeRule.runOnIdle { controller.handleGatewayEvent("chat", chatDeltaPayload(session, run, blankSequence, "", "")) }
         composeRule.waitForIdle()
-        assertEquals("A blank snapshot must not displace the reader", reading, readerMarkerBounds(marker))
+        assertEquals("A blank snapshot must not displace the reader", reading, passage())
         composeRule.runOnIdle {
           finished.set(true)
           controller.handleGatewayEvent("chat", chatTerminalPayload(session, run, blankSequence + 1, assistantText = answer))
@@ -1109,13 +1118,13 @@ class ChatComposerLayoutTest {
         composeRule.waitUntil { composeRule.runOnIdle { model.pendingRunCount.value == 0 } }
         assertEquals(otherRun, model.chatSelectedActiveRunPresentation.value.runId)
         composeRule.mainClock.advanceTimeBy(3_000)
-        assertEquals("Keep the selected passage while waiting for history", reading, readerMarkerBounds(marker))
+        assertEquals("Keep the selected passage while waiting for history", reading, passage())
       } finally {
         releaseHistory.complete(Unit)
       }
       composeRule.waitUntil(timeoutMillis = 5_000) { composeRule.runOnIdle { model.chatMessages.value.any { it.runId == run } } }
       composeRule.waitForIdle()
-      assertEquals("Keep the same passage in the saved answer", reading.top.value, readerMarkerBounds(marker).top.value, 1f / composeRule.density.density)
+      assertEquals("Keep the same passage in the saved answer", reading.top.value, passage().top.value, 1f / composeRule.density.density)
       readerHeaderControl("Jump to latest").performClick()
       val end = newerReply.lastOrNull() ?: if (truncated) "...(truncated)..." else "The final paragraph."
       composeRule.onNodeWithText(end, substring = truncated, useUnmergedTree = true).assertIsDisplayed()
@@ -6682,18 +6691,22 @@ class ChatComposerLayoutTest {
   private fun readerMarkerBounds(
     marker: String,
     speaker: String = "OpenClaw",
+    substring: Boolean = false,
   ): DpRect {
     val target =
       composeRule.onNode(
-        hasText(marker) and hasAnyAncestor(hasContentDescription(nativeString(speaker))),
+        hasText(marker, substring = substring) and hasAnyAncestor(hasContentDescription(nativeString(speaker))),
         useUnmergedTree = true,
       )
     val layouts = mutableListOf<TextLayoutResult>()
     target.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { action -> assertTrue(action(layouts)) }
     val layout = layouts.single()
-    assertEquals("The rendered marker must remain intact", marker, layout.layoutInput.text.text)
+    val text = layout.layoutInput.text.text
+    if (!substring) assertEquals("The rendered marker must remain intact", marker, text)
+    val start = text.indexOf(marker)
+    assertTrue("The rendered marker must be present", start >= 0)
     val position = target.fetchSemanticsNode().positionInRoot
-    val glyphs = marker.indices.filterNot { marker[it].isWhitespace() }.map { layout.getBoundingBox(it).translate(position) }
+    val glyphs = marker.indices.filterNot { marker[it].isWhitespace() }.map { layout.getBoundingBox(start + it).translate(position) }
     assertTrue(
       "Marker glyphs need finite positive geometry: $glyphs",
       glyphs.isNotEmpty() && glyphs.all { it.left.isFinite() && it.top.isFinite() && it.right.isFinite() && it.bottom.isFinite() && it.width > 0 && it.height > 0 },

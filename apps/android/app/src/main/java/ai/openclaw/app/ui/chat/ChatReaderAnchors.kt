@@ -103,7 +103,7 @@ internal class ChatReaderAnchors(
       SideEffect {
         held = null
         if (reading === paused) {
-          val position = paused.bookmark(chatTimelineItemKey(saved))
+          val position = paused.bookmark(saved)
           clearReading()
           pendingReply = position
         }
@@ -125,10 +125,12 @@ internal class ChatReaderAnchors(
       text.text.startsWith(prefix)
     }
 
-  private fun Reading.bookmark(key: String): ReplyPosition? {
+  private fun Reading.bookmark(saved: ChatTimelineItem.Message): ReplyPosition? {
     val paragraph = text ?: return null
-    val occurrence = point.row.matchingText(paragraph).indexOf(point)
-    return ReplyPosition(key, paragraph, occurrence, character ?: return null, targetY)
+    val offset = character ?: return null
+    val prefix = if (saved.message.truncated) paragraph.take(offset + 1) else paragraph
+    val occurrence = point.row.matchingText(prefix).indexOf(point)
+    return ReplyPosition(chatTimelineItemKey(saved), prefix, occurrence, offset, targetY)
   }
 
   private fun ReplyPosition.restore(
