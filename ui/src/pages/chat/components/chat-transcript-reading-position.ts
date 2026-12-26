@@ -53,6 +53,20 @@ const inFlow = (row: Element | null | undefined): row is HTMLElement =>
 const painted = (row: Element | null | undefined): row is HTMLElement =>
   row instanceof HTMLElement && row.isConnected && row.style.opacity !== "0";
 
+function runTail(row: HTMLElement) {
+  let element = row.querySelector(".chat-agent-run-body")?.lastElementChild;
+  const indicator = element?.classList.contains("chat-working-indicator") ? element : undefined;
+  if (indicator) {
+    element = indicator.previousElementSibling;
+  }
+  while (element instanceof HTMLElement && !element.offsetHeight) {
+    element = element.previousElementSibling;
+  }
+  return element instanceof HTMLElement
+    ? { element, height: element.offsetHeight, indicator }
+    : undefined;
+}
+
 function hasLateContent(element: Element): boolean {
   for (const child of element.children) {
     if (child.matches(LATE_CONTENT) || hasLateContent(child)) {
@@ -213,6 +227,7 @@ export class TranscriptReadingPosition {
       (command ? automaticEnd : this.host.followsEnd);
     let resized = false;
     let streaming = false;
+    let previousTail: ReturnType<typeof runTail>;
     for (const entry of entries) {
       const row = entry.target;
       const box = entry.borderBoxSize?.[0];
@@ -222,6 +237,10 @@ export class TranscriptReadingPosition {
       const height = box?.blockSize ?? row.offsetHeight;
       const previous = layout.rowHeights.get(row);
       layout.rowHeights.set(row, height);
+      if (row.dataset.streamingRow === "true") {
+        previousTail = this.tail;
+        this.tail = runTail(row);
+      }
       if (
         !following ||
         previous === height ||
@@ -250,7 +269,7 @@ export class TranscriptReadingPosition {
         const before = element.scrollTop;
         this.scrollTo("end");
         if (streaming) {
-          this.easeGrowth(element.scrollTop - before);
+          this.easeGrowth(element.scrollTop - before, previousTail);
         }
       }
     }
@@ -258,8 +277,10 @@ export class TranscriptReadingPosition {
   };
 
   private growth?: Animation;
+  private reveal?: Animation;
+  private tail?: ReturnType<typeof runTail>;
 
-  private easeGrowth(delta: number): void {
+  private easeGrowth(delta: number, previousTail: ReturnType<typeof runTail>): void {
     const column = this.host.renderer.columnElement;
     if (
       !column ||
@@ -274,11 +295,26 @@ export class TranscriptReadingPosition {
         ? Number.parseFloat(getComputedStyle(column).top) || 0
         : 0;
     this.growth?.cancel();
-    const offset = Math.min(120, remaining + delta * 0.85);
-    this.growth = column.animate(
-      { "--chat-follow-offset": [`${offset}px`, "0px"] },
-      { duration: 116, easing: "cubic-bezier(0.24, 0.48, 0.36, 1)" },
-    );
+    this.reveal?.cancel();
+    let offset = Math.min(120, remaining + delta * 0.85);
+    const timing = { duration: 116, easing: "cubic-bezier(0.24, 0.48, 0.36, 1)" };
+    const { tail } = this;
+    if (tail?.indicator) {
+      // The indicator stays put, so only content that just appeared above it may slide under it.
+      const added =
+        previousTail && (tail.element === previousTail.element || !previousTail.element.isConnected)
+          ? tail.height - previousTail.height
+          : tail.indicator.getBoundingClientRect().top - tail.element.getBoundingClientRect().top;
+      offset = Math.min(offset, added);
+      if (offset <= 0) {
+        return;
+      }
+      this.reveal = tail.element.animate(
+        { clipPath: [`inset(0 0 ${offset}px)`, "inset(0 0 0px)"] },
+        timing,
+      );
+    }
+    this.growth = column.animate({ "--chat-follow-offset": [`${offset}px`, "0px"] }, timing);
   }
 
   private overscrolled(): boolean {

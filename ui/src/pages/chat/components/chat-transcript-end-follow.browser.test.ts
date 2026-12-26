@@ -622,7 +622,7 @@ it.each([
   },
 );
 
-it("keeps the working indicator steady while a tool row appears above it", async () => {
+async function mountWorkingRun() {
   const { host, row, distance } = await mountFollowingFixture();
   host.streaming = true;
   host.requestRender();
@@ -646,8 +646,23 @@ it("keeps the working indicator steady while a tool row appears above it", async
   body.replaceChildren(messages);
   await settleFrames();
   await expect.poll(distance).toBe(0);
-  const top = () => indicator.getBoundingClientRect().top;
-  const initial = top();
+  const resized = <T>(read: () => T) =>
+    new Promise<T>((resolve) => {
+      const observer = new ResizeObserver(() => {
+        observer.disconnect();
+        resolve(read());
+      });
+      observer.observe(row);
+      onTestFinished(() => observer.disconnect());
+    });
+  const clip = (element: Element) => getComputedStyle(element).clipPath;
+  const top = (element: Element) => element.getBoundingClientRect().top;
+  return { row, distance, text, indicator, resized, clip, top };
+}
+
+it("keeps the working indicator steady while a tool row appears above it", async () => {
+  const { row, distance, text, indicator, resized, clip, top } = await mountWorkingRun();
+  const initial = top(indicator);
   const height = row.offsetHeight;
   const activity = document.createElement("div");
   activity.className = "chat-activity-group";
@@ -658,19 +673,57 @@ it("keeps the working indicator steady while a tool row appears above it", async
   activity.hidden = true;
   indicator.before(activity);
   expect.soft(row.offsetHeight).toBe(height);
-  const resized = new Promise<number>((resolve) => {
-    const observer = new ResizeObserver(() => {
-      observer.disconnect();
-      resolve(top());
-    });
-    observer.observe(row);
-    onTestFinished(() => observer.disconnect());
-  });
+  const measured = resized(() => ({
+    indicator: top(indicator),
+    textBottom: text.getBoundingClientRect().bottom,
+    activityClip: clip(activity),
+    textClip: clip(text),
+  }));
   activity.hidden = false;
-  expect(await resized).toBeCloseTo(initial, 0);
+  const reveal = await measured;
+  expect(reveal.indicator).toBeCloseTo(initial, 0);
+  expect(reveal.textBottom).toBeLessThanOrEqual(reveal.indicator);
+  expect(reveal.activityClip).toMatch(/^inset\(0px 0px [1-9]/);
+  expect(reveal.textClip).toBe("none");
   expect(row.offsetHeight).toBeGreaterThan(height);
   expect(distance()).toBe(0);
 });
+
+it.each(["disclosure", "indicator"])(
+  "keeps visible prose unclipped when the %s changes the run height",
+  async (change) => {
+    const { row, distance, text, indicator, resized, clip, top } = await mountWorkingRun();
+    const disclosure = document.createElement("div");
+    disclosure.className = "chat-activity-group";
+    disclosure.style.height = "24px";
+    text.before(disclosure);
+    await settleFrames();
+    await expect.poll(distance).toBe(0);
+    const initial = top(indicator);
+    if (change === "indicator") {
+      indicator.remove();
+      await settleFrames();
+      await expect.poll(distance).toBe(0);
+    }
+    const height = row.offsetHeight;
+    const measured = resized(() => ({
+      indicator: top(indicator),
+      textBottom: text.getBoundingClientRect().bottom,
+      textClip: clip(text),
+    }));
+    if (change === "indicator") {
+      text.after(indicator);
+    } else {
+      disclosure.style.height = "160px";
+    }
+    const settled = await measured;
+    expect(row.offsetHeight).toBeGreaterThan(height + 8);
+    expect(settled.indicator).toBeCloseTo(initial, 0);
+    expect(settled.textBottom).toBeLessThanOrEqual(settled.indicator);
+    expect(settled.textClip).toBe("none");
+    expect(distance()).toBe(0);
+  },
+);
 
 it.each([false, true])(
   "keeps the end aligned without transforming the history on first resize (streaming: %s)",

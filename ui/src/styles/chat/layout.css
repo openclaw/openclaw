@@ -629,18 +629,9 @@ openclaw-pending-session-create {
   top: var(--chat-follow-offset);
 }
 
-.chat-virtual-row[data-streaming-row] .chat-agent-run-body {
-  > .chat-working-indicator:last-child {
-    position: relative;
-    bottom: var(--chat-follow-offset);
-  }
-
-  @container not style(--chat-follow-offset: 0px) {
-    > .chat-activity-group:has(+ .chat-working-indicator:last-child),
-    > .chat-bubble:has(+ .chat-working-indicator:last-child) {
-      clip-path: inset(0 0 var(--chat-follow-offset));
-    }
-  }
+.chat-virtual-row[data-streaming-row] .chat-agent-run-body > .chat-working-indicator:last-child {
+  position: relative;
+  bottom: var(--chat-follow-offset);
 }
 
 .chat-thread-inner--virtual {
