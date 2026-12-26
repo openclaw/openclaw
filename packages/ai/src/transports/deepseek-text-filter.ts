@@ -20,6 +20,7 @@ const PARTIAL_ATTRIBUTES_RE = new RegExp(
   `^(?:${ATTRIBUTE})*(?:\\s+(?:[A-Za-z_][\\w-]*(?:=(?:"[^"]*|'[^']*|[^\\s"'<>]*))?)?)?$`,
 );
 const PARTIAL_CLOSE_RE = /^\s*$/;
+const MAX_PENDING_CODE_DECISION = 2_048;
 
 type DsmlTag = { index: number; length: number; closing: boolean; marker: string; name: string };
 type CodeDecision = "code" | "text" | "pending";
@@ -99,9 +100,11 @@ export function createDeepSeekTextFilter() {
   let buffer = "";
   let source = "";
   let open: DsmlTag | undefined;
+  let pending = false;
 
   const consume = (final: boolean, settle = false): string[] => {
     const output: string[] = [];
+    pending = false;
     const take = (length: number, visible: boolean) => {
       const text = buffer.slice(0, length);
       buffer = buffer.slice(length);
@@ -111,7 +114,11 @@ export function createDeepSeekTextFilter() {
       }
     };
     const classify = (index: number) =>
-      classifyCode(source + buffer, source.length + index, final || settle);
+      classifyCode(
+        source + buffer,
+        source.length + index,
+        final || settle || buffer.length - index > MAX_PENDING_CODE_DECISION,
+      );
 
     for (;;) {
       if (!buffer) {
@@ -146,6 +153,7 @@ export function createDeepSeekTextFilter() {
         }
         take(tag.index, true);
         if (code === "pending") {
+          pending = true;
           return output;
         }
         take(tag.length, false);
@@ -168,6 +176,9 @@ export function createDeepSeekTextFilter() {
   return {
     push(chunk: string) {
       buffer += chunk;
+      if (pending && !/[`\n]/.test(chunk) && buffer.length <= MAX_PENDING_CODE_DECISION) {
+        return [];
+      }
       return consume(false);
     },
     settle() {

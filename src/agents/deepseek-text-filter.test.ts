@@ -161,6 +161,18 @@ describe("createDeepSeekTextFilter", () => {
     expect(filteredText(Array.from(prose))).toBe(prose);
   });
 
+  it("stops holding a paragraph after an unmatched backtick once the code decision is overdue", () => {
+    const filter = createDeepSeekTextFilter();
+    const paragraph = "word ".repeat(1_000);
+    const streamed = [
+      ...filter.push("Use the ` key. </|DSML|parameter>"),
+      ...Array.from(paragraph.matchAll(/.{1,4}/gs), ([chunk]) => filter.push(chunk)).flat(),
+    ].join("");
+
+    expect(streamed.length).toBeGreaterThan(paragraph.length - 2_100);
+    expect([streamed, ...filter.flush()].join("")).toBe(`Use the \` key. ${paragraph}`);
+  });
+
   it("emits normal short text immediately", () => {
     const filter = createDeepSeekTextFilter();
     expect(filter.push("hello")).toEqual(["hello"]);
